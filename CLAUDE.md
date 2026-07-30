@@ -34,37 +34,10 @@ Sibyl started as a domain-agnostic prediction-market trading system — a fork o
 
 ## Architecture
 
-```
-Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
-                                                      ↓
-                                    PnLTracker ← DrawdownMonitor
-                                         ↓
-                                  TradeLogger + AlertManager
-```
-
-### Domain Plugin System
-
-Domains (NFL, crypto, economics, MLB, NHL, weather, equities) register as plugins. The core system routes contracts to the correct domain via `ContractParser.can_handle()`:
-
-```
-Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
-                                                                  ↓
-                                                          PredictionModel.predict()
-```
-
-### Exchange Abstraction
-
-- `markets/` — ABCs (`MarketClient`, `Order`, `Position`, etc.)
-- `exchanges/kalshi/` — Kalshi implementation (RSA-PSS auth, REST client, schemas, websocket)
-- `exchanges/polymarket/` — Polymarket implementation (HMAC-SHA256 auth, CLOB REST client, schemas, websocket)
-- `exchanges/alpaca/` — Alpaca implementation (API key auth, REST client, fractional shares, paper mode, options chain/snapshot/order)
-- `exchanges/kraken/` — Kraken implementation (HMAC-SHA512 nonce auth, REST client, public/private rate limiting)
-- `exchanges/ibkr/` — IBKR TWS implementation (socket auth to IB Gateway, equities/CME futures/ForecastEx, BUY-only exit conversion, 3.83% APY tracking)
-- `exchanges/public/` — Public.com implementation (SDK-wrapped, Bearer token auth, equities/options/crypto/ETF/bonds, commission-free, fractional shares, price streaming, strategy preflight)
-- `exchanges/bybit/` — Bybit implementation (HMAC auth via `BYBIT_API_KEY`/`BYBIT_API_SECRET`/`BYBIT_TESTNET`; standalone `BybitClient` — NOT a `MarketClient` subclass; perp/derivatives + LOB capture feeding the crypto funding-harvest strategy)
-- `exchanges/tradier/` — Tradier implementation (Bearer access-token auth via `TRADIER_ACCESS_TOKEN`/`TRADIER_ACCOUNT_ID`/`TRADIER_SANDBOX`; US equities + options; sandbox=paper / production=live share one host per env; single/list/`"null"` response normalizer; equity orders form-encoded, single-leg options via `place_option_order`, option chains with greeks)
-- `exchanges/ironbeam/` — Ironbeam implementation (username+API-key → Bearer token auth via `IronbeamAuth.from_env()`, `IRONBEAM_USERNAME`/`IRONBEAM_API_KEY`/`IRONBEAM_ACCOUNT_ID`/`IRONBEAM_LIVE`; stateless HTTPS token — no local gateway daemon, unlike IBKR's socket; fail-safe defaults to the DEMO host unless `IRONBEAM_LIVE` is explicitly truthy; CME futures execution, an IBKR alternative)
-- `markets/paper_client.py` — Paper trading (exchange-agnostic)
+Pipeline, domain-plugin routing, and the per-exchange client layout are
+derivable from the tree: see the Module Map below, `src/sibyl/markets/README.md`
+(ABCs), `src/sibyl/exchanges/` (one dir per venue), and `docs/KEY_CLASSES.md`.
+Non-obvious auth/product quirks per venue live in `.claude/rules/exchanges.md`.
 
 ## Module Map
 
@@ -126,19 +99,16 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 
 ## Key ABCs & Hierarchies
 
-> Full class catalog with descriptions: `docs/KEY_CLASSES.md`
+Full class catalog with descriptions: `docs/KEY_CLASSES.md`. The two orderings
+you cannot read off the class list, because they are enforced contracts rather
+than inheritance:
 
-- `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy, VRPHarvestStrategy
-- `MarketClient` → KalshiClient, PolymarketClient, AlpacaClient, KrakenClient, IBKRClient, PublicClient, TradierClient, IronbeamClient, PaperMarketClient (BybitClient is standalone — not a `MarketClient` subclass)
-- `DomainPlugin` → NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BetaCal, stacker disabled, BS fallback disabled), EconomicsPredictionModel (rule-based+Bayesian), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF), EquitiesPredictionModel (XGBoost+Claude)
-- `ContractParser` — maps contract IDs to domains (NFL/crypto/economics/MLB/NHL/weather patterns + Polymarket token IDs)
-- `RiskManager.check_signal()` — 6-layer hierarchy: KillSwitch (vol-scaled, velocity trigger) → PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
-- `PredictionQualityGate.check()` — pre-signal quality chokepoint: data freshness, feature completeness, dead zone, expert health
-- `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1)
-- `SettlementBus` — pub/sub for settlement events → online learning subscribers
-- `PgEventBus` — PG-backed SettlementBus wrapper: persistence in `sibyl_events`, cross-process delivery via LISTEN/NOTIFY, startup replay, cross-domain signal cache
-- `BayesianExpert` — R/Stan posterior → Python prior integration base class; domain experts: EconomicsBayesianExpert (regime-switching Stan), WeatherBayesianExpert (conjugate normal-normal), EquitiesBayesianExpert (sector-regime Stan), NFLBayesianExpert, CryptoBayesianExpert, MLBBayesianExpert, NHLBayesianExpert
+- `RiskManager.check_signal()` runs a FIXED 6-layer ladder — KillSwitch →
+  PositionLimits → LiquidityGate → FeatureHealth → CVaRGate → DriftGate.
+  Reordering or skipping a layer is a bug (the OCaml twin makes it a compile
+  error via `gated.ml`).
+- `PredictionQualityGate.check()` is the pre-signal chokepoint (data freshness,
+  feature completeness, dead zone, expert health) and runs BEFORE the ladder.
 
 ## Prices
 
@@ -163,61 +133,18 @@ uv run pytest tests/unit/trading/ -o "addopts=" -q
 
 ## Exchange Auth
 
-### Kalshi
-Environment variables: `KALSHI_KEY_ID`, `KALSHI_PRIVATE_KEY` (PEM inline or file path)
-Auth: RSA-PSS signing via `KalshiAuth.from_env()`
-
-### Polymarket
-Environment variables: `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_PASSPHRASE`, `POLYMARKET_ADDRESS`
-Auth: HMAC-SHA256 (base64url-encoded secret)
-**Status**: Global CLOB API integration complete but US access requires separate regulated platform (polymarket.us). User on waitlist.
-
-### Kraken
-Environment variables: `KRAKEN_API_KEY`, `KRAKEN_API_SECRET`
-Auth: HMAC-SHA512 nonce-based signing via `KrakenAuth.from_env()`
-
-### IBKR (Interactive Brokers)
-Connection: Socket to IB Gateway (localhost:4001 live, 4002 paper). No env vars — Gateway handles auth after manual login.
-Environment variables (optional): `IBKR_HOST`, `IBKR_PORT`, `IBKR_CLIENT_ID`, `IBKR_PAPER`, `IBKR_MONITOR_CLIENT_ID`, `IBKR_MONITOR_INTERVAL_S`
-Products: Equities (SMART routing), CME futures (micro BTC/ETH), ForecastEx prediction markets (BUY-only, 3.83% APY)
-Dependency: `ib_async` (optional extra: `pip install sibyl[ibkr]`)
-
-**Production deploy on gmk** (full saga: Serena `handoff/_archive/session_handoff_2026-05-09_ibkr-gateway`): bare-metal IB Gateway 10.45 + IBC 3.23.0 under `~/.config/systemd/user/ibgateway.service`, headless via Xvfb :99, `ExecStart` wraps `gatewaystart.sh -inline`, Linger=yes for boot start. Connectivity probe `sibyl-ibkr-connectivity.service` (60s) → `/tmp/sibyl-ibkr-connectivity.json` + webhook on YELLOW (≥3)/RED (≥10). Smoke: `scripts/test_ibkr_connection.py`. **Gotchas**: paper password ≠ live password; `gatewaystart.sh` not `twsstart.sh`; `-inline` for systemd; don't retry paper logins >3-4× (locks the live parent).
-
-### Public.com
-Environment variables: `PUBLIC_API_SECRET`, `PUBLIC_ACCOUNT_ID`
-Auth: Bearer token via official SDK (`publicdotcom-py`), auto-refresh with 5-min buffer
-Products: Equities, options (single + multi-leg), crypto, ETFs, bonds — commission-free
-Dependency: `publicdotcom-py` (installed)
-
-### Bybit
-Environment variables: `BYBIT_API_KEY`, `BYBIT_API_SECRET`, `BYBIT_TESTNET` (optional, default `true`)
-Auth: HMAC signing via `BybitAuth.from_env()`
-Standalone `BybitClient` — NOT a `MarketClient` subclass; perp/derivatives + LOB capture feeding the crypto funding-harvest strategy. US-geo-blocked.
-
-### Tradier
-Environment variables: `TRADIER_ACCESS_TOKEN` (or legacy `TRADIER_API_KEY`), `TRADIER_ACCOUNT_ID`, `TRADIER_SANDBOX` (default `true`)
-Auth: Bearer access token via `TradierAuth.from_env()`
-Products: US equities + options (single-leg + greeks). Sandbox=paper / production=live share one host per env — separate tokens.
-
-### Ironbeam
-Environment variables: `IRONBEAM_USERNAME`, `IRONBEAM_API_KEY`, `IRONBEAM_ACCOUNT_ID` (optional), `IRONBEAM_LIVE` (optional, default falsy — fail-safe DEMO)
-Auth: username+API-key exchanged for a Bearer token via `IronbeamAuth.from_env()` — stateless HTTPS, no local gateway daemon (the win over IBKR's always-on socket)
-Products: CME futures execution (an IBKR alternative). Defaults to `demo.ironbeamapi.com`; only `IRONBEAM_LIVE` truthy switches to the live host.
+Per-venue env vars, auth classes, and the non-obvious gotchas (IBKR gmk
+deploy saga, Tradier's shared sandbox/live host, Ironbeam's fail-safe DEMO
+default, Polymarket's US-access block) live in `.claude/rules/exchanges.md`,
+which loads automatically when you touch `src/sibyl/exchanges/**` or
+`src/sibyl/markets/**`. All auth classes use the `from_env()` factory.
 
 ## Domain Plugin Development
 
-Seven domains implemented (NFL, crypto, economics, MLB, NHL, weather, equities). To add another domain (e.g., politics):
-
-1. Create `src/sibyl/domains/politics/`
-2. Implement `PoliticsDomainPlugin(DomainPlugin)` in `plugin.py`
-3. Implement `PoliticsContractParser(ContractParser)` in `parser.py`
-4. Implement `PoliticsPredictionModel(PredictionModel)` in `model.py`
-5. Register in `__init__.py`
-6. Add `elif domain == "politics"` in `cli/factory.py:create_domain_plugin()`
-7. Add tests in `tests/unit/domains/politics/`
-
-Reference implementations: crypto (ML model), economics (rule-based), MLB/NHL (full sports pipeline with DB + features + trainer).
+Seven domains implemented (NFL, crypto, economics, MLB, NHL, weather,
+equities). The step-by-step for adding another — required files, the
+`cli/factory.py` registration that is easy to miss, and which existing domain
+to copy — is the `add-domain-plugin` skill.
 
 ## Kalshi Betting — Correlated-Bet Trap
 
@@ -255,17 +182,22 @@ Pattern: CLAUDE.md/guidance = "I should"; a hook = the harness *guarantees* it. 
 
 ## Dependencies
 
-Core: httpx, websockets, cryptography, typer, rich, tomli, river, structlog, typing-extensions, pydantic, pyarrow, orjson, pyyaml, curl-cffi, urllib3, sdnotify
-ML/Data: xgboost, pandas, numpy, scikit-learn, yfinance
-Deep Learning: torch (ROCm 6.4 on linux via the `pytorch-rocm` index + `pytorch-triton-rocm`; plain torch on darwin). 7 DL modules auto-detect GPU via `_get_device()`. XGBoost GPU does NOT work on AMD/ROCm — silently falls back to CPU.
-Optional extras (pyproject `optional-dependencies`): claude (anthropic), nfl, prefect, orchestration, duckdb, mlb (pybaseball), crypto-ml, deep, fomc-nlp, rl, dashboard (fastapi+uvicorn), visual-audit, openclaw, ibkr (ib_async), public (publicdotcom-py), db, ops, serving, rag, observability (sentry-sdk[fastapi]), prod, dev
-Dev: pytest, ruff, mypy
+The dependency and extras lists live in `pyproject.toml`. The two facts that
+file will NOT tell you:
+
+- **torch** installs from the `pytorch-rocm` index on linux (ROCm 6.4, plus
+  `pytorch-triton-rocm`); plain torch on darwin. 7 DL modules auto-detect via
+  `_get_device()`.
+- **XGBoost GPU does not work on AMD/ROCm** — it silently falls back to CPU, so
+  a "GPU" training run there is really a CPU run.
 
 ## Data Ingestion
 
 ### R Scripts (`src/sibyl/domains/nfl/ingestion/`)
 
-NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injuries,coaching,qbr,bulk}.R`) → games/plays/nextgen/injuries/rosters/snap_counts/etc. Per-script table mapping in `src/sibyl/domains/nfl/ingestion/`. All use delete-season-then-insert (idempotent).
+Script names and their per-script table mappings are in that directory. The
+one non-derivable invariant: **every R ingestion script uses
+delete-season-then-insert**, so loads are idempotent and a re-run is safe.
 
 ### Database Notes
 
@@ -299,14 +231,19 @@ Full detail (strategies, regime adapter, flash-crash detector, edge pipeline, ex
 
 ## Dashboard hardening — operative knobs
 
-Full 2026-05-24 audit-closeout narrative (6 changes + new endpoints/pages + WAD footers) is in `docs/SESSION_LOG.md`. Still-operative knobs:
+Moved to `src/sibyl/monitoring/CLAUDE.md` (loads when working under
+`src/sibyl/monitoring/`): `STALE_GRACE_FACTOR`, `TradeApprovalGate` modes,
+boot-composite endpoints, the `synthesis` page rename, and the rule that a new
+portal route MUST be registered in `docs/api/portal_openapi.yaml`.
 
-- **`STALE_GRACE_FACTOR = 1.5`** (`src/sibyl/monitoring/ops_dashboard.py`) keeps daily-cadence sources `warn` (amber) in the 24h-36h band instead of `stale` (red) at the cadence boundary.
-- **`TradeApprovalGate` modes** (`off`/`observe`/`live`) in `LiveTrader._trade_approval_check`; `sibyl-paper-crypto.service` pinned to `observe` (ADR-005 PROMOTE asymmetry: paper→shadow autonomous, shadow→live gated).
-- New endpoints (all `portal_routes.py`): `/api/portal/{futures,dx-live,festina/ocaml-outputs,rolling-ic,calendar/24h,lessons/embeddings_status,deep-hedger}`. New page `/portal/futures` (nav `g u`).
-- **Boot-composite endpoints** (`portal_routes.py`, mirror `/api/portal/tomorrow`; #1062): `/api/portal/{live,festina,chatops/overview}` fan each page's per-page boot XHR (was 13-14 cold fetches) into ONE in-process response with per-section `try/except → {error}` soft-fail. Client `bootComposite()` + per-section fallback to the individual `loadXxx()` loaders (which are KEPT for the 30s poll + WS). 7 `live` routes factored to behavior-preserving module-level `_read_*` helpers (original route → one-line caller). **A new portal route must be added to `docs/api/portal_openapi.yaml`** or the lint OpenAPI-drift + `check_panes_against_routes.py` gates go red.
-- **`architect`→`synthesis` page rename** (#1062 slug + #1068 file): the page slug, nav (`g x`), and file are all `synthesis` (`pages/synthesis.html`); the dead `/api/architect/*` backend remains unused. Renaming a page slug means updating file-stem tooling too (the hourly `dashboard_visual_audit.py` globs page file stems).
-- **Operator gotcha**: `git pull` on gmk is plain `git pull`; `scripts/sync_user_units.sh` syncs user-scope units; system-scope units need `sudo cp` + `sudo systemctl daemon-reload`. **Persistent daemons (dispatch-listener, dashboard, paper-*) import `sibyl` once at startup — a bare `git pull` leaves them on stale code.** A post-merge hook (`scripts/install_post_merge_hook.sh`, install once on gmk) now auto-restarts stale daemons after a pull via `scripts/restart_stale_daemons.sh` (staggered, soak-safe, defers to `deploy-local.sh` when migrations change).
+**Deploy gotcha (stays here — it is not monitoring-specific):** `git pull` on
+gmk is plain `git pull`; `scripts/sync_user_units.sh` syncs user-scope units;
+system-scope units need `sudo cp` + `sudo systemctl daemon-reload`.
+**Persistent daemons (dispatch-listener, dashboard, paper-*) import `sibyl`
+once at startup — a bare `git pull` leaves them on stale code.** A post-merge
+hook (`scripts/install_post_merge_hook.sh`, install once on gmk) auto-restarts
+stale daemons after a pull via `scripts/restart_stale_daemons.sh` (staggered,
+soak-safe, defers to `deploy-local.sh` when migrations change).
 
 ## Local Development Services
 
