@@ -79,7 +79,7 @@ rl = [
     "stable-baselines3>=2.9.0",
     "gymnasium>=0.29.1",
 ]
-dashboard = ["fastapi>=0.137.2", "uvicorn[standard]>=0.51.0", "prometheus-client>=0.25.0"]
+dashboard = ["fastapi>=0.137.2", "uvicorn[standard]>=0.52.0", "prometheus-client>=0.25.0"]
 visual-audit = ["playwright>=1.60.0"]
 openclaw = [
     # >=1.28.1: clears GHSA-vj7q-gjh5-988w (WebSocket Host/Origin), GHSA-jpw9-pfvf-9f58
