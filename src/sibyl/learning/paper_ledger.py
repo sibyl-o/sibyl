@@ -101,13 +101,51 @@ def idempotency_key(
     return f"{event_type}|{contract_id}|{ts}|{discriminator}"
 
 
+class AmbientDbWriteUnderTest(BaseException):
+    """A test tried to write the ledger without injecting ``db=``.
+
+    Deliberately a ``BaseException``, not an ``Exception``. Every caller of
+    ``append_event`` wraps it in a bare ``except Exception`` ("shadow path must
+    never break trading") — verified at all six call sites — and ``append_event``
+    has one of its own. An ``Exception`` subclass would therefore be swallowed
+    somewhere in that chain and the guard would be *silently inert*: exactly the
+    failure mode it exists to prevent. ``BaseException`` passes through
+    ``except Exception`` untouched and fails the test loudly.
+
+    Why the guard is needed at all: ``append_event`` falls back to the ambient
+    ``get_db()`` when no ``db=`` is passed. Under pytest that resolves to
+    whatever the shell points at — on the production host, the production
+    database. Because the write path is fail-soft, a misdirected write leaves no
+    error; it surfaces weeks later as unexplained drift in a reconciliation gate.
+    That is not hypothetical: a fabricated ``GOOG`` row carrying a test mock's
+    ``close-goog`` order id reached production this way and was mistaken for a
+    real accounting discrepancy.
+    """
+
+
+def _forbid_ambient_db_under_test(db: object | None) -> None:
+    """Refuse an ambient-pool ledger write while pytest is running."""
+    if db is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        raise AmbientDbWriteUnderTest(
+            "append_event() requires an explicit db= under pytest; the ambient "
+            "get_db() fallback resolves to the production database. Pass the "
+            "test pool (integration: the db fixture) or a fake."
+        )
+
+
 def append_event(event: LedgerEvent, *, db: object | None = None) -> bool:
     """Append one event to the log, idempotently. Returns True if a row was
     inserted, False if it already existed or PG is unavailable.
 
     Fail-soft: any DB error logs at debug and returns False — the shadow
     producer must never break the trading path.
+
+    Under pytest, an omitted ``db=`` raises :class:`AmbientDbWriteUnderTest`
+    instead of resolving the ambient pool — see that class for why.
     """
+    # Guard BEFORE the try: the handler below swallows Exception, so a check
+    # placed inside it could never fail a test. See AmbientDbWriteUnderTest.
+    _forbid_ambient_db_under_test(db)
     try:
         if db is None:
             from sibyl.db import get_db

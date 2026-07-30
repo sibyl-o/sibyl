@@ -158,20 +158,32 @@ def _scrub_external_credentials(request, monkeypatch):
 _OPERATIONAL_FLAG_ENV_VARS = frozenset(
     {
         "SIBYL_PAPER_LEDGER_CANONICAL",
+        # SIBYL_PAPER_LEDGER_SHADOW=1 is set in /etc/sibyl/env on the production
+        # host. It is the ONLY gate on the shadow-ledger producers, so inheriting
+        # it lets a test's mock values become real `paper_ledger_events` rows —
+        # which happened: a fabricated GOOG row carrying a test mock's
+        # `close-goog` order id reached production and was later mistaken for an
+        # accounting discrepancy.
+        "SIBYL_PAPER_LEDGER_SHADOW",
     }
 )
 
 
 @pytest.fixture(autouse=True)
 def _neutralize_operational_flags(request, monkeypatch):
-    """Make unit tests hermetic w.r.t. ambient operational feature flags.
+    """Make tests hermetic w.r.t. ambient operational feature flags.
 
     Autouse + setup-time, mirroring ``_scrub_external_credentials``: a test that
     wants a flag ON sets it via its own ``monkeypatch.setenv`` (which runs after
-    this fixture and wins). Skipped for ``@pytest.mark.integration``.
+    this fixture and wins).
+
+    Unlike ``_scrub_external_credentials``, this runs for ``@pytest.mark.integration``
+    too. That exemption is right for credentials — an integration test legitimately
+    needs real ones — but exactly wrong for these flags. Integration tests are the
+    ones that reach a real database, so exempting them meant the only tests that
+    *could* write to production were also the only ones not protected from the
+    flag that authorizes the write.
     """
-    if request.node.get_closest_marker("integration") is not None:
-        return
     for var in _OPERATIONAL_FLAG_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
 
