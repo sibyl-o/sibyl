@@ -14,6 +14,10 @@
 
 - **PR #1555 (draft, 10/10 CI green, MERGEABLE)** — the three panel follow-ups: `run_supersede_sweep` (retires a liveness set that is a strict subset of a **newer** one in the **same family**), `unknown_event_type_counts()` + per-sweep report (the fail-open guardrail's read side), and **migration 059** = `ttl_expired` close_reason. 059 had to wait for #1550's 058 (two migrations rooted at 057 ⇒ alembic multiple heads; verified single head `059←058←057←056` via `ScriptDirectory`). Also carries this session's doc-sync (first-ever CLAUDE.md Module Map row + `docs/KEY_CLASSES.md` section for the 14-module incident subsystem).
 
+## Doc placement (revised 2026-07-30 by a follow-on commit, `fa5c7d50`)
+
+PR #1560 trimmed root `CLAUDE.md` from 58.5k→49.6k chars for token budget and introduced **directory-scoped lazy-loaded CLAUDE.md** files. My original ~2KB incident Module Map row worked against that, so it was moved into **`src/sibyl/monitoring/CLAUDE.md`** (loads only when working in `monitoring/`); root CLAUDE.md is now only **+40 chars** over main. Full class-level detail stays in `docs/KEY_CLASSES.md` § "Incident Management". **Pattern to reuse: a new subsystem gets a directory-scoped CLAUDE.md + a KEY_CLASSES section, NOT a long row in root CLAUDE.md.**
+
 ## Operator actions still open
 
 1. **⚠️ Rotate `SIBYL_INCIDENTS_GH_TOKEN`** — a careless `grep SIBYL_INCIDENTS /etc/sibyl/env` printed the live `github_pat_…` into session output. Grep only the specific non-secret keys (`grep -E "^SIBYL_INCIDENTS_(GITHUB|ENABLED)="`).
