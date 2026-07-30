@@ -29,6 +29,7 @@ import argparse
 import ast
 import json
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +38,41 @@ TESTS = ROOT / "tests"
 SCRIPTS = ROOT / "scripts"
 DEPLOY = ROOT / "deploy"
 BASELINE_PATH = ROOT / "configs" / "wiring_baseline.json"
+
+
+def _tracked_files(subdir: Path, suffix: str | None = ".py") -> list[Path]:
+    """Files git TRACKS under ``subdir`` — not whatever happens to be on disk.
+
+    ``rglob`` made this audit's result depend on workspace cleanliness. The
+    self-hosted CI runners reuse their checkouts, so untracked artifacts from
+    earlier jobs accumulate there and a file that is not part of the repository
+    at all can change — or crash — the audit. The failure then lands on
+    whichever PR happens to run next: on 2026-07-30 a five-file markdown-only
+    redaction (#1570) was redded by a decode error raised while parsing
+    somebody else's leftover, and passed on a clean worktree and on re-run.
+
+    Tracked files are the same set on a laptop, a fresh clone, and a dirty
+    runner, which is the property a repo-wide audit needs to be believable.
+
+    Falls back to ``rglob`` outside a git checkout (a source tarball), where the
+    tree is the only available answer.
+    """
+
+    def _keep(p: Path) -> bool:
+        return p.is_file() and (suffix is None or p.suffix == suffix)
+
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--", str(subdir)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return [p for p in subdir.rglob("*") if _keep(p)]
+    return [p for p in (ROOT / name for name in out.split("\0") if name) if _keep(p)]
+
 
 # A module whose only references are config/schema/__init__ is NOT wired by them.
 _DEFERRED_DIRS = ("/dl_experts/", "/learning/")  # ADR-005 DL deferral zone
@@ -86,7 +122,13 @@ def _public_symbols(p: Path) -> set[str]:
 
 
 def _has_main(p: Path) -> bool:
-    txt = p.read_text()
+    # The only unguarded read left in this module. Its two siblings above already
+    # tolerate an undecodable file; an audit that walks the repo must never take
+    # the whole run down over one byte it cannot read.
+    try:
+        txt = p.read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
     return '__name__ == "__main__"' in txt or "__name__ == '__main__'" in txt
 
 
@@ -96,11 +138,11 @@ def detect() -> list[str]:
     Excludes the systematic non-gaps: CLI (Typer-assembled), systemd/`python -m`
     entrypoints, ADR-005 DL-deferral zone, and `__main__` standalones.
     """
-    src_files = list(SRC.rglob("*.py"))
+    src_files = _tracked_files(SRC)
     runtime_files = [p for p in src_files if not _is_nonruntime(p)]
     if SCRIPTS.exists():
-        runtime_files += list(SCRIPTS.rglob("*.py"))
-    test_files = list(TESTS.rglob("*.py")) if TESTS.exists() else []
+        runtime_files += _tracked_files(SCRIPTS)
+    test_files = _tracked_files(TESTS) if TESTS.exists() else []
 
     runtime_ids: set[str] = set()
     for p in runtime_files:
@@ -111,12 +153,11 @@ def detect() -> list[str]:
 
     deploy_text = ""
     if DEPLOY.exists():
-        for p in DEPLOY.rglob("*"):
-            if p.is_file():
-                try:
-                    deploy_text += p.read_text()
-                except (OSError, UnicodeDecodeError):
-                    pass
+        for p in _tracked_files(DEPLOY, suffix=None):
+            try:
+                deploy_text += p.read_text()
+            except (OSError, UnicodeDecodeError):
+                pass
 
     out: list[str] = []
     for p in src_files:

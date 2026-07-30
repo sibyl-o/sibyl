@@ -54,3 +54,30 @@ def test_detect_returns_known_dark_set() -> None:
     # the module we deliberately left dark today (the strategy, not the snapshot)
     # OR any other — assert the set is non-trivial and paths are repo-relative
     assert all(m.startswith("src/sibyl/") and m.endswith(".py") for m in current)
+
+
+def test_untracked_files_are_invisible_to_the_audit() -> None:
+    """The audit must measure the repository, not the checkout.
+
+    Self-hosted runners reuse their working directories, so untracked leftovers
+    from earlier jobs pile up. When the scan was ``rglob``-based, one of those
+    could change — or crash — the result, and the failure landed on whichever PR
+    ran next: a five-file markdown-only redaction (#1570) was redded by a decode
+    error raised while parsing somebody else's leftover.
+    """
+    intruder = A.SRC / "zz_untracked_probe_do_not_commit.py"
+    assert not intruder.exists(), "stale probe from an earlier run — remove it"
+    intruder.write_text("def leftover():\n    pass\n")
+    try:
+        assert intruder not in A._tracked_files(A.SRC)
+    finally:
+        intruder.unlink()
+
+
+def test_undecodable_file_does_not_kill_the_scan(tmp_path: Path) -> None:
+    """One unreadable byte must not take the whole audit down."""
+    bad = tmp_path / "binary.py"
+    bad.write_bytes(b"\xff\xfe\x00\x01 not utf-8 \xc3\x28")
+    assert A._public_symbols(bad) == {"binary"}
+    assert A._import_ids(bad) == set()
+    assert A._has_main(bad) is False
