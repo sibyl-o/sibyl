@@ -39,6 +39,12 @@ from typing import Any
 
 import typer
 
+from sibyl.monitoring.webhooks import (
+    SEVERITY_CRITICAL,
+    SEVERITY_INFO,
+    SEVERITY_WARNING,
+)
+
 logger = logging.getLogger("sibyl.service_watchdog")
 
 HERE = Path(__file__).resolve().parent
@@ -65,6 +71,62 @@ DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 
 # Severity strings that trigger auto-disable when allowed.
 DISABLE_SEVERITIES = frozenset({"high", "critical"})
+
+# This watchdog runs every 15 min. Auto-disable self-limits the page storm
+# (disabled unit -> stops looping), but an ESSENTIAL unit is exempt from
+# disable (`... and not is_essential`), so a high-severity essential
+# restart-looper would page every 15 min forever — critical bypasses the
+# notifier's dedup (panel review, 2026-07-30). Page on the first detection and
+# on any escalation, then at most once per this window per unit.
+PAGE_COOLDOWN_SECONDS = int(os.environ.get("SIBYL_WATCHDOG_PAGE_COOLDOWN_S", "21600"))  # 6h
+
+
+def _page_state_path(output_dir: Path) -> Path:
+    return output_dir / "watchdog_page_state.json"
+
+
+def _should_page(unit: str, severity: str, output_dir: Path, *, now: datetime) -> bool:
+    """First detection / escalation always pages; repeats respect the cooldown.
+
+    Fail-OPEN on any state error: a cooldown that suppresses because its own
+    bookkeeping broke is worse than a duplicate page.
+    """
+    try:
+        path = _page_state_path(output_dir)
+        raw = json.loads(path.read_text()) if path.exists() else {}
+        prev = raw.get(unit) or {}
+        last_at, last_sev = prev.get("at"), prev.get("severity")
+        if not last_at:
+            return True
+        if severity != last_sev:
+            return True  # escalation (or change) — always worth a page
+        return (now - datetime.fromisoformat(last_at)).total_seconds() >= PAGE_COOLDOWN_SECONDS
+    except Exception:  # noqa: BLE001 — SAFETY: never suppress on a state error
+        return True
+
+
+def _record_page(unit: str, severity: str, output_dir: Path, *, now: datetime) -> None:
+    """Stamp the per-unit page marker. Advisory only; failures are ignored."""
+    try:
+        path = _page_state_path(output_dir)
+        raw = json.loads(path.read_text()) if path.exists() else {}
+        raw[unit] = {"at": now.isoformat(), "severity": severity}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(raw, indent=1))
+        tmp.replace(path)
+    except Exception:  # noqa: BLE001 — SAFETY: advisory bookkeeping only
+        pass
+
+
+# Postmortem severity (low/medium/high/critical) -> webhook routing severity.
+# The postmortem vocabulary is the LLM's; the webhook's is the router's.
+_WATCHDOG_SEVERITY_MAP: dict[str, str] = {
+    "low": SEVERITY_INFO,
+    "medium": SEVERITY_WARNING,
+    "high": SEVERITY_CRITICAL,
+    "critical": SEVERITY_CRITICAL,
+}
 KNOWN_SEVERITIES = frozenset({"low", "medium", "high", "critical"})
 
 
@@ -541,6 +603,7 @@ def alert(
     state: UnitState,
     disabled: bool,
     notifier: Any | None = None,
+    output_dir: Path | None = None,
 ) -> None:
     """Send a webhook alert via ``WebhookNotifier.from_env()``.
 
@@ -572,8 +635,32 @@ def alert(
         "auto_disabled": disabled,
         "parse_ok": pm.parse_ok,
     }
+    # Carry the postmortem's OWN severity into the alert. Posting the
+    # registry default for `system` (info) buried restart-loops — including
+    # auto-DISABLED units — in the digest channel, and a restart-looping unit
+    # is never "failed", so the liveness sweeper doesn't page for it either
+    # (sweep, 2026-07-30). An auto-disable is always at least critical: the
+    # watchdog just stopped a service.
+    severity = _WATCHDOG_SEVERITY_MAP.get(pm.severity, SEVERITY_WARNING)
+    if disabled:
+        severity = SEVERITY_CRITICAL
+    # Only CRITICAL needs the local cooldown — warning/info stay inside the
+    # notifier's own 5-min dedup, which critical deliberately bypasses. An
+    # auto-disable is a one-shot state change and always pages.
+    now = datetime.now(UTC)
+    state_dir = output_dir if output_dir is not None else REPO_ROOT / "data" / "watchdog"
+    if severity == SEVERITY_CRITICAL and not disabled:
+        if not _should_page(pm.unit, severity, state_dir, now=now):
+            logger.info(
+                "watchdog: suppressing repeat critical page for %s (cooldown %ss)",
+                pm.unit,
+                PAGE_COOLDOWN_SECONDS,
+            )
+            return
     try:
-        notifier.notify_sync("system", message, details)
+        notifier.notify_sync("system", message, details, severity=severity)
+        if severity == SEVERITY_CRITICAL:
+            _record_page(pm.unit, severity, state_dir, now=now)
     except Exception as exc:  # noqa: BLE001
         logger.warning("notifier.notify_sync failed: %s", exc)
 
@@ -656,7 +743,13 @@ def run_watchdog(
                 logger.warning("disable %s failed: %s", state.unit, err)
 
         if not dry_run:
-            alert(pm=pm, state=state, disabled=disabled, notifier=notifier)
+            alert(
+                pm=pm,
+                state=state,
+                disabled=disabled,
+                notifier=notifier,
+                output_dir=output_dir,
+            )
 
         actions.append(
             {
