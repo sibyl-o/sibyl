@@ -959,7 +959,6 @@ class TestLedgerDriftGraduation:
     def _fire(monkeypatch, canonical: bool):
         from unittest.mock import MagicMock
 
-        import scripts.paper_ledger_soak as soak
         from sibyl.monitoring import webhooks as wh
 
         if canonical:
