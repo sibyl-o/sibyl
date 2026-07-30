@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -101,13 +102,67 @@ def idempotency_key(
     return f"{event_type}|{contract_id}|{ts}|{discriminator}"
 
 
+class AmbientDbWriteUnderTest(BaseException):
+    """A test tried to write the ledger without injecting ``db=``.
+
+    Deliberately a ``BaseException``, not an ``Exception``. Every caller of
+    ``append_event`` wraps it in a bare ``except Exception`` ("shadow path must
+    never break trading") — verified at all six call sites — and ``append_event``
+    has one of its own. An ``Exception`` subclass would therefore be swallowed
+    somewhere in that chain and the guard would be *silently inert*: exactly the
+    failure mode it exists to prevent. ``BaseException`` passes through
+    ``except Exception`` untouched and fails the test loudly.
+
+    Why the guard is needed at all: ``append_event`` falls back to the ambient
+    ``get_db()`` when no ``db=`` is passed. Under pytest that resolves to
+    whatever the shell points at — on the production host, the production
+    database. Because the write path is fail-soft, a misdirected write leaves no
+    error; it surfaces weeks later as unexplained drift in a reconciliation gate.
+    That is not hypothetical: a fabricated ``GOOG`` row carrying a test mock's
+    ``close-goog`` order id reached production this way and was mistaken for a
+    real accounting discrepancy.
+
+    SCOPE — this blocks the *ambient fallback only*. It is not a database
+    sandbox. ``append_event(event, db=get_db())`` still writes wherever that
+    pool points, raw SQL against ``paper_ledger_events`` is untouched, and other
+    helpers with their own ``get_db()`` fallback are unaffected. Nothing here
+    protects a non-pytest process — a hand-run ``python scripts/…`` on the
+    production host still uses the ambient pool, by design.
+    """
+
+
+def _forbid_ambient_db_under_test(db: object | None) -> None:
+    """Refuse an ambient-pool ledger write while pytest is running in-process.
+
+    Both conditions are load-bearing. ``PYTEST_CURRENT_TEST`` alone would let a
+    stray exported variable arm a ``BaseException`` inside the live trading
+    loop — the one thing the shadow path must never do. A production daemon
+    never imports pytest, so requiring the module too makes an env-var leak
+    inert. It also keeps the guard out of subprocesses, which inherit the
+    variable but not the interpreter state.
+    """
+    if db is None and os.environ.get("PYTEST_CURRENT_TEST") and "pytest" in sys.modules:
+        raise AmbientDbWriteUnderTest(
+            "append_event() requires an explicit db= under pytest; the ambient "
+            "get_db() fallback resolves to the production database. Pass the "
+            "test pool (integration: the db fixture) or a fake."
+        )
+
+
 def append_event(event: LedgerEvent, *, db: object | None = None) -> bool:
     """Append one event to the log, idempotently. Returns True if a row was
     inserted, False if it already existed or PG is unavailable.
 
     Fail-soft: any DB error logs at debug and returns False — the shadow
     producer must never break the trading path.
+
+    Under pytest, an omitted ``db=`` raises :class:`AmbientDbWriteUnderTest`
+    instead of resolving the ambient pool — see that class for why.
     """
+    # Outside the try so the refusal happens before any connection is acquired.
+    # (A BaseException would escape the handler below either way — the placement
+    # is about not entering the transaction path at all, not about the catch.)
+    _forbid_ambient_db_under_test(db)
     try:
         if db is None:
             from sibyl.db import get_db
