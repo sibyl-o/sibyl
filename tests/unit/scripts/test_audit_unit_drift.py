@@ -34,8 +34,10 @@ def test_dropins_returns_basenames(mod, monkeypatch):
     monkeypatch.setattr(
         mod,
         "_query",
-        lambda _cmd: "/etc/systemd/system/x.service.d/alpaca-dx.conf "
-        "/usr/lib/systemd/system/x.service.d/10-base.conf",
+        lambda _cmd: (
+            "/etc/systemd/system/x.service.d/alpaca-dx.conf "
+            "/usr/lib/systemd/system/x.service.d/10-base.conf"
+        ),
     )
     assert mod._dropins("sys", "x.service") == {"alpaca-dx.conf", "10-base.conf"}
 
@@ -95,8 +97,11 @@ SYSTEM_LIVE = {
 def test_dormant_user_copy_holding_config_is_not_safe_to_remove(mod, monkeypatch):
     """The covered-call shape, run through the real categorize()."""
     buckets = _wire(
-        mod, monkeypatch, states=SYSTEM_LIVE,
-        user_dropins={"alpaca-dx.conf"}, sys_dropins=set(),
+        mod,
+        monkeypatch,
+        states=SYSTEM_LIVE,
+        user_dropins={"alpaca-dx.conf"},
+        sys_dropins=set(),
     )
     assert _bucket_of(buckets) == "dropin_on_dormant_scope"
     entry = buckets["dropin_on_dormant_scope"][0]
@@ -105,16 +110,17 @@ def test_dormant_user_copy_holding_config_is_not_safe_to_remove(mod, monkeypatch
 
 def test_dormant_copy_with_no_extra_config_is_still_safe_to_remove(mod, monkeypatch):
     """The new bucket must not swallow the genuinely-dead-weight case."""
-    buckets = _wire(
-        mod, monkeypatch, states=SYSTEM_LIVE, user_dropins=set(), sys_dropins=set()
-    )
+    buckets = _wire(mod, monkeypatch, states=SYSTEM_LIVE, user_dropins=set(), sys_dropins=set())
     assert _bucket_of(buckets) == "safe_remove"
 
 
 def test_dropins_present_in_both_scopes_are_not_a_divergence(mod, monkeypatch):
     buckets = _wire(
-        mod, monkeypatch, states=SYSTEM_LIVE,
-        user_dropins={"a.conf"}, sys_dropins={"a.conf"},
+        mod,
+        monkeypatch,
+        states=SYSTEM_LIVE,
+        user_dropins={"a.conf"},
+        sys_dropins={"a.conf"},
     )
     assert _bucket_of(buckets) == "safe_remove"
 

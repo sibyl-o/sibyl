@@ -65,8 +65,15 @@ def test_wrong_uid_is_still_reported(mod, tmp_path, monkeypatch):
 
     real = pwd.getpwnam(_owner_name())
     impostor = type(real)(
-        (real.pw_name, real.pw_passwd, real.pw_uid + 12345, real.pw_gid,
-         real.pw_gecos, real.pw_dir, real.pw_shell)
+        (
+            real.pw_name,
+            real.pw_passwd,
+            real.pw_uid + 12345,
+            real.pw_gid,
+            real.pw_gecos,
+            real.pw_dir,
+            real.pw_shell,
+        )
     )
     monkeypatch.setattr(mod.pwd, "getpwnam", lambda _name: impostor)
 
