@@ -111,7 +111,10 @@ def run_ttl_close_sweep(
                     )
                 except GitHubError:
                     continue  # leave active → retried next sweep
-            if store.close(inc_id, close_reason="auto_resolved"):
+            # `ttl_expired`, NOT `auto_resolved` (migration 059): giving up waiting
+            # is not an observed recovery, and conflating them masks the very blind
+            # spot this sweep bounds — a still-broken thing whose alert went quiet.
+            if store.close(inc_id, close_reason="ttl_expired"):
                 closed += 1
         except Exception:  # noqa: BLE001 — one bad incident must not abort the sweep
             logger.warning("ttl-close-sweep failed for incident %s", inc_id, exc_info=True)

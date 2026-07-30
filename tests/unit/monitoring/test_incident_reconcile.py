@@ -146,7 +146,9 @@ def test_ttl_close_sweep_closes_stale_incident_gh_before_pg() -> None:
     store.ttl_due_closes.assert_called_once_with(259200)
     call_names = [c[0] for c in manager.mock_calls]
     assert call_names.index("client.close") < call_names.index("store.close")
-    store.close.assert_called_once_with(7, close_reason="auto_resolved")
+    # ttl_expired, NOT auto_resolved: a stale close is not an observed recovery
+    # (migration 059).
+    store.close.assert_called_once_with(7, close_reason="ttl_expired")
     # The gh close comment must mark this as a TTL/stale close, not a recovery.
     comment = client.close.call_args[0][1].lower()
     assert "stale" in comment or "ttl" in comment
@@ -176,7 +178,7 @@ def test_ttl_close_sweep_no_issue_number_still_closes_pg() -> None:
 
     assert closed == 1
     client.close.assert_not_called()
-    store.close.assert_called_once_with(7, close_reason="auto_resolved")
+    store.close.assert_called_once_with(7, close_reason="ttl_expired")
 
 
 # ---------------------------------------------------------------------------

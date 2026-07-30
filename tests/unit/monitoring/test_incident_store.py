@@ -258,6 +258,21 @@ def test_active_incident_returns_id_or_none(fake_db):
         assert IncidentStore().active_incident("kill_switch", "crypto") is None
 
 
+def test_close_accepts_ttl_expired_reason(fake_db):
+    """TTL-expiry gets its OWN close_reason (migration 059).
+
+    Reusing `auto_resolved` made "we observed recovery" and "we stopped hearing
+    anything" indistinguishable in the DB — poisoning MTTR/postmortem queries and
+    masking the TTL sweep's own blind spot.
+    """
+    db, cur = fake_db
+    cur.rowcount = 1
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        assert IncidentStore().close(7, close_reason="ttl_expired") is True
+    _, args = cur.execute.call_args[0]
+    assert args[0] == "ttl_expired"
+
+
 def test_close_rejects_invalid_reason(fake_db):
     db, cur = fake_db
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):

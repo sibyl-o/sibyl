@@ -286,7 +286,7 @@ class IncidentStore:
 
     def close(self, incident_id: int, *, close_reason: str) -> bool:
         """Mark resolved. Guarded so only an active row transitions (idempotent)."""
-        if close_reason not in {"auto_resolved", "operator_resolved", "superseded"}:
+        if close_reason not in {"auto_resolved", "operator_resolved", "superseded", "ttl_expired"}:
             raise ValueError(f"bad close_reason: {close_reason!r}")
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
