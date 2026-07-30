@@ -244,7 +244,12 @@ def test_check_fails_loudly_when_nothing_was_scanned(monkeypatch, capsys):
     "✓ no unacknowledged undocumented modules" and exited 0 having scanned
     NOTHING — observed for real by invoking the script from outside the repo.
     """
-    import audit_docs_coverage as mod
+    # _load_module(), not a bare import: `scripts/` only reaches sys.path via that
+    # helper, so a bare import here silently depends on some OTHER test having run
+    # first. pytest-randomly shuffles order, so scheduling this test first would
+    # ImportError — an order-dependent flake, and a flaky test erodes trust in the
+    # very gate it guards.
+    mod = _load_module()
 
     monkeypatch.setattr(mod, "_scan", lambda: mod.ScanResult(0, 0, []))
     rc = mod.cmd_check()
