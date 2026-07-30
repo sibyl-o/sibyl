@@ -45,7 +45,11 @@ DEFAULT_UNITS = (
     "sibyl-paper-weather",
 )
 
-STATUS_PATH = Path(os.environ.get("SIBYL_PAPER_WATCHDOG_STATUS", "/tmp/sibyl-paper-health.json"))
+# data/ (persistent), NOT /tmp: pending_recovery must survive a reboot — a
+# recovery-send failure followed by a reboot would otherwise orphan the
+# paired incident forever (recovery-paired types are TTL-excluded). Same
+# convention as unit_liveness_sweeper's data/unit_sweeper_state.json.
+STATUS_PATH = Path(os.environ.get("SIBYL_PAPER_WATCHDOG_STATUS", "data/paper_watchdog_status.json"))
 
 
 def _expected_units() -> list[str]:
@@ -61,6 +65,7 @@ def _expected_units() -> list[str]:
 
 
 def _probe(unit: str, *scope_args: str) -> str:
+    """`systemctl [scope_args] is-active <unit>` → state string, never raises."""
     try:
         proc = subprocess.run(
             ["systemctl", *scope_args, "is-active", unit],
@@ -87,9 +92,15 @@ def _unit_state(unit: str) -> str:
     user_state = _probe(unit, "--user")
     if user_state == "active":
         return user_state
-    system_state = _probe(unit)
-    if system_state == "active":
-        return system_state
+    # Fall back to system scope ONLY when the user scope is blind to the unit
+    # ("inactive" is what systemd reports for an UNLOADED unit). A user-scope
+    # "failed"/"activating"/"deactivating" means the unit EXISTS there and is
+    # unhealthy — a same-named system-scope twin (stale enable, failed
+    # cutover) must never mask a real user-scope failure (panel review).
+    if user_state == "inactive":
+        system_state = _probe(unit)
+        if system_state == "active":
+            return system_state
     return user_state
 
 
@@ -147,11 +158,11 @@ def _notify_recovery(recovered: list[str]) -> bool:
 
         notifier = WebhookNotifier.from_env()
         if not getattr(notifier.config, "enabled", False):
-            logger.warning(
-                "recovery for %s NOT delivered — webhook notifier unconfigured",
-                recovered,
-            )
-            return False
+            # Nothing to deliver AND nothing to close: with the notifier
+            # disabled the down-alert never minted an incident either. Report
+            # success so pending_recovery doesn't spin a WARNING every tick.
+            logger.info("recovery for %s skipped — webhook notifier disabled", recovered)
+            return True
         ok = bool(
             notifier.notify_sync(
                 "paper_daemon_recovered",
@@ -216,9 +227,16 @@ def main() -> int:
         "states": states,
         "healthy": not unhealthy,
         "last_alert_at": alerted_at,
-        # Undelivered recovery notifications, retried next healthy tick. A
-        # re-fault clears it: the new down-alert supersedes the stale recovery.
-        "pending_recovery": [] if unhealthy else pending_recovery,
+        # Undelivered recovery notifications, retried next healthy tick.
+        # Carried THROUGH unhealthy ticks: a pending recovery for units {A,B}
+        # stays valid when an unrelated unit faults (different signature row);
+        # for a unit that itself re-faulted the retried recovery is still
+        # honest — it did recover, and the new down-alert opens/bumps its own
+        # incident. (Panel review: clearing here re-created the orphan class
+        # for cross-set faults.)
+        "pending_recovery": sorted(set(prev.get("pending_recovery") or []))
+        if unhealthy
+        else pending_recovery,
     }
     try:
         STATUS_PATH.write_text(json.dumps(status, indent=1))

@@ -164,6 +164,10 @@ class SignalCorrelationMonitor:
                     # recovery/TTL policy can reference (fail-open ingress
                     # flags it every sweep as an un-triaged type).
                     "event_type": "model_degradation",
+                    # Source identity survives the shared slug (the signature
+                    # already keeps these rows distinct via the message
+                    # template; this is for forensics/dashboards).
+                    "degradation_source": "signal_correlation",
                     "pearson_r": report.pearson_r,
                     "brier": report.rolling_brier,
                     "rank_correlation": report.rank_correlation,

@@ -297,3 +297,24 @@ class TestTransitionGatedRecurrence:
             details={},
         )
         assert projector.project.call_args[0][0]["action"] == "open"
+
+
+def test_recovery_pairs_are_full_clear_semantics():
+    """Pin the close-ALL invariant (panel 2026-07-30): the recovery branch
+    schedules a close on EVERY active row of the paired fault, which is only
+    sound when the recovery event means "fault type fully clear in this
+    domain" — i.e. its producer fires solely on a transition to all-healthy.
+    Adding a pair? Confirm the producer's semantics, then extend this set.
+    A partial/per-entity recovery needs a signature-targeted close instead."""
+    from sibyl.monitoring import incident_policy as policy
+
+    FULL_CLEAR_CONFIRMED = {
+        # paper_daemon_watchdog fires paper_daemon_recovered only in its
+        # all-healthy branch (scripts/paper_daemon_watchdog.py::main).
+        "paper_daemon_down",
+    }
+    assert set(policy.RECOVERY_PAIRS) == FULL_CLEAR_CONFIRMED, (
+        "RECOVERY_PAIRS gained an entry whose recovery semantics have not "
+        "been confirmed full-clear — see the invariant comment in "
+        "incident_ingress.py's recovery branch before extending this set"
+    )

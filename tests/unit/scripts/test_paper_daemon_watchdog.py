@@ -212,7 +212,12 @@ class TestRecoveryRetry:
         status = json.loads(_status_path.read_text())
         assert status["pending_recovery"] == []
 
-    def test_refault_supersedes_pending_recovery(self, _status_path, monkeypatch):
+    def test_refault_carries_pending_recovery_through(self, _status_path, monkeypatch):
+        """A pending recovery must survive an unhealthy tick (panel review:
+        clearing on re-fault re-created the orphan class for cross-set faults —
+        an unrelated unit going down must not discard a still-valid recovery;
+        even for the SAME unit the retried recovery is honest — it did recover,
+        and the new fault opens/bumps its own row)."""
         monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb")
         # Healthy tick with a failed recovery -> pending survives...
         _status_path.write_text(
@@ -229,10 +234,26 @@ class TestRecoveryRetry:
         ):
             assert wd.main() == 0
         assert json.loads(_status_path.read_text())["pending_recovery"] == ["sibyl-paper-mlb"]
-        # ...but a re-fault clears it (the fresh down-alert supersedes it).
+        # ...and an unhealthy tick CARRIES it (retried next healthy tick).
         with (
             patch.object(wd.subprocess, "run", return_value=_proc("inactive\n")),
             patch.object(wd, "_notify", return_value=True),
         ):
             assert wd.main() == 0
-        assert json.loads(_status_path.read_text())["pending_recovery"] == []
+        assert json.loads(_status_path.read_text())["pending_recovery"] == ["sibyl-paper-mlb"]
+
+    def test_user_scope_failed_is_never_masked_by_system_active(self, _status_path, monkeypatch):
+        """Gemini panel fix: fall back to system scope ONLY when user scope is
+        blind ("inactive" = unloaded). A user-scope "failed" unit EXISTS and is
+        unhealthy — a same-named system-scope twin must not mask the crash."""
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb")
+
+        def run(cmd, **kwargs):
+            return _proc("failed\n" if "--user" in cmd else "active\n")
+
+        with (
+            patch.object(wd.subprocess, "run", side_effect=run),
+            patch.object(wd, "_notify", return_value=True) as notify,
+        ):
+            assert wd.main() == 0
+            notify.assert_called_once_with({"sibyl-paper-mlb": "failed"})

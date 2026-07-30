@@ -90,6 +90,12 @@ class IncidentIngress:
             # ALL active rows of the fault, not LIMIT-1: pre-canonicalization
             # volatile signatures could fork several open rows for one fault,
             # and closing only the newest orphaned the rest forever (id 3501).
+            # INVARIANT (panel 2026-07-30): a recovery event must mean "this
+            # fault type is FULLY clear in this domain" — its producer fires
+            # only on a transition to all-healthy. A partial/per-entity
+            # recovery must NOT register in RECOVERY_PAIRS (it would close
+            # still-live siblings); it needs a signature-targeted close
+            # instead. Pinned by test_recovery_pairs_are_full_clear_semantics.
             actives = self._store.active_incidents(fault, domain) if fault else []
             for active in actives:
                 if self._store.schedule_close(active):
