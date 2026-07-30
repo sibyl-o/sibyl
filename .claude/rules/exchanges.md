@@ -23,6 +23,39 @@ paths:
 | Bybit | HMAC (`BYBIT_API_KEY`, `BYBIT_API_SECRET`, `BYBIT_TESTNET`) — standalone, NOT a `MarketClient` subclass | `exchanges/bybit/` |
 | Paper | No auth (exchange-agnostic) | `markets/paper_client.py` |
 
+## Per-venue gotchas (moved out of root CLAUDE.md — these are NOT derivable)
+
+- **Kalshi** — `KALSHI_PRIVATE_KEY` accepts a PEM inline OR a file path.
+- **Polymarket** — global CLOB integration is complete, but US access needs the
+  separate regulated platform (polymarket.us). Operator is on the waitlist, so
+  treat this venue as unavailable, not broken.
+- **IBKR** — no auth env vars; the Gateway holds the session after a manual
+  login. Optional knobs: `IBKR_HOST`, `IBKR_PORT` (4001 live / 4002 paper),
+  `IBKR_CLIENT_ID`, `IBKR_PAPER`, `IBKR_MONITOR_CLIENT_ID`,
+  `IBKR_MONITOR_INTERVAL_S`. Needs the `ibkr` extra (`ib_async`).
+  Products: equities (SMART), CME futures (micro BTC/ETH), ForecastEx
+  (BUY-only, 3.83% APY).
+  **gmk production** (full saga: Serena
+  `handoff/_archive/session_handoff_2026-05-09_ibkr-gateway`): bare-metal IB
+  Gateway 10.45 + IBC 3.23.0 under `~/.config/systemd/user/ibgateway.service`,
+  headless via Xvfb :99, `ExecStart` wraps `gatewaystart.sh -inline`,
+  `Linger=yes` for boot start. Probe `sibyl-ibkr-connectivity.service` (60s) →
+  `/tmp/sibyl-ibkr-connectivity.json`, webhook on YELLOW (≥3) / RED (≥10).
+  Smoke: `scripts/test_ibkr_connection.py`.
+  **Gotchas**: paper password ≠ live password; `gatewaystart.sh` not
+  `twsstart.sh`; `-inline` for systemd; do NOT retry paper logins more than
+  3-4× — it locks the live parent account.
+- **Public.com** — Bearer token via the official SDK, auto-refresh with a 5-min
+  buffer. Commission-free equities/options/crypto/ETFs/bonds.
+- **Bybit** — US-geo-blocked. Standalone client, not a `MarketClient`.
+  `BYBIT_TESTNET` defaults to `true`.
+- **Tradier** — sandbox=paper and production=live SHARE ONE HOST per env, with
+  separate tokens; `TRADIER_SANDBOX` defaults to `true`. Legacy
+  `TRADIER_API_KEY` still accepted.
+- **Ironbeam** — stateless HTTPS token, no local gateway daemon (the win over
+  IBKR's always-on socket). Fail-safe: defaults to `demo.ironbeamapi.com`;
+  only a truthy `IRONBEAM_LIVE` switches to the live host.
+
 ## Key Patterns
 - All prices in cents (1-99 = 1-99% implied probability)
 - Auth classes use `from_env()` factory pattern
