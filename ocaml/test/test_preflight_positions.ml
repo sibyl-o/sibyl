@@ -127,6 +127,30 @@ let test_flattenable_none_false () =
   Alcotest.(check bool) "None -> not flattenable (fail-closed)" false
     (flattenable_asset_class None)
 
+(* Adversarial class-string corpus: pins the STRICT-equality, fail-closed
+   behavior of [flattenable_asset_class] against future class-string drift.
+   None of these are normalized to "us_option" (no case-folding, no
+   whitespace trimming, no prefix/suffix matching) — a class-string change on
+   the Alpaca side must strand the position (and now log it, per the
+   flatten_scope event) rather than silently widening the liquidation set.
+   This test documents the strictness; it does not ask for it to be
+   relaxed. *)
+let test_flattenable_adversarial_false () =
+  let adversarial =
+    [ ""
+    ; "US_OPTION"
+    ; " us_option"
+    ; "us_option "
+    ; "us_options"
+    ; "option"
+    ; "us_equity_option"
+    ]
+  in
+  List.iter adversarial ~f:(fun ac ->
+    Alcotest.(check bool)
+      (sprintf "%S -> not flattenable" ac)
+      false (flattenable_asset_class (Some ac)))
+
 (* The invariant: flattenable => managed. The flatten can never touch
    anything the startup guard considers not-ours. *)
 let test_flattenable_implies_managed () =
@@ -172,6 +196,8 @@ let () =
             test_flattenable_crypto_false
         ; Alcotest.test_case "flattenable_none_false" `Quick
             test_flattenable_none_false
+        ; Alcotest.test_case "flattenable_adversarial_false" `Quick
+            test_flattenable_adversarial_false
         ; Alcotest.test_case "flattenable_implies_managed" `Quick
             test_flattenable_implies_managed
         ] )

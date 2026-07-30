@@ -1501,11 +1501,22 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       broker-native asset_class, and only the ones
       {!Preflight.flattenable_asset_class} allows (currently: "us_option"
       only) are closed. Venues with a dedicated account (Deribit/Kalshi/Paper)
-      pass [None] (the default) and flatten everything, unchanged. *)
+      pass [None] (the default) and flatten everything, unchanged.
+
+      [?logger], when supplied, records a single "flatten_scope" event on the
+      scoped path with the kept/skipped counts and the distinct skipped
+      asset-class labels — the filter itself is otherwise silent, so a
+      stranded own-position or an Alpaca class-string change would leave no
+      trace. *)
+  (* WARNING: omitting [?fetch_with_class] means flatten EVERY position on the
+     account. That is correct only for dedicated-account venues
+     (Deribit/Kalshi/Paper). Any Alpaca call site MUST pass it — the account is
+     shared, and a blind flatten is exactly issue #1545. *)
   let flatten_positions
     ?(fetch_with_class :
         (unit -> ((position * string option) list, string) Result.t Deferred.t)
         option)
+    ?(logger : Dx_log.t option)
     state
     ~kill_switch
     =
@@ -1519,12 +1530,27 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       | Some fetch ->
         (* Shared-account venue (Alpaca): close ONLY our own asset classes. *)
         let%bind r = fetch () in
-        return
-          (match r with
-           | Error _ -> []
-           | Ok pcs ->
-             List.filter_map pcs ~f:(fun (p, ac) ->
-               if Preflight.flattenable_asset_class ac then Some p else None))
+        (match r with
+         | Error _ -> return []
+         | Ok pcs ->
+           let kept_pairs, skipped_pairs =
+             List.partition_tf pcs ~f:(fun (_, ac) ->
+               Preflight.flattenable_asset_class ac)
+           in
+           let kept = List.map kept_pairs ~f:fst in
+           Option.iter logger ~f:(fun l ->
+             let skipped_classes =
+               List.map skipped_pairs ~f:(fun (_, ac) ->
+                 Option.value ac ~default:"(none)")
+               |> List.dedup_and_sort ~compare:String.compare
+               |> String.concat ~sep:","
+             in
+             Dx_log.log_event l ~level:Info ~event:"flatten_scope"
+               ~fields:[ "kept", `Int (List.length kept)
+                       ; "skipped", `Int (List.length skipped_pairs)
+                       ; "skipped_classes", `String skipped_classes
+                       ]);
+           return kept)
     in
     match to_flatten with
     | [] -> return ()
@@ -1598,6 +1624,11 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     return (!cancelled, List.rev !cancel_errors)
 
   (** Full graceful shutdown: cancel orders, flatten, checkpoint, halt IPC, log. *)
+  (* WARNING: [~fetch_with_class] here is what scopes Step 2's flatten to our
+     own asset classes. Omitting it flattens EVERY position on the account —
+     correct only for dedicated-account venues (Deribit/Kalshi/Paper). Any
+     Alpaca call site MUST pass it — the account is shared, and a blind
+     flatten is exactly issue #1545. *)
   let graceful_shutdown
     state
     ~(kill_switch : Sibyl_risk.Kill_switch.t)
@@ -1623,7 +1654,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       | None -> return 0
     in
     (* Step 2: Flatten positions *)
-    let%bind () = flatten_positions state ~kill_switch ?fetch_with_class in
+    let%bind () = flatten_positions state ~kill_switch ?fetch_with_class ?logger in
     (* Step 3: Save final checkpoint *)
     let%bind positions_at_shutdown, final_equity =
       let%bind pos_res = E.get_positions state.conn in

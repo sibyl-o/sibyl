@@ -342,6 +342,32 @@ let test_flatten_unscoped_flattens_everything () =
       (List.for_all positions ~f:(fun p -> p.quantity = 0));
     return ())
 
+(* Test 15: graceful_shutdown forwards ~fetch_with_class through to
+   flatten_positions. A spy closure sets a bool ref and returns a small Ok
+   list; asserting it was invoked guards against a future refactor silently
+   dropping the pass-through inside graceful_shutdown (the existing
+   graceful_shutdown tests only exercise arity, never that the argument
+   actually reaches flatten_positions). *)
+let test_shutdown_forwards_fetch_with_class () =
+  run_async (fun () ->
+    setup ();
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    let state = PaperTrader.create_state conn in
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let ckpt_path = test_path () ^ "_ckpt.json" in
+    let spy_called = ref false in
+    let fetch_with_class () =
+      spy_called := true;
+      return (Ok [ (option_pos, Some "us_option") ])
+    in
+    let%bind () = PaperTrader.graceful_shutdown state
+      ~kill_switch ~order_tracker:None ~bridge:None
+      ~checkpoint_path:ckpt_path ~logger:None ~reason:"spy" ~fetch_with_class ()
+    in
+    Alcotest.(check bool) "fetch_with_class spy invoked" true !spy_called;
+    return ())
+
 (* ══════════════════════════════════════════════════════════
    Group 4: log_shutdown + log_event (4 tests)
    ══════════════════════════════════════════════════════════ *)
@@ -442,6 +468,8 @@ let () =
             test_flatten_scoped_skips_non_option
         ; Alcotest.test_case "unscoped_flattens_everything" `Quick
             test_flatten_unscoped_flattens_everything
+        ; Alcotest.test_case "shutdown_forwards_fetch_with_class" `Quick
+            test_shutdown_forwards_fetch_with_class
         ] )
     ; ( "log"
       , [ Alcotest.test_case "shutdown_format" `Quick test_log_shutdown_format
