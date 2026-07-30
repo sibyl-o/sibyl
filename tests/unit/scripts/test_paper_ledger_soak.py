@@ -945,3 +945,50 @@ def test_soak_seeded_tracker_all_adjustment_log_keeps_full_fold(tmp_path: Path):
     assert "fold_cash_cents" in crypto
     assert crypto["ok"] is False
     assert crypto["cash_delta_cents"] == 777
+
+
+class TestLedgerDriftGraduation:
+    """Operator directive 2026-07-30: "make ledger drift critical once the
+    fold is trusted." While the fold is a SHADOW (ADR-013 phase 2) a mismatch
+    means the fold isn't trusted yet -> warning. Once
+    SIBYL_PAPER_LEDGER_CANONICAL=1 the fold IS the money source-of-truth, so a
+    mismatch is a books-disagree fault and pages critical. The graduation is
+    now tied to the cutover flag instead of living in a comment."""
+
+    @staticmethod
+    def _fire(monkeypatch, canonical: bool):
+        from unittest.mock import MagicMock
+
+        import scripts.paper_ledger_soak as soak
+        from sibyl.monitoring import webhooks as wh
+
+        if canonical:
+            monkeypatch.setenv("SIBYL_PAPER_LEDGER_CANONICAL", "1")
+        else:
+            monkeypatch.delenv("SIBYL_PAPER_LEDGER_CANONICAL", raising=False)
+        notifier = MagicMock()
+        monkeypatch.setattr(wh.WebhookNotifier, "from_env", classmethod(lambda cls: notifier))
+        soak._fire_webhook(
+            [{"domain": "equities", "cash_delta_cents": 0, "realized_delta_cents": 500}]
+        )
+        return notifier.notify_sync.call_args
+
+    def test_shadow_phase_stays_warning(self, monkeypatch):
+        args, kwargs = self._fire(monkeypatch, canonical=False)
+        assert kwargs["severity"] == "warning"
+        assert "shadow" in args[1]
+        assert args[2]["canonical"] is False
+
+    def test_canonical_phase_pages_critical(self, monkeypatch):
+        args, kwargs = self._fire(monkeypatch, canonical=True)
+        assert kwargs["severity"] == "critical"
+        assert "CANONICAL" in args[1]
+        assert args[2]["canonical"] is True
+
+    def test_registry_default_for_ledger_drift_is_critical(self):
+        """The graduated severity is not an invention — it is the event
+        type's registered default, which the shadow phase deliberately
+        overrides downward."""
+        from sibyl.monitoring.webhooks import EVENT_LEDGER_DRIFT, severity_for
+
+        assert severity_for(EVENT_LEDGER_DRIFT) == "critical"

@@ -267,3 +267,57 @@ class TestNotifyRouting:
 
         assert len(captured) == 1
         assert captured[0]["json"]["channel"] == "C_PAGES"
+
+
+class TestDarkAlertPathsClosed:
+    """Deferred-graduations sweep (2026-07-30): four alert paths were
+    silently un-pageable. These pin the fixes so they can't regress."""
+
+    def test_festina_event_types_are_registered(self):
+        """UNREGISTERED = undeliverable: notify() rejects unknown types and
+        returns False, so `sibyl festina dormancy-check` alerted into the void
+        — the exact 3-week silent-dormancy class the check exists to catch."""
+        from sibyl.monitoring.webhooks import (
+            ALL_EVENT_TYPES,
+            EVENT_FESTINA_DORMANT,
+            EVENT_FESTINA_EXECUTION_GAP,
+        )
+
+        assert EVENT_FESTINA_DORMANT in ALL_EVENT_TYPES
+        assert EVENT_FESTINA_EXECUTION_GAP in ALL_EVENT_TYPES
+
+    def test_festina_dormant_defaults_to_critical(self):
+        """A dormant Festina book = the production strategy placing NOTHING,
+        the same class as paper_daemon_down (critical). The narrower
+        execution-gap stays warning."""
+        from sibyl.monitoring.webhooks import (
+            EVENT_FESTINA_DORMANT,
+            EVENT_FESTINA_EXECUTION_GAP,
+        )
+
+        assert severity_for(EVENT_FESTINA_DORMANT) == SEVERITY_CRITICAL
+        assert severity_for(EVENT_FESTINA_EXECUTION_GAP) == SEVERITY_WARNING
+
+    def test_every_emitted_event_type_is_registered(self):
+        """Generalized guard: any notify_sync/notify call site passing a bare
+        string literal must use a registered type. Catches the NEXT festina
+        (an emitter shipped without its registry entry) at test time instead
+        of in production silence."""
+        import re
+        from pathlib import Path
+
+        from sibyl.monitoring.webhooks import ALL_EVENT_TYPES
+
+        root = Path(__file__).resolve().parents[3]
+        pat = re.compile(r"""notify_sync\(\s*["']([a-z_]+)["']""")
+        offenders: list[str] = []
+        for sub in ("src/sibyl", "scripts"):
+            for f in (root / sub).rglob("*.py"):
+                for m in pat.finditer(f.read_text(encoding="utf-8", errors="ignore")):
+                    if m.group(1) not in ALL_EVENT_TYPES:
+                        offenders.append(f"{f.relative_to(root)}: {m.group(1)}")
+        assert not offenders, (
+            "notify_sync called with unregistered event type(s) — notify() "
+            "returns False and the alert is SILENTLY undeliverable. Register "
+            f"them in ALL_EVENT_TYPES + DEFAULT_SEVERITY: {offenders}"
+        )

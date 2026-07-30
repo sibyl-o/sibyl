@@ -1746,7 +1746,11 @@ def _post_dx_paper_alert(health, snap, *, stale: bool, age_min: float) -> None:
                 "consecutive_idle": health.consecutive_idle,
                 "stale": stale,
             },
-            severity="warning",
+            # A dead/degenerate dx engine is the same class as
+            # paper_daemon_down (registered critical): the strategy is silently
+            # not running, and dx-paper feeds the sleeve-NAV decision data.
+            # Was warning with no stated rationale (sweep, 2026-07-30).
+            severity="critical",
         )
     except Exception as exc:  # noqa: BLE001 — never let the alert path wedge the monitor
         console.print(f"dx-paper-health: webhook notify failed ({exc})", markup=False)

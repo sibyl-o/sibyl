@@ -288,9 +288,22 @@ class _FakeNotifier:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.severities: list[str | None] = []
 
-    def notify_sync(self, event_type: str, message: str, details: dict[str, Any]) -> bool:
+    def notify_sync(
+        self,
+        event_type: str,
+        message: str,
+        details: dict[str, Any],
+        severity: str | None = None,
+    ) -> bool:
+        # `severity` mirrors the real WebhookNotifier signature — the watchdog
+        # now routes its postmortem severity through it. A fake that lags the
+        # real signature turns a TypeError into a swallowed "alert failed"
+        # (the real notify is wrapped in except Exception), i.e. a green test
+        # over a dead alert path.
         self.calls.append((event_type, message, details))
+        self.severities.append(severity)
         return True
 
 
@@ -591,3 +604,51 @@ class TestPostmortemPromptFormats:
         assert "sibyl-test.service" in result
         assert "ActiveState: failed" in result
         assert "Recent journal (last 200 lines)" in result
+
+
+class TestAlertSeverityCarriesPostmortem:
+    """Sweep 2026-07-30: `alert()` computed an LLM-postmortem severity, then
+    posted `system` at the registry default (info) — burying restart-loops,
+    including AUTO-DISABLED units, in the digest channel. A restart-looping
+    unit is never `failed`, so the liveness sweeper doesn't page for it
+    either: this was the only chance to page and it whispered."""
+
+    @staticmethod
+    def _alert(pm_severity: str, disabled: bool):
+        from unittest.mock import MagicMock
+
+        notifier = MagicMock()
+        pm = mod.Postmortem(
+            unit="sibyl-foo.service",
+            timestamp="2026-07-30T20:00:00+00:00",
+            root_cause="rc",
+            severity=pm_severity,
+            proposed_fix="fix",
+            should_auto_disable=False,
+            raw_response="raw",
+            parse_ok=True,
+        )
+        state = mod.UnitState(
+            unit="sibyl-foo.service",
+            active_state="activating",
+            sub_state="auto-restart",
+            n_restarts=9,
+            result="",
+            exec_main_status="0",
+        )
+        mod.alert(pm=pm, state=state, disabled=disabled, notifier=notifier)
+        return notifier.notify_sync.call_args
+
+    def test_high_severity_postmortem_pages_critical(self):
+        _args, kwargs = self._alert("high", disabled=False)
+        assert kwargs["severity"] == "critical"
+
+    def test_medium_maps_to_warning_and_low_to_info(self):
+        assert self._alert("medium", disabled=False)[1]["severity"] == "warning"
+        assert self._alert("low", disabled=False)[1]["severity"] == "info"
+
+    def test_auto_disable_always_pages_critical(self):
+        """The watchdog just STOPPED a service — that pages regardless of what
+        the postmortem thought of the underlying fault."""
+        _args, kwargs = self._alert("low", disabled=True)
+        assert kwargs["severity"] == "critical"

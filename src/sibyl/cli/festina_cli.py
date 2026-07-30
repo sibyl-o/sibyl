@@ -1070,7 +1070,9 @@ def dormancy_check(
                     {"run_id": r.run_id, "n_candidates": r.n_candidates} for r in verdict.runs
                 ],
             },
-            severity="warning",
+            # No severity= override: the registry's DEFAULT_SEVERITY decides
+            # (dormant=critical, execution_gap=warning). Hardcoding warning
+            # here would page-suppress a fully dormant production book.
         )
     except Exception as exc:  # noqa: BLE001 — never let the alert path wedge the monitor
         console.print(f"[yellow]dormancy-check: webhook notify failed ({exc})[/]")

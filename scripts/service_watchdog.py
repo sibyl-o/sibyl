@@ -39,6 +39,12 @@ from typing import Any
 
 import typer
 
+from sibyl.monitoring.webhooks import (
+    SEVERITY_CRITICAL,
+    SEVERITY_INFO,
+    SEVERITY_WARNING,
+)
+
 logger = logging.getLogger("sibyl.service_watchdog")
 
 HERE = Path(__file__).resolve().parent
@@ -65,6 +71,15 @@ DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 
 # Severity strings that trigger auto-disable when allowed.
 DISABLE_SEVERITIES = frozenset({"high", "critical"})
+
+# Postmortem severity (low/medium/high/critical) -> webhook routing severity.
+# The postmortem vocabulary is the LLM's; the webhook's is the router's.
+_WATCHDOG_SEVERITY_MAP: dict[str, str] = {
+    "low": SEVERITY_INFO,
+    "medium": SEVERITY_WARNING,
+    "high": SEVERITY_CRITICAL,
+    "critical": SEVERITY_CRITICAL,
+}
 KNOWN_SEVERITIES = frozenset({"low", "medium", "high", "critical"})
 
 
@@ -572,8 +587,17 @@ def alert(
         "auto_disabled": disabled,
         "parse_ok": pm.parse_ok,
     }
+    # Carry the postmortem's OWN severity into the alert. Posting the
+    # registry default for `system` (info) buried restart-loops — including
+    # auto-DISABLED units — in the digest channel, and a restart-looping unit
+    # is never "failed", so the liveness sweeper doesn't page for it either
+    # (sweep, 2026-07-30). An auto-disable is always at least critical: the
+    # watchdog just stopped a service.
+    severity = _WATCHDOG_SEVERITY_MAP.get(pm.severity, SEVERITY_WARNING)
+    if disabled:
+        severity = SEVERITY_CRITICAL
     try:
-        notifier.notify_sync("system", message, details)
+        notifier.notify_sync("system", message, details, severity=severity)
     except Exception as exc:  # noqa: BLE001
         logger.warning("notifier.notify_sync failed: %s", exc)
 
