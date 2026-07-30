@@ -1,6 +1,6 @@
 # Session handoff — 2026-07-12 (crypto-flywheel pulse-freeze fix #1303 + worktree/branch cleanup)
 
-Small, focused session — a direct follow-up to the 07-11 dashboard-perf arc. One PR merged + deployed, plus repo hygiene. All paper, no live-capital change. Full 07-11 detail (Pulse redesign Waves 2+3, the `/api/portal/live` SingleFlightTTL perf fix #1294/#1296, the crypto kill-switch fill-mirror #1267) is archived at `mem:handoff/session_handoff_2026-07-11_pulse-perf-killswitch`.
+Small, focused session — a direct follow-up to the 07-11 dashboard-perf arc. One PR merged + deployed, plus repo hygiene. All paper, no live-capital change. Full 07-11 detail (Pulse redesign Waves 2+3, the `/api/portal/live` SingleFlightTTL perf fix #1294/#1296, the crypto kill-switch fill-mirror #1267) is archived at `mem:handoff/_archive/session_handoff_2026-07-11_pulse-perf-killswitch`.
 
 ## 1. crypto-flywheel pulse-freeze — #1303 (MERGED, deployed, live-verified)
 After 07-11's #1294 fix, the pulse (home) + tomorrow pages were STILL "VERY slow". Root cause was a SEPARATE blocker the first fix didn't cover: `/api/portal/crypto-flywheel` ran `compute_flywheel_status` (tournament scorer + two JSONL-ledger walks = ~26–30s of BLOCKING CPU) **inline on the single-threaded event loop** on every pulse load/poll → froze the WHOLE dashboard; every other pulse widget queued behind it (kill-recommendations, a 2.2KB read, measured 16–19s of pure queue time), and tomorrow was collateral (its own endpoints all <0.15s).
@@ -21,4 +21,4 @@ After 07-11's #1294 fix, the pulse (home) + tomorrow pages were STILL "VERY slow
 ## Standing constraints (unchanged)
 Paper-only; promotion operator-gated. Integer cents. Measurement fail-soft / gates fail-closed / never fabricate. Primary checkout git-READ-ONLY (worktrees; `git -C <literal-path>`; `SIBYL_ALLOW_MAIN_GIT=1` only for deliberate main maintenance — branch-deletion cleanup was allowed by the guard). Panel ALL legs (`providers=""`) before ANY merge; adjudicate vs source (panel = prior, code = proof). `just safe-merge` (integration = advisory; mark draft PRs `gh pr ready` first). Single-line commits, no attribution. `just pre-push` before push. gmk deploy = FF pull + `systemctl --user restart sibyl-dashboard` (post-merge hook auto-restarts stale daemons).
 
-Prior flywheel arc (UNCHANGED by this session): `mem:handoff/session_handoff_2026-07-09_wave3-flywheel-cycle` — Aug-19 decision protocol locked (#1240), first flywheel cycle recorded 07-09, ECE re-check ~Jul 20, NFL v5 prep.
+Prior flywheel arc (UNCHANGED by this session): `mem:handoff/_archive/session_handoff_2026-07-09_wave3-flywheel-cycle` — Aug-19 decision protocol locked (#1240), first flywheel cycle recorded 07-09, ECE re-check ~Jul 20, NFL v5 prep.

@@ -358,7 +358,16 @@ class IncidentStore:
             )
 
     def increment_reopen_count(self, incident_id: int) -> None:
-        """Bump reopen_count — telemetry for the D4 auto-reopen path (spec Decision D)."""
+        """Bump reopen_count — telemetry for the D4 auto-reopen path (spec Decision D).
+
+        Deliberately carries NO `state IN {_ACTIVE_STATES}` guard, unlike
+        `schedule_close`/`close`/`mark_operator_resolved` above. Do NOT "fix" this by
+        copying the sibling guard: a reopen counter's legitimate pre-state is a
+        *closed* incident — `incident_projector_github.py::ensure_issue`'s D4
+        recurrence branch calls this exactly when `most_recent_closed()` found a
+        closed row to reopen. An active-state guard here would silently no-op every
+        legitimate increment. Tracked in issue #1566.
+        """
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
                 "UPDATE incidents SET reopen_count = reopen_count + 1 WHERE id = %s",
