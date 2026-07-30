@@ -57,6 +57,13 @@ EVENT_LEDGER_DRIFT = "ledger_drift"
 EVENT_STAN_CONVERGENCE_FAILURE = "stan_convergence_failure"
 EVENT_DISPATCH_DRAFT_STALE = "dispatch_draft_stale"
 EVENT_MEMORY_PRESSURE = "memory_pressure"
+# Festina operating-mode health (ADR-002). BOTH were emitted by
+# `sibyl festina dormancy-check` for months WITHOUT being registered here —
+# notify() rejects unregistered types and returns False, so the alerts were
+# silently undeliverable: exactly the 3-week silent-dormancy class the check
+# exists to catch (deferred-graduations sweep, 2026-07-30).
+EVENT_FESTINA_DORMANT = "festina_dormant"
+EVENT_FESTINA_EXECUTION_GAP = "festina_execution_gap"
 
 ALL_EVENT_TYPES = frozenset(
     {
@@ -75,6 +82,8 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_STAN_CONVERGENCE_FAILURE,
         EVENT_DISPATCH_DRAFT_STALE,
         EVENT_MEMORY_PRESSURE,
+        EVENT_FESTINA_DORMANT,
+        EVENT_FESTINA_EXECUTION_GAP,
     }
 )
 
@@ -105,6 +114,11 @@ DEFAULT_SEVERITY: dict[str, str] = {
     EVENT_STAN_CONVERGENCE_FAILURE: SEVERITY_WARNING,
     EVENT_DISPATCH_DRAFT_STALE: SEVERITY_WARNING,
     EVENT_MEMORY_PRESSURE: SEVERITY_WARNING,
+    # A dormant Festina book is the production strategy placing NOTHING — the
+    # same "it's quietly not working" class as paper_daemon_down, hence
+    # critical. An execution gap is a narrower downstream failure: warning.
+    EVENT_FESTINA_DORMANT: SEVERITY_CRITICAL,
+    EVENT_FESTINA_EXECUTION_GAP: SEVERITY_WARNING,
 }
 
 
