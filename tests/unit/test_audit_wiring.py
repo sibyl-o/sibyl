@@ -79,9 +79,16 @@ def test_untracked_files_are_invisible_to_the_audit() -> None:
     assert not intruder.exists(), "stale probe from an earlier run — remove it"
     intruder.write_text("def leftover():\n    pass\n")
     try:
+        # Bust the cache. Without this the second call returns the snapshot taken
+        # BEFORE the intruder existed, so the assertion passes no matter what the
+        # implementation does — it would still pass with the untracked-inclusive
+        # rglob fallback. That made this the third consecutive version of this
+        # test to be incapable of failing the property in its own name.
+        A._TRACKED_CACHE = None
         assert intruder not in A._tracked_files(A.SRC)
     finally:
         intruder.unlink()
+        A._TRACKED_CACHE = None  # do not leak a stale snapshot into later tests
 
 
 def test_undecodable_file_does_not_kill_the_scan(tmp_path: Path) -> None:
