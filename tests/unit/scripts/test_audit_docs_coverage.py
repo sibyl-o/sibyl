@@ -179,3 +179,21 @@ def test_symbol_lint_flags_missing_symbol_but_not_present_one(tmp_path, monkeypa
     out = capsys.readouterr().out
     assert rc == 0, "--symbols must always exit 0, even with findings"
     assert "FakeFunc" in out
+
+
+def test_check_fails_loudly_when_nothing_was_scanned(monkeypatch, capsys):
+    """A gate that cannot fail is worse than no gate.
+
+    ROOT is derived from __file__, so a relocated/vendored copy makes every
+    scan loop iterate zero times. Before this guard, `--check` printed
+    "✓ no unacknowledged undocumented modules" and exited 0 having scanned
+    NOTHING — observed for real by invoking the script from outside the repo.
+    """
+    import audit_docs_coverage as mod
+
+    monkeypatch.setattr(mod, "_scan", lambda: mod.ScanResult(0, 0, []))
+    rc = mod.cmd_check()
+    out = capsys.readouterr().out
+    assert rc == 1, "scanning nothing must FAIL, not silently pass"
+    assert "nothing to check" in out
+    assert "ERROR, not a pass" in out

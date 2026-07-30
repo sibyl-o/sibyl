@@ -143,7 +143,23 @@ def load_baseline() -> dict[str, dict]:
 
 
 def cmd_check() -> int:
-    current = set(detect())
+    # Fail LOUD when there was nothing to scan. ROOT is derived from __file__,
+    # so a relocated/vendored copy — or any layout change — makes every loop
+    # below iterate zero times, and the gate would print its reassuring ✓ while
+    # protecting nothing. A check that cannot fail is worse than no check: it
+    # turns an unprotected repo into one that only LOOKS protected. Observed
+    # for real during review by invoking the script from outside the repo:
+    # "0 subsystem dir(s) ... 0 unmentioned", then exit 0.
+    scan = _scan()
+    if not scan.n_subsystems or not scan.n_modules:
+        print(
+            f"✗ docs-coverage audit: scanned {scan.n_subsystems} subsystem(s) / "
+            f"{scan.n_modules} module(s) — nothing to check.\n\n"
+            f"  This is an ERROR, not a pass: ROOT resolved to {ROOT}, which does\n"
+            "  not look like the repo. Run the script from inside its checkout."
+        )
+        return 1
+    current = set(scan.unmentioned)
     baseline = load_baseline()
     new = sorted(current - set(baseline))
     gone = sorted(set(baseline) - current)
