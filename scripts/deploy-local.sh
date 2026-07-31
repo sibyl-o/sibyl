@@ -404,7 +404,15 @@ verify_scope() {
         if [ "$a" = "--" ] && [ "$sep" -eq 0 ]; then sep=1; continue; fi
         if [ "$sep" -eq 0 ]; then intent+=("$a"); else scope+=("$a"); fi
     done
-    local u got expects rc st obs_rc
+    # The separator is not optional. Without it every argument falls into
+    # `intent` and `scope` stays empty, so a `--user` call would silently verify
+    # SYSTEM units — an entire sweep aimed at the wrong scope, reported green.
+    # Both call sites are correct today; this makes the protocol self-checking
+    # rather than trusting the next edit.
+    if [ "$sep" -ne 1 ]; then
+        fail "internal: verify_scope requires '<intent-unit>... -- <scope args>'"
+    fi
+    local u got expects st obs_rc result
     local -a observed=()
     local obs_out
 
@@ -448,15 +456,46 @@ verify_scope() {
         if [ "$found" -eq 0 ]; then
             st="$(systemctl "${scope[@]}" is-active "$u" 2>/dev/null || true)"
             case "$st" in
+                active)
+                    # SNAPSHOT RACE. `observed` was captured before these
+                    # per-unit probes ran, and probing 51 units is not
+                    # instantaneous — so a unit that was `activating` when the
+                    # listing was taken can be `active` by the time we ask about
+                    # it. It is running NOW, so verify it now rather than
+                    # condemning it for a state it has already left. Falls
+                    # through to the sha classification below.
+                    : ;;
                 activating|deactivating|reloading)
                     # Mid-bounce. Settle-retryable, fatal only if it persists.
-                    silent=$((silent + 1)); silent_units+=("$u($st)") ;;
+                    silent=$((silent + 1)); silent_units+=("$u($st)"); continue ;;
                 "")
-                    silent=$((silent + 1)); silent_units+=("$u(state-unknown)") ;;
+                    silent=$((silent + 1)); silent_units+=("$u(state-unknown)"); continue ;;
                 *)
-                    down=$((down + 1)); down_units+=("$u(${st:-gone})") ;;
+                    # A CRASH and a CLEAN FINISH both leave `--state=running`
+                    # and both answer `inactive`. Only the first is a deploy
+                    # failure: a unit that ran to completion did exactly what
+                    # its definition says it should.
+                    #
+                    # Not live on this fleet — measured 2026-07-31, all 39
+                    # non-oneshot units carry Restart=always (38) or
+                    # on-failure (1), so nothing here exits and stays exited.
+                    # Handled anyway because the trap is LATENT: the next
+                    # `Type=simple, Restart=no` worker someone adds would
+                    # false-fail every deploy with no override, and an operator
+                    # who hits an un-overridable false-fail weakens the gate.
+                    # That is how a postcondition dies.
+                    #
+                    # An unreadable Result is NOT success — `[ = "success" ]`
+                    # is false for the empty string, so a failed query lands in
+                    # `down`, which is the fail-closed direction.
+                    result="$(systemctl "${scope[@]}" show "$u" -p Result --value 2>/dev/null || true)"
+                    if [ "$result" = "success" ]; then
+                        finished=$((finished + 1)); finished_units+=("$u")
+                    else
+                        down=$((down + 1)); down_units+=("$u($st/${result:-result-unknown})")
+                    fi
+                    continue ;;
             esac
-            continue
         fi
         # `|| true` belts the lib's braces: this assignment inherits the
         # substitution's status, and a non-zero here would `set -e` the deploy
@@ -474,11 +513,15 @@ verify_scope() {
         case "$expects" in
             0)  # Wired to report and reported NOTHING — a FAILURE, not a shrug.
                 silent=$((silent + 1)); silent_units+=("$u") ;;
-            2)  # Could not ASK. Never a pass: an unanswerable question is not a
-                # negative answer, and collapsing the two is how the original
-                # incident happened.
-                silent=$((silent + 1)); silent_units+=("$u(query-failed)") ;;
-            *)  unstamped=$((unstamped + 1)) ;;
+            1)  # Genuinely not wired — the known coverage gap.
+                unstamped=$((unstamped + 1)) ;;
+            # Everything else, INCLUDING the documented 2 (could not ask), is
+            # unverified. The default arm used to be `*) unstamped`, i.e. an
+            # unrecognized status fell into the PASSING bucket — unreachable
+            # under the helper's 0/1/2 contract, but a default that fails OPEN
+            # is the same disease this file has been chasing for five rounds,
+            # waiting for someone to add a third status.
+            *)  silent=$((silent + 1)); silent_units+=("$u(query-failed:$expects)") ;;
         esac
     done
 }
@@ -495,14 +538,14 @@ verify_scope() {
 # trains the operator to re-run until green, which is how gates get bypassed.
 settle_deadline=$(( SECONDS + ${SIBYL_DEPLOY_SETTLE_SECONDS:-75} ))
 while :; do
-    current=0; stale=0; unstamped=0; silent=0; down=0; seen=0
-    stale_units=(); silent_units=(); down_units=()
+    current=0; stale=0; unstamped=0; silent=0; down=0; finished=0; seen=0
+    stale_units=(); silent_units=(); down_units=(); finished_units=()
     verify_scope ${user_units[@]+"${user_units[@]}"} -- --user
     verify_scope ${sys_units[@]+"${sys_units[@]}"} --
     if { [ "$silent" -eq 0 ] && [ "$down" -eq 0 ]; } || [ "$SECONDS" -ge "$settle_deadline" ]; then
         break
     fi
-    log "  settling: $((silent + down)) unit(s) not yet reporting a build — re-checking in 5s"
+    log "  settling: $((silent + down)) unit(s) not yet resolved (silent=$silent down=$down) — re-checking in 5s"
     sleep 5
 done
 
@@ -514,7 +557,10 @@ if [ "$seen" -eq 0 ]; then
     fail "unit discovery returned NOTHING — refusing to certify a fleet it never saw."
 fi
 
-log "Build verification: current=$current stale=$stale silent=$silent down=$down unstamped=$unstamped"
+log "Build verification: current=$current stale=$stale silent=$silent down=$down finished=$finished unstamped=$unstamped"
+if [ "$finished" -gt 0 ]; then
+    log "  FINISHED (ran to completion during the deploy, Result=success): ${finished_units[*]}"
+fi
 if [ "$stale" -gt 0 ]; then
     log "  STALE (still on an older build): ${stale_units[*]}"
 fi
@@ -551,6 +597,22 @@ fi
 # one unit proved it is running THIS build. "I found no problems" and "I proved
 # nothing" have to be spelled differently, which is the same principle the
 # silent bucket already applies per-unit, applied to the verdict as a whole.
+#
+# WHAT THIS BOUND DOES AND DOES NOT COVER — stated plainly, because a gate that
+# implies more coverage than it has is the failure mode this file exists to
+# fight. `current >= 1` is ONLY an anti-vacuous latch. It is not weak in the way
+# it first looks — "one lucky unit certifies fifty" is wrong, because any unit
+# that is WIRED and not current is already fatal above (old sha -> stale,
+# reports nothing -> silent, restarted and gone -> down). So a passing
+# `current=1` can only coexist with units that are unwired BY DESIGN, which is
+# the logged coverage gap.
+#
+# The residual it genuinely misses: a PARTIAL unwiring. If ten units were wired
+# and a refactor drops the EnvironmentFile= line from nine, this reads
+# current=1, unstamped=+9 and passes. Closing that needs an expected-wired set
+# derived from the repo (the unit files declaring build.env) rather than from
+# the loaded definitions, which is a different source of truth than anything
+# here consults. Recorded rather than silently implied.
 #
 # The bypass is deliberate and named rather than implicit: a box with genuinely
 # no stamped units (a fresh clone, a dev machine) needs a way through, but it

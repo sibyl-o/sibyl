@@ -281,20 +281,25 @@ LIST_COUNT_FILE="${LIST_COUNT_FILE:-/dev/null}"
 LIST_EMPTY_FROM="${LIST_EMPTY_FROM:-0}"
 LIST_FAIL_FROM="${LIST_FAIL_FROM:-0}"
 LIST_DROP_NFL_FROM="${LIST_DROP_NFL_FROM:-0}"
-IS_ACTIVE_ANSWER="${IS_ACTIVE_ANSWER:-active}"
+# `-` not `:-`: an explicitly EMPTY answer is a distinct case the script must
+# handle (a query that failed), and `:-` would silently replace it with the
+# default — the stub would then test the opposite of what the test says.
+IS_ACTIVE_ANSWER="${IS_ACTIVE_ANSWER-active}"
+RESULT_ANSWER="${RESULT_ANSWER-success}"
 prop=""; want_units=0; user_scope=0; unit=""; isactive=0
 for a in "$@"; do
   case "$a" in
     --user) user_scope=1 ;;
     list-units) want_units=1 ;;
     is-active) isactive=1 ;;
-    Type|MainPID|EnvironmentFiles) prop="$a" ;;
+    Type|MainPID|EnvironmentFiles|Result) prop="$a" ;;
     daemon-reload) echo "RELOADED" >> "$STUB_LOG"; exit 0 ;;
     restart) echo "RESTARTED" >> "$STUB_LOG"; exit 0 ;;
     *.service) unit="$a" ;;
   esac
 done
 if [ "$isactive" = "1" ]; then echo "$IS_ACTIVE_ANSWER"; exit 0; fi
+if [ "$prop" = "Result" ]; then echo "$RESULT_ANSWER"; exit 0; fi
 if [ "$want_units" = "1" ]; then
   n=1
   if [ "$LIST_COUNT_FILE" != "/dev/null" ]; then
@@ -416,15 +421,106 @@ class TestVerifierIsTotalOverIntentNotJustObservation:
                 "LIST_COUNT_FILE": str(root / "listcount"),
                 "LIST_DROP_NFL_FROM": "3",
                 "IS_ACTIVE_ANSWER": "failed",
+                # A CRASH, not a clean finish — otherwise the unit is correctly
+                # classified `finished` and the deploy correctly passes.
+                "RESULT_ANSWER": "exit-code",
             },
         )
         assert "Deploy complete." not in r.stdout
         assert "DOWN (restarted by this deploy, not running afterwards)" in r.stdout
-        assert "sibyl-paper-nfl.service(failed)" in r.stdout
+        assert "sibyl-paper-nfl.service(failed/exit-code)" in r.stdout
         # Proves the DOWN bucket is what failed it, not the vacuity floor.
         assert "current=1" in r.stdout
         assert "DEPLOY UNVERIFIED" not in (r.stdout + r.stderr)
         assert r.returncode != 0
+
+    def test_a_unit_that_ran_to_completion_is_not_a_failure(self, root, stub_bin):
+        """Round-5 panel, unanimous HIGH — and it needed a measurement to size.
+
+        A crash and a clean finish both leave `--state=running` and both answer
+        `inactive`. Only the first is a deploy failure. Measured on gmk
+        2026-07-31: all 39 non-oneshot units carry Restart=always (38) or
+        on-failure (1), so this is NOT live on today's fleet — the panel's
+        "14 non-Restart=always units" was inferred from the prompt, not
+        measured. Handled because the trap is LATENT: the next
+        `Type=simple, Restart=no` worker would false-fail every deploy with no
+        override available, and an un-overridable false-fail is how an operator
+        learns to disable a gate.
+        """
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_MIXED_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "LIST_COUNT_FILE": str(root / "listcount"),
+                "LIST_DROP_NFL_FROM": "3",
+                "IS_ACTIVE_ANSWER": "inactive",
+                "RESULT_ANSWER": "success",
+            },
+        )
+        assert "Deploy complete." in r.stdout
+        assert "FINISHED (ran to completion" in r.stdout
+        assert "DEPLOY INCOMPLETE" not in (r.stdout + r.stderr)
+        # It ran to completion — that is not evidence about the build, so it
+        # must NOT be laundered into the count that satisfies the floor.
+        assert "current=1" in r.stdout and "finished=1" in r.stdout
+
+    def test_an_unreadable_result_is_not_treated_as_a_clean_exit(self, root, stub_bin):
+        """`[ "$result" = "success" ]` is false for the empty string, so a
+        failed Result query lands in `down`. Fail-closed: the one direction
+        that cannot turn a crash into a pass."""
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_MIXED_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "LIST_COUNT_FILE": str(root / "listcount"),
+                "LIST_DROP_NFL_FROM": "3",
+                "IS_ACTIVE_ANSWER": "inactive",
+                "RESULT_ANSWER": "",  # query failed
+            },
+        )
+        assert "Deploy complete." not in r.stdout
+        assert "result-unknown" in r.stdout
+        assert r.returncode != 0
+
+    def test_a_unit_that_came_up_mid_sweep_is_verified_not_condemned(self, root, stub_bin):
+        """Round-5 panel (Kimi F-2), a real race in this round's own code.
+
+        `observed` is a snapshot taken before the per-unit probes run, and
+        probing 51 units is not instantaneous. A unit that was `activating` at
+        listing time can be `active` by the time it is probed. Before the
+        `active)` arm existed it fell to `*)` and was condemned as DOWN for a
+        state it had already left.
+        """
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_MIXED_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+        # nfl leaves the listing but reports `active` when probed, and its pid
+        # (4243) has no environ -> it is verified, and lands in `unstamped`
+        # (it carries no EnvironmentFile), NOT in `down`.
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "LIST_COUNT_FILE": str(root / "listcount"),
+                "LIST_DROP_NFL_FROM": "3",
+                "IS_ACTIVE_ANSWER": "active",
+            },
+        )
+        assert "Deploy complete." in r.stdout
+        assert "down=0" in r.stdout
+        assert "DOWN" not in r.stdout
+        assert "unstamped=1" in r.stdout
 
     def test_verify_time_discovery_failure_aborts(self, root, stub_bin):
         """Round 3 captured the lister's status at the DISCOVERY call site and
