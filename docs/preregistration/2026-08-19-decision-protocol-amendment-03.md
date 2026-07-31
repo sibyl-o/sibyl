@@ -43,9 +43,24 @@ protocol as written, in the operator's favour on both branches:
   all-sleeves-falsified conjunction never completed and the verdict was biased
   toward CONTINUATION — "keep going".
 
-Repairing removes both, so amendment 02's standing rule (an ambiguity whose
-readings differ in gate strictness resolves **against** the operator's preferred
-outcome) is not engaged: there is no branch on which the repair helps.
+**Why amendment 02's standing rule is not engaged — stated as an argument, not
+asserted.** That rule governs a choice between **two defensible readings** of
+the protocol's text. There is no second reading here. Nobody contends the
+protocol intends `_load_kill_states` to return `{}` unconditionally; the text
+says the kill path marks sleeves killed, and the implementation could not do it.
+This is a **defect**, not an ambiguity, so the rule has nothing to arbitrate.
+
+That distinction is the load-bearing one, and it is deliberately NOT "the repair
+happens to be unfavourable, therefore the rule is satisfied". Direction is a
+fact about this repair, not a licence: a calculation that is simply wrong is not
+made acceptable by erring in the operator's disfavour, and amendment 02 does not
+license an incorrect computation in either direction. Were the same defect to
+favour the operator, the repair would be equally obligatory and equally
+recordable.
+
+Noting it explicitly because "the rule is not engaged" is itself a judgement,
+and a judgement made by the interested party belongs in the record where it can
+be contested — which is what this section is.
 
 **That does not waive the record.** The obligation is to log a change to frozen
 logic, not merely to resolve ambiguities unfavourably. A protocol whose
