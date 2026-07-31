@@ -164,7 +164,32 @@ def test_run_phase0_stop_without_signal():
     assert "widening the horizon" in rep["summary"]["rationale"]
     for asset in ("BTC", "ETH"):
         r = rep["assets"][asset]
-        assert r["headroom"]["beats_baseline"] is False
+        # `beats_baseline` is a boolean read off a bootstrap CI that legitimately
+        # STRADDLES ZERO here — the conditional model is statistically tied with
+        # the baseline, which is the whole point of the "stop" verdict. Measured:
+        # BTC delta -6.96e-07, CI [-2.10e-06, +6.34e-07]; ETH delta -7.20e-06,
+        # CI [-1.51e-05, +5.43e-07].
+        #
+        # A bare `is False` on a tie throws away every number needed to tell a
+        # real regression from a boundary wobble — this assertion failed once in
+        # CI (2026-07-31, PR #1600) reporting only `assert True is False`, which
+        # cost an investigation that could not reproduce it. Carry the evidence.
+        h = r["headroom"]
+        assert h["beats_baseline"] is False, (
+            f"{asset}: conditional model claimed to beat baseline. This fixture is "
+            f"built to have NO exploitable signal, so either the fixture drifted or "
+            f"the CI genuinely moved. delta={h['delta']:.3e} "
+            f"ci=[{h['delta_ci_lo']:.3e}, {h['delta_ci_hi']:.3e}] "
+            f"rel_improve_lo={h['rel_improve_lo']:.6f} "
+            f"base_crps={h['baseline_tail_crps']:.6f} cond_crps={h['conditional_tail_crps']:.6f}"
+        )
+        # The substantive claim, stated directly and robust to which side of the
+        # boundary a tie lands on: the CI must not exclude zero from below, i.e.
+        # we can never claim a SIGNIFICANT improvement on signal-free data.
+        assert h["delta_ci_lo"] <= 0.0, (
+            f"{asset}: bootstrap CI lower bound is positive ({h['delta_ci_lo']:.3e}) — "
+            f"that asserts a significant improvement on a fixture with no signal"
+        )
         assert r["go_contribution"] is False
         assert r["rationale"]
 
