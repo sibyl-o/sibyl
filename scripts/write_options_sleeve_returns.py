@@ -33,7 +33,7 @@ from sibyl.research.strategy_tournament import (
 )
 from sibyl.research.tournament import default_state_path
 from sibyl.trading.sleeves.kill_criteria import evaluate_kill
-from sibyl.trading.sleeves.manifest import ManifestRow
+from sibyl.trading.sleeves.manifest import ManifestRow, sleeve_stem
 from sibyl.trading.sleeves.options_sleeve import (
     OptionsSleeveLedger,
     SleeveMarkUnavailable,
@@ -75,6 +75,31 @@ PUTWRITE_BENCHMARK_STEMS = ("ocaml_vrp_harvest", "vrp_harvest_paper")
 # Phase-5 W2-C: PBO fold count. 6 contiguous equal blocks over >=30 daily obs
 # (block >= 5 obs); probability_backtest_overfitting needs >= 4 folds.
 PBO_N_BLOCKS = 6
+
+
+def _by_stem(verdicts: list[dict], kill_rows: dict[str, ManifestRow]) -> dict[str, dict]:
+    """Re-key verdicts by the decision look's JOIN KEY. Never silently drops one.
+
+    The look reads ONLY this map, so a verdict missing from it is a kill the
+    decision look can never see — the exact failure this whole change repairs.
+    An earlier revision filtered with `if v.get("strategy") in kill_rows`, which
+    made that omission SILENT.
+
+    The filter was unreachable today (the writer only appends a verdict when
+    `kill_rows.get(strategy)` is non-None), but it guarded the invariant rather
+    than asserting it — and the obvious next change, evaluating kills for python
+    runners too (so `vrp_harvest_paper` stops being unkillable), is exactly what
+    would have started feeding it verdicts to drop. So: raise, loudly. A verdict
+    without a manifest row has no computable stem, and a kill that cannot be
+    keyed must not be quietly discarded.
+    """
+    missing = sorted({v.get("strategy") for v in verdicts if v.get("strategy") not in kill_rows})
+    if missing:
+        raise RuntimeError(
+            f"kill verdicts with no manifest row: {missing} — their stem cannot be computed, "
+            "and dropping them would hide a kill from the decision look"
+        )
+    return {sleeve_stem(kill_rows[v["strategy"]]): v for v in verdicts}
 
 
 def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
@@ -458,11 +483,43 @@ async def run_once(
     if kill_rows:
         try:
             verdicts: list[dict] = []
-            for strategy in sorted(states):
-                row = kill_rows.get(strategy)
-                if row is None:
-                    continue
+            # Iterate the MANIFEST rows, not the sleeves this run happened to
+            # process (2026-07-31). `states` holds only the arms fed by the
+            # options trade log — i.e. the ocaml ones — so a runner-agnostic
+            # Family-A member could never be evaluated, and `vrp_harvest_paper`
+            # was therefore STRUCTURALLY unkillable. Per §5 a non-evaluable,
+            # non-killed sleeve permanently BLOCKS the campaign FALSIFIED
+            # branch, so one arm could hold the whole campaign in CONTINUATION.
+            #
+            # Repairing the kill path for the ocaml arms alone would have left
+            # an intra-family asymmetry that did not previously exist —
+            # uniformly-broken is at least uniform — so the family is evaluated
+            # as a family.
+            for strategy in sorted(kill_rows):
+                row = kill_rows[strategy]
                 rr = rr_by_strategy.get(strategy)
+                if rr is None:
+                    # An arm this run did not score — the python arm, whose
+                    # series is written by scripts/write_python_strat_returns.py
+                    # at 22:30, 15 min AFTER this oneshot. Score it from the
+                    # series already on disk so its pre-registered criterion can
+                    # actually fire.
+                    #
+                    # DOCUMENTED STALENESS: that series is therefore one run old
+                    # here. Immaterial to the criterion — the manifest
+                    # pre-registers "PSR < 0.2 after 60 daily obs", so a single
+                    # day's lag cannot flip a 60-observation window — and a kill
+                    # recommendation is observe-only regardless. Stated rather
+                    # than hidden.
+                    rp = out_dir / f"{sleeve_stem(row)}.jsonl"
+                    if rp.exists():
+                        rr = score_sleeve(
+                            tournament,
+                            strategy=strategy,
+                            returns_path=rp,
+                            as_of=as_of,
+                            n_trials=n_trials,
+                        )
                 verdict = evaluate_kill(
                     row,
                     _read_nav_history(sleeves_dir, strategy),
@@ -495,7 +552,22 @@ async def run_once(
                     {
                         "generated_at": datetime.now(UTC).isoformat(),
                         "as_of": as_of,
+                        # UNCHANGED, deliberately. `GET /api/portal/kill-recommendations`
+                        # returns this payload UNRESHAPED — the on-disk shape IS the API
+                        # shape — and portal/pages/pulse.html's kill board requires
+                        # `Array.isArray(kr.verdicts)` and `v.kill_recommended`. Renaming
+                        # it would fail that card silently to its empty state.
                         "verdicts": verdicts,
+                        # ADDED 2026-07-31: the same verdicts keyed by the look's JOIN KEY.
+                        # `KillVerdict.strategy` is the BARE manifest name, while
+                        # generate_decision_look keys sleeves by STEM — and every active
+                        # options arm is runner="ocaml", so the bare and stem key sets do
+                        # not intersect AT ALL. That was one of four independent mismatches
+                        # making the §4 kill path dead code, and the reason a fix to the
+                        # field name alone would still have matched nothing.
+                        #
+                        # Additive rather than a reshape, so no existing consumer moves.
+                        "strategies": _by_stem(verdicts, kill_rows),
                     },
                     indent=2,
                 )
@@ -584,7 +656,15 @@ def main() -> int:
             f"ocaml_{r.name}" for r in get_active(rows, runner="ocaml", domain="options")
         ] + [r.name for r in get_active(rows, runner="python", domain="options")]
         # W1-F: typed kill rows for the OCaml sleeves this oneshot owns.
-        kill_rows = {r.name: r for r in get_active(rows, runner="ocaml", domain="options")}
+        # ALL active options rows, every runner (2026-07-31). Restricting this to
+        # runner="ocaml" is what made `vrp_harvest_paper` structurally unkillable
+        # while the other ten arms were killable — an asymmetry inside a family
+        # the decision look treats as one. Each row is still evaluated against
+        # ITS OWN pre-registered criteria: the python arm's manifest row declares
+        # only a PSR floor and no max_drawdown_pct, and `evaluate_kill` already
+        # skips a criterion the row does not declare. So this widens WHO is
+        # evaluated, never WHAT they are evaluated against.
+        kill_rows = {r.name: r for r in get_active(rows, domain="options")}
     except Exception:  # noqa: BLE001 — measurement oneshot is fail-soft off the hot path
         logger.warning(
             "strategy manifest unreadable — sleeve family falls back to traded sleeves",

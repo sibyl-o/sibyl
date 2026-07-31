@@ -39,7 +39,12 @@ from sibyl.research.strategy_tournament import (
     probabilistic_sharpe_ratio,
     sharpe_moments,
 )
-from sibyl.trading.sleeves.manifest import ManifestRow, load_manifest
+
+# `sleeve_stem` used to be DEFINED in this file. That is exactly why the writer
+# of kill_recommendations.json could not call it and keyed its verdicts by bare
+# `row.name` instead — one of the four mismatches that made the §4 kill path
+# dead code. It now lives beside ManifestRow so both sides share one join key.
+from sibyl.trading.sleeves.manifest import ManifestRow, load_manifest, sleeve_stem
 
 #: The count named in the frozen protocol, with the date it was true.
 #: A RECORD, not the governing value — amendment 02 §2 binds Gate 2 to the LIVE
@@ -69,10 +74,7 @@ FUTURES_CHALLENGER_FILE = "futures_mop_returns.jsonl"  # in returns_dir.parent (
 FUTURES_BENCHMARK_FILE = "futures_paper_book.jsonl"
 
 
-def sleeve_stem(row: ManifestRow) -> str:
-    """Returns-file stem for a manifest row (OCaml arms carry the ``ocaml_`` prefix
-    their trade-log tag uses; other runners use the bare name)."""
-    return f"ocaml_{row.name}" if row.runner == "ocaml" else row.name
+__all__ = ["sleeve_stem"]  # re-exported; see the import above
 
 
 def _load_returns(path: Path) -> dict[str, float]:
@@ -430,10 +432,35 @@ def _load_kill_states(kill_path: Path) -> dict[str, bool]:
         payload = json.loads(kill_path.read_text())
     except (OSError, ValueError):
         return {}
+    # A PRE-FIX artifact has `verdicts` but no `strategies`, so the loop below
+    # would never run and a REAL kill would read as "no kills" — the exact bug
+    # being repaired, reappearing via a stale file. Verified: an artifact
+    # recording a 193.4%-of-base drawdown returned {}.
+    #
+    # An earlier revision of this fix instead accepted legacy field-name aliases
+    # here, which was useless: a pre-fix artifact has no `strategies` key at all,
+    # so the aliases were unreachable dead code that merely looked defensive.
+    #
+    # Refuse rather than compensate. The artifact is regenerated daily by
+    # sibyl-options-sleeves.timer, so a pre-fix file at look time means the
+    # pipeline is broken — and a broken pipeline must not be silently read as
+    # "nothing to kill". An unanswerable question is not a negative answer.
+    if "strategies" not in payload:
+        raise ValueError(
+            f"{kill_path} predates the kill-path repair (has 'verdicts', no 'strategies'). "
+            "Reading it would report NO KILLS regardless of content. Re-run "
+            "scripts/write_options_sleeve_returns.py to regenerate it."
+        )
+
     states: dict[str, bool] = {}
+    # `kill_recommended` is the ACTUAL KillVerdict field (kill_criteria.py). This
+    # read used to ask for `kill` / `recommend_kill` — names that never existed —
+    # under a top-level key `strategies` the writer never emitted, over a value
+    # shape (dict) the writer never used (it wrote a list). Four independent
+    # mismatches, so `_load_kill_states` returned {} on every run.
     for stem, entry in (payload.get("strategies") or {}).items():
         if isinstance(entry, dict):
-            states[stem] = bool(entry.get("kill") or entry.get("recommend_kill"))
+            states[stem] = bool(entry.get("kill_recommended"))
     return states
 
 
