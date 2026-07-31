@@ -169,8 +169,8 @@ def audit(
             )
             continue
 
-        actual = account_by_env_file.get(winner)
-        if actual is None:
+        resolved = account_by_env_file.get(winner)
+        if resolved is None:
             findings.append(
                 Finding(
                     unit=b.unit,
@@ -186,14 +186,14 @@ def audit(
             )
             continue
 
-        if actual != expected:
+        if resolved != expected:
             findings.append(
                 Finding(
                     unit=b.unit,
                     scope=b.scope,
                     kind=WRONG_ACCOUNT,
                     expected=expected,
-                    actual=actual,
+                    actual=resolved,
                     detail=f"credentials from {winner} resolve to a different broker account",
                 )
             )
