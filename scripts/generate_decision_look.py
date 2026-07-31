@@ -543,10 +543,21 @@ def main() -> int:
         status = "dry_run"
     elif args.n_trials is not None and live_n_trials == n_trials:
         status = "verified_pinned"
-    elif live_n_trials is not None:
-        status = "verified_unpinned"
     else:
-        status = "unverified"
+        # §4a returned early for every non-dry-run path where the registry was
+        # unreadable, so `live_n_trials` is necessarily non-None here, and a
+        # disagreeing pin already exited. The remaining case is exactly
+        # "no pin, registry read fine".
+        #
+        # There USED to be a fourth `else: status = "unverified"` branch. A
+        # truth-table walk proved it unreachable — and a dead branch in an
+        # integrity control is not free: it advertises an operational state the
+        # code cannot actually produce, so a reader trusts a case that was never
+        # handled. The assertion below states the invariant instead, so if a
+        # future edit to §4a makes this reachable it fails loudly rather than
+        # silently labelling an artifact.
+        assert live_n_trials is not None, "unreachable: §4a guarantees a readable registry here"
+        status = "verified_unpinned"
 
     kill_path = args.kill_recommendations or (args.returns_dir.parent / "kill_recommendations.json")
     look = generate_decision_look(

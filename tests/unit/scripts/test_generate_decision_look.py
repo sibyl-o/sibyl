@@ -444,3 +444,21 @@ class TestNTrialsProvenance:
         named change-detector — it does not claim to test behaviour.)"""
         assert gdl.N_TRIALS_AT_PREREGISTRATION_FREEZE == 12
         assert not hasattr(gdl, "FROZEN_LOOK1_N_TRIALS")
+
+    def test_freeze_date_agrees_with_the_amendment_it_cites(self):
+        """FREEZE_DATE is a SECOND copy of a fact the protocol already states.
+
+        Same drift class as the six inline stem computations #1601 consolidates:
+        two sources for one fact, no guard, and nothing fails when they diverge.
+        The code cites amendment 02, whose header carries `(frozen YYYY-MM-DD)`,
+        so the cheapest honest guard is to assert the two agree rather than to
+        trust that they do.
+        """
+        from pathlib import Path as _P
+
+        doc = _P(gdl.__file__).resolve().parents[1] / gdl.AMENDMENT_02
+        assert doc.exists(), f"the cited amendment is missing: {doc}"
+        assert f"(frozen {gdl.FREEZE_DATE})" in doc.read_text(), (
+            f"FREEZE_DATE={gdl.FREEZE_DATE} does not match the freeze date stated in "
+            f"{gdl.AMENDMENT_02} — one of the two has drifted"
+        )

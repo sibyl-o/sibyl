@@ -168,10 +168,18 @@ and `live_non_quarantined: null` is ambiguous (unreadable? not applicable? old
 schema?). So the artifact carries a required, never-null `status`, and:
 
 > **Gate 2 may only be evaluated from an artifact whose `status` is
-> `verified_pinned`. An artifact with any other status — `verified_unpinned`,
-> `unverified`, `dry_run` — is a diagnostic, never a look of record. The
-> existence of an artifact for a date is NOT itself evidence that a look of
-> record was run for that date.**
+> `verified_pinned`. An artifact with any other status — `verified_unpinned` or
+> `dry_run` — is a diagnostic, never a look of record. The existence of an
+> artifact for a date is NOT itself evidence that a look of record was run for
+> that date.**
+
+Three statuses, not four. A draft of this clause also listed `unverified`, but
+§4a returns before any non-dry-run run with an unreadable registry can reach the
+artifact, so no code path can produce it — a truth-table walk confirmed it
+unreachable. Enumerating a state the system cannot enter is not harmless
+forward-compatibility: it advertises a case as handled, so a reader trusts a
+branch that was never exercised. The code now asserts the invariant instead, and
+this clause lists only what can actually be written.
 
 That last sentence matters because a hard-fail leaves any earlier same-date
 artifact in place: "an artifact exists" must never be mistaken for "the look
