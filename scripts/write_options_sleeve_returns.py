@@ -77,6 +77,31 @@ PUTWRITE_BENCHMARK_STEMS = ("ocaml_vrp_harvest", "vrp_harvest_paper")
 PBO_N_BLOCKS = 6
 
 
+def _by_stem(verdicts: list[dict], kill_rows: dict[str, ManifestRow]) -> dict[str, dict]:
+    """Re-key verdicts by the decision look's JOIN KEY. Never silently drops one.
+
+    The look reads ONLY this map, so a verdict missing from it is a kill the
+    decision look can never see — the exact failure this whole change repairs.
+    An earlier revision filtered with `if v.get("strategy") in kill_rows`, which
+    made that omission SILENT.
+
+    The filter was unreachable today (the writer only appends a verdict when
+    `kill_rows.get(strategy)` is non-None), but it guarded the invariant rather
+    than asserting it — and the obvious next change, evaluating kills for python
+    runners too (so `vrp_harvest_paper` stops being unkillable), is exactly what
+    would have started feeding it verdicts to drop. So: raise, loudly. A verdict
+    without a manifest row has no computable stem, and a kill that cannot be
+    keyed must not be quietly discarded.
+    """
+    missing = sorted({v.get("strategy") for v in verdicts if v.get("strategy") not in kill_rows})
+    if missing:
+        raise RuntimeError(
+            f"kill verdicts with no manifest row: {missing} — their stem cannot be computed, "
+            "and dropping them would hide a kill from the decision look"
+        )
+    return {sleeve_stem(kill_rows[v["strategy"]]): v for v in verdicts}
+
+
 def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
     """Equal-weight mean of per-date returns across the family, SHARED dates only.
 
@@ -510,11 +535,7 @@ async def run_once(
                         # field name alone would still have matched nothing.
                         #
                         # Additive rather than a reshape, so no existing consumer moves.
-                        "strategies": {
-                            sleeve_stem(kill_rows[v["strategy"]]): v
-                            for v in verdicts
-                            if v.get("strategy") in kill_rows
-                        },
+                        "strategies": _by_stem(verdicts, kill_rows),
                     },
                     indent=2,
                 )

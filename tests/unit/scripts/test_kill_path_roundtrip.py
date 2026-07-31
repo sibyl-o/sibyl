@@ -165,6 +165,39 @@ class TestKillPathRoundTrip:
             v for v in payload["verdicts"] if v["strategy"] == row.name
         )
 
+    def test_stale_pre_fix_artifact_is_REFUSED_not_read_as_no_kills(self, tmp_path):
+        """The bug reappearing through a stale file.
+
+        A pre-fix artifact has `verdicts` but no `strategies`, so the loop never
+        runs and a REAL kill reads as {} — exactly the failure being repaired.
+        Verified before the fix: an artifact recording a 193.4%-of-base drawdown
+        returned {}.
+
+        An earlier revision of THIS fix "handled" that with legacy field-name
+        aliases, which were unreachable dead code (the loop iterates
+        `strategies`, which such a file lacks) and merely looked defensive.
+
+        Refuse rather than compensate: the artifact is regenerated daily, so a
+        pre-fix file at look time means the pipeline is broken, and a broken
+        pipeline must not read as "nothing to kill".
+        """
+        import pytest
+
+        stale = tmp_path / "kill_recommendations.json"
+        stale.write_text(
+            json.dumps(
+                {
+                    "generated_at": "x",
+                    "as_of": "y",
+                    "verdicts": [
+                        {"strategy": "csp", "kill_recommended": True, "reasons": ["drawdown"]}
+                    ],
+                }
+            )
+        )
+        with pytest.raises(ValueError, match="predates the kill-path repair"):
+            gdl._load_kill_states(stale)
+
     def test_no_kill_reads_as_no_kill(self, tmp_path):
         """The honest negative: a legitimate no-kill state must still read as
         no-kill. The bug's whole camouflage was being indistinguishable from

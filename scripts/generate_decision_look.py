@@ -39,6 +39,7 @@ from sibyl.research.strategy_tournament import (
     probabilistic_sharpe_ratio,
     sharpe_moments,
 )
+
 # `sleeve_stem` used to be DEFINED in this file. That is exactly why the writer
 # of kill_recommendations.json could not call it and keyed its verdicts by bare
 # `row.name` instead — one of the four mismatches that made the §4 kill path
@@ -420,26 +421,35 @@ def _load_kill_states(kill_path: Path) -> dict[str, bool]:
         payload = json.loads(kill_path.read_text())
     except (OSError, ValueError):
         return {}
+    # A PRE-FIX artifact has `verdicts` but no `strategies`, so the loop below
+    # would never run and a REAL kill would read as "no kills" — the exact bug
+    # being repaired, reappearing via a stale file. Verified: an artifact
+    # recording a 193.4%-of-base drawdown returned {}.
+    #
+    # An earlier revision of this fix instead accepted legacy field-name aliases
+    # here, which was useless: a pre-fix artifact has no `strategies` key at all,
+    # so the aliases were unreachable dead code that merely looked defensive.
+    #
+    # Refuse rather than compensate. The artifact is regenerated daily by
+    # sibyl-options-sleeves.timer, so a pre-fix file at look time means the
+    # pipeline is broken — and a broken pipeline must not be silently read as
+    # "nothing to kill". An unanswerable question is not a negative answer.
+    if "strategies" not in payload:
+        raise ValueError(
+            f"{kill_path} predates the kill-path repair (has 'verdicts', no 'strategies'). "
+            "Reading it would report NO KILLS regardless of content. Re-run "
+            "scripts/write_options_sleeve_returns.py to regenerate it."
+        )
+
     states: dict[str, bool] = {}
     # `kill_recommended` is the ACTUAL KillVerdict field (kill_criteria.py). This
     # read used to ask for `kill` / `recommend_kill` — names that never existed —
     # under a top-level key `strategies` the writer never emitted, over a value
     # shape (dict) the writer never used (it wrote a list). Four independent
-    # mismatches, so `_load_kill_states` returned {} on every run and the §4 kill
-    # path could not fire. The `except` below made it indistinguishable from a
-    # legitimate no-kills state, which is why it survived to be found by reading
-    # the code rather than by anything failing.
-    #
-    # The legacy aliases are accepted too: a kill_recommendations.json written by
-    # the pre-fix code may still be on disk, and silently reading it as "no
-    # kills" is the failure mode being repaired.
+    # mismatches, so `_load_kill_states` returned {} on every run.
     for stem, entry in (payload.get("strategies") or {}).items():
         if isinstance(entry, dict):
-            states[stem] = bool(
-                entry.get("kill_recommended")
-                or entry.get("kill")
-                or entry.get("recommend_kill")
-            )
+            states[stem] = bool(entry.get("kill_recommended"))
     return states
 
 
