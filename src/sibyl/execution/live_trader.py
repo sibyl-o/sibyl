@@ -263,6 +263,11 @@ _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 # so the production and shadow ladders are shaped identically. market_price_cents is
 # informational only (the RPS scoreboard scores predicted_prob, not the price).
 _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS = 50
+#: ``Signal.strategy`` of a synthesized ladder row. ``Signal.price_cents`` is a
+#: non-optional int, so the synthesizer HAS to put a number there and uses the
+#: sentinel above. That number must never reach the ledger's
+#: ``market_price_cents`` — see ``_ledger_market_price_cents``.
+_CRYPTO_FULL_LADDER_STRATEGY = "crypto_full_ladder"
 
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
 # whose game start genuinely can't be determined) so a None result is still cached.
@@ -5439,6 +5444,34 @@ class LiveTrader:
             )
         counter[domain] = counter.get(domain, 0) + 1
 
+    @staticmethod
+    def _ledger_market_price_cents(signal: Signal) -> int | None:
+        """The market's quote for this bracket, or None when there wasn't one.
+
+        A synthesized full-ladder row (ADR-023 P1b) covers a bracket the trader
+        never evaluated, so no quote was ever fetched. ``Signal.price_cents`` is
+        a non-optional int, so the synthesizer must put *something* there and
+        uses ``_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS`` (50) to mean "unknown".
+
+        Writing that 50 into ``alpha_event_ledger.market_price_cents`` conflates
+        two different facts and breaks measurement in both directions:
+
+        * 50 is ALSO a legitimate price. ``_market_rps_for_event`` disqualifies
+          an event when any bracket sits at exactly 50, so a bracket the market
+          genuinely quotes at 50c silently disqualifies its own event. The only
+          symptom of that false positive is silence.
+        * It makes "no quote" indistinguishable from "quoted at even money", so
+          the 97.7%-placeholder figure could not be interpreted at all.
+
+        NULL is the honest encoding. It does not by itself restore market
+        scoring — the event stays market-ineligible because the quote genuinely
+        is unknown — but it stops the false positive permanently and makes the
+        gap measurable, which is the prerequisite for plumbing real quotes in.
+        """
+        if signal.strategy == _CRYPTO_FULL_LADDER_STRATEGY:
+            return None
+        return signal.price_cents
+
     def _record_alpha_prediction(self, signal: Any) -> None:
         """Record an open alpha_event_ledger row for a prediction (ADR-021).
 
@@ -5565,7 +5598,7 @@ class LiveTrader:
             record_only = bool((signal.metadata or {}).get("record_only", False))
             prediction_id = self._alpha_ledger.record_prediction(
                 signal,
-                market_price_cents=signal.price_cents,
+                market_price_cents=self._ledger_market_price_cents(signal),
                 event_ticker=event_ticker,
                 horizon_bucket=horizon_bucket,
                 strike_type=strike_type,
