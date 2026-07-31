@@ -32,12 +32,42 @@
 #     `systemctl --user disable <svc>` and the next sync won't
 #     resurrect.)
 #
-# Exits 0 unconditionally — never block a deploy on per-file errors.
+# Exits 0 unconditionally when run standalone — never block a hand-run on a
+# per-file error.
+#
+# `--strict` INVERTS that, and deploy-local.sh uses it. Standalone this script
+# is advisory: an operator watching the output can see a failed copy and react.
+# Inside a deploy it is a TRANSACTION STEP, and a swallowed copy failure is
+# invisible staleness of the worst kind — `daemon-reload` then re-reads the OLD
+# installed file, systemd's loaded definition never gains the new
+# `EnvironmentFile=`, and every downstream check correctly reports "not wired"
+# while the actual cause was three steps earlier. Same script, two callers with
+# genuinely different safe defaults.
 
 set +e
 
+STRICT=0
+for arg in "$@"; do
+    case "$arg" in
+        --strict) STRICT=1 ;;
+        *) echo "sync_user_units: unknown arg: $arg" >&2; exit 64 ;;
+    esac
+done
+
 SRC_DIR="$(cd "$(dirname "$0")/.." && pwd)/deploy/systemd-user"
 DST_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+
+failures=0
+# Copy, and REMEMBER whether it worked. The bare `cp` this replaces reported
+# success in the log line regardless of what cp actually did.
+install_file() {
+    if cp "$1" "$2"; then
+        return 0
+    fi
+    failures=$((failures + 1))
+    echo "sync_user_units: FAILED to install $(basename "$2")" >&2
+    return 1
+}
 
 if [ ! -d "$SRC_DIR" ]; then
     echo "sync_user_units: no source dir $SRC_DIR — nothing to do" >&2
@@ -56,7 +86,7 @@ for src in "$SRC_DIR"/*.service "$SRC_DIR"/*.timer "$SRC_DIR"/*.slice; do
     dst="$DST_DIR/$name"
 
     if [ ! -e "$dst" ]; then
-        cp "$src" "$dst"
+        install_file "$src" "$dst" || continue
         changed=$((changed + 1))
         echo "sync_user_units: installed $name (NEW)" >&2
         case "$name" in
@@ -74,7 +104,7 @@ for src in "$SRC_DIR"/*.service "$SRC_DIR"/*.timer "$SRC_DIR"/*.slice; do
                 ;;
         esac
     elif ! cmp -s "$src" "$dst"; then
-        cp "$src" "$dst"
+        install_file "$src" "$dst" || continue
         changed=$((changed + 1))
         echo "sync_user_units: updated $name" >&2
     fi
@@ -91,7 +121,7 @@ for dropin_dir in "$SRC_DIR"/*.d; do
         cname=$(basename "$src")
         dst="$DST_DIR/$unit/$cname"
         if [ ! -e "$dst" ] || ! cmp -s "$src" "$dst"; then
-            cp "$src" "$dst"
+            install_file "$src" "$dst" || continue
             changed=$((changed + 1))
             echo "sync_user_units: installed drop-in $unit/$cname" >&2
         fi
@@ -99,8 +129,12 @@ for dropin_dir in "$SRC_DIR"/*.d; do
 done
 
 if [ "$changed" -gt 0 ]; then
-    systemctl --user daemon-reload 2>/dev/null
-    echo "sync_user_units: daemon-reload done ($changed file(s) changed)" >&2
+    if systemctl --user daemon-reload 2>/dev/null; then
+        echo "sync_user_units: daemon-reload done ($changed file(s) changed)" >&2
+    else
+        failures=$((failures + 1))
+        echo "sync_user_units: FAILED daemon-reload after $changed change(s) — systemd is still serving the OLD definitions" >&2
+    fi
 fi
 
 if [ "${#new_timers[@]}" -gt 0 ]; then
@@ -125,4 +159,11 @@ if [ "${#new_services_to_enable[@]}" -gt 0 ]; then
     done
 fi
 
+# Standalone: advisory, exit 0. In a deploy transaction: the caller must be able
+# to tell "installed everything" from "could not". An install step that cannot
+# report failure is not a step, it is a hope.
+if [ "$STRICT" = "1" ] && [ "$failures" -gt 0 ]; then
+    echo "sync_user_units: $failures file(s) did not install (--strict)" >&2
+    exit 1
+fi
 exit 0

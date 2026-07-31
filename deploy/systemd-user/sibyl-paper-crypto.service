@@ -10,6 +10,18 @@ StartLimitBurst=5
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
+# Build provenance, pinned by systemd at exec (2026-07-31). `-` so a box without
+# the file still starts — an absent stamp is honestly "unknown", and refusing to
+# boot the trader over missing provenance would be a worse failure than the one
+# this prevents.
+#
+# Deliberately a unit that is SAFE TO RESTART. The other stamped units are the
+# shared-account options engines, and if the deploy ever has to hold those back
+# (see sibyl_unit_flattens_on_stop) it would converge nothing carrying a stamp
+# and could prove nothing at all. Wiring an ordinary always-restart daemon means
+# the postcondition has evidence that does not depend on the risky units staying
+# protected.
+EnvironmentFile=-/home/sibyl/sibyl/data/deploy/build.env
 # TRADE approval gate: `observe` records every above-threshold paper
 # order as an auto-executed chat_action so the dashboard's Recent table
 # populates with cumulative-notional telemetry without blocking the

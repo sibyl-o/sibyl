@@ -50,6 +50,9 @@ def root(tmp_path: Path) -> Path:
     (tmp_path / ".venv" / "bin").mkdir(parents=True)
     (tmp_path / "uv.lock").write_text("lock-contents-v1\n")
     shutil.copy(REPO / "scripts" / "lib" / "systemd_targets.sh", tmp_path / "scripts" / "lib")
+    # The deploy now INSTALLS unit files before reloading them, so the real
+    # script has to be reachable for that step to be exercised at all.
+    shutil.copy(REPO / "scripts" / "sync_user_units.sh", tmp_path / "scripts")
     return tmp_path
 
 
@@ -98,6 +101,11 @@ def _run(root: Path, stub_bin: Path, *args: str, extra_env: dict | None = None):
     env["SIBYL_TESTING"] = "1"
     # Keep the settle loop from stretching every subprocess test.
     env["SIBYL_DEPLOY_SETTLE_SECONDS"] = "0"
+    # HARD REQUIREMENT, not tidiness. sync_user_units.sh resolves its
+    # destination as ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user, so an
+    # unset value would point the install step at the DEVELOPER'S OWN systemd
+    # configuration and let a unit test overwrite real units. Sandbox it.
+    env["XDG_CONFIG_HOME"] = str(root / "xdg")
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", str(DEPLOY), *args], capture_output=True, text=True, env=env, timeout=120
@@ -487,6 +495,128 @@ class TestSharedAccountEnginesAreNotRestartedByDefault:
         assert "safety-unknown" in r.stdout
         # The verifier must NOT quietly excuse it: unknown is fatal there.
         assert "Deploy complete." not in r.stdout
+
+
+class TestUnitDefinitionsAreInstalledNotJustReloaded:
+    """PR-review P1 #4.
+
+    `daemon-reload` re-reads what is INSTALLED. On the real host the installed
+    units are plain COPIES under ~/.config/systemd/user (verified: regular
+    files, not symlinks into the checkout), so a pull that changes a unit file
+    changes only the checkout and reload re-reads the same old copy. The
+    `EnvironmentFile=` wiring this whole postcondition depends on ships in
+    exactly those files — so without an install step the stamped units read
+    back "not wired" and the failure surfaces three steps from its cause.
+    """
+
+    def _seed_unit(self, root: Path, body: str = "[Service]\nExecStart=/bin/true\n") -> Path:
+        d = root / "deploy" / "systemd-user"
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / "sibyl-fixture.service"
+        p.write_text(body)
+        return p
+
+    def test_a_changed_unit_file_is_installed_before_reload(self, root, stub_bin):
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        self._seed_unit(root)
+
+        _run(root, stub_bin, "--defer-restart", extra_env={"FAKE_ENVFILES": ""})
+        installed = root / "xdg" / "systemd" / "user" / "sibyl-fixture.service"
+        assert installed.exists(), "the deploy reloaded without installing the changed unit"
+
+    def test_install_runs_before_the_reload_not_after(self):
+        """Ordering is the whole point: reloading first would re-read the old
+        copy and the new definition would not take effect until the NEXT
+        deploy — staleness that looks exactly like success."""
+        text = _code_only(DEPLOY)
+        install_at = text.find("sync_user_units.sh")
+        reload_at = text.find("systemctl --user daemon-reload")
+        assert install_at != -1 and reload_at != -1
+        assert install_at < reload_at, "unit install must precede daemon-reload"
+
+    def test_a_failed_install_aborts_the_deploy(self, root, stub_bin):
+        """--strict, because a swallowed copy failure is indistinguishable from
+        a unit that was never meant to be wired. The destination is made
+        unwritable so the copy genuinely fails."""
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        self._seed_unit(root)
+        dst = root / "xdg" / "systemd" / "user"
+        dst.mkdir(parents=True)
+        dst.chmod(0o500)  # readable/traversable, NOT writable
+        try:
+            r = _run(root, stub_bin, "--defer-restart", extra_env={"FAKE_ENVFILES": ""})
+            assert "unit installation FAILED" in (r.stdout + r.stderr)
+            assert r.returncode != 0
+        finally:
+            dst.chmod(0o700)
+
+    def test_the_abort_happens_before_anything_is_restarted(self, root, stub_bin):
+        """A failed install must leave the box untouched — no reload, no
+        restart — so the operator can fix it and re-run from a known state."""
+        log = root / "stub.log"
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        self._seed_unit(root)
+        dst = root / "xdg" / "systemd" / "user"
+        dst.mkdir(parents=True)
+        dst.chmod(0o500)
+        try:
+            _run(root, stub_bin, extra_env={"STUB_LOG": str(log), "FAKE_ENVFILES": ""})
+            recorded = log.read_text() if log.exists() else ""
+            assert "RESTARTED" not in recorded, f"restarted despite a failed install:\n{recorded}"
+        finally:
+            dst.chmod(0o700)
+
+
+class TestStampedEnginesStayProtected:
+    """A repo-level invariant, checked against the unit files themselves.
+
+    The deploy holds back any `paper-alpaca` engine that is not SIGKILL-
+    protected, so an unprotected one silently drops out of convergence and
+    stops being evidence — quietly, and only visible as a smaller `current`.
+    Pin the pairing: if a unit carries the build stamp AND runs the shared-
+    account engine, it must also carry the drop-in that makes restarting it
+    safe.
+    """
+
+    def test_every_stamped_paper_alpaca_unit_has_a_sigkill_dropin(self):
+        unit_dir = REPO / "deploy" / "systemd-user"
+        offenders = []
+        checked = 0
+        for unit in sorted(unit_dir.glob("*.service")):
+            text = unit.read_text()
+            if "build.env" not in text or "paper-alpaca" not in text:
+                continue
+            checked += 1
+            dropin = unit_dir / f"{unit.name}.d" / "95-no-graceful-flatten.conf"
+            if not dropin.exists() or "KillSignal=SIGKILL" not in dropin.read_text():
+                offenders.append(unit.name)
+        # Guard against the invariant silently covering nothing — if the units
+        # are renamed or the markers change, this test must fail loudly rather
+        # than pass over an empty set.
+        assert checked >= 2, f"expected the stamped paper-alpaca engines, found {checked}"
+        assert not offenders, (
+            f"stamped shared-account engines without a SIGKILL drop-in: {offenders}. "
+            f"The deploy will hold them back, so they stop being evidence."
+        )
+
+    def test_at_least_one_stamped_unit_is_not_a_shared_account_engine(self):
+        """Evidence must not depend solely on the risky units staying
+        protected. If every stamped unit were a paper-alpaca engine, then any
+        future need to hold them back would leave the deploy able to prove
+        nothing at all — current=0 on a healthy box."""
+        unit_dir = REPO / "deploy" / "systemd-user"
+        safe = [
+            u.name
+            for u in sorted(unit_dir.glob("*.service"))
+            if "build.env" in (t := u.read_text()) and "paper-alpaca" not in t
+        ]
+        assert safe, (
+            "no stamped unit outside the shared-account engines — the "
+            "postcondition would have no evidence the moment they are held back"
+        )
 
 
 class TestVerdictNeedsEvidenceNotJustAbsenceOfProblems:

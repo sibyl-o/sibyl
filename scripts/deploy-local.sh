@@ -247,6 +247,48 @@ date +%s >> data/deploy/restart-events.log
 # This is also the cleanest place in the script to abort: nothing has been
 # restarted yet and pending-restart.json is untouched. No `2>/dev/null` — if it
 # fails the operator needs to see why.
+# INSTALL the unit definitions before reloading them. `daemon-reload` re-reads
+# what is INSTALLED, and on this host the installed units are plain COPIES under
+# ~/.config/systemd/user — not symlinks into the checkout (verified 2026-07-31:
+# regular files dated Jul 6/Jul 8). So a pull that changes a unit file changes
+# only the checkout, reload re-reads the same old copy, and systemd's loaded
+# definition never gains the new line.
+#
+# That is not hypothetical for this change: the `EnvironmentFile=` wiring the
+# postcondition depends on ships in exactly these files. Without this step the
+# stamped units read back "not wired", nothing can be verified, and the failure
+# surfaces three steps downstream from its cause.
+#
+# --strict, because a swallowed copy failure here is indistinguishable from a
+# unit that was never meant to be wired. FATAL, and BEFORE the reload and any
+# restart, so a failure leaves the box untouched.
+if [ -x "$DEPLOY_ROOT/scripts/sync_user_units.sh" ] || [ -f "$DEPLOY_ROOT/scripts/sync_user_units.sh" ]; then
+    log "Installing changed unit definitions..."
+    bash "$DEPLOY_ROOT/scripts/sync_user_units.sh" --strict \
+        || fail "unit installation FAILED — systemd would keep serving the OLD definitions. Aborting BEFORE any restart."
+fi
+
+# System-scope units are NOT auto-installed: writing /etc/systemd/system needs
+# root, and a deploy that silently sudo-installs system units is a bigger blast
+# radius than this script should own. But drift there must not be SILENT — the
+# whole point of the step above. Report it with the exact command to fix it.
+if [ -d "$DEPLOY_ROOT/deploy/systemd" ]; then
+    sys_drift=()
+    for src in "$DEPLOY_ROOT"/deploy/systemd/*.service "$DEPLOY_ROOT"/deploy/systemd/*.timer; do
+        [ -e "$src" ] || continue
+        installed="/etc/systemd/system/$(basename "$src")"
+        # Only flag units that are actually INSTALLED. A repo file with no
+        # installed counterpart is not drift, it is simply not deployed here.
+        [ -e "$installed" ] || continue
+        cmp -s "$src" "$installed" || sys_drift+=("$(basename "$src")")
+    done
+    if [ "${#sys_drift[@]}" -gt 0 ]; then
+        log "WARNING: ${#sys_drift[@]} SYSTEM-scope unit(s) differ from the checkout: ${sys_drift[*]}"
+        log "  These are NOT installed by this script. To converge them:"
+        log "    sudo cp deploy/systemd/<unit> /etc/systemd/system/ && sudo systemctl daemon-reload"
+    fi
+fi
+
 log "Reloading systemd unit definitions..."
 systemctl --user daemon-reload || fail "user daemon-reload failed — aborting BEFORE any restart"
 # System scope is conditional: a host where this deploy user cannot sudo also
