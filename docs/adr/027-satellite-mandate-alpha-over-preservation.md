@@ -226,3 +226,141 @@ computed against a 50¢ constant. D2, D3, and D5 follow.
   ADR-023 apparatus is actually being applied there, not skipped.
 - Paper-to-live fill divergence exceeds the modeled cost on any promoted
   strategy → revisit the paper-fill caveat before promoting another.
+
+---
+
+## Amendment 1 (2026-07-31) — the measurement precondition
+
+A seven-leg expert panel was asked to attack this ADR rather than validate it.
+Six answered. The convergence was strong enough to change the plan, and the
+central objection is correct: **this ADR optimizes the wrong layer.**
+
+The argument, in its sharpest form: there is no hidden pile of true edges being
+blocked by DSR gates. There is negative live IC in the flagship, placeholder
+prices in crypto, and a weather domain that has never been scored. Widening
+discovery against a broken scoreboard multiplies candidates, not knowledge.
+D1 names an objective — edge versus market-implied price — that cannot be
+computed today for most of the system. It is a mission statement, and the
+instrument it requires should have been the first decision, not an assumption.
+
+A second objection lands just as hard and is self-inflicted: **D2's
+`would_have_halted` stream has no designated consumer.** This ADR diagnoses a
+noise flood and then authors another one.
+
+### D0 (new, and it gates everything else)
+
+No discovery widening until at least one domain carries a paired
+market-vs-model score on settled events. Until D0 holds, D3 and D5 are
+suspended.
+
+The instrument mostly exists. `ShadowForecaster` already scores a challenger on
+production's own tick with perfect same-tick pairing; it has only ever been
+pointed at challenger *models*. Registering the market itself as a permanent
+shadow citizen (`model_id = "market"`) turns every settlement into a paired
+observation and makes D1 computable. Pairing on the same event is also the
+maximum-power statistical design available.
+
+### D2 (revised) — gates stay enforcing; the counterfactual is the deliverable
+
+The original text made paper risk gates advisory. That discards information.
+The 43 capital-preservation halts are data about strategy loss profiles, and
+the question "is the risk model calibrated?" is answerable and worth answering.
+
+Revised: gates keep firing, but a halt spawns a shadow tracker that marks the
+position to settlement as if the halt had not fired. After N halts this yields
+a confusion matrix of halt correctness. If most halts were premature, the
+original D2 is vindicated on evidence and gates can go advisory. If most were
+correct, the risk model is one of the system's more valuable components and
+making it advisory would have destroyed that.
+
+This also removes the un-consumed `would_have_halted` stream: the consumer is
+the confusion matrix.
+
+### D3 (revised) — recall widening is deferred, and bounded by throughput
+
+Suspended until D0. When it resumes, the binding constraint must be respected:
+the scarce resource is not statistical permissiveness but **confirmation
+throughput and operator attention**. Issue #1551 re-fired 86 times unread — the
+system has already measured where the bottleneck is. Discovery volume is
+therefore capped by forward-gate capacity (candidates/month ≤ what can actually
+be confirmed), and candidates are weighted by cost-of-confirmation. A domain
+requiring more than 12 months to reach significance at plausible edge sizes is
+labelled a hobby, not a sleeve.
+
+### D5 (revised) — measure the tail premium before buying tails
+
+Suspended until the favorite–longshot premium is measured on the venue where
+settlement is honest. Bin Kalshi contracts by implied probability, plot settle
+frequency against implied, and compute net EV of cheap tails after fees. Only a
+slice where the market's tails are *under*-priced justifies a long-convexity
+arm there.
+
+The fee schedule inverts the original intuition and this is decision-changing:
+Kalshi's fee is approximately `0.07 × P × (1−P)`, rounded up. On a 50¢ contract
+that is ~2¢, about 4% of premium. On a 5–10¢ contract it is ~1¢ — **10–20% of
+premium.** The schedule taxes cheap tails hardest, which is precisely what a
+long-convexity arm would buy. Convexity on Kalshi needs either a large true
+edge or maker fills, and the paper fill model has no queue, so the maker case
+cannot currently even be represented.
+
+Also recorded, against sunk-cost reasoning: the existing all-short-vol roster
+is the one options edge with genuine literature support (the volatility risk
+premium). It failed operationally, not strategically.
+
+### D8 (new) — subtraction machinery
+
+This ADR only added. There were no decommission criteria anywhere, which is how
+a system reaches seven domains with measured skill in none.
+
+Per domain, compute events/quarter, minimum detectable edge at feasible n, and
+cost of the forward gate. Below threshold, demote to data-collection-only.
+Sleeves that cannot beat their naive baseline under paired scoring are archived.
+Baselines are cheap and have never been established: climatology for weather,
+market-price-as-prediction, uniform-over-bracket.
+
+Subtraction is sequenced after measurement, deliberately. Five of seven domains
+have never been scored, so cutting now would be cutting on vibes — and might
+remove the one domain that works.
+
+**Gate-calibration regression test:** replay v7's discovery-stage metrics
+through the current promotion gate. Its train Rank IC was 0.139 and its live IC
+is negative on 12k+ observations. If the current gate would not have flagged
+that, the gate cannot detect its own most expensive failure mode, and no
+downstream decision in this ADR is trustworthy.
+
+### D9 (new) — fill realism is a gate, not a footnote
+
+Paper books at NBBO mid with no queue position, which systematically overstates
+exactly the aggressive and illiquid strategies discovery will now favor. Every
+discovery metric is reported under three fill scenarios (optimistic / base /
+pessimistic). Re-run historical discovery candidates under pessimistic fills; if
+little EV survives, the simulator was the alpha.
+
+### What survives unchanged
+
+D6 and D7 were endorsed by every leg that addressed them, and D7 remains the
+hard precondition. D4's argument that Sharpe-derived metrics penalize the payoff
+shape a satellite wants stands — but it ranks nothing until D0 makes edge
+computable.
+
+### Sequence
+
+1. D0 — market as permanent shadow forecaster (~1 day)
+2. The ~23,000 crypto ledger rows that already carry real prices — analyzable
+   today, no backfill, and they indicate whether backfilling the other 97.7% is
+   worth doing at all
+3. Naive baseline zoo (~1 day)
+4. Weather CRPS scoreboard — one migration plus a retroactive scoring pass
+5. Fee-aware EV using the real Kalshi fee curve
+6. Then D8 subtraction, on evidence
+7. Then, and only then, D3/D5
+
+### Postscript: the resource-allocation inversion
+
+While gathering evidence for this amendment, the two largest memory consumers on
+the production box were found to be the weather paper traders (~21.8 GB) and the
+crypto tournament runners (~21.7 GB) — the two domains that have produced no
+measurements at all. Consumption was inversely correlated with information
+produced. The proximate cause was a shared `TTLCache` that never reclaimed
+write-only keys, fixed separately, but the allocation pattern is the same one
+this amendment is about.
