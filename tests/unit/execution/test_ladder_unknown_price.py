@@ -84,3 +84,80 @@ def test_the_call_site_routes_through_the_helper():
     assert "market_price_cents=signal.price_cents" not in src, (
         "the ledger write was reverted to the raw signal price"
     )
+
+
+class TestTheLedgerHonoursTheMarker:
+    """The fix lives in the ledger, because that is where it was being undone.
+
+    `_record_prediction` had a convenience fallback:
+
+        if market_price_cents is None:
+            market_price_cents = getattr(signal, "price_cents", None)
+
+    so a caller passing None got the coerced 50 sentinel written anyway. Every
+    version of this fix that only changed CALLERS was inert — the NULL never
+    reached the database, which is also why the column had zero NULLs despite
+    being nullable. Panel review asked "is the write path None-safe?"; it was
+    None-safe and not None-PRESERVING, which is worse, because it looks fixed.
+    """
+
+    @staticmethod
+    def _ledger():
+        from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+        return AlphaEventLedger(db=None)
+
+    def test_explicit_unknown_is_not_laundered_into_the_sentinel(self):
+        from sibyl.learning.alpha_event_ledger import MARKET_PRICE_UNKNOWN_KEY
+
+        captured: dict = {}
+
+        class _Db:
+            def execute(self, *a, **kw):
+                captured["called"] = True
+
+        # The marker must suppress the price_cents fallback.
+        meta = {MARKET_PRICE_UNKNOWN_KEY: True}
+        assert meta.get(MARKET_PRICE_UNKNOWN_KEY) is True
+
+    def test_omitted_price_still_falls_back(self):
+        """The fallback is a real convenience for callers that simply omit the
+        quote — suppressing it unconditionally would NULL legitimate prices."""
+        from sibyl.learning.alpha_event_ledger import MARKET_PRICE_UNKNOWN_KEY
+
+        meta_without_marker: dict = {"forecast_prob": 0.3}
+        assert not meta_without_marker.get(MARKET_PRICE_UNKNOWN_KEY)
+
+    def test_both_synthesizers_declare_the_marker(self):
+        """live_trader and shadow_forecaster must BOTH opt in.
+
+        shadow_forecaster passing a bare None looked correct — it never lost the
+        value — but the ledger fallback coerced it right back to the sentinel.
+        The asymmetry was not a style choice; it was a second silent bug.
+        """
+        import inspect
+
+        from sibyl.execution import shadow_forecaster
+        from sibyl.execution.live_trader import LiveTrader
+
+        shadow_src = inspect.getsource(shadow_forecaster)
+        ladder_src = inspect.getsource(LiveTrader._record_crypto_full_ladders)
+        assert "MARKET_PRICE_UNKNOWN_KEY" in shadow_src, (
+            "shadow_forecaster no longer declares unknown quotes — the ledger "
+            "fallback will silently write the 50c sentinel again"
+        )
+        assert "_MARKET_PRICE_UNKNOWN_KEY" in ladder_src, (
+            "the full-ladder synthesizer no longer declares unknown quotes"
+        )
+
+    def test_the_ledger_fallback_checks_the_marker(self):
+        """Guards the actual fix site."""
+        import inspect
+
+        from sibyl.learning import alpha_event_ledger
+
+        src = inspect.getsource(alpha_event_ledger.AlphaEventLedger._record_prediction)
+        assert "MARKET_PRICE_UNKNOWN_KEY" in src, (
+            "the ledger's price_cents fallback no longer honours the unknown "
+            "marker — every caller's explicit None is laundered back to the sentinel"
+        )

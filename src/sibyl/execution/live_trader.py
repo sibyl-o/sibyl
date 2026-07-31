@@ -260,16 +260,25 @@ _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 # The end-of-cycle single-writer pass has no per-bracket market data in scope (the
 # non-traded far-OTM legs were never fetched as individual contracts), so it books
 # every bracket at this placeholder — mirroring ShadowForecaster._UNKNOWN_PRICE_CENTS
-# so the production and shadow ladders are shaped identically. market_price_cents is
-# informational only (the RPS scoreboard scores predicted_prob, not the price).
+# so the production and shadow ladders are shaped identically.
+#
+# WARNING, and the reason this constant caused an outage: the line that used to
+# sit here read "market_price_cents is informational only (the RPS scoreboard
+# scores predicted_prob, not the price)". That was TRUE when written and was
+# silently invalidated by migration 049, which added the market-relative sidecar
+# (`market_rps`, `rps_skill`). `_market_rps_for_event` now builds the ENTIRE
+# market baseline from that column and disqualifies an event when any bracket
+# sits at exactly this value — so booking the placeholder there stopped
+# market-relative scoring for the whole domain, and the only symptom was silence.
+#
+# This sentinel is therefore for `Signal.price_cents`/`edge_cents` ONLY (both
+# need a non-optional int). It must never reach the ledger: see
+# `LiveTrader._ledger_market_price_cents`, which maps it to NULL.
 _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS = 50
-#: ``Signal.metadata`` flag meaning "no quote existed for this contract".
-#:
-#: A POSITIVE marker, set by whoever synthesizes the signal — deliberately not a
-#: match on ``strategy``, which would silently miss the next synthesizer. There
-#: are already two (``crypto_full_ladder`` and the ADR-023 Phase-1
-#: ``ShadowForecaster``), and a strategy-name check caught only the first.
-_MARKET_PRICE_UNKNOWN_KEY = "market_price_unknown"
+#: Re-exported from the ledger, which owns the concept and enforces it.
+from sibyl.learning.alpha_event_ledger import (  # noqa: E402
+    MARKET_PRICE_UNKNOWN_KEY as _MARKET_PRICE_UNKNOWN_KEY,
+)
 
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
 # whose game start genuinely can't be determined) so a None result is still cached.
