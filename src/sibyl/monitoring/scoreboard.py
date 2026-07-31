@@ -1103,6 +1103,28 @@ _SERIES_INSERT = (
     "computed_at = EXCLUDED.computed_at"
 )
 
+# Cheap partition-completeness pre-filter (2026-07-31 memory incident).
+#
+# ``_SCALAR_LEDGER_SELECT`` reads ~500 events x N brackets and materialises a dict
+# per row. The per-event dedup below only memoises COMPLETE events, so every leg of
+# a still-incomplete partition ran that full read, computed a scoreboard, and threw
+# it away — N-1 wasted 15k-row reads per N-leg bracket event. Millions of short-lived
+# dicts fragmented the glibc heap badly enough that four paper traders reached ~11 GB
+# RSS each (tracemalloc saw 0.70 GB live against 3.51 GB RSS; malloc_trim reclaimed
+# 1.1%, i.e. the pages were not free, just shot through with survivors).
+#
+# This aggregate is indexed and returns ONE row. It is a strict pre-filter: unsettled
+# legs prove the partition is incomplete, which is exactly the case the expensive path
+# would have discovered and discarded. It never changes an outcome, only skips
+# provably-wasted work.
+_EVENT_PARTITION_SETTLED = (
+    "SELECT COUNT(*) AS legs, COUNT(settled_at) AS settled "
+    "FROM alpha_event_ledger "
+    "WHERE event_ticker = %s AND model_id = %s AND model_version = %s AND domain = %s "
+    "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND NOT COALESCE(quarantined, FALSE)"
+)
+
 # Scalar-bracket cohort read. The ledger has no ``scalar_bracket_event_id``
 # column (migration 039), but the crypto record path stamps the partition key
 # into ``event_ticker`` (= ``scalar_bracket_event_id``), so we alias it back here:
@@ -1658,6 +1680,8 @@ class ScoreboardSubscriber:
         self._scored_events = _BoundedSet()
         # Health counters (panel: a biased denominator must be visible).
         self.skipped_no_identity = 0  # settlements with no model_id/version to attribute
+        # Legs skipped by the cheap partition pre-filter (2026-07-31 memory incident).
+        self.skipped_incomplete_partition = 0
         self.skipped_backtest = 0
         self.computed = 0
         self.last_result: ScoreboardResult | None = None
@@ -1975,6 +1999,36 @@ class ScoreboardSubscriber:
 
     # ── Scalar-bracket (crypto) event-level RPS branch (ADR-021 PR-3a) ──────
 
+    def _partition_incomplete(
+        self,
+        db: Any,
+        eid: str,
+        model_id: str,
+        model_version: int,
+        domain: str,
+    ) -> bool:
+        """True only when the event provably still has unsettled legs.
+
+        FAILS OPEN by design: any error, missing row, or zero-leg answer returns
+        False so the caller proceeds down the normal path. A false negative costs
+        one redundant read (the status quo); a false positive would silently drop
+        a measurement, and this subscriber exists to produce measurements.
+        """
+        try:
+            rows = db.fetch_all_dicts(
+                _EVENT_PARTITION_SETTLED, (eid, model_id, model_version, domain)
+            )
+        except Exception:  # noqa: BLE001 - never block scoring on the pre-filter
+            logger.debug("scoreboard pre-filter failed for %s; proceeding", eid, exc_info=True)
+            return False
+        if not rows:
+            return False
+        legs = int(rows[0].get("legs") or 0)
+        settled = int(rows[0].get("settled") or 0)
+        if legs <= 0:
+            return False
+        return settled < legs
+
     def _on_settlement_scalar(
         self,
         event: SettlementEvent,
@@ -2012,6 +2066,10 @@ class ScoreboardSubscriber:
             return
         if eid in self._scored_events:
             logger.debug("scoreboard scalar: event %s already scored — skip recompute", eid)
+            return
+        if self._partition_incomplete(db, eid, model_id, model_version, domain):
+            logger.debug("scoreboard scalar: event %s partition incomplete — skip read", eid)
+            self.skipped_incomplete_partition += 1
             return
 
         rows = db.fetch_all_dicts(
@@ -2185,6 +2243,10 @@ class ScoreboardSubscriber:
             return
         if eid in self._scored_events:
             logger.debug("scoreboard crps: event %s already scored — skip recompute", eid)
+            return
+        if self._partition_incomplete(db, eid, model_id, model_version, domain):
+            logger.debug("scoreboard crps: event %s partition incomplete — skip read", eid)
+            self.skipped_incomplete_partition += 1
             return
 
         rows = db.fetch_all_dicts(

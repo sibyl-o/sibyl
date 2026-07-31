@@ -267,7 +267,11 @@ class SibylDatabase:
             try:
                 with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                     cur.execute(query, params)
-                    result = [dict(row) for row in cur.fetchall()]
+                    # RealDictRow already IS a dict subclass; dict(row) made a
+                    # second full copy of every row. On a 15k-row read that is
+                    # 15k redundant dicts of short-lived small objects — half the
+                    # allocation churn behind the 2026-07-31 heap fragmentation.
+                    result = list(cur.fetchall())
                 self._return_connection(conn)
                 return result
             except _TRANSIENT_ERRORS as exc:
