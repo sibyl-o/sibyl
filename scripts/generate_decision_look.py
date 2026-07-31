@@ -32,6 +32,13 @@ from typing import Any
 
 logger = logging.getLogger("generate_decision_look")
 
+#: What the frozen protocol names for look 1 ("Frozen for look 1: ... global
+#: strategy_trials = 12"). Recorded in every look artifact alongside the LIVE
+#: count so the frozen-vs-live tension amendment 02 resolves stays visible,
+#: rather than collapsing into one unlabelled integer nobody can audit.
+#: This is a RECORD, not the governing value — see amendment 02 §2.
+FROZEN_LOOK1_N_TRIALS = 12
+
 from sibyl.monitoring.scoreboard_pairs import strategy_paired_daily
 from sibyl.research.backtest_gate import benjamini_hochberg
 from sibyl.research.strategy_tournament import (
@@ -445,16 +452,54 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    # n_trials resolution — amendment 02 (2026-07-31).
+    #
+    # The protocol contains BOTH "Frozen for look 1: global strategy_trials = 12"
+    # and "DSR at any look uses the count AS OF THAT LOOK DATE". Amendment 02
+    # resolves that toward the LIVE non-quarantined count on three independent
+    # grounds: the frozen text's own rule is dynamic; amendment 01's doctrine
+    # that a knowingly-false statistic is dishonest in EITHER direction; and the
+    # anti-gaming test (a frozen numeral would reward unbounded post-freeze
+    # searching). The live count is also the HARDER bar, consistent with
+    # amendment 02's standing rule that an ambiguity discovered by the operator
+    # resolves AGAINST the operator's preferred outcome.
+    #
+    # Then: trust neither a bare default nor a bare argument. A value chosen by
+    # a DEFAULT cites no rule — had the default been the frozen 12 it would have
+    # been accepted just as silently in the other direction. So recount at
+    # runtime and HARD-FAIL on disagreement; an integrity control that can
+    # deviate silently is not a control.
+    live_n_trials: int | None
+    try:
+        from sibyl.db import SibylDatabase
+        from sibyl.research.strategy_trials import current_n_trials
+
+        live_n_trials = current_n_trials(SibylDatabase())
+    except Exception as exc:  # noqa: BLE001 — dry-run must not require PG
+        live_n_trials = None
+        print(f"WARN: strategy_trials read failed ({exc})", flush=True)
+
     n_trials = args.n_trials
     if n_trials is None:
-        try:
-            from sibyl.db import SibylDatabase
-            from sibyl.research.strategy_trials import current_n_trials
-
-            n_trials = current_n_trials(SibylDatabase())
-        except Exception as exc:  # noqa: BLE001 — dry-run must not require PG
-            print(f"WARN: strategy_trials read failed ({exc}); pass --n-trials", flush=True)
+        if live_n_trials is None:
+            print("ERROR: no --n-trials passed and the registry is unreadable", flush=True)
             return 2
+        n_trials = live_n_trials
+        print(
+            f"NOTE: --n-trials not passed; using the live count ({n_trials}) per amendment 02. "
+            "Pin it explicitly for a look of record.",
+            flush=True,
+        )
+    elif live_n_trials is not None and n_trials != live_n_trials:
+        print(
+            f"ERROR: --n-trials={n_trials} disagrees with the live non-quarantined registry "
+            f"count ({live_n_trials}).\n"
+            "  Amendment 02 binds Gate 2 to the live count as of the look date. Either the\n"
+            "  pin is stale or the registry moved — resolve that deliberately rather than\n"
+            "  letting a look of record run on a number nothing verified.",
+            flush=True,
+        )
+        return 2
 
     kill_path = args.kill_recommendations or (args.returns_dir.parent / "kill_recommendations.json")
     look = generate_decision_look(
@@ -467,7 +512,23 @@ def main() -> int:
     out_path = args.out_dir / f"decision_look_{args.look_date}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(asdict(look), indent=2))
+    # Record ALL THREE numbers plus the governing rule (amendment 02).
+    # decision_look_<date>.json is the only look artifact that is not
+    # gitignored, so this is the one place a reviewer can check the arithmetic
+    # without being on the box — and the one place the frozen-vs-live tension is
+    # visible rather than buried in a single unlabelled integer.
+    payload = asdict(look)
+    payload["n_trials_provenance"] = {
+        "governing": n_trials,
+        "frozen_snapshot": FROZEN_LOOK1_N_TRIALS,
+        "live_non_quarantined": live_n_trials,
+        "rule": (
+            "amendment-02: Gate 2 uses the live non-quarantined strategy_trials "
+            "count as of the look date; the frozen snapshot is a record, not a "
+            "fixed constant"
+        ),
+    }
+    tmp.write_text(json.dumps(payload, indent=2))
     tmp.replace(out_path)
 
     print(

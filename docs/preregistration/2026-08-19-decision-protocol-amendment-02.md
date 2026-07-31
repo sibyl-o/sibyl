@@ -1,0 +1,122 @@
+# Amendment 02 to the 2026-08-19 Decision Protocol
+
+**Date:** 2026-07-31
+**Amends:** `docs/preregistration/2026-08-19-decision-protocol.md` (frozen 2026-07-09)
+**Supersedes nothing.** Amendment 01 (same date) stands.
+**Status:** filed BEFORE the look. No look has been run; no outcome observed.
+**Subject:** which `strategy_trials` value governs Gate 2 — and a standing rule
+for resolving protocol ambiguity discovered by the operator.
+
+---
+
+## 1. The ambiguity
+
+The frozen protocol contains both of these, in the same paragraph:
+
+> (a) "Frozen for look 1: options family m = 11; benchmarks m = 3; global
+> `strategy_trials` = 12."
+
+> (b) "DSR at any look uses the `strategy_trials` count **as of that look
+> date** — a registration after look 1 raises the count for subsequent looks;
+> it is never applied retroactively."
+
+At freeze time the table held exactly 12 rows (options 11 + futures 1), so (a)
+was a true snapshot on 2026-07-09. Afterwards the `rstrat` family was seeded:
+63 rows, of which 23 were test fabrications now quarantined per amendment 01.
+The live non-quarantined count is **52** = 11 options + 1 futures + 40 rstrat.
+
+`scripts/generate_decision_look.py` defaults `n_trials` to the live count when
+`--n-trials` is not passed, and no documented invocation passes 12. So on
+defaults the look would have used 52 against a protocol naming 12 — silently,
+since the look prints its `n_trials` but nothing compared it to the frozen
+value.
+
+## 2. Resolution: 52 governs
+
+**Gate 2 at every look uses the live, non-quarantined `strategy_trials` count as
+of that look date.** For look 1 that is 52.
+
+Three independent lines converge, which is why this is not a judgement call:
+
+1. **The frozen text defines a moving quantity.** Sentence (b) says "at any
+   look", unrestricted; its post-look-1 clause illustrates the rule rather than
+   carving look 1 out of it. Honoring (b) *is* obeying the freeze. Sentence (a)
+   still does real work — it fixes look 1's test set at m=11/m=3, so no twelfth
+   options sleeve can join look 1.
+2. **Amendment 01's own doctrine, applied symmetrically.** That amendment held
+   that running a knowingly-wrong statistic is dishonest *regardless of which
+   direction it errs*. On 2026-08-19, `n_trials = 12` asserts "12 strategies
+   were tried before this decision." Forty were. That is a known-false input,
+   false in the direction that flatters the system.
+3. **The anti-gaming test.** Frozen-numeral semantics would let an operator
+   register 12, freeze, run ten thousand strategies, and still look at 12. A
+   reading that rewards post-freeze searching cannot be the integrity-preserving
+   one.
+
+**Direction disclosure.** 52 is the HARDER bar (the DSR deflator grows with the
+trial count), so this resolution moves against the operator's interest. It is
+disclosed for symmetry with amendment 01, which disclosed a correction that
+moved *toward* it.
+
+**Magnitude, honestly.** The deflator enters via the expected maximum of N
+standard normals (~√(2·ln N)), so the hurdle moves far less than the count
+ratio suggests: `sr_zero` 2.370 at n=40 vs 2.531 at n=52-63 — single-digit
+percent, not the 4× the raw numbers imply. Both values are far below
+`DSR_TRIALS_CAP = 500`, so neither is clamped.
+
+## 3. Standing rule (the part that binds beyond this ambiguity)
+
+> **An ambiguity in this protocol that is discovered by the operator, and whose
+> readings differ in gate strictness, resolves AGAINST the operator's preferred
+> outcome — filed as a numbered amendment, with reasoning, before the affected
+> look is run.**
+
+Deliberately "against the discoverer's preference" rather than "always the
+stricter reading": the strict reading is not automatically the correct one, and
+a blanket strictness ratchet would eventually make gates unpassable for reasons
+unrelated to evidence. What must be removed is the *discretion of the
+interested party*, not the possibility of a correct lenient reading.
+
+**Escape valve, so the ratchet cannot corrupt the statistics.** This rule
+governs **interpretation only**. If a strict reading turns out to be genuinely
+wrong rather than merely strict, the remedy is a **prospective design amendment
+argued while blind** — never interpretive relief claimed in the moment.
+
+**A live example of that valve, recorded now so it is not re-litigated later.**
+There is a real statistical argument for a *family-wise* deflator: the 11
+options sleeves were selected before `rstrat` existed, so trials registered
+afterwards arguably cannot inflate *their* selection bias, and a global count
+over-corrects them. That argument is legitimate — and it is a **redesign**, not
+an interpretation, because this protocol unambiguously specifies a global
+counter. It therefore may not be adopted by the operator now, via a reading
+that happens to ease the bar. If it is to be adopted at all, it goes through a
+prospective amendment on its own merits.
+
+## 4. Implementation
+
+The look must not depend on a default that happens to be right:
+
+- **The invocation pins the value explicitly** (`--n-trials 52` for look 1). A
+  value chosen by a default cites no rule; had the default been the frozen 12,
+  it would have been accepted just as silently in the other direction.
+- **`generate_decision_look.py` hard-fails on mismatch** between the value
+  passed and a runtime recount of the live non-quarantined registry, rather
+  than trusting either. An integrity control that can deviate silently is not
+  a control.
+- **The emitted artifact records all three numbers** — `n_trials_governing`,
+  `n_trials_frozen_snapshot` (12), `n_trials_live` — plus the governing rule,
+  so a reviewer of `decision_look_<date>.json` can check the arithmetic without
+  being on the box.
+
+## 5. What this does not change
+
+Hypotheses, families, gate thresholds, verdict branches, the evaluability
+floor, the no-slicing rule, and the look date are all untouched. This amendment
+resolves an internal contradiction in the protocol's own text and records a
+rule for resolving the next one; it does not relax or tighten any gate beyond
+what the frozen text already required.
+
+---
+
+*Filed 2026-07-31, before any 2026-08-19 look output existed. Operator
+sign-off recorded same day.*

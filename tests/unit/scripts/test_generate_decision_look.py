@@ -301,3 +301,60 @@ class TestFamilyB:
             benchmark_id="benchmark_putwrite",
         )
         assert row.available is False  # failed soft, did not raise
+
+
+class TestNTrialsProvenance:
+    """Amendment 02 (2026-07-31): which `strategy_trials` governs Gate 2.
+
+    The frozen protocol says BOTH "Frozen for look 1: global strategy_trials =
+    12" AND "DSR at any look uses the count AS OF THAT LOOK DATE". Amendment 02
+    resolves that toward the LIVE non-quarantined count — which is also the
+    HARDER bar, consistent with its standing rule that an ambiguity discovered
+    by the operator resolves AGAINST the operator's preferred outcome.
+
+    These pin the mechanics, so a look of record cannot run on a number that
+    nothing verified.
+    """
+
+    def _min_argv(self, tmp_path, extra):
+        return [
+            "generate_decision_look.py",
+            "--look-date",
+            "2026-08-19",
+            "--returns-dir",
+            str(tmp_path / "returns"),
+            "--out-dir",
+            str(tmp_path / "out"),
+            *extra,
+        ]
+
+    def test_pin_disagreeing_with_the_live_count_hard_fails(self, tmp_path, monkeypatch):
+        """A stale pin must not silently decide a pre-registered gate. The value
+        is recounted at runtime and disagreement aborts — an integrity control
+        that can deviate silently is not a control."""
+        monkeypatch.setattr(sys, "argv", self._min_argv(tmp_path, ["--n-trials", "12"]))
+        # NB: patch the SOURCE module, not `gdl`. `current_n_trials` is imported
+        # inside main(), so it is a local — a setattr on `gdl` creates a dead
+        # attribute nothing reads (caught by scripts/check_test_api_drift.py,
+        # which exists for exactly this class of vacuous patch).
+        import sibyl.research.strategy_trials as st
+
+        monkeypatch.setattr(st, "current_n_trials", lambda _db: 52)
+        monkeypatch.setattr("sibyl.db.SibylDatabase", lambda *a, **kw: object())
+
+        assert gdl.main() == 2, "a pin that disagrees with the registry must abort"
+
+    def test_frozen_snapshot_is_recorded_not_governing(self):
+        """12 is kept as a RECORD so the frozen-vs-live tension stays visible in
+        the artifact rather than collapsing into one unlabelled integer."""
+        assert gdl.FROZEN_LOOK1_N_TRIALS == 12
+
+    def test_agreeing_pin_is_accepted(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "argv", self._min_argv(tmp_path, ["--n-trials", "52"]))
+        import sibyl.research.strategy_trials as st
+
+        monkeypatch.setattr(st, "current_n_trials", lambda _db: 52)
+        monkeypatch.setattr("sibyl.db.SibylDatabase", lambda *a, **kw: object())
+        # No returns dir -> the look still renders (all sleeves non-evaluable);
+        # what matters here is that resolution did not abort.
+        assert gdl.main() != 2
