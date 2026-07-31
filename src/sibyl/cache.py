@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import heapq
 import time
 from typing import Generic, TypeVar
 
 K = TypeVar("K")
 V = TypeVar("V")
 
-#: Inserts between amortized sweeps. A sweep is O(n) over the live dict, so
-#: doing one per N inserts keeps ``set`` O(1) amortized.
+#: Inserts between amortized sweeps. A sweep is O(n) over the live dict, so the
+#: amortized cost of ``set`` is O(n / sweep_every) — constant once the live set
+#: is bounded, which is the property the sweep itself establishes.
 DEFAULT_SWEEP_EVERY = 256
 
 
@@ -89,10 +91,15 @@ class TTLCache(Generic[K, V]):
         return len(expired)
 
     def _evict_oldest(self, count: int) -> None:
-        """Evict the ``count`` oldest live entries (only reachable under maxsize)."""
+        """Evict the ``count`` oldest live entries (only reachable under maxsize).
+
+        ``nsmallest`` rather than a full sort: at saturation this runs on every
+        insert with ``count`` almost always 1, where sorting the whole dict
+        would be a needless O(n log n) per ``set``.
+        """
         if count <= 0:
             return
-        oldest = sorted(self._data.items(), key=lambda kv: kv[1][1])[:count]
+        oldest = heapq.nsmallest(count, self._data.items(), key=lambda kv: kv[1][1])
         for key, _ in oldest:
             del self._data[key]
 
