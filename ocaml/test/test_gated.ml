@@ -95,13 +95,21 @@ let test_to_order_carries_signal () =
           (mk_signal ~side:Sell ~price_cents:4200 ()) with
   | Error e -> Alcotest.failf "expected Ok, got Error %s" e
   | Ok g ->
-    let o = G.to_order g in
+    let o = G.to_order ~owner:"vrp_harvest" g in
     Alcotest.(check int) "order qty = final_quantity" 7 o.quantity;
     Alcotest.(check int) "order price preserved" 4200 o.price_cents;
     Alcotest.(check bool) "order side preserved"
       true (match o.side with Sell -> true | Buy -> false);
     Alcotest.(check bool) "order starts Pending"
-      true (match o.status with Pending -> true | _ -> false)
+      true (match o.status with Pending -> true | _ -> false);
+    (* The ownership tag is what lets a shared-account position be attributed
+       back to the strategy that opened it — assert it is actually on the
+       order, not merely that the function accepts the label. *)
+    Alcotest.(check bool) "order id carries the owner tag"
+      true (String.is_prefix o.id ~prefix:"vrp_harvest:");
+    let o2 = G.to_order ~owner:"vrp_harvest" g in
+    Alcotest.(check bool) "ids are unique across mints"
+      true (not (String.equal o.id o2.id))
 
 let test_final_quantity_floored_at_one () =
   (* tiny scale must never zero out an approved order *)

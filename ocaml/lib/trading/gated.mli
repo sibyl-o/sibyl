@@ -139,6 +139,25 @@ val cvar
     partial-fill comparison). *)
 val final_quantity : _ cvar_checked t -> int
 
+(** Mint a unique, ownership-tagged order id: [owner:ns_since_epoch:seq].
+
+    Exposed because the gate-BYPASSING primitives (shutdown flatten,
+    reconciliation fixes) build their orders directly and must carry the same
+    tag — those are the destructive paths, so an untagged order there is worse,
+    not better. Normal trading paths get this for free via {!to_order}. *)
+val mint_order_id : owner:string -> string
+
 (** The ONLY way to obtain an executable {!order} from a reviewed signal.
-    Accepts only a fully-staged order; the quantity is {!final_quantity}. *)
-val to_order : _ cvar_checked t -> order
+    Accepts only a fully-staged order; the quantity is {!final_quantity}.
+
+    [owner] is the placing strategy's name, and it is REQUIRED on purpose. The
+    sibyl-dx fleet shares ONE Alpaca account, and a position read back from that
+    account carries no owner — {!Sibyl_contract.Instrument.position} has no such
+    field and Alpaca aggregates by symbol — so ownership can only be recovered
+    from the tag we put on the order going out. Because the phantom-type ladder
+    already makes this function the sole route to an executable order, a required
+    label here makes an UNTAGGED order unrepresentable rather than discouraged.
+
+    The minted id is [owner:ns_since_epoch:seq]; each exchange client forwards it
+    as that venue's native client-order-id field. *)
+val to_order : owner:string -> _ cvar_checked t -> order

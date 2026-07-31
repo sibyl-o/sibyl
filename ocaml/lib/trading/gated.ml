@@ -130,8 +130,24 @@ let cvar (o : 'a liq_checked t) (gate : Sibyl_risk.Cvar_gate.t option)
 let final_quantity (o : _ cvar_checked t) : int =
   Int.max 1 (Float.to_int (Float.round_nearest (Float.of_int o.quantity *. o.scale)))
 
-let to_order (o : _ cvar_checked t) : order =
-  { id = ""
+(* Monotonic per-process counter so two orders minted inside the same nanosecond
+   still get distinct ids. Async is single-threaded here, so a plain ref is
+   sufficient. *)
+let order_seq = ref 0
+
+(* Alpaca rejects a duplicate client_order_id and caps it at 128 chars. An owner
+   is a manifest strategy name (short, [a-z_]), so `owner:ns:seq` sits well
+   inside the cap; truncate defensively rather than let a pathological owner
+   produce a silently-rejected order. *)
+let mint_order_id ~(owner : string) : string =
+  Int.incr order_seq;
+  let id =
+    sprintf "%s:%d:%d" owner (Time_ns.to_int_ns_since_epoch (Time_ns.now ())) !order_seq
+  in
+  if String.length id <= 128 then id else String.sub id ~pos:0 ~len:128
+
+let to_order ~(owner : string) (o : _ cvar_checked t) : order =
+  { id = mint_order_id ~owner
   ; instrument = o.signal.instrument
   ; side = o.signal.side
   ; price_cents = o.signal.price_cents
