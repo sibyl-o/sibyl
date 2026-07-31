@@ -134,7 +134,10 @@ class ScalarLedgerFakeDb:
                     "predicted_at": row.get("predicted_at"),
                     "settled_at": row.get("settled_at"),
                     "horizon_bucket": row.get("horizon_bucket"),
-                    # Market-baseline sidecar input (migration 049).
+                    # Market-baseline sidecar input (migration 049). `side` rides
+                    # along because market_price_cents is the TRADED-SIDE price and
+                    # the converter fails closed without the polarity.
+                    "side": row.get("side", "yes"),
                     "market_price_cents": row.get("market_price_cents"),
                     # The SELECT aliases event_ticker AS scalar_bracket_event_id.
                     "scalar_bracket_event_id": row.get("event_ticker"),

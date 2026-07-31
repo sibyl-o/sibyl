@@ -892,8 +892,23 @@ def canonical_market_p_yes_cents(row: dict[str, Any]) -> float | None:
     BEFORE ``model_prob = 1 - model_prob`` for exactly the same reason. That fix
     corrected the model half of the comparison and left the market half inverted.
 
-    Returns ``None`` when the value is missing or non-numeric, so callers keep
-    their existing "ineligible" behaviour rather than inventing a probability.
+    CAVEAT — this is a SIGNAL-SIDE touch price, not a mid. A YES row stores the
+    ask; a NO row stores ``100 - bid``, so complementing it recovers the BID. The
+    canonical ladder is therefore a mix of asks (YES rows) and bids (NO rows), and
+    with ~99% of crypto rows NO-side it is effectively a bid ladder. Mid is NOT
+    recoverable — only one side of the touch was ever persisted per row. The
+    direction of that bias is worth stating: RPS is a proper scoring rule, so
+    pricing the market at the bid rather than the mid can only make the MARKET
+    look worse. Any model-vs-market skill from this path is therefore an
+    OPTIMISTIC bound on the model. Snapshotting both touch sides is a follow-up.
+
+    FAILS CLOSED. Returns ``None`` when the value is missing, non-numeric, out of
+    range, or when ``side`` is absent or unrecognized — a missing ``side`` means
+    the polarity is UNKNOWN, not that it is canonical. Treating unknown as
+    canonical would let a future query that drops ``side`` from its projection
+    silently reinstate the inversion across ~99% of the ledger while every test
+    stayed green, which is exactly how this bug survived the first time. Callers
+    already treat ``None`` as market-ineligible.
     """
     raw = row.get("market_price_cents")
     if raw is None:
@@ -904,11 +919,21 @@ def canonical_market_p_yes_cents(row: dict[str, Any]) -> float | None:
         return None
     if not np.isfinite(cents):
         return None
-    # `side` is absent on rows from readers that do not select it; those are
-    # treated as already-canonical rather than silently flipped.
+    # NOTE: the 50c paper-daemon placeholder is deliberately NOT screened here.
+    # It is a crypto-specific sentinel, and this helper also serves the BINARY
+    # domains where 50c is a perfectly legitimate market price. Screening it in
+    # the shared converter would silently drop real binary quotes from
+    # `edge_vs_market`. The crypto caller screens it, on the RAW value.
     side = row.get("side")
-    if side is not None and str(side).strip().lower() == "no":
-        return 100.0 - cents
+    if side is None:
+        return None
+    normalized = str(side).strip().lower()
+    if normalized == "no":
+        cents = 100.0 - cents
+    elif normalized != "yes":
+        return None  # unrecognized token: unknown polarity, not YES
+    if not (0.0 <= cents <= 100.0):
+        return None  # outside [0,100] is corrupt data, not a probability
     return cents
 
 
@@ -933,15 +958,21 @@ def _market_rps_for_event(brows: Sequence[dict[str, Any]], realized_idx: int) ->
     """
     market_probs: list[float] = []
     for b in brows:
+        # Screen the paper-daemon placeholder on the RAW stored value, before any
+        # arithmetic — it is polarity-invariant (100 - 50 == 50), so this is
+        # semantically identical to screening after conversion while keeping an
+        # exact float comparison off the back of a subtraction.
+        raw = b.get("market_price_cents")
+        try:
+            if raw is not None and float(raw) == _PLACEHOLDER_MARKET_CENTS:
+                return None
+        except (TypeError, ValueError):
+            return None
         # Canonical P(YES): a NO-side row stores 100 - bid, the cost of NO.
         # Feeding that straight in inverts the bracket. See
         # `canonical_market_p_yes_cents`.
         cents = canonical_market_p_yes_cents(b)
         if cents is None:
-            return None
-        # Placeholder detection is polarity-invariant (100 - 50 == 50), so it is
-        # equivalent before or after conversion.
-        if cents == _PLACEHOLDER_MARKET_CENTS:
             return None
         market_probs.append(cents / 100.0)
     return ranked_probability_score(np.asarray(market_probs, dtype=float), realized_idx)

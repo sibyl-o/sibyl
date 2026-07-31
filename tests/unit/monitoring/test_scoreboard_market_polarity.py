@@ -43,13 +43,39 @@ class TestCanonicalConversion:
         skip the flip for real rows rather than failing loudly."""
         assert canonical_market_p_yes_cents({"market_price_cents": 45, "side": side}) == 55.0
 
-    def test_absent_side_is_treated_as_already_canonical(self):
-        """Readers that do not select `side` must not be silently inverted."""
-        assert canonical_market_p_yes_cents({"market_price_cents": 45}) == 45.0
+    def test_absent_side_fails_closed(self):
+        """A missing `side` means polarity is UNKNOWN, not canonical.
 
-    def test_placeholder_is_polarity_invariant(self):
-        """50 is the paper placeholder; 100 - 50 == 50, so eligibility screening
-        gives the same answer before or after conversion."""
+        Treating it as canonical would let a future query that drops `side` from
+        its projection silently reinstate the inversion across ~99% of the
+        ledger — with every test still green, because tests always pass `side`.
+        That is precisely how the original bug survived.
+        """
+        assert canonical_market_p_yes_cents({"market_price_cents": 45}) is None
+
+    def test_null_side_fails_closed(self):
+        assert canonical_market_p_yes_cents({"market_price_cents": 45, "side": None}) is None
+
+    @pytest.mark.parametrize("bad_side", ["none", "buy", "", "b'no'", "NOO"])
+    def test_unrecognized_side_fails_closed(self, bad_side: str):
+        """An unrecognized token must not fall through to YES-passthrough."""
+        assert canonical_market_p_yes_cents({"market_price_cents": 45, "side": bad_side}) is None
+
+    @pytest.mark.parametrize("bad_cents", [-1, 101, 150])
+    def test_out_of_range_price_fails_closed(self, bad_cents: int):
+        """A price outside [0,100] is corrupt data, not a probability."""
+        assert (
+            canonical_market_p_yes_cents({"market_price_cents": bad_cents, "side": "yes"}) is None
+        )
+
+    def test_placeholder_is_not_screened_by_the_shared_converter(self):
+        """50 is a CRYPTO paper-daemon sentinel, and this helper also serves the
+        binary domains where 50c is a legitimate market price.
+
+        Screening it here would silently drop real binary quotes out of
+        `edge_vs_market`. The crypto caller screens it instead. 100 - 50 == 50,
+        so the value is polarity-invariant either way.
+        """
         for side in ("yes", "no"):
             assert canonical_market_p_yes_cents({"market_price_cents": 50, "side": side}) == 50.0
 
@@ -59,6 +85,41 @@ class TestCanonicalConversion:
 
     def test_missing_key_returns_none(self):
         assert canonical_market_p_yes_cents({"side": "no"}) is None
+
+
+class TestProjectionContract:
+    """Any SQL that projects `market_price_cents` for a PROBABILITY reader must
+    also project `side`.
+
+    Failing closed protects correctness but not visibility: if a future query
+    drops `side`, every row becomes ineligible and the market baseline silently
+    goes to zero coverage rather than going wrong. This makes the drop a red
+    test instead of a quiet metric cliff.
+
+    `scoreboard_pairs` is deliberately NOT covered: it is a model-vs-model
+    comparator that scores `predicted_prob` only and never reads
+    `market_price_cents` as a probability.
+    """
+
+    def test_probability_reader_selects_side_with_market_price(self):
+        from sibyl.monitoring import scoreboard as sb
+
+        offenders = []
+        for name in dir(sb):
+            if not name.isupper() or "SELECT" not in name:
+                continue
+            sql = getattr(sb, name)
+            if not isinstance(sql, str) or "market_price_cents" not in sql:
+                continue
+            # Count occurrences: a query with outer+inner projections must carry
+            # `side` in each, or one half silently loses polarity.
+            if sql.count("side,") < sql.count("market_price_cents"):
+                offenders.append(name)
+        assert not offenders, (
+            f"SQL constants project market_price_cents without a matching `side`: "
+            f"{offenders}. canonical_market_p_yes_cents fails closed on a missing "
+            "`side`, so these rows would silently drop out of the market baseline."
+        )
 
 
 class TestMarketRpsUsesCanonicalPrices:

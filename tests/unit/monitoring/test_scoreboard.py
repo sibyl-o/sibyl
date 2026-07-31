@@ -234,6 +234,9 @@ def test_compute_scoreboard_known_fixture_values():
             "predicted_prob": prob,
             "outcome": outcome,
             "side_known": True,
+            # Real ledger rows always carry `side`; the converter fails closed
+            # without it. "yes" == these fixtures' prices are canonical P(YES).
+            "side": "yes",
             "market_price_cents": market,
             "gross_pnl_cents": pnl,
             "cost_cents": None,
@@ -265,6 +268,9 @@ def test_signal_and_executed_are_distinct_blocks():
             "predicted_prob": prob,
             "outcome": outcome,
             "side_known": True,
+            # Real ledger rows always carry `side`; the converter fails closed
+            # without it. "yes" == these fixtures' prices are canonical P(YES).
+            "side": "yes",
             "market_price_cents": market,
             "gross_pnl_cents": pnl,
             "cost_cents": None,
@@ -311,6 +317,9 @@ def test_null_cost_is_gross_not_zero_costed():
             "predicted_prob": prob,
             "outcome": outcome,
             "side_known": True,
+            # Real ledger rows always carry `side`; the converter fails closed
+            # without it. "yes" == these fixtures' prices are canonical P(YES).
+            "side": "yes",
             "market_price_cents": market,
             "gross_pnl_cents": pnl,
             "cost_cents": None,  # un-costed (the live NFL state — publish carries NULL)
