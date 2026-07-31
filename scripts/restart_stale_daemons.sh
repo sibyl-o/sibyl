@@ -82,15 +82,38 @@ if [ "$FORCE" -eq 0 ]; then
             log "  run ./scripts/deploy-local.sh (smoke → alembic upgrade heads → restart) instead."
             exit 0
         fi
-        # DEPS SAFETY: a pyproject.toml / uv.lock change means the daemons' venv
-        # is stale — restarting WITHOUT `uv sync` first just reloads the OLD deps
-        # (e.g. a security bump that silently never takes effect; observed
-        # 2026-06-04 when an idna CVE bump needed a manual uv sync after the
-        # hook had already restarted). The hook only restarts; defer to
-        # deploy-local.sh, which runs `uv sync` before restarting.
-        if printf '%s\n' "$changed" | grep -qE '^(pyproject\.toml|uv\.lock)$'; then
-            log "deps changed (pyproject/uv.lock) — NOT auto-restarting (venv would be stale)."
+        # DEPS SAFETY: restarting against a venv that was never synced just
+        # reloads the OLD deps (e.g. a security bump that silently never takes
+        # effect; observed 2026-06-04 when an idna CVE bump needed a manual uv
+        # sync after the hook had already restarted).
+        #
+        # DERIVED, not windowed (2026-07-31). This used to grep the
+        # `git diff ORIG_HEAD..HEAD` file list for pyproject/uv.lock. That gate
+        # is windowed, and the window MOVES: the next pull advances ORIG_HEAD,
+        # the uv.lock change falls out of the window, and the pull after that
+        # cheerfully restarts every daemon against a venv that was never synced
+        # — leaving no durable trace at all, because this early `exit 0` never
+        # reaches log_deploy_event(). Strictly worse than the bug it prevents.
+        #
+        # Derived instead: the venv carries the hash of the uv.lock it was
+        # synced from (written by deploy-local.sh Step 2.4). A sync is owed iff
+        # that key is missing or differs — so a successful sync clears this BY
+        # CONSTRUCTION, and it stays correct however many pulls go by.
+        want_lock_sha=""
+        if [ -f uv.lock ]; then
+            want_lock_sha="$( { sha256sum uv.lock 2>/dev/null || shasum -a 256 uv.lock 2>/dev/null; } | awk '{print $1}')"
+        fi
+        have_lock_sha="$(cat .venv/.sibyl-uv-lock-sha256 2>/dev/null || true)"
+        if [ -n "$want_lock_sha" ] && [ "$want_lock_sha" != "$have_lock_sha" ]; then
+            log "venv synced from a different uv.lock — NOT auto-restarting (venv would be stale)."
             log "  run ./scripts/deploy-local.sh (uv sync → restart) instead."
+            # A deferral must be a TRACKED STATE, not a memory: the old early
+            # exits left nothing behind, so "why is this box stale?" was
+            # unanswerable an hour later.
+            mkdir -p data/deploy 2>/dev/null || true
+            printf '{"reason": "venv_lock_mismatch", "want": "%s", "have": "%s", "at": "%s"}\n' \
+                "$want_lock_sha" "$have_lock_sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                > data/deploy/pending-restart.json 2>/dev/null || true
             exit 0
         fi
         if [ -n "$changed" ] && ! printf '%s\n' "$changed" |
@@ -122,25 +145,16 @@ log_deploy_event() {
     return 0
 }
 
-# List running, PERSISTENT (non-oneshot) sibyl-*.service units for a scope.
-# Oneshot units re-exec on their own (timer-driven) and hold no stale code in
-# memory, so they're skipped — only long-running daemons need a restart.
-#   $@ = systemctl scope args: `--user` for user scope, nothing for system.
-list_persistent_units() {
-    local -a scope=("$@")
-    local u typ
-    local -a out=()
-    while IFS= read -r u; do
-        [ -n "$u" ] || continue
-        typ="$(systemctl "${scope[@]}" show "$u" -p Type --value 2>/dev/null)"
-        [ "$typ" = "oneshot" ] && continue
-        out+=("$u")
-    done < <(
-        systemctl "${scope[@]}" list-units --type=service --state=running --no-legend 2>/dev/null |
-            awk '{print $1}' | grep -E '^sibyl-.*\.service$' | sort
-    )
-    [ "${#out[@]}" -gt 0 ] && printf '%s\n' "${out[@]}"
-}
+# Target discovery is SHARED with deploy-local.sh (2026-07-31). This file used
+# to carry its own copy whose awk was the bare `{print $1}` form — it never
+# received the glyph-agnostic hardening deploy-local.sh got, so a `●` on a
+# failed unit's line shifted the name out of $1. Two near-identical discovery
+# functions drifting apart is the same defect class as an auditor that probes a
+# different projection than the actuator; there is now one function.
+# shellcheck source=scripts/lib/systemd_targets.sh
+. "$(git rev-parse --show-toplevel 2>/dev/null || echo .)/scripts/lib/systemd_targets.sh"
+
+list_persistent_units() { sibyl_list_persistent_units "$@"; }
 
 # 3. Enumerate persistent daemons up front, in BOTH scopes.
 mapfile -t user_units < <(list_persistent_units --user)

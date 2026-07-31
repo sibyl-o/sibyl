@@ -33,6 +33,29 @@ open! Core
 
 let env_path : string option Lazy.t = lazy (Sys.getenv "SIBYL_DX_TRADE_LOG")
 
+(* Which build wrote this line (2026-07-31). Read from the environment, which
+   systemd pins at exec time — so an engine that was NOT restarted keeps
+   reporting its old SHA even after the checkout advances underneath it. That
+   staleness-preserving property is the entire point.
+
+   Deliberately env rather than a dune build-time embed: a rule regenerating a
+   module from [git rev-parse] would invalidate the whole 249-file OCaml build
+   on every commit, adding minutes to every deploy. Known imprecision, stated
+   rather than hidden — dune is incremental, so on a deploy that touched no
+   OCaml the injected SHA over-claims THIS binary's provenance.
+
+   Why the OCaml half is not optional: sibyl-strat@.service writes the Aug-19
+   Family-A fills and is Restart=always + WatchdogSec=300, the most silently
+   self-upgrading unit in the fleet. A Python-only stamp would leave exactly
+   the pre-registered data unstamped. *)
+let build_sha : string option Lazy.t = lazy (Sys.getenv "SIBYL_BUILD_SHA")
+
+let build_sha_json () : Yojson.Safe.t =
+  match Lazy.force build_sha with
+  | Some s when not (String.is_empty (String.strip s)) -> `String (String.strip s)
+  | _ -> `Null
+;;
+
 let symbol_of_instrument (inst : Sibyl_contract.Instrument.instrument) : string =
   match inst with
   | Option o -> Sibyl_exchange.Alpaca.occ_symbol_of_option o
@@ -113,6 +136,7 @@ let append_to ?book ~(path : string) ~(strategy : string)
           ; "bid_cents", bid_json
           ; "ask_cents", ask_json
           ; "quote_ts", quote_ts_json
+          ; "build_sha", build_sha_json ()
           ; "error", `Null
           ]
       in

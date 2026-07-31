@@ -16,6 +16,8 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sibyl.build import build_sha
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TRADE_LOG_PATH = Path("data/options_trades.jsonl")
@@ -53,6 +55,17 @@ def append_trade_log_entry(
         "bid_cents": bid_cents,
         "ask_cents": ask_cents,
         "quote_ts": quote_ts,
+        # Which build wrote this line. Null = honestly unknown, never guessed.
+        # This file is the only genuinely append-only link in the causal chain
+        # feeding the 2026-08-19 look, so it is where provenance has to live:
+        # the daemons above it are Restart=always and re-import new code
+        # unattended (6 such restarts in the week of 2026-07-27 alone), which
+        # no deploy script can observe after the fact.
+        #
+        # The OCaml writer (ocaml/lib/trading/trade_log.ml) emits the SAME key
+        # with the same nullable convention — the two must stay byte-compatible
+        # because both append to this one file.
+        "build_sha": build_sha(),
         "error": error,
     }
     try:

@@ -17,10 +17,24 @@
 # so two parallel sessions can't race through "smoke → migrate → restart".
 set -euo pipefail
 
-FULL_MODE=0
+# Convergence is the DEFAULT (2026-07-31). It used to be opt-in behind --full,
+# which meant the default deploy restarted nothing that mattered and still
+# printed "Deploy complete."
+#
+# The soak argument cuts the other way from how it was originally read: a
+# restart is a VISIBLE perturbation — timestamped, logged, excludable, even
+# pre-registerable. A MISSED restart is invisible: the soak silently measures
+# build N-1 while the operator attributes it to N. You can pre-register around
+# restarts; you cannot pre-register around unknown staleness. Asymmetric risk,
+# so stillness is what you opt into, not correctness.
+#
+# --full is kept as an accepted no-op so existing runbooks/muscle memory (and
+# the post-merge hook's guidance) do not start hard-exiting 64.
+DEFER_RESTART=0
 for arg in "$@"; do
     case "$arg" in
-        --full) FULL_MODE=1 ;;
+        --full) : ;;  # now the default; accepted for back-compat
+        --defer-restart) DEFER_RESTART=1 ;;
         *) echo "unknown arg: $arg" >&2; exit 64 ;;
     esac
 done
@@ -40,7 +54,14 @@ trap 'rm -f "${LOCK_FILE}.pid"' EXIT
 log() { echo "==> $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-cd /home/sibyl/sibyl
+# Overridable so the script is testable at all (the fault-injection suite in
+# tests/unit/scripts/ drives the REAL script against a scratch root).
+cd "${SIBYL_DEPLOY_ROOT:-/home/sibyl/sibyl}"
+DEPLOY_ROOT="$PWD"
+
+# Shared target discovery — the SAME function the postcondition check uses.
+# shellcheck source=scripts/lib/systemd_targets.sh
+. "$DEPLOY_ROOT/scripts/lib/systemd_targets.sh"
 
 # Step 0: CI-green advisory (DEP-3 — the live path had NO CI gate at all).
 # Advisory by default so an operator can still hotfix-deploy; set
@@ -63,21 +84,40 @@ if [ -n "$HEAD_SHA" ] && [ -x scripts/ci_green_check.sh ]; then
     fi
 fi
 
-# Step 1: Smoke tests (paths are existence-checked by scripts/check_smoke_paths.sh)
-log "Running smoke tests..."
-uv run pytest tests/unit/markets/ tests/unit/config/ -q -p no:randomly || fail "Smoke tests failed"
-
-# Step 2: Sync environment.
+# Step 1: Sync environment. MUST run BEFORE the smoke test (2026-07-31).
+#
+# It used to run after, which was a bootstrap deadlock AND a meaningless gate:
+#   * deadlock — the smoke test invokes pytest, which only this step installs.
+#     A venv lacking dev extras hard-failed at the test and exited (fail => 1)
+#     before ever reaching the sync, so the environment could never self-heal;
+#     every later deploy failed identically until a human ran `uv sync` by hand.
+#     Observed live on gmk 2026-07-31. (A deadlock, not a hang — a reviewer
+#     grepping for a hang will find nothing.)
+#   * meaningless — the test ran against the PREVIOUS venv: new source against
+#     old pins, a configuration that never exists in production. A pass proved
+#     nothing about what was about to run and a failure could be spurious.
+#
 # MUST be `--extra prod` (the deploy.conf source-of-truth set), NOT just
 # `dashboard`: a bare `--extra dashboard` is declarative and STRIPS every prod
 # extra (torch/xgboost/sqlalchemy/alembic/db/deep/crypto-ml/...), which then
 # (a) breaks Step 2.5 `alembic upgrade` — alembic lives in the db extra — and
 # (b) crash-loops the paper daemons restarted in Step 3 (they import torch et al).
 # `prod` is a superset of `dashboard` (pyproject prod bundles dashboard). `dev`
-# adds pytest for Step 1's smoke test + alembic-via-`uv run`. Recovered from a
-# live break of exactly this on gmk, 2026-06-11.
+# adds pytest for the smoke test + alembic-via-`uv run`. Recovered from a live
+# break of exactly this on gmk, 2026-06-11.
 log "Syncing Python environment (prod + dev)..."
 uv sync --extra prod --extra dev
+
+# Step 1.5: Smoke tests — now against the environment that will actually run.
+# (paths are existence-checked by scripts/check_smoke_paths.sh)
+#
+# `.venv/bin/python -m pytest`, NOT `uv run pytest`: `uv run` re-resolves the
+# environment from its own flags and can strip the prod extras just installed
+# above — the same declarative-strip hazard the comment above litigates. The
+# explicit interpreter sidesteps the question rather than betting on it.
+log "Running smoke tests..."
+.venv/bin/python -m pytest tests/unit/markets/ tests/unit/config/ -q -p no:randomly \
+    || fail "Smoke tests failed"
 
 # Step 2.3: Rebuild the OCaml engine — BEFORE migrations/restarts, on purpose.
 # OCaml source ships in the same git pulls as Python, but deploy-local.sh only
@@ -106,6 +146,38 @@ else
     log "OCaml project absent — skipping OCaml rebuild."
 fi
 
+# Step 2.4: Stamp the build identity (2026-07-31). AFTER sync + OCaml rebuild,
+# BEFORE any restart — so the value describes what is about to start running.
+#
+# Two artifacts, one source of truth:
+#   build.env        — injected into units via EnvironmentFile=, so systemd
+#                      PINS the SHA at exec time. A daemon that is not restarted
+#                      keeps reporting its OLD SHA even after the checkout moves
+#                      underneath it. That staleness-preserving property is the
+#                      whole point, and it is what Step 4 verifies against.
+#   build_stamp.json — best-effort fallback for processes with no env injected
+#                      (src/sibyl/build.py reads it). It can OVER-CLAIM: a stale
+#                      daemon reading a fresh stamp reports the new SHA. That is
+#                      why the postcondition check reads /proc/<pid>/environ and
+#                      NOT this file.
+#
+# uv_lock_sha256 is the SAME content key restart_stale_daemons.sh consumes, so a
+# successful sync clears that gate by construction. Computed once, here.
+log "Stamping build identity..."
+mkdir -p data/deploy
+BUILD_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+UV_LOCK_SHA="$( { sha256sum uv.lock 2>/dev/null || shasum -a 256 uv.lock 2>/dev/null; } | awk '{print $1}')"
+printf 'SIBYL_BUILD_SHA=%s\n' "$BUILD_SHA" > data/deploy/build.env.tmp
+mv -f data/deploy/build.env.tmp data/deploy/build.env
+printf '{"sha": "%s", "synced_at": "%s", "uv_lock_sha256": "%s"}\n' \
+    "$BUILD_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$UV_LOCK_SHA" \
+    > data/deploy/build_stamp.json.tmp
+mv -f data/deploy/build_stamp.json.tmp data/deploy/build_stamp.json
+# The content key restart_stale_daemons.sh compares against. Written LAST so a
+# crash mid-sync never leaves a key claiming a sync that did not finish.
+printf '%s\n' "$UV_LOCK_SHA" > .venv/.sibyl-uv-lock-sha256 2>/dev/null || true
+log "  build_sha=${BUILD_SHA:0:12} uv_lock=${UV_LOCK_SHA:0:12}"
+
 # Step 2.5: Apply DB migrations (GAP-1 / DEP-5 — new code must not meet old
 # schema). `heads` (plural) for the branched migration tree, matching CI.
 # alembic.ini lives at migrations/alembic.ini (script_location=.), resolved
@@ -132,62 +204,48 @@ log "Ensuring skip-worktree on runtime-mutated seeds..."
 mkdir -p data/deploy
 date +%s >> data/deploy/restart-events.log
 
-# Step 3: Restart active paper trading services
-SERVICES=(sibyl-paper-crypto)
+# Step 3: Converge every RUNNING persistent daemon onto the new code.
+#
+# What was here before, and why it was worse than nothing (2026-07-31):
+#   * it probed `systemctl is-enabled` — the WRONG PREDICATE. `is-enabled`
+#     answers "does this start at boot", not "is this running now". A
+#     disabled-but-running unit is PRECISELY what must be restarted, and it was
+#     the branch that logged "not enabled, skipping".
+#   * it probed SYSTEM scope while the daemons run in USER scope, so it printed
+#     "sibyl-paper-crypto: not enabled, skipping" about a unit that was, at that
+#     moment, actively trading.
+#   * the user-scope cascade existed only under --full, so the DEFAULT deploy
+#     restarted nothing that mattered and still reported success.
+#
+# Now: one discovery function (scripts/lib/systemd_targets.sh), both scopes,
+# `--state=running`, always. Discovery is SHARED with the Step 4 postcondition
+# on purpose — a checker that enumerates differently from the actuator verifies
+# a different set and reports green regardless.
+mapfile -t user_units < <(sibyl_list_persistent_units --user)
+mapfile -t sys_units < <(sibyl_list_persistent_units)
 
-for svc in "${SERVICES[@]}"; do
-    if systemctl is-enabled "$svc.service" &>/dev/null; then
-        log "Restarting $svc..."
-        sudo systemctl restart "$svc.service"
-        sleep 2
-        if systemctl is-active "$svc.service" &>/dev/null; then
-            log "$svc: active"
-        else
-            log "$svc: WARNING — not active after restart"
-            journalctl -u "$svc" --no-pager -n 10
-        fi
-    else
-        log "$svc: not enabled, skipping"
+if [ "$DEFER_RESTART" = "1" ]; then
+    # Deferral is a TRACKED STATE, not a memory. The old gated paths returned
+    # early and left no durable trace at all, so "why is this box stale?" was
+    # unanswerable an hour later.
+    n=$(( ${#user_units[@]} + ${#sys_units[@]} ))
+    log "DEPLOY INCOMPLETE: $n unit(s) on previous build (--defer-restart)."
+    printf '{"sha": "%s", "deferred_at": "%s", "units": [%s]}\n' \
+        "$BUILD_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "$(printf '"%s",' "${user_units[@]}" "${sys_units[@]}" 2>/dev/null | sed 's/,$//')" \
+        > data/deploy/pending-restart.json
+    log "  recorded at data/deploy/pending-restart.json — run without --defer-restart to converge."
+else
+    if [ "${#user_units[@]}" -gt 0 ]; then
+        log "Restarting ${#user_units[@]} user unit(s): ${user_units[*]}"
+        systemctl --user restart "${user_units[@]}" || log "WARNING: a user unit failed to restart"
     fi
-done
-
-# Step 3b: --full cascade (DEP-6) — restart every enabled sibyl-* user unit
-# so a code change reaches all of them, not just crypto. Mirrors the glob
-# set in deploy/rollback.sh --full.
-if [ "$FULL_MODE" = "1" ]; then
-    log "--full: cascade-restarting sibyl-* user units..."
-    FULL_GLOBS=("sibyl-paper-*.service" "sibyl-dx-*.service" "sibyl-festina-*.service" \
-                "sibyl-copy-trader.service" "sibyl-equities-*.service")
-    units=()
-    for glob in "${FULL_GLOBS[@]}"; do
-        # Restart only ACTIVE units (was ``--all``). The cascade refreshes the code of
-        # RUNNING daemons; it must NOT resurrect an intentionally-stopped/dormant unit.
-        # Under ``--all`` a deprecated static unit caught by the glob (e.g.
-        # sibyl-dx-live, ADR-002) got STARTED by the cascade and then crash-looped
-        # (its ReadWritePaths sandbox dir does not exist → 226/NAMESPACE) — which also
-        # injected a ``●`` status glyph into the list.
-        #
-        # The awk additionally extracts the unit-NAME column glyph-agnostically:
-        # ``systemctl list-units`` prefixes a ``●`` on a failed unit's line even with
-        # --no-legend, shifting the name out of $1, so a bare ``awk '{print $1}'`` would
-        # capture the glyph and try to restart a bogus "●.service" (defense-in-depth for
-        # a unit that is active-but-failed at enumeration time).
-        while IFS= read -r u; do [ -n "$u" ] && units+=("$u"); done \
-            < <(systemctl --user list-units --no-legend --state=active "$glob" 2>/dev/null \
-                | awk '{for (i = 1; i <= NF; i++) if ($i ~ /\.(service|timer|socket|target)$/) {print $i; break}}')
-    done
-    # Dedupe.
-    mapfile -t units < <(printf '%s\n' "${units[@]}" | sort -u)
-    if [ "${#units[@]}" -gt 0 ]; then
-        log "Restarting ${#units[@]} user unit(s): ${units[*]}"
-        systemctl --user restart "${units[@]}" || log "WARNING: one or more user units failed to restart"
-        sleep 3
-        for u in "${units[@]}"; do
-            systemctl --user is-active "$u" &>/dev/null || log "  $u: NOT active after restart"
-        done
-    else
-        log "  (no matching enabled sibyl-* user units)"
+    if [ "${#sys_units[@]}" -gt 0 ]; then
+        log "Restarting ${#sys_units[@]} system unit(s): ${sys_units[*]}"
+        sudo -n systemctl restart "${sys_units[@]}" || log "WARNING: a system unit failed to restart"
     fi
+    [ $(( ${#user_units[@]} + ${#sys_units[@]} )) -gt 0 ] && sleep 3
+    rm -f data/deploy/pending-restart.json
 fi
 
 # Step 4: Restart dashboard (user service)
@@ -226,6 +284,55 @@ if [ -f scripts/paper_health_check.py ]; then
 fi
 if [ "$health_rc" -ne 0 ] && [ "${SIBYL_DEPLOY_HEALTH_STRICT:-}" = "1" ]; then
     fail "Post-deploy healthcheck failed (SIBYL_DEPLOY_HEALTH_STRICT=1)."
+fi
+
+# Step 6: POSTCONDITION (2026-07-31). "Deploy complete" is a claim about the
+# box, not about this script's itinerary. On 2026-07-31 both were printed while
+# every daemon kept running the previous day's code; the only thing that
+# revealed it was reading ActiveEnterTimestamp by hand.
+#
+# Verify against the SHA each process actually exec'd with, read from
+# /proc/<pid>/environ (see sibyl_unit_build_sha). Not a timestamp: the
+# post-merge hook can legitimately restart a unit BEFORE this script starts, so
+# "restarted after T0" false-FAILS on a unit that is genuinely current.
+#
+# THREE buckets, and `unverified` must never masquerade as `current` — a check
+# that cannot see a failure is not the same as a check that saw none.
+if [ "$DEFER_RESTART" = "1" ]; then
+    log "Skipping build verification (--defer-restart: units are knowingly stale)."
+    log "DEPLOY INCOMPLETE — see data/deploy/pending-restart.json"
+    exit 0
+fi
+
+current=0; stale=0; unverified=0; stale_units=()
+verify_scope() {
+    local -a scope=("$@")
+    local u got
+    while IFS= read -r u; do
+        [ -n "$u" ] || continue
+        got="$(sibyl_unit_build_sha "$u" "${scope[@]}")"
+        if [ -z "$got" ]; then
+            unverified=$((unverified + 1))
+        elif [ "$got" = "$BUILD_SHA" ]; then
+            current=$((current + 1))
+        else
+            stale=$((stale + 1)); stale_units+=("$u(${got:0:8})")
+        fi
+    done < <(sibyl_list_persistent_units "${scope[@]}")
+}
+verify_scope --user
+verify_scope
+
+log "Build verification: current=$current stale=$stale unverified=$unverified"
+if [ "$stale" -gt 0 ]; then
+    log "  STALE (still on an older build): ${stale_units[*]}"
+    fail "DEPLOY INCOMPLETE: $stale unit(s) on a previous build (expected ${BUILD_SHA:0:12})."
+fi
+if [ "$unverified" -gt 0 ]; then
+    # Loud, but not fatal: units without the EnvironmentFile injection (this PR
+    # wires only the measurement producers) legitimately cannot report a SHA.
+    log "  NOTE: $unverified unit(s) could not report a build SHA (no EnvironmentFile, or /proc unreadable)."
+    log "        Unverified is NOT the same as current — these were not checked."
 fi
 
 log "Deploy complete."

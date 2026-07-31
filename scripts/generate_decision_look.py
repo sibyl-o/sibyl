@@ -32,6 +32,7 @@ from typing import Any
 
 logger = logging.getLogger("generate_decision_look")
 
+from sibyl.build import build_provenance
 from sibyl.monitoring.scoreboard_pairs import strategy_paired_daily
 from sibyl.research.backtest_gate import benjamini_hochberg
 from sibyl.research.strategy_tournament import (
@@ -467,7 +468,15 @@ def main() -> int:
     out_path = args.out_dir / f"decision_look_{args.look_date}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(asdict(look), indent=2))
+    # Stamp the build that COMPUTED this verdict. decision_look_<date>.json is
+    # the only look artifact that is NOT gitignored — the one thing a reviewer
+    # can inspect after the fact without being on the box — so provenance
+    # belongs here even though the upstream carriers are all local JSONL.
+    # `source` travels with the sha because source="stamp_file" can over-claim
+    # while source="env" cannot; conflating them would launder the caveat away.
+    payload = asdict(look)
+    payload["build"] = build_provenance()
+    tmp.write_text(json.dumps(payload, indent=2))
     tmp.replace(out_path)
 
     print(

@@ -1,0 +1,81 @@
+# shellcheck shell=bash
+# Shared systemd target discovery — the ONE list of daemons a deploy touches.
+#
+# Why this file exists (2026-07-31)
+# ---------------------------------
+# There were FIVE mutually-inconsistent discovery mechanisms across
+# deploy-local.sh, restart_stale_daemons.sh and deploy/rollback.sh. One of them
+# carried a comment claiming it "mirrors the glob set in deploy/rollback.sh" —
+# which was already false (5 globs + --state=active vs 6 + --all).
+#
+# That divergence is not cosmetic. An expert panel reviewing the 2026-07-31
+# incident (a deploy that printed "Deploy complete" while every daemon kept
+# running the previous day's code) named the governing constraint: a checker
+# that discovers targets DIFFERENTLY from the actuator does not verify the
+# actuator — it verifies a different set and reports green. That is exactly how
+# the monitoring watchdog produced a false all-clear earlier the same week.
+#
+# So: the restart loop and the postcondition check must call the SAME function.
+# Source this; do not re-implement.
+
+# List running, PERSISTENT (non-oneshot) sibyl-*.service units for one scope.
+# Oneshot units re-exec on their own (timer-driven) and hold no stale code in
+# memory, so they are skipped — only long-running daemons can go stale.
+#   $@ = systemctl scope args: `--user` for user scope, nothing for system.
+sibyl_list_persistent_units() {
+    local -a scope=("$@")
+    local u typ
+    local -a out=()
+    while IFS= read -r u; do
+        [ -n "$u" ] || continue
+        typ="$(systemctl "${scope[@]}" show "$u" -p Type --value 2>/dev/null)"
+        [ "$typ" = "oneshot" ] && continue
+        out+=("$u")
+    done < <(
+        systemctl "${scope[@]}" list-units --type=service --state=running --no-legend 2>/dev/null |
+            # Glyph-agnostic: `list-units` prefixes a `●` on a failed unit's line
+            # even with --no-legend, which shifts the name out of $1. A bare
+            # `awk '{print $1}'` would capture the glyph and try to act on a
+            # bogus "●.service". restart_stale_daemons.sh had the bare form and
+            # never received the hardening deploy-local.sh got; this is the
+            # merged, hardened version.
+            awk '{for (i = 1; i <= NF; i++) if ($i ~ /\.service$/) {print $i; break}}' |
+            grep -E '^sibyl-.*\.service$' | sort
+    )
+    [ "${#out[@]}" -gt 0 ] && printf '%s\n' "${out[@]}"
+}
+
+# The SHA a running unit actually exec'd with, or "" if it cannot be read.
+#
+# Reads /proc/<MainPID>/environ rather than a health endpoint or a restart
+# timestamp, for three reasons:
+#   * systemd pins the environment at exec, so this is the build the process is
+#     genuinely running — not what a stamp file currently claims.
+#   * it works identically for Python and OCaml daemons, with no per-language
+#     endpoint to build and keep in sync.
+#   * ActiveEnterTimestamp has a false-FAILURE mode here: the post-merge hook can
+#     legitimately restart a unit BEFORE a deploy starts, so a perfectly current
+#     unit fails a naive "restarted after T0" check.
+#
+# Returns empty when MainPID is 0/unknown or /proc/<pid>/environ is unreadable
+# (it is owner-or-root only). Callers MUST treat empty as "unverified", never as
+# "stale" — see the three-bucket contract in deploy-local.sh.
+sibyl_unit_build_sha() {
+    local unit="$1"; shift
+    local -a scope=("$@")
+    local pid
+    pid="$(systemctl "${scope[@]}" show "$unit" -p MainPID --value 2>/dev/null)"
+    [ -n "$pid" ] && [ "$pid" != "0" ] || return 0
+    # SIBYL_PROC_DIR is a test seam (default /proc). The fault-injection suite
+    # needs to present a process environment, and macOS has no /proc at all —
+    # without this the stale-daemon injection silently degrades to "unverified"
+    # and would pass for the wrong reason.
+    local environ="${SIBYL_PROC_DIR:-/proc}/$pid/environ"
+    if [ -r "$environ" ]; then
+        tr '\0' '\n' < "$environ" 2>/dev/null | sed -n 's/^SIBYL_BUILD_SHA=//p' | head -1
+        return 0
+    fi
+    # System-scope units run as root; best-effort non-interactive sudo, mirroring
+    # the existing probe convention. Still may fail — that is "unverified".
+    sudo -n cat "$environ" 2>/dev/null | tr '\0' '\n' | sed -n 's/^SIBYL_BUILD_SHA=//p' | head -1
+}

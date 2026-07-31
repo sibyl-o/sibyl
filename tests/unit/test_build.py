@@ -1,0 +1,127 @@
+"""Tests for `sibyl.build` — which SHA did THIS process import? (2026-07-31)
+
+Why this exists: every measurement-bearing daemon on the production host runs
+`Restart=always`, and the journal shows 6 unattended restarts between
+2026-07-27 and 2026-07-30 while 40 commits landed. Each silently re-imported
+whatever was on disk. No deploy script can observe that after the fact, which
+is why the answer has to be stamped into the emitted data.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from sibyl import build as build_mod
+
+
+@pytest.fixture(autouse=True)
+def _clear_git_cache():
+    """`_from_git` is lru_cached; a leaked entry would cross-contaminate.
+
+    Guarded with getattr because several tests below monkeypatch `_from_git`
+    with a plain lambda, which has no `cache_clear` — an unguarded call makes
+    this fixture order-dependent, which is exactly the flakiness it exists to
+    prevent.
+    """
+
+    def _clear():
+        clear = getattr(build_mod._from_git, "cache_clear", None)
+        if clear is not None:
+            clear()
+
+    _clear()
+    yield
+    _clear()
+
+
+class TestResolutionOrder:
+    def test_env_wins(self, monkeypatch):
+        monkeypatch.setenv("SIBYL_BUILD_SHA", "abc123")
+        assert build_mod.build_sha() == "abc123"
+
+    def test_env_is_authoritative_because_systemd_pins_it_at_exec(self, monkeypatch):
+        """The point of preferring env: a daemon that was NOT restarted keeps
+        reporting its OLD sha even when the stamp file has moved on. Simulate
+        exactly that — env says old, stamp says new, env must win."""
+        monkeypatch.setenv("SIBYL_BUILD_SHA", "old_sha")
+        monkeypatch.setattr(build_mod, "_from_stamp", lambda: "new_sha")
+        assert build_mod.build_sha() == "old_sha"
+
+    def test_stamp_file_fallback(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("SIBYL_BUILD_SHA", raising=False)
+        (tmp_path / "data" / "deploy").mkdir(parents=True)
+        (tmp_path / "data" / "deploy" / "build_stamp.json").write_text(
+            json.dumps({"sha": "from_stamp", "synced_at": "x", "uv_lock_sha256": "y"})
+        )
+        monkeypatch.setattr(build_mod, "_REPO_ROOT", tmp_path)
+        assert build_mod.build_sha() == "from_stamp"
+
+    def test_returns_none_not_a_placeholder_when_nothing_resolves(self, monkeypatch, tmp_path):
+        """None, never a fabricated string: an ABSENT provenance field is
+        honest; a wrong one silently corrupts the audit trail it exists for."""
+        monkeypatch.delenv("SIBYL_BUILD_SHA", raising=False)
+        monkeypatch.setattr(build_mod, "_REPO_ROOT", tmp_path)
+        monkeypatch.setattr(build_mod, "_from_git", lambda: None)
+        assert build_mod.build_sha() is None
+
+    def test_blank_env_does_not_count_as_set(self, monkeypatch):
+        monkeypatch.setenv("SIBYL_BUILD_SHA", "   ")
+        monkeypatch.setattr(build_mod, "_from_stamp", lambda: "stamp")
+        assert build_mod.build_sha() == "stamp"
+
+
+class TestNoEagerSubprocess:
+    def test_env_path_never_forks(self, monkeypatch):
+        """This module is imported by EVERY sibyl process. An env lookup is
+        microseconds; a fork is not. Pin that the git path is never reached
+        when the env is set."""
+
+        def _boom(*a, **kw):
+            raise AssertionError("subprocess must not run when SIBYL_BUILD_SHA is set")
+
+        monkeypatch.setenv("SIBYL_BUILD_SHA", "abc123")
+        monkeypatch.setattr(build_mod.subprocess, "run", _boom)
+        assert build_mod.build_sha() == "abc123"
+
+    def test_git_path_is_failsoft(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("SIBYL_BUILD_SHA", raising=False)
+        monkeypatch.setattr(build_mod, "_REPO_ROOT", tmp_path)
+
+        def _boom(*a, **kw):
+            raise OSError("no git here")
+
+        monkeypatch.setattr(build_mod.subprocess, "run", _boom)
+        assert build_mod.build_sha() is None  # never raises into a caller
+
+
+class TestProvenance:
+    """The caveat must travel with the value: source="stamp_file" can
+    over-claim (a stale daemon reading a fresh stamp reports the new sha)
+    while source="env" cannot. Conflating them launders the caveat away."""
+
+    def test_reports_env_source(self, monkeypatch):
+        monkeypatch.setenv("SIBYL_BUILD_SHA", "abc123")
+        assert build_mod.build_provenance() == {"sha": "abc123", "source": "env"}
+
+    def test_reports_stamp_source(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("SIBYL_BUILD_SHA", raising=False)
+        (tmp_path / "data" / "deploy").mkdir(parents=True)
+        (tmp_path / "data" / "deploy" / "build_stamp.json").write_text('{"sha": "s1"}')
+        monkeypatch.setattr(build_mod, "_REPO_ROOT", tmp_path)
+        assert build_mod.build_provenance() == {"sha": "s1", "source": "stamp_file"}
+
+    def test_reports_nothing_when_unresolvable(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("SIBYL_BUILD_SHA", raising=False)
+        monkeypatch.setattr(build_mod, "_REPO_ROOT", tmp_path)
+        monkeypatch.setattr(build_mod, "_from_git", lambda: None)
+        assert build_mod.build_provenance() == {"sha": None, "source": None}
+
+    def test_malformed_stamp_is_not_fatal(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("SIBYL_BUILD_SHA", raising=False)
+        (tmp_path / "data" / "deploy").mkdir(parents=True)
+        (tmp_path / "data" / "deploy" / "build_stamp.json").write_text("{not json")
+        monkeypatch.setattr(build_mod, "_REPO_ROOT", tmp_path)
+        monkeypatch.setattr(build_mod, "_from_git", lambda: None)
+        assert build_mod.build_sha() is None
