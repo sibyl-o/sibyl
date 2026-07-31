@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib.util
 import math
 import sys
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -104,6 +105,32 @@ def _noise_prices(seed: int) -> pd.DataFrame:
     return _ohlcv(close)
 
 
+def _headroom_evidence(asset: str, h: dict, claim: str) -> str:
+    """Render a headroom dict into an assertion message that CANNOT itself raise.
+
+    These assertions exist to carry evidence out of a CI failure. A message built
+    with `h['delta']:.3e` raises KeyError on schema drift and TypeError on a None
+    — destroying the evidence in exactly the cases where it is most needed, and
+    replacing a readable assertion failure with a confusing one. So: `.get` for
+    every key, and repr for anything that is not a plain number.
+    """
+    keys = (
+        "beats_baseline",
+        "delta",
+        "delta_ci_lo",
+        "delta_ci_hi",
+        "rel_improve_lo",
+        "baseline_tail_crps",
+        "conditional_tail_crps",
+    )
+    parts = []
+    for k in keys:
+        v = h.get(k, "<missing>")
+        numeric = isinstance(v, (int, float)) and not isinstance(v, bool)
+        parts.append(f"{k}={v:.6g}" if numeric else f"{k}={v!r}")
+    return f"{asset}: {claim} | " + " ".join(parts)
+
+
 def test_run_phase0_go_with_planted_regime_signal():
     prices = {"BTC": _regime_prices(11), "ETH": _regime_prices(12)}
 
@@ -147,7 +174,20 @@ def test_run_phase0_stop_without_signal():
 
     def feature_fn(df, anchors):
         # Feature carries no information about the (constant-vol) return series.
-        rng = np.random.default_rng(hash(id(df)) % (2**31))
+        #
+        # The seed is derived from the PRICE BYTES, which keeps the original intent
+        # (a distinct draw per asset) while being identical in every process. It used
+        # to be `hash(id(df))` — a MEMORY ADDRESS — which made this fixture draw a NEW
+        # feature matrix on every run: measured id() across three processes as
+        # 4315771776 / 4311921536 / 4384519040. Measured over 60 trials: 19 distinct
+        # `delta_ci_lo` values before this fix, exactly 1 after it. So the test was a
+        # lottery — which is why the 2026-07-31 CI failure never reproduced locally.
+        # Reproducing it required re-rolling the dice, not re-running the test.
+        #
+        # NOT `hash(price_bytes)`: str/bytes hashing is PYTHONHASHSEED-randomized, so
+        # that would be the same defect wearing a different coat. crc32 is stable.
+        seed = zlib.crc32(np.ascontiguousarray(df["close"].to_numpy()).tobytes())
+        rng = np.random.default_rng(seed)
         return rng.normal(size=(len(anchors), 1))
 
     rep = run_phase0(
@@ -164,31 +204,33 @@ def test_run_phase0_stop_without_signal():
     assert "widening the horizon" in rep["summary"]["rationale"]
     for asset in ("BTC", "ETH"):
         r = rep["assets"][asset]
-        # `beats_baseline` is a boolean read off a bootstrap CI that legitimately
-        # STRADDLES ZERO here — the conditional model is statistically tied with
-        # the baseline, which is the whole point of the "stop" verdict. Measured:
-        # BTC delta -6.96e-07, CI [-2.10e-06, +6.34e-07]; ETH delta -7.20e-06,
-        # CI [-1.51e-05, +5.43e-07].
+        # The feature seed above is now deterministic, so these are exact values,
+        # not a draw: a failure here is a real regression, NOT a flake. Do not
+        # re-run to green.
         #
-        # A bare `is False` on a tie throws away every number needed to tell a
-        # real regression from a boundary wobble — this assertion failed once in
-        # CI (2026-07-31, PR #1600) reporting only `assert True is False`, which
-        # cost an investigation that could not reproduce it. Carry the evidence.
+        # A bare `is False` throws away every number needed to tell a regression
+        # from noise — this assertion failed once in CI (2026-07-31, PR #1600)
+        # reporting only `assert True is False`, which cost an investigation that
+        # could not reproduce it because the fixture was re-rolling its features.
+        # Carry the evidence.
         h = r["headroom"]
-        assert h["beats_baseline"] is False, (
-            f"{asset}: conditional model claimed to beat baseline. This fixture is "
-            f"built to have NO exploitable signal, so either the fixture drifted or "
-            f"the CI genuinely moved. delta={h['delta']:.3e} "
-            f"ci=[{h['delta_ci_lo']:.3e}, {h['delta_ci_hi']:.3e}] "
-            f"rel_improve_lo={h['rel_improve_lo']:.6f} "
-            f"base_crps={h['baseline_tail_crps']:.6f} cond_crps={h['conditional_tail_crps']:.6f}"
+        assert h["beats_baseline"] is False, _headroom_evidence(
+            asset,
+            h,
+            "conditional model claims to beat the baseline on a fixture built to "
+            "have NO exploitable signal",
         )
-        # The substantive claim, stated directly and robust to which side of the
-        # boundary a tie lands on: the CI must not exclude zero from below, i.e.
-        # we can never claim a SIGNIFICANT improvement on signal-free data.
-        assert h["delta_ci_lo"] <= 0.0, (
-            f"{asset}: bootstrap CI lower bound is positive ({h['delta_ci_lo']:.3e}) — "
-            f"that asserts a significant improvement on a fixture with no signal"
+        # NOT redundant with the line above, and not a weaker restatement of it.
+        # `beats_baseline` is `isfinite(ci_lo) and ci_lo > 0.0` (baseline.py), so a
+        # NaN or infinite lower bound — a BROKEN bootstrap — makes the boolean False
+        # and sails through the assertion above. `NaN <= 0.0` is False, so this line
+        # is the one that catches it. On a finite positive bound the assertion above
+        # fires first and this never runs; that is fine, this guards the other case.
+        assert h["delta_ci_lo"] <= 0.0, _headroom_evidence(
+            asset,
+            h,
+            "bootstrap CI lower bound is not <= 0 (positive => a significant "
+            "improvement on signal-free data; NaN/inf => a broken bootstrap)",
         )
         assert r["go_contribution"] is False
         assert r["rationale"]
