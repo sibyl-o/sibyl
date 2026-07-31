@@ -109,3 +109,121 @@ class TestTTLCacheProperties:
             mock_time.monotonic.return_value = 106.0
             assert cache.get("early") is None
             assert cache.get("late") == 2
+
+
+class TestTTLCacheDoesNotLeakWriteOnlyKeys:
+    """Regression cover for the 2026-07-31 leak.
+
+    Expiry used to happen only on ``get`` of a specific key and inside
+    ``__len__``, and nothing in the codebase ever called ``len()``. An entry
+    therefore had to be *asked for* to be reclaimed, so a key written once and
+    never read again lived until process exit. Weather and crypto key their
+    caches on ``(city, date)`` and per-event bracket ids — read while the event
+    is live, never again — so every day orphaned a fresh generation. Four
+    long-lived paper traders each reached ~11 GB.
+
+    Every test here fails against that implementation.
+    """
+
+    def test_write_only_keys_are_reclaimed_without_ever_being_read(self):
+        """THE bug: nothing reads these keys back, so nothing ever evicted them."""
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=10.0, sweep_every=8)
+        with patch("sibyl.cache.time") as mock_time:
+            # Day 1: a generation of keys nobody will ever ask for again.
+            mock_time.monotonic.return_value = 100.0
+            for i in range(64):
+                cache.set(f"day1-{i}", i)
+
+            # Long after they all expired, a new generation arrives.
+            mock_time.monotonic.return_value = 1000.0
+            for i in range(8):
+                cache.set(f"day2-{i}", i)
+
+            # Only the live generation survives. Pre-fix this was 72.
+            assert len(cache._data) == 8
+
+    def test_growth_is_bounded_across_many_generations(self):
+        """Steady state is one TTL window's worth, not the whole history."""
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=10.0, sweep_every=4)
+        with patch("sibyl.cache.time") as mock_time:
+            now = 100.0
+            for gen in range(50):
+                now += 100.0  # each generation lands well past the previous TTL
+                mock_time.monotonic.return_value = now
+                for i in range(4):
+                    cache.set(f"gen{gen}-{i}", i)
+            # 50 generations x 4 keys = 200 written; only the last may remain.
+            assert len(cache._data) <= 8
+
+    def test_live_entries_are_never_dropped_by_a_sweep(self):
+        """The sweep must not be over-eager — unexpired keys stay."""
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=1000.0, sweep_every=4)
+        with patch("sibyl.cache.time") as mock_time:
+            mock_time.monotonic.return_value = 100.0
+            for i in range(20):
+                cache.set(f"live-{i}", i)
+            assert len(cache._data) == 20
+            assert cache.get("live-0") == 0
+            assert cache.get("live-19") == 19
+
+    def test_sweep_returns_the_number_reclaimed(self):
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=10.0, sweep_every=10_000)
+        with patch("sibyl.cache.time") as mock_time:
+            mock_time.monotonic.return_value = 100.0
+            for i in range(5):
+                cache.set(f"k{i}", i)
+            mock_time.monotonic.return_value = 200.0
+            assert cache.sweep() == 5
+            assert cache.sweep() == 0
+
+
+class TestTTLCacheMaxsize:
+    def test_maxsize_caps_a_burst_inside_one_ttl_window(self):
+        """Expiry can't help when every entry is live; maxsize is the backstop."""
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=1000.0, maxsize=10, sweep_every=4)
+        with patch("sibyl.cache.time") as mock_time:
+            for i in range(50):
+                mock_time.monotonic.return_value = 100.0 + i
+                cache.set(f"k{i}", i)
+            assert len(cache._data) == 10
+
+    def test_maxsize_evicts_oldest_first(self):
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=1000.0, maxsize=3, sweep_every=1000)
+        with patch("sibyl.cache.time") as mock_time:
+            for i in range(5):
+                mock_time.monotonic.return_value = 100.0 + i
+                cache.set(f"k{i}", i)
+            assert cache.get("k0") is None
+            assert cache.get("k1") is None
+            assert cache.get("k4") == 4
+
+    def test_unbounded_by_default(self):
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=1000.0)
+        assert cache.maxsize is None
+
+
+class TestTTLCacheLeakUsingOnlyThePreFixApi:
+    """The leak proof, written against the ORIGINAL constructor signature.
+
+    The other regression tests pass ``sweep_every``/``maxsize``, so against the
+    pre-fix class they die on an unknown kwarg — an API mismatch, not evidence
+    about memory. This one constructs the cache exactly as the old code allowed
+    and asserts only on observable growth, so its failure against the pre-fix
+    implementation is purely behavioural.
+    """
+
+    def test_expired_write_only_keys_do_not_accumulate(self):
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=10.0)
+        with patch("sibyl.cache.time") as mock_time:
+            mock_time.monotonic.return_value = 100.0
+            for i in range(400):
+                cache.set(f"old-{i}", i)
+
+            # Every one of those is now long dead, and nothing ever reads them.
+            mock_time.monotonic.return_value = 10_000.0
+            for i in range(400):
+                cache.set(f"new-{i}", i)
+
+            # Pre-fix: 800 entries retained forever. Post-fix: only the live
+            # generation plus at most one un-swept insert run.
+            assert len(cache._data) < 800
