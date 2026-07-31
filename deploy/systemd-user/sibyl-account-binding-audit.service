@@ -1,0 +1,20 @@
+[Unit]
+Description=Sibyl broker account-binding audit (external oracle — asks the broker, not ourselves)
+Documentation=https://github.com/sibyl-o/sibyl/blob/main/scripts/audit_account_bindings.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/audit_account_bindings.py
+
+# Exit 1 means at least one engine is authenticated to an account it should not
+# be, or the oracle could not confirm one. Both are failures — a binding nobody
+# verified must never render as a binding that is fine. Left as a failed unit so
+# it shows up in `systemctl --user --failed`; do not add SuccessExitStatus=1.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
