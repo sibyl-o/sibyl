@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import json
 import logging
-from collections import defaultdict
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -210,11 +209,33 @@ class ValidatorOutcomeRecorder:
     settlement, scans the decisions ledger for matching ``contract_id``
     rows and writes an outcome row per match.
 
-    The contract_id → decisions index is rebuilt lazily on first use and
-    refreshed when the file mtime changes. For the live volume (a few
-    hundred decisions/day) this is cheap; switch to a SQLite index if
-    we ever cross 10⁵ decisions.
+    NO INDEX IS RETAINED, deliberately. This class previously held a
+    ``contract_id -> list[parsed row]`` dict rebuilt from the whole file, with
+    the docstring "for the live volume (a few hundred decisions/day) this is
+    cheap; switch to a SQLite index if we ever cross 10^5 decisions." Nothing
+    ever watched that number. On 2026-07-31 the decisions file was 2.34 GB /
+    4,710,699 lines — 47x the stated threshold — and a gdb-injected gc census of
+    the live crypto paper daemon found 4,710,699 dicts of the decision key-shape
+    (98% of every dict in the process) holding it at 13 GB RSS. 2.34 GB of JSON
+    expands ~5.6x once parsed into Python objects. It OOMed an unrelated DL
+    retrain job that needed 24 GB.
+
+    The index bought nothing: the access pattern is ONE ``contract_id`` per
+    settlement, and settlements are a few per day. It cost 13 GB of resident
+    memory to save roughly one CPU-second per day of parsing. Scanning on demand
+    is O(matches) in memory and needs no invalidation logic at all — which also
+    deletes the ``(mtime, size)`` staleness guard, a guard the writer breaks by
+    construction on an append-only file.
+
+    The scan is cheap because it prefilters on raw bytes: ``contract_id`` is a
+    distinctive token, so lines that cannot match are rejected without being
+    parsed, and only candidates pay ``json.loads``.
     """
+
+    # Resurrects the tripwire the old docstring only *described*. A capacity
+    # assumption with no gauge is how this became a 13 GB incident: the comment
+    # named the exact threshold and nothing ever compared against it.
+    _WARN_DECISIONS_BYTES = 512 * 1024 * 1024
 
     def __init__(
         self,
@@ -224,13 +245,11 @@ class ValidatorOutcomeRecorder:
     ) -> None:
         self._decisions_path = Path(decisions_path)
         self._outcomes_path = Path(outcomes_path)
-        self._index: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        self._index_stat: tuple[float, int] | None = None
+        self._warned_oversize = False
 
     def on_settlement(self, event: SettlementEvent) -> None:
         """Settlement bus contract: join + write outcome rows."""
-        self._refresh_index_if_stale()
-        decisions = self._index.get(event.contract_id) or []
+        decisions = self._decisions_for(event.contract_id)
         if not decisions:
             return
 
@@ -240,33 +259,59 @@ class ValidatorOutcomeRecorder:
                 row = self._build_outcome_row(decision, event)
                 fh.write(json.dumps(row, default=str) + "\n")
 
-    def _refresh_index_if_stale(self) -> None:
-        # Watch (mtime, size). mtime alone misses appends that happen within
-        # the filesystem's mtime resolution (sub-second on ext4) — size catches
-        # those because every record_decision adds bytes.
-        if not self._decisions_path.exists():
-            self._index = defaultdict(list)
-            self._index_stat = None
-            return
-        st = self._decisions_path.stat()
-        cur = (st.st_mtime, st.st_size)
-        if self._index_stat == cur:
-            return
-        new_index: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        with self._decisions_path.open() as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
+    def _decisions_for(self, contract_id: str) -> list[dict[str, Any]]:
+        """Every decision row for ``contract_id``, in file order.
+
+        Binary mode on purpose: the prefilter is a raw byte-substring test, and
+        binary reads also sidestep newline translation and decode errors on a
+        file several daemons append to concurrently.
+
+        A line that fails to decode or parse is SKIPPED, not fatal — a torn
+        write from a concurrent appender must not take down the settlement path.
+        """
+        if not contract_id or not self._decisions_path.exists():
+            return []
+
+        self._warn_if_oversize()
+        needle = contract_id.encode("utf-8", "ignore")
+        if not needle:
+            return []
+
+        hits: list[dict[str, Any]] = []
+        with self._decisions_path.open("rb") as fh:
+            for raw in fh:
+                # Byte prefilter: rejects ~every line without parsing it. This is
+                # what makes a full scan affordable at multi-GB file sizes.
+                if needle not in raw:
                     continue
                 try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
+                    row = json.loads(raw)
+                except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
                     continue
-                cid = row.get("contract_id")
-                if cid:
-                    new_index[cid].append(row)
-        self._index = new_index
-        self._index_stat = cur
+                # `needle in raw` also matches the id appearing in some other
+                # field, so re-check exactly.
+                if isinstance(row, dict) and row.get("contract_id") == contract_id:
+                    hits.append(row)
+        return hits
+
+    def _warn_if_oversize(self) -> None:
+        """Log once when the decisions file passes the size we designed for."""
+        if self._warned_oversize:
+            return
+        try:
+            size = self._decisions_path.stat().st_size
+        except OSError:
+            return
+        if size < self._WARN_DECISIONS_BYTES:
+            return
+        self._warned_oversize = True
+        logger.warning(
+            "validator decisions ledger is %.2f GB (%s); every settlement scans it "
+            "end to end. Rotate or partition it before scan latency becomes a "
+            "problem on the settlement path.",
+            size / 1e9,
+            self._decisions_path,
+        )
 
     @staticmethod
     def _build_outcome_row(
