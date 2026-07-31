@@ -47,6 +47,7 @@ import argparse
 import json
 import logging
 import os
+import pwd
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -131,12 +132,20 @@ def likely_culprit_unit(oldest: Path) -> str | None:
 
 
 def chown_sweep(root: Path, owner: str) -> bool:
-    """Run ``sudo chown -R owner:owner root`` (NOPASSWD-allowed)."""
+    """Run ``sudo chown -hR owner:owner root`` (NOPASSWD-allowed).
+
+    ``-h`` acts on symlinks themselves rather than their targets. Without it a
+    root-owned symlink is the classic ``chown -R`` blind spot: ``find -not -user``
+    reports it (find does not follow links either), but the chown silently
+    retargets and leaves the link's own ownership untouched, so it can never be
+    cleared. None exist in the tree today — verified — but the sweep should not
+    depend on that staying true.
+    """
     cmd = [
         "sudo",
         "-n",
         "/usr/bin/chown",
-        "-R",
+        "-hR",
         f"{owner}:{owner}",
         str(root),
     ]
@@ -145,6 +154,76 @@ def chown_sweep(root: Path, owner: str) -> bool:
         return True
     logger.error("chown failed: rc=%d stderr=%s", proc.returncode, proc.stderr.strip())
     return False
+
+
+def still_mis_owned(paths: list[Path], owner: str) -> list[Path]:
+    """Re-check ONLY the paths ``chown`` was asked to fix.
+
+    A full-tree rescan answers the wrong question. 92 of 122 system-scope
+    ``sibyl*`` units run as root, and several are long-running paper traders
+    that persist state by atomic write-temp-then-rename every few seconds. The
+    sweep's find → chown → find sequence spans ~6 seconds, so a rename lands a
+    brand-new root-owned inode at a path chown had already corrected and the
+    second scan reports it — a "fix incomplete" that is really "a root daemon
+    wrote somewhere during those six seconds."
+
+    Measured on 2026-07-30: root recreated 1, 1 and 0 root-owned inodes over
+    three 6-second windows, against observed nightly failures of 1, 2 and 0. The
+    rates match, and the one green night is expected variance rather than health.
+
+    Two outcomes are explicitly NOT failures and must not be counted: a path
+    that no longer exists (a transient temp file), and a path whose inode was
+    replaced by an atomic rename AND now has the right owner. A replaced inode
+    that is still mis-owned IS reported — the residual race is now milliseconds
+    wide rather than six seconds, which is the actual win. Do not "fix" that by
+    comparing pre/post inodes; it would mask real chown failures.
+
+    Everything this function cannot verify counts as STILL MIS-OWNED. It is the
+    fail-closed backstop for the sweep, and the full-tree second scan that used
+    to catch its mistakes is gone — so "could not check" must never render as
+    "checked OK".
+    """
+    try:
+        want_uid = pwd.getpwnam(owner).pw_uid
+    except KeyError:
+        # Reachable: `--owner 1000` makes `chown 1000:1000` succeed while
+        # getpwnam("1000") raises, and an NSS/LDAP hiccup does the same. Empty
+        # would read as "all clear" at the call site and exit 0 having verified
+        # nothing — the same shape as the bug this whole branch exists to fix.
+        logger.error("unknown owner %r — cannot verify the fix; treating all as suspect", owner)
+        return list(paths)
+
+    remaining: list[Path] = []
+    for p in paths:
+        try:
+            # lstat, matching `find -not -user`, which does not follow symlinks.
+            if p.lstat().st_uid != want_uid:
+                remaining.append(p)
+        except FileNotFoundError:
+            continue  # vanished mid-sweep — not a chown failure
+        except OSError as exc:  # noqa: PERF203 — per-path tolerance is the point
+            # Fail CLOSED. EACCES on a directory that turned 0700 mid-sweep,
+            # ENAMETOOLONG, a transient mount — all previously became "fixed" at
+            # a log level nobody reads. A path we cannot stat is a path we
+            # cannot verify; the worst case is a false "incomplete" that the
+            # next nightly resolves, which is far cheaper than a false green.
+            logger.warning("could not re-stat %s (%s) — counting as unverified", p, exc)
+            remaining.append(p)
+    return remaining
+
+
+def describe_owner(path: Path) -> str:
+    """``uid:gid inode`` for a path, or why it could not be read.
+
+    The sweep used to log only ``len(after)``, so the identity of the offending
+    file was never written anywhere and could not be recovered afterwards — the
+    dead end this whole investigation hit.
+    """
+    try:
+        st = path.lstat()
+    except OSError as exc:
+        return f"unreadable ({exc.__class__.__name__})"
+    return f"uid={st.st_uid} gid={st.st_gid} inode={st.st_ino}"
 
 
 def maybe_alert(*, count: int, culprit: str | None, sample: list[Path]) -> None:
@@ -157,8 +236,7 @@ def maybe_alert(*, count: int, culprit: str | None, sample: list[Path]) -> None:
         notifier = WebhookNotifier.from_env()
         message = (
             f"File-ownership drift in {DEFAULT_ROOT}: {count} files not "
-            f"owned by {DEFAULT_USER}"
-            + (f" (likely culprit: {culprit})" if culprit else "")
+            f"owned by {DEFAULT_USER}" + (f" (likely culprit: {culprit})" if culprit else "")
         )
         notifier.notify_sync(
             event_type=EVENT_SYSTEM,
@@ -227,14 +305,21 @@ def main() -> int:
     if do_fix:
         ok = chown_sweep(args.root, args.owner)
         if ok:
-            after = find_drift(args.root, args.owner)
+            # Re-check the TARGETED paths, not the whole tree — see still_mis_owned.
+            after = still_mis_owned(drift, args.owner)
             if not after:
-                logger.info("fixed: chown cleared all drift")
+                logger.info("fixed: chown cleared all %d targeted path(s)", len(drift))
                 maybe_alert(count=len(drift), culprit=culprit, sample=drift)
                 return 0
             logger.error(
-                "fix incomplete: %d files still mis-owned after chown", len(after)
+                "fix incomplete: %d of %d targeted path(s) still mis-owned after chown",
+                len(after),
+                len(drift),
             )
+            for p in after[:20]:
+                logger.error("  %s  %s", p, describe_owner(p))
+            if len(after) > 20:
+                logger.error("  ... and %d more", len(after) - 20)
 
     maybe_alert(count=len(drift), culprit=culprit, sample=drift)
     return 1

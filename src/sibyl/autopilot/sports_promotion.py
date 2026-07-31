@@ -48,6 +48,8 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from sibyl.autopilot.serving_restart import restart_after_promotion
+
 if TYPE_CHECKING:
     from sibyl.models.registry import ModelEntry, ModelRegistry
 
@@ -531,11 +533,27 @@ def auto_promote_domain(
 
         if decision.promote and not dry_run:
             registry.promote(cand.model_id, "production")
+            # Propagation (P0-4b): the serving daemon resolved @production ONCE
+            # at startup, so without this the flip reaches the live path only
+            # on the next incidental restart. Fail-soft by construction — the
+            # registry flip is the durable decision and must never be undone
+            # by a restart problem.
+            # MUST route through restart_after_promotion, never call
+            # try_restart_serving directly: this function's outer
+            # `except Exception` is FAIL-CLOSED BY CONTRACT, so anything
+            # escaping here would report the promotion as FAILED even though
+            # `registry.promote()` on the line above already committed it —
+            # a durable flip logged as a failure. restart_after_promotion is
+            # the BaseException-tight boundary and returns a plain dict, so
+            # nothing below touches an object whose attribute access could
+            # itself raise outside that boundary.
+            restart = restart_after_promotion(domain, dry_run=dry_run)
             logger.info(
                 "sports_promotion.promoted",
                 domain=domain,
                 candidate=cand.model_id,
                 demoted=prod.model_id if prod else None,
+                restart=restart,
             )
         return decision
     except Exception as e:  # noqa: BLE001 — fail-closed by contract

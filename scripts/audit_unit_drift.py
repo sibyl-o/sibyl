@@ -8,15 +8,28 @@ between USER scope and SYSTEM scope of the same unit name. The
 firing twice — two copies of each paper trader, dashboard, ingest
 job, etc.).
 
-Output JSON at data/unit_scope_audit.json with five buckets:
+Output JSON at data/unit_scope_audit.json with six buckets:
 
   - double_fire:        BOTH enabled (RISKY — operator must triage)
+  - dropin_on_dormant_scope:
+                        the DORMANT copy carries drop-ins the LIVE copy lacks,
+                        so that configuration is silently not in effect (RISKY)
   - canonicalize_user:  only user enabled; system disabled (move to
                         deploy/systemd-user/)
   - user_only_orphan:   user enabled, no system file (move to
                         deploy/systemd-user/)
   - safe_remove:        user disabled, system canonical (rm user)
   - both_disabled:      neither enabled (rm user)
+
+``dropin_on_dormant_scope`` exists because ``safe_remove`` gave actively
+dangerous advice on 2026-07-30. ``sibyl-dx-paper-covered-call.service`` was
+filed there — user disabled+inactive, system enabled+active — which reads as
+dead weight. But the dormant user copy held the ONLY copy of ``alpaca-dx.conf``,
+the drop-in isolating that engine onto a separate broker account after issue
+#1545. Acting on the advice would have deleted the isolation config and the
+sole on-box record of the intent, while the live copy carried on with neither.
+A dormant scope holding config the live scope lacks is a divergence signal, not
+rubbish.
 
 Used by ``docs/runbooks/unit-drift-cleanup.md``. Tier-2 audit
 follow-up (2026-05-21).
@@ -45,11 +58,19 @@ def _state(scope: str, name: str, kind: str) -> str:
     return _query(args) or "n/a"
 
 
+def _dropins(scope: str, name: str) -> set[str]:
+    """Drop-in file basenames systemd has resolved for a unit in this scope."""
+    show = ["show", name, "-p", "DropInPaths", "--value"]
+    args = ["systemctl", "--user", *show] if scope == "user" else ["systemctl", *show]
+    return {Path(p).name for p in _query(args).split() if p}
+
+
 def categorize() -> dict[str, list[dict[str, str]]]:
     if not USER_DIR.is_dir():
         return {
             "_error": [{"reason": f"USER_DIR not found: {USER_DIR}"}],
             "double_fire": [],
+            "dropin_on_dormant_scope": [],
             "canonicalize_user": [],
             "user_only_orphan": [],
             "safe_remove": [],
@@ -61,6 +82,7 @@ def categorize() -> dict[str, list[dict[str, str]]]:
 
     buckets: dict[str, list[dict[str, str]]] = {
         "double_fire": [],
+        "dropin_on_dormant_scope": [],
         "canonicalize_user": [],
         "user_only_orphan": [],
         "safe_remove": [],
@@ -78,19 +100,30 @@ def categorize() -> dict[str, list[dict[str, str]]]:
             continue
         s_en = _state("sys", name, "enabled")
         s_ac = _state("sys", name, "active")
+        u_drop = _dropins("user", name)
+        s_drop = _dropins("sys", name)
         entry = {
             "name": name,
             "user_en": u_en,
             "user_ac": u_ac,
             "sys_en": s_en,
             "sys_ac": s_ac,
+            "user_dropins": " ".join(sorted(u_drop)) or "-",
+            "sys_dropins": " ".join(sorted(s_drop)) or "-",
         }
         if u_en == "enabled" and s_en == "enabled":
             buckets["double_fire"].append(entry)
         elif u_en == "enabled" and s_en != "enabled":
-            buckets["canonicalize_user"].append(entry)
+            # user is live; system is dormant
+            orphaned = s_drop - u_drop
+            bucket = "dropin_on_dormant_scope" if orphaned else "canonicalize_user"
+            buckets[bucket].append({**entry, "orphaned_dropins": " ".join(sorted(orphaned))})
         elif u_en != "enabled" and s_en == "enabled":
-            buckets["safe_remove"].append(entry)
+            # system is live; user is dormant. Config the LIVE copy does NOT have
+            # is not dead weight — it is almost always the wrong scope configured.
+            orphaned = u_drop - s_drop
+            bucket = "dropin_on_dormant_scope" if orphaned else "safe_remove"
+            buckets[bucket].append({**entry, "orphaned_dropins": " ".join(sorted(orphaned))})
         else:
             buckets["both_disabled"].append(entry)
     return buckets
@@ -115,13 +148,22 @@ def main() -> int:
     out_path.write_text(json.dumps(payload, indent=2))
 
     print(f"unit-scope-audit: wrote {out_path}", file=sys.stderr)
+    red = {"double_fire", "dropin_on_dormant_scope"}
     for k, v in summary.items():
-        marker = "🔴" if k == "double_fire" and v > 0 else "🟢" if v == 0 else "🟡"
+        marker = "🔴" if k in red and v > 0 else "🟢" if v == 0 else "🟡"
         print(f"  {marker} {k}: {v}", file=sys.stderr)
     if summary.get("double_fire", 0) > 0:
         print(
             "\n🔴 double_fire is non-empty — units running TWICE. "
             "See docs/runbooks/unit-drift-cleanup.md for the triage procedure.",
+            file=sys.stderr,
+        )
+    if summary.get("dropin_on_dormant_scope", 0) > 0:
+        print(
+            "\n🔴 dropin_on_dormant_scope is non-empty — a DORMANT copy of a unit "
+            "carries drop-ins the LIVE copy does not, so that configuration is not "
+            "in effect. Do NOT delete the dormant copy: it holds the only record of "
+            "the intent. Move the drop-in to the live scope, then reconcile.",
             file=sys.stderr,
         )
     return 0
