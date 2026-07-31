@@ -123,7 +123,13 @@ def create_settlement_subscribers(
 
         # Pass the settlement-side ledger so the scoreboard surfaces its health
         # counters (skipped_missing_identity / unmatched_settlements).
-        scoreboard = ScoreboardSubscriber(ledger=alpha_ledger)
+        # defer=True: score on a worker thread, not on the settlement bus.
+        # The bus dispatches 9 subscribers synchronously, so scoreboard PG I/O
+        # used to block every other subscriber and the settle path itself
+        # (ADR-027 D6 / #53). Ordering is preserved and in fact strengthened —
+        # AlphaEventLedger still commits BEFORE this subscriber is reached, so
+        # the worker always observes the settlement it was handed.
+        scoreboard = ScoreboardSubscriber(ledger=alpha_ledger, defer=True)
         bus.subscribe(scoreboard)
         # ADR-021 #52-weather: recompute on FORECAST-only outcomes via the measurement
         # channel. The sweep back-fills the ledger directly FIRST, then publishes here, so
