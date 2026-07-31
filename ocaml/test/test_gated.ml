@@ -118,12 +118,31 @@ let test_to_order_carries_signal () =
     (* A pathological owner must bound the OWNER, never the tail: cutting the
        salt/counter off the end would turn a length problem into a permanent
        duplicate-id rejection. *)
-    let long = String.make 200 'x' in
-    let a = G.mint_order_id ~owner:long in
-    let b = G.mint_order_id ~owner:long in
-    Alcotest.(check bool) "over-long owner still fits the cap" true (String.length a <= 48);
-    Alcotest.(check bool) "over-long owner still mints UNIQUE ids"
-      true (not (String.equal a b))
+    (* An over-long owner must RAISE, not truncate. Truncating would let two
+       owners sharing a 20-char prefix produce the same tag, and attribution
+       reads the field before the first ':' — so their positions would be
+       silently merged, which is the failure this mechanism exists to prevent. *)
+    let raises f =
+      try
+        ignore (f () : string);
+        false
+      with Invalid_argument _ -> true
+    in
+    Alcotest.(check bool) "over-long owner is rejected, not truncated"
+      true (raises (fun () -> G.mint_order_id ~owner:(String.make 200 'x')));
+    Alcotest.(check bool) "owner at exactly the budget is accepted"
+      false (raises (fun () -> G.mint_order_id ~owner:(String.make 20 'x')));
+    Alcotest.(check bool) "owner one over the budget is rejected"
+      true (raises (fun () -> G.mint_order_id ~owner:(String.make 21 'x')));
+    Alcotest.(check bool) "owner containing ':' is rejected"
+      true (raises (fun () -> G.mint_order_id ~owner:"a:b"));
+    Alcotest.(check bool) "empty owner is rejected"
+      true (raises (fun () -> G.mint_order_id ~owner:""));
+    (* The salt is the cross-restart discriminator; pin its shape so a sprintf
+       regression cannot silently shorten it. *)
+    let parts = String.split (G.mint_order_id ~owner:"vrp_harvest") ~on:':' in
+    Alcotest.(check int) "id has exactly 3 colon-separated fields" 3 (List.length parts);
+    Alcotest.(check int) "salt is 12 hex chars" 12 (String.length (List.nth_exn parts 1))
 
 let test_final_quantity_floored_at_one () =
   (* tiny scale must never zero out an approved order *)

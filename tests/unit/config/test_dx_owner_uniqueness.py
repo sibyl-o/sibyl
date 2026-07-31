@@ -25,6 +25,7 @@ that actually matters; identity with the filename is not.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -32,10 +33,28 @@ from pathlib import Path
 _CONFIG_DIR = Path(__file__).resolve().parents[3] / "configs"
 _GLOB = "paper_alpaca_*.toml"
 
-# Mirrors `max_owner_len` in ocaml/lib/trading/gated.ml. Keep the two in sync:
-# the OCaml side truncates to this, and this test keeps truncation from ever
-# actually firing on a deployed config.
-_MAX_OWNER_LEN = 20
+_GATED_ML = Path(__file__).resolve().parents[3] / "ocaml" / "lib" / "trading" / "gated.ml"
+
+
+def _ocaml_max_owner_len() -> int:
+    """Read the budget from the OCaml source, which is the source of truth.
+
+    Deliberately NOT a mirrored constant. A hardcoded copy drifts silently in the
+    dangerous direction: if OCaml's budget SHRANK and Python's did not, a config
+    would pass this guard and then be REJECTED at order-mint time in production.
+    Parsing the real value makes drift impossible instead of merely detectable,
+    and a failed match fails closed so a rename is loud rather than skipped.
+    """
+    match = re.search(r"^let max_owner_len = (\d+)$", _GATED_ML.read_text(), re.MULTILINE)
+    assert match, (
+        f"could not find `let max_owner_len = N` in {_GATED_ML}. If it was renamed "
+        "or moved, update this regex — do not delete the check, it is the only "
+        "thing tying the Python guard to the budget OCaml actually enforces."
+    )
+    return int(match.group(1))
+
+
+_MAX_OWNER_LEN = _ocaml_max_owner_len()
 
 # Configs that are STAGED REPLACEMENTS for another config rather than a
 # separate engine. They deliberately share their target's `[strategy] name`,
@@ -141,22 +160,30 @@ def test_dx_strategy_names_fit_the_owner_budget():
 
 
 def test_dx_strategy_names_are_parseable_as_owner_tags():
-    """The minted id is `owner:ns:seq`, so a ':' in the owner breaks the split.
+    """Names must be ASCII `[a-z0-9_]`, which also makes the length check honest.
 
-    A name with whitespace or a ':' would still produce a well-formed-LOOKING
-    client_order_id that any consumer splitting on ':' would parse wrongly —
-    attributing the position to a truncated owner rather than failing loudly.
+    Two separate reasons, and the second is the subtle one:
+
+    1. The minted id is `owner:salt:seq`. A ':' or stray whitespace yields a tag
+       that parses without erroring but attributes the position to the wrong
+       owner.
+
+    2. Python's `len()` counts CODEPOINTS; OCaml's `String.length`/`String.sub`
+       count BYTES. A 20-codepoint name containing non-ASCII would pass the
+       length guard above and then be rejected (or, before the fix, byte-sliced
+       mid-codepoint) by the OCaml mint — so the guard would be certifying an
+       invariant the enforcing side does not actually hold. Restricting to ASCII
+       makes byte length == codepoint length, so the two agree by construction.
     """
-    offenders = {}
-    for path in sorted(_CONFIG_DIR.glob(_GLOB)):
-        name = _strategy_name(path)
-        if name is None:
-            continue  # covered by test_every_dx_config_declares_a_strategy_name
-        if ":" in name or name != name.strip() or not name:
-            offenders[path.name] = name
+    pattern = re.compile(r"^[a-z0-9_]+$")
+    offenders = {
+        p.name: name
+        for p in sorted(_CONFIG_DIR.glob(_GLOB))
+        if (name := _strategy_name(p)) is not None and not pattern.fullmatch(name)
+    }
     assert not offenders, (
-        "dx `[strategy] name` values that cannot round-trip through the "
-        f"`owner:ns:seq` client_order_id format: {offenders}. A ':' or stray "
-        "whitespace yields a tag that parses without erroring but attributes "
-        "the position to the wrong owner."
+        f"dx `[strategy] name` values outside `^[a-z0-9_]+$`: {offenders}. A ':' "
+        "or whitespace corrupts the `owner:salt:seq` tag; non-ASCII makes this "
+        "file's codepoint-based length check disagree with the byte-based budget "
+        "OCaml enforces."
     )
