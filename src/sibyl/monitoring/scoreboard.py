@@ -342,9 +342,12 @@ def compute_scoreboard(
             dir_prob.append(prob_f)
             dir_out.append(out_f)
 
-        mkt = r.get("market_price_cents")
+        # Edge compares a P(YES) forecast against the MARKET's P(YES), so the
+        # traded-side price has to be canonicalized first — otherwise every
+        # NO-side row contributes an edge measured against 1 - p.
+        mkt = canonical_market_p_yes_cents(r)
         if mkt is not None:
-            edges.append(100.0 * prob_f - float(mkt))
+            edges.append(100.0 * prob_f - mkt)
 
         # Executed (filled) — gross P&L present.
         gross = r.get("gross_pnl_cents")
@@ -352,6 +355,10 @@ def compute_scoreboard(
             n_executed += 1
             gross_f = float(gross)
             exec_win.append(1.0 if gross_f > 0 else 0.0)
+            # DELIBERATELY the raw stored value, NOT the canonical P(YES): this
+            # is the fill COST BASIS, and for a NO fill the basis really is
+            # 100 - bid, which is what was paid. Canonicalizing here would
+            # silently corrupt every NO-side realized return.
             entry = r.get("market_price_cents")
             if entry is not None and float(entry) != 0.0:
                 basis = abs(float(entry))
@@ -859,6 +866,52 @@ def compute_scalar_bracket_scoreboard(
 _PLACEHOLDER_MARKET_CENTS = 50.0
 
 
+def canonical_market_p_yes_cents(row: dict[str, Any]) -> float | None:
+    """``market_price_cents`` re-expressed as P(YES) in cents, or ``None``.
+
+    ``market_price_cents`` is the TRADED-SIDE price, not P(YES). ``directional.py``
+    prices a YES entry at the ask (a P(YES) proxy) but a NO entry at ``100 - bid``
+    — the cost of NO, i.e. a P(NO) proxy. ``alpha_event_ledger.record_prediction``
+    stores that side-native value verbatim, so every NO row is the COMPLEMENT of
+    the probability a P(YES) reader expects.
+
+    That storage is correct for what it is: the executed block uses the same
+    column as the fill COST BASIS (``gross_pnl / entry``), and for a NO fill the
+    basis genuinely is ``100 - bid``. So the writer is right and the PROBABILITY
+    readers have to convert — which is what this function is for. Do not "fix"
+    this by canonicalizing at the write site; that would silently corrupt the
+    cost basis and split the ledger into two conventions.
+
+    Measured on live gmk (2026-07-31): 1,046,023 settled crypto rows are NO-side
+    vs 8,072 YES-side, so this conversion moves ~99% of the crypto ledger.
+    Recomputing the crypto market baseline with it moved ``rps_skill`` from
+    -0.2226 to -0.1772 (n=130 events) — the sign and significance are unchanged,
+    but the magnitude was wrong by ~20%.
+
+    This mirrors the model-side fix: ADR-021 #24 snapshots ``forecast_prob``
+    BEFORE ``model_prob = 1 - model_prob`` for exactly the same reason. That fix
+    corrected the model half of the comparison and left the market half inverted.
+
+    Returns ``None`` when the value is missing or non-numeric, so callers keep
+    their existing "ineligible" behaviour rather than inventing a probability.
+    """
+    raw = row.get("market_price_cents")
+    if raw is None:
+        return None
+    try:
+        cents = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(cents):
+        return None
+    # `side` is absent on rows from readers that do not select it; those are
+    # treated as already-canonical rather than silently flipped.
+    side = row.get("side")
+    if side is not None and str(side).strip().lower() == "no":
+        return 100.0 - cents
+    return cents
+
+
 def _market_rps_for_event(brows: Sequence[dict[str, Any]], realized_idx: int) -> float | None:
     """Market-baseline RPS for ONE already-model-scored event, or ``None`` if the
     event is market-ineligible.
@@ -880,14 +933,15 @@ def _market_rps_for_event(brows: Sequence[dict[str, Any]], realized_idx: int) ->
     """
     market_probs: list[float] = []
     for b in brows:
-        mkt = b.get("market_price_cents")
-        if mkt is None:
+        # Canonical P(YES): a NO-side row stores 100 - bid, the cost of NO.
+        # Feeding that straight in inverts the bracket. See
+        # `canonical_market_p_yes_cents`.
+        cents = canonical_market_p_yes_cents(b)
+        if cents is None:
             return None
-        try:
-            cents = float(mkt)
-        except (TypeError, ValueError):
-            return None
-        if not np.isfinite(cents) or cents == _PLACEHOLDER_MARKET_CENTS:
+        # Placeholder detection is polarity-invariant (100 - 50 == 50), so it is
+        # equivalent before or after conversion.
+        if cents == _PLACEHOLDER_MARKET_CENTS:
             return None
         market_probs.append(cents / 100.0)
     return ranked_probability_score(np.asarray(market_probs, dtype=float), realized_idx)
@@ -1035,11 +1089,11 @@ _BINARY_GAME_TICKER_PREFIXES: dict[str, str] = {
 }
 
 _LEDGER_SELECT = (
-    "SELECT predicted_prob, outcome, side_known, market_price_cents, edge_cents, "
+    "SELECT predicted_prob, outcome, side_known, side, market_price_cents, edge_cents, "
     "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, predicted_at, "
     "settled_at, horizon_bucket FROM ("
     "SELECT DISTINCT ON (contract_id) predicted_prob, outcome, side_known, "
-    "market_price_cents, edge_cents, gross_pnl_cents, cost_cents, realized_pnl_cents, "
+    "side, market_price_cents, edge_cents, gross_pnl_cents, cost_cents, realized_pnl_cents, "
     "contract_id, predicted_at, settled_at, horizon_bucket "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
@@ -1121,7 +1175,7 @@ _SERIES_INSERT = (
 # ``outcome IS NULL`` bracket) wait until the WHOLE partition is settled.
 _SCALAR_LEDGER_SELECT = (
     "SELECT predicted_prob, outcome, contract_id, floor_strike, cap_strike, "
-    "strike_type, predicted_at, settled_at, horizon_bucket, market_price_cents, "
+    "strike_type, predicted_at, settled_at, horizon_bucket, side, market_price_cents, "
     "event_ticker AS scalar_bracket_event_id "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "

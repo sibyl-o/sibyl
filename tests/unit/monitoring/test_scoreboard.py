@@ -743,8 +743,12 @@ def test_ledger_select_pushes_dedup_down_to_sql():
     assert "FROM alpha_event_ledger" in _LEDGER_SELECT  # FakeDb substring match
     # Same projection, verbatim in BOTH the outer and inner SELECT (the inner reuses
     # the identical column ordering after ``DISTINCT ON (contract_id)``).
+    # `side` is projected because `market_price_cents` holds the TRADED-SIDE
+    # price: a NO row stores 100 - bid, so every probability reader has to
+    # complement it (see `canonical_market_p_yes_cents`). Without this column the
+    # conversion is a silent no-op and NO rows stay inverted.
     cols = (
-        "predicted_prob, outcome, side_known, market_price_cents, edge_cents, "
+        "predicted_prob, outcome, side_known, side, market_price_cents, edge_cents, "
         "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, predicted_at, "
         "settled_at, horizon_bucket"
     )

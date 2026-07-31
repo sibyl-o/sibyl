@@ -679,7 +679,7 @@ _CRYPTO_LEDGER_MATCH_KEY = ("scalar_bracket_event_id",)
 # calendar window, not one identity's N-most-recent-events backfill.
 _CRYPTO_LEDGER_PAIR_SELECT = (
     "SELECT predicted_prob, outcome, contract_id, floor_strike, cap_strike, "
-    "strike_type, predicted_at, settled_at, horizon_bucket, market_price_cents, "
+    "strike_type, predicted_at, settled_at, horizon_bucket, side, market_price_cents, "
     "event_ticker AS scalar_bracket_event_id "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = 'crypto' "
@@ -732,7 +732,7 @@ def _crypto_ledger_pair_sql(since: datetime | None) -> str:
         return _CRYPTO_LEDGER_PAIR_SELECT
     return (
         "SELECT predicted_prob, outcome, contract_id, floor_strike, cap_strike, "
-        "strike_type, predicted_at, settled_at, horizon_bucket, market_price_cents, "
+        "strike_type, predicted_at, settled_at, horizon_bucket, side, market_price_cents, "
         "event_ticker AS scalar_bracket_event_id "
         "FROM alpha_event_ledger "
         "WHERE model_id = %s AND model_version = %s AND domain = 'crypto' "
