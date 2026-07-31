@@ -93,6 +93,11 @@ def _run(root: Path, stub_bin: Path, *args: str, extra_env: dict | None = None):
     env["SIBYL_DEPLOY_SKIP_OCAML"] = "1"
     env["SIBYL_DEPLOY_SKIP_MIGRATE"] = "1"
     env["SIBYL_DEPLOY_SKIP_CI_CHECK"] = "1"
+    # The /proc seam is gated on SIBYL_TESTING so a leaked SIBYL_PROC_DIR
+    # cannot fabricate `current` in production.
+    env["SIBYL_TESTING"] = "1"
+    # Keep the settle loop from stretching every subprocess test.
+    env["SIBYL_DEPLOY_SETTLE_SECONDS"] = "0"
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", str(DEPLOY), *args], capture_output=True, text=True, env=env, timeout=120
@@ -104,16 +109,7 @@ class TestPostconditionCatchesStaleDaemons:
 
     def test_unit_still_on_old_build_blocks_deploy_complete(self, root, stub_bin):
         # systemctl reports one running unit whose process env carries an OLD sha.
-        _stub(
-            stub_bin,
-            "systemctl",
-            'for a in "$@"; do case "$a" in\n'
-            '  list-units) echo "sibyl-paper-mlb.service loaded active running x"; exit 0;;\n'
-            '  show) shift; for b in "$@"; do case "$b" in\n'
-            "          -p) :;; Type) echo simple; exit 0;; MainPID) echo 4242; exit 0;;\n"
-            '        esac; done; echo ""; exit 0;;\n'
-            "esac; done; exit 0",
-        )
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
         # Present a real process environment via the SIBYL_PROC_DIR seam,
         # rather than stubbing `tr` globally (which would also corrupt every
         # other use of tr and make the test pass for the wrong reason).
@@ -136,14 +132,7 @@ class TestDeferRestartIsTracked:
     """
 
     def test_defer_writes_pending_marker_and_says_incomplete(self, root, stub_bin):
-        _stub(
-            stub_bin,
-            "systemctl",
-            'for a in "$@"; do case "$a" in\n'
-            '  list-units) echo "sibyl-paper-mlb.service loaded active running x"; exit 0;;\n'
-            "  show) echo simple; exit 0;;\n"
-            "esac; done; exit 0",
-        )
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
         _stub(root / ".venv" / "bin", "python", "exit 0")
 
         r = _run(root, stub_bin, "--defer-restart")
@@ -253,9 +242,11 @@ class TestDeferMarkerJsonShape:
 
 
 _SYSTEMCTL_PROP_STUB = r"""
-prop=""; want_units=0
+STUB_LOG="${STUB_LOG:-/dev/null}"; FAKE_ENVFILES="${FAKE_ENVFILES:-}"
+prop=""; want_units=0; user_scope=0
 for a in "$@"; do
   case "$a" in
+    --user) user_scope=1 ;;
     list-units) want_units=1 ;;
     Type|MainPID|EnvironmentFiles) prop="$a" ;;
     daemon-reload) echo "RELOADED" >> "$STUB_LOG"; exit 0 ;;
@@ -263,7 +254,12 @@ for a in "$@"; do
   esac
 done
 if [ "$want_units" = "1" ]; then
-  echo "sibyl-paper-mlb.service loaded active running x"; exit 0
+  # Only USER scope has units — mirrors the real host, where the paper daemons
+  # are user-scope and system scope holds none of them. A stub that answered
+  # the same for both scopes made system units appear while sudo was denied,
+  # which tripped the (correct) system-reload guard for the wrong reason.
+  [ "$user_scope" = "1" ] && echo "sibyl-paper-mlb.service loaded active running x"
+  exit 0
 fi
 case "$prop" in
   Type)             echo simple ;;

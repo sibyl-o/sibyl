@@ -228,12 +228,34 @@ date +%s >> data/deploy/restart-events.log
 # receives SIBYL_BUILD_SHA, and every unit reads back as unverified: the
 # postcondition would have reported success over the entire fleet on its very
 # first run — the exact false-success this whole change exists to kill.
+# FATAL, not advisory. `sibyl_unit_expects_build_sha` reads the LOADED
+# definition, so if the reload fails the loaded definition still lacks
+# `EnvironmentFile=`, the predicate correctly answers "not wired", and the unit
+# lands in the PASSING `unstamped` bucket while running unverified code. The
+# predicate is right; treating its false as a pass is what recreates the
+# original incident. A soft reload, a loaded-definition predicate, and an
+# unstamped-passes rule cannot be combined — so the reload must hold.
+#
+# This is also the cleanest place in the script to abort: nothing has been
+# restarted yet and pending-restart.json is untouched. No `2>/dev/null` — if it
+# fails the operator needs to see why.
 log "Reloading systemd unit definitions..."
-systemctl --user daemon-reload 2>/dev/null || log "  WARNING: user daemon-reload failed"
-sudo -n systemctl daemon-reload 2>/dev/null || log "  WARNING: system daemon-reload failed"
+systemctl --user daemon-reload || fail "user daemon-reload failed — aborting BEFORE any restart"
+# System scope is conditional: a host where this deploy user cannot sudo also
+# cannot restart system units, so a failure there costs nothing UNLESS system
+# units actually exist. Deferred to just after discovery rather than assumed
+# either way.
+sys_reload_ok=1
+sudo -n systemctl daemon-reload || sys_reload_ok=0
 
 mapfile -t user_units < <(sibyl_list_persistent_units --user)
 mapfile -t sys_units < <(sibyl_list_persistent_units)
+
+if [ "$sys_reload_ok" -eq 0 ] && [ "${#sys_units[@]}" -gt 0 ]; then
+    fail "system daemon-reload failed but ${#sys_units[@]} system unit(s) are running — \
+their loaded definitions would be stale and unverifiable. Aborting BEFORE any restart."
+fi
+[ "$sys_reload_ok" -eq 0 ] && log "  (system daemon-reload unavailable; no system units to manage)"
 
 if [ "$DEFER_RESTART" = "1" ]; then
     # Deferral is a TRACKED STATE, not a memory. The old gated paths returned
@@ -326,33 +348,67 @@ if [ "$DEFER_RESTART" = "1" ]; then
     exit 0
 fi
 
-current=0; stale=0; unstamped=0; silent=0; stale_units=(); silent_units=()
 verify_scope() {
     local -a scope=("$@")
-    local u got
+    local u got expects rc
     while IFS= read -r u; do
         [ -n "$u" ] || continue
+        seen=$((seen + 1))
         # `|| true` belts the lib's braces: this assignment inherits the
         # substitution's status, and a non-zero here would `set -e` the deploy
         # mid-verification — after restarts, with no summary printed.
         got="$(sibyl_unit_build_sha "$u" "${scope[@]}" || true)"
         if [ -n "$got" ] && [ "$got" = "$BUILD_SHA" ]; then
             current=$((current + 1))
-        elif [ -n "$got" ]; then
-            stale=$((stale + 1)); stale_units+=("$u(${got:0:8})")
-        elif sibyl_unit_expects_build_sha "$u" "${scope[@]}"; then
-            # Wired to report and reported NOTHING. This is a FAILURE, not a
-            # shrug: the EnvironmentFile was dropped, /proc was unreadable, or
-            # the unit is mid-RestartSec. Whatever the cause, the build is
-            # unknown for a unit we were supposed to be able to check.
-            silent=$((silent + 1)); silent_units+=("$u")
-        else
-            unstamped=$((unstamped + 1))
+            continue
         fi
+        if [ -n "$got" ]; then
+            stale=$((stale + 1)); stale_units+=("$u(${got:0:8})")
+            continue
+        fi
+        set +e; sibyl_unit_expects_build_sha "$u" "${scope[@]}"; expects=$?; set -e
+        case "$expects" in
+            0)  # Wired to report and reported NOTHING — a FAILURE, not a shrug.
+                silent=$((silent + 1)); silent_units+=("$u") ;;
+            2)  # Could not ASK. Never a pass: an unanswerable question is not a
+                # negative answer, and collapsing the two is how the original
+                # incident happened.
+                silent=$((silent + 1)); silent_units+=("$u(query-failed)") ;;
+            *)  unstamped=$((unstamped + 1)) ;;
+        esac
     done < <(sibyl_list_persistent_units "${scope[@]}")
 }
-verify_scope --user
-verify_scope
+
+# SETTLE LOOP. `fail` here is exit 1 AFTER the restarts, so a false positive is
+# expensive: it reports a healthy rollout as broken. With 37 units at
+# RestartSec 10-30s and only a 3s settle, a unit that crash-loops once sits at
+# MainPID=0 when the checker runs — wired, reporting nothing, classified
+# `silent`, deploy hard-fails, and the box is perfectly healthy 20s later.
+#
+# So: re-verify until the losers drain, bounded. `stale` is NOT retried — a
+# reported wrong SHA is decisive and waiting cannot change it; only the
+# possibly-transient buckets justify another look. A gate that false-fires
+# trains the operator to re-run until green, which is how gates get bypassed.
+settle_deadline=$(( SECONDS + ${SIBYL_DEPLOY_SETTLE_SECONDS:-75} ))
+while :; do
+    current=0; stale=0; unstamped=0; silent=0; seen=0
+    stale_units=(); silent_units=()
+    verify_scope --user
+    verify_scope
+    if [ "$silent" -eq 0 ] || [ "$SECONDS" -ge "$settle_deadline" ]; then
+        break
+    fi
+    log "  settling: $silent unit(s) not yet reporting a build — re-checking in 5s"
+    sleep 5
+done
+
+# A lister that silently returns nothing would mean zero restarts, zero
+# verifications, and a cheerful "Deploy complete." Process substitution swallows
+# its exit status, and the defer branch now gives "zero units" a legitimate
+# meaning — so an empty fleet must be asserted, not assumed.
+if [ "$seen" -eq 0 ]; then
+    fail "unit discovery returned NOTHING — refusing to certify a fleet it never saw."
+fi
 
 log "Build verification: current=$current stale=$stale silent=$silent unstamped=$unstamped"
 if [ "$stale" -gt 0 ]; then

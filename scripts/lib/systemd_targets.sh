@@ -82,11 +82,21 @@ sibyl_unit_build_sha() {
     if [ -z "$pid" ] || [ "$pid" = "0" ]; then
         return 0
     fi
-    # SIBYL_PROC_DIR is a test seam (default /proc). The fault-injection suite
-    # needs to present a process environment, and macOS has no /proc at all —
-    # without this the stale-daemon injection silently degrades to "unverified"
+    # SIBYL_PROC_DIR is a test seam (default /proc): the fault-injection suite
+    # must present a process environment, and macOS has no /proc at all —
+    # without it the stale-daemon injection silently degrades to "unverified"
     # and would pass for the wrong reason.
-    local environ="${SIBYL_PROC_DIR:-/proc}/$pid/environ"
+    #
+    # GATED on SIBYL_TESTING so it cannot be honored in production. A seam that
+    # redirects where provenance is read from is a seam that can FABRICATE
+    # `current`: anything exporting SIBYL_PROC_DIR into a deploy would point the
+    # check at a directory of its choosing. Same reasoning as the ambient-DB
+    # guard's two-condition arming — one stray env var must not be enough.
+    local proc_dir="/proc"
+    if [ "${SIBYL_TESTING:-}" = "1" ] && [ -n "${SIBYL_PROC_DIR:-}" ]; then
+        proc_dir="$SIBYL_PROC_DIR"
+    fi
+    local environ="$proc_dir/$pid/environ"
     if [ -r "$environ" ]; then
         { tr '\0' '\n' < "$environ" 2>/dev/null || true; } |
             { sed -n 's/^SIBYL_BUILD_SHA=//p' || true; } | { head -1 || true; }
@@ -106,10 +116,37 @@ sibyl_unit_build_sha() {
 # more units get wired — and, critically, it is false when the EnvironmentFile=
 # line exists on disk but has not been daemon-reloaded into memory, which is
 # exactly the state that would otherwise make every unit silently unverifiable.
+# Exit: 0 = wired, 1 = genuinely not wired, 2 = COULD NOT ASK.
+#
+# The third code matters. The old form was `systemctl ... | grep -q ... || return 1`,
+# which collapsed "no match" and "systemctl died" into the same answer — so a
+# dbus hiccup mid-verification silently downgraded every wired unit to the
+# passing bucket. Fail-open, in the one predicate the whole gate rests on.
+#
+# It is also NOT a pipeline any more. Under `pipefail`, `cmd | grep -q` returns
+# non-zero when grep MATCHES and exits early enough to SIGPIPE cmd — i.e. the
+# success case can report failure. The output here is ~100 bytes and would fit
+# the pipe buffer in practice, but the construct is wrong and the fix is free.
+#
+# Substring match is deliberate. Verified against the live host, one entry per
+# LINE, each rendered `PATH (ignore_errors=no)`:
+#     /etc/sibyl/env (ignore_errors=no)
+#     /etc/sibyl/alpaca-dx.env (ignore_errors=no)
+# so a whole-line match (`grep -x`) would match nothing and send every wired
+# unit to `unstamped` — the very bug this predicate exists to prevent. The `-`
+# optional prefix is consumed by the unit parser into `ignore_errors=yes` and
+# never appears in the path, so it cannot break the match either.
 sibyl_unit_expects_build_sha() {
     local unit="$1"; shift
     local -a scope=("$@")
-    systemctl "${scope[@]}" show "$unit" -p EnvironmentFiles --value 2>/dev/null |
-        grep -q 'build\.env' || return 1
-    return 0
+    local files rc
+    files="$(systemctl "${scope[@]}" show "$unit" -p EnvironmentFiles --value 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        return 2
+    fi
+    case "$files" in
+        *build.env*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
