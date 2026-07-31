@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from sibyl.learning.alpha_event_ledger import mint_signal_provenance
+from sibyl.learning.alpha_event_ledger import MARKET_PRICE_UNKNOWN_KEY, mint_signal_provenance
 from sibyl.markets.base import Side
 from sibyl.trading.signal import Signal
 
@@ -63,7 +63,7 @@ logger = structlog.get_logger(__name__)
 # unknown-price placeholder" convention documented in LiveTraderConfig's
 # market-band-filter docstring) — the shadow forecaster records for
 # measurement, not trading, so an unknown price still yields a scoreable row.
-_UNKNOWN_PRICE_CENTS = 50
+_UNKNOWN_PRICE_CENTS = 50  # Signal.price_cents is non-optional; never the ledger.
 
 # Minimum gap between "no shadow registered" WARNING log lines. The counter
 # (``cycles_without_shadow``) still increments every cycle regardless — only
@@ -338,6 +338,9 @@ class ShadowForecaster:
             price_cents = (
                 market_price_cents if market_price_cents is not None else _UNKNOWN_PRICE_CENTS
             )
+            # Declare the coercion. Without this the ledger's convenience fallback
+            # launders the sentinel straight back into the measurement column.
+            quote_unknown = market_price_cents is None
             model_prob_cents = round(forecast_prob * 100)
             edge_cents = model_prob_cents - price_cents
             side = Side.YES if edge_cents >= 0 else Side.NO
@@ -352,7 +355,10 @@ class ShadowForecaster:
                 confidence=confidence,
                 strategy="shadow_forecaster",
                 domain=self.domain,
-                metadata={"forecast_prob": forecast_prob},
+                metadata={
+                    "forecast_prob": forecast_prob,
+                    **({MARKET_PRICE_UNKNOWN_KEY: True} if quote_unknown else {}),
+                },
             )
             mint_signal_provenance(
                 sig,
@@ -362,7 +368,12 @@ class ShadowForecaster:
             )
             prediction_id = self._ledger.record_prediction(
                 sig,
-                market_price_cents=price_cents,
+                # The ORIGINAL, not the coerced `price_cents`. `Signal.price_cents`
+                # is a non-optional int so `edge_cents` needs the 50 sentinel — but
+                # the ledger column is the MEASUREMENT, and there "unknown" must stay
+                # NULL. Writing the sentinel here destroys, one line after receiving
+                # it, the fact that no quote existed.
+                market_price_cents=market_price_cents,
                 event_ticker=event_ticker,
                 strike_type=strike_type,
                 floor_strike=floor_strike,
@@ -503,7 +514,12 @@ class ShadowForecaster:
                         confidence=0.0,
                         strategy="shadow_forecaster",
                         domain=self.domain,
-                        metadata={"forecast_prob": forecast_prob},
+                        metadata={
+                            "forecast_prob": forecast_prob,
+                            # This leg is never quoted; declare it so the ledger
+                            # does not fall back to the coerced sentinel.
+                            MARKET_PRICE_UNKNOWN_KEY: True,
+                        },
                         created_at=snap,  # ONE predicted_at across the whole ladder
                     )
                     mint_signal_provenance(
@@ -514,7 +530,8 @@ class ShadowForecaster:
                     )
                     prediction_id = self._ledger.record_prediction(
                         sig,
-                        market_price_cents=_UNKNOWN_PRICE_CENTS,
+                        # No quote for this leg — NULL, never the sentinel.
+                        market_price_cents=None,
                         event_ticker=leg_event_ticker,
                         strike_type=strike_type,
                         floor_strike=floor_strike,
