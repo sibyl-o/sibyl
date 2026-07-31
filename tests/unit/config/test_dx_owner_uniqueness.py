@@ -32,6 +32,11 @@ from pathlib import Path
 _CONFIG_DIR = Path(__file__).resolve().parents[3] / "configs"
 _GLOB = "paper_alpaca_*.toml"
 
+# Mirrors `max_owner_len` in ocaml/lib/trading/gated.ml. Keep the two in sync:
+# the OCaml side truncates to this, and this test keeps truncation from ever
+# actually firing on a deployed config.
+_MAX_OWNER_LEN = 20
+
 # Configs that are STAGED REPLACEMENTS for another config rather than a
 # separate engine. They deliberately share their target's `[strategy] name`,
 # because they are the same engine and the same book — a distinct tag across
@@ -109,6 +114,29 @@ def test_dx_strategy_names_are_unique():
         + "\n".join(f"  {name!r}: {files}" for name, files in sorted(collisions.items()))
         + "\n\nGive each engine a distinct name. If one of these configs is dead, "
         "delete it rather than leaving a collision armed for whoever enables it."
+    )
+
+
+def test_dx_strategy_names_fit_the_owner_budget():
+    """`Gated.mint_order_id` budgets owner<=20 so `owner:salt:seq` clears 48 chars.
+
+    Alpaca's documented client_order_id cap is 48 in the stricter of its two API
+    versions, and an over-length id is rejected before any trading logic runs.
+    The OCaml mint bounds the OWNER rather than the finished id — truncating the
+    tail would cut off the salt and counter and turn a length problem into a
+    permanent duplicate-id rejection — so an over-long name here degrades the
+    readability of the tag rather than breaking it. This test keeps it from
+    degrading at all.
+    """
+    too_long = {
+        p.name: name
+        for p in sorted(_CONFIG_DIR.glob(_GLOB))
+        if (name := _strategy_name(p)) and len(name) > _MAX_OWNER_LEN
+    }
+    assert not too_long, (
+        f"dx `[strategy] name` values longer than {_MAX_OWNER_LEN} chars: {too_long}. "
+        "Gated.mint_order_id truncates the owner to that budget, so these would be "
+        "silently shortened in the client_order_id and become harder to attribute."
     )
 
 

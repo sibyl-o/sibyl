@@ -130,21 +130,44 @@ let cvar (o : 'a liq_checked t) (gate : Sibyl_risk.Cvar_gate.t option)
 let final_quantity (o : _ cvar_checked t) : int =
   Int.max 1 (Float.to_int (Float.round_nearest (Float.of_int o.quantity *. o.scale)))
 
-(* Monotonic per-process counter so two orders minted inside the same nanosecond
-   still get distinct ids. Async is single-threaded here, so a plain ref is
-   sufficient. *)
+(* Monotonic per-process counter. Async is single-threaded here, so a plain ref
+   is sufficient. *)
 let order_seq = ref 0
 
-(* Alpaca rejects a duplicate client_order_id and caps it at 128 chars. An owner
-   is a manifest strategy name (short, [a-z_]), so `owner:ns:seq` sits well
-   inside the cap; truncate defensively rather than let a pathological owner
-   produce a silently-rejected order. *)
+(* Per-PROCESS salt: the low 48 bits of this process's start time, in hex.
+   `order_seq` restarts at 0 on every engine restart, so `owner:seq` alone would
+   re-mint ids Alpaca has already seen and rejects as duplicates. 48 bits of
+   nanoseconds wraps every ~78 hours, so for two starts of the SAME engine to
+   collide they would have to land on the same nanosecond within that window.
+   Deliberately NOT a timestamp per order: `created_at` already carries the time,
+   and a full ns field costs 19 of the characters budgeted below. *)
+let process_salt =
+  let ns = Time_ns.to_int_ns_since_epoch (Time_ns.now ()) in
+  sprintf "%012x" (Int.bit_and ns 0xFFFF_FFFF_FFFF)
+
+(* Alpaca's documented client_order_id cap is 48 in some API versions and 128 in
+   others, so this is budgeted for 48: owner(<=20) + ':' + salt(12) + ':' +
+   seq(<=10) = 44 worst case.
+
+   The owner is bounded, NOT the finished id. Truncating the id would cut the
+   salt and counter off the END — converting a length problem into a permanent
+   duplicate-id rejection, which is strictly worse than the overrun it was meant
+   to prevent. Bounding the owner instead can only degrade READABILITY of the
+   tag; the salt and counter always survive, so the id stays unique.
+
+   In practice this never fires: tests/unit/config/test_dx_owner_uniqueness.py
+   holds every deployed `[strategy] name` to <= 20 characters (longest today is
+   "earnings_straddle", 17). *)
+let max_owner_len = 20
+
 let mint_order_id ~(owner : string) : string =
   Int.incr order_seq;
-  let id =
-    sprintf "%s:%d:%d" owner (Time_ns.to_int_ns_since_epoch (Time_ns.now ())) !order_seq
+  let owner =
+    if String.length owner <= max_owner_len
+    then owner
+    else String.sub owner ~pos:0 ~len:max_owner_len
   in
-  if String.length id <= 128 then id else String.sub id ~pos:0 ~len:128
+  sprintf "%s:%s:%d" owner process_salt !order_seq
 
 let to_order ~(owner : string) (o : _ cvar_checked t) : order =
   { id = mint_order_id ~owner

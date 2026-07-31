@@ -139,7 +139,13 @@ val cvar
     partial-fill comparison). *)
 val final_quantity : _ cvar_checked t -> int
 
-(** Mint a unique, ownership-tagged order id: [owner:ns_since_epoch:seq].
+(** Mint a unique, ownership-tagged order id: [owner:process_salt:seq].
+
+    Unique across restarts and across the concurrently-running fleet: the salt is
+    per-process, so a restarted engine does not re-mint ids the venue has already
+    seen and rejects as duplicates. Budgeted to stay under 48 characters, the
+    smaller of Alpaca's two documented client_order_id caps.
+
 
     Exposed because the gate-BYPASSING primitives (shutdown flatten,
     reconciliation fixes) build their orders directly and must carry the same

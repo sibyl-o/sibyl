@@ -109,7 +109,21 @@ let test_to_order_carries_signal () =
       true (String.is_prefix o.id ~prefix:"vrp_harvest:");
     let o2 = G.to_order ~owner:"vrp_harvest" g in
     Alcotest.(check bool) "ids are unique across mints"
-      true (not (String.equal o.id o2.id))
+      true (not (String.equal o.id o2.id));
+    (* Alpaca's client_order_id cap is 48 in the stricter of its two documented
+       API versions; an over-length id is rejected before any trading logic
+       runs. *)
+    Alcotest.(check bool) "id fits the strictest venue cap"
+      true (String.length o.id <= 48);
+    (* A pathological owner must bound the OWNER, never the tail: cutting the
+       salt/counter off the end would turn a length problem into a permanent
+       duplicate-id rejection. *)
+    let long = String.make 200 'x' in
+    let a = G.mint_order_id ~owner:long in
+    let b = G.mint_order_id ~owner:long in
+    Alcotest.(check bool) "over-long owner still fits the cap" true (String.length a <= 48);
+    Alcotest.(check bool) "over-long owner still mints UNIQUE ids"
+      true (not (String.equal a b))
 
 let test_final_quantity_floored_at_one () =
   (* tiny scale must never zero out an approved order *)
