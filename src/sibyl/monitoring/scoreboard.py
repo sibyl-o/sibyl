@@ -52,9 +52,13 @@ is empty after a restart).
 
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import math
+import queue
+import threading
+import time
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -1117,6 +1121,10 @@ _SERIES_INSERT = (
 # legs prove the partition is incomplete, which is exactly the case the expensive path
 # would have discovered and discarded. It never changes an outcome, only skips
 # provably-wasted work.
+#: Drop counts that raise an alert: the first, then decades, then every 1000.
+#: A sustained stall must report without becoming the flood it warns about.
+_DROP_ALERT_AT = frozenset({1, 10, 100})
+
 _EVENT_PARTITION_SETTLED = (
     "SELECT COUNT(*) AS legs, COUNT(settled_at) AS settled "
     "FROM alpha_event_ledger "
@@ -1648,9 +1656,26 @@ class ScoreboardSubscriber:
     """Settlement-bus subscriber that computes + persists the quality series.
 
     Best-effort by construction: a ``None`` / unavailable DB or any failure
-    degrades to a logged no-op so the settle path is never blocked. ``db``
-    defaults to the shared pool; tests inject a fake implementing
-    :class:`_DbLike`.
+    degrades to a logged no-op. ``db`` defaults to the shared pool; tests inject
+    a fake implementing :class:`_DbLike`.
+
+    OFF THE SETTLE PATH (``defer=True``, which ``cli/factory.py`` sets). This
+    docstring previously said failures "never block the settle path", which was
+    true of the FAILURE path and false of the success one: the bus dispatches its
+    9 subscribers synchronously, and scoring did PG I/O plus computation inline
+    while every other subscriber and the settle itself waited. Deferred, the bus
+    thread only enqueues; a single worker does the work.
+
+    Ordering is preserved and strengthened. ``AlphaEventLedger`` is subscribed
+    BEFORE this class (``cli/factory.py``) and commits ``mark_settled`` during
+    its own synchronous turn, so a worker running strictly later always observes
+    the settlement it was handed — the visibility the partition pre-filter's
+    COUNT depends on.
+
+    A full queue DROPS and counts (``dropped_queue_full``) rather than applying
+    backpressure, because blocking the producer would reinstate the coupling this
+    removes. Drops are logged at ``error``: a lost measurement is this class's
+    one unacceptable failure, so it must never be silent.
     """
 
     def __init__(
@@ -1659,7 +1684,16 @@ class ScoreboardSubscriber:
         *,
         config: ScoreboardConfig | None = None,
         ledger: Any | None = None,
+        defer: bool = False,
+        queue_maxsize: int = 10_000,
     ) -> None:
+        """``defer=True`` runs scoring on a worker thread instead of the caller's.
+
+        Defaults to False so every existing test keeps its synchronous
+        assert-right-after-publish shape; ``cli/factory.py`` opts production in.
+        That split is deliberate — determinism is what a test needs and latency
+        isolation is what the settle path needs, and they are not the same thing.
+        """
         self._db_explicit = db
         self._config = config or ScoreboardConfig()
         # Optional handle to the settlement-side AlphaEventLedger so the scoreboard
@@ -1678,8 +1712,41 @@ class ScoreboardSubscriber:
         # event is NOT added, so its eventual completion still triggers exactly one
         # scoring recompute. Bounded for the same reason as ``_seen``.
         self._scored_events = _BoundedSet()
+        # ADR-027 D6 / #53: run OFF the settlement bus. `on_settlement` used to do
+        # PG I/O and scoreboard computation INLINE while the settle path blocked,
+        # despite this module's docstring claiming otherwise. `defer=True` makes
+        # the claim true: the bus thread only enqueues.
+        #
+        # Exactly ONE worker thread, deliberately. Every piece of subscriber state
+        # (`_scored_events`, `_seen`, the counters) was written assuming a single
+        # caller; a pool would need all of it made thread-safe for no gain, since
+        # the work is IO-bound on one PG connection anyway.
+        self._defer = defer
+        self._queue: queue.Queue[SettlementEvent] | None = None
+        self._worker: threading.Thread | None = None
+        self._stopping = threading.Event()
+        if defer:
+            self._queue = queue.Queue(maxsize=queue_maxsize)
+            self._worker = threading.Thread(
+                target=self._drain_forever, name="scoreboard-worker", daemon=True
+            )
+            self._worker.start()
+            # Drain on normal interpreter exit. The bus has no subscriber-shutdown
+            # seam to hook, and a daemon thread would otherwise be killed with
+            # work still queued — silently losing measurements.
+            #
+            # HONEST BOUND: this covers a clean exit and SIGTERM-handled shutdown.
+            # It does NOT cover SIGKILL or a hard crash, where up to `queue_maxsize`
+            # events are lost. That is acceptable because `model_performance_series`
+            # upserts on a natural key and `settlement_reconciler` back-fills aged
+            # rows — but it IS a real bound, not a solved problem.
+            atexit.register(self.close)
+
         # Health counters (panel: a biased denominator must be visible).
         self.skipped_no_identity = 0  # settlements with no model_id/version to attribute
+        # Events dropped because the worker fell behind. NEVER silent — a dropped
+        # settlement is a lost measurement, which is this subscriber's whole point.
+        self.dropped_queue_full = 0
         # Legs skipped by the cheap partition pre-filter (2026-07-31 memory incident).
         self.skipped_incomplete_partition = 0
         self.skipped_backtest = 0
@@ -1708,6 +1775,117 @@ class ScoreboardSubscriber:
         return f"{pid}|{getattr(event, 'contract_id', '')}|{settled_s}"
 
     def on_settlement(self, event: SettlementEvent) -> None:
+        """Hand the event to the worker (defer=True) or score it inline.
+
+        In deferred mode this returns after an enqueue — no PG I/O, no compute,
+        nothing that can block the settle path for the other 8 subscribers.
+        """
+        if self._defer and self._queue is not None:
+            try:
+                self._queue.put_nowait(event)
+            except queue.Full:
+                # Do NOT block the settle path to apply backpressure — that is the
+                # exact coupling this change removes. Drop, and say so loudly:
+                # silence here would be a lost measurement rendered as success.
+                self.dropped_queue_full += 1
+                logger.error(
+                    "scoreboard queue FULL (%d dropped total) — dropping settlement %s; "
+                    "measurements are being lost, the worker cannot keep up",
+                    self.dropped_queue_full,
+                    getattr(event, "contract_id", "?"),
+                )
+                self._alert_dropped(getattr(event, "contract_id", "?"))
+            return
+        self._score_now(event)
+
+    def _alert_dropped(self, contract_id: str) -> None:
+        """Escalate a drop to the incident pipeline, not just the log.
+
+        Panel review: moving failure off the settle path is the point of this
+        change, but moving LOSS into a counter nobody reads would convert a
+        latency problem into a silent correctness one — the exact shape of the
+        2026-07-31 incident where a correct detector wrote to a journal for five
+        days unread. A dropped settlement is a permanently lost measurement.
+
+        Rate-limited to the 1st, 10th, 100th... drop so a sustained stall reports
+        without becoming the flood it is warning about.
+        """
+        n = self.dropped_queue_full
+        if n not in _DROP_ALERT_AT and n % 1000 != 0:
+            return
+        try:
+            from sibyl.monitoring.webhooks import EVENT_SYSTEM, WebhookNotifier
+
+            WebhookNotifier.from_env().notify_sync(
+                EVENT_SYSTEM,
+                f"scoreboard dropping settlements ({n} lost) — measurement series has holes",
+                details={
+                    "dropped_total": n,
+                    "queue_depth": self.queue_depth,
+                    "last_dropped_contract": contract_id,
+                    "worker_alive": self.worker_alive,
+                },
+                severity="critical",
+            )
+        except Exception:  # noqa: BLE001 - alerting must never break the settle path
+            logger.warning("scoreboard drop alert failed", exc_info=True)
+
+    @property
+    def queue_depth(self) -> int:
+        """Pending events. 0 when not deferring."""
+        return self._queue.qsize() if self._queue is not None else 0
+
+    @property
+    def worker_alive(self) -> bool:
+        """False means the scoreboard has silently stopped scoring."""
+        return bool(self._worker is not None and self._worker.is_alive())
+
+    def worker_health(self) -> dict[str, Any]:
+        """Snapshot for the persisted health payload — a counter needs a consumer."""
+        return {
+            "scoreboard_defer": self._defer,
+            "scoreboard_queue_depth": self.queue_depth,
+            "scoreboard_dropped_queue_full": self.dropped_queue_full,
+            "scoreboard_worker_alive": self.worker_alive if self._defer else None,
+        }
+
+    def _drain_forever(self) -> None:
+        """Worker loop. Never raises — a dead worker is a silent scoreboard."""
+        while not self._stopping.is_set():
+            try:
+                event = self._queue.get(timeout=0.5)  # type: ignore[union-attr]
+            except queue.Empty:
+                continue
+            try:
+                self._score_now(event)
+            except Exception:  # noqa: BLE001 - the loop must outlive any one event
+                logger.warning("scoreboard worker failed on an event", exc_info=True)
+            finally:
+                self._queue.task_done()  # type: ignore[union-attr]
+
+    def drain(self, timeout: float = 30.0) -> bool:
+        """Block until the queue is empty. For shutdown and for deterministic tests.
+
+        Returns False on timeout rather than raising — callers are shutdown paths.
+        """
+        if not self._defer or self._queue is None:
+            return True
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._queue.unfinished_tasks == 0:
+                return True
+            time.sleep(0.01)
+        logger.warning("scoreboard drain timed out with %d queued", self._queue.qsize())
+        return False
+
+    def close(self, timeout: float = 30.0) -> None:
+        """Drain, then stop the worker. Safe to call twice."""
+        self.drain(timeout)
+        self._stopping.set()
+        if self._worker is not None and self._worker.is_alive():
+            self._worker.join(timeout=5.0)
+
+    def _score_now(self, event: SettlementEvent) -> None:
         """Compute + persist a series point for the settling model. Fail-soft."""
         try:
             self._on_settlement(event)
@@ -1857,6 +2035,7 @@ class ScoreboardSubscriber:
         # skipped/backtest counters plus the settlement-side ledger's
         # skipped_missing_identity / unmatched_settlements (when wired).
         result.health["window_days"] = self._config.window_days
+        result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
         if prefix:
@@ -2114,6 +2293,7 @@ class ScoreboardSubscriber:
             # unrelated settlement, and don't mark this still-partial event done.
             return
 
+        result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
         if self._ledger is not None:
@@ -2328,6 +2508,7 @@ class ScoreboardSubscriber:
             # settlement — don't write a redundant point or mark this event done.
             return
 
+        result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
         if self._ledger is not None:
