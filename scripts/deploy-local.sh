@@ -230,9 +230,15 @@ if [ "$DEFER_RESTART" = "1" ]; then
     # unanswerable an hour later.
     n=$(( ${#user_units[@]} + ${#sys_units[@]} ))
     log "DEPLOY INCOMPLETE: $n unit(s) on previous build (--defer-restart)."
+    # `printf '"%s",' "${a[@]}" "${b[@]}"` with BOTH arrays empty still emits one
+    # empty conversion — printf applies the format once with no args — so the
+    # naive form records a PHANTOM unit: "units": [""]. Guard on the count.
+    units_json=""
+    if [ "$n" -gt 0 ]; then
+        units_json="$(printf '"%s",' "${user_units[@]}" "${sys_units[@]}" | sed 's/,$//')"
+    fi
     printf '{"sha": "%s", "deferred_at": "%s", "units": [%s]}\n' \
-        "$BUILD_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        "$(printf '"%s",' "${user_units[@]}" "${sys_units[@]}" 2>/dev/null | sed 's/,$//')" \
+        "$BUILD_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$units_json" \
         > data/deploy/pending-restart.json
     log "  recorded at data/deploy/pending-restart.json — run without --defer-restart to converge."
 else
@@ -244,7 +250,12 @@ else
         log "Restarting ${#sys_units[@]} system unit(s): ${sys_units[*]}"
         sudo -n systemctl restart "${sys_units[@]}" || log "WARNING: a system unit failed to restart"
     fi
-    [ $(( ${#user_units[@]} + ${#sys_units[@]} )) -gt 0 ] && sleep 3
+    # `|| true`: under `set -e` a bare `[ ... ] && cmd` that tests FALSE returns
+    # non-zero, which kills the script if it is ever the last statement in its
+    # block. It is not last today (rm follows), but that makes correctness
+    # depend on statement order — one reorder away from a deploy that exits 1
+    # having done everything right.
+    if [ $(( ${#user_units[@]} + ${#sys_units[@]} )) -gt 0 ]; then sleep 3; fi
     rm -f data/deploy/pending-restart.json
 fi
 

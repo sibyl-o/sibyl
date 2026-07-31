@@ -225,3 +225,23 @@ class TestRestartStaleDaemonsContentKey:
         text = _code_only(RESTART)
         i = text.index(".sibyl-uv-lock-sha256")
         assert "pending-restart.json" in text[i : i + 2000]
+
+
+class TestDeferMarkerJsonShape:
+    """`printf '"%s",' "${a[@]}" "${b[@]}"` with BOTH arrays empty still emits
+    ONE empty conversion — printf applies its format once even with no args —
+    so the naive form records a phantom unit: "units": [""].
+
+    Found by probing the construct directly rather than by reading it; a
+    zero-unit deploy is exactly the case the happy path never exercises.
+    """
+
+    def test_no_running_units_records_an_empty_list_not_a_phantom(self, root, stub_bin):
+        import json
+
+        _stub(stub_bin, "systemctl", "exit 0")  # discovers nothing
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+
+        _run(root, stub_bin, "--defer-restart")
+        payload = json.loads((root / "data" / "deploy" / "pending-restart.json").read_text())
+        assert payload["units"] == [], f"phantom unit recorded: {payload['units']!r}"
