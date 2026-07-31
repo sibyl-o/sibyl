@@ -12,6 +12,14 @@
 #                                (default: advisory warn only)
 #   SIBYL_DEPLOY_SKIP_MIGRATE=1 — skip the alembic upgrade step
 #   SIBYL_DEPLOY_SKIP_OCAML=1   — skip the OCaml `dune build` step
+#   SIBYL_DEPLOY_ALLOW_UNVERIFIED=1 — proceed when NOTHING proved it is running
+#                                this build (current=0). Fails loudly by default.
+#   SIBYL_DEPLOY_FINITE_UNITS="a.service b.service" — units that legitimately
+#                                run to completion and exit. Only a DECLARED
+#                                unit may end `inactive` and still pass; for
+#                                every other unit an exit is a deploy failure,
+#                                because nothing systemd reports distinguishes
+#                                a worker that finished from a daemon that died.
 #
 # Concurrency: holds a non-blocking flock on /tmp/sibyl-deploy-local.lock
 # so two parallel sessions can't race through "smoke → migrate → restart".
@@ -412,7 +420,7 @@ verify_scope() {
     if [ "$sep" -ne 1 ]; then
         fail "internal: verify_scope requires '<intent-unit>... -- <scope args>'"
     fi
-    local u got expects st obs_rc result
+    local u got expects st obs_rc result fu is_finite
     local -a observed=()
     local obs_out
 
@@ -473,23 +481,45 @@ verify_scope() {
                 *)
                     # A CRASH and a CLEAN FINISH both leave `--state=running`
                     # and both answer `inactive`. Only the first is a deploy
-                    # failure: a unit that ran to completion did exactly what
-                    # its definition says it should.
+                    # failure — but NOTHING SYSTEMD REPORTS SEPARATES THEM for a
+                    # non-oneshot unit, and a passing bucket keyed on a predicate
+                    # that does not prove membership is this file's whole disease.
                     #
-                    # Not live on this fleet — measured 2026-07-31, all 39
-                    # non-oneshot units carry Restart=always (38) or
-                    # on-failure (1), so nothing here exits and stays exited.
-                    # Handled anyway because the trap is LATENT: the next
-                    # `Type=simple, Restart=no` worker someone adds would
-                    # false-fail every deploy with no override, and an operator
-                    # who hits an un-overridable false-fail weakens the gate.
-                    # That is how a postcondition dies.
+                    # Measured on the live host: a cleanly-stopped unit reports
+                    # ActiveState=inactive, Result=success. So does a
+                    # Restart=always unit in the window between the stop and
+                    # start phases of its own restart. So does a daemon that
+                    # exited 0 and is never coming back.
                     #
-                    # An unreadable Result is NOT success — `[ = "success" ]`
-                    # is false for the empty string, so a failed query lands in
-                    # `down`, which is the fail-closed direction.
+                    # Every discriminator considered, and why each fails:
+                    #   Result  — sticky and success for all three above.
+                    #   Type    — simple/notify/forking are used by daemons AND
+                    #             finite workers alike; and the lister already
+                    #             filters oneshot, so a Type test would make this
+                    #             bucket unreachable dead code.
+                    #   Restart — `on-failure` does NOT restart after a clean
+                    #             exit, so a DEAD on-failure daemon is
+                    #             indistinguishable from a completed worker. That
+                    #             policy is live here (n=1).
+                    #
+                    # So the unit must be DECLARED finite. A declaration is
+                    # auditable and cannot be forged by a crash; an inference
+                    # silently passes the dead daemon this gate exists to catch.
+                    # Undeclared -> `down`: fatal, but settle-retryable, so a
+                    # mid-bounce daemon heals on re-sweep rather than false-fails.
+                    #
+                    # This keeps BOTH failure directions closed. The round-5
+                    # concern was an un-overridable false-FAIL teaching operators
+                    # to disable the gate; SIBYL_DEPLOY_FINITE_UNITS is that
+                    # override. The round-6 concern was a silent false-PASS over
+                    # a dead daemon, which is strictly worse and is why the
+                    # override must be declared rather than guessed.
                     result="$(systemctl "${scope[@]}" show "$u" -p Result --value 2>/dev/null || true)"
-                    if [ "$result" = "success" ]; then
+                    is_finite=0
+                    for fu in ${SIBYL_DEPLOY_FINITE_UNITS:-}; do
+                        [ "$fu" = "$u" ] && { is_finite=1; break; }
+                    done
+                    if [ "$is_finite" -eq 1 ] && [ "$result" = "success" ]; then
                         finished=$((finished + 1)); finished_units+=("$u")
                     else
                         down=$((down + 1)); down_units+=("$u($st/${result:-result-unknown})")

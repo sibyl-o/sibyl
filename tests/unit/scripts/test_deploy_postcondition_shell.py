@@ -286,13 +286,14 @@ LIST_DROP_NFL_FROM="${LIST_DROP_NFL_FROM:-0}"
 # default — the stub would then test the opposite of what the test says.
 IS_ACTIVE_ANSWER="${IS_ACTIVE_ANSWER-active}"
 RESULT_ANSWER="${RESULT_ANSWER-success}"
+RESTART_ANSWER="${RESTART_ANSWER-no}"
 prop=""; want_units=0; user_scope=0; unit=""; isactive=0
 for a in "$@"; do
   case "$a" in
     --user) user_scope=1 ;;
     list-units) want_units=1 ;;
     is-active) isactive=1 ;;
-    Type|MainPID|EnvironmentFiles|Result) prop="$a" ;;
+    Type|MainPID|EnvironmentFiles|Result|Restart) prop="$a" ;;
     daemon-reload) echo "RELOADED" >> "$STUB_LOG"; exit 0 ;;
     restart) echo "RESTARTED" >> "$STUB_LOG"; exit 0 ;;
     *.service) unit="$a" ;;
@@ -300,6 +301,7 @@ for a in "$@"; do
 done
 if [ "$isactive" = "1" ]; then echo "$IS_ACTIVE_ANSWER"; exit 0; fi
 if [ "$prop" = "Result" ]; then echo "$RESULT_ANSWER"; exit 0; fi
+if [ "$prop" = "Restart" ]; then echo "$RESTART_ANSWER"; exit 0; fi
 if [ "$want_units" = "1" ]; then
   n=1
   if [ "$LIST_COUNT_FILE" != "/dev/null" ]; then
@@ -460,6 +462,10 @@ class TestVerifierIsTotalOverIntentNotJustObservation:
                 "LIST_DROP_NFL_FROM": "3",
                 "IS_ACTIVE_ANSWER": "inactive",
                 "RESULT_ANSWER": "success",
+                # The DECLARATION is what makes this a completed worker rather
+                # than a dead daemon. Nothing systemd reports can tell them
+                # apart, so the operator states it.
+                "SIBYL_DEPLOY_FINITE_UNITS": "sibyl-paper-nfl.service",
             },
         )
         assert "Deploy complete." in r.stdout
@@ -468,6 +474,64 @@ class TestVerifierIsTotalOverIntentNotJustObservation:
         # It ran to completion — that is not evidence about the build, so it
         # must NOT be laundered into the count that satisfies the floor.
         assert "current=1" in r.stdout and "finished=1" in r.stdout
+
+    def test_an_undeclared_unit_that_exited_cleanly_still_fails(self, root, stub_bin):
+        """Round-6 panel blocker, and the sharpest finding of the whole arc.
+
+        `Result=success` does not prove "a worker finished". Measured on gmk: a
+        cleanly-stopped unit reports ActiveState=inactive, Result=success — and
+        so does a Restart=always daemon between the stop and start phases of its
+        own restart, and so does a daemon that exited 0 and is never coming
+        back. `Type` cannot separate them either (the lister already filters
+        oneshot, so a Type test makes the bucket dead code), and neither can
+        `Restart`: `on-failure` does NOT restart after a clean exit, so a DEAD
+        on-failure daemon looks exactly like a completed worker — and that
+        policy is live on this fleet.
+
+        So a pass requires a DECLARATION. This is the case that must not pass.
+        """
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_MIXED_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "LIST_COUNT_FILE": str(root / "listcount"),
+                "LIST_DROP_NFL_FROM": "3",
+                "IS_ACTIVE_ANSWER": "inactive",
+                "RESULT_ANSWER": "success",  # a clean exit, and still not enough
+            },
+        )
+        assert "Deploy complete." not in r.stdout
+        assert "finished=0" in r.stdout
+        assert "DOWN (restarted by this deploy" in r.stdout
+        assert r.returncode != 0
+
+    def test_a_declared_finite_unit_that_crashed_is_still_down(self, root, stub_bin):
+        """The declaration says "this unit may end"; it does NOT say "this unit
+        may fail". A declared unit whose Result is not success stays fatal."""
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_MIXED_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "LIST_COUNT_FILE": str(root / "listcount"),
+                "LIST_DROP_NFL_FROM": "3",
+                "IS_ACTIVE_ANSWER": "inactive",
+                "RESULT_ANSWER": "exit-code",
+                "SIBYL_DEPLOY_FINITE_UNITS": "sibyl-paper-nfl.service",
+            },
+        )
+        assert "Deploy complete." not in r.stdout
+        assert "finished=0" in r.stdout
+        assert r.returncode != 0
 
     def test_an_unreadable_result_is_not_treated_as_a_clean_exit(self, root, stub_bin):
         """`[ "$result" = "success" ]` is false for the empty string, so a
