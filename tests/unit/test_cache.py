@@ -177,29 +177,26 @@ class TestTTLCacheDoesNotLeakWriteOnlyKeys:
             assert cache.sweep() == 0
 
 
-class TestTTLCacheMaxsize:
-    def test_maxsize_caps_a_burst_inside_one_ttl_window(self):
-        """Expiry can't help when every entry is live; maxsize is the backstop."""
-        cache: TTLCache[str, int] = TTLCache(ttl_seconds=1000.0, maxsize=10, sweep_every=4)
-        with patch("sibyl.cache.time") as mock_time:
-            for i in range(50):
-                mock_time.monotonic.return_value = 100.0 + i
-                cache.set(f"k{i}", i)
-            assert len(cache._data) == 10
+class TestTTLCacheSweepEveryValidation:
+    """``maxsize`` was dropped before merge on panel review: even with
+    ``heapq.nsmallest`` the eviction is O(n) per insert once saturated, and no
+    caller needed it — a latent footgun aimed at a trading loop. TTL + periodic
+    sweep is what actually fixes the incident."""
 
-    def test_maxsize_evicts_oldest_first(self):
-        cache: TTLCache[str, int] = TTLCache(ttl_seconds=1000.0, maxsize=3, sweep_every=1000)
-        with patch("sibyl.cache.time") as mock_time:
-            for i in range(5):
-                mock_time.monotonic.return_value = 100.0 + i
-                cache.set(f"k{i}", i)
-            assert cache.get("k0") is None
-            assert cache.get("k1") is None
-            assert cache.get("k4") == 4
+    def test_sweep_every_below_one_raises(self):
+        """Fail fast — a silent clamp to 1 turns a typo into an O(n) sweep per insert."""
+        for bad in (0, -1, -256):
+            try:
+                TTLCache(ttl_seconds=10.0, sweep_every=bad)
+            except ValueError as exc:
+                assert "sweep_every" in str(exc)
+            else:
+                raise AssertionError(f"sweep_every={bad} should have raised")
 
-    def test_unbounded_by_default(self):
-        cache: TTLCache[str, int] = TTLCache(ttl_seconds=1000.0)
-        assert cache.maxsize is None
+    def test_sweep_every_one_is_legal(self):
+        cache: TTLCache[str, int] = TTLCache(ttl_seconds=10.0, sweep_every=1)
+        cache.set("k", 1)
+        assert cache.get("k") == 1
 
 
 class TestTTLCacheLeakUsingOnlyThePreFixApi:
