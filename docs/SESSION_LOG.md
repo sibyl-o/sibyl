@@ -2467,3 +2467,77 @@ Then the predicted second bug fired for real. Stopping a *healthy* engine during
 **Still open on #1545**, in priority order: error surfacing (now unblocked by the scoping, and it doubles as the instrumentation that will finally reveal why halted-process shutdown reads fast-fail in 235 ms — the idle-connection theory is *refuted*, since `on_checkpoint` does a live `get_positions` every cycle and halted runs logged `positions: 7` 48 seconds before SIGTERM); cross-engine flatten (all nine instances trade `us_option`, so inside the new account one engine still closes its siblings' positions — an ownership problem no asset-class filter solves); and the assigned-shares hole (the pre-flight drops *all* `us_equity`, so a wheel that gets assigned has those shares invisible to both guard and flatten). Also outstanding: six option closing orders left live on the old account from the confirmed-bug flatten, two of them buy-to-close on **short** puts, which carry unmanaged assignment risk if they do not fill; `data/festina_live_hwm.json` has not been written since 2026-06-26 despite `sibyl-festina-execute` running on 07-28; and `tests/unit/monitoring/test_ops_dashboard.py::TestCaching::test_ttl_serves_cached` is a genuine flake that asserts three file operations complete inside a 100 ms `cache_ttl_s` (passes locally in 0.06 s, failed once on loaded gmk runners) and will keep redding arbitrary PRs until its clock is injected.
 
 New artifacts: `migrations/versions/058_incidents_pending_escalation.py`, `src/sibyl/monitoring/incident_digest.py`, `scripts/incident_digest.py`, `deploy/systemd-user/sibyl-incident-digest.{service,timer}`, `tests/unit/monitoring/test_incident_digest.py`, `tests/unit/scripts/test_incident_digest_script.py`, `docs/superpowers/specs/2026-07-29-incident-p1c1-noise-reduction-design.md`, `docs/superpowers/plans/2026-07-29-incident-p1c1-noise-reduction.md`; OCaml `Preflight.manages_asset_class` / `flattenable_asset_class` + `?fetch_with_class` / `?logger` on `flatten_positions`/`graceful_shutdown`; gmk-only `/etc/sibyl/alpaca-dx.env` + four `alpaca-dx.conf` drop-ins (NOT in repo).
+
+## Session 2026-07-31 — The strategic inversion (ADR-027 + panel Amendment 1), the dx engine found dead, and a 43 GB cache leak (PRs #1585, #1586)
+
+A session that started as a board sweep and turned into a re-founding. Three
+findings, each of which invalidated something previously believed.
+
+**1. ADR-027 — the objective function was wrong (PR #1585).** Sibyl is the
+satellite tier of a wedding-cake portfolio (real money is DCA'd index funds),
+99% paper, so capital at risk is zero — yet every design decision had been made
+as if preservation were the objective. Evidence: 43 of 114 kill-switch trips are
+capital-preservation halts firing on *paper* money and still firing; PSR/DSR are
+Sharpe-derived and therefore penalize positive skew, the exact payoff shape a
+satellite wants; 97.7% of crypto ledger rows carry the 50¢ placeholder so
+edge-vs-market has never been computed; weather's CRPS scoreboard table does not
+exist; and `model_performance_series` holds 857 rows against 1,011,110 settled
+ledger rows. D1–D7 accordingly reframed the mandate around edge-vs-market.
+
+**2. The panel refuted half of it, and was right (Amendment 1).** Six external
+legs were asked to attack the ADR rather than validate it. Convergent verdict:
+it optimizes the wrong layer. There is no hidden pile of edges blocked by DSR
+gates — there is negative live IC in the flagship, placeholder prices, and an
+unscored domain. D1 names an objective that cannot be computed today. A second,
+self-inflicted catch: D2's `would_have_halted` stream had no designated
+consumer, so the ADR diagnosed a noise flood and authored another. Amendment 1
+adds D0 (no discovery widening until one domain carries a paired
+market-vs-model score — `ShadowForecaster` already does same-tick pairing and
+has only ever been pointed at challenger models, never at the market), revises
+D2 so gates stay enforcing while a halt spawns a shadow tracker yielding a
+halt-correctness matrix, defers D3 behind D0 and bounds it by confirmation
+throughput rather than statistical permissiveness, defers D5 until the
+favorite-longshot premium is measured (Kalshi's fee curve taxes cheap tails at
+10–20% of premium, inverting the convexity intuition), and adds D8 (subtraction
+machinery + a gate-calibration regression test replaying v7) and D9 (fill
+realism as a gate).
+
+**3. The dx engine has been dead since ~2026-07-26.** All eight `sibyl-strat@`
+arms are KILLED but still cycling as zombies — seven on a latched IPC halt, one
+on consecutive errors. No `halt.json` exists; the kill is persisted in
+`kill_switch_state` inside each checkpoint and reloaded at startup, so restarting
+does not recover. `systemctl is-active` reports `running` with `NRestarts=0`.
+Trade log: 163 entries ever, last 2026-07-17. All eight checkpoints hold the
+*identical* two short AAPL puts (`trader.ml:1028` syncs each engine's book from
+the full account position list), which confirms the ownership prediction from
+the #1545 arc and confounds every historical trade.
+
+**A correction worth recording.** The failure was initially attributed to
+"detectors firing into the void." That was wrong. The chain works end to end —
+`sibyl monitor dx-paper-health` → webhook → `IncidentIngress` → incidents row →
+GitHub issue #1551, open since 2026-07-29 across 86 occurrences, titled
+"dx-paper is selling nothing." It was correct, timely, delivered, and unread,
+because severity encoded surprise rather than consequence and it sat inside a
+48-issue flood. Which reclassifies the #1544/#1550 noise-suppression work from
+hygiene to correctness.
+
+**4. TTLCache never reclaimed write-only keys (PR #1586).** Expiry happened only
+in `get()` of a specific key and in `__len__`, and nothing in the codebase ever
+calls `len()` on one — so an entry had to be *asked for* to be reclaimed. Weather
+and crypto key on `(city, date)` and per-event bracket ids, read while the event
+is live and never again, so every day orphaned a generation. Four unrelated
+long-lived paper traders had each reached ~11 GB; the box sat at 38/58 GB
+resident with 41/48 GB of swap consumed, which is also why the weekly DL retrain
+was OOM-killed on 2026-07-26 despite its 24 GB cap. Fixed with an amortized
+sweep on write plus an optional `maxsize`. Seventeen existing tests had passed
+against the bug; the eight added were each verified to fail against the pre-fix
+implementation, one of them written against the original constructor signature
+so its failure is behavioural — it reports `assert 800 < 800`.
+
+The through-line: in all four cases the observable behaviour was correct while
+the underlying claim was false. A green check meant "no bad event was emitted,"
+never "the thing works."
+
+New artifacts: `docs/adr/027-satellite-mandate-alpha-over-preservation.md`;
+`src/sibyl/cache.py` (rewritten sweep semantics); `tests/unit/test_cache.py`
+(+8 regression tests).
