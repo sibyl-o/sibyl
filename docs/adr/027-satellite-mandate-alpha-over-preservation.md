@@ -367,103 +367,156 @@ this amendment is about.
 
 ---
 
-## Amendment 2 (2026-07-31) — the measurement existed, and it already answered
+## Amendment 2 (2026-07-31) — the measurement existed; it does not say what I first claimed
 
-Amendment 1 rested on a premise this ADR states repeatedly: that edge has never
-been measured, which makes measurement the precondition for everything else.
+This amendment was drafted asserting that the crypto model has "decisively
+negative skill versus the market" and is therefore "a subtraction candidate on
+evidence." A six-leg panel rejected that unanimously, and re-checking against the
+database confirmed they were right. What follows is the corrected version.
 
-**That premise is wrong**, in the most uncomfortable way available. The
-measurement exists, it ran correctly, it produced a decisive answer, and nobody
-read it.
+### What is actually true
 
-### The number
-
-`model_performance_series` has held this since **2026-07-11**:
+ADR-027's premise — that edge has *never* been measured — is wrong.
+`model_performance_series` has held a market-relative result since 2026-07-11:
 
 ```
-crypto_v16b v0     116 series rows, 22,809 events
+crypto_v16b v0     116 windows, 22,809 events, computed 2026-07-03 .. 07-11
   model RPS   0.3134
   market RPS  0.1191
-  rps_skill  -0.1990    (sd 0.0579)
+  rps_skill  -0.1990    (event-paired mean; sd 0.0579 across windows)
 ```
 
-`rps_skill` is the paired mean of `market_rps − model_rps`; positive means the
-model beats the market. It is **−0.199**. The market's ranked probability score
-is 0.119 against the model's 0.313 — the market is roughly 2.6× better at
-forecasting these brackets, across 22,809 events, with a standard deviation of
-0.058 across the 116 windows. That is not a small sample and it is not noise.
+The instrument is well built, and I verified the parts I doubted:
+`_market_rps_for_event` normalizes the market ladder by Σp *exactly as* the model
+vector is normalized, so vig divides out and the comparison is fair;
+`_dedupe_earliest_per_contract` collapses the paper daemon's ~377 re-emissions per
+contract to one settled row; placeholder rows make an event market-ineligible so
+they cannot contaminate the baseline; `rps_skill` is a paired per-event mean.
 
-The scoreboard's last market-relative computation is dated 2026-07-11, four days
-before the decision-time price capture broke (below). The measurement did not
-fail. It ran out of real prices to measure against.
+(The reported −0.1990 and the difference of means −0.1943 both appear in the
+table and both are correct: the former is event-paired, the latter is
+window-weighted. Cite the paired figure.)
 
-### What this changes
+### Why this does NOT justify subtracting crypto
 
-**D0 is not "build the instrument."** The instrument is built, wired, and has
-been emitting. D0 becomes: *read what it has already produced, and restore the
-inputs it stopped receiving.* The `ShadowForecaster`/market-as-shadow work in
-Amendment 1 remains correct but is no longer the blocking first step — for
-crypto it is a generalisation of something already working.
+**RPS is the wrong estimand.** Full-ladder ranked probability score measures
+distributional forecast skill. The sleeve does not buy the ladder; it places
+selected bets where model and market diverge past a threshold. A model can be
+worse across the whole ladder and still have exploitable edge on the subset it
+would actually trade — and, symmetrically, can beat the ladder and still lose
+after fees. The honest bar under D1 is **post-fee expectancy on the bets the
+policy would place**, which has never been computed.
 
-**Crypto is now a subtraction candidate on evidence (D8).** Amendment 1 deferred
-subtraction on the panel's argument that "you cannot subtract intelligently
-because five of seven domains have never been measured." For crypto that
-objection is now satisfied: it has been measured, at scale, and the verdict is
-negative skill against the market it trades into. Crypto is also the largest
-consumer of compute on the box. The panel's own precondition for cutting is met.
+**It is the wrong model.** `crypto_20260704_1900` has 355 RPS rows and **zero**
+market-scored ones — it has never been benchmarked against the market at all,
+and it is the model producing 342,780 of the ledger's rows. Killing "crypto" on
+`crypto_v16b`'s score while a different, unscored model carries the traffic is a
+category error.
 
-**The placeholder problem is a dated regression, not a design gap.** Real-price
-share by day: 97.9% on 2026-06-29, 94.2% on 07-04, 67.8% on 07-05 (break 1,
-coinciding with model `crypto_20260704_1900`, which has 342,780 rows and zero
-real prices ever), 67.1% on 07-14, 4.4% on 07-15, **0.0% from 07-16 onward** —
-alongside a ~20× volume jump from ~1,500 to ~30,000 rows/day. Post-07-16 rows
-are predictions that never become orders: 1,003,057 of them, zero traded, zero
-with `cost_cents`. Fixing the source restores the measurement; no backfill
-project is required.
+**It is a nine-day window.** The scored series runs 2026-07-03 to 07-11 — before
+the price-capture collapse, at ~1,500 rows/day, against a deployment now running
+~20× that volume with a different model mix. The finding is
+"crypto_v16b, early July, on fully-quoted events", and it must carry all three
+qualifiers.
+
+**The scored set is liquidity-selected.** Scoring requires every bracket to carry
+a real price, which selects the heavily-quoted partitions where the market is
+sharpest. There is a partial defence — placeholder-priced events are not
+tradeable either, so the scored population may *be* the tradeable population —
+but that has not been checked, and it is one join away (compare scored vs
+unscored settled events on spread, volume, bracket count).
+
+**The normalization worry is bounded, not fatal.** Vig-induced RPS distortion is
+order v², i.e. 0.001–0.02 units against a 0.199 gap — at most 5–10%, and I
+verified both ladders are normalized identically anyway. The sign survives.
+
+### What DOES justify acting on crypto — and it is not the RPS number
+
+The real case is operational, and it does not depend on the scoreboard being
+right at all:
+
+1. **Zero executed trades.** 1,003,057 ledger rows since 2026-07-16 with zero
+   realized PnL and zero `cost_cents`. The domain produces predictions that never
+   become orders.
+2. **Decision-time price capture is 0.0%** since 07-16 (97.9% on 06-29, 67.8%
+   from 07-05, 0.0% from 07-16), so the domain cannot currently express or
+   evaluate an honest trade decision.
+3. **It is the largest compute consumer on the box**, for output nobody can score.
+4. The one functioning paired instrument, on the last era where it had inputs,
+   reports negative by a 2.6× RPS margin — too large for any artifact identified
+   above to flip the sign.
+
+That stack survives the discovery of a bug in any single element. An argument
+resting on −0.199 collapses the moment someone finds a flaw in the scorer.
+
+### D0 contradiction — surfaced by the panel, resolved here
+
+Amendment 1's D0 permits no discovery widening until **one domain carries a
+paired market-vs-model score**. Crypto is the only domain that has ever carried
+one: weather's 14 CRPS rows are *absolute*, not market-relative; MLB's brier and
+equities' rank-IC rows likewise have no market baseline.
+
+So subtracting crypto would leave **no** domain satisfying D0 and would freeze
+discovery system-wide. That is not the intent. D0 is therefore amended: the
+requirement is that **some domain carries a live paired score**, and restoring
+crypto's price capture is the cheapest path to satisfying it — which makes the
+repair a D0 prerequisite rather than a nice-to-have.
+
+### D10 (revised) — an instrument without a consumer is functionally absent
+
+The draft's lesson was "read the instrument before declaring it missing." Every
+panel leg called that insufficient, and they are right: it is an attention-based
+control, and attention-based controls fail on drift. Three false claims in this
+ADR were each one `SELECT` from being avoided, and the next author will not run
+that SELECT either.
+
+Two clauses instead:
+
+- **Measurement claims in an ADR must cite the query and timestamp that checked
+  them.** All three refuted claims asserted absence without evidence of looking.
+- **A measurement with no consumer does not count as measured.**
+  `model_performance_series` has no alert, no digest, no gate. Wire the scoreboard
+  into the 9am digest and page when a paired CI excludes zero, or the same
+  failure recurs the moment attention moves. This is the same defect as GitHub
+  #1551 — a correct detector reporting into a void — where the void was a
+  database column rather than an issue tracker.
+
+And a corollary the panel named that I had not: **the first read of a
+long-unread instrument is a hypothesis, not ground truth, until the code that
+writes it has been read.** I cited this number before reading
+`compute_scalar_bracket_scoreboard`; the reading happened to vindicate it, which
+is luck, not method.
 
 ### Correction to this ADR's own Context
 
-The Context section claims weather's CRPS scoreboard "does not exist in the
-database". That was checked against a table named `weather_crps_scoreboard`.
-Weather CRPS lives in `model_performance_series` under `metric_kind='crps'`, and
-there are **14 rows for `weather_v2` covering 372 events** (mean CRPS 2.923).
-Weather has been scored. The claim as written was false, and it was load-bearing
-for the "five of seven domains unmeasured" argument.
+The claim that weather's CRPS scoreboard "does not exist in the database" was
+checked against a table named `weather_crps_scoreboard`. Weather CRPS lives in
+`model_performance_series` under `metric_kind='crps'`: 14 rows, `weather_v2`,
+372 events, mean CRPS 2.923. Weather has been scored. That false claim was
+load-bearing for the "five of seven domains unmeasured" argument.
 
-### D10 (new) — read the instrument before declaring it missing
+### Sequence
 
-Before asserting that something is unmeasured, unbuilt, or unwired, query what
-it has already produced. Three separate claims in this ADR — crypto edge never
-computed, weather never scored, the scoreboard needing to be built — were all
-refuted by a single `SELECT` against a table the system has been writing to for
-weeks.
+1. Fix decision-time price capture. `record_prediction(market_price_cents=None)`
+   is optional yet the table holds zero NULLs, so something actively passes 50 —
+   find it. This is now a D0 prerequisite, not a follow-up.
+2. Score the *live* model (`crypto_20260704_1900`) against the market. Until then
+   no subtraction decision names the right subject.
+3. Backtest the trade filter on the healthy-era window: post-fee expectancy on
+   the contracts it would actually have selected, at ask not mid, with Kalshi's
+   `0.07·P·(1−P)` rounded up — which is 10% of premium at 10¢ and 50% at 2¢, and
+   kills any "the edge is in the cheap tail" rescue before it reaches the data.
+4. Run D3's abstention curve: skill *conditional on trading* is the satellite
+   object.
+5. Only then decide. And frame it as a **gate, not a verdict** — the surface is
+   paper, so subtraction is cheap to reverse. Re-entry criteria: price capture
+   restored, live model market-scored, filter backtest positive after fees.
 
-This is the same failure that made GitHub issue #1551 invisible for five days: a
-correct detector reporting into a void. The void here was a database column
-rather than an issue tracker, which made it quieter, not different.
+### What this episode cost, recorded deliberately
 
-### Honest limits on the finding
-
-- **RPS skill is forecast skill, not PnL.** A model that is worse than the
-  market on the *full* bracket ladder can still be profitable on a *selected*
-  subset where it disagrees most, if selection is good. This result is strong
-  evidence against a broad edge; it is not proof that no selective strategy
-  exists. D3's abstention curve is the test that would separate those.
-- **One window.** The 22,809 events run through 2026-07-11. Restoring price
-  capture is what makes the series resume and the finding re-testable.
-- **The comparison is against the market the model actually traded into**, which
-  is the right benchmark under D1 and a demanding one.
-
-### Sequence, revised
-
-1. Fix decision-time price capture (find what supplies the 50¢ placeholder;
-   `record_prediction(market_price_cents=None)` is optional yet the table holds
-   zero NULLs, so something is actively passing 50).
-2. Let the scoreboard resume; confirm `rps_skill` recovers a live series.
-3. Run D3's abstention curve on crypto before cutting it — skill *conditional on
-   trading* is the satellite object, and it is the one reading that could
-   overturn the subtraction case.
-4. If abstention does not rescue it, subtract crypto per D8 and reallocate the
-   compute.
-5. Apply the same read-first pass to the remaining domains before assuming any
-   of them are unmeasured.
+Three amendments in one day, each reacting to a fresh query. The ADR is being
+used as a changelog for SELECTs. The missing artifact is a **measurement
+inventory** — every metric table, its coverage, its consumer — which should
+precede any further strategy drafting. 857 series rows against 1,011,110 settled
+ledger rows is under 0.1% instrumentation coverage, and that ratio, not any
+single domain's skill, is the binding constraint on the whole ADR-027 program.
