@@ -142,10 +142,18 @@ def try_restart_serving(
     run = runner or subprocess.run
 
     for unit in units:
-        # User scope first (no privilege needed), then system scope via
-        # non-interactive sudo. `try-restart` is a no-op when the unit isn't
-        # running, and an unknown unit simply fails — both are harmless, so we
-        # attempt both scopes rather than maintaining a scope map.
+        # BOTH scopes, ALWAYS — no short-circuit on the first success.
+        #
+        # An earlier revision `break`-ed after the user-scope leg succeeded,
+        # which contradicted this module's own claim to attempt both scopes and
+        # created a SPLIT BRAIN: a unit running in user AND system scope (the
+        # repo ships exactly that drift — see the module docstring) would keep
+        # a stale system-scope daemon serving the OLD model while the user-scope
+        # one picked up the new one. Two daemons, two models, one domain, and
+        # the promotion log would claim success. `try-restart` is a no-op on a
+        # unit that is not running, so attempting the second scope costs one
+        # cheap call and can never start something that was stopped.
+        bounced_any = False
         for argv in (
             ["systemctl", "--user", "try-restart", unit],
             ["sudo", "-n", "systemctl", "try-restart", unit],
@@ -156,10 +164,10 @@ def try_restart_serving(
                 out.errors.append(f"{unit} ({argv[0]}): {exc}")
                 continue
             if getattr(proc, "returncode", 1) == 0:
-                out.restarted.append(unit)
+                out.restarted.append(f"{unit} ({argv[0]})")
+                bounced_any = True
                 logger.info("promotion restart: bounced %s (%s)", unit, argv[0])
-                break
-        else:
+        if not bounced_any:
             # Not necessarily a problem: the unit may legitimately be stopped
             # or absent in both scopes. Visible, not alarming.
             logger.info(
@@ -167,3 +175,29 @@ def try_restart_serving(
                 unit,
             )
     return out
+
+
+def restart_after_promotion(domain: str, *, dry_run: bool = False) -> dict[str, object]:
+    """The ONLY entry point a promotion path may call. Swallows everything.
+
+    ``try_restart_serving`` documents "never raises", but a promotion caller
+    must not have to trust that claim, because the cost of it being wrong is
+    severe and silent: ``sports_promotion.auto_promote_domain`` wraps its body
+    in an ``except Exception`` that is "fail-closed by contract", so an
+    exception escaping the restart would make the function report the
+    promotion as FAILED **after ``registry.promote()`` had already committed
+    it** — a durable registry flip recorded as a failure, which is precisely
+    the guard-vs-actuator asymmetry that caused the 2026-07-29 dx-paper
+    incident.
+
+    So the boundary is here, it catches ``BaseException`` (a timeout surfacing
+    as ``SystemExit``, a ``KeyboardInterrupt`` landing mid-restart, or any
+    future guard that raises outside the ``Exception`` hierarchy must not be
+    able to reverse a completed promotion), and it also covers ``as_dict()``
+    so no caller has to touch the outcome object outside this try.
+    """
+    try:
+        return try_restart_serving(domain, dry_run=dry_run).as_dict()
+    except BaseException as exc:  # noqa: BLE001 — SAFETY: a promotion is already durable
+        logger.warning("promotion serving-restart failed for %s: %r", domain, exc, exc_info=True)
+        return {"domain": domain, "restart_error": repr(exc)}

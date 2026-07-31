@@ -11,7 +11,13 @@ from __future__ import annotations
 import subprocess
 from unittest.mock import MagicMock
 
-from sibyl.autopilot.serving_restart import SERVING_UNITS, try_restart_serving
+import pytest
+
+from sibyl.autopilot.serving_restart import (
+    SERVING_UNITS,
+    restart_after_promotion,
+    try_restart_serving,
+)
 
 
 def _ok(returncode: int = 0) -> MagicMock:
@@ -36,8 +42,21 @@ class TestRestartSemantics:
             assert "try-restart" in argv
             assert "restart" not in [a for a in argv if a != "try-restart"]
 
-    def test_user_scope_success_stops_before_sudo(self):
-        """No privilege escalation when the user-scope bounce already worked."""
+    def test_both_scopes_attempted_even_after_a_success(self):
+        """NO short-circuit — this test previously asserted the opposite.
+
+        An earlier revision stopped after the user-scope leg succeeded, and
+        this test pinned that as intended ("no privilege escalation when the
+        user-scope bounce already worked"). It is a SPLIT BRAIN: a unit
+        running in BOTH scopes (the repo ships exactly that drift) keeps a
+        stale system-scope daemon serving the OLD model while the user-scope
+        one picks up the new one — two daemons, two models, one domain, and a
+        promotion log that claims success.
+
+        `try-restart` is a no-op on a unit that is not running, so the second
+        leg costs one cheap call and can never start something an operator
+        deliberately stopped.
+        """
         calls: list[list[str]] = []
 
         def runner(argv, **kw):
@@ -45,9 +64,11 @@ class TestRestartSemantics:
             return _ok()
 
         out = try_restart_serving("nhl", runner=runner)
-        assert out.restarted == ["sibyl-paper-nhl.service"]
-        assert len(calls) == 1
-        assert calls[0][:2] == ["systemctl", "--user"]
+        assert [c[0] for c in calls] == ["systemctl", "sudo"], "second scope was skipped"
+        assert out.restarted == [
+            "sibyl-paper-nhl.service (systemctl)",
+            "sibyl-paper-nhl.service (sudo)",
+        ], "each scope that actually bounced must be recorded separately"
 
     def test_falls_back_to_system_scope(self):
         """mlb ships system-scope while nhl/nfl are user-scope — trying both
@@ -59,7 +80,7 @@ class TestRestartSemantics:
             return _ok(0 if argv[0] == "sudo" else 1)
 
         out = try_restart_serving("mlb", runner=runner)
-        assert out.restarted == ["sibyl-paper-mlb.service"]
+        assert out.restarted == ["sibyl-paper-mlb.service (sudo)"]
         assert [c[0] for c in calls] == ["systemctl", "sudo"]
         assert "-n" in calls[1], "sudo must be non-interactive"
 
@@ -124,7 +145,62 @@ class TestHostMutationGuard:
 
     def test_guard_does_not_fire_when_a_runner_is_injected(self):
         out = try_restart_serving("mlb", runner=lambda argv, **kw: _ok())
-        assert out.restarted == ["sibyl-paper-mlb.service"]
+        assert out.restarted == [
+            "sibyl-paper-mlb.service (systemctl)",
+            "sibyl-paper-mlb.service (sudo)",
+        ]
+
+
+class TestPromotionBoundaryNeverReversesAPromotion:
+    """`restart_after_promotion` is the ONLY entry point a promotion may call.
+
+    `sports_promotion.auto_promote_domain` wraps its body in an
+    `except Exception` that is FAIL-CLOSED BY CONTRACT. It calls the restart
+    AFTER `registry.promote()` has already committed. So anything escaping the
+    restart makes a durable, completed promotion get reported as FAILED —
+    the same guard-vs-actuator asymmetry as the 2026-07-29 dx-paper incident,
+    where a guard's view and the actuator's view disagreed about what happened.
+    """
+
+    def test_returns_a_plain_dict_so_callers_touch_nothing_that_can_raise(self):
+        out = restart_after_promotion("mlb", dry_run=True)
+        assert isinstance(out, dict)
+        assert out["skipped_reason"] == "dry_run"
+
+    @pytest.mark.parametrize(
+        "boom",
+        [
+            Exception("ordinary"),
+            KeyboardInterrupt(),  # a timeout landing mid-restart
+            SystemExit(1),  # not an Exception subclass — would escape a plain guard
+            BaseException("future guard raising outside the Exception hierarchy"),
+        ],
+    )
+    def test_nothing_escapes_the_boundary(self, boom, monkeypatch):
+        """BaseException-tight, deliberately. A promotion that already
+        committed must never be undone by how the restart failed."""
+        import sibyl.autopilot.serving_restart as mod
+
+        def explode(*a, **kw):
+            raise boom
+
+        monkeypatch.setattr(mod, "try_restart_serving", explode)
+        out = mod.restart_after_promotion("mlb")
+        assert "restart_error" in out, "the failure must be recorded, never silent"
+
+    def test_sports_promotion_imports_the_boundary_not_the_raw_helper(self):
+        """Regression pin: the sports path originally called the raw helper.
+
+        A name check, because the failure it guards against is invisible in
+        any green test — the promotion still happens, it is just LOGGED as a
+        failure, and only a reader of the audit line would ever notice."""
+        import sibyl.autopilot.sports_promotion as sp
+
+        assert hasattr(sp, "restart_after_promotion")
+        assert not hasattr(sp, "try_restart_serving"), (
+            "sports_promotion must not hold the unguarded helper — its outer "
+            "except is fail-closed and would report a committed promotion as failed"
+        )
 
     def test_dry_run_short_circuits_before_the_guard(self):
         """Ordering matters: dry-run is reported as dry_run, not as the

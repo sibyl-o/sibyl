@@ -852,16 +852,15 @@ def _run_mlb_walk_forward(model_dir: str, max_runtime_seconds: int = 0) -> dict[
 def _restart_serving_after_promotion(domain: str, *, dry_run: bool) -> None:
     """Try-restart the domain's serving daemon so a tier flip propagates.
 
-    Wrapped so a restart problem can NEVER surface into the promotion path:
-    the registry flip already happened and is the durable decision (P0-4b).
+    A thin shim over ``serving_restart.restart_after_promotion``, which owns
+    the single BaseException-tight boundary shared with ``sports_promotion``.
+    This used to carry its own ``except Exception`` wrapper; having two
+    fail-soft boundaries with different widths was how the sports path ended
+    up with none at all (it called the raw helper). One boundary, both callers.
     """
-    try:
-        from sibyl.autopilot.serving_restart import try_restart_serving
+    from sibyl.autopilot.serving_restart import restart_after_promotion
 
-        outcome = try_restart_serving(domain, dry_run=dry_run)
-        logger.info("promotion serving-restart: %s", outcome.as_dict())
-    except Exception:  # noqa: BLE001 — SAFETY: never wedge or reverse a promotion
-        logger.warning("promotion serving-restart failed for %s", domain, exc_info=True)
+    logger.info("promotion serving-restart: %s", restart_after_promotion(domain, dry_run=dry_run))
 
 
 def _run_economics_walk_forward(model_dir: str) -> dict[str, float]:
