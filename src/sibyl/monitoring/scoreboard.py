@@ -2013,6 +2013,16 @@ class ScoreboardSubscriber:
         False so the caller proceeds down the normal path. A false negative costs
         one redundant read (the status quo); a false positive would silently drop
         a measurement, and this subscriber exists to produce measurements.
+
+        LOAD-BEARING ORDERING INVARIANT (panel review, 2026-07-31): this COUNT must
+        observe the settlement that triggered the callback. It does, because
+        ``SettlementBus.publish`` dispatches subscribers SYNCHRONOUSLY in
+        subscription order and ``factory.py`` subscribes ``AlphaEventLedger``
+        (which commits ``mark_settled``) BEFORE this subscriber. Reverse that order
+        and the last leg's COUNT misses its own settlement, this returns True, the
+        event is skipped, nothing memoises it, and nothing ever re-triggers — a
+        silent permanent starvation. ``test_ledger_is_subscribed_before_scoreboard``
+        fails if anyone swaps them.
         """
         try:
             rows = db.fetch_all_dicts(

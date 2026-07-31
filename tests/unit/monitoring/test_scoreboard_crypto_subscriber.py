@@ -560,3 +560,36 @@ def test_prefilter_skips_only_when_provably_incomplete(tmp_path):
     assert sub._partition_incomplete(Fake(5, 5), "e", "m", 1, "crypto") is False
     # Degenerate answers must fail open, not skip.
     assert sub._partition_incomplete(Fake(0, 0), "e", "m", 1, "crypto") is False
+
+
+def test_ledger_is_subscribed_before_scoreboard():
+    """Lock the ordering invariant the partition pre-filter depends on.
+
+    `_partition_incomplete` COUNTs settled legs to decide whether to skip the
+    expensive read. That COUNT must see the settlement that triggered the
+    callback. It does only because `SettlementBus.publish` dispatches subscribers
+    synchronously in subscription order and the ledger — which commits
+    `mark_settled` — is subscribed FIRST.
+
+    Reverse the two `bus.subscribe(...)` calls in cli/factory.py and the last leg
+    of every partition would COUNT itself as unsettled, skip, memoise nothing, and
+    never be re-triggered by anything: silent permanent starvation of the
+    measurement series. An implicit invariant nobody can see is worth a test.
+    """
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[3] / "src" / "sibyl" / "cli" / "factory.py"
+    text = src.read_text()
+    ledger_at = text.index("bus.subscribe(alpha_ledger)")
+    scoreboard_at = text.index("bus.subscribe(scoreboard)")
+    assert ledger_at < scoreboard_at, (
+        "AlphaEventLedger must be subscribed BEFORE ScoreboardSubscriber — the "
+        "partition pre-filter's COUNT would otherwise miss its own settlement"
+    )
+    # And the bus must still dispatch in order, synchronously.
+    bus = (src.parents[1] / "learning" / "settlement_bus.py").read_text()
+    assert re.search(r"for sub in subs:\s*\n\s*try:\s*\n\s*sub\.on_settlement\(event\)", bus), (
+        "SettlementBus.publish no longer dispatches synchronously in order — the "
+        "pre-filter's visibility assumption needs re-verifying"
+    )
