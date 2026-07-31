@@ -221,6 +221,17 @@ date +%s >> data/deploy/restart-events.log
 # `--state=running`, always. Discovery is SHARED with the Step 4 postcondition
 # on purpose — a checker that enumerates differently from the actuator verifies
 # a different set and reports green regardless.
+# daemon-reload FIRST. Unit files ship in the same git pull as the code, and
+# `systemctl restart` uses the definition CURRENTLY LOADED IN MEMORY — so an
+# edited unit restarts with its OLD definition. Without this, the
+# `EnvironmentFile=` line this PR adds is never read, the restarted daemon never
+# receives SIBYL_BUILD_SHA, and every unit reads back as unverified: the
+# postcondition would have reported success over the entire fleet on its very
+# first run — the exact false-success this whole change exists to kill.
+log "Reloading systemd unit definitions..."
+systemctl --user daemon-reload 2>/dev/null || log "  WARNING: user daemon-reload failed"
+sudo -n systemctl daemon-reload 2>/dev/null || log "  WARNING: system daemon-reload failed"
+
 mapfile -t user_units < <(sibyl_list_persistent_units --user)
 mapfile -t sys_units < <(sibyl_list_persistent_units)
 
@@ -315,35 +326,54 @@ if [ "$DEFER_RESTART" = "1" ]; then
     exit 0
 fi
 
-current=0; stale=0; unverified=0; stale_units=()
+current=0; stale=0; unstamped=0; silent=0; stale_units=(); silent_units=()
 verify_scope() {
     local -a scope=("$@")
     local u got
     while IFS= read -r u; do
         [ -n "$u" ] || continue
-        got="$(sibyl_unit_build_sha "$u" "${scope[@]}")"
-        if [ -z "$got" ]; then
-            unverified=$((unverified + 1))
-        elif [ "$got" = "$BUILD_SHA" ]; then
+        # `|| true` belts the lib's braces: this assignment inherits the
+        # substitution's status, and a non-zero here would `set -e` the deploy
+        # mid-verification — after restarts, with no summary printed.
+        got="$(sibyl_unit_build_sha "$u" "${scope[@]}" || true)"
+        if [ -n "$got" ] && [ "$got" = "$BUILD_SHA" ]; then
             current=$((current + 1))
-        else
+        elif [ -n "$got" ]; then
             stale=$((stale + 1)); stale_units+=("$u(${got:0:8})")
+        elif sibyl_unit_expects_build_sha "$u" "${scope[@]}"; then
+            # Wired to report and reported NOTHING. This is a FAILURE, not a
+            # shrug: the EnvironmentFile was dropped, /proc was unreadable, or
+            # the unit is mid-RestartSec. Whatever the cause, the build is
+            # unknown for a unit we were supposed to be able to check.
+            silent=$((silent + 1)); silent_units+=("$u")
+        else
+            unstamped=$((unstamped + 1))
         fi
     done < <(sibyl_list_persistent_units "${scope[@]}")
 }
 verify_scope --user
 verify_scope
 
-log "Build verification: current=$current stale=$stale unverified=$unverified"
+log "Build verification: current=$current stale=$stale silent=$silent unstamped=$unstamped"
 if [ "$stale" -gt 0 ]; then
     log "  STALE (still on an older build): ${stale_units[*]}"
-    fail "DEPLOY INCOMPLETE: $stale unit(s) on a previous build (expected ${BUILD_SHA:0:12})."
 fi
-if [ "$unverified" -gt 0 ]; then
-    # Loud, but not fatal: units without the EnvironmentFile injection (this PR
-    # wires only the measurement producers) legitimately cannot report a SHA.
-    log "  NOTE: $unverified unit(s) could not report a build SHA (no EnvironmentFile, or /proc unreadable)."
-    log "        Unverified is NOT the same as current — these were not checked."
+if [ "$silent" -gt 0 ]; then
+    log "  SILENT (wired to report a build, reported none): ${silent_units[*]}"
+fi
+# BOTH are failures. An earlier revision of this block made the silent bucket
+# advisory-only, which recreated the incident precisely: with no daemon-reload,
+# EVERY unit read back silent and the deploy printed "Deploy complete." over the
+# whole fleet. A check that cannot see a failure must not be spelled the same
+# way as a check that saw none.
+if [ "$stale" -gt 0 ] || [ "$silent" -gt 0 ]; then
+    fail "DEPLOY INCOMPLETE: $stale on a previous build, $silent unverifiable (expected ${BUILD_SHA:0:12})."
+fi
+if [ "$unstamped" -gt 0 ]; then
+    # Genuinely out of scope, not a failure: this PR wires EnvironmentFile= into
+    # the measurement producers only. These units carry no build identity to
+    # check, and that is a KNOWN coverage gap rather than an unknown one.
+    log "  NOTE: $unstamped unit(s) carry no build stamp (EnvironmentFile not wired) — coverage gap, not verified."
 fi
 
 log "Deploy complete."

@@ -58,7 +58,12 @@ def stub_bin(tmp_path: Path) -> Path:
     d = tmp_path / "stubbin"
     d.mkdir()
     _stub(d, "uv", "exit 0")
-    _stub(d, "sudo", 'shift; exec "$@"')  # drop -n, run the rest
+    # `sudo` DENIES by default (rc=1), like a box without the needed rule.
+    # It previously always succeeded, and that stub is exactly why CI could not
+    # see the two blockers a panel later found: a denied `sudo -n` made the
+    # lib's final pipeline return non-zero, which `set -e` turned into a deploy
+    # that died mid-verification. Tests that need sudo to work override it.
+    _stub(d, "sudo", "exit 1")
     _stub(d, "curl", "exit 0")
     # macOS ships no flock(1); without this stub the script's non-blocking lock
     # always "fails" and every subprocess test aborts before doing anything.
@@ -245,3 +250,137 @@ class TestDeferMarkerJsonShape:
         _run(root, stub_bin, "--defer-restart")
         payload = json.loads((root / "data" / "deploy" / "pending-restart.json").read_text())
         assert payload["units"] == [], f"phantom unit recorded: {payload['units']!r}"
+
+
+_SYSTEMCTL_PROP_STUB = r"""
+prop=""; want_units=0
+for a in "$@"; do
+  case "$a" in
+    list-units) want_units=1 ;;
+    Type|MainPID|EnvironmentFiles) prop="$a" ;;
+    daemon-reload) echo "RELOADED" >> "$STUB_LOG"; exit 0 ;;
+    restart) echo "RESTARTED" >> "$STUB_LOG"; exit 0 ;;
+  esac
+done
+if [ "$want_units" = "1" ]; then
+  echo "sibyl-paper-mlb.service loaded active running x"; exit 0
+fi
+case "$prop" in
+  Type)             echo simple ;;
+  MainPID)          echo 4242 ;;
+  EnvironmentFiles) echo "$FAKE_ENVFILES" ;;
+esac
+exit 0
+"""
+
+
+class TestSilentUnitIsAFailureNotAShrug:
+    """Panel blocker C2, regression-pinned.
+
+    A unit WIRED to report a build (its loaded definition carries
+    EnvironmentFile=...build.env) that reports NOTHING must fail the deploy.
+
+    An earlier revision made that bucket advisory-only, which recreated the
+    original incident exactly: with no daemon-reload the EnvironmentFile line
+    was never loaded, so every unit read back unverifiable and the deploy
+    printed "Deploy complete." over the whole fleet — a check that cannot see a
+    failure spelled the same way as a check that saw none.
+    """
+
+    def test_wired_but_silent_unit_blocks_success(self, root, stub_bin):
+        log = root / "stub.log"
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        # MainPID=4242 but NO environ file -> reports nothing, while the unit
+        # claims an EnvironmentFile -> SILENT.
+        (root / "proc").mkdir(exist_ok=True)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "STUB_LOG": str(log),
+                "FAKE_ENVFILES": "/home/sibyl/sibyl/data/deploy/build.env (ignore_errors=yes)",
+                "SIBYL_PROC_DIR": str(root / "proc"),
+            },
+        )
+        assert "Deploy complete." not in r.stdout
+        assert "SILENT" in r.stdout
+        assert r.returncode != 0
+
+    def test_unwired_unit_is_a_coverage_gap_not_a_failure(self, root, stub_bin):
+        """A unit with no EnvironmentFile carries no build identity at all.
+        That is a KNOWN gap (this PR wires only the measurement producers), so
+        it must not block — but it must also never be counted as `current`."""
+        log = root / "stub.log"
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        (root / "proc").mkdir(exist_ok=True)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "STUB_LOG": str(log),
+                "FAKE_ENVFILES": "",
+                "SIBYL_PROC_DIR": str(root / "proc"),
+            },
+        )
+        assert "Deploy complete." in r.stdout
+        assert "carry no build stamp" in r.stdout
+
+
+class TestDenyingSudoDoesNotAbortTheDeploy:
+    """Panel blocker C1, regression-pinned.
+
+    `sibyl_unit_build_sha`'s pipelines run under `set -euo pipefail` in the
+    caller. A denied `sudo -n` made the final pipeline return non-zero, and
+    `got="$(...)"` inherits that status — killing the deploy MID-verification,
+    after the restarts, with no summary and after pending-restart.json had
+    already been removed. The lib is now total: status conveys nothing.
+    """
+
+    def test_unreadable_environ_with_denied_sudo_yields_a_summary_not_a_crash(self, root, stub_bin):
+        log = root / "stub.log"
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
+        _stub(stub_bin, "sudo", "exit 1")  # denied, as on a box without the rule
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        (root / "proc").mkdir(exist_ok=True)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "STUB_LOG": str(log),
+                "FAKE_ENVFILES": "",
+                "SIBYL_PROC_DIR": str(root / "proc"),
+            },
+        )
+        # The summary line is the proof it did not die mid-verification.
+        assert "Build verification:" in r.stdout, "deploy aborted before summarising"
+
+
+class TestDaemonReloadPrecedesRestart:
+    """Unit files ship in the same pull as the code, and `systemctl restart`
+    uses the definition CURRENTLY IN MEMORY — so an edited unit restarts with
+    its OLD definition and never sees the new EnvironmentFile."""
+
+    def test_reload_is_called(self, root, stub_bin):
+        log = root / "stub.log"
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        (root / "proc").mkdir(exist_ok=True)
+        _run(
+            root,
+            stub_bin,
+            extra_env={
+                "STUB_LOG": str(log),
+                "FAKE_ENVFILES": "",
+                "SIBYL_PROC_DIR": str(root / "proc"),
+            },
+        )
+        assert "RELOADED" in log.read_text()
+
+    def test_reload_appears_before_restart_in_the_script(self):
+        text = _code_only(DEPLOY)
+        assert text.index("daemon-reload") < text.index("systemctl --user restart")

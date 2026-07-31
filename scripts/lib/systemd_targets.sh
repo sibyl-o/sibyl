@@ -60,22 +60,56 @@ sibyl_list_persistent_units() {
 # Returns empty when MainPID is 0/unknown or /proc/<pid>/environ is unreadable
 # (it is owner-or-root only). Callers MUST treat empty as "unverified", never as
 # "stale" — see the three-bucket contract in deploy-local.sh.
+# TOTAL BY CONSTRUCTION: status conveys nothing, stdout conveys everything.
+#
+# Every path ends `|| true` and the function always `return 0`. Its callers run
+# under `set -euo pipefail`, and `got="$(sibyl_unit_build_sha ...)"` inherits the
+# substitution's exit status — so ANY non-zero here kills the deploy MID-
+# VERIFICATION: after the restarts, with no current/stale/unverified summary,
+# and after pending-restart.json was already removed. Three real non-zero paths
+# existed before this was made total:
+#   * `sudo -n` denied -> pipefail makes the whole pipeline 1;
+#   * a DUPLICATE SIBYL_BUILD_SHA line in environ (legal — systemd merges
+#     Environment= and EnvironmentFile= entries) -> `sed` writes twice, `head -1`
+#     exits, `sed` dies of SIGPIPE -> 141;
+#   * TOCTOU: the pid exits between `[ -r ... ]` and the redirect (plausible
+#     across 37 Restart=always units cycling) -> redirection failure.
 sibyl_unit_build_sha() {
     local unit="$1"; shift
     local -a scope=("$@")
     local pid
-    pid="$(systemctl "${scope[@]}" show "$unit" -p MainPID --value 2>/dev/null)"
-    [ -n "$pid" ] && [ "$pid" != "0" ] || return 0
+    pid="$(systemctl "${scope[@]}" show "$unit" -p MainPID --value 2>/dev/null || true)"
+    if [ -z "$pid" ] || [ "$pid" = "0" ]; then
+        return 0
+    fi
     # SIBYL_PROC_DIR is a test seam (default /proc). The fault-injection suite
     # needs to present a process environment, and macOS has no /proc at all —
     # without this the stale-daemon injection silently degrades to "unverified"
     # and would pass for the wrong reason.
     local environ="${SIBYL_PROC_DIR:-/proc}/$pid/environ"
     if [ -r "$environ" ]; then
-        tr '\0' '\n' < "$environ" 2>/dev/null | sed -n 's/^SIBYL_BUILD_SHA=//p' | head -1
+        { tr '\0' '\n' < "$environ" 2>/dev/null || true; } |
+            { sed -n 's/^SIBYL_BUILD_SHA=//p' || true; } | { head -1 || true; }
         return 0
     fi
-    # System-scope units run as root; best-effort non-interactive sudo, mirroring
-    # the existing probe convention. Still may fail — that is "unverified".
-    sudo -n cat "$environ" 2>/dev/null | tr '\0' '\n' | sed -n 's/^SIBYL_BUILD_SHA=//p' | head -1
+    # System-scope units run as root; best-effort non-interactive sudo.
+    { sudo -n cat "$environ" 2>/dev/null || true; } |
+        { tr '\0' '\n' || true; } |
+        { sed -n 's/^SIBYL_BUILD_SHA=//p' || true; } | { head -1 || true; }
+    return 0
+}
+
+# Is this unit EXPECTED to report a build SHA?
+#
+# This is what stops "unverified" from being a success bucket. Derived from the
+# unit's LOADED definition rather than a hardcoded list, so it stays correct as
+# more units get wired — and, critically, it is false when the EnvironmentFile=
+# line exists on disk but has not been daemon-reloaded into memory, which is
+# exactly the state that would otherwise make every unit silently unverifiable.
+sibyl_unit_expects_build_sha() {
+    local unit="$1"; shift
+    local -a scope=("$@")
+    systemctl "${scope[@]}" show "$unit" -p EnvironmentFiles --value 2>/dev/null |
+        grep -q 'build\.env' || return 1
+    return 0
 }
