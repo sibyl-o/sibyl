@@ -291,6 +291,44 @@ user_units=(); sys_units=()
 if [ -n "$user_out" ]; then mapfile -t user_units <<< "$user_out"; fi
 if [ -n "$sys_out" ]; then mapfile -t sys_units <<< "$sys_out"; fi
 
+# HOLD BACK the engines whose graceful stop would flatten a SHARED broker
+# account. Convergence became the default in this same change, which turned a
+# nine-engine SIGTERM into the ordinary deploy path — and each of those stops
+# closes every us_option position the shared account reports, not the ones that
+# engine owns (see sibyl_unit_flattens_on_stop). Restarting them is the one
+# thing this script does that can place real orders, so it is the one thing it
+# must not do by default.
+#
+# `2` (could not ask) EXCLUDES. For an actuator the conservative direction is to
+# not act: skipping leaves a unit on old code, which the postcondition then
+# reports honestly, whereas restarting on a guess can move money. Note this is
+# the OPPOSITE resolution from the verifier's, where "could not tell" must be
+# fatal — same principle (never let uncertainty pass for safety), applied to a
+# component whose safe default is inaction rather than refusal.
+excluded_units=()
+filter_flatten_unsafe() {
+    local -a keep=() scope=("${@:2}")
+    local u frc
+    local -n _arr="$1"
+    for u in ${_arr[@]+"${_arr[@]}"}; do
+        frc=0; sibyl_unit_flattens_on_stop "$u" "${scope[@]}" || frc=$?
+        case "$frc" in
+            0) excluded_units+=("$u") ;;
+            2) excluded_units+=("$u(safety-unknown)") ;;
+            *) keep+=("$u") ;;
+        esac
+    done
+    _arr=(${keep[@]+"${keep[@]}"})
+}
+filter_flatten_unsafe user_units --user
+filter_flatten_unsafe sys_units
+if [ "${#excluded_units[@]}" -gt 0 ]; then
+    log "HOLDING BACK ${#excluded_units[@]} shared-account engine(s) — a graceful stop would flatten"
+    log "  positions belonging to their siblings: ${excluded_units[*]}"
+    log "  They stay on their current build. Protect one with KillSignal=SIGKILL"
+    log "  (see 95-no-graceful-flatten.conf) to bring it back into convergence."
+fi
+
 if [ "$sys_reload_ok" -eq 0 ] && [ "${#sys_units[@]}" -gt 0 ]; then
     fail "system daemon-reload failed but ${#sys_units[@]} system unit(s) are running — \
 their loaded definitions would be stale and unverifiable. Aborting BEFORE any restart."
@@ -420,7 +458,7 @@ verify_scope() {
     if [ "$sep" -ne 1 ]; then
         fail "internal: verify_scope requires '<intent-unit>... -- <scope args>'"
     fi
-    local u got expects st obs_rc result fu is_finite
+    local u got expects st obs_rc result fu is_finite frc
     local -a observed=()
     local obs_out
 
@@ -530,6 +568,22 @@ verify_scope() {
         # `|| true` belts the lib's braces: this assignment inherits the
         # substitution's status, and a non-zero here would `set -e` the deploy
         # mid-verification — after restarts, with no summary printed.
+        # Held back by the flatten guard above. It was deliberately NOT
+        # restarted, so it is running the previous build BY DESIGN: reporting it
+        # `stale` would fail every deploy for doing the safe thing. It is also
+        # not evidence — it proves nothing about the build that was just
+        # deployed — so it must not reach `current` either. Its own bucket.
+        #
+        # rc 2 is NOT excluded here. The actuator skips on uncertainty because
+        # inaction is its safe default; the verifier cannot, because "I could not
+        # tell whether this was held back" is exactly the couldn't-tell-reads-as-
+        # fine shape. Fatal, and settle-retryable in case the query was transient.
+        frc=0; sibyl_unit_flattens_on_stop "$u" "${scope[@]}" || frc=$?
+        case "$frc" in
+            0)  excluded=$((excluded + 1)); excluded_names+=("$u"); continue ;;
+            2)  silent=$((silent + 1)); silent_units+=("$u(safety-unknown)"); continue ;;
+        esac
+
         got="$(sibyl_unit_build_sha "$u" "${scope[@]}" || true)"
         if [ -n "$got" ] && [ "$got" = "$BUILD_SHA" ]; then
             current=$((current + 1))
@@ -568,8 +622,8 @@ verify_scope() {
 # trains the operator to re-run until green, which is how gates get bypassed.
 settle_deadline=$(( SECONDS + ${SIBYL_DEPLOY_SETTLE_SECONDS:-75} ))
 while :; do
-    current=0; stale=0; unstamped=0; silent=0; down=0; finished=0; seen=0
-    stale_units=(); silent_units=(); down_units=(); finished_units=()
+    current=0; stale=0; unstamped=0; silent=0; down=0; finished=0; excluded=0; seen=0
+    stale_units=(); silent_units=(); down_units=(); finished_units=(); excluded_names=()
     verify_scope ${user_units[@]+"${user_units[@]}"} -- --user
     verify_scope ${sys_units[@]+"${sys_units[@]}"} --
     if { [ "$silent" -eq 0 ] && [ "$down" -eq 0 ]; } || [ "$SECONDS" -ge "$settle_deadline" ]; then
@@ -587,7 +641,10 @@ if [ "$seen" -eq 0 ]; then
     fail "unit discovery returned NOTHING — refusing to certify a fleet it never saw."
 fi
 
-log "Build verification: current=$current stale=$stale silent=$silent down=$down finished=$finished unstamped=$unstamped"
+log "Build verification: current=$current stale=$stale silent=$silent down=$down finished=$finished excluded=$excluded unstamped=$unstamped"
+if [ "$excluded" -gt 0 ]; then
+    log "  HELD BACK (shared-account flatten risk; still on the previous build): ${excluded_names[*]}"
+fi
 if [ "$finished" -gt 0 ]; then
     log "  FINISHED (ran to completion during the deploy, Result=success): ${finished_units[*]}"
 fi
@@ -651,8 +708,16 @@ if [ "$current" -eq 0 ]; then
     if [ "${SIBYL_DEPLOY_ALLOW_UNVERIFIED:-}" = "1" ]; then
         log "  WARNING: verified NOTHING (current=0) — proceeding only because SIBYL_DEPLOY_ALLOW_UNVERIFIED=1."
     else
+        held_back_note=""
+        if [ "$excluded" -gt 0 ]; then
+            # Say WHICH cause, because the two have different fixes and the
+            # operator cannot tell them apart from `current=0` alone.
+            held_back_note=" NOTE: $excluded stamped unit(s) were HELD BACK by the \
+shared-account flatten guard, so the only units carrying a build stamp were never \
+restarted — that, not missing wiring, is why nothing could be proved."
+        fi
         fail "DEPLOY UNVERIFIED: $seen unit(s) checked, NONE proved they are running ${BUILD_SHA:0:12}. \
-Nothing carries a build stamp, so this deploy has no evidence it changed anything. \
+Nothing carries a build stamp, so this deploy has no evidence it changed anything.${held_back_note} \
 If that is genuinely expected on this host, re-run with SIBYL_DEPLOY_ALLOW_UNVERIFIED=1."
     fi
 fi

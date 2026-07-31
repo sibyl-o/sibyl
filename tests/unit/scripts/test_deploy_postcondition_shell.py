@@ -349,6 +349,146 @@ def _wire_current_unit(root: Path) -> None:
     (proc / "environ").write_bytes(b"PATH=/usr/bin\x00SIBYL_BUILD_SHA=NEWSHA000000\x00")
 
 
+# A fleet with one ordinary daemon and one SHARED-ACCOUNT OPTIONS ENGINE.
+# The engine is identified the way the script identifies it — by its ExecStart
+# running the `paper-alpaca` subcommand — not by name, because `sibyl-strat@`
+# is a template and a name roster would silently miss the next instance.
+_SYSTEMCTL_DX_STUB = r"""
+STUB_LOG="${STUB_LOG:-/dev/null}"
+DX_KILL_SIGNAL="${DX_KILL_SIGNAL-SIGTERM}"
+EXECSTART_RC="${EXECSTART_RC:-0}"
+prop=""; want_units=0; user_scope=0; unit=""; isactive=0
+for a in "$@"; do
+  case "$a" in
+    --user) user_scope=1 ;;
+    list-units) want_units=1 ;;
+    is-active) isactive=1 ;;
+    Type|MainPID|EnvironmentFiles|Result|Restart|ExecStart|KillSignal) prop="$a" ;;
+    daemon-reload) echo "RELOADED" >> "$STUB_LOG"; exit 0 ;;
+    restart) shift; echo "RESTARTED $*" >> "$STUB_LOG"; exit 0 ;;
+    *.service) unit="$a" ;;
+  esac
+done
+if [ "$isactive" = "1" ]; then echo active; exit 0; fi
+if [ "$want_units" = "1" ]; then
+  if [ "$user_scope" = "1" ]; then
+    echo "sibyl-paper-mlb.service loaded active running x"
+    echo "sibyl-strat@vol_arb.service loaded active running x"
+  fi
+  exit 0
+fi
+case "$prop" in
+  Type)    echo simple ;;
+  MainPID) case "$unit" in *mlb*) echo 4242 ;; *) echo 4243 ;; esac ;;
+  EnvironmentFiles) echo "/home/sibyl/sibyl/data/deploy/build.env (ignore_errors=no)" ;;
+  ExecStart)
+    # A failed ExecStart query must not read as "safe".
+    [ "$EXECSTART_RC" != "0" ] && exit "$EXECSTART_RC"
+    case "$unit" in
+      *strat@*) echo "{ path=/x/main.exe ; argv[]=/x/main.exe paper-alpaca -config c.toml ; ignore_errors=no }" ;;
+      *)        echo "{ path=/x/py ; argv[]=/x/py -m sibyl paper ; ignore_errors=no }" ;;
+    esac ;;
+  KillSignal) case "$unit" in *strat@*) echo "$DX_KILL_SIGNAL" ;; *) echo SIGTERM ;; esac ;;
+esac
+exit 0
+"""
+
+
+class TestSharedAccountEnginesAreNotRestartedByDefault:
+    """PR-review P1, and the only failure in this script's blast radius that
+    money can leak through.
+
+    The OCaml `paper-alpaca` engines all trade ONE Alpaca account, and
+    `graceful_shutdown` -> `flatten_positions` closes every us_option position
+    the ACCOUNT reports rather than the ones that engine owns (per-engine
+    ownership is unimplemented). Reproduced live 2026-07-30: an engine halted at
+    pre-flight, owning nothing, still placed two buy-to-close orders against a
+    sibling's short puts.
+
+    This same change made convergence the DEFAULT, which turned a nine-engine
+    SIGTERM into the ordinary deploy path.
+    """
+
+    def test_a_paper_alpaca_engine_is_never_restarted(self, root, stub_bin):
+        log = root / "stub.log"
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_DX_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        _run(root, stub_bin, extra_env={"STUB_LOG": str(log), "SIBYL_PROC_DIR": str(root / "proc")})
+        restarts = [ln for ln in log.read_text().splitlines() if ln.startswith("RESTARTED")]
+        joined = "\n".join(restarts)
+        assert "sibyl-strat@vol_arb.service" not in joined, (
+            f"a shared-account engine was restarted — it would flatten its "
+            f"siblings' positions. Restart lines:\n{joined}"
+        )
+        # ...and the ordinary daemon still converges: this must not become
+        # "restart nothing", which would silently reinstate the original
+        # stale-fleet incident.
+        assert "sibyl-paper-mlb.service" in joined
+
+    def test_the_holdback_is_reported_not_silent(self, root, stub_bin):
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_DX_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        r = _run(root, stub_bin, extra_env={"SIBYL_PROC_DIR": str(root / "proc")})
+        assert "HOLDING BACK" in r.stdout
+        assert "sibyl-strat@vol_arb.service" in r.stdout
+        # Held back == not converged == not evidence. It must not be counted
+        # `current`, and must not be reported `stale` either (it is on the old
+        # build BY DESIGN, and failing the deploy for that would punish safety).
+        assert "excluded=1" in r.stdout
+        assert "stale=0" in r.stdout
+
+    def test_a_sigkill_protected_engine_rejoins_convergence(self, root, stub_bin):
+        """KillSignal=SIGKILL skips graceful_shutdown entirely, so the flatten
+        cannot happen — which is exactly what 95-no-graceful-flatten.conf does.
+        Protecting a unit is therefore the operator's path back into
+        convergence, and the predicate has to notice it."""
+        log = root / "stub.log"
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_DX_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        _run(
+            root,
+            stub_bin,
+            extra_env={
+                "STUB_LOG": str(log),
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "DX_KILL_SIGNAL": "SIGKILL",
+            },
+        )
+        joined = "\n".join(ln for ln in log.read_text().splitlines() if ln.startswith("RESTARTED"))
+        assert "sibyl-strat@vol_arb.service" in joined
+
+    def test_an_unanswerable_safety_query_holds_the_unit_back(self, root, stub_bin):
+        """The actuator's safe default is INACTION: skipping leaves a unit on
+        old code, which the postcondition reports honestly, whereas restarting
+        on a guess can move money. (The verifier resolves the same uncertainty
+        the opposite way — fatal — because its safe default is refusal.)"""
+        log = root / "stub.log"
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_DX_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "STUB_LOG": str(log),
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "EXECSTART_RC": "7",
+            },
+        )
+        joined = "\n".join(ln for ln in log.read_text().splitlines() if ln.startswith("RESTARTED"))
+        assert "sibyl-strat@vol_arb.service" not in joined
+        assert "safety-unknown" in r.stdout
+        # The verifier must NOT quietly excuse it: unknown is fatal there.
+        assert "Deploy complete." not in r.stdout
+
+
 class TestVerdictNeedsEvidenceNotJustAbsenceOfProblems:
     """Round-5 panel finding (Gemini + Kimi, independently).
 

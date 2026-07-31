@@ -79,6 +79,58 @@ sibyl_list_persistent_units() {
     return 0
 }
 
+# Would stopping this unit make it FLATTEN POSITIONS IN A SHARED ACCOUNT?
+#
+# Exit: 0 = unsafe to restart, 1 = safe, 2 = COULD NOT ASK.
+#
+# The hazard, reproduced live on 2026-07-30 during the Alpaca account cutover:
+# the OCaml `paper-alpaca` engines all trade ONE shared broker account, and
+# `graceful_shutdown` -> `flatten_positions` closes every `us_option` position
+# the account returns — not the ones that engine owns. `trader.ml` syncs each
+# engine's book from the FULL account list, so ownership does not exist yet
+# (tracked as #7). An engine that was halted at pre-flight and owned nothing
+# still placed two buy-to-close orders against a sibling's short puts. Both were
+# cancelled by hand.
+#
+# Nine such engines are running today (sibyl-dx-paper + 8 sibyl-strat@*), so a
+# convergence pass that SIGTERMs them is nine flatten attempts against one
+# account. That is a live-order side effect from a deploy script, and it is the
+# one failure in this file's blast radius that money can leak through.
+#
+# DERIVED, not a name list. `sibyl-strat@` is a template — instances are created
+# by adding a config, and a hardcoded roster would silently fail to cover the
+# next one. Two properties decide it:
+#   * ExecStart runs the `paper-alpaca` subcommand -> it is one of those engines
+#     (`serve`, the dx-kernel, holds no positions and is safe).
+#   * KillSignal is SIGKILL -> `graceful_shutdown` never runs, so the flatten
+#     cannot happen. This is exactly what the existing
+#     `95-no-graceful-flatten.conf` drop-in does, which means the operator's
+#     path to re-enabling convergence for a unit is to protect it the same way,
+#     and this predicate notices automatically.
+sibyl_unit_flattens_on_stop() {
+    local unit="$1"; shift
+    local -a scope=("$@")
+    local exec_line kill_sig rc
+
+    rc=0
+    exec_line="$(systemctl "${scope[@]}" show "$unit" -p ExecStart --value 2>/dev/null)" || rc=$?
+    [ "$rc" -ne 0 ] && return 2
+    case "$exec_line" in
+        *paper-alpaca*) ;;
+        *) return 1 ;;
+    esac
+
+    rc=0
+    kill_sig="$(systemctl "${scope[@]}" show "$unit" -p KillSignal --value 2>/dev/null)" || rc=$?
+    [ "$rc" -ne 0 ] && return 2
+    # systemd renders this as a name (SIGKILL) or a number (9) depending on
+    # version; accept both rather than betting on one.
+    case "$kill_sig" in
+        SIGKILL|KILL|9) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
 # The SHA a running unit actually exec'd with, or "" if it cannot be read.
 #
 # Reads /proc/<MainPID>/environ rather than a health endpoint or a restart
