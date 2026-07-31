@@ -304,23 +304,23 @@ class TestFamilyB:
 
 
 class TestNTrialsProvenance:
-    """Amendment 02 (2026-07-31): which `strategy_trials` governs Gate 2.
+    """Amendment 02 §4a/§4b — which count governs, and what makes a run AUTHORITATIVE.
 
-    The frozen protocol says BOTH "Frozen for look 1: global strategy_trials =
-    12" AND "DSR at any look uses the count AS OF THAT LOOK DATE". Amendment 02
-    resolves that toward the LIVE non-quarantined count — which is also the
-    HARDER bar, consistent with its standing rule that an ambiguity discovered
-    by the operator resolves AGAINST the operator's preferred outcome.
-
-    These pin the mechanics, so a look of record cannot run on a number that
-    nothing verified.
+    Rewritten after a panel review found the first version watched exactly ONE
+    of four new branches, asserted `!= 2` (which proves non-rejection, not
+    success), never checked the value actually FED to the DSR, never read the
+    artifact at all, and carried a change-detector named as though it tested
+    behaviour. In a repo where amendment 01 exists BECAUSE a test fabricated
+    data, an overclaiming test name is the failure mode already punished once.
     """
 
-    def _min_argv(self, tmp_path, extra):
+    LOOK = "2026-08-19"
+
+    def _argv(self, tmp_path, *extra):
         return [
             "generate_decision_look.py",
             "--look-date",
-            "2026-08-19",
+            self.LOOK,
             "--returns-dir",
             str(tmp_path / "returns"),
             "--out-dir",
@@ -328,33 +328,119 @@ class TestNTrialsProvenance:
             *extra,
         ]
 
-    def test_pin_disagreeing_with_the_live_count_hard_fails(self, tmp_path, monkeypatch):
-        """A stale pin must not silently decide a pre-registered gate. The value
-        is recounted at runtime and disagreement aborts — an integrity control
-        that can deviate silently is not a control."""
-        monkeypatch.setattr(sys, "argv", self._min_argv(tmp_path, ["--n-trials", "12"]))
-        # NB: patch the SOURCE module, not `gdl`. `current_n_trials` is imported
-        # inside main(), so it is a local — a setattr on `gdl` creates a dead
-        # attribute nothing reads (caught by scripts/check_test_api_drift.py,
-        # which exists for exactly this class of vacuous patch).
+    def _registry(self, monkeypatch, value=None, raises=False):
         import sibyl.research.strategy_trials as st
 
-        monkeypatch.setattr(st, "current_n_trials", lambda _db: 52)
+        def _count(_db):
+            if raises:
+                raise RuntimeError("registry unreachable")
+            return value
+
+        monkeypatch.setattr(st, "current_n_trials", _count)
         monkeypatch.setattr("sibyl.db.SibylDatabase", lambda *a, **kw: object())
 
-        assert gdl.main() == 2, "a pin that disagrees with the registry must abort"
+    def _recorder(self, monkeypatch):
+        """Capture the n_trials actually handed to the look computation."""
+        seen = {}
+        real = gdl.generate_decision_look
 
-    def test_frozen_snapshot_is_recorded_not_governing(self):
-        """12 is kept as a RECORD so the frozen-vs-live tension stays visible in
-        the artifact rather than collapsing into one unlabelled integer."""
-        assert gdl.FROZEN_LOOK1_N_TRIALS == 12
+        def _spy(**kw):
+            seen["n_trials"] = kw.get("n_trials")
+            return real(**kw)
 
-    def test_agreeing_pin_is_accepted(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(sys, "argv", self._min_argv(tmp_path, ["--n-trials", "52"]))
-        import sibyl.research.strategy_trials as st
+        monkeypatch.setattr(gdl, "generate_decision_look", _spy)
+        return seen
 
-        monkeypatch.setattr(st, "current_n_trials", lambda _db: 52)
-        monkeypatch.setattr("sibyl.db.SibylDatabase", lambda *a, **kw: object())
-        # No returns dir -> the look still renders (all sleeves non-evaluable);
-        # what matters here is that resolution did not abort.
-        assert gdl.main() != 2
+    def _artifact(self, tmp_path, dry=False):
+        name = f"decision_look_{self.LOOK}" + (".dryrun.json" if dry else ".json")
+        return tmp_path / "out" / name
+
+    # 1 — the agreeing pin actually WORKS, and feeds the right number onward.
+    def test_agreeing_pin_succeeds_and_feeds_the_governing_count_to_the_dsr(
+        self, tmp_path, monkeypatch
+    ):
+        """`!= 2` proved only non-rejection. What matters is that Gate 2 is
+        deflated by 52 — the single number this whole amendment is about, and
+        the one thing the previous suite never observed."""
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, "--n-trials", "52"))
+        self._registry(monkeypatch, 52)
+        seen = self._recorder(monkeypatch)
+        assert gdl.main() == 0
+        assert seen["n_trials"] == 52
+
+    # 2 — the artifact is the audit record; assert its contents, not its existence.
+    def test_artifact_records_all_three_counts_and_a_verified_status(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, "--n-trials", "52"))
+        self._registry(monkeypatch, 52)
+        assert gdl.main() == 0
+
+        prov = json.loads(self._artifact(tmp_path).read_text())["n_trials_provenance"]
+        assert prov["status"] == "verified_pinned"
+        assert prov["governing"] == 52
+        assert prov["live_non_quarantined"] == 52
+        assert prov["count_at_freeze"] == 12
+        assert prov["count_at_freeze_as_of"] == "2026-07-09"
+        assert prov["registry_error"] is None
+        assert "amendment-02" in prov["amendment"]
+
+    # 3 — §4a: the fail-open branch. A pin must NOT stand in for the registry.
+    def test_unreadable_registry_postpones_even_with_a_pin(self, tmp_path, monkeypatch):
+        """The defect this replaced: unpinned+unreadable errored while
+        pinned+unreadable warned and PROCEEDED — coherent only if a typed
+        integer can substitute for the registry, which §2 denies."""
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, "--n-trials", "52"))
+        self._registry(monkeypatch, raises=True)
+        assert gdl.main() == 2
+
+    # 4 — unpinned but verifiable: allowed, and honestly labelled.
+    def test_unpinned_run_is_labelled_verified_unpinned(self, tmp_path, monkeypatch):
+        """The VALUE is right by definition; the POSTURE is not. Only
+        `verified_pinned` is a look of record (§4b)."""
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path))
+        self._registry(monkeypatch, 52)
+        assert gdl.main() == 0
+        prov = json.loads(self._artifact(tmp_path).read_text())["n_trials_provenance"]
+        assert prov["status"] == "verified_unpinned"
+        assert prov["governing"] == 52
+
+    # 5 — unpinned AND unreadable.
+    def test_unpinned_and_unreadable_registry_postpones(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path))
+        self._registry(monkeypatch, raises=True)
+        assert gdl.main() == 2
+
+    # 6 — the mismatch, with the message pinned (not just the exit code).
+    def test_pin_disagreeing_with_the_live_count_hard_fails(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, "--n-trials", "12"))
+        self._registry(monkeypatch, 52)
+        assert gdl.main() == 2
+        assert "disagrees with the live" in capsys.readouterr().out
+
+    # 7 — a hard-fail must not leave a look-of-record artifact behind.
+    def test_no_artifact_is_written_on_a_hard_fail(self, tmp_path, monkeypatch):
+        """A stale same-date artifact from an earlier run would otherwise be
+        mistaken for this look's output — which is why §4b says the EXISTENCE
+        of an artifact is not evidence a look of record ran."""
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, "--n-trials", "12"))
+        self._registry(monkeypatch, 52)
+        assert gdl.main() == 2
+        assert not self._artifact(tmp_path).exists()
+
+    # Dry-runs are exempt from §4a and must be name-distinguishable.
+    def test_dry_run_is_exempt_and_writes_a_distinct_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, "--dry-run", "--n-trials", "12"))
+        self._registry(monkeypatch, raises=True)
+        assert gdl.main() == 0
+        assert not self._artifact(tmp_path).exists(), (
+            "a dry-run must not occupy the record filename"
+        )
+        prov = json.loads(self._artifact(tmp_path, dry=True).read_text())["n_trials_provenance"]
+        assert prov["status"] == "dry_run"
+        assert prov["registry_error"] is not None, "an unverified dry-run must be self-documenting"
+
+    def test_the_freeze_constant_is_named_for_the_event_not_the_look(self):
+        """Renamed from FROZEN_LOOK1_N_TRIALS: it is emitted at EVERY look, so a
+        look-1 name reads as stale by look 2. (Deliberately a small, honestly
+        named change-detector — it does not claim to test behaviour.)"""
+        assert gdl.N_TRIALS_AT_PREREGISTRATION_FREEZE == 12
+        assert not hasattr(gdl, "FROZEN_LOOK1_N_TRIALS")

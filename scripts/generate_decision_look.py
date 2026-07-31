@@ -32,13 +32,6 @@ from typing import Any
 
 logger = logging.getLogger("generate_decision_look")
 
-#: What the frozen protocol names for look 1 ("Frozen for look 1: ... global
-#: strategy_trials = 12"). Recorded in every look artifact alongside the LIVE
-#: count so the frozen-vs-live tension amendment 02 resolves stays visible,
-#: rather than collapsing into one unlabelled integer nobody can audit.
-#: This is a RECORD, not the governing value — see amendment 02 §2.
-FROZEN_LOOK1_N_TRIALS = 12
-
 from sibyl.monitoring.scoreboard_pairs import strategy_paired_daily
 from sibyl.research.backtest_gate import benjamini_hochberg
 from sibyl.research.strategy_tournament import (
@@ -47,6 +40,17 @@ from sibyl.research.strategy_tournament import (
     sharpe_moments,
 )
 from sibyl.trading.sleeves.manifest import ManifestRow, load_manifest
+
+#: The count named in the frozen protocol, with the date it was true.
+#: A RECORD, not the governing value — amendment 02 §2 binds Gate 2 to the LIVE
+#: non-quarantined count. Emitted in every look artifact beside the live number
+#: so the frozen-vs-live tension stays visible instead of collapsing into one
+#: unlabelled integer. Named for the EVENT rather than for look 1, because it is
+#: emitted at every look and "look1" would read as stale by look 2.
+N_TRIALS_AT_PREREGISTRATION_FREEZE = 12
+FREEZE_DATE = "2026-07-09"
+
+AMENDMENT_02 = "docs/preregistration/2026-08-19-decision-protocol-amendment-02.md"
 
 CONTROL_STEM = "control_1n"
 DEFAULT_RETURNS_DIR = Path("data/research/options_sleeve_returns")
@@ -436,6 +440,15 @@ def _load_kill_states(kill_path: Path) -> dict[str, bool]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--look-date", required=True, help="the look date, YYYY-MM-DD")
+    ap.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "diagnostic run: writes decision_look_<date>.dryrun.json with "
+            "status=dry_run, and is exempt from the amendment-02 §4a registry "
+            "requirement. NEVER a look of record."
+        ),
+    )
     ap.add_argument("--returns-dir", type=Path, default=DEFAULT_RETURNS_DIR)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument(
@@ -469,37 +482,71 @@ def main() -> int:
     # been accepted just as silently in the other direction. So recount at
     # runtime and HARD-FAIL on disagreement; an integrity control that can
     # deviate silently is not a control.
-    live_n_trials: int | None
+    live_n_trials: int | None = None
+    registry_error: str | None = None
     try:
         from sibyl.db import SibylDatabase
         from sibyl.research.strategy_trials import current_n_trials
 
         live_n_trials = current_n_trials(SibylDatabase())
-    except Exception as exc:  # noqa: BLE001 — dry-run must not require PG
-        live_n_trials = None
-        print(f"WARN: strategy_trials read failed ({exc})", flush=True)
+    except Exception as exc:  # noqa: BLE001 — a dry-run must not require PG
+        registry_error = f"{type(exc).__name__}: {exc}"
+        print(f"WARN: strategy_trials read failed ({registry_error})", flush=True)
+
+    # §4a — an unreadable registry POSTPONES a look of record; it never proceeds
+    # on a pin. The governing value is definitionally unknown, pin or no pin: a
+    # typed integer is a COMPARISON DEVICE, never an alternate source of truth.
+    #
+    # The first draft failed exactly here, and the asymmetry gave it away —
+    # unpinned+unreadable errored while pinned+unreadable warned and PROCEEDED,
+    # which is only coherent if a pin can substitute for the registry.
+    if live_n_trials is None and not args.dry_run:
+        print(
+            "POSTPONED: the strategy_trials registry is unreadable, so the governing "
+            f"n_trials is unknown ({registry_error}).\n"
+            f"  {AMENDMENT_02} §4a: a look of record is POSTPONED and re-run when the\n"
+            "  registry is readable; the count is taken as of the postponed look's own\n"
+            "  date. Record the postponement in the campaign log. A pin cannot stand in\n"
+            "  for the registry — it is the thing being checked, not the source of truth.",
+            flush=True,
+        )
+        return 2
 
     n_trials = args.n_trials
     if n_trials is None:
-        if live_n_trials is None:
-            print("ERROR: no --n-trials passed and the registry is unreadable", flush=True)
+        if live_n_trials is None:  # dry-run only, by the guard above
+            print("ERROR: no --n-trials and the registry is unreadable", flush=True)
             return 2
         n_trials = live_n_trials
         print(
             f"NOTE: --n-trials not passed; using the live count ({n_trials}) per amendment 02. "
-            "Pin it explicitly for a look of record.",
+            "An unpinned run is a DIAGNOSTIC — the pin is the device that makes the operator "
+            "state an expectation before the machine answers, and a run in which one could not "
+            "have been surprised is not a look of record.",
             flush=True,
         )
     elif live_n_trials is not None and n_trials != live_n_trials:
         print(
             f"ERROR: --n-trials={n_trials} disagrees with the live non-quarantined registry "
             f"count ({live_n_trials}).\n"
-            "  Amendment 02 binds Gate 2 to the live count as of the look date. Either the\n"
+            f"  {AMENDMENT_02} binds Gate 2 to the live count as of the look date. Either the\n"
             "  pin is stale or the registry moved — resolve that deliberately rather than\n"
             "  letting a look of record run on a number nothing verified.",
             flush=True,
         )
         return 2
+
+    # §4b — the artifact's authority, computed at write time and NEVER null.
+    # `live_non_quarantined: null` alone was ambiguous (unreadable? not
+    # applicable? pre-amendment schema?) and nothing was bound to check it.
+    if args.dry_run:
+        status = "dry_run"
+    elif args.n_trials is not None and live_n_trials == n_trials:
+        status = "verified_pinned"
+    elif live_n_trials is not None:
+        status = "verified_unpinned"
+    else:
+        status = "unverified"
 
     kill_path = args.kill_recommendations or (args.returns_dir.parent / "kill_recommendations.json")
     look = generate_decision_look(
@@ -509,24 +556,35 @@ def main() -> int:
         kill_states=_load_kill_states(kill_path),
     )
 
-    out_path = args.out_dir / f"decision_look_{args.look_date}.json"
+    # A dry-run must be NAME-distinguishable from a look of record. They used to
+    # share `decision_look_<date>.json`, so an August diagnostic was
+    # indistinguishable from the real thing on disk.
+    suffix = ".dryrun.json" if args.dry_run else ".json"
+    out_path = args.out_dir / f"decision_look_{args.look_date}{suffix}"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_suffix(".json.tmp")
-    # Record ALL THREE numbers plus the governing rule (amendment 02).
-    # decision_look_<date>.json is the only look artifact that is not
-    # gitignored, so this is the one place a reviewer can check the arithmetic
-    # without being on the box — and the one place the frozen-vs-live tension is
-    # visible rather than buried in a single unlabelled integer.
+    tmp = out_path.with_suffix(".tmp")
+    # decision_look_<date>.json is the only look artifact that is not gitignored,
+    # so it is the one place a reviewer can check the arithmetic without being on
+    # the box — and the one place the frozen-vs-live tension stays visible
+    # instead of collapsing into a single unlabelled integer.
+    #
+    # `status` is REQUIRED and never null: it is what makes §4b enforceable.
+    # Gate 2 may only be evaluated from an artifact whose status is
+    # `verified_pinned`; anything else is a diagnostic. Note also that the
+    # EXISTENCE of an artifact for a date is not evidence a look of record ran
+    # for it — a hard-fail leaves any earlier same-date artifact in place.
+    #
+    # The rule is CITED, not paraphrased: prose drifts from the document it
+    # summarises, citations do not.
     payload = asdict(look)
     payload["n_trials_provenance"] = {
+        "status": status,
         "governing": n_trials,
-        "frozen_snapshot": FROZEN_LOOK1_N_TRIALS,
+        "count_at_freeze": N_TRIALS_AT_PREREGISTRATION_FREEZE,
+        "count_at_freeze_as_of": FREEZE_DATE,
         "live_non_quarantined": live_n_trials,
-        "rule": (
-            "amendment-02: Gate 2 uses the live non-quarantined strategy_trials "
-            "count as of the look date; the frozen snapshot is a record, not a "
-            "fixed constant"
-        ),
+        "registry_error": registry_error,
+        "amendment": AMENDMENT_02,
     }
     tmp.write_text(json.dumps(payload, indent=2))
     tmp.replace(out_path)
