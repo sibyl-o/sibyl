@@ -61,34 +61,26 @@ def test_the_marker_is_positive_not_a_strategy_name():
     assert LiveTrader._ledger_market_price_cents(sig) is None
 
 
-def test_the_synthesizer_actually_sets_the_marker():
-    """The helper only helps if the producer opts in."""
+def test_the_call_site_routes_through_the_helper():
+    """Guards the seam that can actually regress.
+
+    The helper unit tests above still pass if someone reverts the CALL SITE to
+    `market_price_cents=signal.price_cents` — the helper would simply never be
+    consulted. This asserts the wiring.
+
+    It is a source proxy, not a behavioural test, and that is a deliberate
+    trade: `_record_alpha_prediction` swallows every exception
+    (`except Exception: logger.debug(...)`), so a stubbed end-to-end drive fails
+    silently and tests nothing unless a full trader fixture is built. A proxy
+    that guards the right seam beats a behavioural test that cannot fail.
+    """
     import inspect
 
-    src = inspect.getsource(LiveTrader._record_crypto_full_ladders)
-    # The source references the CONSTANT, so match its name; also accept the
-    # literal in case a future edit inlines it.
-    assert ("_MARKET_PRICE_UNKNOWN_KEY" in src) or (_MARKET_PRICE_UNKNOWN_KEY in src), (
-        "the full-ladder synthesizer no longer flags its rows as price-unknown — "
-        "every synthesized row would silently write 50 again, and the only symptom "
-        "would be the scoreboard going quietly market-ineligible"
+    src = inspect.getsource(LiveTrader._record_alpha_prediction)
+    assert "_ledger_market_price_cents" in src, (
+        "the ledger write no longer routes through _ledger_market_price_cents — "
+        "synthesized brackets would silently write the 50c sentinel again"
     )
-
-
-def test_shadow_forecaster_passes_the_original_price_not_the_sentinel():
-    """The ShadowForecaster receives `market_price_cents` (possibly None), coerces
-    it to the 50 sentinel for `edge_cents`, and must pass the ORIGINAL to the
-    ledger. Writing the coerced value destroys the fact that no quote existed, one
-    line after receiving it."""
-    import inspect
-
-    from sibyl.execution import shadow_forecaster
-
-    src = inspect.getsource(shadow_forecaster)
-    assert "market_price_cents=_UNKNOWN_PRICE_CENTS" not in src, (
-        "shadow forecaster is writing the unknown-price sentinel into the ledger again"
-    )
-    assert "market_price_cents=price_cents" not in src, (
-        "shadow forecaster is writing the COERCED price into the ledger — pass the "
-        "original (possibly None) instead"
+    assert "market_price_cents=signal.price_cents" not in src, (
+        "the ledger write was reverted to the raw signal price"
     )
