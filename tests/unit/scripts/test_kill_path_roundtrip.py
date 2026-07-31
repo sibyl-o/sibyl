@@ -210,3 +210,80 @@ class TestKillPathRoundTrip:
 
     def test_missing_file_never_fabricates_a_kill(self, tmp_path):
         assert gdl._load_kill_states(tmp_path / "nope.json") == {}
+
+
+class TestFamilyIsEvaluatedAsAFamily:
+    """A python-runner arm must be evaluated too (#1601, option b).
+
+    Before: kill_rows was `get_active(rows, runner="ocaml", ...)` and the loop
+    iterated `states` (the arms fed by the OPTIONS trade log, i.e. the ocaml
+    ones). So `vrp_harvest_paper` was STRUCTURALLY unkillable — and per §5 a
+    non-evaluable, non-killed sleeve permanently BLOCKS the campaign FALSIFIED
+    branch, letting one arm hold the whole campaign in CONTINUATION.
+
+    Repairing the ocaml arms alone would have created an intra-family asymmetry
+    that did not previously exist. Uniformly-broken is at least uniform.
+    """
+
+    def _python_row(self, name: str) -> ManifestRow:
+        # Mirrors the real vrp_harvest_paper row: a PSR floor, and NO
+        # max_drawdown_pct — its manifest deliberately pre-registers only the
+        # PSR criterion.
+        return ManifestRow(
+            name=name,
+            runner="python",
+            domain="options",
+            status="active",
+            thesis="t",
+            benchmark="b",
+            cost_model="c",
+            min_sample=30,
+            kill_criteria="PSR < 0.2 after 60 daily obs",
+            psr_floor=0.2,
+            kill_min_obs=60,
+            max_drawdown_pct=None,
+        )
+
+    def test_a_python_arm_appears_in_the_artifact(self, tmp_path):
+        """It need not be KILLED — it must be EVALUATED. Absence from the
+        artifact is what made it permanently unkillable."""
+        ocaml = _ocaml_row("csp")
+        py = self._python_row("vrp_paper")
+
+        class _Snap:
+            bid_price, ask_price, last_price = 24.90, 25.10, 25.00
+
+        async def blown_out(symbols):
+            return {s: _Snap() for s in symbols}
+
+        asyncio.run(
+            run_once(
+                trade_log=_blown_out_trade_log(tmp_path),
+                sleeves_dir=tmp_path / "sleeves",
+                out_dir=tmp_path / "returns",
+                state_path=str(tmp_path / "state.json"),
+                as_of="2026-07-01",
+                snapshot_fn=blown_out,
+                db=None,
+                kill_rows={ocaml.name: ocaml, py.name: py},
+            )
+        )
+        payload = json.loads((tmp_path / "kill_recommendations.json").read_text())
+        names = {v["strategy"] for v in payload["verdicts"]}
+        assert py.name in names, (
+            "the python arm was not evaluated at all — it is structurally unkillable, "
+            "and per §5 that permanently blocks the campaign FALSIFIED branch"
+        )
+        # And it is reachable under its STEM (bare, since runner != ocaml).
+        assert sleeve_stem(py) in payload["strategies"]
+
+    def test_a_row_declaring_no_drawdown_floor_is_not_killed_for_drawdown(self, tmp_path):
+        """Widening WHO is evaluated must not widen WHAT they are evaluated
+        against: the python row declares no max_drawdown_pct, so the drawdown
+        criterion must stay silent for it even on a blown-out book."""
+        from sibyl.trading.sleeves.kill_criteria import evaluate_kill
+
+        py = self._python_row("vrp_paper")
+        v = evaluate_kill(py, [1_000_000, 1], psr=None, n_obs=0)  # catastrophic NAV
+        assert v.kill_recommended is False
+        assert not any("drawdown" in r for r in v.reasons)
