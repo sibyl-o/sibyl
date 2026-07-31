@@ -22,17 +22,37 @@
 # Oneshot units re-exec on their own (timer-driven) and hold no stale code in
 # memory, so they are skipped — only long-running daemons can go stale.
 #   $@ = systemctl scope args: `--user` for user scope, nothing for system.
+# Exit: 0 = asked successfully (output may legitimately be EMPTY), 2 = COULD NOT ASK.
+#
+# The distinction is the point. `mapfile -t x < <(f)` swallows f's exit status
+# entirely, so a scope whose query FAILED was indistinguishable from a scope
+# with no running units — and the deploy would then certify a fleet it never
+# saw half of. An earlier revision guarded only TOTAL discovery failure (zero
+# units across both scopes); a PARTIAL failure — user scope fine, system scope
+# erroring — still passed silently. That is the original incident one level
+# down, so the status has to survive the call.
+#
+# Also note the old final line was `[ "${#out[@]}" -gt 0 ] && printf ...`, which
+# returned 1 for a legitimately EMPTY scope — making "empty" and "broken"
+# indistinguishable in the other direction too.
 sibyl_list_persistent_units() {
     local -a scope=("$@")
-    local u typ
+    local u typ raw rc
     local -a out=()
+
+    raw="$(systemctl "${scope[@]}" list-units --type=service --state=running --no-legend 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        return 2
+    fi
+
     while IFS= read -r u; do
         [ -n "$u" ] || continue
-        typ="$(systemctl "${scope[@]}" show "$u" -p Type --value 2>/dev/null)"
+        typ="$(systemctl "${scope[@]}" show "$u" -p Type --value 2>/dev/null || true)"
         [ "$typ" = "oneshot" ] && continue
         out+=("$u")
     done < <(
-        systemctl "${scope[@]}" list-units --type=service --state=running --no-legend 2>/dev/null |
+        printf '%s\n' "$raw" |
             # Glyph-agnostic: `list-units` prefixes a `●` on a failed unit's line
             # even with --no-legend, which shifts the name out of $1. A bare
             # `awk '{print $1}'` would capture the glyph and try to act on a
@@ -43,6 +63,7 @@ sibyl_list_persistent_units() {
             grep -E '^sibyl-.*\.service$' | sort
     )
     [ "${#out[@]}" -gt 0 ] && printf '%s\n' "${out[@]}"
+    return 0
 }
 
 # The SHA a running unit actually exec'd with, or "" if it cannot be read.

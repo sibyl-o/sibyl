@@ -248,8 +248,27 @@ systemctl --user daemon-reload || fail "user daemon-reload failed — aborting B
 sys_reload_ok=1
 sudo -n systemctl daemon-reload || sys_reload_ok=0
 
-mapfile -t user_units < <(sibyl_list_persistent_units --user)
-mapfile -t sys_units < <(sibyl_list_persistent_units)
+# Capture the lister's STATUS, not just its output. `mapfile < <(f)` discards
+# f's exit status, so a scope whose query failed looked identical to a scope
+# with no running units — and the deploy would certify a fleet it never saw half
+# of. Per-scope, because a PARTIAL failure (user fine, system erroring) is the
+# realistic one and the total-failure assert below cannot see it.
+# Captured in the CURRENT shell, never inside `< <(...)`. Process substitution
+# runs its body in a SUBSHELL, so a `fail` (exit 1) there kills only the
+# subshell and the deploy sails on — which is the same status-swallowing class
+# this fix exists to close, and it is how the first attempt at this fix failed
+# its own test.
+user_rc=0; sys_rc=0
+user_out="$(sibyl_list_persistent_units --user)" || user_rc=$?
+sys_out="$(sibyl_list_persistent_units)" || sys_rc=$?
+[ "$user_rc" -eq 2 ] && fail "unit discovery FAILED for user scope — refusing to certify a fleet it could not enumerate."
+[ "$sys_rc" -eq 2 ] && fail "unit discovery FAILED for system scope — refusing to certify a fleet it could not enumerate."
+
+# `mapfile` on an empty string yields ONE empty element, not zero — so an empty
+# scope would masquerade as a one-unit fleet. Guard on emptiness.
+user_units=(); sys_units=()
+[ -n "$user_out" ] && mapfile -t user_units <<< "$user_out"
+[ -n "$sys_out" ] && mapfile -t sys_units <<< "$sys_out"
 
 if [ "$sys_reload_ok" -eq 0 ] && [ "${#sys_units[@]}" -gt 0 ]; then
     fail "system daemon-reload failed but ${#sys_units[@]} system unit(s) are running — \

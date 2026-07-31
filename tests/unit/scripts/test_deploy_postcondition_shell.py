@@ -380,3 +380,54 @@ class TestDaemonReloadPrecedesRestart:
     def test_reload_appears_before_restart_in_the_script(self):
         text = _code_only(DEPLOY)
         assert text.index("daemon-reload") < text.index("systemctl --user restart")
+
+
+class TestPartialListerFailureIsFatal:
+    """Round-3 HIGH-1: a PER-SCOPE discovery failure was silently swallowed.
+
+    `mapfile -t x < <(f)` discards f's exit status, so a scope whose query
+    failed was indistinguishable from a scope with no running units. The
+    earlier assert caught only TOTAL failure (zero units across both scopes);
+    a partial failure — user scope fine, system scope erroring — still passed.
+    That is the original incident one level down: certifying a fleet it never
+    fully saw.
+    """
+
+    def test_system_scope_query_failure_aborts(self, root, stub_bin):
+        # User scope answers; SYSTEM scope errors (rc=7 on list-units).
+        _stub(
+            stub_bin,
+            "systemctl",
+            'us=0; for a in "$@"; do [ "$a" = "--user" ] && us=1; done\n'
+            'for a in "$@"; do case "$a" in\n'
+            '  list-units) if [ "$us" = "1" ]; then\n'
+            '                echo "sibyl-paper-mlb.service loaded active running x"; exit 0\n'
+            "              else exit 7; fi;;\n"
+            "  daemon-reload) exit 0;;\n"
+            "  show) echo simple; exit 0;;\n"
+            "esac; done; exit 0",
+        )
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        (root / "proc").mkdir(exist_ok=True)
+
+        r = _run(root, stub_bin, extra_env={"FAKE_ENVFILES": "", "STUB_LOG": str(root / "s.log")})
+        assert "Deploy complete." not in r.stdout
+        assert "unit discovery FAILED for system scope" in (r.stdout + r.stderr)
+        assert r.returncode != 0
+
+    def test_an_empty_scope_is_not_a_failure(self):
+        """The other direction matters too: the old final line
+        `[ "${#out[@]}" -gt 0 ] && printf ...` returned 1 for a legitimately
+        EMPTY scope, making 'empty' and 'broken' indistinguishable that way as
+        well. Empty must be rc=0 with no output."""
+        import subprocess as sp
+
+        script = (
+            f". {REPO}/scripts/lib/systemd_targets.sh\n"
+            'systemctl() { case "$*" in *list-units*) return 0;; *) echo simple;; esac; }\n'
+            'out="$(sibyl_list_persistent_units --user)"; rc=$?\n'
+            'echo "rc=$rc out=[$out]"\n'
+        )
+        r = sp.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+        assert "rc=0" in r.stdout, r.stdout + r.stderr
+        assert "out=[]" in r.stdout, r.stdout
