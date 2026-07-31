@@ -16,7 +16,6 @@ from __future__ import annotations
 import importlib.util
 import math
 import sys
-import zlib
 from pathlib import Path
 
 import numpy as np
@@ -102,7 +101,11 @@ def _noise_prices(seed: int) -> pd.DataFrame:
     noise = student_t.rvs(_NU, size=_N, random_state=rng)
     log_ret = np.concatenate([[0.0], _BASE_SIGMA * noise[1:]])
     close = 60_000.0 * np.exp(np.cumsum(log_ret))
-    return _ohlcv(close)
+    df = _ohlcv(close)
+    # Carry the generating seed forward so a feature_fn can derive a distinct,
+    # PLATFORM-STABLE draw per asset (same `attrs` idiom as `_regime_prices`).
+    df.attrs["fixture_seed"] = seed
+    return df
 
 
 def _headroom_evidence(asset: str, h: dict, claim: str) -> str:
@@ -114,6 +117,10 @@ def _headroom_evidence(asset: str, h: dict, claim: str) -> str:
     replacing a readable assertion failure with a confusing one. So: `.get` for
     every key, and repr for anything that is not a plain number.
     """
+    if not isinstance(h, dict):
+        # `headroom` itself went missing or changed shape — the exact failure class
+        # this helper exists to survive, so it must not be where `.get` raises.
+        return f"{asset}: {claim} | headroom={h!r}"
     keys = (
         "beats_baseline",
         "delta",
@@ -175,19 +182,25 @@ def test_run_phase0_stop_without_signal():
     def feature_fn(df, anchors):
         # Feature carries no information about the (constant-vol) return series.
         #
-        # The seed is derived from the PRICE BYTES, which keeps the original intent
-        # (a distinct draw per asset) while being identical in every process. It used
-        # to be `hash(id(df))` — a MEMORY ADDRESS — which made this fixture draw a NEW
-        # feature matrix on every run: measured id() across three processes as
-        # 4315771776 / 4311921536 / 4384519040. Measured over 60 trials: 19 distinct
-        # `delta_ci_lo` values before this fix, exactly 1 after it. So the test was a
-        # lottery — which is why the 2026-07-31 CI failure never reproduced locally.
-        # Reproducing it required re-rolling the dice, not re-running the test.
+        # The seed is the fixture's own generating seed, stamped in `attrs` above.
         #
-        # NOT `hash(price_bytes)`: str/bytes hashing is PYTHONHASHSEED-randomized, so
-        # that would be the same defect wearing a different coat. crc32 is stable.
-        seed = zlib.crc32(np.ascontiguousarray(df["close"].to_numpy()).tobytes())
-        rng = np.random.default_rng(seed)
+        # It used to be `hash(id(df))` — a MEMORY ADDRESS — so the fixture drew a NEW
+        # feature matrix on every run. Measured over 60 trials: 19 distinct
+        # `delta_ci_lo` values before this fix, exactly 1 after. The test was a
+        # lottery, which is why the 2026-07-31 CI failure never reproduced locally:
+        # reproducing it needed a re-roll of the dice, not a re-run of the test.
+        #
+        # Two seeds were REJECTED, both of which look fine and are not:
+        #   - `hash(anything)` on str/bytes is PYTHONHASHSEED-randomized — the same
+        #     defect in a new coat.
+        #   - a checksum of the price BYTES is stable per process but not provably
+        #     across platforms: `np.exp`/`log` in the price construction can differ by
+        #     an ulp between glibc and Apple libm, and a checksum has no "close" — one
+        #     bit re-rolls the whole feature matrix. That would leave CI and a laptop
+        #     on different fixtures, i.e. exactly the bug being fixed. It is also
+        #     silently sensitive to an upstream dtype change.
+        # An int seed depends on no float representation at all.
+        rng = np.random.default_rng(df.attrs["fixture_seed"])
         return rng.normal(size=(len(anchors), 1))
 
     rep = run_phase0(
@@ -205,8 +218,16 @@ def test_run_phase0_stop_without_signal():
     for asset in ("BTC", "ETH"):
         r = rep["assets"][asset]
         # The feature seed above is now deterministic, so these are exact values,
-        # not a draw: a failure here is a real regression, NOT a flake. Do not
-        # re-run to green.
+        # not a draw. Do NOT re-run to green. A failure here is one of exactly
+        # two things, and they are distinguishable:
+        #   1. a real regression — nothing about the fixture inputs changed; or
+        #   2. a legitimate FIXTURE RE-ROLL — `_noise_prices`, `_N`, `_NU`, or the
+        #      numpy/scipy version moved, so the draw is different but equally
+        #      valid. `beats_baseline` was measured to be True for ~1.5% of feature
+        #      draws on signal-free data (6/400 asset-trials), so a re-roll has a
+        #      few-percent chance of landing on a red one.
+        # Check git for a change to the fixture inputs or the lockfile BEFORE
+        # hunting a regression — and if it is a re-roll, say so in the commit.
         #
         # A bare `is False` throws away every number needed to tell a regression
         # from noise — this assertion failed once in CI (2026-07-31, PR #1600)
@@ -222,18 +243,30 @@ def test_run_phase0_stop_without_signal():
         )
         # NOT redundant with the line above, and not a weaker restatement of it.
         # `beats_baseline` is `isfinite(ci_lo) and ci_lo > 0.0` (baseline.py), so a
-        # NaN or infinite lower bound — a BROKEN bootstrap — makes the boolean False
-        # and sails through the assertion above. `NaN <= 0.0` is False, so this line
-        # is the one that catches it. On a finite positive bound the assertion above
-        # fires first and this never runs; that is fine, this guards the other case.
-        assert h["delta_ci_lo"] <= 0.0, _headroom_evidence(
-            asset,
-            h,
-            "bootstrap CI lower bound is not <= 0 (positive => a significant "
-            "improvement on signal-free data; NaN/inf => a broken bootstrap)",
+        # non-finite lower bound — a BROKEN bootstrap — makes the boolean False and
+        # sails straight through the assertion above. This line is the only thing
+        # that catches it, which is why it tests FINITENESS explicitly rather than
+        # leaning on `NaN <= 0.0` being False: that idiom catches NaN and +inf but
+        # waves through -inf, a broken bootstrap that merely looks like a strong
+        # non-improvement. On a finite positive bound the assertion above fires
+        # first and this never runs; that is fine, this guards the other case.
+        ci_lo = h.get("delta_ci_lo")
+        assert isinstance(ci_lo, float) and math.isfinite(ci_lo) and ci_lo <= 0.0, (
+            _headroom_evidence(
+                asset,
+                h,
+                "delta_ci_lo is not a finite value <= 0 (positive => a significant "
+                "improvement on signal-free data; NaN/inf => a broken bootstrap)",
+            )
         )
-        assert r["go_contribution"] is False
-        assert r["rationale"]
+        # This is the assertion that actually guards the research gate —
+        # `go_contribution` is what the verdict counts, and it reads `delta_ci_lo`
+        # directly rather than `beats_baseline`. It gets the evidence treatment for
+        # the same reason the others do.
+        assert r["go_contribution"] is False, _headroom_evidence(
+            asset, h, "go_contribution flipped True on a fixture with no signal"
+        )
+        assert r["rationale"], f"{asset}: empty rationale on a stop verdict"
 
 
 def test_run_phase0_requires_at_least_one_asset():
