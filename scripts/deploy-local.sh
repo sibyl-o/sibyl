@@ -261,14 +261,27 @@ sudo -n systemctl daemon-reload || sys_reload_ok=0
 user_rc=0; sys_rc=0
 user_out="$(sibyl_list_persistent_units --user)" || user_rc=$?
 sys_out="$(sibyl_list_persistent_units)" || sys_rc=$?
-[ "$user_rc" -eq 2 ] && fail "unit discovery FAILED for user scope — refusing to certify a fleet it could not enumerate."
-[ "$sys_rc" -eq 2 ] && fail "unit discovery FAILED for system scope — refusing to certify a fleet it could not enumerate."
+# `-ne 0`, not `-eq 2`. The lister documents 0/2, but a bare call under `set -e`
+# can surface systemctl's RAW status instead (measured: rc 1), and `-eq 2` reads
+# any other non-zero as success — the same disease one line from its own fix.
+# `-ne 0` is the honest predicate for "could not ask" and needs no assumption
+# about which non-zero code arrives.
+#
+# `if/then`, not `[ ... ] && fail`. The bare form does NOT abort here (a false
+# `&&` list at top level is exempt from `set -e` — measured), but its safety
+# depends on NOT being last in its block, so a later reorder silently arms it.
+if [ "$user_rc" -ne 0 ]; then
+    fail "unit discovery FAILED for user scope (rc=$user_rc) — refusing to certify a fleet it could not enumerate."
+fi
+if [ "$sys_rc" -ne 0 ]; then
+    fail "unit discovery FAILED for system scope (rc=$sys_rc) — refusing to certify a fleet it could not enumerate."
+fi
 
 # `mapfile` on an empty string yields ONE empty element, not zero — so an empty
 # scope would masquerade as a one-unit fleet. Guard on emptiness.
 user_units=(); sys_units=()
-[ -n "$user_out" ] && mapfile -t user_units <<< "$user_out"
-[ -n "$sys_out" ] && mapfile -t sys_units <<< "$sys_out"
+if [ -n "$user_out" ]; then mapfile -t user_units <<< "$user_out"; fi
+if [ -n "$sys_out" ]; then mapfile -t sys_units <<< "$sys_out"; fi
 
 if [ "$sys_reload_ok" -eq 0 ] && [ "${#sys_units[@]}" -gt 0 ]; then
     fail "system daemon-reload failed but ${#sys_units[@]} system unit(s) are running — \
@@ -367,12 +380,84 @@ if [ "$DEFER_RESTART" = "1" ]; then
     exit 0
 fi
 
+# verify_scope <intent-unit>... -- [scope args]
+#
+# Verifies the UNION of what this deploy INTENDED to converge (the units Step 3
+# restarted) and what is observably running NOW. Enumerating only the latter —
+# which is what this did through round 4 — defines "the fleet" as "whatever is
+# up", which is circular for a postcondition whose whole claim is "what I
+# deployed is up". Two real gaps, in opposite directions:
+#
+#   * restarted-then-died: a unit that crash-loops after its restart leaves
+#     `--state=running` and lands in NO bucket. Not stale, not silent, not
+#     counted — the deploy certifies a fleet with a hole in it.
+#   * missed-then-running: a unit in restart backoff at Step 3 was invisible to
+#     discovery, so it was never restarted; if it comes up during the deploy it
+#     is running OLD code. Intent-only enumeration would skip it, so the union
+#     keeps the observation side too.
+#
+# Union, not replacement — each side covers the other's blind spot.
 verify_scope() {
-    local -a scope=("$@")
-    local u got expects rc
-    while IFS= read -r u; do
+    local -a intent=() scope=()
+    local a sep=0
+    for a in "$@"; do
+        if [ "$a" = "--" ] && [ "$sep" -eq 0 ]; then sep=1; continue; fi
+        if [ "$sep" -eq 0 ]; then intent+=("$a"); else scope+=("$a"); fi
+    done
+    local u got expects rc st obs_rc
+    local -a observed=()
+    local obs_out
+
+    # Capture the lister's STATUS here too. Round 3 fixed this at the DISCOVERY
+    # call site and left the verifier reading `< <(sibyl_list_persistent_units)`,
+    # where process substitution discards it. A partial failure at verify time
+    # (user scope fine, system scope erroring) therefore verified half the fleet
+    # and reported green — the same defect the shared lister exists to prevent,
+    # surviving at the one call site that decides whether to print success.
+    obs_rc=0
+    obs_out="$(sibyl_list_persistent_units "${scope[@]}")" || obs_rc=$?
+    if [ "$obs_rc" -ne 0 ]; then
+        fail "unit discovery FAILED during verification (rc=$obs_rc) — refusing to certify a fleet it could not re-enumerate."
+    fi
+    if [ -n "$obs_out" ]; then mapfile -t observed <<< "$obs_out"; fi
+
+    # Union, order-stable, deduped: observed first, then intent units that have
+    # since disappeared.
+    local -a targets=("${observed[@]}")
+    local i found
+    for u in ${intent[@]+"${intent[@]}"}; do
+        found=0
+        for i in ${observed[@]+"${observed[@]}"}; do
+            [ "$i" = "$u" ] && { found=1; break; }
+        done
+        [ "$found" -eq 0 ] && targets+=("$u")
+    done
+
+    for u in ${targets[@]+"${targets[@]}"}; do
         [ -n "$u" ] || continue
         seen=$((seen + 1))
+
+        # In the intent set but no longer enumerable. `is-active`'s OUTPUT, not
+        # its status: it exits non-zero for the perfectly ordinary `inactive`,
+        # so status alone cannot separate "it is down" from "I could not ask".
+        # Empty output is the couldn't-ask case and must never pass.
+        found=0
+        for i in ${observed[@]+"${observed[@]}"}; do
+            [ "$i" = "$u" ] && { found=1; break; }
+        done
+        if [ "$found" -eq 0 ]; then
+            st="$(systemctl "${scope[@]}" is-active "$u" 2>/dev/null || true)"
+            case "$st" in
+                activating|deactivating|reloading)
+                    # Mid-bounce. Settle-retryable, fatal only if it persists.
+                    silent=$((silent + 1)); silent_units+=("$u($st)") ;;
+                "")
+                    silent=$((silent + 1)); silent_units+=("$u(state-unknown)") ;;
+                *)
+                    down=$((down + 1)); down_units+=("$u(${st:-gone})") ;;
+            esac
+            continue
+        fi
         # `|| true` belts the lib's braces: this assignment inherits the
         # substitution's status, and a non-zero here would `set -e` the deploy
         # mid-verification — after restarts, with no summary printed.
@@ -395,7 +480,7 @@ verify_scope() {
                 silent=$((silent + 1)); silent_units+=("$u(query-failed)") ;;
             *)  unstamped=$((unstamped + 1)) ;;
         esac
-    done < <(sibyl_list_persistent_units "${scope[@]}")
+    done
 }
 
 # SETTLE LOOP. `fail` here is exit 1 AFTER the restarts, so a false positive is
@@ -410,14 +495,14 @@ verify_scope() {
 # trains the operator to re-run until green, which is how gates get bypassed.
 settle_deadline=$(( SECONDS + ${SIBYL_DEPLOY_SETTLE_SECONDS:-75} ))
 while :; do
-    current=0; stale=0; unstamped=0; silent=0; seen=0
-    stale_units=(); silent_units=()
-    verify_scope --user
-    verify_scope
-    if [ "$silent" -eq 0 ] || [ "$SECONDS" -ge "$settle_deadline" ]; then
+    current=0; stale=0; unstamped=0; silent=0; down=0; seen=0
+    stale_units=(); silent_units=(); down_units=()
+    verify_scope ${user_units[@]+"${user_units[@]}"} -- --user
+    verify_scope ${sys_units[@]+"${sys_units[@]}"} --
+    if { [ "$silent" -eq 0 ] && [ "$down" -eq 0 ]; } || [ "$SECONDS" -ge "$settle_deadline" ]; then
         break
     fi
-    log "  settling: $silent unit(s) not yet reporting a build — re-checking in 5s"
+    log "  settling: $((silent + down)) unit(s) not yet reporting a build — re-checking in 5s"
     sleep 5
 done
 
@@ -429,26 +514,55 @@ if [ "$seen" -eq 0 ]; then
     fail "unit discovery returned NOTHING — refusing to certify a fleet it never saw."
 fi
 
-log "Build verification: current=$current stale=$stale silent=$silent unstamped=$unstamped"
+log "Build verification: current=$current stale=$stale silent=$silent down=$down unstamped=$unstamped"
 if [ "$stale" -gt 0 ]; then
     log "  STALE (still on an older build): ${stale_units[*]}"
 fi
 if [ "$silent" -gt 0 ]; then
     log "  SILENT (wired to report a build, reported none): ${silent_units[*]}"
 fi
+if [ "$down" -gt 0 ]; then
+    log "  DOWN (restarted by this deploy, not running afterwards): ${down_units[*]}"
+fi
 # BOTH are failures. An earlier revision of this block made the silent bucket
 # advisory-only, which recreated the incident precisely: with no daemon-reload,
 # EVERY unit read back silent and the deploy printed "Deploy complete." over the
 # whole fleet. A check that cannot see a failure must not be spelled the same
 # way as a check that saw none.
-if [ "$stale" -gt 0 ] || [ "$silent" -gt 0 ]; then
-    fail "DEPLOY INCOMPLETE: $stale on a previous build, $silent unverifiable (expected ${BUILD_SHA:0:12})."
+if [ "$stale" -gt 0 ] || [ "$silent" -gt 0 ] || [ "$down" -gt 0 ]; then
+    fail "DEPLOY INCOMPLETE: $stale on a previous build, $silent unverifiable, $down not running (expected ${BUILD_SHA:0:12})."
 fi
 if [ "$unstamped" -gt 0 ]; then
     # Genuinely out of scope, not a failure: this PR wires EnvironmentFile= into
     # the measurement producers only. These units carry no build identity to
     # check, and that is a KNOWN coverage gap rather than an unknown one.
     log "  NOTE: $unstamped unit(s) carry no build stamp (EnvironmentFile not wired) — coverage gap, not verified."
+fi
+
+# THE FLOOR. Everything above bounds what went WRONG; nothing above bounds how
+# much was actually PROVEN, and those are different claims. With `unstamped` a
+# passing bucket, `current=0 stale=0 silent=0 down=0 unstamped=51` satisfies
+# every check here — and that tuple is byte-identical to the live measurement
+# taken on gmk while NOTHING was wired. A wiring regression (a botched unit
+# template, an EnvironmentFile= line dropped in a refactor) therefore lands the
+# fleet in exactly the state the gate reads as perfect health.
+#
+# So the postcondition must assert a lower bound on its own evidence: at least
+# one unit proved it is running THIS build. "I found no problems" and "I proved
+# nothing" have to be spelled differently, which is the same principle the
+# silent bucket already applies per-unit, applied to the verdict as a whole.
+#
+# The bypass is deliberate and named rather than implicit: a box with genuinely
+# no stamped units (a fresh clone, a dev machine) needs a way through, but it
+# should have to SAY so and leave that in the log.
+if [ "$current" -eq 0 ]; then
+    if [ "${SIBYL_DEPLOY_ALLOW_UNVERIFIED:-}" = "1" ]; then
+        log "  WARNING: verified NOTHING (current=0) — proceeding only because SIBYL_DEPLOY_ALLOW_UNVERIFIED=1."
+    else
+        fail "DEPLOY UNVERIFIED: $seen unit(s) checked, NONE proved they are running ${BUILD_SHA:0:12}. \
+Nothing carries a build stamp, so this deploy has no evidence it changed anything. \
+If that is genuinely expected on this host, re-run with SIBYL_DEPLOY_ALLOW_UNVERIFIED=1."
+    fi
 fi
 
 log "Deploy complete."

@@ -40,8 +40,21 @@ sibyl_list_persistent_units() {
     local u typ raw rc
     local -a out=()
 
-    raw="$(systemctl "${scope[@]}" list-units --type=service --state=running --no-legend 2>/dev/null)"
-    rc=$?
+    # `rc=0; ... || rc=$?` rather than a bare `rc=$?` on the next line. Both read
+    # the same under the CURRENT caller, which invokes this inside `$( )` — and a
+    # command substitution suppresses `set -e` for the callee's whole body, so
+    # `rc=$?` is reached. Measured:
+    #   f() { raw="$(false)"; rc=$?; echo reached; return 2; }
+    #   out="$(f)"   -> prints "reached", rc 2      <- today's call site
+    #   f            -> prints NOTHING, rc 1        <- set -e killed it at the assignment
+    # So the documented "2 = COULD NOT ASK" contract held only by grace of how
+    # the caller spelled the call: a future bare `sibyl_list_persistent_units`
+    # would return systemctl's raw status instead, and a caller checking `-eq 2`
+    # would read that as success. The `|| rc=$?` form is exempt from `set -e` by
+    # construction, so the contract is now a property of this function rather
+    # than of its call sites.
+    rc=0
+    raw="$(systemctl "${scope[@]}" list-units --type=service --state=running --no-legend 2>/dev/null)" || rc=$?
     if [ "$rc" -ne 0 ]; then
         return 2
     fi

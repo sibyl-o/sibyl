@@ -270,6 +270,185 @@ exit 0
 """
 
 
+# A TWO-unit fleet: one wired and current, one carrying no stamp at all.
+# The single-unit stub above cannot express "a coverage gap alongside real
+# evidence" — with one unwired unit the fleet proves NOTHING, which is now a
+# failure in its own right (the floor). Keeping the coverage-gap case honest
+# therefore needs a second unit that actually verifies.
+_SYSTEMCTL_MIXED_STUB = r"""
+STUB_LOG="${STUB_LOG:-/dev/null}"
+LIST_COUNT_FILE="${LIST_COUNT_FILE:-/dev/null}"
+LIST_EMPTY_FROM="${LIST_EMPTY_FROM:-0}"
+LIST_FAIL_FROM="${LIST_FAIL_FROM:-0}"
+LIST_DROP_NFL_FROM="${LIST_DROP_NFL_FROM:-0}"
+IS_ACTIVE_ANSWER="${IS_ACTIVE_ANSWER:-active}"
+prop=""; want_units=0; user_scope=0; unit=""; isactive=0
+for a in "$@"; do
+  case "$a" in
+    --user) user_scope=1 ;;
+    list-units) want_units=1 ;;
+    is-active) isactive=1 ;;
+    Type|MainPID|EnvironmentFiles) prop="$a" ;;
+    daemon-reload) echo "RELOADED" >> "$STUB_LOG"; exit 0 ;;
+    restart) echo "RESTARTED" >> "$STUB_LOG"; exit 0 ;;
+    *.service) unit="$a" ;;
+  esac
+done
+if [ "$isactive" = "1" ]; then echo "$IS_ACTIVE_ANSWER"; exit 0; fi
+if [ "$want_units" = "1" ]; then
+  n=1
+  if [ "$LIST_COUNT_FILE" != "/dev/null" ]; then
+    n=$(( $(cat "$LIST_COUNT_FILE" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$LIST_COUNT_FILE"
+  fi
+  # Fail / empty only from the Nth call onward, so DISCOVERY can succeed and
+  # VERIFICATION can then break — the partial-failure window that a
+  # process-substitution call site cannot see.
+  if [ "$LIST_FAIL_FROM" != "0" ] && [ "$n" -ge "$LIST_FAIL_FROM" ]; then exit 7; fi
+  if [ "$LIST_EMPTY_FROM" != "0" ] && [ "$n" -ge "$LIST_EMPTY_FROM" ]; then exit 0; fi
+  if [ "$user_scope" = "1" ]; then
+    echo "sibyl-paper-mlb.service loaded active running x"
+    # nfl can be dropped from the Nth listing onward: restarted, then died.
+    # mlb keeps verifying, so `current` stays non-zero and the vacuity floor
+    # cannot be what fails the deploy.
+    if [ "$LIST_DROP_NFL_FROM" = "0" ] || [ "$n" -lt "$LIST_DROP_NFL_FROM" ]; then
+      echo "sibyl-paper-nfl.service loaded active running x"
+    fi
+  fi
+  exit 0
+fi
+case "$prop" in
+  Type)    echo simple ;;
+  MainPID) case "$unit" in *mlb*) echo 4242 ;; *) echo 4243 ;; esac ;;
+  # mlb is WIRED (its loaded definition carries build.env); nfl is not.
+  EnvironmentFiles)
+    case "$unit" in
+      *mlb*) echo "/home/sibyl/sibyl/data/deploy/build.env (ignore_errors=no)" ;;
+      *)     echo "" ;;
+    esac ;;
+esac
+exit 0
+"""
+
+
+def _wire_current_unit(root: Path) -> None:
+    """Give pid 4242 a process environment carrying THIS build's sha.
+
+    NEWSHA000000 is what the `git rev-parse` stub reports, so the unit reads
+    back as `current` rather than `stale`.
+    """
+    proc = root / "proc" / "4242"
+    proc.mkdir(parents=True, exist_ok=True)
+    (proc / "environ").write_bytes(b"PATH=/usr/bin\x00SIBYL_BUILD_SHA=NEWSHA000000\x00")
+
+
+class TestVerdictNeedsEvidenceNotJustAbsenceOfProblems:
+    """Round-5 panel finding (Gemini + Kimi, independently).
+
+    Every check through round 4 bounded what went WRONG. None bounded how much
+    was PROVEN. With `unstamped` a passing bucket, the tuple
+
+        current=0 stale=0 silent=0 down=0 unstamped=51
+
+    satisfies all of them — and it is byte-identical to the measurement taken
+    on the live host while NOTHING was wired. A wiring regression lands the
+    fleet in precisely the state the gate reads as perfect health.
+    """
+
+    def test_a_fleet_that_proves_nothing_is_not_a_pass(self, root, stub_bin):
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        (root / "proc").mkdir(exist_ok=True)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={"FAKE_ENVFILES": "", "SIBYL_PROC_DIR": str(root / "proc")},
+        )
+        assert "Deploy complete." not in r.stdout
+        assert "DEPLOY UNVERIFIED" in (r.stdout + r.stderr)
+        assert r.returncode != 0
+
+    def test_the_bypass_is_named_and_leaves_a_trace(self, root, stub_bin):
+        """A box with genuinely nothing wired needs a way through — but it must
+        SAY so, and the log must show that the deploy proved nothing."""
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        (root / "proc").mkdir(exist_ok=True)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "FAKE_ENVFILES": "",
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "SIBYL_DEPLOY_ALLOW_UNVERIFIED": "1",
+            },
+        )
+        assert "Deploy complete." in r.stdout
+        assert "verified NOTHING" in r.stdout
+
+
+class TestVerifierIsTotalOverIntentNotJustObservation:
+    """Round-5 panel finding (Kimi HIGH-1).
+
+    Enumerating only `--state=running` at verify time defines "the fleet" as
+    "whatever is up", which is circular for a postcondition claiming "what I
+    deployed is up". A unit restarted by this deploy that then crash-loops
+    leaves the listing and lands in NO bucket at all.
+    """
+
+    def test_a_restarted_unit_that_vanishes_fails_the_deploy(self, root, stub_bin):
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_MIXED_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        # Discovery (calls 1-2) sees both units; from call 3 (verification) nfl
+        # is gone while mlb keeps verifying. mlb's `current=1` is load-bearing:
+        # with an all-down fleet this test passed on the vacuity floor instead,
+        # and stayed green when the `down` bucket was deleted from the verdict —
+        # caught by mutating the fix, not by reading the test.
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "LIST_COUNT_FILE": str(root / "listcount"),
+                "LIST_DROP_NFL_FROM": "3",
+                "IS_ACTIVE_ANSWER": "failed",
+            },
+        )
+        assert "Deploy complete." not in r.stdout
+        assert "DOWN (restarted by this deploy, not running afterwards)" in r.stdout
+        assert "sibyl-paper-nfl.service(failed)" in r.stdout
+        # Proves the DOWN bucket is what failed it, not the vacuity floor.
+        assert "current=1" in r.stdout
+        assert "DEPLOY UNVERIFIED" not in (r.stdout + r.stderr)
+        assert r.returncode != 0
+
+    def test_verify_time_discovery_failure_aborts(self, root, stub_bin):
+        """Round 3 captured the lister's status at the DISCOVERY call site and
+        left the verifier reading `< <(sibyl_list_persistent_units)`, where
+        process substitution discards it. A scope that erred at verify time
+        verified half the fleet and reported green."""
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_MIXED_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)
+
+        r = _run(
+            root,
+            stub_bin,
+            extra_env={
+                "SIBYL_PROC_DIR": str(root / "proc"),
+                "LIST_COUNT_FILE": str(root / "listcount"),
+                "LIST_FAIL_FROM": "3",
+            },
+        )
+        assert "Deploy complete." not in r.stdout
+        assert "could not re-enumerate" in (r.stdout + r.stderr)
+        assert r.returncode != 0
+
+
 class TestSilentUnitIsAFailureNotAShrug:
     """Panel blocker C2, regression-pinned.
 
@@ -307,23 +486,24 @@ class TestSilentUnitIsAFailureNotAShrug:
     def test_unwired_unit_is_a_coverage_gap_not_a_failure(self, root, stub_bin):
         """A unit with no EnvironmentFile carries no build identity at all.
         That is a KNOWN gap (this PR wires only the measurement producers), so
-        it must not block — but it must also never be counted as `current`."""
-        log = root / "stub.log"
-        _stub(stub_bin, "systemctl", _SYSTEMCTL_PROP_STUB)
-        _stub(root / ".venv" / "bin", "python", "exit 0")
-        (root / "proc").mkdir(exist_ok=True)
+        it must not block — but it must also never be counted as `current`.
 
-        r = _run(
-            root,
-            stub_bin,
-            extra_env={
-                "STUB_LOG": str(log),
-                "FAKE_ENVFILES": "",
-                "SIBYL_PROC_DIR": str(root / "proc"),
-            },
-        )
+        Deliberately a MIXED fleet. This test used to run a single unwired unit
+        and assert success, which after the round-5 floor would be asserting
+        that a deploy proving nothing is fine — the opposite of the contract.
+        The gap only means anything next to a unit that did verify.
+        """
+        _stub(stub_bin, "systemctl", _SYSTEMCTL_MIXED_STUB)
+        _stub(root / ".venv" / "bin", "python", "exit 0")
+        _wire_current_unit(root)  # mlb verifies; nfl carries no stamp
+
+        r = _run(root, stub_bin, extra_env={"SIBYL_PROC_DIR": str(root / "proc")})
         assert "Deploy complete." in r.stdout
         assert "carry no build stamp" in r.stdout
+        # The gap is REPORTED, and the unwired unit is not laundered into the
+        # evidence count: exactly one unit proved itself.
+        assert "current=1" in r.stdout
+        assert "unstamped=1" in r.stdout
 
 
 class TestDenyingSudoDoesNotAbortTheDeploy:
