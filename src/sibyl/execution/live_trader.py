@@ -263,11 +263,13 @@ _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 # so the production and shadow ladders are shaped identically. market_price_cents is
 # informational only (the RPS scoreboard scores predicted_prob, not the price).
 _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS = 50
-#: ``Signal.strategy`` of a synthesized ladder row. ``Signal.price_cents`` is a
-#: non-optional int, so the synthesizer HAS to put a number there and uses the
-#: sentinel above. That number must never reach the ledger's
-#: ``market_price_cents`` — see ``_ledger_market_price_cents``.
-_CRYPTO_FULL_LADDER_STRATEGY = "crypto_full_ladder"
+#: ``Signal.metadata`` flag meaning "no quote existed for this contract".
+#:
+#: A POSITIVE marker, set by whoever synthesizes the signal — deliberately not a
+#: match on ``strategy``, which would silently miss the next synthesizer. There
+#: are already two (``crypto_full_ladder`` and the ADR-023 Phase-1
+#: ``ShadowForecaster``), and a strategy-name check caught only the first.
+_MARKET_PRICE_UNKNOWN_KEY = "market_price_unknown"
 
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
 # whose game start genuinely can't be determined) so a None result is still cached.
@@ -5468,7 +5470,7 @@ class LiveTrader:
         is unknown — but it stops the false positive permanently and makes the
         gap measurable, which is the prerequisite for plumbing real quotes in.
         """
-        if signal.strategy == _CRYPTO_FULL_LADDER_STRATEGY:
+        if (signal.metadata or {}).get(_MARKET_PRICE_UNKNOWN_KEY):
             return None
         return signal.price_cents
 
@@ -5747,7 +5749,14 @@ class LiveTrader:
                             confidence=0.0,
                             strategy="crypto_full_ladder",
                             domain="crypto",
-                            metadata={"forecast_prob": forecast_prob, "record_only": True},
+                            metadata={
+                                "forecast_prob": forecast_prob,
+                                "record_only": True,
+                                # No quote was fetched for this bracket; price_cents
+                                # above is the sentinel edge_cents needs, not a market
+                                # opinion. Keeps it out of the measurement column.
+                                _MARKET_PRICE_UNKNOWN_KEY: True,
+                            },
                             created_at=snapshot,
                         )
                         self._record_alpha_prediction(sig)

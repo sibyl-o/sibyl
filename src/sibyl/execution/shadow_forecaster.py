@@ -362,7 +362,12 @@ class ShadowForecaster:
             )
             prediction_id = self._ledger.record_prediction(
                 sig,
-                market_price_cents=price_cents,
+                # The ORIGINAL, not the coerced `price_cents`. `Signal.price_cents`
+                # is a non-optional int so `edge_cents` needs the 50 sentinel — but
+                # the ledger column is the MEASUREMENT, and there "unknown" must stay
+                # NULL. Writing the sentinel here destroys, one line after receiving
+                # it, the fact that no quote existed.
+                market_price_cents=market_price_cents,
                 event_ticker=event_ticker,
                 strike_type=strike_type,
                 floor_strike=floor_strike,
@@ -514,7 +519,8 @@ class ShadowForecaster:
                     )
                     prediction_id = self._ledger.record_prediction(
                         sig,
-                        market_price_cents=_UNKNOWN_PRICE_CENTS,
+                        # No quote for this leg — NULL, never the sentinel.
+                        market_price_cents=None,
                         event_ticker=leg_event_ticker,
                         strike_type=strike_type,
                         floor_strike=floor_strike,
