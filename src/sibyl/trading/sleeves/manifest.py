@@ -161,6 +161,26 @@ def load_manifest(path: Path = DEFAULT_MANIFEST_PATH) -> list[ManifestRow]:
     return rows
 
 
+def sleeve_stem(row: ManifestRow) -> str:
+    """The returns-file / look-table STEM for a manifest row.
+
+    OCaml arms carry the ``ocaml_`` prefix their trade-log tag uses; every other
+    runner uses the bare name.
+
+    Lives HERE, beside :class:`ManifestRow`, because name→stem is the join key
+    between the writers and the readers, and it had drifted (2026-07-31): SIX
+    sites computed a stem, five of them bare ``f"ocaml_{name}"`` formatting that
+    silently ASSUMES the ocaml runner, and only one a function that handled the
+    other case. The kill path is the bug that surfaced it — the writer keyed its
+    verdicts by ``row.name`` while the decision look looked them up by stem, so
+    an ocaml sleeve's verdict could never be found. That was one of FOUR
+    independent mismatches making the Aug-19 §4 kill path dead code.
+
+    New code MUST call this rather than formatting the prefix inline.
+    """
+    return f"ocaml_{row.name}" if row.runner == "ocaml" else row.name
+
+
 def get_active(
     rows: list[ManifestRow],
     *,

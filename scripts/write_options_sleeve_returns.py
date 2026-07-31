@@ -33,7 +33,7 @@ from sibyl.research.strategy_tournament import (
 )
 from sibyl.research.tournament import default_state_path
 from sibyl.trading.sleeves.kill_criteria import evaluate_kill
-from sibyl.trading.sleeves.manifest import ManifestRow
+from sibyl.trading.sleeves.manifest import ManifestRow, sleeve_stem
 from sibyl.trading.sleeves.options_sleeve import (
     OptionsSleeveLedger,
     SleeveMarkUnavailable,
@@ -495,7 +495,26 @@ async def run_once(
                     {
                         "generated_at": datetime.now(UTC).isoformat(),
                         "as_of": as_of,
+                        # UNCHANGED, deliberately. `GET /api/portal/kill-recommendations`
+                        # returns this payload UNRESHAPED — the on-disk shape IS the API
+                        # shape — and portal/pages/pulse.html's kill board requires
+                        # `Array.isArray(kr.verdicts)` and `v.kill_recommended`. Renaming
+                        # it would fail that card silently to its empty state.
                         "verdicts": verdicts,
+                        # ADDED 2026-07-31: the same verdicts keyed by the look's JOIN KEY.
+                        # `KillVerdict.strategy` is the BARE manifest name, while
+                        # generate_decision_look keys sleeves by STEM — and every active
+                        # options arm is runner="ocaml", so the bare and stem key sets do
+                        # not intersect AT ALL. That was one of four independent mismatches
+                        # making the §4 kill path dead code, and the reason a fix to the
+                        # field name alone would still have matched nothing.
+                        #
+                        # Additive rather than a reshape, so no existing consumer moves.
+                        "strategies": {
+                            sleeve_stem(kill_rows[v["strategy"]]): v
+                            for v in verdicts
+                            if v.get("strategy") in kill_rows
+                        },
                     },
                     indent=2,
                 )

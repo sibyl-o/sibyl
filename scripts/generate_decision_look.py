@@ -39,7 +39,11 @@ from sibyl.research.strategy_tournament import (
     probabilistic_sharpe_ratio,
     sharpe_moments,
 )
-from sibyl.trading.sleeves.manifest import ManifestRow, load_manifest
+# `sleeve_stem` used to be DEFINED in this file. That is exactly why the writer
+# of kill_recommendations.json could not call it and keyed its verdicts by bare
+# `row.name` instead — one of the four mismatches that made the §4 kill path
+# dead code. It now lives beside ManifestRow so both sides share one join key.
+from sibyl.trading.sleeves.manifest import ManifestRow, load_manifest, sleeve_stem
 
 CONTROL_STEM = "control_1n"
 DEFAULT_RETURNS_DIR = Path("data/research/options_sleeve_returns")
@@ -58,10 +62,7 @@ FUTURES_CHALLENGER_FILE = "futures_mop_returns.jsonl"  # in returns_dir.parent (
 FUTURES_BENCHMARK_FILE = "futures_paper_book.jsonl"
 
 
-def sleeve_stem(row: ManifestRow) -> str:
-    """Returns-file stem for a manifest row (OCaml arms carry the ``ocaml_`` prefix
-    their trade-log tag uses; other runners use the bare name)."""
-    return f"ocaml_{row.name}" if row.runner == "ocaml" else row.name
+__all__ = ["sleeve_stem"]  # re-exported; see the import above
 
 
 def _load_returns(path: Path) -> dict[str, float]:
@@ -420,9 +421,25 @@ def _load_kill_states(kill_path: Path) -> dict[str, bool]:
     except (OSError, ValueError):
         return {}
     states: dict[str, bool] = {}
+    # `kill_recommended` is the ACTUAL KillVerdict field (kill_criteria.py). This
+    # read used to ask for `kill` / `recommend_kill` — names that never existed —
+    # under a top-level key `strategies` the writer never emitted, over a value
+    # shape (dict) the writer never used (it wrote a list). Four independent
+    # mismatches, so `_load_kill_states` returned {} on every run and the §4 kill
+    # path could not fire. The `except` below made it indistinguishable from a
+    # legitimate no-kills state, which is why it survived to be found by reading
+    # the code rather than by anything failing.
+    #
+    # The legacy aliases are accepted too: a kill_recommendations.json written by
+    # the pre-fix code may still be on disk, and silently reading it as "no
+    # kills" is the failure mode being repaired.
     for stem, entry in (payload.get("strategies") or {}).items():
         if isinstance(entry, dict):
-            states[stem] = bool(entry.get("kill") or entry.get("recommend_kill"))
+            states[stem] = bool(
+                entry.get("kill_recommended")
+                or entry.get("kill")
+                or entry.get("recommend_kill")
+            )
     return states
 
 
