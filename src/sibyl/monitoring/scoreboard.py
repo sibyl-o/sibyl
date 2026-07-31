@@ -1121,6 +1121,10 @@ _SERIES_INSERT = (
 # legs prove the partition is incomplete, which is exactly the case the expensive path
 # would have discovered and discarded. It never changes an outcome, only skips
 # provably-wasted work.
+#: Drop counts that raise an alert: the first, then decades, then every 1000.
+#: A sustained stall must report without becoming the flood it warns about.
+_DROP_ALERT_AT = frozenset({1, 10, 100})
+
 _EVENT_PARTITION_SETTLED = (
     "SELECT COUNT(*) AS legs, COUNT(settled_at) AS settled "
     "FROM alpha_event_ledger "
@@ -1790,8 +1794,60 @@ class ScoreboardSubscriber:
                     self.dropped_queue_full,
                     getattr(event, "contract_id", "?"),
                 )
+                self._alert_dropped(getattr(event, "contract_id", "?"))
             return
         self._score_now(event)
+
+    def _alert_dropped(self, contract_id: str) -> None:
+        """Escalate a drop to the incident pipeline, not just the log.
+
+        Panel review: moving failure off the settle path is the point of this
+        change, but moving LOSS into a counter nobody reads would convert a
+        latency problem into a silent correctness one — the exact shape of the
+        2026-07-31 incident where a correct detector wrote to a journal for five
+        days unread. A dropped settlement is a permanently lost measurement.
+
+        Rate-limited to the 1st, 10th, 100th... drop so a sustained stall reports
+        without becoming the flood it is warning about.
+        """
+        n = self.dropped_queue_full
+        if n not in _DROP_ALERT_AT and n % 1000 != 0:
+            return
+        try:
+            from sibyl.monitoring.webhooks import EVENT_SYSTEM, WebhookNotifier
+
+            WebhookNotifier.from_env().notify_sync(
+                EVENT_SYSTEM,
+                f"scoreboard dropping settlements ({n} lost) — measurement series has holes",
+                details={
+                    "dropped_total": n,
+                    "queue_depth": self.queue_depth,
+                    "last_dropped_contract": contract_id,
+                    "worker_alive": self.worker_alive,
+                },
+                severity="critical",
+            )
+        except Exception:  # noqa: BLE001 - alerting must never break the settle path
+            logger.warning("scoreboard drop alert failed", exc_info=True)
+
+    @property
+    def queue_depth(self) -> int:
+        """Pending events. 0 when not deferring."""
+        return self._queue.qsize() if self._queue is not None else 0
+
+    @property
+    def worker_alive(self) -> bool:
+        """False means the scoreboard has silently stopped scoring."""
+        return bool(self._worker is not None and self._worker.is_alive())
+
+    def worker_health(self) -> dict[str, Any]:
+        """Snapshot for the persisted health payload — a counter needs a consumer."""
+        return {
+            "scoreboard_defer": self._defer,
+            "scoreboard_queue_depth": self.queue_depth,
+            "scoreboard_dropped_queue_full": self.dropped_queue_full,
+            "scoreboard_worker_alive": self.worker_alive if self._defer else None,
+        }
 
     def _drain_forever(self) -> None:
         """Worker loop. Never raises — a dead worker is a silent scoreboard."""
@@ -1979,6 +2035,7 @@ class ScoreboardSubscriber:
         # skipped/backtest counters plus the settlement-side ledger's
         # skipped_missing_identity / unmatched_settlements (when wired).
         result.health["window_days"] = self._config.window_days
+        result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
         if prefix:
@@ -2236,6 +2293,7 @@ class ScoreboardSubscriber:
             # unrelated settlement, and don't mark this still-partial event done.
             return
 
+        result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
         if self._ledger is not None:
@@ -2450,6 +2508,7 @@ class ScoreboardSubscriber:
             # settlement — don't write a redundant point or mark this event done.
             return
 
+        result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
         if self._ledger is not None:

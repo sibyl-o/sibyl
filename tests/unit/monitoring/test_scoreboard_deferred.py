@@ -121,3 +121,68 @@ def test_factory_opts_production_into_deferred_mode():
     assert "ScoreboardSubscriber(ledger=alpha_ledger, defer=True)" in text, (
         "production no longer defers scoreboard work — the settle path is blocked again"
     )
+
+
+class TestDropsAreObservable:
+    """A counter with no consumer is the defect this whole change exists to avoid.
+
+    Moving failure off the settle path is the point; moving LOSS into a number
+    nobody reads would convert a latency problem into a silent correctness one —
+    the exact shape of GitHub #1551, a correct detector writing to a journal
+    unread for five days.
+    """
+
+    def test_worker_health_exposes_depth_drops_and_liveness(self, cfg):
+        sub = ScoreboardSubscriber(db=None, config=cfg, defer=True)
+        try:
+            h = sub.worker_health()
+            assert h["scoreboard_defer"] is True
+            assert h["scoreboard_worker_alive"] is True
+            assert h["scoreboard_dropped_queue_full"] == 0
+            assert "scoreboard_queue_depth" in h
+        finally:
+            sub.close(timeout=2.0)
+
+    def test_worker_alive_goes_false_after_close(self, cfg):
+        """A dead worker means the scoreboard silently stopped scoring."""
+        sub = ScoreboardSubscriber(db=None, config=cfg, defer=True)
+        sub.close(timeout=2.0)
+        assert sub.worker_alive is False
+        assert sub.worker_health()["scoreboard_worker_alive"] is False
+
+    def test_sync_mode_reports_no_worker_rather_than_claiming_alive(self, cfg):
+        sub = ScoreboardSubscriber(db=None, config=cfg)
+        h = sub.worker_health()
+        assert h["scoreboard_defer"] is False
+        assert h["scoreboard_worker_alive"] is None  # not False — there is no worker
+
+    def test_a_drop_escalates_to_the_alert_path_not_just_a_log(self, cfg, monkeypatch):
+        """Drops must reach the incident pipeline, rate-limited, never silent."""
+        sent: list[tuple[str, str]] = []
+
+        class _Notifier:
+            @classmethod
+            def from_env(cls):
+                return cls()
+
+            def notify_sync(self, event_type, message, details=None, severity="info"):
+                sent.append((severity, message))
+
+        import sibyl.monitoring.webhooks as wh
+
+        monkeypatch.setattr(wh, "WebhookNotifier", _Notifier)
+
+        release = threading.Event()
+        sub = ScoreboardSubscriber(db=None, config=cfg, defer=True, queue_maxsize=1)
+        try:
+            sub._score_now = lambda e: release.wait(timeout=5.0)  # type: ignore[method-assign]
+            for i in range(15):
+                sub.on_settlement(_Event(f"c{i}"))
+            assert sub.dropped_queue_full > 0
+            assert sent, "drops never reached the alert path — silent measurement loss"
+            assert sent[0][0] == "critical"
+            # Rate limited: 15 drops must not mean 15 alerts.
+            assert len(sent) < sub.dropped_queue_full
+        finally:
+            release.set()
+            sub.close(timeout=2.0)
