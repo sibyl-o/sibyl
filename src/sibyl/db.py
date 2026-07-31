@@ -33,13 +33,15 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import sys
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import psycopg2
 import psycopg2.extras
@@ -480,20 +482,293 @@ _db: SibylDatabase | None = None
 _db_lock = threading.Lock()
 
 
+# --- Test-pollution chokepoint (2026-07-30) --------------------------------
+#
+# Two separate incidents in one day had TESTS writing real production data:
+# 31 fabricated rows in `paper_ledger_events`, and 23 fabricated `strategy_trials`
+# rows that inflated the `rstrat` DSR multiple-testing floor 40 -> 63, corrupting
+# a PRE-REGISTERED input to the 2026-08-19 decision look. PR #1568 fixed the
+# first at its own chokepoint; a sweep then measured 198 tests reaching real
+# state, so per-fixture discipline demonstrably does not hold.
+#
+# This is the general chokepoint. It lives INSIDE get_db() rather than in a
+# conftest monkeypatch because dozens of modules do `from sibyl.db import
+# get_db` at import time — patching the module attribute cannot reach those
+# early-bound references (measured: 27 pool opens still escaped). It also
+# covers the eight stores whose `__init__(self) -> None: self._db = get_db()`
+# makes dependency injection structurally impossible (chat_ops/actions.py,
+# learning/lessons.py, research/queue.py, dispatch/queue.py, ...).
+#
+# WRITE-ONLY, deliberately: refusing every ambient resolution costs 245 tests
+# to remediate and breaks read paths that legitimately fail soft; refusing only
+# mutating SQL costs 66 for the same protection. The goal is to stop tests
+# WRITING real state, not to forbid them reading.
+_MUTATING_SQL = (
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "TRUNCATE",
+    "DROP",
+    "ALTER",
+    "CREATE",
+    "COPY",
+    "MERGE",
+)
+# Word-boundary form, for scanning INSIDE a CTE body rather than at the head.
+# A bare substring scan is wrong: `created_at` — 57 source files — contains
+# "CREATE", and because this guard raises a BaseException a false positive is
+# not a soft failure; it tears through every `except Exception` and kills a
+# legitimate read-only CTE outright.
+_MUTATING_TOKEN = re.compile(r"\b(?:" + "|".join(_MUTATING_SQL) + r")\b")
+_ALLOW_AMBIENT_ENV = "SIBYL_ALLOW_AMBIENT_DB_IN_TESTS"
+
+
+class AmbientDbWriteUnderTest(BaseException):
+    """A test issued mutating SQL through the ambient connection pool.
+
+    ``BaseException`` for the same reason as
+    ``learning.paper_ledger.AmbientDbWriteUnderTest`` (#1568): nearly every
+    writer in this codebase is fail-soft and wraps its DB work in
+    ``except Exception`` ("the shadow path must never break trading"), so an
+    ``Exception`` subclass would be swallowed somewhere in that chain and the
+    guard would be *silently inert* — exactly the failure mode it exists to
+    prevent.
+
+    Fix a test that trips this by injecting a database (``db=``/``_get_db``
+    patch) or pointing it at a fixture DB. Integration tests that intend to
+    reach devdb set ``SIBYL_ALLOW_AMBIENT_DB_IN_TESTS=1``.
+    """
+
+
+def _ambient_writes_forbidden() -> bool:
+    """True when mutating SQL on the ambient pool must be refused.
+
+    Both conditions are load-bearing (mirroring #1568): a stray exported
+    ``PYTEST_CURRENT_TEST`` must not arm a ``BaseException`` inside a live
+    daemon, and a production process never imports pytest — so requiring the
+    module too makes an env-var leak inert and keeps the guard out of
+    subprocesses, which inherit the variable but not the interpreter state.
+    """
+    if os.environ.get(_ALLOW_AMBIENT_ENV) == "1":
+        return False
+    return bool(os.environ.get("PYTEST_CURRENT_TEST") and "pytest" in sys.modules)
+
+
+def _sql_text(sql: Any) -> str:
+    """Normalize a psycopg2 query argument to inspectable upper-case text.
+
+    Three shapes reach ``cursor.execute`` and none is plain ``str``:
+    ``bytes`` (psycopg2 accepts it), ``psycopg2.sql`` Composables, and text
+    with a leading comment. The Composable case is the dangerous one — its
+    ``str()`` is a *repr* (``Composed([SQL('INSERT INTO '), Identifier(...)``),
+    so a naive leading-keyword check reads "COMPOSED" and waves the write
+    straight through. Verified against psycopg2 before this was written.
+    """
+    text = sql.decode("utf-8", "replace") if isinstance(sql, bytes) else str(sql)
+    while True:
+        text = text.lstrip().lstrip("(").lstrip()
+        if text.startswith("--"):  # line comment
+            text = text.partition("\n")[2]
+        elif text.startswith("/*"):  # block comment
+            text = text.partition("*/")[2]
+        else:
+            return text.upper()
+
+
+# psycopg2.sql Composables stringify to a repr, so the keyword is not leading.
+_COMPOSABLE_HEADS = ("COMPOSED(", "SQL(", "IDENTIFIER(", "LITERAL(", "PLACEHOLDER(")
+
+
+def _refuse(sql: Any) -> None:
+    """Raise if ``sql``'s leading keyword mutates. Reads pass through."""
+    head = _sql_text(sql)
+    # Two shapes hide the verb from a leading-keyword check and need a token
+    # scan of the whole string: `WITH ... AS (UPDATE ...)` CTEs, and the
+    # Composable repr. Token-boundary matching keeps `created_at` (57 source
+    # files, contains "CREATE") from tripping a BaseException on a read.
+    if head.startswith("WITH") or head.startswith(_COMPOSABLE_HEADS):
+        if _MUTATING_TOKEN.search(head):
+            raise AmbientDbWriteUnderTest(
+                f"mutating SQL via the ambient pool under pytest: {head[:120]}"
+            )
+        return
+    if head.startswith(_MUTATING_SQL):
+        raise AmbientDbWriteUnderTest(
+            f"mutating SQL via the ambient pool under pytest: {head[:120]}"
+        )
+
+
+# Escapes that hand back a RAW psycopg2 handle, from which anything can be
+# written with no proxy in the path (`db._get_pool().getconn().cursor()`).
+# A blanket `__getattr__` passthrough forwards these happily, so they are
+# named and refused. `SibylDatabase`'s remaining surface is reads
+# (`fetch_one`/`fetch_all`/`*_dicts`/`dsn`/`pool_stats`/`close`) plus the four
+# methods wrapped below — pinned by `test_proxy_covers_the_whole_write_surface`
+# so the surface cannot grow a new writer silently.
+_RAW_HANDLE_ATTRS = frozenset({"_fresh_connection", "_get_pool", "_return_connection", "_pool"})
+
+
+class _WriteRefusingDb:
+    """Delegating proxy that refuses mutating SQL, passing reads through.
+
+    Only wraps the ambient singleton under pytest; production returns the
+    real ``SibylDatabase`` untouched.
+    """
+
+    def __init__(self, inner: SibylDatabase) -> None:
+        # Name-mangled: a plain `self._inner` is reachable as `db._inner`,
+        # which hands back the unguarded database.
+        self.__inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _RAW_HANDLE_ATTRS:
+            raise AmbientDbWriteUnderTest(
+                f"{name!r} hands back a raw pooled connection, which bypasses the "
+                "write guard entirely. Inject a database into this test instead."
+            )
+        return getattr(self.__inner, name)
+
+    def execute(self, query: Any, *a: Any, **kw: Any) -> Any:
+        _refuse(query)
+        return self.__inner.execute(query, *a, **kw)
+
+    def execute_returning(self, query: Any, *a: Any, **kw: Any) -> Any:
+        _refuse(query)
+        return self.__inner.execute_returning(query, *a, **kw)
+
+    # NOT @contextmanager: that would defer the inner call to __enter__, and
+    # `tests/unit/monitoring/conftest.py` patches these to RAISE ON CALL as its
+    # unit-isolation seam (with an explicit test asserting that). Deferring
+    # silently disabled that isolation. Call through eagerly, wrap the result.
+    def transaction(self) -> Any:
+        return _RefusingCm(self.__inner.transaction())
+
+    def get_connection(self) -> Any:
+        return _RefusingCm(self.__inner.get_connection())
+
+
+class _RefusingCm:
+    """Wraps a connection context manager so its cursors refuse mutating SQL."""
+
+    def __init__(self, inner_cm: Any) -> None:
+        self._cm = inner_cm
+
+    def __enter__(self) -> Any:
+        return _RefusingConnection(self._cm.__enter__())
+
+    def __exit__(self, *exc: Any) -> Any:
+        return self._cm.__exit__(*exc)
+
+
+class _RefusingConnection:
+    """Connection proxy whose cursors refuse mutating SQL."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def cursor(self, *a: Any, **kw: Any) -> Any:
+        """Return a cursor usable BOTH directly and as a context manager.
+
+        A ``@contextmanager`` here would only work for ``with conn.cursor()``.
+        Two real call sites take a bare cursor —
+        ``learning/pg_event_bus.py:598`` and
+        ``monitoring/calibration_tracker.py:355`` — and would have received a
+        ``_GeneratorContextManager`` instead: their ``cur.execute(...)`` would
+        raise ``AttributeError``, get swallowed by the surrounding fail-soft
+        handler, and the guard would report nothing while the write silently
+        vanished. Returning a dual-use proxy covers both shapes.
+        """
+        return _RefusingCursor(self._inner.cursor(*a, **kw))
+
+
+class _RefusingCursor:
+    """Cursor proxy: the write methods refuse mutating SQL.
+
+    Dual-use — direct (``cur = conn.cursor()``) and as a context manager
+    (``with conn.cursor() as cur``), because the codebase does both.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._inner)
+
+    def __enter__(self) -> _RefusingCursor:
+        self._inner.__enter__()
+        return self
+
+    def __exit__(self, *exc: Any) -> Any:
+        return self._inner.__exit__(*exc)
+
+    # psycopg2's bulk/procedure paths never pass their SQL through execute(),
+    # so `__getattr__` would forward them straight to the raw cursor. Nothing
+    # in src/ calls them today, but "COPY" is in _MUTATING_SQL — the intent to
+    # block it is explicit, and one future bulk writer would void the guard.
+    def copy_expert(self, sql: Any, *a: Any, **kw: Any) -> Any:
+        _refuse(sql)
+        return self._inner.copy_expert(sql, *a, **kw)
+
+    def copy_from(self, *a: Any, **kw: Any) -> Any:
+        raise AmbientDbWriteUnderTest("copy_from via the ambient pool under pytest")
+
+    def callproc(self, *a: Any, **kw: Any) -> Any:
+        raise AmbientDbWriteUnderTest("callproc via the ambient pool under pytest")
+
+    def execute(self, query: Any, *a: Any, **kw: Any) -> Any:
+        _refuse(query)
+        return self._inner.execute(query, *a, **kw)
+
+    def executemany(self, query: Any, *a: Any, **kw: Any) -> Any:
+        _refuse(query)
+        return self._inner.executemany(query, *a, **kw)
+
+
+def is_ambient_test_proxy(db: Any) -> bool:
+    """True if ``db`` is the under-test ambient proxy (not an injected fake).
+
+    Lets a conftest seal a writer ONLY when it resolved the ambient pool,
+    leaving tests that inject their own double (the correct pattern) working
+    exactly as before.
+    """
+    return isinstance(db, _WriteRefusingDb)
+
+
+_db_proxy: Any = None
+
+
 def get_db() -> SibylDatabase:
-    """Return the shared SibylDatabase singleton (created on first call)."""
-    global _db
+    """Return the shared SibylDatabase singleton (created on first call).
+
+    Under pytest the singleton is wrapped so mutating SQL is refused — see
+    :class:`AmbientDbWriteUnderTest`.
+    """
+    global _db, _db_proxy
     if _db is None:
         with _db_lock:
             if _db is None:
                 _db = SibylDatabase.from_env()
+                _db_proxy = None
+    if _ambient_writes_forbidden():
+        # Memoized so `get_db() is get_db()` still holds — several callers
+        # cache the handle and compare identity.
+        if _db_proxy is None:
+            _db_proxy = _WriteRefusingDb(_db)
+        return cast("SibylDatabase", _db_proxy)
     return _db
 
 
 def reset_db() -> None:
     """Close and discard the singleton (useful for tests)."""
-    global _db
+    global _db, _db_proxy
     with _db_lock:
         if _db is not None:
             _db.close()
             _db = None
+        _db_proxy = None
