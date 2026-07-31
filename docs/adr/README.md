@@ -31,8 +31,9 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 | [024](024-nfl-gate-rebaseline.md) | NFL Promotion-Gate Rebaseline — LF-v4 Replaces Leakage-Inflated v4 | 2026-07-11 | Accepted (executed, ratified post-hoc) |
 | [025](025-mlb-nhl-leakage-rebaseline.md) | MLB + NHL Leakage Removal & Gate Rebaseline | 2026-07-11 | Accepted (executed, ratified post-hoc; §4 codified 2026-07-16) |
 | [026](026-v1.1-readiness.md) | v1.1 Readiness Criteria | 2026-07-17 | Proposed |
+| [027](027-satellite-mandate-alpha-over-preservation.md) | Satellite Mandate — Alpha Over Capital Preservation | 2026-07-31 | Accepted |
 
-**Next free number: 027.** (014 was skipped — never assigned to a file.)
+**Next free number: 028.** (014 was skipped — never assigned to a file.)
 
 ## Numbering convention
 
@@ -44,7 +45,7 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 
 ## Cross-cutting threads
 
-- **Operating discipline / production posture:** 002 → 003 → 004 → 005 → **006 (v1.0 GA gate)** → 020 (live-routing path) → **021 (measurement-first; honestly re-labels ADR-005's "autonomous flywheel" framing)** → 023 (falsification bar) → **026 (v1.1 readiness gate)** → 019 (v2 gate).
+- **Operating discipline / production posture:** 002 → 003 → 004 → 005 → **006 (v1.0 GA gate)** → 020 (live-routing path) → **021 (measurement-first; honestly re-labels ADR-005's "autonomous flywheel" framing)** → 023 (falsification bar) → **026 (v1.1 readiness gate)** → 019 (v2 gate) → **027 (satellite mandate: inverts the paper-stage objective from capital preservation to edge-vs-market; relocates 023's statistical bar to the capital gate)**.
 - **Honest sports gates:** 024 (NFL rebaseline) → 025 (MLB/NHL rebaseline + the §4 live-secondary/forward gate ADR-026 M4 runs through).
 - **Options / volatility posture:** 002 §1 (retire standalone options) → **017 (taxonomy: making/naked-long retired, overlays + relative-value gated)** → 018 (vol-strategy suite roadmap).
 - **OCaml/R quant substrate:** 007 (transport) + 008 (R service) + 009 (differential testing) → 010 (crypto pricing migration) + 012 (deep hedger).
