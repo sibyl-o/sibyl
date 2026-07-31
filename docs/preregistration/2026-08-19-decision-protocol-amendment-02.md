@@ -66,16 +66,43 @@ percent, not the 4× the raw numbers imply. Both values are far below
 
 ## 3. Standing rule (the part that binds beyond this ambiguity)
 
-> **An ambiguity in this protocol that is discovered by the operator, and whose
-> readings differ in gate strictness, resolves AGAINST the operator's preferred
-> outcome — filed as a numbered amendment, with reasoning, before the affected
-> look is run.**
+> **Where this protocol admits two defensible readings that differ in gate
+> strictness, the reading LESS FAVOURABLE TO GO governs — "favourable to GO"
+> assessed ex ante from the mathematics, never from an observed result. Adopting
+> a contestable reading WITHOUT filing is itself a violation. This applies
+> however the ambiguity surfaces and whoever surfaces it. It is filed as a
+> numbered amendment, with reasoning, before the affected look is run.**
 
-Deliberately "against the discoverer's preference" rather than "always the
-stricter reading": the strict reading is not automatically the correct one, and
-a blanket strictness ratchet would eventually make gates unpassable for reasons
-unrelated to evidence. What must be removed is the *discretion of the
-interested party*, not the possibility of a correct lenient reading.
+**Why every clause is worded that way — the first draft failed on two of them.**
+
+- *"admits two defensible readings"*, not *"discovered by the operator"*. The
+  original trigger was an unverifiable mental event: an operator who adopts the
+  convenient reading without ever consciously "discovering" the ambiguity never
+  trips the rule, and nobody can prove they should have. The trigger is now a
+  property of the TEXT, which is checkable, and adopting a contestable reading
+  silently is the violation.
+- *"less favourable to GO, assessed ex ante from the mathematics"*, not
+  *"against the operator's preferred outcome"*. A preference is a mental state:
+  *"I had no preference; I sincerely believed 12 was correct"* is unfalsifiable
+  and therefore useless as a rule. Favourability-to-GO is an objective property
+  of the two readings, computable before any result exists — exactly as this
+  amendment did with the `sr_zero` calculation in §2.
+- *"however the ambiguity surfaces and whoever surfaces it"*. The original
+  exempted ambiguities spotted by anyone other than the operator, which is
+  backwards: an ambiguity found by a reviewer deserves the same resolution.
+
+**When strictness cannot be ordered.** A future ambiguity — a look date, a
+family composition — may have readings that differ in outcome with no clean
+strictness ranking, leaving the rule silent exactly when invoked. Fallback:
+where favourability-to-GO cannot be ordered ex ante, the look is **postponed**
+and the ambiguity resolved in writing before it runs. Silence is not consent to
+the convenient reading.
+
+Deliberately "less favourable to GO" rather than "always the stricter reading":
+the strict reading is not automatically the correct one, and a blanket
+strictness ratchet would eventually make gates unpassable for reasons unrelated
+to evidence. What must be removed is the *discretion of the interested party*,
+not the possibility of a correct lenient reading.
 
 **Escape valve, so the ratchet cannot corrupt the statistics.** This rule
 governs **interpretation only**. If a strict reading turns out to be genuinely
@@ -103,10 +130,53 @@ The look must not depend on a default that happens to be right:
   passed and a runtime recount of the live non-quarantined registry, rather
   than trusting either. An integrity control that can deviate silently is not
   a control.
-- **The emitted artifact records all three numbers** — `n_trials_governing`,
-  `n_trials_frozen_snapshot` (12), `n_trials_live` — plus the governing rule,
-  so a reviewer of `decision_look_<date>.json` can check the arithmetic without
-  being on the box.
+- **The emitted artifact records all three numbers** — `governing`,
+  `count_at_freeze` (12, with its `as_of`), `live_non_quarantined` — plus the
+  governing rule, so a reviewer of `decision_look_<date>.json` can check the
+  arithmetic without being on the box.
+
+### 4a. An unreadable registry POSTPONES the look; it never proceeds on a pin
+
+If the registry cannot be read at look time, the governing value is
+**definitionally unknown** — pin or no pin. A typed integer is a *comparison
+device*, never an alternate source of truth, so a run that cannot recount must
+not proceed.
+
+> **If `strategy_trials` is unreadable when a look of record is run, the look is
+> POSTPONED. It is re-run when the registry is readable; the count is taken as
+> of the postponed look's own date, and that run is the look of record. A
+> postponement is recorded in the campaign log with the reason.**
+
+The first draft of this amendment failed exactly here, and the asymmetry gave it
+away: *unpinned + unreadable* returned an error, while *pinned + unreadable*
+emitted a warning and proceeded. That is only coherent if a pin can substitute
+for the registry — which §2 denies.
+
+**The postponement clause is not a nicety.** A hard-fail with no pre-committed
+fallback creates same-day pressure to bypass the control, and a control that
+cannot fail gracefully is a control that gets disabled. Committing the
+alternative now, while blind, is what makes the fail-closed behaviour survivable.
+
+Dry-runs are exempt and must be distinguishable from a look of record: they are
+invoked with `--dry-run`, write `decision_look_<date>.dryrun.json`, and carry
+`status: "dry_run"`.
+
+### 4b. Only a VERIFIED artifact may be read as a look of record
+
+Recording provenance is not enough on its own — nothing was bound to check it,
+and `live_non_quarantined: null` is ambiguous (unreadable? not applicable? old
+schema?). So the artifact carries a required, never-null `status`, and:
+
+> **Gate 2 may only be evaluated from an artifact whose `status` is
+> `verified_pinned`. An artifact with any other status — `verified_unpinned`,
+> `unverified`, `dry_run` — is a diagnostic, never a look of record. The
+> existence of an artifact for a date is NOT itself evidence that a look of
+> record was run for that date.**
+
+That last sentence matters because a hard-fail leaves any earlier same-date
+artifact in place: "an artifact exists" must never be mistaken for "the look
+ran". A field without a consumer rule is decoration; a consumer rule without a
+field is unenforceable. Both, or neither.
 
 ## 5. What this does not change
 
