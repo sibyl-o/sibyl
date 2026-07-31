@@ -414,7 +414,7 @@ and it is the model producing 342,780 of the ledger's rows. Killing "crypto" on
 category error.
 
 **It is a nine-day window.** The scored series runs 2026-07-03 to 07-11 — before
-the price-capture collapse, at ~1,500 rows/day, against a deployment now running
+the ladder-completion rollout, at ~1,500 rows/day, against a deployment now running
 ~20× that volume with a different model mix. The finding is
 "crypto_v16b, early July, on fully-quoted events", and it must carry all three
 qualifiers.
@@ -438,9 +438,9 @@ right at all:
 1. **Zero executed trades.** 1,003,057 ledger rows since 2026-07-16 with zero
    realized PnL and zero `cost_cents`. The domain produces predictions that never
    become orders.
-2. **Decision-time price capture is 0.0%** since 07-16 (97.9% on 06-29, 67.8%
-   from 07-05, 0.0% from 07-16), so the domain cannot currently express or
-   evaluate an honest trade decision.
+2. **No bracket carries a real decision-time quote** since 07-16 — see the
+   root cause below. The domain cannot currently express or evaluate an honest
+   trade decision, whatever the reason.
 3. **It is the largest compute consumer on the box**, for output nobody can score.
 4. The one functioning paired instrument, on the last era where it had inputs,
    reports negative by a 2.6× RPS margin — too large for any artifact identified
@@ -459,8 +459,8 @@ equities' rank-IC rows likewise have no market baseline.
 So subtracting crypto would leave **no** domain satisfying D0 and would freeze
 discovery system-wide. That is not the intent. D0 is therefore amended: the
 requirement is that **some domain carries a live paired score**, and restoring
-crypto's price capture is the cheapest path to satisfying it — which makes the
-repair a D0 prerequisite rather than a nice-to-have.
+crypto's market-eligible scoring is the cheapest path to satisfying it — which
+makes the repair below a D0 prerequisite rather than a nice-to-have.
 
 ### D10 (revised) — an instrument without a consumer is functionally absent
 
@@ -497,9 +497,8 @@ load-bearing for the "five of seven domains unmeasured" argument.
 
 ### Sequence
 
-1. Fix decision-time price capture. `record_prediction(market_price_cents=None)`
-   is optional yet the table holds zero NULLs, so something actively passes 50 —
-   find it. This is now a D0 prerequisite, not a follow-up.
+1. Fix the synthesized-bracket price (root cause below). This is a D0
+   prerequisite, not a follow-up.
 2. Score the *live* model (`crypto_20260704_1900`) against the market. Until then
    no subtraction decision names the right subject.
 3. Backtest the trade filter on the healthy-era window: post-fee expectancy on
@@ -520,3 +519,56 @@ inventory** — every metric table, its coverage, its consumer — which should
 precede any further strategy drafting. 857 series rows against 1,011,110 settled
 ledger rows is under 0.1% instrumentation coverage, and that ratio, not any
 single domain's skill, is the binding constraint on the whole ADR-027 program.
+
+### Root cause of the "0% price capture" — corrected 2026-07-31, after drafting
+
+This amendment was drafted describing the placeholder prices as a **dated
+regression** — 97.9% real on 06-29 falling to 0.0% from 07-16, with a ~20×
+volume jump. That reads exactly like a broken feed, and I wrote it up as one
+twice. It is not.
+
+`live_trader.py:5707` — the ADR-023 P1b crypto end-of-cycle pass synthesizes a
+`Signal` for **every** bracket of a partition, so the partition is complete and
+therefore scoreable:
+
+```python
+price_cents=_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS,   # line 265: == 50
+strategy="crypto_full_ladder", quantity=0,
+metadata={"record_only": True}
+```
+
+The constant is *named* UNKNOWN — the code is being honest that it has no quote
+for brackets the trader never evaluated; it iterates `latest_partition()`, which
+yields model probabilities with no market data in scope. That 50 flows through
+`_record_alpha_prediction` (`market_price_cents=signal.price_cents`) into the
+ledger, and `_market_rps_for_event` disqualifies an event if **any** bracket sits
+at exactly `_PLACEHOLDER_MARKET_CENTS` (50).
+
+**So the feature that completes the ladder so a partition can be scored is the
+feature that disqualifies it from market-relative scoring.** One synthesized
+bracket poisons the event. Those dates are deploy dates, not breakage dates.
+
+A second, independent defect: **50 is an unusable sentinel because it is also a
+legitimate price.** A bracket the market genuinely quotes at 50¢ is
+indistinguishable from "no quote" and silently disqualifies its own event. The
+symptom of that false positive is silence, so nobody would ever see it.
+
+Remedies, in preference order:
+
+- **(a)** Plumb the real quote into the synthesizer. The scanner already sees
+  these markets. Only this option *restores* market scoring rather than merely
+  un-breaking eligibility.
+- **(b)** Write NULL rather than 50 for unknown. Two lines, fixes the
+  false-positive permanently, worth doing regardless — but on its own the event
+  stays market-ineligible, so it does not restore scoring.
+- **(c)** Score the priced subset instead of disqualifying the event. This
+  changes the estimand (RPS over a partial partition is a different object) and
+  needs its own justification.
+
+(a) + (b) is the fix.
+
+**Method note, recorded because it cost two amendments.** "When did it change?"
+is fast and powerful — the daily breakdown localized this in about ninety
+seconds — but it answers *when* while quietly implying *something failed*. I
+never asked what shipped on those dates. A date-localized change is a prompt to
+read the deploy log, not a diagnosis.
