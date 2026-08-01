@@ -942,3 +942,146 @@ def test_record_event_ladder_never_raises_when_model_misbehaves():
     assert count == 0
     assert fc.errors == 1
     assert ledger.calls == []
+
+
+# ── the shadow half of the paired comparison ─────────────────────────────────
+#
+# An adversarial verifier found that when the PRODUCTION ladder started stamping
+# a real two-sided touch, `record_event_ladder` was left on `market_price_cents=
+# None`. `scoreboard._market_rps_for_event` returns None if ANY bracket of an
+# event has a NULL price, so the shadow identity's `rps_skill` would have been
+# None for every event forever — edge-vs-market, the ADR-027 objective this whole
+# ledger arc is for, computable for exactly one of the two identities compared.
+#
+# The existing ladder tests could not catch it: `_ladder_markets()` carries no
+# bid/ask, so every bracket takes the no-quote branch. These use a quoted fixture.
+
+
+def _side():
+    from sibyl.markets.base import Side
+
+    return Side
+
+
+def _quoted_ladder_markets() -> list[dict[str, Any]]:
+    """`_ladder_markets()` plus a genuine two-sided touch on every bracket."""
+    quotes = {"-L": (8, 12), "-B60000": (55, 59), "-G": (28, 32)}
+    markets = _ladder_markets()
+    for m in markets:
+        bid, ask = quotes[m["ticker"].removeprefix(_LADDER_EVENT)]
+        m["yes_bid"], m["yes_ask"] = bid, ask
+    return markets
+
+
+def _record_quoted_ladder(partition: dict[str, float]):
+    from sibyl.domains.crypto import bracket_scan as bs
+
+    bs.clear_scanned_markets()
+    bs.register_scanned_markets(_quoted_ladder_markets())
+    try:
+        ledger = _FakeLedger()
+        fc = _forecaster(
+            ledger, entry=_entry(), model=_FakeModel(latest_partition_result=partition)
+        )
+        fc.record_event_ladder(_LADDER_EVENT)
+        return ledger
+    finally:
+        bs.clear_scanned_markets()
+
+
+def test_shadow_ladder_stamps_the_real_traded_side_quote_not_null():
+    """The regression itself: a quoted bracket must reach the ledger with a price."""
+    ledger = _record_quoted_ladder({f"{_LADDER_EVENT}-B60000": 0.6})
+
+    kwargs = ledger.call_kwargs[0]
+    assert kwargs["market_price_cents"] is not None, (
+        "a quoted shadow bracket recorded NULL — _market_rps_for_event drops the "
+        "whole event, so rps_skill is None for the shadow identity forever"
+    )
+    # model 60c vs mid 57c -> YES, pays the ask.
+    assert kwargs["market_price_cents"] == 59
+    assert ledger.calls[0].side is _side().YES
+    assert ledger.calls[0].edge_cents == 60 - 59
+
+
+def test_shadow_ladder_no_side_records_the_cost_of_NO_not_the_ask():
+    """Polarity: `market_price_cents` is the TRADED-SIDE price (#1606)."""
+    ledger = _record_quoted_ladder({f"{_LADDER_EVENT}-B60000": 0.20})
+
+    kwargs = ledger.call_kwargs[0]
+    assert ledger.calls[0].side is _side().NO
+    assert kwargs["market_price_cents"] == 100 - 55
+    assert ledger.calls[0].edge_cents == 55 - 20
+
+
+def test_shadow_ladder_matches_the_production_ladder_bracket_for_bracket():
+    """Both identities must derive the price from ONE implementation.
+
+    This is the property that actually matters — not that the shadow has *a*
+    price, but that it has the SAME price the production row for that ticker
+    would carry. A second, drifting implementation would produce a paired
+    comparison whose difference is partly just the two code paths.
+    """
+    from sibyl.execution import live_trader as lt
+
+    partition = {
+        f"{_LADDER_EVENT}-L": 0.1,
+        f"{_LADDER_EVENT}-B60000": 0.6,
+        f"{_LADDER_EVENT}-G": 0.3,
+    }
+    ledger = _record_quoted_ladder(partition)
+
+    from sibyl.domains.crypto import bracket_scan as bs
+
+    bs.clear_scanned_markets()
+    bs.register_scanned_markets(_quoted_ladder_markets())
+    try:
+        for sig, kwargs in zip(ledger.calls, ledger.call_kwargs, strict=True):
+            quote = lt._scanned_quote_cents(sig.contract_id)
+            assert quote is not None
+            bid, ask, _ = quote
+            side, price, edge = lt._traded_side_quote(
+                round(partition[sig.contract_id] * 100), bid, ask
+            )
+            assert (kwargs["market_price_cents"], sig.side, sig.edge_cents) == (
+                price,
+                side,
+                edge,
+            ), f"shadow and production disagree on {sig.contract_id}"
+    finally:
+        bs.clear_scanned_markets()
+
+
+def test_shadow_ladder_unquoted_bracket_still_declares_unknown_never_a_sentinel():
+    """Absence stays absence — the whole point of the quarantine that preceded this."""
+    from sibyl.domains.crypto import bracket_scan as bs
+    from sibyl.execution.shadow_forecaster import MARKET_PRICE_UNKNOWN_KEY
+
+    bs.clear_scanned_markets()
+    bs.register_scanned_markets(_ladder_markets())  # geometry, but NO bid/ask
+    try:
+        ledger = _FakeLedger()
+        fc = _forecaster(
+            ledger,
+            entry=_entry(),
+            model=_FakeModel(latest_partition_result={f"{_LADDER_EVENT}-B60000": 0.6}),
+        )
+        fc.record_event_ladder(_LADDER_EVENT)
+
+        assert ledger.call_kwargs[0]["market_price_cents"] is None
+        assert ledger.calls[0].metadata[MARKET_PRICE_UNKNOWN_KEY] is True
+        assert "quote_observed_at" not in ledger.calls[0].metadata
+    finally:
+        bs.clear_scanned_markets()
+
+
+def test_shadow_ladder_quoted_bracket_stamps_quote_observed_at():
+    """A recorded quote must carry WHEN it was observed, so a scorer can apply any
+    freshness rule after the fact rather than the write site refusing to record."""
+    ledger = _record_quoted_ladder({f"{_LADDER_EVENT}-B60000": 0.6})
+
+    md = ledger.calls[0].metadata
+    assert "quote_observed_at" in md and md["quote_observed_at"] is not None
+    from sibyl.execution.shadow_forecaster import MARKET_PRICE_UNKNOWN_KEY
+
+    assert MARKET_PRICE_UNKNOWN_KEY not in md

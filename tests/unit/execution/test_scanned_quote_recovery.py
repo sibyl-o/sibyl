@@ -26,7 +26,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from sibyl.domains.crypto import bracket_scan
-from sibyl.execution.live_trader import _SCAN_QUOTE_MAX_AGE_S, _scanned_quote_cents
+from sibyl.execution.crypto_bracket_fields import SCAN_QUOTE_MAX_AGE_S
+from sibyl.execution.live_trader import _scanned_quote_cents
 
 TICKER = "KXBTCD-26AUG0112-B60000"
 
@@ -134,14 +135,14 @@ def test_a_degenerate_book_never_becomes_a_midpoint(bid, ask, why):
 def test_a_stale_scan_stops_counting_as_an_observation(monkeypatch):
     """The dead-producer case: rows are present, they are just old."""
     bracket_scan.register_scanned_markets([_market()])
-    stale = datetime.now(UTC) - timedelta(seconds=_SCAN_QUOTE_MAX_AGE_S + 60)
+    stale = datetime.now(UTC) - timedelta(seconds=SCAN_QUOTE_MAX_AGE_S + 60)
     monkeypatch.setattr(bracket_scan, "_SCANNED_AT", stale)
     assert _scanned_quote_cents(TICKER) is None
 
 
 def test_a_quote_just_inside_the_age_bound_is_still_usable(monkeypatch):
     bracket_scan.register_scanned_markets([_market()])
-    fresh_enough = datetime.now(UTC) - timedelta(seconds=_SCAN_QUOTE_MAX_AGE_S - 60)
+    fresh_enough = datetime.now(UTC) - timedelta(seconds=SCAN_QUOTE_MAX_AGE_S - 60)
     monkeypatch.setattr(bracket_scan, "_SCANNED_AT", fresh_enough)
     got = _scanned_quote_cents(TICKER)
     assert got is not None and got[:2] == (40, 44)
@@ -272,9 +273,9 @@ class TestTheLadderActuallyUsesTheQuote:
         the poll loop that writes ladders (30-60s). A bound derived from the poll
         interval leaves the cache stale for ~96.7% of ladder writes.
         """
-        from sibyl.execution import live_trader as lt
+        from sibyl.execution import crypto_bracket_fields as cbf
 
-        assert lt._SCAN_QUOTE_MAX_AGE_S >= lt._CONTRACT_REFRESH_INTERVAL_S, (
+        assert cbf.SCAN_QUOTE_MAX_AGE_S >= cbf.CONTRACT_REFRESH_INTERVAL_S, (
             "a bound below one refresh interval makes the recovery mostly inert"
         )
 
@@ -283,16 +284,16 @@ class TestTheLadderActuallyUsesTheQuote:
         import tomllib
         from pathlib import Path
 
-        from sibyl.execution import live_trader as lt
+        from sibyl.execution import crypto_bracket_fields as cbf
 
         root = Path(__file__).resolve().parents[3]
         for name in ("live_crypto.toml", "paper_crypto.toml"):
             cfg = tomllib.loads((root / "configs" / name).read_text())
             found = _find_key(cfg, "contract_refresh_interval_seconds")
             assert found is not None, f"{name} lost contract_refresh_interval_seconds"
-            assert found <= lt._SCAN_QUOTE_MAX_AGE_S, (
+            assert found <= cbf.SCAN_QUOTE_MAX_AGE_S, (
                 f"{name} refreshes every {found}s but the quote bound is "
-                f"{lt._SCAN_QUOTE_MAX_AGE_S}s — the recovery would be mostly inert"
+                f"{cbf.SCAN_QUOTE_MAX_AGE_S}s — the recovery would be mostly inert"
             )
 
 

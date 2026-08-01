@@ -131,3 +131,109 @@ def crypto_horizon_bucket(signal: Any) -> str:
     except Exception:  # noqa: BLE001
         logger.debug("crypto horizon bucket compute failed", exc_info=True)
         return "unknown"
+
+
+# How stale a scan-cache quote may be before it stops counting as an observation
+# of the market. This bound exists for ONE job: catching a DEAD SCANNER. A stalled
+# or crashed refresher leaves a fully-populated cache behind, and without an age
+# check those frozen quotes would be recorded as current market prices forever —
+# rows present, so a row-count check reports health.
+#
+# It is deliberately NOT a freshness policy for the METRIC. Every recovered quote
+# is stamped with `quote_observed_at`, so a scorer can apply whatever freshness
+# rule it wants after the fact; refusing to RECORD is strictly worse, because the
+# alternative is not a fresher quote, it is no observation at all.
+#
+# SIZED TO THE WRITER'S CADENCE, which is NOT the poll cycle. `_SCANNED_AT` is
+# written only by `bracket_scan.register_scanned_markets`, reached from
+# `LiveTrader._contract_refresh_loop` -> `_contract_refresher` ->
+# `scan_and_register_sync`. That loop sleeps `contract_refresh_interval_seconds`,
+# which is 3600 in BOTH `live_crypto.toml:63` and `paper_crypto.toml:123` — while
+# `_record_crypto_full_ladders` runs every POLL cycle (60s live / 30s paper).
+#
+# An earlier revision of this constant said "the refresher re-scans each cycle"
+# and set 120s from the POLL interval. That was wrong, and measurably so: at 120s
+# the cache is fresh for 120 of every 3600 seconds, so ~96.7% of ladder writes
+# would have re-booked the unknown-marker and the recovery would have been inert
+# for all but 3% of rows. Two refresh intervals is the honest bound — it still
+# catches a refresher that has missed two consecutive scans, which is the failure
+# this guards.
+CONTRACT_REFRESH_INTERVAL_S = 3600.0
+SCAN_QUOTE_MAX_AGE_S = 2 * CONTRACT_REFRESH_INTERVAL_S
+
+
+def scanned_quote_cents(ticker: str) -> tuple[int, int, datetime] | None:
+    """Real two-sided touch for ``ticker`` from the scan cache, age-checked.
+
+    Returns ``(bid_cents, ask_cents, observed_at)`` or ``None`` when there is no
+    usable quote. ``None`` means "we do not know what the market said", and
+    callers MUST keep the unknown-marker rather than substituting a number —
+    recording a fabricated price is what made 90% of the ledger's price column
+    meaningless.
+
+    Returns BOTH SIDES, not a mid, because ``market_price_cents`` is the
+    TRADED-SIDE price (#1606): a YES entry pays the ask, a NO entry costs
+    ``100 - bid``. Writing a mid here would introduce a third convention into a
+    column that already has exactly one, and
+    ``scoreboard.canonical_market_p_yes_cents`` — which complements NO rows to
+    recover the bid — would silently mix mids with touch prices. Its docstring
+    says so directly: "Do not 'fix' this by canonicalizing at the write site."
+
+    A quote is usable only if the book is genuinely two-sided:
+    ``two_sided_quote_ok`` rejects one-sided, crossed and out-of-range books, so
+    a missing side can never be laundered into a price. That guard matters
+    because an invented quote becomes an invented edge downstream.
+    """
+    from sibyl.domains.crypto.bracket_scan import get_scanned_market, scanned_at
+    from sibyl.markets.paper_client import two_sided_quote_ok
+
+    observed_at = scanned_at()
+    if observed_at is None:
+        return None
+    age_s = (datetime.now(UTC) - observed_at).total_seconds()
+    # Negative age = clock skew; treat as unusable rather than trusting it.
+    if not 0 <= age_s <= SCAN_QUOTE_MAX_AGE_S:
+        return None
+    scanned = get_scanned_market(ticker)
+    if scanned is None:
+        return None
+    bid, ask = scanned.get("yes_bid"), scanned.get("yes_ask")
+    # `two_sided_quote_ok` already rejects anything non-integral, but it is not a
+    # TypeGuard, so the isinstance pair is what lets the arithmetic below be typed
+    # rather than cast. Keep both: the helper owns the RANGE rule (1 <= bid <= ask
+    # <= 99, no one-sided or crossed book) and is the thing to change if that rule
+    # moves; these two lines only narrow the type.
+    if not isinstance(bid, int) or not isinstance(ask, int):
+        return None
+    if not two_sided_quote_ok(bid, ask):
+        return None
+    return bid, ask, observed_at
+
+
+def traded_side_quote(model_prob_cents: int, bid: int, ask: int) -> tuple[Any, int, int]:
+    """``(side, traded_side_price_cents, edge_cents)`` for a two-sided touch.
+
+    The side is chosen against the MID — the mid is the fair reference for WHICH
+    side is worth taking — but the recorded price is the cost of the side actually
+    taken, because `market_price_cents` is the traded-side price and the executed
+    block reuses that column as the fill cost basis (#1606). Mirrors
+    ``directional.py``: a YES entry pays the ask, a NO entry costs ``100 - bid``.
+
+    The edge is likewise on the side taken, so it is comparable across sides:
+
+        YES:  P(YES) - cost(YES)  =  model - ask
+        NO :  P(NO)  - cost(NO)   =  (100 - model) - (100 - bid)  =  bid - model
+
+    Both can be negative — a bracket the model likes less than the market does is
+    a real observation, and clamping it to zero would erase exactly the rows an
+    edge-vs-market metric needs.
+    """
+    # Deferred: `markets.base` pulls the exchange client layer, and this module is
+    # imported on the record path of BOTH identities. Keep it lazy so importing the
+    # geometry helpers never drags a venue SDK in behind them.
+    from sibyl.markets.base import Side
+
+    # 2*model >= bid+ask is `model >= mid` without introducing a fractional mid.
+    if 2 * model_prob_cents >= bid + ask:
+        return Side.YES, ask, model_prob_cents - ask
+    return Side.NO, 100 - bid, bid - model_prob_cents

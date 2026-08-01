@@ -448,10 +448,22 @@ class ShadowForecaster:
         ``crypto_horizon_bucket`` (which transparently consult the
         scanned-market cache for authoritative floor/cap/strike_type) — so
         every shadow row carries the SAME geometry semantics as a production
-        row for the same ticker. ``market_price_cents`` has no per-bracket
-        analogue at this seam (there is no single contract's market data in
-        scope), so every row uses the same documented unknown-price
-        placeholder ``observe()`` falls back to.
+        row for the same ticker.
+
+        ``market_price_cents`` is resolved from that SAME cache, per bracket, by
+        the SAME ``scanned_quote_cents``/``traded_side_quote`` pair the production
+        ladder uses. An earlier revision of this docstring claimed a quote "has no
+        per-bracket analogue at this seam"; that was true only while the
+        production path had no analogue either. Once production started stamping
+        a real quote, leaving this path on NULL silently broke the comparison this
+        forecaster exists for: ``scoreboard._market_rps_for_event`` returns
+        ``None`` if ANY bracket of an event has a NULL price, so the shadow
+        identity's ``rps_skill`` would have been ``None`` for every event forever
+        — edge-vs-market computable for exactly ONE of the two identities being
+        compared, which is the ADR-027 objective silently half-dead. When the
+        cache has no usable quote the row still records ``None``, never a
+        placeholder: an unpriced row is dropped from the market baseline, whereas
+        a fabricated one poisons it.
 
         Own ``_seen`` dedup, shared with ``observe()``: a bracket ticker
         already recorded by either method is skipped. Fail-soft per bracket:
@@ -483,6 +495,8 @@ class ShadowForecaster:
             from sibyl.execution.crypto_bracket_fields import (
                 crypto_horizon_bucket,
                 crypto_scalar_bracket_fields,
+                scanned_quote_cents,
+                traded_side_quote,
             )
 
             recorded_count = 0
@@ -501,25 +515,42 @@ class ShadowForecaster:
                     horizon_bucket = crypto_horizon_bucket(geom)
 
                     model_prob_cents = round(forecast_prob * 100)
-                    edge_cents = model_prob_cents - _UNKNOWN_PRICE_CENTS
-                    side = Side.YES if edge_cents >= 0 else Side.NO
+                    quote = scanned_quote_cents(ticker)
+                    if quote is None:
+                        # Unknown stays unknown. The side is still recorded so the
+                        # row is a complete forecast, but it is chosen against the
+                        # placeholder, which is the only reference available.
+                        market_price_cents = None
+                        quote_observed_at = None
+                        edge_cents = model_prob_cents - _UNKNOWN_PRICE_CENTS
+                        side = Side.YES if edge_cents >= 0 else Side.NO
+                        price_cents = _UNKNOWN_PRICE_CENTS
+                    else:
+                        bid, ask, quote_observed_at = quote
+                        side, price_cents, edge_cents = traded_side_quote(
+                            model_prob_cents, bid, ask
+                        )
+                        market_price_cents = price_cents
+
+                    metadata: dict[str, Any] = {"forecast_prob": forecast_prob}
+                    if market_price_cents is None:
+                        # Declare the absence so the ledger does not fall back to
+                        # the coerced sentinel.
+                        metadata[MARKET_PRICE_UNKNOWN_KEY] = True
+                    else:
+                        metadata["quote_observed_at"] = quote_observed_at
 
                     sig = Signal(
                         contract_id=ticker,
                         side=side,
                         quantity=0,  # record-only: never submitted as an order
-                        price_cents=_UNKNOWN_PRICE_CENTS,
+                        price_cents=price_cents,
                         edge_cents=edge_cents,
                         model_prob=forecast_prob,
                         confidence=0.0,
                         strategy="shadow_forecaster",
                         domain=self.domain,
-                        metadata={
-                            "forecast_prob": forecast_prob,
-                            # This leg is never quoted; declare it so the ledger
-                            # does not fall back to the coerced sentinel.
-                            MARKET_PRICE_UNKNOWN_KEY: True,
-                        },
+                        metadata=metadata,
                         created_at=snap,  # ONE predicted_at across the whole ladder
                     )
                     mint_signal_provenance(
@@ -530,8 +561,9 @@ class ShadowForecaster:
                     )
                     prediction_id = self._ledger.record_prediction(
                         sig,
-                        # No quote for this leg — NULL, never the sentinel.
-                        market_price_cents=None,
+                        # A real traded-side touch when the scan cache has one;
+                        # NULL when it does not — never the sentinel.
+                        market_price_cents=market_price_cents,
                         event_ticker=leg_event_ticker,
                         strike_type=strike_type,
                         floor_strike=floor_strike,

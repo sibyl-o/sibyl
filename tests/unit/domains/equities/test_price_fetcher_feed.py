@@ -22,7 +22,10 @@ Three properties are pinned here:
 
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
+import os
 from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -65,6 +68,52 @@ def _sent_params(fetcher: EquityPriceFetcher) -> dict:
 # ------------------------------------------------------------------ #
 
 
+def _feed_env_absent():
+    """Decorator: run the test with ``PRICE_FEED_ENV_VAR`` genuinely UNSET.
+
+    Deliberately NOT ``@patch.dict("os.environ", {}, clear=True)``. That wipes the
+    ENTIRE environment for the duration of the test, and any module whose FIRST
+    import lands inside that window bakes the cleared values permanently — which is
+    exactly the import-time-vs-call-time hazard
+    ``tests/unit/domains/nhl/test_db.py::test_default_config`` documents in its own
+    comment ("_DEFAULTS are baked at import time from env vars... would diverge if
+    some other test mutated env between import and now"). A test that measures the
+    system must not be able to break it.
+
+    ``patch.dict`` snapshots and restores the WHOLE mapping on exit even with
+    ``clear=False``, so popping the one key inside is safe and says what it means:
+    absent, not empty-string. The distinction matters here — ``resolve_price_feed``
+    treats both as "unset", and pinning that equivalence is a SEPARATE test
+    (``test_empty_env_var_falls_back_to_default``) rather than an assumption baked
+    into every other one.
+    """
+
+    def deco(fn):
+        # Async-aware: a sync wrapper around a coroutine function silently returns
+        # the un-awaited coroutine, and `pytest.mark.asyncio` then never runs the
+        # body — the test PASSES while asserting nothing. (It surfaced here only
+        # because two tests failed loudly first; a green one would have been worse.)
+        if inspect.iscoroutinefunction(fn):
+
+            @patch.dict("os.environ", {}, clear=False)
+            @functools.wraps(fn)
+            async def awrapper(*args, **kwargs):
+                os.environ.pop(PRICE_FEED_ENV_VAR, None)
+                return await fn(*args, **kwargs)
+
+            return awrapper
+
+        @patch.dict("os.environ", {}, clear=False)
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            os.environ.pop(PRICE_FEED_ENV_VAR, None)
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    return deco
+
+
 class TestConsolidatedFeedIsDefault:
     def test_default_price_feed_is_the_consolidated_tape(self) -> None:
         """The module default must be the consolidated tape, not one exchange."""
@@ -73,7 +122,7 @@ class TestConsolidatedFeedIsDefault:
         assert FEED_IEX_SINGLE_EXCHANGE == "iex"
         assert DEFAULT_PRICE_FEED != FEED_IEX_SINGLE_EXCHANGE
 
-    @patch.dict("os.environ", {}, clear=True)
+    @_feed_env_absent()
     def test_fetch_daily_requests_consolidated_feed(self) -> None:
         """The OUTGOING request must carry the consolidated feed."""
         import asyncio
@@ -88,7 +137,7 @@ class TestConsolidatedFeedIsDefault:
         # adjustment is orthogonal but load-bearing — keep it pinned.
         assert params.get("adjustment") == "all"
 
-    @patch.dict("os.environ", {}, clear=True)
+    @_feed_env_absent()
     def test_default_fetcher_reports_consolidated_volume_basis(self) -> None:
         f = _fetcher()
         assert f.feed == FEED_CONSOLIDATED
@@ -103,33 +152,33 @@ class TestConsolidatedFeedIsDefault:
 
 
 class TestFeedChoiceIsExplicit:
-    @patch.dict("os.environ", {}, clear=True)
+    @_feed_env_absent()
     def test_explicit_ctor_arg_selects_feed(self) -> None:
         f = _fetcher(feed=FEED_IEX_SINGLE_EXCHANGE)
         assert f.feed == FEED_IEX_SINGLE_EXCHANGE
         assert f.volume_basis == "single_exchange_iex"
 
-    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: "iex"}, clear=True)
+    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: "iex"}, clear=False)
     def test_env_var_overrides_default(self) -> None:
         """A downgrade is possible WITHOUT a code change — but only on purpose."""
         assert PRICE_FEED_ENV_VAR == "SIBYL_EQUITY_PRICE_FEED"
         f = _fetcher()
         assert f.feed == FEED_IEX_SINGLE_EXCHANGE
 
-    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: "iex"}, clear=True)
+    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: "iex"}, clear=False)
     def test_explicit_arg_beats_env_var(self) -> None:
         f = _fetcher(feed=FEED_CONSOLIDATED)
         assert f.feed == FEED_CONSOLIDATED
 
-    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: "  SIP \n"}, clear=True)
+    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: "  SIP \n"}, clear=False)
     def test_env_var_is_normalized(self) -> None:
         assert resolve_price_feed() == FEED_CONSOLIDATED
 
-    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: ""}, clear=True)
+    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: ""}, clear=False)
     def test_empty_env_var_falls_back_to_default(self) -> None:
         assert resolve_price_feed() == DEFAULT_PRICE_FEED
 
-    @patch.dict("os.environ", {}, clear=True)
+    @_feed_env_absent()
     def test_unknown_feed_is_refused(self) -> None:
         """Fail closed: a typo must not silently degrade to a partial tape."""
         with pytest.raises(ValueError, match="Unknown equity price feed"):
@@ -137,14 +186,14 @@ class TestFeedChoiceIsExplicit:
         with pytest.raises(ValueError, match="Unknown equity price feed"):
             _fetcher(feed="consolidated")
 
-    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: "nasdaq"}, clear=True)
+    @patch.dict("os.environ", {PRICE_FEED_ENV_VAR: "nasdaq"}, clear=False)
     def test_unknown_feed_in_env_is_refused(self) -> None:
         with pytest.raises(ValueError, match=PRICE_FEED_ENV_VAR):
             resolve_price_feed()
 
 
 class TestDowngradeIsLoud:
-    @patch.dict("os.environ", {}, clear=True)
+    @_feed_env_absent()
     def test_single_exchange_feed_warns(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
             _fetcher(feed=FEED_IEX_SINGLE_EXCHANGE)
@@ -155,7 +204,7 @@ class TestDowngradeIsLoud:
         assert "iex" in text.lower()
         assert "consolidated" in text.lower()
 
-    @patch.dict("os.environ", {}, clear=True)
+    @_feed_env_absent()
     def test_consolidated_feed_does_not_warn(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
             _fetcher()
@@ -172,7 +221,7 @@ class TestEntitlementFailureIsLoud:
     """
 
     @pytest.mark.asyncio
-    @patch.dict("os.environ", {}, clear=True)
+    @_feed_env_absent()
     async def test_subscription_error_logs_error_with_entitlement_hint(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -192,7 +241,7 @@ class TestEntitlementFailureIsLoud:
         assert "entitlement" in " ".join(r.getMessage() for r in errors).lower()
 
     @pytest.mark.asyncio
-    @patch.dict("os.environ", {}, clear=True)
+    @_feed_env_absent()
     async def test_ordinary_transport_error_stays_a_warning(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
