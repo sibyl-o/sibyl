@@ -79,9 +79,11 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   (ADR-003, CME contract parser). OCaml sibyl-dx derivatives engine (~249 .ml lib+test
   files, pricing/Greeks/vol arb/market making) kept as Greeks library for equity options
   overlays + an ADR-023 roster of 10 paper options arms (sibyl-strat@), 8 of them
-  deployed. Arms halted since 2026-07-31; before restarting any, read the
-  2026-07-31 entry in docs/SESSION_LOG.md — DELETE THIS CLAUSE once ownership
-  tagging (PR #1605) is merged and deployed. Production models:
+  deployed. Arms stopped+disabled 2026-08-01 (engines dead since ~07-17, kills
+  latched — see the 2026-07-31 SESSION_LOG entry) and STAY DOWN until the full
+  ownership chain (board #6→#7→#47) is complete and tested — merging PR #1605
+  alone is NOT sufficient (decision panel 2026-08-01). DELETE THIS CLAUSE only
+  after that chain ships and a restart is deliberately decided. Production models:
   NFL nfl_lf4_20260711 (88 features, 63.6% holdout acc, AUC 0.678, promoted 2026-07-11,
   supersedes v4/92ft; PG-registered production, artifact lives on gmk only, not in this
   checkout), Crypto v16b (53
