@@ -301,9 +301,10 @@ def test_equities_walk_forward_emits_dsr_inputs(
 
     metrics = _run_equities_walk_forward(str(model_dir), 252)
     assert metrics["n_observations"] == 9.0
-    # Per-gate FLOOR raised 1 -> 2 (2026-08-01): run_once is itself a max-of-2
-    # selection, and n_trials > 1 is what ARMS the PBO branch of the gate.
-    assert metrics["n_trials"] == 2.0
+    # HELD at 1 (panel, PR #1635): the DSR branch is deliberately advisory until
+    # n_observations is informative or sr_zero gains its dispersion term. The PBO
+    # fail-closed gate still bites, so this is not the pre-PR advisory-by-accident.
+    assert metrics["n_trials"] == 1.0
     # The Sharpe reaching the gate is PER-REBALANCE-PERIOD, matching
     # n_observations' units; the backtester's ANNUALIZED number is preserved
     # separately for the operator. See the units test below.
@@ -389,11 +390,27 @@ def test_equities_dsr_sharpe_deflation_is_not_rubber_stamped(
     _fake_equities_backtester(monkeypatch, sharpe_ratio=1.3, n_periods=4)
 
     metrics = _run_equities_walk_forward(str(model_dir), 252)
-    decision = check_overfitting(cand_metrics=metrics, require_dsr_inputs=True)
-    assert decision.dsr is not None
-    assert decision.dsr < 0.5, f"annualized-Sharpe leniency survives (DSR={decision.dsr})"
+    # The leniency was an ANNUALIZED Sharpe paired with a per-period n.
+    # Assert the correction at the METRIC level: the DSR branch itself is
+    # deliberately advisory at n_trials=1, so a verdict assertion would test
+    # the held policy rather than the arithmetic fix.
+    ann = metrics["sharpe_annualized"]
+    factor = metrics["sharpe_annualization_factor"]
+    assert factor > 1.0, "quarterly rebalance must annualize by >1"
+    assert metrics["sharpe"] == pytest.approx(ann / factor), (
+        "sharpe fed to the DSR must be PER-PERIOD, matching n_observations"
+    )
+    assert metrics["sharpe"] < ann, "per-period Sharpe must be the smaller one"
+
+    # And prove the correction WOULD bite once the policy is armed: the same
+    # metrics at n_trials=2 reject, where the annualized value passed.
+    armed = check_overfitting(cand_metrics=dict(metrics, n_trials=2.0), require_dsr_inputs=True)
+    assert armed.dsr is not None
+    assert armed.dsr < 0.5, f"annualized-Sharpe leniency survives (DSR={armed.dsr})"
     # Pin the arithmetic so a future change to either half is visible in the diff.
-    assert decision.dsr == pytest.approx(0.1876, abs=1e-3)
+    # 0.1876 is the measured value with BOTH corrections in force (per-period
+    # Sharpe + n_trials=2); the held policy is what keeps it out of the live gate.
+    assert armed.dsr == pytest.approx(0.1876, abs=1e-3)
 
 
 def test_equities_dsr_names_measurement_starvation_out_loud(
@@ -2617,15 +2634,45 @@ def _write_equities_metadata(model_dir: Path, metrics: dict) -> None:
     (model_dir / "metadata.json").write_text(json.dumps({"domain": "equities", "metrics": metrics}))
 
 
-def test_equities_n_trials_arms_the_pbo_hard_gate() -> None:
-    """``check_overfitting`` only hard-gates PBO at ``n_trials > 1``.
+def test_equities_n_trials_is_held_at_one_pending_informative_observations() -> None:
+    """The DSR branch is DELIBERATELY advisory for equities (panel, PR #1635).
 
-    With the per-gate floor pinned at 1 the whole PBO branch was advisory for
-    equities, so none of the fail-closed vacuity checks could ever bite.
+    ``check_overfitting`` only hard-gates PBO at ``n_trials > 1``, so raising this
+    floor arms the DSR. It is held at 1 because the units fix (per-period Sharpe
+    against per-period n) and this tightening are different KINDS of change:
+    the first corrects a wrong NUMBER, the second tightens a POLICY. Together
+    they take the repo's fixture Sharpe of 1.3 annualized from DSR 0.9513 to
+    0.1876 — freezing equities auto-promotion — and at n_observations ~ 4 nothing
+    could distinguish "correctly rejected" from "rejected because starved".
+
+    This is NOT a regression to the old advisory-by-accident state: the PBO
+    fail-closed gate still bites, so insufficient evidence continues to block.
+    Raise above 1 once n_observations >= 20, or once `deflated_sharpe_ratio`
+    gains the cross-trial dispersion term.
     """
     from sibyl.autopilot.retrain_loop import _EQUITIES_DSR_N_TRIALS
 
-    assert _EQUITIES_DSR_N_TRIALS > 1
+    assert _EQUITIES_DSR_N_TRIALS == 1
+
+
+def test_the_pbo_gate_still_bites_even_with_the_dsr_advisory() -> None:
+    """The safety this change must NOT give back.
+
+    Holding n_trials at 1 makes the DSR advisory, but a vacuous PBO — null, or
+    resting on too few scorable folds — must still block. If this fails, the
+    hold has silently restored the pre-PR state.
+    """
+    from sibyl.autopilot.overfitting_gate import PBO_VERDICT_KEY, pbo_verdict_reason
+
+    # A FAILED trainer verdict blocks regardless of `require`.
+    assert pbo_verdict_reason({PBO_VERDICT_KEY: False}) is not None
+    # An ABSENT verdict blocks when required — the fail-closed case that catches
+    # the artifacts already on disk carrying a vacuous PBO.
+    assert pbo_verdict_reason({}, require=True) is not None
+    # An uninterpretable verdict is not treated as a pass.
+    assert pbo_verdict_reason({PBO_VERDICT_KEY: "maybe"}) is not None
+    # A genuine PASS still promotes — the over-correction guard.
+    assert pbo_verdict_reason({PBO_VERDICT_KEY: True}) is None
 
 
 def test_equities_walk_forward_reads_the_trainer_verdict_from_metadata(

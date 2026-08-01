@@ -520,11 +520,18 @@ class TestCostModel:
         assert KALSHI_COSTS.round_trip_cost_cents(50) == 6
 
     def test_kalshi_variable_fee_at_95c(self):
-        """Low fee at 95¢ (deep ITM): 0.07 × 0.95 × 0.05 × 100 = 0.33¢."""
+        """Low fee at 95¢ (deep ITM): 0.07 × 0.95 × 0.05 × 100 = 0.33¢.
+
+        This test used to assert ``per_side_cost_cents(95) == 1`` — i.e. that the
+        fee ROUNDED AWAY to nothing ("1 + 0.33 ≈ 1¢"). It was pinning the defect:
+        the venue rounds UP, so a real 1¢ is charged, and at 95¢ that is the band
+        ADR-027 measures at 10-20% of premium. The fee must survive into the cost.
+        """
         fee = KALSHI_COSTS._variable_fee_cents(95)
         assert abs(fee - 0.3325) < 0.01
-        # Per-side: 1 + 0.33 ≈ 1¢ (rounds)
-        assert KALSHI_COSTS.per_side_cost_cents(95) == 1
+        # 1¢ slippage + the venue's ceil'd 1¢ fee — the fee is no longer absorbed.
+        assert KALSHI_COSTS.per_side_cost_cents(95) == 2
+        assert KALSHI_COSTS.per_side_cost_cents(95) - KALSHI_COSTS.slippage_cents == 1
 
     def test_kalshi_variable_fee_at_5c(self):
         """Low fee at 5¢ (deep OTM): symmetric to 95¢."""
@@ -547,12 +554,17 @@ class TestCostModel:
         assert KALSHI_COSTS.fee_cents(50, 10) == 18
 
     def test_kalshi_net_edge_variable(self):
-        """Net edge uses variable round-trip cost."""
-        # At 50¢: RT = 6¢, so 10¢ gross → 4¢ net
+        """Net edge uses variable round-trip cost.
+
+        The 95¢ leg previously expected 8¢ net, on ``per_side = round(1 + 0.3325)
+        = 1¢``. That arithmetic discarded the fee entirely at the tails, which is
+        exactly where it bites hardest — so the edge gate was passing trades on a
+        cost the venue does charge.
+        """
+        # At 50¢: slippage 1 + fee 2 = 3/side, RT = 6¢, so 10¢ gross → 4¢ net
         assert KALSHI_COSTS.net_edge_cents(10, 50) == 4
-        # At 95¢: per_side = round(1 + 0.3325) = 1¢, RT = 2*1 = 2¢
-        # 10¢ gross → 8¢ net
-        assert KALSHI_COSTS.net_edge_cents(10, 95) == 8
+        # At 95¢: slippage 1 + fee 1 = 2/side, RT = 4¢, so 10¢ gross → 6¢ net
+        assert KALSHI_COSTS.net_edge_cents(10, 95) == 6
 
     def test_polymarket_preset(self):
         """POLYMARKET_COSTS preset: 1¢ slippage, 0¢ fixed, 0.1% pct."""

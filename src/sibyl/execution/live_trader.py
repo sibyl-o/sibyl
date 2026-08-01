@@ -282,12 +282,23 @@ from sibyl.learning.alpha_event_ledger import (  # noqa: E402
 
 # How stale a scan-cache quote may be before it stops counting as an observation
 # of the market. The production refresher re-scans the full ladder each cycle, so
-# in the healthy case the age here is seconds; this bound exists for the UNhealthy
+# in the healthy case the age here is SECONDS; this bound exists for the UNhealthy
 # case — a stalled or crashed scanner leaves a fully-populated cache behind, and
 # without an age check those frozen quotes would keep being recorded as current
 # market prices forever. That is the dead-producer failure mode: a row-count check
 # sees rows and reports health, because the rows are there — they are just old.
-_SCAN_QUOTE_MAX_AGE_S = 900.0
+#
+# 120s = ~2 live cycles (`live_crypto.toml` poll_interval_seconds = 60) or ~4
+# paper cycles (30s). Deliberately NOT looser: these rows exist to make
+# edge-vs-market MEASURABLE, and crypto moves enough in 15 minutes that a
+# quarter-hour-old quote is a different market — recording it as the price we
+# were measured against would re-poison the very metric this recovery creates.
+# Two cycles is enough slack to survive one slow scan without ever admitting a
+# quote from a scanner that has actually stopped.
+#
+# Erring tight is the safe direction: a refused quote yields the honest
+# unknown-marker (NULL, market-ineligible), never a wrong number.
+_SCAN_QUOTE_MAX_AGE_S = 120.0
 
 
 def _scanned_quote_cents(ticker: str) -> tuple[int, int, datetime] | None:

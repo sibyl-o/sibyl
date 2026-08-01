@@ -208,8 +208,29 @@ class KalshiCostModel(CostModel):
         return self.taker_rate * p * (1.0 - p) * 100.0
 
     def per_side_cost_cents(self, price_cents: int) -> int:
-        """Total cost per side: slippage + variable taker fee."""
-        return round(self.slippage_cents + self._variable_fee_cents(price_cents))
+        """Total cost per side: slippage + the venue's one-contract taker fee.
+
+        Uses the SAME canonical fee as :meth:`fee_cents`. Two fee conventions on
+        one class would be worse than either alone: this method feeds
+        ``round_trip_cost_cents`` -> ``directional.py``'s live EDGE GATE, while
+        ``fee_cents`` books the FILL. A divergence lets a trade clear the gate on
+        one cost and settle against another, on the only live-capital venue.
+
+        The previous form, ``round(slippage + variable_fee)``, absorbed the fee
+        entirely at the tails: at 5c the variable fee is 0.3325c, so
+        ``round(1 + 0.3325) == 1`` — the fee contributed EXACTLY ZERO to the edge
+        threshold at precisely the prices ADR-027 measures it at 10-20% of
+        premium. Adding integers instead of rounding a float sum removes that
+        absorption by construction.
+
+        Per-CONTRACT, not per-order: an edge threshold is a per-contract quantity
+        and the order size does not exist when the gate runs. That is also the
+        conservative direction — a per-contract ceiling over-, never under-,
+        counts against the aggregate the fill actually pays.
+        """
+        from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+
+        return self.slippage_cents + kalshi_fee_cents(price_cents, 1)
 
     def round_trip_cost_cents(self, price_cents: int) -> int:
         """Round-trip cost: sum of per-side costs (entry + exit).

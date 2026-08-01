@@ -72,3 +72,29 @@ def test_params_passes_a_list_not_a_tuple():
     p = quarantine._params()
     assert isinstance(p["strategies"], list)
     assert p["sentinel"] == quarantine.SENTINEL_VALUE
+
+
+class TestCutoverBound:
+    """The script must never reach a row recorded AFTER quote recovery shipped.
+
+    Before that change both synthesizers were structurally incapable of holding a
+    real quote — no quote client at all — which is what makes a strategy-keyed
+    predicate exact rather than merely distributional. After it,
+    `crypto_full_ladder` records the REAL two-sided Kalshi touch, so a genuine 50c
+    quote from that strategy is now possible and an unbounded re-run would destroy
+    exactly the data the recovery exists to create.
+    """
+
+    def test_a_cutover_constant_exists_and_is_a_date(self):
+        from datetime import date
+
+        assert date.fromisoformat(quarantine.QUOTE_RECOVERY_CUTOVER)
+
+    @pytest.mark.parametrize("sql_name", ["_SELECT_AFFECTED", "_COUNT_BY_DAY", "_UPDATE_DAY"])
+    def test_every_targeting_query_is_time_bounded(self, sql_name):
+        """An unbounded UPDATE is the destructive case; all three must be bounded."""
+        sql = getattr(quarantine, sql_name)
+        assert "created_at < %(cutover)s::date" in sql, sql_name
+
+    def test_the_cutover_is_passed_as_a_param(self):
+        assert quarantine._params()["cutover"] == quarantine.QUOTE_RECOVERY_CUTOVER

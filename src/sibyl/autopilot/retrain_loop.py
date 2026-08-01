@@ -252,7 +252,31 @@ _DEFAULT_AUDIT_PATH = "data/audit_trail.jsonl"
 # This stays ONLY the floor: Task #35 threads the research tournament's
 # monotonic ``cumulative_trials`` over the top at the gate call site
 # (``_tighten_n_trials_with_cumulative``), a pure tightening, never a loosening.
-_EQUITIES_DSR_N_TRIALS = 2
+#
+# HELD AT 1 (2026-08-01, expert panel on PR #1635). The units fix below — pairing
+# a PER-PERIOD Sharpe with a per-period observation count — and this tightening
+# are BOTH correct, but they are different KINDS of change, and landing them
+# atomically as a hard gate conflates them:
+#
+#   * the units fix corrects a WRONG NUMBER (an annualized Sharpe paired with a
+#     per-period n inflated it by sqrt(365.25/63) = 2.4078);
+#   * this constant tightens a POLICY (how much selection breadth to deflate for).
+#
+# Together they move the repo's own fixture Sharpe of 1.3 annualized from
+# DSR 0.9513 (PASS) to 0.1876 (REJECT) — i.e. they freeze equities
+# auto-promotion — and at n_observations ~ 4 nothing could distinguish "correctly
+# rejected" from "rejected because the gate is starved". Shipping the arithmetic
+# correction while HOLDING the policy buys one full retrain cycle of honest
+# telemetry (`sharpe_per_period`, `pbo_n_splits`, the starvation WARNING) before
+# anything is armed on it.
+#
+# At 1 the DSR branch is advisory — but the PBO fail-closed gate DOES still bite,
+# so insufficient evidence continues to block. Raise this to >= 2 once EITHER
+# `n_observations` is informative (>= 20 — a finer rebalance or a longer window)
+# OR `deflated_sharpe_ratio` gains Bailey-LdP's cross-trial DISPERSION term,
+# without which `sr_zero` does not scale with observation frequency and the
+# obvious starvation fix (score daily returns) perversely makes the gate HARDER.
+_EQUITIES_DSR_N_TRIALS = 1
 
 # ADR-021 P0c follow-up (crypto under the DSR gate). The crypto generic
 # walk-forward (WalkForwardLiveBacktester) likewise evaluates a single

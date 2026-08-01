@@ -77,11 +77,23 @@ SENTINEL_STRATEGIES = ("crypto_full_ladder", "shadow_forecaster")
 #: `live_trader._CRYPTO_LADDER_UNKNOWN_PRICE_CENTS`.
 SENTINEL_VALUE = 50
 
+#: HARD TIME BOUND — this script must never touch a row recorded after the
+#: full-ladder quote recovery shipped. Before that change both synthesizers were
+#: structurally incapable of holding a real quote (no quote client at all), which
+#: is what makes a strategy-keyed predicate exact rather than merely
+#: distributional. AFTER it, `crypto_full_ladder` records the REAL two-sided
+#: Kalshi touch — so a genuine 50c quote from that strategy is now possible, and
+#: re-running this script unbounded would destroy exactly the data the recovery
+#: exists to create. A one-time historical cleanup must not silently become a
+#: destructive tool for new rows.
+QUOTE_RECOVERY_CUTOVER = "2026-08-02"
+
 _SELECT_AFFECTED = """
 SELECT prediction_id, market_price_cents, created_at
 FROM alpha_event_ledger
 WHERE strategy = ANY(%(strategies)s)
   AND market_price_cents = %(sentinel)s
+  AND created_at < %(cutover)s::date
 ORDER BY created_at
 """
 
@@ -90,6 +102,7 @@ SELECT created_at::date AS day, count(*) AS n
 FROM alpha_event_ledger
 WHERE strategy = ANY(%(strategies)s)
   AND market_price_cents = %(sentinel)s
+  AND created_at < %(cutover)s::date
 GROUP BY 1 ORDER BY 1
 """
 
@@ -98,6 +111,7 @@ UPDATE alpha_event_ledger
 SET market_price_cents = NULL
 WHERE strategy = ANY(%(strategies)s)
   AND market_price_cents = %(sentinel)s
+  AND created_at < %(cutover)s::date
   AND created_at::date = %(day)s
 """
 
@@ -107,12 +121,17 @@ SELECT strategy, domain, count(*) AS n
 FROM alpha_event_ledger
 WHERE strategy <> ALL(%(strategies)s)
   AND market_price_cents = %(sentinel)s
+  AND created_at < %(cutover)s::date
 GROUP BY 1, 2 ORDER BY 3 DESC
 """
 
 
 def _params() -> dict:
-    return {"strategies": list(SENTINEL_STRATEGIES), "sentinel": SENTINEL_VALUE}
+    return {
+        "strategies": list(SENTINEL_STRATEGIES),
+        "sentinel": SENTINEL_VALUE,
+        "cutover": QUOTE_RECOVERY_CUTOVER,
+    }
 
 
 def main() -> int:
