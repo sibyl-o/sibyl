@@ -184,3 +184,59 @@ class TestCostBasisIsNotCanonicalized:
             "realized return used the canonical P(YES) as its cost basis — the "
             "NO fill's basis is the raw 100 - bid it actually paid"
         )
+
+
+class TestPlaceholderScreenIsDomainScoped:
+    """The 50c sentinel must be screened for crypto and KEPT for binary.
+
+    This is the tension the shared converter could not resolve: 50c is a
+    paper-daemon artifact in crypto and a legitimate quote in the binary
+    domains. Screening centrally drops real binary edges; not screening at all
+    lets crypto compute edge against a price the daemon invented. So the screen
+    is domain-scoped in the caller, and both directions are pinned here.
+
+    Note the crypto half is a NEW screen, not a restored one — main computed the
+    edge with no placeholder check at all.
+    """
+
+    @staticmethod
+    def _row(**over):
+        row = {
+            "predicted_prob": 0.9,
+            "outcome": True,
+            "side_known": True,
+            "side": "yes",
+            "market_price_cents": 50,
+        }
+        row.update(over)
+        return row
+
+    def _edge(self, domain: str, **over):
+        res = compute_scoreboard(
+            [self._row(**over)],
+            model_id="m",
+            model_version=1,
+            domain=domain,
+            config=ScoreboardConfig(),
+        )
+        return res.signal.edge_vs_market
+
+    def test_crypto_placeholder_is_excluded_from_edge(self):
+        assert self._edge("crypto") is None, (
+            "a crypto 50c placeholder contributed an edge — that is an edge "
+            "measured against a quote the paper daemon invented"
+        )
+
+    def test_binary_fifty_cents_is_a_real_quote_and_kept(self):
+        # 0.9 * 100 - 50 = 40. Screening this would delete real binary signal.
+        assert self._edge("nfl") == pytest.approx(40.0), (
+            "a legitimate 50c binary quote was screened out as if it were the "
+            "crypto paper-daemon sentinel"
+        )
+
+    def test_crypto_non_placeholder_still_contributes(self):
+        assert self._edge("crypto", market_price_cents=30) == pytest.approx(60.0)
+
+    def test_crypto_placeholder_on_a_no_row_is_also_excluded(self):
+        """100 - 50 == 50, so the sentinel is polarity-invariant."""
+        assert self._edge("crypto", side="no") is None

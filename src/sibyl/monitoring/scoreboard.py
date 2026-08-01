@@ -345,7 +345,26 @@ def compute_scoreboard(
         # Edge compares a P(YES) forecast against the MARKET's P(YES), so the
         # traded-side price has to be canonicalized first — otherwise every
         # NO-side row contributes an edge measured against 1 - p.
-        mkt = canonical_market_p_yes_cents(r)
+        #
+        # The 50c paper-daemon placeholder is screened HERE, on the raw value,
+        # for the same reason `_market_rps_for_event` does it in its own caller:
+        # the sentinel is crypto-specific, and this loop also serves BINARY
+        # domains where 50c is a legitimate quote. So the screen is conditioned
+        # on the domain rather than living in the shared converter.
+        #
+        # Note this is a NEW screen, not a restored one: main computed
+        # `100.0 * prob_f - float(mkt)` with no placeholder check at all, so
+        # every crypto placeholder row has always contributed an edge measured
+        # against a quote the daemon invented. Fixed while the polarity of this
+        # same expression was already being corrected.
+        raw_mkt = r.get("market_price_cents")
+        placeholder = False
+        if domain in config.scalar_bracket_domains and raw_mkt is not None:
+            try:
+                placeholder = float(raw_mkt) == _PLACEHOLDER_MARKET_CENTS
+            except (TypeError, ValueError):
+                placeholder = False  # unusable values are the converter's job
+        mkt = None if placeholder else canonical_market_p_yes_cents(r)
         if mkt is not None:
             edges.append(100.0 * prob_f - mkt)
 
