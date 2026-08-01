@@ -48,9 +48,9 @@ _TOP_N = 5
 _SIG_CAP = 120
 
 # --- Release-clock watchdog knobs (ADR-026 v1.1 exit) -----------------------
-# Data sources are repo-relative (the digest service runs with
-# WorkingDirectory=/home/sibyl/sibyl; scripts/incident_digest.py passes the
-# repo root explicitly so a stray cwd can't silently read the wrong tree).
+# Data sources are repo-relative (the digest service's WorkingDirectory is the
+# repo root on the deploy box; scripts/incident_digest.py passes the repo root
+# explicitly so a stray cwd can't silently read the wrong tree).
 _KALSHI_SETTLE_CACHE = Path("data/settled_crypto_results.jsonl")
 _KALSHI_UNIT = "sibyl-paper-crypto.service"
 _M2_RETURNS_DIR = Path("data/research/options_sleeve_returns")
