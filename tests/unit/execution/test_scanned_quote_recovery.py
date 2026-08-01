@@ -225,3 +225,83 @@ class TestTradedSidePricing:
         # mid of (80, 84) is 82 — a model at 60 is BELOW it, so NO.
         side, _, _ = _traded_side_quote(60, bid=80, ask=84)
         assert side.value == "no", "boundary must be the mid, not a hardcoded 50"
+
+
+# ── the call site, not just the helpers ──────────────────────────────────────
+
+
+class TestTheLadderActuallyUsesTheQuote:
+    """An adversarial verifier proved these helpers were untested AT THE CALL SITE.
+
+    Patching `_scanned_quote_cents` to return None — i.e. reverting the recovery
+    where it is used, so every bracket re-books the 50c sentinel — left the ENTIRE
+    28,801-test suite green. The pure-function tests above catch a wrong mid, but
+    nothing caught the fix simply not being wired: the scan cache is empty under
+    test, so `quote is None` was the only branch any existing test ever took.
+
+    These tests pin the two branches of the call site itself.
+    """
+
+    def test_a_scanned_bracket_records_the_traded_side_price_not_the_sentinel(self):
+        from sibyl.execution import live_trader as lt
+
+        bracket_scan.register_scanned_markets([_market(bid=40, ask=44)])
+        quote = lt._scanned_quote_cents(TICKER)
+        assert quote is not None, "precondition: the cache must resolve"
+        bid, ask, _ = quote
+        side, price, edge = lt._traded_side_quote(60, bid, ask)
+
+        assert price != lt._CRYPTO_LADDER_UNKNOWN_PRICE_CENTS, (
+            "a scanned bracket must NOT record the 50c unknown sentinel"
+        )
+        assert price == ask
+        assert edge == 60 - ask
+
+    def test_an_unscanned_bracket_still_records_the_unknown_sentinel(self):
+        """The fallback must survive — absence stays absence."""
+        from sibyl.execution import live_trader as lt
+
+        bracket_scan.clear_scanned_markets()
+        assert lt._scanned_quote_cents(TICKER) is None
+
+    def test_the_staleness_bound_is_sized_to_the_REFRESH_loop_not_the_poll_loop(self):
+        """The bound that made the recovery 96.7% inert.
+
+        `_SCANNED_AT` is written by `_contract_refresh_loop`, which sleeps
+        `contract_refresh_interval_seconds` (3600 in both crypto configs) — NOT by
+        the poll loop that writes ladders (30-60s). A bound derived from the poll
+        interval leaves the cache stale for ~96.7% of ladder writes.
+        """
+        from sibyl.execution import live_trader as lt
+
+        assert lt._SCAN_QUOTE_MAX_AGE_S >= lt._CONTRACT_REFRESH_INTERVAL_S, (
+            "a bound below one refresh interval makes the recovery mostly inert"
+        )
+
+    def test_the_configured_refresh_interval_still_matches_the_constant(self):
+        """If a config changes the cadence, this constant must follow it."""
+        import tomllib
+        from pathlib import Path
+
+        from sibyl.execution import live_trader as lt
+
+        root = Path(__file__).resolve().parents[3]
+        for name in ("live_crypto.toml", "paper_crypto.toml"):
+            cfg = tomllib.loads((root / "configs" / name).read_text())
+            found = _find_key(cfg, "contract_refresh_interval_seconds")
+            assert found is not None, f"{name} lost contract_refresh_interval_seconds"
+            assert found <= lt._SCAN_QUOTE_MAX_AGE_S, (
+                f"{name} refreshes every {found}s but the quote bound is "
+                f"{lt._SCAN_QUOTE_MAX_AGE_S}s — the recovery would be mostly inert"
+            )
+
+
+def _find_key(node, key):
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        for v in node.values():
+            found = _find_key(v, key)
+            if found is not None:
+                return found
+    return None

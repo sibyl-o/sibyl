@@ -281,24 +281,32 @@ from sibyl.learning.alpha_event_ledger import (  # noqa: E402
 )
 
 # How stale a scan-cache quote may be before it stops counting as an observation
-# of the market. The production refresher re-scans the full ladder each cycle, so
-# in the healthy case the age here is SECONDS; this bound exists for the UNhealthy
-# case — a stalled or crashed scanner leaves a fully-populated cache behind, and
-# without an age check those frozen quotes would keep being recorded as current
-# market prices forever. That is the dead-producer failure mode: a row-count check
-# sees rows and reports health, because the rows are there — they are just old.
+# of the market. This bound exists for ONE job: catching a DEAD SCANNER. A stalled
+# or crashed refresher leaves a fully-populated cache behind, and without an age
+# check those frozen quotes would be recorded as current market prices forever —
+# rows present, so a row-count check reports health.
 #
-# 120s = ~2 live cycles (`live_crypto.toml` poll_interval_seconds = 60) or ~4
-# paper cycles (30s). Deliberately NOT looser: these rows exist to make
-# edge-vs-market MEASURABLE, and crypto moves enough in 15 minutes that a
-# quarter-hour-old quote is a different market — recording it as the price we
-# were measured against would re-poison the very metric this recovery creates.
-# Two cycles is enough slack to survive one slow scan without ever admitting a
-# quote from a scanner that has actually stopped.
+# It is deliberately NOT a freshness policy for the METRIC. Every recovered quote
+# is stamped with `quote_observed_at`, so a scorer can apply whatever freshness
+# rule it wants after the fact; refusing to RECORD is strictly worse, because the
+# alternative is not a fresher quote, it is no observation at all.
 #
-# Erring tight is the safe direction: a refused quote yields the honest
-# unknown-marker (NULL, market-ineligible), never a wrong number.
-_SCAN_QUOTE_MAX_AGE_S = 120.0
+# SIZED TO THE WRITER'S CADENCE, which is NOT the poll cycle. `_SCANNED_AT` is
+# written only by `bracket_scan.register_scanned_markets`, reached from
+# `LiveTrader._contract_refresh_loop` -> `_contract_refresher` ->
+# `scan_and_register_sync`. That loop sleeps `contract_refresh_interval_seconds`,
+# which is 3600 in BOTH `live_crypto.toml:63` and `paper_crypto.toml:123` — while
+# `_record_crypto_full_ladders` runs every POLL cycle (60s live / 30s paper).
+#
+# An earlier revision of this constant said "the refresher re-scans each cycle"
+# and set 120s from the POLL interval. That was wrong, and measurably so: at 120s
+# the cache is fresh for 120 of every 3600 seconds, so ~96.7% of ladder writes
+# would have re-booked the unknown-marker and the recovery would have been inert
+# for all but 3% of rows. Two refresh intervals is the honest bound — it still
+# catches a refresher that has missed two consecutive scans, which is the failure
+# this guards.
+_CONTRACT_REFRESH_INTERVAL_S = 3600.0
+_SCAN_QUOTE_MAX_AGE_S = 2 * _CONTRACT_REFRESH_INTERVAL_S
 
 
 def _scanned_quote_cents(ticker: str) -> tuple[int, int, datetime] | None:
