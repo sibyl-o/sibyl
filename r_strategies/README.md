@@ -1,7 +1,7 @@
 # R Strategy Suite
 
 R-authored continuous-PnL strategies that enter the autonomous **flywheel** as
-tournament challengers. Each `*.R` is a self-contained, point-in-time
+tournament challengers. Each `*.R` is intended to be a self-contained, point-in-time
 walk-forward backtest that emits a daily fractional-return series; the Python
 harness scores that series into the `rstrat` `StrategyTournament` (PSR/DSR),
 recomputes the leaderboard, and — best-effort — considers the winners for
@@ -17,13 +17,18 @@ letting the flywheel rank R edges alongside everything else.
 The wire contract these scripts obey lives in [`CONTRACT.md`](CONTRACT.md) — read
 it before adding or editing a strategy.
 
+**Current review status:** implementation and promotion evidence are blocked by
+the [`2026-07-29 full-suite follow-up audit`](../docs/audits/2026-07-29-r-strategy-suite-followup.md).
+The roster and plumbing are current; prior claims that every sleeve is PIT-verified
+or that historical PSR/DSR values prove edge are not current validation.
+
 ## Components
 
 ### Infrastructure (shared scaffold, not scored)
 
 | File | Purpose |
 |------|---------|
-| `_common.R` | Shared helpers (2026-07-21 consolidation): arg parsing (loud `--as-of`/`--out`), PIT price/return/OHLCV loading (`rstrat_load_prices`/`rstrat_load_returns`/`rstrat_load_ohlcv` — the SINGLE `date <= as_of` + halt-gap boundary), wide-panel builders (`rstrat_panel`/`rstrat_align`), market index (coverage-floored), PIT universe cap (`rstrat_cap_by_history`/`rstrat_selection_date`), book weights (`rstrat_neutralize_weights`), AR(1)/OU (`rstrat_fit_ar1`), MP edge (`rstrat_mp_edge`), GK + range-vol variance (`rstrat_gk_var`/`rstrat_parkinson_var`/`rstrat_rs_var`/`rstrat_yz_var`), scaled-EW book (`rstrat_scaled_ew_book`), worker count (`rstrat_cores`), JSONL writing. **Source this; keep each strategy to its signal logic — never hand-roll these.** |
+| `_common.R` | Shared helpers (2026-07-21 consolidation): arg parsing, `date <= as_of` price/return/OHLCV loading, wide-panel builders, market index, history-capped selection within the current survivor universe, book weights, AR(1)/OU, MP edge, range-vol variance, scaled-EW book, worker count, JSONL writing. **Source this; keep each strategy to its signal logic — never hand-roll these.** The follow-up audit documents remaining calendar, same-day-membership, validation, and failure-semantics defects in the shared paths. |
 | `CONTRACT.md` | The invocation/output/exit-code contract every strategy must satisfy, plus the per-wave shipping-history tables (same 3 columns as below, grouped by *when* a sleeve shipped rather than *what* it does) |
 | `roster.toml` | Sidecar manifest — per-sleeve `kind`/`theme`/`timeout_s`/`cost_bps`/`assumed_daily_turnover`/`book`/`pit_confidence`/`weights`/`edge`/`pkg`, loaded fail-closed by `sibyl.research.rstrat_roster`. **`edge`/`pkg` are the source of truth for the roster tables below** — edit here, then `just rstrat-roster-fix`, never hand-edit the generated block |
 | `../scripts/retire_r_strategy.py` | Retire CLI — move a dud script to `retired/`, deactivate its challenger, enqueue a theme-autopsy AUDIT ticket (90d dedup) |
@@ -151,8 +156,8 @@ r_strategies/<strategy>.R  ──Rscript──▶  data/research/r_strategy_retu
         ▼
 sibyl.research.r_strategy_runner.score_r_strategy   ← the LOUD-FAIL adapter
         │  • invokes the script (900s timeout, RENV_CONFIG_AUTOLOADER_ENABLED=FALSE)
-        │  • non-zero exit / missing package / timeout / <2 returns → ok=False → round SKIPPED
-        │  • never scores a failed/empty run as a zero round
+        │  • non-zero exit / missing package / timeout / <2 rows → round SKIPPED
+        │  • current gap: exit-0 stale/all-zero output can still be accepted and scored
         ▼
 scripts/run_r_strategies.py::run                    ← the weekly orchestrator
         │  • discover_strategies() — every *.R except _-prefixed helpers
@@ -169,60 +174,35 @@ data/research/tournament_state_rstrat.json          ← accumulating PSR/DSR lea
 Driven weekly by **`deploy/systemd-user/sibyl-r-strategies.{service,timer}`**
 (Sunday 03:00 UTC, after the week's price-cache ingest).
 
-## Status (2026-07-21)
+## Status (2026-07-29)
 
-- **Wave-1 expansion (2026-07-18): +20 price-only sleeves → 26 total.** Built
-  BFS-style (research→code from `research/` digests + a full expert-panel consult);
-  all 20 PIT-verified (adversarial per-file review) + smoke-tested (12 run clean on
-  the local synthetic panel; the 8 package-heavy ones run on gmk against the real
-  455-ticker cache). Packages provisioned on gmk + pinned in
-  `scripts/install_r_worker_deps.sh`. `depmixS4` (archived off CRAN) → `HiddenMarkov`.
-- **Original suite shipped & stable.** #1036 (harness + contract + reference) →
-  #1037 (the four specialists + tournament runner) → #1045 (read parquet via
-  `nanoparquet`, not `arrow`) → #1098 (auto-promote winners to shadow).
-- **Review remediation + consolidation (2026-07-21, #1419/#1420/#1423/#1424).** An
-  8-angle local review found a systemic selection-level PIT leak (universe caps
-  ranked through `--as-of` = survivorship selection) — fixed via
-  `rstrat_cap_by_history`/`rstrat_selection_date`. Two live-caught bugs: the
-  tournament's `max_active` roster cap crashed on the 26-strategy run (now sized
-  to the discovered suite); a "CI flake" was a real `TradeExecutor` bug (the
-  exit-requote cooldown's `monotonic()` 0.0-sentinel suppressed the first
-  requote after every reboot — fixed fleet-wide). Consolidation: nine shared
-  `_common.R` helpers replaced ~30 divergent per-file copies, a halt-gap guard
-  (>5 calendar-day gaps dropped, not booked as 1-day returns), and dcc/TE
-  refit-window parallelization (`mclapply`, 33s→8s / 92s→15s on gmk).
-- **Live on gmk, 26-strategy roster.** `sibyl-r-strategies.timer` `enabled` +
-  `active`, `TimeoutStartSec=25200` (sized for 26 sequential strategies).
-  **Post-consolidation round (2026-07-22) scored PSRs bit-identical to
-  pre-consolidation for every deterministic strategy** — the regression proof:
-  `kalman_trend 0.9554` · `ibs_mean_reversion 0.9932` ·
-  `dcc_garch_corr_timing 0.9773` · `hmm_regime_timing 0.9510` ·
-  `quantile_reg_tail 0.9431` ·
-  `reference_xsec_reversal 0.9378` · `rmt_denoised_minvar 0.9368` ·
-  `copula_tail_hrp 0.9072` · `frac_diff_longmemory 0.7893` ·
-  `network_centrality_xsec 0.7116` · `evt_tail_managed 0.7108` ·
-  `hurst_regime_switch 0.6448` · `cointegration_basket 0.5507` ·
-  `transfer_entropy_leadlag 0.5463` · `var_leadlag 0.4922` ·
-  `garch_vol_target 0.4853` · `tvecm_asym_pairs 0.4261` ·
-  `har_qlike_vol_managed 0.4241` · `changepoint_trend_reset 0.3860` ·
-  `threshold_ar_router 0.1832` · `wavelet_multiscale_trend 0.1176` ·
-  `pca_residual_reversal 0.0933` (bsts/stochvol/ou moved within MCMC sampling
-  noise / the intended AR(1)-convention unification).
-- **`copula_pairs` has 0 rounds so far** — timed out (900s cap) on both
-  post-deploy runs purely from CPU contention with the deploy's own
-  51-daemon post-merge restart (170–186s on a quiet box); the next Sunday
-  03:00 UTC idle run scores it. No code change needed.
-- **No promotions yet.** The tournament is accumulating rounds with the DSR
-  multiple-testing correction now honestly sized to the 26-strategy roster
-  (`n_trials` raised accordingly) — no strategy has cleared the strict
-  shadow-soak gate yet (and a promotion would only flip a research label
-  regardless — see the honesty-layer framing at the top of this README).
+- **Current audit: blocked.** A second full-suite review found one critical
+  Wave-2 look-ahead plus unresolved suite-wide PIT, session-calendar,
+  failure-masking, stale-output, book-validation, and tournament-statistics
+  defects. See the [follow-up audit](../docs/audits/2026-07-29-r-strategy-suite-followup.md)
+  for file/line evidence and the remediation order.
+- **Current census:** 35 scoring sleeves + 2 frozen nulls = 37 discoverable;
+  3 additional sleeves are retired and excluded by root-only discovery.
+- **Historical shipping record:** the original six and Wave-1's 20 additions did
+  ship, and later commits consolidated helpers, added roster/cost/weight plumbing,
+  retired three low performers, and added 12 Wave-2 sleeves. Those facts are not
+  a current correctness approval. In particular, the current-file universe is
+  still survivor-shaped and the five-calendar-day gap heuristic is not a
+  canonical exchange-session calendar.
+- **Historical gmk PSR snapshots are non-authoritative.** The 2026-07-22
+  26-sleeve run remains useful as deploy/regression history, but the follow-up
+  audit shows that those returns and later nested weekly PSRs cannot be used as
+  clean evidence of edge without regeneration.
+- **Promotion should remain held.** A registry promotion still routes no capital,
+  but current contract-v2 validation and statistical evidence are insufficient
+  even for a trustworthy research-label decision.
 
 ### Wave-2 Phase 0 (2026-07-23)
 
-Fixed the instrument before feeding it more sleeves — the shadow-promotion
-gate had never actually been passable, so wave-1's leaderboard was
-accumulating rounds no strategy could ever clear. Two design-phase
+Added promotion and measurement instrumentation before feeding it more sleeves.
+The follow-up audit found that several safeguards remain incomplete, so this
+section is a shipping-history record rather than current validation. Two
+design-phase
 expert-panel consults (a 5-leg meta-layer consult + a 4-leg plan-critique
 review) shaped the plan; every one of the 13 execution tasks got its own
 adversarial code review before merge (`.superpowers/sdd/progress.md`; two
@@ -260,7 +240,9 @@ immediate follow-up commit).
   run this cycle (pre-filtered in `_maybe_auto_promote` before the round even
   reaches the DSR/streak gate). `reference_xsec_reversal` is the retrofitted
   exemplar; the `Σw·r == return` reconciliation invariant is test-pinned to
-  1e-9.
+  1e-9 on covered synthetic fixtures. Runtime promotion currently checks only
+  that a successful run left at least one parseable weights row; dates,
+  finiteness, book constraints, leverage, and reconciliation are audit blockers.
 - **Honesty note — one-time PSR shift.** `rstrat_write_returns` now
   serializes at `digits=10`; jsonlite's default (4 decimal places) was
   truncating sub-1% daily returns to ~2 significant figures. Every sleeve's
@@ -268,11 +250,11 @@ immediate follow-up commit).
   shifts every PSR once, slightly, at that run — not a regression, a
   precision fix. (It also made the reconciliation invariant above possible;
   4dp truncation made 1e-9 exactness structurally unreachable.)
-- **Ever-tried `n_trials` floor.** `strategy_trials` (PG-backed, append-only)
-  seeds one row per discovered sleeve and floors the DSR multiple-testing
-  correction at the domain's all-time ever-tried count — culling a dud frees
-  a roster slot and compute, never shrinks the multiple-testing penalty
-  everyone else pays.
+- **Trial-count plumbing is incomplete on the rstrat path.** The append-only
+  `strategy_trials` ledger and a global DSR helper exist, but the weekly runner
+  calls `score_r_strategy` without `n_trials`, so each daily-return PSR currently
+  uses the default `n_trials=1`. The leaderboard then applies a second DSR to
+  overlapping full-history weekly PSRs. This is RSTRAT-031, not a settled gate.
 - **Streak pauses, doesn't reset, on an unscored week.** A round a sleeve
   didn't produce this cycle (timeout, missing package, deploy-storm
   contention) pauses its consecutive-lead streak instead of zeroing it; a
@@ -281,18 +263,20 @@ immediate follow-up commit).
   `snapshots/asof=<date>/` copy (returns + weights) containing only sleeves
   that succeeded *this* run — a failed/timed-out sleeve's stale prior-week
   file is never copied in as if fresh (the mixed-vintage leak a panel review
-  caught). This is the code-PIT substrate the future meta-layer entrant reads.
+  caught). An exit-0/no-write process can still make a stale artifact look
+  successful and snapshot-eligible; see RSTRAT-029.
 - **Frozen null sleeves.** `null_equal_weight` (always long the equal-weight
   universe index) and `null_shuffled` (the same index, 5-day-block-shuffled,
-  fixed seed 20260723) anchor the tournament's false-positive floor —
+  fixed seed 20260723) were intended to anchor the tournament's false-positive floor —
   `kind="null"` in `roster.toml` makes both permanently promotion-ineligible
   and non-cullable (the retire CLI's own `kind` guard refuses outright on any
   row whose `kind != "strategy"`, before it moves a file, deactivates a
-  challenger, or enqueues a ticket), but they still count toward `n_trials`
-  (intentionally conservative). Both use the production `min_names=20`
-  coverage floor so they see the same index every real sleeve sees, and both
-  are costless by roster convention (a passive/frozen book has ~zero real
-  turnover, so a costless null is the *harder*, more conservative bar).
+  challenger, or enqueues a ticket), and they remain in the active leaderboard
+  count. Both use the production `min_names=20` coverage floor. The follow-up
+  audit found that the shuffled null has exactly the same PSR as its source under
+  the permutation-invariant scorer, while the equal-weight null is daily
+  rebalanced but declared zero-turnover/zero-cost; neither currently supplies
+  the claimed timing false-positive floor.
 - **Parallel runner.** `scripts/run_r_strategies.py --workers 4` (now the
   service default) runs a three-stage pipeline — sequential register, parallel
   score (`ThreadPoolExecutor`, each subprocess call carrying a per-worker
@@ -309,8 +293,9 @@ immediate follow-up commit).
   are non-cullable by design, in code, not just by convention. For a real
   `kind="strategy"` sleeve it moves the script to `r_strategies/retired/`,
   deactivates its challenger, and enqueues a theme-autopsy `AUDIT` ticket
-  (90-day dedup); it never touches the `strategy_trials` ledger (culling
-  frees compute, not the DSR penalty already paid). Pre-registered evidence
+  (90-day dedup); it never touches the `strategy_trials` ledger. The current
+  rstrat scoring path does not consume that ledger correctly, and retirement
+  changes the active-roster leaderboard correction; see RSTRAT-031. Pre-registered evidence
   bar: 8 consecutive *scored* rounds with PSR < 0.30 — the CLI doesn't verify
   the bar itself, the operator does.
 
@@ -321,6 +306,10 @@ sleeves + 2 frozen nulls → 35 scoring + 2 nulls), closing most of wave-1's
 panel-surfaced exotic-methods backlog. Per
 `docs/superpowers/plans/2026-07-24-rstrat-wave2-phase1-breadth.md`, on the
 Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
+The descriptions below record the intended design. The follow-up audit found
+implementation disagreements in EDM, DTW, the shared scaled-EW membership path,
+and all five investable OHLCV/cross-sectional sleeves; consult the audit before
+treating any `t-1` or PIT statement here as verified.
 
 - **T1 — package-risk gate.** Verified all 7 candidate CRAN packages against
   the pinned Posit snapshot *before* any sleeve code was written against them.
@@ -380,7 +369,7 @@ Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
   vine order is symmetric); a per-name-symmetric version would need N
   separate vine fits per refit — compute-prohibitive. The dependence family
   stays covered by wave-1's `copula_pairs`/`copula_tail_hrp`.
-- **Review process.** Every task got its own adversarial code review before
+- **Historical review process.** Every task got its own adversarial code review before
   merge (`.superpowers/sdd/progress.md`); two escalated to opus-adjudicated
   approval (T8 MSGARCH API dispute, T13 rEDM API dispute — both resolved by
   inspecting the *installed* package's exports rather than trusting either
@@ -388,11 +377,14 @@ Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
   finding: a fabricated-position bug where thin-neighbor-pool names were
   zero-fed instead of excluded, caught by an adversarial fixture and fixed
   pre-merge with a regression test. Full detail + the T2/T8/T13 empirical
-  resolutions: `docs/runbooks/rstrat_wave2_p1_packages.md`.
-- **Verification.** All 12 sleeves pass the shared reconciliation harness
-  (`tests/unit/research/test_weights_returns_consistency.py`, 30 tests, both
+  resolutions: `docs/runbooks/rstrat_wave2_p1_packages.md`. The 2026-07-29
+  follow-up is the current correctness review and supersedes approval language.
+- **Arithmetic verification.** All 12 sleeves pass the shared reconciliation harness
+  (`tests/unit/research/test_weights_returns_consistency.py`, 31 tests, both
   `uv run pytest` and `.venv/bin/python -m pytest` modes) — every sleeve
-  reruns byte-identical on its synthetic fixture. Discovery count: 37
+  reruns byte-identical on its synthetic fixture. This does not test PIT timing,
+  execution feasibility, failed-fit semantics, or runtime promotion validation.
+  Discovery count: 37
   non-underscore `.R` files (`tests/unit/scripts/test_run_r_strategies.py`,
   22 tests).
 
@@ -423,8 +415,10 @@ Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
   `rstrat_market_index` directly. The index's per-date coverage floor can
   drop names the sleeve's own panel still carries, so the two constituent
   sets can silently diverge and break `Σw·r == return` (a panel finding, not
-  a hypothetical). `rstrat_scaled_ew_book` fixes the constituent set PIT from
-  the sleeve's OWN panel, equal-splits `w[t]` over it, and computes
+  a hypothetical). `rstrat_scaled_ew_book` keeps weights/returns on the sleeve's
+  own panel and equal-splits `w[t]` over it, but currently selects constituents
+  using same-day return availability. It therefore reconciles arithmetically
+  while violating the declared `t-1` membership clock (RSTRAT-028). It computes
   `return[t+1]` from that SAME panel (a name missing its t+1 bar realizes 0)
   — reconciliation holds by construction and the index stays a SIGNAL input
   only (momentum/vol estimation), never the return source. Any future timing
@@ -443,33 +437,21 @@ Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
   `solver = "hybrid"` call with no `solver.control` rseed pin — same hole,
   pre-existing, out of wave-2 P1 scope. Any future hybrid-solver sleeve MUST
   pin this; fixing `garch_vol_target.R` is a follow-up.
-- **`vwap_pressure`'s absent-day convention is a deliberate outlier — watch
-  the first real-cache run.** Every other carried-book sleeve in this wave
+- **`vwap_pressure`'s absent-day convention is a known audit issue.** Every
+  other carried-book sleeve in this wave
   treats "book computed to empty this refit" as a valid flat day (0 weights,
   0 return, per the reference-sleeve convention). `vwap_pressure` instead
   emits **no weights row and no return row at all** when fewer than
   `MIN_SURVIVORS = 20` names clear its LOUD ≥80%-of-63-bar
   finite-and-positive vwap coverage floor on a refit — an explicitly
-  *different*, more conservative convention, adopted because real vwap
-  coverage in the cache is unverified (Polygon rows may carry `0.0`) and this
-  sleeve must degrade honestly rather than fabricate a flat day it can't
-  actually vouch for. Confirm on gmk's first real-cache run whether this
-  ever actually fires (the synthetic fixture can't tell us); if it fires
-  often, that's a cache-coverage finding in its own right, not a bug in the
-  sleeve.
-- **DTW's `≤ t−6` neighbor-window exclusion is the pattern for any future
-  forward-return-neighbor method (T11 review).** `dtw_pattern.R`'s k-NN
-  historical-window search must exclude any candidate window ending later
-  than `t − MIN_GAP_BARS` (5), i.e. `e_max <- i - MIN_GAP_BARS`: a window
-  ending later than that has an unrealized next-5-bar forward return at
-  decision time, which is look-ahead baked into the training pool, not just
-  the query point. The wave's first draft got this wrong (a plan-level
-  amendment caught it before code, and the T11 review then caught a second
-  bug — thin-neighbor-pool names silently zero-fed instead of excluded,
-  fabricating a position). Any sleeve whose signal is "find historical
-  analogs and use their subsequent realized outcome" needs the equivalent
-  gap — the exclusion isn't specific to DTW, it's structural to
-  forward-return-labeled nearest-neighbor methods.
+  *different* convention. Skipping the row omits flattening/re-entry turnover
+  from the cost model and changes the scored sample. Fail the run on invalid
+  coverage or emit an explicit flat decision; see RSTRAT-033.
+- **DTW's current neighbor exclusion is insufficient.** `e_max <- i - 5`
+  prevents a future label but still lets the newest candidate's features and
+  label overlap the current query. With the present 20-bar query and 5-bar
+  label, full separation requires `e <= i - 25`. The query also includes the
+  same-day row under the declared `t-1` clock. See RSTRAT-028/RSTRAT-036.
 - **`MIN_RETURN_VOL_ANN = 0.01`** (`strategy_tournament.py::StrategyTournament`)
   — the promotion-eligibility degeneracy floor, in ANNUALIZED daily-return-vol
   units (`AUTO_PROMOTE_MIN_PRED_STD = MIN_RETURN_VOL_ANN / sqrt(252)` is what
@@ -481,9 +463,9 @@ Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
   regime/vol/forecast-long_only) run `cost_bps = 2.0`,
   `assumed_daily_turnover = 0.05`; neutral cross-sectional/pairs/mean-reversion
   themes run `cost_bps = 5.0`, `assumed_daily_turnover = 0.25`; the two frozen
-  nulls are `cost_bps = 0.0` (a costless null is the conservative/harder false-
-  positive floor, not a free pass). `net_t = gross_t − turnover_t × cost_bps /
-  1e4`.
+  nulls are `cost_bps = 0.0`, although the equal-weight implementation currently
+  rebalances and therefore needs a corrected turnover convention. `net_t =
+  gross_t − turnover_t × cost_bps / 1e4`.
 - **Snapshot path:** `data/research/r_strategy_returns/snapshots/asof=<run-date>/`
   — append-only, one immutable directory per weekly run, only this-run-
   successful sleeves (returns + `weights/` where emitted).
@@ -494,23 +476,22 @@ Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
   overrides per sleeve (`copula_pairs = 1800`). Unit `TimeoutStartSec=21600`
   (6h) sizes the whole run for ~40 sleeves / 4 workers at the heavy tier fully
   hung, not for 40 sequential.
-- **`rstrat_write_returns` serializes at `digits=10`**, not jsonlite's default
+- **`rstrat_write_returns` currently serializes at `digits=10`**, not jsonlite's default
   4 decimal places — the old default truncated sub-1% daily returns to ~2
   significant figures, silently degrading the on-disk return series and
   making the contract-v2 `Σw·r == return` reconciliation invariant
   structurally unreachable at any tolerance tighter than the truncation
-  error. This shifted every historical sleeve's PSR once, slightly, at the
-  deploy that shipped it — a precision fix, not a regression; don't mistake a
-  post-deploy leaderboard delta of that shape for a real behavior change.
+  error. This improved the old four-digit output but still truncates versus
+  `digits=NA`; exact round-trip validation remains open under RSTRAT-004.
 - **`roster.toml`** is the sidecar manifest (see `sibyl.research.rstrat_roster`)
   — fail-closed on an unknown `kind`/`book`/`pit_confidence` value or an
   unknown field (typo protection), fail-open (pre-registered defaults) on a
   missing file or an unlisted sleeve. `kind="strategy"` is the only
   promotion-eligible value; `kind="null"`/`"meta"` measure but never promote.
 - **Frozen nulls never promote, never get culled.** `null_equal_weight` /
-  `null_shuffled` are permanently `kind="null"` in `roster.toml`; they DO
-  count toward `n_trials` (intentional — a harder promotion bar for everyone
-  else), but the retire CLI's own `kind` guard (a real code check —
+  `null_shuffled` are permanently `kind="null"` in `roster.toml`; they remain
+  active leaderboard entries, but the per-run rstrat PSR currently still uses
+  `n_trials=1`. The retire CLI's own `kind` guard (a real code check —
   `retire()` resolves the roster row first and returns immediately, before
   touching the file/tournament/queue, on any `kind != "strategy"` row) and
   the promotion pre-filter both key off `kind`, so neither path ever touches
@@ -519,23 +500,25 @@ Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
   PSR < 0.30.** That threshold check is a separate concern from the `kind`
   guard above — `scripts/retire_r_strategy.py` doesn't verify the bar itself,
   it's an operator judgment call the CLI executes on once a `kind="strategy"`
-  row clears the guard. It never writes to `strategy_trials` (the ever-tried
-  count is permanent regardless of culling).
+  row clears the guard. It never writes to `strategy_trials`; that append-only
+  record currently is not the trial count used by the weekly rstrat PSR.
 - **Loud failure is the contract.** A missing package or a data error MUST exit
   non-zero — never write a degenerate series and exit 0 (that masquerades as a
   no-edge strategy the PSR scorer can't distinguish). `run_r_strategy` special-cases
   `"there is no package called"` into an explicit "missing R package" error.
+  Many current scripts violate this requirement through broad fit/API catches.
 - **`MIN_SCOREABLE_RETURNS = 2`** (`r_strategy_runner.py`) — a run with fewer
   returns is treated as *no signal* (round skipped), distinct from *failure*. An
-  empty output file is a valid no-signal result, not an error.
-- **PIT discipline.** Every weight on day *t* uses only data through *t-1* (or *t*
-  for that day's realized return). `_common.R::rstrat_load_prices` enforces
-  `date <= as_of`; don't defeat it.
-- **Halt-gap guard (2026-07-21).** The shared return loaders drop any "daily"
-  return spanning > `GAP_MAX_CAL_DAYS = 5` calendar days between available rows —
-  a halt/gap reopen move booked as a 1-day return is the classic short-horizon
-  reversal-Sharpe inflator (review finding). All scoring strategies inherit this
-  via `rstrat_load_returns`/`rstrat_panel`/`rstrat_market_index`.
+  empty output file is valid only for a genuine no-signal/warm-up result, not a
+  data, schema, package, or fit failure.
+- **PIT discipline is the requirement, not the current verdict.** Every weight
+  dated *t* must use only data through *t-1* under the documented convention.
+  `date <= as_of` prevents post-cutoff reads but does not by itself prove
+  historical membership, session adjacency, or decision-time correctness.
+- **The halt-gap guard is an incomplete heuristic.** Shared return loaders drop
+  gaps longer than five calendar days, but this is not an exchange calendar and
+  accepts missing weekdays. Quantile/IBS bypass the shared path, and OHLCV range
+  signals have no equivalent gap check. See RSTRAT-003/RSTRAT-037.
 - **Scaffold is consolidated — don't fork it back.** The wide [date × ticker]
   matrix, OHLCV loading, dollar-neutral weights, AR(1)/MP-edge/GK math each had
   2–13 divergent per-file copies before 2026-07-21 (each copy could drift
@@ -566,8 +549,10 @@ Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
   the 16 wave-1 additions incl. `wavelets`, plus 6 wave-2 P1 additions —
   `Rssa`/`MSGARCH`/`EMD`/`fastICA`/`dtwclust`/`rEDM`; `GAS` was verified
   ARCHIVED off CRAN 2025-12-19 and deliberately never pinned, see the wave-2
-  P1 Status subsection above). A host missing one skips that strategy's
-  round loudly; it never silently degrades.
+  P1 Status subsection above). A top-level missing package skips that strategy's
+  round loudly. Internal fit/API/data failures are still broadly caught by many
+  sleeves and can degrade to scoreable zero or stale output; see
+  RSTRAT-005/RSTRAT-032.
   Verify with [`scripts/verify_r_worker_libs.py`](../scripts/verify_r_worker_libs.py).
 - **`nanoparquet`, not `arrow`.** `arrow`'s libarrow C++ source build is a fragile
   20–30 min provision on a fresh host; `nanoparquet` (pure C) reads the
@@ -586,6 +571,7 @@ Phase-0 scaffold (contract v2 from day one — every new sleeve emits weights).
 ## See Also
 
 - [`CONTRACT.md`](CONTRACT.md) — the strategy wire contract (invocation, output, rules)
+- [`docs/audits/2026-07-29-r-strategy-suite-followup.md`](../docs/audits/2026-07-29-r-strategy-suite-followup.md) — current full-suite audit and merge blockers
 - `src/sibyl/research/r_strategy_runner.py` — the loud-fail subprocess adapter
 - `scripts/run_r_strategies.py` — the weekly orchestrator (discover → score → promote)
 - `src/sibyl/research/strategy_tournament.py` — PSR/DSR `StrategyTournament`

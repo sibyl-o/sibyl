@@ -31,6 +31,13 @@ ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config /etc/sibyl/paper-crypto.toml --domain crypto --yes
 Restart=always
 RestartSec=30
+# Containment, added 2026-07-31 after this unit reached 12.9 GB RSS on gmk and
+# OOMed an unrelated DL retrain job that needed 24 GB. The cause (the validator
+# decisions ledger being parsed whole into memory) is fixed in this same change,
+# but an UNCAPPED long-running daemon means the NEXT leak is a host-level event
+# instead of a restart. Baseline steady state is ~1.4 GB, so 4G is ~2.8x
+# headroom; combined with Restart=always above, a recurrence self-heals.
+MemoryMax=4G
 
 [Install]
 WantedBy=default.target

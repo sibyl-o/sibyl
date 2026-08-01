@@ -20,7 +20,14 @@ _T0 = datetime(2026, 6, 1, tzinfo=UTC)
 _T1 = datetime(2026, 6, 1, 1, tzinfo=UTC)
 
 
-def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0, market_cents=None):
+def _bracket(
+    eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0, market_cents=None, side="yes"
+):
+    # `side` defaults to "yes" because these fixtures write `market_cents` as
+    # canonical P(YES). Real ledger rows ALWAYS carry a side — verified on gmk:
+    # 1,049,102 'no', 10,165 'yes', 0 NULL — and `canonical_market_p_yes_cents`
+    # fails closed without one, because a missing side means the polarity is
+    # UNKNOWN, not canonical.
     return {
         "scalar_bracket_event_id": eid,
         "contract_id": cid,
@@ -30,6 +37,7 @@ def _bracket(eid, cid, prob, outcome, floor, cap, *, predicted_at=_T0, market_ce
         "cap_strike": cap,
         "predicted_at": predicted_at,
         "market_price_cents": market_cents,
+        "side": side,
     }
 
 

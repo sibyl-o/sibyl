@@ -305,6 +305,13 @@ from sibyl.cli.audit_cli import audit_app  # noqa: E402
 
 app.add_typer(audit_app, name="audit")
 
+# Doctor sub-app — read-only interrogation of the LIVE system, backed by
+# sibyl/doctor/. Distinct from `audit`, which checks the repo and config for
+# drift: doctor asks the running fleet and the live data what is true right now.
+from sibyl.cli.doctor_cli import doctor_app  # noqa: E402
+
+app.add_typer(doctor_app, name="doctor")
+
 
 @app.command("funding-harvest")
 def funding_harvest_run_once(
