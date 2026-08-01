@@ -42,6 +42,13 @@ let () =
      assert (json |> member "fill_price_cents" |> to_int = 185);
      assert (json |> member "filled_quantity" |> to_int = 2);
      assert (Poly.equal (json |> member "error") `Null);
+     (* Build provenance (2026-07-31): `Null with SIBYL_BUILD_SHA unset, i.e.
+        the line records honest ignorance rather than a guessed sha. This
+        writer feeds sibyl-strat@, which produces the Aug-19 Family-A fills and
+        is Restart=always — it can re-import new code unattended, so the stamp
+        is the only way to attribute a measurement window to a build after the
+        fact. Byte-compatible with the Python writer's identical key. *)
+     assert (Poly.equal (json |> member "build_sha") `Null);
      (match json |> member "legs" |> to_list with
       | [ leg ] ->
         assert (String.equal (leg |> member "symbol" |> to_string) "SPY260821P00450000");

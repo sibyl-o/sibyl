@@ -130,7 +130,7 @@ let test_flatten_closes_long () =
     Paper.inject_orderbook conn (make_ob ());
     let state = PaperTrader.create_state conn in
     let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
-    let%bind () = PaperTrader.flatten_positions state ~kill_switch in
+    let%bind () = PaperTrader.flatten_positions state ~owner:"test" ~kill_switch in
     let%bind pos_result = Paper.get_positions conn in
     let positions = Result.ok_exn pos_result in
     (* The long position should have been closed (qty was 5, sell 5 -> 0) *)
@@ -152,7 +152,7 @@ let test_flatten_closes_short () =
     Paper.inject_orderbook conn (make_ob ());
     let state = PaperTrader.create_state conn in
     let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
-    let%bind () = PaperTrader.flatten_positions state ~kill_switch in
+    let%bind () = PaperTrader.flatten_positions state ~owner:"test" ~kill_switch in
     let%bind pos_result = Paper.get_positions conn in
     let positions = Result.ok_exn pos_result in
     let btc_pos = List.find positions ~f:(fun p ->
@@ -173,7 +173,7 @@ let test_flatten_skips_zero () =
     let initial_orders = List.length conn.orders in
     let state = PaperTrader.create_state conn in
     let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
-    let%bind () = PaperTrader.flatten_positions state ~kill_switch in
+    let%bind () = PaperTrader.flatten_positions state ~owner:"test" ~kill_switch in
     (* No new orders should have been placed *)
     Alcotest.(check int) "no orders placed" initial_orders (List.length conn.orders);
     return ())
@@ -198,7 +198,7 @@ let test_flatten_multiple () =
       ; timestamp = Time_ns.now () };
     let state = PaperTrader.create_state conn in
     let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
-    let%bind () = PaperTrader.flatten_positions state ~kill_switch in
+    let%bind () = PaperTrader.flatten_positions state ~owner:"test" ~kill_switch in
     let%bind pos_result = Paper.get_positions conn in
     let positions = Result.ok_exn pos_result in
     (* Both should be at 0 *)
@@ -221,7 +221,7 @@ let test_flatten_error_continues () =
     Paper.inject_orderbook conn (make_ob ());
     let state = PaperTrader.create_state conn in
     let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
-    let%bind () = PaperTrader.flatten_positions state ~kill_switch in
+    let%bind () = PaperTrader.flatten_positions state ~owner:"test" ~kill_switch in
     (* Verify it completed without exception *)
     Alcotest.(check bool) "flatten completed" true true;
     return ())
@@ -232,7 +232,7 @@ let test_flatten_empty_positions () =
     let conn = Result.ok_exn result in
     let state = PaperTrader.create_state conn in
     let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
-    let%bind () = PaperTrader.flatten_positions state ~kill_switch in
+    let%bind () = PaperTrader.flatten_positions state ~owner:"test" ~kill_switch in
     (* No errors, no orders *)
     Alcotest.(check int) "no orders" 0 (List.length conn.orders);
     return ())

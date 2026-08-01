@@ -1,0 +1,291 @@
+"""Fault-injection for the POST-MERGE convergence path.
+
+`restart_stale_daemons.sh` is the other way daemons reach new code, and until
+now it was covered only by static assertions against its source text — so every
+behavioural claim about it was unverified. The PR review found three real
+defects in it for exactly that reason (findings #5 and #6):
+
+  * it discarded the shared lister's COULD-NOT-ASK status, so a discovery
+    failure reported "nothing to restart";
+  * it never installed changed unit definitions, so `daemon-reload` re-read the
+    old installed copies;
+  * it never rewrote build.env, so daemons it restarted onto new code reported
+    the PREVIOUS sha for their whole lifetime.
+
+These drive the real script against a scratch repo with stubbed `systemctl`,
+`sudo` and `git`, the same shape as the deploy-postcondition suite.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+RESTART = REPO / "scripts" / "restart_stale_daemons.sh"
+
+# Reports one running user unit, and lets a test make `list-units` FAIL so the
+# could-not-ask path is exercised against the real lister contract.
+_SYSTEMCTL_STUB = r"""
+STUB_LOG="${STUB_LOG:-/dev/null}"
+# PER-SCOPE failure injection. A single LIST_RC that broke both scopes let a
+# test pass on the system-scope check while the user-scope capture was broken —
+# which is exactly the PARTIAL failure (one scope fine, one erroring) that the
+# status capture exists to catch. Caught by mutating the fix.
+LIST_RC_USER="${LIST_RC_USER:-0}"
+LIST_RC_SYS="${LIST_RC_SYS:-0}"
+want_units=0; user_scope=0; prop=""; unit=""
+for a in "$@"; do
+  case "$a" in
+    --user) user_scope=1 ;;
+    list-units) want_units=1 ;;
+    show-environment) exit 0 ;;
+    daemon-reload) echo "RELOADED" >> "$STUB_LOG"; exit 0 ;;
+    restart) shift; echo "RESTARTED $*" >> "$STUB_LOG"; exit 0 ;;
+    --version) exit 0 ;;
+    Type|MainPID|ExecStart|KillSignal) prop="$a" ;;
+    *.service) unit="$a" ;;
+  esac
+done
+if [ "$want_units" = "1" ]; then
+  if [ "$user_scope" = "1" ]; then
+    [ "$LIST_RC_USER" != "0" ] && exit "$LIST_RC_USER"
+    echo "sibyl-paper-mlb.service loaded active running x"
+  else
+    [ "$LIST_RC_SYS" != "0" ] && exit "$LIST_RC_SYS"
+  fi
+  exit 0
+fi
+case "$prop" in
+  Type) echo simple ;;
+  MainPID) echo 4242 ;;
+  ExecStart) echo "{ path=/x/py ; argv[]=/x/py -m sibyl ; ignore_errors=no }" ;;
+  KillSignal) echo SIGTERM ;;
+esac
+exit 0
+"""
+
+
+def _stub(bin_dir: Path, name: str, body: str) -> None:
+    p = bin_dir / name
+    p.write_text("#!/usr/bin/env bash\n" + body + "\n")
+    p.chmod(0o755)
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    """A scratch tree shaped like the repo, with the REAL scripts in it."""
+    (tmp_path / "scripts" / "lib").mkdir(parents=True)
+    (tmp_path / "data" / "deploy").mkdir(parents=True)
+    (tmp_path / ".venv").mkdir()
+    for rel in (
+        "scripts/lib/systemd_targets.sh",
+        "scripts/lib/build_stamp.sh",
+        "scripts/sync_user_units.sh",
+        "scripts/restart_stale_daemons.sh",
+    ):
+        shutil.copy(REPO / rel, tmp_path / rel)
+    # The deps gate compares uv.lock's hash against the venv's recorded key;
+    # make them agree so tests reach the code under test instead of deferring.
+    (tmp_path / "uv.lock").write_text("lock-v1\n")
+    digest = subprocess.run(
+        ["shasum", "-a", "256", str(tmp_path / "uv.lock")],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()[0]
+    (tmp_path / ".venv" / ".sibyl-uv-lock-sha256").write_text(digest + "\n")
+    return tmp_path
+
+
+@pytest.fixture
+def stub_bin(tmp_path: Path) -> Path:
+    d = tmp_path / "stubbin"
+    d.mkdir()
+    _stub(d, "systemctl", _SYSTEMCTL_STUB)
+    _stub(d, "sudo", "exit 1")  # no passwordless sudo, like a detached hook
+    # `git rev-parse --show-toplevel` must resolve to the scratch root, and
+    # `rev-parse HEAD` supplies the sha the stamp is written from.
+    _stub(
+        d,
+        "git",
+        'case "$*" in\n'
+        '  *"--show-toplevel"*) echo "$SIBYL_TEST_ROOT" ;;\n'
+        '  *"rev-parse HEAD"*) echo "NEWSHA000000" ;;\n'
+        "  *) exit 0 ;;\n"
+        "esac",
+    )
+    return d
+
+
+def _run(root: Path, stub_bin: Path, *args: str, extra_env: dict | None = None):
+    env = dict(os.environ)
+    env["PATH"] = f"{stub_bin}:{env['PATH']}"
+    env["SIBYL_TEST_ROOT"] = str(root)
+    # Sandbox the unit-install destination. Unset, sync_user_units.sh resolves
+    # it to the DEVELOPER'S OWN ~/.config/systemd/user and a unit test would
+    # overwrite real units.
+    env["XDG_CONFIG_HOME"] = str(root / "xdg")
+    env["SIBYL_RESTART_STAGGER_S"] = "0"
+    env.update(extra_env or {})
+    return subprocess.run(
+        ["bash", str(RESTART), *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=root,
+        timeout=120,
+    )
+
+
+class TestDiscoveryFailureIsNotNothingToDo:
+    """Review finding #6.
+
+    The lister returns 2 for COULD NOT ASK. `mapfile -t x < <(lister)` discarded
+    that, leaving an empty array that fell straight into the "no running
+    persistent sibyl daemons found" branch and exited 0 — a discovery failure
+    reported as success, on the one path whose entire job is noticing stale
+    daemons.
+    """
+
+    # Each scope INDEPENDENTLY, because the realistic failure is partial — one
+    # scope answers fine while the other errors — and a test that breaks both
+    # can pass on whichever check happens to still work.
+    @pytest.mark.parametrize(
+        "failing_scope, env",
+        [("user", {"LIST_RC_USER": "7"}), ("system", {"LIST_RC_SYS": "7"})],
+    )
+    def test_a_failed_lister_does_not_report_nothing_to_restart(
+        self, root, stub_bin, failing_scope, env
+    ):
+        r = _run(root, stub_bin, "--all", extra_env=env)
+        assert "no running persistent sibyl daemons found" not in r.stdout, (
+            f"{failing_scope}-scope discovery failure reported as 'nothing to do'"
+        )
+        assert "DISCOVERY FAILED" in r.stdout
+        assert r.returncode != 0
+
+    @pytest.mark.parametrize("env", [{"LIST_RC_USER": "7"}, {"LIST_RC_SYS": "7"}])
+    def test_the_failure_leaves_a_durable_marker(self, root, stub_bin, env):
+        """This runs DETACHED from a git hook, so stdout goes nowhere a human
+        reads. An early exit with no artifact makes the box's staleness
+        unexplainable an hour later."""
+        _run(root, stub_bin, "--all", extra_env=env)
+        marker = root / "data" / "deploy" / "pending-restart.json"
+        assert marker.exists()
+        assert "discovery_failed" in marker.read_text()
+
+    @pytest.mark.parametrize("env", [{"LIST_RC_USER": "7"}, {"LIST_RC_SYS": "7"}])
+    def test_nothing_is_restarted_when_discovery_failed(self, root, stub_bin, env):
+        log = root / "stub.log"
+        _run(root, stub_bin, "--all", extra_env={**env, "STUB_LOG": str(log)})
+        recorded = log.read_text() if log.exists() else ""
+        assert "RESTARTED" not in recorded
+
+
+class TestPostMergeMaintainsTheProvenanceContract:
+    """Review finding #5.
+
+    systemd pins EnvironmentFile= at exec. Restarting daemons onto NEW code
+    while build.env still held the PREVIOUS sha meant every process started here
+    reported the wrong build for its entire lifetime — into the ledger the
+    2026-08-19 look reads. A confidently wrong provenance record is worse than
+    an absent one.
+    """
+
+    def test_build_env_is_rewritten_before_restarting(self, root, stub_bin):
+        stamp = root / "data" / "deploy" / "build.env"
+        stamp.write_text("SIBYL_BUILD_SHA=OLDSHA111111\n")
+
+        r = _run(root, stub_bin, "--all")
+        assert "NEWSHA000000" in stamp.read_text(), (
+            "daemons were restarted onto new code while the stamp still carried the previous sha"
+        )
+        assert r.returncode == 0
+
+    def test_the_stamp_is_written_before_the_restart_not_after(self, root, stub_bin):
+        """Ordering is the whole point — systemd reads the file at exec, so a
+        stamp written afterwards is a stamp the running processes never saw."""
+        text = "\n".join(
+            ln for ln in RESTART.read_text().splitlines() if not ln.lstrip().startswith("#")
+        )
+        stamp_at = text.find("sibyl_write_build_provenance")
+        restart_at = text.find("systemctl --user restart")
+        assert stamp_at != -1 and restart_at != -1
+        assert stamp_at < restart_at
+
+    def test_unit_definitions_are_installed_before_restarting(self, root, stub_bin):
+        unit_src = root / "deploy" / "systemd-user"
+        unit_src.mkdir(parents=True)
+        (unit_src / "sibyl-fixture.service").write_text("[Service]\nExecStart=/bin/true\n")
+
+        _run(root, stub_bin, "--all")
+        installed = root / "xdg" / "systemd" / "user" / "sibyl-fixture.service"
+        assert installed.exists(), "restarted without installing the changed unit definition"
+
+    def test_a_failed_unit_install_blocks_the_restart(self, root, stub_bin):
+        unit_src = root / "deploy" / "systemd-user"
+        unit_src.mkdir(parents=True)
+        (unit_src / "sibyl-fixture.service").write_text("[Service]\nExecStart=/bin/true\n")
+        dst = root / "xdg" / "systemd" / "user"
+        dst.mkdir(parents=True)
+        dst.chmod(0o500)  # traversable, not writable
+        log = root / "stub.log"
+        try:
+            r = _run(root, stub_bin, "--all", extra_env={"STUB_LOG": str(log)})
+            assert "unit installation FAILED" in r.stdout
+            recorded = log.read_text() if log.exists() else ""
+            assert "RESTARTED" not in recorded
+            assert r.returncode != 0
+        finally:
+            dst.chmod(0o700)
+
+
+class TestRelevanceGateSeesUnitFilesAndOcaml:
+    """Review finding #5, the predicate half.
+
+    A pull that changed ONLY a unit file was classified "docs/tests only" and
+    restarted nothing; a pull that changed OCaml restarted daemons against a
+    binary nothing had rebuilt.
+    """
+
+    def _git_with_diff(self, stub_bin: Path, root: Path, changed: str) -> None:
+        _stub(
+            stub_bin,
+            "git",
+            'case "$*" in\n'
+            '  *"--show-toplevel"*) echo "$SIBYL_TEST_ROOT" ;;\n'
+            '  *"rev-parse HEAD"*) echo "NEWSHA000000" ;;\n'
+            '  *"rev-parse --verify"*) echo "OLDSHA" ;;\n'
+            f'  *"diff --name-only"*) printf "%s\\n" "{changed}" ;;\n'
+            "  *) exit 0 ;;\n"
+            "esac",
+        )
+
+    def test_a_unit_file_change_is_daemon_relevant(self, root, stub_bin):
+        self._git_with_diff(stub_bin, root, "deploy/systemd-user/sibyl-paper-crypto.service")
+        r = _run(root, stub_bin, "--since", "OLDSHA")
+        assert "no daemon-relevant code changed" not in r.stdout, (
+            "a changed unit definition is the daemon's code as much as src/ is"
+        )
+
+    def test_an_ocaml_change_defers_instead_of_restarting_a_stale_binary(self, root, stub_bin):
+        self._git_with_diff(stub_bin, root, "ocaml/lib/trading/trader.ml")
+        log = root / "stub.log"
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_LOG": str(log)})
+        assert "ocaml/ changed" in r.stdout
+        recorded = log.read_text() if log.exists() else ""
+        assert "RESTARTED" not in recorded
+        marker = root / "data" / "deploy" / "pending-restart.json"
+        assert marker.exists() and "ocaml_changed" in marker.read_text()
+
+    def test_a_docs_only_change_still_restarts_nothing(self, root, stub_bin):
+        """The gate must stay a gate — widening it to unit files must not
+        widen it to everything."""
+        self._git_with_diff(stub_bin, root, "docs/SESSION_LOG.md")
+        r = _run(root, stub_bin, "--since", "OLDSHA")
+        assert "no daemon-relevant code changed" in r.stdout

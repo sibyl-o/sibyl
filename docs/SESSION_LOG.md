@@ -2512,6 +2512,16 @@ Trade log: 163 entries ever, last 2026-07-17. All eight checkpoints hold the
 the full account position list), which confirms the ownership prediction from
 the #1545 arc and confounds every historical trade.
 
+**Operational consequence, standing until ownership tagging (PR #1605) is merged
+and deployed: do not mass-restart the arms.** Eight engines brought up together
+would each adopt the same two positions and manage them independently — the
+2026-07-29 cross-sleeve liquidation, eight times over. Bring arms back one at a
+time, or not at all until `client_order_id` tagging makes ownership derivable from
+the broker's own order history rather than from state we maintain. Tracked as
+board items #47 (revive the sleeve) and #42 (ownership), the latter blocking the
+former. `.serena/project.yml` carries a one-line pointer here; delete that pointer
+when #1605 lands.
+
 **A correction worth recording.** The failure was initially attributed to
 "detectors firing into the void." That was wrong. The chain works end to end —
 `sibyl monitor dx-paper-health` → webhook → `IncidentIngress` → incidents row →
@@ -2541,3 +2551,263 @@ never "the thing works."
 New artifacts: `docs/adr/027-satellite-mandate-alpha-over-preservation.md`;
 `src/sibyl/cache.py` (rewritten sweep semantics); `tests/unit/test_cache.py`
 (+8 regression tests).
+
+## Session 2026-07-31/08-01 — Pre-registration amendments 02/03 merged; the deploy postcondition survives six panel rounds and a human review (PRs #1597, #1601; #1593 open)
+
+Two pre-registration amendments landed, the Aug-19 §4 kill path turned out to be
+dead code, and the closed-loop deploy PR went through six expert-panel rounds
+followed by a human review that found more than all six combined.
+
+**Amendment 02 (#1597) — the LIVE `strategy_trials` count governs Gate 2.** The
+frozen protocol contained both "global `strategy_trials` = 12" and "DSR at any
+look uses the count as of that look date," and the generator defaulted to the
+live value, so on defaults the look would have used 52 against a protocol naming
+12 — silently, because nothing compared the two. Resolved to 52 (the harder bar:
+`sr_zero` 2.370 at n=40 vs 2.531 at n=52), with a standing rule for the next
+ambiguity that is deliberately worded around checkable properties rather than
+mental states: the trigger is "the text admits two defensible readings," not
+"the operator noticed," and the tiebreak is "less favourable to GO, assessed ex
+ante from the mathematics," not "against the operator's preference." Both
+original phrasings were unfalsifiable. §4a postpones a look whose registry is
+unreadable rather than proceeding on a pin, and §4b binds Gate 2 to an artifact
+whose `status` is `verified_pinned` — a field without a consumer rule being
+decoration.
+
+**Amendment 03 + the kill-path repair (#1601).** `_load_kill_states` returned
+`{}` on every run, so no sleeve could ever be marked killed. Four independent
+writer/reader mismatches, any one fatal; (4) was decisive — the writer emitted
+the bare manifest name while the reader expected the `ocaml_` stem, and since
+every active options arm is `runner="ocaml"` the two key sets did not intersect
+at all, so repairing 1–3 alone would have looked fixed and still matched zero
+sleeves. A fail-soft `except` made the empty result indistinguishable from a
+legitimate no-kills state. Recorded even though the direction is unfavourable:
+with `killed` universally False, VALIDATED was MORE reachable than intended (a
+sleeve that gave back 193.4% of its capital base was eligible) and FALSIFIED
+LESS so. The repair also covers the python arm, because fixing only the ocaml
+arms would have shipped an intra-family asymmetry worse than the uniform defect
+it replaced.
+
+**#1593 — the deploy postcondition.** Origin: a deploy printed "Deploy complete"
+while every daemon kept running the previous day's code. Six panel rounds each
+found the same disease one level up — command status → single-shot verdict →
+per-scope lister status → set membership → verdict totality — and each round's
+fix introduced the next round's instance. Round 5 added an evidence floor after
+two legs independently observed that `current=0 stale=0 silent=0 unstamped=51`
+satisfied every check and was byte-identical to the live measurement taken while
+nothing was wired. Round 6 blocked on the `finished` bucket introduced by round
+5: `Result=success` does not prove a worker finished, because a cleanly-stopped
+unit, a `Restart=always` daemon mid-restart, and a daemon that exited 0 and is
+never coming back all report it. `Type` cannot discriminate (the lister already
+filters oneshot, making the test dead code) and neither can `Restart`
+(`on-failure` does not restart after a clean exit, so a dead on-failure daemon
+looks exactly like a completed worker — and that policy is live on this fleet).
+Resolved by requiring a DECLARATION: a passing bucket needs positive proof, and
+a declaration cannot be forged by a crash.
+
+Two panel findings were refuted by measurement rather than argument: four of six
+legs called `[ "$x" -eq 2 ] && fail` a `set -e` abort (a false `&&` list at top
+level is exempt — measured on bash 5.3), and one called the `mapfile` herestring
+a phantom-element bug (`$( )` strips trailing newlines). The confirmed one was
+real and subtle: the lister's "2 = could not ask" contract held only because the
+caller invoked it inside `$( )`; a bare call returns systemctl's raw status,
+measured as rc 1.
+
+**The human review found what six panel rounds did not**, because it looked at
+the deploy TRANSACTION rather than at `verify_scope`. Seven findings, all
+confirmed against source: the default convergence this PR introduced would
+SIGTERM nine shared-account options engines, each of which flattens every
+`us_option` position the account reports (reproduced live 2026-07-30 — an engine
+owning nothing placed two buy-to-close orders against a sibling's short puts);
+`deploy-local.sh` reloaded unit definitions it never installed, so the
+`EnvironmentFile=` this PR adds would never have reached systemd; the post-merge
+path restarted daemons without rewriting `build.env`, so they reported the
+PREVIOUS sha for their whole lifetime; and `restart_stale_daemons.sh` still
+discarded the shared lister's status at the one call site round 3 had not
+reached. The lesson is about review scoping, not the code: increasingly
+fine-grained analysis of one function cannot find defects that live at its
+boundaries.
+
+**gmk outage (08-01 07:37).** Diagnosed on #1612 and corrected: the box was never
+frozen. `tailscale0` went unmanaged at 07:36:24, `resolv.conf` lost its
+nameservers a second later, and 204 name-resolution failures followed in ~40
+seconds — it was healthy and unreachable, still writing journal entries right up
+to the power-key press. The five `failed` units are a boot-ordering race (sibyl
+user units order on `network-online.target`; Postgres is a Docker container that
+comes up later), all self-healing. `sibyl-process-watchdog` is the exception and
+was filed as #1613: it detected the flapping correctly and exits 1 to say so, so
+"found a problem" and "I am broken" are the same systemd state.
+
+Mutation testing caught four tests that passed for the wrong reason across the
+session — a vanishing-unit test passing on the vacuity floor rather than the
+bucket it named, two stubs where `${VAR:-default}` replaced a deliberately-empty
+value, and a discovery-failure test that still passed with the user-scope status
+capture neutered because the stub broke both scopes at once, masking the partial
+failure the fix exists for.
+
+New artifacts: `scripts/lib/build_stamp.sh` (one build-provenance writer, shared
+by both convergence paths); `src/sibyl/build.py::build_sha_pinned` (env-only for
+the measurement path, matching the OCaml writer);
+`docs/preregistration/2026-08-19-decision-protocol-amendment-{02,03}.md`;
+`docs/runbooks/killpath-repair-deploy.md`;
+`deploy/systemd-user/sibyl-{dx-paper,strat@}.service.d/95-no-graceful-flatten.conf`;
+`tests/unit/scripts/test_restart_stale_daemons_shell.py` (13 fault-injection
+tests for a script previously covered only by static assertions).
+
+## Session 2026-07-31 (cont.) / 2026-08-01 — Measurement repaired from both ends, a fourth leak, and an interrogation surface (PRs #1594, #1597–#1603; open #1605–#1609)
+
+The continuation of the ADR-027 session. Where the first half re-founded the
+objective, this half went after the instruments that were supposed to measure it
+— and found that most of what looked like a broken feed was a measurement bug on
+our side of the wire.
+
+**The scoreboard was eating the box (PRs #1594, #1598 + migration 060).** A
+tracemalloc watchdog on a live crypto paper trader caught it: RSS 3.51 GB with
+tracemalloc accounting for only 0.70 GB, the top two frames both
+`scoreboard.py → db.py:270`. `_on_settlement_scalar` fires *per leg*, and a
+crypto scalar-bracket event is a partition — one `less` tail, N `between`
+brackets, one `greater` tail. Each leg ran a ~15,000-row `SELECT` and built a
+dict per row, while the dedup guard only populated *after* query-compute-persist,
+so every sibling leg passed the check before the first finished. Six million tiny
+live blocks, scattered so that almost no page was fully free; `malloc_trim(0)`
+reclaimed 1.1%, confirming glibc fragmentation rather than a Python leak. #1594
+added a cheap `_partition_incomplete` pre-check (plus migration 060, the partial
+index that makes it cheap) so only the leg that *completes* a partition pays for
+the read; #1598 then moved the whole subscriber onto a worker thread with a
+bounded queue, making the module docstring's long-standing claim — "fail-soft off
+the settle path" — true rather than merely written down. The irony is worth
+keeping: the ADR-021 measurement scoreboard, built to measure whether the system
+works, was the thing consuming the machine.
+
+**The 50¢ placeholder was ours (PR #1600).** ADR-027 had cited "97.7% of crypto
+ledger rows carry the 50¢ placeholder" as evidence that edge-vs-market was
+uncomputable. The cause turned out to be two ADR-023 features colliding: the
+end-of-cycle ladder-completion pass synthesizes a record-only `Signal` for every
+bracket of a partition so the partition is *complete and therefore scoreable* —
+and stamps `_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS` (50) because it iterates model
+probabilities with no market data in scope. `_market_rps_for_event` then treats
+any bracket at exactly 50 as disqualifying, so the feature added to make an event
+scoreable was the same feature that made it unscoreable. Worse, 50 is a
+legitimate price, so a genuine 50¢ quote was permanently indistinguishable from
+"unknown". #1600 stamps `_MARKET_PRICE_UNKNOWN_KEY` and writes NULL. That is the
+honesty half; fetching the real quote for synthesized brackets — the half that
+actually *restores* market scoring — remains open.
+
+**ADR-027 Amendment 2 (#1599) and pre-registration amendment 02 (#1597).** The
+amendment's finding is the same shape as the one above: the measurement existed
+and had already answered. And #1601 closed #1590 after finding the Aug-19 §4 kill
+path was dead code across four separate mismatches — a pre-registered kill
+criterion that could not fire is a kill criterion in name only.
+
+**A fourth memory leak, and a correction to how it was found (PR #1607, open).**
+`sibyl-paper-crypto` was at 12.9 GB. Four hypotheses were advanced and refuted in
+order — native/numpy buffers (census: 2 arrays, 0.00 GB), a 3.5 GB/hour growth
+rate (that was RSS ÷ uptime, an *average* reported as a *rate*; the process was
+flat), an index-rebuild loop against `validator_outcomes.jsonl` (wrong file — the
+287 MB output, not the 2.34 GB input), and a continuously re-parsing guard (the
+file's mtime is static; the incremental tail-parse being designed would have been
+machinery for a condition that does not exist). The actual cause, found by
+injecting a gc census into the live process with gdb: `ValidatorOutcomeRecorder`
+parsed `validator_decisions.jsonl` — 2.34 GB, 4,710,699 lines — whole into RAM,
+producing exactly 4,710,699 dicts. Restarting the daemon took it from 12.6 GB to
+1.38 GB and the host from 25 to 37 GB available. The fix replaces the index with
+a byte-prefiltered scan (measured: 1.44s, 0.01 GB RSS, 187/187 prefilter).
+
+**Polarity: `market_price_cents` was the traded-side price, not P(YES) (PR #1606,
+open).** NO-side rows store `100 − bid`, so every market-vs-model comparison that
+read the column directly was comparing across conventions.
+`canonical_market_p_yes_cents` now fails closed on missing, NULL, or unrecognised
+`side`. Recomputing `rps_skill` moved it from −0.2226 to −0.1772 — the conclusion
+survives, the magnitude was ~20% wrong.
+
+**And a bigger measurement-validity problem found beside it, not yet fixed.** The
+ledger records only brackets a *signal fired on*, never the full Kalshi
+partition. Three dumped settled events carried 4/3/3 `between` brackets with no
+tails at all, and one had no winning bracket recorded. So Σp ≈ 1 is *not* a valid
+invariant on these rows (measured 2.018 raw / 2.898 canonical) — two panel legs
+proposed adding exactly that check as a data-quality gate, which would have
+produced a permanent false alarm. RPS over a partial ladder is also not a proper
+scoring rule for the true event, and 11 of 151 events drop as `winners_0`,
+biasing the surviving set toward events the model engaged with. Tracked as board
+item #55.
+
+**`sibyl doctor` (PR #1609, open).** The through-line of both days is that every
+question required building a throwaway instrument first — a gdb-injected gc
+census, a tracemalloc trap, an smaps reader, a ledger polarity recompute, a
+flake-rate harness. Five instruments, none of which survived their session. The
+new command makes the check cheaper than the intuition, and encodes the specific
+failure that cost the most: `Finding.measured` is a required constructor
+argument, so a probe cannot report "3.5 GB/hour" without also showing the RSS and
+the uptime it divided. A crashed probe reports `ERROR`, ranked *above* CRITICAL —
+a confirmed fire is information; a broken instrument means you have none.
+
+**Ownership tagging at the mint (PR #1605, open).** `Gated.to_order` is the
+phantom-type chokepoint every order must pass through, so a required `~owner`
+label there makes an untagged order unrepresentable. A round-2 fix introduced its
+own defect worth recording: rejecting a bad owner *inside* `mint_order_id` would
+have aborted the shutdown flatten mid-way, trading a silent attribution merge for
+a refusal to close — the same guard-versus-actuator asymmetry as #1559. Split
+into a loud `validate_owner` at boot and a total `mint_order_id` that degrades to
+an `invalid` sentinel.
+
+New artifacts: `src/sibyl/doctor/` (probe contract + capacity/ledger/units
+probes), `src/sibyl/cli/doctor_cli.py`, `migrations/versions/060_ael_event_model_partial_index.py`,
+`docs/adr/027-satellite-mandate-alpha-over-preservation.md` (Amendment 2),
+`docs/preregistration/` amendment 02.
+## Session 2026-08-01 (afternoon) — Stabilize, consolidate, decide honestly: the twelve-PR train (PRs #1557, #1562, #1605–#1607, #1609, #1614, #1615, #1620, #1593, #1623; closed #1403, #1541)
+
+One session took the v1.1 crunch from "11 open PRs, 16 open issues, and a felt
+loss of direction" to a clean board, and the load-bearing discovery was that the
+direction was never the problem. A three-agent investigation + a six-leg
+decision panel established that ADR-027's vector was sound but its execution
+had stalled — and then the control_1n RCA collapsed the strategy fork entirely:
+`ocaml_butterfly`'s NAV went **negative on 2026-07-16** (engine sized against
+the ~$100k shared account while the sleeve pretends a $10k base), and
+`returns_writer.py` correctly refuses returns on a non-positive base, so the
+pre-registered control froze by its own arithmetic. **M2 is structurally
+unreachable on the current options campaign; no honest reconstruction exists**
+(`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`). A follow-up
+six-leg panel unanimously voided the earlier Path-M default (voted before this
+evidence existed): **Path R — §8-terminate + fix the producer via board
+#6→#7→#47→#49 — is now the default**, with the ~Aug-8 conversation deciding
+*how*, not *whether*.
+
+Phase 0 stabilized gmk the same morning: the 8 dx strat arms stopped AND
+disabled behind a new SIGKILL drop-in (a plain stop would have raced 8 buggy
+flattens); the 2 orphan AAPL puts got resting GTC closes
+(`operator_flatten:2026-08-01:1/2`, fill Monday); `sibyl-paper-mlb` was revived
+from its `WantedBy=multi-user.target` boot-death (the same latent bug fixed in
+14 more installed-only units) and M4 accrual resumed at 70/100; the four
+PG-boot-race oneshots re-ran green and gained `pg_isready` gates; the morning's
+"incident flood" was root-caused to a power-key reboot during a tailscale/DNS
+outage on a healthy box.
+
+The merge train then ran with the standing rule enforced — **every PR
+panel-reviewed, every finding adjudicated against source before action**
+(roughly half of all panel findings were refuted as payload-compression
+artifacts; every confirmed finding was fixed pre-merge). Highlights: #1606
+canonicalized `market_price_cents` polarity (+ a new domain-scoped placeholder
+screen on the edge path); #1605 made an untagged order unrepresentable and
+reserved the `invalid` sentinel; #1582's broker oracle gained union discovery
+(manifest ∪ loaded dx-family units) after the panel proved `UNDECLARED_UNIT`
+was dead code — and **on its first live run caught `sibyl-dx-kernel`
+authenticated to Festina's account** (board #38's "twelfth process" census gap),
+fixed the same hour by #1623; #1620 shipped the release-clock watchdog (six
+ADR-026 accrual clocks in the 9am digest, UNKNOWN-never-renders-OK, test-posted
+live at 13:46); #1593's deploy postcondition survived a round-7 panel (three
+confirmed fixes: the lying `echo unknown` stamp, nameref shadow-proofing, and
+marker-cleared-before-restarts) and its first real deploy verified
+`current=3 stale=0 excluded=0` while its new guards deferred correctly on
+ocaml/ changes. The consolidated deploy also made the account-isolation
+drop-ins repo-managed at last, and the day's CI false-red tally — 7 of 7
+environmental (dune-build timeouts under pool saturation + the known
+audit_wiring/msgarch/borg-shell flakes) — went into the board-#36 evidence pile.
+
+New artifacts: `docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`;
+`src/sibyl/monitoring/incident_digest.py` release-clock section
+(`load_release_clocks`/`_release_clock_lines`);
+`src/sibyl/monitoring/account_binding.py` + `scripts/audit_account_bindings.py`
++ `sibyl-account-binding-audit.{service,timer}` + `configs/broker_account_manifest.json`;
+`deploy/systemd-user/sibyl-paper-mlb.service` (first time in-repo) +
+`sibyl-dx-kernel.service.d/alpaca-dx.conf`; `scripts/lib/build_stamp.sh`;
+issues #1617 (kill-eval 11th-stem cap), #1618 (ADR-028 seeds), #1619
+(look-generator defect extraction), #1621 (watchdog follow-ups).

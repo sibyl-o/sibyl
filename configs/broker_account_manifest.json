@@ -1,0 +1,38 @@
+{
+  "_comment": [
+    "Which broker account each engine is SUPPOSED to trade in.",
+    "",
+    "Checked by scripts/audit_account_bindings.py, which asks the BROKER which",
+    "account each unit's resolved credentials actually belong to and compares.",
+    "Every other check in this system reads the system's own state; this one",
+    "does not, which is why it can catch a case where everything internal agrees",
+    "and is wrong together.",
+    "",
+    "Values are Alpaca account_number, not a nickname \u2014 the audit compares",
+    "against what the broker returns, so a label nobody can verify would defeat",
+    "the point.",
+    "",
+    "PA3XOZNPY2Y4 = 'sibyl-dx', the isolated account the OCaml engine fleet was",
+    "moved to after #1545 (a shutdown flatten placed real sell orders against",
+    "Festina's equity book). Festina keeps the original account; it is",
+    "deliberately absent here because no OCaml engine should ever bind it.",
+    "",
+    "A unit binding a broker account with no entry here is reported as",
+    "undeclared_unit \u2014 adding an engine without recording its account is itself",
+    "the finding."
+  ],
+  "expected_account_by_unit": {
+    "sibyl-dx-paper.service": "PA3XOZNPY2Y4",
+    "sibyl-dx-paper-covered-call.service": "PA3XOZNPY2Y4",
+    "sibyl-options-proxy.service": "PA3XOZNPY2Y4",
+    "sibyl-strat@vol_arb.service": "PA3XOZNPY2Y4",
+    "sibyl-strat@iron_condor.service": "PA3XOZNPY2Y4",
+    "sibyl-strat@collar.service": "PA3XOZNPY2Y4",
+    "sibyl-strat@dispersion.service": "PA3XOZNPY2Y4",
+    "sibyl-strat@calendar_spread.service": "PA3XOZNPY2Y4",
+    "sibyl-strat@earnings_straddle.service": "PA3XOZNPY2Y4",
+    "sibyl-strat@protective_put.service": "PA3XOZNPY2Y4",
+    "sibyl-strat@vrp_harvest.service": "PA3XOZNPY2Y4",
+    "sibyl-dx-kernel.service": "PA3XOZNPY2Y4"
+  }
+}

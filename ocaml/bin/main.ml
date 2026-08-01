@@ -1291,6 +1291,7 @@ let paper_command =
            (* Graceful shutdown *)
            let%bind () =
              PaperTrader.graceful_shutdown trader_state
+               ~owner:ctx.strategy.name
                ~kill_switch:ctx.kill_switch
                ~order_tracker:(Some ctx.order_tracker)
                ~bridge:(Some ctx.bridge)
@@ -1517,6 +1518,7 @@ let live_command =
            (* Graceful shutdown *)
            let%bind () =
              DeribitTrader.graceful_shutdown trader_state
+               ~owner:ctx.strategy.name
                ~kill_switch:ctx.kill_switch
                ~order_tracker:(Some ctx.order_tracker)
                ~bridge:(Some ctx.bridge)
@@ -1794,6 +1796,7 @@ let paper_alpaca_command =
               "us_equity" holdings a blind flatten must never touch. *)
            let%bind () =
              AlpacaTrader.graceful_shutdown trader_state
+               ~owner:ctx.strategy.name
                ~kill_switch:ctx.kill_switch
                ~order_tracker:(Some ctx.order_tracker)
                ~bridge:(Some ctx.bridge)
@@ -1982,6 +1985,7 @@ let paper_kalshi_command =
            in
            let%bind () =
              KalshiTrader.graceful_shutdown trader_state
+               ~owner:ctx.strategy.name
                ~kill_switch:ctx.kill_switch
                ~order_tracker:(Some ctx.order_tracker)
                ~bridge:(Some ctx.bridge)

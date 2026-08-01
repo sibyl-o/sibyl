@@ -1,0 +1,39 @@
+[Unit]
+Description=Sibyl MLB paper trader
+StartLimitBurst=5
+StartLimitIntervalSec=300
+After=network-online.target
+Wants=network-online.target
+Before=sibyl-dx-live.service sibyl-dx-paper.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl (postmortem 2026-05-13 #14)"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
+    --paper \
+    --config /etc/sibyl/paper-mlb.toml \
+    --domain mlb \
+    --yes
+WatchdogSec=180
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=always
+RestartSec=10
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=8G
+CPUWeight=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /home/sibyl/sibyl/models
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-paper-mlb
+
+[Install]
+WantedBy=default.target

@@ -12,6 +12,9 @@ import os
 import sys
 import time as time_mod
 from datetime import UTC, datetime
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 logging.basicConfig(level=logging.INFO, format="[incident-digest] %(message)s")
 logger = logging.getLogger(__name__)
@@ -52,14 +55,30 @@ def _run(*, post, load, build, env, sleep=time_mod.sleep) -> int:
 
 
 def main() -> int:
-    from sibyl.monitoring.incident_digest import build_digest, load_snapshot
+    from dataclasses import replace
+
+    from sibyl.monitoring.incident_digest import (
+        build_digest,
+        load_release_clocks,
+        load_snapshot,
+    )
     from sibyl.monitoring.incident_slack import SlackClient
 
     client = SlackClient.from_env()
     if client is None:
         logger.info("SlackClient unconfigured — nothing to do")
         return 0
-    return _run(post=client.post, load=load_snapshot, build=build_digest, env=dict(os.environ))
+
+    def _load(as_of: datetime):
+        # Release-clock watchdog (ADR-026): load_release_clocks never raises —
+        # each unreadable source degrades to an explicit UNKNOWN line, so the
+        # clocks section is present on every posted digest. Root is pinned to
+        # the repo (not cwd) so a stray WorkingDirectory can't silently read
+        # the wrong tree's data/.
+        snap = load_snapshot(as_of)
+        return replace(snap, release_clocks=load_release_clocks(as_of, root=REPO_ROOT))
+
+    return _run(post=client.post, load=_load, build=build_digest, env=dict(os.environ))
 
 
 if __name__ == "__main__":

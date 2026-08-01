@@ -95,13 +95,81 @@ let test_to_order_carries_signal () =
           (mk_signal ~side:Sell ~price_cents:4200 ()) with
   | Error e -> Alcotest.failf "expected Ok, got Error %s" e
   | Ok g ->
-    let o = G.to_order g in
+    let o = G.to_order ~owner:"vrp_harvest" g in
     Alcotest.(check int) "order qty = final_quantity" 7 o.quantity;
     Alcotest.(check int) "order price preserved" 4200 o.price_cents;
     Alcotest.(check bool) "order side preserved"
       true (match o.side with Sell -> true | Buy -> false);
     Alcotest.(check bool) "order starts Pending"
-      true (match o.status with Pending -> true | _ -> false)
+      true (match o.status with Pending -> true | _ -> false);
+    (* The ownership tag is what lets a shared-account position be attributed
+       back to the strategy that opened it — assert it is actually on the
+       order, not merely that the function accepts the label. *)
+    Alcotest.(check bool) "order id carries the owner tag"
+      true (String.is_prefix o.id ~prefix:"vrp_harvest:");
+    let o2 = G.to_order ~owner:"vrp_harvest" g in
+    Alcotest.(check bool) "ids are unique across mints"
+      true (not (String.equal o.id o2.id));
+    (* Alpaca's client_order_id cap is 48 in the stricter of its two documented
+       API versions; an over-length id is rejected before any trading logic
+       runs. *)
+    Alcotest.(check bool) "id fits the strictest venue cap"
+      true (String.length o.id <= 48);
+    (* A pathological owner must bound the OWNER, never the tail: cutting the
+       salt/counter off the end would turn a length problem into a permanent
+       duplicate-id rejection. *)
+    (* THE SPLIT CONTRACT. `validate_owner` is the loud half and runs at startup;
+       `mint_order_id` is TOTAL because it is reached from `flatten_positions`
+       during `graceful_shutdown`, where raising would abort the flatten and
+       leave the venue holding the positions — trading a silent attribution merge
+       for a refusal to CLOSE, which is strictly worse.
+
+       A bad owner therefore degrades to the `invalid` sentinel, never to a
+       TRUNCATION: truncating would let two owners sharing a 20-char prefix
+       produce the same tag, and attribution reads the field before the first
+       ':', so their positions would silently merge. *)
+    let raises f =
+      try
+        ignore (f () : unit);
+        false
+      with Invalid_argument _ -> true
+    in
+    let owner_field id = List.hd_exn (String.split id ~on:':') in
+
+    (* validate_owner: LOUD, at startup. *)
+    Alcotest.(check bool) "validate rejects an over-long owner"
+      true (raises (fun () -> G.validate_owner ~owner:(String.make 21 'x')));
+    Alcotest.(check bool) "validate accepts an owner at exactly the budget"
+      false (raises (fun () -> G.validate_owner ~owner:(String.make 20 'x')));
+    Alcotest.(check bool) "validate rejects ':' in the owner"
+      true (raises (fun () -> G.validate_owner ~owner:"a:b"));
+    Alcotest.(check bool) "validate rejects an empty owner"
+      true (raises (fun () -> G.validate_owner ~owner:""));
+    (* The sentinel is RESERVED: a strategy actually named "invalid" would be
+       indistinguishable from a degraded mint in the attribution stream. *)
+    Alcotest.(check bool) "validate rejects the reserved sentinel as an owner"
+      true (raises (fun () -> G.validate_owner ~owner:"invalid"));
+
+    (* mint_order_id: TOTAL. Never raises — the shutdown flatten depends on it. *)
+    let long = G.mint_order_id ~owner:(String.make 200 'x') in
+    let colon = G.mint_order_id ~owner:"a:b" in
+    let empty = G.mint_order_id ~owner:"" in
+    Alcotest.(check string) "over-long owner degrades to the sentinel, not a truncation"
+      "invalid" (owner_field long);
+    Alcotest.(check string) "':' owner degrades to the sentinel" "invalid" (owner_field colon);
+    Alcotest.(check string) "empty owner degrades to the sentinel" "invalid" (owner_field empty);
+    (* The sentinel must not be mistakable for a real arm, and must still be a
+       usable, UNIQUE order id — the flatten has to complete. *)
+    Alcotest.(check bool) "a degraded id is still unique" true (not (String.equal long colon));
+    Alcotest.(check bool) "a degraded id still fits the venue cap"
+      true (String.length long <= 48);
+    Alcotest.(check bool) "a good owner is never degraded"
+      true (String.equal "vrp_harvest" (owner_field (G.mint_order_id ~owner:"vrp_harvest")));
+    (* The salt is the cross-restart discriminator; pin its shape so a sprintf
+       regression cannot silently shorten it. *)
+    let parts = String.split (G.mint_order_id ~owner:"vrp_harvest") ~on:':' in
+    Alcotest.(check int) "id has exactly 3 colon-separated fields" 3 (List.length parts);
+    Alcotest.(check int) "salt is 12 hex chars" 12 (String.length (List.nth_exn parts 1))
 
 let test_final_quantity_floored_at_one () =
   (* tiny scale must never zero out an approved order *)

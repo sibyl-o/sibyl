@@ -1,10 +1,16 @@
 # R Strategy Suite Code Review
 
+> **Historical record.** This audit describes the suite at the 2026-07-19 base.
+> PR #1416 was later closed without merge, and subsequent remediation, Wave-2,
+> and retirement changes materially changed the tree. Use the
+> [2026-07-29 follow-up audit](2026-07-29-r-strategy-suite-followup.md) for the
+> current merge status and the reconciliation of RSTRAT-001 through RSTRAT-026.
+
 - **Date:** 2026-07-19
-- **Status:** Merge blocked pending correctness fixes
+- **Status:** Historical; superseded by the 2026-07-29 follow-up
 - **Reviewed base:** `origin/main` at `5a316f878490bbca0677555d4de274e6448a077e`
 - **Review branch:** `claude/rstrat-readme-2026-07-19`
-- **Open PR:** #1416
+- **Historical PR:** #1416 (closed, not merged)
 
 ## Executive Summary
 

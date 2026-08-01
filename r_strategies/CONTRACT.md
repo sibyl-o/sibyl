@@ -7,6 +7,12 @@ scoring → autonomous paper→shadow promotion). The Python harness
 This is **paper / research only** — it produces a return series for the flywheel
 to learn from. Nothing here routes capital.
 
+> **Current compliance status (2026-07-29): blocked.** This document is the
+> normative contract, but the current implementation does not satisfy every
+> rule below. See the
+> [full-suite follow-up audit](../docs/audits/2026-07-29-r-strategy-suite-followup.md)
+> before relying on PIT, weights, PSR/DSR, or promotion claims.
+
 ## Invocation
 
 ```
@@ -20,6 +26,8 @@ Rscript <strategy>.R --as-of YYYY-MM-DD --data-dir <prices_dir> --out <returns.j
   `rstrat_load_ohlcv` surfaces `vwap` (default `NA_real_` when absent from the
   parquet, mirroring the `volume` default — wave-2 P1 T17); prior to T17 the
   loader ignored the column even though it was already part of this layout.
+  The directory must exist and be readable; required columns and minimum
+  coverage must be validated before strategy logic.
 - `--out` — path to write the result.
 
 ## Output
@@ -31,10 +39,16 @@ JSONL — one line per day, ascending:
 {"date": "2024-01-04", "return": -0.0007}
 ```
 
-`return` is the strategy's **daily fractional** portfolio return (net is fine;
-gross is acceptable for a first cut). This is exactly what
+`return` is the strategy's **daily fractional gross** portfolio return. The
+Python runner applies the pre-registered cost model before scoring. This is what
 `strategy_tournament._load_returns` reads. An empty file is a valid *no-signal*
-result (the harness skips the round); it is **not** a failure.
+result only when the strategy genuinely has no post-warm-up signal. It must not
+be used to hide input, schema, package-API, or model-fit failure.
+
+Dates must be valid, unique, and strictly ascending. Returns must be finite and
+serialized without material rounding (`jsonlite::toJSON(..., digits = NA)`).
+Length mismatches, duplicate/out-of-order dates, and non-finite values are
+failures, not rows to filter away.
 
 ## Output v2 — target weights (wave-2)
 
@@ -77,15 +91,22 @@ eligibility (wave-2 onward) — a sleeve without `--weights-out` support cannot
 be trusted at shadow/live gates, only paper-scored. `roster.toml` marks
 retrofitted sleeves with `weights = true`.
 
+Presence is not validation. Before a run can count as promotion evidence, the
+runner must validate weight dates, finiteness, ticker keys, declared book and
+leverage constraints, non-flat exposure, return-date alignment, and the
+same-pass reconciliation equation above. The current runner does not yet enforce
+all of these checks; this is an audit blocker.
+
 **Book convention** (also declared per-sleeve in `roster.toml`'s `book` field):
-- `neutral` — dollar-neutral book, `Σ|w| = 1` (gross-normalized, e.g. via
+- `neutral` — either an explicit flat book, or a dollar-neutral book with
+  `Σw = 0` and `Σ|w| = 1` (gross-normalized, e.g. via
   `rstrat_neutralize_weights`).
 - `long_only` — `Σw ∈ [0, 1]` (no shorts, at most fully invested).
 
-Non-finite weights are dropped per-date by `rstrat_write_weights` before
-writing; a date with no survivors after that filter still writes with an empty
-`weights: {}` object (a valid flat day, mirroring the returns contract's empty
-file = no-signal convention).
+Non-finite weights are a run failure. A date with an intentionally flat book may
+write `weights: {}`, but the writer must not turn invalid weights into an
+apparently valid flat decision. The current helper silently filters non-finite
+weights and is therefore not yet compliant with this rule.
 
 ## Rules
 
@@ -94,27 +115,33 @@ file = no-signal convention).
    a degenerate series and exit 0 (that would masquerade as a no-edge strategy).
 2. **PIT discipline.** No look-ahead: every weight on day *t* uses only data
    through *t-1* (or *t* for that day's realized return).
-3. **Finite returns only.** Emit `0.0` for a flat day; the helper drops `NA`/`Inf`.
+3. **Finite returns only.** Emit `0.0` for a genuine flat day. Reject `NA`/`Inf`
+   and invalid lengths/dates; never silently drop them.
 4. **Source `_common.R`** and use its helpers — keep each strategy to its
    signal logic. In particular (2026-07-21 consolidation): daily returns come
-   from `rstrat_load_returns` / `rstrat_panel` (PIT **and halt-gap guarded** —
+   from `rstrat_load_returns` / `rstrat_panel` (`date <= as_of` and the temporary
+   five-calendar-day gap heuristic — not a complete PIT/session guarantee —
    never hand-roll `diff(close)/head(close,-1)`, each copy re-derives the
    multi-day-gap splice bug); OHLCV reads go through `rstrat_load_ohlcv` (the
    single `date <= as_of` + bar-sanity boundary); wide matrices through
    `rstrat_panel`/`rstrat_align`; dollar-neutral books through
    `rstrat_neutralize_weights`; AR(1)/OU fits through `rstrat_fit_ar1`;
    MP edges through `rstrat_mp_edge`; GK variance through `rstrat_gk_var`.
-5. **Halt-gap guard**: a return spanning more than `GAP_MAX_CAL_DAYS = 5`
-   calendar days between consecutive available rows is a halt/gap artifact, not
-   a daily return — the shared loaders DROP it. Do not defeat this.
+5. **Session calendar and held-name marks.** Form daily returns only across
+   adjacent canonical exchange sessions. The current
+   `GAP_MAX_CAL_DAYS = 5` rule is a temporary heuristic, not compliance: it
+   accepts missing weekdays and does not define stale marks, delistings, or
+   terminal returns for held names.
 
 ## Null sleeves (wave-2)
 
 Not every entrant is a strategy. `roster.toml` rows with `kind = "null"`
 (`null_equal_weight.R`, `null_shuffled.R`) obey this same output contract —
 same invocation, same daily-fractional-return JSONL — but are **returns-only,
-never promoted**: they exist to anchor the tournament's DSR `n_trials` count
-and expose its false-positive floor, not to win. `_maybe_auto_promote`
+never promoted**: they were intended to anchor multiple-testing/null controls,
+not to win. The current per-run rstrat PSR still uses `n_trials=1`, and the
+permutation-invariant scorer makes the shuffled null ineffective for that
+purpose; see RSTRAT-031/RSTRAT-038. `_maybe_auto_promote`
 pre-filters on `kind != "strategy"` before a round ever reaches the DSR/streak
 gate, so a null can never be auto-promoted regardless of its scored PSR. A
 new `kind = "null"` (or `"meta"`) entrant should follow the same convention:
@@ -135,14 +162,13 @@ stay permanently promotion-ineligible.
 | `garch_vol_target.R` | GARCH vol-targeted time-series momentum | `rugarch` |
 | `var_leadlag.R` | VAR cross-asset lead-lag forecast | `vars` |
 
-In-sample harness-scored PSR at 2026-06-01: reversal 0.99, Kalman 0.92,
-cointegration 0.81, EVT 0.62, GARCH 0.35, VAR 0.39.
-
 ### Wave-1 expansion (2026-07-18, research→code from `research/` digests + panel)
 
 Twenty new price-only sleeves, deliberately built BROAD ("more is better; the
-tournament pares"). All PIT-verified + smoke-tested on the price panel; the
-weekly `rstrat` tournament does the real PSR/DSR selection.
+tournament pares"). They were previously smoke-tested and reviewed during
+shipping, but the 2026-07-29 follow-up found unresolved PIT, alignment,
+failure-semantics, and strategy-math defects. Do not treat this table or prior
+PSR/DSR output as current correctness approval.
 
 | Script | Edge | Specialist package |
 |--------|------|--------------------|
@@ -167,10 +193,17 @@ weekly `rstrat` tournament does the real PSR/DSR selection.
 | `ou_meanreversion.R` | Ornstein-Uhlenbeck half-life single-name mean-reversion | none (base R) |
 | `ibs_mean_reversion.R` | Internal Bar Strength intra-bar exhaustion mean-reversion | none (base R) |
 
+`threshold_ar_router.R`, `wavelet_multiscale_trend.R`, and
+`pca_residual_reversal.R` are now under `retired/` and are not discovered or
+scored. Their rows remain here only as Wave-1 shipping history.
+
 ### Wave-2 Phase 1 expansion (2026-07-24, breadth — see `r_strategies/README.md` for the panel/design-review narrative)
 
 Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
 `timeout_s` declared in `roster.toml`), on the Phase-0 scaffold.
+The table records intended designs. The current audit found implementation
+disagreements in EDM, DTW, the scaled-EW helper, and the OHLCV/cross-sectional
+sleeves; stated `t-1` windows are not automatically verified by this prose.
 
 | Script | Edge | Specialist package |
 |--------|------|--------------------|
@@ -187,19 +220,34 @@ Contract-v2 from day one (weights emission required, `book`/`cost_bps`/
 | `dollar_volume_reversal.R` | Campbell-Grossman-Wang high-volume reversal — literal `-ret_5d × dollar_vol_z_5d` (5-bar cumulative return over (t−6, t−1] × trailing-5-bar dollar-volume mean vs that name's own trailing-63-bar dollar-volume mean/sd, both windows ending t−1, >=5-of-5 return floor + >=42-of-63 dollar-volume floor per name else excluded that rebalance), no sign gate — high-volume moves revert, low-volume moves drift by construction — book recomputed FRESH every day (no refit/carry cadence, daily rebalance), neutralized book (`rstrat_neutralize_weights`) | none (base R) |
 | `vwap_pressure.R` | VWAP-pressure continuation — per-bar `(close−vwap)/vwap`, cross-sectional zscore of the trailing 5-bar mean pressure (window ending t−1) over names clearing a LOUD >=80%-of-63-bar finite-AND-positive vwap coverage floor (vwap<=0 treated as missing), 5-bar-refit book carried + re-emitted daily, neutralized book (`rstrat_neutralize_weights`); <20 coverage-gated survivors on a refit is an ABSENT day (no weights row, no return row — a deliberate deviation from the wave's other carried-book sleeves' empty-book-realizes-0 convention, since real vwap coverage is unverified) | none (base R); companion `_common.R::rstrat_load_ohlcv` extension surfaces `vwap` (previously ignored despite being named in this file's own data-layout line above) |
 
+Current implementation deviations from those intended descriptions include:
+EDM's future validation target (critical), DTW's same-day query and overlapping
+analogs, same-day membership in all six scaled-EW timing sleeves, same-day close
+features in the five investable OHLCV/cross-sectional sleeves, and fail-open
+missing-data/model behavior. The follow-up audit is the source of truth until
+those defects are fixed and re-reviewed.
+
 Scoring-window convention: wave-2 timing sleeves emit exact-0 returns through
 their warmup (continuous series from panel start); wave-1 sleeves emit from
 first-active-date (variable n). Zero-padding DEFLATES per-period Sharpe while
 raising n — conservative, but the two conventions are not directly
 comparable; noted for the tournament reader.
 
+The current weekly scorer also records nested full-history PSRs with
+`n_trials=1` and later treats weekly PSR snapshots as independent leaderboard
+observations. This statistical path must be corrected before tournament output
+is promotion evidence.
+
 All strategies are scored into the `rstrat` `StrategyTournament` by
 `scripts/run_r_strategies.py` (weekly via `sibyl-r-strategies.timer`) — the
 flywheel ranks them; only sustained leaders become shadow-soak eligible.
+Promotion should remain held while the current audit blockers are open.
 
 Specialist packages must be installed on the host (see
 `scripts/install_r_worker_deps.sh`). When one is missing the harness reports a
 loud "missing R package" failure and skips that strategy's round — it never
-silently degrades to a zero score. (`depmixS4`, the original HMM engine, was
+silently degrades for a top-level missing package. Internal fit/API failures in
+many scripts are still caught and can become zero or stale output; that is a
+known contract violation. (`depmixS4`, the original HMM engine, was
 archived off CRAN; `hmm_regime_timing.R` uses `HiddenMarkov` — identical
 Gaussian-HMM / Baum-Welch / filtered-posterior math.)

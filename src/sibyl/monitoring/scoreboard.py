@@ -346,9 +346,31 @@ def compute_scoreboard(
             dir_prob.append(prob_f)
             dir_out.append(out_f)
 
-        mkt = r.get("market_price_cents")
+        # Edge compares a P(YES) forecast against the MARKET's P(YES), so the
+        # traded-side price has to be canonicalized first — otherwise every
+        # NO-side row contributes an edge measured against 1 - p.
+        #
+        # The 50c paper-daemon placeholder is screened HERE, on the raw value,
+        # for the same reason `_market_rps_for_event` does it in its own caller:
+        # the sentinel is crypto-specific, and this loop also serves BINARY
+        # domains where 50c is a legitimate quote. So the screen is conditioned
+        # on the domain rather than living in the shared converter.
+        #
+        # Note this is a NEW screen, not a restored one: main computed
+        # `100.0 * prob_f - float(mkt)` with no placeholder check at all, so
+        # every crypto placeholder row has always contributed an edge measured
+        # against a quote the daemon invented. Fixed while the polarity of this
+        # same expression was already being corrected.
+        raw_mkt = r.get("market_price_cents")
+        placeholder = False
+        if domain in config.scalar_bracket_domains and raw_mkt is not None:
+            try:
+                placeholder = float(raw_mkt) == _PLACEHOLDER_MARKET_CENTS
+            except (TypeError, ValueError):
+                placeholder = False  # unusable values are the converter's job
+        mkt = None if placeholder else canonical_market_p_yes_cents(r)
         if mkt is not None:
-            edges.append(100.0 * prob_f - float(mkt))
+            edges.append(100.0 * prob_f - mkt)
 
         # Executed (filled) — gross P&L present.
         gross = r.get("gross_pnl_cents")
@@ -356,6 +378,10 @@ def compute_scoreboard(
             n_executed += 1
             gross_f = float(gross)
             exec_win.append(1.0 if gross_f > 0 else 0.0)
+            # DELIBERATELY the raw stored value, NOT the canonical P(YES): this
+            # is the fill COST BASIS, and for a NO fill the basis really is
+            # 100 - bid, which is what was paid. Canonicalizing here would
+            # silently corrupt every NO-side realized return.
             entry = r.get("market_price_cents")
             if entry is not None and float(entry) != 0.0:
                 basis = abs(float(entry))
@@ -863,6 +889,77 @@ def compute_scalar_bracket_scoreboard(
 _PLACEHOLDER_MARKET_CENTS = 50.0
 
 
+def canonical_market_p_yes_cents(row: dict[str, Any]) -> float | None:
+    """``market_price_cents`` re-expressed as P(YES) in cents, or ``None``.
+
+    ``market_price_cents`` is the TRADED-SIDE price, not P(YES). ``directional.py``
+    prices a YES entry at the ask (a P(YES) proxy) but a NO entry at ``100 - bid``
+    — the cost of NO, i.e. a P(NO) proxy. ``alpha_event_ledger.record_prediction``
+    stores that side-native value verbatim, so every NO row is the COMPLEMENT of
+    the probability a P(YES) reader expects.
+
+    That storage is correct for what it is: the executed block uses the same
+    column as the fill COST BASIS (``gross_pnl / entry``), and for a NO fill the
+    basis genuinely is ``100 - bid``. So the writer is right and the PROBABILITY
+    readers have to convert — which is what this function is for. Do not "fix"
+    this by canonicalizing at the write site; that would silently corrupt the
+    cost basis and split the ledger into two conventions.
+
+    Measured on live gmk (2026-07-31): 1,046,023 settled crypto rows are NO-side
+    vs 8,072 YES-side, so this conversion moves ~99% of the crypto ledger.
+    Recomputing the crypto market baseline with it moved ``rps_skill`` from
+    -0.2226 to -0.1772 (n=130 events) — the sign and significance are unchanged,
+    but the magnitude was wrong by ~20%.
+
+    This mirrors the model-side fix: ADR-021 #24 snapshots ``forecast_prob``
+    BEFORE ``model_prob = 1 - model_prob`` for exactly the same reason. That fix
+    corrected the model half of the comparison and left the market half inverted.
+
+    CAVEAT — this is a SIGNAL-SIDE touch price, not a mid. A YES row stores the
+    ask; a NO row stores ``100 - bid``, so complementing it recovers the BID. The
+    canonical ladder is therefore a mix of asks (YES rows) and bids (NO rows), and
+    with ~99% of crypto rows NO-side it is effectively a bid ladder. Mid is NOT
+    recoverable — only one side of the touch was ever persisted per row. The
+    direction of that bias is worth stating: RPS is a proper scoring rule, so
+    pricing the market at the bid rather than the mid can only make the MARKET
+    look worse. Any model-vs-market skill from this path is therefore an
+    OPTIMISTIC bound on the model. Snapshotting both touch sides is a follow-up.
+
+    FAILS CLOSED. Returns ``None`` when the value is missing, non-numeric, out of
+    range, or when ``side`` is absent or unrecognized — a missing ``side`` means
+    the polarity is UNKNOWN, not that it is canonical. Treating unknown as
+    canonical would let a future query that drops ``side`` from its projection
+    silently reinstate the inversion across ~99% of the ledger while every test
+    stayed green, which is exactly how this bug survived the first time. Callers
+    already treat ``None`` as market-ineligible.
+    """
+    raw = row.get("market_price_cents")
+    if raw is None:
+        return None
+    try:
+        cents = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(cents):
+        return None
+    # NOTE: the 50c paper-daemon placeholder is deliberately NOT screened here.
+    # It is a crypto-specific sentinel, and this helper also serves the BINARY
+    # domains where 50c is a perfectly legitimate market price. Screening it in
+    # the shared converter would silently drop real binary quotes from
+    # `edge_vs_market`. The crypto caller screens it, on the RAW value.
+    side = row.get("side")
+    if side is None:
+        return None
+    normalized = str(side).strip().lower()
+    if normalized == "no":
+        cents = 100.0 - cents
+    elif normalized != "yes":
+        return None  # unrecognized token: unknown polarity, not YES
+    if not (0.0 <= cents <= 100.0):
+        return None  # outside [0,100] is corrupt data, not a probability
+    return cents
+
+
 def _market_rps_for_event(brows: Sequence[dict[str, Any]], realized_idx: int) -> float | None:
     """Market-baseline RPS for ONE already-model-scored event, or ``None`` if the
     event is market-ineligible.
@@ -884,14 +981,21 @@ def _market_rps_for_event(brows: Sequence[dict[str, Any]], realized_idx: int) ->
     """
     market_probs: list[float] = []
     for b in brows:
-        mkt = b.get("market_price_cents")
-        if mkt is None:
-            return None
+        # Screen the paper-daemon placeholder on the RAW stored value, before any
+        # arithmetic — it is polarity-invariant (100 - 50 == 50), so this is
+        # semantically identical to screening after conversion while keeping an
+        # exact float comparison off the back of a subtraction.
+        raw = b.get("market_price_cents")
         try:
-            cents = float(mkt)
+            if raw is not None and float(raw) == _PLACEHOLDER_MARKET_CENTS:
+                return None
         except (TypeError, ValueError):
             return None
-        if not np.isfinite(cents) or cents == _PLACEHOLDER_MARKET_CENTS:
+        # Canonical P(YES): a NO-side row stores 100 - bid, the cost of NO.
+        # Feeding that straight in inverts the bracket. See
+        # `canonical_market_p_yes_cents`.
+        cents = canonical_market_p_yes_cents(b)
+        if cents is None:
             return None
         market_probs.append(cents / 100.0)
     return ranked_probability_score(np.asarray(market_probs, dtype=float), realized_idx)
@@ -1039,11 +1143,11 @@ _BINARY_GAME_TICKER_PREFIXES: dict[str, str] = {
 }
 
 _LEDGER_SELECT = (
-    "SELECT predicted_prob, outcome, side_known, market_price_cents, edge_cents, "
+    "SELECT predicted_prob, outcome, side_known, side, market_price_cents, edge_cents, "
     "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, predicted_at, "
     "settled_at, horizon_bucket FROM ("
     "SELECT DISTINCT ON (contract_id) predicted_prob, outcome, side_known, "
-    "market_price_cents, edge_cents, gross_pnl_cents, cost_cents, realized_pnl_cents, "
+    "side, market_price_cents, edge_cents, gross_pnl_cents, cost_cents, realized_pnl_cents, "
     "contract_id, predicted_at, settled_at, horizon_bucket "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
@@ -1151,7 +1255,7 @@ _EVENT_PARTITION_SETTLED = (
 # ``outcome IS NULL`` bracket) wait until the WHOLE partition is settled.
 _SCALAR_LEDGER_SELECT = (
     "SELECT predicted_prob, outcome, contract_id, floor_strike, cap_strike, "
-    "strike_type, predicted_at, settled_at, horizon_bucket, market_price_cents, "
+    "strike_type, predicted_at, settled_at, horizon_bucket, side, market_price_cents, "
     "event_ticker AS scalar_bracket_event_id "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "

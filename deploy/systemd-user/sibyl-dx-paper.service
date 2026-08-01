@@ -34,6 +34,9 @@ WatchdogSec=300
 TimeoutStartSec=90
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
+# Build identity, pinned at exec. Leading `-` = optional (a host without the
+# file still starts). See sibyl-strat@.service for the full rationale.
+EnvironmentFile=-/home/sibyl/sibyl/data/deploy/build.env
 ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
 # Auto-clear halt.json if it was set by a prior operator shutdown.
 # Pre-2026-04-19 a stale halt.json from a SIGTERM-initiated shutdown
