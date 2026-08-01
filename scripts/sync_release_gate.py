@@ -18,20 +18,31 @@ per spec §6) aggregates to PENDING.
 Exit codes:
   0 — synced (or --dry-run completed)
   1 — gh command failed
-  2 — usage error / rung not found in the Release Ladder project
+  2 — usage error / rung not found in the Release Ladder project / a required
+      Project field or field option is missing (both are setup problems —
+      re-run scripts/setup_gh_dashboard.py)
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import re
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
-sys.path.insert(0, str(__file__.rsplit("/", 1)[0]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _gh_project_lib as gh_lib  # noqa: E402
 
-_ROW_RE = re.compile(r"^(M\d+)\s+(PASS|FAIL|WARN|SKIP)\s+(.*)$")
+# Criterion labels are NOT all `M<n>`. The v1.1 scorecard's M7 check
+# (verify_release_criteria.sh::check_m7) delegates to check_c8/check_c10/
+# check_c11, which `record` their rows under their ORIGINAL C-labels — so real
+# `--v11` output is `M1 M2 M3 M4 M5 M6 C8 C10 C11 M8 M9` (11 rows, no literal
+# `M7` row). An `M\d+`-only regex silently dropped C8/C10/C11, which could
+# report a dashboard PASS while the script itself exited NOT READY on a C-row
+# FAIL. Accept any uppercase-letter-prefixed criterion label.
+_ROW_RE = re.compile(r"^([A-Z]+\d+)\s+(PASS|FAIL|WARN|SKIP)\s+(.*)$")
 
 _STATUS_PRIORITY = ["FAIL", "WARN", "SKIP", "PASS"]
 
@@ -78,6 +89,87 @@ class RungNotFoundError(RuntimeError):
     """The Release Ladder project has no `Release Gate: <rung>` item yet."""
 
 
+# A GH Projects v2 TEXT column rejects any value over 1024 UTF-8 BYTES with an
+# opaque `GraphQL: Column value must be a valid value for text column`.
+# Measured against the live API 2026-08-01: 1024 ASCII bytes accepted / 1025
+# rejected; 341 em-dashes (1023 bytes) accepted / 342 (1026 bytes) rejected —
+# so the cap counts BYTES, not characters. The real `--v11 --remote gmk`
+# criteria table is 1055 chars / 1065 bytes, i.e. ALREADY over the cap: an
+# unclipped write aborts the sync mid-flight, leaving Gate Status updated but
+# Criteria Detail + Last Synced stale and no comment posted.
+_TEXT_FIELD_MAX_BYTES = 1024
+_TRUNCATION_MARKER = (
+    "[clipped to the 1024-byte GH Projects text cap - full table in the issue comment]"
+)
+
+
+def _fit_text_field(results: list[CriterionResult], detail_lines: str) -> str:
+    """Clip the criteria table to what a Projects v2 TEXT column accepts.
+
+    Degrades in signal order, so what survives is what a gate dashboard is
+    for — the red rows:
+
+    1. Fits already → verbatim (the common case for shorter scorecards).
+    2. Over cap → keep every non-PASS row verbatim, collapse the PASS rows to
+       one `PASS: M3, C8, ...` line. A passing criterion's detail text is the
+       least decision-relevant content on the board, and the collapsed line
+       still names every gate that passed, so nothing disappears silently.
+    3. Still over cap → hard byte-truncate with an explicit marker.
+
+    The issue COMMENT always carries the full untruncated table, so no
+    information is lost overall — only the at-a-glance field is condensed.
+    """
+    if len(detail_lines.encode()) <= _TEXT_FIELD_MAX_BYTES:
+        return detail_lines
+
+    kept = [f"{r.gate}  {r.status}  {r.detail}" for r in results if r.status != "PASS"]
+    passed = [r.gate for r in results if r.status == "PASS"]
+    if passed:
+        kept.append(f"PASS: {', '.join(passed)}")
+    collapsed = "\n".join(kept)
+    if len(collapsed.encode()) <= _TEXT_FIELD_MAX_BYTES:
+        return collapsed
+
+    budget = max(_TEXT_FIELD_MAX_BYTES - len(_TRUNCATION_MARKER.encode()) - 1, 0)
+    # errors="ignore" drops a partial trailing multi-byte sequence rather than
+    # emitting invalid UTF-8.
+    head = collapsed.encode()[:budget].decode(errors="ignore").rstrip()
+    return f"{head}\n{_TRUNCATION_MARKER}"
+
+
+def _normalize(text: str) -> str:
+    """Whitespace-insensitive form for change detection.
+
+    The round-trip through `gh project item-edit --text` → GraphQL → `gh
+    project item-list` is not guaranteed to preserve trailing spaces or the
+    final newline, and a spurious difference there would defeat the whole
+    point of the check. Compare on line-stripped content instead.
+    """
+    return "\n".join(line.rstrip() for line in text.strip().splitlines())
+
+
+def _gate_changed(item: dict, status: str, field_detail: str) -> bool:
+    """True if `status`/`field_detail` differ from the item's CURRENT fields.
+
+    Reads the values `gh project item-list` already returned inline with the
+    item (no extra API call). Compares against the CLIPPED field text, since
+    that is what was stored and can be read back; a change confined to a PASS
+    row's detail text (collapsed away by _fit_text_field) therefore doesn't
+    trigger a comment — deliberate, that's the lowest-signal change there is.
+    Every status flip and every non-PASS row edit still does.
+
+    Fails OPEN — an unreadable/absent current value counts as changed, so the
+    failure mode is one redundant comment, never a swallowed gate flip.
+    """
+    current_status = gh_lib.item_field_value(item, "Gate Status")
+    current_detail = gh_lib.item_field_value(item, "Criteria Detail")
+    if current_status is None or current_detail is None:
+        return True
+    if not isinstance(current_status, str) or not isinstance(current_detail, str):
+        return True
+    return current_status != status or _normalize(current_detail) != _normalize(field_detail)
+
+
 def sync_gate_status(
     owner: str,
     project_title: str,
@@ -94,7 +186,10 @@ def sync_gate_status(
     first).
     """
     status = aggregate_gate_status(results)
+    # Two renderings: the full table goes in the comment (no practical size
+    # limit); a clipped one goes in the Project TEXT field (hard 1024-byte cap).
     detail_lines = "\n".join(f"{r.gate}  {r.status}  {r.detail}" for r in results)
+    field_detail = _fit_text_field(results, detail_lines)
     item_title = f"Release Gate: {rung}"
 
     project = gh_lib.find_project_by_title(owner, project_title)
@@ -110,10 +205,17 @@ def sync_gate_status(
     if dry_run:
         return status
 
-    gate_field = gh_lib.find_field_by_name(owner, project["number"], "Gate Status")
-    detail_field = gh_lib.find_field_by_name(owner, project["number"], "Criteria Detail")
-    synced_field = gh_lib.find_field_by_name(owner, project["number"], "Last Synced")
-    option_id = next(o["id"] for o in gate_field["options"] if o["name"] == status)
+    gate_field = gh_lib.require_field(owner, project["number"], "Gate Status")
+    detail_field = gh_lib.require_field(owner, project["number"], "Criteria Detail")
+    synced_field = gh_lib.require_field(owner, project["number"], "Last Synced")
+    option_id = gh_lib.option_id_for(gate_field, status)
+
+    # Flood control: the fields are ALWAYS refreshed (Last Synced must move so
+    # a stale board is visible as stale), but the issue COMMENT — which is
+    # additive history, not current state — is only posted when the gate
+    # actually changed. Nightly cron + push triggers otherwise bury the one
+    # comment that matters (a criterion flipping) under identical daily noise.
+    changed = _gate_changed(item, status, field_detail)
 
     gh_lib.run_gh(
         [
@@ -140,11 +242,9 @@ def sync_gate_status(
             "--field-id",
             detail_field["id"],
             "--text",
-            detail_lines,
+            field_detail,
         ]
     )
-    import datetime
-
     today = datetime.date.today().isoformat()
     gh_lib.run_gh(
         [
@@ -160,15 +260,16 @@ def sync_gate_status(
             today,
         ]
     )
-    gh_lib.run_gh(
-        [
-            "issue",
-            "comment",
-            item["content"]["url"],
-            "--body",
-            f"Gate status: {status}\n\n{detail_lines}",
-        ]
-    )
+    if changed:
+        gh_lib.run_gh(
+            [
+                "issue",
+                "comment",
+                item["content"]["url"],
+                "--body",
+                f"Gate status: {status}\n\n{detail_lines}",
+            ]
+        )
     return status
 
 
@@ -205,6 +306,12 @@ def main(argv: list[str] | None = None) -> int:
             args.owner, args.project_title, args.rung, results, dry_run=args.dry_run
         )
     except RungNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except gh_lib.GhLookupError as exc:
+        # The Release Ladder project exists but is missing a field/option the
+        # sync writes — a setup problem (re-run scripts/setup_gh_dashboard.py),
+        # same class as "rung not found", so same exit code.
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except gh_lib.GhCommandError as exc:
