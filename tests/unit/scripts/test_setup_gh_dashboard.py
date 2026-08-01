@@ -13,6 +13,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "setup_gh_dashboard.py"
 
 
@@ -125,17 +127,21 @@ def test_ensure_project_creates_and_links_when_missing(monkeypatch):
 
 
 def test_ensure_field_returns_existing_without_creating(monkeypatch):
+    # "Priority" is a neutral stand-in, deliberately NOT "Type" (a name
+    # GitHub Projects v2 reserves — using it here read like a test of that
+    # conflict) and not "Work Type" (the real shipped field, which this test
+    # isn't about — it exercises the generic check-then-act branch).
     monkeypatch.setattr(
         setup_gh_dashboard.gh_lib,
         "find_field_by_name",
-        lambda o, n, name: {"id": "F_TYPE", "name": "Type"},
+        lambda o, n, name: {"id": "F_PRIORITY", "name": "Priority"},
     )
     calls = []
     monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh_json", lambda a: calls.append(a) or {})
     result = setup_gh_dashboard.ensure_field(
-        "sibyl-o", 1, "Type", "SINGLE_SELECT", ["feature", "bug"]
+        "sibyl-o", 1, "Priority", "SINGLE_SELECT", ["feature", "bug"]
     )
-    assert result == {"id": "F_TYPE", "name": "Type"}
+    assert result == {"id": "F_PRIORITY", "name": "Priority"}
     assert calls == []
 
 
@@ -198,6 +204,15 @@ def test_ensure_field_creates_text_field_without_options_flag(monkeypatch):
     ]
 
 
+_PROJECT = {"number": 6, "id": "PVT_LADDER"}
+_GATE_FIELD = {
+    "id": "F_GATE",
+    "name": "Gate Status",
+    "options": [{"id": "OPT_PENDING", "name": "PENDING"}],
+}
+_DETAIL_FIELD = {"id": "F_DETAIL", "name": "Criteria Detail"}
+
+
 def test_ensure_release_gate_issue_returns_existing_item(monkeypatch):
     monkeypatch.setattr(
         setup_gh_dashboard.gh_lib,
@@ -206,20 +221,17 @@ def test_ensure_release_gate_issue_returns_existing_item(monkeypatch):
     )
     calls = []
     monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh", lambda a, **k: calls.append(a) or "")
-    project = {"number": 6, "id": "PVT_LADDER"}
-    gate_field = {"id": "F_GATE", "options": [{"id": "OPT_PENDING", "name": "PENDING"}]}
     result = setup_gh_dashboard.ensure_release_gate_issue(
-        "sibyl-o", "sibyl", "v1.2", project, gate_field
+        "sibyl-o", "sibyl", "v1.2", _PROJECT, _GATE_FIELD, _DETAIL_FIELD
     )
     assert result == {"id": "ITEM_EXIST", "title": "Release Gate: v1.2"}
     assert calls == []
 
 
-def test_ensure_release_gate_issue_creates_when_missing(monkeypatch):
+def _patch_create_flow(monkeypatch, calls):
     monkeypatch.setattr(
         setup_gh_dashboard.gh_lib, "find_item_by_content_title", lambda o, n, t: None
     )
-    calls = []
 
     def _fake_run_gh(args, **kwargs):
         calls.append(args)
@@ -228,10 +240,13 @@ def test_ensure_release_gate_issue_creates_when_missing(monkeypatch):
         return '{"id": "ITEM_NEW"}'
 
     monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh", _fake_run_gh)
-    project = {"number": 6, "id": "PVT_LADDER"}
-    gate_field = {"id": "F_GATE", "options": [{"id": "OPT_PENDING", "name": "PENDING"}]}
+
+
+def test_ensure_release_gate_issue_creates_when_missing(monkeypatch):
+    calls = []
+    _patch_create_flow(monkeypatch, calls)
     result = setup_gh_dashboard.ensure_release_gate_issue(
-        "sibyl-o", "sibyl", "v1.3", project, gate_field
+        "sibyl-o", "sibyl", "v1.3", _PROJECT, _GATE_FIELD, _DETAIL_FIELD
     )
     assert result == {"id": "ITEM_NEW"}
     create_call = calls[0]
@@ -248,3 +263,32 @@ def test_ensure_release_gate_issue_creates_when_missing(monkeypatch):
     edit_call = calls[2]
     assert edit_call[:2] == ["project", "item-edit"]
     assert "OPT_PENDING" in edit_call
+
+
+def test_ensure_release_gate_issue_seeds_criteria_detail(monkeypatch):
+    """A blank Criteria Detail on the six scorecard-less rungs is ambiguous —
+    it reads the same as "the sync ran and found nothing". Seed the spec §6
+    explanation at creation; sync_release_gate.py overwrites it once a rung
+    gains a scorecard."""
+    calls = []
+    _patch_create_flow(monkeypatch, calls)
+    setup_gh_dashboard.ensure_release_gate_issue(
+        "sibyl-o", "sibyl", "v2.0", _PROJECT, _GATE_FIELD, _DETAIL_FIELD
+    )
+    detail_edit = [c for c in calls if c[:2] == ["project", "item-edit"] and "--text" in c]
+    assert len(detail_edit) == 1
+    assert "F_DETAIL" in detail_edit[0]
+    assert detail_edit[0][detail_edit[0].index("--text") + 1] == "no scorecard implemented yet"
+    assert setup_gh_dashboard.NO_SCORECARD_DETAIL == "no scorecard implemented yet"
+
+
+def test_ensure_release_gate_issue_raises_lookup_error_on_missing_option(monkeypatch):
+    """A Gate Status field with no PENDING option used to raise a bare
+    StopIteration mid-create, after the issue was already filed."""
+    calls = []
+    _patch_create_flow(monkeypatch, calls)
+    no_pending = {"id": "F_GATE", "name": "Gate Status", "options": [{"id": "O", "name": "PASS"}]}
+    with pytest.raises(setup_gh_dashboard.gh_lib.GhLookupError):
+        setup_gh_dashboard.ensure_release_gate_issue(
+            "sibyl-o", "sibyl", "v1.4", _PROJECT, no_pending, _DETAIL_FIELD
+        )

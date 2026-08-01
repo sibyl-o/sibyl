@@ -7,7 +7,8 @@ Creates (skipping anything that already exists):
     Ops-Infra, Release Ladder — each with its custom fields
   - 7 tracking issues ("Release Gate: v1.1" .. "Release Gate: v3.0"),
     labeled release-gate, milestoned, added to the Release Ladder project,
-    initial Gate Status = PENDING
+    initial Gate Status = PENDING + Criteria Detail = "no scorecard
+    implemented yet" (spec §6 — only --v11 has a scorecard today)
 
 Usage::
 
@@ -27,11 +28,18 @@ Exit codes:
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
-sys.path.insert(0, str(__file__.rsplit("/", 1)[0]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _gh_project_lib as gh_lib  # noqa: E402
 
 RUNGS = ["v1.1", "v1.2", "v1.3", "v1.4", "v1.5", "v2.0", "v3.0"]
+
+# Seeded into every new tracking issue's `Criteria Detail`. Only --v11 has a
+# scorecard today (spec §6); without this the other six rungs read as a blank
+# field, which is indistinguishable from "the sync ran and found nothing".
+# Overwritten by sync_release_gate.py the first time a rung gains a scorecard.
+NO_SCORECARD_DETAIL = "no scorecard implemented yet"
 
 BUCKET_PROJECTS = ["Measurement", "Data", "Models", "Execution-Trading", "Ops-Infra"]
 LADDER_PROJECT = "Release Ladder"
@@ -118,11 +126,16 @@ def ensure_field(
 
 
 def ensure_release_gate_issue(
-    owner: str, repo: str, rung: str, project: dict, gate_field: dict
+    owner: str,
+    repo: str,
+    rung: str,
+    project: dict,
+    gate_field: dict,
+    detail_field: dict,
 ) -> dict:
     """Return the existing `Release Gate: <rung>` project item, creating the
     issue + adding it to the Release Ladder project + setting its initial
-    Gate Status = PENDING if absent."""
+    Gate Status = PENDING / Criteria Detail = NO_SCORECARD_DETAIL if absent."""
     title = f"Release Gate: {rung}"
     existing = gh_lib.find_item_by_content_title(owner, project["number"], title)
     if existing is not None:
@@ -166,7 +179,7 @@ def ensure_release_gate_issue(
         ]
     )
 
-    pending_option_id = next(o["id"] for o in gate_field["options"] if o["name"] == "PENDING")
+    pending_option_id = gh_lib.option_id_for(gate_field, "PENDING")
     gh_lib.run_gh(
         [
             "project",
@@ -179,6 +192,20 @@ def ensure_release_gate_issue(
             gate_field["id"],
             "--single-select-option-id",
             pending_option_id,
+        ]
+    )
+    gh_lib.run_gh(
+        [
+            "project",
+            "item-edit",
+            "--id",
+            item["id"],
+            "--project-id",
+            project["id"],
+            "--field-id",
+            detail_field["id"],
+            "--text",
+            NO_SCORECARD_DETAIL,
         ]
     )
     return item
@@ -215,12 +242,14 @@ def main(argv: list[str] | None = None) -> int:
             "SINGLE_SELECT",
             ["PASS", "FAIL", "WARN", "SKIP", "PENDING"],
         )
-        ensure_field(args.owner, ladder_project["number"], "Criteria Detail", "TEXT")
+        detail_field = ensure_field(args.owner, ladder_project["number"], "Criteria Detail", "TEXT")
         ensure_field(args.owner, ladder_project["number"], "Last Synced", "DATE")
 
         for rung in RUNGS:
-            ensure_release_gate_issue(args.owner, args.repo, rung, ladder_project, gate_field)
-    except gh_lib.GhCommandError as exc:
+            ensure_release_gate_issue(
+                args.owner, args.repo, rung, ladder_project, gate_field, detail_field
+            )
+    except (gh_lib.GhCommandError, gh_lib.GhLookupError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
