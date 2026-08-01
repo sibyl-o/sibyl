@@ -7,6 +7,11 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# PG readiness gate (#1612, 2026-08-01): user units cannot order on the
+# Docker PG container across systemd scopes, so boot-time timer catch-up
+# raced the DB and failed with connection-refused after the 08-01 reboot.
+# timeout exits 124 if PG never answers, failing the unit loudly.
+ExecStartPre=/usr/bin/timeout 120 /bin/sh -c 'until /usr/bin/pg_isready -h 127.0.0.1 -p 5432 -q; do sleep 2; done'
 # Injuries ONLY: the full weekly ingest runs Tue 09:00 UTC, but official NFL
 # injury reports post Wed-Fri — without this refresh, Sunday serving reads
 # Tuesday's injuries table and the production model's injury_advantage /
