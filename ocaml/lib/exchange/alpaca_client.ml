@@ -58,7 +58,7 @@ let order_body (ord : order) : Yojson.Safe.t =
     | _ -> instrument_to_string ord.instrument
   in
   let side_str = match ord.side with Buy -> "buy" | Sell -> "sell" in
-  `Assoc
+  let base =
     [ "symbol", `String symbol
     ; "qty", `String (Int.to_string ord.quantity)
     ; "side", `String side_str
@@ -66,6 +66,20 @@ let order_body (ord : order) : Yojson.Safe.t =
     ; "time_in_force", `String "day"
     ; "limit_price", `String (sprintf "%.2f" (Float.of_int ord.price_cents /. 100.0))
     ]
+  in
+  (* OWNERSHIP TAG. The sibyl-dx fleet shares ONE Alpaca account, and Alpaca's
+     positions endpoint aggregates by symbol with no owner, so this tag is the
+     only thing that can later say which strategy opened a position. Minted by
+     {!Sibyl_trading.Gated.to_order} as `owner:ns:seq`.
+
+     Same shape as kalshi_client.ml's guard, including the empty check: an
+     untagged id must not be sent as an empty client_order_id. Before this,
+     Alpaca sent no client_order_id at all, which is why every engine's
+     checkpoint adopted every other engine's positions. *)
+  let with_client_id =
+    if String.is_empty ord.id then base else ("client_order_id", `String ord.id) :: base
+  in
+  `Assoc with_client_id
 
 (** Parse Alpaca order status string. *)
 let parse_status = function

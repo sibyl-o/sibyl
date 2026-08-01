@@ -113,10 +113,15 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       skip the gates (shutdown flatten, post-reconciliation fixes). The normal
       per-signal trading path must use {!execute_checked}, whose argument type
       can only be produced by threading the signal through every gate (see
-      {!Gated}). Do not call this from new trading logic. *)
-  let execute_signal state (sig_ : Strategy_intf.signal) =
+      {!Gated}). Do not call this from new trading logic.
+
+      [owner] is required here for the SAME reason as on {!Gated.to_order}, and
+      matters more, not less: the paths that use this primitive are the
+      destructive ones (shutdown flatten, reconciliation fixes). An untagged
+      flatten order is precisely the sell that cannot be attributed afterwards. *)
+  let execute_signal state ~(owner : string) (sig_ : Strategy_intf.signal) =
     let order =
-      { id = ""
+      { id = Gated.mint_order_id ~owner
       ; instrument = sig_.instrument
       ; side = sig_.side
       ; price_cents = sig_.price_cents
@@ -147,8 +152,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       per-signal risk pipeline — skipping a gate is a compile error. The final
       quantity ([Gated.final_quantity], folding every gate's size effect) is
       baked into the order by {!Gated.to_order}. *)
-  let execute_checked state (checked : _ Gated.cvar_checked Gated.t) =
-    let order = Gated.to_order checked in
+  let execute_checked state ~(owner : string) (checked : _ Gated.cvar_checked Gated.t) =
+    let order = Gated.to_order ~owner checked in
     (* INVARIANT (T3 generation guard): there is NO async yield between the
        caller's `state.generation = cycle_generation` check and this send —
        the order is built synchronously above, so the check and the dispatch
@@ -837,7 +842,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                  Feed_metrics.record_order fm
                    ~instrument:(instrument_to_string sig_.instrument)
                | None -> ());
-              let%bind exec_result = execute_checked state g6 in
+              let%bind exec_result = execute_checked state ~owner:strategy.name g6 in
               (match exec_result with
                | Ok filled ->
                  orders_total := !orders_total + 1;
@@ -1039,7 +1044,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                      have no yield before E.place_order — see the INVARIANT
                      note there. *)
                   if state.generation = cycle_generation
-                  then (let%bind _result = execute_signal state fix_sig in return ())
+                  then (let%bind _result = execute_signal state ~owner:strategy.name fix_sig in return ())
                   else (Option.iter logger ~f:(fun l ->
                           Dx_log.log_event l ~level:Warn ~event:"stale_cycle_order_discarded"
                             ~fields:[ "cycle_generation", `Int cycle_generation
@@ -1271,6 +1276,14 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(max_consecutive_cycle_timeouts = 3)
     ()
     =
+    (* Ownership tag: fail HERE, before a single order exists, if this engine's
+       name cannot be used as one. `Gated.mint_order_id` is deliberately total —
+       it is reached from `flatten_positions` during `graceful_shutdown`, where
+       raising would abort the flatten and leave the venue holding the positions.
+       So the loud check lives at startup, which is the only moment it is safe to
+       be loud, and the hot path degrades to an honest `invalid` sentinel instead
+       of crashing. *)
+    Gated.validate_owner ~owner:strategy.name;
     (* Preflight: run connectivity checks before trading loop *)
     let%bind () =
       if preflight then begin
@@ -1439,7 +1452,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     let signals_total = List.length signals in
     let%bind () =
       Deferred.List.iter ~how:`Sequential signals ~f:(fun sig_ ->
-        let%bind exec_result = execute_signal state sig_ in
+        let%bind exec_result = execute_signal state ~owner:strategy.name sig_ in
         (match exec_result with
          | Ok _filled ->
            orders_total := !orders_total + 1
@@ -1519,6 +1532,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(logger : Dx_log.t option)
     state
     ~kill_switch
+    ~(owner : string)
     =
     let%bind to_flatten =
       match fetch_with_class with
@@ -1580,7 +1594,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
               ; reason = "flatten: graceful shutdown"
               }
             in
-            let%bind result = execute_signal state sig_ in
+            let%bind result = execute_signal state ~owner sig_ in
             (match result with
              | Ok _filled ->
                Sibyl_risk.Kill_switch.record_success kill_switch
@@ -1631,6 +1645,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
      flatten is exactly issue #1545. *)
   let graceful_shutdown
     state
+    ~(owner : string)
     ~(kill_switch : Sibyl_risk.Kill_switch.t)
     ~(order_tracker : Order_tracker.t option)
     ~(bridge : Sibyl_ipc.Bridge.t option)
@@ -1654,7 +1669,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       | None -> return 0
     in
     (* Step 2: Flatten positions *)
-    let%bind () = flatten_positions state ~kill_switch ?fetch_with_class ?logger in
+    let%bind () = flatten_positions state ~owner ~kill_switch ?fetch_with_class ?logger in
     (* Step 3: Save final checkpoint *)
     let%bind positions_at_shutdown, final_equity =
       let%bind pos_res = E.get_positions state.conn in

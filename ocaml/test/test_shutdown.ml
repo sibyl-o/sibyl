@@ -137,7 +137,7 @@ let test_full_shutdown_sequence () =
     let ckpt_path = test_path () ^ "_ckpt.json" in
     let log_path = test_path () ^ ".jsonl" in
     let logger = Sibyl_trading.Log.create ~min_level:Debug ~path:log_path () in
-    let%bind () = PaperTrader.graceful_shutdown state
+    let%bind () = PaperTrader.graceful_shutdown state ~owner:"test"
       ~kill_switch ~order_tracker:(Some ot) ~bridge:(Some bridge)
       ~checkpoint_path:ckpt_path ~logger:(Some logger) ~reason:"test stop" ()
     in
@@ -165,7 +165,7 @@ let test_shutdown_no_bridge () =
     let state = PaperTrader.create_state conn in
     let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
     let ckpt_path = test_path () ^ "_ckpt.json" in
-    let%bind () = PaperTrader.graceful_shutdown state
+    let%bind () = PaperTrader.graceful_shutdown state ~owner:"test"
       ~kill_switch ~order_tracker:None ~bridge:None
       ~checkpoint_path:ckpt_path ~logger:None ~reason:"no bridge" ()
     in
@@ -183,7 +183,7 @@ let test_shutdown_empty_portfolio () =
     let state = PaperTrader.create_state conn in
     let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
     let ckpt_path = test_path () ^ "_ckpt.json" in
-    let%bind () = PaperTrader.graceful_shutdown state
+    let%bind () = PaperTrader.graceful_shutdown state ~owner:"test"
       ~kill_switch ~order_tracker:None ~bridge:None
       ~checkpoint_path:ckpt_path ~logger:None ~reason:"empty" ()
     in
@@ -315,7 +315,7 @@ let test_flatten_scoped_skips_non_option () =
     in
     Alcotest.(check int) "0 orders before flatten" 0 state.total_orders;
     let%bind () =
-      PaperTrader.flatten_positions state ~kill_switch ~fetch_with_class
+      PaperTrader.flatten_positions state ~owner:"test" ~kill_switch ~fetch_with_class
     in
     Alcotest.(check int) "exactly 1 order (option only)" 1 state.total_orders;
     return ())
@@ -334,7 +334,7 @@ let test_flatten_unscoped_flattens_everything () =
                  ; status = Pending; created_at = Time_ns.now () } in
     let%bind _r1 = Sibyl_exchange.Paper.place_order conn order1 in
     Alcotest.(check int) "0 orders before flatten" 0 state.total_orders;
-    let%bind () = PaperTrader.flatten_positions state ~kill_switch in
+    let%bind () = PaperTrader.flatten_positions state ~owner:"test" ~kill_switch in
     Alcotest.(check int) "1 order after flatten (unscoped)" 1 state.total_orders;
     let%bind pos_result = Sibyl_exchange.Paper.get_positions conn in
     let positions = Result.ok_exn pos_result in
@@ -361,7 +361,7 @@ let test_shutdown_forwards_fetch_with_class () =
       spy_called := true;
       return (Ok [ (option_pos, Some "us_option") ])
     in
-    let%bind () = PaperTrader.graceful_shutdown state
+    let%bind () = PaperTrader.graceful_shutdown state ~owner:"test"
       ~kill_switch ~order_tracker:None ~bridge:None
       ~checkpoint_path:ckpt_path ~logger:None ~reason:"spy" ~fetch_with_class ()
     in
