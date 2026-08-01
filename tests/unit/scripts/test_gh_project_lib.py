@@ -89,3 +89,128 @@ def test_run_gh_passes_input_text(monkeypatch):
 def test_run_gh_json_parses_stdout(monkeypatch):
     monkeypatch.setattr(subprocess, "run", _fake_run(0, stdout='{"a": 1}'))
     assert gh_lib.run_gh_json(["project", "list", "--format", "json"]) == {"a": 1}
+
+
+def _mock_json(monkeypatch, mapping):
+    """monkeypatch gh_lib.run_gh_json to return mapping[tuple(args)]."""
+
+    def _fake(args):
+        key = tuple(args)
+        if key not in mapping:
+            raise AssertionError(f"unexpected gh args: {args}")
+        return mapping[key]
+
+    monkeypatch.setattr(gh_lib, "run_gh_json", _fake)
+
+
+def test_find_project_by_title_matches(monkeypatch):
+    _mock_json(
+        monkeypatch,
+        {
+            (
+                "project",
+                "list",
+                "--owner",
+                "sibyl-o",
+                "--format",
+                "json",
+                "-L",
+                "100",
+            ): {
+                "projects": [
+                    {"number": 1, "id": "PVT_1", "title": "Measurement"},
+                    {"number": 2, "id": "PVT_2", "title": "Release Ladder"},
+                ],
+                "totalCount": 2,
+            }
+        },
+    )
+    result = gh_lib.find_project_by_title("sibyl-o", "Release Ladder")
+    assert result == {"number": 2, "id": "PVT_2", "title": "Release Ladder"}
+
+
+def test_find_project_by_title_no_match_returns_none(monkeypatch):
+    _mock_json(
+        monkeypatch,
+        {
+            (
+                "project",
+                "list",
+                "--owner",
+                "sibyl-o",
+                "--format",
+                "json",
+                "-L",
+                "100",
+            ): {"projects": [], "totalCount": 0}
+        },
+    )
+    assert gh_lib.find_project_by_title("sibyl-o", "Nope") is None
+
+
+def test_find_field_by_name_matches(monkeypatch):
+    _mock_json(
+        monkeypatch,
+        {
+            (
+                "project",
+                "field-list",
+                "2",
+                "--owner",
+                "sibyl-o",
+                "--format",
+                "json",
+                "-L",
+                "100",
+            ): {
+                "fields": [
+                    {"id": "F_1", "name": "Title"},
+                    {
+                        "id": "F_2",
+                        "name": "Gate Status",
+                        "options": [
+                            {"id": "OPT_PASS", "name": "PASS"},
+                            {"id": "OPT_FAIL", "name": "FAIL"},
+                        ],
+                    },
+                ]
+            }
+        },
+    )
+    result = gh_lib.find_field_by_name("sibyl-o", 2, "Gate Status")
+    assert result["id"] == "F_2"
+    assert result["options"][0]["name"] == "PASS"
+
+
+def test_find_item_by_content_title_matches(monkeypatch):
+    _mock_json(
+        monkeypatch,
+        {
+            (
+                "project",
+                "item-list",
+                "2",
+                "--owner",
+                "sibyl-o",
+                "--format",
+                "json",
+                "-L",
+                "100",
+            ): {
+                "items": [
+                    {
+                        "id": "ITEM_1",
+                        "title": "Release Gate: v1.0",
+                        "content": {"title": "Release Gate: v1.0", "url": "..."},
+                    },
+                    {
+                        "id": "ITEM_2",
+                        "title": "Release Gate: v1.1",
+                        "content": {"title": "Release Gate: v1.1", "url": "..."},
+                    },
+                ]
+            }
+        },
+    )
+    result = gh_lib.find_item_by_content_title("sibyl-o", 2, "Release Gate: v1.1")
+    assert result["id"] == "ITEM_2"

@@ -45,3 +45,59 @@ def run_gh(args: list[str], input_text: str | None = None) -> str:
 def run_gh_json(args: list[str]) -> Any:
     """Run `gh <args>` and parse stdout as JSON."""
     return json.loads(run_gh(args))
+
+
+def find_project_by_title(owner: str, title: str) -> dict | None:
+    """Look up a GH Project (v2) by exact title. None if no match."""
+    data = run_gh_json(
+        ["project", "list", "--owner", owner, "--format", "json", "-L", "100"]
+    )
+    for project in data.get("projects", []):
+        if project.get("title") == title:
+            return project
+    return None
+
+
+def find_field_by_name(owner: str, project_number: int, name: str) -> dict | None:
+    """Look up a custom field on a Project by exact name. None if no match."""
+    data = run_gh_json(
+        [
+            "project",
+            "field-list",
+            str(project_number),
+            "--owner",
+            owner,
+            "--format",
+            "json",
+            "-L",
+            "100",
+        ]
+    )
+    for field in data.get("fields", []):
+        if field.get("name") == name:
+            return field
+    return None
+
+
+def find_item_by_content_title(
+    owner: str, project_number: int, title: str
+) -> dict | None:
+    """Look up a Project item by its content's (issue/PR) exact title."""
+    data = run_gh_json(
+        [
+            "project",
+            "item-list",
+            str(project_number),
+            "--owner",
+            owner,
+            "--format",
+            "json",
+            "-L",
+            "100",
+        ]
+    )
+    for item in data.get("items", []):
+        content_title = item.get("content", {}).get("title", item.get("title"))
+        if content_title == title:
+            return item
+    return None
