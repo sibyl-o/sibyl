@@ -66,7 +66,16 @@ class GradesFetcher:
         ticker: str,
         limit: int = 50,
     ) -> list[dict]:
-        """Fetch analyst upgrade/downgrade history from ``/grade/{symbol}``.
+        """Fetch analyst upgrade/downgrade history from ``/grades``.
+
+        The path used to be the legacy v3 shape ``/grade/{symbol}``, which 404s
+        on the ``/stable`` base and — because the handler below swallows
+        HTTPStatusError into ``[]`` — produced an empty list for every ticker,
+        forever. ``grades_signals`` IS a live context key, so a real feature
+        block was silently NaN while ~440 requests/day were spent on a 404. The
+        identical mistake is documented in ``fundamental_fetcher.py`` for
+        ``/score``. Verified 2026-08-01: ``/stable/grades?symbol=AAPL`` returns
+        1,784 records with exactly the keys mapped below.
 
         Args:
             ticker: Stock ticker symbol.
@@ -81,8 +90,8 @@ class GradesFetcher:
 
         try:
             resp = await self._client.get(
-                f"/grade/{ticker}",
-                params={"limit": str(limit), "apikey": key},
+                "/grades",
+                params={"symbol": ticker, "limit": str(limit), "apikey": key},
             )
             resp.raise_for_status()
             data = resp.json()
