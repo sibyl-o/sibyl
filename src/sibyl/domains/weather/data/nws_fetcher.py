@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
+
+from sibyl.domains.weather.station_tz import city_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -136,10 +138,14 @@ class NWSFetcher:
             )
 
         try:
-            # NWS observations endpoint
-            # Expand query window by 12 hours in each direction to capture
-            # late-night local observations that fall on a different UTC date
-            # (e.g. 11 PM EST = 4 AM next day UTC).
+            # NWS observations endpoint.
+            # The window is INTENTIONALLY wider than the local day: it must
+            # fully contain [local 00:00, local 24:00) for any US station
+            # offset (UTC-8 .. UTC-4), e.g. 11 PM EST = 4 AM next day UTC.
+            # It therefore also spans the neighbouring days — `_parse_observations`
+            # narrows the AGGREGATION back to the station-local calendar day via
+            # `_local_day_features`. Do not "tighten" this window to fix a day
+            # boundary; that is the aggregation's job.
             from datetime import datetime as _dt
             from datetime import timedelta
 
@@ -251,22 +257,101 @@ class NWSFetcher:
         )
 
     @staticmethod
+    def _local_day_features(
+        city: str,
+        target_date: str,
+        features: list[Any],
+    ) -> list[Any] | None:
+        """Keep only observations whose STATION-LOCAL calendar date is the target.
+
+        The request window is deliberately wide (-12h/+36h around the target's
+        UTC midnight) so it fully covers the local day whatever the station's
+        offset — but that window also spans the neighbouring days, so
+        aggregating it produces a "daily high" that never happened on the
+        contract's day. Narrowing happens HERE, not in the request.
+
+        Returns ``None`` when the day cannot be delimited at all (unknown
+        city timezone / unparseable target date). ``None`` and ``[]`` are both
+        fail-closed for the caller; they are distinguished only for logging.
+        """
+        tz = city_timezone(city)
+        if tz is None:
+            logger.warning(
+                "No station timezone for %s — refusing to aggregate a local day for %s",
+                city,
+                target_date,
+            )
+            return None
+        try:
+            want = date.fromisoformat(target_date)
+        except ValueError:
+            logger.warning("Unparseable target_date %r for %s", target_date, city)
+            return None
+
+        kept: list[Any] = []
+        for feat in features:
+            props = feat.get("properties", {})
+            raw_ts = props.get("timestamp")
+            if not isinstance(raw_ts, str):
+                continue
+            try:
+                ts = datetime.fromisoformat(raw_ts)
+            except ValueError:
+                logger.debug("Unparseable observation timestamp %r for %s", raw_ts, city)
+                continue
+            if ts.tzinfo is None:
+                # NWS always stamps an offset; a naive value can only be the
+                # same UTC instant serialized without one.
+                ts = ts.replace(tzinfo=UTC)
+            if ts.astimezone(tz).date() == want:
+                kept.append(feat)
+        return kept
+
+    @staticmethod
     def _parse_observations(
         city: str,
         target_date: str,
         data: dict[str, Any],
     ) -> ObservationData:
-        """Extract high/low temperatures from NWS observation features."""
+        """Extract high/low temperatures from NWS observation features.
+
+        High/low are the extremes over the station's LOCAL calendar day — the
+        basis Kalshi settles on — not over the wide UTC request window. An
+        observation that cannot be placed on a local day (missing or
+        unparseable timestamp) is dropped, and a day with no survivor yields
+        all-``None`` rather than a value borrowed from a neighbouring day:
+        every caller (``cli/factory.py::_resolve_outcome``, the bias/XGBoost
+        trainers, the Bayesian update subscriber) treats ``None`` as
+        "hold / skip this row", so absence stays honestly absent.
+        """
+        empty = ObservationData(
+            city=city,
+            target_date=target_date,
+            observed_high_f=None,
+            observed_low_f=None,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+
         features = data.get("features", [])
         if not features:
-            return ObservationData(
-                city=city,
-                target_date=target_date,
-                observed_high_f=None,
-                observed_low_f=None,
-                precipitation_in=None,
-                snowfall_in=None,
+            return empty
+
+        local_features = NWSFetcher._local_day_features(city, target_date, features)
+        if local_features is None:
+            # Day could not be delimited at all — already logged with the cause.
+            return empty
+        if not local_features:
+            # Station outage on the target day: the window has readings, none of
+            # them on this local day. Holding is the honest answer.
+            logger.warning(
+                "No %s observation lands on local day %s (%d in window) — holding",
+                city,
+                target_date,
+                len(features),
             )
+            return empty
+        features = local_features
 
         temps_c: list[float] = []
         for feat in features:
@@ -278,19 +363,13 @@ class NWSFetcher:
                     temps_c.append(float(val))
 
         if not temps_c:
-            return ObservationData(
-                city=city,
-                target_date=target_date,
-                observed_high_f=None,
-                observed_low_f=None,
-                precipitation_in=None,
-                snowfall_in=None,
-            )
+            return empty
 
         high_c = max(temps_c)
         low_c = min(temps_c)
 
-        # Parse precipitation from hourly observations
+        # Parse precipitation from hourly observations (same local-day subset —
+        # summing the whole window double-counts a neighbouring day's rain).
         precip_mm_total = 0.0
         snow_mm_total = 0.0
         has_precip = False
