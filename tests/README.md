@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 1700 `.py` files under `tests/` (1607 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1710 `.py` files under `tests/` (1616 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
 ```
-~28.1K Unit Tests       ████████████████████████████████████████  97%
-   782 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
+~28.6K Unit Tests       ████████████████████████████████████████  97%
+   802 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
   ─────────────────────────────────────────────────────────────────
-~28.9K Total Tests      1607 `test_*.py` (1700 .py total) — collected, CI green
+~29.4K Total Tests      1616 `test_*.py` (1710 .py total) — collected, CI green
 ```
 
 > These counts are NOT covered by `just stats` — `scripts/sync_stats.py` syncs only
@@ -52,6 +52,7 @@ Test suite for Sibyl. 1700 `.py` files under `tests/` (1607 `test_*.py`) across 
       ├── agents/                     Trading validator, portfolio monitor, auditor
       ├── cli/                        Factory, CLI commands, soak tests
       ├── config/                     TOML config loader
+      ├── doctor/                     Probe contract + units/capacity/ledger probes (#1609)
       ├── domains/                    All 7 domain plugins
       │   ├── crypto/                 59 files (model, parser, features, data, cross-exchange)
       │   │   └── data/               Fetcher tests (derivatives, IV, macro, fear & greed)
@@ -184,16 +185,16 @@ The factory functions require no external services and are used across all 4 new
 
 | Module | Test Files | Approx. `def test_` |
 |--------|:----------:|:-----------------:|
-| trading | 156 | ~2810 |
-| monitoring | 146 | ~2780 |
-| domains/crypto | 128 | ~2540 |
+| trading | 166 | ~2810 |
+| monitoring | 178 | ~2780 |
+| domains/crypto | 140 | ~2540 |
 | domains/equities | 126 | ~2430 |
-| learning | 109 | ~2120 |
-| execution | 92 | ~1870 |
+| learning | 113 | ~2120 |
+| execution | 96 | ~1870 |
 | risk | 38 | ~880 |
-| domains/mlb | 42 | ~800 |
+| domains/mlb | 41 | ~800 |
 | domains/nhl | 34 | ~760 |
-| domains/weather | 36 | ~600 |
-| domains/nfl | 30 | ~570 |
+| domains/weather | 37 | ~600 |
+| domains/nfl | 32 | ~570 |
 | domains/economics | 26 | ~510 |
-| Other (cli, research, agents, markets, exchanges, scripts, etc.) | ~525 | ~7000 |
+| Other (cli, research, agents, markets, exchanges, scripts, doctor, etc.) | ~590 | ~7000 |

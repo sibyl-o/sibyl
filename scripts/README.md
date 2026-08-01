@@ -162,6 +162,7 @@ Referenced elsewhere in `CLAUDE.md` but previously absent from this inventory (`
 | `sync_stats.py` | Regenerate the Stats lines in `CLAUDE.md`/`README.md` from live repo counts (`--check` for CI drift-gate, `--apply` to write) | `just stats` / `just stats-fix` / `/sync` |
 | `zombie_check.sh` | Detect zombie/orphaned Sibyl paper-trader processes | manual / incident diagnosis |
 | `audit_unit_drift.py` | Audit user-scope vs system-scope systemd unit installs on a host for cross-scope drift | `just audit-wiring` / gmk operator checks |
+| `audit_account_bindings.py` | External-oracle audit: asks the BROKER which account each engine is actually authenticated to (`monitoring/account_binding.py`'s `audit`/`effective_env_file`); `UNRESOLVED_ACCOUNT` is a FAILURE, never a pass | `sibyl-account-binding-audit.timer` (08:30 ET, `Persistent=true`, #1582/#44) |
 | `install_post_merge_hook.sh` | Install the git post-merge hook that restarts stale daemons after `git pull` (run once per daemon host, e.g. gmk) | one-time gmk setup |
 | `restart_stale_daemons.sh` | Restart Sibyl daemons (user + system scope) running stale code after a `git pull`, staggered/soak-safe | post-merge hook / `/gmk` skill |
 | `run_deep_hedger_cycle.py` | Deep-hedger training cycle: calibrate → train(staging) → evaluate → gate → promote (ADR-012) | scheduled/manual deep-hedger runs |
@@ -188,7 +189,7 @@ The crypto-v18 analytic Student-t tail density (`src/sibyl/domains/crypto/densit
 
 | Script | Purpose | Used by |
 |--------|---------|---------|
-| `incident_digest.py` | Oneshot: builds + posts the daily 9am-ET Slack rollup (`monitoring/incident_digest.py`'s `load_snapshot`/`build_digest`) — the compensating surface for `incident_ingress.py`'s transition-gated recurrence branch, which now stays silent between an incident's opening ping and its next severity escalation | `sibyl-incident-digest.timer` (daily 09:00 America/New_York, `Persistent=true`) |
+| `incident_digest.py` | Oneshot: builds + posts the daily 9am-ET Slack rollup (`monitoring/incident_digest.py`'s `load_snapshot`/`build_digest`) — the compensating surface for `incident_ingress.py`'s transition-gated recurrence branch, which now stays silent between an incident's opening ping and its next severity escalation, and since #1620 also carries the ADR-026 release-clock watchdog (six accrual clocks; passes the repo root explicitly so a stray cwd can't read the wrong tree) | `sibyl-incident-digest.timer` (daily 09:00 America/New_York, `Persistent=true`) |
 
 ### `scripts/lib/` — sourced shell libraries (not executables)
 

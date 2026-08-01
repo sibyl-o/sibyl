@@ -2753,3 +2753,61 @@ New artifacts: `src/sibyl/doctor/` (probe contract + capacity/ledger/units
 probes), `src/sibyl/cli/doctor_cli.py`, `migrations/versions/060_ael_event_model_partial_index.py`,
 `docs/adr/027-satellite-mandate-alpha-over-preservation.md` (Amendment 2),
 `docs/preregistration/` amendment 02.
+## Session 2026-08-01 (afternoon) — Stabilize, consolidate, decide honestly: the twelve-PR train (PRs #1557, #1562, #1605–#1607, #1609, #1614, #1615, #1620, #1593, #1623; closed #1403, #1541)
+
+One session took the v1.1 crunch from "11 open PRs, 16 open issues, and a felt
+loss of direction" to a clean board, and the load-bearing discovery was that the
+direction was never the problem. A three-agent investigation + a six-leg
+decision panel established that ADR-027's vector was sound but its execution
+had stalled — and then the control_1n RCA collapsed the strategy fork entirely:
+`ocaml_butterfly`'s NAV went **negative on 2026-07-16** (engine sized against
+the ~$100k shared account while the sleeve pretends a $10k base), and
+`returns_writer.py` correctly refuses returns on a non-positive base, so the
+pre-registered control froze by its own arithmetic. **M2 is structurally
+unreachable on the current options campaign; no honest reconstruction exists**
+(`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`). A follow-up
+six-leg panel unanimously voided the earlier Path-M default (voted before this
+evidence existed): **Path R — §8-terminate + fix the producer via board
+#6→#7→#47→#49 — is now the default**, with the ~Aug-8 conversation deciding
+*how*, not *whether*.
+
+Phase 0 stabilized gmk the same morning: the 8 dx strat arms stopped AND
+disabled behind a new SIGKILL drop-in (a plain stop would have raced 8 buggy
+flattens); the 2 orphan AAPL puts got resting GTC closes
+(`operator_flatten:2026-08-01:1/2`, fill Monday); `sibyl-paper-mlb` was revived
+from its `WantedBy=multi-user.target` boot-death (the same latent bug fixed in
+14 more installed-only units) and M4 accrual resumed at 70/100; the four
+PG-boot-race oneshots re-ran green and gained `pg_isready` gates; the morning's
+"incident flood" was root-caused to a power-key reboot during a tailscale/DNS
+outage on a healthy box.
+
+The merge train then ran with the standing rule enforced — **every PR
+panel-reviewed, every finding adjudicated against source before action**
+(roughly half of all panel findings were refuted as payload-compression
+artifacts; every confirmed finding was fixed pre-merge). Highlights: #1606
+canonicalized `market_price_cents` polarity (+ a new domain-scoped placeholder
+screen on the edge path); #1605 made an untagged order unrepresentable and
+reserved the `invalid` sentinel; #1582's broker oracle gained union discovery
+(manifest ∪ loaded dx-family units) after the panel proved `UNDECLARED_UNIT`
+was dead code — and **on its first live run caught `sibyl-dx-kernel`
+authenticated to Festina's account** (board #38's "twelfth process" census gap),
+fixed the same hour by #1623; #1620 shipped the release-clock watchdog (six
+ADR-026 accrual clocks in the 9am digest, UNKNOWN-never-renders-OK, test-posted
+live at 13:46); #1593's deploy postcondition survived a round-7 panel (three
+confirmed fixes: the lying `echo unknown` stamp, nameref shadow-proofing, and
+marker-cleared-before-restarts) and its first real deploy verified
+`current=3 stale=0 excluded=0` while its new guards deferred correctly on
+ocaml/ changes. The consolidated deploy also made the account-isolation
+drop-ins repo-managed at last, and the day's CI false-red tally — 7 of 7
+environmental (dune-build timeouts under pool saturation + the known
+audit_wiring/msgarch/borg-shell flakes) — went into the board-#36 evidence pile.
+
+New artifacts: `docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`;
+`src/sibyl/monitoring/incident_digest.py` release-clock section
+(`load_release_clocks`/`_release_clock_lines`);
+`src/sibyl/monitoring/account_binding.py` + `scripts/audit_account_bindings.py`
++ `sibyl-account-binding-audit.{service,timer}` + `configs/broker_account_manifest.json`;
+`deploy/systemd-user/sibyl-paper-mlb.service` (first time in-repo) +
+`sibyl-dx-kernel.service.d/alpaca-dx.conf`; `scripts/lib/build_stamp.sh`;
+issues #1617 (kill-eval 11th-stem cap), #1618 (ADR-028 seeds), #1619
+(look-generator defect extraction), #1621 (watchdog follow-ups).
