@@ -1,0 +1,35 @@
+# .github/workflows/release-gate-sync.yml
+name: Release Gate Sync
+
+on:
+  schedule:
+    - cron: "0 7 * * *"  # nightly, 07:00 UTC
+  push:
+    branches: [main]
+    paths:
+      - "docs/adr/026-v1.1-readiness.md"
+      - "scripts/verify_release_criteria.sh"
+  workflow_dispatch: {}
+
+jobs:
+  sync:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync v1.1 gate status
+        env:
+          GH_TOKEN: ${{ secrets.PROJECTS_SYNC_TOKEN }}
+        run: |
+          set -uo pipefail
+          # NOT `set -e`: scripts/verify_release_criteria.sh legitimately
+          # exits 1 (a real FAIL among criteria) or 2 (a real SKIP/INCOMPLETE)
+          # as its NORMAL way of reporting red status — that is exactly the
+          # data this job exists to sync, not an error condition. `|| true`
+          # makes that explicit so a future reader doesn't "fix" it back to
+          # `set -e`. Redirect to a file rather than a live pipe so the sync
+          # script's stdin is unambiguous regardless of the producer's exit
+          # code; sync_release_gate.py's own empty-parse guard (Task 4)
+          # reports SKIP if the file ends up empty (a genuine crash).
+          scripts/verify_release_criteria.sh --v11 --remote gmk > /tmp/v11_output.txt || true
+          uv run python scripts/sync_release_gate.py --rung v1.1 < /tmp/v11_output.txt
