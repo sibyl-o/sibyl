@@ -158,20 +158,32 @@ def _scrub_external_credentials(request, monkeypatch):
 _OPERATIONAL_FLAG_ENV_VARS = frozenset(
     {
         "SIBYL_PAPER_LEDGER_CANONICAL",
+        # SIBYL_PAPER_LEDGER_SHADOW=1 is set in /etc/sibyl/env on the production
+        # host. It is the ONLY gate on the shadow-ledger producers, so inheriting
+        # it lets a test's mock values become real `paper_ledger_events` rows —
+        # which happened: a fabricated GOOG row carrying a test mock's
+        # `close-goog` order id reached production and was later mistaken for an
+        # accounting discrepancy.
+        "SIBYL_PAPER_LEDGER_SHADOW",
     }
 )
 
 
 @pytest.fixture(autouse=True)
 def _neutralize_operational_flags(request, monkeypatch):
-    """Make unit tests hermetic w.r.t. ambient operational feature flags.
+    """Make tests hermetic w.r.t. ambient operational feature flags.
 
     Autouse + setup-time, mirroring ``_scrub_external_credentials``: a test that
     wants a flag ON sets it via its own ``monkeypatch.setenv`` (which runs after
-    this fixture and wins). Skipped for ``@pytest.mark.integration``.
+    this fixture and wins).
+
+    Unlike ``_scrub_external_credentials``, this runs for ``@pytest.mark.integration``
+    too. That exemption is right for credentials — an integration test legitimately
+    needs real ones — but exactly wrong for these flags. Integration tests are the
+    ones that reach a real database, so exempting them meant the only tests that
+    *could* write to production were also the only ones not protected from the
+    flag that authorizes the write.
     """
-    if request.node.get_closest_marker("integration") is not None:
-        return
     for var in _OPERATIONAL_FLAG_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
 
@@ -195,3 +207,144 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.get_closest_marker("slow") and not item.get_closest_marker("timeout"):
             item.add_marker(pytest.mark.timeout(180))
+
+
+# ---------------------------------------------------------------------------
+# Ambient-PG writer seal (2026-07-30 state-writer sweep)
+# ---------------------------------------------------------------------------
+
+from sibyl.db import _ALLOW_AMBIENT_ENV  # noqa: E402  (grouped with its own section)
+
+_AMBIENT_ENV_SAVED: dict[str, str | None] = {}
+
+
+def pytest_runtest_setup(item):
+    """Stand the ambient-write guard down for `@pytest.mark.integration` tests.
+
+    Integration tests SHOULD write — they run against a throwaway devdb, which
+    is the whole point. `sibyl.db`'s guard exempts them via
+    `SIBYL_ALLOW_AMBIENT_DB_IN_TESTS`, but nothing set it, so the guard refused
+    their legitimate INSERTs. CI's integration job caught exactly that (the
+    local unit run could not: default addopts deselect integration).
+
+    A hook rather than an autouse fixture because it runs BEFORE every fixture
+    of the item — including a session-scoped fixture that connects and writes
+    during the first integration test's setup, which a function-scoped fixture
+    would be too late to cover.
+    """
+    if item.get_closest_marker("integration") is None:
+        return
+    _AMBIENT_ENV_SAVED[item.nodeid] = os.environ.get(_ALLOW_AMBIENT_ENV)
+    os.environ[_ALLOW_AMBIENT_ENV] = "1"
+
+
+def pytest_runtest_teardown(item, nextitem):
+    """Re-arm the guard, so a mixed `-o addopts=` run does not leave it down
+    for the unit tests that follow an integration test."""
+    if item.get_closest_marker("integration") is None:
+        return
+    prior = _AMBIENT_ENV_SAVED.pop(item.nodeid, None)
+    if prior is None:
+        os.environ.pop(_ALLOW_AMBIENT_ENV, None)
+    else:
+        os.environ[_ALLOW_AMBIENT_ENV] = prior
+
+
+@pytest.fixture(autouse=True)
+def _seal_ambient_pg_writers(request, monkeypatch):
+    """Neutralize the ambient-only PG writers for every unit test.
+
+    `sibyl.db.get_db()` now refuses mutating SQL under pytest (a loud
+    BaseException, so the codebase's fail-soft `except Exception` chains
+    cannot swallow it). That guard is the backstop; this fixture is the
+    ergonomics layer in front of it, so a test that merely *passes through* a
+    fail-soft writer keeps behaving like CI-without-PG instead of exploding.
+
+    Sealed here rather than per-suite because the sweep measured these exact
+    writers reaching real state from suites that have nothing to do with them:
+    the 6-layer risk ladder's DriftGate files a real `research_queue` retrain
+    ticket, so `tests/unit/risk/` was writing production tickets. A
+    per-directory conftest can never anticipate that.
+
+    Each seal is CONDITIONAL on the instance holding the ambient proxy
+    (`is_ambient_test_proxy`), so a test that injects its own db double — the
+    correct pattern, used throughout `test_lessons.py` — keeps the real method
+    and its assertions on the emitted SQL.
+    """
+    if request.node.get_closest_marker("integration") is not None:
+        return
+
+    from sibyl.db import is_ambient_test_proxy
+
+    def _resolves_ambient(obj):
+        """True when this instance will reach the ambient pool.
+
+        `None` counts as ambient: `FestinaFillCostRepository` resolves LAZILY
+        (`self._db = db` in `__init__`, `get_db()` behind a `db` property), so
+        at seal time the attribute is still None and only becomes the proxy
+        once the real method runs — the seal fired but fell straight through.
+        The other three sealed classes assign `get_db()` eagerly in `__init__`,
+        so their `_db` is never None and this branch cannot over-seal them.
+
+        A test that injected its own double has a non-None, non-proxy `_db`
+        and keeps the real method plus its assertions on the emitted SQL.
+        """
+        db = getattr(obj, "_db", None)
+        return db is None or is_ambient_test_proxy(db)
+
+    def seal(cls, name, *, unavailable=False):
+        """Neutralize an ambient-resolving writer.
+
+        ``unavailable=True`` makes the seal RAISE instead of returning None,
+        for methods whose contract is "returns an id". Returning None from
+        those invents a THIRD state no caller was written for: with PG up the
+        real method returns an int, and with PG down it raises — so every call
+        site is already wrapped in `except Exception`, and none of them guard
+        against a clean `None`.
+
+        That is not hypothetical. `dispatch/worker.py::_maybe_request_pr_approval`
+        does `action_id = ChatActions().request(...)` and then logs
+        `"... (action %d ...)", action_id`. A None sails past the try/except
+        and dies in the LOG call — and pytest's LogCaptureHandler re-raises
+        logging errors, so the TypeError escaped into the worker's outer
+        handler and three dispatch tests reported `retried` instead of
+        `completed`. Raising reproduces exactly the PG-down path CI already
+        exercises, so the sealed behavior matches an environment that really
+        has no database.
+        """
+        real = getattr(cls, name, None)
+        if real is None:
+            return
+
+        def sealed(self, *a, **kw):
+            if _resolves_ambient(self):
+                if unavailable:
+                    raise RuntimeError(
+                        f"{cls.__name__}.{name}: ambient PG write sealed under pytest "
+                        "(inject a db to exercise this path)"
+                    )
+                return None  # the fail-soft "PG unavailable" outcome
+            return real(self, *a, **kw)
+
+        monkeypatch.setattr(cls, name, sealed, raising=False)
+
+    from sibyl.chat_ops.actions import ChatActions
+    from sibyl.learning.lessons import LessonsStore
+    from sibyl.research.queue import ResearchQueue
+    from sibyl.trading.festina.fill_costs import FestinaFillCostRepository
+
+    # Found by the guard AFTER the sweep, because the sweep's own predicate had
+    # a hole: this writer passes psycopg2 a BYTES query, and `str(b"INSERT ...")`
+    # begins with `B"` — so a leading-keyword check saw no verb and waved it
+    # through. Five tests in tests/unit/cli/test_festina_cli.py were writing
+    # real `festina_fill_costs` rows on any host with a reachable PG.
+    seal(FestinaFillCostRepository, "record_fill_costs")
+    seal(ResearchQueue, "enqueue")
+    # The dead-letter sweep: `claim_next` calls it, so a test that merely
+    # READS the queue was UPDATE-ing real tickets to status='failed'.
+    seal(ResearchQueue, "reclaim_stale")
+    seal(LessonsStore, "write")
+    # These return action IDs, so they seal as UNAVAILABLE rather than None —
+    # see `seal`'s docstring for the %d-formatting crash a None caused.
+    for method in ("request", "request_alert", "record_auto_executed", "record_promotion_approval"):
+        seal(ChatActions, method, unavailable=True)

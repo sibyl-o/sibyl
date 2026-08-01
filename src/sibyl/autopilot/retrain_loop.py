@@ -849,6 +849,20 @@ def _run_mlb_walk_forward(model_dir: str, max_runtime_seconds: int = 0) -> dict[
         return {}
 
 
+def _restart_serving_after_promotion(domain: str, *, dry_run: bool) -> None:
+    """Try-restart the domain's serving daemon so a tier flip propagates.
+
+    A thin shim over ``serving_restart.restart_after_promotion``, which owns
+    the single BaseException-tight boundary shared with ``sports_promotion``.
+    This used to carry its own ``except Exception`` wrapper; having two
+    fail-soft boundaries with different widths was how the sports path ended
+    up with none at all (it called the raw helper). One boundary, both callers.
+    """
+    from sibyl.autopilot.serving_restart import restart_after_promotion
+
+    logger.info("promotion serving-restart: %s", restart_after_promotion(domain, dry_run=dry_run))
+
+
 def _run_economics_walk_forward(model_dir: str) -> dict[str, float]:
     """Run economics backtest via EconomicsBacktester (F11.economics).
 
@@ -1341,6 +1355,7 @@ def run_once(
         outcome.cand_metrics = _read_metrics_json(Path(cand_entry.path) / "metrics.json")
         if not config.dry_run:
             registry.promote(cand_id, "production")
+            _restart_serving_after_promotion(domain, dry_run=config.dry_run)
         _append_audit(
             audit,
             {
@@ -1767,6 +1782,10 @@ def canary_check(
         if precomputed_lc is not None and precomputed_lc.passed:
             if not config.dry_run:
                 registry.promote(source.model_id, "paper_active")
+                # Propagation (P0-4b): paper configs resolve the sentinel ONCE
+                # at daemon startup, so an advance reaches the serving path
+                # only on the next restart. Fail-soft: the flip is durable.
+                _restart_serving_after_promotion(domain, dry_run=config.dry_run)
             result = {
                 "decision": "paper_active_advanced",
                 "domain": domain,

@@ -29,6 +29,7 @@ import argparse
 import ast
 import json
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +38,64 @@ TESTS = ROOT / "tests"
 SCRIPTS = ROOT / "scripts"
 DEPLOY = ROOT / "deploy"
 BASELINE_PATH = ROOT / "configs" / "wiring_baseline.json"
+
+
+def _tracked_files(subdir: Path, suffix: str | None = ".py") -> list[Path]:
+    """Files git TRACKS under ``subdir`` — not whatever happens to be on disk.
+
+    ``rglob`` made this audit's result depend on workspace cleanliness. The
+    self-hosted CI runners reuse their checkouts, so untracked artifacts from
+    earlier jobs accumulate there and a file that is not part of the repository
+    at all can change — or crash — the audit. The failure then lands on
+    whichever PR happens to run next: on 2026-07-30 a five-file markdown-only
+    redaction (#1570) was redded by a decode error raised while parsing
+    somebody else's leftover, and passed on a clean worktree and on re-run.
+
+    Tracked files are the same set on a laptop, a fresh clone, and a dirty
+    runner, which is the property a repo-wide audit needs to be believable.
+
+    Falls back to ``rglob`` outside a git checkout (a source tarball), where the
+    tree is the only available answer.
+
+    Backed by ONE cached ``git ls-files`` for the whole repo. The first version
+    of this shelled out per call, and ``detect()`` calls it four times — that
+    traded an in-process walk for four subprocess spawns and pushed the audit
+    past its 60 s timeout on a loaded runner, i.e. it fixed a flake by adding
+    one. A single cached listing is cheaper than the ``rglob`` it replaced.
+    """
+    return [
+        p
+        for p in _all_tracked()
+        # is_relative_to, NOT a string prefix: _all_tracked() yields ABSOLUTE
+        # paths, so comparing them against a repo-relative prefix silently
+        # matches nothing and the audit reports zero dark modules — which then
+        # passes `--check` vacuously, because zero detected means zero NEW.
+        if p.is_relative_to(subdir) and (suffix is None or p.suffix == suffix) and p.is_file()
+    ]
+
+
+_TRACKED_CACHE: list[Path] | None = None
+
+
+def _all_tracked() -> list[Path]:
+    """Every tracked path in the repo, resolved once per process."""
+    global _TRACKED_CACHE
+    if _TRACKED_CACHE is not None:
+        return _TRACKED_CACHE
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout
+        _TRACKED_CACHE = [ROOT / name for name in out.split("\0") if name]
+    except (OSError, subprocess.SubprocessError):
+        # Not a git checkout (source tarball): the tree is the only answer.
+        _TRACKED_CACHE = [p for p in ROOT.rglob("*") if p.is_file()]
+    return _TRACKED_CACHE
+
 
 # A module whose only references are config/schema/__init__ is NOT wired by them.
 _DEFERRED_DIRS = ("/dl_experts/", "/learning/")  # ADR-005 DL deferral zone
@@ -86,7 +145,13 @@ def _public_symbols(p: Path) -> set[str]:
 
 
 def _has_main(p: Path) -> bool:
-    txt = p.read_text()
+    # The only unguarded read left in this module. Its two siblings above already
+    # tolerate an undecodable file; an audit that walks the repo must never take
+    # the whole run down over one byte it cannot read.
+    try:
+        txt = p.read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
     return '__name__ == "__main__"' in txt or "__name__ == '__main__'" in txt
 
 
@@ -96,11 +161,11 @@ def detect() -> list[str]:
     Excludes the systematic non-gaps: CLI (Typer-assembled), systemd/`python -m`
     entrypoints, ADR-005 DL-deferral zone, and `__main__` standalones.
     """
-    src_files = list(SRC.rglob("*.py"))
+    src_files = _tracked_files(SRC)
     runtime_files = [p for p in src_files if not _is_nonruntime(p)]
     if SCRIPTS.exists():
-        runtime_files += list(SCRIPTS.rglob("*.py"))
-    test_files = list(TESTS.rglob("*.py")) if TESTS.exists() else []
+        runtime_files += _tracked_files(SCRIPTS)
+    test_files = _tracked_files(TESTS) if TESTS.exists() else []
 
     runtime_ids: set[str] = set()
     for p in runtime_files:
@@ -111,12 +176,11 @@ def detect() -> list[str]:
 
     deploy_text = ""
     if DEPLOY.exists():
-        for p in DEPLOY.rglob("*"):
-            if p.is_file():
-                try:
-                    deploy_text += p.read_text()
-                except (OSError, UnicodeDecodeError):
-                    pass
+        for p in _tracked_files(DEPLOY, suffix=None):
+            try:
+                deploy_text += p.read_text()
+            except (OSError, UnicodeDecodeError):
+                pass
 
     out: list[str] = []
     for p in src_files:

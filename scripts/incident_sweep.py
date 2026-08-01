@@ -31,6 +31,7 @@ from sibyl.monitoring.incident_github import GitHubClient
 from sibyl.monitoring.incident_reconcile import (
     run_close_sweep,
     run_reconcile,
+    run_supersede_sweep,
     run_ttl_close_sweep,
 )
 from sibyl.monitoring.incident_store import IncidentStore
@@ -71,6 +72,32 @@ def _window_env(name: str, default: str) -> int:
     return value
 
 
+def _log_unknown_event_types(store: IncidentStore) -> None:
+    """Report active incidents whose event_type is not on the policy allowlist.
+
+    Fail-soft: this is observability, so a query blip must never fail the sweep
+    (the closes/reconcile it follows have already committed).
+    """
+    try:
+        unknown = store.unknown_event_type_counts()
+    except Exception:  # noqa: BLE001 — never fail a completed sweep on a metric
+        logger.warning("incident sweep: unknown-event-type metric failed", exc_info=True)
+        return
+    if not unknown:
+        return
+    # INFO, not WARNING: the sweep runs every 10 minutes, so an un-triaged type
+    # would emit ~144 warnings/day indefinitely — the exact chronic-noise pattern
+    # this whole arc exists to remove. The line stays greppable per-sweep, and the
+    # daily digest is the right place to surface it for attention.
+    logger.info(
+        "incident sweep: %d active incident(s) across %d UNRECOGNIZED event_type(s) "
+        "(fail-open admitted; triage into incident_policy.INCIDENT_EVENT_TYPES): %s",
+        sum(c for _, c in unknown),
+        len(unknown),
+        ", ".join(f"{et}={c}" for et, c in unknown),
+    )
+
+
 def main() -> int:
     try:
         if not (_truthy("SIBYL_INCIDENTS_ENABLED") and _truthy("SIBYL_INCIDENTS_GITHUB")):
@@ -99,13 +126,23 @@ def main() -> int:
             ttl_s = _window_env("SIBYL_INCIDENTS_TTL_S", _DEFAULT_TTL_S)
             closed = run_close_sweep(store, client, stability_seconds=stability_s)
             ttl_closed = run_ttl_close_sweep(store, client, ttl_seconds=ttl_s)
+            # Retire liveness incidents subsumed by a broader failed-unit set
+            # BEFORE reconcile, so a superseded row is not handed an issue in the
+            # same pass that closes it.
+            superseded = run_supersede_sweep(store, client)
             stats = run_reconcile(store, client)
             logger.info(
-                "incident sweep done: closed=%d ttl_closed=%d reconcile=%s",
+                "incident sweep done: closed=%d ttl_closed=%d superseded=%d reconcile=%s",
                 closed,
                 ttl_closed,
+                superseded,
                 stats,
             )
+            # Fail-open guardrail (read side): the ingress admits unrecognized
+            # event types on purpose so a new incident source is never dropped —
+            # surface them here so that gap is visible per-sweep instead of only
+            # in per-event logs.
+            _log_unknown_event_types(store)
             return 0
         finally:
             try:

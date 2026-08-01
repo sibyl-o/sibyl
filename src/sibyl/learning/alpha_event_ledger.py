@@ -226,6 +226,16 @@ def feature_set_id(model_dir: Path | str | None) -> str | None:
     return digest
 
 
+#: ``Signal.metadata`` flag: "no market quote existed for this contract".
+#:
+#: Set by any synthesizer that fabricates a value for the non-optional
+#: ``Signal.price_cents``. The ledger honours it by declining the price_cents
+#: fallback, so the measurement column records NULL rather than the sentinel.
+#: A POSITIVE marker on purpose — a discriminator that must be opted into cannot
+#: silently miss a synthesizer nobody remembered to enumerate.
+MARKET_PRICE_UNKNOWN_KEY = "market_price_unknown"
+
+
 def mint_signal_provenance(
     signal: Signal,
     *,
@@ -683,7 +693,14 @@ class AlphaEventLedger:
             return None
 
         prediction_id = meta.get("prediction_id") or uuid.uuid4().hex
-        if market_price_cents is None:
+        # Convenience fallback for callers that simply omit the quote. It must NOT
+        # fire when the caller has explicitly declared there was no quote, or the
+        # sentinel the synthesizer stuffed into the non-optional
+        # ``Signal.price_cents`` gets laundered back into the MEASUREMENT column —
+        # which is exactly how ~1.03M rows came to read 50c. `market_price_cents`
+        # is not informational: `_market_rps_for_event` builds the entire market
+        # baseline from it and disqualifies any event containing a 50.
+        if market_price_cents is None and not meta.get(MARKET_PRICE_UNKNOWN_KEY):
             market_price_cents = getattr(signal, "price_cents", None)
         side = getattr(getattr(signal, "side", None), "value", None)
         contract_id = signal.contract_id

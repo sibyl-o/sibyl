@@ -10,7 +10,7 @@ This is the smallest defensible live step: a single, capital-bounded, manual `si
 
 ## ⚠️ Account reality — verify first
 
-Phase 0 routes to **Public.com** (`festina execute --live` → `PublicClient`). As of the 2026-06-20 snapshot, account `5OG84982` is **not a clean test slate**:
+Phase 0 routes to **Public.com** (`festina execute --live` → `PublicClient`). As of the 2026-06-20 snapshot, account `${PUBLIC_ACCOUNT_ID}` is **not a clean test slate**:
 
 | | |
 |---|---|

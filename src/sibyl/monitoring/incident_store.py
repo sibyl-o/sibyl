@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from sibyl.db import get_db
 from sibyl.monitoring import incident_policy as policy
+from sibyl.monitoring.incident_signature import LIVENESS_SIG_LIKE
 
 logger = logging.getLogger(__name__)
 
@@ -234,9 +235,58 @@ class IncidentStore:
             )
             return [int(r[0]) for r in cur.fetchall()]
 
+    def active_liveness_incidents(self) -> list[dict[str, Any]]:
+        """Active unit-liveness incidents + their signatures — the supersede pass.
+
+        The failed-unit SET is already encoded in ``signature_debug`` (see
+        ``incident_signature.parse_liveness_signature``), so the sweep can compare
+        sets with no extra column. Narrowed in SQL to the liveness family so the
+        scan stays proportional to that family, not the table.
+
+        The LIKE pattern is the module-level ``LIVENESS_SIG_LIKE``, anchored on
+        the ``|`` field separator, so it shares one definition with the parser —
+        a bare ``%failed_units=%`` also matched incidents whose free-text message
+        merely quoted a liveness line.
+        """
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, signature_debug, gh_issue_number FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} "
+                "AND signature_debug LIKE %s "
+                "ORDER BY id",
+                (LIVENESS_SIG_LIKE,),
+            )
+            return [
+                {"id": int(r[0]), "signature_debug": r[1], "gh_issue_number": r[2]}
+                for r in cur.fetchall()
+            ]
+
+    def unknown_event_type_counts(
+        self, known: Sequence[str] | None = None
+    ) -> list[tuple[str, int]]:
+        """Active-incident counts for event types NOT on the policy allowlist.
+
+        The ingress deliberately fails OPEN for unrecognized event types so a
+        genuinely-new incident source is never silently dropped (AlertManager
+        uses free-text alert titles as ``event_type``). That trade needs a
+        VISIBILITY counterpart or the gap is only discoverable by reading
+        per-event logs — this is the guardrail's read side, surfaced by the
+        sweep. Creation VOLUME is already bounded by reconcile's ``max_creates``.
+        """
+        allow = list(known) if known is not None else sorted(policy.INCIDENT_EVENT_TYPES)
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT event_type, count(*) FROM incidents "
+                f"WHERE state IN {_ACTIVE_STATES} "
+                "AND event_type != ALL(%s) "
+                "GROUP BY event_type ORDER BY count(*) DESC, event_type",
+                (allow,),
+            )
+            return [(str(r[0]), int(r[1])) for r in cur.fetchall()]
+
     def close(self, incident_id: int, *, close_reason: str) -> bool:
         """Mark resolved. Guarded so only an active row transitions (idempotent)."""
-        if close_reason not in {"auto_resolved", "operator_resolved", "superseded"}:
+        if close_reason not in {"auto_resolved", "operator_resolved", "superseded", "ttl_expired"}:
             raise ValueError(f"bad close_reason: {close_reason!r}")
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
@@ -262,6 +312,25 @@ class IncidentStore:
             )
             row = cur.fetchone()
             return int(row[0]) if row else None
+
+    def active_incidents(self, event_type: str, domain: str | None) -> list[int]:
+        """ALL active ids of this (event_type, domain), oldest first.
+
+        Recovery must close EVERY open row of its fault, not just the newest:
+        volatile-text signatures (pre-canonicalization) forked multiple open
+        rows for one fault, and the LIMIT-1 close left the older ones open
+        forever — recovery-paired types are TTL-excluded, so nothing else ever
+        retires them (incident id 3501, 2026-07-30).
+        """
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM incidents "
+                "WHERE event_type=%s AND domain IS NOT DISTINCT FROM %s "
+                f"AND state IN {_ACTIVE_STATES} "
+                "ORDER BY id",
+                (event_type, domain),
+            )
+            return [int(r[0]) for r in cur.fetchall()]
 
     def get(self, incident_id: int) -> dict[str, Any] | None:
         """Full row snapshot for the projector/reconcile (fixed column order)."""
@@ -308,7 +377,16 @@ class IncidentStore:
             )
 
     def increment_reopen_count(self, incident_id: int) -> None:
-        """Bump reopen_count — telemetry for the D4 auto-reopen path (spec Decision D)."""
+        """Bump reopen_count — telemetry for the D4 auto-reopen path (spec Decision D).
+
+        Deliberately carries NO `state IN {_ACTIVE_STATES}` guard, unlike
+        `schedule_close`/`close`/`mark_operator_resolved` above. Do NOT "fix" this by
+        copying the sibling guard: a reopen counter's legitimate pre-state is a
+        *closed* incident — `incident_projector_github.py::ensure_issue`'s D4
+        recurrence branch calls this exactly when `most_recent_closed()` found a
+        closed row to reopen. An active-state guard here would silently no-op every
+        legitimate increment. Tracked in issue #1566.
+        """
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
                 "UPDATE incidents SET reopen_count = reopen_count + 1 WHERE id = %s",

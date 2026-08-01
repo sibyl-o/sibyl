@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 from sibyl.research.strategy_tournament import StrategyTournament
 from sibyl.research.tournament import ChallengerSpec, RoundResult
 
@@ -14,6 +16,27 @@ _spec = importlib.util.spec_from_file_location("run_r_strategies", _RUNNER)
 assert _spec and _spec.loader
 runner = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(runner)
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_db(monkeypatch):
+    """No test in this file may reach the real Postgres pool.
+
+    THIS FILE IS THE ONE THAT POLLUTED PRODUCTION: on 2026-07-30, 23
+    fabricated `strategy_trials` rows (`alpha`, `beta`, `strat_00`..`strat_13`,
+    `aaa`/`bbb`/`ccc`, `flaky`, `heavy`, `listed_strat`, `unlisted_strat`) were
+    found on gmk, inflating the rstrat DSR multiple-testing floor from 40 real
+    trials to 63 — a 58% inflated penalty on a PRE-REGISTERED input to the
+    2026-08-19 decision look.
+
+    Two sibling tests here already patched `_get_db`; the other eight did not,
+    and that was the whole gap. Autouse closes it for every test in the file,
+    now and in future. A test that wants a db still injects its own (its
+    monkeypatch runs after this fixture and wins).
+    """
+    monkeypatch.setattr(
+        runner, "_get_db", lambda: (_ for _ in ()).throw(RuntimeError("no db (unit test)"))
+    )
 
 
 def _fake_r_dir(tmp_path: Path) -> str:

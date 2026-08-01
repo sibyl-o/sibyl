@@ -45,7 +45,11 @@ DEFAULT_UNITS = (
     "sibyl-paper-weather",
 )
 
-STATUS_PATH = Path(os.environ.get("SIBYL_PAPER_WATCHDOG_STATUS", "/tmp/sibyl-paper-health.json"))
+# data/ (persistent), NOT /tmp: pending_recovery must survive a reboot — a
+# recovery-send failure followed by a reboot would otherwise orphan the
+# paired incident forever (recovery-paired types are TTL-excluded). Same
+# convention as unit_liveness_sweeper's data/unit_sweeper_state.json.
+STATUS_PATH = Path(os.environ.get("SIBYL_PAPER_WATCHDOG_STATUS", "data/paper_watchdog_status.json"))
 
 
 def _expected_units() -> list[str]:
@@ -60,11 +64,11 @@ def _expected_units() -> list[str]:
     return list(DEFAULT_UNITS)
 
 
-def _unit_state(unit: str) -> str:
-    """Return systemd active-state for a user unit ('active', 'inactive', ...)."""
+def _probe(unit: str, *scope_args: str) -> str:
+    """`systemctl [scope_args] is-active <unit>` → state string, never raises."""
     try:
         proc = subprocess.run(
-            ["systemctl", "--user", "is-active", unit],
+            ["systemctl", *scope_args, "is-active", unit],
             capture_output=True,
             text=True,
             timeout=10,
@@ -72,6 +76,32 @@ def _unit_state(unit: str) -> str:
         return (proc.stdout or "unknown").strip() or "unknown"
     except Exception:  # noqa: BLE001 — SAFETY: watchdog must never crash on a probe
         return "check-failed"
+
+
+def _unit_state(unit: str) -> str:
+    """systemd active-state for a unit, probing BOTH scopes; 'active' wins.
+
+    The repo ships some paper units system-scope while gmk runs user-scope
+    twins (and vice versa) — `systemctl --user is-active` reports a plain
+    "inactive" for a unit that only exists in the OTHER scope, so a
+    single-scope probe is structurally blind on exactly the units whose scope
+    ever migrates (the P0-4 reconciliation's coverage-by-drift finding,
+    2026-07-30). A unit active in EITHER scope is healthy; otherwise report
+    the user-scope answer (primary for diagnostics).
+    """
+    user_state = _probe(unit, "--user")
+    if user_state == "active":
+        return user_state
+    # Fall back to system scope ONLY when the user scope is blind to the unit
+    # ("inactive" is what systemd reports for an UNLOADED unit). A user-scope
+    # "failed"/"activating"/"deactivating" means the unit EXISTS there and is
+    # unhealthy — a same-named system-scope twin (stale enable, failed
+    # cutover) must never mask a real user-scope failure (panel review).
+    if user_state == "inactive":
+        system_state = _probe(unit)
+        if system_state == "active":
+            return system_state
+    return user_state
 
 
 def _notify(unhealthy: dict[str, str]) -> bool:
@@ -114,20 +144,41 @@ def _previous_status() -> dict:
         return {}
 
 
-def _notify_recovery(recovered: list[str]) -> None:
+def _notify_recovery(recovered: list[str]) -> bool:
+    """Fire the recovery webhook; True only when delivery succeeded.
+
+    The recovery event is what schedules the incident-close for the paired
+    ``paper_daemon_down`` row — and it fires exactly ONCE per
+    transition-to-healthy. A silently swallowed send therefore orphans the
+    open incident forever (recovery-paired types are TTL-excluded). Failures
+    log at WARNING and report False so the caller can retry next tick.
+    """
     try:
         from sibyl.monitoring.webhooks import WebhookNotifier
 
         notifier = WebhookNotifier.from_env()
-        if getattr(notifier.config, "enabled", False):
+        if not getattr(notifier.config, "enabled", False):
+            # Nothing to deliver AND nothing to close: with the notifier
+            # disabled the down-alert never minted an incident either. Report
+            # success so pending_recovery doesn't spin a WARNING every tick.
+            logger.info("recovery for %s skipped — webhook notifier disabled", recovered)
+            return True
+        ok = bool(
             notifier.notify_sync(
                 "paper_daemon_recovered",
                 f"Paper daemon(s) active again: {', '.join(recovered)}",
                 details={"units": recovered},
                 severity="info",
             )
-    except Exception:  # noqa: BLE001 — SAFETY: best-effort
-        logger.debug("recovery webhook failed", exc_info=True)
+        )
+        if ok:
+            logger.info("recovery notified for %s", recovered)
+        else:
+            logger.warning("recovery webhook reported non-delivery for %s", recovered)
+        return ok
+    except Exception:  # noqa: BLE001 — SAFETY: best-effort, but never invisible
+        logger.warning("recovery webhook failed for %s", recovered, exc_info=True)
+        return False
 
 
 def main() -> int:
@@ -158,8 +209,15 @@ def main() -> int:
         if (changed or stale) and _notify(unhealthy):
             alerted_at = now.isoformat()
     else:
-        if prev_unhealthy:
-            _notify_recovery(sorted(prev_unhealthy))
+        # Recovery retry: a failed send is carried in pending_recovery and
+        # retried every healthy tick until delivered — the recovery event is
+        # single-shot per transition, and a lost one orphans the paired
+        # incident forever (id 3501 class).
+        pending = set(prev.get("pending_recovery") or []) | prev_unhealthy
+        if pending:
+            if _notify_recovery(sorted(pending)):
+                pending = set()
+        pending_recovery = sorted(pending)
         logger.info("all %d paper daemons active", len(units))
         alerted_at = None
 
@@ -169,6 +227,16 @@ def main() -> int:
         "states": states,
         "healthy": not unhealthy,
         "last_alert_at": alerted_at,
+        # Undelivered recovery notifications, retried next healthy tick.
+        # Carried THROUGH unhealthy ticks: a pending recovery for units {A,B}
+        # stays valid when an unrelated unit faults (different signature row);
+        # for a unit that itself re-faulted the retried recovery is still
+        # honest — it did recover, and the new down-alert opens/bumps its own
+        # incident. (Panel review: clearing here re-created the orphan class
+        # for cross-set faults.)
+        "pending_recovery": sorted(set(prev.get("pending_recovery") or []))
+        if unhealthy
+        else pending_recovery,
     }
     try:
         STATUS_PATH.write_text(json.dumps(status, indent=1))

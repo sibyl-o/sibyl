@@ -144,3 +144,116 @@ class TestFlapControl:
             with caplog.at_level(_logging.ERROR, logger="paper_daemon_watchdog"):
                 assert wd._notify({"sibyl-paper-mlb": "inactive"}) is False
         assert any("NO alert can be delivered" in r.message for r in caplog.records)
+
+
+class TestBothScopeProbe:
+    """P0-4 reconciliation (2026-07-30): the repo ships some paper units
+    system-scope while gmk runs user-scope twins — a single-scope probe reads
+    a plain 'inactive' for a unit living in the OTHER scope (coverage-by-
+    drift). A unit active in EITHER scope is healthy."""
+
+    def test_system_scope_active_wins_over_user_inactive(self, _status_path, monkeypatch):
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb")
+
+        def run(cmd, **kwargs):
+            return _proc("inactive\n" if "--user" in cmd else "active\n")
+
+        with (
+            patch.object(wd.subprocess, "run", side_effect=run),
+            patch.object(wd, "_notify") as notify,
+        ):
+            assert wd.main() == 0
+            notify.assert_not_called()
+        status = json.loads(_status_path.read_text())
+        assert status["healthy"] is True
+
+    def test_inactive_in_both_scopes_still_alerts(self, _status_path, monkeypatch):
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb")
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("inactive\n")),
+            patch.object(wd, "_notify") as notify,
+        ):
+            assert wd.main() == 0
+            notify.assert_called_once_with({"sibyl-paper-mlb": "inactive"})
+
+
+class TestRecoveryRetry:
+    """The recovery event is single-shot per transition and schedules the
+    paired incident's close — a swallowed send orphaned id 3501 forever.
+    Failures persist in pending_recovery and retry each healthy tick."""
+
+    def test_failed_recovery_persists_and_retries(self, _status_path, monkeypatch):
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb")
+
+        # Tick 1: unhealthy -> down-alert, state records the unhealthy set.
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("inactive\n")),
+            patch.object(wd, "_notify", return_value=True),
+        ):
+            assert wd.main() == 0
+
+        # Tick 2: healthy again, but the recovery send FAILS -> pending.
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("active\n")),
+            patch.object(wd, "_notify_recovery", return_value=False) as rec1,
+        ):
+            assert wd.main() == 0
+            rec1.assert_called_once_with(["sibyl-paper-mlb"])
+        status = json.loads(_status_path.read_text())
+        assert status["pending_recovery"] == ["sibyl-paper-mlb"]
+
+        # Tick 3: still healthy, retry succeeds -> pending clears.
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("active\n")),
+            patch.object(wd, "_notify_recovery", return_value=True) as rec2,
+        ):
+            assert wd.main() == 0
+            rec2.assert_called_once_with(["sibyl-paper-mlb"])
+        status = json.loads(_status_path.read_text())
+        assert status["pending_recovery"] == []
+
+    def test_refault_carries_pending_recovery_through(self, _status_path, monkeypatch):
+        """A pending recovery must survive an unhealthy tick (panel review:
+        clearing on re-fault re-created the orphan class for cross-set faults —
+        an unrelated unit going down must not discard a still-valid recovery;
+        even for the SAME unit the retried recovery is honest — it did recover,
+        and the new fault opens/bumps its own row)."""
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb")
+        # Healthy tick with a failed recovery -> pending survives...
+        _status_path.write_text(
+            json.dumps(
+                {
+                    "states": {"sibyl-paper-mlb": "inactive"},
+                    "last_alert_at": None,
+                }
+            )
+        )
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("active\n")),
+            patch.object(wd, "_notify_recovery", return_value=False),
+        ):
+            assert wd.main() == 0
+        assert json.loads(_status_path.read_text())["pending_recovery"] == ["sibyl-paper-mlb"]
+        # ...and an unhealthy tick CARRIES it (retried next healthy tick).
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("inactive\n")),
+            patch.object(wd, "_notify", return_value=True),
+        ):
+            assert wd.main() == 0
+        assert json.loads(_status_path.read_text())["pending_recovery"] == ["sibyl-paper-mlb"]
+
+    def test_user_scope_failed_is_never_masked_by_system_active(self, _status_path, monkeypatch):
+        """Gemini panel fix: fall back to system scope ONLY when user scope is
+        blind ("inactive" = unloaded). A user-scope "failed" unit EXISTS and is
+        unhealthy — a same-named system-scope twin must not mask the crash."""
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb")
+
+        def run(cmd, **kwargs):
+            return _proc("failed\n" if "--user" in cmd else "active\n")
+
+        with (
+            patch.object(wd.subprocess, "run", side_effect=run),
+            patch.object(wd, "_notify", return_value=True) as notify,
+        ):
+            assert wd.main() == 0
+            notify.assert_called_once_with({"sibyl-paper-mlb": "failed"})

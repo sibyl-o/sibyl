@@ -288,9 +288,22 @@ class _FakeNotifier:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.severities: list[str | None] = []
 
-    def notify_sync(self, event_type: str, message: str, details: dict[str, Any]) -> bool:
+    def notify_sync(
+        self,
+        event_type: str,
+        message: str,
+        details: dict[str, Any],
+        severity: str | None = None,
+    ) -> bool:
+        # `severity` mirrors the real WebhookNotifier signature — the watchdog
+        # now routes its postmortem severity through it. A fake that lags the
+        # real signature turns a TypeError into a swallowed "alert failed"
+        # (the real notify is wrapped in except Exception), i.e. a green test
+        # over a dead alert path.
         self.calls.append((event_type, message, details))
+        self.severities.append(severity)
         return True
 
 
@@ -591,3 +604,86 @@ class TestPostmortemPromptFormats:
         assert "sibyl-test.service" in result
         assert "ActiveState: failed" in result
         assert "Recent journal (last 200 lines)" in result
+
+
+class TestAlertSeverityCarriesPostmortem:
+    """Sweep 2026-07-30: `alert()` computed an LLM-postmortem severity, then
+    posted `system` at the registry default (info) — burying restart-loops,
+    including AUTO-DISABLED units, in the digest channel. A restart-looping
+    unit is never `failed`, so the liveness sweeper doesn't page for it
+    either: this was the only chance to page and it whispered."""
+
+    @staticmethod
+    def _alert(pm_severity: str, disabled: bool, output_dir=None, unit="sibyl-foo.service"):
+        from unittest.mock import MagicMock
+
+        notifier = MagicMock()
+        pm = mod.Postmortem(
+            unit=unit,
+            timestamp="2026-07-30T20:00:00+00:00",
+            root_cause="rc",
+            severity=pm_severity,
+            proposed_fix="fix",
+            should_auto_disable=False,
+            raw_response="raw",
+            parse_ok=True,
+        )
+        state = mod.UnitState(
+            unit=unit,
+            active_state="activating",
+            sub_state="auto-restart",
+            n_restarts=9,
+            result="",
+            exec_main_status="0",
+        )
+        mod.alert(
+            pm=pm,
+            state=state,
+            disabled=disabled,
+            notifier=notifier,
+            # MUST be isolated: alert() persists a per-unit page-cooldown
+            # stamp, and without this the tests write into the repo's real
+            # data/watchdog/ and leak state into each other.
+            output_dir=output_dir,
+        )
+        return notifier.notify_sync.call_args
+
+    def test_high_severity_postmortem_pages_critical(self, tmp_path):
+        _args, kwargs = self._alert("high", disabled=False, output_dir=tmp_path)
+        assert kwargs["severity"] == "critical"
+
+    def test_medium_maps_to_warning_and_low_to_info(self, tmp_path):
+        med = self._alert("medium", disabled=False, output_dir=tmp_path, unit="a.service")
+        low = self._alert("low", disabled=False, output_dir=tmp_path, unit="b.service")
+        assert med[1]["severity"] == "warning"
+        assert low[1]["severity"] == "info"
+
+    def test_auto_disable_always_pages_critical(self, tmp_path):
+        """The watchdog just STOPPED a service — that pages regardless of what
+        the postmortem thought of the underlying fault."""
+        _args, kwargs = self._alert("low", disabled=True, output_dir=tmp_path)
+        assert kwargs["severity"] == "critical"
+
+    def test_repeat_critical_is_cooldown_suppressed(self, tmp_path):
+        """A 15-min timer + an ESSENTIAL unit (exempt from auto-disable) would
+        otherwise page every tick forever; critical bypasses the notifier's
+        own dedup, so the cooldown has to live here (panel review)."""
+        first = self._alert("high", disabled=False, output_dir=tmp_path)
+        assert first[1]["severity"] == "critical"
+        second = self._alert("high", disabled=False, output_dir=tmp_path)
+        # Each _alert builds a fresh mock: a suppressed page means notify_sync
+        # was never called on it, so call_args is None.
+        assert second is None, "repeat critical page should have been suppressed"
+
+    def test_escalation_pages_through_the_cooldown(self, tmp_path):
+        """A severity CHANGE is new information — never suppressed."""
+        self._alert("medium", disabled=False, output_dir=tmp_path)
+        esc = self._alert("high", disabled=False, output_dir=tmp_path)
+        assert esc[1]["severity"] == "critical"
+
+    def test_auto_disable_pages_even_within_the_cooldown(self, tmp_path):
+        """The one-shot state change must never be swallowed by a cooldown
+        started by the preceding detection pages."""
+        self._alert("high", disabled=False, output_dir=tmp_path)
+        disabled = self._alert("high", disabled=True, output_dir=tmp_path)
+        assert disabled[1]["severity"] == "critical"

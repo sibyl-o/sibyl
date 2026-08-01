@@ -61,3 +61,12 @@ def _seal_research_queue_writes(request, monkeypatch):
         "enqueue",
         lambda self, kind, payload, **kwargs: None,
     )
+
+
+# NOTE (2026-07-30): a `_seal_sibling_ambient_writes` fixture lived here,
+# duplicating LessonsStore.write + ChatActions.request* seals that the ROOT
+# tests/conftest.py now applies to every test. It was removed rather than kept
+# in sync: two fail-soft boundaries of differing width is a defect pattern, not
+# redundancy — the root seal raises for the id-returning ChatActions methods
+# (a None crashed a `%d` log call), while this one returned None, so whichever
+# fixture happened to win would silently decide the semantics. One boundary.

@@ -50,8 +50,13 @@ Read `CLAUDE.md` and compare each section against the codebase:
 
 - **Module map** — each row's module still exists + description matches; any new
   `src/sibyl/` module not listed?
-- **Key ABCs & Hierarchies** — class lists match real subclasses (strategy/exchange/domain).
-- **Exchange auth** — env-var names match each exchange's `auth.py`.
+- **Key ABCs & Hierarchies** — CLAUDE.md keeps only the two non-derivable enforced-order
+  bullets (RiskManager ladder, PredictionQualityGate chokepoint) since #1560 trimmed the
+  per-ABC subclass lists out to `docs/KEY_CLASSES.md` (Layer 7 owns verifying those lists
+  against real subclasses now — cross-check there, not here).
+- **Exchange auth** — since #1560, CLAUDE.md only points at `.claude/rules/exchanges.md`
+  (path-scoped, loads on `src/sibyl/exchanges/**`/`markets/**`) — check env-var names there
+  against each exchange's `auth.py`, not in CLAUDE.md itself.
 - **Stats** — file/LOC/test counts + model versions from Layer 1.
 - **Trained models** — read `models/*/metadata.json` for each production model; update
   accuracy/IC/feature count.
@@ -162,6 +167,10 @@ Check each README against its source of truth; update only if stale.
 | `deploy/README.md` | `deploy/` | service count, unit list |
 
 Directory-level `src/sibyl/*/README.md`: spot-check only directories modified this session.
+
+**Path-scoped `CLAUDE.md` files** (#1560 introduced the pattern — currently just
+`src/sibyl/monitoring/CLAUDE.md`, auto-loaded when working under that directory): spot-check
+these the same way as directory READMEs whenever the owning directory changed this session.
 
 **`r_strategies/README.md`'s sleeve-roster tables are GENERATED, not hand-checked.** Run `just rstrat-roster` (`scripts/sync_rstrat_roster.py --check`) — it reports drift between `roster.toml`'s `edge`/`pkg` fields and the theme-grouped tables between the `<!-- BEGIN/END GENERATED ROSTER -->` markers. Fix with `just rstrat-roster-fix`. A new sleeve without `edge`/`pkg` set in `roster.toml` renders as `*(undocumented)*` — treat that as a finding, not a style choice.
 

@@ -2431,3 +2431,224 @@ New artifacts (draft PR #1464, not yet merged): `src/sibyl/security/{__init__.py
 **gmk deploy — surfaced and fixed a genuine R-package ABI gotcha.** `install_r_worker_deps.sh`'s background provisioning had finished compiling 5 of 6 new packages cleanly; `dtwclust` compiled but failed to *load*, via two stale apt-installed transitive deps (`proxy`, then `htmltools`) whose `.so` files were built against an older R ABI than gmk's currently-running R 4.6.1 (`undefined symbol: Rf_NonNullStringMatch` / `SETLENGTH` — the same bug class as the `gsl`-vs-`copula` gotcha from 2026-06-05, see `reference_gmk_r_worker_env` mac memory). Fixed by explicit `install.packages(lib=<user_lib>)` reinstall of each stale dep, one level at a time (the user lib is first in `.libPaths()`, so a fresh copy shadows the stale system one); all 6 packages then verified loading via one `library()` smoke call. Full writeup + a reusable diagnostic one-liner: Serena `systems/gmk_r_worker_apt_abi_mismatch`. A background watcher script (`while pgrep -f install_r_deps; do sleep 60; done`) was separately found to self-match its own command line and never exit — killed manually; worth a substring-matching fix if this polling idiom is reused.
 
 **Deploy completed**: `#1466` merged (`6d2de0c4`) → gmk `git pull` (fast-forward) → `sync_user_units.sh` synced the `MemoryMax=6G` unit change → `restart_stale_daemons.sh` restarted 52 stale user+system daemons post-pull → `verify_r_worker_libs.py` + the 6-package `library()` smoke test both green. First live verification is the next Sunday (2026-07-26) 03:00 UTC weekly run: ~37 scored, `n_trials_floor ≥ 40`, zero promotions expected.
+
+## Session 2026-07-28/29 — Incident→GitHub issue flood: root-cause → #1544 → live rollout → follow-ups #1555 (migrations 059)
+
+**The symptom.** With the incident system newly live (`SIBYL_INCIDENTS_ENABLED=1` + `SIBYL_INCIDENTS_GITHUB=1`), the tracker went from 6 hand-filed issues to **53 open in three days** (~15/day, unbounded), and every one of the 53 signature hashes was **unique** — zero coalescing had ever occurred. Composition: 37 routine `risk_breach` gate rejections, 10 duplicate "unit liveness" rows, ~8 genuine signals, 1 mis-classified SEC-scout notice.
+
+**Four root causes, each verified in source rather than inferred.** (1) The only ingress gate was severity — there was no event-type filter, so `risk_breach`, which `LiveTrader` fires at WARNING on *every* blocked signal every cycle (~1,250 events/3d per its own `live_trader.py` comment), became a first-class incident indistinguishable from a kill-switch. (2) `template_reason` redacted only numbers/hex/time/uuid, so the *alphabetic* core of a Kalshi contract slug (`kxmlbgame25jul27ladnym-lad`) survived and forked the signature **per contract** — which is why 4 breach reason-families fanned out into 29 issues, and why the 1-hour coalescer was dead code (no two events ever shared a signature). (3) The unit-liveness message embeds a *variable-length enumeration* of currently-failed units, so every audit run with a different failed-set was a new signature — un-dedupable by construction. (4) The auto-close machinery **existed and worked** (`run_close_sweep` walks `due_closes`; `run_reconcile` heals both directions) — an earlier synthesis claiming "nothing ever closes" was wrong — but `due_closes` requires `recovery_pending_since IS NOT NULL`, set only by `schedule_close` when a *paired recovery event* arrives. One-shot types (audit findings, sec-scout, any fault with no registered recovery) never get one, so they never close. Also `Domain: None` on every projected issue.
+
+**#1544 (`289eabb7`) fixed all four**, TDD throughout: a positive `INCIDENT_EVENT_TYPES` allowlist plus a `NON_INCIDENT_EVENT_TYPES` deny for `risk_breach` — deliberately **failing OPEN** for unknown types, because AlertManager defaults `event_type` to the free-text alert *title* and default-deny would silently drop novel criticals; signature canonicalization collapsing `(contract: …)`/inline `kx…` to `<contract>` and the liveness enumeration to a sorted failed-unit SET; `ttl_due_closes` + `run_ttl_close_sweep` implementing the spec §7.6 TTL fallback (`SIBYL_INCIDENTS_TTL_S`, 72h). The SEC-scout leg was **dropped mid-PR as superseded** — merged #1540 had already fixed it a different way (`notify("system", severity="info")`), so deferring to main beat re-litigating it. A 7-leg panel then found three real hardenings (the destructive set-key rewrite firing on any message merely *mentioning* a `.service`; a universal TTL that could false-close a still-down `paper_daemon_down`; an unguarded `int(os.environ[…])` window parse that could crash the sweep or mass-close every active incident at `0`), all fixed in the same PR; four other panel findings were refuted with evidence and recorded on the PR.
+
+**The old "500 events → ≤5 issues" exit gate was vacuous** — its synthetic storm used 5 fixed signatures whose only per-event variation was a bare integer that redaction strips, so it passed against the buggy code. Rewritten to inject a unique *alphabetic* per-contract slug plus a growing/shuffled unit enumeration: **pre-fix 11 opens (fails), post-fix 4 (passes)**.
+
+**Live rollout, sequenced deliberately.** Stop-the-bleed first (`SIBYL_INCIDENTS_GITHUB=0`, verified the sweep logs "disabled" and exits 3 while PG keeps recording), then 46 noise issues bulk-closed against an explicit keep-list (7 genuine kept; legacy #1268 untouchable because it carries no `incident` label). After the merge, gmk pulled with **HEAD asserted** against the expected SHA, and the flag was re-armed only after all **7/7** paper daemons finished their staggered restart — because the allowlist runs inside `incident_ingress.handle()` *in the daemons*, so flipping early would have let old-code daemons keep recording `risk_breach` while the new-code sweep minted issues for them. A pre-flip PG audit confirmed **zero** unissued `risk_breach` rows, so re-arming could not spawn one. First armed sweep: `reconcile={open_issues: 7, creates: 2, operator_resolved: 46}` — the 46 exactly matching the bulk-closes, confirming the PG↔GitHub loop is coherent. Live proof within five minutes: four real `risk_breach` alerts (incl. `KXHIGHCHI-26JUL29-B80.5`) hit the ingress and were **dropped** with 0 new PG rows.
+
+**Follow-ups → PR #1555 (draft).** `run_supersede_sweep` retires a liveness incident whose failed-unit set is a strict subset of a **newer** one in the **same signature family** — closing the growing-set gap #1544 left (it only collapsed re-fires of a *stable* set); `unknown_event_type_counts()` + a per-sweep report as the fail-open guardrail's read side; and migration **059** giving TTL-expiry its own `ttl_expired` close_reason, which had to wait for #1550's migration 058 (two migrations rooted at 057 would give alembic multiple heads — verified single head `059←058←057←056` via `ScriptDirectory`). Its own panel round caught three more defects, one **exploitable**: the unanchored `failed_units=` selector meant any incident whose free text merely *quoted* a liveness line could be auto-closed (and #1550's new digest is exactly that shape); plus cross-family comparison, and a missing recency guard that inverted supersede during recovery — closing the *accurate* incident and keeping the stale one.
+
+**Two process lessons worth repeating.** A test of mine was **vacuous**: the quoted-marker case had trailing prose, so the tokens didn't match and it passed *against* the live bug — it only went red once rewritten to the actually-exploitable shape. And `git checkout --`/`git stash` used to revert a *breakage run* destroyed uncommitted work twice; commit (or save a patch) before any deliberate-breakage experiment, and note that proving a TDD gate by stashing the fix stops working once the fix is committed (use `git checkout origin/main -- <files>` for a true pre-fix baseline).
+
+New artifacts: `migrations/versions/059_incidents_ttl_expired_close_reason.py`, `tests/unit/monitoring/test_incident_ttl_expired_migration.py`; new functions `run_supersede_sweep`/`run_ttl_close_sweep` (`monitoring/incident_reconcile.py`), `parse_liveness_signature`/`parse_failed_units` (`monitoring/incident_signature.py`), `ttl_due_closes`/`active_liveness_incidents`/`unknown_event_type_counts` (`monitoring/incident_store.py`), `is_incident_event_type`/`is_known_incident_type` + `INCIDENT_EVENT_TYPES`/`NON_INCIDENT_EVENT_TYPES` (`monitoring/incident_policy.py`), `_window_env`/`_log_unknown_event_types` (`scripts/incident_sweep.py`). Docs: first-ever CLAUDE.md Module Map row and `docs/KEY_CLASSES.md` section for the 14-module incident subsystem (undocumented across #1467→#1550 despite ~2.3K LOC and 4 migrations).
+
+## Session 2026-07-29/30 — P1c.1 incident noise reduction shipped; the dx-paper liquidation class root-caused, confirmed, and closed (PRs #1540, #1542, #1550, #1559)
+
+**PR #1550 — P1c.1 incident noise reduction (squash `f71ad15d`), merged + deployed + live-verified.** The incident pipeline that went fully live on 07-28 immediately produced its own problem: ~50 Slack messages per night, dominated by chronic risk-gate rejections (`liquidity block: spread_too_wide`, `position limit`, `correlation limit`, `bracket concentration`) at occurrence counts of 200–716, re-posting every coalesce window. The operator's framing was "too much shit in a channel and then it's hard to know what to actually focus on." Design (brainstormed → 6-leg design panel → 8-task SDD): a recurrence now projects to Slack **and** GitHub *only* on a severity escalation. Migration **058** adds a durable `pending_escalation` marker plus a `last_escalated_at` CAS anchor and a partial index; the escalation is detected **inside the existing single upsert** (old row via `incidents.*` versus incoming via `EXCLUDED.*`, rank `info=0/warning=1/critical=2`) so Python never re-derives the transition, and the marker is cleared *only* after every projector succeeded — `CompositeProjector.project()` gained a `bool` return for exactly this — which converts a crash or Slack outage from a **lost** escalation into a **delayed** one. Also shipped: `incident_digest.py` (pure builder + read-only single-transaction PG loader, honest-metrics-only — no closed-count, because the schema has no `closed_at`), `scripts/incident_digest.py`, and `sibyl-incident-digest.{service,timer}` (user scope, `OnCalendar=*-*-* 09:00:00 America/New_York`, `Persistent=true`); plus the snooze fix, `_tomorrow_9am` → `_next_9am` with strict `<` (a 4:39 AM snooze had been muting for 28 hours).
+
+Two process notes worth keeping. First, the panel's one confirmed finding was load-bearing and invisible to 3,200 green tests: both projectors' `project()` wrappers swallowed every exception internally, so `CompositeProjector`'s success signal could never be `False` in production wiring and the entire clear-on-success retry mechanism existed only in test fakes (every fake raised). The wrappers were removed so delivery failures propagate to the composite/ingress containment layer, with an end-to-end test wiring the real classes to prove the marker survives a failure. Second, a **parallel session merged #1544 mid-arc** (event-type allowlist dropping `risk_breach` at ingress, signature coalescing, TTL close) touching the same files, which is why #1550 showed *zero* CI check-suites for 90 minutes — a CONFLICTING PR gets no merge ref, so no `pull_request` workflows ever trigger, and it masquerades perfectly as an Actions outage. Resolved by merging main into the branch and composing the two systems: allowlist cuts volume at ingest, transition-gating silences the remainder, TTL retires stale rows, digest is the daily surface. `is_incident_event_type` fails **open** (`risk_breach` is the only denied type), so ingress tests must use an allowlisted event type or they die at step 2b before `record()` — two tests needed re-pointing to `ledger_drift`/`kill_switch`. Live proof after deploy: the `dx-paper degenerate output` incident sat at occurrence 5 with `last_projected_at` frozen — occurrences 2 through 5 bumped PG and posted nothing — with zero stuck `pending_escalation` rows and the digest posting on attempt 1.
+
+**PRs #1540 + #1542 — overnight ops triage.** The operator's first real alert batch was triaged end-to-end. `borg_backup.sh` now runs prune+compact **before** create: a quota-capped BorgBase offsite repo failed `create` first and therefore never reclaimed anything, failing for ten consecutive days; prune failures are now *deferred* (warn, still create, exit 3 at the end) rather than aborting, because aborting would cost that night's archive on a transient SSH flake. `SIBYL_BORG_EXCLUDES` was added because retention alone cannot help when the source set fundamentally does not fit — `data/dashboard-audit` is 9.6 GB of regenerable hourly visual-audit artifacts against a 10 GB free tier. sec-scout findings now emit as `system`/info instead of `risk_breach`/critical (analyst output was minting critical incidents, e.g. TSLA #1520). `sibyl-retrain-dl-experts` got `MemoryMax` 12G→24G plus `MemorySwapMax=8G` and `OOMScoreAdjust=500` after the mamba arch was OOM-killed at exactly the 12G cgroup cap. `claude_print_invoker` now logs the stdout tail on nonzero exit (the 07-28 lessons-synth failure had empty stderr and was undiagnosable). Separately, the weekly DB backup had been 404ing since the org migration because the script targeted `sibyl-o/sibyl-db-backups` while the repo still sat at `raold/` — transferred, and verified end-to-end. Offsite verified afterwards at 8.73 GB with zero dashboard-audit entries. *(Parallel work subsequently extended both: #1546 per-repo prune retention and #1547 `OOMPolicy=continue`.)*
+
+**Issue #1545 — the dx-paper trap: root-caused, empirically confirmed, and half-closed.** The CSP wheel had required **three manual operator rescues in one day**, and the opening theory (options can't be flattened outside RTH) turned out to be wrong. Real root cause: exchange read failures are coerced to empty/zero at **six** sites on the OCaml shutdown path, so the engine cannot distinguish *"the account is empty"* from *"I could not see the account."* `flatten_positions` returned early on a failed `get_positions` — flattening **nothing**, silently — and `graceful_shutdown` then wrote `positions_at_shutdown: 0, final_equity_cents: 0, errors: []`, certifying a clean flatten that never happened. The disproof was a one-second contradiction: at 18:53:32 the shutdown claimed 0 positions and $0 equity; at 18:53:33 the next process's own startup banner read `$98045.58 / 7 positions`. Twelve of thirteen historical shutdowns carried that false line, which is precisely what had misled two earlier rescue attempts. The un-flattened options then re-tripped the startup pre-flight forever (13 startups, 5,674 trip lines). A scope correction also emerged: `sibyl-strat@` runs the **same `paper-alpaca` binary and subcommand** as the wheel (only `-config` differs), so **nine** engine instances share the flatten — and they show zero pre-flight trips for a worse reason than the wheel, namely that their startup fetch fails (`Max retries … data.alpaca.markets`) and the pre-flight **fails open** on a failed fetch, silently skipping the guard on 8 of 9.
+
+Then the predicted second bug fired for real. Stopping a *healthy* engine during the account cutover ran the flatten with a live connection for the first time, and it placed genuine closing orders `HWM sell 2` and `NVDA sell 3` against **Festina's** holdings — ADR-002's primary production equity book — on the shared Alpaca paper account. Both were accepted and live, unfilled only because they were after-hours limit orders, and would have executed at the next open; cancelled by hand (HTTP 204 each) with the positions verified intact. The instructive part: **the swallowed-error bug was the only thing preventing the liquidation bug**, so repairing either one alone would have been unsafe — which is why the panel insisted scoping land before error-surfacing. Mitigated operationally by moving the engine fleet to a **second Alpaca paper account** ("sibyl-dx", `PA3XOZNPY2Y4`, $100k, options level 3) via drop-in `EnvironmentFile=/etc/sibyl/alpaca-dx.env` on `sibyl-dx-paper`, `sibyl-strat@` (template, covering all 8 arms), `sibyl-dx-paper-covered-call`, and `sibyl-options-proxy` — the last of which had to move because despite its name it is the *order* path, so leaving it behind would straddle reads and writes across two accounts. All 11 stale checkpoints were archived so the fleet starts clean. **These drop-ins live only on gmk and are not yet in the repo.** A third account for Festina was deliberately declined: it would reset `data/festina_live_hwm.json` (real state, ~2.5% below HWM) and blind the ADR-020 drawdown gate, and `festina/sleeve_nav.py` already isolates Festina's NAV in software precisely because it runs `--additive`.
+
+**PR #1559 — flatten scoping (squash `1f228d0b`), merged + deployed + verified.** `Preflight` gained `manages_asset_class` (the guard's existing predicate, extracted so `startup_verdict` delegates with byte-identical behavior) and `flattenable_asset_class`, a strict `us_option` allowlist. The asymmetry is deliberate and documented at the definition site: both fail closed, but "closed" is the **opposite default** for a *guard* (an unknown class must TRIP → act) versus an *actuator* (an unknown class must NOT be liquidated → don't act), so sharing one predicate would have the flatten sell an unknown- or `crypto`-classed position — the same incident in a new asset class. The invariant `flattenable ⇒ managed` is test-enforced. Because `asset_class` is Alpaca-specific and `EXCHANGE` exposes only `get_positions`, the classified fetch is **injected** as `?fetch_with_class` rather than widening the signature across five other venues; default `None` leaves Deribit/Kalshi/Paper byte-identical, and one `main.ml` edit covers all nine instances. A `flatten_scope` event now logs kept/skipped counts and distinct skipped classes, verified emitting live on a real shutdown. **A 4-vs-1 panel split was settled by a one-line experiment**: four legs called the `?(x : t option)` annotation a CRITICAL double-option that could not compile, two saying block-merge; `ocamlc -i` on a three-line probe returned `val f : ?g:(unit -> int) -> int -> int`, proving the annotation types the inner binding and callers pass a bare value. Kimi alone was right. Their surviving findings were all adopted (silent filter → count logging, fail-open default → warning comments, class-string drift → adversarial corpus, forwarding → spy test), so findings were weighted individually rather than by vote.
+
+**Still open on #1545**, in priority order: error surfacing (now unblocked by the scoping, and it doubles as the instrumentation that will finally reveal why halted-process shutdown reads fast-fail in 235 ms — the idle-connection theory is *refuted*, since `on_checkpoint` does a live `get_positions` every cycle and halted runs logged `positions: 7` 48 seconds before SIGTERM); cross-engine flatten (all nine instances trade `us_option`, so inside the new account one engine still closes its siblings' positions — an ownership problem no asset-class filter solves); and the assigned-shares hole (the pre-flight drops *all* `us_equity`, so a wheel that gets assigned has those shares invisible to both guard and flatten). Also outstanding: six option closing orders left live on the old account from the confirmed-bug flatten, two of them buy-to-close on **short** puts, which carry unmanaged assignment risk if they do not fill; `data/festina_live_hwm.json` has not been written since 2026-06-26 despite `sibyl-festina-execute` running on 07-28; and `tests/unit/monitoring/test_ops_dashboard.py::TestCaching::test_ttl_serves_cached` is a genuine flake that asserts three file operations complete inside a 100 ms `cache_ttl_s` (passes locally in 0.06 s, failed once on loaded gmk runners) and will keep redding arbitrary PRs until its clock is injected.
+
+New artifacts: `migrations/versions/058_incidents_pending_escalation.py`, `src/sibyl/monitoring/incident_digest.py`, `scripts/incident_digest.py`, `deploy/systemd-user/sibyl-incident-digest.{service,timer}`, `tests/unit/monitoring/test_incident_digest.py`, `tests/unit/scripts/test_incident_digest_script.py`, `docs/superpowers/specs/2026-07-29-incident-p1c1-noise-reduction-design.md`, `docs/superpowers/plans/2026-07-29-incident-p1c1-noise-reduction.md`; OCaml `Preflight.manages_asset_class` / `flattenable_asset_class` + `?fetch_with_class` / `?logger` on `flatten_positions`/`graceful_shutdown`; gmk-only `/etc/sibyl/alpaca-dx.env` + four `alpaca-dx.conf` drop-ins (NOT in repo).
+
+## Session 2026-07-31 — The strategic inversion (ADR-027 + panel Amendment 1), the dx engine found dead, and a 43 GB cache leak (PRs #1585, #1586)
+
+A session that started as a board sweep and turned into a re-founding. Three
+findings, each of which invalidated something previously believed.
+
+**1. ADR-027 — the objective function was wrong (PR #1585).** Sibyl is the
+satellite tier of a wedding-cake portfolio (real money is DCA'd index funds),
+99% paper, so capital at risk is zero — yet every design decision had been made
+as if preservation were the objective. Evidence: 43 of 114 kill-switch trips are
+capital-preservation halts firing on *paper* money and still firing; PSR/DSR are
+Sharpe-derived and therefore penalize positive skew, the exact payoff shape a
+satellite wants; 97.7% of crypto ledger rows carry the 50¢ placeholder so
+edge-vs-market has never been computed; weather's CRPS scoreboard table does not
+exist; and `model_performance_series` holds 857 rows against 1,011,110 settled
+ledger rows. D1–D7 accordingly reframed the mandate around edge-vs-market.
+
+**2. The panel refuted half of it, and was right (Amendment 1).** Six external
+legs were asked to attack the ADR rather than validate it. Convergent verdict:
+it optimizes the wrong layer. There is no hidden pile of edges blocked by DSR
+gates — there is negative live IC in the flagship, placeholder prices, and an
+unscored domain. D1 names an objective that cannot be computed today. A second,
+self-inflicted catch: D2's `would_have_halted` stream had no designated
+consumer, so the ADR diagnosed a noise flood and authored another. Amendment 1
+adds D0 (no discovery widening until one domain carries a paired
+market-vs-model score — `ShadowForecaster` already does same-tick pairing and
+has only ever been pointed at challenger models, never at the market), revises
+D2 so gates stay enforcing while a halt spawns a shadow tracker yielding a
+halt-correctness matrix, defers D3 behind D0 and bounds it by confirmation
+throughput rather than statistical permissiveness, defers D5 until the
+favorite-longshot premium is measured (Kalshi's fee curve taxes cheap tails at
+10–20% of premium, inverting the convexity intuition), and adds D8 (subtraction
+machinery + a gate-calibration regression test replaying v7) and D9 (fill
+realism as a gate).
+
+**3. The dx engine has been dead since ~2026-07-26.** All eight `sibyl-strat@`
+arms are KILLED but still cycling as zombies — seven on a latched IPC halt, one
+on consecutive errors. No `halt.json` exists; the kill is persisted in
+`kill_switch_state` inside each checkpoint and reloaded at startup, so restarting
+does not recover. `systemctl is-active` reports `running` with `NRestarts=0`.
+Trade log: 163 entries ever, last 2026-07-17. All eight checkpoints hold the
+*identical* two short AAPL puts (`trader.ml:1028` syncs each engine's book from
+the full account position list), which confirms the ownership prediction from
+the #1545 arc and confounds every historical trade.
+
+**Operational consequence, standing until ownership tagging (PR #1605) is merged
+and deployed: do not mass-restart the arms.** Eight engines brought up together
+would each adopt the same two positions and manage them independently — the
+2026-07-29 cross-sleeve liquidation, eight times over. Bring arms back one at a
+time, or not at all until `client_order_id` tagging makes ownership derivable from
+the broker's own order history rather than from state we maintain. Tracked as
+board items #47 (revive the sleeve) and #42 (ownership), the latter blocking the
+former. `.serena/project.yml` carries a one-line pointer here; delete that pointer
+when #1605 lands.
+
+**A correction worth recording.** The failure was initially attributed to
+"detectors firing into the void." That was wrong. The chain works end to end —
+`sibyl monitor dx-paper-health` → webhook → `IncidentIngress` → incidents row →
+GitHub issue #1551, open since 2026-07-29 across 86 occurrences, titled
+"dx-paper is selling nothing." It was correct, timely, delivered, and unread,
+because severity encoded surprise rather than consequence and it sat inside a
+48-issue flood. Which reclassifies the #1544/#1550 noise-suppression work from
+hygiene to correctness.
+
+**4. TTLCache never reclaimed write-only keys (PR #1586).** Expiry happened only
+in `get()` of a specific key and in `__len__`, and nothing in the codebase ever
+calls `len()` on one — so an entry had to be *asked for* to be reclaimed. Weather
+and crypto key on `(city, date)` and per-event bracket ids, read while the event
+is live and never again, so every day orphaned a generation. Four unrelated
+long-lived paper traders had each reached ~11 GB; the box sat at 38/58 GB
+resident with 41/48 GB of swap consumed, which is also why the weekly DL retrain
+was OOM-killed on 2026-07-26 despite its 24 GB cap. Fixed with an amortized
+sweep on write plus an optional `maxsize`. Seventeen existing tests had passed
+against the bug; the eight added were each verified to fail against the pre-fix
+implementation, one of them written against the original constructor signature
+so its failure is behavioural — it reports `assert 800 < 800`.
+
+The through-line: in all four cases the observable behaviour was correct while
+the underlying claim was false. A green check meant "no bad event was emitted,"
+never "the thing works."
+
+New artifacts: `docs/adr/027-satellite-mandate-alpha-over-preservation.md`;
+`src/sibyl/cache.py` (rewritten sweep semantics); `tests/unit/test_cache.py`
+(+8 regression tests).
+
+## Session 2026-07-31 (cont.) / 2026-08-01 — Measurement repaired from both ends, a fourth leak, and an interrogation surface (PRs #1594, #1597–#1603; open #1605–#1609)
+
+The continuation of the ADR-027 session. Where the first half re-founded the
+objective, this half went after the instruments that were supposed to measure it
+— and found that most of what looked like a broken feed was a measurement bug on
+our side of the wire.
+
+**The scoreboard was eating the box (PRs #1594, #1598 + migration 060).** A
+tracemalloc watchdog on a live crypto paper trader caught it: RSS 3.51 GB with
+tracemalloc accounting for only 0.70 GB, the top two frames both
+`scoreboard.py → db.py:270`. `_on_settlement_scalar` fires *per leg*, and a
+crypto scalar-bracket event is a partition — one `less` tail, N `between`
+brackets, one `greater` tail. Each leg ran a ~15,000-row `SELECT` and built a
+dict per row, while the dedup guard only populated *after* query-compute-persist,
+so every sibling leg passed the check before the first finished. Six million tiny
+live blocks, scattered so that almost no page was fully free; `malloc_trim(0)`
+reclaimed 1.1%, confirming glibc fragmentation rather than a Python leak. #1594
+added a cheap `_partition_incomplete` pre-check (plus migration 060, the partial
+index that makes it cheap) so only the leg that *completes* a partition pays for
+the read; #1598 then moved the whole subscriber onto a worker thread with a
+bounded queue, making the module docstring's long-standing claim — "fail-soft off
+the settle path" — true rather than merely written down. The irony is worth
+keeping: the ADR-021 measurement scoreboard, built to measure whether the system
+works, was the thing consuming the machine.
+
+**The 50¢ placeholder was ours (PR #1600).** ADR-027 had cited "97.7% of crypto
+ledger rows carry the 50¢ placeholder" as evidence that edge-vs-market was
+uncomputable. The cause turned out to be two ADR-023 features colliding: the
+end-of-cycle ladder-completion pass synthesizes a record-only `Signal` for every
+bracket of a partition so the partition is *complete and therefore scoreable* —
+and stamps `_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS` (50) because it iterates model
+probabilities with no market data in scope. `_market_rps_for_event` then treats
+any bracket at exactly 50 as disqualifying, so the feature added to make an event
+scoreable was the same feature that made it unscoreable. Worse, 50 is a
+legitimate price, so a genuine 50¢ quote was permanently indistinguishable from
+"unknown". #1600 stamps `_MARKET_PRICE_UNKNOWN_KEY` and writes NULL. That is the
+honesty half; fetching the real quote for synthesized brackets — the half that
+actually *restores* market scoring — remains open.
+
+**ADR-027 Amendment 2 (#1599) and pre-registration amendment 02 (#1597).** The
+amendment's finding is the same shape as the one above: the measurement existed
+and had already answered. And #1601 closed #1590 after finding the Aug-19 §4 kill
+path was dead code across four separate mismatches — a pre-registered kill
+criterion that could not fire is a kill criterion in name only.
+
+**A fourth memory leak, and a correction to how it was found (PR #1607, open).**
+`sibyl-paper-crypto` was at 12.9 GB. Four hypotheses were advanced and refuted in
+order — native/numpy buffers (census: 2 arrays, 0.00 GB), a 3.5 GB/hour growth
+rate (that was RSS ÷ uptime, an *average* reported as a *rate*; the process was
+flat), an index-rebuild loop against `validator_outcomes.jsonl` (wrong file — the
+287 MB output, not the 2.34 GB input), and a continuously re-parsing guard (the
+file's mtime is static; the incremental tail-parse being designed would have been
+machinery for a condition that does not exist). The actual cause, found by
+injecting a gc census into the live process with gdb: `ValidatorOutcomeRecorder`
+parsed `validator_decisions.jsonl` — 2.34 GB, 4,710,699 lines — whole into RAM,
+producing exactly 4,710,699 dicts. Restarting the daemon took it from 12.6 GB to
+1.38 GB and the host from 25 to 37 GB available. The fix replaces the index with
+a byte-prefiltered scan (measured: 1.44s, 0.01 GB RSS, 187/187 prefilter).
+
+**Polarity: `market_price_cents` was the traded-side price, not P(YES) (PR #1606,
+open).** NO-side rows store `100 − bid`, so every market-vs-model comparison that
+read the column directly was comparing across conventions.
+`canonical_market_p_yes_cents` now fails closed on missing, NULL, or unrecognised
+`side`. Recomputing `rps_skill` moved it from −0.2226 to −0.1772 — the conclusion
+survives, the magnitude was ~20% wrong.
+
+**And a bigger measurement-validity problem found beside it, not yet fixed.** The
+ledger records only brackets a *signal fired on*, never the full Kalshi
+partition. Three dumped settled events carried 4/3/3 `between` brackets with no
+tails at all, and one had no winning bracket recorded. So Σp ≈ 1 is *not* a valid
+invariant on these rows (measured 2.018 raw / 2.898 canonical) — two panel legs
+proposed adding exactly that check as a data-quality gate, which would have
+produced a permanent false alarm. RPS over a partial ladder is also not a proper
+scoring rule for the true event, and 11 of 151 events drop as `winners_0`,
+biasing the surviving set toward events the model engaged with. Tracked as board
+item #55.
+
+**`sibyl doctor` (PR #1609, open).** The through-line of both days is that every
+question required building a throwaway instrument first — a gdb-injected gc
+census, a tracemalloc trap, an smaps reader, a ledger polarity recompute, a
+flake-rate harness. Five instruments, none of which survived their session. The
+new command makes the check cheaper than the intuition, and encodes the specific
+failure that cost the most: `Finding.measured` is a required constructor
+argument, so a probe cannot report "3.5 GB/hour" without also showing the RSS and
+the uptime it divided. A crashed probe reports `ERROR`, ranked *above* CRITICAL —
+a confirmed fire is information; a broken instrument means you have none.
+
+**Ownership tagging at the mint (PR #1605, open).** `Gated.to_order` is the
+phantom-type chokepoint every order must pass through, so a required `~owner`
+label there makes an untagged order unrepresentable. A round-2 fix introduced its
+own defect worth recording: rejecting a bad owner *inside* `mint_order_id` would
+have aborted the shutdown flatten mid-way, trading a silent attribution merge for
+a refusal to close — the same guard-versus-actuator asymmetry as #1559. Split
+into a loud `validate_owner` at boot and a total `mint_order_id` that degrades to
+an `invalid` sentinel.
+
+New artifacts: `src/sibyl/doctor/` (probe contract + capacity/ledger/units
+probes), `src/sibyl/cli/doctor_cli.py`, `migrations/versions/060_ael_event_model_partial_index.py`,
+`docs/adr/027-satellite-mandate-alpha-over-preservation.md` (Amendment 2),
+`docs/preregistration/` amendment 02.

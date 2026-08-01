@@ -20,12 +20,74 @@ controllable exit code, so the whole script runs hermetically on any host.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "retrain_dl_experts_weekly.sh"
 
 _ARCHES = ["tft", "mamba", "itransformer", "kan", "wavenet"]
+
+
+def _bash_major(path: str) -> int:
+    """Major version of a bash binary, or 0 if it cannot be determined."""
+    try:
+        out = subprocess.run(
+            [path, "-c", "echo ${BASH_VERSINFO[0]}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    return int(out.stdout.strip()) if out.stdout.strip().isdigit() else 0
+
+
+def _resolve_bash() -> str:
+    """A bash that can actually run the script — i.e. the one its shebang means.
+
+    ``retrain_dl_experts_weekly.sh`` declares ``#!/usr/bin/env bash``: the first
+    bash on PATH. These tests used to hardcode ``/bin/bash``, which on macOS is
+    3.2.57 — frozen in 2007 at the last GPLv2 release — and that shell has a
+    genuine ``errexit`` bug. The script guards its optional env file exactly as
+    it should::
+
+        set -euo pipefail
+        set -a
+        source "$ENVFILE" 2>/dev/null || true
+        set +a
+
+    bash 3.2 does not apply the ``set -e`` exemption for a non-final command in
+    an ``||`` list to the ``source`` builtin, so a missing env file kills the
+    script on line 61 — before a single stub call. Verified directly::
+
+        bash 3.2  →  rc=1, no output
+        bash 5.3  →  "CONTINUED ok", rc=0
+
+    Every one of the nine behavioural tests therefore failed permanently on the
+    dev machine while CI (Linux, modern bash) was green — a standing false red
+    that trains you to ignore local results. Honouring the shebang makes the two
+    agree instead of papering over it with a skip.
+    """
+    candidates = [
+        shutil.which("bash"),  # the shebang's own answer
+        "/opt/homebrew/bin/bash",  # Apple Silicon Homebrew
+        "/usr/local/bin/bash",  # Intel Homebrew
+        "/bin/bash",  # fine on Linux, too old on macOS
+    ]
+    for cand in candidates:
+        if cand and Path(cand).exists() and _bash_major(cand) >= 4:
+            return cand
+    pytest.skip(
+        "no bash >= 4 found; this script's `#!/usr/bin/env bash` needs one "
+        "(macOS ships 3.2 at /bin/bash — `brew install bash`)",
+        allow_module_level=True,
+    )
+
+
+_BASH = _resolve_bash()
 
 
 def _make_stub_py(tmp_path: Path) -> Path:
@@ -81,7 +143,9 @@ def _run(
     cachedir = tmp_path / "cache"
     calls = tmp_path / "calls.log"
     env = {
-        "PATH": "/usr/bin:/bin:/usr/local/bin",
+        # The resolved bash first, so the stub's own `#!/usr/bin/env bash`
+        # picks the same interpreter the script runs under.
+        "PATH": f"{Path(_BASH).parent}:/usr/bin:/bin:/usr/local/bin",
         # Seams: keep the script off the real box's paths / env.
         "SIBYL_DL_COHORT_PY": str(stub),
         "SIBYL_DL_COHORT_LOGDIR": str(logdir),
@@ -95,7 +159,7 @@ def _run(
     if extra_env:
         env.update(extra_env)
     result = subprocess.run(
-        ["/bin/bash", str(_SCRIPT)],
+        [_BASH, str(_SCRIPT)],
         capture_output=True,
         text=True,
         timeout=60,
@@ -123,7 +187,7 @@ class TestScriptShape:
         assert _SCRIPT.stat().st_mode & 0o111, "script must be executable (chmod +x)"
 
     def test_bash_syntax_valid(self):
-        rc = subprocess.run(["/bin/bash", "-n", str(_SCRIPT)], capture_output=True, text=True)
+        rc = subprocess.run([_BASH, "-n", str(_SCRIPT)], capture_output=True, text=True)
         assert rc.returncode == 0, rc.stderr
 
 

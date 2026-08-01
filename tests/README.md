@@ -1,15 +1,20 @@
 # Tests
 
-Test suite for Sibyl. 1658 `.py` files under `tests/` (1566 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1697 `.py` files under `tests/` (1604 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
 ```
-~27.6K Unit Tests       ████████████████████████████████████████  97%
-   775 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
+~28.1K Unit Tests       ████████████████████████████████████████  97%
+   782 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
   ─────────────────────────────────────────────────────────────────
-~28.4K Total Tests      1566 `test_*.py` (1658 .py total) — collected, CI green
+~28.9K Total Tests      1604 `test_*.py` (1697 .py total) — collected, CI green
 ```
+
+> These counts are NOT covered by `just stats` — `scripts/sync_stats.py` syncs only
+> `CLAUDE.md` and `README.md`, and deliberately does not track test-suite counts. So
+> this file drifts silently and has to be refreshed by hand at `/sync` time. The same
+> applies to `deploy/README.md`'s unit count and `models/README.md`'s directory count.
 
 ## Directory Structure
 

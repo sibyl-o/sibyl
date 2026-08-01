@@ -79,7 +79,7 @@ rl = [
     "stable-baselines3>=2.9.0",
     "gymnasium>=0.29.1",
 ]
-dashboard = ["fastapi>=0.137.2", "uvicorn[standard]>=0.51.0", "prometheus-client>=0.25.0"]
+dashboard = ["fastapi>=0.137.2", "uvicorn[standard]>=0.52.0", "prometheus-client>=0.25.0"]
 visual-audit = ["playwright>=1.60.0"]
 openclaw = [
     # >=1.28.1: clears GHSA-vj7q-gjh5-988w (WebSocket Host/Origin), GHSA-jpw9-pfvf-9f58
@@ -116,7 +116,7 @@ rag = ["faiss-cpu>=1.14.3", "sentence-transformers>=5.5.1"]
 # Sentry error reporting + light tracing. Imported lazily and fail-soft in
 # sibyl.observability, so this extra is optional everywhere; enabled at runtime
 # only when SENTRY_DSN is set. The [fastapi] marker pulls the dashboard integration.
-observability = ["sentry-sdk[fastapi]>=2.65.0"]
+observability = ["sentry-sdk[fastapi]>=2.66.1"]
 prod = [
     # Single source of truth for production extras on NucBox.
     # /etc/sibyl/deploy.conf references only `--extra prod` so this list
@@ -251,7 +251,13 @@ select = ["E", "F", "I", "W", "UP", "BLE"]
 "src/sibyl/log_config.py" = ["BLE001"]
 
 [tool.mypy]
-python_version = "3.11"
+# Must not lag `requires-python` (>=3.13). Analysing as 3.11 makes mypy reject
+# PEP 695 `type X = ...` syntax in third-party stubs it has to parse: numpy
+# 2.5.1 ships it, so `python_version = "3.11"` failed with
+# `numpy/__init__.pyi:737: Type statement is only supported in Python 3.12 and
+# greater [syntax]` and then `errors prevented further checking` — i.e. the
+# whole typecheck job aborted having verified nothing (dependabot #1561).
+python_version = "3.13"
 strict = false
 warn_return_any = true
 warn_unused_configs = true

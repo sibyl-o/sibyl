@@ -46,6 +46,7 @@ class ScalarLedgerFakeDb:
     )
 
     def __init__(self) -> None:
+        self.queries: list[str] = []
         self.ledger: dict[str, dict[str, Any]] = {}  # prediction_id → row
         self.series: list[dict[str, Any]] = []
 
@@ -97,6 +98,26 @@ class ScalarLedgerFakeDb:
     ) -> list[dict[str, Any]]:
         params = params or ()
         assert "FROM alpha_event_ledger" in query
+        self.queries.append(query)
+        # Cheap partition-completeness pre-filter (2026-07-31 memory incident):
+        # (event_ticker, model_id, model_version, domain) -> one aggregate row.
+        if "COUNT(*) AS legs" in query:
+            eid, model_id, model_version, domain = params[0], params[1], params[2], params[3]
+            legs = [
+                r
+                for r in self.ledger.values()
+                if r.get("event_ticker") == eid
+                and r["model_id"] == model_id
+                and r["model_version"] == model_version
+                and r.get("domain") == domain
+                and not bool(r.get("is_backtest"))
+            ]
+            return [
+                {
+                    "legs": len(legs),
+                    "settled": sum(1 for r in legs if r.get("settled_at") is not None),
+                }
+            ]
         # Scalar select: (model_id, model_version, domain, model_id, model_version,
         # domain, window). We ignore the window bound; the completeness gate +
         # event grouping carry correctness on a small fixture.
@@ -463,3 +484,115 @@ def test_crypto_placeholder_50_market_price_writes_null_baseline(tmp_path):
     last = rps_rows[-1]
     assert last["market_rps"] is None
     assert last["rps_skill"] is None
+
+
+# --- 2026-07-31 heap-fragmentation incident -------------------------------------
+
+
+def _expensive_reads(db: ScalarLedgerFakeDb) -> int:
+    """Count full ledger reads (the ~15k-row, dict-per-row `_SCALAR_LEDGER_SELECT`)."""
+    return sum(1 for q in db.queries if "floor_strike" in q)
+
+
+def _prefilter_reads(db: ScalarLedgerFakeDb) -> int:
+    return sum(1 for q in db.queries if "COUNT(*) AS legs" in q)
+
+
+def test_incomplete_partition_does_not_trigger_the_expensive_ledger_read(tmp_path):
+    """Regression cover for the 2026-07-31 memory incident.
+
+    A scalar-bracket event is a partition: one `less` tail + N `between` brackets +
+    one `greater` tail, all settling ~together. The per-event dedup only memoises
+    COMPLETE events, so every leg of a still-incomplete partition used to run the
+    full ~15k-row `_SCALAR_LEDGER_SELECT`, compute a scoreboard, discover the
+    partition was unfinished, and discard the lot — N-1 wasted reads per N-leg event.
+
+    Millions of short-lived small dicts fragmented the glibc heap: four paper traders
+    reached ~11 GB RSS while tracemalloc saw 0.70 GB live, and `malloc_trim(0)`
+    reclaimed 1.1% (the pages were not free, just shot through with survivors).
+
+    The expensive read must therefore happen AT MOST ONCE per event — on the leg
+    that completes the partition — not once per leg.
+    """
+    db = ScalarLedgerFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=50, data_root=tmp_path)
+    _ledger, _scoreboard = _run(db, cfg, ["KXBTC-26JUN0508"])
+
+    n_legs = len(_event_brackets("KXBTC-26JUN0508"))
+    assert n_legs > 2, "fixture must be a real multi-leg partition for this to mean anything"
+
+    expensive = _expensive_reads(db)
+    assert expensive <= 1, (
+        f"{expensive} full ledger reads for a {n_legs}-leg partition — "
+        "the per-leg churn is back (pre-fix this equalled the leg count)"
+    )
+    # ...and the cheap aggregate carried the skips instead.
+    assert _prefilter_reads(db) >= n_legs - 1
+
+
+def test_prefilter_fails_open_so_a_broken_check_never_drops_a_measurement(tmp_path):
+    """The pre-filter must never be the reason a score goes unwritten.
+
+    Failing CLOSED here would silently lose measurements — the exact defect class
+    this subscriber exists to detect. A pre-filter error costs one redundant read
+    (the status quo); a false skip costs a data point forever.
+    """
+    from sibyl.monitoring.scoreboard import ScoreboardSubscriber
+
+    class Boom:
+        def fetch_all_dicts(self, query, params=None):
+            raise RuntimeError("pre-filter query exploded")
+
+    sub = ScoreboardSubscriber(db=Boom(), config=ScoreboardConfig(data_root=tmp_path))
+    assert sub._partition_incomplete(Boom(), "KXBTC-26JUN0508", "m", 1, "crypto") is False
+
+
+def test_prefilter_skips_only_when_provably_incomplete(tmp_path):
+    """Guard the skip predicate in both directions."""
+    from sibyl.monitoring.scoreboard import ScoreboardSubscriber
+
+    class Fake:
+        def __init__(self, legs, settled):
+            self.row = {"legs": legs, "settled": settled}
+
+        def fetch_all_dicts(self, query, params=None):
+            return [self.row]
+
+    sub = ScoreboardSubscriber(db=None, config=ScoreboardConfig(data_root=tmp_path))
+    assert sub._partition_incomplete(Fake(5, 3), "e", "m", 1, "crypto") is True
+    assert sub._partition_incomplete(Fake(5, 5), "e", "m", 1, "crypto") is False
+    # Degenerate answers must fail open, not skip.
+    assert sub._partition_incomplete(Fake(0, 0), "e", "m", 1, "crypto") is False
+
+
+def test_ledger_is_subscribed_before_scoreboard():
+    """Lock the ordering invariant the partition pre-filter depends on.
+
+    `_partition_incomplete` COUNTs settled legs to decide whether to skip the
+    expensive read. That COUNT must see the settlement that triggered the
+    callback. It does only because `SettlementBus.publish` dispatches subscribers
+    synchronously in subscription order and the ledger — which commits
+    `mark_settled` — is subscribed FIRST.
+
+    Reverse the two `bus.subscribe(...)` calls in cli/factory.py and the last leg
+    of every partition would COUNT itself as unsettled, skip, memoise nothing, and
+    never be re-triggered by anything: silent permanent starvation of the
+    measurement series. An implicit invariant nobody can see is worth a test.
+    """
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[3] / "src" / "sibyl" / "cli" / "factory.py"
+    text = src.read_text()
+    ledger_at = text.index("bus.subscribe(alpha_ledger)")
+    scoreboard_at = text.index("bus.subscribe(scoreboard)")
+    assert ledger_at < scoreboard_at, (
+        "AlphaEventLedger must be subscribed BEFORE ScoreboardSubscriber — the "
+        "partition pre-filter's COUNT would otherwise miss its own settlement"
+    )
+    # And the bus must still dispatch in order, synchronously.
+    bus = (src.parents[1] / "learning" / "settlement_bus.py").read_text()
+    assert re.search(r"for sub in subs:\s*\n\s*try:\s*\n\s*sub\.on_settlement\(event\)", bus), (
+        "SettlementBus.publish no longer dispatches synchronously in order — the "
+        "pre-filter's visibility assumption needs re-verifying"
+    )

@@ -322,7 +322,7 @@ class NFLDatabaseConfig:
     port: int = 5544
     dbname: str = "devdb01"
     user: str = "dro"
-    password: str = "sicillionbillions"
+    password: str = "${DB_PASSWORD}"
     min_connections: int = 1
     max_connections: int = 10
 
@@ -337,7 +337,7 @@ class NFLDatabaseConfig:
             port=int(os.getenv("DB_PORT", "5544")),
             dbname=os.getenv("DB_NAME", "devdb01"),
             user=os.getenv("DB_USER", "dro"),
-            password=os.getenv("DB_PASSWORD", "sicillionbillions"),
+            password=os.getenv("DB_PASSWORD", "${DB_PASSWORD}"),
         )
 
 
