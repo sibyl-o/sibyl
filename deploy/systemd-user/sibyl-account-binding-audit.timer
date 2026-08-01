@@ -1,0 +1,16 @@
+[Unit]
+Description=Daily broker account-binding audit
+
+[Timer]
+# 08:30 ET — after the overnight units settle and before the US open, so a
+# wrong binding is caught while there is still time to act on it rather than
+# during the session.
+OnCalendar=*-*-* 08:30:00 America/New_York
+# A missed run (box asleep/rebooted) still fires: an engine on the wrong account
+# is exactly the state a reboot can create, so skipping the catch-up run would
+# blind the audit to its own most likely trigger.
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
