@@ -63,6 +63,19 @@ done
 
 log() { printf '[restart-daemons] %s\n' "$*"; }
 
+# A deferral must be a TRACKED STATE, not a memory. This script runs DETACHED
+# from a git hook, so its stdout usually goes nowhere a human will ever read —
+# an early `exit 0` that leaves no artifact makes "why is this box stale?"
+# unanswerable an hour later. Every non-trivial early exit drops a marker.
+defer_marker() {
+    [ "${DRY_RUN:-0}" -eq 1 ] && return 0
+    mkdir -p data/deploy 2>/dev/null || return 0
+    printf '{"reason": "%s", "detail": "%s", "at": "%s"}\n' \
+        "$1" "${2:-}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        > data/deploy/pending-restart.json 2>/dev/null || true
+    return 0
+}
+
 cd "$(git rev-parse --show-toplevel 2>/dev/null || echo .)" || exit 0
 
 # 1. Gate: did the pull actually change code the daemons import? A docs/tests
@@ -80,6 +93,24 @@ if [ "$FORCE" -eq 0 ]; then
         if printf '%s\n' "$changed" | grep -qE '^migrations/'; then
             log "migrations changed — NOT auto-restarting (would risk un-migrated schema)."
             log "  run ./scripts/deploy-local.sh (smoke → alembic upgrade heads → restart) instead."
+            defer_marker "migrations_changed" "$SINCE..HEAD"
+            exit 0
+        fi
+        # OCAML SAFETY: the dx engines exec a COMPILED binary, and nothing here
+        # rebuilds it — only deploy-local.sh runs `dune build`. Restarting after
+        # an ocaml/ change re-execs the SAME stale binary, so the restart looks
+        # like convergence and achieves nothing. Worse than the no-op it
+        # resembles: the daemon now reports the new sha (build.env is rewritten
+        # below) while running the old binary, which is a confidently wrong
+        # provenance record rather than a missing one.
+        #
+        # Same resolution as migrations: this path cannot do the work safely
+        # (dune build needs opam and can fail), so it defers rather than
+        # pretending.
+        if printf '%s\n' "$changed" | grep -qE '^ocaml/'; then
+            log "ocaml/ changed — NOT auto-restarting (the binary is not rebuilt here)."
+            log "  run ./scripts/deploy-local.sh (dune build → restart) instead."
+            defer_marker "ocaml_changed" "$SINCE..HEAD"
             exit 0
         fi
         # DEPS SAFETY: restarting against a venv that was never synced just
@@ -116,8 +147,13 @@ if [ "$FORCE" -eq 0 ]; then
                 > data/deploy/pending-restart.json 2>/dev/null || true
             exit 0
         fi
+        # `deploy/systemd-user/` counts as daemon-relevant. It was missing, so a
+        # pull that changed ONLY a unit file — an added EnvironmentFile=, a
+        # changed ExecStart, a new drop-in — was classified "docs/tests only"
+        # and restarted nothing, leaving systemd on the old definition with no
+        # trace. Unit files are the daemons' code as much as src/ is.
         if [ -n "$changed" ] && ! printf '%s\n' "$changed" |
-            grep -qE '^(src/sibyl/|scripts/|configs/|pyproject\.toml|uv\.lock)'; then
+            grep -qE '^(src/sibyl/|scripts/|configs/|deploy/systemd-user/|pyproject\.toml|uv\.lock)'; then
             log "no daemon-relevant code changed (docs/tests only) — nothing to restart"
             exit 0
         fi
@@ -153,16 +189,46 @@ log_deploy_event() {
 # different projection than the actuator; there is now one function.
 # shellcheck source=scripts/lib/systemd_targets.sh
 . "$(git rev-parse --show-toplevel 2>/dev/null || echo .)/scripts/lib/systemd_targets.sh"
+# Shared build-provenance writer — the SAME function deploy-local.sh uses, so
+# the two convergence paths cannot stamp differently.
+# shellcheck source=scripts/lib/build_stamp.sh
+. "$(git rev-parse --show-toplevel 2>/dev/null || echo .)/scripts/lib/build_stamp.sh"
 
 list_persistent_units() { sibyl_list_persistent_units "$@"; }
 
 # 3. Enumerate persistent daemons up front, in BOTH scopes.
-mapfile -t user_units < <(list_persistent_units --user)
+#
+# Captured in the CURRENT shell, not `mapfile -t x < <(...)`. Process
+# substitution discards the callee's exit status, and the lister deliberately
+# returns 2 for COULD NOT ASK — so a dbus hiccup or a systemctl failure produced
+# an EMPTY array, which fell into the "no running persistent sibyl daemons
+# found" branch below and exited 0. A discovery failure reported as "nothing to
+# do", on the one path whose entire job is noticing stale daemons.
+#
+# deploy-local.sh had the identical defect and fixed it; this file kept it,
+# because a shared lister only helps if every consumer honours its contract.
+user_rc=0; sys_rc=0
+user_out="$(list_persistent_units --user)" || user_rc=$?
 
 SYSTEM_SCOPE="${SIBYL_RESTART_SYSTEM_SCOPE:-1}"
 [ "$NO_SYSTEM" -eq 1 ] && SYSTEM_SCOPE=0
-sys_units=()
-[ "$SYSTEM_SCOPE" = "1" ] && mapfile -t sys_units < <(list_persistent_units)
+sys_out=""
+if [ "$SYSTEM_SCOPE" = "1" ]; then
+    sys_out="$(list_persistent_units)" || sys_rc=$?
+fi
+
+if [ "$user_rc" -ne 0 ] || [ "$sys_rc" -ne 0 ]; then
+    log "DISCOVERY FAILED (user rc=$user_rc, system rc=$sys_rc) — refusing to report"
+    log "  'nothing to restart' for a fleet this script could not enumerate."
+    defer_marker "discovery_failed" "user_rc=$user_rc system_rc=$sys_rc"
+    exit 1
+fi
+
+user_units=(); sys_units=()
+# `mapfile` on an empty string yields ONE empty element, not zero, which would
+# masquerade as a one-unit fleet and then fail to restart "".
+if [ -n "$user_out" ]; then mapfile -t user_units <<< "$user_out"; fi
+if [ -n "$sys_out" ]; then mapfile -t sys_units <<< "$sys_out"; fi
 
 if [ "${#user_units[@]}" -eq 0 ] && [ "${#sys_units[@]}" -eq 0 ]; then
     log "no running persistent sibyl daemons found (user or system)"
@@ -170,6 +236,46 @@ if [ "${#user_units[@]}" -eq 0 ] && [ "${#sys_units[@]}" -eq 0 ]; then
 fi
 
 log_deploy_event
+
+# 3b. INSTALL unit definitions, then STAMP the build — both BEFORE any restart.
+#
+# Neither step existed here, and each produced a distinct silent corruption:
+#
+#   * unit files: `daemon-reload` re-reads what is INSTALLED, and the installed
+#     units are plain copies under ~/.config/systemd/user. A pull that changed a
+#     unit file changed only the checkout, so the restart below started daemons
+#     from the OLD definition — including, for this change, without the
+#     `EnvironmentFile=` that carries the build sha at all.
+#
+#   * build.env: systemd pins EnvironmentFile= at exec. Restarting daemons onto
+#     NEW code while the stamp still held the PREVIOUS sha meant every process
+#     started here reported the wrong build for its entire lifetime, into the
+#     ledger the 2026-08-19 look reads. A confidently wrong provenance record is
+#     worse than an absent one — build_sha() returning None is honest.
+#
+# Both are FATAL and both precede the restarts, so a failure leaves the box on
+# its current build rather than half-converged with a lying stamp.
+if [ "$DRY_RUN" -eq 0 ]; then
+    if [ -f scripts/sync_user_units.sh ]; then
+        if ! bash scripts/sync_user_units.sh --strict; then
+            log "unit installation FAILED — NOT restarting (daemons would start from the OLD definitions)."
+            defer_marker "unit_sync_failed" "sync_user_units.sh --strict"
+            exit 1
+        fi
+    fi
+    # `${have_lock_sha:-}` — it is only assigned inside the diff-gate branch, so
+    # `--all` (which skips that branch) would trip `set -u` here.
+    if ! new_sha="$(sibyl_write_build_provenance "$PWD" "${have_lock_sha:-}")"; then
+        log "could not write build provenance — NOT restarting (daemons would report the WRONG build)."
+        defer_marker "build_stamp_failed" ""
+        exit 1
+    fi
+    log "stamped build ${new_sha:0:12} before restart"
+    # The convergence actually happened, so clear any marker a previous deferral
+    # left behind. A stale marker claiming "pending restart" long after the
+    # restart succeeded is the same class of lie as a stale sha.
+    rm -f data/deploy/pending-restart.json 2>/dev/null || true
+fi
 
 restarted=()
 skipped=()

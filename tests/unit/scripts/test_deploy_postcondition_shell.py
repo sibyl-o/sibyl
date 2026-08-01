@@ -50,6 +50,9 @@ def root(tmp_path: Path) -> Path:
     (tmp_path / ".venv" / "bin").mkdir(parents=True)
     (tmp_path / "uv.lock").write_text("lock-contents-v1\n")
     shutil.copy(REPO / "scripts" / "lib" / "systemd_targets.sh", tmp_path / "scripts" / "lib")
+    # The build stamp now has ONE writer, shared with restart_stale_daemons.sh.
+    # deploy-local.sh sources it, so it must exist in the scratch root.
+    shutil.copy(REPO / "scripts" / "lib" / "build_stamp.sh", tmp_path / "scripts" / "lib")
     # The deploy now INSTALLS unit files before reloading them, so the real
     # script has to be reachable for that step to be exercised at all.
     shutil.copy(REPO / "scripts" / "sync_user_units.sh", tmp_path / "scripts")
@@ -71,7 +74,11 @@ def stub_bin(tmp_path: Path) -> Path:
     # macOS ships no flock(1); without this stub the script's non-blocking lock
     # always "fails" and every subprocess test aborts before doing anything.
     _stub(d, "flock", "exit 0")
-    _stub(d, "git", '[ "$1" = "rev-parse" ] && echo "NEWSHA000000" || exit 0')
+    # Match on the WHOLE arg list, not $1. The shared stamp writer calls
+    # `git -C <root> rev-parse HEAD`, where $1 is `-C` — the old `$1 = rev-parse`
+    # form silently answered nothing, so the deploy stamped an EMPTY sha and
+    # every unit then compared against "" and read stale.
+    _stub(d, "git", 'case "$*" in *rev-parse*) echo "NEWSHA000000" ;; *) exit 0 ;; esac')
     return d
 
 

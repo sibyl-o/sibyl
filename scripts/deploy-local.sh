@@ -70,6 +70,9 @@ DEPLOY_ROOT="$PWD"
 # Shared target discovery — the SAME function the postcondition check uses.
 # shellcheck source=scripts/lib/systemd_targets.sh
 . "$DEPLOY_ROOT/scripts/lib/systemd_targets.sh"
+# Shared build-provenance writer — the SAME function the post-merge hook uses.
+# shellcheck source=scripts/lib/build_stamp.sh
+. "$DEPLOY_ROOT/scripts/lib/build_stamp.sh"
 
 # Step 0: CI-green advisory (DEP-3 — the live path had NO CI gate at all).
 # Advisory by default so an operator can still hotfix-deploy; set
@@ -173,14 +176,13 @@ fi
 # successful sync clears that gate by construction. Computed once, here.
 log "Stamping build identity..."
 mkdir -p data/deploy
-BUILD_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 UV_LOCK_SHA="$( { sha256sum uv.lock 2>/dev/null || shasum -a 256 uv.lock 2>/dev/null; } | awk '{print $1}')"
-printf 'SIBYL_BUILD_SHA=%s\n' "$BUILD_SHA" > data/deploy/build.env.tmp
-mv -f data/deploy/build.env.tmp data/deploy/build.env
-printf '{"sha": "%s", "synced_at": "%s", "uv_lock_sha256": "%s"}\n' \
-    "$BUILD_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$UV_LOCK_SHA" \
-    > data/deploy/build_stamp.json.tmp
-mv -f data/deploy/build_stamp.json.tmp data/deploy/build_stamp.json
+# ONE writer, shared with restart_stale_daemons.sh (scripts/lib/build_stamp.sh).
+# The post-merge hook used to restart daemons onto new code without touching
+# these files, so every process it started reported the PREVIOUS sha for its
+# whole lifetime. Two writers of one artifact drift; one function does not.
+BUILD_SHA="$(sibyl_write_build_provenance "$DEPLOY_ROOT" "$UV_LOCK_SHA")" \
+    || fail "could not write build provenance — refusing to restart daemons that would then report the WRONG build."
 # The content key restart_stale_daemons.sh compares against. Written LAST so a
 # crash mid-sync never leaves a key claiming a sync that did not finish.
 printf '%s\n' "$UV_LOCK_SHA" > .venv/.sibyl-uv-lock-sha256 2>/dev/null || true
