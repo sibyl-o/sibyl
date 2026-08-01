@@ -67,9 +67,20 @@ class TestSeverityOrdering:
     def test_no_findings_is_ok(self):
         assert ProbeResult(probe="p").severity is Severity.OK
 
-    def test_an_errored_probe_is_never_reported_as_ok(self):
-        """A probe that crashed has not certified anything."""
-        assert ProbeResult(probe="p", error="boom").severity is Severity.WARN
+    def test_a_crashed_probe_is_ERROR_not_warn(self):
+        """A broken instrument is not a yellow finding about the system.
+
+        WARN is a claim about the fleet; a crash is a claim about the probe. If
+        they collapse, a probe that dies on every run sits at a permanent yellow
+        that reads as a known-noisy check rather than a broken one — which is the
+        incident-bot flood under a different name.
+        """
+        assert ProbeResult(probe="p", error="boom").severity is Severity.ERROR
+
+    def test_error_outranks_critical(self):
+        """A confirmed fire is information; a broken instrument means you have
+        none and cannot even rule the fire out."""
+        assert Severity.ERROR > Severity.CRITICAL
 
 
 class _Good:
@@ -122,3 +133,77 @@ class TestIsolation:
             "good",
             "explodes",
         ]
+
+
+class TestActionableFindingsCarryANumber:
+    """`measured` being non-empty was too weak on its own.
+
+    `{"note": "n/a"}` satisfied it, which let a WARN assert something with no
+    number behind it — an assertion wearing a measurement's clothes, the exact
+    thing this class exists to stop.
+    """
+
+    def test_a_warn_without_any_number_is_rejected(self):
+        with pytest.raises(ValueError, match="no numeric value"):
+            Finding(
+                probe="p",
+                severity=Severity.WARN,
+                headline="memory looks high",
+                measured={"note": "seemed large"},
+            )
+
+    def test_a_warn_with_a_number_is_fine(self):
+        f = Finding(
+            probe="p",
+            severity=Severity.WARN,
+            headline="memory is high",
+            measured={"rss_bytes": 12888528 * 1024, "detail": "sibyl-paper-crypto"},
+        )
+        assert f.measured["rss_bytes"] > 0
+
+    def test_booleans_do_not_count_as_numbers(self):
+        """`True` is an int in Python; it is not a measurement."""
+        with pytest.raises(ValueError, match="no numeric value"):
+            Finding(
+                probe="p",
+                severity=Severity.CRITICAL,
+                headline="uncapped",
+                measured={"is_capped": False},
+            )
+
+    def test_ok_and_note_may_be_qualitative(self):
+        """ "no systemd units matched" is a legitimate finding whose evidence is
+        a string; only findings that ask for ACTION must carry a quantity."""
+        f = Finding(
+            probe="p",
+            severity=Severity.NOTE,
+            headline="nothing to report",
+            measured={"scope": "user"},
+        )
+        assert f.severity is Severity.NOTE
+
+
+class _PartiallyBroken:
+    """Yields two real findings, then dies on the third question."""
+
+    name = "partial"
+    summary = "s"
+
+    def run(self):
+        yield Finding(probe="partial", severity=Severity.NOTE, headline="a", measured={"n": 1})
+        yield Finding(probe="partial", severity=Severity.NOTE, headline="b", measured={"n": 2})
+        raise RuntimeError("third question exploded")
+
+
+class TestPartialFindingsSurvive:
+    def test_findings_yielded_before_a_crash_are_kept(self):
+        """One broken line inside a probe must not deny you that probe's
+        preceding valid answers — the same rule as probe isolation, one level
+        down. `list(probe.run())` would discard all of them.
+        """
+        (result,) = run_probes([_PartiallyBroken()])
+        assert [f.headline for f in result.findings] == ["a", "b"], (
+            "findings already yielded were lost when the generator raised"
+        )
+        assert result.error is not None, "the crash must still be reported"
+        assert result.severity is Severity.ERROR

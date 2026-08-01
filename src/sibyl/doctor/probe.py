@@ -36,6 +36,15 @@ class Severity(enum.IntEnum):
     NOTE = 1
     WARN = 2
     CRITICAL = 3
+    # ERROR is the INSTRUMENT failing, not the system. CRITICAL means "the thing
+    # under interrogation is on fire"; ERROR means "the thermometer broke". They
+    # must not collapse: a probe that crashes on every run and reports WARN
+    # forever becomes a permanent yellow line that reads as a known-noisy check
+    # rather than a broken one — the incident-bot flood under a different name.
+    #
+    # Ranked ABOVE critical on purpose. A confirmed fire is information; a broken
+    # instrument means you have none, and cannot even rule the fire out.
+    ERROR = 4
 
     @property
     def label(self) -> str:
@@ -71,6 +80,21 @@ class Finding:
                 "point of this class. If a probe genuinely measured nothing, say "
                 "so explicitly, e.g. measured={'rows_examined': 0}."
             )
+        # A non-empty `measured` was too weak on its own: {"note": "n/a"} passed,
+        # which lets a WARN assert something with no number behind it. Anything
+        # that asks for action must carry at least one quantity a reader can
+        # re-derive the claim from. OK/NOTE are exempt — "no systemd units
+        # matched" is a legitimate finding whose evidence is a string.
+        if self.severity >= Severity.WARN and not any(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in self.measured.values()
+        ):
+            raise ValueError(
+                f"Finding({self.probe!r}, {self.severity.label}) carries no numeric "
+                f"value in `measured`: {sorted(self.measured)}. A finding that asks "
+                "for action must be re-derivable from a number — otherwise it is an "
+                "assertion wearing a measurement's clothes, which is the exact "
+                "failure this class exists to prevent."
+            )
 
 
 @dataclass
@@ -84,8 +108,11 @@ class ProbeResult:
 
     @property
     def severity(self) -> Severity:
+        # A crashed probe is ERROR, never WARN. WARN is a claim about the SYSTEM;
+        # a crash is a claim about the INSTRUMENT, and a probe that dies every run
+        # would otherwise sit at a permanent yellow that reads as known-noisy.
         if self.error:
-            return Severity.WARN
+            return Severity.ERROR
         return max((f.severity for f in self.findings), default=Severity.OK)
 
 
@@ -114,7 +141,14 @@ def run_probes(probes: Sequence[Probe]) -> list[ProbeResult]:
     for probe in probes:
         result = ProbeResult(probe=probe.name)
         try:
-            result.findings = list(probe.run())
+            # Accumulate as they arrive rather than `list(probe.run())`. A probe
+            # may be a generator; if it raises on its fourth question, the three
+            # answers it already yielded are real and must survive. Materialising
+            # the whole iterable first discards them — one broken line inside a
+            # probe would deny you that probe's preceding valid findings, which
+            # is the same failure this function exists to prevent, one level down.
+            for finding in probe.run():
+                result.findings.append(finding)
         except SkipProbe as exc:
             result.skipped = str(exc)
         except Exception as exc:  # noqa: BLE001 - diagnostics must not cascade

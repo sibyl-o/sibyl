@@ -23,20 +23,40 @@ import json as _json
 
 import typer
 
-from sibyl.doctor import PROBES, get_probe
+from sibyl.doctor import all_probes, get_probe
 from sibyl.doctor.probe import ProbeResult, Severity, run_probes
 
 doctor_app = typer.Typer(help="Read-only health interrogation of the live system.")
 
-# Exit codes are meaningful so this can gate a cron job or a deploy step:
-# 0 = nothing above NOTE, 1 = at least one WARN, 2 = at least one CRITICAL.
-_EXIT_FOR = {Severity.OK: 0, Severity.NOTE: 0, Severity.WARN: 1, Severity.CRITICAL: 2}
+# Exit codes so this can gate a cron job or a deploy step.
+#
+# DEFAULT: only CRITICAL (the system is on fire) and ERROR (the instrument broke)
+# fail the process. A WARN exits 0 unless `--strict`.
+#
+# That is deliberate and it is the incident-bot lesson applied to ourselves. On a
+# dev laptop the `capacity` probe WARNs simply because the data files are absent;
+# a cron that goes red on every run gets muted, and a muted check is worse than
+# no check because it reads as coverage. The flood that hid a dead dx engine for
+# five days started exactly this way — real signal at the same visual weight as
+# routine noise. So the unattended default pages only for things that mean
+# something, and `--strict` is there when a deploy gate wants every WARN.
+_EXIT_FOR = {
+    Severity.OK: 0,
+    Severity.NOTE: 0,
+    Severity.WARN: 1,
+    Severity.CRITICAL: 2,
+    Severity.ERROR: 3,
+}
+_UNATTENDED_FAIL_FROM = Severity.CRITICAL
 
 _MARK = {
     Severity.OK: "[green]ok[/green]",
     Severity.NOTE: "[cyan]note[/cyan]",
     Severity.WARN: "[yellow]WARN[/yellow]",
     Severity.CRITICAL: "[red]CRITICAL[/red]",
+    # A crashed probe is the INSTRUMENT failing, not the system — rendered
+    # distinctly so it cannot be read as a finding about the fleet.
+    Severity.ERROR: "[magenta]ERROR[/magenta]",
 }
 
 
@@ -76,7 +96,7 @@ def list_probes() -> None:
     from rich.console import Console
 
     console = Console()
-    for probe in PROBES:
+    for probe in all_probes():
         console.print(f"[bold]{probe.name}[/bold]  {probe.summary}")
 
 
@@ -86,9 +106,15 @@ def run(
         None, "--probe", "-p", help="Run only these probes (repeatable). Default: all."
     ),
     as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Exit non-zero on a WARN too. Default fails only on CRITICAL/ERROR, "
+        "so an unattended run does not go permanently red and get muted.",
+    ),
 ) -> None:
     """Run the probes and report what is measurably true right now."""
-    selected = [get_probe(n) for n in probe] if probe else list(PROBES)
+    selected = [get_probe(n) for n in probe] if probe else list(all_probes())
     results = run_probes(selected)
 
     if as_json:
@@ -116,4 +142,9 @@ def run(
         _render(results)
 
     worst = max((r.severity for r in results), default=Severity.OK)
+    if not strict and worst < _UNATTENDED_FAIL_FROM:
+        # The severity is still rendered and still in --json; only the process
+        # exit code is softened, so nothing is hidden — a human or a log reader
+        # sees the WARN either way.
+        raise typer.Exit(0)
     raise typer.Exit(_EXIT_FOR[worst])
