@@ -21,10 +21,54 @@ from pathlib import Path
 
 import httpx
 
+from sibyl.domains.weather.station_tz import city_timezone
+
 logger = logging.getLogger(__name__)
 
 GFS_BASE = "https://api.open-meteo.com/v1/gfs"
 HISTORICAL_BASE = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+
+# Open-Meteo's "resolve the timezone from the submitted coordinates" sentinel.
+AUTO_TIMEZONE = "auto"
+
+
+def request_timezone(city: str) -> str:
+    """Open-Meteo ``timezone`` parameter for a city's settlement station.
+
+    Open-Meteo buckets its ``daily`` aggregates in the REQUESTED timezone, and
+    resolves ``start_date``/``end_date`` for ``hourly`` series in that same
+    frame. Kalshi settles on the observing station's local calendar day, and
+    ``nws_fetcher._local_day_features`` now aggregates observations on exactly
+    that boundary — so the forecast side has to ask for the same one. Requesting
+    a different day means ``bias_trainer`` pairs ``forecast_high_f`` against an
+    ``observed_high_f`` covering a different 24 hours, and fits a pure
+    day-misalignment term on top of the real model bias; the XGBoost features
+    inherit it. Every Open-Meteo request in this package routes through here.
+
+    Resolves via ``station_tz.city_timezone`` — the SAME map settlement uses —
+    so there is exactly one definition of "the day" across the two halves.
+
+    Falls back to ``AUTO_TIMEZONE`` when the city has no mapping. That is not a
+    guess: every call site submits the station's own lat/lon, so ``auto`` yields
+    that station's real zone and can never be the fixed 1-3h error the old
+    hardcoded ``America/New_York`` was. It is the fallback rather than the
+    default because ``auto`` couples our day boundary to Open-Meteo's geocoder
+    instead of to ``CITY_TIMEZONES``, and the two could drift apart silently.
+    ``test_forecast_timezone.py::test_every_forecast_city_has_a_timezone`` locks
+    ``CITY_COORDS`` to that map, so this branch should never fire in production.
+    """
+    tz = city_timezone(city)
+    if tz is None:
+        logger.warning(
+            "No station timezone for forecast city %r — requesting Open-Meteo "
+            "timezone=%s (resolved from the submitted coordinates). Add %r to "
+            "station_tz.CITY_TIMEZONES to keep forecast and settlement on one map.",
+            city,
+            AUTO_TIMEZONE,
+            city,
+        )
+        return AUTO_TIMEZONE
+    return tz.key
 
 
 # -------------------------------------------------------------------
@@ -179,7 +223,7 @@ class OpenMeteoFetcher:
                     "precipitation_unit": "inch",
                     "start_date": target_date,
                     "end_date": target_date,
-                    "timezone": "America/New_York",
+                    "timezone": request_timezone(city),
                 },
             )
             resp.raise_for_status()
@@ -223,7 +267,7 @@ class OpenMeteoFetcher:
                     "precipitation_unit": "inch",
                     "start_date": target_date,
                     "end_date": target_date,
-                    "timezone": "America/New_York",
+                    "timezone": request_timezone(city),
                 },
             )
             resp.raise_for_status()
@@ -243,6 +287,15 @@ class OpenMeteoFetcher:
     ) -> list[float]:
         """Fetch 24 hourly precipitation values (inches) for a city/date.
 
+        Hourly values are instants, so the ``timezone`` parameter does not
+        re-bucket them the way it re-buckets a ``daily`` aggregate — but it
+        still decides WHICH 24 instants ``start_date=end_date=target_date``
+        denotes, and how ``hourly.time`` is labelled. ``precip_timing`` reads
+        index 0..23 as hours 0..23 of the contract's local day and sums them
+        for the daily total, so the window has to be the station's local day:
+        under the old Eastern hardcode, LAX's "hour 0" was 21:00 the previous
+        local day and the 24-value vector straddled two contract days.
+
         Returns list of up to 24 floats (precip per hour in inches).
         Returns empty list on failure or unknown city.
         """
@@ -260,7 +313,7 @@ class OpenMeteoFetcher:
                     "precipitation_unit": "inch",
                     "start_date": target_date,
                     "end_date": target_date,
-                    "timezone": "America/New_York",
+                    "timezone": request_timezone(city),
                 },
             )
             resp.raise_for_status()

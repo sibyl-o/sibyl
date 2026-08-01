@@ -26,6 +26,7 @@ from sibyl.domains.weather.data.openmeteo_fetcher import (
     CITY_COORDS,
     ForecastData,
     _parse_daily_response,
+    request_timezone,
 )
 
 logger = logging.getLogger(__name__)
@@ -145,7 +146,7 @@ class HRRRFetcher:
                     "precipitation_unit": "inch",
                     "start_date": target_date,
                     "end_date": target_date,
-                    "timezone": "America/New_York",
+                    "timezone": request_timezone(city),
                 },
             )
             resp.raise_for_status()
@@ -193,7 +194,7 @@ class HRRRFetcher:
                     "precipitation_unit": "inch",
                     "start_date": target_date,
                     "end_date": target_date,
-                    "timezone": "America/New_York",
+                    "timezone": request_timezone(city),
                 },
             )
             resp.raise_for_status()
