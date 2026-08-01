@@ -1,59 +1,52 @@
-# Session handoff — 2026-07-29/30 (P1c.1 noise reduction shipped; dx-paper #1545 root-caused + flatten scoped; ops triage closed; #1555 merged)
+# Session handoff — 2026-08-01 (afternoon): the twelve-PR train, M2 ruled unreachable, Path R default
 
-Four PRs merged + gmk-deployed. Prior handoff archived: `mem:handoff/_archive/session_handoff_2026-07-24_rstrat-wave2-phase1`.
+**Board state: CLEAN.** Open PRs: #1561 (dependabot, parked past the look), #1622 (NOT ours — operator's other surface). All 16 audited units on their declared broker accounts (oracle green).
 
-## What shipped (all merged + deployed + live-verified)
+## What this session established (read these before touching strategy)
 
-- **PR #1550 — P1c.1 incident noise reduction** (squash `f71ad15d`). The live incident pipeline was emitting ~50 Slack messages/night, dominated by chronic risk-gate rejections (occurrence_count 200–716) re-posting every coalesce window. Now: a recurrence projects to Slack/GitHub **only on a severity escalation**, flap-guarded; a plain recurrence bumps `occurrence_count` silently. Migration **058** (`pending_escalation` durable marker + `last_escalated_at` CAS anchor + partial index) computes the escalation **inside the existing single upsert** (old row vs `EXCLUDED`, rank info=0/warning=1/critical=2) — Python never re-derives it. `CompositeProjector.project()` now returns `bool` and the marker clears only on full success, so a crash or Slack outage converts a *lost* escalation into a *delayed* one. Plus `incident_digest.py` + `scripts/incident_digest.py` + `sibyl-incident-digest.{service,timer}` (user scope, `Persistent=true`, 9am ET) and the snooze fix (`_tomorrow_9am` → `_next_9am`, strict `<`).
-  - **Live proof it works**: the `dx-paper degenerate output` incident sat at occurrence 5 with `last_projected_at` frozen — occurrences 2–5 bumped PG and posted nothing. 0 stuck `pending_escalation` rows. First *scheduled* digest fired 2026-07-30 09:00:31 EDT, "digest posted (attempt 1)", exit 0.
-  - **Composed with a parallel session's #1544** (event-type allowlist dropping `risk_breach` at ingress + signature coalescing + TTL close) via a merge resolution: allowlist cuts volume at ingest, transition-gating silences the rest, TTL retires stale rows, digest is the daily surface. `is_incident_event_type` fails OPEN — `risk_breach` is the only denied type — so ingress tests must use an allowlisted event type (`ledger_drift`, `kill_switch`) or they die at step 2b before `record()`.
-- **PR #1544 — the incident→GitHub issue flood, fixed at the root.** The tracker went 6 → **53 open issues in 3 days** with **every signature hash unique** (zero coalescing ever). Four root causes, each verified in source: no event-type allowlist (`risk_breach` fires at WARNING on every blocked signal, ~1,250 events/3d); `template_reason` redacted only numbers/hex/time/uuid so the *alphabetic* Kalshi contract slug survived and forked the signature per contract (which also made the 1h coalescer dead code); the unit-liveness message embeds a variable-length failed-unit list ⇒ new signature per audit run; and one-shot types never closed because `due_closes` requires `recovery_pending_since`, set only by `schedule_close` on a **paired recovery event** that never arrives for audit findings/sec-scout.
-- **PRs #1540 + #1542 — overnight ops triage.** borg prune+compact moved BEFORE create (a quota-capped BorgBase repo failed create first and never reclaimed — 10 days of failures), prune failure now *deferred* not aborting; `SIBYL_BORG_EXCLUDES` (`data/dashboard-audit` = 9.6 GB of regenerable artifacts can never fit the 10 GB free tier). sec-scout findings emit `system`/info instead of `risk_breach`/critical. retrain-dl-experts `MemoryMax` 12G→24G + `MemorySwapMax=8G` + `OOMScoreAdjust=500`. `claude_print_invoker` logs stdout on nonzero exit. Also: `sibyl-db-backups` repo **transferred to sibyl-o**. *(Parallel work later extended both: #1546 per-repo prune retention, #1547 `OOMPolicy=continue`.)*
-- **PR #1559 — flatten scoping** (squash `1f228d0b`, see the dedicated writeup below).
-- **PR #1555 — the three panel follow-ups** (this branch): `run_supersede_sweep` (retires a liveness set that is a strict subset of a **newer** one in the **same family**), `unknown_event_type_counts()` + per-sweep report (the fail-open guardrail's read side), and **migration 059** = `ttl_expired` close_reason. 059 had to wait for #1550's 058 (two migrations rooted at 057 ⇒ alembic multiple heads; verified single head `059←058←057←056` via `ScriptDirectory`).
+1. **M2 is structurally unreachable on the current options campaign** —
+   `docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`. Butterfly NAV negative
+   since 07-16 (engine sized vs the ~$100k shared account; sleeve base $10k);
+   `returns_writer.py` correctly refuses returns on a ≤0 base; family membership is
+   prereg-frozen. No honest reconstruction exists. Never redefine the
+   `compute_control_1n` intersection mid-campaign.
+2. **Path R is the DEFAULT** (6-leg panel voided the earlier Path-M vote — it predated
+   the dead-producer evidence): §8-terminate + fix dx via board #6→#7→#47→#49
+   (~2–4 solo OCaml weeks), reseal prospectively. The ~Aug-8 conversation decides HOW
+   (incl. rebuild-vs-subtract), reading the RCA doc + the plan file
+   (`~/.claude/plans/i-have-a-fundamental-wild-dusk.md`). Crypto decides separately
+   (rescore gates on the #1600-completion PR, still unbuilt — see #1619's sibling work).
+3. **The dx arms are stopped, DISABLED, and SIGKILL-protected** — do NOT start any
+   `sibyl-strat@*` until the chain ships (#1605 alone is NOT sufficient). dx-paper runs
+   but is kill-latched (expected; #1551 stays accurate). The 2 orphan AAPL puts have
+   resting GTC closes (`operator_flatten:2026-08-01:1/2`) — VERIFY FILLS Mon 08-03
+   after open, update `data/dx_manual_closes.jsonl` fill_pending, broker-verify zero
+   positions on PA3XOZNPY2Y4.
 
-## ⚠️ dx-paper #1545 — the big finding, and the one thing NOT in the repo
+## Shipped (all panel-reviewed, all deployed via the new deploy-local postcondition)
 
-**Root cause (investigated, panel-reviewed 6/7):** exchange read failures are coerced to empty/zero at **six** sites on the OCaml shutdown path, so the engine cannot distinguish *"the account is empty"* from *"I could not see the account."* `flatten_positions` returned early on a failed `get_positions` — **flattening nothing, silently** — and `graceful_shutdown` then logged `positions_at_shutdown: 0, final_equity_cents: 0, errors: []`, certifying a clean flatten that never happened. Proof: a one-second contradiction (shutdown said 0/$0; the next process's startup banner said `$98045.58 / 7 positions`). 12 of 13 shutdowns logged that false line, which misled two prior rescue attempts into an "off-hours flatten" theory. The un-flattened options then re-tripped the startup pre-flight forever: 13 startups, 5,674 trip lines, **3 manual rescues in one day**.
+#1557 #1562 #1614 #1609(doctor) #1606(polarity) #1607(memory) #1605(ownership mint)
+#1582(oracle+union discovery) #1615(paper-mlb unit+PG gates+RCA doc) #1620(release-clock
+watchdog — digest ALWAYS posts when clocks populated; live-verified 13:46)
+#1593(deploy postcondition, round-7) #1623(dx-kernel isolation — the oracle's first live
+catch, 11 min post-deploy). Closed: #1403→#1618, #1541→#1619. New issues: #1617
+(kill-eval 11th-stem vs max_active=10 — strategies map EMPTY while sleeves are
+kill-recommended; do NOT silently raise the cap), #1621 (watchdog follow-ups).
 
-**Cross-sleeve liquidation EMPIRICALLY CONFIRMED.** Stopping a *healthy* engine (during the account cutover) ran the flatten with a live connection for the first time and placed real closing orders `HWM sell 2` / `NVDA sell 3` against **Festina's** equity book — accepted and live, unfilled only because they were after-hours limits. Cancelled by hand (HTTP 204 each); holdings verified intact. **The swallowed-error bug was the only thing preventing the liquidation bug** — fixing either alone is unsafe, which is why scoping had to land before error-surfacing.
+## Standing verifications
 
-**Mitigation — NOT captured in the repo, gmk-only:** the OCaml engine fleet was moved to a **second Alpaca paper account** ("sibyl-dx", `PA3XOZNPY2Y4`, $100k, options level 3) via drop-ins `EnvironmentFile=/etc/sibyl/alpaca-dx.env` on `sibyl-dx-paper`, `sibyl-strat@` (template → all 8 arms), `sibyl-dx-paper-covered-call`, and `sibyl-options-proxy` (the **order** path — it had to move or reads and writes would straddle two accounts). All 11 stale checkpoints archived. **ACTION: those drop-ins exist only in `~/.config/systemd/user/*.d/` on gmk and are NOT in the repo** — they should be committed to `deploy/systemd-user/` as `EnvironmentFile=-/etc/sibyl/alpaca-dx.env` on the four units so the split is documented and survives a rebuild. Detail: `mem:systems/dx_engine_account_isolation_2026-07-29`.
+- Sun 03:05 first DL-retrain under OOMPolicy=continue → close #1602/#1588 on success.
+- Sun 05:30 borg under #1546 — verify via journal + `systemctl show -p Result`, NEVER the digest (#1564).
+- Daily 08:30 oracle + 09:00 release-clocks digest — the clocks are the attention surface now.
+- M4 fresh rows from weekend MLB games (70/100 at last check).
 
-**Scope correction worth remembering:** `sibyl-strat@` runs the **same `paper-alpaca` subcommand and binary** as the wheel (only `-config` differs) — so **9** engine instances share the flatten, not 1. They show zero pre-flight trips for a worse reason: their startup fetch fails (`Max retries … data.alpaca.markets`) and the pre-flight **fails open** on a failed fetch, so the guard silently never runs on 8 of 9.
+## Method notes that paid for themselves today
 
-**PR #1559 (merged, deployed, verified):** `Preflight.manages_asset_class` (guard's existing predicate, extracted) + `flattenable_asset_class` (strict allowlist: only `us_option`). The asymmetry is deliberate — both fail closed, but "closed" is the *opposite default* for a **guard** (unknown class must TRIP → act) versus an **actuator** (unknown must NOT be liquidated → don't act); sharing one predicate would sell an unknown- or `crypto`-classed position. Invariant `flattenable ⇒ managed` is test-enforced. `?fetch_with_class` injected into `flatten_positions`/`graceful_shutdown` (asset_class is Alpaca-specific; `EXCHANGE` exposes only `get_positions`), default `None` ⇒ Deribit/Kalshi/Paper unchanged. One `main.ml` edit covers all 9 instances. Plus `flatten_scope` count logging (kept/skipped/skipped_classes) — verified live emitting on a real shutdown.
-
-## In flight
-
-- **#1545 remainder, in priority order**: (1) **fail-closed reads** — the six `Error → []`/zero coercions still make a failed flatten certify a clean one. Reframed after panel review: the deliverable is *per-site semantics* (a guard read that fails must TRIP; an actuator read that fails must ABORT), NOT merely surfacing the errors — "surface the six" is satisfiable by six log lines while the bug survives. Now UNBLOCKED (scoping landed) and it doubles as the instrumentation that will reveal why halted-process shutdown reads fast-fail in 235 ms; (2) **cross-engine flatten** — all 9 instances trade `us_option`, so inside the new account one engine's flatten still closes its siblings' positions (an ownership problem no asset-class filter solves — needs per-instance attribution); (3) **assigned-shares hole** — pre-flight drops *all* `us_equity`, so a wheel that gets assigned has those shares invisible to both guard and flatten. Note (2) is NOT blocked by (1) — they are independent halves of one failure class.
-- **Unresolved, narrowed**: why every exchange call fast-fails at shutdown (235 ms, no network) on **halted** processes while working at startup, during halted cycles, and on healthy shutdowns. The idle-connection/pool-death theory is **refuted** by live evidence (`on_checkpoint` does a live `get_positions` every cycle; halted runs logged `positions: 7` 48 s before SIGTERM). Panel majority (4/6) points at the shutdown path itself. Both healthy shutdowns I triggered reported real equity — so it is state-dependent.
-- **Old Alpaca account (Festina's)**: 6 option closing orders left live from the confirmed-bug flatten. **Two are buy-to-close on SHORT puts** (`AAPL260828P00325000 -1`, `AAPL260904P00320000 -2`) — if they do not fill, that account carries unmanaged assignment risk on positions nothing is watching. Reframed from "verify" to **resolve**: the risk closes when the exposure is closed or confirmed gone, not when a report exists.
-- **CI flake**: `tests/unit/monitoring/test_ops_dashboard.py::TestCaching::test_ttl_serves_cached` asserts three file ops complete inside a **100 ms** `cache_ttl_s` — passes locally in 0.06 s, failed once on loaded gmk runners (`assert 99 == 5`). Re-run cleared it. Needs an injected clock; will keep redding arbitrary PRs until fixed.
-- **P1d (off-box self-health)** is the next incident sub-phase.
-- **Two gmk units failing, untracked until 2026-07-30**: `sibyl-paper-ledger-soak` is NOT broken — it is a drift detector that FIRED (`paper_equities_state.json: DRIFT Δcash=0c Δreal=500c`, every other book clean) and has been red since 07-29 11:30; second occurrence of the class after the ~$3.50 drift in early July. `sibyl-ownership-sweep` fails nightly on one file that resists `chown -R`.
-- **Dispatch bot is DISABLED** (not merely stopped) as of 2026-07-30 — see gotchas below.
-
-## CORRECTED: the Festina HWM "staleness" was a phantom
-
-A prior handoff flagged `data/festina_live_hwm.json` as unwritten since 2026-06-26 despite `sibyl-festina-execute` running 07-28, and inferred the ADR-020 drawdown gate might be blind. **That inference is wrong and was falsified against source on 2026-07-30.** `festina_cli.py` gates the entire ADR-020 Item ② block behind `if not paper:` — "Paper never reaches this — no real capital, and the live HWM file must stay live-only (never polluted with the paper book's balance)." Festina runs `broker=alpaca-paper`, so skipping sleeve-NAV computation and HWM persistence is correct. Further, `live_hwm.py` marks `festina_live_hwm.json` as `# legacy whole-account HWM (orphaned post-sleeve)`, and `sleeve_nav.py` documents `festina_sleeve_hwm.json` as LIVE-ONLY (which is why it does not exist).
-
-**Residual, and it is real**: the ADR-020 live drawdown gate has therefore **never executed in production**. Exercise it deliberately before any `/promote_from_shadow` that flips Festina live — a gate whose first real invocation happens with capital at risk is the same risk class as the `Error → []` swallows above.
-
-**Method lesson**: a 7-leg panel reviewing the backlog unanimously flagged this as a top-5 "halt the strategy tonight" item — because it could only see the (wrong) task description. Panel agreement amplified an unverified premise into consensus. Source beats vote count.
-
-## Doc placement (revised 2026-07-30, `fa5c7d50`)
-
-PR #1560 trimmed root `CLAUDE.md` from 58.5k→49.6k chars for token budget and introduced **directory-scoped lazy-loaded CLAUDE.md** files. The original ~2KB incident Module Map row worked against that, so it was moved into **`src/sibyl/monitoring/CLAUDE.md`** (loads only when working in `monitoring/`); root CLAUDE.md is now only **+40 chars** over main. Full class-level detail stays in `docs/KEY_CLASSES.md` § "Incident Management". **Pattern to reuse: a new subsystem gets a directory-scoped CLAUDE.md + a KEY_CLASSES section, NOT a long row in root CLAUDE.md.**
-
-## Load-bearing gotchas from this arc
-
-- **The allowlist lives in the DAEMONS.** `incident_ingress.handle()` runs inside the long-lived paper daemons, which import `sibyl` once at startup. Do NOT re-arm `SIBYL_INCIDENTS_GITHUB=1` until **all** paper daemons have restarted onto the new code, or old-code daemons keep recording `risk_breach` while the new-code sweep mints issues for them.
-- **Stop-the-bleed** = `SIBYL_INCIDENTS_GITHUB=0` in `/etc/sibyl/env`. Makes BOTH the live projector (`incident_hook.py`) and the sweep-creator (`incident_sweep.py`, exit 3) inert while `ENABLED=1` keeps PG recording. Nothing is lost; it can re-project later.
-- **A CONFLICTING PR gets ZERO CI suites** — GitHub can't build the `pull_request` merge ref, so no check-runs are created at all. It looks like an Actions outage. Check `gh pr view --json mergeable` FIRST. (Hit again on 2026-07-30: #1555 went DIRTY the instant #1567 and #1565 merged.)
-- **`systemctl stop` is not `systemctl disable`.** The dispatch bot was "paused" via 3 stops across 2 scopes while all 3 units stayed `enabled`, and `loginctl show-user sibyl -p Linger` is `yes` — so a reboot would have re-armed it with OPS ticket 2504 already queued. All three are now `disable`d: `sibyl-dispatch-listener.service` (user), `sibyl-ops-tickets-to-dispatch.timer` (**system** scope — the easy one to miss), `sibyl-dispatch-draft-sweep.timer` (user).
-- **`sed -i` is hook-blocked**; for remote `/etc/sibyl/env` edits use a read-replace-write Python script that preserves the inode/mode and refuses unless the anchored line matched exactly once.
-- **Vacuous tests are the real risk.** Several tests passed *against* live bugs (a quoted-marker case with trailing prose; source-text greps that f-string interpolation never literally produces; a docs-coverage gate that printed "✓" having scanned zero directories). Always ask "would this fail against the bug?" — and prove it with a breakage run.
-- **Never `git checkout --`/`git stash` to revert a breakage run while the real work is uncommitted** — it reverts to HEAD and destroys it (happened twice). Commit or save a patch first. Relatedly, proving a TDD gate by stashing the fix stops working once the fix is committed; use `git checkout origin/main -- <files>` for a true pre-fix baseline.
-- **zsh does not word-split unquoted `$VAR`** — a bulk `gh issue close` loop passed all 46 numbers as ONE arg (no damage, ok=0). Use `${(f)...}` or an explicit newline split.
-- Worktree venv leak: a stale COPIED `sibyl` in `site-packages` shadows the editable install ⇒ `uv sync --extra dev` + `.venv/bin/python -m pytest`, and clear `__pycache__`. Migration tests need `--extra db` (alembic) or they silently skip.
+- Panel findings ≈ half refuted when adjudicated against source — payload compression
+  makes legs hallucinate (`ReadWritePaths` "relative paths", `mtime.date()` "on a float",
+  `env=None` "crash" — all artifacts). Adjudicate per-finding vs source, always.
+- CI false-red tally: 7/7 environmental (dune timeouts under 4-concurrent-job pool
+  saturation + audit_wiring/msgarch/borg-shell flakes). Serial re-runs cleared all.
+  Board #36's case strengthens.
+- `new-claude-session.sh` hangs in non-interactive contexts (venv bootstrap); plain
+  `git worktree add` + the primary's venv for scripts works.

@@ -551,7 +551,7 @@ configs/
 
 ### Deployment
 
-477 systemd units (238 system-scope + 239 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
+480 systemd units (238 system-scope + 242 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
 deploy/systemd/        (system-scope)
@@ -579,7 +579,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1246 files, ~415K LOC |
+| Python source | ~1247 files, ~416K LOC |
 | R scripts | 84 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 249 files (130 lib + 119 test, ~24K + ~25K LOC) |
@@ -590,7 +590,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | Research items | 408 (across 22 categories) |
 | Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + MLB `mlb_20260712` + NHL `nhl_honest_20260711` (both ADR-025 rebaselines, version 0) + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist), Tradier (equities+options, sandbox/live), Ironbeam (CME futures execution), Bybit (standalone — crypto perp/LOB capture) |
-| Systemd units | 477 (238 system-scope + 239 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 480 (238 system-scope + 242 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | **v1.0.0** (2026-06-15) — v1.0 GA cut per ADR-006 (all 12 mechanical criteria met) |
 
@@ -630,6 +630,7 @@ sibyl monitor check --config configs/paper_crypto.toml   # · monitor status / r
 
 # Ops · safety · autonomous dev
 sibyl kill-switches list           # · check / clear — per-strategy kill-switch state
+sibyl doctor run                   # · doctor list — read-only probes: unit memory caps, data-file capacity, ledger integrity
 sibyl dispatch list                # · enqueue / claim / complete / stats — autonomous-dev work queue
 sibyl optimize list                # · build-panel / prompt / enqueue / consume — GEPA-style prompt optimizer
 
