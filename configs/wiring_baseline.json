@@ -331,10 +331,6 @@
     "class": "DARK_DEFERRED",
     "reason": "Move 4b (derivatives-flywheel roadmap, 2026-06-29): Bayesian promote-gate over CSP/strategy param configs. Substrate built AHEAD of data \u2014 no consumer yet because there are NO closed CSP trades to optimize over (Alpaca paper lacks an OPRA options feed, so the executor places nothing). Wires into a live path once a config bake-off feeds the trade ledger with multiple configs. Tested on synthetic ledgers."
   },
-  "src/sibyl/execution/equities_slate_ledger.py": {
-    "class": "DARK_DEFERRED",
-    "reason": "Intentionally dark pending one prerequisite (2026-08-01). Writes the daily equities ranked slate into alpha_event_ledger so v7 \u2014 the canonical production strategy, which had ZERO ledger rows against crypto's 1.1M \u2014 becomes measurable on the ADR-027 edge-vs-market mandate. NOT wired because measurement_health.STALE_OPEN_THRESHOLD_HOURS has no 'equities' entry, so these rows would take the 30-day default; a 90d-horizon slate row is open ~90 days BY DESIGN and would WARN then FAIL past STALE_OPEN_FAIL_COUNT=10. Wiring it first would turn the measurement-health surface red on correct behaviour. Hook site: cli/festina_cli.py::_persist_run, immediately after insert_run_and_shadow succeeds. Also still needed: a forward-return settler (the computation exists at trading/festina/forward_returns.py::excess_forward_return; the sweep does not), without which rows are recorded-but-unscored."
-  },
   "src/sibyl/execution/fragmentation_tracker.py": {
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): infra-gated \u2014 needs execution/microstructure infra not on the live path."

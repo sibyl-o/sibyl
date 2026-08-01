@@ -757,9 +757,7 @@ class TestPriceFreshness:
         path.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame(
             {
-                "date": pd.to_datetime(
-                    ["2026-07-31", "2026-01-02", "2026-04-04"], utc=True
-                ),
+                "date": pd.to_datetime(["2026-07-31", "2026-01-02", "2026-04-04"], utc=True),
                 "open": [1.0, 1.0, 1.0],
                 "high": [1.0, 1.0, 1.0],
                 "low": [1.0, 1.0, 1.0],

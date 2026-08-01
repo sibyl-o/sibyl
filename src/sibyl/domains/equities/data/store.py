@@ -1240,9 +1240,7 @@ class EquityDataStore:
 
     def load_delistings(self) -> pd.DataFrame:
         """The raw delisting feed; empty frame when it has never been fetched."""
-        return self._load_df(
-            self._delistings_path(), _DELISTING_COLS, convert_date=False
-        )
+        return self._load_df(self._delistings_path(), _DELISTING_COLS, convert_date=False)
 
     def delisted_map(self, as_of: date | None = None) -> dict[str, date | None]:
         """``{symbol: delisted_date}`` for symbols the vendor says stopped trading.

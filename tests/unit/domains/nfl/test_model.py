@@ -374,9 +374,7 @@ class TestOpponentFromContext:
 
     def test_context_away_team_is_used_for_feature_extraction(self, scoring_model):
         meta = _make_metadata("win", home_team="KC")
-        result = scoring_model.predict_full(
-            "KXNFL-26-WIN-KC", meta, week=5, away_team="BAL"
-        )
+        result = scoring_model.predict_full("KXNFL-26-WIN-KC", meta, week=5, away_team="BAL")
         assert result["confidence"] > 0.0
         scoring_model._feature_extractor.extract.assert_called_once_with("KC", "BAL", 2026, 5)
 

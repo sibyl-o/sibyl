@@ -698,9 +698,7 @@ def classify_liveness(
     that stopped) because the causes differ — never fetched vs stopped updating
     — and only the second is evidence about the security.
     """
-    feed: dict[str, date | None] = {
-        str(k).upper(): v for k, v in (delisted or {}).items()
-    }
+    feed: dict[str, date | None] = {str(k).upper(): v for k, v in (delisted or {}).items()}
     observed = [d for d in last_bars.values() if d is not None]
     ref = reference if reference is not None else (max(observed) if observed else None)
     curated_active = curated and ref is not None and ref >= _CURATED_AS_OF
@@ -1007,10 +1005,6 @@ class EquityUniverse:
         defaults = LivenessGate()
         return LivenessGate(
             data_dir=str(config.get("data_dir", defaults.data_dir)),
-            max_stale_days=int(
-                config.get("max_price_staleness_days", defaults.max_stale_days)
-            ),
-            max_stale_fraction=float(
-                config.get("max_stale_fraction", defaults.max_stale_fraction)
-            ),
+            max_stale_days=int(config.get("max_price_staleness_days", defaults.max_stale_days)),
+            max_stale_fraction=float(config.get("max_stale_fraction", defaults.max_stale_fraction)),
         )
