@@ -35,6 +35,30 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+class MissingFeatureError(ValueError):
+    """A feature the model *declares* was absent from the input dict.
+
+    This is schema drift between the trained artifact and the live extractor —
+    an upstream bug, not a data outage.  Raised only by subclasses that opt in
+    via :attr:`BayesianExpert._require_declared_features`; see that attribute
+    for why the default stays lenient.
+
+    Subclasses ``ValueError`` so the existing caller idiom
+    (``except Exception`` / ``except ValueError`` → fall back to the rule-based
+    estimator) keeps working unchanged.
+    """
+
+
+class NonFinitePredictionError(ValueError):
+    """A prediction evaluated to NaN or +/-inf.
+
+    Exists because ``max(lo, min(hi, NaN))`` returns ``hi`` in CPython — every
+    NaN comparison is False, so ``min`` keeps its first argument.  A plain
+    clamp therefore *launders* a starved feature vector into a maximally
+    confident prediction instead of surfacing it.  Fail closed instead.
+    """
+
+
 def _sigmoid(x: np.ndarray) -> np.ndarray:
     """Numerically stable sigmoid via clipping."""
     x = np.asarray(x, dtype=np.float64)
@@ -121,6 +145,13 @@ class BayesianExpert:
     diagnostics:
         MCMC diagnostics from R (Rhat, ESS, LOO-ELPD).
     """
+
+    #: Opt-in enforcement that every declared feature name is *present* in the
+    #: input dict (see :meth:`_build_feature_vector`). Default ``False``
+    #: preserves the historical 0.0 substitution that the MLB and NHL adapters
+    #: document a dependency on. Subclasses whose artifacts consume
+    #: unstandardized level features should override this to ``True``.
+    _require_declared_features: bool = False
 
     def __init__(
         self,
@@ -355,29 +386,55 @@ class BayesianExpert:
     def _build_feature_vector(self, features: dict[str, float]) -> np.ndarray:
         """Build 1-D feature vector from dict, ordered by model feature names.
 
-        Missing features default to 0.0 (neutral contribution to logit).
-        When features are standardized, 0.0 = population mean, which is the
-        most conservative assumption for missing data. A NaN default would
-        propagate through the dot product and produce NaN predictions.
+        **ABSENT is not the same as NaN.** A key that is present with a NaN
+        value is a data outage and is passed through as NaN, so the prediction
+        layer's non-finite guard can fail closed on it. A key that is *absent
+        entirely* means the artifact declares a feature the extractor never
+        emits — schema drift, and a different bug with a different owner.
+
+        ``0.0`` is only a defensible substitution for an absent key when the
+        input is **standardized**, where 0.0 is the population mean. It is
+        actively dangerous for an unstandardized level: the economics PAYROLLS
+        artifact declares ``unemployment_level`` (coefficient ~-479) that the
+        extractor never emits, and substituting 0.0 for a ~4.1 unemployment
+        rate deleted a ~-1965 contribution — turning a +119K payrolls forecast
+        into +2180K and pricing every strike at 0.98.
+
+        Subclasses whose features are unstandardized therefore set
+        :attr:`_require_declared_features` to fail closed instead. The default
+        stays lenient because the MLB and NHL adapters *document* their
+        reliance on the 0.0 default: their artifacts consume ``home_minus_away``
+        diff features, where 0.0 genuinely means "no difference", and their
+        adapters intentionally drop unresolvable source values.
 
         Note: predict_single uses model feature names, not the feature_names
         param (which is documented as potentially being a superset). The model
         uses its own trained feature ordering.
+
+        Raises:
+            MissingFeatureError: if :attr:`_require_declared_features` is set
+                and any declared feature name is absent from *features*.
         """
-        vec = np.array(
+        missing = [f for f in self._feature_names if f not in features]
+        if missing:
+            if self._require_declared_features:
+                raise MissingFeatureError(
+                    f"{type(self).__name__} ({self._domain or 'unknown'}/"
+                    f"{self._model_type or 'unknown'}) declares "
+                    f"{len(missing)}/{len(self._feature_names)} feature(s) the caller did "
+                    f"not supply: {sorted(missing)}. Substituting 0.0 for an unstandardized "
+                    "feature silently deletes its coefficient contribution, so this expert "
+                    "abstains instead. Fix the extractor/artifact name mismatch."
+                )
+            logger.debug(
+                "BayesianExpert: %d/%d features missing, using 0.0 default",
+                len(missing),
+                len(self._feature_names),
+            )
+        return np.array(
             [features.get(f, 0.0) for f in self._feature_names],
             dtype=np.float64,
         )
-        # Warn (once per call) if features are missing — 0.0 is used but may
-        # not be the correct imputation for unstandardized features.
-        n_missing = sum(1 for f in self._feature_names if f not in features)
-        if n_missing > 0:
-            logger.debug(
-                "BayesianExpert: %d/%d features missing, using 0.0 default",
-                n_missing,
-                len(self._feature_names),
-            )
-        return vec
 
     def _compute_logits(
         self, X: np.ndarray, features: dict[str, float] | None = None

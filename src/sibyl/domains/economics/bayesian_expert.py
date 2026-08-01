@@ -32,12 +32,40 @@ from typing import Any
 
 import numpy as np
 
-from sibyl.learning.bayesian_expert import BayesianExpert, _sigmoid
+from sibyl.learning.bayesian_expert import (
+    BayesianExpert,
+    NonFinitePredictionError,
+    _sigmoid,
+)
 
 logger = logging.getLogger(__name__)
 
 # Number of regimes in the HMM (hawkish + dovish)
 _N_REGIMES = 2
+
+
+def _clamp_prob(p: float, lo: float, hi: float, *, what: str) -> float:
+    """Clamp a probability to [lo, hi], failing closed on NaN/inf.
+
+    A bare ``max(lo, min(hi, p))`` is unsafe: in CPython every NaN comparison
+    is False, so ``min(hi, NaN)`` keeps ``hi`` and the whole expression
+    collapses to ``hi``. A starved feature vector therefore did not surface as
+    a NaN somebody could notice — it surfaced as a 99%-confident YES.
+
+    This is reachable in production: the daily FRED ingest returns ``[]`` on
+    HTTP error, so a series is simply absent from the macro dict, the extractor
+    emits ``float("nan")`` for it, and the NaN reaches this clamp.
+
+    Raises:
+        NonFinitePredictionError: if *p* is NaN or infinite.
+    """
+    if not math.isfinite(p):
+        raise NonFinitePredictionError(
+            f"{what} evaluated to {p!r} — refusing to clamp a non-finite "
+            f"probability into [{lo}, {hi}] (a bare min/max clamp would have "
+            f"returned {hi}, i.e. maximum confidence, from starved features)."
+        )
+    return max(lo, min(hi, p))
 
 
 class EconomicsBayesianExpert(BayesianExpert):
@@ -58,6 +86,13 @@ class EconomicsBayesianExpert(BayesianExpert):
     # Artifact directory this expert was loaded from (set by ``load``), so online
     # updates can persist evolved posteriors back. Read via the ``model_dir`` property.
     _loaded_from: Path | None = None
+
+    # Economics features are unstandardized LEVELS (unemployment rate ~4.1,
+    # payrolls ~119K, DXY ~100), so the base class's 0.0-for-absent default is
+    # not a neutral imputation — it deletes the coefficient's contribution
+    # outright. Fail closed on schema drift instead; EconomicsPredictionModel
+    # already catches the exception and falls back to the rule-based estimator.
+    _require_declared_features = True
 
     def __init__(
         self,
@@ -135,7 +170,7 @@ class EconomicsBayesianExpert(BayesianExpert):
 
         # Marginalize over regimes
         prob = float(self._regime_probs @ regime_probs_pred)
-        return max(0.01, min(0.99, prob))
+        return _clamp_prob(prob, 0.01, 0.99, what="predict_single probability")
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         """Batch regime-marginalized prediction."""
@@ -151,6 +186,15 @@ class EconomicsBayesianExpert(BayesianExpert):
             regime_mean = np.mean(_sigmoid(logits), axis=1)
             result += self._regime_probs[k] * regime_mean
 
+        # np.clip propagates NaN rather than laundering it (unlike the scalar
+        # min/max clamp), but a NaN row still must not reach a caller that
+        # would clamp or threshold it later. Fail closed on the whole batch.
+        if not np.all(np.isfinite(result)):
+            n_bad = int((~np.isfinite(result)).sum())
+            raise NonFinitePredictionError(
+                f"predict_proba produced {n_bad}/{result.size} non-finite "
+                "probabilities — starved or malformed feature rows."
+            )
         return np.clip(result, 0.01, 0.99)
 
     def credible_interval(
@@ -222,6 +266,15 @@ class EconomicsBayesianExpert(BayesianExpert):
             mu_total += self._regime_probs[k] * mu_k
             sigma_total += self._regime_probs[k] * sigma_k
 
+        # Root guard for the whole distributional path: predict_bracket prices
+        # off (mu, sigma), and `max(sigma, 1e-6)` would keep a NaN sigma while
+        # `_normal_cdf` turns a NaN mu into a NaN probability that the bracket
+        # clamp used to launder into 0.99.
+        if not math.isfinite(mu_total) or not math.isfinite(sigma_total):
+            raise NonFinitePredictionError(
+                f"predict_distribution produced mu={mu_total!r} sigma={sigma_total!r} "
+                "— starved or malformed feature vector."
+            )
         return (mu_total, max(sigma_total, 1e-6))
 
     def predict_bracket(
@@ -248,7 +301,7 @@ class EconomicsBayesianExpert(BayesianExpert):
         else:
             p = 0.5
 
-        return max(0.01, min(0.99, p))
+        return _clamp_prob(p, 0.01, 0.99, what="predict_bracket probability")
 
     @staticmethod
     def _normal_cdf(x: float, mu: float, sigma: float) -> float:
@@ -292,19 +345,44 @@ class EconomicsBayesianExpert(BayesianExpert):
         if not self.is_fitted:
             return
 
+        # Compute the likelihood BEFORE mutating any state. A malformed
+        # observation must leave the learned regime posterior untouched:
+        # previously a NaN likelihood made `total > 0` False and the update
+        # silently *reset* regime_probs to uniform, discarding everything the
+        # expert had learned. Skipping is the fail-closed behaviour for an
+        # update path, and never crashes the settlement sweep that calls this.
+        try:
+            likelihoods = self._compute_regime_likelihoods(
+                observed,
+                predicted,
+                features,
+                threshold,
+                direction,
+            )
+        except ValueError:  # MissingFeatureError / NonFinitePredictionError
+            logger.warning(
+                "Economics regime update skipped for ind=%s: likelihood unavailable",
+                indicator,
+                exc_info=True,
+            )
+            return
+
+        if not np.all(np.isfinite(likelihoods)):
+            logger.warning(
+                "Economics regime update skipped for ind=%s: non-finite likelihoods %s "
+                "(obs=%s pred=%s) — regime posterior left unchanged",
+                indicator,
+                likelihoods.tolist(),
+                observed,
+                predicted,
+            )
+            return
+
         self._observation_count += 1
 
         # Propagate regime probs through transition matrix
         if self._transition_matrix is not None:
             self._regime_probs = self._transition_matrix.T @ self._regime_probs
-
-        likelihoods = self._compute_regime_likelihoods(
-            observed,
-            predicted,
-            features,
-            threshold,
-            direction,
-        )
 
         # Bayes update: posterior ∝ prior × likelihood
         posterior = self._regime_probs * likelihoods

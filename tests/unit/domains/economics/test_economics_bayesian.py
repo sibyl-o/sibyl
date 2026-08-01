@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from sibyl.domains.economics.bayesian_expert import EconomicsBayesianExpert
@@ -12,6 +14,19 @@ from sibyl.domains.economics.bayesian_expert import EconomicsBayesianExpert
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+def _make_integration_macro(n: int = 90) -> dict[str, pd.DataFrame]:
+    """FRED frames covering every series the integration expert declares."""
+    dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+    ts = pd.to_datetime(dates, utc=True)
+    return {
+        "DFF": pd.DataFrame({"timestamp": ts, "value": [5.33] * n}),
+        "DGS10": pd.DataFrame({"timestamp": ts, "value": [4.5] * n}),
+        "DGS2": pd.DataFrame({"timestamp": ts, "value": [4.2] * n}),
+        "VIXCLS": pd.DataFrame({"timestamp": ts, "value": [18.0] * n}),
+        "DTWEXBGS": pd.DataFrame({"timestamp": ts, "value": [104.0] * n}),
+    }
 
 
 def _make_economics_expert(
@@ -279,7 +294,15 @@ class TestEconomicsModelIntegration:
         assert result["model_type"] == "rule_based"
 
     def test_model_predict_with_bayesian(self, tmp_path: Path):
-        """EconomicsPredictionModel integrates Bayesian expert."""
+        """EconomicsPredictionModel integrates Bayesian expert.
+
+        Macro data is supplied deliberately. This test used to pass *without*
+        it: every feature was NaN, and the expert's ``max(0.01, min(0.99, NaN))``
+        clamp returned 0.99, so the blend looked healthy while actually folding
+        in a laundered maximum-confidence number. The expert now abstains on
+        starved features (see ``test_bayesian_nan_fail_closed.py``), so
+        exercising the blend requires real inputs — which a real prediction has.
+        """
         from sibyl.domains.base import ContractMetadata
         from sibyl.domains.economics.model import EconomicsPredictionModel
 
@@ -297,7 +320,53 @@ class TestEconomicsModelIntegration:
             raw_id="KXRATE-26-CUTS",
             extra={"indicator": "RATE_CUTS", "threshold": 3},
         )
-        result = model.predict_full("KXRATE-26-CUTS", meta)
+        result = model.predict_full(
+            "KXRATE-26-CUTS",
+            meta,
+            macro=_make_integration_macro(),
+            as_of=datetime(2024, 3, 15, tzinfo=UTC),
+            prior_value=2.0,
+            prior_surprise=0.1,
+        )
         assert 0.0 < result["probability"] < 1.0
         assert result["model_type"] == "rule_based+bayesian"
         assert "bayesian_prob" in result
+
+    def test_model_falls_back_to_rule_based_when_features_are_starved(self, tmp_path: Path):
+        """Fail-closed abstention, not a laundered 0.99, when FRED is missing.
+
+        The daily FRED ingest returns ``[]`` on HTTP error, so this is the
+        realistic outage shape. The Bayesian blend must drop out and the model
+        must degrade to the rule-based estimator.
+        """
+        from sibyl.domains.base import ContractMetadata
+        from sibyl.domains.economics.model import EconomicsPredictionModel
+
+        expert = _make_economics_expert(n_draws=20)
+        expert.save(tmp_path / "bayesian")
+
+        model = EconomicsPredictionModel(model_dir=str(tmp_path))
+        meta = ContractMetadata(
+            domain="economics",
+            contract_type="rate_cuts",
+            raw_id="KXRATE-26-CUTS",
+            extra={"indicator": "RATE_CUTS", "threshold": 3},
+        )
+        result = model.predict_full("KXRATE-26-CUTS", meta)  # no macro => all NaN
+
+        assert result["model_type"] == "rule_based", "starved Bayesian output was blended in"
+        assert "bayesian_prob" not in result
+        # The defect signature was a near-ceiling probability manufactured from
+        # nothing. (The residual 0.14 here is the distribution model's default
+        # mu/sigma prior, not a laundered NaN.)
+        assert result["probability"] < 0.9, (
+            "starved prediction landed in the maximum-confidence zone the old "
+            "min/max clamp produced"
+        )
+
+        # And the prediction now carries the keys that let PredictionQualityGate
+        # veto it — before this fix economics was invisible to that gate.
+        from sibyl.risk.prediction_quality_gate import PredictionQualityGate
+
+        decision = PredictionQualityGate().check(result, context={})
+        assert decision.details.get("nan_ratio") == "BLOCKED"
