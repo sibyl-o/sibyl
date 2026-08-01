@@ -38,6 +38,11 @@ enabled = true
 model_dir = "models/equities_v8c"
 data_dir = "data/equities"  # Shared price/feature cache with v7 — input only
 venues = ["alpaca"]
+# Liveness gate — SERVING universe. Research config, but still a SCORING path,
+# not a fit: the shadow model ranks the same cross-section. It must be gated
+# IDENTICALLY to production, otherwise the shadow-vs-v7 comparison is
+# confounded by a universe difference. Rationale: paper_equities.toml.
+require_live_prices = true
 
 [trader]
 mode = "paper"

@@ -51,6 +51,27 @@ log_dir = ""
 enabled = true
 model_dir = "models/equities_v7"
 data_dir = "data/equities"
+# Liveness gate — SERVING universe. See universe.py::LivenessGate.
+#
+# ON here because this config reaches a RANKING decision. v7 is a
+# cross-sectional LambdaRank model: it emits an ORDER, so a name whose price
+# file froze carries a zero-momentum / collapsing-vol profile into the live
+# cross-section AND displaces every name below it by a position — one bad input
+# corrupts the whole ranking, not just its own row. A delisted name additionally
+# cannot be filled, so its rank can only ever subtract. Measured 2026-08-01:
+# 139/455 price files lagged the cohort's newest bar and 13 were frozen for
+# months-to-years (RE 1120d, MRO 616d, JNPR 395d, HES 379d, PARA 359d).
+#
+# Fail-safe by construction, so turning it on cannot delete a live cross-section
+# on a bad data day: DELISTED is only ever assigned from positive corroboration
+# (vendor feed / named corporate action), staleness is measured against the
+# cohort's own newest bar rather than wall clock, and a synchronised batch-ingest
+# failure (>=3 names sharing one last-bar date) or >5% uncorroborated staleness
+# suspends every drop except the corroborated-dead.
+#
+# Deliberately ABSENT from training/backtest configs — removing delisted names
+# from a FIT universe makes survivorship bias WORSE, not better.
+require_live_prices = true
 
 [trader]
 mode = "paper"

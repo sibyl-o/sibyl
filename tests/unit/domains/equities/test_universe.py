@@ -214,7 +214,7 @@ class TestFilterByMarketCap:
 #  Liveness: dead vs stale vs outage                                  #
 # ------------------------------------------------------------------ #
 
-from datetime import date  # noqa: E402
+from datetime import date, timedelta  # noqa: E402
 
 from sibyl.domains.equities.data.universe import (  # noqa: E402
     DELISTED,
@@ -482,3 +482,190 @@ class TestUniverseGate:
 
     def test_from_config_defaults_to_no_gate(self) -> None:
         assert EquityUniverse.from_config({"tickers": ["AAPL"]}).liveness is None
+
+
+# ------------------------------------------------------------------ #
+#  Partial-outage discrimination                                      #
+# ------------------------------------------------------------------ #
+
+FRESH = date(2026, 7, 31)
+
+
+def _cohort(n_live: int, **degraded: date | None) -> dict[str, date | None]:
+    """``n_live`` healthy names plus the named degraded ones."""
+    bars: dict[str, date | None] = {f"OK{i:03d}": FRESH for i in range(n_live)}
+    bars.update(degraded)
+    return bars
+
+
+def _synchronised(n: int, when: date | None, prefix: str = "OUT") -> dict[str, date | None]:
+    """``n`` names that all stopped on the SAME day — a batch-failure signature."""
+    return {f"{prefix}{i:03d}": when for i in range(n)}
+
+
+class TestPartialOutage:
+    """The middle case the cohort-fraction rule alone cannot see.
+
+    A 100-of-455 transient fetch failure is 22% — under the 25% ceiling — so the
+    fraction rule leaves it un-flagged and 100 perfectly live names get deleted
+    from the cross-section as "stale". What actually separates "this one name
+    stopped updating" from "a chunk of the ingest failed" is SYNCHRONISATION:
+    independent securities do not stop on the same calendar day by coincidence,
+    a broken batch job stops all of its victims at once.
+    """
+
+    def test_synchronised_cluster_under_the_fraction_ceiling_is_an_outage(self) -> None:
+        """THE panel hole. 100 of 455 (22%) share one last bar, which the 25%
+        fraction ceiling does not catch — the cluster does."""
+        v = classify_liveness(
+            _cohort(355) | _synchronised(100, date(2026, 7, 10)),
+            delisted={},
+            curated=False,
+            max_stale_fraction=0.25,
+        )
+        assert v.systemic is True
+        assert v.dropped == []
+        assert len(v.live) == 455
+
+    def test_corroborated_dead_is_dropped_during_a_partial_outage(self) -> None:
+        """Corroboration outranks the outage verdict in BOTH directions: the
+        outage protects the uncorroborated, it never resurrects the dead."""
+        v = classify_liveness(
+            _cohort(355) | _synchronised(100, date(2026, 7, 10)) | {"MRO": date(2024, 11, 22)},
+            delisted={"MRO": date(2024, 11, 22)},
+            curated=False,
+            max_stale_fraction=0.25,
+        )
+        assert v.systemic is True
+        assert v.dropped == ["MRO"]
+        assert v.entries["OUT000"].status == STALE
+        assert "OUT000" in v.live
+
+    def test_an_outage_suspends_dropping_the_unclustered_stale_too(self) -> None:
+        """Once the pipeline is demonstrably broken, its output stops being
+        evidence about securities — including for a lone straggler that happens
+        to sit on its own date. The response to a detected batch failure is a
+        verdict about the CYCLE, not about the individual names."""
+        v = classify_liveness(
+            _cohort(355) | _synchronised(100, date(2026, 7, 10)) | {"LONER": date(2025, 3, 4)},
+            delisted={},
+            curated=False,
+            max_stale_fraction=0.25,
+        )
+        assert v.systemic is True
+        assert "LONER" in v.live
+
+    def test_the_outage_cluster_is_named_never_a_silent_count(self) -> None:
+        v = classify_liveness(
+            _cohort(355) | _synchronised(100, date(2026, 7, 10)),
+            delisted={},
+            curated=False,
+            max_stale_fraction=0.25,
+        )
+        assert v.outage_clusters == {"2026-07-10": sorted(f"OUT{i:03d}" for i in range(100))}
+        assert "2026-07-10" in v.note
+
+    def test_scattered_staleness_is_not_an_outage(self) -> None:
+        """The rule must not over-fire: 3 names that stopped on 3 DIFFERENT days
+        are 3 idiosyncratic events, and idiosyncratic staleness is exactly the
+        case the gate exists to remove."""
+        v = classify_liveness(
+            _cohort(60, A=date(2026, 1, 2), B=date(2026, 2, 3), C=date(2026, 3, 4)),
+            delisted={},
+            curated=False,
+            max_stale_fraction=0.25,
+        )
+        assert v.systemic is False
+        assert v.outage_clusters == {}
+        assert sorted(v.dropped) == ["A", "B", "C"]
+
+    def test_two_names_on_one_date_is_coincidence_not_a_batch(self) -> None:
+        """A pair sharing a date is a birthday-paradox collision at this cohort
+        size, not evidence of a batch job. Three is the smallest count that
+        makes accidental synchronisation negligible."""
+        v = classify_liveness(
+            _cohort(60) | _synchronised(2, date(2026, 1, 2)),
+            delisted={},
+            curated=False,
+            max_stale_fraction=0.25,
+        )
+        assert v.systemic is False
+        assert sorted(v.dropped) == ["OUT000", "OUT001"]
+
+    def test_three_names_on_one_date_is_a_batch(self) -> None:
+        v = classify_liveness(
+            _cohort(60) | _synchronised(3, date(2026, 1, 2)),
+            delisted={},
+            curated=False,
+            max_stale_fraction=0.25,
+        )
+        assert v.systemic is True
+        assert v.dropped == []
+
+    def test_missing_price_files_cluster_on_their_own_key(self) -> None:
+        """A batch of names with NO file at all is the same failure wearing a
+        different hat — a partially-ingested host, not 5 simultaneous
+        delistings. They have no last bar, so they cluster on its absence."""
+        v = classify_liveness(
+            _cohort(60) | _synchronised(5, None),
+            delisted={},
+            curated=False,
+            max_stale_fraction=0.25,
+        )
+        assert v.systemic is True
+        assert v.dropped == []
+        assert "no-price-file" in v.outage_clusters
+
+    def test_min_outage_cluster_below_two_is_clamped(self) -> None:
+        """A cluster of one is what "idiosyncratic" MEANS. Honouring 1 would
+        retain every stale name forever and silently disable the gate."""
+        v = classify_liveness(
+            _cohort(60, LONER=date(2026, 1, 2)),
+            delisted={},
+            curated=False,
+            max_stale_fraction=0.25,
+            min_outage_cluster=1,
+        )
+        assert v.systemic is False
+        assert v.dropped == ["LONER"]
+
+    def test_uncorroborated_drop_budget_defaults_to_five_percent(self) -> None:
+        """Unsynchronised mass rot is the cluster rule's blind spot, so the
+        cohort-fraction ceiling stays as a backstop — retuned from 25% (up to a
+        QUARTER of a cross-section deleted on uncorroborated evidence) to 5%."""
+        scattered = {f"BAD{i:03d}": date(2026, 1, 2) + timedelta(days=i) for i in range(6)}
+        v = classify_liveness(
+            _cohort(94) | scattered,
+            delisted={},
+            curated=False,
+        )
+        assert v.outage_clusters == {}  # every one on its own date
+        assert v.systemic is True  # 6/100 = 6% > 5%
+        assert v.dropped == []
+
+    def test_just_inside_the_budget_still_drops(self) -> None:
+        scattered = {f"BAD{i:03d}": date(2026, 1, 2) + timedelta(days=i) for i in range(5)}
+        v = classify_liveness(
+            _cohort(95) | scattered,
+            delisted={},
+            curated=False,
+        )
+        assert v.systemic is False
+        assert sorted(v.dropped) == sorted(scattered)
+
+    def test_gate_carries_the_cluster_knob_from_config(self) -> None:
+        u = EquityUniverse.from_config(
+            {
+                "tickers": ["AAPL"],
+                "require_live_prices": True,
+                "min_outage_cluster": 7,
+                "max_stale_fraction": 0.1,
+            }
+        )
+        assert u.liveness is not None
+        assert u.liveness.min_outage_cluster == 7
+        assert u.liveness.max_stale_fraction == 0.1
+
+    def test_gate_defaults_match_the_classifier_defaults(self) -> None:
+        assert LivenessGate().max_stale_fraction == 0.05
+        assert LivenessGate().min_outage_cluster == 3

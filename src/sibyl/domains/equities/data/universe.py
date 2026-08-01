@@ -591,7 +591,8 @@ _SECTOR_ALIASES: dict[str, str] = {
 # delisted name cannot be filled, so its rank can only ever subtract.
 #
 # The rule, in one line: DELISTED needs positive corroboration; STALE is
-# measured against the cohort, never the wall clock.
+# measured against the cohort, never the wall clock; and staleness is only
+# EVIDENCE about a security while the pipeline that produced it is healthy.
 # ---------------------------------------------------------------------------
 
 LIVE = "live"
@@ -627,6 +628,32 @@ _CURATED_AS_OF = date(2026, 8, 1)
 #: ``MIN_SETTLED_FOR_RATE`` floor in ``monitoring/measurement_health.py``.
 _DEFAULT_MIN_COHORT = 20
 
+#: How many uncorroborated-degraded names must share ONE last-bar date before
+#: the cycle is called a batch-ingest failure rather than N independent events.
+#:
+#: Why 3 and not 2. Accidental synchronisation is a birthday-paradox question.
+#: With ~20 idiosyncratically-stale names scattered over the ~250 trading days
+#: of a year, the expected number of accidental PAIRS is C(20,2)/250 ≈ 0.8 — you
+#: get one most cycles, so a threshold of 2 would suppress legitimate drops
+#: routinely. Expected accidental TRIPLES are C(20,3)/250² ≈ 0.02 — negligible.
+#: Meanwhile a real batch failure never produces only 3 victims (the measured
+#: incident class is ~100 of 455), so 3 costs nothing in detection power.
+_DEFAULT_MIN_OUTAGE_CLUSTER = 3
+
+#: Share of the cohort that may be removed on UNCORROBORATED evidence before the
+#: cycle is called an outage. This is a drop BUDGET, not a health metric: it is
+#: the answer to "how much of a cross-section may this gate silently delete on
+#: a heuristic?". 25% (one name in four) was indefensible for a cross-sectional
+#: ranker whose output is an ORDER over the survivors. Corroborated-dead names
+#: are NOT charged against it — they are facts, not heuristics, and are dropped
+#: in every regime.
+_DEFAULT_MAX_STALE_FRACTION = 0.05
+
+#: Cluster key for names with no price file at all — they have no last bar, so
+#: they synchronise on its absence. A batch of these is a partially-ingested
+#: host, not simultaneous delistings.
+_NO_PRICE_FILE = "no-price-file"
+
 
 @dataclass(frozen=True)
 class TickerLiveness:
@@ -645,7 +672,14 @@ class TickerLiveness:
 
 @dataclass(frozen=True)
 class LivenessVerdict:
-    """The cohort verdict. ``dropped`` is always named, never a silent count."""
+    """The cohort verdict. ``dropped`` is always named, never a silent count.
+
+    ``outage_clusters`` maps a shared last-bar date (ISO, or ``no-price-file``)
+    to the degraded names that share it, for every group large enough to be a
+    batch failure. It is empty on a healthy cycle; non-empty is the *evidence*
+    behind a ``systemic`` verdict that the fraction rule alone would have
+    missed, and it names every retained ticker.
+    """
 
     reference: date | None
     entries: dict[str, TickerLiveness]
@@ -653,6 +687,13 @@ class LivenessVerdict:
     dropped: list[str]
     systemic: bool
     note: str
+    outage_clusters: dict[str, list[str]] = field(default_factory=dict)
+
+    @property
+    def retained(self) -> list[str]:
+        """Degraded names kept because they look like pipeline damage."""
+        dropped = set(self.dropped)
+        return [t for t, e in self.entries.items() if e.status != LIVE and t not in dropped]
 
     def summary(self) -> str:
         counts: dict[str, int] = {}
@@ -669,15 +710,16 @@ def classify_liveness(
     curated: bool = True,
     reference: date | None = None,
     max_stale_days: int = 5,
-    max_stale_fraction: float = 0.25,
+    max_stale_fraction: float = _DEFAULT_MAX_STALE_FRACTION,
     min_cohort: int = _DEFAULT_MIN_COHORT,
+    min_outage_cluster: int = _DEFAULT_MIN_OUTAGE_CLUSTER,
 ) -> LivenessVerdict:
     """Classify each ticker as live / stale / delisted / missing.
 
     Pure: takes the newest bar per ticker and the delisting evidence, does no
     I/O. ``EquityUniverse`` and the ``EquityDataStore`` supply the inputs.
 
-    THREE INDEPENDENT REASONS THIS CANNOT MISTAKE AN OUTAGE FOR A DELISTING:
+    FOUR INDEPENDENT REASONS THIS CANNOT MISTAKE AN OUTAGE FOR A DELISTING:
 
     1. ``DELISTED`` is only ever assigned from POSITIVE CORROBORATION — a row in
        the vendor's delisted-companies feed, or a curated named corporate
@@ -688,15 +730,32 @@ def classify_liveness(
        a weekend, and a market holiday all move every ticker together, so every
        lag stays 0 and nothing is flagged. Only a name that falls behind peers
        that DID update can go stale.
-    3. Above ``max_stale_fraction`` of the cohort the verdict goes ``systemic``
-       and the gate refuses to drop anything but the corroborated-dead: a broad
-       failure is an infrastructure incident, and silently deleting most of a
-       cross-section would corrupt the ranking far worse than the stale inputs
-       would. The fraction rule is disabled below ``min_cohort`` names.
+    3. SYNCHRONISATION. ``min_outage_cluster`` uncorroborated-degraded names
+       sharing ONE last-bar date is a batch job that stopped, not N securities
+       that stopped: independent corporate events do not land on the same
+       calendar day. This is the rule that sees the PARTIAL outage — the 100-of-
+       455 (22%) fetch failure that sits under any sane fraction ceiling and
+       would otherwise delete 100 live names from the cross-section. It is a
+       signature test, not a size test, so it holds at any outage size.
+    4. Above ``max_stale_fraction`` of the cohort the verdict goes ``systemic``
+       anyway — the backstop for mass rot that arrives UNsynchronised and so
+       leaves no cluster. The fraction rule is disabled below ``min_cohort``
+       names; the cluster rule is not, and covers small cohorts on its own.
+
+    Triggers 1 and 2 are per-name. Triggers 3 and 4 are verdicts about the
+    CYCLE and share one response: drop the corroborated-dead, keep everything
+    else. That is deliberate. Once the pipeline is demonstrably broken its
+    output has stopped being evidence about securities, so it stops being
+    grounds for deleting them — including for a lone straggler on its own date
+    that would look idiosyncratic in isolation. Corroboration is unaffected in
+    both directions: an outage never protects a name the vendor says is dead,
+    and it never resurrects one.
 
     ``MISSING`` (no price data at all) is kept distinct from ``STALE`` (data
     that stopped) because the causes differ — never fetched vs stopped updating
-    — and only the second is evidence about the security.
+    — and only the second is evidence about the security. For clustering they
+    are treated alike: both are uncorroborated degradation, and a batch of
+    absent files is as much a pipeline signature as a batch of frozen ones.
     """
     feed: dict[str, date | None] = {str(k).upper(): v for k, v in (delisted or {}).items()}
     observed = [d for d in last_bars.values() if d is not None]
@@ -757,18 +816,43 @@ def classify_liveness(
     total = len(entries)
     fraction = (n_degraded / total) if total else 0.0
     fraction_rule_armed = total >= min_cohort
-    systemic = ref is None or (fraction_rule_armed and fraction > max_stale_fraction)
+    over_budget = fraction_rule_armed and fraction > max_stale_fraction
+
+    # A cluster of one is what "idiosyncratic" MEANS, so a caller asking for 1
+    # (or 0, or a negative) would silently disable every stale drop rather than
+    # loosen a knob. Clamp instead. To disable the rule deliberately, pass a
+    # number larger than the cohort.
+    cluster_floor = max(2, min_outage_cluster)
+    by_last_bar: dict[str, list[str]] = {}
+    for ticker, entry in entries.items():
+        if entry.status not in (STALE, MISSING):
+            continue
+        key = entry.last_bar.isoformat() if entry.last_bar is not None else _NO_PRICE_FILE
+        by_last_bar.setdefault(key, []).append(ticker)
+    outage_clusters = {
+        k: sorted(v) for k, v in sorted(by_last_bar.items()) if len(v) >= cluster_floor
+    }
+
+    systemic = ref is None or over_budget or bool(outage_clusters)
 
     if systemic:
-        note = (
-            "no price data at all — refusing to gate"
-            if ref is None
-            else (
-                f"{n_degraded}/{total} names degraded ({fraction:.0%} > "
-                f"{max_stale_fraction:.0%}) — treating this as a data outage, not "
-                "mass delisting: only corroborated-dead names are dropped"
+        if ref is None:
+            note = "no price data at all — refusing to gate"
+        else:
+            causes: list[str] = []
+            if outage_clusters:
+                detail = ", ".join(
+                    f"{len(v)} names last priced {k}" for k, v in outage_clusters.items()
+                )
+                causes.append(f"synchronised failure — {detail}")
+            if over_budget:
+                causes.append(
+                    f"{n_degraded}/{total} degraded ({fraction:.0%} > {max_stale_fraction:.0%})"
+                )
+            note = (
+                f"{'; '.join(causes)} — treating this as a data outage, not mass "
+                "delisting: only corroborated-dead names are dropped"
             )
-        )
         dropped = [t for t, e in entries.items() if e.status == DELISTED]
     else:
         note = f"{n_degraded}/{total} names degraded"
@@ -783,7 +867,13 @@ def classify_liveness(
             total,
             "; ".join(f"{t}={entries[t].status}" for t in dropped[:20]),
         )
-    return LivenessVerdict(ref, entries, live, dropped, systemic, note)
+    if systemic and n_degraded:
+        logger.warning(
+            "equity universe liveness: RETAINING %d degraded name(s) — %s",
+            n_degraded,
+            note,
+        )
+    return LivenessVerdict(ref, entries, live, dropped, systemic, note, outage_clusters)
 
 
 @dataclass(frozen=True)
@@ -793,12 +883,19 @@ class LivenessGate:
     Opt-in by design. The LIVE cross-section must drop dead and unpriceable
     names; a TRAINING or BACKTEST universe generally must not, because removing
     a delisted name's history makes survivorship bias worse, not better.
+
+    The two outage knobs are asymmetric on purpose. ``min_outage_cluster`` is
+    the DISCRIMINATOR (does this staleness carry a batch-failure signature?) and
+    ``max_stale_fraction`` is the BUDGET (how much of a cross-section may be
+    deleted on uncorroborated evidence at all?). Loosening either one only ever
+    buys more drops of names that were never proven dead.
     """
 
     data_dir: str = "data/equities"
     max_stale_days: int = 5
-    max_stale_fraction: float = 0.25
+    max_stale_fraction: float = _DEFAULT_MAX_STALE_FRACTION
     min_cohort: int = _DEFAULT_MIN_COHORT
+    min_outage_cluster: int = _DEFAULT_MIN_OUTAGE_CLUSTER
     use_delisting_feed: bool = True
     use_curated: bool = True
     as_of: date | None = None
@@ -878,6 +975,7 @@ class EquityUniverse:
             max_stale_days=gate.max_stale_days,
             max_stale_fraction=gate.max_stale_fraction,
             min_cohort=gate.min_cohort,
+            min_outage_cluster=gate.min_outage_cluster,
         )
 
     def filter_by_sector(self, sectors: list[str]) -> list[str]:
@@ -971,6 +1069,8 @@ class EquityUniverse:
             max_price_staleness_days: int — cohort-relative staleness window
             max_stale_fraction: float — outage ceiling above which the gate
                 refuses to drop anything but corroborated-dead names
+            min_outage_cluster: int — how many degraded names must share one
+                last-bar date before the cycle is called a batch failure
 
         If 'tickers' is provided, it overrides all other filters.
         Otherwise, 'sectors' narrows the default universe.
@@ -1007,4 +1107,5 @@ class EquityUniverse:
             data_dir=str(config.get("data_dir", defaults.data_dir)),
             max_stale_days=int(config.get("max_price_staleness_days", defaults.max_stale_days)),
             max_stale_fraction=float(config.get("max_stale_fraction", defaults.max_stale_fraction)),
+            min_outage_cluster=int(config.get("min_outage_cluster", defaults.min_outage_cluster)),
         )

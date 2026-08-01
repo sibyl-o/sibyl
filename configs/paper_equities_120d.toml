@@ -37,6 +37,11 @@ log_dir = ""
 enabled = true
 model_dir = "models/equities_v7_120d"
 data_dir = "data/equities"
+# Liveness gate — SERVING universe: drops corroborated-dead names and names
+# whose price file froze while their peers kept updating, before the v7
+# cross-section is formed. Full rationale + the fail-safe behaviour on a bad
+# data day: configs/paper_equities.toml.
+require_live_prices = true
 
 [trader]
 mode = "paper"
