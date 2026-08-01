@@ -275,7 +275,7 @@ _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 # need a non-optional int). It must never reach the ledger: see
 # `LiveTrader._ledger_market_price_cents`, which maps it to NULL.
 _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS = 50
-#: Re-exported from the ledger, which owns the concept and enforces it.
+
 # The two-sided-quote recovery lives in `crypto_bracket_fields` — the module that
 # exists precisely so the production record path and the ShadowForecaster stamp
 # IDENTICAL per-ticker fields. A quote is the same class of field as the bracket
@@ -288,6 +288,8 @@ from sibyl.execution.crypto_bracket_fields import (  # noqa: E402
 from sibyl.execution.crypto_bracket_fields import (  # noqa: E402
     traded_side_quote as _traded_side_quote,
 )
+
+#: Re-exported from the ledger, which owns the concept and enforces it.
 from sibyl.learning.alpha_event_ledger import (  # noqa: E402
     MARKET_PRICE_UNKNOWN_KEY as _MARKET_PRICE_UNKNOWN_KEY,
 )
