@@ -27,7 +27,10 @@ from sibyl.domains.equities.data.congressional_fetcher import CongressionalFetch
 from sibyl.domains.equities.data.institutional_fetcher import InstitutionalFetcher
 from sibyl.domains.equities.data.news_fetcher import EquityNewsFetcher
 from sibyl.domains.equities.data.options_flow_fetcher import OptionsFlowFetcher
+from sibyl.domains.equities.data.pit_availability import filter_available
 from sibyl.domains.equities.data.short_interest_fetcher import ShortInterestFetcher
+from sibyl.domains.equities.data.uw_congressional_fetcher import UWCongressionalFetcher
+from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
 from sibyl.domains.equities.trainer import EquitiesModelTrainer as _Trainer
 from sibyl.domains.equities.trainer import _pit_utc_ts
 
@@ -355,6 +358,78 @@ def _apply_derived_formulas(
     return features
 
 
+# ── UW event-row lanes ───────────────────────────────────────
+#
+# uw_flow, uw_congressional and uw_market_tide parquet hold RAW EVENT ROWS
+# (`premium`, `option_type`, `strike`, `representative`, ...), not the
+# `uw_*`-prefixed signal columns the extractor looks up. The live path
+# (plugin.py) always ran the fetchers' `compute_*_signals` over those rows
+# first; training did not, so 15 features were NaN at train and populated at
+# serve. These helpers close that skew by running the SAME tested compute —
+# anchored on `as_of` rather than `datetime.now`, which is the one thing the
+# live call sites get for free and a historical walk-forward cannot.
+
+#: Live path splits UW flow into a recent window (the signal) and everything
+#: older (the z-score/percentile baseline). Mirrored here on as_of.
+_UW_FLOW_RECENT_DAYS = 7
+#: Congressional disclosure window; matches UWCongressionalFetcher's default.
+_UW_CONGRESS_LOOKBACK_DAYS = 90
+
+
+def _pit(df: pd.DataFrame, as_of: Any) -> pd.DataFrame:
+    """Rows dated at or before ``as_of``, oldest first."""
+    return df[df["date"] <= _pit_utc_ts(as_of)].sort_values("date")
+
+
+def uw_flow_signals_at(df: pd.DataFrame, as_of: Any) -> dict[str, float] | None:
+    """7 ``uw_flow_*`` signals from stored options-flow event rows."""
+    if df is None or df.empty:
+        return None
+    pit = _pit(df, as_of)
+    if pit.empty:
+        return None
+    cutoff = _pit_utc_ts(as_of) - pd.Timedelta(days=_UW_FLOW_RECENT_DAYS)
+    recent = pit[pit["date"] >= cutoff]
+    history = pit[pit["date"] < cutoff]
+    return UWFlowFetcher.compute_flow_signals(
+        recent.to_dict("records"),
+        history=history.to_dict("records") if not history.empty else None,
+    )
+
+
+def uw_congressional_signals_at(df: pd.DataFrame, as_of: Any) -> dict[str, float] | None:
+    """4 ``uw_congress_*`` signals from stored congressional trade rows.
+
+    The window is applied HERE and the fetcher's own filter is disabled
+    (``lookback_days=0``): its cutoff is ``datetime.now``-anchored, which at a
+    historical as_of would discard every trade in the panel.
+    """
+    if df is None or df.empty:
+        return None
+    pit = _pit(df, as_of)
+    if pit.empty:
+        return None
+    window = pit[pit["date"] >= _pit_utc_ts(as_of) - pd.Timedelta(days=_UW_CONGRESS_LOOKBACK_DAYS)]
+    return UWCongressionalFetcher.compute_congressional_signals(
+        window.to_dict("records"), lookback_days=0
+    )
+
+
+def uw_market_tide_signals_at(df: pd.DataFrame, as_of: Any) -> dict[str, float] | None:
+    """4 ``uw_market_*`` signals from stored market-wide tide rows."""
+    if df is None or df.empty:
+        return None
+    pit = _pit(df, as_of)
+    if pit.empty:
+        return None
+    latest = pit.iloc[-1].to_dict()
+    history = pit.iloc[:-1].to_dict("records")
+    return UWFlowFetcher.compute_market_tide_signals(
+        latest,
+        history=history if len(history) >= 20 else None,
+    )
+
+
 def build_feature_row(
     store: Any,
     ctx: dict[str, Any],
@@ -406,9 +481,12 @@ def build_feature_row(
     financial_scores_df = frames["financial_scores_df"]
     # Filter data up to this date for point-in-time correctness
     prices_pit = prices[prices["date"] <= as_of]
-    fund_pit = (
-        fundamentals[fundamentals["date"] <= as_of] if not fundamentals.empty else fundamentals
-    )
+    # Fundamentals are filtered on the AVAILABILITY axis (the first session the
+    # filing was public), not the fiscal period-end — the period-end admits a
+    # 10-K's numbers ~30-90 days before the filing existed, and ~52 of v7's 97
+    # trained features read exclusively through this slice. Legacy panels
+    # without the axis fall back to the period-end (see fundamentals_pit_column).
+    fund_pit = filter_available(fundamentals, as_of) if not fundamentals.empty else fundamentals
     _earn_pit = earnings[earnings["date"] <= as_of] if not earnings.empty else earnings
 
     # Insider: look back 90 days for activity
@@ -553,14 +631,13 @@ def build_feature_row(
     # Convert fundamentals DataFrame to most-recent-row dict.
     # The extractor expects a flat dict with snake_case keys
     # matching the ingestion store columns (pe, pb, roe, etc.).
-    fund_dict = fund_pit.sort_values("date").iloc[-1].to_dict() if not fund_pit.empty else None
+    # `fund_pit` is already ordered by availability — re-sorting on the fiscal
+    # period-end here would pick the wrong row whenever a later period was filed
+    # first (restatements, late filers), which is the same leak one step down.
+    fund_dict = fund_pit.iloc[-1].to_dict() if not fund_pit.empty else None
 
     # Fundamentals history for valuation-vs-history features
-    fund_history = (
-        fund_pit.sort_values("date").to_dict("records")
-        if not fund_pit.empty and len(fund_pit) >= 2
-        else None
-    )
+    fund_history = fund_pit.to_dict("records") if len(fund_pit) >= 2 else None
 
     # Merge earnings signals into the fundamentals dict
     if fund_dict is not None and not _earn_pit.empty:
@@ -616,10 +693,11 @@ def build_feature_row(
                 if own_pe is not None and np.mean(pe_values) > 0:
                     peer_signals["relative_valuation"] = float(own_pe) / np.mean(pe_values)
 
-    # UW signals (point-in-time). Shape: take the last PIT row
-    # as a dict — mirrors the `estimates_data` / `options_flow`
-    # pattern above. Column schemas match what the extractor
-    # expects in `uw_<name>_signals` kwargs (extractor.py:112+).
+    # UW signals (point-in-time). Shape: take the last PIT row as a dict —
+    # mirrors the `estimates_data` / `options_flow` pattern above. Valid ONLY
+    # for the lanes whose parquet already stores `uw_*`-prefixed signal columns
+    # (insider / greeks / volatility / shorts, see store._UW_*_COLS); the
+    # event-row lanes below need a compute pass first.
     def _uw_pit_dict(df: pd.DataFrame) -> dict[str, float] | None:
         if df is None or df.empty:
             return None
@@ -636,9 +714,15 @@ def build_feature_row(
             if k != "date" and pd.notna(v) and isinstance(v, (int, float))
         } or None
 
-    uw_flow_signals = _uw_pit_dict(uw_flow_df)
-    uw_congressional_signals = _uw_pit_dict(uw_congressional_df)
-    uw_market_tide_signals = _uw_pit_dict(uw_market_tide_df)
+    # uw_flow / uw_congressional / uw_market_tide store RAW EVENT ROWS, not
+    # signal columns, so `_uw_pit_dict` produced `{premium, strike, ...}` and
+    # every `uw_flow_*` / `uw_congress_*` / `uw_market_*` lookup missed — 15
+    # features permanently NaN in TRAINING while the live path
+    # (plugin.py -> compute_flow_signals) computed them properly. Run the SAME
+    # fetcher compute here, anchored on as_of instead of now.
+    uw_flow_signals = uw_flow_signals_at(uw_flow_df, as_of)
+    uw_congressional_signals = uw_congressional_signals_at(uw_congressional_df, as_of)
+    uw_market_tide_signals = uw_market_tide_signals_at(uw_market_tide_df, as_of)
     uw_insider_signals = _uw_pit_dict(uw_insider_df)
     uw_greeks_signals = _uw_pit_dict(uw_greeks_df)
     uw_volatility_signals = _uw_pit_dict(uw_volatility_df)

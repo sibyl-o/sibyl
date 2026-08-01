@@ -729,21 +729,18 @@ class EquityIngestion:
                         limit=20,
                     )
                     await asyncio.sleep(self._fmp_delay)
-                # Point-in-time availability (SIBYL_PIT_FUNDAMENTALS): OFF by
-                # default → skip the extra fetch and pass None so the write path
-                # is byte-identical to legacy. ON → the raw income statement's
-                # acceptedDate is the only honest availability signal for the
-                # ratio/key-metric features (which carry no filing date).
-                from sibyl.domains.equities.data.pit_availability import (
-                    pit_fundamentals_enabled,
+                # Point-in-time availability: the raw income statement's
+                # acceptedDate is the ONLY honest availability signal for the
+                # ratio/key-metric features (those endpoints carry no filing
+                # date). Fetched unconditionally — gating it behind an env flag
+                # is why the stored panel had no availability axis at all. Cost
+                # is one extra FMP call per ticker; without it every row would
+                # fall back to the +90d deadline and lose ~2 months of usable
+                # history per filing.
+                income_statement = await fetcher.fetch_income_statement(
+                    ticker, period="annual", limit=10
                 )
-
-                income_statement = None
-                if pit_fundamentals_enabled():
-                    income_statement = await fetcher.fetch_income_statement(
-                        ticker, period="annual", limit=10
-                    )
-                    await asyncio.sleep(self._fmp_delay)
+                await asyncio.sleep(self._fmp_delay)
                 rows = self._merge_fundamentals(
                     ratios, key_metrics, profile, growth, income_statement=income_statement
                 )
@@ -844,6 +841,24 @@ class EquityIngestion:
                         by_date[d]["margin_expansion"] = float(curr_margin) - float(prev_margin)
                     except (ValueError, TypeError):
                         pass
+
+        # Point-in-time availability. Finnhub is the PRIMARY fundamentals lane
+        # (FMP is the no-API-key fallback) and its ``series.quarterly`` entries
+        # are keyed on the fiscal ``period`` with NO filing date of any kind —
+        # so there is no vendor availability signal to inherit and every row is
+        # an honest ``assumed_lag`` at the 10-Q deadline. Marking it as such is
+        # the point: a downstream reader can tell a deadline from a fact and,
+        # when the axis matters, prefer the FMP lane that carries acceptedDate.
+        from sibyl.domains.equities.data.pit_availability import (
+            AVAILABLE_DATE_COL,
+            AVAILABLE_SOURCE_COL,
+            available_date_with_source,
+        )
+
+        for d, row in by_date.items():
+            avail, source = available_date_with_source(d, None, period_type="quarter")
+            row[AVAILABLE_DATE_COL] = avail
+            row[AVAILABLE_SOURCE_COL] = source
 
         return list(by_date.values())
 
@@ -2342,51 +2357,57 @@ class EquityIngestion:
                     if val is not None:
                         row[feat] = val
 
-        # Point-in-time availability — active ONLY when the caller passes an
-        # income_statement (it passes None when SIBYL_PIT_FUNDAMENTALS is off, so
-        # the write path stays byte-identical to legacy). A filing's numbers are
-        # usable only after the SEC accepts it, not on the fiscal period-end.
-        # Inherit the real acceptedDate from the raw income statement, joined on
-        # a NORMALISED period-end so a "2024-12-31" vs "2024-12-31 00:00:00"
-        # format mismatch can't silently miss. Fail CLOSED (far-future sentinel)
-        # on an unparseable date so an error path can never re-open the leak.
-        # Quarterly growth-only rows get the annual (+90d) fallback — this is
-        # over-conservative (delays availability) but never leaks; income_statement
-        # is fetched annual so there is no quarterly acceptedDate to join.
-        if income_statement is not None:
-            from sibyl.domains.equities.data.pit_availability import (
-                compute_available_date,
-                to_iso_date,
-            )
+        # Point-in-time availability — stamped UNCONDITIONALLY. A filing's
+        # numbers are usable only after the SEC accepts it, not on the fiscal
+        # period-end, and a column that exists only when a flag is set is a
+        # column production does not have (verified 2026-08-01: zero of 7,587
+        # sampled stored rows carried it, so flipping the read flag was a no-op).
+        #
+        # ``income_statement`` supplies the real acceptedDate, joined on a
+        # NORMALISED period-end so a "2024-12-31" vs "2024-12-31 00:00:00"
+        # format mismatch can't silently miss. Absent it — or where the vendor's
+        # value is merely the period end again — the row falls back to the
+        # conservative SEC-deadline lag and is marked ``assumed_lag``, so a
+        # deadline is never mistaken downstream for a filing timestamp. An
+        # unparseable date fails CLOSED to a far-future sentinel.
+        #
+        # Quarterly growth-only rows get the annual (+90d) fallback: that is
+        # over-conservative (it delays availability) but never leaks; the FMP
+        # income statement is fetched annual, so there is no quarterly
+        # acceptedDate to join against.
+        from sibyl.domains.equities.data.pit_availability import (
+            AVAILABLE_DATE_COL,
+            AVAILABLE_SOURCE_COL,
+            SOURCE_VENDOR,
+            available_date_with_source,
+            to_iso_date,
+        )
 
-            accepted_by_period: dict[str, str] = {}
-            for stmt in income_statement:
-                key = to_iso_date(stmt.get("date"))
-                accepted = (
-                    stmt.get("acceptedDate")
-                    or stmt.get("filingDate")
-                    or stmt.get("fillingDate")  # FMP's historical mis-spelling
-                )
-                if key is not None and accepted:
-                    accepted_by_period[key] = accepted
-
-            joined = 0
-            for d, row in by_date.items():
-                norm = to_iso_date(d)
-                accepted = accepted_by_period.get(norm) if norm is not None else None
-                if accepted is not None:
-                    joined += 1
-                avail = compute_available_date(d, accepted, period_type="annual")
-                # Fail closed on an unparseable date: a far-future sentinel is
-                # never selected by the PIT walker. Kept within pandas' datetime
-                # bounds (max 2262-04-11) so a downstream to_datetime can't raise
-                # OutOfBoundsDatetime; still sorts after any real date as a string.
-                row["available_date"] = avail.isoformat() if avail is not None else "2261-12-31"
-            logger.debug(
-                "pit availability: %d/%d fundamentals rows joined a real acceptedDate",
-                joined,
-                len(by_date),
+        accepted_by_period: dict[str, str] = {}
+        for stmt in income_statement or []:
+            key = to_iso_date(stmt.get("date"))
+            accepted = (
+                stmt.get("acceptedDate")
+                or stmt.get("filingDate")
+                or stmt.get("fillingDate")  # FMP's historical mis-spelling
             )
+            if key is not None and accepted:
+                accepted_by_period[key] = accepted
+
+        vendor_dated = 0
+        for d, row in by_date.items():
+            norm = to_iso_date(d)
+            accepted = accepted_by_period.get(norm) if norm is not None else None
+            avail, source = available_date_with_source(d, accepted, period_type="annual")
+            row[AVAILABLE_DATE_COL] = avail
+            row[AVAILABLE_SOURCE_COL] = source
+            if source == SOURCE_VENDOR:
+                vendor_dated += 1
+        logger.info(
+            "pit availability: %d/%d fundamentals rows carry a real filing timestamp",
+            vendor_dated,
+            len(by_date),
+        )
 
         return list(by_date.values())
 
