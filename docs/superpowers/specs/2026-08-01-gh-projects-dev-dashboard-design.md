@@ -81,7 +81,7 @@ One GH Project (v2) each: **Measurement**, **Data**, **Models**,
 
 Each holds real dev issues/PRs for that area, each with:
 - `Milestone` (native GH field) — which rung this work belongs to.
-- `Type` (new single-select custom field: `feature` / `bug` / `research` / `hardening`) — the only bucket-Project-specific custom field; kept deliberately lean.
+- `Work Type` (new single-select custom field: `feature` / `bug` / `research` / `hardening`) — the only bucket-Project-specific custom field; kept deliberately lean. (Named `Work Type`, **not** `Type`: GitHub Projects v2 reserves `Type`, so `gh project field-create --name Type` collides with the built-in field. Implementation, 2026-08-01.)
 
 Each Project gets one default view: a flat table, `is:open`, sorted by
 last-updated — the "what's actionable in this area right now" view. Grouping
@@ -97,7 +97,7 @@ matching Milestone.
 
 Custom fields on this Project:
 - `Gate Status` (single-select: `PASS` / `FAIL` / `WARN` / `SKIP` / `PENDING`) — the rung's aggregate status. `PENDING` is the default for rungs where the verify script has no corresponding mode yet (currently only `--v11` exists; v1.2–v1.5, v2, v3 scorecards don't exist yet — see §6).
-- `Criteria Detail` (text, multi-line) — the full per-criterion table (e.g. `M1 FAIL ... / M2 FAIL ... / M8 PASS ...`) as of the last sync, so the summary is inspectable without leaving the board.
+- `Criteria Detail` (text, multi-line) — the per-criterion table (e.g. `M1 FAIL ... / M2 FAIL ... / M8 PASS ...`) as of the last sync, so the summary is inspectable without leaving the board. **Hard 1024-UTF-8-BYTE cap** — see §4's clipping note; the untruncated table lives in the issue comment.
 - `Last Synced` (date) — auto-set by the Action; lets the owner immediately see if a gate's status is stale (e.g. sync job broken) rather than trusting a silently-frozen field.
 
 This Project's default view is a simple table, one row per rung, in ladder
@@ -137,20 +137,58 @@ New workflow: `.github/workflows/release-gate-sync.yml`.
      `M2   FAIL  control_1n frozen at 6 rows since 2026-07-16 ...`) into a
      structured `(criterion, status, detail)` list. No `--json` flag exists on
      the script today; the Action does its own regex parse
-     (`^(M[1-9])\s+(PASS|FAIL|WARN|SKIP)\s+(.*)$`) rather than requiring a
+     (`^([A-Z]+\d+)\s+(PASS|FAIL|WARN|SKIP)\s+(.*)$`) rather than requiring a
      script change as a prerequisite (adding `--json` to the script is a
      nice-to-have, not a blocker — noted in §6).
+
+     **The label prefix is deliberately not `M`-only.** `check_m7` in
+     `verify_release_criteria.sh` delegates to `check_c8` / `check_c10` /
+     `check_c11`, which `record` their rows under their original **C**-labels
+     — so real `--v11` output is ELEVEN rows, `M1 M2 M3 M4 M5 M6 C8 C10 C11 M8
+     M9`, with no literal `M7` row at all. An `M\d+`-only pattern silently
+     drops those three, which means a C-row `FAIL` never reaches the aggregate
+     and the board can read `PASS` while the script itself exits `NOT READY`.
+     (Fixed post-implementation, 2026-08-01; regression-guarded by
+     `tests/unit/scripts/test_sync_release_gate.py`, whose fixture is now
+     captured verbatim from a real `--v11 --no-remote` run rather than
+     hand-written.)
   3. Roll the per-criterion list into one aggregate `Gate Status` for the rung
      (`FAIL` if any criterion is `FAIL`; else `WARN` if any is `WARN`; else
      `SKIP` if any is `SKIP` and none is `WARN`; else `PASS`).
-  4. `gh issue edit` the `Release Gate: v1.1` issue: post the full criteria
-     table as a new comment (so history is preserved — the owner can see when
-     a criterion flipped, not just its current value) and update the Project
-     item's `Gate Status` / `Criteria Detail` / `Last Synced` fields via
-     `gh project item-edit`.
-- **Idempotency:** safe to re-run — each run's comment is additive (history),
-  each run's field values are overwritten (current state), no other side
-  effects.
+  4. Write the result back to the `Release Gate: v1.1` issue by two distinct
+     mechanisms (there is no `gh issue edit` in this path — the issue *body*
+     is never touched):
+     - `gh project item-edit` — overwrite the Project item's `Gate Status` /
+       `Criteria Detail` / `Last Synced` fields with current state. Runs
+       **every** sync, so a `Last Synced` date that stops moving is itself the
+       signal that the job broke.
+     - `gh issue comment` — append the full criteria table as a new comment,
+       preserving history so the owner can see *when* a criterion flipped, not
+       just its current value. Posted **only when the aggregate status or the
+       criteria detail actually changed** since the last sync (read back from
+       the item's own field values, which `gh project item-list --format json`
+       already returns inline). Nightly cron + push triggers would otherwise
+       bury the one comment that matters under identical daily noise — the
+       same flood-control discipline as the incident digest. The comparison
+       fails *open*: an unreadable current value counts as changed, so the
+       worst case is a redundant comment, never a swallowed gate flip.
+- **`Criteria Detail` is clipped to 1024 UTF-8 BYTES.** A Projects v2 TEXT
+  column rejects anything larger with an opaque `GraphQL: Column value must be
+  a valid value for text column`. Measured against the live API 2026-08-01:
+  1024 ASCII bytes accepted / 1025 rejected; 341 em-dashes (1023 bytes)
+  accepted / 342 (1026 bytes) rejected — the cap counts **bytes, not
+  characters**, which matters because the criteria details contain em-dashes
+  and `§`. The real `--v11 --remote gmk` table is 1055 chars / **1065 bytes**,
+  i.e. already over the cap, so this is not a theoretical edge: unclipped, the
+  very first scheduled run aborts mid-sync with `Gate Status` written but
+  `Criteria Detail` + `Last Synced` stale and no comment posted. The sync
+  therefore degrades in signal order — every non-PASS row verbatim, PASS rows
+  collapsed to one `PASS: M3, C8, ...` line, and only then a hard byte-truncate
+  with an explicit marker. The **comment always carries the full table**, so
+  nothing is lost; only the at-a-glance field is condensed.
+- **Idempotency:** safe to re-run — field values are overwritten (current
+  state), the comment is additive but change-gated (history without flood),
+  no other side effects.
 - **Failure mode:** if the verify script itself fails to run (e.g. gmk
   unreachable), the Action sets `Gate Status = SKIP` with a `Criteria Detail`
   explaining the sync failure — never silently leaves a stale PASS/FAIL
@@ -174,12 +212,31 @@ Claude Code should run on their behalf).
 Separately, the **GH Actions workflow itself** needs equivalent access: the
 default `GITHUB_TOKEN` GitHub injects into a workflow run does **not** carry
 Projects v2 GraphQL scope, regardless of runner. The sync job needs a
-fine-grained PAT (or GitHub App installation token) with `project: write`,
-stored as a repo/org secret (e.g. `PROJECTS_SYNC_TOKEN`) and passed to `gh`
-via `GH_TOKEN` in the workflow — a distinct prerequisite from the owner's
-interactive CLI auth above, easy to miss since local testing with the
-owner's own refreshed `gh` session would appear to work fine while the
-scheduled CI run silently fails on Project field writes.
+fine-grained PAT (or GitHub App installation token) stored as a repo/org
+secret (e.g. `PROJECTS_SYNC_TOKEN`) and passed to `gh` via `GH_TOKEN` in the
+workflow — a distinct prerequisite from the owner's interactive CLI auth
+above, easy to miss since local testing with the owner's own refreshed `gh`
+session would appear to work fine while the scheduled CI run silently fails on
+Project field writes.
+
+**`project: write` alone is NOT enough.** The workflow runs
+`verify_release_criteria.sh` and `sync_release_gate.py` in the *same* step,
+under the *same* `GH_TOKEN`, and the verify script makes its own `gh` calls
+against the repo. Required permissions on that PAT:
+
+| Permission | Needed by |
+|---|---|
+| `project: write` | `gh project item-edit` — the `Gate Status` / `Criteria Detail` / `Last Synced` writes |
+| `contents: read` | repo reads (checkout, `gh api` repo endpoints) |
+| `administration: read` | `check_m8` / `check_c8`'s `gh api repos/<repo>/branches/main/protection` |
+| `issues: read` + `issues: write` | reading the tracking issue and `gh issue comment` |
+
+A Projects-only token does not fail loudly here — the branch-protection call
+just errors, the criterion records `FAIL`/`SKIP`, and the synced gate status
+is silently *wrong* in the pessimistic direction. The same table is repeated
+as a comment beside the `GH_TOKEN:` line in
+`.github/workflows/release-gate-sync.yml` so whoever provisions the secret
+sees it at the point of use.
 
 ## 6. Out of scope / explicitly deferred
 
