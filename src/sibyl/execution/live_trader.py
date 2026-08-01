@@ -290,18 +290,27 @@ from sibyl.learning.alpha_event_ledger import (  # noqa: E402
 _SCAN_QUOTE_MAX_AGE_S = 900.0
 
 
-def _scanned_quote_cents(ticker: str) -> tuple[int, datetime] | None:
-    """Real two-sided mid for ``ticker`` from the scan cache, with its age checked.
+def _scanned_quote_cents(ticker: str) -> tuple[int, int, datetime] | None:
+    """Real two-sided touch for ``ticker`` from the scan cache, age-checked.
 
-    Returns ``(mid_cents, observed_at)`` or ``None`` when there is no usable
-    quote. ``None`` means "we do not know what the market said", and callers MUST
-    keep the unknown-marker rather than substituting a number — recording a
-    fabricated price is what made 90% of the ledger's price column meaningless.
+    Returns ``(bid_cents, ask_cents, observed_at)`` or ``None`` when there is no
+    usable quote. ``None`` means "we do not know what the market said", and
+    callers MUST keep the unknown-marker rather than substituting a number —
+    recording a fabricated price is what made 90% of the ledger's price column
+    meaningless.
+
+    Returns BOTH SIDES, not a mid, because ``market_price_cents`` is the
+    TRADED-SIDE price (#1606): a YES entry pays the ask, a NO entry costs
+    ``100 - bid``. Writing a mid here would introduce a third convention into a
+    column that already has exactly one, and
+    ``scoreboard.canonical_market_p_yes_cents`` — which complements NO rows to
+    recover the bid — would silently mix mids with touch prices. Its docstring
+    says so directly: "Do not 'fix' this by canonicalizing at the write site."
 
     A quote is usable only if the book is genuinely two-sided:
     ``two_sided_quote_ok`` rejects one-sided, crossed and out-of-range books, so
-    a missing side can never be laundered into a midpoint. That guard matters
-    because an invented mid becomes an invented edge downstream.
+    a missing side can never be laundered into a price. That guard matters
+    because an invented quote becomes an invented edge downstream.
     """
     from sibyl.domains.crypto.bracket_scan import get_scanned_market, scanned_at
     from sibyl.markets.paper_client import two_sided_quote_ok
@@ -326,9 +335,35 @@ def _scanned_quote_cents(ticker: str) -> tuple[int, datetime] | None:
         return None
     if not two_sided_quote_ok(bid, ask):
         return None
-    # Range is guaranteed by the check above, so the mid is already legal; clamp
-    # anyway so the invariant is readable without chasing the helper.
-    return max(1, min(99, round((bid + ask) / 2))), observed_at
+    return bid, ask, observed_at
+
+
+def _traded_side_quote(model_prob_cents: int, bid: int, ask: int) -> tuple[Any, int, int]:
+    """``(side, traded_side_price_cents, edge_cents)`` for a two-sided touch.
+
+    The side is chosen against the MID — the mid is the fair reference for WHICH
+    side is worth taking — but the recorded price is the cost of the side actually
+    taken, because `market_price_cents` is the traded-side price and the executed
+    block reuses that column as the fill cost basis (#1606). Mirrors
+    ``directional.py``: a YES entry pays the ask, a NO entry costs ``100 - bid``.
+
+    The edge is likewise on the side taken, so it is comparable across sides:
+
+        YES:  P(YES) - cost(YES)  =  model - ask
+        NO :  P(NO)  - cost(NO)   =  (100 - model) - (100 - bid)  =  bid - model
+
+    Both can be negative — a bracket the model likes less than the market does is
+    a real observation, and clamping it to zero would erase exactly the rows an
+    edge-vs-market metric needs.
+    """
+    # Imported here rather than at module scope to match how every other use in
+    # this file binds it (the module-level import order is load-bearing).
+    from sibyl.markets.base import Side
+
+    # 2*model >= bid+ask is `model >= mid` without introducing a fractional mid.
+    if 2 * model_prob_cents >= bid + ask:
+        return Side.YES, ask, model_prob_cents - ask
+    return Side.NO, 100 - bid, bid - model_prob_cents
 
 
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
@@ -5814,19 +5849,23 @@ class LiveTrader:
                             # the sentinel edge_cents needs, not a market opinion —
                             # keep it out of the measurement column.
                             price_cents = _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS
+                            edge_cents = model_prob_cents - price_cents
+                            side = _Side.YES if edge_cents >= 0 else _Side.NO
                             meta[_MARKET_PRICE_UNKNOWN_KEY] = True
                         else:
-                            price_cents, quote_ts = quote
+                            bid, ask, quote_ts = quote
+                            side, price_cents, edge_cents = _traded_side_quote(
+                                model_prob_cents, bid, ask
+                            )
                             # Provenance on the value AND on its observation time:
                             # a quote without a timestamp is unfalsifiable later,
                             # which is the same second-time-axis gap that produced
                             # the placeholder problem in the first place.
                             meta["quote_source"] = "kalshi_scan"
                             meta["quote_observed_at"] = quote_ts.isoformat()
-                        edge_cents = model_prob_cents - price_cents
                         sig = Signal(
                             contract_id=ticker,
-                            side=_Side.YES if edge_cents >= 0 else _Side.NO,
+                            side=side,
                             quantity=0,  # record-only: never submitted as an order
                             price_cents=price_cents,
                             edge_cents=edge_cents,

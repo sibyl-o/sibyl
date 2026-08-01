@@ -89,12 +89,20 @@ def test_no_scan_means_no_quote():
     assert _scanned_quote_cents(TICKER) is None
 
 
-def test_a_fresh_two_sided_book_yields_the_mid_and_its_timestamp():
+def test_a_fresh_two_sided_book_yields_BOTH_TOUCH_SIDES_and_its_timestamp():
+    """Both sides, never a mid.
+
+    ``market_price_cents`` is the TRADED-SIDE price (#1606): a YES entry pays the
+    ask, a NO entry costs ``100 - bid``. Returning a mid here would put a third
+    convention into a column that has exactly one, and
+    ``canonical_market_p_yes_cents`` — which complements NO rows to recover the
+    bid — would then be mixing mids with touch prices.
+    """
     bracket_scan.register_scanned_markets([_market(bid=40, ask=44)])
     got = _scanned_quote_cents(TICKER)
     assert got is not None
-    mid, observed_at = got
-    assert mid == 42
+    bid, ask, observed_at = got
+    assert (bid, ask) == (40, 44)
     assert observed_at == bracket_scan.scanned_at()
 
 
@@ -136,7 +144,7 @@ def test_a_quote_just_inside_the_age_bound_is_still_usable(monkeypatch):
     fresh_enough = datetime.now(UTC) - timedelta(seconds=_SCAN_QUOTE_MAX_AGE_S - 60)
     monkeypatch.setattr(bracket_scan, "_SCANNED_AT", fresh_enough)
     got = _scanned_quote_cents(TICKER)
-    assert got is not None and got[0] == 42
+    assert got is not None and got[:2] == (40, 44)
 
 
 def test_a_future_stamp_is_rejected_rather_than_trusted(monkeypatch):
@@ -150,12 +158,70 @@ def test_a_future_stamp_is_rejected_rather_than_trusted(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("bid", "ask", "mid"),
-    [(1, 1, 1), (1, 2, 2), (98, 99, 98), (99, 99, 99), (40, 43, 42), (7, 8, 8)],
+    ("bid", "ask"),
+    [(1, 1), (1, 2), (98, 99), (99, 99), (40, 43), (7, 8)],
 )
-def test_mid_stays_inside_the_legal_cent_range(bid, ask, mid):
+def test_the_touch_is_passed_through_unmodified_and_in_range(bid, ask):
+    """No arithmetic here — the caller decides the side and therefore the price."""
     bracket_scan.register_scanned_markets([_market(bid=bid, ask=ask)])
     got = _scanned_quote_cents(TICKER)
     assert got is not None
-    assert got[0] == mid
-    assert 1 <= got[0] <= 99
+    assert got[:2] == (bid, ask)
+    assert 1 <= got[0] <= got[1] <= 99
+
+
+# ── traded-side selection ────────────────────────────────────────────────────
+
+
+class TestTradedSidePricing:
+    """`market_price_cents` is the TRADED-SIDE price, never a mid (#1606).
+
+    `directional.py` prices a YES entry at the ask and a NO entry at `100 - bid`,
+    and the executed block reuses that column as the fill COST BASIS. Recording a
+    mid here would split the ledger into two conventions and would silently
+    corrupt `canonical_market_p_yes_cents`, which complements NO rows expecting to
+    recover the bid.
+    """
+
+    def test_model_above_the_mid_takes_yes_and_pays_the_ask(self):
+        from sibyl.execution.live_trader import _traded_side_quote
+
+        side, price, edge = _traded_side_quote(60, bid=40, ask=44)
+        assert side.value == "yes"
+        assert price == 44, "a YES entry must pay the ask, not the mid"
+        assert edge == 60 - 44
+
+    def test_model_below_the_mid_takes_no_and_pays_100_minus_bid(self):
+        from sibyl.execution.live_trader import _traded_side_quote
+
+        side, price, edge = _traded_side_quote(20, bid=40, ask=44)
+        assert side.value == "no"
+        assert price == 100 - 40, "a NO entry costs 100 - bid"
+        assert edge == 40 - 20, "edge on the side taken: bid - model"
+
+    def test_the_recorded_price_is_never_the_mid(self):
+        """The mid (42) must not appear on either branch."""
+        from sibyl.execution.live_trader import _traded_side_quote
+
+        for model in range(1, 100):
+            _, price, _ = _traded_side_quote(model, bid=40, ask=44)
+            assert price in (44, 60), f"model={model} produced {price}"
+
+    def test_a_negative_edge_is_preserved_not_clamped(self):
+        """A bracket the model likes LESS than the market is a real observation."""
+        from sibyl.execution.live_trader import _traded_side_quote
+
+        _, _, edge = _traded_side_quote(45, bid=40, ask=44)
+        assert edge == 1
+        _, _, edge_no = _traded_side_quote(39, bid=40, ask=44)
+        assert edge_no == 1
+        # deep on the wrong side of the touch
+        _, _, edge_bad = _traded_side_quote(43, bid=40, ask=44)
+        assert edge_bad == -1, "must stay negative, not clamp to 0"
+
+    def test_the_side_boundary_is_the_mid_not_50(self):
+        from sibyl.execution.live_trader import _traded_side_quote
+
+        # mid of (80, 84) is 82 — a model at 60 is BELOW it, so NO.
+        side, _, _ = _traded_side_quote(60, bid=80, ask=84)
+        assert side.value == "no", "boundary must be the mid, not a hardcoded 50"
