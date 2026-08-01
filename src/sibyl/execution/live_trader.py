@@ -317,11 +317,18 @@ def _scanned_quote_cents(ticker: str) -> tuple[int, datetime] | None:
     if scanned is None:
         return None
     bid, ask = scanned.get("yes_bid"), scanned.get("yes_ask")
+    # `two_sided_quote_ok` already rejects anything non-integral, but it is not a
+    # TypeGuard, so the isinstance pair is what lets the arithmetic below be typed
+    # rather than cast. Keep both: the helper owns the RANGE rule (1 <= bid <= ask
+    # <= 99, no one-sided or crossed book) and is the thing to change if that rule
+    # moves; these two lines only narrow the type.
+    if not isinstance(bid, int) or not isinstance(ask, int):
+        return None
     if not two_sided_quote_ok(bid, ask):
         return None
-    # Both ints and 1 <= bid <= ask <= 99 are guaranteed by the check above, so
-    # the mid is already in range; clamp anyway so the invariant is local.
-    return max(1, min(99, round((int(bid) + int(ask)) / 2))), observed_at
+    # Range is guaranteed by the check above, so the mid is already legal; clamp
+    # anyway so the invariant is readable without chasing the helper.
+    return max(1, min(99, round((bid + ask) / 2))), observed_at
 
 
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
