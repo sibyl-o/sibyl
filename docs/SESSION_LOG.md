@@ -2512,6 +2512,16 @@ Trade log: 163 entries ever, last 2026-07-17. All eight checkpoints hold the
 the full account position list), which confirms the ownership prediction from
 the #1545 arc and confounds every historical trade.
 
+**Operational consequence, standing until ownership tagging (PR #1605) is merged
+and deployed: do not mass-restart the arms.** Eight engines brought up together
+would each adopt the same two positions and manage them independently — the
+2026-07-29 cross-sleeve liquidation, eight times over. Bring arms back one at a
+time, or not at all until `client_order_id` tagging makes ownership derivable from
+the broker's own order history rather than from state we maintain. Tracked as
+board items #47 (revive the sleeve) and #42 (ownership), the latter blocking the
+former. `.serena/project.yml` carries a one-line pointer here; delete that pointer
+when #1605 lands.
+
 **A correction worth recording.** The failure was initially attributed to
 "detectors firing into the void." That was wrong. The chain works end to end —
 `sibyl monitor dx-paper-health` → webhook → `IncidentIngress` → incidents row →
