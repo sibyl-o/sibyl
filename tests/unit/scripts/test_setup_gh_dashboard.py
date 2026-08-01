@@ -206,3 +206,57 @@ def test_ensure_field_creates_text_field_without_options_flag(monkeypatch):
             "json",
         ]
     ]
+
+
+def test_ensure_release_gate_issue_returns_existing_item(monkeypatch):
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib,
+        "find_item_by_content_title",
+        lambda o, n, t: {"id": "ITEM_EXIST", "title": "Release Gate: v1.2"},
+    )
+    calls = []
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib, "run_gh", lambda a, **k: calls.append(a) or ""
+    )
+    project = {"number": 6, "id": "PVT_LADDER"}
+    gate_field = {"id": "F_GATE", "options": [{"id": "OPT_PENDING", "name": "PENDING"}]}
+    result = setup_gh_dashboard.ensure_release_gate_issue(
+        "sibyl-o", "sibyl", "v1.2", project, gate_field
+    )
+    assert result == {"id": "ITEM_EXIST", "title": "Release Gate: v1.2"}
+    assert calls == []
+
+
+def test_ensure_release_gate_issue_creates_when_missing(monkeypatch):
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib, "find_item_by_content_title", lambda o, n, t: None
+    )
+    calls = []
+
+    def _fake_run_gh(args, **kwargs):
+        calls.append(args)
+        if args[:2] == ["issue", "create"]:
+            return "https://github.com/sibyl-o/sibyl/issues/1700\n"
+        return '{"id": "ITEM_NEW"}'
+
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh", _fake_run_gh)
+    project = {"number": 6, "id": "PVT_LADDER"}
+    gate_field = {"id": "F_GATE", "options": [{"id": "OPT_PENDING", "name": "PENDING"}]}
+    result = setup_gh_dashboard.ensure_release_gate_issue(
+        "sibyl-o", "sibyl", "v1.3", project, gate_field
+    )
+    assert result == {"id": "ITEM_NEW"}
+    create_call = calls[0]
+    assert create_call[:2] == ["issue", "create"]
+    assert "--title" in create_call
+    assert "Release Gate: v1.3" in create_call
+    assert "--label" in create_call
+    assert "release-gate" in create_call
+    assert "--milestone" in create_call
+    assert "v1.3" in create_call
+    add_call = calls[1]
+    assert add_call[:2] == ["project", "item-add"]
+    assert "https://github.com/sibyl-o/sibyl/issues/1700" in add_call
+    edit_call = calls[2]
+    assert edit_call[:2] == ["project", "item-edit"]
+    assert "OPT_PENDING" in edit_call

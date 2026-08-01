@@ -57,6 +57,7 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `paper_equities.py` | Equities paper trading via Alpaca API (value model scoring, ValuePortfolioBuilder, state persistence, monthly rebalancing) | `uv run python scripts/paper_equities.py [--lookback-days N] [--dry-run]` |
 | `seed_equities_challenger.py` | Seed a computable `feature_subset` smoke challenger into the equities tournament (drops lowest-importance features from v7, registers + enqueues a `TOURNAMENT_RUN` ticket) — proves score differentiation, not the v1.1 merit-promotion exit | `uv run python scripts/seed_equities_challenger.py [--drop-bottom N] [--dry-run]` |
 | `propose_underused_equities_features.py` | Deterministic proposer (approach B): sweep v7's under-used (computable-but-pruned) extractor features into `feature_additions` challengers, `--budget` at a time, idempotently — complements the LLM synthesizer | `uv run python scripts/propose_underused_equities_features.py [--budget N] [--dry-run]` |
+| `setup_gh_dashboard.py` | One-time idempotent creation of the 7 release Milestones, `release-gate` label, 6 GH Projects (v2) + fields, and 7 release-gate tracking issues (design: `docs/superpowers/specs/2026-08-01-gh-projects-dev-dashboard-design.md`) | `gh auth refresh -s project` (once, interactive) then `uv run python scripts/setup_gh_dashboard.py` |
 
 ## Categories
 

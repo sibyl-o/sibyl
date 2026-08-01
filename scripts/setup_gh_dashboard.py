@@ -117,3 +117,122 @@ def ensure_field(
         args += ["--single-select-options", ",".join(options)]
     args += ["--format", "json"]
     return gh_lib.run_gh_json(args)
+
+
+def ensure_release_gate_issue(
+    owner: str, repo: str, rung: str, project: dict, gate_field: dict
+) -> dict:
+    """Return the existing `Release Gate: <rung>` project item, creating the
+    issue + adding it to the Release Ladder project + setting its initial
+    Gate Status = PENDING if absent."""
+    title = f"Release Gate: {rung}"
+    existing = gh_lib.find_item_by_content_title(owner, project["number"], title)
+    if existing is not None:
+        return existing
+
+    body = (
+        f"Tracks the {rung} release-gate scorecard, synced from "
+        f"`scripts/verify_release_criteria.sh` by "
+        f".github/workflows/release-gate-sync.yml. Do not edit this issue's "
+        f"body or fields by hand — the nightly sync overwrites them. "
+        f"See docs/superpowers/specs/2026-08-01-gh-projects-dev-dashboard-design.md."
+    )
+    issue_url = gh_lib.run_gh(
+        [
+            "issue",
+            "create",
+            "--repo",
+            f"{owner}/{repo}",
+            "--title",
+            title,
+            "--body",
+            body,
+            "--label",
+            "release-gate",
+            "--milestone",
+            rung,
+        ]
+    ).strip()
+
+    item = gh_lib.run_gh_json(
+        [
+            "project",
+            "item-add",
+            str(project["number"]),
+            "--owner",
+            owner,
+            "--url",
+            issue_url,
+            "--format",
+            "json",
+        ]
+    )
+
+    pending_option_id = next(
+        o["id"] for o in gate_field["options"] if o["name"] == "PENDING"
+    )
+    gh_lib.run_gh(
+        [
+            "project",
+            "item-edit",
+            "--id",
+            item["id"],
+            "--project-id",
+            project["id"],
+            "--field-id",
+            gate_field["id"],
+            "--single-select-option-id",
+            pending_option_id,
+        ]
+    )
+    return item
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--owner", default="sibyl-o")
+    parser.add_argument("--repo", default="sibyl")
+    args = parser.parse_args(argv)
+
+    try:
+        for rung in RUNGS:
+            ensure_milestone(args.owner, args.repo, rung)
+        ensure_label(args.owner, args.repo)
+
+        for title in BUCKET_PROJECTS:
+            project = ensure_project(args.owner, args.repo, title)
+            ensure_field(
+                args.owner,
+                project["number"],
+                "Type",
+                "SINGLE_SELECT",
+                ["feature", "bug", "research", "hardening"],
+            )
+
+        ladder_project = ensure_project(args.owner, args.repo, LADDER_PROJECT)
+        gate_field = ensure_field(
+            args.owner,
+            ladder_project["number"],
+            "Gate Status",
+            "SINGLE_SELECT",
+            ["PASS", "FAIL", "WARN", "SKIP", "PENDING"],
+        )
+        ensure_field(args.owner, ladder_project["number"], "Criteria Detail", "TEXT")
+        ensure_field(args.owner, ladder_project["number"], "Last Synced", "DATE")
+
+        for rung in RUNGS:
+            ensure_release_gate_issue(
+                args.owner, args.repo, rung, ladder_project, gate_field
+            )
+    except gh_lib.GhCommandError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    print("Setup complete (idempotent — re-run any time).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
