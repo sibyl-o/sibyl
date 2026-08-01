@@ -38,6 +38,16 @@ logger = logging.getLogger(__name__)
 #: checklist) and consumed downstream by ``autopilot.overfitting_gate``.
 PBO_GATE_THRESHOLD = 0.50
 
+#: Metric keys this trainer stamps its PBO verdict under. The autopilot reads
+#: them back through ``autopilot.overfitting_gate.pbo_verdict_reason`` (whose
+#: ``PBO_VERDICT_KEY`` / ``PBO_VERDICT_REASON_KEY`` must stay identical — bound
+#: by ``tests/unit/domains/equities/test_pbo_gate.py::TestVerdictKeyContract``).
+#: Named constants rather than inline literals precisely because the two halves
+#: live in different packages: a silent rename here would disarm the gate there
+#: with nothing failing.
+PBO_GATE_PASSED_KEY = "pbo_gate_passed"
+PBO_GATE_REASON_KEY = "pbo_gate_reason"
+
 
 def evaluate_pbo_gate(
     pbo: float | None,
@@ -771,9 +781,12 @@ class EquitiesModelTrainer:
             metrics["pbo"] = pbo_val
             metrics["pbo_n_splits"] = pbo_n_splits
             # FAIL CLOSED: a PBO that was never measured is not a pass.
+            # These two keys are the gate's SHIPPING SURFACE — the autopilot
+            # promotion path reads them back out of the artifact and refuses to
+            # promote on a False (or absent) verdict.
             pbo_passed, pbo_reason = evaluate_pbo_gate(pbo_val, pbo_n_splits)
-            metrics["pbo_gate_passed"] = pbo_passed
-            metrics["pbo_gate_reason"] = pbo_reason
+            metrics[PBO_GATE_PASSED_KEY] = pbo_passed
+            metrics[PBO_GATE_REASON_KEY] = pbo_reason
             if pbo_passed:
                 logger.info("%s", pbo_reason)
             else:

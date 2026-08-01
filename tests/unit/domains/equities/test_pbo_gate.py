@@ -45,3 +45,41 @@ class TestEvaluatePBOGate:
         passed, reason = evaluate_pbo_gate(0.9, 15)
         assert passed is False
         assert "0.900" in reason
+
+
+class TestVerdictKeyContract:
+    """The trainer WRITES the verdict; the autopilot gate READS it back.
+
+    The two halves are in different packages and were connected by nothing
+    but a pair of hand-typed string literals. Bind them so a rename on one
+    side reddens here instead of silently disarming the gate.
+    """
+
+    def test_writer_and_reader_agree_on_the_key_names(self) -> None:
+        from sibyl.autopilot.overfitting_gate import PBO_VERDICT_KEY, PBO_VERDICT_REASON_KEY
+        from sibyl.domains.equities.trainer import (
+            PBO_GATE_PASSED_KEY,
+            PBO_GATE_REASON_KEY,
+        )
+
+        assert PBO_GATE_PASSED_KEY == PBO_VERDICT_KEY
+        assert PBO_GATE_REASON_KEY == PBO_VERDICT_REASON_KEY
+
+    def test_trainer_records_the_verdict_under_those_keys(self) -> None:
+        """Mirrors the trainer's own write site (trainer.py, ``if cfg.compute_pbo``)."""
+        from sibyl.domains.equities.trainer import (
+            PBO_GATE_PASSED_KEY,
+            PBO_GATE_REASON_KEY,
+            evaluate_pbo_gate,
+        )
+
+        metrics: dict = {}
+        passed, reason = evaluate_pbo_gate(None, 0)
+        metrics[PBO_GATE_PASSED_KEY] = passed
+        metrics[PBO_GATE_REASON_KEY] = reason
+
+        from sibyl.autopilot.overfitting_gate import pbo_verdict_reason
+
+        blocked = pbo_verdict_reason(metrics, require=True)
+        assert blocked is not None
+        assert "no evidence" in blocked

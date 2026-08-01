@@ -39,6 +39,18 @@ scored folds. A null ``pbo``, a missing witness, or a witness below the
 floor **rejects**. ``pbo = 0.0`` over real folds still passes — "no
 evidence" and "good evidence" are deliberately not conflated.
 
+TRAINER VERDICT CONSUMER (2026-08-01, same audit): the equities trainer
+runs its OWN fail-closed PBO gate at train time
+(``sibyl.domains.equities.trainer.evaluate_pbo_gate``) and records the
+verdict as ``pbo_gate_passed`` + ``pbo_gate_reason`` in the artifact.
+Nothing read it back — a gate whose verdict has no consumer is not a
+gate. :func:`pbo_verdict_reason` is that consumer: a FALSE verdict
+rejects in the hard-gating regime, and with ``require_pbo_verdict`` an
+ABSENT or unreadable verdict rejects too (absence of evidence is not a
+pass). The verdict is checked in ADDITION to the raw ``pbo`` — the
+trainer applies its own threshold and may fail a candidate this module's
+numbers would wave through.
+
 References:
   * Bailey & López de Prado (2014), "The Deflated Sharpe Ratio"
   * López de Prado (2014), "The Probability of Backtest Overfitting"
@@ -57,6 +69,14 @@ from dataclasses import dataclass
 #: module already imposes on the ``cpcv_fold_sharpes`` proxy. Duplicated
 #: rather than imported to keep this module dependency-free.
 _MIN_PBO_SPLITS = 4
+
+#: Metric keys carrying the TRAINER-side PBO verdict. Written by
+#: ``sibyl.domains.equities.trainer`` (which re-exports the same literals as
+#: ``PBO_GATE_PASSED_KEY`` / ``PBO_GATE_REASON_KEY``); the two are bound by
+#: ``tests/unit/domains/equities/test_pbo_gate.py::TestVerdictKeyContract`` so
+#: a rename on either side reddens instead of silently disarming this gate.
+PBO_VERDICT_KEY = "pbo_gate_passed"
+PBO_VERDICT_REASON_KEY = "pbo_gate_reason"
 
 
 @dataclass(frozen=True)
@@ -184,6 +204,77 @@ def _coerce_int(value: object) -> int | None:
     return None if f is None else int(f)
 
 
+def _coerce_verdict(value: object) -> bool | None:
+    """Read a boolean verdict that may have survived a lossy round-trip.
+
+    The verdict is written as a JSON ``true``/``false``, but the metrics dict
+    reaching this gate may have passed through a float-coercing loader
+    (``retrain_loop._read_metrics_json``), which turns ``True``/``False`` into
+    ``1.0``/``0.0``. Both spellings must read the same, and — critically —
+    ``0.0`` must read as FAIL rather than as "falsy, therefore ignore".
+
+    Returns ``None`` for anything not interpretable as a verdict, which the
+    caller treats as "no verdict" (a block under ``require``), never as a pass.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        f = _coerce_float(value)
+        if f == 1.0:
+            return True
+        if f == 0.0:
+            return False
+        return None
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"true", "1", "yes", "pass", "passed"}:
+            return True
+        if token in {"false", "0", "no", "fail", "failed"}:
+            return False
+    return None
+
+
+def pbo_verdict_reason(cand_metrics: dict[str, object], *, require: bool = False) -> str | None:
+    """Why the TRAINER's own PBO verdict blocks this candidate — ``None`` if it does not.
+
+    The equities trainer already runs a fail-closed PBO gate at train time and
+    stamps ``pbo_gate_passed`` / ``pbo_gate_reason`` into the artifact. This is
+    the read-back:
+
+    * verdict present and FALSE (in any spelling, including a float-coerced
+      ``0.0``) → block, quoting the trainer's own reason;
+    * verdict present but unreadable → block (an uninterpretable verdict is
+      not a verdict);
+    * verdict ABSENT → block **only when** ``require`` — the fail-closed
+      stance for domains whose training path is asked to produce one. Without
+      ``require`` an absent verdict is a no-op, so domains that never write
+      one (crypto) are completely unaffected.
+
+    Pure and dependency-free; the caller decides what to do with the string.
+    """
+    if PBO_VERDICT_KEY not in cand_metrics:
+        if require:
+            return (
+                f"{PBO_VERDICT_KEY} absent from the candidate's metrics — the "
+                "trainer-side PBO gate left no verdict to check, and an "
+                "unrecorded gate is not a passed gate"
+            )
+        return None
+
+    verdict = _coerce_verdict(cand_metrics.get(PBO_VERDICT_KEY))
+    if verdict is None:
+        return (
+            f"{PBO_VERDICT_KEY} not interpretable as a verdict "
+            f"({cand_metrics.get(PBO_VERDICT_KEY)!r})"
+        )
+    if verdict:
+        return None
+
+    trainer_reason = cand_metrics.get(PBO_VERDICT_REASON_KEY)
+    detail = f": {trainer_reason}" if isinstance(trainer_reason, str) and trainer_reason else ""
+    return f"trainer PBO gate reported {PBO_VERDICT_KEY}=False{detail}"
+
+
 def _vacuous_pbo_reason(cand_metrics: dict[str, object]) -> str | None:
     """Why a supplied ``pbo`` rests on no evidence — ``None`` if it does not.
 
@@ -228,6 +319,7 @@ def check_overfitting(
     dsr_threshold: float = 0.5,
     pbo_threshold: float = 0.5,
     require_dsr_inputs: bool = False,
+    require_pbo_verdict: bool = False,
 ) -> OverfittingDecision:
     """Apply the overfitting (DSR + PBO) gate to a candidate's metrics.
 
@@ -244,6 +336,10 @@ def check_overfitting(
         from — its evidence witness (see :func:`_vacuous_pbo_reason`).
       * ``cpcv_fold_sharpes``: a list of >= 4 fold Sharpes from which a
         proxy PBO is estimated when no direct ``pbo`` is supplied.
+      * ``pbo_gate_passed`` / ``pbo_gate_reason``: the TRAINER's own
+        fail-closed PBO verdict (see :func:`pbo_verdict_reason`). A FALSE
+        verdict rejects in the hard-gating regime; with
+        ``require_pbo_verdict`` an absent/unreadable verdict rejects too.
 
     Gating semantics:
       * **DSR** always gates when computable (DSR < ``dsr_threshold`` →
@@ -256,6 +352,11 @@ def check_overfitting(
       * A **vacuous PBO** (null, or fewer than :data:`_MIN_PBO_SPLITS`
         folds behind it, or no witness at all) REJECTS in that same hard
         gating regime rather than being read as a low PBO.
+      * The **trainer's PBO verdict** rejects independently of the raw
+        number: FALSE always blocks in the hard-gating regime, and
+        ``require_pbo_verdict=True`` additionally blocks on an absent or
+        unreadable verdict *in any regime* (the caller has asserted the
+        training path was asked to produce one).
 
     Fail-closed (``require_dsr_inputs=True``): if the DSR inputs are
     missing, non-numeric, or degenerate (``n_observations < 2`` /
@@ -343,11 +444,24 @@ def check_overfitting(
     elif pbo is not None:
         reasons.append(f"PBO {pbo:.3f} (informational, not gating)")
 
+    # Trainer-side PBO verdict — a SEPARATE gate from the raw number above.
+    # The trainer applies its own threshold and evidence floor, so its FALSE
+    # can reject a candidate whose bare `pbo` reads fine here. Blocks whenever
+    # the caller requires a verdict, or (verdict present and false) in the
+    # same multiple-testing regime the raw PBO gates in.
+    verdict_block = pbo_verdict_reason(cand_metrics, require=require_pbo_verdict)
+    verdict_pass = True
+    if verdict_block is not None and (require_pbo_verdict or hard_gating):
+        verdict_pass = False
+        reasons.append(f"REJECT (fail-closed): {verdict_block}")
+    elif verdict_block is not None:
+        reasons.append(f"trainer PBO verdict adverse ({verdict_block}); informational, not gating")
+
     if dsr is None and not require_dsr_inputs:
         reasons.append("DSR inputs unavailable; skipped")
 
     return OverfittingDecision(
-        pass_=dsr_pass and pbo_pass,
+        pass_=dsr_pass and pbo_pass and verdict_pass,
         pbo=pbo,
         dsr=dsr,
         reason="; ".join(reasons),
