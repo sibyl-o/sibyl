@@ -178,8 +178,13 @@ class TestFetchDaily:
         assert fetcher._alpaca_client.get.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_iex_feed_param(self, fetcher: EquityPriceFetcher) -> None:
-        """Verify IEX feed is requested."""
+    async def test_consolidated_feed_param(self, fetcher: EquityPriceFetcher) -> None:
+        """Verify the CONSOLIDATED tape is requested, not a single exchange.
+
+        Was ``test_iex_feed_param`` until 2026-08-01: it pinned ``feed == "iex"``,
+        i.e. it locked in the defect (IEX-only volume, 3-8% of true). Full
+        rationale + the mixed-basis hazard: ``test_price_fetcher_feed.py``.
+        """
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = {"bars": [], "next_page_token": None}
@@ -188,7 +193,7 @@ class TestFetchDaily:
         await fetcher.fetch_daily("AAPL", date(2024, 1, 1), date(2024, 1, 2))
         call_kwargs = fetcher._alpaca_client.get.call_args
         params = call_kwargs.kwargs.get("params") or call_kwargs[1].get("params", {})
-        assert params.get("feed") == "iex"
+        assert params.get("feed") == "sip"
         assert params.get("adjustment") == "all"
 
     @pytest.mark.asyncio
