@@ -145,6 +145,10 @@ let test_to_order_carries_signal () =
       true (raises (fun () -> G.validate_owner ~owner:"a:b"));
     Alcotest.(check bool) "validate rejects an empty owner"
       true (raises (fun () -> G.validate_owner ~owner:""));
+    (* The sentinel is RESERVED: a strategy actually named "invalid" would be
+       indistinguishable from a degraded mint in the attribution stream. *)
+    Alcotest.(check bool) "validate rejects the reserved sentinel as an owner"
+      true (raises (fun () -> G.validate_owner ~owner:"invalid"));
 
     (* mint_order_id: TOTAL. Never raises — the shutdown flatten depends on it. *)
     let long = G.mint_order_id ~owner:(String.make 200 'x') in

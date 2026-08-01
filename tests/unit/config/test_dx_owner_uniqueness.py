@@ -187,3 +187,22 @@ def test_dx_strategy_names_are_parseable_as_owner_tags():
         "file's codepoint-based length check disagree with the byte-based budget "
         "OCaml enforces."
     )
+
+
+def test_no_dx_strategy_is_named_the_degraded_mint_sentinel():
+    """`invalid` is reserved: it is what `Gated.mint_order_id` stamps when an
+    owner fails validation on the total (flatten-safe) path. A strategy actually
+    NAMED "invalid" would be indistinguishable from a degraded mint in the
+    attribution stream — the sentinel's whole value is that it can only mean
+    "owner failed validation". `Gated.validate_owner` rejects it at engine
+    startup; this guard rejects it at config-authoring time, where the fix is
+    cheap. (Panel round, 2026-08-01.)
+    """
+    offenders = {
+        p.name: name
+        for p in sorted(_CONFIG_DIR.glob(_GLOB))
+        if (name := _strategy_name(p)) == "invalid"
+    }
+    assert not offenders, (
+        f"dx configs using the reserved owner sentinel as a strategy name: {offenders}"
+    )

@@ -202,6 +202,14 @@ let owner_problem (owner : string) : string option =
   then Some (sprintf "is %d bytes, over the %d-byte budget" (String.length owner) max_owner_len)
   else if String.contains owner ':'
   then Some "must not contain ':' (it would parse into the wrong tag field)"
+  else if String.equal owner invalid_owner_sentinel
+  then
+    (* Reserved: a strategy actually NAMED "invalid" would be indistinguishable
+       from a degraded mint in the attribution stream, and the sentinel's whole
+       value is that it can only mean "owner failed validation". mint_order_id
+       stays total under this rule — the degrade path maps "invalid" to
+       "invalid", the same string, so no new behavior on the flatten path. *)
+    Some "is reserved (it is the degraded-mint sentinel)"
   else None
 
 (** Raise if [owner] cannot be used as an ownership tag.
