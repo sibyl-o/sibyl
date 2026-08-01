@@ -59,19 +59,33 @@ seam at the refetch boundary ~3 years earlier. That flaw caused CRWD to be filed
 AVGO's 2-bar transient), independently re-verified — 87→83 seams, 1→0 transient
 anomalies across all 455 tickers, endpoints still match the vendor to the cent.
 
-### 2. NFL play-by-play is gone for two entire seasons
+### 2. NFL play-by-play was wiped for the 2025 season — REPAIRED
 
-| season | games | plays |
-|---|---|---|
-| 2026 | 272 | **0** |
-| 2025 | 285 | **0** |
-| 2024 | 285 | 49,492 |
-| 2023 | 285 | 49,665 |
+`DELETE FROM games WHERE season = N` cascades to `plays` **and onward to
+`participation`** (`schema.sql:997-1001`), and the schedule script ran *after* the
+pbp script in `_ingest_all` (`cli/ingest_cli.py:310`). Every Tuesday the ingest
+loaded ~50k plays, then deleted them ~2 minutes later and re-inserted only the 285
+games rows. Two tables, not one.
 
-`DELETE FROM games WHERE season = N` cascades to `plays` and `participation`, and
-the schedule script runs *after* the pbp script in `_ingest_all`
-(`cli/ingest_cli.py:310`). Every Tuesday the ingest loads ~50k plays, then deletes
-them ~2 minutes later and re-inserts only the 285 games rows.
+State before and after the repair:
+
+| season | games | plays (before) | plays (after) | participation (after) |
+|---|---|---|---|---|
+| 2026 | 272 | 0 | 0 *(correct — see below)* | 0 |
+| 2025 | 285 | **0** | **48,771** (171.1/game) | **45,184** |
+| 2024 | 285 | 49,492 | 49,492 (173.7/game) | 45,919 |
+| 2023 | 285 | 49,665 | 49,665 (174.3/game) | 46,168 |
+
+**Correction on 2026.** An earlier draft of this document said two seasons were
+wiped. Only 2025 was. The 2026 season had not been played as of 2026-08-01 —
+nflfastR returns `seasons <= most_recent_season() is not TRUE`, and the 272 `games`
+rows are the *schedule*, not results. Its zero is correct and there is nothing to
+restore.
+
+Worth noting for theme T5: that failed 2026 load printed
+`WARNING: Could not load 2026` and then emitted `[telemetry] pbp: 0 rows (ok)` —
+status `ok` on a total load failure. The backfill's row-count acceptance check is
+what caught it; the telemetry would have reported health.
 
 ### 3. The v7 point-in-time fix is inert — and it is a backfill, not a flag flip
 
@@ -93,8 +107,21 @@ in storage.
 | 07-31 | 96,583 | 81.9% | 17,392 |
 | 08-01 | 62,148 | 1 | 62,088 |
 
-The 07-31 flip is a deployed honesty fix. It stops *new* fabrication; 1,039,308 rows
-(89.9%) still carry the fabricated 50¢.
+The 07-31 flip is a deployed honesty fix. It stopped *new* fabrication; the
+historical mass was **retired on 2026-08-01** — 1,038,824 rows across 28 day
+partitions, scoped by STRATEGY rather than by value so the 484 genuinely-quoted
+50¢ rows survived untouched:
+
+| strategy | rows | at 50¢ after | NULL after |
+|---|---|---|---|
+| `crypto_full_ladder` | 739,200 | **0** | 739,200 |
+| `shadow_forecaster` | 397,648 | **0** | 397,648 |
+| `signal_ensemble` (crypto) | 13,222 | 371 ✓ preserved | 0 |
+| `directional` (4 domains) | — | 113 ✓ preserved | 0 |
+
+Reversal snapshot: `data/ledger_price_quarantine_snapshot.jsonl`, 1,038,824 rows.
+This changes the M2/M4 denominators and should be recorded as a metric-version
+bump rather than a silent correction.
 
 **The fabrication is in the price column, not the rows.** `predicted_prob`,
 `outcome` and `settled_at` are real, so skill metrics remain valid:
