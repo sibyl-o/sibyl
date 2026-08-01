@@ -1,0 +1,710 @@
+"""The ``units`` probe: systemd unit memory against the cap the unit declares.
+
+WHICH INCIDENT THIS WOULD HAVE CAUGHT. On 2026-07-31 ``sibyl-paper-crypto``
+reached 12,888,528 kB (~12.3 GiB) on a 58 GB box while its unit declared
+``MemoryMax=infinity``. Nothing bounded it, so when a DL retrain job asked for
+24 GB the kernel OOM killer picked a victim — and the victim was the retrain,
+not the leak. 23 of the 25 ``sibyl-paper-*.service`` units shipped in
+``deploy/systemd-user/`` declare no ``MemoryMax`` at all, so the same trap was
+armed on almost every long-running daemon.
+
+The question this answers is "which long-running daemons can eat the host?",
+and it is answerable in one second from two read-only ``systemctl`` calls. The
+reason it took hours instead is that nobody had an instrument pointed at the
+ratio of *usage* to *declared cap*.
+
+It reads the LIVE manager rather than the unit files in this checkout, because
+a drop-in under ``/etc/systemd/user/<unit>.d/`` can add a cap that the repo copy
+does not show — and the reverse, a repo cap that was never installed, is the
+failure mode that actually bites. Live state is the truth; the file is a claim.
+
+Per the :mod:`sibyl.doctor.probe` contract every derived number (a percentage,
+a ratio, a GiB rendering) lives in ``inferred`` and names the ``measured`` keys
+it was computed from, so a reader can redo the arithmetic instead of trusting
+it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from sibyl.doctor.probe import Finding, Severity, SkipProbe
+
+# systemd's "unset" sentinel for the byte-valued cgroup properties. Older
+# releases print the raw integer where newer ones print "infinity", and a probe
+# that took it at face value would report an 18-exabyte cap as a real limit.
+_UINT64_MAX = 2**64 - 1
+
+# A unit with no cap is only CRITICAL once it is big enough to matter. "Big"
+# is expressed as a share of host RAM rather than an absolute, because the
+# question is whether this one unit can starve the box — 12 GiB is a rounding
+# error on a 512 GB server and a third of the gmk NucBox.
+_LARGE_SHARE_OF_HOST = 0.10
+
+# Fallback for the case where /proc/meminfo could not be read. Deliberately
+# generous: without MemTotal we cannot say what share of the host this is, so
+# we only escalate on a size that is alarming on any plausible box.
+_LARGE_ABSOLUTE_BYTES = 4 * 1024**3
+
+# A capped unit this close to its ceiling is about to be OOM-killed by the
+# cgroup, which is the *designed* outcome but still an event worth predicting.
+_HOT_SHARE_OF_CAP = 0.80
+
+# Below this much free memory the host is one allocation away from an OOM kill,
+# which changes how urgently the per-unit findings should be read.
+_LOW_HEADROOM_SHARE = 0.10
+
+# The hard rule from the probe contract, made mechanical. `sibyl doctor` runs on
+# boxes that are already unhealthy, so the probe must be incapable of issuing a
+# systemctl verb that changes state, not merely careful not to.
+_READ_ONLY_VERBS = frozenset({"show", "list-units"})
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """What the injected command runner hands back.
+
+    Structurally a subset of :class:`subprocess.CompletedProcess`, plus an
+    explicit ``timed_out`` flag: a systemctl that hangs is a diagnosis in its
+    own right (it is what a wedged manager looks like), so it must be
+    distinguishable from a systemctl that answered with an error.
+    """
+
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+    timed_out: bool = False
+
+
+Runner = Callable[[list[str], float], CommandResult]
+
+
+def _default_runner(argv: list[str], timeout_seconds: float) -> CommandResult:
+    """Shell out, read-only, converting every failure mode into a result.
+
+    Imports are local because ``sibyl doctor`` is a CLI and ``subprocess``
+    drags in ``signal``/``selectors`` that a probe which skips on this host
+    never needs.
+    """
+    import shutil
+    import subprocess
+
+    if shutil.which(argv[0]) is None:
+        return CommandResult(127, stderr=f"{argv[0]}: not found on PATH")
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed argv, read-only verbs
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except FileNotFoundError:
+        # PATH changed under us between which() and exec.
+        return CommandResult(127, stderr=f"{argv[0]}: not found on PATH")
+    except subprocess.TimeoutExpired:
+        return CommandResult(-1, stderr=f"timed out after {timeout_seconds}s", timed_out=True)
+    return CommandResult(completed.returncode, completed.stdout, completed.stderr)
+
+
+@dataclass(frozen=True)
+class _UnitMemory:
+    """One unit's raw properties, exactly as the manager reported them."""
+
+    unit: str
+    active_state: str
+    sub_state: str
+    main_pid: int | None
+    current_raw: str  # kept verbatim so an absent reading can be quoted, not guessed
+    current_bytes: int | None  # None == the manager is not accounting for it
+    max_raw: str  # the literal systemd value, e.g. "infinity" or "2147483648"
+    max_bytes: int | None  # None == uncapped
+    high_raw: str
+    high_bytes: int | None
+
+    @property
+    def is_running(self) -> bool:
+        return self.active_state == "active" and self.sub_state == "running"
+
+
+def _parse_bytes(raw: str) -> int | None:
+    """Turn a systemd byte-valued property into an int, or None if unset.
+
+    ``infinity``, ``[not set]`` and the UINT64_MAX sentinel all mean "no value
+    here". Returning 0 for those would be the exact error this probe exists to
+    prevent: an absent measurement rendered as a measured zero.
+    """
+    value = raw.strip()
+    if not value or value in {"infinity", "[not set]", "-"}:
+        return None
+    try:
+        parsed = int(value)
+    except ValueError:
+        return None
+    if parsed >= _UINT64_MAX:
+        return None
+    return parsed
+
+
+def _gib(num_bytes: float) -> str:
+    return f"{num_bytes / 1024**3:.2f} GiB"
+
+
+def _count(n: int, noun: str) -> str:
+    """Pluralise a count. Incident output gets read fast; "1 units" snags the eye."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+class UnitsProbe:
+    """Compare each sibyl user-scope unit's memory with the cap it declares."""
+
+    name = "units"
+    summary = "systemd unit memory usage versus declared MemoryMax"
+
+    def __init__(
+        self,
+        *,
+        prefixes: tuple[str, ...] = ("sibyl-",),
+        timeout_seconds: float = 5.0,
+        meminfo_path: str = "/proc/meminfo",
+        runner: Runner | None = None,
+    ) -> None:
+        # The timeout is short on purpose. An unhealthy box is exactly when
+        # systemctl blocks on a busy manager, and a diagnostic that hangs
+        # during an incident is worse than one that reports "it hung".
+        self._prefixes = prefixes
+        self._timeout_seconds = timeout_seconds
+        self._meminfo_path = meminfo_path
+        self._runner: Runner = runner if runner is not None else _default_runner
+
+    # ------------------------------------------------------------------
+    # Command plumbing
+    # ------------------------------------------------------------------
+
+    def _run(self, argv: list[str]) -> CommandResult:
+        verbs = [arg for arg in argv[1:] if not arg.startswith("-")]
+        if not verbs or verbs[0] not in _READ_ONLY_VERBS:
+            raise AssertionError(
+                f"units probe attempted a non-read-only command: {argv!r}. "
+                f"Allowed verbs: {sorted(_READ_ONLY_VERBS)}."
+            )
+        return self._runner(argv, self._timeout_seconds)
+
+    def _list_units(self) -> CommandResult:
+        return self._run(
+            [
+                "systemctl",
+                "--user",
+                "list-units",
+                "--type=service",
+                "--all",
+                "--no-legend",
+                "--no-pager",
+            ]
+        )
+
+    def _show_units(self, units: list[str]) -> CommandResult:
+        # One call for every unit rather than one call each: fewer chances to
+        # hang, and a single timeout budget. `Id` is requested so the response
+        # can be split back apart per unit without relying on blank-line
+        # separators, which vary by systemd version.
+        return self._run(
+            [
+                "systemctl",
+                "--user",
+                "show",
+                *units,
+                "-p",
+                "Id",
+                "-p",
+                "MemoryCurrent",
+                "-p",
+                "MemoryMax",
+                "-p",
+                "MemoryHigh",
+                "-p",
+                "ActiveState",
+                "-p",
+                "SubState",
+                "-p",
+                "MainPID",
+            ]
+        )
+
+    # ------------------------------------------------------------------
+    # Parsing
+    # ------------------------------------------------------------------
+
+    def _matching_unit_names(self, stdout: str) -> tuple[list[str], int]:
+        """Extract ``sibyl-*.service`` names; also return the total lines seen.
+
+        The total is reported even when nothing matches, so "no sibyl units
+        here" is distinguishable from "systemctl returned nothing".
+        """
+        names: list[str] = []
+        total = 0
+        for line in stdout.splitlines():
+            # Some systemd versions prefix failed units with a status bullet
+            # even under --no-legend.
+            token = line.strip().lstrip("*●○ ").split(" ", 1)[0]
+            if not token.endswith(".service"):
+                continue
+            total += 1
+            if token.startswith(self._prefixes):
+                names.append(token)
+        return names, total
+
+    def _parse_show(self, stdout: str) -> list[_UnitMemory]:
+        records: list[dict[str, str]] = []
+        current: dict[str, str] = {}
+        for line in stdout.splitlines():
+            if "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            if key == "Id" and "Id" in current:
+                records.append(current)
+                current = {}
+            current[key] = value
+        if "Id" in current:
+            records.append(current)
+
+        parsed: list[_UnitMemory] = []
+        for record in records:
+            current_raw = record.get("MemoryCurrent", "")
+            max_raw = record.get("MemoryMax", "")
+            high_raw = record.get("MemoryHigh", "")
+            main_pid = _parse_bytes(record.get("MainPID", ""))
+            parsed.append(
+                _UnitMemory(
+                    unit=record["Id"],
+                    active_state=record.get("ActiveState", ""),
+                    sub_state=record.get("SubState", ""),
+                    main_pid=main_pid or None,
+                    current_raw=current_raw,
+                    current_bytes=_parse_bytes(current_raw),
+                    max_raw=max_raw,
+                    max_bytes=_parse_bytes(max_raw),
+                    high_raw=high_raw,
+                    high_bytes=_parse_bytes(high_raw),
+                )
+            )
+        return parsed
+
+    def _read_meminfo(self) -> dict[str, int]:
+        """Read MemTotal/MemAvailable in the kB the kernel actually prints.
+
+        No unit conversion happens here — the raw kB go into ``measured`` under
+        a key that says kB, and any byte-space arithmetic is shown in
+        ``inferred``.
+        """
+        wanted = {"MemTotal", "MemAvailable"}
+        found: dict[str, int] = {}
+        try:
+            with open(self._meminfo_path, encoding="utf-8") as handle:
+                for line in handle:
+                    key, _, rest = line.partition(":")
+                    if key not in wanted:
+                        continue
+                    parts = rest.split()
+                    if parts and parts[0].isdigit():
+                        found[key] = int(parts[0])
+                    if len(found) == len(wanted):
+                        break
+        except OSError:
+            return {}
+        return found
+
+    # ------------------------------------------------------------------
+    # The probe itself
+    # ------------------------------------------------------------------
+
+    def run(self) -> list[Finding]:
+        """Return findings; raise :class:`SkipProbe` if there is no user manager.
+
+        Deliberately not a generator: ``SkipProbe`` must surface when ``run()``
+        is called, not later when something happens to iterate the result.
+        """
+        listing = self._list_units()
+        if listing.timed_out:
+            # A hang is not "cannot run here" — it is a symptom, and reporting
+            # it as SKIPPED would hide the most alarming thing on the box.
+            return [
+                Finding(
+                    probe=self.name,
+                    severity=Severity.WARN,
+                    headline="systemctl --user list-units did not answer",
+                    measured={
+                        "command": "systemctl --user list-units --type=service --all",
+                        "timeout_seconds": self._timeout_seconds,
+                        "stderr": listing.stderr.strip(),
+                    },
+                    inferred=(
+                        "No unit memory could be read. A manager that does not "
+                        "answer within timeout_seconds is itself a symptom — it "
+                        "is what a box under memory pressure looks like from here."
+                    ),
+                    remedy=(
+                        "Retry once; if it hangs again, check `systemd-cgtop --user` "
+                        "and the journal for OOM kills before trusting any other probe."
+                    ),
+                )
+            ]
+        if listing.returncode != 0:
+            reason = listing.stderr.strip().splitlines()
+            detail = reason[0] if reason else f"exit status {listing.returncode}"
+            raise SkipProbe(
+                f"no systemd user manager reachable here ({detail}) — expected on macOS dev boxes"
+            )
+
+        unit_names, services_listed = self._matching_unit_names(listing.stdout)
+        meminfo = self._read_meminfo()
+        mem_total_kb = meminfo.get("MemTotal")
+        mem_available_kb = meminfo.get("MemAvailable")
+
+        if not unit_names:
+            return [
+                Finding(
+                    probe=self.name,
+                    severity=Severity.NOTE,
+                    headline="no sibyl user units on this host",
+                    measured={
+                        "services_listed": services_listed,
+                        "units_matching_prefix": 0,
+                        "prefixes": list(self._prefixes),
+                        "mem_total_kb": mem_total_kb,
+                        "mem_available_kb": mem_available_kb,
+                    },
+                    inferred=(
+                        "The user manager answered, so this is a real zero rather "
+                        "than an unrunnable probe — this host does not run the "
+                        "sibyl daemons."
+                    ),
+                )
+            ]
+
+        shown = self._show_units(unit_names)
+        if shown.timed_out or shown.returncode != 0:
+            return [
+                Finding(
+                    probe=self.name,
+                    severity=Severity.WARN,
+                    headline=(
+                        "could not read memory properties for "
+                        f"{_count(len(unit_names), 'sibyl unit')}"
+                    ),
+                    measured={
+                        "units_matching_prefix": len(unit_names),
+                        "units": unit_names,
+                        "returncode": shown.returncode,
+                        "timed_out": shown.timed_out,
+                        "timeout_seconds": self._timeout_seconds,
+                        "stderr": shown.stderr.strip(),
+                    },
+                    inferred=(
+                        "The units exist but their MemoryCurrent/MemoryMax could "
+                        "not be read, so nothing here should be read as 'all clear'."
+                    ),
+                )
+            ]
+
+        units = self._parse_show(shown.stdout)
+        return self._assess(units, mem_total_kb, mem_available_kb, services_listed)
+
+    # ------------------------------------------------------------------
+    # Assessment
+    # ------------------------------------------------------------------
+
+    def _assess(
+        self,
+        units: list[_UnitMemory],
+        mem_total_kb: int | None,
+        mem_available_kb: int | None,
+        services_listed: int,
+    ) -> list[Finding]:
+        mem_total_bytes = mem_total_kb * 1024 if mem_total_kb else None
+        running = [u for u in units if u.is_running]
+
+        findings: list[Finding] = [
+            self._host_finding(
+                mem_total_kb, mem_available_kb, services_listed, len(units), len(running)
+            )
+        ]
+
+        unmeasurable = [u for u in running if u.current_bytes is None]
+        measurable = [u for u in running if u.current_bytes is not None]
+        # Biggest first: during an incident you read top-down and the unit that
+        # can eat the host is the one you want on the first screen.
+        measurable.sort(key=lambda u: u.current_bytes or 0, reverse=True)
+
+        uncapped_small: list[_UnitMemory] = []
+        capped_ok: list[_UnitMemory] = []
+
+        for unit in measurable:
+            effective_cap = self._effective_cap(unit, mem_total_bytes)
+            if effective_cap is None:
+                if self._is_large(unit.current_bytes or 0, mem_total_bytes):
+                    findings.append(self._uncapped_large_finding(unit, mem_total_kb))
+                else:
+                    uncapped_small.append(unit)
+                continue
+            if (unit.current_bytes or 0) >= _HOT_SHARE_OF_CAP * effective_cap:
+                findings.append(self._near_cap_finding(unit, effective_cap, mem_total_kb))
+            else:
+                capped_ok.append(unit)
+
+        if uncapped_small:
+            findings.append(self._uncapped_small_finding(uncapped_small, mem_total_kb))
+        if unmeasurable:
+            findings.append(self._unmeasurable_finding(unmeasurable))
+        if capped_ok:
+            findings.append(self._capped_ok_finding(capped_ok, mem_total_kb))
+        return findings
+
+    def _effective_cap(self, unit: _UnitMemory, mem_total_bytes: int | None) -> int | None:
+        """The cap that would actually stop this unit, or None if there is none.
+
+        A ``MemoryMax`` at or above host RAM is a declaration, not a limit: the
+        host OOM killer reaches the unit first, and it may well pick something
+        else. Treating it as protection is how a box ends up believing it is
+        capped while behaving exactly as if it were not.
+        """
+        if unit.max_bytes is None:
+            return None
+        if mem_total_bytes is None:
+            # Host RAM was unreadable, so we CANNOT know whether this cap is
+            # below it. Returning the cap here would let a 64 GiB MemoryMax on a
+            # 58 GB box be reported as real protection — an OK finding resting on
+            # a comparison that never ran. Refusing to call it effective routes
+            # the unit to the uncapped buckets instead, which is the honest
+            # reading of "unknown".
+            return None
+        if unit.max_bytes >= mem_total_bytes:
+            return None
+        return unit.max_bytes
+
+    def _is_large(self, current_bytes: int, mem_total_bytes: int | None) -> bool:
+        if mem_total_bytes:
+            return current_bytes >= _LARGE_SHARE_OF_HOST * mem_total_bytes
+        return current_bytes >= _LARGE_ABSOLUTE_BYTES
+
+    def _base_measurements(self, unit: _UnitMemory, mem_total_kb: int | None) -> dict[str, object]:
+        """The raw properties behind any per-unit verdict.
+
+        The thresholds ride along because they are inputs to the classification
+        just as much as the byte counts are — a reader who disagrees with a
+        CRITICAL should be able to see the number it was compared against
+        without reading this file.
+        """
+        return {
+            "unit": unit.unit,
+            "memory_current_bytes": unit.current_bytes,
+            "memory_max_bytes": unit.max_bytes,
+            "memory_max_raw": unit.max_raw,
+            "memory_high_raw": unit.high_raw,
+            "active_state": unit.active_state,
+            "sub_state": unit.sub_state,
+            "main_pid": unit.main_pid,
+            "mem_total_kb": mem_total_kb,
+            "large_share_of_host_threshold": _LARGE_SHARE_OF_HOST,
+            "large_absolute_bytes_threshold": _LARGE_ABSOLUTE_BYTES,
+            "hot_share_of_cap_threshold": _HOT_SHARE_OF_CAP,
+        }
+
+    def _host_finding(
+        self,
+        mem_total_kb: int | None,
+        mem_available_kb: int | None,
+        services_listed: int,
+        units_matching: int,
+        units_running: int,
+    ) -> Finding:
+        measured: dict[str, object] = {
+            "mem_total_kb": mem_total_kb,
+            "mem_available_kb": mem_available_kb,
+            "meminfo_path": self._meminfo_path,
+            "services_listed": services_listed,
+            "units_matching_prefix": units_matching,
+            "units_running": units_running,
+            "low_headroom_share_threshold": _LOW_HEADROOM_SHARE,
+        }
+        if mem_total_kb and mem_available_kb is not None:
+            share = mem_available_kb / mem_total_kb
+            severity = Severity.WARN if share < _LOW_HEADROOM_SHARE else Severity.NOTE
+            inferred = (
+                f"mem_available_kb / mem_total_kb = {share:.1%} free "
+                f"({_gib(mem_available_kb * 1024)} of {_gib(mem_total_kb * 1024)}); "
+                f"{units_running} of {units_matching} sibyl units are running."
+            )
+            headline = (
+                f"host has {_gib(mem_available_kb * 1024)} available of {_gib(mem_total_kb * 1024)}"
+            )
+        else:
+            severity = Severity.NOTE
+            inferred = (
+                f"{self._meminfo_path} did not yield MemTotal/MemAvailable, so "
+                "per-unit usage below is reported without host context — the "
+                "share-of-host thresholds fall back to absolute byte counts."
+            )
+            headline = "host memory totals unavailable"
+        return Finding(
+            probe=self.name,
+            severity=severity,
+            headline=headline,
+            measured=measured,
+            inferred=inferred,
+            remedy=(
+                "Low headroom makes every uncapped unit below a candidate victim; "
+                "read those findings before restarting anything."
+                if severity is Severity.WARN
+                else None
+            ),
+        )
+
+    def _uncapped_large_finding(self, unit: _UnitMemory, mem_total_kb: int | None) -> Finding:
+        current = unit.current_bytes or 0
+        measured = self._base_measurements(unit, mem_total_kb)
+        if mem_total_kb:
+            share = current / (mem_total_kb * 1024)
+            inferred = (
+                f"memory_current_bytes / (mem_total_kb * 1024) = {share:.1%} of host RAM "
+                f"({_gib(current)} of {_gib(mem_total_kb * 1024)}), and memory_max_raw is "
+                f"{unit.max_raw!r}. Nothing bounds this unit below the host OOM killer, "
+                "which is free to kill a different process instead."
+            )
+        else:
+            inferred = (
+                f"memory_current_bytes = {_gib(current)} with memory_max_raw "
+                f"{unit.max_raw!r}. Host RAM is unknown, so this is judged against the "
+                f"{_gib(_LARGE_ABSOLUTE_BYTES)} absolute threshold rather than a share."
+            )
+        if unit.max_bytes is not None:
+            inferred += (
+                f" The declared memory_max_bytes ({_gib(unit.max_bytes)}) is at or above "
+                "host RAM, so it cannot stop this unit before the host does."
+            )
+        return Finding(
+            probe=self.name,
+            severity=Severity.CRITICAL,
+            headline=f"{unit.unit} holds {_gib(current)} with no effective cap",
+            measured=measured,
+            inferred=inferred,
+            remedy=(
+                f"Add a MemoryMax drop-in for {unit.unit} — the pattern is in "
+                "deploy/systemd-user/memorymax-drop-ins/ (write "
+                f"/etc/systemd/user/{unit.unit}.d/MemoryMax.conf, then "
+                "`systemctl --user daemon-reload`). Size it from the observed steady "
+                "state, not from this reading, and confirm the growth is real before "
+                "treating it as a leak: two MemoryCurrent samples minutes apart, not "
+                "RSS divided by uptime."
+            ),
+        )
+
+    def _near_cap_finding(
+        self, unit: _UnitMemory, effective_cap: int, mem_total_kb: int | None
+    ) -> Finding:
+        current = unit.current_bytes or 0
+        share = current / effective_cap
+        return Finding(
+            probe=self.name,
+            severity=Severity.WARN,
+            headline=f"{unit.unit} is at {_gib(current)} against a {_gib(effective_cap)} cap",
+            measured=self._base_measurements(unit, mem_total_kb),
+            inferred=(
+                f"memory_current_bytes / memory_max_bytes = {share:.1%} of the declared "
+                f"cap (threshold {_HOT_SHARE_OF_CAP:.0%}). The cgroup will OOM-kill this "
+                "unit before the host notices, which is the designed behaviour — but it "
+                "means a restart loop is imminent, not that the host is safe."
+            ),
+            remedy=(
+                f"Decide whether {unit.unit} legitimately needs more than "
+                f"{_gib(effective_cap)} or is leaking: sample MemoryCurrent twice, "
+                "minutes apart, and compare. Raise the cap only if the second sample "
+                "is flat."
+            ),
+        )
+
+    def _uncapped_small_finding(
+        self, units: list[_UnitMemory], mem_total_kb: int | None
+    ) -> Finding:
+        by_unit = {u.unit: u.current_bytes for u in units}
+        largest = max(units, key=lambda u: u.current_bytes or 0)
+        return Finding(
+            probe=self.name,
+            severity=Severity.WARN,
+            headline=(f"{_count(len(units), 'running sibyl unit')} with no effective MemoryMax"),
+            measured={
+                "uncapped_unit_count": len(units),
+                "memory_current_bytes_by_unit": by_unit,
+                "memory_max_raw_by_unit": {u.unit: u.max_raw for u in units},
+                "largest_unit": largest.unit,
+                "largest_memory_current_bytes": largest.current_bytes,
+                "mem_total_kb": mem_total_kb,
+                "large_share_of_host_threshold": _LARGE_SHARE_OF_HOST,
+                "large_absolute_bytes_threshold": _LARGE_ABSOLUTE_BYTES,
+            },
+            inferred=(
+                f"The largest, {largest.unit}, holds {_gib(largest.current_bytes or 0)} — "
+                "below large_share_of_host_threshold, so none is CRITICAL today. Small is "
+                "a fact about now, not a bound: none of these has a ceiling, so any one of "
+                "them can become the unit that starves an unrelated job."
+            ),
+            remedy=(
+                "Cap them from deploy/systemd-user/memorymax-drop-ins/. These are WARN "
+                "rather than CRITICAL only because of their current size."
+            ),
+        )
+
+    def _unmeasurable_finding(self, units: list[_UnitMemory]) -> Finding:
+        return Finding(
+            probe=self.name,
+            severity=Severity.WARN,
+            headline=f"{_count(len(units), 'running sibyl unit')} reporting no MemoryCurrent",
+            measured={
+                "unmeasurable_unit_count": len(units),
+                "units": [u.unit for u in units],
+                "memory_current_raw_by_unit": {u.unit: u.current_raw for u in units},
+                "memory_max_raw_by_unit": {u.unit: u.max_raw for u in units},
+            },
+            inferred=(
+                "These units are running but the manager is not accounting their "
+                "memory, so their usage is unknown — not zero. They are excluded from "
+                "every count above rather than being folded in as zeros."
+            ),
+            remedy=(
+                "Enable accounting (`MemoryAccounting=yes`, implied by any MemoryMax=) "
+                "so these units become visible; until then this probe cannot see them."
+            ),
+        )
+
+    def _capped_ok_finding(self, units: list[_UnitMemory], mem_total_kb: int | None) -> Finding:
+        """The all-clear bucket — and therefore the one that must justify itself.
+
+        ``mem_total_kb`` rides along because "well below the ceiling" is a claim
+        about the cap being under HOST RAM, and a reader has to be able to redo
+        that comparison. A unit only reaches this bucket when host RAM was
+        readable (``_effective_cap`` returns None otherwise), so this is never
+        None here — it is carried anyway, because an OK finding is the most
+        dangerous place to assert something unbacked. Nobody re-checks a green
+        line.
+        """
+        return Finding(
+            probe=self.name,
+            severity=Severity.OK,
+            headline=(
+                f"{_count(len(units), 'running sibyl unit')} capped and well below the ceiling"
+            ),
+            measured={
+                "capped_ok_unit_count": len(units),
+                "memory_current_bytes_by_unit": {u.unit: u.current_bytes for u in units},
+                "memory_max_bytes_by_unit": {u.unit: u.max_bytes for u in units},
+                "hot_share_of_cap_threshold": _HOT_SHARE_OF_CAP,
+                "mem_total_kb": mem_total_kb,
+            },
+            inferred=(
+                "Each has an effective ceiling below host RAM (mem_total_kb) and a "
+                "memory_current_bytes_by_unit / memory_max_bytes_by_unit ratio below "
+                f"hot_share_of_cap_threshold ({_HOT_SHARE_OF_CAP:.0%}). Listed so the "
+                "reader can see what was checked rather than inferring it from silence."
+            ),
+        )
