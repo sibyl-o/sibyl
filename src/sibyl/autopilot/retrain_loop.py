@@ -744,11 +744,20 @@ def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, fl
         "n_trials": float(_EQUITIES_DSR_N_TRIALS),
     }
     # Thread the real CPCV PBO the trainer already wrote to metrics.json,
-    # so the PBO gate has a genuine statistic if n_trials is ever > 1.
+    # so the PBO gate has a genuine statistic if n_trials is ever > 1 —
+    # together with its `pbo_n_splits` WITNESS, which is what lets the gate
+    # tell a measured PBO from a vacuous one (a run whose folds were all
+    # emptied used to report the best possible 0.0). `_read_metrics_json`
+    # drops a null `pbo` during float coercion, so an absent witness
+    # alongside a present pbo must itself read as "no evidence".
     trained = _read_metrics_json(Path(model_dir) / "metrics.json")
     pbo = trained.get("pbo")
+    n_splits = trained.get("pbo_n_splits")
     if pbo is not None:
         metrics["pbo"] = float(pbo)
+        metrics["pbo_n_splits"] = float(n_splits) if n_splits is not None else 0.0
+    elif n_splits is not None:
+        metrics["pbo_n_splits"] = float(n_splits)
     return metrics
 
 

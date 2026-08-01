@@ -27,6 +27,18 @@ previously rubber-stamped every candidate because these inputs were
 never emitted — false rigor. The gate now refuses to certify a
 Sharpe it cannot deflate.
 
+FAIL-CLOSED on a VACUOUS PBO (2026-08-01 data-layer audit, "silent-empty"):
+``CPCVSplitter.probability_of_backtest_overfit`` used to return ``0.0`` —
+the single most favourable value — when *zero* folds were scorable, so a
+total absence of evidence arrived here as a perfect overfit certificate.
+The splitter now reports ``None``, but artifacts carrying the old ``0.0``
+are already on disk, so this gate does not trust the number alone: in the
+hard-gating regime (``n_trials > 1``) a ``pbo`` is only honoured when the
+companion witness ``pbo_n_splits`` shows at least :data:`_MIN_PBO_SPLITS`
+scored folds. A null ``pbo``, a missing witness, or a witness below the
+floor **rejects**. ``pbo = 0.0`` over real folds still passes — "no
+evidence" and "good evidence" are deliberately not conflated.
+
 References:
   * Bailey & López de Prado (2014), "The Deflated Sharpe Ratio"
   * López de Prado (2014), "The Probability of Backtest Overfitting"
@@ -39,6 +51,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+
+#: Fewest CPCV folds a reported ``pbo`` may rest on. Mirrors
+#: ``sibyl.domains.shared.cpcv.MIN_PBO_SPLITS`` and the >= 4 floor this
+#: module already imposes on the ``cpcv_fold_sharpes`` proxy. Duplicated
+#: rather than imported to keep this module dependency-free.
+_MIN_PBO_SPLITS = 4
 
 
 @dataclass(frozen=True)
@@ -166,6 +184,44 @@ def _coerce_int(value: object) -> int | None:
     return None if f is None else int(f)
 
 
+def _vacuous_pbo_reason(cand_metrics: dict[str, object]) -> str | None:
+    """Why a supplied ``pbo`` rests on no evidence — ``None`` if it does not.
+
+    Three shapes mean "no evidence", all of which used to read as a pass:
+
+    * ``pbo`` present but null — the splitter's explicit insufficient-data
+      signal (fewer than :data:`_MIN_PBO_SPLITS` scorable folds).
+    * ``pbo_n_splits`` present and below the floor — including the ``0``
+      of a run whose folds were all emptied by the purge. This also covers
+      metrics loaders that drop a null ``pbo`` during float coercion and
+      would otherwise leave no trace of the failed run.
+    * ``pbo`` present numerically with no ``pbo_n_splits`` witness — the
+      pre-fix artifact shape, in which a vacuous ``0.0`` is
+      indistinguishable from a measured one.
+
+    Note the asymmetry: the ``cpcv_fold_sharpes`` proxy is NOT covered,
+    because :func:`probability_backtest_overfitting` already refuses to
+    return a value below its own 4-fold floor.
+    """
+    has_pbo_key = "pbo" in cand_metrics
+    n_splits_raw = cand_metrics.get("pbo_n_splits")
+    n_splits = _coerce_int(n_splits_raw)
+
+    if has_pbo_key and cand_metrics.get("pbo") is None:
+        return "pbo reported as null (CPCV produced no scorable folds)"
+    if n_splits_raw is not None:
+        if n_splits is None:
+            return f"pbo_n_splits not numeric ({n_splits_raw!r})"
+        if n_splits < _MIN_PBO_SPLITS:
+            return (
+                f"pbo rests on {n_splits} scorable CPCV fold(s), "
+                f"below the {_MIN_PBO_SPLITS} required"
+            )
+    elif has_pbo_key:
+        return f"pbo supplied without a pbo_n_splits witness (need >= {_MIN_PBO_SPLITS})"
+    return None
+
+
 def check_overfitting(
     *,
     cand_metrics: dict[str, object],
@@ -184,6 +240,8 @@ def check_overfitting(
         (e.g. the real CPCV value the equities trainer writes to
         ``metrics.json``). Preferred over the ``cpcv_fold_sharpes``
         proxy when present.
+      * ``pbo_n_splits``: how many CPCV folds that ``pbo`` was computed
+        from — its evidence witness (see :func:`_vacuous_pbo_reason`).
       * ``cpcv_fold_sharpes``: a list of >= 4 fold Sharpes from which a
         proxy PBO is estimated when no direct ``pbo`` is supplied.
 
@@ -195,6 +253,9 @@ def check_overfitting(
         ``pbo_threshold`` → REJECT). With ``n_trials <= 1`` (a single
         head-to-head candidate, no selection matrix) PBO stays
         informational, matching the canonical LdP constraint.
+      * A **vacuous PBO** (null, or fewer than :data:`_MIN_PBO_SPLITS`
+        folds behind it, or no witness at all) REJECTS in that same hard
+        gating regime rather than being read as a low PBO.
 
     Fail-closed (``require_dsr_inputs=True``): if the DSR inputs are
     missing, non-numeric, or degenerate (``n_observations < 2`` /
@@ -213,16 +274,21 @@ def check_overfitting(
     n_trials = _coerce_int(cand_metrics.get("n_trials"))
 
     # PBO: prefer the directly-supplied (real CPCV) value, else the proxy.
+    # ``vacuous`` records WHY a supplied pbo carries no evidence — the
+    # value may still be reported (informationally) but must never gate.
+    vacuous: str | None = _vacuous_pbo_reason(cand_metrics)
     pbo_direct = cand_metrics.get("pbo")
     if pbo_direct is not None:
         pbo = _coerce_float(pbo_direct)
         if pbo is None:
             reasons.append("pbo not numeric; ignored")
-    if pbo is None:
+    if pbo is None and vacuous is None:
         fold_sharpes_raw = cand_metrics.get("cpcv_fold_sharpes")
         if isinstance(fold_sharpes_raw, list) and len(fold_sharpes_raw) >= 4:
             try:
                 fold_sharpes = [float(x) for x in fold_sharpes_raw]
+                # The proxy enforces its own >= 4-fold floor, so a value
+                # it returns is self-witnessing.
                 pbo = probability_backtest_overfitting(fold_sharpes)
             except (TypeError, ValueError):
                 reasons.append("cpcv_fold_sharpes contained non-numeric values; PBO skipped")
@@ -257,7 +323,16 @@ def check_overfitting(
 
     # PBO gate — only bites in the multiple-testing regime (n_trials > 1).
     pbo_pass = True
-    if pbo is not None and n_trials is not None and n_trials > 1:
+    hard_gating = n_trials is not None and n_trials > 1
+    if vacuous is not None and hard_gating:
+        pbo_pass = False
+        reasons.append(
+            f"REJECT (fail-closed): {vacuous} — no evidence is not a passing PBO "
+            f"(n_trials={n_trials})"
+        )
+    elif vacuous is not None:
+        reasons.append(f"PBO carries no evidence ({vacuous}); informational, not gating")
+    elif pbo is not None and hard_gating:
         pbo_pass = pbo < pbo_threshold
         if pbo_pass:
             reasons.append(f"PBO {pbo:.3f} < {pbo_threshold} (ok, n_trials={n_trials})")

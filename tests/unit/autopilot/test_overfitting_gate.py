@@ -204,6 +204,7 @@ class TestPBOGating:
                 "n_observations": 252,
                 "n_trials": 20,
                 "pbo": 0.8,
+                "pbo_n_splits": 15,
             },
         )
         # Strong Sharpe passes DSR, but PBO 0.8 >= 0.5 with n_trials>1 → REJECT.
@@ -218,6 +219,7 @@ class TestPBOGating:
                 "n_observations": 252,
                 "n_trials": 20,
                 "pbo": 0.1,
+                "pbo_n_splits": 15,
             },
         )
         assert decision.pass_ is True
@@ -245,3 +247,74 @@ class TestPBOGating:
             },
         )
         assert decision.pbo == 0.42
+
+
+class TestVacuousPBOFailsClosed:
+    """A PBO with no folds behind it is NOT a passing PBO.
+
+    ``CPCVSplitter`` used to return ``0.0`` — the strongest possible
+    overfit certificate — from a run in which *zero* folds were scorable.
+    Artifacts carrying that value are already on disk, so the gate must
+    reject on the ``pbo_n_splits`` witness rather than trust the number.
+    """
+
+    _BASE = {"sharpe": 3.0, "n_observations": 252, "n_trials": 20}
+
+    def test_perfect_pbo_from_zero_splits_rejected(self) -> None:
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": 0.0, "pbo_n_splits": 0})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_pbo_from_too_few_splits_rejected(self) -> None:
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": 0.0, "pbo_n_splits": 3})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_null_pbo_rejected(self) -> None:
+        """The new insufficient-data signal: ``"pbo": null`` in metrics.json."""
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": None})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_pbo_without_witness_rejected(self) -> None:
+        """A bare pbo with no split count cannot be distinguished from a vacuous one."""
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": 0.0})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_zero_split_witness_alone_rejected(self) -> None:
+        """``_read_metrics_json`` drops a null pbo; the witness must still bite."""
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo_n_splits": 0})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_measured_zero_pbo_still_passes(self) -> None:
+        """Guard against over-correction: a REAL 0.0 over real folds passes."""
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": 0.0, "pbo_n_splits": 15})
+        assert decision.pass_ is True
+        assert "PBO 0.000 < 0.5" in decision.reason
+
+    def test_vacuous_pbo_is_informational_only_at_single_trial(self) -> None:
+        """PBO only hard-gates in the multiple-testing regime; n_trials=1 is unchanged."""
+        decision = check_overfitting(
+            cand_metrics={
+                "sharpe": 3.0,
+                "n_observations": 252,
+                "n_trials": 1,
+                "pbo": 0.0,
+                "pbo_n_splits": 0,
+            },
+        )
+        assert decision.pass_ is True
+        assert "no evidence" in decision.reason
+
+    def test_fold_sharpe_proxy_is_self_witnessing(self) -> None:
+        """The proxy already requires >= 4 folds, so it needs no separate witness."""
+        decision = check_overfitting(
+            cand_metrics={
+                **self._BASE,
+                "cpcv_fold_sharpes": [0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+            },
+        )
+        assert decision.pbo is not None
+        assert "fail-closed" not in decision.reason

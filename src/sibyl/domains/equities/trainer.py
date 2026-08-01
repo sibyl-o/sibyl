@@ -33,6 +33,50 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+#: Probability of Backtest Overfitting must sit below this to certify a
+#: model. Documented as a HARD REQUIREMENT (see the crypto retrain
+#: checklist) and consumed downstream by ``autopilot.overfitting_gate``.
+PBO_GATE_THRESHOLD = 0.50
+
+
+def evaluate_pbo_gate(
+    pbo: float | None,
+    n_splits: int,
+    *,
+    threshold: float = PBO_GATE_THRESHOLD,
+    min_splits: int | None = None,
+) -> tuple[bool, str]:
+    """Fail-CLOSED PBO gate: ``(passed, reason)``.
+
+    Absence of evidence is not evidence of absence. A CPCV run that
+    scored fewer than ``min_splits`` folds reports ``pbo=None`` (it used
+    to report ``0.0`` — the single most favourable value — which
+    certified a model on zero folds), and that case must FAIL, not pass.
+
+    ``pbo == 0.0`` over real folds is still a genuine pass: "no evidence"
+    and "good evidence" stay distinguishable.
+    """
+    from sibyl.domains.shared.cpcv import MIN_PBO_SPLITS
+
+    floor = MIN_PBO_SPLITS if min_splits is None else min_splits
+
+    if pbo is None:
+        return False, (
+            f"PBO GATE FAILED (no evidence): CPCV scored {n_splits} fold(s); "
+            f"a PBO needs at least {floor}. An unmeasured PBO is not a pass."
+        )
+    if n_splits < floor:
+        return False, (
+            f"PBO GATE FAILED (no evidence): PBO {pbo:.3f} rests on {n_splits} "
+            f"fold(s), below the {floor} required."
+        )
+    if float(pbo) >= threshold:
+        return False, (
+            f"PBO GATE FAILED: {pbo:.3f} >= {threshold:.2f} over {n_splits} folds "
+            "— model may be overfit."
+        )
+    return True, f"PBO {pbo:.3f} < {threshold:.2f} over {n_splits} folds."
+
 
 def _pit_utc_ts(dt: Any) -> pd.Timestamp:
     """Coerce ``dt`` (naive datetime, tz-aware datetime, str, or
@@ -723,16 +767,17 @@ class EquitiesModelTrainer:
                 sample_weights,
             )
             pbo_val = pbo_result.get("pbo")
+            pbo_n_splits = int(pbo_result.get("n_splits", 0) or 0)
             metrics["pbo"] = pbo_val
-            metrics["pbo_n_splits"] = pbo_result.get("n_splits", 0)
-            if pbo_val is not None and float(pbo_val) >= 0.50:
-                logger.warning(
-                    "PBO GATE FAILED: %.3f >= 0.50. Model saved but flagged.",
-                    pbo_result["pbo"],
-                )
-                metrics["pbo_gate_passed"] = False
+            metrics["pbo_n_splits"] = pbo_n_splits
+            # FAIL CLOSED: a PBO that was never measured is not a pass.
+            pbo_passed, pbo_reason = evaluate_pbo_gate(pbo_val, pbo_n_splits)
+            metrics["pbo_gate_passed"] = pbo_passed
+            metrics["pbo_gate_reason"] = pbo_reason
+            if pbo_passed:
+                logger.info("%s", pbo_reason)
             else:
-                metrics["pbo_gate_passed"] = True
+                logger.warning("%s Model saved but flagged.", pbo_reason)
 
         # Record v8 config flags in metrics for provenance
         metrics["residualize_target"] = cfg.residualize_target
@@ -1234,18 +1279,9 @@ class EquitiesModelTrainer:
 
         # Purge/embargo: the target is a `target_horizon_days`-TRADING-day
         # forward return, so a train sample dated within ~horizon of val_start
-        # has a label window that overlaps the validation period — textbook
-        # overlapping-label leakage. Convert trading days -> a conservative
-        # calendar embargo (5 trading days ~= 7 calendar) and drop the train
-        # tail. ceil via integer arithmetic (no `math` import needed).
-        horizon_td = max(1, int(cfg.target_horizon_days))
-        embargo_days = (
-            cfg.purge_embargo_days
-            if cfg.purge_embargo_days is not None
-            else (horizon_td * 7 + 4) // 5
-        )
-        if embargo_days < 0:
-            raise ValueError(f"purge_embargo_days must be >= 0, got {embargo_days}")
+        # has a label window overlapping the validation period — textbook
+        # overlapping-label leakage. Same span the CPCV folds purge with.
+        embargo_days = self._purge_embargo_calendar_days()
         embargo = pd.Timedelta(days=embargo_days)
 
         # Masks (train tail purged by `embargo` before val_start)
@@ -1326,6 +1362,30 @@ class EquitiesModelTrainer:
             )
 
         return X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test
+
+    def _purge_embargo_calendar_days(self) -> int:
+        """The label horizon as CALENDAR days — the one purge unit here.
+
+        ``target_horizon_days`` counts TRADING days; every date axis in
+        this trainer (the walk-forward seams, the CPCV folds) is a
+        calendar axis. Converting once, here, is what keeps a purge from
+        being silently measured in the wrong unit — or, worse, in rows:
+        the panel is ticker-major (``for ticker: for date:``), so row
+        distance encodes ticker, not time.
+
+        5 trading days ~= 7 calendar; ceil via integer arithmetic.
+        ``purge_embargo_days`` overrides for experiments.
+        """
+        cfg = self.config
+        horizon_td = max(1, int(cfg.target_horizon_days))
+        embargo_days = (
+            cfg.purge_embargo_days
+            if cfg.purge_embargo_days is not None
+            else (horizon_td * 7 + 4) // 5
+        )
+        if embargo_days < 0:
+            raise ValueError(f"purge_embargo_days must be >= 0, got {embargo_days}")
+        return int(embargo_days)
 
     def _exponential_weights(
         self,
@@ -2236,16 +2296,21 @@ class EquitiesModelTrainer:
         probability that the trained model is overfit to the training data.
 
         Returns:
-            Dict with 'pbo', 'n_splits'.
+            Dict with 'pbo' (``None`` when unmeasurable) and 'n_splits'.
         """
         from sibyl.domains.shared.cpcv import CPCVSplitter
 
         is_cross_sectional = self.config.mode == "cross_sectional"
 
+        # Purge on the LABEL TIME axis, never on row count. The panel is
+        # ticker-major, so `purge_window=target_horizon_days` (the old
+        # setting) counted ROWS: with sample_frequency_days=5 that is
+        # ~5x the horizon of the SAME ticker and zero days of any other.
+        purge_days = self._purge_embargo_calendar_days()
         splitter = CPCVSplitter(
             n_groups=6,
             n_test_groups=2,
-            purge_window=self.config.target_horizon_days,
+            purge_timedelta=np.timedelta64(purge_days, "D"),
             embargo_pct=0.01,
         )
 
@@ -2279,18 +2344,29 @@ class EquitiesModelTrainer:
                 "n_splits": result.n_splits,
             }
 
-            logger.info(
-                "PBO analysis: PBO=%.3f (threshold <0.50), %d splits",
-                pbo_val,
-                result.n_splits,
-            )
-
-            if pbo_val >= 0.50:
-                logger.warning(
-                    "PBO >= 0.50 (%.3f) — model may be overfit! "
-                    "Consider reducing complexity or increasing training data.",
-                    pbo_val,
+            if pbo_val is None:
+                # NOT a pass — the caller's gate fails closed on this.
+                logger.error(
+                    "PBO NOT MEASURED over %d fold(s) (purge=%dd): %s",
+                    result.n_splits,
+                    purge_days,
+                    result.insufficient_reason,
                 )
+            else:
+                logger.info(
+                    "PBO analysis: PBO=%.3f (threshold <%.2f), %d splits, purge=%dd",
+                    pbo_val,
+                    PBO_GATE_THRESHOLD,
+                    result.n_splits,
+                    purge_days,
+                )
+                if pbo_val >= PBO_GATE_THRESHOLD:
+                    logger.warning(
+                        "PBO >= %.2f (%.3f) — model may be overfit! "
+                        "Consider reducing complexity or increasing training data.",
+                        PBO_GATE_THRESHOLD,
+                        pbo_val,
+                    )
 
             return pbo_result
 
