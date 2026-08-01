@@ -16,6 +16,7 @@ check that `sibyl festina --help` resolves and the module is reachable.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -522,6 +523,22 @@ def backtest_composite(
                 console.print(
                     f"[green]Folded {n_proxy} rebalance(s) at the {proxy_h}d PROXY horizon "
                     f"into model_performance_series[/]"
+                )
+            # ADR-027: backfill the per-name slate underneath the aggregate IC,
+            # so a historical rebalance can be decomposed and re-scored instead
+            # of only existing as one already-aggregated number. Tagged
+            # is_backtest=True — this is a reconstruction, not a live decision.
+            n_slates = _record_equities_slate_backfill(
+                runs,
+                model_id=resolved_id,
+                model_version=resolved_version,
+                model_dir=challenger_model_dir or None,
+                data_dir=data_dir,
+            )
+            if n_slates:
+                console.print(
+                    f"[green]Backfilled {n_slates} historical slate(s) into "
+                    f"alpha_event_ledger (is_backtest=True)[/]"
                 )
         except Exception as exc:  # noqa: BLE001 — CLI boundary, fail-soft (see above)
             console.print(
@@ -2730,6 +2747,11 @@ def _persist_run(result: FestinaRunResult, notes: str) -> None:
     vs-baseline attribution chart. Best-effort — if the rank resolution
     fails (model unloaded, ranker unavailable), we proceed without a
     baseline cohort and the attribution chart stays empty until next run.
+
+    Finally, once the run is safely persisted, mints the per-name
+    ``alpha_event_ledger`` slate (:func:`_record_equities_slate`) so the
+    canonical production strategy is measurable on the ADR-027 edge-vs-market
+    mandate. That write is fail-soft and strictly downstream of persistence.
     """
     try:
         from sibyl.trading.festina.repo import FestinaRunRepository
@@ -2750,6 +2772,278 @@ def _persist_run(result: FestinaRunResult, notes: str) -> None:
             "Briefing above is still valid; pass --no-persist to suppress this error."
         )
         raise typer.Exit(code=1) from exc
+
+    # ADR-027 measurement precondition: mint the per-name paper-decision slate
+    # into ``alpha_event_ledger``. Deliberately AFTER insert_run_and_shadow
+    # succeeded — a run that did not persist has no decision to measure — and
+    # OUTSIDE its try block, so a ledger failure can never be mistaken for a
+    # persistence failure (and vice versa).
+    _record_equities_slate(result)
+
+
+#: Forward horizon stamped on every equities slate row, in calendar days.
+#:
+#: 90d is the production arbiter: ``festina backtest-ic --horizon-days``
+#: defaults to 90 and ``_persist_equities_series`` scores the run at that
+#: bucket. The 21d/63d entries in ``_EQUITIES_PROXY_HORIZONS`` deliberately do
+#: NOT mint rows of their own — they re-score the SAME rows at a shorter
+#: horizon (a scorer-side choice), so a second row per name would be a
+#: double-count, not extra information.
+_EQUITIES_SLATE_HORIZON_DAYS = 90
+
+#: ``EquityDataStore`` root the decision-time closes are read from. Same default
+#: as every other equities CLI path (``--data`` on the backtest commands).
+_EQUITIES_SLATE_DATA_DIR = "data/equities"
+
+
+def _record_equities_slate(
+    result: FestinaRunResult,
+    *,
+    data_dir: str = _EQUITIES_SLATE_DATA_DIR,
+    is_backtest: bool = False,
+) -> Any:
+    """Record this run's ranked slate into ``alpha_event_ledger`` (record-only).
+
+    Equities is the canonical production strategy and wrote ZERO ledger rows —
+    its only measurement was one already-aggregated IC per rebalance, which
+    cannot be decomposed, audited, re-scored at another horizon, or compared
+    against what the market said. This mints the missing per-name rows: one
+    open row per scored ticker carrying the rank and the decision-time price.
+
+    FAIL-SOFT, three layers deep, because measurement must never cost a
+    decision:
+
+    1. every step here runs inside one ``except Exception`` that logs and
+       returns ``None`` — nothing propagates to the caller;
+    2. :meth:`EquitiesSlateLedger.record_slate` is itself fail-soft per name
+       (documented "Never raises"), so this layer only has to catch construction
+       / registry / price-store failures;
+    3. it is called AFTER the run has already been persisted and reported, so
+       even a hard crash here cannot un-persist the run.
+
+    Identity is resolved from the registry (``get_production("equities")``) and
+    passed IN, never inferred inside the record path — the ShadowForecaster
+    lesson: identity resolved inside a writer is how rows get mis-attributed.
+    A missing production row is NOT papered over: the ledger's own loud
+    "DROPPING the whole slate — unresolved model identity" path runs, so a
+    measurement outage is counted rather than silently skipped.
+
+    Returns the :class:`SlateWriteResult` (diagnostic; callers may ignore it),
+    or ``None`` if the slate could not be attempted at all.
+    """
+    try:
+        from sibyl.execution.equities_slate_ledger import EquitiesSlateLedger, rank_names
+        from sibyl.models.registry import ModelRegistry
+
+        composites = {
+            ticker: float(score.composite)
+            for ticker, score in (result.scores or {}).items()
+            if score is not None
+        }
+        if not composites:
+            logger.debug("equities slate: run scored no tickers; nothing to record")
+            return None
+
+        names = _attach_decision_prices(
+            rank_names(composites),
+            as_of=result.as_of,
+            prices=_DecisionPriceResolver(data_dir=data_dir),
+        )
+
+        prod = ModelRegistry().get_production("equities")
+        model_id = getattr(prod, "model_id", "") or ""
+        raw_version = getattr(prod, "version", None)
+        model_version = None if raw_version is None else int(raw_version)
+
+        write = EquitiesSlateLedger().record_slate(
+            names,
+            model_id=model_id,
+            model_version=model_version,
+            as_of=result.as_of,
+            model_dir=getattr(prod, "path", None),
+            horizon_bucket=f"{_EQUITIES_SLATE_HORIZON_DAYS}d",
+            is_backtest=is_backtest,
+        )
+    except Exception as exc:  # noqa: BLE001 — measurement must never break a run
+        logger.warning("equities slate ledger write failed", exc_info=True)
+        console.print(f"[yellow]Equities slate ledger skipped (run already persisted):[/] {exc}")
+        return None
+
+    unknown_note = (
+        f", {write.unknown_price} without a decision-time quote" if write.unknown_price else ""
+    )
+    console.print(
+        f"[green]Recorded {write.recorded}/{write.attempted} equities slate row(s) "
+        f"as {write.event_ticker}{unknown_note}[/]"
+    )
+    return write
+
+
+class _DecisionPriceResolver:
+    """Decision-time closes from ``EquityDataStore``, cached per ticker.
+
+    The decision-time price is the last daily close AT OR BEFORE the most
+    recently COMPLETED NYSE session — ``normalize_to_session_close_utc(as_of)``,
+    the same anchor ``trading/festina/forward_returns.py`` uses. Anchoring on
+    the raw ``as_of`` instead would be a LOOKAHEAD leak: bars are labelled at
+    UTC midnight of their session, so a run at 12:00 UTC (08:00 ET, pre-open)
+    would otherwise pick up TODAY's close, which did not exist yet when the
+    decision was made. Recording that as "the market price at decision time" is
+    precisely the contamination the slate ledger's market-relativity gates
+    exist to prevent.
+
+    History is loaded ONCE per ticker and answered from memory, so backfilling
+    N historical rebalances costs ``n_tickers`` parquet reads rather than
+    ``n_runs x n_tickers``.
+    """
+
+    def __init__(self, data_dir: str = _EQUITIES_SLATE_DATA_DIR) -> None:
+        from sibyl.domains.equities.data.store import EquityDataStore
+
+        self._store = EquityDataStore(data_dir=data_dir)
+        self._cache: dict[str, list[tuple[datetime, float]]] = {}
+
+    def _history(self, ticker: str) -> list[tuple[datetime, float]]:
+        """``[(bar_date_utc, close), ...]`` ascending; ``[]`` when unavailable."""
+        key = ticker.strip().upper()
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        bars: list[tuple[datetime, float]] = []
+        try:
+            df = self._store.load_prices(key)
+            if df is not None and not getattr(df, "empty", True):
+                for raw_date, raw_close in zip(df["date"], df["close"], strict=True):
+                    bar_date = raw_date
+                    if hasattr(bar_date, "to_pydatetime"):
+                        bar_date = bar_date.to_pydatetime()
+                    if bar_date.tzinfo is None:
+                        bar_date = bar_date.replace(tzinfo=UTC)
+                    bars.append((bar_date, float(raw_close)))
+        except Exception:  # noqa: BLE001 — one unreadable ticker must not cost the slate
+            logger.debug("equities slate: price history unavailable for %s", key, exc_info=True)
+            bars = []
+        # Defensive sort: the store writes sorted, but a resolver that trusts
+        # input order would silently return the WRONG bar on a malformed file.
+        bars.sort(key=lambda b: b[0])
+        self._cache[key] = bars
+        return bars
+
+    def resolve(self, ticker: str, as_of: datetime) -> tuple[int | None, datetime | None]:
+        """``(price_cents, bar_date)`` at decision time, or ``(None, None)``.
+
+        ``(None, None)`` — not a guessed price — whenever the decision-time
+        close cannot be established: no history, nothing at or before the
+        anchor, or a non-positive/non-finite close. The slate ledger then marks
+        the row market-price UNKNOWN rather than laundering a placeholder into
+        the measurement column.
+
+        A bad close on the MOST RECENT eligible bar returns ``(None, None)``
+        instead of walking further back: an older bar is a different day's
+        price, not this decision's.
+        """
+        from sibyl.trading.festina.nyse_calendar import normalize_to_session_close_utc
+
+        try:
+            anchor = normalize_to_session_close_utc(as_of)
+        except Exception:  # noqa: BLE001 — a naive/undecodable as_of is UNKNOWN, not a guess
+            logger.debug("equities slate: could not anchor as_of=%r", as_of, exc_info=True)
+            return None, None
+        for bar_date, close in reversed(self._history(ticker)):
+            if bar_date > anchor:
+                continue
+            if not math.isfinite(close) or close <= 0:
+                return None, None
+            # Money is integer cents project-wide: $185.32 -> 18532.
+            return int(round(close * 100)), bar_date
+        return None, None
+
+
+def _record_equities_slate_backfill(
+    runs: list,
+    *,
+    model_id: str,
+    model_version: int,
+    model_dir: str | None = None,
+    data_dir: str = _EQUITIES_SLATE_DATA_DIR,
+) -> int:
+    """Backfill HISTORICAL rebalances' slates into ``alpha_event_ledger``.
+
+    ``festina backtest-ic --persist`` re-scores stored ``festina_runs`` rows, so
+    every slate it mints is a reconstruction, not a live decision. All rows are
+    therefore tagged ``is_backtest=True``: the scoreboard and the stale-open
+    invariant both filter ``COALESCE(is_backtest, FALSE) = FALSE``, so an
+    untagged backfill would be scored as real production predictions and would
+    also age-open against the equities window it never actually lived in.
+
+    One ``_DecisionPriceResolver`` is shared across every run so a multi-year
+    window costs one parquet read per ticker, not one per (ticker, run).
+
+    Fail-soft: a run that cannot be parsed or recorded is logged and skipped.
+    Returns the number of runs whose slate was recorded.
+    """
+    from sibyl.backtesting.festina_ic_backtest import _coerce_run_at
+    from sibyl.execution.equities_slate_ledger import EquitiesSlateLedger, rank_names
+
+    ledger = EquitiesSlateLedger()
+    prices = _DecisionPriceResolver(data_dir=data_dir)
+    recorded_runs = 0
+    for run in runs:
+        try:
+            observed_at = _coerce_run_at(run.get("run_at"))
+            if observed_at is None:
+                continue
+            composites = {
+                str(ticker): float(payload["composite"])
+                for ticker, payload in (run.get("scores") or {}).items()
+                if isinstance(payload, dict) and payload.get("composite") is not None
+            }
+            # The SINGLE emptiness guard, deliberately: it covers both "the run
+            # stored no scores at all" and "the stored scores carry no
+            # composite". An earlier `if not scores_by_ticker` ahead of it was
+            # unreachable BY BEHAVIOUR — no mutation could kill it, which is the
+            # signature of defensive code that is not defending anything.
+            if not composites:
+                continue
+            names = _attach_decision_prices(
+                rank_names(composites), as_of=observed_at, prices=prices
+            )
+            ledger.record_slate(
+                names,
+                model_id=model_id,
+                model_version=model_version,
+                as_of=observed_at,
+                model_dir=model_dir,
+                horizon_bucket=f"{_EQUITIES_SLATE_HORIZON_DAYS}d",
+                is_backtest=True,
+            )
+            recorded_runs += 1
+        except Exception:  # noqa: BLE001 — one bad run must not abort the backfill
+            logger.warning(
+                "equities slate backfill: run_id=%s failed", run.get("run_id"), exc_info=True
+            )
+    return recorded_runs
+
+
+def _attach_decision_prices(
+    names: list, *, as_of: datetime, prices: _DecisionPriceResolver
+) -> list:
+    """Return *names* with each one's decision-time close attached."""
+    from sibyl.execution.equities_slate_ledger import SlateName
+
+    priced: list = []
+    for name in names:
+        cents, observed = prices.resolve(name.ticker, as_of)
+        priced.append(
+            SlateName(
+                ticker=name.ticker,
+                rank=name.rank,
+                score=name.score,
+                price_cents=cents,
+                price_observed_at=observed,
+            )
+        )
+    return priced
 
 
 def _resolve_v7_baseline_tickers(

@@ -32,6 +32,52 @@ from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
 
+# Season-long futures. There is NO trained model for these: the classifier
+# estimates P(home team wins THIS GAME), which is not P(team lifts the Lombardi
+# / wins its division / clears its win total). Scoring them with the game model
+# fabricates a number, so they short-circuit to an honest zero-confidence stub
+# (the same stance `domains/mlb/model.py::_FUTURES_CONTRACT_TYPES` takes).
+#
+# NOTE the shape this set CANNOT cover: the legacy `KXNFL-{YY}-WIN-{TEAM}`
+# ticker parses to contract_type "win" whether its EVENT is a dated matchup
+# (`KXNFL-26WK10KCBAL`) or the SEASON series (`KXNFL-26-WIN`) — the contract id
+# alone is ambiguous, so only the event ticker can tell them apart (see
+# `contract_generator.py`). The opponent guard in `predict_full` is what stops
+# the season shape here: no away team ⇒ no matchup ⇒ refuse.
+_FUTURES_CONTRACT_TYPES = frozenset(
+    {
+        "super_bowl",
+        "afc_championship",
+        "nfc_championship",
+        "division",
+        "mvp",
+        "win_total",
+    }
+)
+
+
+class NFLModelLoadError(RuntimeError):
+    """An EXPLICITLY configured ``model_dir`` could not be loaded.
+
+    Raised only when the caller pinned a directory (a config ``model_dir``, or a
+    registry sentinel like ``@production`` resolved by ``cli/factory.py``) — the
+    bundled-default path stays fail-soft for dev/test.
+
+    Why this is loud rather than a silent stub: ``configs/paper_nfl.toml`` sets
+    ``model_dir = "@production"``, so the artifact path is registry-controlled
+    and changes the instant a promotion lands. ``load()`` used to log one INFO
+    line and return, leaving ``_loaded`` False, after which ``predict_full``
+    returned ``{"probability": 0.5, "confidence": 0.0}`` for every contract
+    forever — the whole domain became a no-op with no error anywhere and the
+    alpha-event ledger simply stopped receiving rows. ``factory._resolve_model_dir``
+    already documents the same principle for the OTHER half of this contract
+    ("a loud misconfiguration beats silently loading nothing"); this closes it.
+
+    Safe to raise: ``DomainRegistry.get_model`` wraps ``load()`` in try/except,
+    logs ``exception``, and caches ``None`` — so the failure is a loud log plus a
+    disabled domain, never a crash on the trade path.
+    """
+
 
 def _normal_cdf(x: float, loc: float = 0.0, scale: float = 1.0) -> float:
     """Standard normal CDF without scipy.
@@ -101,9 +147,15 @@ class NFLPredictionModel(PredictionModel):
         if self._loaded:
             return
 
-        model_path = Path(self._model_dir) if self._model_dir else _default_model_dir()
+        explicit = bool(self._model_dir)
+        model_path = Path(self._model_dir) if explicit else _default_model_dir()
 
         if not model_path.exists():
+            if explicit:
+                raise NFLModelLoadError(
+                    f"configured NFL model_dir {model_path} does not exist — refusing to "
+                    "serve an unloaded model as a 0.5/confidence-0 stub"
+                )
             logger.info("Model directory %s not found, model not loaded", model_path)
             return
 
@@ -198,8 +250,15 @@ class NFLPredictionModel(PredictionModel):
                 self._total_std,
             )
 
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to load NFL models from %s", model_path)
+            if explicit:
+                # Covers the promotion-shaped failures too: a feature-count
+                # mismatch between the promoted artifact and the served schema
+                # raises out of _validate_feature_schema right here.
+                raise NFLModelLoadError(
+                    f"configured NFL model_dir {model_path} failed to load: {exc}"
+                ) from exc
 
     def unload(self) -> None:
         """Release model resources."""
@@ -217,18 +276,47 @@ class NFLPredictionModel(PredictionModel):
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:
         """Produce full prediction including spread, total, win_prob, and uncertainty."""
+        # Season futures first: no trained model exists for them, so refuse
+        # before spending a feature extraction (mirrors mlb/model.py).
+        if metadata.contract_type in _FUTURES_CONTRACT_TYPES:
+            return {"probability": 0.5, "confidence": 0.0}
+
         if not self._loaded:
             return {"probability": 0.5, "confidence": 0.0}
 
-        home_team = metadata.extra.get("home_team", "")
-        away_team = metadata.extra.get("away_team", "")
+        # ``context`` may supply the matchup out-of-band — the legacy
+        # ``KXNFL-{YY}-WIN-{TEAM}`` per-game shape carries its opponent in the
+        # EVENT ticker, which the contract-id parser never sees. Same seam
+        # ``domains/mlb/model.py`` offers.
+        home_team = context.get("home_team") or metadata.extra.get("home_team", "")
+        away_team = context.get("away_team") or metadata.extra.get("away_team", "")
         season = metadata.extra.get("season", self._current_season or 2026)
         week = context.get("week", self._current_week)
 
-        # For non-WIN contracts, away_team is required for meaningful prediction.
-        # WIN contracts (e.g., season win totals) may legitimately lack an away_team;
-        # XGBoost handles NaN features gracefully, so let prediction proceed.
-        if not away_team and metadata.contract_type != "win":
+        # EVERY scoreable NFL contract type is a MATCHUP quantity — the model
+        # predicts home-vs-away spread / total / win. Without an opponent there
+        # is no matchup and the feature vector is one-sided, so refuse.
+        #
+        # "win" used to be exempted here, on the reasoning that "WIN contracts
+        # (e.g. season win totals) may legitimately lack an away_team; XGBoost
+        # handles NaN features gracefully". That was wrong twice over: season win
+        # TOTALS are contract_type "win_total" (short-circuited above, and they
+        # never had a `_contract_probability` branch anyway), and "gracefully"
+        # meant the classifier returned a real-looking P(home wins) off a
+        # mostly-NaN vector at confidence 0.325. That exemption is how 6,265
+        # opponent-less `KXNFL-26-WIN-{TEAM}` season-futures predictions were
+        # minted into the alpha_event_ledger under the nfl_v4 GAME model on
+        # 2026-07-07/08 — rows that cannot settle until ~Jan 2027 and that the
+        # NFL settler (`cli/factory.py::_make_nfl_settler`, moneyline-only)
+        # could not resolve even then.
+        if not away_team:
+            return {"probability": 0.5, "confidence": 0.0}
+
+        # Kalshi lists BOTH teams of a game as separate YES contracts, so the
+        # side is load-bearing: P(YES) is P(home wins) for the home ticker and
+        # its complement for the away one. An unknown side is unscoreable —
+        # defaulting to "home" would silently invert half the book.
+        if metadata.contract_type == "moneyline" and metadata.extra.get("is_home") is None:
             return {"probability": 0.5, "confidence": 0.0}
 
         try:
@@ -330,9 +418,14 @@ class NFLPredictionModel(PredictionModel):
             # per-market calibrators ship (v6).
             prob_lower = None
             prob_upper = None
-            if self._venn_abers is not None and metadata.contract_type == "win":
+            if self._venn_abers is not None and metadata.contract_type in ("win", "moneyline"):
                 try:
                     prob_lower, prob_upper = self._venn_abers.predict_interval(raw_win_prob)
+                    # The interval must bracket the probability we REPORT. For an
+                    # away-side moneyline that is 1 - P(home wins), so the
+                    # interval reflects (and its endpoints swap).
+                    if metadata.contract_type == "moneyline" and not metadata.extra.get("is_home"):
+                        prob_lower, prob_upper = 1.0 - prob_upper, 1.0 - prob_lower
                 except Exception:
                     logger.debug("Venn-ABERS interval failed", exc_info=True)
 
@@ -392,6 +485,20 @@ class NFLPredictionModel(PredictionModel):
             if math.isnan(p):
                 p = 0.5
             return max(0.01, min(0.99, p))
+
+        if contract_type == "moneyline":
+            # The CURRENT Kalshi NFL game ticker
+            # (``KXNFLGAME-{YY}{MON}{DD}{AWAY}{HOME}-{TEAM}``). This branch did
+            # not exist: every real game contract fell through to the terminal
+            # ``return 0.5`` below while ``confidence`` stayed 0.325, so the
+            # trained classifier's output was discarded and the book would have
+            # traded a fake-confident coin flip on every game of the season.
+            # ``domains/nhl/model.py`` has wired exactly this since v1, and the
+            # NFL parser has always emitted the ``is_home`` flag nothing read.
+            is_home = metadata.extra.get("is_home")
+            if is_home is None:
+                return 0.5  # unreachable via predict_full (guarded); defensive
+            return _clamp(home_win_prob if is_home else 1.0 - home_win_prob)
 
         if contract_type == "spread":
             line = metadata.extra.get("line")

@@ -148,6 +148,22 @@ STALE_OPEN_THRESHOLD_HOURS: dict[str, int] = {
     "weather": 48,  # daily/intraday settlement; 2d grace
     "crypto": 24 * 21,  # covers the ">7d" horizon bucket + a wide grace (21d)
     "economics": 24 * 60,  # monthly-ish FRED/Fed releases; 60d grace
+    # equities: a paper-decision SLATE row (execution/equities_slate_ledger.py)
+    # is open BY DESIGN for the whole production forward horizon, so the 30d
+    # default would age EVERY correct row and turn this surface red on correct
+    # behaviour. Derivation, not a guess:
+    #   90d  the production forward horizon — `festina backtest-ic
+    #        --horizon-days` defaults to 90 and `_persist_equities_series`
+    #        stamps that as the horizon_bucket;
+    #   + 5d `forward_returns.excess_forward_return` snaps T+H FORWARD by up to
+    #        `max_slippage_days=5` calendar days to land on a trading bar, so
+    #        95d is the earliest a correct row can settle at all;
+    #   +25d grace for the daily price ingest, the settler sweep's cadence and
+    #        a long holiday stretch. Same ABSOLUTE grace the NFL season-futures
+    #        class override allows on its 215d open-by-design window (240d).
+    # ⇒ 120d. Still a BOUND, not an exemption: a slate row open past 120d is a
+    # genuine settler drop and still pages.
+    "equities": 24 * 120,
 }
 
 # Per-(domain, contract-class) stale-open OVERRIDES. Some contract CLASSES are

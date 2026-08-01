@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from sibyl.domains.crypto.density_v18 import V18Density, density_source_for
 from sibyl.domains.crypto.event_ladder import band_probability_single
+from sibyl.learning.alpha_event_ledger import kalshi_fee_cents as _canonical_kalshi_fee_cents
 from sibyl.trading.crypto_rv_overlay.as_state import AsStateTracker, CooldownTracker
 from sibyl.trading.crypto_rv_overlay.fills import PendingFill
 from sibyl.trading.crypto_rv_overlay.open_leg_store import load_from, save_to
@@ -31,16 +32,22 @@ from sibyl.trading.crypto_rv_overlay.rules import (
 
 DensityVariant = Literal["v18", "lognormal"]
 
-_TAKER_FEE_RATE = 0.07  # KalshiCostModel.taker_rate convention (execution/trade_executor.py)
-
 
 def _kalshi_fee_cents(price_cents: int, n_contracts: int) -> int:
-    """Mirrors KalshiCostModel.fee_cents's formula (round once, then scale by
-    quantity) without importing execution.trade_executor to avoid coupling
-    this paper-only module to the live order-cost stack."""
-    p = price_cents / 100.0
-    per_contract = round(_TAKER_FEE_RATE * p * (1 - p) * 100)
-    return per_contract * n_contracts
+    """Kalshi's taker fee, ``ceil(0.07·C·P·(1−P))`` on the order aggregate.
+
+    Thin alias for :func:`sibyl.learning.alpha_event_ledger.kalshi_fee_cents` —
+    the single home for the formula. This module previously carried its own
+    ``round()``-per-contract copy (to avoid importing the live order-cost
+    stack), and that copy modelled a fee of EXACTLY ZERO for
+    ``price_cents <= 7`` or ``>= 93``: ``round(0.4557) == 0``. Rule 5's edge
+    threshold subtracts this fee, so a marginal cheap-tail bracket cleared the
+    gate on a fee the venue does charge — and the cheap tails are exactly where
+    ADR-027's satellite mandate points (there the fee is 10-20% of premium).
+    ``alpha_event_ledger`` imports no sibyl module at import time, so this
+    couples nothing.
+    """
+    return _canonical_kalshi_fee_cents(price_cents, n_contracts)
 
 
 @dataclass
@@ -212,6 +219,14 @@ def evaluate_bracket(
 
     entry_price_cents = ask_cents if side == "yes" else (100 - bid_cents)
     spread_cents = ask_cents - bid_cents
+    # Rule 5 works in CENTS PER CONTRACT (its 6c floor is a per-contract rent
+    # cushion) and the order quantity does not exist yet — Kelly sizes off the
+    # net edge computed below. So the fee is deliberately the ONE-contract
+    # ceiling, not the order aggregate. That is the conservative direction: a
+    # per-contract ceiling over-, never under-, counts vs ceiling the aggregate
+    # (100 contracts at 7c is 46c, not 100c), and an over-counted fee can only
+    # make the gate refuse a trade, never wave one through. The ACTUAL fee
+    # booked on a fill is the aggregate — see run_crypto_rv_soak.py's Phase A.
     est_fee = _kalshi_fee_cents(entry_price_cents, n_contracts=1)
     net_edge = net_edge_cents_after_fees(
         model_prob_cents, entry_price_cents=entry_price_cents, side=side, fee_cents=est_fee

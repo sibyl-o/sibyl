@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -822,6 +823,43 @@ def _nfl_metrics_from_report(report: Any) -> dict[str, float]:
     return winprob_metrics(report)
 
 
+# Below this many return observations, a Sharpe carries so little evidence that
+# NO deflation can certify it — the DSR's estimator variance is
+# ``(1 + SR²/2)/(n − 1)``, so n = 4 leaves 3 degrees of freedom. The gate still
+# runs (fail-closed is the right default), but the rejection is measurement
+# STARVATION, not a verdict on the model, and the log must say which.
+# 20 ≈ five years of quarterly rebalances — still thin, but the point where the
+# estimator's standard error stops dominating the statistic.
+_DSR_MIN_INFORMATIVE_OBSERVATIONS = 20
+
+
+def _warn_if_dsr_measurement_starved(
+    domain: str, *, n_observations: float, window_days: int
+) -> None:
+    """Log (loudly, once per gate run) when the DSR is being asked to certify
+    skill from too few observations to carry any.
+
+    Observe-only: never mutates metrics, never changes the decision. It exists
+    so an operator reading a ``REJECT (overfitting): DSR 0.19 < 0.5 (selection
+    bias)`` line is not misled — at n ≈ 4 the binding constraint is the sample,
+    not selection bias, and the repair is a longer window / higher-frequency
+    return series, NOT a looser threshold.
+    """
+    if n_observations >= _DSR_MIN_INFORMATIVE_OBSERVATIONS:
+        return
+    logger.warning(
+        "autopilot[%s]: DSR is MEASUREMENT-STARVED — n_observations=%.0f (< %d) from a "
+        "%d-day backtest window. A correct deflation on this few observations is still "
+        "not evidence: any REJECT here reflects the sample size, not selection bias, and "
+        "any PASS would reflect an accident. Widen backtest_window_days or score the "
+        "Sharpe on a higher-frequency return series before reading this gate as a verdict.",
+        domain,
+        n_observations,
+        _DSR_MIN_INFORMATIVE_OBSERVATIONS,
+        window_days,
+    )
+
+
 def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, Any]:
     """Run equities walk-forward backtest via EquityBacktester.
 
@@ -829,6 +867,13 @@ def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, An
     and the freeze step produce identical metrics. Window is today−N
     days → today, where N = backtest_window_days (defaults match the
     canary gate's BACKTEST_WINDOW_DAYS = 252).
+
+    ONE DELIBERATE DIVERGENCE from freeze_baseline (2026-08-01): ``sharpe``
+    here is PER-REBALANCE-PERIOD, because it is a DSR input and the DSR's
+    estimator variance is per-observation (see the units block below).
+    ``freeze_baseline`` writes the ANNUALIZED figure, which this function
+    also emits — under ``sharpe_annualized`` — so the two stay directly
+    comparable on that key.
     """
     from datetime import date
 
@@ -848,8 +893,37 @@ def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, An
     bt = EquityBacktester(config=config, model_dir=model_dir, use_value_scorer=True)
     result = bt.run(start=start.isoformat(), end=end.isoformat())
 
+    # ── DSR units (2026-08-01) ──────────────────────────────────────────
+    # ``EquityBacktester._compute_metrics`` returns an ANNUALIZED Sharpe
+    # (annualized excess return / annualized vol, where ``annualized_vol =
+    # period_vol * sqrt(365.25 / rebalance_frequency_days)``), but pairs it
+    # here with ``n_observations = result.n_periods`` — REBALANCE PERIODS.
+    # Bailey & López de Prado's DSR needs both in the SAME per-observation
+    # units: its estimator variance is
+    # ``(1 - skew*SR + (kurt-1)/4 * SR^2) / (n - 1)``, which is only the
+    # variance of a PER-OBSERVATION Sharpe (cf.
+    # ``research/strategy_tournament.per_period_sharpe``'s docstring, the
+    # repo's other DSR caller, which de-annualizes for exactly this reason).
+    # Feeding the annualized number inflated the Sharpe by
+    # ``sqrt(365.25/63) ~= 2.408`` at the quarterly cadence, which inflated
+    # the DSR — the LENIENT direction, partially cancelling the same day's
+    # ``_EQUITIES_DSR_N_TRIALS`` 1 -> 2 tightening.
+    #
+    # ``sharpe`` (the key the gate and the canary read) is therefore the
+    # per-period figure; ``sharpe_annualized`` preserves the operator-facing
+    # number and ``sharpe_annualization_factor`` records the exact divisor so
+    # the conversion is auditable and reversible from the artifact alone.
+    # The canary comparison is UNAFFECTED: it scores relative deltas
+    # ``(cand - prod)/|prod|``, production and candidate both run through this
+    # same function, and a common positive rescale cancels.
+    _periods_per_year = 365.25 / float(config.rebalance_frequency_days)
+    _annualization = math.sqrt(_periods_per_year)
+    _sharpe_annualized = float(result.sharpe_ratio)
+
     metrics: dict[str, Any] = {
-        "sharpe": float(result.sharpe_ratio),
+        "sharpe": _sharpe_annualized / _annualization,
+        "sharpe_annualized": _sharpe_annualized,
+        "sharpe_annualization_factor": _annualization,
         "hit_rate": float(result.hit_rate),
         "information_ratio": float(result.information_ratio),
         "annualized_return": float(result.annualized_return),
@@ -867,9 +941,19 @@ def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, An
         # NOT running a sweep at gate time — an honest scalar, not a
         # guess). Emitting these lets the gate FAIL CLOSED on a Sharpe it
         # cannot deflate instead of auto-passing every candidate.
+        #
+        # KNOWN STARVATION, stated rather than papered over: at the
+        # autopilot's own defaults (``backtest_window_days=252``,
+        # ``rebalance_frequency_days=63``) this is ~4. Four quarterly returns
+        # cannot certify skill under ANY deflation — a correct gate on 4
+        # observations is still not evidence. See
+        # ``_warn_if_dsr_measurement_starved``.
         "n_observations": float(result.n_periods),
         "n_trials": float(_EQUITIES_DSR_N_TRIALS),
     }
+    _warn_if_dsr_measurement_starved(
+        "equities", n_observations=float(result.n_periods), window_days=window_days
+    )
     # Thread the trainer's own overfitting evidence onto the gate's inputs:
     # the real CPCV `pbo`, its `pbo_n_splits` WITNESS (what lets the gate tell
     # a measured PBO from a vacuous one — a run whose folds were all emptied

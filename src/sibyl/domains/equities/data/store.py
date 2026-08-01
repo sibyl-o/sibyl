@@ -20,7 +20,7 @@ import os
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -316,6 +316,22 @@ _SEC_13D_COLS = [
     "accession_number",
     "form_type",
     "is_amendment",
+]
+# FMP ``/stable/delisted-companies`` payload shape (verified entitled on the
+# production key 2026-08-01). This is the AFFIRMATIVE half of the dead-vs-stale
+# discrimination: a frozen price file says only "no new bars", which a fetch
+# outage produces just as readily as a delisting. A row here is the vendor
+# stating the symbol stopped trading.
+#
+# NOT purchasable on this plan: ``/stable/historical-sp500-constituent`` returns
+# 402, so a point-in-time constituent history cannot be built. Do not try — a
+# half-built one is worse than none.
+_DELISTING_COLS = [
+    "symbol",
+    "companyName",
+    "exchange",
+    "ipoDate",
+    "delistedDate",
 ]
 _FINNHUB_EARNINGS_COLS = [
     "date",
@@ -1208,6 +1224,98 @@ class EquityDataStore:
         return self._load_df(
             self._finnhub_earnings_calendar_path(), _FINNHUB_EARNINGS_COLS, start, end
         )
+
+    # ── Delistings (cross-ticker corporate-action feed) ────
+
+    def _delistings_path(self) -> Path:
+        return self._dir / "delistings" / "delisted_companies.parquet"
+
+    def save_delistings(self, df: pd.DataFrame) -> int:
+        """Merge-save the FMP delisted-companies feed, deduped by ``symbol``.
+
+        Later rows win, so a re-fetch that corrects a ``delistedDate`` replaces
+        the earlier value instead of accumulating duplicates.
+        """
+        return self._save_df(self._delistings_path(), df, dedup_col="symbol")
+
+    def load_delistings(self) -> pd.DataFrame:
+        """The raw delisting feed; empty frame when it has never been fetched."""
+        return self._load_df(
+            self._delistings_path(), _DELISTING_COLS, convert_date=False
+        )
+
+    def delisted_map(self, as_of: date | None = None) -> dict[str, date | None]:
+        """``{symbol: delisted_date}`` for symbols the vendor says stopped trading.
+
+        ``as_of`` makes the answer POINT-IN-TIME: only delistings dated on or
+        before it are returned, so a backtest never drops a name that was still
+        trading on its reference date.
+
+        Rows whose ``delistedDate`` doesn't parse map to ``None`` and appear ONLY
+        in the live view (``as_of=None``). They are a real vendor statement, so
+        the live cross-section should honour them, but they cannot be placed on a
+        timeline — including them in a dated query would backdate a delisting of
+        unknown vintage across the whole history.
+
+        Fail-soft: an unreadable feed yields ``{}`` (the gate then falls back to
+        staleness + the curated bootstrap, and never invents a delisting).
+        """
+        try:
+            df = self.load_delistings()
+        except Exception:
+            logger.warning("delisted_map: feed unreadable at %s", self._delistings_path())
+            return {}
+        if df.empty or "symbol" not in df.columns:
+            return {}
+
+        out: dict[str, date | None] = {}
+        raw_dates = (
+            pd.to_datetime(df["delistedDate"], errors="coerce", utc=True)
+            if "delistedDate" in df.columns
+            else pd.Series([pd.NaT] * len(df))
+        )
+        for symbol, ts in zip(df["symbol"], raw_dates, strict=False):
+            key = str(symbol).strip().upper()
+            if not key:
+                continue
+            if pd.isna(ts):
+                if as_of is None:
+                    out[key] = None
+                continue
+            d = ts.date()
+            if as_of is not None and d > as_of:
+                continue
+            out[key] = d
+        return out
+
+    def price_freshness(self, tickers: list[str]) -> dict[str, date | None]:
+        """``{ticker: newest bar date}``; ``None`` when there is no usable file.
+
+        Reads only the ``date`` column, and takes the MAX rather than the last
+        row, so an unsorted or appended-out-of-order parquet still reports the
+        true newest bar. ``None`` means "no price data at all" — deliberately
+        distinct from "old price data", because the two have different causes
+        (never fetched vs stopped updating) and only the second is evidence of
+        anything.
+        """
+        out: dict[str, date | None] = {}
+        for ticker in tickers:
+            path = self._price_path(ticker)
+            if not path.exists():
+                out[ticker] = None
+                continue
+            try:
+                df = pd.read_parquet(path, columns=["date"])
+            except Exception:
+                logger.warning("price_freshness: unreadable price file %s", path)
+                out[ticker] = None
+                continue
+            if df.empty:
+                out[ticker] = None
+                continue
+            ts = pd.to_datetime(df["date"], errors="coerce", utc=True).max()
+            out[ticker] = None if pd.isna(ts) else ts.date()
+        return out
 
     # ── Utility ────────────────────────────────────────────
 

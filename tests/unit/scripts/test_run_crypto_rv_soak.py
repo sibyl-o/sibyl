@@ -536,6 +536,78 @@ class TestCrossCyclePickoffGuard:
         assert items[(event_ticker, "lognormal")].contract_id == "KXBTC-260722-B64000"
 
 
+class TestOpenLegFeeAccrual:
+    """The fee booked onto an OpenLeg at fill time. ADR-027: Kalshi's taker fee
+    is ``ceil(0.07·C·P·(1−P))`` on the ORDER aggregate. ``round()`` per contract
+    booked EXACTLY 0c across the cheap-tail band, so a soak leg opened at 5c
+    settled as if the venue had charged nothing.
+    """
+
+    _common_kwargs = TestCrossCyclePickoffGuard._common_kwargs
+
+    @pytest.mark.asyncio
+    async def test_cheap_tail_leg_is_charged_a_real_fee(self, tmp_path, monkeypatch):
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _always_trade_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        # 5c ask -> 450c stake // 5 = 90 contracts (inside the 500 depth).
+        markets = {"KXBTC-260722EVT": [_between_market(bid=3, ask=5)]}
+        kwargs = self._common_kwargs(state, ledger_path)
+
+        await evaluate_and_open_positions(
+            markets_by_event=markets,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+            **kwargs,
+        )
+        n_opened, _ = await evaluate_and_open_positions(
+            markets_by_event=markets,
+            now=datetime(2026, 7, 22, 0, 15, tzinfo=UTC),
+            now_monotonic=900.0,
+            **kwargs,
+        )
+        assert n_opened == 2
+        leg = state.open_leg("KXBTC-260722EVT", "v18")
+        assert leg is not None
+        assert leg.entry_price_cents == 5
+        assert leg.n_contracts == 90
+        # ceil(7 * 90 * 5 * 95 / 10_000) = ceil(29.925) = 30c.
+        # round(0.3325) * 90 booked 0c — a 90-contract order for free.
+        assert leg.fee_cents == 30
+
+    @pytest.mark.asyncio
+    async def test_fee_uses_the_canonical_aggregate_ceiling(self, tmp_path, monkeypatch):
+        """Not a per-contract ceiling either: 45c × 10 is 22c, not 10c × 10."""
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+        from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _always_trade_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        markets = {"KXBTC-260722EVT": [_between_market(bid=40, ask=45)]}
+        kwargs = self._common_kwargs(state, ledger_path)
+
+        await evaluate_and_open_positions(
+            markets_by_event=markets,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+            **kwargs,
+        )
+        await evaluate_and_open_positions(
+            markets_by_event=markets,
+            now=datetime(2026, 7, 22, 0, 15, tzinfo=UTC),
+            now_monotonic=900.0,
+            **kwargs,
+        )
+        leg = state.open_leg("KXBTC-260722EVT", "v18")
+        assert leg is not None
+        assert leg.fee_cents == kalshi_fee_cents(leg.entry_price_cents, leg.n_contracts) == 18
+
+
 class TestScoreMode:
     def test_print_verdict_reports_continue_on_empty_ledger(self, tmp_path, capsys):
         path = tmp_path / "empty.jsonl"

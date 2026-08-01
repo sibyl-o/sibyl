@@ -350,3 +350,65 @@ class TestSamplerStatePendingFills:
         rehydrated = SamplerState(bankroll_cents=10_000, open_legs_path=path)
         rehydrated.rehydrate()
         assert rehydrated.has_pending_fill("KXBTC-1EVT", "v18") is False
+
+
+class TestSamplerKalshiFee:
+    """The Rule-5 edge gate's fee input. ADR-027 states Kalshi's taker fee is
+    ``0.07·P·(1−P)`` **rounded UP**; ``round()`` models EXACTLY 0¢ across the
+    cheap-tail band (``price <= 7`` or ``>= 93``) — the band the satellite
+    mandate is pointed at, and where the fee is 10-20% of premium. A zero there
+    lets a marginal cheap-tail trade clear the gate the venue's own fee kills.
+    """
+
+    def test_cheap_tail_fee_is_never_zero(self):
+        from sibyl.trading.crypto_rv_overlay.sampler import _kalshi_fee_cents
+
+        for price in (1, 3, 5, 7, 93, 95, 97, 99):
+            assert _kalshi_fee_cents(price, 1) >= 1, f"{price}c modelled as a free trade"
+
+    def test_ceils_once_on_the_order_aggregate(self):
+        from sibyl.trading.crypto_rv_overlay.sampler import _kalshi_fee_cents
+
+        # 7c x 100: 7*100*7*93/10_000 = 45.57 -> 46c, not 1c x 100 = 100c.
+        assert _kalshi_fee_cents(7, 100) == 46
+        assert _kalshi_fee_cents(50, 10) == 18
+
+    def test_matches_the_canonical_ledger_helper(self):
+        from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+        from sibyl.trading.crypto_rv_overlay.sampler import _kalshi_fee_cents
+
+        for price in range(0, 101):
+            for qty in (0, 1, 3, 10, 100):
+                assert _kalshi_fee_cents(price, qty) == kalshi_fee_cents(price, qty), (
+                    f"drift at price={price}, qty={qty}"
+                )
+
+    def test_rule5_gate_charges_the_cheap_tail_fee(self, monkeypatch):
+        """The behavioural consequence: a bracket whose gross edge sits EXACTLY
+        on Rule 5's 6c floor at a 93c entry must now be REJECTED — the 1c fee
+        the venue charges takes it to 5c. Under ``round()`` the fee was 0c and
+        this same bracket traded.
+        """
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        # Force the model's bracket probability to 99c so the gross edge at a
+        # 93c ask is exactly 6c (= max(6, round(1.5 * 2c spread))).
+        monkeypatch.setattr(sampler_mod, "band_probability_single", lambda **kw: 0.99)
+
+        state = SamplerState(bankroll_cents=10_000)
+        market = _between_market(bid=91, ask=93)
+        decision = sampler_mod.evaluate_bracket(
+            market,
+            spot=64_500.0,
+            vol=0.60,
+            tte=1.0 / 365,
+            v18=None,
+            density_variant="lognormal",
+            state=state,
+            now=_NOW,
+            now_monotonic=0.0,
+        )
+        assert decision.side == "yes"
+        assert decision.net_edge_cents == 5  # 99 - 93 - 1c fee
+        assert decision.should_trade is False
+        assert decision.reason == "edge_below_threshold"

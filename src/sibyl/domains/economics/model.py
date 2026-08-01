@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.domains.economics.bayesian_expert import ImplausibleForecastError
 from sibyl.domains.economics.features import EconomicsFeatureExtractor
 from sibyl.learning.calibration import BayesianCalibrationTracker
 
@@ -363,6 +364,21 @@ class EconomicsPredictionModel(PredictionModel):
                     ),
                 }
                 return result
+            except ImplausibleForecastError as exc:
+                # NOT a generic failure: the expert produced a NUMBER, and the
+                # number was outside what that indicator can plausibly print
+                # (the un-standardized-coefficient conditioning failure
+                # documented on INDICATOR_MU_PLAUSIBLE_RANGE). Caught ahead of
+                # the generic handler and logged with the reason, because a
+                # silent abstention is indistinguishable from an expert that was
+                # never loaded — and this one is a signal that the artifact
+                # needs a retrain, not that the model_dir is misconfigured.
+                logger.warning(
+                    "Per-indicator %s expert ABSTAINED — implausible forecast (%s); "
+                    "pricing falls back to the rule-based estimator",
+                    indicator,
+                    exc,
+                )
             except Exception:
                 logger.warning(
                     "Per-indicator expert failed for %s, falling back",

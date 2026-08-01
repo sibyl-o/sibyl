@@ -174,6 +174,7 @@ async def evaluate_and_open_positions(
     Feeds each asset's AS-state tracker with the cycle's log_return BEFORE
     evaluating brackets, so a fresh jump halts the symbol for THIS cycle too.
     """
+    from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
     from sibyl.trading.crypto_rv_overlay.fills import confirm_fill, propose_fill
     from sibyl.trading.crypto_rv_overlay.ledger import SoakEvent, append_soak_event
     from sibyl.trading.crypto_rv_overlay.sampler import evaluate_bracket
@@ -250,16 +251,16 @@ async def evaluate_and_open_positions(
                 # implicit coupling. Fees are computed off the ACTUAL fill
                 # price (which may be the moved, picked-off price), not the
                 # original quote price.
+                # Kalshi's taker fee is ceil(0.07*C*P*(1-P)) on the ORDER
+                # aggregate (ADR-027 states the rounding-up twice). The
+                # inlined round()-per-contract copy that used to live here
+                # booked EXACTLY 0c for a fill at <= 7c or >= 93c -- a
+                # 90-contract cheap-tail leg opened for free -- and, had it
+                # merely been switched to a per-contract ceil, would have
+                # over-charged by up to ~2.2x in the same band. Pass the ORDER
+                # quantity so the ceiling lands once, on the aggregate.
                 n_contracts = pending.requested_contracts
-                fee_cents = (
-                    round(
-                        0.07
-                        * (fill.fill_price_cents / 100)
-                        * (1 - fill.fill_price_cents / 100)
-                        * 100
-                    )
-                    * n_contracts
-                )
+                fee_cents = kalshi_fee_cents(fill.fill_price_cents, n_contracts)
                 expiry_raw = market.get("expiry")
                 expiry = (
                     datetime.fromisoformat(str(expiry_raw).replace("Z", "+00:00"))

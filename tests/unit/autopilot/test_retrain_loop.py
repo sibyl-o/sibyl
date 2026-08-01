@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -302,8 +304,127 @@ def test_equities_walk_forward_emits_dsr_inputs(
     # Per-gate FLOOR raised 1 -> 2 (2026-08-01): run_once is itself a max-of-2
     # selection, and n_trials > 1 is what ARMS the PBO branch of the gate.
     assert metrics["n_trials"] == 2.0
-    assert metrics["sharpe"] == 1.3
+    # The Sharpe reaching the gate is PER-REBALANCE-PERIOD, matching
+    # n_observations' units; the backtester's ANNUALIZED number is preserved
+    # separately for the operator. See the units test below.
+    assert metrics["sharpe"] == pytest.approx(1.3 / math.sqrt(365.25 / 63))
+    assert metrics["sharpe_annualized"] == 1.3
     assert metrics["pbo"] == 0.31
+
+
+def _fake_equities_backtester(monkeypatch: pytest.MonkeyPatch, sharpe_ratio: float, n_periods: int):
+    """Patch EquityBacktester with a stub returning a fixed annualized Sharpe."""
+
+    class _FakeResult:
+        pass
+
+    result = _FakeResult()
+    result.sharpe_ratio = sharpe_ratio
+    result.hit_rate = 0.58
+    result.information_ratio = 0.9
+    result.annualized_return = 0.12
+    result.annualized_vol = 0.1
+    result.max_drawdown = 0.08
+    result.excess_return = 0.05
+    result.tracking_error = 0.04
+    result.n_periods = n_periods
+
+    class _FakeBacktester:
+        def __init__(self, *a, **k) -> None:  # noqa: ANN002, ANN003
+            pass
+
+        def run(self, *, start: str, end: str):  # noqa: ARG002, ANN201
+            return result
+
+    import sibyl.domains.equities.backtest as bt_mod
+
+    monkeypatch.setattr(bt_mod, "EquityBacktester", _FakeBacktester)
+
+
+def test_equities_dsr_sharpe_and_n_observations_share_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bailey-LdP's DSR needs the Sharpe and the observation count in the SAME
+    per-observation units. ``EquityBacktester._compute_metrics`` returns an
+    ANNUALIZED Sharpe (excess annual return / annual vol, with
+    ``periods_per_year = 365.25 / rebalance_frequency_days``) while
+    ``n_observations`` counts REBALANCE PERIODS — a ~2.4x inflation at the
+    quarterly (63d) cadence the autopilot runs. Round-trip the exact inverse.
+    """
+    model_dir = tmp_path / "equities_v9"
+    model_dir.mkdir()
+
+    # A per-period Sharpe of exactly 1.0, annualized by the backtester's own
+    # convention, must come back out of the emitter as exactly 1.0.
+    periods_per_year = 365.25 / 63  # BacktestConfig(rebalance_frequency_days=63)
+    per_period = 1.0
+    _fake_equities_backtester(
+        monkeypatch, sharpe_ratio=per_period * math.sqrt(periods_per_year), n_periods=4
+    )
+
+    metrics = _run_equities_walk_forward(str(model_dir), 252)
+    assert metrics["sharpe"] == pytest.approx(per_period)
+    # And the annualized figure is not lost — it stays for the operator.
+    assert metrics["sharpe_annualized"] == pytest.approx(per_period * math.sqrt(periods_per_year))
+    assert metrics["sharpe_annualization_factor"] == pytest.approx(math.sqrt(periods_per_year))
+    # n_observations is in the same (per-rebalance-period) units as the Sharpe.
+    assert metrics["n_observations"] == 4.0
+
+
+def test_equities_dsr_sharpe_deflation_is_not_rubber_stamped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Net effect of the units fix, measured through the real gate.
+
+    A 1.3 ANNUALIZED Sharpe over 4 quarterly rebalances used to be certified
+    (DSR 0.951 pre-2026-08-01 with n_trials=1; 0.607 with the n_trials=2 floor
+    alone). In honest per-period units it is 0.54, and the DSR collapses below
+    the 0.5 threshold — the two corrections push in OPPOSITE directions and the
+    units one dominates.
+    """
+    from sibyl.autopilot.overfitting_gate import check_overfitting
+
+    model_dir = tmp_path / "equities_v9b"
+    model_dir.mkdir()
+    _fake_equities_backtester(monkeypatch, sharpe_ratio=1.3, n_periods=4)
+
+    metrics = _run_equities_walk_forward(str(model_dir), 252)
+    decision = check_overfitting(cand_metrics=metrics, require_dsr_inputs=True)
+    assert decision.dsr is not None
+    assert decision.dsr < 0.5, f"annualized-Sharpe leniency survives (DSR={decision.dsr})"
+    # Pin the arithmetic so a future change to either half is visible in the diff.
+    assert decision.dsr == pytest.approx(0.1876, abs=1e-3)
+
+
+def test_equities_dsr_names_measurement_starvation_out_loud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """At the autopilot's own defaults n_observations is ~4 (252d window / 63d
+    rebalance). No deflation can certify skill from 4 returns, so the REJECT an
+    operator sees is about the SAMPLE, not selection bias. The run must say so
+    rather than letting the gate's "selection bias" wording stand alone.
+    """
+    model_dir = tmp_path / "equities_starved"
+    model_dir.mkdir()
+    _fake_equities_backtester(monkeypatch, sharpe_ratio=1.3, n_periods=4)
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.autopilot.retrain_loop"):
+        _run_equities_walk_forward(str(model_dir), 252)
+    assert "MEASUREMENT-STARVED" in caplog.text
+    assert "n_observations=4" in caplog.text
+
+
+def test_equities_dsr_starvation_warning_is_silent_when_observations_suffice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The tripwire must not cry wolf — a well-observed backtest logs nothing."""
+    model_dir = tmp_path / "equities_observed"
+    model_dir.mkdir()
+    _fake_equities_backtester(monkeypatch, sharpe_ratio=1.3, n_periods=40)
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.autopilot.retrain_loop"):
+        _run_equities_walk_forward(str(model_dir), 2520)
+    assert "MEASUREMENT-STARVED" not in caplog.text
 
 
 def test_run_once_equities_fails_closed_without_dsr_inputs(

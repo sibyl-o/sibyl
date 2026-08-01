@@ -1199,3 +1199,67 @@ class TestStaleOpenClassOverrides:
         report2 = measurement_health(FakeDb(series_rows=series, ledger_rows=with_game_row))
         s2 = report2.series[0]
         assert next(c for c in s2.checks if c.name == "stale_open").status == "warn"
+
+
+# ── equities stale-open window (ADR-027 slate ledger) ────────────────────────
+
+
+class TestEquitiesStaleOpenWindow:
+    """``STALE_OPEN_THRESHOLD_HOURS['equities']`` — the prerequisite that kept
+    ``execution/equities_slate_ledger.py`` dark.
+
+    An equities slate row is open BY DESIGN for the whole production forward
+    horizon: ``festina backtest-ic --horizon-days`` defaults to 90 calendar
+    days and ``forward_returns.excess_forward_return`` snaps ``T+H`` forward by
+    up to ``max_slippage_days=5`` more calendar days to land on a trading bar.
+    On the 30-day DEFAULT window every correctly-open row is "aged", so the
+    domain WARNs immediately and FAILs past ``STALE_OPEN_FAIL_COUNT`` — the
+    measurement surface would go red on correct behaviour.
+    """
+
+    # The last instant a correctly-behaving slate row can still be open:
+    # 90d production horizon + 5d of trading-bar snap-forward.
+    _MAX_CORRECT_OPEN_DAYS = 95
+
+    def test_a_correctly_open_95d_slate_row_is_not_aged(self) -> None:
+        from sibyl.monitoring import measurement_health as mh
+
+        now = datetime(2026, 8, 1, tzinfo=UTC)
+        sql, params = mh._stale_open_query("equities", now)
+        assert sql == mh._STALE_OPEN_SELECT  # no class overrides for equities
+        cutoff, domain = params
+        assert domain == "equities"
+        predicted_at = now - timedelta(days=self._MAX_CORRECT_OPEN_DAYS)
+        assert predicted_at >= cutoff, (
+            "a 95d-old equities slate row is open BY DESIGN (90d horizon + 5d "
+            "trading-bar snap) — flagging it makes the health surface red on "
+            "correct behaviour"
+        )
+
+    def test_the_30d_default_would_have_flagged_it(self) -> None:
+        """Falsifies the fix: without an explicit entry equities takes the
+        default, and the default cannot hold a 95d-horizon row."""
+        from sibyl.monitoring import measurement_health as mh
+
+        assert mh.DEFAULT_STALE_OPEN_THRESHOLD_HOURS < 24 * self._MAX_CORRECT_OPEN_DAYS
+        assert "equities" in mh.STALE_OPEN_THRESHOLD_HOURS
+        assert mh.STALE_OPEN_THRESHOLD_HOURS["equities"] >= 24 * self._MAX_CORRECT_OPEN_DAYS
+
+    def test_a_genuinely_dropped_settlement_still_ages(self) -> None:
+        """The window must stay a BOUND, not an exemption: a slate row still
+        open six months after its decision is a real settler drop and must
+        still page."""
+        from sibyl.monitoring import measurement_health as mh
+
+        now = datetime(2026, 8, 1, tzinfo=UTC)
+        _sql, (cutoff, _domain) = mh._stale_open_query("equities", now)
+        assert now - timedelta(days=180) < cutoff
+
+    def test_freshness_and_stale_open_windows_stay_consistent(self) -> None:
+        """A domain whose rows are open for 95d cannot have a stale-open window
+        SHORTER than the cadence at which its series is expected to refresh."""
+        from sibyl.monitoring import measurement_health as mh
+
+        assert (
+            mh.STALE_OPEN_THRESHOLD_HOURS["equities"] >= mh.DOMAIN_STALENESS_WARN_HOURS["equities"]
+        )

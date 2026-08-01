@@ -131,12 +131,19 @@ class TestModelWithMocks:
         assert result["probability"] == 0.5
         assert result["confidence"] == 0.0
 
-    def test_missing_away_team_win_proceeds(self, model_with_mocks):
-        """WIN contracts without away_team should still attempt prediction."""
+    def test_missing_away_team_win_refuses(self, model_with_mocks):
+        """A WIN ticker with no opponent is unscoreable — refuse, don't fabricate.
+
+        Was ``test_missing_away_team_win_proceeds``, which asserted the exact
+        behaviour that minted the 6,265-row alpha-ledger contamination: the
+        opponent-less legacy ``KXNFL-{YY}-WIN-{TEAM}`` shape was exempted from
+        the away-team guard, so a MATCHUP model scored a one-sided feature
+        vector and returned a real-looking probability at confidence 0.325.
+        """
         meta = _make_metadata("win", home_team="KC")
         result = model_with_mocks.predict_full("KXNFL-26-WIN-KC", meta, week=5)
-        # WIN contracts proceed even without away_team; XGBoost handles NaN
-        assert result["probability"] != 0.5 or result["confidence"] > 0.0
+        assert result["probability"] == 0.5
+        assert result["confidence"] == 0.0
 
     def test_feature_vector_ordering(self, model_with_mocks):
         """Features must be passed in training order."""
@@ -244,3 +251,182 @@ class TestV5CalibrationPath:
     def test_model_has_no_bayesian_expert_field(self):
         # The blend path is removed structurally, not just disabled.
         assert not hasattr(NFLPredictionModel(), "_bayesian_expert")
+
+
+# --- Canonical Kalshi game ticker (KXNFLGAME-* → contract_type "moneyline") ---
+
+
+@pytest.fixture
+def scoring_model():
+    """A loaded model whose classifier says P(home wins) = 0.65."""
+    model = NFLPredictionModel()
+    model._spread_model = MagicMock()
+    model._total_model = MagicMock()
+    model._win_prob_model = MagicMock()
+    model._feature_names = [f"feat_{i}" for i in range(382)]
+    model._spread_std = 13.5
+    model._total_std = 13.1
+    model._loaded = True
+    model._spread_model.predict.return_value = np.array([3.5])
+    model._total_model.predict.return_value = np.array([45.0])
+    model._win_prob_model.predict_proba.return_value = np.array([[0.35, 0.65]])
+    model._feature_extractor = MagicMock()
+    model._feature_extractor.extract.return_value = {f"feat_{i}": 0.0 for i in range(382)}
+    return model
+
+
+class TestMoneylineContractType:
+    """``KXNFLGAME-{YY}{MON}{DD}{AWAY}{HOME}-{TEAM}`` — the CURRENT Kalshi NFL
+    game ticker — parses to ``contract_type="moneyline"``.
+
+    Before this class existed, ``_contract_probability`` had no ``moneyline``
+    branch at all: every real NFL game contract fell through to the terminal
+    ``return 0.5`` while ``confidence`` stayed at 0.325, so the trained
+    classifier's output was silently discarded and the book would have traded a
+    fabricated coin-flip on every game of the season. NHL already wires exactly
+    this branch (``domains/nhl/model.py::_contract_probability``), and the NFL
+    parser has always emitted the ``is_home`` flag nothing read.
+    """
+
+    def test_home_side_uses_home_win_probability(self, scoring_model):
+        meta = _make_metadata("moneyline", home_team="BAL", away_team="KC", is_home=True)
+        result = scoring_model.predict_full("KXNFLGAME-26SEP08KCBAL-BAL", meta, week=1)
+        assert result["probability"] == pytest.approx(0.65, abs=1e-9)
+
+    def test_away_side_is_the_complement(self, scoring_model):
+        """Kalshi lists BOTH teams as separate YES contracts; the away-team
+        contract's YES probability is 1 - P(home wins)."""
+        meta = _make_metadata("moneyline", home_team="BAL", away_team="KC", is_home=False)
+        result = scoring_model.predict_full("KXNFLGAME-26SEP08KCBAL-KC", meta, week=1)
+        assert result["probability"] == pytest.approx(0.35, abs=1e-9)
+
+    def test_home_and_away_sides_sum_to_one(self, scoring_model):
+        home = scoring_model.predict_full(
+            "KXNFLGAME-26SEP08KCBAL-BAL",
+            _make_metadata("moneyline", home_team="BAL", away_team="KC", is_home=True),
+            week=1,
+        )["probability"]
+        away = scoring_model.predict_full(
+            "KXNFLGAME-26SEP08KCBAL-KC",
+            _make_metadata("moneyline", home_team="BAL", away_team="KC", is_home=False),
+            week=1,
+        )["probability"]
+        # Guard against the vacuous 0.5 + 0.5 pass the missing branch produced.
+        assert home != pytest.approx(0.5, abs=1e-6)
+        assert home + away == pytest.approx(1.0, abs=1e-9)
+
+    def test_unknown_side_refuses_rather_than_guessing(self, scoring_model):
+        """No ``is_home`` ⇒ we do not know which side YES pays. Fail closed —
+        defaulting to the home side would silently invert half the book."""
+        meta = _make_metadata("moneyline", home_team="BAL", away_team="KC")
+        result = scoring_model.predict_full("KXNFLGAME-26SEP08KCBAL-BAL", meta, week=1)
+        assert result["probability"] == 0.5
+        assert result["confidence"] == 0.0
+
+    def test_venn_abers_interval_flips_for_the_away_side(self, scoring_model):
+        va = MagicMock()
+        va.predict_interval.return_value = (0.60, 0.72)
+        scoring_model._venn_abers = va
+        meta = _make_metadata("moneyline", home_team="BAL", away_team="KC", is_home=False)
+        result = scoring_model.predict_full("KXNFLGAME-26SEP08KCBAL-KC", meta, week=1)
+        # VA is fit on raw P(home wins); the away contract's interval is the
+        # reflected one, and must bracket the reported 0.35.
+        assert result["prob_lower"] == pytest.approx(0.28, abs=1e-9)
+        assert result["prob_upper"] == pytest.approx(0.40, abs=1e-9)
+
+
+class TestFuturesContractsRefuse:
+    """NFL season futures have no trained model — the game classifier's
+    P(home wins) is not P(team wins the Super Bowl).
+
+    MLB already short-circuits its futures types to an honest zero-confidence
+    stub (``domains/mlb/model.py``); NFL did not, so every futures ticker got
+    ``confidence = max(0.1, 1 - 13.5/20) = 0.325`` on a hardcoded 0.5 — a
+    fake-confident coin flip that the risk ladder happily sized.
+    """
+
+    @pytest.mark.parametrize(
+        "contract_type",
+        ["super_bowl", "afc_championship", "nfc_championship", "division", "mvp", "win_total"],
+    )
+    def test_futures_return_zero_confidence(self, scoring_model, contract_type):
+        # A full matchup in ``extra`` deliberately DEFEATS the incidental
+        # missing-away_team guard, so this asserts a real futures short-circuit
+        # rather than passing for an unrelated reason.
+        meta = _make_metadata(
+            contract_type, team="KC", home_team="KC", away_team="BAL", season=2026, line=11.5
+        )
+        result = scoring_model.predict_full(f"KX-{contract_type}-KC", meta, week=1)
+        assert result["probability"] == 0.5
+        assert result["confidence"] == 0.0
+
+    def test_futures_never_reach_the_feature_extractor(self, scoring_model):
+        meta = _make_metadata("super_bowl", team="KC", home_team="KC", away_team="BAL", season=2026)
+        scoring_model.predict_full("KXSB-26-KC", meta, week=1)
+        scoring_model._feature_extractor.extract.assert_not_called()
+
+
+class TestOpponentFromContext:
+    """A caller that knows the matchup out-of-band (the legacy per-game
+    ``KXNFL-{YY}-WIN-{TEAM}`` shape carries the opponent in its EVENT ticker,
+    not its contract id) can supply it via ``**context`` — the same seam
+    ``domains/mlb/model.py`` already offers. Without it the model refuses."""
+
+    def test_context_away_team_is_used_for_feature_extraction(self, scoring_model):
+        meta = _make_metadata("win", home_team="KC")
+        result = scoring_model.predict_full(
+            "KXNFL-26-WIN-KC", meta, week=5, away_team="BAL"
+        )
+        assert result["confidence"] > 0.0
+        scoring_model._feature_extractor.extract.assert_called_once_with("KC", "BAL", 2026, 5)
+
+
+class TestLoadFailsLoudOnExplicitModelDir:
+    """A configured ``model_dir`` that cannot be loaded must RAISE.
+
+    ``configs/paper_nfl.toml`` sets ``model_dir = "@production"``, so the
+    artifact path is registry-controlled and changes the moment a promotion
+    lands. ``load()`` used to treat a missing/unloadable artifact as a no-op
+    (one INFO line, ``_loaded`` stays False), and ``predict_full`` then returned
+    ``{"probability": 0.5, "confidence": 0.0}`` for every contract forever —
+    the domain silently became a no-op and the alpha ledger stopped recording
+    with no error anywhere. ``DomainRegistry.get_model`` already wraps
+    ``load()`` in try/except and caches ``None``, so raising is loud AND safe.
+    """
+
+    def test_missing_explicit_model_dir_raises(self, tmp_path):
+        from sibyl.domains.nfl.model import NFLModelLoadError
+
+        model = NFLPredictionModel(model_dir=str(tmp_path / "nfl_lf4_20260711"))
+        with pytest.raises(NFLModelLoadError, match="does not exist"):
+            model.load()
+
+    def test_unloadable_artifacts_raise(self, tmp_path):
+        from sibyl.domains.nfl.model import NFLModelLoadError
+
+        model_dir = tmp_path / "half_a_model"
+        model_dir.mkdir()
+        (model_dir / "spread_model.json").write_text("{}")  # dir exists, artifacts broken
+        model = NFLPredictionModel(model_dir=str(model_dir))
+        with pytest.raises(NFLModelLoadError):
+            model.load()
+
+    def test_no_model_dir_stays_fail_soft(self, monkeypatch, tmp_path):
+        """The bundled-default path (dev/test, no config) keeps its fail-soft
+        contract — only an EXPLICITLY configured dir is a misconfiguration."""
+        import sibyl.domains.nfl.model as nfl_model
+
+        monkeypatch.setattr(nfl_model, "_default_model_dir", lambda: tmp_path / "absent")
+        model = NFLPredictionModel()
+        model.load()  # must not raise
+        assert model._loaded is False
+
+    def test_domain_registry_absorbs_the_raise(self, tmp_path):
+        """The raise must surface as a loud registry failure, never as a crash
+        on the trade path."""
+        from sibyl.domains.nfl.plugin import NFLDomainPlugin
+        from sibyl.domains.registry import DomainRegistry
+
+        registry = DomainRegistry()
+        registry.register(NFLDomainPlugin(model_dir=str(tmp_path / "gone")))
+        assert registry.get_model("nfl") is None

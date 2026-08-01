@@ -44,6 +44,122 @@ logger = logging.getLogger(__name__)
 _N_REGIMES = 2
 
 
+class ImplausibleForecastError(ValueError):
+    """The emitted location (``mu``) fell outside its indicator's plausible range.
+
+    Subclasses ``ValueError`` so the established caller idiom
+    (``except ValueError`` / ``except Exception`` → fall back to the rule-based
+    estimator) keeps working unchanged, exactly like
+    :class:`~sibyl.learning.bayesian_expert.MissingFeatureError`.
+    """
+
+
+# ── Per-indicator plausibility bounds on the emitted location (mu) ──────────
+#
+# WHY THIS EXISTS. ``bayesian/export_posterior_{gdp,payrolls,cpi}.R`` fits Stan
+# on STANDARDIZED inputs and then un-standardizes for raw-scale Python
+# inference: ``beta_raw = beta_std / sd_x`` and
+# ``alpha_raw = alpha_std - Σ beta_std · mean_x / sd_x``. That is arithmetically
+# correct and operationally fragile — a low-variance LEVEL feature acquires an
+# enormous raw coefficient which the intercept then almost exactly cancels. The
+# shipped GDP artifact (``models/economics_bayesian_v3/bayesian/per_indicator/
+# gdp``) is the worst case:
+#
+#     intercept  -200.16
+#     ism_pmi      +2.13  x  IPMAN (2017=100) ~ 100  =  +213.04
+#
+# so the forecast is the few-percentage-point RESIDUE of two ~200pp terms. One
+# index point of IPMAN moves the annualized GDP forecast by 2.13pp and a couple
+# of points drive ``P(GDP > 2.0)`` into the 0.99 clamp. PAYROLLS has the same
+# shape at today's levels (``ism_pmi`` ~ +9,484K against ``mfg_employment``
+# ~ -9,856K). That conditioning is why ONE missing feature was catastrophic
+# rather than merely bad.
+#
+# The real fix is a retrain that SERVES standardized features; it needs
+# R/Stan + FRED + the DB and is out of scope here. Until then these bounds stop
+# an ill-conditioned artifact from PRICING CONTRACTS on a number that is not a
+# forecast: outside its range the expert raises
+# :class:`ImplausibleForecastError` and
+# ``EconomicsPredictionModel.predict_full`` abstains to the rule-based
+# estimator with a logged reason.
+#
+# THEY ARE BOUNDS ON THE MODEL, NOT ON THE ECONOMY. Each range is the realized
+# record of the exact series the artifact is fit against, rounded outward — wide
+# enough that no ordinary print is suppressed, narrow enough to sit far below
+# the individual coefficient magnitudes above.
+#
+# THE 2020Q2 TRADE-OFF, stated explicitly because the bound makes a choice. US
+# real GDP printed about -28% annualized in 2020Q2 and about +34% in 2020Q3;
+# ±10.0 would ABSTAIN on both. That is the deliberate direction:
+#   1. Abstaining is not "no price". ``EconomicsPredictionModel._predict_gdp``
+#      and the ``DistributionModel`` path still price the contract, off
+#      ``gdpnow_estimate`` / consensus — inputs that in a genuine collapse
+#      actually move. What is dropped is only the ill-conditioned linear
+#      artifact's opinion.
+#   2. A linear model fit on Great-Moderation data has no evidential basis for a
+#      -28% forecast. If it emits one, the cancellation blowing up is far more
+#      likely than genuine foresight — and the failure it demonstrably produces
+#      is a confident 0.99 on a bracket.
+#   3. The abstention is LOUD, never silent: the error names the indicator, the
+#      offending mu and the bound, and the model logs a WARNING naming the
+#      fallback. In a real 2020Q2 the operator sees
+#      "GDP mu=-28.4 outside [-10.0, +10.0]" — itself the correct alarm — and
+#      widening a named constant is a one-line reviewable change.
+# The opposite error, pricing at 0.99 off a broken model, costs capital and is
+# invisible until settlement.
+
+#: GDP — real GDP quarter-over-quarter SEASONALLY-ADJUSTED ANNUAL RATE, in
+#: PERCENT. That is exactly the outcome ``train_economics_gdp.R`` fits
+#: ("y = real GDP QoQ annualized growth (%) from GDPC1 first-differences").
+#:
+#: Evidence: the realized GDPC1 QoQ-SAAR record from 1984 (the Great-Moderation
+#: break) through 2025, EXCLUDING the two pandemic quarters, spans about
+#: [-8.5% (2008Q4), +7.5% (2003Q3 / 2021Q4)]. Rounded outward to ±10.0 that
+#: leaves >= 1.5pp of headroom on both sides. For scale, the artifact's own
+#: residual sigma is 2.17pp, so ±10.0 is about ±3.7 sigma around the long-run
+#: +2.0% central estimate in ``distribution_model._DEFAULT_MU``.
+_GDP_QOQ_SAAR_PCT_RANGE: tuple[float, float] = (-10.0, 10.0)
+
+#: PAYROLLS — monthly change in total nonfarm payrolls, in THOUSANDS. That is
+#: the outcome ``train_economics_payrolls.R`` fits ("y = monthly payrolls change
+#: (thousands), from PAYEMS first-differences").
+#:
+#: Evidence: the realized PAYEMS month-over-month change from 1984 through 2025,
+#: excluding the 2020-21 pandemic collapse/rebound, spans about
+#: [-800K (Mar 2009), +714K (Feb 2022)]. Rounded outward to ±1,000K, which also
+#: admits the two largest non-pandemic outliers on record (Sep 1983 +1,114K is
+#: just outside; Jul 2021 +1,091K is pandemic-rebound). For scale the artifact's
+#: residual sigma is 233K and ``distribution_model`` carries +175K +/- 80K as the
+#: independently-calibrated central estimate, so ±1,000K is far outside any real
+#: forecast — and an order of magnitude INSIDE the ±9,500K single-term
+#: magnitudes the un-standardized coefficients carry.
+_PAYROLLS_MONTHLY_CHANGE_K_RANGE: tuple[float, float] = (-1000.0, 1000.0)
+
+#: CPI — headline CPI year-over-year, in PERCENT. That is the outcome
+#: ``train_economics_cpi.R`` fits ("y = CPI YoY% (from CPIAUCSL)").
+#:
+#: Evidence: the realized CPIAUCSL YoY record. ASYMMETRIC because the series is:
+#: deflation is rare and shallow (the postwar trough is about -2.1%, Jul 2009)
+#: while inflation is not bounded on the same scale (the postwar peak is about
+#: +14.8%, Mar 1980; the recent peak +9.1%, Jun 2022). -5.0 leaves ~3pp below the
+#: deepest deflation ever printed and +20.0 leaves ~5pp above the 1980 peak. For
+#: scale the artifact's residual sigma is 0.39pp.
+_CPI_YOY_PCT_RANGE: tuple[float, float] = (-5.0, 20.0)
+
+#: ``indicator -> (mu_min, mu_max)``, INCLUSIVE. Only the three indicators that
+#: actually have a fitted distributional artifact appear: a range is a
+#: units-specific empirical claim, and inventing one for an indicator with no
+#: artifact would be the guesswork this guard exists to replace. An expert whose
+#: indicator is absent (notably the GLOBAL 2-regime expert, whose artifact
+#: declares none) is deliberately UNBOUNDED — silently applying GDP's percent
+#: range to a payrolls-scaled model would abstain on every prediction.
+INDICATOR_MU_PLAUSIBLE_RANGE: dict[str, tuple[float, float]] = {
+    "GDP": _GDP_QOQ_SAAR_PCT_RANGE,
+    "PAYROLLS": _PAYROLLS_MONTHLY_CHANGE_K_RANGE,
+    "CPI": _CPI_YOY_PCT_RANGE,
+}
+
+
 def _clamp_prob(p: float, lo: float, hi: float, *, what: str) -> float:
     """Clamp a probability to [lo, hi], failing closed on NaN/inf.
 
@@ -105,9 +221,15 @@ class EconomicsBayesianExpert(BayesianExpert):
         regime_sigma_coef_draws: list[np.ndarray] | None = None,
         regime_sigma_intercept_draws: list[np.ndarray] | None = None,
         is_distributional: bool = False,
+        indicator: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        #: Which macro indicator this expert forecasts (``GDP`` / ``PAYROLLS`` /
+        #: ``CPI``), upper-cased; ``""`` for the global 2-regime expert. Selects
+        #: this expert's entry in :data:`INDICATOR_MU_PLAUSIBLE_RANGE` — without
+        #: it the units of ``mu`` are unknown and no bound can be applied.
+        self.indicator = (indicator or "").strip().upper()
         self._regime_coef_draws = regime_coef_draws or []
         self._regime_intercept_draws = regime_intercept_draws or []
         self._transition_matrix = transition_matrix
@@ -275,7 +397,32 @@ class EconomicsBayesianExpert(BayesianExpert):
                 f"predict_distribution produced mu={mu_total!r} sigma={sigma_total!r} "
                 "— starved or malformed feature vector."
             )
+        # Plausibility gate. Runs AFTER the finiteness guard so a NaN keeps
+        # reporting as a NaN (different failure, different fix) and BEFORE any
+        # caller can turn (mu, sigma) into a contract price.
+        self._require_plausible_mu(mu_total)
         return (mu_total, max(sigma_total, 1e-6))
+
+    def _require_plausible_mu(self, mu: float) -> None:
+        """Raise if *mu* is outside this indicator's documented range.
+
+        No-op when the expert carries no known indicator — see
+        :data:`INDICATOR_MU_PLAUSIBLE_RANGE` for why absence must mean "no
+        bound" rather than "some bound".
+        """
+        bounds = INDICATOR_MU_PLAUSIBLE_RANGE.get(self.indicator)
+        if bounds is None:
+            return
+        lo, hi = bounds
+        if lo <= mu <= hi:
+            return
+        raise ImplausibleForecastError(
+            f"{self.indicator} location mu={mu:.4g} is outside the plausible range "
+            f"[{lo}, {hi}] — refusing to price a contract off it. This is the "
+            f"un-standardized-coefficient conditioning failure documented on "
+            f"INDICATOR_MU_PLAUSIBLE_RANGE, not a forecast; the caller should "
+            f"fall back to the rule-based estimator."
+        )
 
     def predict_bracket(
         self,
@@ -494,6 +641,11 @@ class EconomicsBayesianExpert(BayesianExpert):
                 else "stan_regime_switching"
             ),
             "domain": "economics",
+            # Round-trips the plausibility-bound selector. Without it a
+            # save→load cycle would silently drop the indicator and therefore
+            # the bound — the exact "silently unbounded" failure the fallback in
+            # ``load`` also guards.
+            "indicator": self.indicator,
             "version": 2 if self._is_distributional else 1,
             "is_distributional": self._is_distributional,
             "n_draws": self._n_draws,
@@ -584,9 +736,22 @@ class EconomicsBayesianExpert(BayesianExpert):
                 regime_sigma_intercept_draws.append(intercept)
                 regime_sigma_coef_draws.append(coefs)
 
+        # Indicator identity — selects the plausibility bound. Primary source is
+        # the artifact's own ``indicator`` key (every v3 per-indicator artifact
+        # declares it). The directory-name fallback covers artifacts written
+        # before the key existed: ``.../per_indicator/gdp`` is unambiguous, and
+        # leaving such an artifact silently UNBOUNDED is precisely the failure
+        # this guard exists for. The fallback is restricted to names that are
+        # actually bounded indicators, so the GLOBAL expert's ``bayesian/``
+        # directory can never mint a bogus identity.
+        indicator = str(artifact.get("indicator") or "").strip().upper()
+        if not indicator and p.name.strip().upper() in INDICATOR_MU_PLAUSIBLE_RANGE:
+            indicator = p.name.strip().upper()
+
         expert = cls(
             model_type=artifact.get("model_type", "stan_regime_switching"),
             domain="economics",
+            indicator=indicator,
             n_draws=n_draws,
             feature_names=feature_names,
             regime_coef_draws=regime_coef_draws,

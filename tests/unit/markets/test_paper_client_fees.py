@@ -20,9 +20,8 @@ def _run(coro):
 def test_paper_fill_charges_variable_kalshi_fee():
     """Variable fee (KalshiCostModel) is applied to paper fills.
 
-    KALSHI_COSTS.fee_cents(50, 100):
-        _variable_fee_cents(50) = 0.07 * 0.5 * 0.5 * 100 = 1.75 -> round -> 2c/contract
-        total = 2 * 100 = 200c
+    KALSHI_COSTS.fee_cents is ceil(0.07 * C * P * (1-P)) on the ORDER aggregate
+    (ADR-027: rounded UP, charged once on the order), not a per-contract round().
     """
     client = PaperMarketClient(
         initial_balance_cents=1_000_000,
@@ -52,13 +51,14 @@ def test_paper_fill_charges_variable_kalshi_fee():
     assert fills, "expected an immediate fill in IOC mode"
 
     # fill_price=51 (ask): KALSHI_COSTS.fee_cents(51, 100)
-    #   _variable_fee_cents(51) = 0.07 * 0.51 * 0.49 * 100 = 1.7493 -> round -> 2c/contract
-    #   total = 2 * 100 = 200c
+    #   ceil(7 * 100 * 51 * 49 / 10_000) = ceil(174.93) = 175c on the aggregate.
+    #   (Was 200c: round(1.7493) = 2c/contract x 100 — which also charged 0c on
+    #   any fill at <= 7c or >= 93c.)
     total_fee = sum(f.fee_cents for f in fills)
-    assert total_fee == 200, f"expected 200c total fee, got {total_fee}"
+    assert total_fee == 175, f"expected 175c total fee, got {total_fee}"
 
     stored = _run(client.get_order(order.order_id))
-    assert stored.fee_cents == 200, f"expected order.fee_cents==200, got {stored.fee_cents}"
+    assert stored.fee_cents == 175, f"expected order.fee_cents==175, got {stored.fee_cents}"
 
 
 def test_paper_fill_flat_fee_fallback():
