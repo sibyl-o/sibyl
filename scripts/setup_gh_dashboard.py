@@ -202,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             ensure_field(
                 args.owner,
                 project["number"],
-                "Type",
+                "Work Type",
                 "SINGLE_SELECT",
                 ["feature", "bug", "research", "hardening"],
             )
