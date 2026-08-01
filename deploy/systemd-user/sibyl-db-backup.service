@@ -7,6 +7,11 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# PG readiness gate (#1612, 2026-08-01): user units cannot order on the
+# Docker PG container across systemd scopes, so boot-time timer catch-up
+# raced the DB and failed with connection-refused after the 08-01 reboot.
+# timeout exits 124 if PG never answers, failing the unit loudly.
+ExecStartPre=/usr/bin/timeout 60 /bin/sh -c 'until pg_isready -h 127.0.0.1 -p 5432 -q; do sleep 2; done'
 ExecStart=/home/sibyl/sibyl/scripts/backup_db_to_github.sh
 # Generous: dump + encrypt are minutes, but a ~250 MB upload on a slow home
 # uplink can take a while (panel); the script holds its own flock so an
