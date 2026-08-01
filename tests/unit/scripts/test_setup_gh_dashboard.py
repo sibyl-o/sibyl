@@ -50,15 +50,14 @@ def test_ensure_milestone_returns_existing_without_creating(monkeypatch):
     result = setup_gh_dashboard.ensure_milestone("sibyl-o", "sibyl", "v1.1")
     assert result == {"title": "v1.1", "number": 5}
     # only the list call happened, no POST
-    assert all(c[0:2] == ["api", "repos/sibyl-o/sibyl/milestones"] for c in calls)
-    assert len(calls) == 1
+    assert calls == [["api", "repos/sibyl-o/sibyl/milestones", "-X", "GET", "-f", "state=all"]]
 
 
 def test_ensure_milestone_creates_when_missing(monkeypatch):
     list_call_count = [0]
 
     def _fake_run_gh_json(args):
-        if "-X" not in args:
+        if "GET" in args:
             list_call_count[0] += 1
             return []
         return {"title": "v1.3", "number": 7}

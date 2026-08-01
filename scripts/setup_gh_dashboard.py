@@ -40,7 +40,7 @@ LADDER_PROJECT = "Release Ladder"
 def ensure_milestone(owner: str, repo: str, title: str) -> dict:
     """Return the existing Milestone matching `title`, creating it if absent."""
     existing = gh_lib.run_gh_json(
-        ["api", f"repos/{owner}/{repo}/milestones", "-f", "state=all"]
+        ["api", f"repos/{owner}/{repo}/milestones", "-X", "GET", "-f", "state=all"]
     )
     for milestone in existing:
         if milestone.get("title") == title:
