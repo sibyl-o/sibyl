@@ -542,3 +542,101 @@ class TestScoreMode:
         print_verdict(path)
         out = capsys.readouterr().out
         assert "CONTINUE" in out or "n=0" in out
+
+
+# ── Spot wiring: the frozen-spot defect ───────────────────────
+
+
+def _hourly_frame(n=60, *, end=None):
+    """Hourly OHLCV frame whose LAST bar timestamp is ``end`` (default now)."""
+    import pandas as pd
+
+    end = end or datetime.now(UTC)
+    dates = pd.date_range(end=pd.Timestamp(end), periods=n, freq="h", tz=UTC)
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": [60000.0 + i for i in range(n)],
+            "high": [60100.0 + i for i in range(n)],
+            "low": [59900.0 + i for i in range(n)],
+            "close": [60050.0 + i * 3 for i in range(n)],
+            "volume": [10.0] * n,
+        }
+    )
+
+
+def _price_service_with(frame):
+    """A REAL CryptoPriceService over a mock store, so the staleness assertion
+    exercised here is the production one, not a stub."""
+    from sibyl.domains.crypto.data.price_service import CryptoPriceService
+
+    store = MagicMock()
+    store.load.return_value = frame
+    return CryptoPriceService(store, interval="1h")
+
+
+def _empty_client():
+    """Kalshi client double with no live events — isolates the spot half of
+    ``_discover_and_snapshot``."""
+    client = MagicMock()
+
+    async def _events(**_kw):
+        return []
+
+    async def _markets(**_kw):
+        return []
+
+    client.get_events = _events
+    client.get_markets = _markets
+    return client
+
+
+class TestSoakSpotWiring:
+    """``CryptoPriceService(CryptoDataStore())`` — no fetcher, no interval —
+    loaded ONE daily bar at startup and replayed it for the daemon's whole
+    lifetime, so ``log_return`` (the JumpZTracker/AsStateTracker input) was a
+    constant and hourly brackets were priced off a mid-day partial daily bar."""
+
+    def test_price_service_is_built_with_a_fetcher_and_the_hourly_interval(self):
+        svc = _soak._build_price_service()
+
+        assert svc._fetcher is not None, "no fetcher ⇒ refresh() can never ingest a new bar"
+        assert svc._interval == "1h", "hourly Kalshi brackets must not be priced off 1d bars"
+
+    @pytest.mark.asyncio
+    async def test_fresh_spot_produces_an_asset_context(self):
+        svc = _price_service_with(_hourly_frame())
+
+        _, _, _, contexts = await _soak._discover_and_snapshot(_empty_client(), svc)
+
+        assert "BTC" in contexts
+        assert contexts["BTC"].spot > 0
+
+    @pytest.mark.asyncio
+    async def test_stale_spot_abstains_instead_of_pricing_brackets(self):
+        from datetime import timedelta
+
+        svc = _price_service_with(_hourly_frame(end=datetime.now(UTC) - timedelta(hours=20)))
+
+        _, _, _, contexts = await _soak._discover_and_snapshot(_empty_client(), svc)
+
+        assert contexts == {}, "a 20h-old bar must abstain, not serve a stale spot"
+
+    @pytest.mark.asyncio
+    async def test_frozen_store_goes_stale_across_cycles(self):
+        """The defect's signature: a store that never gains a bar serves the
+        SAME spot every cycle. Once it ages past the tolerance the soak must
+        stop trading on it rather than replay a constant forever."""
+        from datetime import timedelta
+
+        svc = _price_service_with(_hourly_frame(end=datetime.now(UTC) - timedelta(minutes=30)))
+
+        _, _, _, first = await _soak._discover_and_snapshot(_empty_client(), svc)
+        assert "BTC" in first
+
+        # Cycle N+1, hours later: store still frozen on the same trailing bar.
+        svc._store.load.return_value = _hourly_frame(end=datetime.now(UTC) - timedelta(hours=10))
+        svc._cache.clear()
+
+        _, _, _, later = await _soak._discover_and_snapshot(_empty_client(), svc)
+        assert later == {}

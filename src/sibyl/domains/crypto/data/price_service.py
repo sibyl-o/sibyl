@@ -39,6 +39,28 @@ _COOLDOWN_BY_INTERVAL: dict[str, int] = {
     "1w": 300,
 }
 
+# Wall-clock seconds per bar interval — the unit the staleness assertion
+# (``spot_is_stale``) measures "how old is the newest bar" against.
+_INTERVAL_SECONDS: dict[str, float] = {
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "2h": 7200,
+    "4h": 14400,
+    "6h": 21600,
+    "12h": 43200,
+    "1d": 86400,
+    "1w": 604800,
+}
+
+# How many bar intervals the newest cached bar may lag *now* before the spot it
+# implies is refused as stale. 3 is deliberately loose: a `timestamp` is a bar
+# OPEN, the current bar is still forming, and an ingest can miss one cycle — but
+# it is tight enough that a daily parquet can never masquerade as an hourly spot.
+DEFAULT_MAX_STALE_INTERVALS = 3.0
+
 # Number of bars per calendar day for each interval — used to size feature
 # lookbacks by *time* rather than a fixed bar count (correct across cadences).
 _BARS_PER_DAY: dict[str, float] = {
@@ -112,6 +134,8 @@ class CryptoPriceService:
         self._interval = interval
         self._cache: dict[str, pd.DataFrame] = {}
         self._last_refresh: dict[str, datetime] = {}
+        # One-shot audit flag for the fetcher-less construction (see refresh()).
+        self._warned_no_fetcher = False
 
         # Supplementary data fetchers
         self._derivatives_fetcher = derivatives_fetcher
@@ -167,14 +191,33 @@ class CryptoPriceService:
     async def refresh(self, asset: str) -> int:
         """Fetch latest bars from Binance and update store + cache.
 
-        Returns number of new rows fetched. Respects cooldown.
+        Returns the number of new rows that reached the cache. Respects the
+        interval-aware cooldown.
+
+        NO-FETCHER PATH (2026-08-01 fix). This used to be
+        ``if self._fetcher is None: return 0`` on the very first line — before
+        the store was ever consulted and before ``_last_refresh`` was stamped.
+        That is a no-op that *reports success*: 0 is exactly what a successful
+        "refreshed, nothing new" returns, so a mis-wired service (the
+        ``run_crypto_rv_soak.py`` daemon constructed
+        ``CryptoPriceService(CryptoDataStore())`` — no fetcher, no interval)
+        replayed one startup bar for its whole lifetime while every cycle
+        looked healthy.
+
+        Fetcher-less now means "this process cannot INGEST, but an out-of-
+        process ingest still reaches the cache": re-read the parquet and return
+        the row delta, so a caller reading the count sees real movement. Every
+        caller today uses the count only for logging
+        (``execution/price_feed.py`` logs ``if n > 0``; ``market_context.py``,
+        ``cli/factory.py`` and ``scripts/diagnose_paper.py`` discard it), so a
+        truthful delta is strictly more informative than a constant 0 and
+        breaks nothing. A one-shot WARNING additionally makes the mis-wiring
+        itself auditable rather than silent.
         """
         asset = asset.upper()
 
-        if self._fetcher is None:
-            return 0
-
-        # Check cooldown (interval-aware)
+        # Check cooldown (interval-aware) — applies to both paths so the
+        # fetcher-less parquet re-read can't spin on every call either.
         now = datetime.now(UTC)
         cooldown = _COOLDOWN_BY_INTERVAL.get(self._interval, 300)
         last = self._last_refresh.get(asset)
@@ -182,6 +225,9 @@ class CryptoPriceService:
             elapsed = (now - last).total_seconds()
             if elapsed < cooldown:
                 return 0
+
+        if self._fetcher is None:
+            return self._reload_from_store(asset, now)
 
         # Determine start time: day after last cached bar, or default
         start = None
@@ -217,6 +263,68 @@ class CryptoPriceService:
         if not df.empty:
             df = df.sort_values("timestamp").reset_index(drop=True)
         self._cache[asset] = df
+
+    def _reload_from_store(self, asset: str, now: datetime) -> int:
+        """Fetcher-less refresh: re-read the parquet, return the row delta.
+
+        Warns ONCE per service instance so a service wired without a fetcher is
+        auditable at the point it is first asked to refresh (the construction
+        site is often far from the decision path that depends on it).
+        """
+        if not self._warned_no_fetcher:
+            self._warned_no_fetcher = True
+            logger.warning(
+                "CryptoPriceService(interval=%s) has no fetcher — refresh(%s) can only "
+                "re-read the parquet store; NO new bars are ingested in this process. "
+                "If this service backs a live/paper decision path, construct it with "
+                "fetcher=CryptoDataFetcher().",
+                self._interval,
+                asset,
+            )
+        before = len(self._cache.get(asset, ()))
+        self._load_from_store(asset)
+        after = len(self._cache.get(asset, ()))
+        self._last_refresh[asset] = now
+        return max(0, after - before)
+
+    # ── Staleness assertion ───────────────────────────────
+
+    def newest_bar_age_seconds(self, asset: str, *, now: datetime | None = None) -> float | None:
+        """Wall-clock age of the newest cached bar, or None if there is no data.
+
+        Loads from the store on first touch, exactly like ``get_prices``.
+        """
+        df = self.get_prices(asset, lookback_bars=1)
+        if df.empty or "timestamp" not in df.columns:
+            return None
+        try:
+            ts = pd.Timestamp(df["timestamp"].iloc[-1])
+        except (ValueError, TypeError):
+            return None
+        if ts is pd.NaT or pd.isna(ts):
+            return None
+        # A naive parquet timestamp is UTC by construction across this codebase.
+        ts = ts.tz_localize(UTC) if ts.tzinfo is None else ts.tz_convert(UTC)
+        return float(((now or datetime.now(UTC)) - ts.to_pydatetime()).total_seconds())
+
+    def spot_is_stale(
+        self,
+        asset: str,
+        *,
+        max_intervals: float = DEFAULT_MAX_STALE_INTERVALS,
+        now: datetime | None = None,
+    ) -> bool:
+        """True when the newest bar is too old to imply a usable spot.
+
+        FAIL-CLOSED: no data at all is stale. Callers on a decision path should
+        ABSTAIN on True rather than serve the last close — a frozen cache
+        otherwise replays one price forever and every downstream statistic
+        (log-return, jump z-score, realized vol) degenerates to a constant.
+        """
+        age = self.newest_bar_age_seconds(asset, now=now)
+        if age is None:
+            return True
+        return age > max_intervals * _INTERVAL_SECONDS.get(self._interval, 3600.0)
 
     # ── Supplementary data access ─────────────────────────
 

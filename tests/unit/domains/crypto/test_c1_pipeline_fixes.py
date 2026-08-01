@@ -265,7 +265,10 @@ class TestDynamicBSVol:
 
     def test_model_uses_realized_vol_from_context(self):
         """BS baseline should use 30d realized vol when prices available."""
-        model = CryptoPredictionModel()
+        # Explicit ctor spot = live provenance. Without one the baseline now
+        # REFUSES (spot-provenance gate), and this test would pass vacuously on
+        # the 0.5 refusal placeholder instead of exercising the vol path.
+        model = CryptoPredictionModel(btc_price=50_000.0)
         model.load()
 
         meta = _make_metadata(strike=55000, days=7)
@@ -275,11 +278,13 @@ class TestDynamicBSVol:
         # Should use realized vol, not default 0.65
         # The realized vol from synthetic data should differ from 0.65
         assert result["model_type"] == "crypto_baseline"
+        assert result.get("should_trade") is not False
+        assert "error" not in result  # a real answer, not the spot/vol refusal
         assert 0.01 <= result["probability"] <= 0.99
 
     def test_model_fallback_to_default_vol(self):
         """Without prices context, should use hardcoded default vol."""
-        model = CryptoPredictionModel()
+        model = CryptoPredictionModel(btc_price=50_000.0)  # live spot; this test is about VOL
         model.load()
 
         # Use a future expiry so the contract is NOT expired

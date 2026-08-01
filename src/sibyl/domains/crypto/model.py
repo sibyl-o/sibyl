@@ -262,6 +262,15 @@ _EXPERT_SPECS: list[_ExpertSpec] = [
 # M3: These defaults are used ONLY as Black-Scholes fallback when no live
 # price data is available. They were set in Feb 2026 and will become stale.
 # The model logs a staleness warning below if they are actually used.
+#
+# 2026-08-01: they are ALSO now unreachable by anything that produces a
+# tradeable probability. Every refusal guard on the spot path tested
+# ``spot <= 0`` — and 97,000 passes that — so a missing or unreadable parquet
+# priced a REAL tradeable KXBTCD bracket off this constant. The discriminator
+# is PROVENANCE (``_spot_live_assets``), not the value: a spot must have
+# arrived from ``set_spot_price``, the predict-context sync, or an EXPLICIT
+# constructor argument. These module defaults never mark an asset live, so
+# they now survive only as a diagnostic display value.
 DEFAULT_BTC_PRICE = 97_000.0  # Reasonable BTC price as of Feb 2026
 DEFAULT_ETH_PRICE = 2_700.0
 DEFAULT_SOL_PRICE = 200.0  # ADR-004 fan-out (added 2026-05-09)
@@ -316,10 +325,10 @@ class CryptoPredictionModel(PredictionModel):
         self,
         model_dir: str = "",
         *,
-        btc_price: float = DEFAULT_BTC_PRICE,
-        eth_price: float = DEFAULT_ETH_PRICE,
-        sol_price: float = DEFAULT_SOL_PRICE,
-        avax_price: float = DEFAULT_AVAX_PRICE,
+        btc_price: float | None = None,
+        eth_price: float | None = None,
+        sol_price: float | None = None,
+        avax_price: float | None = None,
         btc_vol: float = DEFAULT_BTC_VOL,
         eth_vol: float = DEFAULT_ETH_VOL,
         sol_vol: float = DEFAULT_SOL_VOL,
@@ -349,18 +358,34 @@ class CryptoPredictionModel(PredictionModel):
         # activation. Overridable via SIBYL_CRYPTO_V18_PARAMS_DIR.
         _v18_params_dir = os.getenv("SIBYL_CRYPTO_V18_PARAMS_DIR", "models/crypto_v18")
         self._v18_density = load_v18_density(_v18_params_dir) if self._use_v18_density else None
-        self._spot_prices = {
-            "BTC": btc_price,
-            "ETH": eth_price,
-            "SOL": sol_price,
-            "AVAX": avax_price,
-        }
-        # Assets whose spot has been set from a LIVE source (set_spot_price or the
-        # predict-context sync) — vs the ctor values above, which may be the stale
-        # hardcoded defaults. The coherent-ladder branch requires live provenance
-        # (a float-equality check against the defaults would be brittle: a live
-        # price can legitimately equal a round default).
+        # Assets whose spot has been set from a LIVE source (set_spot_price, the
+        # predict-context sync, or an EXPLICIT constructor price) — vs the stale
+        # hardcoded module defaults. Every spot consumer that produces a
+        # tradeable probability requires live provenance (a float-equality check
+        # against the defaults would be brittle: a live price can legitimately
+        # equal a round default).
+        #
+        # No production caller passes a ctor price (factory.py, plugin.py,
+        # walk_forward_live.py and the scripts all construct with model_dir /
+        # interval only), so in production this set is populated exclusively by
+        # real spot data; an explicit ctor price is an operator/test assertion
+        # of provenance and is honoured as such.
         self._spot_live_assets: set[str] = set()
+        self._spot_prices: dict[str, float] = {
+            "BTC": DEFAULT_BTC_PRICE,
+            "ETH": DEFAULT_ETH_PRICE,
+            "SOL": DEFAULT_SOL_PRICE,
+            "AVAX": DEFAULT_AVAX_PRICE,
+        }
+        for _asset_key, _explicit in (
+            ("BTC", btc_price),
+            ("ETH", eth_price),
+            ("SOL", sol_price),
+            ("AVAX", avax_price),
+        ):
+            if _explicit is not None and _explicit > 0:
+                self._spot_prices[_asset_key] = float(_explicit)
+                self._spot_live_assets.add(_asset_key)
         self._vols = {
             "BTC": btc_vol,
             "ETH": eth_vol,
@@ -834,6 +859,24 @@ class CryptoPredictionModel(PredictionModel):
         self._spot_prices[asset.upper()] = price
         self._spot_live_assets.add(asset.upper())
 
+    def _live_spot(self, asset: str) -> float | None:
+        """Spot for ``asset`` ONLY if it came from a live source; else None.
+
+        The single chokepoint for the spot-provenance rule. ``_spot_prices``
+        always holds SOMETHING (the module defaults), and that something passes
+        every ``spot <= 0`` guard, so "is there a spot?" is the wrong question —
+        "is this spot real?" is the right one. Callers that produce a tradeable
+        probability MUST abstain on None; the coherent-ladder branch has done
+        exactly this since the 2026-07-14 panel review, and this generalises it
+        to the four other consumers (`_predict_between`, `_predict_baseline`,
+        `_get_options_implied_full`, and the `_predict_ml` provenance stamp).
+        """
+        key = asset.upper()
+        if key not in self._spot_live_assets:
+            return None
+        spot = self._spot_prices.get(key, 0.0)
+        return float(spot) if spot > 0 else None
+
     def set_volatility(self, asset: str, vol: float) -> None:
         """Update the volatility for an asset.
 
@@ -1160,12 +1203,16 @@ class CryptoPredictionModel(PredictionModel):
         # Sync spot price from prediction context (overrides hardcoded default)
         spot_price = context.get("spot_price")
         if spot_price is not None and spot_price > 0:
-            asset = metadata.extra.get("asset", "BTC")
+            # Uppercase at the SYNC site: `set_spot_price` and every downstream
+            # provenance read normalize, so stamping under a raw (possibly
+            # lowercase) metadata asset would register a live spot the guards
+            # can never see — silently re-opening the default-spot path.
+            asset = str(metadata.extra.get("asset", "BTC")).upper()
             self._spot_prices[asset] = spot_price
             self._spot_live_assets.add(asset)
         else:
             # M3: Warn if using hardcoded default prices (stale since _DEFAULT_PRICES_DATE)
-            asset = metadata.extra.get("asset", "BTC")
+            asset = str(metadata.extra.get("asset", "BTC")).upper()
             if self._spot_prices.get(asset) in (DEFAULT_BTC_PRICE, DEFAULT_ETH_PRICE):
                 logger.warning(
                     "Using hardcoded default price for %s ($%.0f from %s) — "
@@ -1193,8 +1240,8 @@ class CryptoPredictionModel(PredictionModel):
                 from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
 
                 _event = scalar_bracket_event_id(contract_id)
-                _asset = metadata.extra.get("asset", "BTC")
-                _spot = self._spot_prices.get(_asset, 0.0)
+                _asset = str(metadata.extra.get("asset", "BTC")).upper()
+                _spot = self._live_spot(_asset) or 0.0
                 # Spot-freshness guard (panel 2026-07-14): the partition is now a
                 # lognormal ladder centred on spot, so a coherent ladder built on the
                 # hardcoded-default (stale) spot would be coherently WRONG — worse
@@ -1265,7 +1312,13 @@ class CryptoPredictionModel(PredictionModel):
                 # Combine experts: CatBoost meta-stacker > Dirichlet stacker
                 bs_result = self._predict_baseline(metadata, **context)
                 ml_prob = result["probability"]
-                bs_prob = bs_result["probability"]
+                # A REFUSED baseline (no live spot, insane vol, invalid params)
+                # returns the placeholder 0.5 — passing that on as `bs_prob`
+                # launders a refusal into a confident-looking expert vote the
+                # stacker weights like any other. None instead; the downstream
+                # `if bs_prob is not None` guards already handle it.
+                bs_refused = bs_result.get("should_trade") is False
+                bs_prob = None if bs_refused else bs_result["probability"]
 
                 # Add options-implied expert if chain data is available
                 options_full = self._get_options_implied_full(
@@ -1728,8 +1781,14 @@ class CryptoPredictionModel(PredictionModel):
             )
             top_features = {k: round(float(v), 6) for k, v in sorted_feats[:5]}
 
-        asset = metadata.extra.get("asset", "BTC")
-        spot = self._spot_prices.get(asset, 0.0)
+        asset = str(metadata.extra.get("asset", "BTC")).upper()
+        # NOT gated on liveness: the ML probability comes from the extracted
+        # feature vector (built off the `prices` frame in context), never from
+        # `_spot_prices`, so refusing here would abstain on a path the default
+        # spot does not actually feed. It IS stamped with its provenance so the
+        # recorded `spot` can't be mistaken for a live quote downstream.
+        spot_live = self._live_spot(asset)
+        spot = spot_live if spot_live is not None else self._spot_prices.get(asset, 0.0)
         tte = self._time_to_expiry(metadata)
 
         # roadmap B2: feed this prediction's features into the drift monitor and
@@ -1757,6 +1816,7 @@ class CryptoPredictionModel(PredictionModel):
             "asset": asset,
             "strike": metadata.extra.get("strike", 0),
             "spot": spot,
+            "spot_is_live": spot_live is not None,
             "tte_years": round(tte, 6),
             "vol": self._vols.get(asset, DEFAULT_BTC_VOL),
             "top_features": top_features,
@@ -1810,11 +1870,26 @@ class CryptoPredictionModel(PredictionModel):
 
         Vol priority: live IV > 30d realized vol from prices > asset default.
         """
-        asset = metadata.extra.get("asset", "BTC")
+        asset = str(metadata.extra.get("asset", "BTC")).upper()
         strike = metadata.extra.get("strike", 0)
         contract_type = metadata.contract_type
 
-        spot = self._spot_prices.get(asset, 0.0)  # No BTC fallback for other assets (audit C-7)
+        # Spot PROVENANCE gate (2026-08-01), not just `spot > 0`. d2 is computed
+        # from log(spot/strike), so a hardcoded-default spot yields a confident,
+        # completely fictional digital price. This baseline is only "diagnostic"
+        # when predict_full reaches it via the ML-unavailable fall-through — it
+        # is also the `bs` expert vote fed to the stacker, so it must refuse.
+        spot_live = self._live_spot(asset)  # No BTC fallback for other assets (audit C-7)
+        if spot_live is None:
+            return {
+                "probability": 0.5,
+                "confidence": 0.0,
+                "model_type": "crypto_baseline",
+                "should_trade": False,
+                "asset": asset,
+                "error": "no live spot (refusing the hardcoded default)",
+            }
+        spot = spot_live
 
         # Vol priority: live IV > 30d realized vol from prices > hardcoded default
         implied_vol = context.get("implied_vol")
@@ -1917,7 +1992,25 @@ class CryptoPredictionModel(PredictionModel):
         asset = str(metadata.extra.get("asset", "BTC")).upper()
         floor = metadata.extra.get("floor")
         cap = metadata.extra.get("cap")
-        spot = self._spot_prices.get(asset, 0.0)
+
+        # Spot PROVENANCE gate (2026-08-01). This is THE tradeable scalar-bracket
+        # path (`should_trade=True`) and the fall-through target when the
+        # coherent-ladder branch's own liveness guard trips — so without this the
+        # ladder guard just routed the trade one function lower, where a
+        # hardcoded 97,000 priced a real KXBTCD bracket. Same argument as that
+        # guard's docstring: a band centred on a stale spot is confidently WRONG,
+        # which is worse than absent.
+        spot_live = self._live_spot(asset)
+        if spot_live is None:
+            return {
+                "probability": 0.5,
+                "confidence": 0.0,
+                "model_type": "crypto_band",
+                "should_trade": False,
+                "asset": asset,
+                "error": "no live spot (refusing the hardcoded default)",
+            }
+        spot = spot_live
 
         implied_vol = context.get("implied_vol")
         if implied_vol is not None and 0 < implied_vol <= MAX_SANE_VOL:
@@ -2135,13 +2228,19 @@ class CryptoPredictionModel(PredictionModel):
             from sibyl.domains.crypto.options_implied import OptionsImpliedCalculator
 
             calc = OptionsImpliedCalculator()
-            asset = metadata.extra.get("asset", "BTC")
-            spot = self._spot_prices.get(asset, 0.0)  # No BTC fallback for other assets (audit C-7)
+            asset = str(metadata.extra.get("asset", "BTC")).upper()
+            # Spot PROVENANCE gate (2026-08-01): every implied-prob method is a
+            # function of moneyness (spot vs target), so a default spot produces
+            # a wrong-but-confident expert vote that enters the stacker and the
+            # options-divergence signal. None is this method's documented
+            # "no options data" contract — the stack simply runs without it.
+            spot_live = self._live_spot(asset)  # No BTC fallback for other assets (audit C-7)
             strike = float(metadata.extra.get("strike", 0))
             contract_type = metadata.contract_type
 
-            if strike <= 0 or spot <= 0:
+            if strike <= 0 or spot_live is None:
                 return None
+            spot = spot_live
 
             # Days to expiry
             tte = self._time_to_expiry(metadata)

@@ -910,3 +910,99 @@ class TestCorrelationRegimeWiring:
         result = model.predict_full("KXBTC-test", meta)
         mock_detector.update.assert_not_called()
         assert "correlation_regime" not in result
+
+
+# ===========================================================================
+# Spot-provenance refusal (the hardcoded-$97,000 defect)
+# ===========================================================================
+
+
+class TestSpotProvenanceRefusal:
+    """``DEFAULT_BTC_PRICE = 97_000.0`` sails through every ``spot <= 0``
+    guard, so a missing/unreadable parquet priced a REAL tradeable KXBTCD
+    bracket off a hardcoded number. Only ``_spot_live_assets`` provenance
+    (already used by the coherent-ladder path) can tell the two apart."""
+
+    @staticmethod
+    def _bare() -> CryptoPredictionModel:
+        """No explicit spot anywhere — exactly the production construction
+        (`CryptoPredictionModel(model_dir=..., interval=...)`)."""
+        m = CryptoPredictionModel()
+        m.load()
+        return m
+
+    def test_hardcoded_default_is_never_live(self):
+        m = self._bare()
+        assert m._spot_live_assets == set()
+
+    def test_between_abstains_without_live_spot(self):
+        m = self._bare()
+        result = m._predict_between(_btc_between(95_000, 105_000), implied_vol=0.6)
+        assert result["should_trade"] is False
+        assert result["probability"] == 0.5
+        assert "spot" in result["error"]
+
+    def test_predict_full_between_abstains_without_live_spot(self):
+        """End-to-end: the coherent-ladder guard trips, control falls through
+        to ``_predict_between`` — which must NOT then price off the default."""
+        m = self._bare()
+        result = m.predict_full("KXBTC-b", _btc_between(95_000, 105_000))
+        assert result["should_trade"] is False
+        assert result["probability"] == 0.5
+
+    def test_baseline_abstains_without_live_spot(self):
+        m = self._bare()
+        result = m._predict_baseline(_btc_metadata(100_000))
+        assert result["should_trade"] is False
+        assert result["probability"] == 0.5
+        assert "spot" in result["error"]
+
+    def test_options_implied_returns_none_without_live_spot(self):
+        m = self._bare()
+        assert m._get_options_implied_full(_btc_metadata(100_000), {"implied_vol": 0.6}) is None
+
+    def test_explicit_ctor_spot_counts_as_live(self):
+        """An operator/test passing an explicit spot IS asserting provenance —
+        only the module-level stale default is refused."""
+        m = CryptoPredictionModel(btc_price=100_000.0)
+        m.load()
+        assert "BTC" in m._spot_live_assets
+        result = m._predict_between(_btc_between(95_000, 105_000), implied_vol=0.6)
+        assert result["should_trade"] is True
+
+    def test_context_spot_price_restores_the_tradeable_path(self):
+        m = self._bare()
+        result = m.predict_full("KXBTC-b", _btc_between(95_000, 105_000), spot_price=100_000.0)
+        assert result["should_trade"] is True
+        assert result["spot"] == 100_000.0
+
+    def test_set_spot_price_restores_the_tradeable_path(self):
+        m = self._bare()
+        m.set_spot_price("BTC", 100_000.0)
+        result = m._predict_between(_btc_between(95_000, 105_000), implied_vol=0.6)
+        assert result["should_trade"] is True
+
+    def test_lowercase_context_asset_still_registers_live_provenance(self):
+        """``predict_full`` stamped provenance under the RAW asset key while
+        ``_predict_between`` reads an upper-cased one — a lowercase asset would
+        set spot yet still read as non-live."""
+        m = self._bare()
+        meta = _btc_between(95_000, 105_000)
+        meta.extra["asset"] = "btc"
+        result = m.predict_full("KXBTC-b", meta, spot_price=100_000.0)
+        assert result["should_trade"] is True
+
+    def test_stacker_gets_no_bs_vote_when_baseline_abstains(self):
+        """A refused baseline must not be laundered into the expert stack as a
+        confident-looking 0.5."""
+        m = self._bare()
+        m._xgb_model = MagicMock()
+        m._feature_names = ["f1"]
+        m._predict_ml = lambda meta, **ctx: {  # type: ignore[method-assign]
+            "probability": 0.65,
+            "confidence": 0.7,
+            "model_type": "crypto_ml",
+            "_features": {"f1": 1.0},
+        }
+        result = m.predict_full("KXBTC-test", _btc_metadata(100_000))
+        assert result["bs_prob"] is None

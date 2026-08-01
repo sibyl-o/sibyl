@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
@@ -183,7 +183,10 @@ class TestRefresh:
         await service.refresh("BTC")  # Should be skipped
         assert fetcher.fetch_klines.call_count == 1
 
-    async def test_no_fetcher_returns_zero(self):
+    async def test_no_fetcher_never_calls_a_fetcher(self):
+        """Without a fetcher nothing is fetched; an empty store yields 0 new
+        rows. (The non-empty case is TestFetcherlessRefreshIsHonest — a
+        fetcher-less refresh now re-reads the parquet instead of no-oping.)"""
         store = _make_store()
         service = CryptoPriceService(store, fetcher=None)
 
@@ -683,3 +686,119 @@ class TestGetDataFreshness:
         assert isinstance(freshness["ohlcv"], float)
         # Should be very recent (less than 5 seconds)
         assert freshness["ohlcv"] < 5.0
+
+
+# ── Fetcher-less refresh honesty (the frozen-spot defect) ──
+
+
+def _hourly_ohlcv(n: int = 60, *, end: datetime | None = None) -> pd.DataFrame:
+    """Hourly OHLCV whose LAST bar timestamp is ``end`` (default: now)."""
+    end = end or datetime.now(UTC)
+    dates = pd.date_range(end=pd.Timestamp(end), periods=n, freq="h", tz=UTC)
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": [95000.0 + i for i in range(n)],
+            "high": [96000.0 + i for i in range(n)],
+            "low": [94000.0 + i for i in range(n)],
+            "close": [95500.0 + i for i in range(n)],
+            "volume": [1000.0] * n,
+        }
+    )
+
+
+class TestFetcherlessRefreshIsHonest:
+    """A fetcher-less ``refresh()`` used to short-circuit to ``return 0`` on its
+    FIRST line — never touching the store, never stamping ``_last_refresh``.
+    A caller could not distinguish that no-op from "refreshed, nothing new",
+    and an out-of-process parquet ingest never reached the in-memory cache
+    (the run_crypto_rv_soak.py frozen-spot defect: one daily bar replayed for
+    the daemon's whole lifetime)."""
+
+    async def test_reload_picks_up_rows_written_out_of_process(self):
+        store = _make_store(_make_ohlcv(10))
+        service = CryptoPriceService(store, fetcher=None)
+        service.preload(["BTC"])
+        assert len(service.get_prices("BTC", lookback_bars=1000)) == 10
+
+        # An out-of-process ingest appends 2 bars to the parquet.
+        store.load.return_value = _make_ohlcv(12)
+
+        n = await service.refresh("BTC")
+
+        assert n == 2, "refresh() must report the rows the store gained"
+        assert len(service.get_prices("BTC", lookback_bars=1000)) == 12
+
+    async def test_empty_store_still_reports_zero(self):
+        """No fetcher AND nothing in the store is an honest 0."""
+        store = _make_store()
+        service = CryptoPriceService(store, fetcher=None)
+
+        assert await service.refresh("BTC") == 0
+
+    async def test_stamps_last_refresh_so_freshness_is_not_permanently_none(self):
+        store = _make_store(_make_ohlcv(10))
+        service = CryptoPriceService(store, fetcher=None)
+
+        await service.refresh("BTC")
+
+        assert service.get_data_freshness()["ohlcv"] is not None
+
+    async def test_warns_once_that_no_fetcher_is_wired(self, caplog):
+        import logging as _logging
+
+        store = _make_store(_make_ohlcv(10))
+        service = CryptoPriceService(store, fetcher=None, interval="1h")
+
+        with caplog.at_level(_logging.WARNING, logger="sibyl.domains.crypto.data.price_service"):
+            await service.refresh("BTC")
+            service._last_refresh.clear()  # defeat the cooldown, force a 2nd real pass
+            await service.refresh("BTC")
+
+        warnings = [r for r in caplog.records if r.levelno >= _logging.WARNING]
+        assert len(warnings) == 1, "the no-fetcher warning must fire exactly once per service"
+        assert "no fetcher" in warnings[0].getMessage().lower()
+
+
+class TestSpotStaleness:
+    """A price service can only serve a spot as fresh as its newest bar. The
+    soak priced HOURLY Kalshi brackets off a 1d parquet's trailing partial
+    bar for days — a staleness assertion makes that abstain instead."""
+
+    def test_fresh_bar_is_not_stale(self):
+        store = _make_store(_hourly_ohlcv(60))
+        service = CryptoPriceService(store, interval="1h")
+
+        assert service.spot_is_stale("BTC") is False
+
+    def test_bar_older_than_max_intervals_is_stale(self):
+        end = datetime.now(UTC) - timedelta(hours=6)
+        store = _make_store(_hourly_ohlcv(60, end=end))
+        service = CryptoPriceService(store, interval="1h")
+
+        assert service.spot_is_stale("BTC") is True
+
+    def test_no_data_is_stale_fail_closed(self):
+        store = _make_store()
+        service = CryptoPriceService(store, interval="1h")
+
+        assert service.spot_is_stale("BTC") is True
+        assert service.newest_bar_age_seconds("BTC") is None
+
+    def test_age_reflects_newest_bar(self):
+        end = datetime.now(UTC) - timedelta(hours=2)
+        store = _make_store(_hourly_ohlcv(60, end=end))
+        service = CryptoPriceService(store, interval="1h")
+
+        age = service.newest_bar_age_seconds("BTC")
+        assert age is not None
+        assert 7100 < age < 7300  # ~2h
+
+    def test_daily_parquet_serving_hourly_brackets_is_stale(self):
+        """The exact production defect: a 1d-interval service whose trailing
+        bar is a mid-day partial, asked to be fresh at HOURLY tolerance."""
+        end = datetime.now(UTC) - timedelta(hours=20)
+        store = _make_store(_hourly_ohlcv(60, end=end))
+        service = CryptoPriceService(store, interval="1h")
+
+        assert service.spot_is_stale("BTC") is True
