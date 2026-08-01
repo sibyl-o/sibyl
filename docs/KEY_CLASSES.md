@@ -30,7 +30,7 @@
 
 ## Exchange & Execution
 
-- `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient`, `AlpacaClient`, `KrakenClient`, `IBKRClient`, `PublicClient` (live), `PaperMarketClient` (sim)
+- `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient`, `AlpacaClient`, `KrakenClient`, `IBKRClient`, `PublicClient`, `TradierClient` (equities+options, sandbox/live), `IronbeamClient` (CME futures) (live), `PaperMarketClient` (sim)
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
 - `CostModel` — configurable slippage + exchange fees (per-side cost, round-trip cost, price adjustment), preset `KALSHI_COSTS` and `POLYMARKET_COSTS`
 - `DynamicCostModel(CostModel)` — order-book-aware slippage: half_spread + linear market impact, preset `KALSHI_DYNAMIC_COSTS` and `POLYMARKET_DYNAMIC_COSTS`
@@ -59,7 +59,7 @@
 
 ## Domain Plugins
 
-- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin`, `EquitiesDomainPlugin`
+- `DomainPlugin` (ABC) → `NFLDomainPlugin`, `CryptoDomainPlugin`, `EconomicsDomainPlugin`, `MLBDomainPlugin`, `NHLDomainPlugin`, `WeatherDomainPlugin`, `EquitiesDomainPlugin`, `FuturesDomainPlugin` (ADR-003)
 - `PredictionModel` (ABC) → `NFLPredictionModel` (XGBoost game-level), `NFLFuturesModel` (Elo+MC), `CryptoPredictionModel` (XGBoost ML + BS fallback, Platt calibration, Dirichlet stacking, options-implied 3rd expert, TFT 5th expert), `EconomicsPredictionModel` (rule-based, FRED data), `MLBPredictionModel` (XGBoost win/spread/total), `NHLPredictionModel` (XGBoost win/puck_line/total), `WeatherPredictionModel` (bias-corrected GFS normal CDF)
 - `ContractParser` (ABC) — maps contract IDs to domains (10 NFL patterns + crypto KXBTC/KXETH + Polymarket token IDs + economics KXCPI/KXGDP/KXRATECUTCOUNT/KXPAYROLLS/KXFEDDECISION/KXFEDCOMBO/KXLCPIMAXYOY + MLB KXMLB-* + NHL KXNHLGAME-*/KXNHL-* + weather KXHIGH-*/KXLOW-*/KXSNOW-*/KXRAIN-*/KXWIND-* + equities)
 - `DomainPlugin.get_feature_groups()` — feature group definitions for FeatureHealthChecker (all 5 domains implement)
@@ -267,7 +267,7 @@ PG is the system-of-record; GitHub Issues and Slack are *projections*. Flags: `S
 
 ## H-Series: Alpha, Risk, Ensemble, Execution
 
-- `SVIVolSurface` — SVI parameterization (Gatheral 2004) fit to Deribit options chains: 5 features (ATM variance level, skew b*rho, curvature b*sqrt(1-rho^2), min-variance moneyness, smile width)
+- `VolSurfaceFitter` — SVI parameterization (Gatheral 2004) fit to Deribit options chains: 5 features (ATM variance level, skew b*rho, curvature b*sqrt(1-rho^2), min-variance moneyness, smile width)
 - `DollarBarAggregator` / `VolumeBarAggregator` — Information-driven bar sampling (De Prado AFML Ch.2): emit bars on cumulative dollar/volume thresholds, streaming carry-over buffers, `compute_dollar_bar_features()` for 4 features
 - `DrawdownPredictor` — XGBClassifier on 9 daily trading metrics (win_rate, vol, consecutive_losses, vpin, regime, dd, sharpe, sortino, daily_pnl), `kelly_scale()` for defensive position sizing (not a risk layer)
 - `TabPFNExpert` — In-context learning ensemble member wrapper for TabPFN, stores training data at inference time, .npy save/load, optional dependency (graceful skip)
@@ -302,9 +302,9 @@ PG is the system-of-record; GitHub Issues and Slack are *projections*. Flags: `S
 - `VolatilityTracker` — EWMA realized vol from settlement P&L with kelly_scale() output: linear interpolation (target_vol→1.0, 2×target→min_scale), wired into DirectionalStrategy._compute_quantity() as multiplicative factor. Config: window=50, halflife=24.0, target_vol=0.10, min_kelly_scale=0.3
 - `ITransformerModel` — Inverted attention transformer (Liu et al. 2024, ICLR) for crypto binary prediction: transposes (B,L,F)→(B,F,L), each feature is a token, TransformerEncoder over feature tokens, 9th DirichletStacker expert. predict_proba/predict_single, save/load with config.json + .pt. Default: d_model=64, n_heads=4, n_layers=2
 - `_ITransformerNetwork(nn.Module)` — Internal PyTorch module: token_embed (Linear lookback→d_model) → learnable pos_embed → TransformerEncoder → mean pooling → GELU+Sigmoid head
-- `ITransformerTrainer` — Trains iTransformer on sliding-window sequences from parquet: temporal val split, BCE loss, Adam optimizer, early stopping
-- `PatchTSTTrainer` — Trains PatchTST on sliding-window sequences: same temporal val split + BCE + early stopping pattern as ITransformerTrainer, configurable patch_size/d_model/n_heads
-- `MambaTrainer` — Trains Mamba SSM on sliding-window sequences: same temporal val split + BCE + early stopping pattern as ITransformerTrainer, configurable d_model/d_inner/d_state/conv_kernel
+- `ITransformerXLTrainer` — Trains iTransformer on sliding-window sequences from parquet: temporal val split, BCE loss, Adam optimizer, early stopping
+- `PatchTSTTrainer` — Trains PatchTST on sliding-window sequences: same temporal val split + BCE + early stopping pattern as ITransformerXLTrainer, configurable patch_size/d_model/n_heads
+- `MambaTrainer` — Trains Mamba SSM on sliding-window sequences: same temporal val split + BCE + early stopping pattern as ITransformerXLTrainer, configurable d_model/d_inner/d_state/conv_kernel
 - `KANModel` — Kolmogorov-Arnold Network with B-spline basis functions (Cox-de Boor recursion) + residual SiLU stabilization, 10th DirichletStacker expert. predict_proba/predict_single, save/load with config.json + kan.pt. Default: grid_size=5, spline_order=3, hidden_dims=[64,32]
 - `_KANLinear(nn.Module)` — Single KAN layer: B-spline basis expansion + learnable spline coefficients + residual SiLU path for training stability
 - `_KANNetwork(nn.Module)` — Flatten (B,L,F) → KANLinear stack with LayerNorm + Dropout → Linear+Sigmoid head
@@ -414,11 +414,11 @@ PG is the system-of-record; GitHub Issues and Slack are *projections*. Flags: `S
 
 ### Learning Infrastructure
 - `DeviceManager` (`learning/device.py`) — GPU/CPU auto-detection with memory tracking, ROCm/CUDA/MPS support, singleton pattern, memory_stats() reporting
-- `TemporalContrastiveEncoder` (`learning/temporal_contrastive.py`) — TS2Vec hierarchical contrastive learning: multi-scale temporal + instance-level contrastive loss, timestamp masking, variable-length input, encode() for representation extraction
-- `TransformerExpert` (`learning/transformer_expert.py`) — TransformerXL autoregressive forecasting expert: segment-level recurrence (memory cache), relative positional encoding, DirichletStacker-compatible predict_proba/predict_single
-- `TransformerTrainer` (`learning/transformer_trainer.py`) — trains TransformerExpert on sliding-window sequences: temporal val split, BCE loss, early stopping, memory warmup
-- `MultiTaskLearner` (`learning/multi_task.py`) — shared-trunk multi-head joint training: configurable shared backbone + per-task heads, task-weighted loss combination, shared representation learning across prediction targets
-- `MultiTaskTrainer` (`learning/multi_task_trainer.py`) — trains MultiTaskLearner: multi-objective optimization, per-task metrics tracking, shared feature extraction
+- `TS2VecEncoder` (`learning/temporal_contrastive.py`) — TS2Vec hierarchical contrastive learning: multi-scale temporal + instance-level contrastive loss, timestamp masking, variable-length input, encode() for representation extraction
+- `TransformerXLExpert` (`learning/transformer_expert.py`) — TransformerXL autoregressive forecasting expert: segment-level recurrence (memory cache), relative positional encoding, DirichletStacker-compatible predict_proba/predict_single
+- `TransformerXLTrainer` (`learning/transformer_trainer.py`) — trains TransformerXLExpert on sliding-window sequences: temporal val split, BCE loss, early stopping, memory warmup
+- `MultiTaskModel` (`learning/multi_task.py`) — shared-trunk multi-head joint training: configurable shared backbone + per-task heads, task-weighted loss combination, shared representation learning across prediction targets
+- `MultiTaskTrainer` (`learning/multi_task_trainer.py`) — trains MultiTaskModel: multi-objective optimization, per-task metrics tracking, shared feature extraction
 
 ### Crypto DL Experts
 - `DiffusionForecaster` (`domains/crypto/diffusion_model.py`) — denoising diffusion probabilistic model for time-series forecasting (extends `SequenceExpert`): forward noise process, learned reverse denoising, configurable noise schedule, predict_proba() via sample averaging
@@ -432,7 +432,7 @@ PG is the system-of-record; GitHub Issues and Slack are *projections*. Flags: `S
 - `OnChainLLMAnalyzer` (`domains/crypto/onchain_llm.py`) — LLM-powered on-chain flow analysis: whale tracking, exchange flow interpretation, structured JSON output
 
 ### TFT v2 Improvements
-- `TFTModel` v2 (`domains/crypto/tft_model.py`) — enhanced Temporal Fusion Transformer: improved variable selection, interpretable attention, multi-horizon forecasting
+- `TFTCryptoModel` v2 (`domains/crypto/tft_model.py`) — enhanced Temporal Fusion Transformer: improved variable selection, interpretable attention, multi-horizon forecasting. (Catalogued as `TFTModel` until 2026-08-01; no class by that name exists — the file defines exactly one class, the same `TFTCryptoModel` listed earlier, so both entries describe one implementation.)
 
 ### gRPC Model Serving
 - `ModelServingServer` (`serving/server.py`) — gRPC model serving: load/predict/health endpoints, concurrent model management
@@ -730,3 +730,46 @@ Per-class breakdown for the incident-management pipeline (`src/sibyl/monitoring/
 - `LiveEventBus` / `get_event_bus` / `reset_event_bus` + `register_ws_routes(app)` — process-local pub/sub behind `/ws/live`. Per-subscriber bounded queue (`QUEUE_MAX = 64`); `publish` fan-outs with `put_nowait` and DROPS for a full (slow) subscriber rather than blocking the bus; `publish_sync` schedules onto the running loop and silently no-ops when there is none (best-effort, never a correctness boundary). The WS is registered on the **app**, not the `APIRouter` — a router-level WebSocket mixed with body-bearing HTTP routes makes FastAPI re-route it as HTTP expecting a `websocket` query param — and `WebSocket`/`WebSocketDisconnect` are hoisted into module globals there so PEP-563 string annotations resolve. Auth is hand-rolled because HTTP middleware does not run on upgrades: when `auth_enabled()`, `X-API-Key` header → `sibyl-api-key` SameSite cookie (the old `?api_key=` query fallback was removed because the secret landed in tunnel access logs and browser history), rejecting below `Role.ANALYST` with `close(4401)` BEFORE `accept()`; then — unconditionally — an Origin allowlist from `SIBYL_DASHBOARD_ALLOWED_ORIGINS` (defaults to `https://sibyl.oldham.io` + `http://127.0.0.1:8271` + `http://localhost:8271`) with `close(4403)`; a missing Origin (non-browser tools) is allowed. Every `send_json` is `wait_for(…, timeout=10.0)` so a wedged TLS client cannot hold the coroutine; `?since=<event_id>` triggers `_backfill_since`, replaying `sibyl_events` rows in the live envelope shape with a `_replay_id` high-water mark, bounded by `_WS_BACKFILL_LIMIT = 200` so one long outage cannot monopolise the socket.
 - **Route-registry drift is CI-enforced.** A new route must be declared in `docs/api/portal_openapi.yaml` — `scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added` (in `just pre-push` and `.github/workflows/test.yml`) treats an app-present/spec-absent endpoint as ADDED and, under `--strict-added`, fails; a spec-present/app-absent endpoint (REMOVED) always fails. A new page must appear in `PAGES`, as a `data-page` nav link in `static/portal/index.html`, and as a fragment file under `static/portal/pages/` — `check_portal_pages_drift.py` compares the `PAGES` keys against the nav `data-page` set in BOTH directions, checks every `PAGES` value resolves to an existing fragment file, and rejects a re-introduced hardcoded `const PAGES = [` literal in `portal.js`; `check_panes_against_routes.py` is the companion pane/route guard.
 - Supporting readers in the same module: `read_audit_trail` (filtered tail behind `GET /api/audit-trail`) and `summarize_audit_trail` (the window-scoped, row-limit-independent counts behind `/api/audit-trail/summary` — scans the live `trading_audit.jsonl` in full plus every overlapping `archive/YYYY-MM-DD.jsonl.gz`, per-archive aggregates memoised via `_archive_full_counts` because the files are immutable, with `_risk_reason_prefix` blocked-reason grouping), `_compute_risk_series` (reads `data/paper_*_state.json` plus the equities value ledger behind a 30s `_RISK_SERIES_CACHE`, best-effort per file, stamping `as_of` from the OLDEST contributing file's mtime rather than wall-clock now; each strategy entry — equity, `_compute_drawdown`, `_compute_sortino`, `_downsample(max_n=200)` — comes from the shared `_risk_series_entry_from_points`), workspace CRUD `list_workspaces`/`get_workspace`/`put_workspace`/`delete_workspace` (PG-backed via `_try_pg` with a JSON sidecar fallback), `append_latency_log` + `_widget_render_histogram` (widget render telemetry → JSONL + Prometheus), `_detached_widget_shell` (pop-out widget page at `/portal/widget/{widget_id}`), `_build_hover_card` with `_hover_strategy`/`_hover_model`/`_hover_ticker`, and `grafana_solo_url`/`_grafana_base` (embed URLs from `SIBYL_GRAFANA_PUBLIC_URL`, empty string when unset so the front-end can render a 'not configured' placeholder).
+
+## Build provenance + shared deploy libraries (2026-08-01, #1593)
+
+Answers "which git SHA did THIS running process import?" — a question no deploy
+script can answer after the fact, because daemons run `Restart=always` and
+re-import whatever is on disk unattended (6 such restarts in the week of
+2026-07-27 while 40 commits landed). The answer therefore has to live in the
+emitted DATA, not in a health endpoint.
+
+- `build_sha()` / `build_sha_pinned()` / `build_provenance()` (`src/sibyl/build.py`)
+  — `build_sha()` resolves `SIBYL_BUILD_SHA` → `data/deploy/build_stamp.json` →
+  `git rev-parse HEAD` → `None`, which is right for display and diagnostics.
+  `build_sha_pinned()` is **env-only** and is what the measurement path uses: the
+  fallbacks describe the CHECKOUT, so a daemon still running build A would begin
+  stamping B into the append-only options trade log the instant a deploy rewrote
+  the stamp file. It also matches `ocaml/lib/trading/trade_log.ml`, which reads
+  the env with no fallback and appends to the SAME file — the two writers had
+  been emitting one key with two meanings. `build_provenance()` carries `source`
+  so the over-claim caveat travels with the value, and resolves LAZILY (the
+  eager tuple form paid for a stamp read and a `git` subprocess even on an env
+  hit). `None` is returned rather than a placeholder: an absent provenance field
+  is honest, a wrong one corrupts the audit trail it exists to serve.
+- `sibyl_write_build_provenance()` (`scripts/lib/build_stamp.sh`) — the ONE
+  writer of `data/deploy/{build.env,build_stamp.json}`, atomic by
+  write-then-rename (a daemon can exec at any moment and a truncated SHA would
+  parse). Shared by `deploy-local.sh` and `restart_stale_daemons.sh`; previously
+  only the former wrote it, so the post-merge hook restarted daemons onto new
+  code while the stamp still carried the previous SHA.
+- `sibyl_list_persistent_units()` / `sibyl_unit_build_sha()` /
+  `sibyl_unit_expects_build_sha()` / `sibyl_unit_flattens_on_stop()`
+  (`scripts/lib/systemd_targets.sh`) — the single shared systemd discovery +
+  verification library, replacing five mutually-inconsistent mechanisms. The
+  contract that matters: `0 = asked` (output may legitimately be EMPTY) vs
+  `2 = COULD NOT ASK`, because a checker that cannot tell those apart certifies
+  a fleet it never saw. `sibyl_unit_build_sha` reads `/proc/<pid>/environ` (what
+  the process actually exec'd, not what a file currently claims) and is TOTAL by
+  construction — every path `|| true`, always `return 0` — since its callers run
+  under `set -euo pipefail` and any non-zero would kill a deploy mid-verification.
+  `sibyl_unit_flattens_on_stop` holds back shared-account options engines whose
+  graceful stop would flatten their siblings' positions; it is DERIVED from the
+  loaded unit definition (ExecStart runs `paper-alpaca` AND KillSignal is not
+  SIGKILL) rather than a name list, because `sibyl-strat@` is a template and a
+  roster would silently miss the next instance.

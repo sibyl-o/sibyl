@@ -32,6 +32,15 @@ Environment=SIBYL_DX_ALLOW_STARTUP_POSITIONS=1
 # Strategy-tagged fill tap -> per-strategy sleeve attribution (Task-4 OCaml
 # Trade_log; consumed by scripts/write_options_sleeve_returns.py).
 Environment=SIBYL_DX_TRADE_LOG=data/options_trades.jsonl
+# Build identity, pinned by systemd at exec (deploy-local.sh Step 2.4 writes it).
+# Leading `-` = optional, so a host without the file still starts.
+#
+# This unit writes the Family-A fills the 2026-08-19 look is computed from, and
+# it is Restart=always + WatchdogSec=300 — the most silently self-upgrading unit
+# in the fleet. Pinning at exec is what lets a NOT-restarted engine keep
+# reporting its OLD build; a stamp file read at write time cannot do that, and
+# would over-claim the new SHA the moment a deploy rewrote it.
+EnvironmentFile=-/home/sibyl/sibyl/data/deploy/build.env
 ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
 # Clear only shutdown-origin halts (same rationale as sibyl-dx-paper.service).
 ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
