@@ -139,13 +139,34 @@ val cvar
     partial-fill comparison). *)
 val final_quantity : _ cvar_checked t -> int
 
+(** Raise if [owner] cannot be used as an ownership tag: empty, over
+    {!max_owner_len} bytes, or containing a ':' (which would parse into the wrong
+    tag field).
+
+    Call this at STARTUP, once per engine, before any order can be placed. It is
+    the LOUD half of the contract, and it is loud at the only moment that is
+    safe. {!mint_order_id} is deliberately the quiet half: it is reached from
+    `flatten_positions` during `graceful_shutdown`, where raising would abort the
+    flatten and leave the venue holding the positions — trading a silent
+    attribution merge for a refusal to CLOSE, which is strictly worse. *)
+val validate_owner : owner:string -> unit
+
+(** The byte budget an owner must fit, exposed so the Python config guard
+    (tests/unit/config/test_dx_owner_uniqueness.py) can read the real value out
+    of this source rather than mirroring a constant that drifts. *)
+val max_owner_len : int
+
 (** Mint a unique, ownership-tagged order id: [owner:process_salt:seq].
+
+    TOTAL — never raises. An owner that fails {!validate_owner} degrades to an
+    `invalid` sentinel rather than aborting: the id stays globally unique, the
+    caller (including a shutdown flatten) completes, and the tag reads as an
+    honest "unknown" instead of falsely claiming a real strategy.
 
     Unique across restarts and across the concurrently-running fleet: the salt is
     per-process, so a restarted engine does not re-mint ids the venue has already
     seen and rejects as duplicates. Budgeted to stay under 48 characters, the
     smaller of Alpaca's two documented client_order_id caps.
-
 
     Exposed because the gate-BYPASSING primitives (shutdown flatten,
     reconciliation fixes) build their orders directly and must carry the same
@@ -164,6 +185,6 @@ val mint_order_id : owner:string -> string
     already makes this function the sole route to an executable order, a required
     label here makes an UNTAGGED order unrepresentable rather than discouraged.
 
-    The minted id is [owner:ns_since_epoch:seq]; each exchange client forwards it
-    as that venue's native client-order-id field. *)
+    The minted id is {!mint_order_id}'s [owner:process_salt:seq]; each exchange
+    client forwards it as that venue's native client-order-id field. *)
 val to_order : owner:string -> _ cvar_checked t -> order

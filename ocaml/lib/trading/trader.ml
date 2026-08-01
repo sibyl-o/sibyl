@@ -1276,6 +1276,14 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(max_consecutive_cycle_timeouts = 3)
     ()
     =
+    (* Ownership tag: fail HERE, before a single order exists, if this engine's
+       name cannot be used as one. `Gated.mint_order_id` is deliberately total —
+       it is reached from `flatten_positions` during `graceful_shutdown`, where
+       raising would abort the flatten and leave the venue holding the positions.
+       So the loud check lives at startup, which is the only moment it is safe to
+       be loud, and the hot path degrades to an honest `invalid` sentinel instead
+       of crashing. *)
+    Gated.validate_owner ~owner:strategy.name;
     (* Preflight: run connectivity checks before trading loop *)
     let%bind () =
       if preflight then begin
