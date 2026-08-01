@@ -4,21 +4,30 @@ Extracts features from FRED macro data, nowcast estimates, consensus data,
 FedWatch probabilities, LLM-analyzed Fed statements, and economic calendar
 events for predicting Fed rate decisions, CPI readings, GDP, and payrolls.
 
-Feature groups (83 extracted; the production Bayesian v3 model consumes 15 of them):
+Two names below exist to satisfy the **train/serve feature-name contract** with
+the R/Stan training scripts, which mint their own names for the per-indicator
+models (see ``bayesian/train_economics_{gdp,payrolls}.R``): ``icsa_level`` and
+``unemployment_level``. A name a posterior artifact declares but this extractor
+never emits is not a soft failure — ``EconomicsBayesianExpert`` sets
+``_require_declared_features``, so the expert raises and abstains to the
+rule-based path for every contract. ``test_train_serve_feature_contract.py``
+binds the two ends so a future rename cannot ship silently.
+
+Feature groups (85 extracted; the production Bayesian v3 model consumes 15 of them):
     - Rates (5): fed_funds_rate, yield_10y, yield_2y, yield_curve, rate_momentum
     - Volatility (3): vix, vix_change_7d, vix_level (categorical)
     - Calendar (4): days_to_fomc, is_fomc_week, days_to_cpi, post_fomc_hours
     - Trend (3): dxy, dxy_change_30d, rate_trend_90d
     - Consensus (2): prior_value, surprise_direction
-    - Leading (7): icsa_4wk_avg, icsa_change_4w, ccsa_level, ism_pmi,
+    - Leading (8): icsa_4wk_avg, icsa_change_4w, icsa_level, ccsa_level, ism_pmi,
                     ism_change, mfg_employment, hy_spread
     - Inflation Expectations (4): breakeven_10y, breakeven_5y5y,
                                    breakeven_change_30d, real_rate
     - Nowcast (4): gdpnow_estimate, gdpnow_change, cpinow_estimate, cpinow_change
     - Consensus V2 (4): consensus_estimate, consensus_surprise_z,
                          revision_direction, actual_vs_prior
-    - Prior Actuals (4): prior_cpi_yoy, prior_gdp_qoq, prior_payrolls_k,
-                          prior_unemployment
+    - Prior Actuals (5): prior_cpi_yoy, prior_gdp_qoq, prior_payrolls_k,
+                          prior_unemployment, unemployment_level
     - FedWatch (4): fedwatch_hold_prob, fedwatch_cut_prob,
                      fedwatch_year_end_cuts, fedwatch_vs_model_divergence
     - Fed LLM (6): fed_hawkish_score, fed_confidence, fed_dissent_count,
@@ -186,9 +195,10 @@ class EconomicsFeatureExtractor:
             # Consensus (2)
             "prior_value",
             "surprise_direction",
-            # Leading (7)
+            # Leading (8)
             "icsa_4wk_avg",
             "icsa_change_4w",
+            "icsa_level",
             "ccsa_level",
             "ism_pmi",
             "ism_change",
@@ -209,11 +219,12 @@ class EconomicsFeatureExtractor:
             "consensus_surprise_z",
             "revision_direction",
             "actual_vs_prior",
-            # Prior Actuals (4)
+            # Prior Actuals (5)
             "prior_cpi_yoy",
             "prior_gdp_qoq",
             "prior_payrolls_k",
             "prior_unemployment",
+            "unemployment_level",
             # FedWatch (4)
             "fedwatch_hold_prob",
             "fedwatch_cut_prob",
@@ -477,6 +488,7 @@ class EconomicsFeatureExtractor:
         features: dict[str, float] = {
             "icsa_4wk_avg": float("nan"),
             "icsa_change_4w": float("nan"),
+            "icsa_level": float("nan"),
             "ccsa_level": float("nan"),
             "ism_pmi": float("nan"),
             "ism_change": float("nan"),
@@ -494,6 +506,18 @@ class EconomicsFeatureExtractor:
         icsa_change = self._change_value(macro, "ICSA", as_of, 4)
         if icsa_change is not None:
             features["icsa_change_4w"] = icsa_change
+
+        # Trailing-quarter mean claims. Consumed by the GDP per-indicator
+        # posterior, which declares it as ``icsa_level``
+        # (bayesian/train_economics_gdp.R). Training used ``quarterly_avg``: the
+        # mean of ICSA over the trailing 90 days. ICSA is weekly, so 13
+        # observations is that same window expressed in the observation-count
+        # units ``_rolling_mean`` takes. This is deliberately NOT an alias of
+        # ``icsa_4wk_avg`` — a 4-week mean is a different statistic, and
+        # aliasing it would feed the GDP model a quantity it was not fit on.
+        icsa_level = self._rolling_mean(macro, "ICSA", as_of, 13)
+        if icsa_level is not None:
+            features["icsa_level"] = icsa_level
 
         # Continued claims
         ccsa = self._latest_value(macro, "CCSA", as_of)
@@ -635,6 +659,7 @@ class EconomicsFeatureExtractor:
             "prior_gdp_qoq": float("nan"),
             "prior_payrolls_k": float("nan"),
             "prior_unemployment": float("nan"),
+            "unemployment_level": float("nan"),
         }
         if macro is None:
             return features
@@ -667,6 +692,15 @@ class EconomicsFeatureExtractor:
         unemp = self._latest_value(macro, "UNRATE", as_of)
         if unemp is not None:
             features["prior_unemployment"] = unemp
+            # Same quantity under the name the PAYROLLS posterior was trained
+            # with. bayesian/train_economics_payrolls.R computes
+            # ``unemployment_level`` as latest_value(UNRATE, d) — byte-for-byte
+            # the semantics of ``_latest_value`` above, just a name the R author
+            # minted independently. Emitting both keeps the three artifacts that
+            # declare ``prior_unemployment`` (v1, v2, global v3) working while
+            # the PAYROLLS artifact, whose -479 coefficient on this feature made
+            # the drift catastrophic, becomes scoreable without a retrain.
+            features["unemployment_level"] = unemp
 
         return features
 

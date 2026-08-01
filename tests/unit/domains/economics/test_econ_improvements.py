@@ -591,9 +591,14 @@ class TestSectorExtractorCrossDomain:
 
 class TestFeatureCounts:
     def test_economics_feature_count_is_67(self, extractor):
-        """After expansion: 57 → 61 → 67 → 83 features."""
+        """After expansion: 57 → 61 → 67 → 83 → 85 features.
+
+        85 adds ``icsa_level`` + ``unemployment_level`` — the names the GDP and
+        PAYROLLS R training scripts declare (see
+        ``test_train_serve_feature_contract.py``).
+        """
         names = extractor.feature_names()
-        assert len(names) == 83
+        assert len(names) == 85
 
     def test_new_fmp_features_present(self, extractor):
         names = extractor.feature_names()
@@ -606,12 +611,12 @@ class TestFeatureCounts:
         assert "equity_earnings_surprise_pct" in names
 
     def test_extract_includes_new_features(self, extractor):
-        """All 83 features returned by extract()."""
+        """All 85 features returned by extract()."""
         features = extractor.extract(
             macro=None,
             as_of=_AS_OF,
         )
-        assert len(features) == 83
+        assert len(features) == 85
         assert "fmp_defensive_rotation" in features
         assert "fmp_sector_dispersion" in features
         assert "equity_earnings_beat_ratio" in features

@@ -308,18 +308,33 @@ class TestRegimeUpdateFailsClosed:
     reason="economics_bayesian_v3 payrolls artifact not present in this checkout",
 )
 class TestRealPayrollsArtifact:
-    def test_production_artifact_declares_a_feature_the_extractor_never_emits(self):
-        expert = EconomicsBayesianExpert.load(_PAYROLLS_ARTIFACT)
-        assert "unemployment_level" in expert.feature_names
+    def test_production_artifact_feature_is_now_emitted_by_the_extractor(self):
+        """The name drift this class was written to pin is now REPAIRED.
 
+        The original assertion here was ``"unemployment_level" not in
+        extracted`` — it pinned the broken state and told its successor to
+        revisit if the extractor ever started emitting the name. It does now:
+        ``_prior_actuals_features`` emits ``unemployment_level`` alongside
+        ``prior_unemployment`` (same latest-UNRATE value, the name the R
+        training script minted). See
+        ``test_train_serve_feature_contract.py`` for the guard that keeps the
+        two ends bound.
+
+        The rest of this class still binds the thing that matters and is
+        unchanged: the expert fails CLOSED when a declared feature really is
+        absent, rather than substituting 0.0.
+        """
         from datetime import UTC, datetime
 
         from sibyl.domains.economics.features import EconomicsFeatureExtractor
 
+        expert = EconomicsBayesianExpert.load(_PAYROLLS_ARTIFACT)
+        assert "unemployment_level" in expert.feature_names
+
         extracted = EconomicsFeatureExtractor().extract(None, datetime.now(UTC))
-        assert "unemployment_level" not in extracted, (
-            "if the extractor starts emitting this, the schema drift is fixed "
-            "upstream and this regression test should be revisited"
+        assert "unemployment_level" in extracted, (
+            "the payrolls artifact declares unemployment_level; the extractor "
+            "must emit it or the expert abstains for every KXPAYROLLS contract"
         )
 
     def test_real_artifact_abstains_instead_of_pricing_098(self):
