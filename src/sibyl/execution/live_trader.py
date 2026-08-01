@@ -381,6 +381,32 @@ def _traded_side_quote(model_prob_cents: int, bid: int, ask: int) -> tuple[Any, 
 # whose game start genuinely can't be determined) so a None result is still cached.
 _UNSET = object()
 
+
+class _NotAGame:
+    """Type of the :data:`NOT_A_GAME` sentinel (a class so ``is`` + repr are clean)."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover — debugging affordance
+        return "NOT_A_GAME"
+
+
+# Third state for a game-start resolution, alongside "a kickoff" and "None".
+#
+# ``None`` means the lookup FAILED — we expected a start time and could not get one,
+# so the lookahead guard fails CLOSED and drops the prediction. ``NOT_A_GAME`` means
+# there is no start time BY CONSTRUCTION: the contract's outcome is decided by a
+# SEASON, not by one kickoff (``KXNFL-26-WIN-KC``, ``KXSB-26-KC``, …). Collapsing the
+# two is what froze NFL recording — every season-scoped prediction looked like a
+# failed kickoff lookup and was dropped forever (6,265 open ledger rows, nothing
+# recorded after 2026-07-08). A non-game cannot be a lookahead trade, so the guard is
+# INAPPLICABLE to it and the prediction records.
+#
+# Deliberately NOT "anything without a date": a dateless contract that IS a game (an
+# NFL spread/total) keeps failing closed, because there its start is merely
+# unresolvable. The classifier is the parser's ``SEASON_SCOPED_CONTRACT_TYPES``.
+NOT_A_GAME = _NotAGame()
+
 # ADR-021 #44 crypto-void (2026-06-29): scalar-bracket domains whose recorded
 # predictions are settled from Kalshi's AUTHORITATIVE public result (read-only, no
 # auth) on the measurement channel — the paper position-settler can't read Kalshi
@@ -964,7 +990,9 @@ class LiveTrader:
         # forecast and must never reach the alpha ledger (the 07-11/12 MLB burst).
         # Per-contract resolved game start is cached so the every-cycle re-skip of an
         # already-started contract doesn't re-resolve (or re-hit the DB, for NFL).
-        self._game_start_cache: dict[tuple[str, str], datetime | None] = {}
+        # NOT_A_GAME is a cached value like any other: it is a terminal CLASSIFICATION
+        # ("this contract has no kickoff by construction"), not an unresolved lookup.
+        self._game_start_cache: dict[tuple[str, str], datetime | _NotAGame | None] = {}
         self._record_skipped_game_started: dict[str, int] = {}  # domain -> count
         self._record_skipped_no_game_start: dict[str, int] = {}  # domain -> count
         self._skipped_contracts_logged: set[str] = set()  # per-contract log dedup
@@ -5345,12 +5373,17 @@ class LiveTrader:
         games.kickoff. A resolver may report a result as NON-cacheable (a TRANSIENT
         miss — e.g. an NFL game not ingested yet): fail-closed for this cycle but
         re-resolve next time so the forecast records once the schedule lands, rather
-        than poisoning the cache with a recoverable None for the daemon's life."""
+        than poisoning the cache with a recoverable None for the daemon's life.
+
+        A resolver may instead return :data:`NOT_A_GAME` — this contract has no start
+        BY CONSTRUCTION (an NFL season future), so the lookahead guard is INAPPLICABLE
+        rather than failed. That is a terminal classification, so it caches like any
+        other resolved value; the caller must test it BEFORE the ``None`` branch."""
         key = (domain, contract_id)  # keyed by domain too: nhl joins later
         cached = self._game_start_cache.get(key, _UNSET)
         if cached is not _UNSET:
             return cached
-        game_start = None
+        game_start: datetime | _NotAGame | None = None
         cacheable = True
         if domain == "mlb":
             # Lazy import breaks a circular dep (live_secondary imports from the
@@ -5384,8 +5417,8 @@ class LiveTrader:
         self._game_start_cache[key] = game_start
         return game_start
 
-    def _resolve_nfl_game_start(self, contract_id: str) -> tuple[datetime | None, bool]:
-        """Resolve an NFL kickoff → ``(kickoff_utc, cacheable)``.
+    def _resolve_nfl_game_start(self, contract_id: str) -> tuple[datetime | _NotAGame | None, bool]:
+        """Resolve an NFL kickoff → ``(kickoff_utc | NOT_A_GAME | None, cacheable)``.
 
         NFL Kalshi tickers are DATE-ONLY (``KXNFLGAME-YYMONDD{AWAY}{HOME}-TEAM``), so
         unlike MLB the start can't be parsed from the ticker — it's looked up from the
@@ -5394,10 +5427,22 @@ class LiveTrader:
         yet) so the guard re-resolves next cycle instead of permanently dropping a real
         pre-game forecast; True for a TERMINAL result (a resolved kickoff, a ticker we
         can't map to a game, or a game whose date has already passed — none of which a
-        later cycle can change). Fail-soft: never raises."""
-        from sibyl.domains.nfl.parser import NFLContractParser
+        later cycle can change). Fail-soft: never raises.
+
+        A SEASON-SCOPED contract (``SEASON_SCOPED_CONTRACT_TYPES``: the legacy
+        ``KXNFL-{YY}-WIN-{TEAM}`` season future, win totals, Super Bowl / conference /
+        division / MVP) returns :data:`NOT_A_GAME` BEFORE any DB round-trip. It has no
+        kickoff by definition, so treating its missing start as a failed lookup —
+        which is what the code did — fail-closed the whole class forever. The check is
+        keyed on the parsed contract TYPE, not on "no date": an NFL spread/total is
+        also dateless but IS a game, so it still falls through and fails closed."""
+        from sibyl.domains.nfl.parser import SEASON_SCOPED_CONTRACT_TYPES, NFLContractParser
 
         meta = NFLContractParser().parse(contract_id)
+        if meta is not None and meta.contract_type in SEASON_SCOPED_CONTRACT_TYPES:
+            # Not a game: no kickoff exists to look up and none ever will, so the
+            # lookahead guard does not apply. Terminal (a class fact, not a miss).
+            return NOT_A_GAME, True
         extra = meta.extra if (meta is not None and meta.extra) else {}
         game_date = extra.get("game_date")  # ET calendar date, "YYYY-MM-DD"
         home = extra.get("home_team")
@@ -5628,20 +5673,27 @@ class LiveTrader:
             # value record_prediction will stamp (signal.created_at, else now()).
             if domain in _GAME_START_GUARDED_DOMAINS:
                 game_start = self._resolve_game_start_utc(domain, signal.contract_id)
-                predicted_at = getattr(signal, "created_at", None) or datetime.now(UTC)
-                if predicted_at.tzinfo is None:
-                    predicted_at = predicted_at.replace(tzinfo=UTC)
-                if game_start is None:
-                    # fail-closed: an EXPECTED-resolvable start that didn't parse is
-                    # suspicious — skip + count (loud if it ever spikes) rather than
-                    # silently re-admit lookahead.
-                    self._bump_skip(
-                        self._record_skipped_no_game_start, domain, signal, "no-game-start"
-                    )
-                    return
-                if predicted_at >= game_start:
-                    self._bump_skip(self._record_skipped_game_started, domain, signal, "post-start")
-                    return
+                # NOT_A_GAME is checked FIRST and is NOT a miss: a season-scoped
+                # contract (NFL season future / Super Bowl / MVP …) has no kickoff by
+                # construction, so there is no lookahead to guard against and the
+                # prediction records. Only a genuinely FAILED lookup is None.
+                if game_start is not NOT_A_GAME:
+                    predicted_at = getattr(signal, "created_at", None) or datetime.now(UTC)
+                    if predicted_at.tzinfo is None:
+                        predicted_at = predicted_at.replace(tzinfo=UTC)
+                    if game_start is None:
+                        # fail-closed: an EXPECTED-resolvable start that didn't parse is
+                        # suspicious — skip + count (loud if it ever spikes) rather than
+                        # silently re-admit lookahead.
+                        self._bump_skip(
+                            self._record_skipped_no_game_start, domain, signal, "no-game-start"
+                        )
+                        return
+                    if predicted_at >= game_start:
+                        self._bump_skip(
+                            self._record_skipped_game_started, domain, signal, "post-start"
+                        )
+                        return
             # model_id source, in priority order: the tournament id (which ALSO
             # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
             # the @production-resolved id (scoreboard-scoped; sports paper configs

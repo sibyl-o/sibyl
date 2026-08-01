@@ -3925,24 +3925,36 @@ def _wire_economics_macro(
         )
 
 
-def _kalshi_results_sync(contract_ids: list[str]) -> dict[str, str | None]:
-    """Batch-fetch Kalshi's authoritative ``result`` for settled contracts.
+def _kalshi_results_detailed(
+    contract_ids: list[str],
+) -> tuple[dict[str, str | None], set[str]]:
+    """Batch-fetch Kalshi's authoritative ``result``, keeping 404 distinguishable.
 
     One client, one event loop (the async client cannot cross asyncio.run
-    boundaries). Returns {contract_id: "yes"|"no"|None}; None = not finalized /
-    aged-out (404) / unreachable. Caller decides the fallback.
+    boundaries). Returns ``(results, gone)``:
+
+    * ``results`` — {contract_id: "yes"|"no"|None}; None = not finalized,
+      rotated out, or unreachable. Same shape ``_kalshi_results_sync`` returns.
+    * ``gone`` — the subset the API AUTHORITATIVELY 404'd (``ContractNotFoundError``).
+      That is a positive statement ("Kalshi no longer knows this market"), unlike
+      a transport error or an unresolved market, and it is the ONLY evidence on
+      which a caller may declare a contract permanently unresolvable. Mirrors the
+      reconciler's ``ApiFetchResult.checked`` discipline: a contract skipped by a
+      transport failure was never verified missing, so it stays out of ``gone``.
+      A whole-batch failure yields an EMPTY ``gone`` for the same reason.
     """
     import asyncio
 
     if not contract_ids:
-        return {}
+        return {}, set()
 
-    async def _run() -> dict[str, str | None]:
+    async def _run() -> tuple[dict[str, str | None], set[str]]:
         from sibyl.exchanges.kalshi.auth import KalshiAuth
         from sibyl.exchanges.kalshi.client import ContractNotFoundError, KalshiClient
 
         client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
         out: dict[str, str | None] = {}
+        gone: set[str] = set()
         try:
             for cid in contract_ids:
                 try:
@@ -3951,6 +3963,7 @@ def _kalshi_results_sync(contract_ids: list[str]) -> dict[str, str | None]:
                     out[cid] = r if r in ("yes", "no") else None
                 except ContractNotFoundError:
                     out[cid] = None
+                    gone.add(cid)
                 except Exception:  # noqa: BLE001 — one bad contract never blanks the batch
                     out[cid] = None
         finally:
@@ -3960,12 +3973,23 @@ def _kalshi_results_sync(contract_ids: list[str]) -> dict[str, str | None]:
                     await close()
                 except Exception:  # noqa: BLE001
                     pass
-        return out
+        return out, gone
 
     try:
         return asyncio.run(_run())
     except Exception:  # noqa: BLE001
-        return dict.fromkeys(contract_ids, None)
+        return dict.fromkeys(contract_ids, None), set()
+
+
+def _kalshi_results_sync(contract_ids: list[str]) -> dict[str, str | None]:
+    """Batch-fetch Kalshi's authoritative ``result`` for settled contracts.
+
+    Returns {contract_id: "yes"|"no"|None}; None = not finalized / aged-out
+    (404) / unreachable. Caller decides the fallback. Callers that need to tell
+    an authoritative 404 apart from "unreachable" use
+    ``_kalshi_results_detailed`` instead.
+    """
+    return _kalshi_results_detailed(contract_ids)[0]
 
 
 def _make_crypto_settler(price_service):
@@ -4751,16 +4775,42 @@ def _make_mlb_settler(db=None):
 # a no-match skips (stays unsettled), never mis-settles.
 _NFL_KALSHI_TO_DB = {"LAR": "LA", "JAC": "JAX", "WSH": "WAS"}
 
+# Per-pass cap on the NFL Kalshi-authoritative fallback batch.
+# ``_kalshi_results_detailed`` issues ONE serial HTTP GET per contract, and an NFL
+# book holds season-scoped markets in bulk (32 Super Bowl legs + 32 division + 32
+# win-total + …), so an unbounded pool would turn one settle sweep into hundreds of
+# round-trips. The pool is sorted before slicing, so the remainder is picked up on
+# later passes deterministically rather than starving a random subset forever.
+_NFL_KALSHI_FALLBACK_MAX = 50
+
+# Grace (days) after a game's ET date before its unresolvable hold is sent to Kalshi.
+# Mirrors the MLB settler: past this window Kalshi has CERTAINLY settled the market,
+# so an in-flight game is never queried.
+_NFL_STALE_GRACE_DAYS = 2
+
+# Machine-groupable reason for the ONE class this settler can PROVE will never
+# resolve: the season is over AND Kalshi authoritatively 404s the market (the ``gone``
+# set of ``_kalshi_results_detailed``, which excludes transport failures). Mirrors the
+# reconciler's ``reconciler:api_lost_pre_capture`` naming.
+#
+# It is REPORTED, never acted on here. A settler's only output is a settlement, so
+# fabricating one would poison the scoreboard, and the QUARANTINE decision belongs to
+# ``learning/settlement_reconciler.py`` — which owns the ledger's ``quarantined`` /
+# ``quarantine_reason`` columns and already refuses to quarantine anything the API did
+# not authoritatively check. This log line is the evidence that decision consumes.
+_NFL_UNRESOLVABLE_REASON = "nfl_settler:api_gone_pre_capture"
+
 
 def _make_nfl_settler(db=None):
     """Create a settler callback for expired NFL paper contracts.
 
     Resolves per-game moneyline contracts (KXNFLGAME-{YY}{MON}{DD}{AWAY}
     {HOME}-{TEAM}) against final scores in the R-ingest-maintained
-    ``games`` table. The legacy KXNFL-{YY}-WIN-{TEAM} form carries no
-    kickoff date and is skipped, as are spread / total / futures (KXSB /
-    KXAFC / KXNFC / KXNFLDIV / KXNFLMVP) — those need bracket machinery
-    ``games`` doesn't provide.
+    ``games`` table; SEASON-SCOPED markets (the legacy KXNFL-{YY}-WIN-{TEAM}
+    form, win totals, KXSB / KXAFC / KXNFC / KXNFLDIV / KXNFLMVP) resolve
+    instead against Kalshi's own authoritative ``result``, since no
+    final-score row can decide a season-long outcome. Spread / total stay
+    unsupported — those need bracket machinery ``games`` doesn't provide.
 
     ``games`` has no status column; finality = scores populated. Kickoff
     is timestamptz, so the ticker's game_date keys the ET calendar date.
@@ -4769,10 +4819,27 @@ def _make_nfl_settler(db=None):
     false for either team on a tie), so the parsed team side settles
     ``(cid, False)`` mechanically instead of being skipped forever.
 
+    Two properties, both learned from the 2026-07-08 → 2026-08-01 freeze
+    (6,265 open NFL ledger rows, ZERO settled, ZERO quarantined, and not one
+    log line saying so):
+
+    * **A pass that settles nothing is never silent.** Every skip is counted
+      by REASON and one summary line is emitted per pass — WARNING when the
+      pass resolved nothing, INFO otherwise. "0 settled" caused by
+      unparseable tickers, by a season still in flight, by a missing
+      ``games`` row and by a not-yet-final game are four different
+      diagnoses, so they are four different counters.
+    * **Nothing is settled on a guess.** The DB path never guesses (a
+      team-outside-the-matchup defect HOLDS rather than booking a fabricated
+      loss), and the Kalshi fallback only fires past a grace window. A
+      contract the API AUTHORITATIVELY 404s is *reported* under
+      ``_NFL_UNRESOLVABLE_REASON`` and left un-settled — quarantine is the
+      settlement reconciler's decision, not this function's.
+
     Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]].
     """
     from sibyl.db import get_db
-    from sibyl.domains.nfl.parser import NFLContractParser
+    from sibyl.domains.nfl.parser import SEASON_SCOPED_CONTRACT_TYPES, NFLContractParser
 
     parser = NFLContractParser()
     database = db or get_db()
@@ -4781,23 +4848,141 @@ def _make_nfl_settler(db=None):
         return _NFL_KALSHI_TO_DB.get(team, team)
 
     def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
-        settlements: list[tuple[str, bool]] = []
+        from datetime import UTC as _UTC
+        from datetime import date as _date
+        from datetime import datetime as _datetime
+        from datetime import timedelta as _timedelta
 
-        for cid in position_ids:
+        settlements: list[tuple[str, bool]] = []
+        n = {
+            "attempted": 0,
+            "parsed": 0,
+            "matched": 0,
+            "final": 0,
+            "unparsed": 0,
+            "unsupported": 0,
+            "season_pending": 0,
+            "season_ready": 0,
+            "stale_hold": 0,
+            "gone": 0,
+            "kalshi": 0,
+            "errors": 0,
+        }
+        _stale_cutoff = _datetime.now(_UTC).date() - _timedelta(days=_NFL_STALE_GRACE_DAYS)
+        # Contracts the DB path cannot resolve, old enough that Kalshi has certainly
+        # settled them. Kalshi's ``result`` is authoritative for the contract
+        # regardless of our parse, so it is safe even for mapping defects.
+        kalshi_pool: list[str] = []
+        # season -> "its Super Bowl is final". Probed at most once per season per
+        # pass: an NFL book holds dozens of season-scoped legs sharing one season.
+        season_over: dict[int, bool] = {}
+
+        def _stale(game_date_raw) -> bool:
+            try:
+                d = (
+                    game_date_raw
+                    if isinstance(game_date_raw, _date)
+                    else _date.fromisoformat(str(game_date_raw))
+                )
+            except (TypeError, ValueError):
+                return False
+            return d <= _stale_cutoff
+
+        def _season_is_over(season_raw) -> bool:
+            """Has ``season``'s Super Bowl been played (final score in ``games``)?
+
+            The gate on the season-futures fallback. A season-scoped market resolves
+            when the season does, so asking Kalshi earlier would fire a GET per open
+            future per pass against markets that are still live. FAIL-CLOSED
+            everywhere: an unparseable season, no SB row, a non-final SB row, or a DB
+            error all read as "not over" — the contract simply holds one more pass.
+            Reading a probe failure as "over" would do the opposite and stampede the
+            API, so the error branch must never optimistically default True.
+            """
+            try:
+                season = int(season_raw)
+            except (TypeError, ValueError):
+                return False
+            cached = season_over.get(season)
+            if cached is not None:
+                return cached
+            over = False
+            try:
+                # game_type codes are nflreadr's (REG/WC/DIV/CONF/SB). The ticker's
+                # {YY} is read as the SEASON-START year, matching games.season; if a
+                # Kalshi series ever means the calendar year of the game instead, this
+                # probe is one season LATE — i.e. it waits longer, the safe direction.
+                sb_row = database.fetch_one(
+                    "SELECT home_score, away_score FROM games "
+                    "WHERE season = %s AND game_type = 'SB' "
+                    "LIMIT 1",
+                    (season,),
+                )
+                over = bool(sb_row) and sb_row[0] is not None and sb_row[1] is not None
+            except Exception:
+                logger.warning(
+                    "nfl settler: season-resolution probe failed for season %s — "
+                    "holding its season-scoped contracts this pass",
+                    season,
+                    exc_info=True,
+                )
+                over = False
+            season_over[season] = over
+            return over
+
+        def _hold_for_kalshi(cid: str, game_date_raw) -> None:
+            """Queue a DB-unresolvable game contract, but only once it's stale."""
+            if _stale(game_date_raw):
+                kalshi_pool.append(cid)
+                n["stale_hold"] += 1
+
+        def _resolve_one(cid: str) -> None:
+            """Classify + (maybe) settle ONE contract. Counters/pools by side effect."""
             meta = parser.parse(cid)
-            if meta is None or meta.contract_type != "moneyline":
-                continue
+            if meta is None:
+                n["unparsed"] += 1
+                return
+
+            if meta.contract_type in SEASON_SCOPED_CONTRACT_TYPES:
+                # No kickoff, no final score — the outcome is a SEASON's. Only
+                # Kalshi's authoritative result can settle it, and only once the
+                # season it belongs to has actually finished.
+                if _season_is_over((meta.extra or {}).get("season")):
+                    n["season_ready"] += 1
+                    kalshi_pool.append(cid)
+                else:
+                    n["season_pending"] += 1
+                return
+
+            if meta.contract_type != "moneyline":
+                n["unsupported"] += 1  # spread / total: no bracket machinery here
+                return
+
             extra = meta.extra
             game_date = extra.get("game_date")
             home_raw = extra.get("home_team")
             away_raw = extra.get("away_team")
             team_raw = extra.get("team")
             if not game_date or not home_raw or not away_raw or not team_raw:
-                continue
+                n["unsupported"] += 1
+                return
+            n["parsed"] += 1
 
             home_db = _kalshi_to_db(home_raw)
             away_db = _kalshi_to_db(away_raw)
             team_db = _kalshi_to_db(team_raw)
+            if team_db not in (home_db, away_db):
+                # A mapping/parse defect must never default to a LOSS settlement
+                # (team_won would evaluate False) — the MLB 2026-07-12 lesson.
+                logger.warning(
+                    "nfl settler: contract team %s not in matchup %s@%s for %s",
+                    team_db,
+                    away_db,
+                    home_db,
+                    cid,
+                )
+                _hold_for_kalshi(cid, game_date)
+                return
 
             try:
                 row = database.fetch_one(
@@ -4808,25 +4993,92 @@ def _make_nfl_settler(db=None):
                     (game_date, home_db, away_db),
                 )
             except Exception:
+                # Transient by assumption: a DB error says nothing about the game, so
+                # it is NOT promoted to the Kalshi pool on this pass.
                 logger.warning("nfl_settler query failed for %s", cid, exc_info=True)
-                continue
+                return
 
             if row is None:
-                continue
+                _hold_for_kalshi(cid, game_date)  # ingest gap — Kalshi knows
+                return
+            n["matched"] += 1
             home_score, away_score = row
             if home_score is None or away_score is None:
-                continue  # game not final yet — try again next pass
+                # Game not final yet — try again next pass, or ask Kalshi if the
+                # kickoff is long past and `games` was simply never back-filled.
+                _hold_for_kalshi(cid, game_date)
+                return
+            n["final"] += 1
             if home_score == away_score:
                 # Tie: Kalshi settles BOTH team moneyline contracts NO ("<team>
                 # wins" is false for either side) — settle the parsed side NO
                 # instead of orphaning the contract forever.
                 settlements.append((cid, False))
-                continue
+                return
 
             home_won = home_score > away_score
             team_won = (team_db == home_db and home_won) or (team_db == away_db and not home_won)
             settlements.append((cid, team_won))
 
+        for cid in position_ids:
+            n["attempted"] += 1
+            try:
+                _resolve_one(cid)
+            except Exception:
+                # Head-of-line safety: ONE malformed contract must never abort the
+                # sweep and discard the settlements already collected. Counted so a
+                # systematic defect shows up in the summary rather than as silence.
+                n["errors"] += 1
+                logger.warning("nfl settler: contract failed for %s", cid, exc_info=True)
+
+        # Kalshi-authoritative fallback. Fail-soft: unreadable Kalshi (no creds /
+        # network / aged-out market) leaves every contract held, exactly as before.
+        if kalshi_pool:
+            batch = sorted(set(kalshi_pool))[:_NFL_KALSHI_FALLBACK_MAX]
+            results, gone = _kalshi_results_detailed(batch)
+            for fb_cid, res in results.items():
+                if res in ("yes", "no"):
+                    settlements.append((fb_cid, res == "yes"))
+                    n["kalshi"] += 1
+            if gone:
+                n["gone"] = len(gone)
+                # The ONLY provably-unresolvable class: an authoritative 404 (never a
+                # transport failure — `_kalshi_results_detailed` keeps those out of
+                # `gone`) on a contract the DB path already cannot resolve. Reported,
+                # NOT settled: inventing an outcome would poison the scoreboard, and
+                # quarantining is the settlement reconciler's decision.
+                logger.warning(
+                    "nfl settler: %d contract(s) provably unresolvable (%s) — Kalshi "
+                    "authoritatively 404s the market and no DB path can settle it; "
+                    "left UNSETTLED for the reconciler to quarantine: %s",
+                    len(gone),
+                    _NFL_UNRESOLVABLE_REASON,
+                    ", ".join(sorted(gone)[:20]),
+                )
+
+        if n["attempted"]:
+            # One aggregate line per sweep. The freeze was invisible precisely
+            # because every per-contract miss was a bare `continue`; a pass that
+            # resolved NOTHING is a WARNING so it surfaces without a log dive.
+            log = logger.info if settlements else logger.warning
+            log(
+                "nfl settler: attempted=%d parsed=%d matched=%d final=%d unparsed=%d "
+                "unsupported=%d season_pending=%d season_ready=%d stale_hold=%d "
+                "gone=%d kalshi=%d errors=%d — %d settled",
+                n["attempted"],
+                n["parsed"],
+                n["matched"],
+                n["final"],
+                n["unparsed"],
+                n["unsupported"],
+                n["season_pending"],
+                n["season_ready"],
+                n["stale_hold"],
+                n["gone"],
+                n["kalshi"],
+                n["errors"],
+                len(settlements),
+            )
         return settlements
 
     return _settle
