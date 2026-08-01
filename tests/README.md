@@ -197,6 +197,6 @@ The factory functions require no external services and are used across all 4 new
 | domains/weather | 37 | ~600 |
 | domains/nfl | 32 | ~570 |
 | domains/economics | 26 | ~510 |
-| Other (cli, research, agents, markets, exchanges, scripts, doctor, etc.) | ~751 
-> Basis:  files under  only (1554 total; integration tests, conftest and fixture modules are outside the table). Named rows are exact; Other is the computed residual.
- ~7000 |
+| Other (cli, research, agents, markets, exchanges, scripts, doctor, etc.) | ~751 | ~7000 |
+
+> Basis: `test_*.py` files under `tests/unit/` only (1554 total; integration tests, conftest and fixture modules sit outside the table). Named rows are exact; Other is the computed residual, so the rows sum to the unit total by construction.
