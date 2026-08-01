@@ -11,7 +11,9 @@ WorkingDirectory=%h/sibyl
 # Docker PG container across systemd scopes, so boot-time timer catch-up
 # raced the DB and failed with connection-refused after the 08-01 reboot.
 # timeout exits 124 if PG never answers, failing the unit loudly.
-ExecStartPre=/usr/bin/timeout 60 /bin/sh -c 'until pg_isready -h 127.0.0.1 -p 5432 -q; do sleep 2; done'
+ExecStartPre=/usr/bin/timeout 120 /bin/sh -c 'until /usr/bin/pg_isready -h 127.0.0.1 -p 5432 -q; do sleep 2; done'
+# Gate can consume its full budget on PG crash-recovery; keep headroom for the job.
+TimeoutStartSec=300
 EnvironmentFile=-/etc/sibyl/env
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl (postmortem 2026-05-13 #14)"; exit 1; }'
 ExecStart=%h/sibyl/.venv/bin/python scripts/backfill_mlb_odds.py --today

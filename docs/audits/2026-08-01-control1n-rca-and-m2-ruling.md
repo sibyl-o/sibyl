@@ -71,7 +71,9 @@ unreachable on this campaign**.
 2. **Intrinsic-at-expiry settlement** for sleeve marks (the "not implemented" branch in
    `options_sleeve.mark_sleeve`) is a precondition for any options campaign — an
    expired contract must settle deterministically, not wedge the sleeve.
-3. **Producer-death auto-termination**: producer dead > N days ⇒ automatic §8
-   termination (decision-panel suggestion, 2026-08-01).
+3. **Producer-death auto-flag**: producer dead > N days ⇒ automatically FLAG the
+   campaign for a §8 ruling and halt further measurement claims — termination
+   itself stays a human decision (a reboot can mimic producer death, and §8 is
+   irreversible; panel amendment 2026-08-01).
 4. A dead-producer check (zero mark-delta + zero orders over N days) belongs in
    measurement-health so "green" attests liveness, not just accrual.
