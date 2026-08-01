@@ -280,6 +280,50 @@ from sibyl.learning.alpha_event_ledger import (  # noqa: E402
     MARKET_PRICE_UNKNOWN_KEY as _MARKET_PRICE_UNKNOWN_KEY,
 )
 
+# How stale a scan-cache quote may be before it stops counting as an observation
+# of the market. The production refresher re-scans the full ladder each cycle, so
+# in the healthy case the age here is seconds; this bound exists for the UNhealthy
+# case — a stalled or crashed scanner leaves a fully-populated cache behind, and
+# without an age check those frozen quotes would keep being recorded as current
+# market prices forever. That is the dead-producer failure mode: a row-count check
+# sees rows and reports health, because the rows are there — they are just old.
+_SCAN_QUOTE_MAX_AGE_S = 900.0
+
+
+def _scanned_quote_cents(ticker: str) -> tuple[int, datetime] | None:
+    """Real two-sided mid for ``ticker`` from the scan cache, with its age checked.
+
+    Returns ``(mid_cents, observed_at)`` or ``None`` when there is no usable
+    quote. ``None`` means "we do not know what the market said", and callers MUST
+    keep the unknown-marker rather than substituting a number — recording a
+    fabricated price is what made 90% of the ledger's price column meaningless.
+
+    A quote is usable only if the book is genuinely two-sided:
+    ``two_sided_quote_ok`` rejects one-sided, crossed and out-of-range books, so
+    a missing side can never be laundered into a midpoint. That guard matters
+    because an invented mid becomes an invented edge downstream.
+    """
+    from sibyl.domains.crypto.bracket_scan import get_scanned_market, scanned_at
+    from sibyl.markets.paper_client import two_sided_quote_ok
+
+    observed_at = scanned_at()
+    if observed_at is None:
+        return None
+    age_s = (datetime.now(UTC) - observed_at).total_seconds()
+    # Negative age = clock skew; treat as unusable rather than trusting it.
+    if not 0 <= age_s <= _SCAN_QUOTE_MAX_AGE_S:
+        return None
+    scanned = get_scanned_market(ticker)
+    if scanned is None:
+        return None
+    bid, ask = scanned.get("yes_bid"), scanned.get("yes_ask")
+    if not two_sided_quote_ok(bid, ask):
+        return None
+    # Both ints and 1 <= bid <= ask <= 99 are guaranteed by the check above, so
+    # the mid is already in range; clamp anyway so the invariant is local.
+    return max(1, min(99, round((int(bid) + int(ask)) / 2))), observed_at
+
+
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
 # whose game start genuinely can't be determined) so a None result is still cached.
 _UNSET = object()
@@ -5747,25 +5791,43 @@ class LiveTrader:
                         if not math.isfinite(forecast_prob):
                             continue
                         model_prob_cents = round(forecast_prob * 100)
-                        edge_cents = model_prob_cents - _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS
+                        # The scan that produced this ladder ALREADY fetched every
+                        # bracket's book in one bulk `get_markets` call, so a real
+                        # two-sided quote is usually sitting in the scan cache. Use
+                        # it: edge-vs-market is unmeasurable without it (ADR-027),
+                        # and it costs no additional API call.
+                        quote = _scanned_quote_cents(ticker)
+                        meta: dict[str, Any] = {
+                            "forecast_prob": forecast_prob,
+                            "record_only": True,
+                        }
+                        if quote is None:
+                            # No usable quote (not scanned, one-sided/crossed book,
+                            # or the scan cache went stale). price_cents below is
+                            # the sentinel edge_cents needs, not a market opinion —
+                            # keep it out of the measurement column.
+                            price_cents = _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS
+                            meta[_MARKET_PRICE_UNKNOWN_KEY] = True
+                        else:
+                            price_cents, quote_ts = quote
+                            # Provenance on the value AND on its observation time:
+                            # a quote without a timestamp is unfalsifiable later,
+                            # which is the same second-time-axis gap that produced
+                            # the placeholder problem in the first place.
+                            meta["quote_source"] = "kalshi_scan"
+                            meta["quote_observed_at"] = quote_ts.isoformat()
+                        edge_cents = model_prob_cents - price_cents
                         sig = Signal(
                             contract_id=ticker,
                             side=_Side.YES if edge_cents >= 0 else _Side.NO,
                             quantity=0,  # record-only: never submitted as an order
-                            price_cents=_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS,
+                            price_cents=price_cents,
                             edge_cents=edge_cents,
                             model_prob=forecast_prob,
                             confidence=0.0,
                             strategy="crypto_full_ladder",
                             domain="crypto",
-                            metadata={
-                                "forecast_prob": forecast_prob,
-                                "record_only": True,
-                                # No quote was fetched for this bracket; price_cents
-                                # above is the sentinel edge_cents needs, not a market
-                                # opinion. Keeps it out of the measurement column.
-                                _MARKET_PRICE_UNKNOWN_KEY: True,
-                            },
+                            metadata=meta,
                             created_at=snapshot,
                         )
                         self._record_alpha_prediction(sig)

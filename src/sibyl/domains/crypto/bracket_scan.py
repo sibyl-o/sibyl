@@ -19,6 +19,7 @@ and the cohort daemon can call it from synchronous code.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -199,19 +200,46 @@ def markets_to_synthetic(contract_ids: list[str]) -> list[dict[str, Any]]:
 
 _SCANNED_MARKETS: dict[str, dict[str, Any]] = {}
 
+# When the cache was last published. The quotes inside ``_SCANNED_MARKETS`` are
+# observations, and an observation without a time is unfalsifiable — a stalled
+# scanner leaves a populated cache that reads as current forever, which is the
+# dead-producer failure this repo has hit before (row-count checks catch MISSING
+# rows, not DEAD ones). Consumers that turn a cached quote into a recorded
+# measurement MUST bound its age; see ``scanned_at``.
+_SCANNED_AT: datetime | None = None
+
 
 def register_scanned_markets(markets: list[dict[str, Any]], *, replace: bool = True) -> None:
     """Publish the latest scan into the global cache (keyed by ticker).
 
     ``replace=True`` (default) swaps the cache wholesale so stale contracts age
     out each refresh; the production refresher re-scans the full ladder hourly.
+
+    Stamps ``_SCANNED_AT`` so a consumer can distinguish "quoted a moment ago"
+    from "quoted before the scanner died". The stamp is taken on WRITE, not on
+    read, and only when rows actually arrive.
     """
-    global _SCANNED_MARKETS
+    global _SCANNED_MARKETS, _SCANNED_AT
     new = {m["ticker"]: m for m in markets if m.get("ticker") and m.get("strike_type")}
     if replace:
         _SCANNED_MARKETS = new
     else:
         _SCANNED_MARKETS.update(new)
+    # Only a scan that produced usable rows counts as an observation. Stamping
+    # unconditionally would recreate the freshness-measured-on-the-attempt bug:
+    # an upstream returning nothing would read as perfectly fresh.
+    if new:
+        _SCANNED_AT = datetime.now(UTC)
+
+
+def scanned_at() -> datetime | None:
+    """When the cache was last populated, or None if it never was.
+
+    Timezone-aware (UTC). Callers comparing against ``datetime.now(UTC)`` get a
+    real age; a naive stamp would raise on subtraction rather than silently
+    mis-compare, but returning aware keeps the contract explicit.
+    """
+    return _SCANNED_AT
 
 
 def get_scanned_market(contract_id: str) -> dict[str, Any] | None:
@@ -248,8 +276,11 @@ def scanned_event_ladder(event_ticker: str) -> list[dict[str, Any]]:
 
 def clear_scanned_markets() -> None:
     """Drop the cache (test isolation + explicit reset)."""
-    global _SCANNED_MARKETS
+    global _SCANNED_MARKETS, _SCANNED_AT
     _SCANNED_MARKETS = {}
+    # Clearing the rows must clear the stamp too, or an emptied cache would
+    # still report a recent observation time.
+    _SCANNED_AT = None
 
 
 def scan_and_register_sync(
