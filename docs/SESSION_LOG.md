@@ -2541,3 +2541,104 @@ never "the thing works."
 New artifacts: `docs/adr/027-satellite-mandate-alpha-over-preservation.md`;
 `src/sibyl/cache.py` (rewritten sweep semantics); `tests/unit/test_cache.py`
 (+8 regression tests).
+
+## Session 2026-07-31 (cont.) / 2026-08-01 — Measurement repaired from both ends, a fourth leak, and an interrogation surface (PRs #1594, #1597–#1603; open #1605–#1609)
+
+The continuation of the ADR-027 session. Where the first half re-founded the
+objective, this half went after the instruments that were supposed to measure it
+— and found that most of what looked like a broken feed was a measurement bug on
+our side of the wire.
+
+**The scoreboard was eating the box (PRs #1594, #1598 + migration 060).** A
+tracemalloc watchdog on a live crypto paper trader caught it: RSS 3.51 GB with
+tracemalloc accounting for only 0.70 GB, the top two frames both
+`scoreboard.py → db.py:270`. `_on_settlement_scalar` fires *per leg*, and a
+crypto scalar-bracket event is a partition — one `less` tail, N `between`
+brackets, one `greater` tail. Each leg ran a ~15,000-row `SELECT` and built a
+dict per row, while the dedup guard only populated *after* query-compute-persist,
+so every sibling leg passed the check before the first finished. Six million tiny
+live blocks, scattered so that almost no page was fully free; `malloc_trim(0)`
+reclaimed 1.1%, confirming glibc fragmentation rather than a Python leak. #1594
+added a cheap `_partition_incomplete` pre-check (plus migration 060, the partial
+index that makes it cheap) so only the leg that *completes* a partition pays for
+the read; #1598 then moved the whole subscriber onto a worker thread with a
+bounded queue, making the module docstring's long-standing claim — "fail-soft off
+the settle path" — true rather than merely written down. The irony is worth
+keeping: the ADR-021 measurement scoreboard, built to measure whether the system
+works, was the thing consuming the machine.
+
+**The 50¢ placeholder was ours (PR #1600).** ADR-027 had cited "97.7% of crypto
+ledger rows carry the 50¢ placeholder" as evidence that edge-vs-market was
+uncomputable. The cause turned out to be two ADR-023 features colliding: the
+end-of-cycle ladder-completion pass synthesizes a record-only `Signal` for every
+bracket of a partition so the partition is *complete and therefore scoreable* —
+and stamps `_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS` (50) because it iterates model
+probabilities with no market data in scope. `_market_rps_for_event` then treats
+any bracket at exactly 50 as disqualifying, so the feature added to make an event
+scoreable was the same feature that made it unscoreable. Worse, 50 is a
+legitimate price, so a genuine 50¢ quote was permanently indistinguishable from
+"unknown". #1600 stamps `_MARKET_PRICE_UNKNOWN_KEY` and writes NULL. That is the
+honesty half; fetching the real quote for synthesized brackets — the half that
+actually *restores* market scoring — remains open.
+
+**ADR-027 Amendment 2 (#1599) and pre-registration amendment 02 (#1597).** The
+amendment's finding is the same shape as the one above: the measurement existed
+and had already answered. And #1601 closed #1590 after finding the Aug-19 §4 kill
+path was dead code across four separate mismatches — a pre-registered kill
+criterion that could not fire is a kill criterion in name only.
+
+**A fourth memory leak, and a correction to how it was found (PR #1607, open).**
+`sibyl-paper-crypto` was at 12.9 GB. Four hypotheses were advanced and refuted in
+order — native/numpy buffers (census: 2 arrays, 0.00 GB), a 3.5 GB/hour growth
+rate (that was RSS ÷ uptime, an *average* reported as a *rate*; the process was
+flat), an index-rebuild loop against `validator_outcomes.jsonl` (wrong file — the
+287 MB output, not the 2.34 GB input), and a continuously re-parsing guard (the
+file's mtime is static; the incremental tail-parse being designed would have been
+machinery for a condition that does not exist). The actual cause, found by
+injecting a gc census into the live process with gdb: `ValidatorOutcomeRecorder`
+parsed `validator_decisions.jsonl` — 2.34 GB, 4,710,699 lines — whole into RAM,
+producing exactly 4,710,699 dicts. Restarting the daemon took it from 12.6 GB to
+1.38 GB and the host from 25 to 37 GB available. The fix replaces the index with
+a byte-prefiltered scan (measured: 1.44s, 0.01 GB RSS, 187/187 prefilter).
+
+**Polarity: `market_price_cents` was the traded-side price, not P(YES) (PR #1606,
+open).** NO-side rows store `100 − bid`, so every market-vs-model comparison that
+read the column directly was comparing across conventions.
+`canonical_market_p_yes_cents` now fails closed on missing, NULL, or unrecognised
+`side`. Recomputing `rps_skill` moved it from −0.2226 to −0.1772 — the conclusion
+survives, the magnitude was ~20% wrong.
+
+**And a bigger measurement-validity problem found beside it, not yet fixed.** The
+ledger records only brackets a *signal fired on*, never the full Kalshi
+partition. Three dumped settled events carried 4/3/3 `between` brackets with no
+tails at all, and one had no winning bracket recorded. So Σp ≈ 1 is *not* a valid
+invariant on these rows (measured 2.018 raw / 2.898 canonical) — two panel legs
+proposed adding exactly that check as a data-quality gate, which would have
+produced a permanent false alarm. RPS over a partial ladder is also not a proper
+scoring rule for the true event, and 11 of 151 events drop as `winners_0`,
+biasing the surviving set toward events the model engaged with. Tracked as board
+item #55.
+
+**`sibyl doctor` (PR #1609, open).** The through-line of both days is that every
+question required building a throwaway instrument first — a gdb-injected gc
+census, a tracemalloc trap, an smaps reader, a ledger polarity recompute, a
+flake-rate harness. Five instruments, none of which survived their session. The
+new command makes the check cheaper than the intuition, and encodes the specific
+failure that cost the most: `Finding.measured` is a required constructor
+argument, so a probe cannot report "3.5 GB/hour" without also showing the RSS and
+the uptime it divided. A crashed probe reports `ERROR`, ranked *above* CRITICAL —
+a confirmed fire is information; a broken instrument means you have none.
+
+**Ownership tagging at the mint (PR #1605, open).** `Gated.to_order` is the
+phantom-type chokepoint every order must pass through, so a required `~owner`
+label there makes an untagged order unrepresentable. A round-2 fix introduced its
+own defect worth recording: rejecting a bad owner *inside* `mint_order_id` would
+have aborted the shutdown flatten mid-way, trading a silent attribution merge for
+a refusal to close — the same guard-versus-actuator asymmetry as #1559. Split
+into a loud `validate_owner` at boot and a total `mint_order_id` that degrades to
+an `invalid` sentinel.
+
+New artifacts: `src/sibyl/doctor/` (probe contract + capacity/ledger/units
+probes), `src/sibyl/cli/doctor_cli.py`, `migrations/versions/060_ael_event_model_partial_index.py`,
+`docs/adr/027-satellite-mandate-alpha-over-preservation.md` (Amendment 2),
+`docs/preregistration/` amendment 02.

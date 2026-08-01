@@ -579,13 +579,13 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1237 files, ~411K LOC |
+| Python source | ~1238 files, ~413K LOC |
 | R scripts | 84 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 249 files (130 lib + 119 test, ~24K + ~25K LOC) |
 | Unit tests | ~28.1K Python + ~1380 OCaml |
 | Integration tests | 782 |
-| Alembic migrations | 59 |
+| Alembic migrations | 60 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
 | Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |

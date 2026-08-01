@@ -78,7 +78,12 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   Ensemble), Equities (LightGBM LambdaRank, Polygon/FMP/SEC EDGAR/UW) + futures plugin
   (ADR-003, CME contract parser). OCaml sibyl-dx derivatives engine (~249 .ml lib+test
   files, pricing/Greeks/vol arb/market making) kept as Greeks library for equity options
-  overlays + 10 measured paper options arms (sibyl-strat@, ADR-023). Production models:
+  overlays + 10 measured paper options arms (sibyl-strat@, ADR-023 — NOTE: as of
+  2026-07-31 all 8 running arms are KILLED and cycling as zombies on a latched
+  kill persisted in each checkpoint's kill_switch_state, so restart does not
+  recover and `systemctl is-active` reports running; do NOT mass-restart before
+  ownership tagging lands, since all 8 checkpoints claim the same 2 AAPL puts).
+  Production models:
   NFL nfl_lf4_20260711 (88 features, 63.6% holdout acc, AUC 0.678, promoted 2026-07-11,
   supersedes v4/92ft; PG-registered production, artifact lives on gmk only, not in this
   checkout), Crypto v16b (53
@@ -95,9 +100,9 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
   live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
   Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  ~1237 source files, ~1658 test .py files (~27.6K unit collected + 775 integration),
-  ~408K src LOC, 58 alembic migrations, 477 deploy units (as of
-  2026-07-30). R-strategy
+  ~1238 source files, ~1697 test .py files (~28.1K unit collected + 782 integration),
+  ~413K src LOC, 60 alembic migrations, 477 deploy units (as of
+  2026-08-01). R-strategy
   flywheel suite (r_strategies/, 84 .R files — 37 discoverable wave-2-P1 sleeves
   [35 scoring + 2 null] + shared _common.R + 3 retired) feeds the `rstrat`
   PSR/DSR tournament weekly (sibyl-r-strategies.timer) — research/ paper-only, no
