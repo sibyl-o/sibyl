@@ -1,0 +1,69 @@
+# .github/workflows/release-gate-sync.yml
+name: Release Gate Sync
+
+on:
+  schedule:
+    - cron: "0 7 * * *"  # nightly, 07:00 UTC
+  push:
+    branches: [main]
+    paths:
+      - "docs/adr/026-v1.1-readiness.md"
+      - "scripts/verify_release_criteria.sh"
+  workflow_dispatch: {}
+
+# SEC-9 convention (nightly.yml): least-privilege default. The GitHub-injected
+# GITHUB_TOKEN needs nothing here — every GitHub-side write goes through
+# PROJECTS_SYNC_TOKEN (see the GH_TOKEN note on the sync step), and the only
+# use for the default token is checking the repo out.
+permissions:
+  contents: read
+
+# Nightly cron and a push to main touching the criteria can collide; the newer
+# run's scorecard is the one worth having, so let it preempt.
+concurrency:
+  group: release-gate-sync
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: self-hosted
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # SEC-4: no token in .git/config
+      - uses: ./.github/actions/clean-runner-tmp
+
+      - name: Sync v1.1 gate status
+        env:
+          # PROJECTS_SYNC_TOKEN must carry MORE than Projects access. This one
+          # step runs BOTH verify_release_criteria.sh and sync_release_gate.py,
+          # and the verify script makes its own gh calls — notably check_m8's
+          # `gh api repos/<repo>/branches/main/protection`. Required fine-
+          # grained PAT permissions: project:write (the Projects v2 field
+          # writes), contents:read (checkout/API reads), administration:read
+          # (branch protection — M8/C8), issues:read+write (the tracking-issue
+          # comment). A Projects-ONLY token does not error loudly here; it
+          # silently turns those criteria into FAIL/SKIP rows and the synced
+          # gate status is then wrong. See design spec §5.
+          GH_TOKEN: ${{ secrets.PROJECTS_SYNC_TOKEN }}
+        run: |
+          set -uo pipefail
+          # NOT `set -e`: scripts/verify_release_criteria.sh legitimately
+          # exits 1 (a real FAIL among criteria) or 2 (a real SKIP/INCOMPLETE)
+          # as its NORMAL way of reporting red status — that is exactly the
+          # data this job exists to sync, not an error condition. `|| true`
+          # makes that explicit so a future reader doesn't "fix" it back to
+          # `set -e`. Redirect to a file rather than a live pipe so the sync
+          # script's stdin is unambiguous regardless of the producer's exit
+          # code; sync_release_gate.py's own empty-parse guard (Task 4)
+          # reports SKIP if the file ends up empty (a genuine crash).
+          # $RUNNER_TEMP (per-job, auto-cleaned) not a fixed /tmp path — gmk's
+          # /tmp is a 16GB tmpfs SHARED across the 8-runner pool, so a fixed
+          # name races with a concurrent run of this same job.
+          scripts/verify_release_criteria.sh --v11 --remote gmk > "$RUNNER_TEMP/v11_output.txt" || true
+          # Plain python3, no `uv run`: sync_release_gate.py imports only the
+          # stdlib (argparse/datetime/re/sys/pathlib/dataclasses + the sibling
+          # _gh_project_lib's json/subprocess), so it needs no project venv —
+          # and this job deliberately has no setup-sibyl-venv step to pay for.
+          python3 scripts/sync_release_gate.py --rung v1.1 < "$RUNNER_TEMP/v11_output.txt"
