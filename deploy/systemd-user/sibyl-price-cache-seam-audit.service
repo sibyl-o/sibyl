@@ -24,8 +24,11 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# /etc/sibyl/env ONLY. The repo-root .env is mode 0600 and a user-scope unit
+# cannot read it — the PR #65 / 2026-05-13 outage regression, which
+# tests/integration/ops/test_env_file_readable.py exists to catch and did.
+# 99 of the sibling user units use this one file; nothing here needs more.
 EnvironmentFile=/etc/sibyl/env
-EnvironmentFile=-/home/sibyl/sibyl/.env
 WorkingDirectory=/home/sibyl/sibyl
 # Zombie guard (postmortem 2026-05-13 #14) — refuse to run from a stale cwd.
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
