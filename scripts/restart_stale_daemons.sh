@@ -271,10 +271,6 @@ if [ "$DRY_RUN" -eq 0 ]; then
         exit 1
     fi
     log "stamped build ${new_sha:0:12} before restart"
-    # The convergence actually happened, so clear any marker a previous deferral
-    # left behind. A stale marker claiming "pending restart" long after the
-    # restart succeeded is the same class of lie as a stale sha.
-    rm -f data/deploy/pending-restart.json 2>/dev/null || true
 fi
 
 restarted=()
@@ -311,4 +307,13 @@ fi
 
 log "restarted ${#restarted[@]}: ${restarted[*]:-none}"
 [ "${#skipped[@]}" -gt 0 ] && log "skipped ${#skipped[@]}: ${skipped[*]}"
+
+# Clear the deferral marker LAST, only now that the restarts have actually run
+# (round-7 panel: clearing it right after the stamp meant a crash mid-restart
+# left a half-converged box with NO marker — the marker is the only control
+# plane this detached script has). A restart FAILURE above is still visible in
+# `skipped`, and the marker describes deferrals, not per-unit failures.
+if [ "$DRY_RUN" -eq 0 ]; then
+    rm -f data/deploy/pending-restart.json 2>/dev/null || true
+fi
 exit 0

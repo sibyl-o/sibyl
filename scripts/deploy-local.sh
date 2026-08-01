@@ -350,19 +350,23 @@ if [ -n "$sys_out" ]; then mapfile -t sys_units <<< "$sys_out"; fi
 # fatal — same principle (never let uncertainty pass for safety), applied to a
 # component whose safe default is inaction rather than refusal.
 excluded_units=()
+# Locals carry a _ffu_ prefix so the nameref can never silently bind to one of
+# them: a caller passing an array named like a local would have its updates
+# swallowed by the shadow — the filter would "work" and hold back nothing
+# (round-7 panel; latent, current call sites are user_units/sys_units).
 filter_flatten_unsafe() {
-    local -a keep=() scope=("${@:2}")
-    local u frc
-    local -n _arr="$1"
-    for u in ${_arr[@]+"${_arr[@]}"}; do
-        frc=0; sibyl_unit_flattens_on_stop "$u" "${scope[@]}" || frc=$?
-        case "$frc" in
-            0) excluded_units+=("$u") ;;
-            2) excluded_units+=("$u(safety-unknown)") ;;
-            *) keep+=("$u") ;;
+    local -a _ffu_keep=() _ffu_scope=("${@:2}")
+    local _ffu_u _ffu_frc
+    local -n _ffu_arr="$1"
+    for _ffu_u in ${_ffu_arr[@]+"${_ffu_arr[@]}"}; do
+        _ffu_frc=0; sibyl_unit_flattens_on_stop "$_ffu_u" "${_ffu_scope[@]}" || _ffu_frc=$?
+        case "$_ffu_frc" in
+            0) excluded_units+=("$_ffu_u") ;;
+            2) excluded_units+=("$_ffu_u(safety-unknown)") ;;
+            *) _ffu_keep+=("$_ffu_u") ;;
         esac
     done
-    _arr=(${keep[@]+"${keep[@]}"})
+    _ffu_arr=(${_ffu_keep[@]+"${_ffu_keep[@]}"})
 }
 filter_flatten_unsafe user_units --user
 filter_flatten_unsafe sys_units

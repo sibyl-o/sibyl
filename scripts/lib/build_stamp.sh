@@ -38,7 +38,12 @@ sibyl_write_build_provenance() {
     local uv_lock="${2:-}"
     local sha dir
 
-    sha="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
+    # Sha resolution failure is a WRITER failure (round-7 panel, unanimous):
+    # a stamp confidently claiming sha="unknown" with exit 0 is a lying
+    # provenance record — both callers already treat writer failure as fatal,
+    # so failing here is free and leaves the previous honest stamp in place.
+    sha="$(git -C "$root" rev-parse HEAD 2>/dev/null)" || return 1
+    [ -n "$sha" ] || return 1
     dir="$root/data/deploy"
     mkdir -p "$dir" || return 1
 
