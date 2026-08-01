@@ -190,6 +190,20 @@ The crypto-v18 analytic Student-t tail density (`src/sibyl/domains/crypto/densit
 |--------|---------|---------|
 | `incident_digest.py` | Oneshot: builds + posts the daily 9am-ET Slack rollup (`monitoring/incident_digest.py`'s `load_snapshot`/`build_digest`) — the compensating surface for `incident_ingress.py`'s transition-gated recurrence branch, which now stays silent between an incident's opening ping and its next severity escalation | `sibyl-incident-digest.timer` (daily 09:00 America/New_York, `Persistent=true`) |
 
+### `scripts/lib/` — sourced shell libraries (not executables)
+
+Sourced with `.` by other scripts; running them directly does nothing. They
+exist because the same logic living in two scripts is the defect class this
+directory keeps producing — a checker that discovers targets differently from
+the actuator verifies a different set and reports green.
+
+| File | Purpose |
+|------|---------|
+| `systemd_targets.sh` | The ONE systemd discovery + build-verification library, shared by `deploy-local.sh` and `restart_stale_daemons.sh` (it replaced five mutually-inconsistent mechanisms). `sibyl_list_persistent_units` returns **0 = asked (output may be legitimately EMPTY)** vs **2 = COULD NOT ASK** — collapsing those is how a deploy certifies a fleet it never saw. `sibyl_unit_build_sha` reads `/proc/<pid>/environ` and is TOTAL by construction (callers run under `set -euo pipefail`). `sibyl_unit_flattens_on_stop` holds back shared-account options engines whose graceful stop would flatten a sibling's positions. |
+| `build_stamp.sh` | `sibyl_write_build_provenance` — the ONE writer of `data/deploy/{build.env,build_stamp.json}`, atomic write-then-rename. Both convergence paths call it, so a daemon can never be restarted onto new code while the stamp still claims the previous SHA. |
+| `platform.sh` | Cross-platform shims (macOS vs Linux coreutils differences). |
+| `telegram_notify.sh` | Shared Telegram sender for alerting scripts. |
+
 ### Safety
 
 The wallet scripts (`return_funds_to_ledger.py`, `swap_usdc_to_usdce.py`) default to **dry-run mode** and require explicit `--execute` to perform transactions.

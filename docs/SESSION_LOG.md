@@ -2541,3 +2541,104 @@ never "the thing works."
 New artifacts: `docs/adr/027-satellite-mandate-alpha-over-preservation.md`;
 `src/sibyl/cache.py` (rewritten sweep semantics); `tests/unit/test_cache.py`
 (+8 regression tests).
+
+## Session 2026-07-31/08-01 — Pre-registration amendments 02/03 merged; the deploy postcondition survives six panel rounds and a human review (PRs #1597, #1601; #1593 open)
+
+Two pre-registration amendments landed, the Aug-19 §4 kill path turned out to be
+dead code, and the closed-loop deploy PR went through six expert-panel rounds
+followed by a human review that found more than all six combined.
+
+**Amendment 02 (#1597) — the LIVE `strategy_trials` count governs Gate 2.** The
+frozen protocol contained both "global `strategy_trials` = 12" and "DSR at any
+look uses the count as of that look date," and the generator defaulted to the
+live value, so on defaults the look would have used 52 against a protocol naming
+12 — silently, because nothing compared the two. Resolved to 52 (the harder bar:
+`sr_zero` 2.370 at n=40 vs 2.531 at n=52), with a standing rule for the next
+ambiguity that is deliberately worded around checkable properties rather than
+mental states: the trigger is "the text admits two defensible readings," not
+"the operator noticed," and the tiebreak is "less favourable to GO, assessed ex
+ante from the mathematics," not "against the operator's preference." Both
+original phrasings were unfalsifiable. §4a postpones a look whose registry is
+unreadable rather than proceeding on a pin, and §4b binds Gate 2 to an artifact
+whose `status` is `verified_pinned` — a field without a consumer rule being
+decoration.
+
+**Amendment 03 + the kill-path repair (#1601).** `_load_kill_states` returned
+`{}` on every run, so no sleeve could ever be marked killed. Four independent
+writer/reader mismatches, any one fatal; (4) was decisive — the writer emitted
+the bare manifest name while the reader expected the `ocaml_` stem, and since
+every active options arm is `runner="ocaml"` the two key sets did not intersect
+at all, so repairing 1–3 alone would have looked fixed and still matched zero
+sleeves. A fail-soft `except` made the empty result indistinguishable from a
+legitimate no-kills state. Recorded even though the direction is unfavourable:
+with `killed` universally False, VALIDATED was MORE reachable than intended (a
+sleeve that gave back 193.4% of its capital base was eligible) and FALSIFIED
+LESS so. The repair also covers the python arm, because fixing only the ocaml
+arms would have shipped an intra-family asymmetry worse than the uniform defect
+it replaced.
+
+**#1593 — the deploy postcondition.** Origin: a deploy printed "Deploy complete"
+while every daemon kept running the previous day's code. Six panel rounds each
+found the same disease one level up — command status → single-shot verdict →
+per-scope lister status → set membership → verdict totality — and each round's
+fix introduced the next round's instance. Round 5 added an evidence floor after
+two legs independently observed that `current=0 stale=0 silent=0 unstamped=51`
+satisfied every check and was byte-identical to the live measurement taken while
+nothing was wired. Round 6 blocked on the `finished` bucket introduced by round
+5: `Result=success` does not prove a worker finished, because a cleanly-stopped
+unit, a `Restart=always` daemon mid-restart, and a daemon that exited 0 and is
+never coming back all report it. `Type` cannot discriminate (the lister already
+filters oneshot, making the test dead code) and neither can `Restart`
+(`on-failure` does not restart after a clean exit, so a dead on-failure daemon
+looks exactly like a completed worker — and that policy is live on this fleet).
+Resolved by requiring a DECLARATION: a passing bucket needs positive proof, and
+a declaration cannot be forged by a crash.
+
+Two panel findings were refuted by measurement rather than argument: four of six
+legs called `[ "$x" -eq 2 ] && fail` a `set -e` abort (a false `&&` list at top
+level is exempt — measured on bash 5.3), and one called the `mapfile` herestring
+a phantom-element bug (`$( )` strips trailing newlines). The confirmed one was
+real and subtle: the lister's "2 = could not ask" contract held only because the
+caller invoked it inside `$( )`; a bare call returns systemctl's raw status,
+measured as rc 1.
+
+**The human review found what six panel rounds did not**, because it looked at
+the deploy TRANSACTION rather than at `verify_scope`. Seven findings, all
+confirmed against source: the default convergence this PR introduced would
+SIGTERM nine shared-account options engines, each of which flattens every
+`us_option` position the account reports (reproduced live 2026-07-30 — an engine
+owning nothing placed two buy-to-close orders against a sibling's short puts);
+`deploy-local.sh` reloaded unit definitions it never installed, so the
+`EnvironmentFile=` this PR adds would never have reached systemd; the post-merge
+path restarted daemons without rewriting `build.env`, so they reported the
+PREVIOUS sha for their whole lifetime; and `restart_stale_daemons.sh` still
+discarded the shared lister's status at the one call site round 3 had not
+reached. The lesson is about review scoping, not the code: increasingly
+fine-grained analysis of one function cannot find defects that live at its
+boundaries.
+
+**gmk outage (08-01 07:37).** Diagnosed on #1612 and corrected: the box was never
+frozen. `tailscale0` went unmanaged at 07:36:24, `resolv.conf` lost its
+nameservers a second later, and 204 name-resolution failures followed in ~40
+seconds — it was healthy and unreachable, still writing journal entries right up
+to the power-key press. The five `failed` units are a boot-ordering race (sibyl
+user units order on `network-online.target`; Postgres is a Docker container that
+comes up later), all self-healing. `sibyl-process-watchdog` is the exception and
+was filed as #1613: it detected the flapping correctly and exits 1 to say so, so
+"found a problem" and "I am broken" are the same systemd state.
+
+Mutation testing caught four tests that passed for the wrong reason across the
+session — a vanishing-unit test passing on the vacuity floor rather than the
+bucket it named, two stubs where `${VAR:-default}` replaced a deliberately-empty
+value, and a discovery-failure test that still passed with the user-scope status
+capture neutered because the stub broke both scopes at once, masking the partial
+failure the fix exists for.
+
+New artifacts: `scripts/lib/build_stamp.sh` (one build-provenance writer, shared
+by both convergence paths); `src/sibyl/build.py::build_sha_pinned` (env-only for
+the measurement path, matching the OCaml writer);
+`docs/preregistration/2026-08-19-decision-protocol-amendment-{02,03}.md`;
+`docs/runbooks/killpath-repair-deploy.md`;
+`deploy/systemd-user/sibyl-{dx-paper,strat@}.service.d/95-no-graceful-flatten.conf`;
+`tests/unit/scripts/test_restart_stale_daemons_shell.py` (13 fault-injection
+tests for a script previously covered only by static assertions).
