@@ -134,6 +134,25 @@ _FRED_SERIES = [
 # `write_last_check_sidecar` directly from `sibyl.monitoring.freshness_sidecar`.
 _write_last_check_sidecar = write_last_check_sidecar
 
+
+def _log_undated(lane: str, ticker: str, series) -> None:
+    """Surface records dropped for a missing/unparseable date.
+
+    Dropping is deliberate — stamping an undated record with *today* would
+    fabricate history. But a silent drop hides schema drift (e.g. UW
+    renaming `market_date`), which would look like "the backfill just
+    stopped working" with no signal. So the count is logged.
+    """
+    if series.dropped_undated:
+        logger.warning(
+            "%s %s: dropped %d record(s) with a missing/unparseable date "
+            "(NOT stamped today — would fabricate history)",
+            lane,
+            ticker,
+            series.dropped_undated,
+        )
+
+
 # Per-lane cache TTLs (seconds) for the generic UW per-ticker lanes. Slow-moving
 # data needn't be refetched on every daily run — 13F institutional ownership
 # updates quarterly, seasonality is a static monthly pattern. Daily options
@@ -1755,10 +1774,18 @@ class EquityIngestion:
             txns = await fetcher.fetch(ticker, limit=100)
             if not txns:
                 return 0
-            signals = UWInsiderFetcher.compute_signals(txns)
+            # One row per transaction date (as-of rolling window) PLUS the
+            # now-anchored row. The now-anchored row is NOT redundant here:
+            # when the newest transaction predates the lookback it is the
+            # only row that reads "no insider activity in the last 90 days",
+            # which a stale historical row would otherwise mask.
+            series = UWInsiderFetcher.compute_signal_series(txns)
+            _log_undated("uw_insider", ticker, series)
             today = pd.Timestamp.now().strftime("%Y-%m-%d")
-            df = pd.DataFrame([{"date": today, **signals}])
-            return self._store.save_uw_insider(ticker, df)
+            # The now-anchored row goes LAST so merge-dedup (keep="last")
+            # prefers it if it collides with a same-dated historical row.
+            rows = [*series.rows, {"date": today, **UWInsiderFetcher.compute_signals(txns)}]
+            return self._store.save_uw_insider(ticker, pd.DataFrame(rows))
 
         total = await self._parallel_uw_loop("uw_insider", tickers, _per_ticker)
         _write_last_check_sidecar(
@@ -1789,10 +1816,14 @@ class EquityIngestion:
             records = await fetcher.fetch(ticker)
             if not records:
                 return 0
-            signals = UWGreeksFetcher.compute_signals(records)
-            today = pd.Timestamp.now().strftime("%Y-%m-%d")
-            df = pd.DataFrame([{"date": today, **signals}])
-            return self._store.save_uw_greeks(ticker, df)
+            # One row per dated record. No now-anchored row: the newest
+            # record already carries the values the old today-stamped row
+            # held, on the date they actually belong to.
+            series = UWGreeksFetcher.compute_signal_series(records)
+            _log_undated("uw_greeks", ticker, series)
+            if not series.rows:
+                return 0
+            return self._store.save_uw_greeks(ticker, pd.DataFrame(series.rows))
 
         total = await self._parallel_uw_loop("uw_greeks", tickers, _per_ticker)
         return {"uw_greeks": total}
@@ -1845,10 +1876,16 @@ class EquityIngestion:
             data = await fetcher.fetch(ticker)
             if not data:
                 return 0
-            signals = UWShortsFetcher.compute_signals(data)
+            # Mixed lane: the dated `volume`/`ftds` streams backfill, while
+            # `interest`/`borrow` are current-only snapshots that would
+            # fabricate history if carried backwards. The now-anchored row
+            # is where those snapshot features legitimately live, and goes
+            # LAST so merge-dedup (keep="last") prefers it on a collision.
+            series = UWShortsFetcher.compute_signal_series(data)
+            _log_undated("uw_shorts", ticker, series)
             today = pd.Timestamp.now().strftime("%Y-%m-%d")
-            df = pd.DataFrame([{"date": today, **signals}])
-            return self._store.save_uw_shorts(ticker, df)
+            rows = [*series.rows, {"date": today, **UWShortsFetcher.compute_signals(data)}]
+            return self._store.save_uw_shorts(ticker, pd.DataFrame(rows))
 
         total = await self._parallel_uw_loop("uw_shorts", tickers, _per_ticker)
         return {"uw_shorts": total}
