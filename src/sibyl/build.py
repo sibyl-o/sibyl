@@ -58,6 +58,19 @@ def _from_stamp() -> str | None:
         payload = json.loads((_REPO_ROOT / _STAMP_RELPATH).read_text())
     except (OSError, ValueError):
         return None
+    # `isinstance(payload, dict)` BEFORE `.get`. `json.loads` happily returns a
+    # list, None, str, int or bool for well-formed JSON that simply is not an
+    # object — `[]`, `null`, `"sha"` all parse fine and then raise
+    # AttributeError on `.get`, which is NOT in the except clause above and so
+    # escapes this module entirely. The malformed-JSON test covered `{not json`
+    # (a ValueError) and therefore missed every one of those shapes.
+    #
+    # It matters because callers treat provenance as fail-soft: the options
+    # trade-log writer evaluates this while building an entry AFTER an order has
+    # been placed, so an exception here would surface in the order path rather
+    # than losing one provenance field.
+    if not isinstance(payload, dict):
+        return None
     sha = payload.get("sha")
     return sha.strip() or None if isinstance(sha, str) else None
 
@@ -100,17 +113,46 @@ def build_sha_or_unknown() -> str:
     return build_sha() or "unknown"
 
 
+def build_sha_pinned() -> str | None:
+    """The sha systemd PINNED at exec, or ``None``. For the MEASUREMENT path.
+
+    ``build_sha()`` falls back to the stamp file and git, which is right for
+    display and diagnostics but wrong for data that feeds a pre-registered
+    decision: a daemon still running build A starts writing B into the ledger
+    the moment a deploy rewrites the stamp underneath it. Over-claiming there
+    corrupts the record silently and in the flattering direction.
+
+    This is also what the OCaml writer already does — ``trade_log.ml`` reads
+    ``Sys.getenv "SIBYL_BUILD_SHA"`` with no fallback. Both append to the SAME
+    file, and ``options_trade_log.py`` documents that the two must stay
+    byte-compatible; using ``build_sha()`` on the Python side quietly broke
+    that, so the same field meant "pinned at exec" on one line and "whatever
+    could be resolved" on the next.
+
+    ``None`` means "this process was not exec-pinned" — a real, checkable fact,
+    not a gap.
+    """
+    return _from_env()
+
+
 def build_provenance() -> dict[str, str | None]:
     """SHA plus WHERE it came from — the caveat travels with the value.
 
     A consumer needs to know that ``source="stamp_file"`` may over-claim while
     ``source="env"`` cannot, so the two are never conflated downstream.
     """
-    for source, value in (
-        ("env", _from_env()),
-        ("stamp_file", _from_stamp()),
-        ("git", _from_git()),
+    # LAZY. The tuple form evaluated all three resolvers before iterating, so an
+    # authoritative env value still paid for a stamp read and a `git rev-parse`
+    # subprocess (up to 3s) whose results were then discarded — and, before the
+    # isinstance guard above, could still raise on a malformed stamp even when
+    # the answer was already known. The docstring promised a resolution ORDER;
+    # this makes the code actually short-circuit on it.
+    for source, resolver in (
+        ("env", _from_env),
+        ("stamp_file", _from_stamp),
+        ("git", _from_git),
     ):
+        value = resolver()
         if value:
             return {"sha": value, "source": source}
     return {"sha": None, "source": None}

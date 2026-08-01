@@ -98,3 +98,43 @@ def test_ledger_replay_tolerates_build_sha(tmp_path, monkeypatch):
     _append(p)
     states = OptionsSleeveLedger().replay(load_trade_log(p))
     assert states["vrp_harvest"].positions == {"SPY260821P00450000": -2}
+
+
+def test_a_provenance_failure_cannot_throw_into_the_order_path(tmp_path, monkeypatch, caplog):
+    """PR review #2, as a behaviour rather than a specific cause.
+
+    The provenance lookup used to be evaluated in the dict literal ABOVE the
+    try, so anything it raised propagated into OptionsOrderProxy/FillTracker
+    AFTER the order was placed and broker state had already moved. The
+    docstring promised best-effort; the structure did not enforce it. Assert the
+    boundary directly, so it survives whatever the lookup is made of later.
+    """
+    import sibyl.execution.options_trade_log as mod
+
+    def _boom() -> str | None:
+        raise AttributeError("'list' object has no attribute 'get'")
+
+    monkeypatch.setattr(mod, "build_sha_pinned", _boom)
+    path = tmp_path / "trades.jsonl"
+
+    _append(path)  # must NOT raise
+
+    assert "Trade log write FAILED" in caplog.text
+
+
+def test_build_sha_is_exec_pinned_only(tmp_path, monkeypatch):
+    """PR review #3. A stamp file describes the CHECKOUT, not this process, so
+    a daemon still running the old build would start writing the new sha the
+    moment a deploy rewrote it. Null is the honest answer for an unwired
+    process — and it is exactly what the OCaml writer emits into this same
+    file."""
+    monkeypatch.delenv("SIBYL_BUILD_SHA", raising=False)
+    import sibyl.build as build_mod
+
+    monkeypatch.setattr(build_mod, "_from_stamp", lambda: "STAMP_SHA")
+    monkeypatch.setattr(build_mod, "_from_git", lambda: "GIT_SHA")
+
+    path = tmp_path / "trades.jsonl"
+    _append(path)
+    row = json.loads(path.read_text().splitlines()[0])
+    assert row["build_sha"] is None, "the row resolved the checkout, not the process"

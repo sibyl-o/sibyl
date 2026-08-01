@@ -7,6 +7,14 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
+# EXEC-PINNED build provenance (2026-08-01, PR review #3). This unit is the
+# PYTHON writer of data/options_trades.jsonl — the append-only file feeding the
+# 2026-08-19 look — and it was the one writer with no build.env. Every row it
+# emitted therefore fell back to the mutable stamp file, and would begin
+# reporting a NEW sha the moment a deploy rewrote that file while this process
+# kept running the old code. With the env injected the row records what this
+# process actually exec'd. `-` so a box without the file still starts.
+EnvironmentFile=-/home/sibyl/sibyl/data/deploy/build.env
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl options proxy \
     --exchange alpaca \
     --no-dry-run
