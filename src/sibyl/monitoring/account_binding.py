@@ -84,6 +84,19 @@ UNRESOLVED_ACCOUNT = "unresolved_account"
 UNDECLARED_UNIT = "undeclared_unit"
 
 
+def parse_environment_files_value(raw: str) -> tuple[str, ...]:
+    """Parse ``systemctl show -p EnvironmentFiles --value`` output into ordered paths.
+
+    systemd emits one entry per line as ``/path (ignore_errors=no)`` — the
+    annotation is stripped by splitting on the first space. A path containing a
+    space would mis-parse, but systemd escapes such paths and none exist under
+    ``/etc/sibyl``; the trade is documented rather than silently assumed (panel
+    round, 2026-08-01). Empty/whitespace lines are skipped. ORDER IS PRESERVED —
+    it is the load-bearing input to :func:`effective_env_file`.
+    """
+    return tuple(line.split(" ", 1)[0] for line in raw.splitlines() if line.strip())
+
+
 def effective_env_file(
     env_files: Sequence[str],
     declares_credentials: Mapping[str, bool],

@@ -167,3 +167,35 @@ def test_enabled_but_stopped_units_are_still_audited():
         declares_credentials=DECLARES,
     )
     assert [f.kind for f in findings] == [WRONG_ACCOUNT]
+
+
+# --- parse_environment_files_value: the CLI's one systemd-format dependency ---
+
+
+def test_parse_strips_systemd_annotations():
+    from sibyl.monitoring.account_binding import parse_environment_files_value
+
+    raw = "/etc/sibyl/env (ignore_errors=no)\n/etc/sibyl/alpaca-dx.env (ignore_errors=yes)"
+    assert parse_environment_files_value(raw) == ("/etc/sibyl/env", "/etc/sibyl/alpaca-dx.env")
+
+
+def test_parse_preserves_order_and_skips_blank_lines():
+    """Order is the load-bearing property — effective_env_file scans it reversed."""
+    from sibyl.monitoring.account_binding import parse_environment_files_value
+
+    raw = "/a.env (ignore_errors=no)\n\n   \n/b.env (ignore_errors=no)\n"
+    assert parse_environment_files_value(raw) == ("/a.env", "/b.env")
+
+
+def test_parse_empty_output_is_no_files():
+    from sibyl.monitoring.account_binding import parse_environment_files_value
+
+    assert parse_environment_files_value("") == ()
+    assert parse_environment_files_value("\n") == ()
+
+
+def test_parse_bare_path_without_annotation():
+    """Some systemd versions emit the bare path; both forms must parse."""
+    from sibyl.monitoring.account_binding import parse_environment_files_value
+
+    assert parse_environment_files_value("/etc/sibyl/env") == ("/etc/sibyl/env",)

@@ -50,7 +50,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from sibyl.monitoring.account_binding import UnitBinding, audit, effective_env_file
+from sibyl.monitoring.account_binding import (
+    UnitBinding,
+    audit,
+    effective_env_file,
+    parse_environment_files_value,
+)
 from sibyl.security.secret_canary import load_env_file
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -70,13 +75,39 @@ def _systemctl(scope: str, *args: str) -> str:
         return ""
 
 
+# The dx-engine unit family this oracle owns. Deliberately NARROWER than
+# `sibyl-*`: Festina-family units legitimately read /etc/sibyl/env, which
+# carries Alpaca credentials for equities paper, so a repo-wide sweep would
+# flood UNDECLARED_UNIT with units that are out of scope by design (see the
+# manifest note). A new ENGINE family must be added here as well as to the
+# manifest — the glob is the discovery surface, the manifest is the expectation.
+_FLEET_GLOBS = ("sibyl-strat@*", "sibyl-dx-*", "sibyl-options-proxy*")
+
+
+def discover_fleet_units(scope: str) -> list[str]:
+    """dx-family units systemd has LOADED in this scope, regardless of manifest.
+
+    Discovery must not be manifest-keyed alone: a new engine nobody manifested
+    would otherwise be invisible to the oracle, and UNDECLARED_UNIT — the
+    finding that exists precisely for that case — could never fire (panel
+    round, 2026-08-01: the covered-call class of drift is only caught for
+    units the auditor already knows about unless discovery is independent).
+    """
+    raw = _systemctl(scope, "list-units", "--all", *_FLEET_GLOBS, "--no-legend", "--plain")
+    units: list[str] = []
+    for line in raw.splitlines():
+        cols = line.split()
+        if cols and cols[0].endswith(".service"):
+            units.append(cols[0])
+    return units
+
+
 def collect_bindings(units: list[str], scope: str) -> list[UnitBinding]:
     """Resolve each unit's EnvironmentFiles, active and enabled state."""
     out: list[UnitBinding] = []
     for unit in units:
         raw = _systemctl(scope, "show", unit, "-p", "EnvironmentFiles", "--value")
-        # systemd renders each entry as "/path (ignore_errors=no)"; keep order.
-        files = tuple(line.split(" ", 1)[0] for line in raw.splitlines() if line.strip())
+        files = parse_environment_files_value(raw)
         out.append(
             UnitBinding(
                 unit=unit,
@@ -140,7 +171,13 @@ def main(argv: list[str] | None = None) -> int:
 
     bindings: list[UnitBinding] = []
     for scope in ("system", "user"):
-        units = [u for u in manifest if _systemctl(scope, "cat", u)]
+        # UNION of the manifest's expectations and systemd's own loaded fleet:
+        # manifest-only keys that resolve in this scope (a typo'd key simply
+        # does not resolve and is skipped — but its real unit is still swept by
+        # the glob), plus every loaded dx-family unit whether manifested or not
+        # (so UNDECLARED_UNIT is reachable, not dead code).
+        manifested = [u for u in manifest if _systemctl(scope, "cat", u)]
+        units = sorted(set(manifested) | set(discover_fleet_units(scope)))
         bindings += collect_bindings(units, scope)
 
     declares: dict[str, bool] = {}
