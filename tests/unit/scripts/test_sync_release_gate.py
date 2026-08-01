@@ -154,9 +154,7 @@ def test_sync_gate_status_dry_run_makes_no_gh_calls(monkeypatch):
 def test_sync_gate_status_missing_item_raises(monkeypatch):
     _patch_lookups(monkeypatch, item=None)
     with pytest.raises(sync_release_gate.RungNotFoundError):
-        sync_release_gate.sync_gate_status(
-            "sibyl-o", "Release Ladder", "v1.1", [], dry_run=False
-        )
+        sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", [], dry_run=False)
 
 
 def test_sync_gate_status_calls_item_edit_for_each_field(monkeypatch):
@@ -166,9 +164,7 @@ def test_sync_gate_status_calls_item_edit_for_each_field(monkeypatch):
         sync_release_gate.gh_lib, "run_gh", lambda args, **k: calls.append(args) or ""
     )
     results = [sync_release_gate.CriterionResult("M1", "FAIL", "no look yet")]
-    sync_release_gate.sync_gate_status(
-        "sibyl-o", "Release Ladder", "v1.1", results, dry_run=False
-    )
+    sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", results, dry_run=False)
     gate_status_call = [c for c in calls if "--single-select-option-id" in c]
     assert len(gate_status_call) == 1
     assert "OPT_FAIL" in gate_status_call[0]

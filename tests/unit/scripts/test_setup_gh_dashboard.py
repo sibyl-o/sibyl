@@ -97,18 +97,14 @@ def test_ensure_project_returns_existing_without_creating(monkeypatch):
         lambda o, t: {"number": 3, "id": "PVT_3", "title": "Data"},
     )
     calls = []
-    monkeypatch.setattr(
-        setup_gh_dashboard.gh_lib, "run_gh_json", lambda a: calls.append(a) or {}
-    )
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh_json", lambda a: calls.append(a) or {})
     result = setup_gh_dashboard.ensure_project("sibyl-o", "sibyl", "Data")
     assert result == {"number": 3, "id": "PVT_3", "title": "Data"}
     assert calls == []
 
 
 def test_ensure_project_creates_and_links_when_missing(monkeypatch):
-    monkeypatch.setattr(
-        setup_gh_dashboard.gh_lib, "find_project_by_title", lambda o, t: None
-    )
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "find_project_by_title", lambda o, t: None)
     json_calls = []
 
     def _fake_json(args):
@@ -125,9 +121,7 @@ def test_ensure_project_creates_and_links_when_missing(monkeypatch):
     assert json_calls == [
         ["project", "create", "--owner", "sibyl-o", "--title", "Models", "--format", "json"]
     ]
-    assert plain_calls == [
-        ["project", "link", "9", "--owner", "sibyl-o", "--repo", "sibyl"]
-    ]
+    assert plain_calls == [["project", "link", "9", "--owner", "sibyl-o", "--repo", "sibyl"]]
 
 
 def test_ensure_field_returns_existing_without_creating(monkeypatch):
@@ -137,18 +131,16 @@ def test_ensure_field_returns_existing_without_creating(monkeypatch):
         lambda o, n, name: {"id": "F_TYPE", "name": "Type"},
     )
     calls = []
-    monkeypatch.setattr(
-        setup_gh_dashboard.gh_lib, "run_gh_json", lambda a: calls.append(a) or {}
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh_json", lambda a: calls.append(a) or {})
+    result = setup_gh_dashboard.ensure_field(
+        "sibyl-o", 1, "Type", "SINGLE_SELECT", ["feature", "bug"]
     )
-    result = setup_gh_dashboard.ensure_field("sibyl-o", 1, "Type", "SINGLE_SELECT", ["feature", "bug"])
     assert result == {"id": "F_TYPE", "name": "Type"}
     assert calls == []
 
 
 def test_ensure_field_creates_single_select_when_missing(monkeypatch):
-    monkeypatch.setattr(
-        setup_gh_dashboard.gh_lib, "find_field_by_name", lambda o, n, name: None
-    )
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "find_field_by_name", lambda o, n, name: None)
     calls = []
 
     def _fake_json(args):
@@ -180,9 +172,7 @@ def test_ensure_field_creates_single_select_when_missing(monkeypatch):
 
 
 def test_ensure_field_creates_text_field_without_options_flag(monkeypatch):
-    monkeypatch.setattr(
-        setup_gh_dashboard.gh_lib, "find_field_by_name", lambda o, n, name: None
-    )
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "find_field_by_name", lambda o, n, name: None)
     calls = []
 
     def _fake_json(args):
@@ -215,9 +205,7 @@ def test_ensure_release_gate_issue_returns_existing_item(monkeypatch):
         lambda o, n, t: {"id": "ITEM_EXIST", "title": "Release Gate: v1.2"},
     )
     calls = []
-    monkeypatch.setattr(
-        setup_gh_dashboard.gh_lib, "run_gh", lambda a, **k: calls.append(a) or ""
-    )
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh", lambda a, **k: calls.append(a) or "")
     project = {"number": 6, "id": "PVT_LADDER"}
     gate_field = {"id": "F_GATE", "options": [{"id": "OPT_PENDING", "name": "PENDING"}]}
     result = setup_gh_dashboard.ensure_release_gate_issue(

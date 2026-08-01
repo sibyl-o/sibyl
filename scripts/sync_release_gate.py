@@ -113,9 +113,7 @@ def sync_gate_status(
     gate_field = gh_lib.find_field_by_name(owner, project["number"], "Gate Status")
     detail_field = gh_lib.find_field_by_name(owner, project["number"], "Criteria Detail")
     synced_field = gh_lib.find_field_by_name(owner, project["number"], "Last Synced")
-    option_id = next(
-        o["id"] for o in gate_field["options"] if o["name"] == status
-    )
+    option_id = next(o["id"] for o in gate_field["options"] if o["name"] == status)
 
     gh_lib.run_gh(
         [

@@ -84,9 +84,7 @@ def ensure_project(owner: str, repo: str, title: str) -> dict:
     project = gh_lib.run_gh_json(
         ["project", "create", "--owner", owner, "--title", title, "--format", "json"]
     )
-    gh_lib.run_gh(
-        ["project", "link", str(project["number"]), "--owner", owner, "--repo", repo]
-    )
+    gh_lib.run_gh(["project", "link", str(project["number"]), "--owner", owner, "--repo", repo])
     return project
 
 
@@ -168,9 +166,7 @@ def ensure_release_gate_issue(
         ]
     )
 
-    pending_option_id = next(
-        o["id"] for o in gate_field["options"] if o["name"] == "PENDING"
-    )
+    pending_option_id = next(o["id"] for o in gate_field["options"] if o["name"] == "PENDING")
     gh_lib.run_gh(
         [
             "project",
@@ -223,9 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         ensure_field(args.owner, ladder_project["number"], "Last Synced", "DATE")
 
         for rung in RUNGS:
-            ensure_release_gate_issue(
-                args.owner, args.repo, rung, ladder_project, gate_field
-            )
+            ensure_release_gate_issue(args.owner, args.repo, rung, ladder_project, gate_field)
     except gh_lib.GhCommandError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
