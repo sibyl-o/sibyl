@@ -5,14 +5,23 @@
 > Release mechanics: `docs/RELEASE.md`. Gate docs: `docs/adr/006-v1.0-ga-readiness.md`
 > (v1.0, met) and `docs/adr/019-v2-ga-readiness.md` (v2, forthcoming).
 >
-> **Status (2026-07-12):** in-tree `1.0.1-dev`; only `v1.0.0` is tagged. We are
-> **mid-v1.1**, and v1.1 grew: the ADR-021 audit (2026-06-28) found the flywheel
-> earns **$0 by construction** because its *measurement* half was starved, so the
-> whole July arc has been building honest measurement (ADR-021 scoreboard/ledger +
-> ADR-023 fast-domain honesty layer). The first full measurement cycle recorded
-> **2026-07-09**; the first *published* pre-registered statistical verdicts land
-> **~2026-08-19** (`docs/preregistration/2026-08-19-decision-protocol.md`, #1240) —
-> that date, not any code merge, is the real v1.1 exit gate.
+> **Status (2026-08-01):** in-tree `1.0.1-dev`; only `v1.0.0` is tagged. v1.1's
+> measurement build-out shipped (ADR-021/ADR-023, #1115/#1118/#1122/#1199–#1226,
+> Aug-19 protocol locked #1240 + amended #1583/#1597/#1601). 🔴 **M2 is
+> structurally unreachable on the current campaign, not merely pending**: the
+> `ocaml_butterfly` sleeve's NAV went negative 2026-07-16 (sizing vs.
+> measurement-base mismatch) and stayed there, permanently freezing `control_1n`
+> at 6 rows — every Family-A verdict at the 2026-08-19 look will be
+> non-evaluable under the pre-registered 30-row floor
+> (`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`, #1615, merged
+> 2026-08-01). A follow-up six-leg panel unanimously voided the earlier Path-M
+> default: **Path R (§8-terminate + fix the dx sizing producer) is now the
+> default disposition**; the ~Aug-8 conversation decides *how*, not *whether*.
+> The Aug-19 date itself is unchanged; what it now yields is a termination
+> ruling, not a CONTINUATION/VALIDATED verdict. #1593's deploy-postcondition
+> fix has since merged and deployed; #1617 (kill-eval silently empties past 10
+> active strategies) remains open as a near-term follow-up, not a gate on the
+> date.
 
 ## How to read this
 
@@ -162,10 +171,13 @@ body of v1.1.
   DSR≥0.95; preset freeze with a bounded amendment window. **This converts "does any
   of this have edge?" from a feeling into a pre-committed, multiple-testing-aware
   go/no-go.**
-- 🟡 **First full measurement cycle recorded 2026-07-09** — 12/12 sleeve series
-  wrote their first real return rows; `control_1n` logged day 1; `points_written=0`
-  (the 30-observation PSR floor correctly holding). **First *published* PSR/p-values
-  land ~2026-08-19** by construction — the floor lifts, not sooner.
+- 🔴 **First full measurement cycle recorded 2026-07-09** — 12/12 sleeve series
+  wrote their first real return rows; `control_1n` logged day 1 then froze at 6
+  rows on 2026-07-16 (`ocaml_butterfly` NAV went and stayed negative — sizing
+  vs. measurement-base mismatch). **The 30-observation PSR floor will not lift
+  for Family-A this campaign** — see the 2026-08-01 RCA
+  (`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`, #1615); §8
+  data-quality termination is the pre-registered disposition, not "wait."
 
 **Exit (revised — the July arc reframed it):** v1.1 exits when the flywheel's
 *measurement* is trustworthy — i.e. the pre-registered **2026-08-19** decision

@@ -2811,3 +2811,55 @@ New artifacts: `docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`;
 `sibyl-dx-kernel.service.d/alpaca-dx.conf`; `scripts/lib/build_stamp.sh`;
 issues #1617 (kill-eval 11th-stem cap), #1618 (ADR-028 seeds), #1619
 (look-generator defect extraction), #1621 (watchdog follow-ups).
+
+## Session 2026-08-01 (afternoon/evening) — Branch cleanup, ROADMAP drift audit, GH Projects dashboard build (PR #1622)
+
+A separate, parallel session to the twelve-PR train above: three distinct
+pieces of work, none touching campaign strategy.
+
+**Branch cleanup.** Audited all 18 local branches against PR/merge state.
+Deleted 6 confirmed-safe ones (2 merged-PR worktrees — `claude/doctor-2026-07-31`
+PR #1609, `claude/rstrat-audit-refresh-2026-07-29` PR #1557 — plus 4 orphaned
+`worktree-agent-*` refs already ancestors of `main`). Held back branches with
+open PRs, uncommitted WIP, or closed-unmerged status (`v11-campaign-integrity`,
+`adr027-quarantine`) pending an explicit owner call.
+
+**ROADMAP.md drift audit + fix.** A 4-agent parallel verification (ADR-026
+M-criteria, ADR-027/campaign-pivot, GitHub issue states, Aug-19 protocol
+status) confirmed `docs/ROADMAP.md`'s 2026-07-12 status line had drifted: it
+still framed the Aug-19 measurement floor as "will lift, just needs time,"
+when the 2026-08-01 control_1n RCA (`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`,
+#1615) had already established M2 as *structurally* unreachable this
+campaign. Held the edit pending #1615's merge (per-session policy: don't cite
+an unmerged doc from `main`); applied it in this closeout now that #1615 has
+landed via the twelve-PR train above, updating both the top status block and
+the v1.1-body measurement-floor bullet to the post-RCA, Path-R-is-default
+picture.
+
+**GH Projects + Milestones dev dashboard (PR #1622, open).** Built via the
+full brainstorm → spec → plan → SDD-execute → final-review cycle: an approved
+design (`docs/superpowers/specs/2026-08-01-gh-projects-dev-dashboard-design.md`)
+and implementation plan (`docs/superpowers/plans/2026-08-01-gh-projects-dev-dashboard.md`)
+for a GitHub-native dashboard — 7 Milestones (v1.1→v3.0), 6 Projects v2 (5
+work-area buckets + a "Release Ladder" gate-status board), a `release-gate`
+label, and two new scripts (`scripts/_gh_project_lib.py` shared `gh` CLI
+wrapper, `scripts/sync_release_gate.py` criteria-sync, `scripts/setup_gh_dashboard.py`
+idempotent creator) plus `.github/workflows/release-gate-sync.yml`. 9 SDD
+tasks each passed a scoped implementer+reviewer pass; the final whole-branch
+review (opus) then found and one comprehensive fix wave closed 2 Critical +
+5 Important + 6 Minor findings — including a parser bug that silently dropped
+the M7 criterion's rows behind a fabricated test fixture, an unpinned CI
+action, and (surfaced only by live execution) GitHub Projects v2's
+undocumented 1024-UTF-8-byte cap on TEXT fields, which broke the first real
+sync attempt until a byte-aware clip/collapse was added. The live GitHub-side
+objects were then created for real against `sibyl-o/sibyl` and confirmed
+idempotent via a second run; a live sync against the real `Release Gate: v1.1`
+issue succeeded end-to-end. `PROJECTS_SYNC_TOKEN` is now provisioned. Still
+open: manual GH Project view configuration (no `gh` CLI support) and merging
+PR #1622 itself — the workflow's `schedule`/`workflow_dispatch` triggers only
+activate once it lands on `main`.
+
+New artifacts: `scripts/_gh_project_lib.py`, `scripts/sync_release_gate.py`,
+`scripts/setup_gh_dashboard.py`, `.github/workflows/release-gate-sync.yml`,
+`docs/superpowers/specs/2026-08-01-gh-projects-dev-dashboard-design.md`,
+`docs/superpowers/plans/2026-08-01-gh-projects-dev-dashboard.md`.
