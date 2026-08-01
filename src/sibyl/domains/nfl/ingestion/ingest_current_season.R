@@ -15,6 +15,20 @@ suppressPackageStartupMessages({
   library(RPostgres)
 })
 
+# Non-destructive season replace (2026-08-01 data-loss postmortem). This script
+# is the DANGEROUS one: `games` is the parent table, and schema.sql declares
+# `plays.game_id REFERENCES games(game_id) ON DELETE CASCADE` (with
+# `participation` cascading off `plays`), so a DELETE here silently takes ~50k
+# plays with it. Fail-closed: stop rather than fall back to a raw DELETE.
+local({
+  a <- commandArgs(trailingOnly = FALSE)
+  fa <- sub("^--file=", "", a[grep("^--file=", a)][1])
+  d <- if (!is.na(fa) && nzchar(fa)) dirname(fa) else "."
+  p <- file.path(d, "_safe_replace.R")
+  if (!file.exists(p)) stop(sprintf("required helper not found: %s", p))
+  source(p, local = FALSE)
+})
+
 # Load .env if DB_PASSWORD not already set
 local({
   for (d in c(".", "..", "../..", "../../..", "../../../..")) {
@@ -78,7 +92,24 @@ for (season in seasons) {
 
 # --- Load schedules ---
 cat("Loading schedules from nflreadr...\n")
-schedules <- nflreadr::load_schedules(seasons = season)
+schedules <- tryCatch(
+  nflreadr::load_schedules(seasons = season),
+  error = function(e) {
+    cat(sprintf("  WARNING: Could not load %d schedules: %s\n", season, conditionMessage(e)))
+    NULL
+  }
+)
+
+# A 0-row frame is not NULL. nflreadr returns one for a season whose schedule
+# has not been published yet, and the old code walked straight into
+# `DELETE FROM games` + a 0-row insert — cascade-wiping the season's plays and
+# participation and committing cleanly. Guard on the row count, and skip BEFORE
+# the delete rather than after it.
+if (is.null(schedules) || nrow(schedules) == 0) {
+  cat(sprintf("  WARNING: %d returned 0 schedule rows — skipping (stored games left intact)\n",
+              season))
+  next
+}
 
 # Transform to match actual DB schema exactly.
 # NOTE: DB has no 'result', 'total', 'weather_temperature', 'weather_wind_speed' columns.
@@ -135,17 +166,22 @@ games <- schedules |>
   ) |>
   as.data.frame()
 
-# Upsert: delete season then reinsert
-dbBegin(con)
-tryCatch({
-  dbExecute(con, sprintf("DELETE FROM games WHERE season = %d", season))
-  dbWriteTable(con, "games", games, append = TRUE, row.names = FALSE)
-  dbCommit(con)
-  cat(sprintf("  Committed season %d: %d games inserted\n", season, nrow(games)))
-}, error = function(e) {
-  dbRollback(con)
-  cat(sprintf("  ERROR: Rolled back season %d: %s\n", season, e$message))
-})
+# Idempotent replace: delete season then reinsert, in one transaction, behind
+# the empty-fetch and implausible-shrink guards (see _safe_replace.R).
+.res <- sibyl_safe_replace_season(
+  con        = con,
+  table      = "games",
+  delete_sql = sprintf("DELETE FROM games WHERE season = %d", season),
+  new_data   = games,
+  count_sql  = sprintf("SELECT COUNT(*) FROM games WHERE season = %d", season),
+  label      = sprintf("games season %d", season)
+)
+
+if (.res$status != "ok") {
+  cat(sprintf("  Season %d NOT replaced (%s) — stored games/plays untouched\n",
+              season, .res$status))
+  next
+}
 
 # --- Summary ---
 completed <- sum(!is.na(games$home_score))
