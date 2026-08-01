@@ -75,6 +75,13 @@ _KALSHI_STALL_H = 24.0  # settle cache older than this = STALLED (real money)
 _M2_FLOOR_ROWS = 30  # the pre-registered 30-row control floor
 _M2_FROZEN_BDAYS = 2  # last control row older than this = FROZEN
 _DEAD_PRODUCER_BDAYS = 5  # flat-NAV + no-trades window
+_M4_SIDECAR_STALE_H = 48.0  # sidecar older than this must not render a current verdict
+_DEAD_LIST_CAP = 10  # rendered dead-producer stems; the rest collapse to "+N more"
+_SECTION_TEXT_CAP = 2800  # Slack section hard limit is 3000 — keep visible headroom
+_TRUNCATED_SUFFIX = "…truncated"
+# systemd ACTIVE-column states that count as "up" for the arms-down assertion —
+# an arm stuck activating/reloading/deactivating is NOT arms-down.
+_ARMS_UP_STATES = frozenset({"active", "activating", "reloading", "deactivating"})
 
 _LOOK_DEFECTS_ENV = "SIBYL_RELEASE_LOOK_DEFECT_PRS"
 _LOOK_DEFECTS_UNSET = "<not yet filed>"
@@ -188,11 +195,17 @@ def _unit_state(unit: str, run_cmd: CmdRunner = _run_cmd) -> tuple[str | None, s
 
     ``state`` is derived ONLY from systemd's own ``LoadState``/``ActiveState``/
     ``SubState``/``Result`` properties (D10: never journal text).
-    ``("not-found", None)`` = both scopes answered and neither has the unit (a
-    fact, not an error); ``(None, why)`` = no scope could be queried at all.
+    ``("not-found", None)`` = at least one scope ANSWERED, none found the unit,
+    and no scope errored (a fact, not an error). ``(None, why)`` = no positive
+    find AND some scope errored — a scope that could have known never answered,
+    so reporting "not-found" would fabricate a fact. rc=0 with no parseable
+    ``ActiveState`` is a scope ERROR (an empty answer is not an answer), never
+    a ``"?"`` state.
     """
     errors: list[str] = []
+    answered = 0
     for scope in (["--user"], []):
+        label = "user" if scope else "system"
         rc, out, err = run_cmd(
             [
                 "systemctl",
@@ -214,15 +227,21 @@ def _unit_state(unit: str, run_cmd: CmdRunner = _run_cmd) -> tuple[str | None, s
                 key, _, value = line.partition("=")
                 props[key] = value
         if props.get("LoadState") == "not-found":
+            answered += 1
             continue
-        active = props.get("ActiveState") or "?"
+        if not props.get("ActiveState"):
+            errors.append(f"{label} scope: no ActiveState in systemctl output")
+            continue
+        active = props["ActiveState"]
         if active == "failed" and props.get("Result"):
             return f"failed (Result={props['Result']})", None
         sub = props.get("SubState") or ""
         return (f"{active} ({sub})" if sub else active), None
-    if len(errors) == 2:  # neither scope could even be queried
+    if errors:  # no positive find + at least one scope never answered
         return None, "; ".join(errors)
-    return "not-found", None
+    if answered:  # every scope that answered says not-found — a real fact
+        return "not-found", None
+    return None, "no scope answered"  # defensive: loop always errors or answers
 
 
 def _mtime_age_h(path: Path, as_of: datetime) -> float | None:
@@ -277,9 +296,20 @@ def _load_kalshi_clock(root: Path, as_of: datetime, run_cmd: CmdRunner) -> dict[
     path = root / _KALSHI_SETTLE_CACHE
     out: dict[str, Any] = {"age_h": None, "error": None}
     if path.exists():
-        out["age_h"] = _mtime_age_h(path, as_of)
-        if out["age_h"] is None:
+        try:
+            size: int | None = path.stat().st_size
+        except OSError:
+            size = None
+        if size is None:
             out["error"] = f"{path.name} unstat-able"
+        elif size == 0:
+            # A fresh mtime on a ZERO-byte cache is not settlement flow — the
+            # writer touched the file but captured nothing. UNKNOWN, never OK.
+            out["error"] = "settle cache empty"
+        else:
+            out["age_h"] = _mtime_age_h(path, as_of)
+            if out["age_h"] is None:
+                out["error"] = f"{path.name} unstat-able"
     else:
         out["error"] = f"{path.name} missing under {root / 'data'}"
     out["unit_state"], out["unit_error"] = _unit_state(_KALSHI_UNIT, run_cmd)
@@ -330,9 +360,11 @@ def _load_m2_clock(root: Path, as_of: datetime) -> dict[str, Any]:
     return out
 
 
-def _load_m4_clock(root: Path, run_cmd: CmdRunner) -> dict[str, Any]:
+def _load_m4_clock(root: Path, as_of: datetime, run_cmd: CmdRunner) -> dict[str, Any]:
     """(c) M4: paired-game count + delta vs bound from the newest adr025 watch
-    sidecar JSON (glob — basenames are gitignored), plus sibyl-paper-mlb state."""
+    sidecar JSON (glob — basenames are gitignored), plus sibyl-paper-mlb state.
+    The chosen sidecar's mtime age (hours) is recorded so the renderer can
+    refuse to present a days-old delta as a current verdict."""
     out: dict[str, Any] = {
         "n_used": None,
         "n_target": None,
@@ -340,6 +372,7 @@ def _load_m4_clock(root: Path, run_cmd: CmdRunner) -> dict[str, Any]:
         "bound": None,
         "verdict": None,
         "source": None,
+        "sidecar_age_h": None,
         "error": None,
     }
     sidecar_dir = root / _M4_SIDECAR_DIR
@@ -357,6 +390,7 @@ def _load_m4_clock(root: Path, run_cmd: CmdRunner) -> dict[str, Any]:
             continue
         if isinstance(loaded, dict):
             payload, out["source"] = loaded, p.name
+            out["sidecar_age_h"] = _mtime_age_h(p, as_of)
             break
     if payload is None:
         out["error"] = (
@@ -396,6 +430,7 @@ def _load_dead_producer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
         return out
     dead: list[str] = []
     unreadable: list[str] = []
+    no_rows: list[str] = []
     for p in histories:
         stem = p.stem.removeprefix("history_")
         try:
@@ -410,6 +445,11 @@ def _load_dead_producer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
                 navs.append((date.fromisoformat(str(r["date"])), int(r["nav_cents"])))
             except (KeyError, TypeError, ValueError):
                 continue
+        if not navs:
+            # Zero parseable (date, nav) rows = a writer/schema defect, not
+            # evidence of a flat NAV — flagging it DEAD would fabricate a fact.
+            no_rows.append(stem)
+            continue
         navs.sort()
         # Baseline = last pre-window NAV, so a single in-window point that DID
         # move vs its predecessor is not misread as flat.
@@ -419,8 +459,13 @@ def _load_dead_producer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
         if flat and out["trades_recent"] is False:
             dead.append(stem)
     out["dead"] = dead
+    notes: list[str] = []
     if unreadable:
-        out["error"] = f"unreadable histories: {', '.join(unreadable)}"
+        notes.append(f"unreadable histories: {', '.join(unreadable)}")
+    if no_rows:
+        notes.append(f"no parseable rows: {', '.join(no_rows)}")
+    if notes:
+        out["error"] = "; ".join(notes)
     return out
 
 
@@ -446,7 +491,9 @@ def _load_arms_down_clock(run_cmd: CmdRunner) -> dict[str, Any]:
     active: list[str] = []
     for line in stdout.splitlines():
         cols = line.split()
-        if len(cols) >= 3 and cols[2] == "active":
+        # Transitional states count as UP: an arm stuck "activating" (or
+        # reloading/deactivating) is not arms-down — only truly-off is down.
+        if len(cols) >= 3 and cols[2] in _ARMS_UP_STATES:
             active.append(cols[0])
     out["active"] = active
     return out
@@ -478,7 +525,7 @@ def load_release_clocks(
     return {
         "kalshi": _safe(lambda: _load_kalshi_clock(root, as_of, run_cmd)),
         "m2": _safe(lambda: _load_m2_clock(root, as_of)),
-        "m4": _safe(lambda: _load_m4_clock(root, run_cmd)),
+        "m4": _safe(lambda: _load_m4_clock(root, as_of, run_cmd)),
         # (d) Ops-settable snapshot field (set in /etc/sibyl/env; no code change
         # needed once the defects-2/3/4 extraction PRs are filed).
         "look_defects": str(env.get(_LOOK_DEFECTS_ENV, "") or _LOOK_DEFECTS_UNSET),
@@ -511,7 +558,11 @@ def _unit_bit(clock: Mapping[str, Any], unit: str) -> str:
 
 
 def _is_active(state: Any) -> bool:
-    return isinstance(state, str) and state.startswith("active")
+    """Exact ActiveState match: the token before " (" must BE "active" —
+    "activating" is a transition, not a running unit, and must not pass."""
+    if not isinstance(state, str):
+        return False
+    return state.split(" (", 1)[0] == "active"
 
 
 def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
@@ -533,12 +584,19 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
         why = k.get("error") or "no data"
         lines.append(f"• Kalshi settle stream: UNKNOWN ({_sig(str(why))}); {unit}")
     else:
-        stalled = age > _KALSHI_STALL_H or (
-            k.get("unit_state") is not None and not _is_active(k.get("unit_state"))
-        )
-        verdict = f"STALLED (>{_KALSHI_STALL_H:.0f}h)" if age > _KALSHI_STALL_H else "OK"
-        if stalled and age <= _KALSHI_STALL_H:
+        unit_state = k.get("unit_state")
+        if age > _KALSHI_STALL_H:
+            verdict = f"STALLED (>{_KALSHI_STALL_H:.0f}h)"
+        elif unit_state is None:
+            # Unqueryable is NOT a fact — a fresh cache alone must never
+            # render OK when the unit's state could not be established.
+            verdict = "UNKNOWN (unit unqueryable)"
+        elif unit_state != "not-found" and not _is_active(unit_state):
             verdict = "STALLED (unit not active)"
+        else:
+            # active — or the ANSWERED "not-found" fact (unit absent on this
+            # host) with fresh data; the unit-bit shows the fact either way.
+            verdict = "OK"
         lines.append(f"• Kalshi settle stream: {verdict} — settle cache {age}h old; {unit}")
 
     # (b) M2: control_1n row count vs the 30-row floor.
@@ -584,9 +642,22 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
             else f"delta n/a vs +{bound:.4f} bound"
         )
         over = isinstance(delta, int | float) and delta > bound
-        verdict = "OVER BOUND" if over else "OK"
+        sidecar_age = m4.get("sidecar_age_h")
+        stale = isinstance(sidecar_age, int | float) and sidecar_age > _M4_SIDECAR_STALE_H
+        if stale:
+            # A days-old sidecar must not render a current OK/OVER BOUND.
+            verdict = f"STALE (sidecar {sidecar_age}h old)"
+        elif over:
+            verdict = "OVER BOUND"
+        elif m4.get("unit_state") is None:
+            # Unqueryable unit (NOT the answered "not-found" fact) — never OK.
+            verdict = "UNKNOWN (unit unqueryable)"
+        else:
+            verdict = "OK"
+        age_bit = f"sidecar {sidecar_age}h old; " if isinstance(sidecar_age, int | float) else ""
         lines.append(
-            f"• M4 MLB live-secondary: {verdict} — {n_used}/{n_target} paired; {delta_bit}; {unit}"
+            f"• M4 MLB live-secondary: {verdict} — {n_used}/{n_target} paired; "
+            f"{delta_bit}; {age_bit}{unit}"
         )
 
     # (d) Look-integrity: the defects-2/3/4 extraction PR status placeholder
@@ -602,7 +673,10 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
     else:
         suffix = f" [{_sig(str(dp['error']))}]" if dp.get("error") else ""
         if dead:
-            flagged = ", ".join(f"{_escape_mrkdwn(str(s))}: DEAD-PRODUCER" for s in dead)
+            shown = [f"{_escape_mrkdwn(str(s))}: DEAD-PRODUCER" for s in dead[:_DEAD_LIST_CAP]]
+            if len(dead) > _DEAD_LIST_CAP:
+                shown.append(f"… +{len(dead) - _DEAD_LIST_CAP} more")
+            flagged = ", ".join(shown)
             lines.append(
                 f"• Dead-producer: {flagged} (flat NAV + no trades, "
                 f"last {_DEAD_PRODUCER_BDAYS} business days){suffix}"
@@ -682,13 +756,15 @@ def build_digest(snap: DigestSnapshot) -> tuple[str, list[dict[str, Any]]] | Non
     ]
     if snap.release_clocks is not None:
         clock_lines = _release_clock_lines(snap.release_clocks)
+        section = "*Release clocks (ADR-026):*\n" + "\n".join(clock_lines)
+        if len(section) > _SECTION_TEXT_CAP:
+            # Slack rejects section texts over 3000 chars — a rejected post is
+            # a silent watchdog outage, so truncate VISIBLY instead.
+            section = section[: _SECTION_TEXT_CAP - len(_TRUNCATED_SUFFIX)] + _TRUNCATED_SUFFIX
         blocks.append(
             {
                 "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": "*Release clocks (ADR-026):*\n" + "\n".join(clock_lines),
-                },
+                "text": {"type": "mrkdwn", "text": section},
             }
         )
     return text, blocks

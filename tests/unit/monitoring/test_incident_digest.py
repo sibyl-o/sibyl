@@ -19,6 +19,7 @@ from typing import Any
 import sibyl.monitoring.incident_digest as incident_digest
 from sibyl.monitoring.incident_digest import (
     DigestSnapshot,
+    _is_active,
     _load_arms_down_clock,
     _load_dead_producer_clock,
     _load_kalshi_clock,
@@ -186,6 +187,7 @@ def _clocks(**kw: Any) -> dict[str, Any]:
             "bound": 0.01,
             "verdict": "INSUFFICIENT_N",
             "source": "watch_adr025.json",
+            "sidecar_age_h": 3.2,
             "error": None,
             "unit_state": "active (running)",
             "unit_error": None,
@@ -295,6 +297,51 @@ class TestReleaseClockBuilder:
         )
         assert "sibyl-paper-crypto UNKNOWN (systemctl: not found)" in s
 
+    def test_kalshi_unit_unqueryable_headline_is_unknown_never_ok(self) -> None:
+        # never-OK-when-UNKNOWN: a fresh cache + an UNQUERYABLE unit must not
+        # fabricate an OK headline — the scope that could know never answered.
+        s = _clock_text(
+            _clocks(
+                kalshi={
+                    **_clocks()["kalshi"],
+                    "unit_state": None,
+                    "unit_error": "systemctl: not found",
+                }
+            )
+        )
+        assert "Kalshi settle stream: UNKNOWN (unit unqueryable)" in s
+        assert "Kalshi settle stream: OK" not in s
+        assert "settle cache 2.0h old" in s  # the data bit itself still renders
+
+    def test_kalshi_not_found_unit_with_fresh_data_stays_ok(self) -> None:
+        # "not-found" is an ANSWERED fact (unit absent on this host), not an
+        # error — with fresh data the headline may remain OK; the unit-bit
+        # shows the fact.
+        s = _clock_text(_clocks(kalshi={**_clocks()["kalshi"], "unit_state": "not-found"}))
+        assert "Kalshi settle stream: OK — settle cache 2.0h old" in s
+        assert "sibyl-paper-crypto not-found" in s
+
+    def test_kalshi_activating_unit_is_not_active(self) -> None:
+        # "activating" is a transition, not a running unit — the stall check
+        # must not accept it via a startswith("active") prefix match.
+        s = _clock_text(_clocks(kalshi={**_clocks()["kalshi"], "unit_state": "activating (start)"}))
+        assert "Kalshi settle stream: STALLED (unit not active)" in s
+        assert "Kalshi settle stream: OK" not in s
+
+    def test_kalshi_empty_cache_renders_unknown(self) -> None:
+        s = _clock_text(
+            _clocks(
+                kalshi={
+                    "age_h": None,
+                    "error": "settle cache empty",
+                    "unit_state": "active (running)",
+                    "unit_error": None,
+                }
+            )
+        )
+        assert "Kalshi settle stream: UNKNOWN (settle cache empty)" in s
+        assert "Kalshi settle stream: OK" not in s
+
     # -- (b) M2 control_1n ----------------------------------------------------
     def test_m2_healthy(self) -> None:
         s = _clock_text(_clocks())
@@ -361,6 +408,33 @@ class TestReleaseClockBuilder:
         s = _clock_text(_clocks(m4={**_clocks()["m4"], "n_used": None, "error": None}))
         assert "M4 MLB live-secondary: UNKNOWN (sidecar watch_adr025.json lacks n_used)" in s
 
+    def test_m4_unit_unqueryable_headline_is_unknown_never_ok(self) -> None:
+        # never-OK-when-UNKNOWN: healthy sidecar data + an UNQUERYABLE unit
+        # must not fabricate an OK headline.
+        s = _clock_text(
+            _clocks(m4={**_clocks()["m4"], "unit_state": None, "unit_error": "bus down"})
+        )
+        assert "M4 MLB live-secondary: UNKNOWN (unit unqueryable)" in s
+        assert "M4 MLB live-secondary: OK" not in s
+        assert "12/100 paired" in s  # the data bits still render
+
+    def test_m4_fresh_sidecar_age_rendered(self) -> None:
+        s = _clock_text(_clocks())
+        assert "M4 MLB live-secondary: OK — 12/100 paired" in s
+        assert "sidecar 3.2h old" in s
+
+    def test_m4_stale_sidecar_never_renders_current_verdict(self) -> None:
+        # a days-old sidecar must not render a current OK
+        s = _clock_text(_clocks(m4={**_clocks()["m4"], "sidecar_age_h": 60.0}))
+        assert "M4 MLB live-secondary: STALE (sidecar 60.0h old)" in s
+        assert "M4 MLB live-secondary: OK" not in s
+
+    def test_m4_stale_sidecar_beats_over_bound(self) -> None:
+        # OVER BOUND computed from 60h-old data is not a current verdict either
+        s = _clock_text(_clocks(m4={**_clocks()["m4"], "sidecar_age_h": 60.0, "delta": 0.02}))
+        assert "STALE (sidecar 60.0h old)" in s
+        assert "OVER BOUND" not in s
+
     # -- (d) Look-integrity ---------------------------------------------------
     def test_look_defects_default_placeholder(self) -> None:
         s = _clock_text(_clocks())
@@ -396,6 +470,24 @@ class TestReleaseClockBuilder:
         s = _clock_text(_clocks(dead_producers={"dead": None, "error": "no history_*.jsonl"}))
         assert "Dead-producer: UNKNOWN (no history_*.jsonl)" in s
 
+    def test_dead_producer_list_render_capped_at_ten(self) -> None:
+        # 14 dead stems: exactly 10 render, the rest collapse to "+4 more" so
+        # a mass die-off cannot blow the Slack section past its limit.
+        stems = [f"sleeve_{i:02d}" for i in range(14)]
+        s = _clock_text(
+            _clocks(
+                dead_producers={
+                    "dead": stems,
+                    "n_checked": 14,
+                    "trades_recent": False,
+                    "error": None,
+                }
+            )
+        )
+        assert "sleeve_09: DEAD-PRODUCER" in s
+        assert "sleeve_10" not in s
+        assert "… +4 more" in s
+
     # -- (f) Arms-down --------------------------------------------------------
     def test_arms_down_ok(self) -> None:
         s = _clock_text(_clocks())
@@ -410,6 +502,21 @@ class TestReleaseClockBuilder:
     def test_arms_down_unknown(self) -> None:
         s = _clock_text(_clocks(arms_down={"active": None, "error": "systemctl: rc=127"}))
         assert "Arms-down: UNKNOWN (systemctl: rc=127)" in s
+
+    def test_arms_down_activating_instance_is_red(self) -> None:
+        # an arm stuck "activating" is NOT arms-down — the loader counts it as
+        # up, and any up instance renders RED.
+        fake = _FakeSystemctl(
+            list_units=(
+                0,
+                "sibyl-strat@vrp.service loaded activating start Sibyl strategy arm\n",
+                "",
+            )
+        )
+        out = _load_arms_down_clock(fake)
+        s = _clock_text(_clocks(arms_down=out))
+        assert "Arms-down: RED — 1 sibyl-strat@ instance(s) ACTIVE" in s
+        assert "Arms-down: OK" not in s
 
     # -- cross-cutting contract ----------------------------------------------
     def test_crashed_loader_dicts_render_unknown_never_ok(self) -> None:
@@ -437,6 +544,54 @@ class TestReleaseClockBuilder:
         s = _clock_text(_clocks(arms_down={"active": None, "error": "a & <!channel> b"}))
         assert "&amp;" in s
         assert "<!channel>" not in s
+
+    def test_unit_unqueryable_never_renders_ok(self) -> None:
+        # never-OK-when-UNKNOWN, unit edition: fully healthy DATA on both
+        # unit-backed clocks + an unqueryable unit — neither headline may
+        # claim OK; both must say UNKNOWN (unit unqueryable).
+        clocks = _clocks()
+        clocks["kalshi"] = {**clocks["kalshi"], "unit_state": None, "unit_error": "bus down"}
+        clocks["m4"] = {**clocks["m4"], "unit_state": None, "unit_error": "bus down"}
+        unit_lines = [
+            line for line in _release_clock_lines(clocks) if "Kalshi" in line or "M4" in line
+        ]
+        assert len(unit_lines) == 2
+        for line in unit_lines:
+            assert "UNKNOWN (unit unqueryable)" in line
+            assert ": OK" not in line
+
+    def test_is_active_exact_token(self) -> None:
+        assert _is_active("active") is True
+        assert _is_active("active (running)") is True
+        # transitions and terminal states are NOT active
+        assert _is_active("activating (start)") is False
+        assert _is_active("activating") is False
+        assert _is_active("deactivating (stop)") is False
+        assert _is_active("inactive (dead)") is False
+        assert _is_active("failed (Result=exit-code)") is False
+        assert _is_active("not-found") is False
+        assert _is_active(None) is False
+
+    def test_release_clock_section_truncated_below_slack_limit(self) -> None:
+        # Slack rejects section texts over 3000 chars — an oversized clocks
+        # section must truncate VISIBLY, not fail the whole post. (The
+        # arms-down active list is the one un-capped enumeration.)
+        arms = {
+            "active": [f"sibyl-strat@{'x' * 80}_{i:02d}.service" for i in range(40)],
+            "error": None,
+        }
+        out = build_digest(_snap(release_clocks=_clocks(arms_down=arms)))
+        assert out is not None
+        _, blocks = out
+        section = blocks[2]["text"]["text"]
+        assert len(section) <= 2800
+        assert section.endswith("…truncated")
+
+    def test_release_clock_section_not_truncated_when_small(self) -> None:
+        out = build_digest(_snap(release_clocks=_clocks()))
+        assert out is not None
+        _, blocks = out
+        assert "…truncated" not in blocks[2]["text"]["text"]
 
 
 class _FakeSystemctl:
@@ -515,6 +670,53 @@ class TestUnitState:
         assert state is None
         assert err is not None and "systemctl" in err
 
+    # -- scope-error vs not-found matrix (a fabricated "not-found" is worse
+    # -- than an honest UNKNOWN: the scope that could know never answered) ----
+    def test_scope_error_plus_not_found_is_unknown_not_fabricated(self) -> None:
+        fake = _FakeSystemctl(
+            user_show=(1, "", "Failed to connect to user scope bus"),
+            system_show=(0, "LoadState=not-found\n", ""),
+        )
+        state, err = _unit_state("x.service", fake)
+        assert state is None
+        assert err is not None and "Failed to connect" in err
+
+    def test_not_found_plus_scope_error_is_unknown(self) -> None:
+        fake = _FakeSystemctl(
+            user_show=(0, "LoadState=not-found\n", ""),
+            system_show=(1, "", "system bus down"),
+        )
+        state, err = _unit_state("x.service", fake)
+        assert state is None
+        assert err is not None and "system bus down" in err
+
+    def test_positive_find_wins_despite_other_scope_error(self) -> None:
+        fake = _FakeSystemctl(
+            user_show=(1, "", "user bus down"),
+            system_show=(0, "LoadState=loaded\nActiveState=active\nSubState=running\n", ""),
+        )
+        state, err = _unit_state("x.service", fake)
+        assert state == "active (running)"
+        assert err is None
+
+    def test_rc0_empty_output_is_a_scope_error_not_a_state(self) -> None:
+        # rc=0 with no parseable ActiveState must never surface a "?" state
+        fake = _FakeSystemctl(user_show=(0, "", ""), system_show=(0, "\n", ""))
+        state, err = _unit_state("x.service", fake)
+        assert state is None
+        assert err is not None and "no ActiveState" in err
+
+    def test_rc0_empty_output_plus_not_found_is_unknown(self) -> None:
+        # one scope gave an empty answer (an ERROR, not an answer); the other
+        # answered not-found — still UNKNOWN, never a fabricated "not-found"
+        fake = _FakeSystemctl(
+            user_show=(0, "", ""),
+            system_show=(0, "LoadState=not-found\n", ""),
+        )
+        state, err = _unit_state("x.service", fake)
+        assert state is None
+        assert err is not None and "no ActiveState" in err
+
 
 def _touch(path: Path, *, mtime: datetime, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -539,6 +741,18 @@ class TestKalshiClockPopulation:
         assert out["age_h"] is None
         assert out["error"] is not None
         assert "settled_crypto_results.jsonl missing" in out["error"]
+
+    def test_empty_cache_is_explicit_error_even_when_fresh(self, tmp_path: Path) -> None:
+        # a zero-byte cache with a fresh mtime is a writer that touched the
+        # file but captured nothing — UNKNOWN, never a fresh-looking OK
+        _touch(
+            tmp_path / "data" / "settled_crypto_results.jsonl",
+            mtime=AS_OF - timedelta(minutes=30),
+            text="",
+        )
+        out = _load_kalshi_clock(tmp_path, AS_OF, _FakeSystemctl())
+        assert out["age_h"] is None
+        assert out["error"] == "settle cache empty"
 
 
 class TestM2ClockPopulation:
@@ -600,7 +814,7 @@ class TestM4ClockPopulation:
             mtime=AS_OF - timedelta(hours=1),
             text=self._sidecar(12),
         )
-        out = _load_m4_clock(tmp_path, _FakeSystemctl())
+        out = _load_m4_clock(tmp_path, AS_OF, _FakeSystemctl())
         assert out["n_used"] == 12
         assert out["source"] == "watch_new.json"
         assert out["bound"] == 0.01
@@ -612,7 +826,7 @@ class TestM4ClockPopulation:
             mtime=AS_OF - timedelta(hours=4),
             text=self._sidecar(7),
         )
-        out = _load_m4_clock(tmp_path, _FakeSystemctl())
+        out = _load_m4_clock(tmp_path, AS_OF, _FakeSystemctl())
         assert out["n_used"] == 7
         assert out["source"] == "adr025_mlb_look1_latest.json"
 
@@ -627,15 +841,26 @@ class TestM4ClockPopulation:
             mtime=AS_OF - timedelta(hours=6),
             text=self._sidecar(9),
         )
-        out = _load_m4_clock(tmp_path, _FakeSystemctl())
+        out = _load_m4_clock(tmp_path, AS_OF, _FakeSystemctl())
         assert out["n_used"] == 9
         assert out["source"] == "watch_good.json"
 
     def test_no_sidecar_is_explicit_error(self, tmp_path: Path) -> None:
         (tmp_path / "data" / "research").mkdir(parents=True)
-        out = _load_m4_clock(tmp_path, _FakeSystemctl())
+        out = _load_m4_clock(tmp_path, AS_OF, _FakeSystemctl())
         assert out["n_used"] is None
         assert "no readable watch_*.json" in out["error"]
+        assert out["sidecar_age_h"] is None
+
+    def test_chosen_sidecar_age_recorded(self, tmp_path: Path) -> None:
+        _touch(
+            tmp_path / "data" / "research" / "watch_a.json",
+            mtime=AS_OF - timedelta(hours=6),
+            text=self._sidecar(12),
+        )
+        out = _load_m4_clock(tmp_path, AS_OF, _FakeSystemctl())
+        assert out["sidecar_age_h"] == 6.0
+        assert out["source"] == "watch_a.json"
 
 
 class TestDeadProducerPopulation:
@@ -704,6 +929,27 @@ class TestDeadProducerPopulation:
         out = _load_dead_producer_clock(tmp_path, AS_OF)
         assert out["dead"] == ["old_sleeve"]
 
+    def test_zero_row_history_is_error_note_not_dead(self, tmp_path: Path) -> None:
+        # a history whose rows never parse into (date, nav) points is a
+        # writer/schema defect — flagging it DEAD would fabricate a flat-NAV
+        # fact. It lands in the error note; a REAL flat sleeve still flags.
+        p = tmp_path / "data" / "sleeves" / "history_badsleeve.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('{"note": "no date/nav fields"}\n')
+        self._history(tmp_path, "vrp_harvest", [("2026-07-28", 100_00), ("2026-07-30", 100_00)])
+        out = _load_dead_producer_clock(tmp_path, AS_OF)
+        assert out["trades_recent"] is False  # would have flagged sans guard
+        assert out["dead"] == ["vrp_harvest"]
+        assert "no parseable rows: badsleeve" in out["error"]
+
+    def test_empty_history_file_is_error_note_not_dead(self, tmp_path: Path) -> None:
+        p = tmp_path / "data" / "sleeves" / "history_hollow.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("")
+        out = _load_dead_producer_clock(tmp_path, AS_OF)
+        assert out["dead"] == []
+        assert "no parseable rows: hollow" in out["error"]
+
 
 class TestArmsDownPopulation:
     def test_counts_only_active_instances(self) -> None:
@@ -717,6 +963,28 @@ class TestArmsDownPopulation:
         )
         out = _load_arms_down_clock(fake)
         assert out["active"] == ["sibyl-strat@vrp.service"]
+        assert out["error"] is None
+
+    def test_transitional_states_count_as_up(self) -> None:
+        # an arm stuck activating/reloading/deactivating is NOT arms-down —
+        # only truly-off (inactive/failed) counts as down.
+        fake = _FakeSystemctl(
+            list_units=(
+                0,
+                "sibyl-strat@a.service loaded activating start Sibyl strategy arm\n"
+                "sibyl-strat@b.service loaded reloading running Sibyl strategy arm\n"
+                "sibyl-strat@c.service loaded deactivating stop Sibyl strategy arm\n"
+                "sibyl-strat@d.service loaded inactive dead Sibyl strategy arm\n"
+                "sibyl-strat@e.service loaded failed failed Sibyl strategy arm\n",
+                "",
+            )
+        )
+        out = _load_arms_down_clock(fake)
+        assert out["active"] == [
+            "sibyl-strat@a.service",
+            "sibyl-strat@b.service",
+            "sibyl-strat@c.service",
+        ]
         assert out["error"] is None
 
     def test_no_instances_is_empty_list_not_error(self) -> None:
