@@ -18,11 +18,7 @@ from pathlib import Path
 
 import pytest
 
-_SCRIPT = (
-    Path(__file__).resolve().parents[3]
-    / "scripts"
-    / "quarantine_fabricated_ledger_prices.py"
-)
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "quarantine_fabricated_ledger_prices.py"
 _spec = importlib.util.spec_from_file_location("quarantine_mod", _SCRIPT)
 assert _spec and _spec.loader
 quarantine = importlib.util.module_from_spec(_spec)
