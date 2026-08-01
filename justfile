@@ -181,6 +181,19 @@ audit-wiring *ARGS:
 audit-docs *ARGS:
     uv run python scripts/audit_docs_coverage.py {{ARGS}}
 
+# Audit the equity price cache for split-adjustment SCALE SEAMS — a same-day
+# close discontinuity at a dyadic ratio (1/4, 1/2, 3/2, …) left behind when a
+# split's re-adjustment covered only the bounded ingest lookback window. The
+# seam sits between two PRESENT rows, so the R halt-gap guard never sees it and
+# every rstrat panel books a fabricated -75%/+199% day.
+# Exits 1 on a finding and fires the `price_cache_seam` webhook -> Slack + a
+# deduped GitHub incident. Repair: docs/runbooks/price_cache_seam_repair.md.
+# Scheduled weekly by sibyl-price-cache-seam-audit.timer (Sun 02:00 UTC).
+#   just audit-price-cache                 # audit + alert on a finding
+#   just audit-price-cache --no-alert      # local run, no webhook
+audit-price-cache *ARGS:
+    uv run python scripts/price_cache_seam_watch.py {{ARGS}}
+
 # Sweep ~/.claude/plans/active-sessions.json of dead worktree entries. Dry-run
 # by default — append --apply to mutate, --prune-stale-branches to also drop
 # the matching local claude/* branches (origin copies preserved).

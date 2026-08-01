@@ -36,6 +36,7 @@ logger = logging.getLogger("edge_scanner")
 # Import cost model from the harvester
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
 from paper_edge_harvester import (  # noqa: E402
+    SPOT_GATED_CRYPTO_ASSETS,
     DomainAdapter,
     _load_config,
     kalshi_rt_cost_cents,
@@ -85,6 +86,9 @@ class EdgeScannerService:
         self._client: Any = None
         self._bridge: Any = None
         self._poly_scanner: Any = None
+        # httpx.AsyncClient owner (crypto spot ingest) — closed in
+        # _close_components so Restart=always doesn't leak a pool per restart.
+        self._price_fetcher: Any = None
 
         signal.signal(signal.SIGTERM, self._handle_signal)
         signal.signal(signal.SIGINT, self._handle_signal)
@@ -132,6 +136,7 @@ class EdgeScannerService:
 
     async def _init_crypto(self, cfg: dict) -> DomainAdapter | None:
         try:
+            from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
             from sibyl.domains.crypto.data.price_service import CryptoPriceService
             from sibyl.domains.crypto.data.store import CryptoDataStore
             from sibyl.domains.crypto.market_scanner import CryptoMarketScanner
@@ -145,8 +150,20 @@ class EdgeScannerService:
             alloc = cfg.get("allocation_pct", 0.60)
 
             store = CryptoDataStore(data_dir)
-            price_service = CryptoPriceService(store, interval=interval)
-            price_service.preload(["BTC", "ETH"])
+            # `fetcher=` is load-bearing and was MISSING (2026-08-01). This
+            # daemon runs for days under Restart=always; with no fetcher and no
+            # refresh() it priced the ENTIRE Kalshi crypto universe off the one
+            # bar the parquet held at startup, then wrote those edges to
+            # /tmp/sibyl-dx/contract_edges.json for OCaml to EXECUTE. Nothing
+            # else ingests 1h bars at an hourly cadence, so a fetcher-less
+            # refresh() would find nothing new and the gate below would hold the
+            # scanner silent forever. See run_crypto_rv_soak.py for the
+            # same-day, same-class fix on the soak daemon.
+            self._price_fetcher = CryptoDataFetcher()
+            price_service = CryptoPriceService(
+                store, fetcher=self._price_fetcher, interval=interval
+            )
+            price_service.preload(list(SPOT_GATED_CRYPTO_ASSETS))
 
             model = CryptoPredictionModel(model_dir=model_dir, interval=interval)
             parser = CryptoContractParser()
@@ -155,7 +172,16 @@ class EdgeScannerService:
             )
             scanner = CryptoMarketScanner(self._client)
 
-            return DomainAdapter("crypto", scanner, model, plugin, parser, alloc)
+            return DomainAdapter(
+                "crypto",
+                scanner,
+                model,
+                plugin,
+                parser,
+                alloc,
+                price_service=price_service,
+                spot_assets=SPOT_GATED_CRYPTO_ASSETS,
+            )
         except Exception:
             logger.warning("Failed to init crypto", exc_info=True)
             return None
@@ -202,6 +228,8 @@ class EdgeScannerService:
             await self._client.close()
         if self._poly_scanner is not None:
             await self._poly_scanner.close()
+        if self._price_fetcher is not None:
+            await self._price_fetcher.close()
 
     async def _fetch_market(self, ticker: str) -> dict[str, Any] | None:
         try:
@@ -282,11 +310,19 @@ class EdgeScannerService:
             domain.clear_ctx_cache()
 
         for domain in self._domains:
+            # Move the spot cache forward, then find out which assets are still
+            # priceable this cycle. An edge computed from a frozen spot is
+            # fabricated — and OCaml's EdgeHarvester executes what we write.
+            fresh_assets = await domain.refresh_spot_assets()
+
             for ticker in domain._contract_cache:
                 mkt = await self._fetch_market(ticker)
                 if mkt is None:
                     continue
                 if mkt["yes_bid"] == 0 and mkt["yes_ask"] == 0 and mkt["last_price"] == 0:
+                    continue
+
+                if not domain.spot_is_usable(ticker, fresh_assets):
                     continue
 
                 mid_cents = mkt["mid"] if mkt["mid"] > 0 else float(mkt["last_price"])
@@ -502,8 +538,25 @@ class EdgeScannerService:
         calc = OptionsImpliedCalculator()
         deribit_edges: list[dict] = []
 
+        # Same spot gate as the Kalshi path. The Deribit *spot* here comes from
+        # the live chain, but `model_prob` below is produced by the crypto model
+        # off the price service's cached bars — so a frozen cache fabricates the
+        # model-vs-implied DIVERGENCE just as surely as it fabricates an edge.
+        crypto_domain = next((d for d in self._domains if d.name == "crypto"), None)
+        fresh_assets: frozenset[str] = frozenset()
+        if crypto_domain is not None:
+            fresh_assets = await crypto_domain.refresh_spot_assets()
+
         try:
             for asset in ["BTC", "ETH"]:
+                if crypto_domain is not None and asset not in fresh_assets:
+                    logger.warning(
+                        "deribit scan: skipping %s — crypto spot is stale, the "
+                        "model-vs-implied divergence would be fabricated",
+                        asset,
+                    )
+                    continue
+
                 summaries = await fetcher.fetch_options_summary(asset)
                 if not summaries:
                     continue
