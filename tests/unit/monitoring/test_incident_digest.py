@@ -1,18 +1,34 @@
 """Tests for :mod:`sibyl.monitoring.incident_digest`.
 
-Pure-builder coverage only: every test constructs a ``DigestSnapshot``
-directly (no DB). ``load_snapshot`` is a thin read-only PG loader exercised
-by Task 7's script tests (a fake loader is injected there); real-PG
-integration coverage would live under ``tests/integration/`` and is
-deliberately out of scope here.
+Builder coverage constructs ``DigestSnapshot`` directly (no DB); the
+release-clock population helpers are exercised against tmp_path fixtures and
+injected ``run_cmd`` fakes (no systemctl). ``load_snapshot`` is a thin
+read-only PG loader exercised by Task 7's script tests (a fake loader is
+injected there); real-PG integration coverage would live under
+``tests/integration/`` and is deliberately out of scope here.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from sibyl.monitoring.incident_digest import DigestSnapshot, build_digest
+import sibyl.monitoring.incident_digest as incident_digest
+from sibyl.monitoring.incident_digest import (
+    DigestSnapshot,
+    _load_arms_down_clock,
+    _load_dead_producer_clock,
+    _load_kalshi_clock,
+    _load_m2_clock,
+    _load_m4_clock,
+    _release_clock_lines,
+    _unit_state,
+    build_digest,
+    load_release_clocks,
+)
 
 SIG = "risk_breach|||liquidity block: ..."
 
@@ -136,3 +152,665 @@ class TestBuildDigest:
         assert out is not None
         _, blocks = out
         assert "mutes expiring" in str(blocks).lower()
+
+
+# --- Release-clock watchdog (ADR-026) ---------------------------------------
+
+# 2026-08-01 is a Saturday; the 5-business-day dead-producer window reaches
+# back to Monday 2026-07-27 and the 2-business-day M2 freeze bound to
+# Thursday 2026-07-30.
+AS_OF = datetime(2026, 8, 1, 13, 0, tzinfo=UTC)
+
+
+def _clocks(**kw: Any) -> dict[str, Any]:
+    """An all-healthy release_clocks dict; override per-clock in tests."""
+    base: dict[str, Any] = {
+        "kalshi": {
+            "age_h": 2.0,
+            "error": None,
+            "unit_state": "active (running)",
+            "unit_error": None,
+        },
+        "m2": {
+            "rows": 31,
+            "last_date": "2026-07-31",
+            "frozen_bdays": 0,
+            "max_member_rows": 34,
+            "max_member_stem": "vrp_harvest",
+            "error": None,
+        },
+        "m4": {
+            "n_used": 12,
+            "n_target": 100,
+            "delta": 0.008,
+            "bound": 0.01,
+            "verdict": "INSUFFICIENT_N",
+            "source": "watch_adr025.json",
+            "error": None,
+            "unit_state": "active (running)",
+            "unit_error": None,
+        },
+        "look_defects": "<not yet filed>",
+        "dead_producers": {"dead": [], "n_checked": 3, "trades_recent": True, "error": None},
+        "arms_down": {"active": [], "error": None},
+    }
+    base.update(kw)
+    return base
+
+
+def _clock_text(clocks: dict[str, Any]) -> str:
+    return "\n".join(_release_clock_lines(clocks))
+
+
+class TestReleaseClockBuilder:
+    def test_section_absent_when_clocks_none(self) -> None:
+        out = build_digest(_snap())
+        assert out is not None
+        _, blocks = out
+        assert len(blocks) == 2
+        assert "Release clocks" not in str(blocks)
+
+    def test_clocks_present_appends_section_with_all_six_lines(self) -> None:
+        out = build_digest(_snap(release_clocks=_clocks()))
+        assert out is not None
+        _, blocks = out
+        assert len(blocks) == 3
+        s = blocks[2]["text"]["text"]
+        assert "Release clocks (ADR-026)" in s
+        for needle in (
+            "Kalshi settle stream",
+            "M2 control_1n",
+            "M4 MLB live-secondary",
+            "Look-integrity",
+            "Dead-producer",
+            "Arms-down",
+        ):
+            assert needle in s
+        # the Kalshi (real-money) line comes first in the section
+        assert s.index("Kalshi") < s.index("M2 control_1n")
+
+    def test_clocks_force_post_on_empty_incident_day(self) -> None:
+        # empty-day suppression must NOT swallow the watchdog: a stalled clock
+        # nobody sees for 16 days is the exact failure this section prevents.
+        snap = _snap(
+            open_by_severity={},
+            top_open=[],
+            opened_24h=0,
+            escalated_24h=0,
+            mutes_expiring=[],
+            release_clocks=_clocks(),
+        )
+        out = build_digest(snap)
+        assert out is not None
+        assert "Release clocks" in str(out[1])
+
+    def test_empty_day_still_suppressed_without_clocks(self) -> None:
+        snap = _snap(
+            open_by_severity={},
+            top_open=[],
+            opened_24h=0,
+            escalated_24h=0,
+            mutes_expiring=[],
+        )
+        assert build_digest(snap) is None
+
+    # -- (a) Kalshi settle stream --------------------------------------------
+    def test_kalshi_healthy(self) -> None:
+        s = _clock_text(_clocks())
+        assert "Kalshi settle stream: OK — settle cache 2.0h old" in s
+        assert "sibyl-paper-crypto active (running)" in s
+
+    def test_kalshi_stalled_by_age(self) -> None:
+        s = _clock_text(_clocks(kalshi={**_clocks()["kalshi"], "age_h": 30.5}))
+        assert "Kalshi settle stream: STALLED (>24h) — settle cache 30.5h old" in s
+
+    def test_kalshi_stalled_by_unit_not_active(self) -> None:
+        s = _clock_text(_clocks(kalshi={**_clocks()["kalshi"], "unit_state": "inactive (dead)"}))
+        assert "Kalshi settle stream: STALLED (unit not active)" in s
+        assert "sibyl-paper-crypto inactive (dead)" in s
+
+    def test_kalshi_unknown_when_cache_missing(self) -> None:
+        s = _clock_text(
+            _clocks(
+                kalshi={
+                    "age_h": None,
+                    "error": "settled_crypto_results.jsonl missing under data",
+                    "unit_state": "active (running)",
+                    "unit_error": None,
+                }
+            )
+        )
+        assert "Kalshi settle stream: UNKNOWN (settled_crypto_results.jsonl missing" in s
+        assert "Kalshi settle stream: OK" not in s
+
+    def test_kalshi_unit_unknown_rendered_distinctly(self) -> None:
+        s = _clock_text(
+            _clocks(
+                kalshi={
+                    **_clocks()["kalshi"],
+                    "unit_state": None,
+                    "unit_error": "systemctl: not found",
+                }
+            )
+        )
+        assert "sibyl-paper-crypto UNKNOWN (systemctl: not found)" in s
+
+    # -- (b) M2 control_1n ----------------------------------------------------
+    def test_m2_healthy(self) -> None:
+        s = _clock_text(_clocks())
+        assert "M2 control_1n: OK — 31/30 rows, last 2026-07-31" in s
+        assert "max member vrp_harvest 34 rows" in s
+
+    def test_m2_below_floor(self) -> None:
+        s = _clock_text(_clocks(m2={**_clocks()["m2"], "rows": 21}))
+        assert "M2 control_1n: BELOW FLOOR — 21/30 rows" in s
+
+    def test_m2_frozen_takes_precedence_over_floor(self) -> None:
+        # the 2026-08-01 audit case: control frozen at 2026-07-16 because a
+        # member NAV went negative — FROZEN outranks BELOW FLOOR.
+        s = _clock_text(
+            _clocks(
+                m2={
+                    **_clocks()["m2"],
+                    "rows": 21,
+                    "last_date": "2026-07-16",
+                    "frozen_bdays": 11,
+                }
+            )
+        )
+        assert "M2 control_1n: FROZEN since 2026-07-16 — 21/30 rows" in s
+        assert "BELOW FLOOR" not in s
+
+    def test_m2_unknown(self) -> None:
+        s = _clock_text(_clocks(m2={"rows": None, "error": "control_1n.jsonl missing"}))
+        assert "M2 control_1n: UNKNOWN (control_1n.jsonl missing)" in s
+        assert "M2 control_1n: OK" not in s
+
+    # -- (c) M4 MLB live-secondary -------------------------------------------
+    def test_m4_healthy(self) -> None:
+        s = _clock_text(_clocks())
+        assert "M4 MLB live-secondary: OK — 12/100 paired" in s
+        assert "delta +0.0080 vs +0.0100 bound" in s
+        assert "sibyl-paper-mlb active (running)" in s
+
+    def test_m4_over_bound(self) -> None:
+        s = _clock_text(_clocks(m4={**_clocks()["m4"], "delta": 0.02}))
+        assert "M4 MLB live-secondary: OVER BOUND — 12/100 paired" in s
+        assert "delta +0.0200 vs +0.0100 bound" in s
+
+    def test_m4_delta_none_renders_na_not_healthy_number(self) -> None:
+        s = _clock_text(_clocks(m4={**_clocks()["m4"], "delta": None}))
+        assert "delta n/a vs +0.0100 bound" in s
+
+    def test_m4_unknown_when_no_sidecar(self) -> None:
+        s = _clock_text(
+            _clocks(
+                m4={
+                    "n_used": None,
+                    "error": "no readable watch_*.json",
+                    "unit_state": "active (running)",
+                    "unit_error": None,
+                }
+            )
+        )
+        assert "M4 MLB live-secondary: UNKNOWN (no readable watch_*.json)" in s
+        assert "M4 MLB live-secondary: OK" not in s
+
+    def test_m4_unknown_when_sidecar_lacks_n_used(self) -> None:
+        # a readable-but-malformed sidecar must not fabricate a healthy line
+        s = _clock_text(_clocks(m4={**_clocks()["m4"], "n_used": None, "error": None}))
+        assert "M4 MLB live-secondary: UNKNOWN (sidecar watch_adr025.json lacks n_used)" in s
+
+    # -- (d) Look-integrity ---------------------------------------------------
+    def test_look_defects_default_placeholder(self) -> None:
+        s = _clock_text(_clocks())
+        assert "Look-integrity: look-defect fixes (defects 2/3/4): " in s
+        assert "not yet filed" in s
+
+    def test_look_defects_ops_set_value(self) -> None:
+        s = _clock_text(_clocks(look_defects="#1700 merged, #1701 open"))
+        assert "#1700 merged, #1701 open" in s
+
+    # -- (e) Dead-producer ----------------------------------------------------
+    def test_dead_producer_none_flagged(self) -> None:
+        s = _clock_text(_clocks())
+        assert "Dead-producer: OK — none flagged (3 sleeve histories checked)" in s
+
+    def test_dead_producer_flagged(self) -> None:
+        s = _clock_text(
+            _clocks(
+                dead_producers={
+                    "dead": ["vrp_harvest", "gamma_scalp"],
+                    "n_checked": 3,
+                    "trades_recent": False,
+                    "error": None,
+                }
+            )
+        )
+        assert "vrp_harvest: DEAD-PRODUCER" in s
+        assert "gamma_scalp: DEAD-PRODUCER" in s
+        assert "flat NAV + no trades" in s
+        assert "Dead-producer: OK" not in s
+
+    def test_dead_producer_unknown(self) -> None:
+        s = _clock_text(_clocks(dead_producers={"dead": None, "error": "no history_*.jsonl"}))
+        assert "Dead-producer: UNKNOWN (no history_*.jsonl)" in s
+
+    # -- (f) Arms-down --------------------------------------------------------
+    def test_arms_down_ok(self) -> None:
+        s = _clock_text(_clocks())
+        assert "Arms-down: OK — 0 sibyl-strat@ instances active (expected 0)" in s
+
+    def test_arms_down_red_on_any_active(self) -> None:
+        s = _clock_text(_clocks(arms_down={"active": ["sibyl-strat@vrp.service"], "error": None}))
+        assert "Arms-down: RED — 1 sibyl-strat@ instance(s) ACTIVE" in s
+        assert "sibyl-strat@vrp.service" in s
+        assert "Arms-down: OK" not in s
+
+    def test_arms_down_unknown(self) -> None:
+        s = _clock_text(_clocks(arms_down={"active": None, "error": "systemctl: rc=127"}))
+        assert "Arms-down: UNKNOWN (systemctl: rc=127)" in s
+
+    # -- cross-cutting contract ----------------------------------------------
+    def test_crashed_loader_dicts_render_unknown_never_ok(self) -> None:
+        # load_release_clocks degrades a crashed sub-loader to {"error": ...} —
+        # every such clock must render UNKNOWN, and no line may claim OK.
+        crashed = {"error": "loader crashed: RuntimeError('x')"}
+        lines = _release_clock_lines(
+            {
+                "kalshi": dict(crashed),
+                "m2": dict(crashed),
+                "m4": dict(crashed),
+                "look_defects": "<not yet filed>",
+                "dead_producers": dict(crashed),
+                "arms_down": dict(crashed),
+            }
+        )
+        assert len(lines) == 6
+        for line in lines:
+            if "Look-integrity" in line:
+                continue
+            assert "UNKNOWN" in line
+            assert ": OK" not in line
+
+    def test_error_text_is_mrkdwn_escaped(self) -> None:
+        s = _clock_text(_clocks(arms_down={"active": None, "error": "a & <!channel> b"}))
+        assert "&amp;" in s
+        assert "<!channel>" not in s
+
+
+class _FakeSystemctl:
+    """CmdRunner fake: ``show`` answers from a per-scope map; ``list-units``
+    from canned stdout."""
+
+    def __init__(
+        self,
+        user_show: tuple[int, str, str] = (
+            0,
+            "LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n",
+            "",
+        ),
+        system_show: tuple[int, str, str] = (
+            0,
+            "LoadState=not-found\nActiveState=inactive\nSubState=dead\n",
+            "",
+        ),
+        list_units: tuple[int, str, str] = (0, "", ""),
+    ) -> None:
+        self.user_show = user_show
+        self.system_show = system_show
+        self.list_units = list_units
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> tuple[int, str, str]:
+        self.calls.append(argv)
+        if "list-units" in argv:
+            return self.list_units
+        return self.user_show if "--user" in argv else self.system_show
+
+
+class TestUnitState:
+    def test_active_at_user_scope(self) -> None:
+        state, err = _unit_state("sibyl-paper-crypto.service", _FakeSystemctl())
+        assert state == "active (running)"
+        assert err is None
+
+    def test_falls_back_to_system_scope(self) -> None:
+        fake = _FakeSystemctl(
+            user_show=(0, "LoadState=not-found\nActiveState=inactive\nSubState=dead\n", ""),
+            system_show=(0, "LoadState=loaded\nActiveState=active\nSubState=running\n", ""),
+        )
+        state, err = _unit_state("sibyl-paper-crypto.service", fake)
+        assert state == "active (running)"
+        assert err is None
+        assert len(fake.calls) == 2
+
+    def test_not_found_in_both_scopes_is_a_fact_not_an_error(self) -> None:
+        fake = _FakeSystemctl(
+            user_show=(0, "LoadState=not-found\n", ""),
+            system_show=(0, "LoadState=not-found\n", ""),
+        )
+        state, err = _unit_state("nope.service", fake)
+        assert state == "not-found"
+        assert err is None
+
+    def test_failed_unit_reports_systemd_result(self) -> None:
+        fake = _FakeSystemctl(
+            user_show=(
+                0,
+                "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n",
+                "",
+            )
+        )
+        state, err = _unit_state("x.service", fake)
+        assert state == "failed (Result=exit-code)"
+        assert err is None
+
+    def test_no_scope_queryable_is_unknown(self) -> None:
+        fake = _FakeSystemctl(
+            user_show=(127, "", "systemctl: not found"),
+            system_show=(127, "", "systemctl: not found"),
+        )
+        state, err = _unit_state("x.service", fake)
+        assert state is None
+        assert err is not None and "systemctl" in err
+
+
+def _touch(path: Path, *, mtime: datetime, text: str = "") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    os.utime(path, (mtime.timestamp(), mtime.timestamp()))
+
+
+class TestKalshiClockPopulation:
+    def test_fresh_cache(self, tmp_path: Path) -> None:
+        _touch(
+            tmp_path / "data" / "settled_crypto_results.jsonl",
+            mtime=AS_OF - timedelta(hours=3),
+            text='{"contract_id": "KXBTCD-X", "result": "yes"}\n',
+        )
+        out = _load_kalshi_clock(tmp_path, AS_OF, _FakeSystemctl())
+        assert out["age_h"] == 3.0
+        assert out["error"] is None
+        assert out["unit_state"] == "active (running)"
+
+    def test_missing_cache_is_explicit_error(self, tmp_path: Path) -> None:
+        out = _load_kalshi_clock(tmp_path, AS_OF, _FakeSystemctl())
+        assert out["age_h"] is None
+        assert out["error"] is not None
+        assert "settled_crypto_results.jsonl missing" in out["error"]
+
+
+class TestM2ClockPopulation:
+    def _write_returns(self, tmp_path: Path, stem: str, n: int, start: str = "2026-07-01") -> None:
+        d = datetime.strptime(start, "%Y-%m-%d")  # noqa: DTZ007 — date-only fixture
+        rows = [
+            json.dumps({"date": (d + timedelta(days=i)).strftime("%Y-%m-%d"), "return": 0.001})
+            for i in range(n)
+        ]
+        p = tmp_path / "data" / "research" / "options_sleeve_returns" / f"{stem}.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("\n".join(rows) + "\n")
+
+    def test_rows_last_date_and_max_member(self, tmp_path: Path) -> None:
+        self._write_returns(tmp_path, "control_1n", 21, start="2026-06-26")  # last 2026-07-16
+        self._write_returns(tmp_path, "vrp_harvest", 34)
+        self._write_returns(tmp_path, "gamma_scalp", 5)
+        self._write_returns(tmp_path, "benchmark_putwrite", 99)  # yardstick — excluded
+        out = _load_m2_clock(tmp_path, AS_OF)
+        assert out["rows"] == 21
+        assert out["last_date"] == "2026-07-16"
+        assert out["frozen_bdays"] > 2  # frozen: 2026-07-16 → 2026-08-01
+        assert out["max_member_rows"] == 34
+        assert out["max_member_stem"] == "vrp_harvest"
+        assert out["error"] is None
+
+    def test_recent_last_row_not_frozen(self, tmp_path: Path) -> None:
+        self._write_returns(tmp_path, "control_1n", 31, start="2026-07-01")  # last 2026-07-31
+        out = _load_m2_clock(tmp_path, AS_OF)
+        assert out["last_date"] == "2026-07-31"
+        assert out["frozen_bdays"] == 0  # Fri → Sat = zero business days
+
+    def test_missing_control_is_explicit_error(self, tmp_path: Path) -> None:
+        out = _load_m2_clock(tmp_path, AS_OF)
+        assert out["rows"] is None
+        assert "control_1n.jsonl missing" in out["error"]
+
+
+class TestM4ClockPopulation:
+    def _sidecar(self, n_used: int) -> str:
+        return json.dumps(
+            {
+                "verdict": "INSUFFICIENT_N",
+                "n_used": n_used,
+                "n_target": 100,
+                "delta": 0.008,
+                "tolerance": 0.01,
+            }
+        )
+
+    def test_newest_watch_sidecar_wins(self, tmp_path: Path) -> None:
+        _touch(
+            tmp_path / "data" / "research" / "watch_old.json",
+            mtime=AS_OF - timedelta(days=2),
+            text=self._sidecar(5),
+        )
+        _touch(
+            tmp_path / "data" / "research" / "watch_new.json",
+            mtime=AS_OF - timedelta(hours=1),
+            text=self._sidecar(12),
+        )
+        out = _load_m4_clock(tmp_path, _FakeSystemctl())
+        assert out["n_used"] == 12
+        assert out["source"] == "watch_new.json"
+        assert out["bound"] == 0.01
+        assert out["unit_state"] == "active (running)"
+
+    def test_falls_back_to_adr025_artifact(self, tmp_path: Path) -> None:
+        _touch(
+            tmp_path / "data" / "research" / "adr025_mlb_look1_latest.json",
+            mtime=AS_OF - timedelta(hours=4),
+            text=self._sidecar(7),
+        )
+        out = _load_m4_clock(tmp_path, _FakeSystemctl())
+        assert out["n_used"] == 7
+        assert out["source"] == "adr025_mlb_look1_latest.json"
+
+    def test_corrupt_watch_falls_through_to_next_candidate(self, tmp_path: Path) -> None:
+        _touch(
+            tmp_path / "data" / "research" / "watch_bad.json",
+            mtime=AS_OF - timedelta(minutes=5),
+            text="{not json",
+        )
+        _touch(
+            tmp_path / "data" / "research" / "watch_good.json",
+            mtime=AS_OF - timedelta(hours=6),
+            text=self._sidecar(9),
+        )
+        out = _load_m4_clock(tmp_path, _FakeSystemctl())
+        assert out["n_used"] == 9
+        assert out["source"] == "watch_good.json"
+
+    def test_no_sidecar_is_explicit_error(self, tmp_path: Path) -> None:
+        (tmp_path / "data" / "research").mkdir(parents=True)
+        out = _load_m4_clock(tmp_path, _FakeSystemctl())
+        assert out["n_used"] is None
+        assert "no readable watch_*.json" in out["error"]
+
+
+class TestDeadProducerPopulation:
+    def _history(self, tmp_path: Path, stem: str, points: list[tuple[str, int]]) -> None:
+        p = tmp_path / "data" / "sleeves" / f"history_{stem}.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            "\n".join(json.dumps({"date": d, "nav_cents": nav}) for d, nav in points) + "\n"
+        )
+
+    def test_flat_nav_and_stale_trade_log_flags_dead(self, tmp_path: Path) -> None:
+        self._history(
+            tmp_path,
+            "vrp_harvest",
+            [("2026-07-20", 100_00), ("2026-07-28", 100_00), ("2026-07-30", 100_00)],
+        )
+        _touch(
+            tmp_path / "data" / "options_trades.jsonl",
+            mtime=AS_OF - timedelta(days=10),
+            text="{}\n",
+        )
+        out = _load_dead_producer_clock(tmp_path, AS_OF)
+        assert out["trades_recent"] is False
+        assert out["dead"] == ["vrp_harvest"]
+        assert out["n_checked"] == 1
+
+    def test_missing_trade_log_counts_as_no_trades(self, tmp_path: Path) -> None:
+        self._history(tmp_path, "vrp_harvest", [("2026-07-28", 100_00), ("2026-07-30", 100_00)])
+        out = _load_dead_producer_clock(tmp_path, AS_OF)
+        assert out["trades_recent"] is False
+        assert out["dead"] == ["vrp_harvest"]
+
+    def test_nav_move_in_window_not_flagged(self, tmp_path: Path) -> None:
+        self._history(tmp_path, "gamma_scalp", [("2026-07-28", 100_00), ("2026-07-30", 101_00)])
+        out = _load_dead_producer_clock(tmp_path, AS_OF)
+        assert out["dead"] == []
+
+    def test_single_window_point_compared_against_prewindow_baseline(self, tmp_path: Path) -> None:
+        # one in-window point that DID move vs its pre-window predecessor is
+        # not flat — the baseline comparison catches it.
+        self._history(tmp_path, "basis", [("2026-07-20", 100_00), ("2026-07-29", 105_00)])
+        out = _load_dead_producer_clock(tmp_path, AS_OF)
+        assert out["dead"] == []
+
+    def test_recent_trades_suppress_the_flag(self, tmp_path: Path) -> None:
+        self._history(tmp_path, "vrp_harvest", [("2026-07-28", 100_00), ("2026-07-30", 100_00)])
+        _touch(
+            tmp_path / "data" / "options_trades.jsonl",
+            mtime=AS_OF - timedelta(hours=2),
+            text="{}\n",
+        )
+        out = _load_dead_producer_clock(tmp_path, AS_OF)
+        assert out["trades_recent"] is True
+        assert out["dead"] == []
+
+    def test_no_histories_is_explicit_error(self, tmp_path: Path) -> None:
+        (tmp_path / "data" / "sleeves").mkdir(parents=True)
+        out = _load_dead_producer_clock(tmp_path, AS_OF)
+        assert out["dead"] is None
+        assert "no history_*.jsonl" in out["error"]
+
+    def test_stalled_history_writer_is_flat_by_absence(self, tmp_path: Path) -> None:
+        # no NAV points in the window at all = zero observed delta (the writer
+        # itself stalled) — still a dead producer when nothing traded.
+        self._history(tmp_path, "old_sleeve", [("2026-07-10", 100_00), ("2026-07-15", 101_00)])
+        out = _load_dead_producer_clock(tmp_path, AS_OF)
+        assert out["dead"] == ["old_sleeve"]
+
+
+class TestArmsDownPopulation:
+    def test_counts_only_active_instances(self) -> None:
+        fake = _FakeSystemctl(
+            list_units=(
+                0,
+                "sibyl-strat@vrp.service loaded active running Sibyl strategy arm\n"
+                "sibyl-strat@gamma.service loaded inactive dead Sibyl strategy arm\n",
+                "",
+            )
+        )
+        out = _load_arms_down_clock(fake)
+        assert out["active"] == ["sibyl-strat@vrp.service"]
+        assert out["error"] is None
+
+    def test_no_instances_is_empty_list_not_error(self) -> None:
+        out = _load_arms_down_clock(_FakeSystemctl(list_units=(0, "", "")))
+        assert out["active"] == []
+        assert out["error"] is None
+
+    def test_systemctl_failure_is_explicit_error(self) -> None:
+        out = _load_arms_down_clock(_FakeSystemctl(list_units=(127, "", "systemctl: not found")))
+        assert out["active"] is None
+        assert "systemctl" in out["error"]
+
+
+class TestLoadReleaseClocks:
+    def test_all_keys_present_even_on_empty_tree(self, tmp_path: Path) -> None:
+        clocks = load_release_clocks(AS_OF, root=tmp_path, env={}, run_cmd=_FakeSystemctl())
+        assert set(clocks) == {
+            "kalshi",
+            "m2",
+            "m4",
+            "look_defects",
+            "dead_producers",
+            "arms_down",
+        }
+        # empty tree → every file-backed clock is an explicit error, not a crash
+        assert clocks["kalshi"]["error"] is not None
+        assert clocks["m2"]["error"] is not None
+        assert clocks["m4"]["error"] is not None
+        assert clocks["dead_producers"]["error"] is not None
+        assert clocks["look_defects"] == "<not yet filed>"
+
+    def test_look_defects_reads_ops_env(self, tmp_path: Path) -> None:
+        clocks = load_release_clocks(
+            AS_OF,
+            root=tmp_path,
+            env={"SIBYL_RELEASE_LOOK_DEFECT_PRS": "#1700 filed"},
+            run_cmd=_FakeSystemctl(),
+        )
+        assert clocks["look_defects"] == "#1700 filed"
+
+    def test_crashed_sub_loader_degrades_to_error_entry(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        def _boom(root: Path, as_of: datetime) -> dict[str, Any]:
+            raise RuntimeError("m2 exploded")
+
+        monkeypatch.setattr(incident_digest, "_load_m2_clock", _boom)
+        clocks = load_release_clocks(AS_OF, root=tmp_path, env={}, run_cmd=_FakeSystemctl())
+        assert "loader crashed" in clocks["m2"]["error"]
+        assert "m2 exploded" in clocks["m2"]["error"]
+        # the other clocks still populated
+        assert "error" in clocks["kalshi"]
+
+    def test_end_to_end_healthy_tree_builds_ok_lines(self, tmp_path: Path) -> None:
+        _touch(
+            tmp_path / "data" / "settled_crypto_results.jsonl",
+            mtime=AS_OF - timedelta(hours=1),
+            text='{"contract_id": "X", "result": "no"}\n',
+        )
+        p = tmp_path / "data" / "research" / "options_sleeve_returns" / "control_1n.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            "\n".join(json.dumps({"date": f"2026-07-{d:02d}", "return": 0.0}) for d in range(1, 32))
+            + "\n"
+        )
+        _touch(
+            tmp_path / "data" / "research" / "watch_a.json",
+            mtime=AS_OF - timedelta(hours=2),
+            text=json.dumps(
+                {
+                    "verdict": "INSUFFICIENT_N",
+                    "n_used": 4,
+                    "n_target": 100,
+                    "delta": None,
+                    "tolerance": 0.01,
+                }
+            ),
+        )
+        hist = tmp_path / "data" / "sleeves" / "history_vrp.jsonl"
+        hist.parent.mkdir(parents=True, exist_ok=True)
+        hist.write_text(
+            json.dumps({"date": "2026-07-30", "nav_cents": 100_00})
+            + "\n"
+            + json.dumps({"date": "2026-07-31", "nav_cents": 101_00})
+            + "\n"
+        )
+        clocks = load_release_clocks(AS_OF, root=tmp_path, env={}, run_cmd=_FakeSystemctl())
+        snap = _snap(release_clocks=clocks)
+        out = build_digest(snap)
+        assert out is not None
+        s = str(out[1])
+        assert "Kalshi settle stream: OK" in s
+        assert "M2 control_1n: OK — 31/30 rows, last 2026-07-31" in s
+        assert "4/100 paired" in s
+        assert "delta n/a" in s
+        assert "Dead-producer: OK — none flagged (1 sleeve histories checked)" in s
+        assert "Arms-down: OK — 0" in s
