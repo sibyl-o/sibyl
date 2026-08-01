@@ -73,3 +73,47 @@ def ensure_label(owner: str, repo: str) -> None:
             "--force",
         ]
     )
+
+
+def ensure_project(owner: str, repo: str, title: str) -> dict:
+    """Return the existing Project (v2) matching `title`, creating + linking
+    it to `repo` if absent."""
+    existing = gh_lib.find_project_by_title(owner, title)
+    if existing is not None:
+        return existing
+    project = gh_lib.run_gh_json(
+        ["project", "create", "--owner", owner, "--title", title, "--format", "json"]
+    )
+    gh_lib.run_gh(
+        ["project", "link", str(project["number"]), "--owner", owner, "--repo", repo]
+    )
+    return project
+
+
+def ensure_field(
+    owner: str,
+    project_number: int,
+    name: str,
+    data_type: str,
+    options: list[str] | None = None,
+) -> dict:
+    """Return the existing field matching `name` on the project, creating it
+    if absent. `options` is required (and only meaningful) for SINGLE_SELECT."""
+    existing = gh_lib.find_field_by_name(owner, project_number, name)
+    if existing is not None:
+        return existing
+    args = [
+        "project",
+        "field-create",
+        str(project_number),
+        "--owner",
+        owner,
+        "--name",
+        name,
+        "--data-type",
+        data_type,
+    ]
+    if options:
+        args += ["--single-select-options", ",".join(options)]
+    args += ["--format", "json"]
+    return gh_lib.run_gh_json(args)

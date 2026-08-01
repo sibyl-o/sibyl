@@ -88,3 +88,121 @@ def test_ensure_label_uses_force_upsert(monkeypatch):
             "--force",
         ]
     ]
+
+
+def test_ensure_project_returns_existing_without_creating(monkeypatch):
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib,
+        "find_project_by_title",
+        lambda o, t: {"number": 3, "id": "PVT_3", "title": "Data"},
+    )
+    calls = []
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib, "run_gh_json", lambda a: calls.append(a) or {}
+    )
+    result = setup_gh_dashboard.ensure_project("sibyl-o", "sibyl", "Data")
+    assert result == {"number": 3, "id": "PVT_3", "title": "Data"}
+    assert calls == []
+
+
+def test_ensure_project_creates_and_links_when_missing(monkeypatch):
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib, "find_project_by_title", lambda o, t: None
+    )
+    json_calls = []
+
+    def _fake_json(args):
+        json_calls.append(args)
+        return {"number": 9, "id": "PVT_9", "title": "Models"}
+
+    plain_calls = []
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh_json", _fake_json)
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib, "run_gh", lambda a, **k: plain_calls.append(a) or ""
+    )
+    result = setup_gh_dashboard.ensure_project("sibyl-o", "sibyl", "Models")
+    assert result == {"number": 9, "id": "PVT_9", "title": "Models"}
+    assert json_calls == [
+        ["project", "create", "--owner", "sibyl-o", "--title", "Models", "--format", "json"]
+    ]
+    assert plain_calls == [
+        ["project", "link", "9", "--owner", "sibyl-o", "--repo", "sibyl"]
+    ]
+
+
+def test_ensure_field_returns_existing_without_creating(monkeypatch):
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib,
+        "find_field_by_name",
+        lambda o, n, name: {"id": "F_TYPE", "name": "Type"},
+    )
+    calls = []
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib, "run_gh_json", lambda a: calls.append(a) or {}
+    )
+    result = setup_gh_dashboard.ensure_field("sibyl-o", 1, "Type", "SINGLE_SELECT", ["feature", "bug"])
+    assert result == {"id": "F_TYPE", "name": "Type"}
+    assert calls == []
+
+
+def test_ensure_field_creates_single_select_when_missing(monkeypatch):
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib, "find_field_by_name", lambda o, n, name: None
+    )
+    calls = []
+
+    def _fake_json(args):
+        calls.append(args)
+        return {"id": "F_NEW", "name": "Gate Status"}
+
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh_json", _fake_json)
+    result = setup_gh_dashboard.ensure_field(
+        "sibyl-o", 6, "Gate Status", "SINGLE_SELECT", ["PASS", "FAIL", "WARN", "SKIP", "PENDING"]
+    )
+    assert result == {"id": "F_NEW", "name": "Gate Status"}
+    assert calls == [
+        [
+            "project",
+            "field-create",
+            "6",
+            "--owner",
+            "sibyl-o",
+            "--name",
+            "Gate Status",
+            "--data-type",
+            "SINGLE_SELECT",
+            "--single-select-options",
+            "PASS,FAIL,WARN,SKIP,PENDING",
+            "--format",
+            "json",
+        ]
+    ]
+
+
+def test_ensure_field_creates_text_field_without_options_flag(monkeypatch):
+    monkeypatch.setattr(
+        setup_gh_dashboard.gh_lib, "find_field_by_name", lambda o, n, name: None
+    )
+    calls = []
+
+    def _fake_json(args):
+        calls.append(args)
+        return {"id": "F_DETAIL", "name": "Criteria Detail"}
+
+    monkeypatch.setattr(setup_gh_dashboard.gh_lib, "run_gh_json", _fake_json)
+    setup_gh_dashboard.ensure_field("sibyl-o", 6, "Criteria Detail", "TEXT")
+    assert calls == [
+        [
+            "project",
+            "field-create",
+            "6",
+            "--owner",
+            "sibyl-o",
+            "--name",
+            "Criteria Detail",
+            "--data-type",
+            "TEXT",
+            "--format",
+            "json",
+        ]
+    ]
