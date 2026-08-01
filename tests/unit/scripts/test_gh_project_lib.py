@@ -182,6 +182,83 @@ def test_find_field_by_name_matches(monkeypatch):
     assert result["options"][0]["name"] == "PASS"
 
 
+_FIELD_LIST_ARGS = (
+    "project",
+    "field-list",
+    "2",
+    "--owner",
+    "sibyl-o",
+    "--format",
+    "json",
+    "-L",
+    "100",
+)
+_GATE_FIELD = {
+    "id": "F_2",
+    "name": "Gate Status",
+    "options": [{"id": "OPT_PASS", "name": "PASS"}, {"id": "OPT_FAIL", "name": "FAIL"}],
+}
+
+
+def test_require_field_returns_field_when_found(monkeypatch):
+    _mock_json(monkeypatch, {_FIELD_LIST_ARGS: {"fields": [_GATE_FIELD]}})
+    assert gh_lib.require_field("sibyl-o", 2, "Gate Status") == _GATE_FIELD
+
+
+def test_require_field_raises_when_missing(monkeypatch):
+    """The guarded replacement for `find_field_by_name(...)["id"]`, which
+    raised an opaque `TypeError: 'NoneType' object is not subscriptable`."""
+    _mock_json(monkeypatch, {_FIELD_LIST_ARGS: {"fields": [{"id": "F_1", "name": "Title"}]}})
+    with pytest.raises(gh_lib.GhLookupError) as exc_info:
+        gh_lib.require_field("sibyl-o", 2, "Gate Status")
+    message = str(exc_info.value)
+    assert "Gate Status" in message
+    assert "2" in message
+    assert "sibyl-o" in message
+
+
+def test_option_id_for_returns_id_when_found():
+    assert gh_lib.option_id_for(_GATE_FIELD, "FAIL") == "OPT_FAIL"
+
+
+def test_option_id_for_raises_when_option_missing():
+    """Replaces a bare `next(...)` StopIteration — e.g. syncing status=SKIP to
+    a Gate Status field that was created without a SKIP option."""
+    with pytest.raises(gh_lib.GhLookupError) as exc_info:
+        gh_lib.option_id_for(_GATE_FIELD, "SKIP")
+    assert "SKIP" in str(exc_info.value)
+    assert "Gate Status" in str(exc_info.value)
+
+
+def test_option_id_for_raises_on_field_with_no_options():
+    with pytest.raises(gh_lib.GhLookupError):
+        gh_lib.option_id_for({"id": "F_DETAIL", "name": "Criteria Detail"}, "PASS")
+
+
+def test_item_field_value_reads_gh_first_char_lowered_key():
+    """`gh project item-list --format json` keys custom-field values by the
+    field name with only its FIRST character lowercased — verified against the
+    live API 2026-08-01: `Gate Status` → `"gate Status"`."""
+    item = {"id": "ITEM_1", "gate Status": "PENDING", "criteria Detail": "no scorecard"}
+    assert gh_lib.item_field_value(item, "Gate Status") == "PENDING"
+    assert gh_lib.item_field_value(item, "Criteria Detail") == "no scorecard"
+
+
+def test_item_field_value_reads_exact_key():
+    assert gh_lib.item_field_value({"Gate Status": "PASS"}, "Gate Status") == "PASS"
+
+
+def test_item_field_value_falls_back_to_normalized_key():
+    """Defensive: gh's key transform isn't a documented contract."""
+    assert gh_lib.item_field_value({"gatestatus": "WARN"}, "Gate Status") == "WARN"
+
+
+def test_item_field_value_none_when_field_unset():
+    """gh omits never-set fields entirely — callers must treat that as
+    unknown, not as an empty-string match."""
+    assert gh_lib.item_field_value({"id": "ITEM_1", "title": "x"}, "Criteria Detail") is None
+
+
 def test_find_item_by_content_title_matches(monkeypatch):
     _mock_json(
         monkeypatch,
