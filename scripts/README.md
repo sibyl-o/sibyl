@@ -149,6 +149,7 @@ Scripts for experimental analysis and model development:
 | `_session-prepush-gate.sh` | Native git `pre-push` hook: fast ruff (check + format) gate before a push reaches CI; fail-open, bypass `--no-verify`. Installed per-worktree by `install-session-hook.sh` | git pre-push hook |
 | `worktree-gc.sh` | Safely sweep MERGED `claude/*` worktrees, skipping the current session's by construction (squash-merge aware via `gh`); dry-run default, `--apply` to act | manual |
 | `verify_release_criteria.sh` | Scorecard for the 12 mechanical ADR-006 v1.0-GA criteria (PASS/FAIL/WARN/SKIP); gmk-side checks ssh-wrapped (SKIP, never fake-PASS); `--v11` runs the 9-criterion ADR-026 v1.1 readiness scorecard | `just release-check [--remote gmk] [--at-cut]` / `just release-check-v11` |
+| `sync_release_gate.py` | Parse `verify_release_criteria.sh` output and sync PASS/FAIL/WARN/SKIP into the "Release Ladder" GH Project (design: `docs/superpowers/specs/2026-08-01-gh-projects-dev-dashboard-design.md`) | `scripts/verify_release_criteria.sh --v11 \| uv run python scripts/sync_release_gate.py --rung v1.1` |
 | `git_skip_worktree_seeds.sh` | `git update-index --skip-worktree` the 5 committed-but-runtime-mutated `tournament_state_*.json` seeds on prod so flywheel rewrites don't dirty the gmk checkout | `deploy-local.sh` Step 2.6 / once per fresh prod clone |
 
 ### Session, sync & ops tooling (added 2026-07-22 `/sync` pass)
