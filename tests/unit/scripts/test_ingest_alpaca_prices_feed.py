@@ -281,8 +281,10 @@ class TestShadowContractIntrospection:
     def _check(self, forecaster, caplog, level=logging.WARNING):
         from sibyl.execution.live_trader import LiveTrader
 
+        lt = LiveTrader.__new__(LiveTrader)
         with caplog.at_level(level):
-            LiveTrader._assert_shadow_ladder_contract(forecaster)
+            lt._assert_shadow_ladder_contract(forecaster)
+        self.last_verdict = lt._shadow_contract_error
         return [r.getMessage() for r in caplog.records]
 
     def test_positional_only_params_are_reported_as_broken(self, caplog):
@@ -323,6 +325,19 @@ class TestShadowContractIntrospection:
                 return 0
 
         assert self._check(_Good(), caplog) == []
+        assert self.last_verdict == "", "a healthy contract must record an empty verdict"
+
+    def test_the_verdict_is_RECORDED_not_only_logged(self, caplog):
+        """The panel's actual advice was "keep no-raise AND add a flag/probe, don't
+        rely on the log alone". An ERROR into journald has no consumer; `get_stats()`
+        does. This is the half I under-adopted on the first pass."""
+
+        class _Broken:
+            def record_event_ladder(self, event_ticker, snapshot=None):
+                return 0
+
+        self._check(_Broken(), caplog, logging.ERROR)
+        assert self.last_verdict and "quotes" in self.last_verdict
 
 
 def _load_ingest_module(tmp_dir):

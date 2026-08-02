@@ -1026,6 +1026,12 @@ class LiveTrader:
     # meant to report. Monotonic clock, so a wall-clock step cannot wedge the gate.
     _shadow_ladder_failures = 0
     _shadow_fail_logged_at = 0
+    #: Verdict of the boot-time shadow contract check: None = not checked (no shadow
+    #: attached), "" = healthy, else the reason it will not record. Exposed via
+    #: `get_stats()` because an ERROR line in journald has NO CONSUMER — the panel's
+    #: actual advice was "keep no-raise AND add a flag/probe, don't rely on the log
+    #: alone", and a log nobody reads is the same trap as a column nobody reads.
+    _shadow_contract_error: str | None = None
     _shadow_fail_last_log_s = -_SHADOW_FAIL_LOG_INTERVAL_S
 
     def set_shadow_forecaster(self, forecaster: Any) -> None:
@@ -6035,8 +6041,7 @@ class LiveTrader:
                         self._shadow_fail_last_log_s = now_s
                         self._shadow_fail_logged_at = self._shadow_ladder_failures
 
-    @staticmethod
-    def _assert_shadow_ladder_contract(forecaster: Any) -> None:
+    def _assert_shadow_ladder_contract(self, forecaster: Any) -> None:
         """Fail at BOOT if the shadow cannot accept the pinned quote map.
 
         The per-event handler around ``record_event_ladder`` catches everything, so
@@ -6058,8 +6063,14 @@ class LiveTrader:
         """
         import inspect
 
+        self._shadow_contract_error = ""  # healthy until something says otherwise
+
+        def _fail(reason: str) -> None:
+            self._shadow_contract_error = reason
+
         method = getattr(forecaster, "record_event_ladder", None)
         if method is None:
+            _fail("no record_event_ladder")
             logger.error(
                 "shadow forecaster %r has no record_event_ladder — the shadow half "
                 "of the paired comparison will record NOTHING",
@@ -6088,6 +6099,7 @@ class LiveTrader:
             if p is not None and p.kind is not inspect.Parameter.POSITIONAL_ONLY:
                 continue
             if p is not None:
+                _fail(f"{required} is positional-only")
                 logger.error(
                     "shadow forecaster %r.record_event_ladder declares %r as "
                     "POSITIONAL-ONLY — the call site passes it by keyword, so every "
@@ -6101,6 +6113,7 @@ class LiveTrader:
                 # silently un-pinning the paired comparison. Deliberately NOT an
                 # early return (an earlier revision returned here and therefore
                 # skipped this loop entirely, checking nothing at all).
+                _fail(f"{required} absorbed by **kwargs (may be ignored)")
                 logger.warning(
                     "shadow forecaster %r.record_event_ladder has no explicit %r "
                     "parameter and absorbs it via **kwargs — the call will SUCCEED "
@@ -6109,6 +6122,7 @@ class LiveTrader:
                     required,
                 )
             else:
+                _fail(f"{required} not accepted")
                 logger.error(
                     "shadow forecaster %r.record_event_ladder does not accept %r — "
                     "every ladder call will raise and the shadow half will record "
@@ -6195,6 +6209,10 @@ class LiveTrader:
             "signals_blocked": self._signals_blocked,
             "signals_blocked_band": self._signals_blocked_band,
             "api_errors": self._api_errors,
+            # Shadow health, so an operator/probe can see a dead shadow leg without
+            # grepping journald. None = no shadow attached; "" = contract OK.
+            "shadow_contract_error": self._shadow_contract_error,
+            "shadow_ladder_failures": self._shadow_ladder_failures,
             "record_skipped_game_started": (
                 dict(self._record_skipped_game_started)
                 if self._record_skipped_game_started
