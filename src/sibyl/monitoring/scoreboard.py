@@ -361,14 +361,12 @@ def compute_scoreboard(
         # every crypto placeholder row has always contributed an edge measured
         # against a quote the daemon invented. Fixed while the polarity of this
         # same expression was already being corrected.
-        raw_mkt = r.get("market_price_cents")
-        placeholder = False
-        if domain in config.scalar_bracket_domains and raw_mkt is not None:
-            try:
-                placeholder = float(raw_mkt) == _PLACEHOLDER_MARKET_CENTS
-            except (TypeError, ValueError):
-                placeholder = False  # unusable values are the converter's job
-        mkt = None if placeholder else canonical_market_p_yes_cents(r)
+        # No value-based placeholder screen here either — same argument as
+        # `_market_rps_for_event`: absence is NULL now, 50c is a real (and the most
+        # likely) price, and keeping the screen on one of the two paths would leave
+        # the module with two conventions for "unknown quote". `canonical_market_
+        # p_yes_cents` returns None for NULL, which is the whole test.
+        mkt = canonical_market_p_yes_cents(r)
         if mkt is not None:
             edges.append(100.0 * prob_f - mkt)
 
@@ -886,6 +884,12 @@ def compute_scalar_bracket_scoreboard(
 # (S1 skill map, live gmk: 4.9% of the n=384 side-reconstructed settled v16b
 # rows carried it). A ladder containing it is not the market's opinion, so the
 # whole EVENT is ineligible for the market baseline.
+#: RETIRED 2026-08-02. The paper daemon wrote 50c when it had no quote, and two
+#: code paths screened that VALUE to infer "unknown". Both now rely on NULL, which
+#: is what the writers actually emit (`MARKET_PRICE_UNKNOWN_KEY`), so screening on
+#: 50 only voided events containing a legitimate coin-flip bracket. Kept as a named
+#: constant because the quarantine tooling and its runbook still refer to the value,
+#: and because a bare 50.0 in a future diff should be recognisable as this.
 _PLACEHOLDER_MARKET_CENTS = 50.0
 
 
@@ -981,16 +985,26 @@ def _market_rps_for_event(brows: Sequence[dict[str, Any]], realized_idx: int) ->
     """
     market_probs: list[float] = []
     for b in brows:
-        # Screen the paper-daemon placeholder on the RAW stored value, before any
-        # arithmetic — it is polarity-invariant (100 - 50 == 50), so this is
-        # semantically identical to screening after conversion while keeping an
-        # exact float comparison off the back of a subtraction.
-        raw = b.get("market_price_cents")
-        try:
-            if raw is not None and float(raw) == _PLACEHOLDER_MARKET_CENTS:
-                return None
-        except (TypeError, ValueError):
-            return None
+        # NO VALUE-BASED PLACEHOLDER SCREEN. This used to void the whole event if any
+        # bracket sat at exactly 50c, because 50 was what the paper daemon wrote when
+        # it had no quote. That guard was right then and is actively harmful now:
+        #
+        #   * ABSENCE IS NOW NULL. The writers declare an unknown quote explicitly
+        #     (`MARKET_PRICE_UNKNOWN_KEY` -> NULL, pinned by test) and the historical
+        #     fabrications were quarantined. Measured on live gmk 2026-08-02:
+        #     1,227,172 rows carry NULL, and exactly 487 non-quarantined rows sit at
+        #     50c — the genuine 50c quotes the quarantine deliberately preserved.
+        #     Every fabricated 50 is already gone; the screen has nothing left to
+        #     catch.
+        #   * 50c IS A REAL PRICE, and the likeliest one. It is a coin-flip bracket —
+        #     precisely the near-the-money strike a market quotes most tightly. Now
+        #     that real two-sided touches are recorded, this screen would void a
+        #     growing share of exactly the best-quoted events.
+        #
+        # The honest encoding of "no quote" is NULL, and the loop below already
+        # returns None on it (via `canonical_market_p_yes_cents`). Screening a VALUE
+        # to infer a MEANING is the weaker test; it was a stand-in for a marker that
+        # now exists.
         # Canonical P(YES): a NO-side row stores 100 - bid, the cost of NO.
         # Feeding that straight in inverts the bracket. See
         # `canonical_market_p_yes_cents`.
