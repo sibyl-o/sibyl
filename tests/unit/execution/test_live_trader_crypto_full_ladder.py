@@ -17,6 +17,7 @@ Two test surfaces:
 
 from __future__ import annotations
 
+import logging
 import re
 from types import SimpleNamespace
 from typing import Any
@@ -24,7 +25,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
+from sibyl.execution.live_trader import _SHADOW_FAIL_LOG_INTERVAL_S, LiveTrader, LiveTraderConfig
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.learning.alpha_event_ledger import AlphaEventLedger
 from sibyl.markets.base import MarketClient, MarketData, OrderBook, Side
@@ -527,3 +528,116 @@ async def test_poll_cycle_resets_crypto_events_and_swallows_pass_error():
     boom.assert_called_once()
     # reset at cycle top wiped last cycle's set (a real pass would repopulate it).
     assert trader._crypto_events_scored == set()
+
+
+# ── deferred panel items: fail loudly at boot, quietly thereafter ────────────
+#
+# The per-event handler around `record_event_ladder` catches everything, so a
+# STRUCTURAL break (a signature mismatch) is not an error there — it is a total,
+# silent shadow outage that empties one half of the ADR-023 paired comparison while
+# every other indicator looks healthy. Two complementary fixes:
+#   * boot-time contract check  -> the break is announced ONCE, before data is lost
+#   * rate-limited warning      -> a permanent break stays visible without emitting
+#                                  ~1,400 identical tracebacks an hour
+
+
+class _ShadowMissingQuotes:
+    """A collaborator on the OLD signature — the exact break that happened."""
+
+    def record_event_ladder(self, event_ticker, snapshot=None):  # no `quotes`
+        return 0
+
+
+class _ShadowKwargs:
+    """Accepts `quotes` but may silently ignore it — the quieter failure."""
+
+    def record_event_ladder(self, event_ticker, **kwargs):
+        return 0
+
+
+class _ShadowNoLadder:
+    pass
+
+
+def _trader_for_contract_check():
+    lt = LiveTrader.__new__(LiveTrader)
+    lt._strategy = object()  # no set_shadow_forecaster hook; irrelevant here
+    return lt
+
+
+def test_boot_check_flags_a_collaborator_missing_the_quotes_kwarg(caplog):
+    lt = _trader_for_contract_check()
+    with caplog.at_level(logging.ERROR):
+        lt.set_shadow_forecaster(_ShadowMissingQuotes())
+    assert any("does not accept 'quotes'" in r.getMessage() for r in caplog.records), (
+        "a signature break must be announced at BOOT, not once per event forever"
+    )
+
+
+def test_boot_check_flags_a_kwargs_collaborator_as_possibly_ignoring_the_pin(caplog):
+    lt = _trader_for_contract_check()
+    with caplog.at_level(logging.WARNING):
+        lt.set_shadow_forecaster(_ShadowKwargs())
+    assert any("**kwargs" in r.getMessage() for r in caplog.records)
+
+
+def test_boot_check_flags_a_collaborator_with_no_ladder_method(caplog):
+    lt = _trader_for_contract_check()
+    with caplog.at_level(logging.ERROR):
+        lt.set_shadow_forecaster(_ShadowNoLadder())
+    assert any("no record_event_ladder" in r.getMessage() for r in caplog.records)
+
+
+def test_boot_check_is_silent_on_a_correct_collaborator(caplog):
+    lt = _trader_for_contract_check()
+    with caplog.at_level(logging.WARNING):
+        lt.set_shadow_forecaster(_FakeShadow())
+    assert not [r for r in caplog.records if "record_event_ladder" in r.getMessage()]
+
+
+def test_boot_check_never_raises_and_never_blocks_the_book():
+    """A diagnostic must not be able to take down a book that would otherwise trade."""
+    lt = _trader_for_contract_check()
+    lt.set_shadow_forecaster(_ShadowNoLadder())  # must not raise
+    assert lt._shadow_forecaster is not None  # and must still attach
+
+
+def test_repeated_ladder_failures_are_rate_limited(caplog):
+    """First failure loud; the flood after it collapsed to a counted summary."""
+    db = _FakeLedgerDb()
+    model = _FakeCryptoModel({_EVENT: dict(_BRACKETS)})
+    lt = _ladder_trader(db, model=model, shadow=_FakeShadow(raises=True), events={_EVENT})
+
+    with caplog.at_level(logging.WARNING):
+        for _ in range(25):
+            lt._record_crypto_full_ladders()  # MUST NOT raise, ever
+
+    hits = [r for r in caplog.records if "shadow record_event_ladder raised" in r.getMessage()]
+    assert len(hits) == 1, f"expected one line inside the interval, got {len(hits)}"
+    assert lt._shadow_ladder_failures == 25, "every failure must still be COUNTED"
+
+
+def test_the_rate_limit_reports_the_suppressed_count(caplog):
+    db = _FakeLedgerDb()
+    model = _FakeCryptoModel({_EVENT: dict(_BRACKETS)})
+    lt = _ladder_trader(db, model=model, shadow=_FakeShadow(raises=True), events={_EVENT})
+
+    with caplog.at_level(logging.WARNING):
+        lt._record_crypto_full_ladders()
+        for _ in range(9):
+            lt._record_crypto_full_ladders()
+        # Expire the gate rather than sleeping through it.
+        lt._shadow_fail_last_log_s -= _SHADOW_FAIL_LOG_INTERVAL_S + 1
+        lt._record_crypto_full_ladders()
+
+    hits = [r for r in caplog.records if "shadow record_event_ladder raised" in r.getMessage()]
+    assert len(hits) == 2
+    assert hits[1].args[-1] == 10, "the second line must name the 10 suppressed failures"
+
+
+def test_the_failure_counters_survive_an_object_built_without_init():
+    """They are read inside a fail-soft `except`; an AttributeError there would turn
+    a caught error into an escaping one. Class-level defaults make that impossible."""
+    lt = LiveTrader.__new__(LiveTrader)
+    assert lt._shadow_ladder_failures == 0
+    assert lt._shadow_fail_logged_at == 0

@@ -276,6 +276,11 @@ _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 # `LiveTrader._ledger_market_price_cents`, which maps it to NULL.
 _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS = 50
 
+#: How often the shadow-ladder failure WARNING may repeat. The first failure always
+#: logs; this only bounds the REPEATS, so a permanent break stays visible without
+#: emitting ~1,400 identical tracebacks an hour (24 events x 60s cycles).
+_SHADOW_FAIL_LOG_INTERVAL_S = 300.0
+
 # The two-sided-quote recovery lives in `crypto_bracket_fields` — the module that
 # exists precisely so the production record path and the ShadowForecaster stamp
 # IDENTICAL per-ticker fields. A quote is the same class of field as the bracket
@@ -1010,6 +1015,19 @@ class LiveTrader:
         self._nfl_db_missing_warned = False  # one-shot: NFL kickoff DB not wired
         self._nhl_db_missing_warned = False  # one-shot: NHL game-start DB not wired
 
+    # Shadow-ladder failure accounting for the rate-limited log in
+    # `_record_crypto_full_ladders`. CLASS attributes, not `__init__` state, and that
+    # is load-bearing: they are read inside an `except` block whose entire job is to
+    # be fail-soft, so an `AttributeError` there would convert a caught error into an
+    # escaping one. Any instance built without `__init__` — `__new__` in tests, a
+    # future `__reduce__`, an unpickle — would do exactly that. Proved by the test
+    # that already asserts this handler never propagates: it went red on the first
+    # attempt, and the escaping exception was the LOGGING, not the failure it was
+    # meant to report. Monotonic clock, so a wall-clock step cannot wedge the gate.
+    _shadow_ladder_failures = 0
+    _shadow_fail_logged_at = 0
+    _shadow_fail_last_log_s = -_SHADOW_FAIL_LOG_INTERVAL_S
+
     def set_shadow_forecaster(self, forecaster: Any) -> None:
         """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
 
@@ -1026,6 +1044,8 @@ class LiveTrader:
         an error.
         """
         self._shadow_forecaster = forecaster
+        if forecaster is not None:
+            self._assert_shadow_ladder_contract(forecaster)
         if hasattr(self._strategy, "set_shadow_forecaster"):
             try:
                 self._strategy.set_shadow_forecaster(forecaster)
@@ -5994,12 +6014,80 @@ class LiveTrader:
                     # collaborator's signature, and this handler turned a
                     # TypeError into a TOTAL, SILENT shadow outage that the test
                     # suite caught only because it asserted on recorded rows.
-                    logger.warning(
-                        "crypto full-ladder: shadow record_event_ladder raised for "
-                        "%s; shadow half NOT recorded this cycle",
-                        event_ticker,
-                        exc_info=True,
-                    )
+                    # RATE-LIMITED. A permanently broken shadow raises once per
+                    # event per cycle — at 24 events and a 60s cycle that is ~1,400
+                    # identical stack traces an hour, which trains an operator to
+                    # filter the string. First failure is loud with the traceback;
+                    # after that, one line every `_SHADOW_FAIL_LOG_INTERVAL_S` with
+                    # the suppressed count, so the signal survives its own volume.
+                    self._shadow_ladder_failures += 1
+                    now_s = time.monotonic()
+                    if now_s - self._shadow_fail_last_log_s >= _SHADOW_FAIL_LOG_INTERVAL_S:
+                        logger.warning(
+                            "crypto full-ladder: shadow record_event_ladder raised "
+                            "for %s; shadow half NOT recorded (%d failure(s) since "
+                            "start, %d since the last of these lines)",
+                            event_ticker,
+                            self._shadow_ladder_failures,
+                            self._shadow_ladder_failures - self._shadow_fail_logged_at,
+                            exc_info=True,
+                        )
+                        self._shadow_fail_last_log_s = now_s
+                        self._shadow_fail_logged_at = self._shadow_ladder_failures
+
+    @staticmethod
+    def _assert_shadow_ladder_contract(forecaster: Any) -> None:
+        """Fail at BOOT if the shadow cannot accept the pinned quote map.
+
+        The per-event handler around ``record_event_ladder`` catches everything, so
+        a signature mismatch there is not an error — it is a TOTAL, SILENT shadow
+        outage that renders one half of the ADR-023 paired comparison empty while
+        every other indicator looks healthy. That is not hypothetical: adding the
+        ``quotes`` kwarg did exactly this to a duck-typed collaborator, and only a
+        test asserting on recorded ROWS caught it.
+
+        A WARNING per event per cycle is the wrong instrument for a permanent,
+        structural break — it is unmissable for ten minutes and then it is
+        wallpaper. A startup failure is checked once, cannot be scrolled past, and
+        happens before any measurement is lost.
+
+        Deliberately NOT raising: a diagnostic must not be able to take down a book
+        that would otherwise trade. It logs at ERROR, which the deploy healthcheck
+        surfaces, and lets production run with the shadow leg explicitly known-dead
+        rather than silently so.
+        """
+        import inspect
+
+        method = getattr(forecaster, "record_event_ladder", None)
+        if method is None:
+            logger.error(
+                "shadow forecaster %r has no record_event_ladder — the shadow half "
+                "of the paired comparison will record NOTHING",
+                type(forecaster).__name__,
+            )
+            return
+        try:
+            params = inspect.signature(method).parameters
+        except (TypeError, ValueError):  # builtins / C callables: unintrospectable
+            return
+        # `**kwargs` satisfies the call but may silently IGNORE the pin, which is the
+        # quieter half of this failure — flag it rather than accept it.
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            logger.warning(
+                "shadow forecaster %r accepts **kwargs — `quotes` will be ACCEPTED "
+                "but may be ignored, which silently un-pins the paired comparison",
+                type(forecaster).__name__,
+            )
+            return
+        for required in ("snapshot", "quotes"):
+            if required not in params:
+                logger.error(
+                    "shadow forecaster %r.record_event_ladder does not accept %r — "
+                    "every ladder call will raise and the shadow half will record "
+                    "NOTHING this deploy",
+                    type(forecaster).__name__,
+                    required,
+                )
 
     def _get_regime_state(self) -> int:
         """Extract regime state from the most recent cycle signals."""
