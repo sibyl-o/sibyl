@@ -959,6 +959,49 @@ class EquitiesModelTrainer:
 
         total = len(tickers)
 
+        # ── SHARED SAMPLING CALENDAR (2026-08-02) ──────────────────────────────
+        # Subsampling must be phased on ONE calendar, not per ticker.
+        #
+        # This used to be `all_dates[::step]` computed inside the loop below, from
+        # each ticker's OWN date index starting at its OWN first date. Tickers with
+        # different listing dates or different trading-day gaps therefore landed in
+        # different phase classes and never co-occurred, so the "cross-sections" a
+        # CROSS-SECTIONAL ranker trains and is scored on were an emergent accident
+        # of listing dates and halt patterns.
+        #
+        # Measured on the live store before the fix: the median sampled date carried
+        # 27 names out of 439, and `cross_sectional.compute_rank_ic` skips any date
+        # with fewer than 10 — so rank IC was being averaged over hundreds of small,
+        # easy ranking problems while the model is DEPLOYED to rank the full ~439.
+        # Swapping the price store re-phased every ticker and moved the headline IC
+        # from +0.124 to -0.044, which is what exposed this.
+        #
+        # The decorrelation intent is preserved exactly: every ticker still advances
+        # `step` trading days between samples. Only the phase is now common.
+        _cal: set[pd.Timestamp] = set()
+        for _t in tickers:
+            try:
+                _p = store.load_prices(_t)
+            except Exception:  # noqa: BLE001 — a ticker we cannot read simply
+                continue  # contributes no dates; the main loop logs the skip
+            if _p is None or _p.empty:
+                continue
+            _cal.update(pd.to_datetime(_p["date"]).tolist())
+        _step = max(1, self.config.sample_frequency_days)
+        # UNION, not intersection: an intersection collapses toward the
+        # least-covered ticker and would silently shrink the calendar to whichever
+        # name has the worst history. A ticker missing a bar on a shared date is
+        # simply absent from that cross-section, which is what a real cross-section
+        # looks like.
+        _shared_calendar = set(sorted(_cal)[::_step])
+        logger.info(
+            "Shared sampling calendar: %d dates (every %d trading days) from a "
+            "union of %d; per-ticker phasing retired",
+            len(_shared_calendar),
+            _step,
+            len(_cal),
+        )
+
         for i, ticker in enumerate(tickers):
             if progress_cb:
                 progress_cb(i, total)
@@ -996,13 +1039,17 @@ class EquitiesModelTrainer:
                 daily_ret = closes.pct_change().dropna()
                 ticker_daily_vol[ticker] = daily_ret.rolling(60, min_periods=10).std()
 
-            # Sample dates: subsample to reduce autocorrelation.
-            # With 21-day forward returns, consecutive daily samples
-            # overlap by 20/21 = 95%.  Sampling every N-th trading day
-            # yields informationally independent observations.
-            all_dates = fwd_return.index.tolist()
-            step = max(1, self.config.sample_frequency_days)
-            sample_dates = all_dates[::step]
+            # Sample dates: subsample to reduce autocorrelation. With a
+            # `horizon`-day forward return, consecutive daily samples overlap by
+            # (horizon-1)/horizon, so sampling every N-th trading day yields
+            # informationally independent observations.
+            #
+            # Phased on the SHARED calendar built above, so every ticker samples the
+            # same days and a cross-section is a cross-section. Intersected with this
+            # ticker's own valid forward-return index, so a name without a bar (or
+            # without a complete label window) on a shared date is simply absent from
+            # that cross-section rather than shifting its own phase to compensate.
+            sample_dates = [d for d in fwd_return.index if d in _shared_calendar]
 
             for dt in sample_dates:
                 row = _efa.build_feature_row(
