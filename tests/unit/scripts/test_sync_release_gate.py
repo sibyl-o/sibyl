@@ -266,6 +266,16 @@ def test_sync_gate_status_missing_item_raises(monkeypatch):
         sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", [], dry_run=False)
 
 
+def test_sync_gate_status_missing_project_raises(monkeypatch):
+    """The "project itself doesn't exist" half of `if project is None or item
+    is None: raise RungNotFoundError` — a deleted/renamed Release Ladder
+    project, distinct from "project exists, tracking issue doesn't"."""
+    _patch_lookups(monkeypatch)
+    monkeypatch.setattr(sync_release_gate.gh_lib, "find_project_by_title", lambda o, t: None)
+    with pytest.raises(sync_release_gate.RungNotFoundError):
+        sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", [], dry_run=False)
+
+
 def test_sync_gate_status_calls_item_edit_for_each_field(monkeypatch):
     _patch_lookups(monkeypatch)
     setter_calls = _patch_setters(monkeypatch)

@@ -9,6 +9,7 @@ either a return value or a GhCommandError.
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -124,12 +125,14 @@ def test_run_graphql_prepends_gh_api_graphql(monkeypatch):
     assert data == {"ok": True}
 
 
-def test_run_graphql_raises_on_nonzero_exit(monkeypatch):
+def test_run_graphql_raises_on_non_json_stdout(monkeypatch):
+    """A genuine transport failure (empty/garbled stdout) — nothing to salvage."""
     monkeypatch.setattr(
         subprocess, "run", _fake_run(1, stderr="missing required scopes [read:project]")
     )
-    with pytest.raises(gh_lib.GhCommandError):
+    with pytest.raises(gh_lib.GhCommandError) as exc_info:
         gh_lib.run_graphql("query { viewer { login } }")
+    assert "missing required scopes" in str(exc_info.value)
 
 
 def test_run_graphql_raises_on_graphql_errors_even_with_exit_0(monkeypatch):
@@ -143,9 +146,49 @@ def test_run_graphql_raises_on_graphql_errors_even_with_exit_0(monkeypatch):
     assert "Resource not accessible" in str(exc_info.value)
 
 
+def test_run_graphql_tolerates_owner_type_not_found_alongside_real_data(monkeypatch):
+    """Every owner-scoped query here asks for BOTH organization(login:) and
+    user(login:) in one request, since a login can't be both. `gh` exits
+    non-zero and the body carries a NOT_FOUND error for whichever side
+    DIDN'T match — verified live against the real API 2026-08-02 — but the
+    OTHER side's `data` is real and usable. That specific error shape must
+    not be treated as a hard failure."""
+    body = json.dumps(
+        {
+            "data": {"organization": {"id": "O_1"}, "user": None},
+            "errors": [
+                {
+                    "type": "NOT_FOUND",
+                    "path": ["user"],
+                    "message": "Could not resolve to a User with the login of 'sibyl-o'.",
+                }
+            ],
+        }
+    )
+    monkeypatch.setattr(subprocess, "run", _fake_run(1, stdout=body))
+    data = gh_lib.run_graphql("query($owner: String!) { organization(login: $owner) { id } }")
+    assert data == {"organization": {"id": "O_1"}, "user": None}
+
+
+def test_run_graphql_still_raises_on_other_not_found_errors(monkeypatch):
+    """A NOT_FOUND on some OTHER path (not the owner-resolution root fields)
+    must still raise — only the specific organization/user shape is tolerated."""
+    body = json.dumps(
+        {
+            "data": {"organization": {"projectV2": None}},
+            "errors": [{"type": "NOT_FOUND", "path": ["organization", "repository"]}],
+        }
+    )
+    monkeypatch.setattr(subprocess, "run", _fake_run(1, stdout=body))
+    with pytest.raises(gh_lib.GhCommandError):
+        gh_lib.run_graphql('query { organization(login: "x") { repository(name: "y") { id } } }')
+
+
 def _mock_graphql(monkeypatch, mapping):
     """monkeypatch gh_lib.run_graphql to return mapping[query] (keyed by the
-    exact query/mutation string), ignoring the variables passed."""
+    exact query/mutation string), ignoring the variables passed. Fixtures
+    that omit `pageInfo` are treated as a single page (hasNextPage is falsy),
+    which is what every non-pagination-specific test below wants."""
 
     def _fake(query, str_vars=None, int_vars=None):
         if query not in mapping:
@@ -181,6 +224,83 @@ def test_find_project_by_title_no_match_returns_none(monkeypatch):
         {gh_lib._PROJECTS_QUERY: {"organization": {"projectsV2": {"nodes": []}}}},
     )
     assert gh_lib.find_project_by_title("sibyl-o", "Nope") is None
+
+
+def test_find_project_by_title_owner_not_found_returns_none(monkeypatch):
+    """Neither organization nor user resolved (owner doesn't exist at all) —
+    a real, distinct condition from "owner exists, project doesn't"."""
+    _mock_graphql(monkeypatch, {gh_lib._PROJECTS_QUERY: {}})
+    assert gh_lib.find_project_by_title("no-such-owner", "Anything") is None
+
+
+def test_find_project_by_title_falls_back_to_user_root(monkeypatch):
+    """organization(login:) resolves to null (owner is a personal account,
+    not an org) — the user(login:) side of the same response is used instead."""
+    _mock_graphql(
+        monkeypatch,
+        {
+            gh_lib._PROJECTS_QUERY: {
+                "organization": None,
+                "user": {"projectsV2": {"nodes": [{"number": 9, "id": "PVT_9", "title": "Solo"}]}},
+            }
+        },
+    )
+    result = gh_lib.find_project_by_title("torvalds", "Solo")
+    assert result == {"number": 9, "id": "PVT_9", "title": "Solo"}
+
+
+def test_find_project_by_title_skips_null_nodes_in_list(monkeypatch):
+    """GraphQL connections can null-propagate an individual nodes[] entry —
+    must not crash iterating past it."""
+    _mock_graphql(
+        monkeypatch,
+        {
+            gh_lib._PROJECTS_QUERY: {
+                "organization": {
+                    "projectsV2": {
+                        "nodes": [None, {"number": 2, "id": "PVT_2", "title": "Release Ladder"}]
+                    }
+                }
+            }
+        },
+    )
+    result = gh_lib.find_project_by_title("sibyl-o", "Release Ladder")
+    assert result == {"number": 2, "id": "PVT_2", "title": "Release Ladder"}
+
+
+def test_find_project_by_title_paginates(monkeypatch):
+    """A match on page 2 is found, and the second call carries `after` set
+    to page 1's endCursor."""
+    calls = []
+    pages = [
+        {
+            "organization": {
+                "projectsV2": {
+                    "nodes": [{"number": 1, "id": "PVT_1", "title": "Measurement"}],
+                    "pageInfo": {"hasNextPage": True, "endCursor": "CURSOR_1"},
+                }
+            }
+        },
+        {
+            "organization": {
+                "projectsV2": {
+                    "nodes": [{"number": 2, "id": "PVT_2", "title": "Release Ladder"}],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                }
+            }
+        },
+    ]
+
+    def _fake(query, str_vars=None, int_vars=None):
+        calls.append(dict(str_vars or {}))
+        return pages[len(calls) - 1]
+
+    monkeypatch.setattr(gh_lib, "run_graphql", _fake)
+    result = gh_lib.find_project_by_title("sibyl-o", "Release Ladder")
+    assert result == {"number": 2, "id": "PVT_2", "title": "Release Ladder"}
+    assert len(calls) == 2
+    assert "after" not in calls[0]
+    assert calls[1]["after"] == "CURSOR_1"
 
 
 def test_find_field_by_name_matches(monkeypatch):
@@ -220,6 +340,70 @@ def test_find_field_by_name_no_match_returns_none(monkeypatch):
         {gh_lib._FIELDS_QUERY: {"organization": {"projectV2": {"fields": {"nodes": []}}}}},
     )
     assert gh_lib.find_field_by_name("sibyl-o", 2, "Nope") is None
+
+
+def test_find_field_by_name_project_not_found_returns_none(monkeypatch):
+    """`projectV2: null` (the numbered project doesn't exist) is a distinct
+    condition from "project exists, has zero matching fields" — both return
+    None, but this is the branch that was previously untested."""
+    _mock_graphql(
+        monkeypatch,
+        {gh_lib._FIELDS_QUERY: {"organization": {"projectV2": None}}},
+    )
+    assert gh_lib.find_field_by_name("sibyl-o", 999, "Gate Status") is None
+
+
+def test_find_field_by_name_skips_null_nodes_in_list(monkeypatch):
+    _mock_graphql(
+        monkeypatch,
+        {
+            gh_lib._FIELDS_QUERY: {
+                "organization": {
+                    "projectV2": {
+                        "fields": {
+                            "nodes": [
+                                None,
+                                {"__typename": "ProjectV2Field", "id": "F_1", "name": "Title"},
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+    )
+    result = gh_lib.find_field_by_name("sibyl-o", 2, "Title")
+    assert result["id"] == "F_1"
+
+
+def test_find_field_by_name_finds_multiselect_field_with_options(monkeypatch):
+    """ProjectV2MultiSelectField (previously unhandled by the query's inline
+    fragments — the review's finding #3). `multiSelectOptions` is aliased to
+    `options` in the query itself, so the response shape here matches
+    SingleSelectField's — no separate Python-side handling needed."""
+    _mock_graphql(
+        monkeypatch,
+        {
+            gh_lib._FIELDS_QUERY: {
+                "organization": {
+                    "projectV2": {
+                        "fields": {
+                            "nodes": [
+                                {
+                                    "__typename": "ProjectV2MultiSelectField",
+                                    "id": "F_TAGS",
+                                    "name": "Tags",
+                                    "options": [{"id": "OPT_A", "name": "A"}],
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+    )
+    result = gh_lib.find_field_by_name("sibyl-o", 2, "Tags")
+    assert result["id"] == "F_TAGS"
+    assert gh_lib.option_id_for(result, "A") == "OPT_A"
 
 
 _GATE_FIELD = {
@@ -378,12 +562,120 @@ def test_find_item_by_content_title_reshapes_field_values(monkeypatch):
     assert gh_lib.item_field_value(result, "Last Synced") == "2026-08-01"
 
 
+def test_find_item_by_content_title_reshapes_every_field_value_union_member(monkeypatch):
+    """Covers all 13 real ProjectV2ItemFieldValue union members (verified
+    against GitHub's public schema.docs.graphql), not just the 3 custom-field
+    types this dashboard currently writes — the review's finding #4: an
+    unhandled type must never silently vanish."""
+    node = _item_node(
+        "ITEM_3",
+        "Some Item",
+        field_values=[
+            {
+                "__typename": "ProjectV2ItemFieldNumberValue",
+                "number": 42.5,
+                "field": {"name": "Score"},
+            },
+            {
+                "__typename": "ProjectV2ItemFieldMultiSelectValue",
+                "value": "a, b",
+                "field": {"name": "Tags"},
+            },
+            {
+                "__typename": "ProjectV2ItemFieldIterationValue",
+                "title": "Sprint 3",
+                "field": {"name": "Iteration"},
+            },
+            {
+                "__typename": "ProjectV2ItemFieldLabelValue",
+                "labels": {"nodes": [{"name": "bug"}, {"name": "release-gate"}]},
+                "field": {"name": "Labels"},
+            },
+            {
+                "__typename": "ProjectV2ItemFieldMilestoneValue",
+                "milestone": {"title": "v1.1"},
+                "field": {"name": "Milestone"},
+            },
+            {
+                "__typename": "ProjectV2ItemFieldPullRequestValue",
+                "pullRequests": {"nodes": [{"number": 1645}, {"number": 1622}]},
+                "field": {"name": "Linked PRs"},
+            },
+            {
+                "__typename": "ProjectV2ItemFieldRepositoryValue",
+                "repository": {"nameWithOwner": "sibyl-o/sibyl"},
+                "field": {"name": "Repository"},
+            },
+            {
+                "__typename": "ProjectV2ItemFieldReviewerValue",
+                "reviewers": {"nodes": [{"__typename": "User", "login": "raold"}]},
+                "field": {"name": "Reviewers"},
+            },
+            {
+                "__typename": "ProjectV2ItemFieldUserValue",
+                "users": {"nodes": [{"login": "raold"}]},
+                "field": {"name": "Assignees"},
+            },
+            {
+                "__typename": "ProjectV2ItemIssueFieldValue",
+                "field": {"name": "Some Future Field"},
+            },
+        ],
+    )
+    _mock_graphql(
+        monkeypatch,
+        {gh_lib._ITEMS_QUERY: {"organization": {"projectV2": {"items": {"nodes": [node]}}}}},
+    )
+    result = gh_lib.find_item_by_content_title("sibyl-o", 2, "Some Item")
+    assert gh_lib.item_field_value(result, "Score") == 42.5
+    assert gh_lib.item_field_value(result, "Tags") == "a, b"
+    assert gh_lib.item_field_value(result, "Iteration") == "Sprint 3"
+    assert gh_lib.item_field_value(result, "Labels") == "bug, release-gate"
+    assert gh_lib.item_field_value(result, "Milestone") == "v1.1"
+    assert gh_lib.item_field_value(result, "Linked PRs") == "#1645, #1622"
+    assert gh_lib.item_field_value(result, "Repository") == "sibyl-o/sibyl"
+    assert gh_lib.item_field_value(result, "Reviewers") == "raold"
+    assert gh_lib.item_field_value(result, "Assignees") == "raold"
+    # No case for this type: still visible (field.name IS captured), never
+    # a silent None indistinguishable from "field never set".
+    unparsed = gh_lib.item_field_value(result, "Some Future Field")
+    assert unparsed is not None
+    assert "ProjectV2ItemIssueFieldValue" in unparsed
+
+
+def test_find_item_by_content_title_skips_null_field_value_and_node_entries(monkeypatch):
+    node = _item_node(
+        "ITEM_4",
+        "Null-guard item",
+        field_values=[
+            None,
+            {
+                "__typename": "ProjectV2ItemFieldTextValue",
+                "text": "ok",
+                "field": {"name": "Criteria Detail"},
+            },
+        ],
+    )
+    _mock_graphql(
+        monkeypatch,
+        {gh_lib._ITEMS_QUERY: {"organization": {"projectV2": {"items": {"nodes": [None, node]}}}}},
+    )
+    result = gh_lib.find_item_by_content_title("sibyl-o", 2, "Null-guard item")
+    assert result["id"] == "ITEM_4"
+    assert gh_lib.item_field_value(result, "Criteria Detail") == "ok"
+
+
 def test_find_item_by_content_title_no_match_returns_none(monkeypatch):
     _mock_graphql(
         monkeypatch,
         {gh_lib._ITEMS_QUERY: {"organization": {"projectV2": {"items": {"nodes": []}}}}},
     )
     assert gh_lib.find_item_by_content_title("sibyl-o", 2, "Nope") is None
+
+
+def test_find_item_by_content_title_project_not_found_returns_none(monkeypatch):
+    _mock_graphql(monkeypatch, {gh_lib._ITEMS_QUERY: {"organization": {"projectV2": None}}})
+    assert gh_lib.find_item_by_content_title("sibyl-o", 999, "Anything") is None
 
 
 def test_set_item_single_select_sends_option_id(monkeypatch):
