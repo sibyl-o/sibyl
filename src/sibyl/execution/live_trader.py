@@ -1027,10 +1027,18 @@ class LiveTrader:
     _shadow_ladder_failures = 0
     _shadow_fail_logged_at = 0
     #: Verdict of the boot-time shadow contract check: None = not checked (no shadow
-    #: attached), "" = healthy, else the reason it will not record. Exposed via
-    #: `get_stats()` because an ERROR line in journald has NO CONSUMER — the panel's
-    #: actual advice was "keep no-raise AND add a flag/probe, don't rely on the log
-    #: alone", and a log nobody reads is the same trap as a column nobody reads.
+    #: attached), "" = healthy, else the reason it will not record.
+    #:
+    #: HONEST STATUS: this is RECORDED, not yet consumed. `get_stats()` surfaces it,
+    #: but `LiveTrader.get_stats()` currently has no callers — so today the operative
+    #: signal is still the ERROR log below, and this field is the in-process record a
+    #: future consumer will read. The panel's advice was "keep no-raise AND add a
+    #: flag/probe, don't rely on the log alone"; this is the flag, and the probe is
+    #: tracked separately. Said plainly because an earlier draft of this comment
+    #: claimed "a probe or an operator sees a dead shadow leg", which was aspirational
+    #: — and a comment asserting a consumer that does not exist is precisely the trap
+    #: that produced `quote_observed_at` (stamped into metadata never persisted) and
+    #: `volume_basis` (a column nothing read).
     _shadow_contract_error: str | None = None
     _shadow_fail_last_log_s = -_SHADOW_FAIL_LOG_INTERVAL_S
 
@@ -6209,8 +6217,9 @@ class LiveTrader:
             "signals_blocked": self._signals_blocked,
             "signals_blocked_band": self._signals_blocked_band,
             "api_errors": self._api_errors,
-            # Shadow health, so an operator/probe can see a dead shadow leg without
-            # grepping journald. None = no shadow attached; "" = contract OK.
+            # Shadow health. None = no shadow attached; "" = contract OK. Recorded
+            # here for a consumer that does not exist yet (see the field's comment) —
+            # the live signal today is the boot-time ERROR log.
             "shadow_contract_error": self._shadow_contract_error,
             "shadow_ladder_failures": self._shadow_ladder_failures,
             "record_skipped_game_started": (
