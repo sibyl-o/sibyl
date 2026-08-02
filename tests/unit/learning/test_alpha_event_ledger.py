@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from sibyl.learning.alpha_event_ledger import (
+    MARKET_PRICE_UNKNOWN_KEY,
     AlphaEventLedger,
     feature_set_id,
     kalshi_fee_cents,
@@ -1824,3 +1825,46 @@ def test_the_touch_columns_are_not_side_relative():
         b["quote_bid_cents"],
         b["quote_ask_cents"],
     )
+
+
+def test_an_unknown_flagged_row_surfaces_null_in_every_price_like_column():
+    """The 50c sentinel on `Signal.price_cents` must not reach ANY price column.
+
+    `Signal.price_cents` is a non-optional int, so a synthesized record-only row
+    with no quote has to put SOMETHING there, and that something is
+    `_UNKNOWN_PRICE_CENTS` (50). The split is coherent only while the ledger never
+    falls back from `signal.price_cents` for a row that has DECLARED its quote
+    unknown — and 50 is the maximally invisible fabrication to get wrong: it is
+    self-complementary under `canonical_market_p_yes_cents` (100-50 == 50), sits
+    dead-centre of the plausible range, and is literally the value 1.03M rows were
+    quarantined for. If a path ever materializes it, it will not be visible by
+    inspection. So pin it rather than reason about it.
+    """
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal(price_cents=50, metadata={"forecast_prob": 0.62})
+    sig.metadata[MARKET_PRICE_UNKNOWN_KEY] = True
+
+    pid = ledger.record_prediction(sig, market_price_cents=None, record_only=True)
+    row = db.rows[pid]
+
+    price_like = [c for c in row if "price" in c or "quote" in c]
+    assert price_like, "guard against this test silently checking nothing"
+    for col in price_like:
+        assert row[col] is None, f"{col} materialized the sentinel: {row[col]!r}"
+
+
+def test_without_the_unknown_flag_the_ledger_still_falls_back_to_the_signal():
+    """The complement, so the test above cannot pass by the fallback being dead.
+
+    A caller that simply OMITS the quote (rather than declaring it unknown) keeps
+    the historical convenience fallback — that behaviour is what the flag exists to
+    suppress, and a test that only checks the suppressed case would stay green if
+    the fallback were removed entirely.
+    """
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal(price_cents=47, metadata={"forecast_prob": 0.62})
+
+    pid = ledger.record_prediction(sig, market_price_cents=None)
+    assert db.rows[pid]["market_price_cents"] == 47
