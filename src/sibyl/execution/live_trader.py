@@ -6066,26 +6066,54 @@ class LiveTrader:
                 type(forecaster).__name__,
             )
             return
+        name = type(forecaster).__name__
+        # A Mock/MagicMock introspects to `(*args, **kwargs)` — it would pass every
+        # check below while telling us nothing. Certifying a test double is worse
+        # than not checking: it manufactures confidence. Skip it explicitly.
+        if type(method).__module__.startswith("unittest.mock"):
+            return
         try:
             params = inspect.signature(method).parameters
         except (TypeError, ValueError):  # builtins / C callables: unintrospectable
             return
-        # `**kwargs` satisfies the call but may silently IGNORE the pin, which is the
-        # quieter half of this failure — flag it rather than accept it.
-        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
-            logger.warning(
-                "shadow forecaster %r accepts **kwargs — `quotes` will be ACCEPTED "
-                "but may be ignored, which silently un-pins the paired comparison",
-                type(forecaster).__name__,
-            )
-            return
+
+        # POSITIONAL-ONLY is a real hole in a name-membership test: a collaborator
+        # declared `(self, event_ticker, snapshot, quotes, /)` HAS both names, so a
+        # membership check certifies it — and then every keyword call raises. The
+        # call site passes `snapshot=`/`quotes=` by keyword, so positional-only is
+        # exactly as broken as absent, and must be reported as such.
+        accepts_kwargs = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
         for required in ("snapshot", "quotes"):
-            if required not in params:
+            p = params.get(required)
+            if p is not None and p.kind is not inspect.Parameter.POSITIONAL_ONLY:
+                continue
+            if p is not None:
+                logger.error(
+                    "shadow forecaster %r.record_event_ladder declares %r as "
+                    "POSITIONAL-ONLY — the call site passes it by keyword, so every "
+                    "ladder call will raise and the shadow half will record NOTHING",
+                    name,
+                    required,
+                )
+            elif accepts_kwargs:
+                # `**kwargs` ABSORBS the call, so nothing raises — the quieter and
+                # more dangerous failure: the pin is accepted and may be ignored,
+                # silently un-pinning the paired comparison. Deliberately NOT an
+                # early return (an earlier revision returned here and therefore
+                # skipped this loop entirely, checking nothing at all).
+                logger.warning(
+                    "shadow forecaster %r.record_event_ladder has no explicit %r "
+                    "parameter and absorbs it via **kwargs — the call will SUCCEED "
+                    "and the value may be silently ignored",
+                    name,
+                    required,
+                )
+            else:
                 logger.error(
                     "shadow forecaster %r.record_event_ladder does not accept %r — "
                     "every ladder call will raise and the shadow half will record "
                     "NOTHING this deploy",
-                    type(forecaster).__name__,
+                    name,
                     required,
                 )
 

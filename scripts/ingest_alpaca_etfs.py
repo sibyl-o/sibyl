@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import glob
 import logging
 import os
 import time
@@ -71,6 +72,8 @@ async def fetch_bars(
     api_secret: str,
     start_date: str,
     end_date: str,
+    feed: str,
+    basis: str,
 ) -> pd.DataFrame:
     """Fetch all daily bars for a ticker from the resolved Alpaca feed."""
     # Same three defects as scripts/ingest_alpaca_prices.py, in a script that writes
@@ -79,8 +82,6 @@ async def fetch_bars(
     # 2026-08-02 SIP re-ingest could NOT fix, because they are not in the equity
     # universe that script iterates — they surfaced only because the new
     # `volume_basis` column was ABSENT from exactly these files.
-    feed = resolve_price_feed()
-    basis = volume_basis_for_feed(feed)
     headers = {
         "APCA-API-KEY-ID": api_key,
         "APCA-API-SECRET-KEY": api_secret,
@@ -164,7 +165,22 @@ async def main(start_date: str, end_date: str) -> None:
         end_date,
     )
 
+    # Resolved ONCE per run, not per ticker (see ingest_alpaca_prices.py).
+    feed = resolve_price_feed()
+    basis = volume_basis_for_feed(feed)
+    logger.info("ETF ingest using feed=%s basis=%s", feed, basis)
+
     os.makedirs(DATA_DIR, exist_ok=True)
+    # Sweep temps orphaned by a SIGKILL between `to_parquet` and `os.replace`. The
+    # `finally` in the write path covers an exception; it cannot cover a kill, and
+    # nothing else ever removes these. Harmless individually, but they accumulate
+    # silently in the same directory readers glob.
+    for _orphan in glob.glob(os.path.join(DATA_DIR, "*.parquet.tmp-*")):
+        try:
+            os.unlink(_orphan)
+            logger.info("removed orphaned temp %s", os.path.basename(_orphan))
+        except OSError:  # another run owns it, or it vanished — either is fine
+            pass
 
     total_rows = 0
     errors = 0
@@ -173,7 +189,9 @@ async def main(start_date: str, end_date: str) -> None:
     async with httpx.AsyncClient(base_url=ALPACA_DATA_URL, timeout=30.0) as client:
         for i, ticker in enumerate(ETF_TICKERS):
             try:
-                df = await fetch_bars(client, ticker, api_key, api_secret, start_date, end_date)
+                df = await fetch_bars(
+                    client, ticker, api_key, api_secret, start_date, end_date, feed, basis
+                )
                 if not df.empty:
                     path = os.path.join(DATA_DIR, f"{ticker}.parquet")
                     # Atomic: live services read this store during a re-ingest.

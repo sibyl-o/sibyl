@@ -18,6 +18,7 @@ tickers — so a mixed store is a single column carrying two different units.
 from __future__ import annotations
 
 import importlib.util
+import logging
 from pathlib import Path
 
 import pytest
@@ -227,3 +228,163 @@ def test_the_etf_ingester_writes_atomically():
     src = _etf_source()
     assert "os.replace(" in src
     assert "df.to_parquet(path" not in src
+
+
+# ── panel-review round 2 ─────────────────────────────────────────────────────
+
+
+def test_the_feed_is_resolved_once_per_run_not_per_ticker():
+    """Per-ticker resolution re-read the env on every one of 439 calls, so a mid-run
+    change would split the store across two volume bases — and the startup banner,
+    resolved separately, would still have named only the first. One resolution
+    guarantees the banner describes the data."""
+    src = _source()
+    assert "feed: str," in src and "basis: str," in src, "fetch_bars must be given the feed"
+    body = src[src.index("async def fetch_bars") : src.index("async def main")]
+    assert "resolve_price_feed()" not in body, "resolution must not happen per ticker"
+
+
+def test_orphaned_temp_files_are_swept_at_start():
+    """The write path's `finally` covers an exception; it cannot cover a SIGKILL
+    between `to_parquet` and `os.replace`, and nothing else ever removes those."""
+    for src in (_source(), _etf_source()):
+        assert '"*.parquet.tmp-*"' in src
+
+
+def test_something_actually_CONSUMES_the_volume_basis_column():
+    """A column nobody reads records drift without anyone noticing.
+
+    This is the same "written but never read" trap the ledger's `quote_observed_at`
+    fell into — stamped into metadata that was never persisted. A panel leg asked
+    the right question: what CHECKS this? `_report_store_basis` is the answer.
+    """
+    src = _source()
+    assert "def _report_store_basis(" in src
+    # NOT a substring count. `src.count("_report_store_basis()")` matches the `def`
+    # line itself, so the original version of this assertion passed even with the
+    # CALL deleted — a mutation proved it. Assert the call is in `main`, and
+    # exercise the function for real in TestStoreBasisReportBehaviour below.
+    main_body = src[src.index("async def main(") :]
+    assert "_report_store_basis()" in main_body, "main must actually call it"
+
+
+def test_the_comment_no_longer_claims_899_tickers():
+    """The universe is 439; 899 was the FILE count (it includes .lock files). A wrong
+    number in a comment has caused two bad fixes in this codebase already."""
+    src = _source()
+    assert "walks all 899 tickers" not in src
+
+
+class TestShadowContractIntrospection:
+    """B2/B3 from the second panel pass."""
+
+    def _check(self, forecaster, caplog, level=logging.WARNING):
+        from sibyl.execution.live_trader import LiveTrader
+
+        with caplog.at_level(level):
+            LiveTrader._assert_shadow_ladder_contract(forecaster)
+        return [r.getMessage() for r in caplog.records]
+
+    def test_positional_only_params_are_reported_as_broken(self, caplog):
+        """`(self, event_ticker, snapshot, quotes, /)` HAS both names, so a bare
+        membership test certifies it — and then every keyword call raises. The call
+        site passes both by keyword, so positional-only is as broken as absent."""
+
+        class _PosOnly:
+            def record_event_ladder(self, event_ticker, snapshot=None, quotes=None, /):
+                return 0
+
+        msgs = self._check(_PosOnly(), caplog, logging.ERROR)
+        assert any("POSITIONAL-ONLY" in m for m in msgs)
+
+    def test_kwargs_collaborator_is_still_checked_per_parameter(self, caplog):
+        """An earlier revision returned early on `**kwargs` and therefore checked
+        NOTHING. It must warn per missing parameter and keep going."""
+
+        class _Kwargs:
+            def record_event_ladder(self, event_ticker, **kwargs):
+                return 0
+
+        msgs = self._check(_Kwargs(), caplog)
+        assert sum("absorbs it via **kwargs" in m for m in msgs) == 2, (
+            "both `snapshot` and `quotes` must be reported, not just the first"
+        )
+
+    def test_a_mock_is_skipped_rather_than_certified(self, caplog):
+        """A MagicMock introspects to (*args, **kwargs) and would pass every check
+        while telling us nothing. Certifying a test double manufactures confidence."""
+        from unittest.mock import MagicMock
+
+        assert self._check(MagicMock(), caplog) == []
+
+    def test_a_correct_collaborator_is_silent(self, caplog):
+        class _Good:
+            def record_event_ladder(self, event_ticker, snapshot=None, quotes=None):
+                return 0
+
+        assert self._check(_Good(), caplog) == []
+
+
+def _load_ingest_module(tmp_dir):
+    """Import the __main__-style script as a module with DATA_DIR redirected."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_ingest_under_test", _SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.DATA_DIR = str(tmp_dir)
+    return mod
+
+
+def _write(tmp_dir, name, basis):
+    import pandas as pd
+
+    df = pd.DataFrame({"date": [1, 2], "volume": [1.0, 2.0]})
+    if basis is not None:
+        df["volume_basis"] = basis
+    df.to_parquet(tmp_dir / f"{name}.parquet", index=False)
+
+
+class TestStoreBasisReportBehaviour:
+    """The BEHAVIOUR of the volume_basis consumer, not its source text.
+
+    Two mutations — deleting the call, and neutering the mixed-basis branch —
+    survived a source-only suite. Writing a source assertion to prove "something
+    consumes this column" is the same trap the column exists to close, one level up.
+    """
+
+    def test_a_single_basis_store_reports_consistent(self, tmp_path, caplog):
+        mod = _load_ingest_module(tmp_path)
+        _write(tmp_path, "AAA", "consolidated")
+        _write(tmp_path, "BBB", "consolidated")
+        with caplog.at_level(logging.INFO):
+            mod._report_store_basis()
+        msgs = [r.getMessage() for r in caplog.records]
+        assert any("single basis" in m for m in msgs)
+        assert not any("MIXES" in m for m in msgs)
+
+    def test_a_MIXED_basis_store_is_reported_as_an_error(self, tmp_path, caplog):
+        mod = _load_ingest_module(tmp_path)
+        _write(tmp_path, "AAA", "consolidated")
+        _write(tmp_path, "BBB", "single_exchange_iex")
+        with caplog.at_level(logging.ERROR):
+            mod._report_store_basis()
+        errs = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+        assert errs and "STORE MIXES VOLUME BASES" in errs[0]
+
+    def test_a_file_MISSING_the_column_is_reported(self, tmp_path, caplog):
+        """Exactly how the 16 ETF files surfaced: absent column, not a wrong value."""
+        mod = _load_ingest_module(tmp_path)
+        _write(tmp_path, "AAA", "consolidated")
+        _write(tmp_path, "OLD", None)
+        with caplog.at_level(logging.ERROR):
+            mod._report_store_basis()
+        errs = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+        assert errs and "no basis column" in errs[0]
+
+    def test_the_report_never_raises_on_a_broken_store(self, tmp_path, caplog):
+        """A diagnostic must not fail an ingest whose rows already landed."""
+        mod = _load_ingest_module(tmp_path)
+        (tmp_path / "GARBAGE.parquet").write_bytes(b"not a parquet file")
+        with caplog.at_level(logging.ERROR):
+            mod._report_store_basis()  # must not raise

@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import glob
 import logging
 import os
 import time
@@ -34,9 +35,15 @@ START_DATE = "2020-01-01"
 # T-1 through T-7 all succeed.
 #
 # The failure mode this caused is worth naming: the script catches per-ticker and
-# continues, so a run against `end=today` does not abort — it walks all 899 tickers
-# logging 403s, writes nothing, and exits reporting completion. 184 tickers in
-# before it was killed, zero rows written.
+# continues, so a run against `end=today` does not abort — it walks the WHOLE
+# universe logging 403s, writes nothing, and exits reporting completion. 184 tickers
+# in before it was killed, zero rows written.
+#
+# (An earlier revision of this comment said "899 tickers". The universe is 439; 899
+# was the file count in `data/equities/prices`, which includes `.lock` files. Wrong
+# numbers in comments have caused two bad fixes in this codebase already, so: the
+# count is whatever `EquityUniverse().get_tickers()` returns, and this comment
+# should not restate it.)
 #
 # Deliberately NOT falling back to IEX for the recent tail. That would put two
 # volume bases in one column, which is the exact defect this whole re-ingest exists
@@ -52,10 +59,10 @@ async def fetch_bars(
     ticker: str,
     api_key: str,
     api_secret: str,
+    feed: str,
+    basis: str,
 ) -> pd.DataFrame:
     """Fetch all daily bars for a ticker from the resolved Alpaca feed."""
-    feed = resolve_price_feed()
-    basis = volume_basis_for_feed(feed)
     headers = {
         "APCA-API-KEY-ID": api_key,
         "APCA-API-SECRET-KEY": api_secret,
@@ -132,6 +139,41 @@ async def fetch_bars(
     return pd.DataFrame(rows)
 
 
+def _report_store_basis() -> None:
+    """Log the volume-basis distribution of the whole parquet store.
+
+    One basis = healthy. More than one, or any file MISSING the column, means the
+    store mixes units in the `volume`/`vwap` columns — IEX is 3-8% of consolidated
+    and the share varies 2.6x by ticker, so this is not a small bias, it is a
+    different unit. Fail-soft: a diagnostic must never be the thing that breaks an
+    otherwise-successful ingest.
+    """
+    try:
+        bases: dict[str, int] = {}
+        no_column: list[str] = []
+        for path in sorted(glob.glob(os.path.join(DATA_DIR, "*.parquet"))):
+            try:
+                df = pd.read_parquet(path, columns=["volume_basis"])
+            except Exception:  # noqa: BLE001 — missing column or unreadable file
+                no_column.append(os.path.basename(path))
+                continue
+            for value in df["volume_basis"].unique():
+                bases[str(value)] = bases.get(str(value), 0) + 1
+        if len(bases) > 1 or no_column:
+            logger.error(
+                "STORE MIXES VOLUME BASES: %s; %d file(s) carry no basis column%s. "
+                "`volume`/`vwap` are feed-scoped, so these columns now hold two "
+                "different units — re-ingest the odd ones before training.",
+                bases,
+                len(no_column),
+                f" (e.g. {no_column[:5]})" if no_column else "",
+            )
+        else:
+            logger.info("store basis: %s (single basis, consistent)", bases)
+    except Exception:  # noqa: BLE001 — never fail a completed ingest on a report
+        logger.warning("store basis report failed", exc_info=True)
+
+
 async def main() -> None:
     # Load .env into os.environ (handles quotes, comments, etc.)
     try:
@@ -166,17 +208,32 @@ async def main() -> None:
 
     universe = EquityUniverse()
     tickers = universe.get_tickers()
+    # Resolved ONCE per run, not per ticker. Per-ticker resolution re-read the env
+    # on every call, so a mid-run change would have split the store across two
+    # volume bases — and the startup banner would still have named only the first.
+    # One resolution, one basis, and the banner is guaranteed to describe the data.
     feed = resolve_price_feed()
+    basis = volume_basis_for_feed(feed)
     logger.info(
         "Ingesting %d tickers from Alpaca feed=%s basis=%s (%s to %s)",
         len(tickers),
         feed,
-        volume_basis_for_feed(feed),
+        basis,
         START_DATE,
         END_DATE,
     )
 
     os.makedirs(DATA_DIR, exist_ok=True)
+    # Sweep temps orphaned by a SIGKILL between `to_parquet` and `os.replace`. The
+    # `finally` in the write path covers an exception; it cannot cover a kill, and
+    # nothing else ever removes these. Harmless individually, but they accumulate
+    # silently in the same directory readers glob.
+    for _orphan in glob.glob(os.path.join(DATA_DIR, "*.parquet.tmp-*")):
+        try:
+            os.unlink(_orphan)
+            logger.info("removed orphaned temp %s", os.path.basename(_orphan))
+        except OSError:  # another run owns it, or it vanished — either is fine
+            pass
 
     total_rows = 0
     errors = 0
@@ -185,7 +242,7 @@ async def main() -> None:
     async with httpx.AsyncClient(base_url=ALPACA_DATA_URL, timeout=30.0) as client:
         for i, ticker in enumerate(tickers):
             try:
-                df = await fetch_bars(client, ticker, api_key, api_secret)
+                df = await fetch_bars(client, ticker, api_key, api_secret, feed, basis)
                 if not df.empty:
                     path = os.path.join(DATA_DIR, f"{ticker}.parquet")
                     # ATOMIC. Live paper-equities services read this exact store
@@ -221,6 +278,20 @@ async def main() -> None:
                 logger.warning("[%d/%d] %s: FAILED", i + 1, len(tickers), ticker, exc_info=True)
 
             await asyncio.sleep(RATE_DELAY)
+
+    # POST-RUN INVARIANT: the store must speak ONE volume basis.
+    #
+    # A panel review asked the question that mattered — nothing CONSUMED the
+    # `volume_basis` column, so it recorded drift without anyone noticing, which is
+    # the same "value written but never read" trap this codebase keeps falling into.
+    # This is the consumer. It is deliberately at the END of the run, where a
+    # partial completion, a ticker set that shrank, or a sibling script that wrote
+    # the same directory on a different feed all show up as more than one basis.
+    #
+    # It REPORTS rather than raises: the rows are already written, and a loud,
+    # specific line naming the split is more useful than a traceback that implies
+    # nothing landed. It is exactly how the 16 ETF files were caught.
+    _report_store_basis()
 
     elapsed = time.monotonic() - t0
     logger.info(
