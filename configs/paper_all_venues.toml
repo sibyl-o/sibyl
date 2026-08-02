@@ -107,6 +107,11 @@ venues = ["kalshi", "forecastex"]
 enabled = true
 model_dir = ""  # No trained equities model yet
 venues = ["alpaca"]
+# Liveness gate — SERVING universe (equities routes to Alpaca in paper mode
+# per the venue map above). No model is pinned today, so nothing reaches a
+# ranking yet; the gate is set so that pinning one does not silently ship an
+# ungated cross-section. Rationale: paper_equities.toml.
+require_live_prices = true
 
 # ---------------------------------------------------------------------------
 # Multi-venue routing

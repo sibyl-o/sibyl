@@ -56,6 +56,18 @@ class _StubDomain:
     async def discover_contracts(self) -> list[str]:  # pragma: no cover - not exercised
         return self._contract_cache
 
+    # Spot-freshness gate (2026-08-01). A real DomainAdapter refreshes its spot
+    # cache once per cycle and abstains on contracts whose underlying spot has
+    # gone stale. This stub carries no price service, which for a real adapter
+    # means "not spot-gated" (the economics case): no fresh assets to report,
+    # nothing gated. The gate's own behaviour is owned by
+    # tests/unit/scripts/test_edge_services_stale_spot.py.
+    async def refresh_spot_assets(self) -> frozenset[str]:
+        return frozenset()
+
+    def spot_is_usable(self, ticker: str, fresh_assets: frozenset[str]) -> bool:
+        return True
+
     def predict(self, ticker: str) -> dict[str, Any]:
         self.predict_calls += 1
         return dict(self._pred)

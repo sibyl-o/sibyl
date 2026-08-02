@@ -22,6 +22,7 @@ import pytest
 from sibyl.execution.live_trader import (
     _GAME_START_GUARDED_DOMAINS,
     _LEDGER_DOMAINS,
+    NOT_A_GAME,
     LiveTrader,
     _crypto_horizon_bucket,
     _crypto_scalar_bracket_fields,
@@ -823,6 +824,71 @@ def test_nfl_unparseable_ticker_is_terminal_and_cached():
     assert lt._game_start_cache[("nfl", "KXNFLGAME-FAKE")] is None
     # parse failed before any DB call
     assert len(lt._nfl_db.queries) == 0
+
+
+# ── NFL season futures: NOT a game, so the lookahead guard is inapplicable ────
+
+# The legacy season-long shape (6,265 open ledger rows as of 2026-08-01). It parses
+# to contract_type="win" with a FABRICATED home_team=<team>/away_team="" and carries
+# no date at all — so the kickoff lookup can never succeed for it, by construction.
+_NFL_SEASON_FUTURE = "KXNFL-26-WIN-KC"
+# A dateless shape that IS a real game: the guard must still fail CLOSED here.
+_NFL_DATELESS_GAME = "KXNFL-26-SPREAD-KC-BAL-3.5"
+
+
+def test_nfl_season_future_is_recorded_not_dropped():
+    # THE structural blocker: a season future has no kickoff BY DEFINITION, but the
+    # guard treated "no start" as a failed lookup and fail-closed every such
+    # prediction forever — nfl recorded 0 rows for the whole KXNFL-% class.
+    db = _FakeLedgerDb()
+    lt = _nfl_trader(db)
+    lt._record_alpha_prediction(
+        _sig(_NFL_SEASON_FUTURE, domain="nfl", created=datetime(2026, 7, 8, 12, 0, tzinfo=UTC))
+    )
+    assert len(db.rows) == 1
+    assert not lt._record_skipped_no_game_start
+    assert not lt._record_skipped_game_started
+
+
+def test_nfl_season_future_never_queries_the_kickoff_table():
+    # A non-game must not cost a DB round-trip per contract per cycle.
+    lt = _nfl_trader(_FakeLedgerDb())
+    assert lt._resolve_game_start_utc("nfl", _NFL_SEASON_FUTURE) is NOT_A_GAME
+    assert len(lt._nfl_db.queries) == 0
+
+
+def test_nfl_not_a_game_is_terminal_and_cached():
+    lt = _nfl_trader(_FakeLedgerDb())
+    lt._resolve_game_start_utc("nfl", _NFL_SEASON_FUTURE)
+    assert lt._game_start_cache[("nfl", _NFL_SEASON_FUTURE)] is NOT_A_GAME
+
+
+def test_nfl_futures_ticker_is_also_not_a_game():
+    # Super Bowl / conference / division / MVP markets are the same class.
+    lt = _nfl_trader(_FakeLedgerDb())
+    for cid in ("KXSB-26-KC", "KXAFC-26-KC", "KXNFLDIV-26-AFCWEST-KC", "KXNFLMVP-26-mahomes"):
+        assert lt._resolve_game_start_utc("nfl", cid) is NOT_A_GAME, cid
+
+
+def test_nfl_dateless_real_game_still_fails_closed():
+    # The discrimination that makes the sentinel safe: a SPREAD contract IS a game
+    # whose start we merely cannot look up, so it must stay fail-closed (None) —
+    # widening the sentinel to "anything without a date" would re-admit lookahead.
+    db = _FakeLedgerDb()
+    lt = _nfl_trader(db)
+    assert lt._resolve_game_start_utc("nfl", _NFL_DATELESS_GAME) is None
+    lt._record_alpha_prediction(
+        _sig(_NFL_DATELESS_GAME, domain="nfl", created=datetime(2026, 9, 1, 12, 0, tzinfo=UTC))
+    )
+    assert len(db.rows) == 0
+    assert lt._record_skipped_no_game_start["nfl"] == 1
+
+
+def test_unparseable_nfl_ticker_is_not_treated_as_a_non_game():
+    # An unparseable ticker has NO class, so it can't be proven a non-game →
+    # fail-closed, exactly as before.
+    lt = _nfl_trader(_FakeLedgerDb())
+    assert lt._resolve_game_start_utc("nfl", "KXNFLGAME-FAKE") is None
 
 
 # ── NHL game-start guard: start via nhl_games.game_start_utc (fetch_dataframe) ──

@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -51,6 +52,11 @@ except Exception:  # noqa: BLE001 — defensive
         "economics": ["uv", "run", "sibyl", "train", "economics", "--bayesian"],
     }
 
+from sibyl.autopilot.overfitting_gate import (
+    PBO_VERDICT_KEY,
+    PBO_VERDICT_REASON_KEY,
+    pbo_verdict_reason,
+)
 from sibyl.autopilot.promotion_gate import PromotionDecision, decide
 from sibyl.domains.crypto.offline_gate import evaluate_crypto_offline_gate
 
@@ -100,6 +106,39 @@ def _apply_offline_gate(domain: str, cand_entry: Any, decision: PromotionDecisio
         )
         decision.promote = False
         decision.reason = f"{decision.reason} | {verdict.reason}"
+
+
+def _apply_pbo_verdict_gate(
+    domain: str, cand_metrics: dict[str, Any], decision: PromotionDecision
+) -> None:
+    """Fail-closed consumer for the TRAINER-side PBO verdict.
+
+    ``sibyl.domains.equities.trainer.evaluate_pbo_gate`` already decides, at
+    train time and fail-closed, whether a candidate's CPCV PBO certifies it —
+    and stamps ``pbo_gate_passed`` / ``pbo_gate_reason`` into the artifact.
+    Nothing consumed that verdict, so the "hard requirement" blocked exactly
+    nothing. This is the consumer.
+
+    Semantics (only for :data:`_PBO_VERDICT_REQUIRED_DOMAINS`):
+
+    * verdict FALSE → block, quoting the trainer's reason;
+    * verdict ABSENT or unreadable → block. Absence of evidence is not
+      evidence of absence: the autopilot asks its trainer for the statistic
+      (``_EXTRA_TRAIN_FLAGS``), so a missing verdict means the measurement did
+      not happen, which is precisely the case that must not promote.
+    * verdict TRUE → no-op.
+
+    Never resurrects an already-rejected decision (mirrors
+    :func:`_apply_offline_gate`): it can only ever flip ``promote`` to False.
+    """
+    if domain not in _PBO_VERDICT_REQUIRED_DOMAINS or not decision.promote:
+        return
+    blocked = pbo_verdict_reason(cast("dict[str, object]", cand_metrics), require=True)
+    if blocked is None:
+        return
+    logger.warning("pbo_verdict_gate BLOCK %s candidate: %s", domain, blocked)
+    decision.promote = False
+    decision.reason = f"{decision.reason} | REJECT (overfitting, fail-closed): {blocked}"
 
 
 # ---------------------------------------------------------------------------
@@ -182,14 +221,61 @@ _VALID_CANARY_METRICS: tuple[str, ...] = ("ic", "sharpe", "hit_rate")
 _DEFAULT_AUDIT_PATH = "data/audit_trail.jsonl"
 
 # ADR-021 P0c (DSR fail-closed). Per-gate FLOOR for the number of trials the
-# equities winner is selected from: 1, because run_once evaluates a single
-# candidate head-to-head against production (no hyperparameter sweep happens
-# at THIS gate). With n_trials == 1 the DSR reduces to the Probabilistic
-# Sharpe Ratio and PBO stays informational. This is ONLY the floor — Task #35
-# threads the research tournament's monotonic ``cumulative_trials`` over the
-# top at the gate call site (``_tighten_n_trials_with_cumulative``) so the
-# multiple-testing deflation honestly reflects every challenger ever evaluated
-# for the domain (a pure tightening, never a loosening).
+# equities winner is selected from.
+#
+# 2026-08-01: raised 1 -> 2. This is a DOCUMENTED CONSERVATIVE FLOOR, not an
+# estimate of the true search breadth — that number is not recorded anywhere
+# this gate can read, and inventing one would silently mis-deflate every
+# equities Sharpe. What the floor asserts is only what is provable:
+#
+#   ``run_once`` itself is a max-of-2 selection. It backtests production AND
+#   the candidate, promotes whichever wins the canary comparison, and reports
+#   the WINNER's Sharpe to this gate. Best-of-2 is therefore the minimum
+#   selection demonstrably happening, and 1 (= "no selection at all") was
+#   simply false.
+#
+# Why not a bigger, more "realistic" number: the real breadth is larger but
+# UNATTRIBUTABLE per candidate. The repo can only bound it loosely --
+# ``scripts/research_equities_hparam_sweep.py`` searches a 64-point grid
+# (default ``--max-trials 8``); the CLAUDE.md-mandated v8 lever protocol is 3
+# one-at-a-time ablations; ``research.tournament.MAX_ACTIVE_CHALLENGERS`` caps
+# the equities challenger roster at 10; 20 equities model dirs exist in-tree.
+# None of those is stamped on the artifact that arrives here, so picking one
+# would be a guess wearing a citation.
+#
+# Consequence, stated explicitly because it is a real behaviour change:
+# n_trials > 1 (a) raises the DSR's benchmark Sharpe ``sr_zero`` from 0.0 to
+# ~1.088, so a candidate must now clear roughly that Sharpe rather than merely
+# beat zero, and (b) ARMS the PBO branch of ``check_overfitting``, which only
+# hard-gates at ``n_trials > 1`` — that arming is the point of the change.
+#
+# This stays ONLY the floor: Task #35 threads the research tournament's
+# monotonic ``cumulative_trials`` over the top at the gate call site
+# (``_tighten_n_trials_with_cumulative``), a pure tightening, never a loosening.
+#
+# HELD AT 1 (2026-08-01, expert panel on PR #1635). The units fix below — pairing
+# a PER-PERIOD Sharpe with a per-period observation count — and this tightening
+# are BOTH correct, but they are different KINDS of change, and landing them
+# atomically as a hard gate conflates them:
+#
+#   * the units fix corrects a WRONG NUMBER (an annualized Sharpe paired with a
+#     per-period n inflated it by sqrt(365.25/63) = 2.4078);
+#   * this constant tightens a POLICY (how much selection breadth to deflate for).
+#
+# Together they move the repo's own fixture Sharpe of 1.3 annualized from
+# DSR 0.9513 (PASS) to 0.1876 (REJECT) — i.e. they freeze equities
+# auto-promotion — and at n_observations ~ 4 nothing could distinguish "correctly
+# rejected" from "rejected because the gate is starved". Shipping the arithmetic
+# correction while HOLDING the policy buys one full retrain cycle of honest
+# telemetry (`sharpe_per_period`, `pbo_n_splits`, the starvation WARNING) before
+# anything is armed on it.
+#
+# At 1 the DSR branch is advisory — but the PBO fail-closed gate DOES still bite,
+# so insufficient evidence continues to block. Raise this to >= 2 once EITHER
+# `n_observations` is informative (>= 20 — a finer rebalance or a longer window)
+# OR `deflated_sharpe_ratio` gains Bailey-LdP's cross-trial DISPERSION term,
+# without which `sr_zero` does not scale with observation frequency and the
+# obvious starvation fix (score daily returns) perversely makes the gate HARDER.
 _EQUITIES_DSR_N_TRIALS = 1
 
 # ADR-021 P0c follow-up (crypto under the DSR gate). The crypto generic
@@ -220,6 +306,17 @@ _CRYPTO_DSR_N_TRIALS = 1
 # an unvalidated Sharpe. Sports domains don't emit a Sharpe (gated on
 # ic/hit_rate) so they keep the backwards-compatible skip-on-missing.
 _DSR_FAILCLOSED_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"})
+
+# Domains whose candidate MUST carry the trainer-side PBO verdict
+# (``pbo_gate_passed``) for a promotion to be allowed. Equities only, and the
+# membership is COUPLED to ``_resolve_train_command`` adding ``--pbo`` for the
+# same domain: the autopilot may only fail-closed on a statistic it actually
+# asked the trainer to compute. Adding a domain here without also making its
+# training path emit a verdict blocks every candidate in that domain.
+#
+# Crypto is deliberately absent: its trainer writes ``pbo``/``pbo_n_splits``
+# but no verdict, so requiring one there would reject every crypto candidate.
+_PBO_VERDICT_REQUIRED_DOMAINS: frozenset[str] = frozenset({"equities"})
 
 
 _VALID_LIVE_GATE_MODES: tuple[str, ...] = ("advisory", "mandatory")
@@ -423,8 +520,8 @@ class RetrainOutcome:
     domain: str
     candidate_model_id: str | None
     production_model_id: str | None
-    prod_metrics: dict[str, float] = field(default_factory=dict)
-    cand_metrics: dict[str, float] = field(default_factory=dict)
+    prod_metrics: dict[str, Any] = field(default_factory=dict)
+    cand_metrics: dict[str, Any] = field(default_factory=dict)
     decision: str = ""  # "promoted_to_shadow" | "rejected" | "no_production" | "train_failed"
     reason: str = ""
     timestamp: str = ""
@@ -468,12 +565,22 @@ class _TrainResult:
     output_dir: Path | None
 
 
+#: Extra trainer flags the AUTOPILOT needs on top of the shared
+#: ``_TRAIN_COMMANDS`` dispatch. ``sibyl train equities`` computes no PBO by
+#: default (``EquitiesTrainerConfig.compute_pbo = False``), so without ``--pbo``
+#: the ``pbo_gate_passed`` verdict that
+#: :data:`_PBO_VERDICT_REQUIRED_DOMAINS` fail-closes on could never exist and
+#: every equities candidate would be blocked. Keep the two in lockstep.
+#: Cost: one CPCV pass (C(6,2) = 15 purged refits) per weekly equities retrain.
+_EXTRA_TRAIN_FLAGS: dict[str, list[str]] = {"equities": ["--pbo"]}
+
+
 def _resolve_train_command(domain: str, output_dir: Path) -> list[str]:
     base = _TRAIN_COMMANDS.get(domain)
     if base is None:
         msg = f"No train command registered for domain '{domain}'"
         raise ValueError(msg)
-    return [*base, "--output", str(output_dir)]
+    return [*base, *_EXTRA_TRAIN_FLAGS.get(domain, []), "--output", str(output_dir)]
 
 
 def _run_training_subprocess(
@@ -598,8 +705,53 @@ def _select_newest_candidate(domain: str, registry: ModelRegistry) -> ModelEntry
 # ---------------------------------------------------------------------------
 
 
+def _read_trainer_metrics(model_dir: Path) -> dict[str, Any]:
+    """LOSSLESS load of a trained model's own metrics. Empty on miss.
+
+    Two artifact shapes exist and the autopilot must read both:
+
+    * ``metrics.json`` — flat dict (crypto trainer, ``crypto/trainer.py``).
+    * ``metadata.json`` with the metrics NESTED under ``["metrics"]`` — the
+      shape ``EquitiesModelTrainer._save_artifacts`` actually writes. The
+      equities trainer has never written a ``metrics.json``, so the previous
+      ``metrics.json``-only read meant the trainer's real CPCV ``pbo``, its
+      ``pbo_n_splits`` witness and its ``pbo_gate_passed`` verdict reached the
+      promotion gate for exactly zero equities candidates.
+
+    Values are returned AS WRITTEN — no float coercion. That matters for the
+    two shapes that carry the failure signal: a ``null`` ``pbo`` (the CPCV
+    "unmeasurable" sentinel) and the ``pbo_gate_reason`` string, both of which
+    :func:`_read_metrics_json` silently drops.
+    """
+    for name, extract in (
+        ("metrics.json", lambda d: d),
+        ("metadata.json", lambda d: d.get("metrics")),
+    ):
+        path = model_dir / name
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        metrics = extract(data)
+        if isinstance(metrics, dict):
+            return dict(metrics)
+    return {}
+
+
 def _read_metrics_json(path: Path) -> dict[str, float]:
-    """Best-effort load of ``models/<id>/metrics.json``. Empty on miss."""
+    """Best-effort NUMERIC load of ``models/<id>/metrics.json``. Empty on miss.
+
+    Deliberately lossy: every value is float-coerced and non-numeric keys are
+    DROPPED, because the callers here (``_attribution_proxy_metric``, the
+    no-production audit snapshot) consume the result as plain floats.
+
+    Do NOT route a boolean verdict or a reason string through this function —
+    a ``null`` becomes absent and a string becomes absent, so a failed run
+    arrives looking identical to a clean one. Use :func:`_read_trainer_metrics`
+    for anything the promotion gate must reason about.
+    """
     try:
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
@@ -695,13 +847,57 @@ def _nfl_metrics_from_report(report: Any) -> dict[str, float]:
     return winprob_metrics(report)
 
 
-def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, float]:
+# Below this many return observations, a Sharpe carries so little evidence that
+# NO deflation can certify it — the DSR's estimator variance is
+# ``(1 + SR²/2)/(n − 1)``, so n = 4 leaves 3 degrees of freedom. The gate still
+# runs (fail-closed is the right default), but the rejection is measurement
+# STARVATION, not a verdict on the model, and the log must say which.
+# 20 ≈ five years of quarterly rebalances — still thin, but the point where the
+# estimator's standard error stops dominating the statistic.
+_DSR_MIN_INFORMATIVE_OBSERVATIONS = 20
+
+
+def _warn_if_dsr_measurement_starved(
+    domain: str, *, n_observations: float, window_days: int
+) -> None:
+    """Log (loudly, once per gate run) when the DSR is being asked to certify
+    skill from too few observations to carry any.
+
+    Observe-only: never mutates metrics, never changes the decision. It exists
+    so an operator reading a ``REJECT (overfitting): DSR 0.19 < 0.5 (selection
+    bias)`` line is not misled — at n ≈ 4 the binding constraint is the sample,
+    not selection bias, and the repair is a longer window / higher-frequency
+    return series, NOT a looser threshold.
+    """
+    if n_observations >= _DSR_MIN_INFORMATIVE_OBSERVATIONS:
+        return
+    logger.warning(
+        "autopilot[%s]: DSR is MEASUREMENT-STARVED — n_observations=%.0f (< %d) from a "
+        "%d-day backtest window. A correct deflation on this few observations is still "
+        "not evidence: any REJECT here reflects the sample size, not selection bias, and "
+        "any PASS would reflect an accident. Widen backtest_window_days or score the "
+        "Sharpe on a higher-frequency return series before reading this gate as a verdict.",
+        domain,
+        n_observations,
+        _DSR_MIN_INFORMATIVE_OBSERVATIONS,
+        window_days,
+    )
+
+
+def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, Any]:
     """Run equities walk-forward backtest via EquityBacktester.
 
     Mirrors scripts/freeze_baseline.py::_run_equities so the autopilot
     and the freeze step produce identical metrics. Window is today−N
     days → today, where N = backtest_window_days (defaults match the
     canary gate's BACKTEST_WINDOW_DAYS = 252).
+
+    ONE DELIBERATE DIVERGENCE from freeze_baseline (2026-08-01): ``sharpe``
+    here is PER-REBALANCE-PERIOD, because it is a DSR input and the DSR's
+    estimator variance is per-observation (see the units block below).
+    ``freeze_baseline`` writes the ANNUALIZED figure, which this function
+    also emits — under ``sharpe_annualized`` — so the two stay directly
+    comparable on that key.
     """
     from datetime import date
 
@@ -721,8 +917,37 @@ def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, fl
     bt = EquityBacktester(config=config, model_dir=model_dir, use_value_scorer=True)
     result = bt.run(start=start.isoformat(), end=end.isoformat())
 
-    metrics: dict[str, float] = {
-        "sharpe": float(result.sharpe_ratio),
+    # ── DSR units (2026-08-01) ──────────────────────────────────────────
+    # ``EquityBacktester._compute_metrics`` returns an ANNUALIZED Sharpe
+    # (annualized excess return / annualized vol, where ``annualized_vol =
+    # period_vol * sqrt(365.25 / rebalance_frequency_days)``), but pairs it
+    # here with ``n_observations = result.n_periods`` — REBALANCE PERIODS.
+    # Bailey & López de Prado's DSR needs both in the SAME per-observation
+    # units: its estimator variance is
+    # ``(1 - skew*SR + (kurt-1)/4 * SR^2) / (n - 1)``, which is only the
+    # variance of a PER-OBSERVATION Sharpe (cf.
+    # ``research/strategy_tournament.per_period_sharpe``'s docstring, the
+    # repo's other DSR caller, which de-annualizes for exactly this reason).
+    # Feeding the annualized number inflated the Sharpe by
+    # ``sqrt(365.25/63) ~= 2.408`` at the quarterly cadence, which inflated
+    # the DSR — the LENIENT direction, partially cancelling the same day's
+    # ``_EQUITIES_DSR_N_TRIALS`` 1 -> 2 tightening.
+    #
+    # ``sharpe`` (the key the gate and the canary read) is therefore the
+    # per-period figure; ``sharpe_annualized`` preserves the operator-facing
+    # number and ``sharpe_annualization_factor`` records the exact divisor so
+    # the conversion is auditable and reversible from the artifact alone.
+    # The canary comparison is UNAFFECTED: it scores relative deltas
+    # ``(cand - prod)/|prod|``, production and candidate both run through this
+    # same function, and a common positive rescale cancels.
+    _periods_per_year = 365.25 / float(config.rebalance_frequency_days)
+    _annualization = math.sqrt(_periods_per_year)
+    _sharpe_annualized = float(result.sharpe_ratio)
+
+    metrics: dict[str, Any] = {
+        "sharpe": _sharpe_annualized / _annualization,
+        "sharpe_annualized": _sharpe_annualized,
+        "sharpe_annualization_factor": _annualization,
         "hit_rate": float(result.hit_rate),
         "information_ratio": float(result.information_ratio),
         "annualized_return": float(result.annualized_return),
@@ -740,15 +965,47 @@ def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, fl
         # NOT running a sweep at gate time — an honest scalar, not a
         # guess). Emitting these lets the gate FAIL CLOSED on a Sharpe it
         # cannot deflate instead of auto-passing every candidate.
+        #
+        # KNOWN STARVATION, stated rather than papered over: at the
+        # autopilot's own defaults (``backtest_window_days=252``,
+        # ``rebalance_frequency_days=63``) this is ~4. Four quarterly returns
+        # cannot certify skill under ANY deflation — a correct gate on 4
+        # observations is still not evidence. See
+        # ``_warn_if_dsr_measurement_starved``.
         "n_observations": float(result.n_periods),
         "n_trials": float(_EQUITIES_DSR_N_TRIALS),
     }
-    # Thread the real CPCV PBO the trainer already wrote to metrics.json,
-    # so the PBO gate has a genuine statistic if n_trials is ever > 1.
-    trained = _read_metrics_json(Path(model_dir) / "metrics.json")
-    pbo = trained.get("pbo")
-    if pbo is not None:
-        metrics["pbo"] = float(pbo)
+    _warn_if_dsr_measurement_starved(
+        "equities", n_observations=float(result.n_periods), window_days=window_days
+    )
+    # Thread the trainer's own overfitting evidence onto the gate's inputs:
+    # the real CPCV `pbo`, its `pbo_n_splits` WITNESS (what lets the gate tell
+    # a measured PBO from a vacuous one — a run whose folds were all emptied
+    # used to report the best possible 0.0), and the trainer's fail-closed
+    # VERDICT (`pbo_gate_passed` + `pbo_gate_reason`).
+    #
+    # Read via `_read_trainer_metrics`, NOT `_read_metrics_json`, for two
+    # reasons that each independently broke this path:
+    #   1. the equities trainer writes `metadata.json` (metrics nested), never
+    #      a `metrics.json` — so the old read returned {} for every equities
+    #      model and nothing here was ever populated; and
+    #   2. float coercion DROPS a `null` pbo and the reason string, erasing the
+    #      exact signals that distinguish an unmeasurable run from a clean one.
+    #
+    # A present-but-null `pbo` is forwarded AS NULL on purpose: that is the
+    # splitter's explicit insufficient-data signal and `check_overfitting`'s
+    # vacuity check keys on it.
+    trained = _read_trainer_metrics(Path(model_dir))
+    n_splits = trained.get("pbo_n_splits")
+    if "pbo" in trained:
+        pbo = trained["pbo"]
+        metrics["pbo"] = float(pbo) if pbo is not None else None
+        metrics["pbo_n_splits"] = float(n_splits) if n_splits is not None else 0.0
+    elif n_splits is not None:
+        metrics["pbo_n_splits"] = float(n_splits)
+    for key in (PBO_VERDICT_KEY, PBO_VERDICT_REASON_KEY):
+        if key in trained:
+            metrics[key] = trained[key]
     return metrics
 
 
@@ -911,7 +1168,7 @@ def _run_walk_forward(
     backtest_window_days: int,
     config_runner: Any | None = None,
     backtest_timeout_seconds: int = 0,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """Run one walk-forward backtest for the given (domain, model_dir).
 
     ``config_runner`` is a hook that lets tests bypass the heavyweight
@@ -930,7 +1187,7 @@ def _run_walk_forward(
     See TODOS.md F11 for the per-domain implementation queue.
     """
     if config_runner is not None:
-        runner_result: dict[str, float] = config_runner(domain, model_dir, backtest_window_days)
+        runner_result: dict[str, Any] = config_runner(domain, model_dir, backtest_window_days)
         return runner_result
 
     if domain == "equities":
@@ -1150,9 +1407,7 @@ def _cumulative_trials_for_domain(domain: str) -> int | None:
         return None
 
 
-def _tighten_n_trials_with_cumulative(
-    domain: str, cand_metrics: dict[str, float]
-) -> dict[str, float]:
+def _tighten_n_trials_with_cumulative(domain: str, cand_metrics: dict[str, Any]) -> dict[str, Any]:
     """Raise the candidate's DSR/PBO ``n_trials`` to the tournament's cumulative count.
 
     The walk-forward emits ``n_trials = 1`` (a single head-to-head candidate at
@@ -1189,7 +1444,7 @@ def _tighten_n_trials_with_cumulative(
     tightened = max(cumulative, existing, 1)
     if tightened == existing:
         return cand_metrics
-    updated = dict(cand_metrics)
+    updated: dict[str, Any] = dict(cand_metrics)
     updated["n_trials"] = float(tightened)
     logger.info(
         "autopilot[%s]: DSR/PBO n_trials %d -> %d (tournament cumulative_trials=%d) "
@@ -1443,6 +1698,9 @@ def run_once(
         require_overfitting_inputs=domain in _DSR_FAILCLOSED_DOMAINS,
     )
     _apply_offline_gate(domain, cand_entry, decision)  # Phase-2 fail-closed pre-check
+    # Fail-closed consumer for the trainer's own PBO verdict (equities). Runs
+    # AFTER decide() so it can only ever turn a promote into a rejection.
+    _apply_pbo_verdict_gate(domain, cand_metrics, decision)
     outcome.reason = decision.reason
     if decision.promote:
         outcome.decision = "promoted_to_shadow"

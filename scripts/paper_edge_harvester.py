@@ -112,6 +112,23 @@ def _load_config(path: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Spot-freshness gate
+# ---------------------------------------------------------------------------
+
+# How many bar intervals the newest cached bar may lag *now* before the spot it
+# implies is refused. Same value the crypto RV soak uses
+# (``run_crypto_rv_soak.py::MAX_SPOT_STALE_INTERVALS``) and the same rationale:
+# a `timestamp` is a bar OPEN, the current bar is still forming, and an ingest
+# can miss one cycle — but 3 intervals is tight enough that a daily parquet can
+# never masquerade as an hourly spot.
+MAX_SPOT_STALE_INTERVALS = 3.0
+
+# Assets whose spot backs the crypto scalar-bracket pricing path. Matches the
+# `preload()` list; the gate is per-asset so a stale ETH cannot silence BTC.
+SPOT_GATED_CRYPTO_ASSETS = ("BTC", "ETH")
+
+
+# ---------------------------------------------------------------------------
 # Domain adapter: wraps each domain's scanner + model + plugin
 # ---------------------------------------------------------------------------
 
@@ -127,6 +144,8 @@ class DomainAdapter:
         plugin: Any,
         parser: Any,
         allocation_pct: float,
+        price_service: Any = None,
+        spot_assets: tuple[str, ...] = (),
     ) -> None:
         self.name = name
         self.scanner = scanner
@@ -134,6 +153,12 @@ class DomainAdapter:
         self.plugin = plugin
         self.parser = parser
         self.allocation_pct = allocation_pct
+        # Spot-freshness gate (2026-08-01). Domains that price a contract off a
+        # live underlying (crypto) hand their CryptoPriceService here so the
+        # scan cycle can refresh it and abstain when it goes stale. Domains
+        # with no live underlying (economics) leave it None and are never gated.
+        self.price_service = price_service
+        self.spot_assets = tuple(a.upper() for a in spot_assets)
         self._contract_cache: list[str] = []
         self._last_discovery: float = 0.0
         self._ctx_cache: dict[str, dict[str, Any]] = {}
@@ -141,6 +166,85 @@ class DomainAdapter:
     def clear_ctx_cache(self) -> None:
         """Clear prediction context cache (call once per scan cycle)."""
         self._ctx_cache.clear()
+
+    async def refresh_spot_assets(self) -> frozenset[str]:
+        """Refresh this domain's spot cache; return the assets with a FRESH spot.
+
+        Both halves are load-bearing:
+
+        * ``refresh()`` is what lets the cache MOVE. These services previously
+          called only ``preload()`` at startup, so their spot was frozen for the
+          whole process lifetime. Without a refresh here the staleness gate
+          below would latch the daemon permanently silent after its first stale
+          cycle instead of recovering when new bars land.
+        * the ``spot_is_stale`` check is what stops a frozen cache from being
+          priced. An edge is ``model_prob(spot) - market_mid``; the mid keeps
+          moving and a frozen spot does not, so the "edge" grows without bound
+          in whichever direction spot has drifted — and the scanner hands it to
+          OCaml to execute. Abstaining costs a cycle of signal; serving a stale
+          spot manufactures one.
+
+        Fail-soft and fail-CLOSED: any refresh error drops that asset from the
+        fresh set (a network blip abstains, it does not kill the daemon).
+        """
+        ps = self.price_service
+        if ps is None:
+            return frozenset()
+
+        fresh: set[str] = set()
+        for asset in self.spot_assets:
+            try:
+                await ps.refresh(asset)
+            except Exception:  # noqa: BLE001 - a fetch blip must abstain, not crash
+                logger.warning(
+                    "[%s] spot refresh failed for %s — abstaining this cycle",
+                    self.name,
+                    asset,
+                    exc_info=True,
+                )
+                continue
+            try:
+                stale = ps.spot_is_stale(asset, max_intervals=MAX_SPOT_STALE_INTERVALS)
+            except Exception:  # noqa: BLE001 - unverifiable freshness == stale
+                logger.warning(
+                    "[%s] spot staleness check failed for %s — abstaining",
+                    self.name,
+                    asset,
+                    exc_info=True,
+                )
+                continue
+            if stale:
+                age = ps.newest_bar_age_seconds(asset)
+                logger.warning(
+                    "[%s] ABSTAINING on %s — newest bar is %s old (limit %.0f intervals); "
+                    "refusing to price contracts off a stale spot",
+                    self.name,
+                    asset,
+                    f"{age:.0f}s" if age is not None else "unknown age",
+                    MAX_SPOT_STALE_INTERVALS,
+                )
+                continue
+            fresh.add(asset)
+        return frozenset(fresh)
+
+    def spot_is_usable(self, ticker: str, fresh_assets: frozenset[str]) -> bool:
+        """Whether this contract may be priced given the cycle's fresh assets.
+
+        Adapters with no ``price_service`` are unconstrained (economics prices
+        off macro series, not a live spot). For a spot-gated adapter an
+        unidentifiable asset fails CLOSED: if we cannot say which underlying the
+        contract is priced against, we cannot say the price is current.
+        """
+        if self.price_service is None:
+            return True
+        try:
+            metadata = self.parser.parse(ticker)
+        except Exception:  # noqa: BLE001
+            return False
+        asset = metadata.extra.get("asset") if metadata is not None else None
+        if not asset:
+            return False
+        return str(asset).upper() in fresh_assets
 
     async def discover_contracts(self) -> list[str]:
         """Discover active contracts via the domain scanner."""
@@ -224,6 +328,9 @@ class EdgeHarvester:
         self._running = True
         self._domains: list[DomainAdapter] = []
         self._client: Any = None
+        # httpx.AsyncClient owner — closed in _close_components so a restart
+        # loop doesn't leak a connection pool per cycle.
+        self._price_fetcher: Any = None
 
         # Cooldown tracker: ticker → last trade timestamp
         self._last_trade_time: dict[str, float] = {}
@@ -322,6 +429,7 @@ class EdgeHarvester:
     async def _init_crypto(self, cfg: dict) -> DomainAdapter | None:
         """Initialize crypto domain adapter."""
         try:
+            from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
             from sibyl.domains.crypto.data.price_service import CryptoPriceService
             from sibyl.domains.crypto.data.store import CryptoDataStore
             from sibyl.domains.crypto.market_scanner import CryptoMarketScanner
@@ -335,8 +443,19 @@ class EdgeHarvester:
             alloc = cfg.get("allocation_pct", 0.60)
 
             store = CryptoDataStore(data_dir)
-            price_service = CryptoPriceService(store, interval=interval)
-            price_service.preload(["BTC", "ETH"])
+            # `fetcher=` is load-bearing, and was MISSING (2026-08-01). Without
+            # it this long-lived daemon could only ever serve the bar the
+            # parquet held at startup: nothing in-process ingests, and no timer
+            # writes 1h crypto bars at an hourly cadence (the crypto ingest
+            # timers are daily + a 4-hourly 5m window), so even the honest
+            # fetcher-less `refresh()` would find nothing new and the spot gate
+            # below would keep the scanner permanently silent. Same fix, same
+            # day, same bug class as `run_crypto_rv_soak.py::_build_price_service`.
+            self._price_fetcher = CryptoDataFetcher()
+            price_service = CryptoPriceService(
+                store, fetcher=self._price_fetcher, interval=interval
+            )
+            price_service.preload(list(SPOT_GATED_CRYPTO_ASSETS))
 
             model = CryptoPredictionModel(model_dir=model_dir, interval=interval)
             parser = CryptoContractParser()
@@ -360,6 +479,8 @@ class EdgeHarvester:
                 plugin=plugin,
                 parser=parser,
                 allocation_pct=alloc,
+                price_service=price_service,
+                spot_assets=SPOT_GATED_CRYPTO_ASSETS,
             )
         except Exception:
             logger.warning("Failed to init crypto domain", exc_info=True)
@@ -411,6 +532,8 @@ class EdgeHarvester:
     async def _close_components(self) -> None:
         if self._client is not None:
             await self._client.close()
+        if self._price_fetcher is not None:
+            await self._price_fetcher.close()
 
     # ── Market data ───────────────────────────────────────────
 
@@ -809,6 +932,12 @@ class EdgeHarvester:
             if not tickers:
                 continue
 
+            # Move the spot cache forward, then find out which assets are still
+            # priceable. A contract whose underlying spot is stale is skipped
+            # entirely: its "edge" would be model_prob(frozen spot) vs a live
+            # mid — fiction, and it would be paper-filled and booked as PnL.
+            fresh_assets = await domain.refresh_spot_assets()
+
             for ticker in tickers:
                 # Fetch market data
                 mkt = await self._fetch_market(ticker)
@@ -818,6 +947,9 @@ class EdgeHarvester:
 
                 # Skip illiquid
                 if mkt["yes_bid"] == 0 and mkt["yes_ask"] == 0 and mkt["last_price"] == 0:
+                    continue
+
+                if not domain.spot_is_usable(ticker, fresh_assets):
                     continue
 
                 # Predict

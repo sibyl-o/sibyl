@@ -138,3 +138,42 @@ class TestComputeGradesSignals:
         signals = GradesFetcher.compute_grades_signals(grades)
         assert signals["upgrade_pct"] == 0.0
         assert signals["rating_change_30d"] == -2
+
+
+class TestEndpointPathIsCorrect:
+    """Lock the request shape: the legacy path 404s and the 404 is swallowed.
+
+    `fetch_grades` catches HTTPStatusError and returns `[]`, so a wrong path is
+    indistinguishable from "this ticker has no analyst actions" — the failure is
+    silent and permanent. A live probe on 2026-08-01 confirmed
+    `/stable/grade/AAPL` -> 404 while `/stable/grades?symbol=AAPL` -> 1,784 rows.
+    `grades_signals` is a live context key, so the 404 left a real feature block
+    NaN while spending ~440 requests/day.
+    """
+
+    @pytest.mark.asyncio
+    async def test_requests_grades_with_symbol_as_a_query_param(self, fetcher):
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = []
+        mock_resp.raise_for_status.return_value = None
+        fetcher._client = AsyncMock()
+        fetcher._client.get = AsyncMock(return_value=mock_resp)
+
+        await fetcher.fetch_grades("AAPL")
+
+        path = fetcher._client.get.await_args.args[0]
+        params = fetcher._client.get.await_args.kwargs["params"]
+        assert path == "/grades", "legacy /grade/{ticker} 404s on the /stable base"
+        assert "AAPL" not in path, "the symbol belongs in params, not the path"
+        assert params["symbol"] == "AAPL"
+
+    @pytest.mark.asyncio
+    async def test_a_404_still_yields_no_fabricated_grades(self, fetcher):
+        """The swallow is why this bug was invisible; absence must stay absent."""
+        fetcher._client = AsyncMock()
+        fetcher._client.get = AsyncMock(
+            side_effect=httpx.HTTPStatusError(
+                "404", request=MagicMock(), response=MagicMock(status_code=404)
+            )
+        )
+        assert await fetcher.fetch_grades("AAPL") == []

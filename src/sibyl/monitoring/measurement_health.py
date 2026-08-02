@@ -26,6 +26,14 @@ modes we have hit in production and found ONLY by hand-running SQL:
   arrived/back-filled. The row ages OPEN forever, so that prediction is NEVER
   scored. PG-derivable directly here (``predicted_at`` + a per-domain window;
   NOT ``time_to_resolution_hours``, which is NULL until settlement).
+* **Un-costed net P&L** (the tautological-check class, audit 2026-08-01 theme
+  T8): the ledger promises ``realized_pnl_cents = gross_pnl_cents -
+  cost_cents``, but ``cost_cents`` is NULL on every settled row, so a check of
+  the form "count rows where realized ≠ gross − cost" returns 0 **because its
+  precondition never holds** — a green verdict that CANNOT go red, while
+  ``realized_return_after_costs`` is NULL on ~1.1M rows. ``cost_accounting``
+  splits that into three honest states: the invariant ran and held (pass), ran
+  and BROKE (fail), or COULD NOT RUN (warn/info — never pass).
 * **Maturity**: a folding/low-``n`` series is not yet trustworthy (honest "not
   enough data yet", not a defect).
 * **Staleness**: a series that stopped advancing (settlement stream starved).
@@ -41,8 +49,11 @@ Design (mirrors ``feature_starvation.py``, the observe-only tripwire template):
 - **Not on the hot path**: computed on demand for the operator portal
   (``/api/portal/measurement-health``), never inside settle/score/risk.
 - **Honest, not alarmist**: maturity + ledger re-emission are INFO/WARN
-  (informational); only an un-attributable identity gap or a broken
-  open/settled accounting is a FAIL.
+  (informational); only an un-attributable identity gap, a broken open/settled
+  accounting, or a broken gross-vs-net accounting is a FAIL.
+- **An un-run check is never a pass**: where a check's precondition does not
+  hold, it reports INFO/WARN saying so. Collapsing "not applicable" into "pass"
+  is how a measurement instrument comes to read green forever.
 """
 
 from __future__ import annotations
@@ -53,6 +64,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
+
+# ``settle_reason`` values meaning "settled but NEVER TRADED" — the forecast sweep
+# and the M5 reconciler's back-fills, which zero gross/realized and write
+# ``cost_cents=NULL`` because there was no position, hence no fee. Re-exported
+# from the module that WRITES those reasons (single source of truth); used here to
+# exclude them from the executed cohort the cost-accounting invariant judges, so a
+# forecast-only domain never ambers for a fee it did not incur. The import is
+# safe at module scope: ``alpha_event_ledger`` pulls only stdlib eagerly.
+from sibyl.learning.alpha_event_ledger import FORECAST_SETTLE_REASONS
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +148,22 @@ STALE_OPEN_THRESHOLD_HOURS: dict[str, int] = {
     "weather": 48,  # daily/intraday settlement; 2d grace
     "crypto": 24 * 21,  # covers the ">7d" horizon bucket + a wide grace (21d)
     "economics": 24 * 60,  # monthly-ish FRED/Fed releases; 60d grace
+    # equities: a paper-decision SLATE row (execution/equities_slate_ledger.py)
+    # is open BY DESIGN for the whole production forward horizon, so the 30d
+    # default would age EVERY correct row and turn this surface red on correct
+    # behaviour. Derivation, not a guess:
+    #   90d  the production forward horizon — `festina backtest-ic
+    #        --horizon-days` defaults to 90 and `_persist_equities_series`
+    #        stamps that as the horizon_bucket;
+    #   + 5d `forward_returns.excess_forward_return` snaps T+H FORWARD by up to
+    #        `max_slippage_days=5` calendar days to land on a trading bar, so
+    #        95d is the earliest a correct row can settle at all;
+    #   +25d grace for the daily price ingest, the settler sweep's cadence and
+    #        a long holiday stretch. Same ABSOLUTE grace the NFL season-futures
+    #        class override allows on its 215d open-by-design window (240d).
+    # ⇒ 120d. Still a BOUND, not an exemption: a slate row open past 120d is a
+    # genuine settler drop and still pages.
+    "equities": 24 * 120,
 }
 
 # Per-(domain, contract-class) stale-open OVERRIDES. Some contract CLASSES are
@@ -224,6 +260,16 @@ class SeriesHealth:
     # (never-settled → never-scored) + the oldest such row's age in hours.
     aged_open: int
     oldest_open_age_hours: float | None
+    # Cost accounting (gross-vs-net). ``n_executed_settled`` is the settled rows
+    # that were actually TRADED (a forecast/reconciler/record_only settle is
+    # excluded — no position, no fee); ``n_costed`` is how many of those carry a
+    # non-NULL ``cost_cents``. The two are reported SEPARATELY on purpose: a
+    # single "violations" number cannot distinguish "0 broken rows" from "0 rows
+    # the check could even look at".
+    n_executed_settled: int
+    n_costed: int
+    n_cost_inconsistent: int
+    n_cost_negative: int
     checks: list[InvariantCheck]
     status: str
 
@@ -249,6 +295,10 @@ class SeriesHealth:
             "n_incomplete_events": self.n_incomplete_events,
             "aged_open": self.aged_open,
             "oldest_open_age_hours": self.oldest_open_age_hours,
+            "n_executed_settled": self.n_executed_settled,
+            "n_costed": self.n_costed,
+            "n_cost_inconsistent": self.n_cost_inconsistent,
+            "n_cost_negative": self.n_cost_negative,
             "checks": [c.to_dict() for c in self.checks],
             "status": self.status,
         }
@@ -421,6 +471,51 @@ _LEDGER_HEALTH_SELECT = (
     "WHERE COALESCE(is_backtest, FALSE) = FALSE "
     "AND COALESCE(quarantined, FALSE) = FALSE "
     "GROUP BY model_id, model_version, domain"
+)
+
+# Per-(model_id, model_version, domain) COST-ACCOUNTING coverage + violations —
+# the falsifiability repair for the gross-vs-net invariant (audit 2026-08-01, T8).
+#
+# The ledger's contract is ``realized_pnl_cents = gross_pnl_cents - cost_cents``
+# with a NULL cost as the explicit "un-costed / gross" flag. Asking only "how many
+# rows break that equation" is TAUTOLOGICAL while nothing produces a cost: the
+# comparison's precondition (``cost_cents IS NOT NULL``) never holds, so it
+# returns 0 on all 1,127,392 settled rows and the panel reads a green check that
+# CANNOT go red. So this query returns the DENOMINATOR alongside the violations:
+#
+#   n_executed          settled rows that were actually traded (the cohort a fee
+#                       could apply to) — forecast/reconciler/record_only settles
+#                       are excluded (no position ⇒ no fee ⇒ NULL is correct), and
+#                       ``gross_pnl_cents IS NOT NULL`` is required.
+#   n_costed            of those, how many carry a cost at all.
+#   n_cost_inconsistent of the COSTED subset, how many break realized = gross-cost.
+#                       (A NULL ``realized_pnl_cents`` against a known cost counts
+#                       as broken — ``IS DISTINCT FROM`` is NULL-safe on purpose.)
+#   n_cost_negative     a fee is a DEBIT; a negative cost silently INFLATES net.
+#
+# Python then reports three DISTINCT states instead of collapsing them to "pass"
+# (see ``evaluate_series_invariants`` check (g)). Reason literals are rendered
+# from ``FORECAST_SETTLE_REASONS`` (module constants, no injection surface) rather
+# than bound as params so the whole read stays a single no-parameter SELECT — a
+# literal ``%`` (e.g. ``LIKE 'reconciler%'``) would break psycopg interpolation.
+_COST_ACCOUNTING_SELECT = (
+    "SELECT model_id, model_version, domain, "
+    "COUNT(*) AS n_executed, "
+    "COUNT(cost_cents) AS n_costed, "
+    "COUNT(*) FILTER (WHERE cost_cents IS NOT NULL AND cost_cents < 0) "
+    "  AS n_cost_negative, "
+    "COUNT(*) FILTER (WHERE cost_cents IS NOT NULL "
+    "  AND realized_pnl_cents IS DISTINCT FROM gross_pnl_cents - cost_cents) "
+    "  AS n_cost_inconsistent "
+    "FROM alpha_event_ledger "
+    "WHERE COALESCE(is_backtest, FALSE) = FALSE "
+    "AND COALESCE(quarantined, FALSE) = FALSE "
+    "AND settled_at IS NOT NULL "
+    "AND gross_pnl_cents IS NOT NULL "
+    "AND COALESCE(record_only, FALSE) = FALSE "
+    "AND COALESCE(settle_reason, '') NOT IN ("
+    + ", ".join(f"'{r}'" for r in sorted(FORECAST_SETTLE_REASONS))
+    + ") GROUP BY model_id, model_version, domain"
 )
 
 # Per-domain count of INCOMPLETE partitions: events with at least one settled
@@ -691,6 +786,10 @@ def evaluate_series_invariants(
     n_incomplete_events: int,
     aged_open: int = 0,
     oldest_open_age_hours: float | None = None,
+    n_executed_settled: int = 0,
+    n_costed: int = 0,
+    n_cost_inconsistent: int = 0,
+    n_cost_negative: int = 0,
 ) -> tuple[list[InvariantCheck], float | None]:
     """Run the ADR-021 measurement invariants over one series + its per-model
     ledger counters. ``expected_distinct`` is the ledger's distinct settled-unit
@@ -699,6 +798,9 @@ def evaluate_series_invariants(
     ``aged_open`` is the count of open ledger rows whose ``predicted_at`` is older
     than the domain's resolution window (never-settled predictions);
     ``oldest_open_age_hours`` is the age of the oldest such row, for the message.
+    ``n_executed_settled`` / ``n_costed`` / ``n_cost_inconsistent`` /
+    ``n_cost_negative`` are the cost-accounting counters from
+    ``_COST_ACCOUNTING_SELECT`` (see check (g)).
     Returns ``(checks, reemission_ratio)``. Pure, never raises.
     """
     checks: list[InvariantCheck] = []
@@ -802,6 +904,93 @@ def evaluate_series_invariants(
                 "accounting",
                 "pass",
                 f"settled ({settled_rows}) + open ({open_rows}) = total ({total_rows}).",
+            )
+        )
+
+    # (g) Cost accounting (gross-vs-net) — the FALSIFIABILITY repair.
+    #
+    # The ledger promises ``realized_pnl_cents = gross_pnl_cents - cost_cents``,
+    # with a NULL cost the explicit "un-costed / gross" flag ("never trust gross
+    # as net" — alpha_event_ledger §"Gross vs net"). Asking ONLY "how many rows
+    # break that equation" is a tautology while no producer writes a cost: the
+    # comparison's precondition never holds, so it answers 0 on 1.1M rows and
+    # reads PASS forever — an instrument that cannot go red (audit 2026-08-01,
+    # theme T8). Three states are therefore reported SEPARATELY:
+    #
+    #   (a) costed + consistent            → pass  (the invariant ran and held)
+    #   (b) costed + INCONSISTENT/negative → fail  (the invariant ran and BROKE)
+    #   (c) cost absent or partial         → warn  (the invariant DID NOT RUN)
+    #       …and with no traded rows at all → info (nothing to cost; N/A)
+    #
+    # (c) is deliberately NOT ``pass``: reporting an un-run check as green is
+    # exactly the defect. Rows settled before a cost producer existed keep
+    # ``cost_cents IS NULL`` permanently and are never back-filled with a
+    # computed fee — a retro-fee would fabricate a charge the venue never made,
+    # so this check DISCLOSES the un-costed history rather than papering it over.
+    if n_executed_settled <= 0:
+        checks.append(
+            InvariantCheck(
+                "cost_accounting",
+                "info",
+                "no executed (traded) settled rows for this series — there is no fee "
+                "to measure, so the gross-vs-net invariant (realized = gross - cost) "
+                "is NOT APPLICABLE. It was not asserted; this is not a pass.",
+            )
+        )
+    elif n_cost_inconsistent > 0 or n_cost_negative > 0:
+        parts: list[str] = []
+        if n_cost_inconsistent > 0:
+            parts.append(
+                f"{n_cost_inconsistent} of {n_costed} costed row(s) break "
+                "realized_pnl_cents = gross_pnl_cents - cost_cents"
+            )
+        if n_cost_negative > 0:
+            parts.append(
+                f"{n_cost_negative} row(s) carry a NEGATIVE cost_cents (a fee is a "
+                "debit; a negative cost inflates net P&L)"
+            )
+        checks.append(
+            InvariantCheck(
+                "cost_accounting",
+                "fail",
+                "; ".join(parts) + " — the net P&L on these rows is wrong, so every downstream "
+                "net-return metric (realized_return_after_costs) computed from them "
+                "is wrong.",
+            )
+        )
+    elif n_costed <= 0:
+        checks.append(
+            InvariantCheck(
+                "cost_accounting",
+                "warn",
+                f"{n_executed_settled} executed settled row(s), 0 carry cost_cents — "
+                "realized_pnl_cents IS gross by construction and the gross-vs-net "
+                "invariant is VACUOUS (0 violations because its precondition "
+                "'cost_cents IS NOT NULL' never holds, NOT because the accounting is "
+                "correct). Net-of-cost metrics are NULL for this series. Historical "
+                "rows stay NULL by design — they are never back-filled with a "
+                "computed fee.",
+            )
+        )
+    elif n_costed < n_executed_settled:
+        checks.append(
+            InvariantCheck(
+                "cost_accounting",
+                "warn",
+                f"only {n_costed} of {n_executed_settled} executed settled row(s) carry "
+                "cost_cents — the net-return metric is averaged over a NON-RANDOM "
+                "subset while the rest stay gross; the invariant holds on the costed "
+                "part but says nothing about the remainder.",
+            )
+        )
+    else:
+        checks.append(
+            InvariantCheck(
+                "cost_accounting",
+                "pass",
+                f"all {n_executed_settled} executed settled row(s) are costed and "
+                "realized_pnl_cents = gross_pnl_cents - cost_cents holds on every one "
+                "— the gross-vs-net invariant ran and held.",
             )
         )
 
@@ -1038,6 +1227,20 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
         logger.warning("measurement_health: ledger-health read failed: %s", exc)
         errors.append(f"ledger-health read failed: {exc}")
 
+    # 2b. Per-(model, version, domain) COST-ACCOUNTING coverage + violations, so
+    #     the gross-vs-net invariant can report "ran and held" / "ran and broke" /
+    #     "could not run" instead of a vacuous green. Same group key as the ledger
+    #     health read, so it joins the series row.
+    cost_by_key: dict[tuple[str, int, str], dict[str, Any]] = {}
+    try:
+        for row in db.fetch_all_dicts(_COST_ACCOUNTING_SELECT, ()):
+            mid, mver, dom = row.get("model_id"), row.get("model_version"), row.get("domain")
+            if mid is not None and mver is not None and dom is not None:
+                cost_by_key[(str(mid), int(mver), str(dom))] = row
+    except Exception as exc:  # noqa: BLE001 — degrade, never raise
+        logger.warning("measurement_health: cost-accounting read failed: %s", exc)
+        errors.append(f"cost-accounting read failed: {exc}")
+
     # 3. Per-domain incomplete-partition counts.
     incomplete_by_domain: dict[str, int] = {}
     try:
@@ -1091,6 +1294,11 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
             stale = stale_by_key.get(key, {})
             aged_open = int(stale.get("aged_open") or 0)
             oldest_open_age_hours = _staleness_hours(stale.get("oldest_open"), now)
+            cost = cost_by_key.get(key, {})
+            n_executed_settled = int(cost.get("n_executed") or 0)
+            n_costed = int(cost.get("n_costed") or 0)
+            n_cost_inconsistent = int(cost.get("n_cost_inconsistent") or 0)
+            n_cost_negative = int(cost.get("n_cost_negative") or 0)
 
             metric_value, ci_low, ci_high = _metric_for_kind(row)
             n = _n_for_kind(row)
@@ -1125,6 +1333,10 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
                 n_incomplete_events=n_incomplete,
                 aged_open=aged_open,
                 oldest_open_age_hours=oldest_open_age_hours,
+                n_executed_settled=n_executed_settled,
+                n_costed=n_costed,
+                n_cost_inconsistent=n_cost_inconsistent,
+                n_cost_negative=n_cost_negative,
             )
             status = _worst([c.status for c in checks])
             statuses.append(status)
@@ -1155,6 +1367,10 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
                     n_incomplete_events=n_incomplete,
                     aged_open=aged_open,
                     oldest_open_age_hours=oldest_open_age_hours,
+                    n_executed_settled=n_executed_settled,
+                    n_costed=n_costed,
+                    n_cost_inconsistent=n_cost_inconsistent,
+                    n_cost_negative=n_cost_negative,
                     checks=checks,
                     status=status,
                 )

@@ -108,11 +108,15 @@ class _FakeShadow:
     def __init__(self, *, raises: bool = False) -> None:
         self.ladder_calls: list[str] = []
         self.snapshots: list[Any] = []
+        self.quote_maps: list[Any] = []
         self._raises = raises
 
-    def record_event_ladder(self, event_ticker: str, snapshot: Any = None) -> int:
+    def record_event_ladder(
+        self, event_ticker: str, snapshot: Any = None, quotes: Any = None
+    ) -> int:
         self.ladder_calls.append(event_ticker)
         self.snapshots.append(snapshot)
+        self.quote_maps.append(quotes)
         if self._raises:
             raise RuntimeError("boom: shadow record_event_ladder")
         return len(_BRACKETS)

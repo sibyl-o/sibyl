@@ -19,6 +19,8 @@ from __future__ import annotations
 import logging
 import math
 
+from sibyl.domains.equities.data.uw_signal_series import SignalSeries, collect_dated
+
 logger = logging.getLogger(__name__)
 
 NAN = float("nan")
@@ -68,6 +70,34 @@ class UWGreeksFetcher:
                 }
             )
         return results
+
+    @staticmethod
+    def compute_signal_series(records: list[dict]) -> SignalSeries:
+        """Expand the dated greek series into one signal row per date.
+
+        ``/stock/{ticker}/greek-exposure`` returns ~252 daily records, each
+        carrying its own ``date``.  The lane used to collapse all of them
+        into a single row stamped with *today*, so a year of history bought
+        by one API call persisted as one row.  Here each record yields a
+        row on its own date.
+
+        Point-in-time by construction: the row for date *d* is
+        ``compute_signals`` over the records at or before *d* only, so the
+        z-score of an old row can never see a later day's gamma.
+
+        Records whose date is missing or unparseable are dropped and
+        counted — never stamped with today.
+        """
+        dated, dropped = collect_dated(records)
+        ordered = [record for _, record in dated]
+
+        rows: list[dict] = []
+        for i, (day, _) in enumerate(dated):
+            # ordered[i:] is exactly "everything at or before this date",
+            # newest first — the shape compute_signals expects.
+            rows.append({"date": day, **UWGreeksFetcher.compute_signals(ordered[i:])})
+
+        return SignalSeries(rows=rows, dropped_undated=dropped)
 
     @staticmethod
     def compute_signals(records: list[dict]) -> dict[str, float]:

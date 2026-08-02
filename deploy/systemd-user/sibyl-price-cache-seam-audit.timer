@@ -1,0 +1,43 @@
+[Unit]
+Description=Weekly price-cache seam audit — Sun 02:00 UTC, one hour before the rstrat panel run
+
+# CADENCE RATIONALE (2026-08-01).
+#
+# Weekly, Sunday 02:00 UTC — deliberately ONE HOUR before
+# sibyl-r-strategies.timer (Sun 03:00 UTC), the consumer this auditor exists to
+# gate. The auditor's own docstring calls itself a "BLOCKING gate for T14-T17",
+# the volume/microstructure sleeves (amihud_illiquidity_xsec, volume_price_confirm,
+# dollar_volume_reversal, vwap_pressure) that multiply price x volume — exactly
+# the sleeves a scale seam corrupts twice over (fabricated return AND fabricated
+# volume discontinuity on the same bar). A verdict that lands AFTER the panel run
+# it gates is worth nothing, so the ORDERING is the load-bearing property, not
+# the mere existence of a schedule. tests/unit/deploy/test_price_cache_seam_audit_unit.py
+# pins audit-before-consumer so a future cadence edit cannot silently invert it.
+#
+# Why not more often:
+#   - The fault is a corporate action, not drift. A seam appears at most once per
+#     split per name and then persists UNCHANGED until an operator repairs it
+#     (scripts/reingest_ticker_prices.py). Sampling faster than the arrival rate
+#     surfaces no new information — the same signature simply re-fires, and the
+#     incident pipeline coalesces plain recurrences silently (P1c.1) anyway.
+#   - The repair is a manual operator action, so a daily finding would outrun the
+#     human who has to act on it — the classic route to an ignored alert channel.
+#   - The scan is a whole-universe parquet read (~455 files).
+# Why not less often: the rstrat leaderboard accumulates a PSR round every week,
+# so a missed week is a week of contaminated tournament evidence.
+#
+# If a daily consumer (the festina regime-gross factor, the VRP/realized-variance
+# services) is later shown to be materially harmed by <=7d detection latency,
+# this is a one-line OnCalendar change — the webhook -> incident -> GitHub-issue
+# plumbing is cadence-independent.
+
+[Timer]
+OnCalendar=Sun *-*-* 02:00:00 UTC
+# A missed window (host down/asleep) must fire on resume rather than skip: a
+# seam silently un-audited for a week is the exact failure being fixed here.
+Persistent=true
+RandomizedDelaySec=300
+Unit=sibyl-price-cache-seam-audit.service
+
+[Install]
+WantedBy=timers.target

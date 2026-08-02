@@ -19,6 +19,17 @@ suppressPackageStartupMessages({
   library(RPostgres)
 })
 
+# Non-destructive season replace (2026-08-01 data-loss postmortem). Fail-closed:
+# if the helper is missing we stop rather than fall back to a raw DELETE.
+local({
+  a <- commandArgs(trailingOnly = FALSE)
+  fa <- sub("^--file=", "", a[grep("^--file=", a)][1])
+  d <- if (!is.na(fa) && nzchar(fa)) dirname(fa) else "."
+  p <- file.path(d, "_safe_replace.R")
+  if (!file.exists(p)) stop(sprintf("required helper not found: %s", p))
+  source(p, local = FALSE)
+})
+
 # Load .env if DB_PASSWORD not already set
 local({
   for (d in c(".", "..", "../..", "../../..", "../../../..")) {
@@ -91,7 +102,14 @@ for (yr in seasons) {
       return(NULL)
     }
   )
-  if (is.null(pbp_raw)) next
+  # An empty-but-NOT-NULL frame is the case the old `is.null()`-only guard let
+  # through: nflfastR returns a well-formed 0-row frame when the upstream file
+  # is published but empty, which then transmuted to 0 rows and committed a
+  # DELETE-with-nothing-to-reinsert. Guard on the row count too.
+  if (is.null(pbp_raw) || nrow(pbp_raw) == 0) {
+    cat(sprintf("  WARNING: %d returned 0 play rows — skipping (stored plays left intact)\n", yr))
+    next
+  }
 
   # Transform to match actual DB schema exactly.
   # NOTE: plays table has NO season/week columns — those live in games table.
@@ -265,20 +283,25 @@ for (yr in seasons) {
     ) |>
     as.data.frame()
 
-  # Delete existing season data (plays has no season column, so join with games)
-  dbBegin(con)
-  tryCatch({
-    dbExecute(con, sprintf(
+  # Replace the season's plays (plays has no season column, so join with games).
+  # Guarded delete-then-insert in one transaction — see _safe_replace.R for why
+  # the raw DELETE that used to live here destroyed 2025 and 2026.
+  .res <- sibyl_safe_replace_season(
+    con        = con,
+    table      = "plays",
+    delete_sql = sprintf(
       "DELETE FROM plays WHERE game_id IN (SELECT game_id FROM games WHERE season = %d)", yr
-    ))
-    dbWriteTable(con, "plays", pbp_clean, append = TRUE, row.names = FALSE)
-    dbCommit(con)
-    run_rows <- run_rows + nrow(pbp_clean) # roadmap B0 (assignment lands in script scope)
-    cat(sprintf("  Committed season %d: %s plays inserted\n", yr, format(nrow(pbp_clean), big.mark = ",")))
-  }, error = function(e) {
-    dbRollback(con)
-    cat(sprintf("  ERROR: Rolled back season %d: %s\n", yr, e$message))
-  })
+    ),
+    new_data   = pbp_clean,
+    count_sql  = sprintf(
+      "SELECT COUNT(*) FROM plays WHERE game_id IN (SELECT game_id FROM games WHERE season = %d)",
+      yr
+    ),
+    label      = sprintf("plays season %d", yr)
+  )
+  # roadmap B0: telemetry counts only rows that actually committed, so a
+  # refused/rolled-back season surfaces as the 0-row warning in `sibyl ingest`.
+  run_rows <- run_rows + .res$rows
 }
 
 total <- as.integer(dbGetQuery(con, "SELECT COUNT(*) FROM plays")[[1]])

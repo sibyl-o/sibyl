@@ -42,9 +42,17 @@ _FRED_DELAY = 0.5  # 120 req/min
 # FMP endpoints that return HTTP errors on the current tier (Starter/Premium).
 # These are gated to avoid ~2200 wasted HTTP calls per ingestion cycle.
 # Remove entries here once a higher-tier FMP plan is purchased.
-# FMP gated endpoints — cleared for FMP Premium tier.
 # Re-add entries here if downgrading to free tier.
-_FMP_GATED_ENDPOINTS: frozenset[str] = frozenset({"financial_scores"})
+#
+# `financial_scores` was removed 2026-08-01: a live entitlement probe against the
+# production key returned HTTP 200 with altmanZScore/piotroskiScore — the exact
+# keys `fetch_financial_scores` maps — and that fetcher's own docstring already
+# recorded the endpoint as "verified available on the current key". So the gate
+# was suppressing a working, paid-for endpoint, leaving the Piotroski/Altman
+# quality inputs empty. Gating an endpoint that works is indistinguishable
+# downstream from an endpoint that returns nothing, which is why it survived:
+# both produce an absent feature and no error.
+_FMP_GATED_ENDPOINTS: frozenset[str] = frozenset()
 
 # Maximum age (in seconds) for cached data before re-fetching.
 _CACHE_MAX_AGE = 24 * 3600  # 24 hours
@@ -125,6 +133,25 @@ _FRED_SERIES = [
 # 7 existing call sites below don't have to change. New callers should import
 # `write_last_check_sidecar` directly from `sibyl.monitoring.freshness_sidecar`.
 _write_last_check_sidecar = write_last_check_sidecar
+
+
+def _log_undated(lane: str, ticker: str, series) -> None:
+    """Surface records dropped for a missing/unparseable date.
+
+    Dropping is deliberate — stamping an undated record with *today* would
+    fabricate history. But a silent drop hides schema drift (e.g. UW
+    renaming `market_date`), which would look like "the backfill just
+    stopped working" with no signal. So the count is logged.
+    """
+    if series.dropped_undated:
+        logger.warning(
+            "%s %s: dropped %d record(s) with a missing/unparseable date "
+            "(NOT stamped today — would fabricate history)",
+            lane,
+            ticker,
+            series.dropped_undated,
+        )
+
 
 # Per-lane cache TTLs (seconds) for the generic UW per-ticker lanes. Slow-moving
 # data needn't be refetched on every daily run — 13F institutional ownership
@@ -702,21 +729,18 @@ class EquityIngestion:
                         limit=20,
                     )
                     await asyncio.sleep(self._fmp_delay)
-                # Point-in-time availability (SIBYL_PIT_FUNDAMENTALS): OFF by
-                # default → skip the extra fetch and pass None so the write path
-                # is byte-identical to legacy. ON → the raw income statement's
-                # acceptedDate is the only honest availability signal for the
-                # ratio/key-metric features (which carry no filing date).
-                from sibyl.domains.equities.data.pit_availability import (
-                    pit_fundamentals_enabled,
+                # Point-in-time availability: the raw income statement's
+                # acceptedDate is the ONLY honest availability signal for the
+                # ratio/key-metric features (those endpoints carry no filing
+                # date). Fetched unconditionally — gating it behind an env flag
+                # is why the stored panel had no availability axis at all. Cost
+                # is one extra FMP call per ticker; without it every row would
+                # fall back to the +90d deadline and lose ~2 months of usable
+                # history per filing.
+                income_statement = await fetcher.fetch_income_statement(
+                    ticker, period="annual", limit=10
                 )
-
-                income_statement = None
-                if pit_fundamentals_enabled():
-                    income_statement = await fetcher.fetch_income_statement(
-                        ticker, period="annual", limit=10
-                    )
-                    await asyncio.sleep(self._fmp_delay)
+                await asyncio.sleep(self._fmp_delay)
                 rows = self._merge_fundamentals(
                     ratios, key_metrics, profile, growth, income_statement=income_statement
                 )
@@ -817,6 +841,24 @@ class EquityIngestion:
                         by_date[d]["margin_expansion"] = float(curr_margin) - float(prev_margin)
                     except (ValueError, TypeError):
                         pass
+
+        # Point-in-time availability. Finnhub is the PRIMARY fundamentals lane
+        # (FMP is the no-API-key fallback) and its ``series.quarterly`` entries
+        # are keyed on the fiscal ``period`` with NO filing date of any kind —
+        # so there is no vendor availability signal to inherit and every row is
+        # an honest ``assumed_lag`` at the 10-Q deadline. Marking it as such is
+        # the point: a downstream reader can tell a deadline from a fact and,
+        # when the axis matters, prefer the FMP lane that carries acceptedDate.
+        from sibyl.domains.equities.data.pit_availability import (
+            AVAILABLE_DATE_COL,
+            AVAILABLE_SOURCE_COL,
+            available_date_with_source,
+        )
+
+        for d, row in by_date.items():
+            avail, source = available_date_with_source(d, None, period_type="quarter")
+            row[AVAILABLE_DATE_COL] = avail
+            row[AVAILABLE_SOURCE_COL] = source
 
         return list(by_date.values())
 
@@ -1747,10 +1789,18 @@ class EquityIngestion:
             txns = await fetcher.fetch(ticker, limit=100)
             if not txns:
                 return 0
-            signals = UWInsiderFetcher.compute_signals(txns)
+            # One row per transaction date (as-of rolling window) PLUS the
+            # now-anchored row. The now-anchored row is NOT redundant here:
+            # when the newest transaction predates the lookback it is the
+            # only row that reads "no insider activity in the last 90 days",
+            # which a stale historical row would otherwise mask.
+            series = UWInsiderFetcher.compute_signal_series(txns)
+            _log_undated("uw_insider", ticker, series)
             today = pd.Timestamp.now().strftime("%Y-%m-%d")
-            df = pd.DataFrame([{"date": today, **signals}])
-            return self._store.save_uw_insider(ticker, df)
+            # The now-anchored row goes LAST so merge-dedup (keep="last")
+            # prefers it if it collides with a same-dated historical row.
+            rows = [*series.rows, {"date": today, **UWInsiderFetcher.compute_signals(txns)}]
+            return self._store.save_uw_insider(ticker, pd.DataFrame(rows))
 
         total = await self._parallel_uw_loop("uw_insider", tickers, _per_ticker)
         _write_last_check_sidecar(
@@ -1781,10 +1831,14 @@ class EquityIngestion:
             records = await fetcher.fetch(ticker)
             if not records:
                 return 0
-            signals = UWGreeksFetcher.compute_signals(records)
-            today = pd.Timestamp.now().strftime("%Y-%m-%d")
-            df = pd.DataFrame([{"date": today, **signals}])
-            return self._store.save_uw_greeks(ticker, df)
+            # One row per dated record. No now-anchored row: the newest
+            # record already carries the values the old today-stamped row
+            # held, on the date they actually belong to.
+            series = UWGreeksFetcher.compute_signal_series(records)
+            _log_undated("uw_greeks", ticker, series)
+            if not series.rows:
+                return 0
+            return self._store.save_uw_greeks(ticker, pd.DataFrame(series.rows))
 
         total = await self._parallel_uw_loop("uw_greeks", tickers, _per_ticker)
         return {"uw_greeks": total}
@@ -1837,10 +1891,16 @@ class EquityIngestion:
             data = await fetcher.fetch(ticker)
             if not data:
                 return 0
-            signals = UWShortsFetcher.compute_signals(data)
+            # Mixed lane: the dated `volume`/`ftds` streams backfill, while
+            # `interest`/`borrow` are current-only snapshots that would
+            # fabricate history if carried backwards. The now-anchored row
+            # is where those snapshot features legitimately live, and goes
+            # LAST so merge-dedup (keep="last") prefers it on a collision.
+            series = UWShortsFetcher.compute_signal_series(data)
+            _log_undated("uw_shorts", ticker, series)
             today = pd.Timestamp.now().strftime("%Y-%m-%d")
-            df = pd.DataFrame([{"date": today, **signals}])
-            return self._store.save_uw_shorts(ticker, df)
+            rows = [*series.rows, {"date": today, **UWShortsFetcher.compute_signals(data)}]
+            return self._store.save_uw_shorts(ticker, pd.DataFrame(rows))
 
         total = await self._parallel_uw_loop("uw_shorts", tickers, _per_ticker)
         return {"uw_shorts": total}
@@ -2297,51 +2357,57 @@ class EquityIngestion:
                     if val is not None:
                         row[feat] = val
 
-        # Point-in-time availability — active ONLY when the caller passes an
-        # income_statement (it passes None when SIBYL_PIT_FUNDAMENTALS is off, so
-        # the write path stays byte-identical to legacy). A filing's numbers are
-        # usable only after the SEC accepts it, not on the fiscal period-end.
-        # Inherit the real acceptedDate from the raw income statement, joined on
-        # a NORMALISED period-end so a "2024-12-31" vs "2024-12-31 00:00:00"
-        # format mismatch can't silently miss. Fail CLOSED (far-future sentinel)
-        # on an unparseable date so an error path can never re-open the leak.
-        # Quarterly growth-only rows get the annual (+90d) fallback — this is
-        # over-conservative (delays availability) but never leaks; income_statement
-        # is fetched annual so there is no quarterly acceptedDate to join.
-        if income_statement is not None:
-            from sibyl.domains.equities.data.pit_availability import (
-                compute_available_date,
-                to_iso_date,
-            )
+        # Point-in-time availability — stamped UNCONDITIONALLY. A filing's
+        # numbers are usable only after the SEC accepts it, not on the fiscal
+        # period-end, and a column that exists only when a flag is set is a
+        # column production does not have (verified 2026-08-01: zero of 7,587
+        # sampled stored rows carried it, so flipping the read flag was a no-op).
+        #
+        # ``income_statement`` supplies the real acceptedDate, joined on a
+        # NORMALISED period-end so a "2024-12-31" vs "2024-12-31 00:00:00"
+        # format mismatch can't silently miss. Absent it — or where the vendor's
+        # value is merely the period end again — the row falls back to the
+        # conservative SEC-deadline lag and is marked ``assumed_lag``, so a
+        # deadline is never mistaken downstream for a filing timestamp. An
+        # unparseable date fails CLOSED to a far-future sentinel.
+        #
+        # Quarterly growth-only rows get the annual (+90d) fallback: that is
+        # over-conservative (it delays availability) but never leaks; the FMP
+        # income statement is fetched annual, so there is no quarterly
+        # acceptedDate to join against.
+        from sibyl.domains.equities.data.pit_availability import (
+            AVAILABLE_DATE_COL,
+            AVAILABLE_SOURCE_COL,
+            SOURCE_VENDOR,
+            available_date_with_source,
+            to_iso_date,
+        )
 
-            accepted_by_period: dict[str, str] = {}
-            for stmt in income_statement:
-                key = to_iso_date(stmt.get("date"))
-                accepted = (
-                    stmt.get("acceptedDate")
-                    or stmt.get("filingDate")
-                    or stmt.get("fillingDate")  # FMP's historical mis-spelling
-                )
-                if key is not None and accepted:
-                    accepted_by_period[key] = accepted
-
-            joined = 0
-            for d, row in by_date.items():
-                norm = to_iso_date(d)
-                accepted = accepted_by_period.get(norm) if norm is not None else None
-                if accepted is not None:
-                    joined += 1
-                avail = compute_available_date(d, accepted, period_type="annual")
-                # Fail closed on an unparseable date: a far-future sentinel is
-                # never selected by the PIT walker. Kept within pandas' datetime
-                # bounds (max 2262-04-11) so a downstream to_datetime can't raise
-                # OutOfBoundsDatetime; still sorts after any real date as a string.
-                row["available_date"] = avail.isoformat() if avail is not None else "2261-12-31"
-            logger.debug(
-                "pit availability: %d/%d fundamentals rows joined a real acceptedDate",
-                joined,
-                len(by_date),
+        accepted_by_period: dict[str, str] = {}
+        for stmt in income_statement or []:
+            key = to_iso_date(stmt.get("date"))
+            accepted = (
+                stmt.get("acceptedDate")
+                or stmt.get("filingDate")
+                or stmt.get("fillingDate")  # FMP's historical mis-spelling
             )
+            if key is not None and accepted:
+                accepted_by_period[key] = accepted
+
+        vendor_dated = 0
+        for d, row in by_date.items():
+            norm = to_iso_date(d)
+            accepted = accepted_by_period.get(norm) if norm is not None else None
+            avail, source = available_date_with_source(d, accepted, period_type="annual")
+            row[AVAILABLE_DATE_COL] = avail
+            row[AVAILABLE_SOURCE_COL] = source
+            if source == SOURCE_VENDOR:
+                vendor_dated += 1
+        logger.info(
+            "pit availability: %d/%d fundamentals rows carry a real filing timestamp",
+            vendor_dated,
+            len(by_date),
+        )
 
         return list(by_date.values())
 

@@ -97,9 +97,17 @@ class EquitiesDomainPlugin(DomainPlugin):
             except Exception:
                 logger.debug("SPY load for gkx features failed", exc_info=True)
 
-            fundamentals_df = store.load_fundamentals(ticker)
-            if not fundamentals_df.empty:
-                ctx["fundamentals"] = fundamentals_df.iloc[-1].to_dict()
+            # Serve-time fundamentals row. Selected on the AVAILABILITY axis —
+            # the same column the training assembly slices on. Picking the last
+            # row by fiscal period-end here (what this used to do) would leave
+            # training honest and serving leaky: a train/serve skew rather than
+            # a fixed leak. Falls back to period-end order on legacy panels that
+            # predate the axis.
+            from sibyl.domains.equities.data.pit_availability import latest_available
+
+            fundamentals_row = latest_available(store.load_fundamentals(ticker))
+            if fundamentals_row is not None:
+                ctx["fundamentals"] = fundamentals_row.to_dict()
 
             analyses = store.load_analyses(ticker)
             if not analyses.empty:
@@ -590,17 +598,20 @@ class EquitiesDomainPlugin(DomainPlugin):
         Returns QualityResult as dict, or empty dict if data unavailable.
         """
         try:
+            from sibyl.domains.equities.data.pit_availability import latest_available
             from sibyl.domains.equities.data.store import EquityDataStore
             from sibyl.domains.equities.quality_screen import QualityScreen
 
             data_dir = self._config.get("data_dir", "data/equities")
             store = EquityDataStore(data_dir=data_dir)
-            fundamentals = store.load_fundamentals(ticker)
+            # Availability axis, as everywhere else — screening on numbers that
+            # were not public yet is the same defect in a different surface.
+            fund_row = latest_available(store.load_fundamentals(ticker))
 
-            if fundamentals.empty:
+            if fund_row is None:
                 return {}
 
-            fund_dict = fundamentals.sort_values("date").iloc[-1].to_dict()
+            fund_dict = fund_row.to_dict()
             screen = QualityScreen()
             result = screen.screen(fund_dict, sector_median_pe=sector_median_pe)
             return {

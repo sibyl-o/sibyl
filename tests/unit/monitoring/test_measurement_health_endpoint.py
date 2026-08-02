@@ -69,6 +69,37 @@ class _FakeDb:
                     }
                 )
             return stale_out
+        if "n_costed" in query:  # cost-accounting coverage (gross-vs-net)
+            from sibyl.monitoring.measurement_health import FORECAST_SETTLE_REASONS
+
+            cost_by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
+            for r in self._ledger:
+                if r.get("settled_at") is None or r.get("gross_pnl_cents") is None:
+                    continue
+                if r.get("record_only"):
+                    continue
+                if (r.get("settle_reason") or "") in FORECAST_SETTLE_REASONS:
+                    continue
+                cost_by_key.setdefault((r["model_id"], r["model_version"], r["domain"]), []).append(
+                    r
+                )
+            return [
+                {
+                    "model_id": mid,
+                    "model_version": mver,
+                    "domain": dom,
+                    "n_executed": len(rows),
+                    "n_costed": sum(1 for x in rows if x.get("cost_cents") is not None),
+                    "n_cost_negative": sum(1 for x in rows if (x.get("cost_cents") or 0) < 0),
+                    "n_cost_inconsistent": sum(
+                        1
+                        for x in rows
+                        if x.get("cost_cents") is not None
+                        and x.get("realized_pnl_cents") != x["gross_pnl_cents"] - x["cost_cents"]
+                    ),
+                }
+                for (mid, mver, dom), rows in cost_by_key.items()
+            ]
         if "FROM alpha_event_ledger" in query:
             by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
             for r in self._ledger:
@@ -155,6 +186,14 @@ def test_endpoint_returns_report(project_root: Path, monkeypatch: pytest.MonkeyP
             "settled_at": _NOW,
             "event_ticker": None,
             "is_backtest": False,
+            # A fully-costed, internally-consistent EXECUTED settle so the
+            # gross-vs-net invariant actually RUNS and holds here (an un-costed
+            # cohort is reported as warn — see test_measurement_health.py).
+            "gross_pnl_cents": 100,
+            "cost_cents": 2,
+            "realized_pnl_cents": 98,
+            "settle_reason": None,
+            "record_only": False,
         }
         for i in range(50)
     ]
@@ -173,6 +212,11 @@ def test_endpoint_returns_report(project_root: Path, monkeypatch: pytest.MonkeyP
     assert s["domain"] == "nfl"
     assert s["metric_kind"] == "brier"
     assert any(c["name"] == "cardinality" for c in s["checks"])
+    # The gross-vs-net invariant is serialized on the endpoint with its own
+    # denominator, so an operator can tell "held" from "could not run".
+    assert next(c for c in s["checks"] if c["name"] == "cost_accounting")["status"] == "pass"
+    assert s["n_executed_settled"] == 50
+    assert s["n_costed"] == 50
 
 
 def test_endpoint_fail_soft_when_db_unavailable(

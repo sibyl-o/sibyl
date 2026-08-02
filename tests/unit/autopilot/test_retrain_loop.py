@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -299,9 +301,147 @@ def test_equities_walk_forward_emits_dsr_inputs(
 
     metrics = _run_equities_walk_forward(str(model_dir), 252)
     assert metrics["n_observations"] == 9.0
+    # HELD at 1 (panel, PR #1635): the DSR branch is deliberately advisory until
+    # n_observations is informative or sr_zero gains its dispersion term. The PBO
+    # fail-closed gate still bites, so this is not the pre-PR advisory-by-accident.
     assert metrics["n_trials"] == 1.0
-    assert metrics["sharpe"] == 1.3
+    # The Sharpe reaching the gate is PER-REBALANCE-PERIOD, matching
+    # n_observations' units; the backtester's ANNUALIZED number is preserved
+    # separately for the operator. See the units test below.
+    assert metrics["sharpe"] == pytest.approx(1.3 / math.sqrt(365.25 / 63))
+    assert metrics["sharpe_annualized"] == 1.3
     assert metrics["pbo"] == 0.31
+
+
+def _fake_equities_backtester(monkeypatch: pytest.MonkeyPatch, sharpe_ratio: float, n_periods: int):
+    """Patch EquityBacktester with a stub returning a fixed annualized Sharpe."""
+
+    class _FakeResult:
+        pass
+
+    result = _FakeResult()
+    result.sharpe_ratio = sharpe_ratio
+    result.hit_rate = 0.58
+    result.information_ratio = 0.9
+    result.annualized_return = 0.12
+    result.annualized_vol = 0.1
+    result.max_drawdown = 0.08
+    result.excess_return = 0.05
+    result.tracking_error = 0.04
+    result.n_periods = n_periods
+
+    class _FakeBacktester:
+        def __init__(self, *a, **k) -> None:  # noqa: ANN002, ANN003
+            pass
+
+        def run(self, *, start: str, end: str):  # noqa: ARG002, ANN201
+            return result
+
+    import sibyl.domains.equities.backtest as bt_mod
+
+    monkeypatch.setattr(bt_mod, "EquityBacktester", _FakeBacktester)
+
+
+def test_equities_dsr_sharpe_and_n_observations_share_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bailey-LdP's DSR needs the Sharpe and the observation count in the SAME
+    per-observation units. ``EquityBacktester._compute_metrics`` returns an
+    ANNUALIZED Sharpe (excess annual return / annual vol, with
+    ``periods_per_year = 365.25 / rebalance_frequency_days``) while
+    ``n_observations`` counts REBALANCE PERIODS — a ~2.4x inflation at the
+    quarterly (63d) cadence the autopilot runs. Round-trip the exact inverse.
+    """
+    model_dir = tmp_path / "equities_v9"
+    model_dir.mkdir()
+
+    # A per-period Sharpe of exactly 1.0, annualized by the backtester's own
+    # convention, must come back out of the emitter as exactly 1.0.
+    periods_per_year = 365.25 / 63  # BacktestConfig(rebalance_frequency_days=63)
+    per_period = 1.0
+    _fake_equities_backtester(
+        monkeypatch, sharpe_ratio=per_period * math.sqrt(periods_per_year), n_periods=4
+    )
+
+    metrics = _run_equities_walk_forward(str(model_dir), 252)
+    assert metrics["sharpe"] == pytest.approx(per_period)
+    # And the annualized figure is not lost — it stays for the operator.
+    assert metrics["sharpe_annualized"] == pytest.approx(per_period * math.sqrt(periods_per_year))
+    assert metrics["sharpe_annualization_factor"] == pytest.approx(math.sqrt(periods_per_year))
+    # n_observations is in the same (per-rebalance-period) units as the Sharpe.
+    assert metrics["n_observations"] == 4.0
+
+
+def test_equities_dsr_sharpe_deflation_is_not_rubber_stamped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Net effect of the units fix, measured through the real gate.
+
+    A 1.3 ANNUALIZED Sharpe over 4 quarterly rebalances used to be certified
+    (DSR 0.951 pre-2026-08-01 with n_trials=1; 0.607 with the n_trials=2 floor
+    alone). In honest per-period units it is 0.54, and the DSR collapses below
+    the 0.5 threshold — the two corrections push in OPPOSITE directions and the
+    units one dominates.
+    """
+    from sibyl.autopilot.overfitting_gate import check_overfitting
+
+    model_dir = tmp_path / "equities_v9b"
+    model_dir.mkdir()
+    _fake_equities_backtester(monkeypatch, sharpe_ratio=1.3, n_periods=4)
+
+    metrics = _run_equities_walk_forward(str(model_dir), 252)
+    # The leniency was an ANNUALIZED Sharpe paired with a per-period n.
+    # Assert the correction at the METRIC level: the DSR branch itself is
+    # deliberately advisory at n_trials=1, so a verdict assertion would test
+    # the held policy rather than the arithmetic fix.
+    ann = metrics["sharpe_annualized"]
+    factor = metrics["sharpe_annualization_factor"]
+    assert factor > 1.0, "quarterly rebalance must annualize by >1"
+    assert metrics["sharpe"] == pytest.approx(ann / factor), (
+        "sharpe fed to the DSR must be PER-PERIOD, matching n_observations"
+    )
+    assert metrics["sharpe"] < ann, "per-period Sharpe must be the smaller one"
+
+    # And prove the correction WOULD bite once the policy is armed: the same
+    # metrics at n_trials=2 reject, where the annualized value passed.
+    armed = check_overfitting(cand_metrics=dict(metrics, n_trials=2.0), require_dsr_inputs=True)
+    assert armed.dsr is not None
+    assert armed.dsr < 0.5, f"annualized-Sharpe leniency survives (DSR={armed.dsr})"
+    # Pin the arithmetic so a future change to either half is visible in the diff.
+    # 0.1876 is the measured value with BOTH corrections in force (per-period
+    # Sharpe + n_trials=2); the held policy is what keeps it out of the live gate.
+    assert armed.dsr == pytest.approx(0.1876, abs=1e-3)
+
+
+def test_equities_dsr_names_measurement_starvation_out_loud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """At the autopilot's own defaults n_observations is ~4 (252d window / 63d
+    rebalance). No deflation can certify skill from 4 returns, so the REJECT an
+    operator sees is about the SAMPLE, not selection bias. The run must say so
+    rather than letting the gate's "selection bias" wording stand alone.
+    """
+    model_dir = tmp_path / "equities_starved"
+    model_dir.mkdir()
+    _fake_equities_backtester(monkeypatch, sharpe_ratio=1.3, n_periods=4)
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.autopilot.retrain_loop"):
+        _run_equities_walk_forward(str(model_dir), 252)
+    assert "MEASUREMENT-STARVED" in caplog.text
+    assert "n_observations=4" in caplog.text
+
+
+def test_equities_dsr_starvation_warning_is_silent_when_observations_suffice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The tripwire must not cry wolf — a well-observed backtest logs nothing."""
+    model_dir = tmp_path / "equities_observed"
+    model_dir.mkdir()
+    _fake_equities_backtester(monkeypatch, sharpe_ratio=1.3, n_periods=40)
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.autopilot.retrain_loop"):
+        _run_equities_walk_forward(str(model_dir), 2520)
+    assert "MEASUREMENT-STARVED" not in caplog.text
 
 
 def test_run_once_equities_fails_closed_without_dsr_inputs(
@@ -355,10 +495,22 @@ def test_run_once_equities_promotes_with_valid_dsr_inputs(
         tmp_registry.register(_entry("equities_v8", "equities", 8, tmp_path / "equities_v8"))
         return _make_completed(returncode=0, stdout="equities_v8 trained")
 
+    # A promotable equities candidate must now carry the trainer's PASSING PBO
+    # verdict (models the artifact `sibyl train equities --pbo` produces).
     bt_vals = iter(
         [
-            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 252, "n_trials": 1},
-            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60, "n_observations": 252, "n_trials": 1},
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 252, "n_trials": 2},
+            {
+                "ic": 0.12,
+                "sharpe": 1.30,
+                "hit_rate": 0.60,
+                "n_observations": 252,
+                "n_trials": 2,
+                "pbo": 0.2,
+                "pbo_n_splits": 15,
+                "pbo_gate_passed": True,
+                "pbo_gate_reason": "PBO 0.200 < 0.50 over 15 folds.",
+            },
         ]
     )
 
@@ -1477,10 +1629,22 @@ def test_run_once_equities_pre_registers_trial_on_shadow_promotion(
         tmp_registry.register(_entry("equities_v8", "equities", 8, tmp_path / "equities_v8"))
         return _make_completed(returncode=0, stdout="equities_v8 trained")
 
+    # A promotable equities candidate must now carry the trainer's PASSING PBO
+    # verdict (models the artifact `sibyl train equities --pbo` produces).
     bt_vals = iter(
         [
-            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 252, "n_trials": 1},
-            {"ic": 0.12, "sharpe": 1.10, "hit_rate": 0.60, "n_observations": 252, "n_trials": 1},
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55, "n_observations": 252, "n_trials": 2},
+            {
+                "ic": 0.12,
+                "sharpe": 1.30,
+                "hit_rate": 0.60,
+                "n_observations": 252,
+                "n_trials": 2,
+                "pbo": 0.2,
+                "pbo_n_splits": 15,
+                "pbo_gate_passed": True,
+                "pbo_gate_reason": "PBO 0.200 < 0.50 over 15 folds.",
+            },
         ]
     )
     db = _CaptureDb()
@@ -2424,3 +2588,317 @@ def test_select_newest_candidate_excludes_paper_active(tmp_registry, tmp_path):
     picked = _select_newest_candidate("crypto", tmp_registry)
     assert picked is not None
     assert picked.model_id == "crypto_exp"  # paper_active excluded despite being newer
+
+
+# ---------------------------------------------------------------------------
+# Promotion-gate blocker: arm the equities PBO gate + give the trainer-side
+# ``pbo_gate_passed`` verdict a consumer (2026-08-01).
+# ---------------------------------------------------------------------------
+
+
+def _fake_equity_backtester(monkeypatch: pytest.MonkeyPatch, *, n_periods: int = 9) -> None:
+    """Patch ``EquityBacktester`` so ``_run_equities_walk_forward`` runs offline."""
+
+    class _FakeResult:
+        sharpe_ratio = 1.3
+        hit_rate = 0.58
+        information_ratio = 0.9
+        annualized_return = 0.12
+        annualized_vol = 0.1
+        max_drawdown = 0.08
+        excess_return = 0.05
+        tracking_error = 0.04
+
+    _FakeResult.n_periods = n_periods  # type: ignore[attr-defined]
+
+    class _FakeBacktester:
+        def __init__(self, *a, **k) -> None:  # noqa: ANN002, ANN003
+            pass
+
+        def run(self, *, start: str, end: str) -> _FakeResult:  # noqa: ARG002
+            return _FakeResult()
+
+    import sibyl.domains.equities.backtest as bt_mod
+
+    monkeypatch.setattr(bt_mod, "EquityBacktester", _FakeBacktester)
+
+
+def _write_equities_metadata(model_dir: Path, metrics: dict) -> None:
+    """Write the artifact shape the equities trainer ACTUALLY produces.
+
+    ``EquitiesModelTrainer._save_artifacts`` writes ``metadata.json`` with the
+    metrics NESTED under ``["metrics"]`` — it never writes ``metrics.json``
+    (that is the crypto trainer's shape).
+    """
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "metadata.json").write_text(json.dumps({"domain": "equities", "metrics": metrics}))
+
+
+def test_equities_n_trials_is_held_at_one_pending_informative_observations() -> None:
+    """The DSR branch is DELIBERATELY advisory for equities (panel, PR #1635).
+
+    ``check_overfitting`` only hard-gates PBO at ``n_trials > 1``, so raising this
+    floor arms the DSR. It is held at 1 because the units fix (per-period Sharpe
+    against per-period n) and this tightening are different KINDS of change:
+    the first corrects a wrong NUMBER, the second tightens a POLICY. Together
+    they take the repo's fixture Sharpe of 1.3 annualized from DSR 0.9513 to
+    0.1876 — freezing equities auto-promotion — and at n_observations ~ 4 nothing
+    could distinguish "correctly rejected" from "rejected because starved".
+
+    This is NOT a regression to the old advisory-by-accident state: the PBO
+    fail-closed gate still bites, so insufficient evidence continues to block.
+    Raise above 1 once n_observations >= 20, or once `deflated_sharpe_ratio`
+    gains the cross-trial dispersion term.
+    """
+    from sibyl.autopilot.retrain_loop import _EQUITIES_DSR_N_TRIALS
+
+    assert _EQUITIES_DSR_N_TRIALS == 1
+
+
+def test_the_pbo_gate_still_bites_even_with_the_dsr_advisory() -> None:
+    """The safety this change must NOT give back.
+
+    Holding n_trials at 1 makes the DSR advisory, but a vacuous PBO — null, or
+    resting on too few scorable folds — must still block. If this fails, the
+    hold has silently restored the pre-PR state.
+    """
+    from sibyl.autopilot.overfitting_gate import PBO_VERDICT_KEY, pbo_verdict_reason
+
+    # A FAILED trainer verdict blocks regardless of `require`.
+    assert pbo_verdict_reason({PBO_VERDICT_KEY: False}) is not None
+    # An ABSENT verdict blocks when required — the fail-closed case that catches
+    # the artifacts already on disk carrying a vacuous PBO.
+    assert pbo_verdict_reason({}, require=True) is not None
+    # An uninterpretable verdict is not treated as a pass.
+    assert pbo_verdict_reason({PBO_VERDICT_KEY: "maybe"}) is not None
+    # A genuine PASS still promotes — the over-correction guard.
+    assert pbo_verdict_reason({PBO_VERDICT_KEY: True}) is None
+
+
+def test_equities_walk_forward_reads_the_trainer_verdict_from_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The equities artifact is ``metadata.json`` (metrics nested), not ``metrics.json``.
+
+    Reading only ``metrics.json`` meant the trainer's real CPCV ``pbo``, its
+    ``pbo_n_splits`` witness AND its ``pbo_gate_passed`` verdict never reached
+    the gate for a single equities candidate.
+    """
+    _fake_equity_backtester(monkeypatch)
+    model_dir = tmp_path / "equities_v8"
+    _write_equities_metadata(
+        model_dir,
+        {
+            "rank_ic": 0.14,
+            "pbo": 0.31,
+            "pbo_n_splits": 15,
+            "pbo_gate_passed": True,
+            "pbo_gate_reason": "PBO 0.310 < 0.50 over 15 folds.",
+        },
+    )
+
+    metrics = _run_equities_walk_forward(str(model_dir), 252)
+
+    assert metrics["pbo"] == 0.31
+    assert metrics["pbo_n_splits"] == 15
+    assert metrics["pbo_gate_passed"] is True
+    assert "0.310" in str(metrics["pbo_gate_reason"])
+
+
+def test_equities_walk_forward_threads_a_null_pbo_and_failed_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CPCV run that scored no folds writes ``pbo: null`` + a FAILED verdict.
+
+    Float coercion used to DROP both (``float(None)`` raises; the reason is a
+    string), erasing every trace of the unmeasurable run.
+    """
+    _fake_equity_backtester(monkeypatch)
+    model_dir = tmp_path / "equities_v9"
+    _write_equities_metadata(
+        model_dir,
+        {
+            "pbo": None,
+            "pbo_n_splits": 0,
+            "pbo_gate_passed": False,
+            "pbo_gate_reason": "PBO GATE FAILED (no evidence): CPCV scored 0 fold(s)",
+        },
+    )
+
+    metrics = _run_equities_walk_forward(str(model_dir), 252)
+
+    assert "pbo" in metrics and metrics["pbo"] is None
+    assert metrics["pbo_gate_passed"] is False
+    assert "no evidence" in str(metrics["pbo_gate_reason"])
+
+
+def test_equities_train_command_requests_pbo() -> None:
+    """The autopilot must ASK for the statistic it then fail-closes on.
+
+    ``sibyl train equities`` computes no PBO by default
+    (``EquitiesTrainerConfig.compute_pbo = False``), so without ``--pbo`` the
+    verdict the gate requires could never exist.
+    """
+    from sibyl.autopilot.retrain_loop import _resolve_train_command
+
+    cmd = _resolve_train_command("equities", Path("/tmp/out"))
+    assert "--pbo" in cmd
+    # Not imposed on domains whose trainers write no verdict.
+    assert "--pbo" not in _resolve_train_command("nfl", Path("/tmp/out"))
+
+
+def _equities_bt_pair(cand_extra: dict) -> object:
+    """prod/cand metric pair where the candidate cleanly wins the canary gate."""
+    return iter(
+        [
+            {
+                "ic": 0.10,
+                "sharpe": 2.0,
+                "hit_rate": 0.55,
+                "n_observations": 252,
+                "n_trials": 2,
+            },
+            {
+                "ic": 0.12,
+                "sharpe": 2.4,
+                "hit_rate": 0.60,
+                "n_observations": 252,
+                "n_trials": 2,
+                **cand_extra,
+            },
+        ]
+    )
+
+
+def _run_equities_once(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path, cand_extra: dict
+):
+    tmp_registry.register(
+        _entry("equities_v7", "equities", 7, tmp_path / "equities_v7", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("equities_v8", "equities", 8, tmp_path / "equities_v8"))
+        return _make_completed(returncode=0, stdout="equities_v8 trained")
+
+    bt_vals = _equities_bt_pair(cand_extra)
+    return run_once(
+        "equities",
+        AutopilotConfig(audit_path=str(audit_path)),
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+
+
+def test_run_once_equities_blocked_by_failed_trainer_pbo_gate(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """A trainer-side PBO FAIL must block promotion — the verdict needs a consumer.
+
+    The raw ``pbo``/``pbo_n_splits`` here sail through every PRE-EXISTING check
+    (0.2 < 0.5 over 15 real folds), so the trainer verdict is the only thing
+    that can reject this candidate.
+    """
+    outcome = _run_equities_once(
+        tmp_registry,
+        audit_path,
+        tmp_path,
+        {
+            "pbo": 0.2,
+            "pbo_n_splits": 15,
+            "pbo_gate_passed": False,
+            "pbo_gate_reason": "PBO GATE FAILED: trainer-side threshold breach",
+        },
+    )
+    assert outcome.decision == "rejected"
+    assert "pbo_gate_passed" in outcome.reason
+    assert tmp_registry.get_shadow_production("equities") is None
+
+
+def test_run_once_equities_blocked_when_trainer_verdict_missing(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Fail-closed: a MISSING ``pbo_gate_passed`` must not read as a pass."""
+    outcome = _run_equities_once(
+        tmp_registry, audit_path, tmp_path, {"pbo": 0.2, "pbo_n_splits": 15}
+    )
+    assert outcome.decision == "rejected"
+    assert "pbo_gate_passed" in outcome.reason
+    assert tmp_registry.get_shadow_production("equities") is None
+
+
+def test_run_once_equities_promotes_with_passing_trainer_pbo_gate(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Over-correction guard: a clean, MEASURED, passing candidate still promotes."""
+    outcome = _run_equities_once(
+        tmp_registry,
+        audit_path,
+        tmp_path,
+        {
+            "pbo": 0.2,
+            "pbo_n_splits": 15,
+            "pbo_gate_passed": True,
+            "pbo_gate_reason": "PBO 0.200 < 0.50 over 15 folds.",
+        },
+    )
+    assert outcome.decision == "promoted_to_shadow"
+    shadow = tmp_registry.get_shadow_production("equities")
+    assert shadow is not None and shadow.model_id == "equities_v8"
+
+
+def test_run_once_crypto_unaffected_by_the_equities_verdict_requirement(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """The crypto trainer writes no ``pbo_gate_passed`` — requiring one there
+    would block every crypto candidate. The requirement is equities-scoped."""
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 ok")
+
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 2.0, "hit_rate": 0.55, "n_observations": 180, "n_trials": 1},
+            {"ic": 0.12, "sharpe": 2.4, "hit_rate": 0.60, "n_observations": 180, "n_trials": 1},
+        ]
+    )
+    outcome = run_once(
+        "crypto",
+        AutopilotConfig(audit_path=str(audit_path)),
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert outcome.decision == "promoted_to_shadow"
+
+
+def test_read_trainer_metrics_preserves_non_numeric_values(tmp_path: Path) -> None:
+    """The reader the PBO verdict travels through must not float-coerce.
+
+    ``_read_metrics_json`` maps every value through ``float()`` and silently
+    DROPS what fails — a null ``pbo`` and the ``pbo_gate_reason`` string both
+    vanish, which is exactly how a failed run reached the gate looking clean.
+    """
+    from sibyl.autopilot.retrain_loop import _read_metrics_json, _read_trainer_metrics
+
+    model_dir = tmp_path / "equities_vX"
+    _write_equities_metadata(
+        model_dir,
+        {"pbo": None, "pbo_gate_passed": False, "pbo_gate_reason": "no evidence", "ic": 0.1},
+    )
+
+    lossless = _read_trainer_metrics(model_dir)
+    assert lossless["pbo"] is None
+    assert lossless["pbo_gate_passed"] is False
+    assert lossless["pbo_gate_reason"] == "no evidence"
+    assert lossless["ic"] == 0.1
+
+    # The legacy float-only reader is unchanged for its numeric callers.
+    (model_dir / "metrics.json").write_text(json.dumps({"ic": 0.1, "note": "hi"}))
+    numeric = _read_metrics_json(model_dir / "metrics.json")
+    assert numeric == {"ic": 0.1}

@@ -14,14 +14,17 @@ test exercises real PG.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from sibyl.learning.alpha_event_ledger import (
+    MARKET_PRICE_UNKNOWN_KEY,
     AlphaEventLedger,
     feature_set_id,
+    kalshi_fee_cents,
     mint_signal_provenance,
 )
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
@@ -118,6 +121,14 @@ class FakeDb:
         forecast sweep settled (settle_reason='forecast') matches ONLY when the query
         carries the upgrade variant (non-forecast settles upgrade, forecast never
         overwrites — the panel's cross-book-race landmine, re-key 2026-07-01)."""
+        if "settled_at IS NULL" not in q:
+            # The ledger dropped its open-row gate altogether. PG would then
+            # rewrite ALREADY-SETTLED rows — retro-costing settled history, the
+            # exact fabrication the cost producer must never perform. Model that
+            # faithfully (match everything) so removing the gate is CAUGHT here;
+            # a fake that got stricter when the SQL got looser would stand in for
+            # the missing guard and let the regression through.
+            return True
         if row.get("settled_at") is None:
             return True
         return "OR settle_reason = 'forecast'" in q and row.get("settle_reason") == "forecast"
@@ -499,6 +510,225 @@ def test_mark_settled_explicit_cost_overrides_event():
     ev = _settlement_for(sig, pnl=400, cost=10)
     assert ledger.mark_settled(ev, cost_cents=50) is True
     assert db.rows[pid]["realized_pnl_cents"] == 350  # 400 - 50 (explicit wins)
+
+
+# ── Kalshi fee rule + the cost_cents producer ───────────────────────────────
+#
+# Audit 2026-08-01: ``cost_cents`` had NO producer anywhere, so every settled row
+# carried NULL, ``realized_pnl_cents == gross_pnl_cents`` on ~1.1M rows, and the
+# derived "realized = gross - cost" invariant was a tautology (its precondition
+# never held). These pin the venue's ACTUAL fee rule — ``0.07·P·(1−P)`` rounded
+# UP, once per order aggregate — and the fail-closed conditions under which the
+# ledger will and will not derive a cost.
+
+
+class TestKalshiFeeRule:
+    """``kalshi_fee_cents`` — ceil, not round, and ceil ONCE on the aggregate.
+
+    Source of the rule: ``docs/adr/027-satellite-mandate-alpha-over-preservation.md``
+    ("Kalshi's fee is approximately ``0.07 × P × (1−P)``, **rounded up**", and again
+    in the D1 experiment spec: "with Kalshi's ``0.07·P·(1−P)`` rounded up").
+    ``KalshiCostModel.fee_cents`` uses ``round()`` per contract, which models a fee
+    of EXACTLY ZERO at ≤7¢ and ≥93¢ — precisely the cheap-tail band ADR-027 says
+    the schedule taxes hardest (10–20% of premium).
+    """
+
+    def test_cheap_tail_fee_is_one_cent_not_zero(self):
+        # round(0.07 × 0.07 × 0.93 × 100) = round(0.4557) = 0 ← the defect.
+        # ceil(0.4557) = 1 ← the venue.
+        assert kalshi_fee_cents(7, 1) == 1
+        assert kalshi_fee_cents(5, 1) == 1
+        assert kalshi_fee_cents(1, 1) == 1
+
+    def test_expensive_tail_is_symmetric(self):
+        # P·(1−P) is symmetric about 50¢, so 93¢ costs the same as 7¢.
+        assert kalshi_fee_cents(93, 1) == kalshi_fee_cents(7, 1) == 1
+        assert kalshi_fee_cents(99, 1) == kalshi_fee_cents(1, 1) == 1
+
+    def test_at_the_money_fee(self):
+        # 0.07 × 0.5 × 0.5 × 100 = 1.75¢ → 2¢ (the maximum per contract).
+        assert kalshi_fee_cents(50, 1) == 2
+
+    def test_ceil_is_applied_once_on_the_order_aggregate(self):
+        # 100 contracts at 7¢: the aggregate raw fee is 45.57¢ → 46¢.
+        # Ceiling PER CONTRACT would charge 100¢ — a 2.2x over-charge.
+        assert kalshi_fee_cents(7, 100) == 46
+        # …and 10 at 50¢ is 17.5¢ → 18¢, not 10 × 2 = 20¢.
+        assert kalshi_fee_cents(50, 10) == 18
+
+    def test_no_fee_at_the_degenerate_boundaries(self):
+        # A 0¢/100¢ contract has a zero variance term; a non-positive quantity is
+        # not an order. Fail-closed to 0 rather than a negative or a raise.
+        assert kalshi_fee_cents(0, 10) == 0
+        assert kalshi_fee_cents(100, 10) == 0
+        assert kalshi_fee_cents(50, 0) == 0
+        assert kalshi_fee_cents(50, -3) == 0
+
+    def test_exact_integer_arithmetic_never_over_ceils(self):
+        # Computed as ceil(7·n·P·(100−P) / 10_000) in INTEGER arithmetic, so a
+        # float artifact (2.0000000000000004 → 3) can never inflate a fee by a
+        # cent. Both cases below divide EXACTLY, so a correct ceil adds nothing.
+        assert kalshi_fee_cents(50, 2000) == 3500  # 7·2000·50·50 = 35_000_000
+        assert kalshi_fee_cents(7, 10_000) == 4557  # 7·10_000·7·93 = 45_570_000
+
+    def test_monotone_in_quantity(self):
+        fees = [kalshi_fee_cents(37, n) for n in range(1, 40)]
+        assert fees == sorted(fees)
+
+
+class TestCostProducer:
+    """``mark_settled`` derives ``cost_cents`` ONLY from measured inputs.
+
+    Fail-closed by construction: without a quantity, a Kalshi-routed domain and a
+    real 1–99¢ entry price there is no honest fee to compute, so the column stays
+    NULL — the explicit "un-costed / gross" flag — rather than being filled with
+    a guess.
+    """
+
+    def test_derives_entry_taker_fee_when_quantity_is_supplied(self):
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        ev = _settlement_for(sig, pnl=400)
+        assert ledger.mark_settled(ev, quantity=10) is True
+        row = db.rows[pid]
+        assert row["cost_cents"] == 18  # ceil(0.07 × 10 × 0.5 × 0.5 × 100)
+        assert row["gross_pnl_cents"] == 400
+        assert row["realized_pnl_cents"] == 382  # net = gross - cost
+
+    def test_cheap_tail_settle_is_charged_a_real_fee(self):
+        # The ADR-027 case: a cheap-tail fill must not settle fee-free.
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=5)
+        pid = ledger.record_prediction(sig)
+        ev = _settlement_for(sig, pnl=95)
+        assert ledger.mark_settled(ev, quantity=1) is True
+        assert db.rows[pid]["cost_cents"] == 1
+        assert db.rows[pid]["realized_pnl_cents"] == 94
+
+    def test_no_quantity_leaves_cost_null(self):
+        # Today's SettlementEvent carries no quantity, so this is the LIVE path:
+        # NULL, never a fabricated cost. Behaviour unchanged until the hook lands.
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        assert ledger.mark_settled(_settlement_for(sig, pnl=400)) is True
+        assert db.rows[pid]["cost_cents"] is None
+        assert db.rows[pid]["realized_pnl_cents"] == 400  # gross carried
+
+    def test_non_kalshi_domain_leaves_cost_null(self):
+        # Kalshi's schedule is not a general cost model — an equities/futures
+        # settle must not be charged a prediction-market fee.
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(domain="equities", price_cents=50)
+        pid = ledger.record_prediction(sig)
+        assert ledger.mark_settled(_settlement_for(sig, pnl=400), quantity=10) is True
+        assert db.rows[pid]["cost_cents"] is None
+
+    def test_missing_or_degenerate_entry_price_leaves_cost_null(self):
+        for bad_price in (None, 0, 100):
+            db = FakeDb()
+            ledger = AlphaEventLedger(db=db)
+            sig = _stamped_signal(price_cents=50)
+            pid = ledger.record_prediction(sig)
+            ev = replace(_settlement_for(sig, pnl=400), entry_price_cents=bad_price)
+            assert ledger.mark_settled(ev, quantity=10) is True
+            assert db.rows[pid]["cost_cents"] is None, bad_price
+
+    def test_forecast_settle_never_derives_a_cost(self):
+        # A forecast/reconciler settle had no position, so no fee was charged.
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        ev = _settlement_for(sig, pnl=0)
+        assert ledger.mark_settled(ev, quantity=10, settle_reason="forecast") is True
+        assert db.rows[pid]["cost_cents"] is None
+
+    def test_explicit_cost_wins_over_the_derivation(self):
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        ev = _settlement_for(sig, pnl=400)
+        assert ledger.mark_settled(ev, cost_cents=99, quantity=10) is True
+        assert db.rows[pid]["cost_cents"] == 99  # a measured TCA cost beats the model
+
+    def test_event_carried_cost_wins_over_the_derivation(self):
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        ev = _settlement_for(sig, pnl=400, cost=7)
+        assert ledger.mark_settled(ev, quantity=10) is True
+        assert db.rows[pid]["cost_cents"] == 7
+
+    def test_event_quantity_attribute_is_honoured_when_it_lands(self):
+        """The remaining hook: a ``quantity`` on ``SettlementEvent``.
+
+        ``SettlementEvent`` has no such field today (``settlement_bus.py`` is a
+        frozen dataclass outside this module), so the derivation is inert on the
+        live path. This pins that adding the field — plus one ``quantity=`` at the
+        publish site — is all that is needed, with no further change here.
+        """
+
+        class _EventWithQuantity:
+            def __init__(self, ev: SettlementEvent, quantity: int) -> None:
+                self._ev = ev
+                self.quantity = quantity
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._ev, name)
+
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        ev = _EventWithQuantity(_settlement_for(sig, pnl=400), 10)
+        assert ledger.mark_settled(ev) is True  # type: ignore[arg-type]
+        assert db.rows[pid]["cost_cents"] == 18
+
+    def test_historical_rows_are_never_back_filled(self):
+        """Disclosure lock: a settled row is NEVER re-costed after the fact.
+
+        Charging a computed fee onto a row that settled before a producer existed
+        would fabricate a charge the venue never made. ``mark_settled``'s UPDATE is
+        gated on ``settled_at IS NULL``, so a later replay carrying a quantity
+        cannot retro-cost an already-settled, already-un-costed row.
+        """
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        # Settle it the way production does today: no quantity → NULL cost.
+        assert ledger.mark_settled(_settlement_for(sig, pnl=400)) is True
+        assert db.rows[pid]["cost_cents"] is None
+        # A later replay that DOES carry a quantity must not rewrite the row.
+        ledger2 = AlphaEventLedger(db=db)  # fresh seen-set (post-restart)
+        later = replace(_settlement_for(sig, pnl=400), settled_at=datetime.now(UTC))
+        assert ledger2.mark_settled(later, quantity=10) is False
+        assert db.rows[pid]["cost_cents"] is None
+        assert db.rows[pid]["realized_pnl_cents"] == 400
+
+    def test_forecast_settled_row_upgraded_by_a_real_settle_gets_costed(self):
+        # The documented forecast→executed upgrade path: the sweep zeroes the row
+        # first, then a genuine position settle lands. That IS a real trade, so it
+        # carries a real fee.
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        assert ledger.mark_settled(_settlement_for(sig, pnl=0), settle_reason="forecast")
+        assert db.rows[pid]["cost_cents"] is None
+        ledger2 = AlphaEventLedger(db=db)
+        real = replace(_settlement_for(sig, pnl=400), settled_at=datetime.now(UTC))
+        assert ledger2.mark_settled(real, quantity=10) is True
+        assert db.rows[pid]["cost_cents"] == 18
+        assert db.rows[pid]["realized_pnl_cents"] == 382
 
 
 def test_mark_settled_unmatched_settlement_is_counted_not_inserted():
@@ -1512,3 +1742,140 @@ def test_yes_side_fallback_does_not_trip(caplog, _reset_tripwire):
     assert db.rows[pid]["predicted_prob"] == pytest.approx(0.62)
     assert ael.SIDE_RELATIVE_NO_FALLBACKS == 0
     assert not [r for r in caplog.records if "P(bet side), NOT P(YES)" in r.getMessage()]
+
+
+# ── the raw two-sided touch must reach its OWN columns (migration 061) ────────
+#
+# `market_price_cents` is the TRADED-SIDE price, so `canonical_market_p_yes_cents`
+# recovers the ask from a YES row and the bid from a NO row — and the side is chosen
+# by `model >= mid`. The canonical "market ladder" is therefore ask on the brackets
+# the model likes and bid on the ones it doesn't: a benchmark that is a FUNCTION OF
+# THE MODEL being benchmarked. Two identities of a paired comparison then get two
+# different baselines, exactly where they disagree. These columns store the raw touch
+# so a side-independent baseline is reconstructable.
+#
+# A mutation nulling the stored bid survived the caller-side tests: they proved the
+# ladder PASSES the value, not that the ledger STORES it.
+
+
+def test_record_prediction_stores_the_raw_two_sided_touch():
+    from datetime import UTC, datetime
+
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    seen = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
+    pid = ledger.record_prediction(
+        _stamped_signal(),
+        market_price_cents=56,  # traded side (a NO entry: 100 - bid)
+        quote_bid_cents=44,
+        quote_ask_cents=48,
+        quote_observed_at=seen,
+    )
+    row = db.rows[pid]
+    assert row["quote_bid_cents"] == 44
+    assert row["quote_ask_cents"] == 48
+    assert row["quote_observed_at"] == seen
+    # The traded-side column keeps its own meaning — it is the fill cost basis.
+    assert row["market_price_cents"] == 56
+
+
+def test_record_prediction_defaults_the_touch_columns_to_null():
+    """Omitted = not observed. No derivation from market_price_cents: half a quote
+    inferred from the other half is a fabrication with a plausible face."""
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    pid = ledger.record_prediction(_stamped_signal(), market_price_cents=46)
+    row = db.rows[pid]
+    assert row["quote_bid_cents"] is None
+    assert row["quote_ask_cents"] is None
+    assert row["quote_observed_at"] is None
+
+
+def test_the_touch_columns_are_not_side_relative():
+    """A YES row and a NO row over the SAME book store the SAME bid/ask.
+
+    This is the property that makes the columns useful: `market_price_cents`
+    differs between the two (it is the cost of the side taken), the raw touch
+    does not.
+    """
+    from datetime import UTC, datetime
+
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    seen = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
+    bid, ask = 44, 48
+
+    yes = ledger.record_prediction(
+        _stamped_signal(contract_id="KXBTC-YES"),
+        market_price_cents=ask,
+        quote_bid_cents=bid,
+        quote_ask_cents=ask,
+        quote_observed_at=seen,
+    )
+    no = ledger.record_prediction(
+        _stamped_signal(contract_id="KXBTC-NO"),
+        market_price_cents=100 - bid,
+        quote_bid_cents=bid,
+        quote_ask_cents=ask,
+        quote_observed_at=seen,
+    )
+    a, b = db.rows[yes], db.rows[no]
+    assert a["market_price_cents"] != b["market_price_cents"]
+    assert (a["quote_bid_cents"], a["quote_ask_cents"]) == (
+        b["quote_bid_cents"],
+        b["quote_ask_cents"],
+    )
+
+
+def test_an_unknown_flagged_row_surfaces_null_in_every_price_like_column():
+    """The 50c sentinel on `Signal.price_cents` must not reach ANY price column.
+
+    `Signal.price_cents` is a non-optional int, so a synthesized record-only row
+    with no quote has to put SOMETHING there, and that something is
+    `_UNKNOWN_PRICE_CENTS` (50). The split is coherent only while the ledger never
+    falls back from `signal.price_cents` for a row that has DECLARED its quote
+    unknown — and 50 is the maximally invisible fabrication to get wrong: it is
+    self-complementary under `canonical_market_p_yes_cents` (100-50 == 50), sits
+    dead-centre of the plausible range, and is literally the value 1.03M rows were
+    quarantined for. If a path ever materializes it, it will not be visible by
+    inspection. So pin it rather than reason about it.
+    """
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal(price_cents=50, metadata={"forecast_prob": 0.62})
+    sig.metadata[MARKET_PRICE_UNKNOWN_KEY] = True
+
+    pid = ledger.record_prediction(sig, market_price_cents=None, record_only=True)
+    row = db.rows[pid]
+
+    price_like = [c for c in row if "price" in c or "quote" in c]
+    assert price_like, "guard against this test silently checking nothing"
+    for col in price_like:
+        assert row[col] is None, f"{col} materialized the sentinel: {row[col]!r}"
+
+    # edge_cents is the column the first pass MISSED. With no quote the ladder
+    # computes `model_prob_cents - 50`, an edge against a fabricated market — a
+    # plausible integer, in range, sitting one column over from the NULL everyone
+    # was watching. "No edge computable" is the true statement here.
+    assert row["edge_cents"] is None, (
+        f"edge_cents carried an edge against the 50c sentinel: {row['edge_cents']!r}"
+    )
+
+
+def test_without_the_unknown_flag_the_ledger_still_falls_back_to_the_signal():
+    """The complement, so the test above cannot pass by the fallback being dead.
+
+    A caller that simply OMITS the quote (rather than declaring it unknown) keeps
+    the historical convenience fallback — that behaviour is what the flag exists to
+    suppress, and a test that only checks the suppressed case would stay green if
+    the fallback were removed entirely.
+    """
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal(price_cents=47, metadata={"forecast_prob": 0.62})
+
+    pid = ledger.record_prediction(sig, market_price_cents=None)
+    assert db.rows[pid]["market_price_cents"] == 47
+    # ... and a genuine edge is still recorded, so the NULL above is the FLAG's
+    # doing rather than edge_cents having been broken outright.
+    assert db.rows[pid]["edge_cents"] == sig.edge_cents

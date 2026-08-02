@@ -28,6 +28,10 @@ from sibyl.monitoring.measurement_health import (
 
 _NOW = datetime.now(UTC)
 
+#: Sentinel distinguishing "caller omitted the money column" (use the fixture
+#: default) from an explicit ``None`` (model the un-costed production state).
+_UNSET: Any = object()
+
 
 # ── In-memory fake DB modelling the ledger + series + the three reads ────────
 
@@ -125,6 +129,42 @@ class FakeDb:
                     }
                 )
             return stale_out
+        if "n_costed" in query:  # per-(model,version,domain) cost-accounting coverage
+            from sibyl.monitoring.measurement_health import FORECAST_SETTLE_REASONS
+
+            cost_by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
+            for r in self._ledger:
+                if r.get("is_backtest") or r.get("quarantined"):
+                    continue
+                if r.get("settled_at") is None or r.get("gross_pnl_cents") is None:
+                    continue
+                if r.get("record_only"):
+                    continue
+                if (r.get("settle_reason") or "") in FORECAST_SETTLE_REASONS:
+                    continue
+                cost_by_key.setdefault((r["model_id"], r["model_version"], r["domain"]), []).append(
+                    r
+                )
+            cost_out: list[dict[str, Any]] = []
+            for (mid, mver, dom), rows in cost_by_key.items():
+                costed = [x for x in rows if x.get("cost_cents") is not None]
+                cost_out.append(
+                    {
+                        "model_id": mid,
+                        "model_version": mver,
+                        "domain": dom,
+                        "n_executed": len(rows),
+                        "n_costed": len(costed),
+                        "n_cost_negative": sum(1 for x in costed if x["cost_cents"] < 0),
+                        "n_cost_inconsistent": sum(
+                            1
+                            for x in costed
+                            if x.get("realized_pnl_cents")
+                            != (x["gross_pnl_cents"] - x["cost_cents"])
+                        ),
+                    }
+                )
+            return cost_out
         if "FROM alpha_event_ledger" in query:  # per-(model,version,domain) ledger health
             by_key: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
             for r in self._ledger:
@@ -198,7 +238,26 @@ def _ledger_row(
     settled: bool = True,
     event_ticker: str | None = None,
     predicted_at: datetime | None = None,
+    gross_pnl_cents: int | None = _UNSET,
+    cost_cents: int | None = _UNSET,
+    realized_pnl_cents: int | None = _UNSET,
+    settle_reason: str | None = None,
+    record_only: bool = False,
 ) -> dict[str, Any]:
+    # Money defaults model a fully-costed, internally-consistent EXECUTED settle
+    # (realized = gross - cost) so the pre-existing fixtures keep their meaning.
+    # Pass an explicit ``cost_cents=None`` to model the live production state
+    # (un-costed → the gross-vs-net invariant cannot run), or a mismatched
+    # ``realized_pnl_cents`` to model a genuinely BROKEN net accounting.
+    if settled:
+        gross = 100 if gross_pnl_cents is _UNSET else gross_pnl_cents
+        cost = 2 if cost_cents is _UNSET else cost_cents
+        if realized_pnl_cents is _UNSET:
+            realized = gross if (gross is None or cost is None) else gross - cost
+        else:
+            realized = realized_pnl_cents
+    else:
+        gross = cost = realized = None
     return {
         "domain": domain,
         "contract_id": contract_id,
@@ -210,6 +269,12 @@ def _ledger_row(
         # to model a stale-open prediction that never settled.
         "predicted_at": predicted_at if predicted_at is not None else _NOW,
         "is_backtest": False,
+        "quarantined": False,
+        "gross_pnl_cents": gross,
+        "cost_cents": cost,
+        "realized_pnl_cents": realized,
+        "settle_reason": settle_reason,
+        "record_only": record_only,
     }
 
 
@@ -231,6 +296,10 @@ def _eval(**over: Any) -> tuple[list[InvariantCheck], float | None]:
         n_incomplete_events=0,
         aged_open=0,
         oldest_open_age_hours=None,
+        n_executed_settled=50,
+        n_costed=50,
+        n_cost_inconsistent=0,
+        n_cost_negative=0,
     )
     base.update(over)
     return evaluate_series_invariants(**base)
@@ -243,7 +312,14 @@ def _status(checks: list[InvariantCheck], name: str) -> str:
 def test_all_pass_healthy_series() -> None:
     checks, ratio = _eval()
     assert ratio == 1.0
-    for name in ("reemission", "cardinality", "accounting", "freshness", "maturity"):
+    for name in (
+        "reemission",
+        "cardinality",
+        "accounting",
+        "cost_accounting",
+        "freshness",
+        "maturity",
+    ):
         assert _status(checks, name) == "pass", name
 
 
@@ -284,6 +360,73 @@ def test_accounting_fail_on_mismatch() -> None:
 def test_accounting_fail_on_negative() -> None:
     checks, _ = _eval(settled_rows=-1, open_rows=5, total_rows=4)
     assert _status(checks, "accounting") == "fail"
+
+
+# ── cost accounting: the gross-vs-net invariant must be FALSIFIABLE ──────────
+#
+# Audit 2026-08-01 theme T8: the derived net-accounting check
+# (``realized IS DISTINCT FROM gross - cost``) returned 0 broken rows on all
+# 1,127,392 settled rows because its precondition (``cost_cents IS NOT NULL``)
+# never holds — a green check that CANNOT go red. These tests pin the three
+# states apart: costed+consistent (pass), costed+INCONSISTENT (fail, i.e. the
+# check can now fail), and cost ABSENT (warn/info — explicitly NOT pass).
+
+
+def test_cost_accounting_pass_when_fully_costed_and_consistent() -> None:
+    # (a) cost present + realized == gross - cost on every executed row.
+    checks, _ = _eval(n_executed_settled=50, n_costed=50, n_cost_inconsistent=0)
+    assert _status(checks, "cost_accounting") == "pass"
+
+
+def test_cost_accounting_fail_when_costed_but_inconsistent() -> None:
+    # (b) THE FALSIFIABILITY TEST: cost is present and the accounting is broken.
+    # Before this check existed the identical population read PASS.
+    checks, _ = _eval(n_executed_settled=50, n_costed=50, n_cost_inconsistent=3)
+    assert _status(checks, "cost_accounting") == "fail"
+    msg = next(c.message for c in checks if c.name == "cost_accounting")
+    assert "3" in msg
+
+
+def test_cost_accounting_fail_on_negative_cost() -> None:
+    # A fee is a DEBIT — a negative cost_cents would silently INFLATE net P&L.
+    checks, _ = _eval(n_executed_settled=50, n_costed=50, n_cost_negative=1)
+    assert _status(checks, "cost_accounting") == "fail"
+
+
+def test_cost_accounting_uncosted_executed_cohort_is_not_pass() -> None:
+    # (c) the LIVE production state: executed rows exist, none carry a cost →
+    # realized == gross by construction and the invariant is VACUOUS. Must NOT
+    # read pass — an un-run check laundered as green is the defect itself.
+    checks, _ = _eval(n_executed_settled=50, n_costed=0)
+    status = _status(checks, "cost_accounting")
+    assert status != "pass"
+    assert status == "warn"
+    msg = next(c.message for c in checks if c.name == "cost_accounting")
+    assert "vacuous" in msg.lower()
+
+
+def test_cost_accounting_warn_on_partial_coverage() -> None:
+    # A producer that costs only SOME executed rows makes the net metric a
+    # non-random subset — visible, not silently averaged.
+    checks, _ = _eval(n_executed_settled=50, n_costed=10)
+    assert _status(checks, "cost_accounting") == "warn"
+    msg = next(c.message for c in checks if c.name == "cost_accounting")
+    assert "10" in msg and "50" in msg
+
+
+def test_cost_accounting_not_applicable_when_no_executed_rows() -> None:
+    # (c') a forecast-only series (post-P1b crypto/weather/sports) never traded,
+    # so there is no fee to measure. INFO — honestly "not applicable", not pass.
+    checks, _ = _eval(n_executed_settled=0, n_costed=0)
+    status = _status(checks, "cost_accounting")
+    assert status == "info"
+    assert status != "pass"
+
+
+def test_cost_accounting_inconsistency_outranks_missing_coverage() -> None:
+    # Partial coverage AND a broken row → the FAIL wins (the worse verdict).
+    checks, _ = _eval(n_executed_settled=50, n_costed=10, n_cost_inconsistent=1)
+    assert _status(checks, "cost_accounting") == "fail"
 
 
 def test_freshness_warn_when_stale() -> None:
@@ -391,6 +534,98 @@ def test_report_healthy_series_overall_pass() -> None:
     assert s.distinct_events == 0  # nfl rows carry no event_ticker
     # n (50) <= distinct_contracts (50) → cardinality PASS (dedup intact).
     assert next(c for c in s.checks if c.name == "cardinality").status == "pass"
+    assert next(c for c in s.checks if c.name == "cost_accounting").status == "pass"
+    assert s.n_executed_settled == 50
+    assert s.n_costed == 50
+
+
+def _cost_report(**row_over: Any) -> MeasurementHealthReport:
+    """One nfl series + 50 settled ledger rows shaped by ``row_over``."""
+    series = [
+        _series_row(
+            model_id="nfl_v3",
+            model_version=3,
+            domain="nfl",
+            metric_kind="brier",
+            n=50,
+            computed_at=_NOW,
+            brier=0.2,
+            brier_ci_low=0.18,
+            brier_ci_high=0.22,
+        )
+    ]
+    ledger = [
+        _ledger_row(
+            domain="nfl",
+            contract_id=f"C{i}",
+            model_id="nfl_v3",
+            model_version=3,
+            **row_over,
+        )
+        for i in range(50)
+    ]
+    return measurement_health(FakeDb(series_rows=series, ledger_rows=ledger))
+
+
+def test_report_cost_accounting_goes_red_end_to_end() -> None:
+    """The whole point: this invariant CAN report a failure.
+
+    Costed rows whose ``realized_pnl_cents`` does not equal ``gross - cost``
+    turn the check — and the whole report — red. The pre-existing shape of this
+    query returned 0 broken rows and read PASS forever.
+    """
+    report = _cost_report(gross_pnl_cents=100, cost_cents=2, realized_pnl_cents=100)
+    s = report.series[0]
+    check = next(c for c in s.checks if c.name == "cost_accounting")
+    assert check.status == "fail"
+    assert s.n_cost_inconsistent == 50
+    assert report.status == "fail"
+
+
+def test_report_uncosted_executed_cohort_is_not_pass() -> None:
+    """The LIVE state (all 1.1M settled rows carry cost_cents IS NULL).
+
+    The identical fixture reads ``pass`` under the old check set; under the new
+    one it is amber with an explicit "the invariant did not run" message.
+    """
+    report = _cost_report(cost_cents=None)
+    s = report.series[0]
+    check = next(c for c in s.checks if c.name == "cost_accounting")
+    assert check.status == "warn"
+    assert report.status != "pass"
+    assert s.n_executed_settled == 50
+    assert s.n_costed == 0
+    assert "vacuous" in check.message.lower()
+
+
+def test_report_forecast_rows_are_not_an_executed_cohort() -> None:
+    """``mark_settled_forecasts`` writes gross=0/cost=NULL on never-traded rows.
+
+    Those are NOT an un-costed executed cohort — there was no trade and so no
+    fee. They must fall out of the executed denominator entirely, or every
+    forecast-only domain would amber forever for a cost that was never incurred.
+    """
+    report = _cost_report(gross_pnl_cents=0, cost_cents=None, settle_reason="forecast")
+    s = report.series[0]
+    check = next(c for c in s.checks if c.name == "cost_accounting")
+    assert check.status == "info"
+    assert s.n_executed_settled == 0
+
+
+def test_report_record_only_rows_are_not_an_executed_cohort() -> None:
+    # record_only rows are quantity=0 ladder-completion forecasts — never traded.
+    report = _cost_report(gross_pnl_cents=0, cost_cents=None, record_only=True)
+    s = report.series[0]
+    assert next(c for c in s.checks if c.name == "cost_accounting").status == "info"
+    assert s.n_executed_settled == 0
+
+
+def test_report_reconciler_rows_are_not_an_executed_cohort() -> None:
+    # The M5 reconciler back-fills aged-open FORECAST rows (pnl/cost zeroed).
+    report = _cost_report(gross_pnl_cents=0, cost_cents=None, settle_reason="reconciler_cache")
+    s = report.series[0]
+    assert next(c for c in s.checks if c.name == "cost_accounting").status == "info"
+    assert s.n_executed_settled == 0
 
 
 def test_report_reemission_present_warn() -> None:
@@ -796,6 +1031,7 @@ class TestQuarantineFilterPresence:
             "_INCOMPLETE_EVENTS_SELECT",
             "_BRACKET_COHERENCE_SELECT",
             "_STALE_OPEN_SELECT",
+            "_COST_ACCOUNTING_SELECT",
         ):
             sql = getattr(mh, const_name)
             assert "COALESCE(quarantined, FALSE) = FALSE" in sql, (
@@ -803,6 +1039,69 @@ class TestQuarantineFilterPresence:
                 "(lookahead_contaminated / unresolvable_instrument) must be "
                 "excluded from all health accounting, mirroring the scoreboard"
             )
+
+
+class TestCostAccountingSql:
+    """Static locks on ``_COST_ACCOUNTING_SELECT`` — the falsifiability guard.
+
+    The behavioral tests inject counter dicts, so a refactor that silently drops
+    the ``IS DISTINCT FROM`` comparison (turning the check back into an
+    always-green tautology) would pass every one of them.
+    """
+
+    def test_query_actually_compares_realized_against_gross_minus_cost(self) -> None:
+        from sibyl.monitoring import measurement_health as mh
+
+        sql = mh._COST_ACCOUNTING_SELECT
+        assert "realized_pnl_cents IS DISTINCT FROM gross_pnl_cents - cost_cents" in sql
+        assert "cost_cents IS NOT NULL" in sql
+        # The executed denominator must be counted SEPARATELY from the costed
+        # numerator, or "0 costed rows" is indistinguishable from "0 violations".
+        assert "n_executed" in sql and "n_costed" in sql
+
+    def test_query_restricts_the_denominator_to_traded_rows(self) -> None:
+        """The executed cohort must exclude every never-traded settle.
+
+        The behavioral fakes apply this filter in Python, so only a static
+        assertion catches the SQL losing it — after which every forecast-only
+        domain would amber for a fee it never incurred.
+        """
+        from sibyl.monitoring.measurement_health import (
+            _COST_ACCOUNTING_SELECT,
+            FORECAST_SETTLE_REASONS,
+        )
+
+        assert "settled_at IS NOT NULL" in _COST_ACCOUNTING_SELECT
+        assert "gross_pnl_cents IS NOT NULL" in _COST_ACCOUNTING_SELECT
+        assert "COALESCE(record_only, FALSE) = FALSE" in _COST_ACCOUNTING_SELECT
+        assert "COALESCE(settle_reason, '') NOT IN (" in _COST_ACCOUNTING_SELECT
+        for reason in FORECAST_SETTLE_REASONS:
+            assert f"'{reason}'" in _COST_ACCOUNTING_SELECT, reason
+
+    def test_query_has_no_bare_percent_literal(self) -> None:
+        # fetch_all_dicts passes params through psycopg's %-interpolation even
+        # with an empty tuple, so a literal LIKE 'x%' would raise at runtime —
+        # which the fail-soft wrapper would swallow into a degraded report.
+        from sibyl.monitoring import measurement_health as mh
+
+        assert "%" not in mh._COST_ACCOUNTING_SELECT
+
+    def test_forecast_settle_reasons_cover_every_never_traded_writer(self) -> None:
+        """Drift lock: the reasons that mean "settled but never traded".
+
+        A new forecast-flavoured settle_reason that is not listed here would be
+        counted as an EXECUTED row, so its permanently-NULL cost would amber a
+        cohort that never incurred a fee.
+        """
+        from sibyl.learning.settlement_reconciler import (
+            SETTLE_REASON_API,
+            SETTLE_REASON_CACHE,
+        )
+        from sibyl.monitoring.measurement_health import FORECAST_SETTLE_REASONS
+
+        assert "forecast" in FORECAST_SETTLE_REASONS  # mark_settled_forecasts default
+        assert SETTLE_REASON_CACHE in FORECAST_SETTLE_REASONS
+        assert SETTLE_REASON_API in FORECAST_SETTLE_REASONS
 
 
 # ── class-aware stale-open windows (M5: NFL season futures) ──────────────────
@@ -900,3 +1199,67 @@ class TestStaleOpenClassOverrides:
         report2 = measurement_health(FakeDb(series_rows=series, ledger_rows=with_game_row))
         s2 = report2.series[0]
         assert next(c for c in s2.checks if c.name == "stale_open").status == "warn"
+
+
+# ── equities stale-open window (ADR-027 slate ledger) ────────────────────────
+
+
+class TestEquitiesStaleOpenWindow:
+    """``STALE_OPEN_THRESHOLD_HOURS['equities']`` — the prerequisite that kept
+    ``execution/equities_slate_ledger.py`` dark.
+
+    An equities slate row is open BY DESIGN for the whole production forward
+    horizon: ``festina backtest-ic --horizon-days`` defaults to 90 calendar
+    days and ``forward_returns.excess_forward_return`` snaps ``T+H`` forward by
+    up to ``max_slippage_days=5`` more calendar days to land on a trading bar.
+    On the 30-day DEFAULT window every correctly-open row is "aged", so the
+    domain WARNs immediately and FAILs past ``STALE_OPEN_FAIL_COUNT`` — the
+    measurement surface would go red on correct behaviour.
+    """
+
+    # The last instant a correctly-behaving slate row can still be open:
+    # 90d production horizon + 5d of trading-bar snap-forward.
+    _MAX_CORRECT_OPEN_DAYS = 95
+
+    def test_a_correctly_open_95d_slate_row_is_not_aged(self) -> None:
+        from sibyl.monitoring import measurement_health as mh
+
+        now = datetime(2026, 8, 1, tzinfo=UTC)
+        sql, params = mh._stale_open_query("equities", now)
+        assert sql == mh._STALE_OPEN_SELECT  # no class overrides for equities
+        cutoff, domain = params
+        assert domain == "equities"
+        predicted_at = now - timedelta(days=self._MAX_CORRECT_OPEN_DAYS)
+        assert predicted_at >= cutoff, (
+            "a 95d-old equities slate row is open BY DESIGN (90d horizon + 5d "
+            "trading-bar snap) — flagging it makes the health surface red on "
+            "correct behaviour"
+        )
+
+    def test_the_30d_default_would_have_flagged_it(self) -> None:
+        """Falsifies the fix: without an explicit entry equities takes the
+        default, and the default cannot hold a 95d-horizon row."""
+        from sibyl.monitoring import measurement_health as mh
+
+        assert mh.DEFAULT_STALE_OPEN_THRESHOLD_HOURS < 24 * self._MAX_CORRECT_OPEN_DAYS
+        assert "equities" in mh.STALE_OPEN_THRESHOLD_HOURS
+        assert mh.STALE_OPEN_THRESHOLD_HOURS["equities"] >= 24 * self._MAX_CORRECT_OPEN_DAYS
+
+    def test_a_genuinely_dropped_settlement_still_ages(self) -> None:
+        """The window must stay a BOUND, not an exemption: a slate row still
+        open six months after its decision is a real settler drop and must
+        still page."""
+        from sibyl.monitoring import measurement_health as mh
+
+        now = datetime(2026, 8, 1, tzinfo=UTC)
+        _sql, (cutoff, _domain) = mh._stale_open_query("equities", now)
+        assert now - timedelta(days=180) < cutoff
+
+    def test_freshness_and_stale_open_windows_stay_consistent(self) -> None:
+        """A domain whose rows are open for 95d cannot have a stale-open window
+        SHORTER than the cadence at which its series is expected to refresh."""
+        from sibyl.monitoring import measurement_health as mh
+
+        assert (
+            mh.STALE_OPEN_THRESHOLD_HOURS["equities"] >= mh.DOMAIN_STALENESS_WARN_HOURS["equities"]
+        )

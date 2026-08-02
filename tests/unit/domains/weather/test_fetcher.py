@@ -177,12 +177,18 @@ class TestNWSFetcher:
         assert result.observed_high_f is None
 
     def test_parse_observations_with_data(self) -> None:
-        """Fake NWS response with temperature readings."""
+        """Fake NWS response with temperature readings.
+
+        Timestamps are REQUIRED — an observation that cannot be placed on a
+        station-local calendar day is dropped (see
+        ``TestLocalCalendarDayAggregation``). These three all land inside
+        2026-01-15 local (America/Chicago, UTC-6 in January).
+        """
         data = {
             "features": [
-                {"properties": {"temperature": {"value": 5.0}}},  # 5°C
-                {"properties": {"temperature": {"value": -2.0}}},  # -2°C
-                {"properties": {"temperature": {"value": 3.0}}},  # 3°C
+                _obs_feature("2026-01-15T18:00:00+00:00", 5.0),  # 12:00 CST, 5°C
+                _obs_feature("2026-01-15T12:00:00+00:00", -2.0),  # 06:00 CST, -2°C
+                _obs_feature("2026-01-15T21:00:00+00:00", 3.0),  # 15:00 CST, 3°C
             ],
         }
         result = NWSFetcher._parse_observations("CHI", "2026-01-15", data)
@@ -191,6 +197,240 @@ class TestNWSFetcher:
         # 5°C = 41°F (max), -2°C = 28.4°F (min)
         assert abs(result.observed_high_f - 41.0) < 0.2
         assert abs(result.observed_low_f - 28.4) < 0.2
+
+
+# -------------------------------------------------------------------
+# TestLocalCalendarDayAggregation
+# -------------------------------------------------------------------
+
+
+def _obs_feature(
+    timestamp: str | None,
+    temp_c: float | None = None,
+    *,
+    precip_mm: float | None = None,
+    snow_mm: float | None = None,
+) -> dict:
+    """Build one NWS observation feature (``timestamp=None`` omits the field)."""
+    props: dict = {}
+    if timestamp is not None:
+        props["timestamp"] = timestamp
+    if temp_c is not None:
+        props["temperature"] = {"unitCode": "wmoUnit:degC", "value": temp_c}
+    if precip_mm is not None:
+        props["precipitationLastHour"] = {"unitCode": "wmoUnit:mm", "value": precip_mm}
+    if snow_mm is not None:
+        props["snowfallLastHour"] = {"unitCode": "wmoUnit:mm", "value": snow_mm}
+    return {"properties": props}
+
+
+class TestLocalCalendarDayAggregation:
+    """Observed high/low MUST be the max/min over the STATION-LOCAL calendar
+    day, not over the wide UTC request window.
+
+    The request window is deliberately ±12/+36h so it fully covers the local
+    day in UTC; only the AGGREGATION is narrowed. Aggregating the whole window
+    settles contracts against a temperature that happened on a different day
+    (and stamps the same wrong number into the XGBoost training labels and the
+    CRPS realized ``y``).
+    """
+
+    def test_prior_day_peak_is_excluded(self) -> None:
+        """The audit's worked case: KXHIGHNY-26JAN15-T40.
+
+        Jan 14 local peaks at 50F; Jan 15 (the contract's day) peaks at 35.6F.
+        Truth is "high above 40" -> NO. The window max (50.0) would settle YES.
+        """
+        data = {
+            "features": [
+                # --- Jan 14 local (America/New_York, UTC-5 in January) ---
+                _obs_feature("2026-01-14T19:00:00+00:00", 10.0),  # 14:00 EST -> 50.0F
+                _obs_feature("2026-01-14T11:00:00+00:00", -10.0),  # 06:00 EST -> 14.0F
+                # --- Jan 15 local: the target day ---
+                _obs_feature("2026-01-15T19:00:00+00:00", 2.0),  # 14:00 EST -> 35.6F
+                _obs_feature("2026-01-15T11:00:00+00:00", -5.0),  # 06:00 EST -> 23.0F
+            ],
+        }
+        result = NWSFetcher._parse_observations("NYC", "2026-01-15", data)
+        assert result.observed_high_f == 35.6, "high must be the TARGET day's peak"
+        assert result.observed_low_f == 23.0, "low must be the TARGET day's trough"
+        # The specific settlement bug: 50.0F never happened on Jan 15, but
+        # `observed_high_f >= 40` would have settled KXHIGHNY-26JAN15-T40 YES.
+        assert result.observed_high_f != 50.0
+
+    def test_next_day_peak_is_excluded(self) -> None:
+        """The +36h half of the request window leaks the NEXT local day too."""
+        data = {
+            "features": [
+                _obs_feature("2026-01-15T19:00:00+00:00", 2.0),  # 14:00 EST Jan 15 -> 35.6F
+                _obs_feature("2026-01-16T06:00:00+00:00", 15.0),  # 01:00 EST Jan 16 -> 59.0F
+            ],
+        }
+        result = NWSFetcher._parse_observations("NYC", "2026-01-15", data)
+        assert result.observed_high_f == 35.6
+        assert result.observed_low_f == 35.6
+
+    def test_local_midnight_boundaries(self) -> None:
+        """Local 00:00 and 23:59 are IN; the neighbours' equivalents are OUT."""
+        data = {
+            "features": [
+                # 23:59 EST on Jan 14 -> OUT
+                _obs_feature("2026-01-15T04:59:00+00:00", 30.0),  # 86.0F
+                # 00:00 EST on Jan 15 -> IN
+                _obs_feature("2026-01-15T05:00:00+00:00", -5.0),  # 23.0F
+                # 23:59 EST on Jan 15 -> IN
+                _obs_feature("2026-01-16T04:59:00+00:00", 2.0),  # 35.6F
+                # 00:00 EST on Jan 16 -> OUT
+                _obs_feature("2026-01-16T05:00:00+00:00", 25.0),  # 77.0F
+            ],
+        }
+        result = NWSFetcher._parse_observations("NYC", "2026-01-15", data)
+        assert result.observed_high_f == 35.6
+        assert result.observed_low_f == 23.0
+
+    def test_no_observation_in_local_day_returns_none(self) -> None:
+        """Station outage on the target day -> fail CLOSED.
+
+        Every caller treats ``None`` as "hold / skip" (``factory.py``'s
+        ``_resolve_outcome`` returns None, the trainers drop the row). Falling
+        back to the wide window would fabricate a settlement, so absence must
+        stay absent.
+        """
+        data = {
+            "features": [
+                _obs_feature("2026-01-14T19:00:00+00:00", 10.0, precip_mm=25.4, snow_mm=25.4),
+                _obs_feature("2026-01-16T06:00:00+00:00", 15.0, precip_mm=25.4, snow_mm=25.4),
+            ],
+        }
+        result = NWSFetcher._parse_observations("NYC", "2026-01-15", data)
+        assert result.observed_high_f is None
+        assert result.observed_low_f is None
+        assert result.precipitation_in is None
+        assert result.snowfall_in is None
+
+    def test_observation_without_timestamp_is_dropped(self) -> None:
+        """An observation with no parseable timestamp cannot be placed on a
+        local day, so it is excluded rather than silently counted."""
+        data = {
+            "features": [
+                _obs_feature(None, 30.0),  # no timestamp -> dropped
+                _obs_feature("not-a-timestamp", 30.0),  # unparseable -> dropped
+                _obs_feature("2026-01-15T19:00:00+00:00", 2.0),  # 35.6F
+            ],
+        }
+        result = NWSFetcher._parse_observations("NYC", "2026-01-15", data)
+        assert result.observed_high_f == 35.6
+
+        only_untimestamped = {"features": [_obs_feature(None, 30.0)]}
+        blank = NWSFetcher._parse_observations("NYC", "2026-01-15", only_untimestamped)
+        assert blank.observed_high_f is None
+        assert blank.observed_low_f is None
+
+    def test_precip_and_snow_only_accrue_on_the_local_day(self) -> None:
+        """The window-wide sum double-counts a neighbouring day's rain."""
+        data = {
+            "features": [
+                _obs_feature("2026-01-14T19:00:00+00:00", 0.0, precip_mm=25.4, snow_mm=25.4),
+                _obs_feature("2026-01-15T19:00:00+00:00", 0.0, precip_mm=25.4, snow_mm=25.4),
+                _obs_feature("2026-01-16T06:00:00+00:00", 0.0, precip_mm=25.4, snow_mm=25.4),
+            ],
+        }
+        result = NWSFetcher._parse_observations("NYC", "2026-01-15", data)
+        # Exactly one inch / one inch — only the Jan 15 local observation counts.
+        assert result.precipitation_in == 1.0
+        assert result.snowfall_in == 1.0
+
+    def test_station_timezone_is_per_city_not_eastern(self) -> None:
+        """A Chicago station's day boundary is CST, not ET.
+
+        2026-01-16T05:00Z is 23:00 CST on Jan 15 (IN for CHI) but 00:00 EST on
+        Jan 16 (OUT for NYC). Hardcoding America/New_York gets CHI wrong.
+        """
+        data = {
+            "features": [
+                _obs_feature("2026-01-16T05:00:00+00:00", 10.0),  # 50.0F
+                _obs_feature("2026-01-15T18:00:00+00:00", 2.0),  # 35.6F, in both
+            ],
+        }
+        chi = NWSFetcher._parse_observations("CHI", "2026-01-15", data)
+        assert chi.observed_high_f == 50.0, "23:00 CST on Jan 15 belongs to Jan 15"
+
+        nyc = NWSFetcher._parse_observations("NYC", "2026-01-15", data)
+        assert nyc.observed_high_f == 35.6, "00:00 EST on Jan 16 belongs to Jan 16"
+
+    def test_dst_spring_forward_boundary(self) -> None:
+        """2026-03-08 in America/New_York is a 23-HOUR local day.
+
+        It ends at 2026-03-09T04:00Z (00:00 EDT), not 05:00Z. A fixed UTC-5
+        offset would wrongly pull 04:30Z into Mar 8.
+        """
+        data = {
+            "features": [
+                _obs_feature("2026-03-09T03:30:00+00:00", 2.0),  # 23:30 EDT Mar 8 -> IN
+                _obs_feature("2026-03-09T04:30:00+00:00", 30.0),  # 00:30 EDT Mar 9 -> OUT
+                _obs_feature("2026-03-08T12:00:00+00:00", -5.0),  # 07:00 EST Mar 8 -> IN
+            ],
+        }
+        result = NWSFetcher._parse_observations("NYC", "2026-03-08", data)
+        assert result.observed_high_f == 35.6, "04:30Z belongs to Mar 9 under EDT"
+        assert result.observed_low_f == 23.0
+
+    def test_dst_fall_back_boundary(self) -> None:
+        """2026-11-01 in America/New_York is a 25-HOUR local day.
+
+        It ends at 2026-11-02T05:00Z (00:00 EST), not 04:00Z. A fixed UTC-4
+        offset would wrongly push 04:30Z out of Nov 1.
+        """
+        data = {
+            "features": [
+                _obs_feature("2026-11-02T04:30:00+00:00", 10.0),  # 23:30 EST Nov 1 -> IN
+                _obs_feature("2026-11-02T05:30:00+00:00", 30.0),  # 00:30 EST Nov 2 -> OUT
+                _obs_feature("2026-11-01T12:00:00+00:00", -5.0),  # 08:00 EDT Nov 1 -> IN
+            ],
+        }
+        result = NWSFetcher._parse_observations("NYC", "2026-11-01", data)
+        assert result.observed_high_f == 50.0, "04:30Z on Nov 2 is still Nov 1 under EST"
+        assert result.observed_low_f == 23.0
+
+    def test_zulu_suffix_timestamps_parse(self) -> None:
+        """NWS emits ``+00:00``; tolerate the ``Z`` spelling too."""
+        data = {"features": [_obs_feature("2026-01-15T19:00:00Z", 2.0)]}
+        result = NWSFetcher._parse_observations("NYC", "2026-01-15", data)
+        assert result.observed_high_f == 35.6
+
+    def test_unknown_city_timezone_fails_closed(self) -> None:
+        """No timezone -> no way to know which observations belong to the day."""
+        data = {"features": [_obs_feature("2026-01-15T19:00:00+00:00", 2.0)]}
+        result = NWSFetcher._parse_observations("ZZZ", "2026-01-15", data)
+        assert result.observed_high_f is None
+        assert result.observed_low_f is None
+
+    def test_unparseable_target_date_fails_closed(self) -> None:
+        data = {"features": [_obs_feature("2026-01-15T19:00:00+00:00", 2.0)]}
+        result = NWSFetcher._parse_observations("NYC", "not-a-date", data)
+        assert result.observed_high_f is None
+
+    def test_every_station_has_a_timezone(self) -> None:
+        """A CITY_STATIONS entry with no timezone fails closed (never settles),
+        so lock full coverage — a new city cannot ship half-wired."""
+        from sibyl.domains.weather.station_tz import CITY_TIMEZONES, city_timezone
+
+        missing = [c for c in CITY_STATIONS if c not in CITY_TIMEZONES]
+        assert not missing, f"cities without a station timezone: {missing}"
+        for city in CITY_STATIONS:
+            assert city_timezone(city) is not None, city
+
+    def test_phoenix_does_not_observe_dst(self) -> None:
+        """America/Phoenix is a real per-city distinction, not a copy of Denver."""
+        from datetime import UTC, datetime
+
+        from sibyl.domains.weather.station_tz import city_timezone
+
+        tz = city_timezone("PHX")
+        assert tz is not None
+        jan = datetime(2026, 1, 15, 20, tzinfo=UTC).astimezone(tz)
+        jul = datetime(2026, 7, 15, 20, tzinfo=UTC).astimezone(tz)
+        assert jan.utcoffset() == jul.utcoffset(), "Phoenix must not shift for DST"
 
 
 class TestIemArchiveFallback:

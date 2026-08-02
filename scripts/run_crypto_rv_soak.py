@@ -45,6 +45,15 @@ DEFAULT_LEDGER_PATH = Path("data/research/crypto_rv_soak_events.jsonl")
 DEFAULT_OPEN_LEGS_PATH = Path("data/research/crypto_rv_soak_open_legs.json")  # beside the ledger
 DEFAULT_POLL_INTERVAL_S = 900.0  # 15 min -- comfortably ahead of hourly-bracket cadence
 DEFAULT_ASSETS = ("BTC", "ETH")
+# Bar cadence the spot/vol/log-return context is built from. HOURLY, because
+# that is the cadence of the Kalshi scalar brackets being priced -- the daemon
+# previously took CryptoPriceService's "1d" DEFAULT and priced hourly brackets
+# off a mid-day PARTIAL daily bar.
+DEFAULT_PRICE_INTERVAL = "1h"
+# Abstain when the newest bar is older than this many price intervals. The soak
+# polls every 15 min against 1h bars, so 3 tolerates a missed ingest cycle while
+# still refusing anything that has genuinely stopped moving.
+MAX_SPOT_STALE_INTERVALS = 3.0
 DEFAULT_BANKROLL_CENTS = 10_000  # $100 paper bankroll, matching live_crypto.toml's real-money cap
 
 
@@ -165,6 +174,7 @@ async def evaluate_and_open_positions(
     Feeds each asset's AS-state tracker with the cycle's log_return BEFORE
     evaluating brackets, so a fresh jump halts the symbol for THIS cycle too.
     """
+    from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
     from sibyl.trading.crypto_rv_overlay.fills import confirm_fill, propose_fill
     from sibyl.trading.crypto_rv_overlay.ledger import SoakEvent, append_soak_event
     from sibyl.trading.crypto_rv_overlay.sampler import evaluate_bracket
@@ -241,16 +251,16 @@ async def evaluate_and_open_positions(
                 # implicit coupling. Fees are computed off the ACTUAL fill
                 # price (which may be the moved, picked-off price), not the
                 # original quote price.
+                # Kalshi's taker fee is ceil(0.07*C*P*(1-P)) on the ORDER
+                # aggregate (ADR-027 states the rounding-up twice). The
+                # inlined round()-per-contract copy that used to live here
+                # booked EXACTLY 0c for a fill at <= 7c or >= 93c -- a
+                # 90-contract cheap-tail leg opened for free -- and, had it
+                # merely been switched to a per-contract ceil, would have
+                # over-charged by up to ~2.2x in the same band. Pass the ORDER
+                # quantity so the ceiling lands once, on the aggregate.
                 n_contracts = pending.requested_contracts
-                fee_cents = (
-                    round(
-                        0.07
-                        * (fill.fill_price_cents / 100)
-                        * (1 - fill.fill_price_cents / 100)
-                        * 100
-                    )
-                    * n_contracts
-                )
+                fee_cents = kalshi_fee_cents(fill.fill_price_cents, n_contracts)
                 expiry_raw = market.get("expiry")
                 expiry = (
                     datetime.fromisoformat(str(expiry_raw).replace("Z", "+00:00"))
@@ -377,6 +387,32 @@ def print_verdict(ledger_path: Path) -> None:
     )
 
 
+def _build_price_service(interval: str = DEFAULT_PRICE_INTERVAL) -> Any:
+    """The soak's CryptoPriceService, wired to actually move.
+
+    Both arguments are load-bearing and were both MISSING (the daemon built
+    ``CryptoPriceService(CryptoDataStore())``):
+
+    * ``fetcher`` — without it ``refresh()`` cannot ingest a bar in-process, so
+      the soak served whatever the parquet happened to hold at startup for its
+      entire (>=14d) lifetime. ``log_return`` — the JumpZTracker /
+      AsStateTracker input — became a single constant replayed forever, so the
+      jump and AS-state gates never saw a new observation.
+    * ``interval`` — defaults to ``"1d"`` in CryptoPriceService, so hourly
+      Kalshi scalar brackets were priced off a daily bar whose trailing row is
+      a mid-day PARTIAL.
+
+    This contaminated the pre-registered ADR-023 Phase-C GO/NO-GO that gates a
+    production density flag, which is why it is wired explicitly here rather
+    than left to defaults.
+    """
+    from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
+    from sibyl.domains.crypto.data.price_service import CryptoPriceService
+    from sibyl.domains.crypto.data.store import CryptoDataStore
+
+    return CryptoPriceService(CryptoDataStore(), fetcher=CryptoDataFetcher(), interval=interval)
+
+
 async def _discover_and_snapshot(
     client: Any, price_service: Any
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str], dict[str, float], dict[str, Any]]:
@@ -415,15 +451,39 @@ async def _discover_and_snapshot(
     asset_contexts: dict[str, Any] = {}
     for asset in DEFAULT_ASSETS:
         ctx = await refresh_asset_context(price_service, asset)
-        if ctx is not None:
-            asset_contexts[asset] = ctx
+        if ctx is None:
+            continue
+        # STALENESS ASSERTION. refresh_asset_context happily returns a context
+        # built from the last close no matter how old it is, so a frozen /
+        # lagging parquet is indistinguishable from a live one downstream.
+        # Abstain here instead: an asset absent from asset_contexts is skipped
+        # by evaluate_and_open_positions' `ctx is None` branch, so no bracket
+        # of that asset is evaluated, no ledger row is written, and no stale
+        # observation is fed to the AS-state tracker. Abstaining costs the soak
+        # a cycle of samples; serving a stale spot costs it its validity.
+        if price_service.spot_is_stale(asset, max_intervals=MAX_SPOT_STALE_INTERVALS):
+            age = price_service.newest_bar_age_seconds(asset)
+            logger.warning(
+                "crypto_rv_soak: ABSTAINING on %s — newest bar is %s old (limit %.0f x %s "
+                "intervals); refusing to price brackets off a stale spot",
+                asset,
+                f"{age:.0f}s" if age is not None else "unknown age",
+                MAX_SPOT_STALE_INTERVALS,
+                getattr(price_service, "_interval", "?"),
+            )
+            continue
+        asset_contexts[asset] = ctx
 
     return markets_by_event, asset_of_event, tte_of_event, asset_contexts
 
 
-async def _daemon_loop(*, ledger_path: Path, poll_interval_s: float, open_legs_path: Path) -> None:
-    from sibyl.domains.crypto.data.price_service import CryptoPriceService
-    from sibyl.domains.crypto.data.store import CryptoDataStore
+async def _daemon_loop(
+    *,
+    ledger_path: Path,
+    poll_interval_s: float,
+    open_legs_path: Path,
+    price_interval: str = DEFAULT_PRICE_INTERVAL,
+) -> None:
     from sibyl.domains.crypto.density_v18 import load_v18_density
     from sibyl.exchanges.kalshi.auth import KalshiAuth
     from sibyl.exchanges.kalshi.client import KalshiClient
@@ -431,7 +491,7 @@ async def _daemon_loop(*, ledger_path: Path, poll_interval_s: float, open_legs_p
 
     auth = KalshiAuth.from_env()
     client = KalshiClient(auth)
-    price_service = CryptoPriceService(CryptoDataStore())
+    price_service = _build_price_service(price_interval)
     v18_density = load_v18_density("models/crypto_v18")
     state = SamplerState(bankroll_cents=DEFAULT_BANKROLL_CENTS, open_legs_path=open_legs_path)
     # Recover any traded-but-unsettled legs from a prior process's sidecar --
@@ -501,6 +561,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ledger-path", default=str(DEFAULT_LEDGER_PATH))
     parser.add_argument("--open-legs-path", default=str(DEFAULT_OPEN_LEGS_PATH))
     parser.add_argument("--poll-interval-s", type=float, default=DEFAULT_POLL_INTERVAL_S)
+    parser.add_argument(
+        "--price-interval",
+        default=DEFAULT_PRICE_INTERVAL,
+        help="OHLCV bar interval the spot/vol context is built from (default: 1h)",
+    )
     args = parser.parse_args(argv)
 
     ledger_path = Path(args.ledger_path)
@@ -515,6 +580,7 @@ def main(argv: list[str] | None = None) -> int:
                 ledger_path=ledger_path,
                 poll_interval_s=args.poll_interval_s,
                 open_legs_path=open_legs_path,
+                price_interval=args.price_interval,
             )
         )
         return 0

@@ -204,6 +204,7 @@ class TestPBOGating:
                 "n_observations": 252,
                 "n_trials": 20,
                 "pbo": 0.8,
+                "pbo_n_splits": 15,
             },
         )
         # Strong Sharpe passes DSR, but PBO 0.8 >= 0.5 with n_trials>1 → REJECT.
@@ -218,6 +219,7 @@ class TestPBOGating:
                 "n_observations": 252,
                 "n_trials": 20,
                 "pbo": 0.1,
+                "pbo_n_splits": 15,
             },
         )
         assert decision.pass_ is True
@@ -245,3 +247,148 @@ class TestPBOGating:
             },
         )
         assert decision.pbo == 0.42
+
+
+class TestVacuousPBOFailsClosed:
+    """A PBO with no folds behind it is NOT a passing PBO.
+
+    ``CPCVSplitter`` used to return ``0.0`` — the strongest possible
+    overfit certificate — from a run in which *zero* folds were scorable.
+    Artifacts carrying that value are already on disk, so the gate must
+    reject on the ``pbo_n_splits`` witness rather than trust the number.
+    """
+
+    _BASE = {"sharpe": 3.0, "n_observations": 252, "n_trials": 20}
+
+    def test_perfect_pbo_from_zero_splits_rejected(self) -> None:
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": 0.0, "pbo_n_splits": 0})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_pbo_from_too_few_splits_rejected(self) -> None:
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": 0.0, "pbo_n_splits": 3})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_null_pbo_rejected(self) -> None:
+        """The new insufficient-data signal: ``"pbo": null`` in metrics.json."""
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": None})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_pbo_without_witness_rejected(self) -> None:
+        """A bare pbo with no split count cannot be distinguished from a vacuous one."""
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": 0.0})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_zero_split_witness_alone_rejected(self) -> None:
+        """``_read_metrics_json`` drops a null pbo; the witness must still bite."""
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo_n_splits": 0})
+        assert decision.pass_ is False
+        assert "fail-closed" in decision.reason
+
+    def test_measured_zero_pbo_still_passes(self) -> None:
+        """Guard against over-correction: a REAL 0.0 over real folds passes."""
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo": 0.0, "pbo_n_splits": 15})
+        assert decision.pass_ is True
+        assert "PBO 0.000 < 0.5" in decision.reason
+
+    def test_vacuous_pbo_is_informational_only_at_single_trial(self) -> None:
+        """PBO only hard-gates in the multiple-testing regime; n_trials=1 is unchanged."""
+        decision = check_overfitting(
+            cand_metrics={
+                "sharpe": 3.0,
+                "n_observations": 252,
+                "n_trials": 1,
+                "pbo": 0.0,
+                "pbo_n_splits": 0,
+            },
+        )
+        assert decision.pass_ is True
+        assert "no evidence" in decision.reason
+
+    def test_fold_sharpe_proxy_is_self_witnessing(self) -> None:
+        """The proxy already requires >= 4 folds, so it needs no separate witness."""
+        decision = check_overfitting(
+            cand_metrics={
+                **self._BASE,
+                "cpcv_fold_sharpes": [0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+            },
+        )
+        assert decision.pbo is not None
+        assert "fail-closed" not in decision.reason
+
+
+class TestTrainerPBOVerdictIsConsumed:
+    """The trainer-side ``pbo_gate_passed`` verdict must actually gate.
+
+    ``sibyl.domains.equities.trainer.evaluate_pbo_gate`` writes a
+    fail-closed ``(passed, reason)`` verdict into the artifact's metrics.
+    Until this suite existed nothing read it back — a gate whose verdict
+    has no consumer is not a gate.
+    """
+
+    _BASE: dict[str, object] = {
+        "sharpe": 3.0,
+        "n_observations": 252,
+        "n_trials": 20,
+        "pbo": 0.1,
+        "pbo_n_splits": 15,
+    }
+
+    def test_false_verdict_blocks_in_hard_gating_regime(self) -> None:
+        """A trainer verdict of False rejects even when the raw PBO looks fine."""
+        decision = check_overfitting(
+            cand_metrics={
+                **self._BASE,
+                "pbo_gate_passed": False,
+                "pbo_gate_reason": "PBO GATE FAILED: 0.700 >= 0.50 over 15 folds",
+            },
+        )
+        assert decision.pass_ is False
+        assert "pbo_gate_passed" in decision.reason or "trainer PBO gate" in decision.reason
+
+    def test_false_verdict_survives_float_coercion(self) -> None:
+        """``_read_metrics_json`` turns the bool into 0.0 — still a FAIL, not a pass."""
+        decision = check_overfitting(cand_metrics={**self._BASE, "pbo_gate_passed": 0.0})
+        assert decision.pass_ is False
+
+    def test_missing_verdict_rejected_when_required(self) -> None:
+        """Fail-closed: an ABSENT verdict is not a passing verdict."""
+        decision = check_overfitting(cand_metrics=dict(self._BASE), require_pbo_verdict=True)
+        assert decision.pass_ is False
+        assert "pbo_gate_passed" in decision.reason
+
+    def test_uninterpretable_verdict_rejected(self) -> None:
+        """A verdict we cannot read is no verdict at all."""
+        decision = check_overfitting(
+            cand_metrics={**self._BASE, "pbo_gate_passed": "maybe"},
+            require_pbo_verdict=True,
+        )
+        assert decision.pass_ is False
+
+    def test_missing_verdict_is_backwards_compatible_when_not_required(self) -> None:
+        """Crypto writes no verdict; without the flag the gate is unchanged."""
+        decision = check_overfitting(cand_metrics=dict(self._BASE))
+        assert decision.pass_ is True
+
+    def test_passing_verdict_still_promotes(self) -> None:
+        """Over-correction guard: a real, measured, PASSING verdict promotes."""
+        decision = check_overfitting(
+            cand_metrics={
+                **self._BASE,
+                "pbo_gate_passed": True,
+                "pbo_gate_reason": "PBO 0.100 < 0.50 over 15 folds.",
+            },
+            require_pbo_verdict=True,
+        )
+        assert decision.pass_ is True
+
+    def test_passing_verdict_survives_float_coercion(self) -> None:
+        """``True`` float-coerced to 1.0 must still read as a pass."""
+        decision = check_overfitting(
+            cand_metrics={**self._BASE, "pbo_gate_passed": 1.0},
+            require_pbo_verdict=True,
+        )
+        assert decision.pass_ is True

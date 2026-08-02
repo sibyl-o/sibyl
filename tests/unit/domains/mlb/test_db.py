@@ -31,9 +31,18 @@ class TestConstruction:
         # DB_PORT=5433 but tests assumed default 5432).
         from sibyl.domains.mlb import db as mlb_db_mod
 
-        assert db._host == mlb_db_mod._DEFAULTS["host"]
-        assert db._port == int(mlb_db_mod._DEFAULTS["port"])
-        assert db._dbname == mlb_db_mod._DEFAULTS["dbname"]
+        # Compare against the module's env defaults RECOMPUTED NOW, never the
+        # import-time `_DEFAULTS` snapshot. The constructor reads DB_* at CALL time
+        # (that is the behaviour `test_reads_env_at_call_time` pins), so comparing a
+        # call-time read against an import-time freeze is only valid while nothing
+        # has touched DB_* between the two — and this suite contains tests that do.
+        # That made this test fail non-deterministically in full-suite runs (nhl or
+        # mlb, whichever the xdist shard happened to schedule) while passing in
+        # isolation every time. Recomputing removes the coupling instead of hiding it.
+        defaults = mlb_db_mod._env_defaults()
+        assert db._host == defaults["host"]
+        assert db._port == int(defaults["port"])
+        assert db._dbname == defaults["dbname"]
         assert db._pool is None
 
     def test_custom_config(self) -> None:

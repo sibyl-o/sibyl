@@ -46,7 +46,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import structlog
 
@@ -78,6 +78,25 @@ _ABSENCE_WARN_INTERVAL_S = 3600.0
 # spam. A NEW registry identity (a fresh promotion/registration) is never
 # subject to this cooldown — it resets the tracked failure immediately.
 _FAILED_LOAD_COOLDOWN_S = 1800.0
+
+
+class QuotePin(Protocol):
+    """What ``record_event_ladder`` needs of a caller-supplied quote map.
+
+    Structural, NOT an import of ``live_trader._PinnedQuotes`` — that would be a
+    circular import and would couple the shadow to a private class. A Protocol gets
+    the type checker to verify the call site anyway.
+
+    `Any` was the first choice here and it was wrong for a specific reason: the
+    previous revision's lesson was that adding this parameter silently broke a
+    duck-typed collaborator, and `Any` re-arms exactly that. Worse than the
+    signature break it would catch is the SILENT one it also catches — a
+    collaborator that accepts `quotes` and ignores it re-reads its own book, the
+    pin is bypassed, the two identities diverge, and NOTHING raises. A type error
+    in CI beats a metric that is quietly wrong for months.
+    """
+
+    def get(self, ticker: str) -> tuple[int, int, datetime] | None: ...
 
 
 class ShadowForecaster:
@@ -420,7 +439,12 @@ class ShadowForecaster:
             logger.warning("shadow_forecaster.warm failed", contract_id=contract_id, exc_info=True)
             self.errors += 1
 
-    def record_event_ladder(self, event_ticker: str, snapshot: datetime | None = None) -> int:
+    def record_event_ladder(
+        self,
+        event_ticker: str,
+        snapshot: datetime | None = None,
+        quotes: QuotePin | None = None,
+    ) -> int:
         """Record one ``record_only=True`` ledger row per bracket of
         ``event_ticker``'s freshest cached partition.
 
@@ -448,10 +472,22 @@ class ShadowForecaster:
         ``crypto_horizon_bucket`` (which transparently consult the
         scanned-market cache for authoritative floor/cap/strike_type) — so
         every shadow row carries the SAME geometry semantics as a production
-        row for the same ticker. ``market_price_cents`` has no per-bracket
-        analogue at this seam (there is no single contract's market data in
-        scope), so every row uses the same documented unknown-price
-        placeholder ``observe()`` falls back to.
+        row for the same ticker.
+
+        ``market_price_cents`` is resolved from that SAME cache, per bracket, by
+        the SAME ``scanned_quote_cents``/``traded_side_quote`` pair the production
+        ladder uses. An earlier revision of this docstring claimed a quote "has no
+        per-bracket analogue at this seam"; that was true only while the
+        production path had no analogue either. Once production started stamping
+        a real quote, leaving this path on NULL silently broke the comparison this
+        forecaster exists for: ``scoreboard._market_rps_for_event`` returns
+        ``None`` if ANY bracket of an event has a NULL price, so the shadow
+        identity's ``rps_skill`` would have been ``None`` for every event forever
+        — edge-vs-market computable for exactly ONE of the two identities being
+        compared, which is the ADR-027 objective silently half-dead. When the
+        cache has no usable quote the row still records ``None``, never a
+        placeholder: an unpriced row is dropped from the market baseline, whereas
+        a fabricated one poisons it.
 
         Own ``_seen`` dedup, shared with ``observe()``: a bracket ticker
         already recorded by either method is skipped. Fail-soft per bracket:
@@ -483,6 +519,8 @@ class ShadowForecaster:
             from sibyl.execution.crypto_bracket_fields import (
                 crypto_horizon_bucket,
                 crypto_scalar_bracket_fields,
+                scanned_quote_cents,
+                traded_side_quote,
             )
 
             recorded_count = 0
@@ -501,25 +539,50 @@ class ShadowForecaster:
                     horizon_bucket = crypto_horizon_bucket(geom)
 
                     model_prob_cents = round(forecast_prob * 100)
-                    edge_cents = model_prob_cents - _UNKNOWN_PRICE_CENTS
-                    side = Side.YES if edge_cents >= 0 else Side.NO
+                    # The caller pins one quote map per event so production and
+                    # this shadow cannot observe different books for the same event
+                    # (`live_trader._PinnedQuotes`). Standalone callers pass none and
+                    # read the cache directly, which is the pre-pin behaviour.
+                    quote = (
+                        quotes.get(ticker) if quotes is not None else scanned_quote_cents(ticker)
+                    )
+                    if quote is None:
+                        # Unknown stays unknown. The side is still recorded so the
+                        # row is a complete forecast, but it is chosen against the
+                        # placeholder, which is the only reference available.
+                        market_price_cents = None
+                        quote_bid_cents = quote_ask_cents = None
+                        quote_observed_at = None
+                        edge_cents = model_prob_cents - _UNKNOWN_PRICE_CENTS
+                        side = Side.YES if edge_cents >= 0 else Side.NO
+                        price_cents = _UNKNOWN_PRICE_CENTS
+                    else:
+                        bid, ask, quote_observed_at = quote
+                        side, price_cents, edge_cents = traded_side_quote(
+                            model_prob_cents, bid, ask
+                        )
+                        market_price_cents = price_cents
+                        # The RAW touch, not side-relative: what makes a market
+                        # baseline independent of the side this model chose.
+                        quote_bid_cents, quote_ask_cents = bid, ask
+
+                    metadata: dict[str, Any] = {"forecast_prob": forecast_prob}
+                    if market_price_cents is None:
+                        # Declare the absence so the ledger does not fall back to
+                        # the coerced sentinel.
+                        metadata[MARKET_PRICE_UNKNOWN_KEY] = True
 
                     sig = Signal(
                         contract_id=ticker,
                         side=side,
                         quantity=0,  # record-only: never submitted as an order
-                        price_cents=_UNKNOWN_PRICE_CENTS,
+                        price_cents=price_cents,
                         edge_cents=edge_cents,
                         model_prob=forecast_prob,
                         confidence=0.0,
                         strategy="shadow_forecaster",
                         domain=self.domain,
-                        metadata={
-                            "forecast_prob": forecast_prob,
-                            # This leg is never quoted; declare it so the ledger
-                            # does not fall back to the coerced sentinel.
-                            MARKET_PRICE_UNKNOWN_KEY: True,
-                        },
+                        metadata=metadata,
                         created_at=snap,  # ONE predicted_at across the whole ladder
                     )
                     mint_signal_provenance(
@@ -530,8 +593,12 @@ class ShadowForecaster:
                     )
                     prediction_id = self._ledger.record_prediction(
                         sig,
-                        # No quote for this leg — NULL, never the sentinel.
-                        market_price_cents=None,
+                        # A real traded-side touch when the scan cache has one;
+                        # NULL when it does not — never the sentinel.
+                        market_price_cents=market_price_cents,
+                        quote_bid_cents=quote_bid_cents,
+                        quote_ask_cents=quote_ask_cents,
+                        quote_observed_at=quote_observed_at,
                         event_ticker=leg_event_ticker,
                         strike_type=strike_type,
                         floor_strike=floor_strike,

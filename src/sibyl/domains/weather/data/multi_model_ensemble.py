@@ -45,6 +45,7 @@ from sibyl.domains.weather.data.openmeteo_fetcher import (
     ForecastData,
     OpenMeteoFetcher,
     _parse_daily_response,
+    request_timezone,
 )
 
 logger = logging.getLogger(__name__)
@@ -220,7 +221,7 @@ class MultiSourceEnsembleAggregator:
                     "precipitation_unit": "inch",
                     "start_date": target_date,
                     "end_date": target_date,
-                    "timezone": "America/New_York",
+                    "timezone": request_timezone(city),
                 },
             )
             resp.raise_for_status()
@@ -306,6 +307,16 @@ def _extract_ndfd_high_low(
     We take the highest daytime temp on the target date as the high, lowest
     nighttime temp adjacent to the target date as the low. Returns (None,
     None) if the target date isn't in the forecast horizon.
+
+    Note the day boundary: NWS stamps ``startTime`` in the station's LOCAL time
+    with an offset (e.g. ``2026-05-25T06:00:00-07:00`` for SEA), so the
+    ``startswith(target_date)`` filter buckets NDFD on the local calendar day.
+    The three Open-Meteo sources used to bucket on a hardcoded Eastern day,
+    which meant ``fetch()`` was averaging four numbers describing two different
+    24-hour windows for the 9 non-Eastern cities — a mean of incommensurable
+    quantities, and an ``ensemble_std_high_f`` that read the misalignment as
+    model disagreement. Now that every source resolves via ``request_timezone``,
+    all four agree on the station-local day. Keep them aligned.
     """
     daytime_temps: list[float] = []
     nighttime_temps: list[float] = []

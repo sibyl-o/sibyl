@@ -188,6 +188,7 @@ When no live Kalshi markets, paper mode generates synthetic contracts:
 | `data/forecast_service.py` | `WeatherForecastService` -- sync-access forecast cache (async refresh), ensemble option |
 | `data/openmeteo_fetcher.py` | `OpenMeteoFetcher` -- GFS forecasts via Open-Meteo, all daily vars, file-cached, retry, cache TTL |
 | `data/ensemble_fetcher.py` | `EnsembleFetcher` -- 31-member GFS ensemble via Open-Meteo Ensemble API, statistics (mean/std/percentiles/skew) |
+| `station_tz.py` | `CITY_TIMEZONES` + `city_timezone(city)` -- the per-station IANA zone that defines the settlement day. Kalshi settles on the observing station's LOCAL calendar day, so both `data/nws_fetcher.py::_local_day_features` (observations) and `data/openmeteo_fetcher.py::request_timezone` (forecasts, and the five sibling model fetchers) resolve through this one map -- previously observations used a 48h UTC window and forecasts hardcoded `America/New_York`, so the two sides were bucketed on different days for 9 of 15 cities. `test_every_station_has_a_timezone` locks `CITY_STATIONS` as a subset. |
 | `data/nws_fetcher.py` | `NWSFetcher` -- NWS observations (settlement source), C-to-F conversion, precipitation/snowfall parsing |
 | `data/bias_correction.py` | `BiasCorrector` -- per-city/4-season bias model, JSON save/load, backward compat for 2-season files |
 | `data/staleness.py` | `is_stale()`, `latest_available_run()`, `hours_since_fetch()` -- GFS run cycle awareness |

@@ -536,9 +536,179 @@ class TestCrossCyclePickoffGuard:
         assert items[(event_ticker, "lognormal")].contract_id == "KXBTC-260722-B64000"
 
 
+class TestOpenLegFeeAccrual:
+    """The fee booked onto an OpenLeg at fill time. ADR-027: Kalshi's taker fee
+    is ``ceil(0.07·C·P·(1−P))`` on the ORDER aggregate. ``round()`` per contract
+    booked EXACTLY 0c across the cheap-tail band, so a soak leg opened at 5c
+    settled as if the venue had charged nothing.
+    """
+
+    _common_kwargs = TestCrossCyclePickoffGuard._common_kwargs
+
+    @pytest.mark.asyncio
+    async def test_cheap_tail_leg_is_charged_a_real_fee(self, tmp_path, monkeypatch):
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _always_trade_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        # 5c ask -> 450c stake // 5 = 90 contracts (inside the 500 depth).
+        markets = {"KXBTC-260722EVT": [_between_market(bid=3, ask=5)]}
+        kwargs = self._common_kwargs(state, ledger_path)
+
+        await evaluate_and_open_positions(
+            markets_by_event=markets,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+            **kwargs,
+        )
+        n_opened, _ = await evaluate_and_open_positions(
+            markets_by_event=markets,
+            now=datetime(2026, 7, 22, 0, 15, tzinfo=UTC),
+            now_monotonic=900.0,
+            **kwargs,
+        )
+        assert n_opened == 2
+        leg = state.open_leg("KXBTC-260722EVT", "v18")
+        assert leg is not None
+        assert leg.entry_price_cents == 5
+        assert leg.n_contracts == 90
+        # ceil(7 * 90 * 5 * 95 / 10_000) = ceil(29.925) = 30c.
+        # round(0.3325) * 90 booked 0c — a 90-contract order for free.
+        assert leg.fee_cents == 30
+
+    @pytest.mark.asyncio
+    async def test_fee_uses_the_canonical_aggregate_ceiling(self, tmp_path, monkeypatch):
+        """Not a per-contract ceiling either: 45c × 10 is 22c, not 10c × 10."""
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+        from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _always_trade_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        markets = {"KXBTC-260722EVT": [_between_market(bid=40, ask=45)]}
+        kwargs = self._common_kwargs(state, ledger_path)
+
+        await evaluate_and_open_positions(
+            markets_by_event=markets,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+            **kwargs,
+        )
+        await evaluate_and_open_positions(
+            markets_by_event=markets,
+            now=datetime(2026, 7, 22, 0, 15, tzinfo=UTC),
+            now_monotonic=900.0,
+            **kwargs,
+        )
+        leg = state.open_leg("KXBTC-260722EVT", "v18")
+        assert leg is not None
+        assert leg.fee_cents == kalshi_fee_cents(leg.entry_price_cents, leg.n_contracts) == 18
+
+
 class TestScoreMode:
     def test_print_verdict_reports_continue_on_empty_ledger(self, tmp_path, capsys):
         path = tmp_path / "empty.jsonl"
         print_verdict(path)
         out = capsys.readouterr().out
         assert "CONTINUE" in out or "n=0" in out
+
+
+# ── Spot wiring: the frozen-spot defect ───────────────────────
+
+
+def _hourly_frame(n=60, *, end=None):
+    """Hourly OHLCV frame whose LAST bar timestamp is ``end`` (default now)."""
+    import pandas as pd
+
+    end = end or datetime.now(UTC)
+    dates = pd.date_range(end=pd.Timestamp(end), periods=n, freq="h", tz=UTC)
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": [60000.0 + i for i in range(n)],
+            "high": [60100.0 + i for i in range(n)],
+            "low": [59900.0 + i for i in range(n)],
+            "close": [60050.0 + i * 3 for i in range(n)],
+            "volume": [10.0] * n,
+        }
+    )
+
+
+def _price_service_with(frame):
+    """A REAL CryptoPriceService over a mock store, so the staleness assertion
+    exercised here is the production one, not a stub."""
+    from sibyl.domains.crypto.data.price_service import CryptoPriceService
+
+    store = MagicMock()
+    store.load.return_value = frame
+    return CryptoPriceService(store, interval="1h")
+
+
+def _empty_client():
+    """Kalshi client double with no live events — isolates the spot half of
+    ``_discover_and_snapshot``."""
+    client = MagicMock()
+
+    async def _events(**_kw):
+        return []
+
+    async def _markets(**_kw):
+        return []
+
+    client.get_events = _events
+    client.get_markets = _markets
+    return client
+
+
+class TestSoakSpotWiring:
+    """``CryptoPriceService(CryptoDataStore())`` — no fetcher, no interval —
+    loaded ONE daily bar at startup and replayed it for the daemon's whole
+    lifetime, so ``log_return`` (the JumpZTracker/AsStateTracker input) was a
+    constant and hourly brackets were priced off a mid-day partial daily bar."""
+
+    def test_price_service_is_built_with_a_fetcher_and_the_hourly_interval(self):
+        svc = _soak._build_price_service()
+
+        assert svc._fetcher is not None, "no fetcher ⇒ refresh() can never ingest a new bar"
+        assert svc._interval == "1h", "hourly Kalshi brackets must not be priced off 1d bars"
+
+    @pytest.mark.asyncio
+    async def test_fresh_spot_produces_an_asset_context(self):
+        svc = _price_service_with(_hourly_frame())
+
+        _, _, _, contexts = await _soak._discover_and_snapshot(_empty_client(), svc)
+
+        assert "BTC" in contexts
+        assert contexts["BTC"].spot > 0
+
+    @pytest.mark.asyncio
+    async def test_stale_spot_abstains_instead_of_pricing_brackets(self):
+        from datetime import timedelta
+
+        svc = _price_service_with(_hourly_frame(end=datetime.now(UTC) - timedelta(hours=20)))
+
+        _, _, _, contexts = await _soak._discover_and_snapshot(_empty_client(), svc)
+
+        assert contexts == {}, "a 20h-old bar must abstain, not serve a stale spot"
+
+    @pytest.mark.asyncio
+    async def test_frozen_store_goes_stale_across_cycles(self):
+        """The defect's signature: a store that never gains a bar serves the
+        SAME spot every cycle. Once it ages past the tolerance the soak must
+        stop trading on it rather than replay a constant forever."""
+        from datetime import timedelta
+
+        svc = _price_service_with(_hourly_frame(end=datetime.now(UTC) - timedelta(minutes=30)))
+
+        _, _, _, first = await _soak._discover_and_snapshot(_empty_client(), svc)
+        assert "BTC" in first
+
+        # Cycle N+1, hours later: store still frozen on the same trailing bar.
+        svc._store.load.return_value = _hourly_frame(end=datetime.now(UTC) - timedelta(hours=10))
+        svc._cache.clear()
+
+        _, _, _, later = await _soak._discover_and_snapshot(_empty_client(), svc)
+        assert later == {}

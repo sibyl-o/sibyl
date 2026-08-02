@@ -42,6 +42,10 @@ enabled = true
 model_dir = "models/equities_v7"
 data_dir = "data/equities"
 venues = ["alpaca"]
+# Liveness gate — SERVING universe. This fallback is disabled today, but it
+# is the Alpaca-direct scoring path: if it is ever enabled it forms the same
+# v7 cross-section, so it gets the same gate. Rationale: paper_equities.toml.
+require_live_prices = true
 
 [trader]
 mode = "paper"

@@ -37,6 +37,16 @@ Correctness invariants (ADR-021 §5)
   (the crypto +78% incident was zero-fee accounting). ``cost_cents`` must come
   from the venue CostModel/TCA at join time; when unknown it is left NULL — a
   NULL is the explicit "un-costed / gross" flag, never trust gross as net.
+  Until 2026-08 that requirement had NO implementation anywhere (audit
+  2026-08-01): every settled row carried NULL, so ``realized == gross`` on ~1.1M
+  rows and the derived "realized = gross − cost" check could not fail.
+  :func:`kalshi_fee_cents` + :meth:`AlphaEventLedger._derive_cost_cents` are the
+  producer — Kalshi's deterministic ``ceil(0.07·C·P·(1−P))`` taker fee, derived
+  ONLY when a filled ``quantity``, a Kalshi domain and a real 1–99¢ entry price
+  are all present. **Historical rows keep their NULL forever**; back-filling a
+  computed fee would invent a charge the venue never made.
+  ``monitoring/measurement_health``'s ``cost_accounting`` check reports that
+  un-costed history as "the invariant could not run", never as a pass.
 * **Fail-soft.** Every DB op is best-effort and logged; a ledger write failure
   must never break the trade / settle path.
 """
@@ -81,6 +91,82 @@ def _note_side_relative_no_fallback(model_id: str, contract_id: str) -> None:
         model_id,
         SIDE_RELATIVE_NO_FALLBACKS,
     )
+
+
+# ── Venue cost rule (Kalshi) ───────────────────────────────────────────────
+#
+# ``settle_reason`` values meaning "settled but NEVER TRADED": the forecast sweep
+# (:meth:`AlphaEventLedger.mark_settled_forecasts`, default ``'forecast'``) and the
+# M5 settlement reconciler's cache/API back-fills
+# (``learning/settlement_reconciler.SETTLE_REASON_{CACHE,API}``). All three zero
+# gross/realized and write ``cost_cents=NULL`` because there was NO position —
+# hence no fee, and a NULL cost on such a row is CORRECT, not a measurement gap.
+# Read by the cost producer below (never derive a fee for an untraded row) and by
+# ``monitoring/measurement_health`` (never amber a forecast-only cohort for a fee
+# it did not incur). Single source of truth for both; drift-locked by test.
+FORECAST_SETTLE_REASONS: frozenset[str] = frozenset(
+    {"forecast", "reconciler_cache", "reconciler_api"}
+)
+
+# Domains routed to Kalshi, i.e. the ones whose ledger rows a Kalshi fee may
+# legitimately be derived for. Kept in sync with ``live_trader._LEDGER_DOMAINS``
+# (imported as a literal rather than by reference — ``live_trader`` imports THIS
+# module, so the reverse import would cycle). Fail-CLOSED: a domain not listed
+# here never gets a derived cost, because Kalshi's schedule is not a general
+# multi-venue cost model and charging it to an equities/futures settle would be a
+# fabricated fee. Kalshi is the only live-capital venue (ADR-027).
+KALSHI_FEE_DOMAINS: frozenset[str] = frozenset(
+    {"nfl", "mlb", "nhl", "crypto", "weather", "economics"}
+)
+
+# Kalshi's variable trading fee, as an exact rational: fee = 0.07 · C · P · (1−P)
+# where P is the price in DOLLARS and C the contract count, **rounded UP** and
+# charged ONCE on the order aggregate. Sources in-repo:
+# ``docs/adr/027-satellite-mandate-alpha-over-preservation.md`` — "Kalshi's fee is
+# approximately ``0.07 × P × (1−P)``, rounded up. On a 50¢ contract that is ~2¢…
+# On a 5–10¢ contract it is ~1¢ — 10–20% of premium" — and again in the same ADR's
+# D1 experiment spec ("with Kalshi's ``0.07·P·(1−P)`` rounded up").
+_KALSHI_FEE_NUMERATOR = 7  # 0.07 × 100 (P and the result are both in CENTS)
+_KALSHI_FEE_DENOMINATOR = 10_000  # 100 (rate) × 100 (P) — see the derivation below
+
+
+def kalshi_fee_cents(price_cents: int, n_contracts: int) -> int:
+    """Kalshi's taker fee for ONE order aggregate, in integer cents.
+
+    ``fee = ceil(0.07 · C · P · (1−P) · 100)`` with ``P = price_cents / 100``,
+    which in exact integer arithmetic is::
+
+        ceil(7 · C · price_cents · (100 − price_cents) / 10_000)
+
+    Two things this gets right that a naive implementation does not:
+
+    * **Ceil, not round.** ``KalshiCostModel.fee_cents``
+      (``execution/trade_executor.py``) does ``round()`` per contract, so it
+      models a fee of EXACTLY ZERO at ``price_cents <= 7`` or ``>= 93``
+      (``round(0.4557) == 0``) — precisely the cheap-tail band ADR-027 identifies
+      as the most heavily taxed (10–20% of premium). A zero there makes a
+      marginal cheap-tail trade look profitable when the venue's own fee kills it.
+    * **Ceil ONCE, on the aggregate.** Ceiling per contract and multiplying
+      over-charges by up to ~2.2x in the tails (100 contracts at 7¢ is 46¢, not
+      100¢).
+
+    Integer arithmetic throughout, so no float artifact can push an exact value
+    over an integer boundary. Fail-closed to ``0`` for a degenerate price
+    (``<= 0`` or ``>= 100``: no variance term) or a non-positive quantity.
+
+    SCOPE — this models the **taker** fee on **one side**. Kalshi charges no
+    settlement fee, so for a position held to expiry (what a ``SettlementEvent``
+    represents) the entry taker fee is the whole cost. A position closed by
+    TRADING out incurs a second fee this does not see, and a maker fill would be
+    cheaper — so a caller with real TCA data should pass its measured cost
+    instead. Over-, never under-counting is the conservative direction for a
+    promotion gate (the same argument ``cost_model_for_exchange`` makes).
+    """
+    if n_contracts <= 0 or price_cents <= 0 or price_cents >= 100:
+        return 0
+    numerator = _KALSHI_FEE_NUMERATOR * n_contracts * price_cents * (100 - price_cents)
+    # Integer ceiling division (numerator and denominator are both positive).
+    return -(-numerator // _KALSHI_FEE_DENOMINATOR)
 
 
 class _DbLike(Protocol):
@@ -277,6 +363,35 @@ def mint_signal_provenance(
 # ── Ledger ─────────────────────────────────────────────────────────────────
 
 
+def _ledger_edge_cents(signal: Any, meta: dict[str, Any]) -> int | None:
+    """``signal.edge_cents``, or None when there was no market to have an edge on.
+
+    Same argument as ``LiveTrader._ledger_market_price_cents``, one column over,
+    and missed on the first pass. When no quote exists the ladder synthesizers
+    compute ``edge_cents = model_prob_cents - 50``: an edge measured against a
+    FABRICATED market. ``market_price_cents`` correctly goes NULL for those rows,
+    so the fabrication was invisible in the column everyone watches while sitting
+    in plain sight in the one beside it — a plausible integer, in range, derived
+    from the exact sentinel 1.03M rows were quarantined for.
+
+    ENFORCED HERE, not at the call site, because the two writers do not share one.
+    ``LiveTrader._record_crypto_full_ladders`` goes through
+    ``_record_alpha_prediction``; ``ShadowForecaster.record_event_ladder`` calls
+    ``record_prediction`` DIRECTLY. A live_trader-side mapper would have fixed
+    exactly half of a paired comparison — the specific failure this whole arc keeps
+    producing. The ledger owns ``MARKET_PRICE_UNKNOWN_KEY``, so it is where the
+    rule is unavoidable.
+
+    ``Signal.edge_cents`` itself is untouched: it is what the synthesizer used to
+    pick a side, and the side IS recorded. Only the measurement surface goes NULL,
+    because "no edge computable" is the true statement about it.
+    """
+    if meta.get(MARKET_PRICE_UNKNOWN_KEY):
+        return None
+    edge = getattr(signal, "edge_cents", None)
+    return int(edge) if edge is not None else None
+
+
 class AlphaEventLedger:
     """Two-phase, PG-backed alpha event ledger (ADR-021 P1-1).
 
@@ -302,6 +417,9 @@ class AlphaEventLedger:
         "predicted_prob",
         "predicted_rank",
         "market_price_cents",
+        "quote_bid_cents",
+        "quote_ask_cents",
+        "quote_observed_at",
         "edge_cents",
         "side",
         "side_known",
@@ -614,6 +732,9 @@ class AlphaEventLedger:
         signal: Signal,
         *,
         market_price_cents: int | None = None,
+        quote_bid_cents: int | None = None,
+        quote_ask_cents: int | None = None,
+        quote_observed_at: datetime | None = None,
         predicted_rank: int | None = None,
         event_ticker: str | None = None,
         horizon_bucket: str | None = None,
@@ -634,11 +755,24 @@ class AlphaEventLedger:
         ``record_only`` (P1b) tags a row minted purely to complete a
         scalar-bracket partition's forecast ladder (quantity=0, no position) —
         NOT part of the natural key, so it never affects idempotency.
+
+        ``quote_bid_cents`` / ``quote_ask_cents`` / ``quote_observed_at`` are the
+        RAW two-sided touch and when the venue showed it, stored alongside — never
+        instead of — ``market_price_cents``. They are NOT side-relative: the bid is
+        always the YES bid whichever side was taken. That is what makes a market
+        baseline built from them independent of the model that took the side, which
+        ``market_price_cents`` alone can never be (see migration 061). Omitted or
+        ``None`` = the quote was not observed; there is no fallback and no
+        derivation, because a fabricated quote is what this whole path exists to
+        stop being.
         """
         try:
             return self._record_prediction(
                 signal,
                 market_price_cents=market_price_cents,
+                quote_bid_cents=quote_bid_cents,
+                quote_ask_cents=quote_ask_cents,
+                quote_observed_at=quote_observed_at,
                 predicted_rank=predicted_rank,
                 event_ticker=event_ticker,
                 horizon_bucket=horizon_bucket,
@@ -661,6 +795,9 @@ class AlphaEventLedger:
         signal: Signal,
         *,
         market_price_cents: int | None,
+        quote_bid_cents: int | None,
+        quote_ask_cents: int | None,
+        quote_observed_at: datetime | None,
         predicted_rank: int | None,
         event_ticker: str | None,
         horizon_bucket: str | None,
@@ -738,7 +875,10 @@ class AlphaEventLedger:
             predicted_prob,
             predicted_rank,
             int(market_price_cents) if market_price_cents is not None else None,
-            int(signal.edge_cents) if getattr(signal, "edge_cents", None) is not None else None,
+            int(quote_bid_cents) if quote_bid_cents is not None else None,
+            int(quote_ask_cents) if quote_ask_cents is not None else None,
+            quote_observed_at,
+            _ledger_edge_cents(signal, meta),
             side,
             bool(side),
             predicted_at,
@@ -807,12 +947,19 @@ class AlphaEventLedger:
         is_backtest: bool = False,
         cost_cents: int | None = None,
         settle_reason: str | None = None,
+        quantity: int | None = None,
     ) -> bool:
         """Back-fill the settlement onto the open row (ADR-021 §1c).
 
         Matched by ``prediction_id`` (preferred) else the natural key. Returns
         ``True`` iff a row was written. Dedups on ``(contract_id, settled_at)``
         and drops ``is_backtest`` events (backtest pollution gate). Fail-soft.
+
+        ``cost_cents`` is a MEASURED cost (venue TCA) and always wins. When it is
+        absent and the event carries none, ``quantity`` (contracts filled) lets
+        the ledger derive Kalshi's deterministic taker fee — see
+        :meth:`_derive_cost_cents`. Without a quantity the column stays NULL: the
+        explicit "un-costed / gross" flag, never a guess.
         """
         try:
             return self._mark_settled(
@@ -820,6 +967,7 @@ class AlphaEventLedger:
                 is_backtest=is_backtest,
                 cost_cents=cost_cents,
                 settle_reason=settle_reason,
+                quantity=quantity,
             )
         except Exception:
             logger.warning(
@@ -829,6 +977,66 @@ class AlphaEventLedger:
             )
             return False
 
+    def _derive_cost_cents(
+        self,
+        event: SettlementEvent,
+        *,
+        quantity: int | None,
+        settle_reason: str | None,
+    ) -> int | None:
+        """Kalshi's deterministic entry taker fee for this settle, or ``None``.
+
+        The ledger's ``cost_cents`` column had NO producer anywhere in the
+        codebase (audit 2026-08-01), so ``realized_pnl_cents == gross_pnl_cents``
+        on every settled row while the docstring promised a net figure, and the
+        derived "realized = gross − cost" invariant could never fail. This is the
+        producer, deliberately narrow.
+
+        Derives ONLY from inputs we actually have, and returns ``None`` (⇒ the
+        column stays NULL, the honest "un-costed" flag) whenever any of them is
+        missing — a fabricated cost is strictly worse than an absent one:
+
+        * ``quantity`` — contracts filled. NOT on ``SettlementEvent`` today, so on
+          the live path this is ``None`` and no cost is derived. It is read from
+          the explicit kwarg first, then from an event attribute if one appears.
+          Deliberately NOT reconstructed from ``gross_pnl_cents / (100 − entry)``:
+          that inversion assumes a single-price fill and silently invents a
+          quantity for partial fills, which is the fabrication class this exists
+          to avoid.
+        * ``domain`` ∈ :data:`KALSHI_FEE_DOMAINS` — Kalshi's schedule is not a
+          general cost model.
+        * ``entry_price_cents`` ∈ 1..99 — a real fill price, not a 0/100 sentinel.
+        * a ``settle_reason`` outside :data:`FORECAST_SETTLE_REASONS` — a forecast
+          or reconciler settle had no position and therefore paid no fee.
+
+        HISTORICAL ROWS ARE NEVER TOUCHED. This runs only on the settle write, and
+        that write is gated on ``settled_at IS NULL`` (or the one documented
+        forecast→executed upgrade). Rows that settled before this producer existed
+        keep ``cost_cents IS NULL`` permanently — back-filling a computed fee onto
+        them would invent a charge the venue never made. ``measurement_health``'s
+        ``cost_accounting`` check reports that un-costed history explicitly rather
+        than letting it read as a green net-accounting pass.
+        """
+        if settle_reason is not None and settle_reason in FORECAST_SETTLE_REASONS:
+            return None
+        if quantity is None:
+            quantity = getattr(event, "quantity", None)
+        if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
+            return None
+        domain = str(getattr(event, "domain", "") or "").strip().lower()
+        if domain not in KALSHI_FEE_DOMAINS:
+            return None
+        entry = getattr(event, "entry_price_cents", None)
+        if entry is None:
+            return None
+        try:
+            entry_i = int(entry)
+        except (TypeError, ValueError):
+            return None
+        if entry_i <= 0 or entry_i >= 100:
+            return None
+        return kalshi_fee_cents(entry_i, quantity)
+
     def _mark_settled(
         self,
         event: SettlementEvent,
@@ -836,6 +1044,7 @@ class AlphaEventLedger:
         is_backtest: bool,
         cost_cents: int | None,
         settle_reason: str | None,
+        quantity: int | None = None,
     ) -> bool:
         # Backtest pollution gate: synthetic settlements never enter the ledger.
         if is_backtest:
@@ -853,8 +1062,18 @@ class AlphaEventLedger:
         if db is None:
             return False
 
+        # Resolved BEFORE the cost so the producer can refuse a forecast settle
+        # (no position ⇒ no fee). Also used for the open-row upgrade clause below.
+        reason = settle_reason or getattr(event, "settle_reason", None)
+
         gross = int(getattr(event, "realized_pnl_cents", 0) or 0)
+        # Cost precedence: an explicitly MEASURED cost (venue TCA) > a cost the
+        # event carries > the venue's deterministic fee rule, derived only from
+        # inputs we actually have. When none of the three yields a number the
+        # column stays NULL — the explicit "un-costed / gross" flag.
         cost = cost_cents if cost_cents is not None else getattr(event, "cost_cents", None)
+        if cost is None:
+            cost = self._derive_cost_cents(event, quantity=quantity, settle_reason=reason)
         # Gross vs net: subtract cost only when known; a NULL cost is the
         # explicit "un-costed / gross" flag (never trust gross as net).
         realized = gross - int(cost) if cost is not None else gross
@@ -875,7 +1094,6 @@ class AlphaEventLedger:
         # other domain. Read back by the CRPS ledger SELECT; the scorer prefers it over
         # the ladder-density-dependent boundary derivation.
         realized_value = getattr(event, "realized_value", None)
-        reason = settle_reason or getattr(event, "settle_reason", None)
         settle_fields = (
             outcome,
             settled_price,

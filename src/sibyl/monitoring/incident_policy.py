@@ -30,6 +30,11 @@ INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
         "stan_convergence_failure",
         "dispatch_draft_stale",
         "memory_pressure",
+        # Weekly equity price-cache seam audit (scripts/price_cache_seam_watch.py).
+        # Low-volume by construction (one event per weekly run, only when a
+        # ticker is flagged) and each finding needs a tracked repair, so it
+        # belongs on the positive allowlist rather than riding the fail-open path.
+        "price_cache_seam",
     }
 )
 

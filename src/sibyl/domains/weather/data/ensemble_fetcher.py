@@ -104,7 +104,10 @@ class EnsembleFetcher:
         if cached is not None:
             return cached
 
-        from sibyl.domains.weather.data.openmeteo_fetcher import CITY_COORDS
+        from sibyl.domains.weather.data.openmeteo_fetcher import (
+            CITY_COORDS,
+            request_timezone,
+        )
 
         coords = CITY_COORDS.get(city.upper())
         if coords is None:
@@ -124,7 +127,7 @@ class EnsembleFetcher:
                     "precipitation_unit": "inch",
                     "start_date": target_date,
                     "end_date": target_date,
-                    "timezone": "America/New_York",
+                    "timezone": request_timezone(city),
                     "models": "gfs_seamless",
                 },
             )

@@ -275,6 +275,20 @@ _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 # need a non-optional int). It must never reach the ledger: see
 # `LiveTrader._ledger_market_price_cents`, which maps it to NULL.
 _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS = 50
+
+# The two-sided-quote recovery lives in `crypto_bracket_fields` — the module that
+# exists precisely so the production record path and the ShadowForecaster stamp
+# IDENTICAL per-ticker fields. A quote is the same class of field as the bracket
+# geometry beside it: derived from the same scan cache, and worthless unless BOTH
+# identities of a paired comparison derive it the same way. Re-exported under the
+# original private names so this module's call site and tests are unchanged.
+from sibyl.execution.crypto_bracket_fields import (  # noqa: E402
+    scanned_quote_cents as _scanned_quote_cents,
+)
+from sibyl.execution.crypto_bracket_fields import (  # noqa: E402
+    traded_side_quote as _traded_side_quote,
+)
+
 #: Re-exported from the ledger, which owns the concept and enforces it.
 from sibyl.learning.alpha_event_ledger import (  # noqa: E402
     MARKET_PRICE_UNKNOWN_KEY as _MARKET_PRICE_UNKNOWN_KEY,
@@ -283,6 +297,126 @@ from sibyl.learning.alpha_event_ledger import (  # noqa: E402
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
 # whose game start genuinely can't be determined) so a None result is still cached.
 _UNSET = object()
+
+
+def _ledger_quote_fields(signal: Any) -> tuple[int | None, int | None, datetime | None]:
+    """``(quote_bid_cents, quote_ask_cents, quote_observed_at)`` off a signal's metadata.
+
+    The raw two-sided touch rides `Signal.metadata` from the ladder writer to here,
+    then lands in its OWN ledger columns (migration 061). It has to be re-extracted
+    rather than passed as an argument because every caller of
+    ``_record_alpha_prediction`` shares one signature, and only the crypto ladder has
+    a quote to give.
+
+    Strict and all-or-nothing. A partial or malformed quote yields ``(None, None,
+    None)``: a lone bid cannot anchor a two-sided baseline, and half a quote recorded
+    as a whole one is precisely the class of plausible-looking fabrication this
+    column exists to end. Never raises — a metadata problem must not stop a
+    prediction being recorded.
+    """
+    meta = getattr(signal, "metadata", None) or {}
+    bid, ask, seen = (
+        meta.get("quote_bid_cents"),
+        meta.get("quote_ask_cents"),
+        meta.get("quote_observed_at"),
+    )
+    # `bool` is a subclass of `int`, so `isinstance(True, int)` is True and a stray
+    # flag would be stored as 1c. Both sides need the check — an earlier revision
+    # guarded only `bid`, and the test written alongside it only covered `bid`,
+    # because guard and test came from the same wrong mental model.
+    # `bool` subclasses `int`, so `isinstance(True, int)` is True and a stray flag
+    # would be stored as 1c. BOTH sides need it — an earlier revision guarded only
+    # `bid`, and the test written alongside covered only `bid`, because guard and
+    # test came from the same wrong mental model.
+    #
+    # Written as explicit per-name checks rather than a loop so the type checker
+    # narrows them; a generator over `(bid, ask)` reads identically and narrows
+    # neither, which is how the range check below silently became `int >= None`.
+    if not isinstance(bid, int) or isinstance(bid, bool):
+        return None, None, None
+    if not isinstance(ask, int) or isinstance(ask, bool):
+        return None, None, None
+    # RANGE, not just type. These values arrive via `Signal.metadata`, a free-form
+    # dict any producer can write — `scanned_quote_cents`'s `two_sided_quote_ok`
+    # guard protects the path that produced them TODAY, not this one. `SMALLINT`
+    # accepts +-32767, so without this a crossed or out-of-range book lands in the
+    # baseline columns looking perfectly ordinary.
+    if not 0 <= bid <= ask <= 100:
+        return None, None, None
+    if isinstance(seen, str):
+        try:
+            seen = datetime.fromisoformat(seen)
+        except ValueError:
+            return None, None, None
+    if not isinstance(seen, datetime):
+        return None, None, None
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=UTC)
+    return bid, ask, seen
+
+
+class _PinnedQuotes:
+    """One event's quote observations, resolved at most ONCE per ticker.
+
+    Production and the ShadowForecaster write their halves of an event's ladder
+    microseconds apart, but the scan cache is refreshed by a SEPARATE loop
+    (`_contract_refresh_loop`, hourly). A refresh landing between the two writes
+    would give the two identities different books for the same event — one scored
+    against a market the other never saw. `_market_rps_for_event` is all-or-nothing
+    per event, so that does not blur a number, it silently DROPS the event from one
+    identity's baseline and keeps it in the other's: a partially-paired comparison,
+    which is worse than an unpaired one because it still looks like a pairing.
+
+    Rare (a millisecond window against an hourly refresh) but not rateable, and
+    exactly the class of race that shows up as inexplicable metric drift months
+    later. This is the same discipline already applied to `snapshot`, extended from
+    "one predicted_at per partition" to "one market observation per partition".
+
+    MEMOIZING rather than pre-enumerated on purpose: the two identities' partitions
+    need not contain the same tickers (they are different models), so a pre-built
+    map keyed off production's partition would hand the shadow a `None` for any
+    bracket only IT scored — silently converting "quoted" into "unquoted" and
+    re-creating the absence-coercion this whole arc is about, just in the opposite
+    direction.
+    """
+
+    __slots__ = ("_cache",)
+
+    def __init__(self) -> None:
+        self._cache: dict[str, tuple[int, int, datetime] | None] = {}
+
+    def get(self, ticker: str) -> tuple[int, int, datetime] | None:
+        if ticker not in self._cache:
+            # Resolved through the module global so a test patching
+            # `_scanned_quote_cents` still reaches this path.
+            self._cache[ticker] = _scanned_quote_cents(ticker)
+        return self._cache[ticker]
+
+
+class _NotAGame:
+    """Type of the :data:`NOT_A_GAME` sentinel (a class so ``is`` + repr are clean)."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover — debugging affordance
+        return "NOT_A_GAME"
+
+
+# Third state for a game-start resolution, alongside "a kickoff" and "None".
+#
+# ``None`` means the lookup FAILED — we expected a start time and could not get one,
+# so the lookahead guard fails CLOSED and drops the prediction. ``NOT_A_GAME`` means
+# there is no start time BY CONSTRUCTION: the contract's outcome is decided by a
+# SEASON, not by one kickoff (``KXNFL-26-WIN-KC``, ``KXSB-26-KC``, …). Collapsing the
+# two is what froze NFL recording — every season-scoped prediction looked like a
+# failed kickoff lookup and was dropped forever (6,265 open ledger rows, nothing
+# recorded after 2026-07-08). A non-game cannot be a lookahead trade, so the guard is
+# INAPPLICABLE to it and the prediction records.
+#
+# Deliberately NOT "anything without a date": a dateless contract that IS a game (an
+# NFL spread/total) keeps failing closed, because there its start is merely
+# unresolvable. The classifier is the parser's ``SEASON_SCOPED_CONTRACT_TYPES``.
+NOT_A_GAME = _NotAGame()
 
 # ADR-021 #44 crypto-void (2026-06-29): scalar-bracket domains whose recorded
 # predictions are settled from Kalshi's AUTHORITATIVE public result (read-only, no
@@ -867,7 +1001,9 @@ class LiveTrader:
         # forecast and must never reach the alpha ledger (the 07-11/12 MLB burst).
         # Per-contract resolved game start is cached so the every-cycle re-skip of an
         # already-started contract doesn't re-resolve (or re-hit the DB, for NFL).
-        self._game_start_cache: dict[tuple[str, str], datetime | None] = {}
+        # NOT_A_GAME is a cached value like any other: it is a terminal CLASSIFICATION
+        # ("this contract has no kickoff by construction"), not an unresolved lookup.
+        self._game_start_cache: dict[tuple[str, str], datetime | _NotAGame | None] = {}
         self._record_skipped_game_started: dict[str, int] = {}  # domain -> count
         self._record_skipped_no_game_start: dict[str, int] = {}  # domain -> count
         self._skipped_contracts_logged: set[str] = set()  # per-contract log dedup
@@ -5248,12 +5384,17 @@ class LiveTrader:
         games.kickoff. A resolver may report a result as NON-cacheable (a TRANSIENT
         miss — e.g. an NFL game not ingested yet): fail-closed for this cycle but
         re-resolve next time so the forecast records once the schedule lands, rather
-        than poisoning the cache with a recoverable None for the daemon's life."""
+        than poisoning the cache with a recoverable None for the daemon's life.
+
+        A resolver may instead return :data:`NOT_A_GAME` — this contract has no start
+        BY CONSTRUCTION (an NFL season future), so the lookahead guard is INAPPLICABLE
+        rather than failed. That is a terminal classification, so it caches like any
+        other resolved value; the caller must test it BEFORE the ``None`` branch."""
         key = (domain, contract_id)  # keyed by domain too: nhl joins later
         cached = self._game_start_cache.get(key, _UNSET)
         if cached is not _UNSET:
             return cached
-        game_start = None
+        game_start: datetime | _NotAGame | None = None
         cacheable = True
         if domain == "mlb":
             # Lazy import breaks a circular dep (live_secondary imports from the
@@ -5287,8 +5428,8 @@ class LiveTrader:
         self._game_start_cache[key] = game_start
         return game_start
 
-    def _resolve_nfl_game_start(self, contract_id: str) -> tuple[datetime | None, bool]:
-        """Resolve an NFL kickoff → ``(kickoff_utc, cacheable)``.
+    def _resolve_nfl_game_start(self, contract_id: str) -> tuple[datetime | _NotAGame | None, bool]:
+        """Resolve an NFL kickoff → ``(kickoff_utc | NOT_A_GAME | None, cacheable)``.
 
         NFL Kalshi tickers are DATE-ONLY (``KXNFLGAME-YYMONDD{AWAY}{HOME}-TEAM``), so
         unlike MLB the start can't be parsed from the ticker — it's looked up from the
@@ -5297,10 +5438,22 @@ class LiveTrader:
         yet) so the guard re-resolves next cycle instead of permanently dropping a real
         pre-game forecast; True for a TERMINAL result (a resolved kickoff, a ticker we
         can't map to a game, or a game whose date has already passed — none of which a
-        later cycle can change). Fail-soft: never raises."""
-        from sibyl.domains.nfl.parser import NFLContractParser
+        later cycle can change). Fail-soft: never raises.
+
+        A SEASON-SCOPED contract (``SEASON_SCOPED_CONTRACT_TYPES``: the legacy
+        ``KXNFL-{YY}-WIN-{TEAM}`` season future, win totals, Super Bowl / conference /
+        division / MVP) returns :data:`NOT_A_GAME` BEFORE any DB round-trip. It has no
+        kickoff by definition, so treating its missing start as a failed lookup —
+        which is what the code did — fail-closed the whole class forever. The check is
+        keyed on the parsed contract TYPE, not on "no date": an NFL spread/total is
+        also dateless but IS a game, so it still falls through and fails closed."""
+        from sibyl.domains.nfl.parser import SEASON_SCOPED_CONTRACT_TYPES, NFLContractParser
 
         meta = NFLContractParser().parse(contract_id)
+        if meta is not None and meta.contract_type in SEASON_SCOPED_CONTRACT_TYPES:
+            # Not a game: no kickoff exists to look up and none ever will, so the
+            # lookahead guard does not apply. Terminal (a class fact, not a miss).
+            return NOT_A_GAME, True
         extra = meta.extra if (meta is not None and meta.extra) else {}
         game_date = extra.get("game_date")  # ET calendar date, "YYYY-MM-DD"
         home = extra.get("home_team")
@@ -5531,20 +5684,27 @@ class LiveTrader:
             # value record_prediction will stamp (signal.created_at, else now()).
             if domain in _GAME_START_GUARDED_DOMAINS:
                 game_start = self._resolve_game_start_utc(domain, signal.contract_id)
-                predicted_at = getattr(signal, "created_at", None) or datetime.now(UTC)
-                if predicted_at.tzinfo is None:
-                    predicted_at = predicted_at.replace(tzinfo=UTC)
-                if game_start is None:
-                    # fail-closed: an EXPECTED-resolvable start that didn't parse is
-                    # suspicious — skip + count (loud if it ever spikes) rather than
-                    # silently re-admit lookahead.
-                    self._bump_skip(
-                        self._record_skipped_no_game_start, domain, signal, "no-game-start"
-                    )
-                    return
-                if predicted_at >= game_start:
-                    self._bump_skip(self._record_skipped_game_started, domain, signal, "post-start")
-                    return
+                # NOT_A_GAME is checked FIRST and is NOT a miss: a season-scoped
+                # contract (NFL season future / Super Bowl / MVP …) has no kickoff by
+                # construction, so there is no lookahead to guard against and the
+                # prediction records. Only a genuinely FAILED lookup is None.
+                if game_start is not NOT_A_GAME:
+                    predicted_at = getattr(signal, "created_at", None) or datetime.now(UTC)
+                    if predicted_at.tzinfo is None:
+                        predicted_at = predicted_at.replace(tzinfo=UTC)
+                    if game_start is None:
+                        # fail-closed: an EXPECTED-resolvable start that didn't parse is
+                        # suspicious — skip + count (loud if it ever spikes) rather than
+                        # silently re-admit lookahead.
+                        self._bump_skip(
+                            self._record_skipped_no_game_start, domain, signal, "no-game-start"
+                        )
+                        return
+                    if predicted_at >= game_start:
+                        self._bump_skip(
+                            self._record_skipped_game_started, domain, signal, "post-start"
+                        )
+                        return
             # model_id source, in priority order: the tournament id (which ALSO
             # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
             # the @production-resolved id (scoreboard-scoped; sports paper configs
@@ -5607,9 +5767,13 @@ class LiveTrader:
             # synthesized bracket signal). Defaults False so every other path — and
             # every non-crypto domain — is byte-behavior-unchanged.
             record_only = bool((signal.metadata or {}).get("record_only", False))
+            quote_bid, quote_ask, quote_seen_at = _ledger_quote_fields(signal)
             prediction_id = self._alpha_ledger.record_prediction(
                 signal,
                 market_price_cents=self._ledger_market_price_cents(signal),
+                quote_bid_cents=quote_bid,
+                quote_ask_cents=quote_ask,
+                quote_observed_at=quote_seen_at,
                 event_ticker=event_ticker,
                 horizon_bucket=horizon_bucket,
                 strike_type=strike_type,
@@ -5721,6 +5885,9 @@ class LiveTrader:
         snapshot = datetime.now(UTC)
 
         for event_ticker in events:
+            # Pin this event's quotes BEFORE either identity writes, so production
+            # and shadow can never observe different books for the same event.
+            quotes = _PinnedQuotes()
             # --- Production identity: the full ladder from the warm memo ---
             if callable(latest_partition):
                 try:
@@ -5747,25 +5914,55 @@ class LiveTrader:
                         if not math.isfinite(forecast_prob):
                             continue
                         model_prob_cents = round(forecast_prob * 100)
-                        edge_cents = model_prob_cents - _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS
+                        # The scan that produced this ladder ALREADY fetched every
+                        # bracket's book in one bulk `get_markets` call, so a real
+                        # two-sided quote is usually sitting in the scan cache. Use
+                        # it: edge-vs-market is unmeasurable without it (ADR-027),
+                        # and it costs no additional API call.
+                        quote = quotes.get(ticker)
+                        meta: dict[str, Any] = {
+                            "forecast_prob": forecast_prob,
+                            "record_only": True,
+                        }
+                        if quote is None:
+                            # No usable quote (not scanned, one-sided/crossed book,
+                            # or the scan cache went stale). price_cents below is
+                            # the sentinel edge_cents needs, not a market opinion —
+                            # keep it out of the measurement column.
+                            price_cents = _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS
+                            edge_cents = model_prob_cents - price_cents
+                            side = _Side.YES if edge_cents >= 0 else _Side.NO
+                            meta[_MARKET_PRICE_UNKNOWN_KEY] = True
+                        else:
+                            bid, ask, quote_ts = quote
+                            side, price_cents, edge_cents = _traded_side_quote(
+                                model_prob_cents, bid, ask
+                            )
+                            # Provenance on the value AND on its observation time:
+                            # a quote without a timestamp is unfalsifiable later,
+                            # which is the same second-time-axis gap that produced
+                            # the placeholder problem in the first place.
+                            meta["quote_source"] = "kalshi_scan"
+                            meta["quote_observed_at"] = quote_ts.isoformat()
+                            # The RAW two-sided touch, NOT side-relative: the bid is
+                            # the YES bid whichever side this model took. A market
+                            # baseline built from `market_price_cents` alone is a
+                            # function of the MODEL's side choice, so production and
+                            # shadow would be scored against different baselines
+                            # exactly where they disagree (migration 061).
+                            meta["quote_bid_cents"] = bid
+                            meta["quote_ask_cents"] = ask
                         sig = Signal(
                             contract_id=ticker,
-                            side=_Side.YES if edge_cents >= 0 else _Side.NO,
+                            side=side,
                             quantity=0,  # record-only: never submitted as an order
-                            price_cents=_CRYPTO_LADDER_UNKNOWN_PRICE_CENTS,
+                            price_cents=price_cents,
                             edge_cents=edge_cents,
                             model_prob=forecast_prob,
                             confidence=0.0,
                             strategy="crypto_full_ladder",
                             domain="crypto",
-                            metadata={
-                                "forecast_prob": forecast_prob,
-                                "record_only": True,
-                                # No quote was fetched for this bracket; price_cents
-                                # above is the sentinel edge_cents needs, not a market
-                                # opinion. Keeps it out of the measurement column.
-                                _MARKET_PRICE_UNKNOWN_KEY: True,
-                            },
+                            metadata=meta,
                             created_at=snapshot,
                         )
                         self._record_alpha_prediction(sig)
@@ -5779,16 +5976,27 @@ class LiveTrader:
                     )
 
             # --- Shadow identity: its own warm partition, record-only ---
-            # Pass the SAME snapshot production stamped, so all rows of BOTH
-            # identities' partitions share ONE predicted_at (the paired
-            # comparator's `since` predicate can never bisect a partition).
+            # Pass the SAME snapshot AND the SAME pinned quote map production used,
+            # so all rows of BOTH identities' partitions share ONE predicted_at (the
+            # paired comparator's `since` predicate can never bisect a partition) AND
+            # one market observation (neither identity can be scored against a market
+            # the other never saw).
             shadow = getattr(self, "_shadow_forecaster", None)
             if shadow is not None:
                 try:
-                    shadow.record_event_ladder(event_ticker, snapshot=snapshot)
+                    shadow.record_event_ladder(event_ticker, snapshot=snapshot, quotes=quotes)
                 except Exception:
-                    logger.debug(
-                        "crypto full-ladder: shadow record_event_ladder raised for %s",
+                    # WARNING, not debug. The production half already logs its
+                    # dropout loudly because a silent one starves the paired
+                    # comparator's production leg; the shadow leg is exactly as
+                    # load-bearing and was only whispering. Discovered the hard
+                    # way: adding the `quotes` kwarg broke a duck-typed
+                    # collaborator's signature, and this handler turned a
+                    # TypeError into a TOTAL, SILENT shadow outage that the test
+                    # suite caught only because it asserted on recorded rows.
+                    logger.warning(
+                        "crypto full-ladder: shadow record_event_ladder raised for "
+                        "%s; shadow half NOT recorded this cycle",
                         event_ticker,
                         exc_info=True,
                     )

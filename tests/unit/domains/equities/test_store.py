@@ -638,3 +638,132 @@ def test_backup_prices_none_when_absent(tmp_path):
 
     store = EquityDataStore(data_dir=str(tmp_path))
     assert store.backup_prices("NOPE") is None
+
+
+# ------------------------------------------------------------------ #
+#  Delisting feed + price freshness (dead-vs-stale discrimination)     #
+# ------------------------------------------------------------------ #
+
+
+def _fmp_delisted_frame() -> pd.DataFrame:
+    """A slice shaped exactly like FMP ``/stable/delisted-companies``."""
+    return pd.DataFrame(
+        {
+            "symbol": ["MRO", "JNPR", "NODATE"],
+            "companyName": ["Marathon Oil", "Juniper Networks", "Mystery Co"],
+            "exchange": ["NYSE", "NYSE", "NASDAQ"],
+            "ipoDate": ["1962-01-02", "1999-06-25", "2001-01-01"],
+            "delistedDate": ["2024-11-22", "2025-07-02", None],
+        }
+    )
+
+
+class TestDelistingFeed:
+    def test_round_trip(self, store) -> None:
+        n = store.save_delistings(_fmp_delisted_frame())
+        assert n == 3
+        loaded = store.load_delistings()
+        assert set(loaded["symbol"]) == {"MRO", "JNPR", "NODATE"}
+        assert "delistedDate" in loaded.columns
+
+    def test_load_empty_when_never_fetched(self, store) -> None:
+        assert store.load_delistings().empty
+
+    def test_delisted_map_parses_dates(self, store) -> None:
+        from datetime import date
+
+        store.save_delistings(_fmp_delisted_frame())
+        m = store.delisted_map()
+        assert m["MRO"] == date(2024, 11, 22)
+        assert m["JNPR"] == date(2025, 7, 2)
+
+    def test_as_of_is_point_in_time(self, store) -> None:
+        """A delisting that happens AFTER the reference date must not apply —
+        otherwise a backtest drops a name that was still trading."""
+        from datetime import date
+
+        store.save_delistings(_fmp_delisted_frame())
+        m = store.delisted_map(as_of=date(2025, 1, 1))
+        assert "MRO" in m  # delisted 2024-11-22, before the reference
+        assert "JNPR" not in m  # delisted 2025-07-02, after the reference
+
+    def test_dateless_rows_only_in_the_live_view(self, store) -> None:
+        """A feed row with no ``delistedDate`` is still an affirmative vendor
+        statement, so it counts for the live view — but it cannot be placed on a
+        timeline, so a point-in-time query must not use it."""
+        from datetime import date
+
+        store.save_delistings(_fmp_delisted_frame())
+        assert "NODATE" in store.delisted_map()
+        assert "NODATE" not in store.delisted_map(as_of=date(2026, 1, 1))
+
+    def test_resave_dedups_on_symbol(self, store) -> None:
+        from datetime import date
+
+        store.save_delistings(_fmp_delisted_frame())
+        store.save_delistings(
+            pd.DataFrame(
+                {
+                    "symbol": ["MRO"],
+                    "companyName": ["Marathon Oil"],
+                    "exchange": ["NYSE"],
+                    # A DIFFERENT ipoDate: deduping on anything but `symbol`
+                    # would append a 4th row instead of correcting MRO's.
+                    "ipoDate": ["1990-03-04"],
+                    "delistedDate": ["2024-11-25"],
+                }
+            )
+        )
+        assert len(store.load_delistings()) == 3
+        assert store.delisted_map()["MRO"] == date(2024, 11, 25)
+
+
+class TestPriceFreshness:
+    def _write(self, store, ticker, dates) -> None:
+        store.save_prices(
+            ticker,
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(dates, utc=True),
+                    "open": [1.0] * len(dates),
+                    "high": [1.0] * len(dates),
+                    "low": [1.0] * len(dates),
+                    "close": [1.0] * len(dates),
+                    "volume": [1.0] * len(dates),
+                    "vwap": [1.0] * len(dates),
+                }
+            ),
+        )
+
+    def test_returns_newest_bar_per_ticker(self, store) -> None:
+        from datetime import date
+
+        self._write(store, "AAPL", ["2026-07-28", "2026-07-31"])
+        self._write(store, "MRO", ["2024-11-20", "2024-11-22"])
+        out = store.price_freshness(["AAPL", "MRO"])
+        assert out["AAPL"] == date(2026, 7, 31)
+        assert out["MRO"] == date(2024, 11, 22)
+
+    def test_missing_file_is_none_not_an_error(self, store) -> None:
+        assert store.price_freshness(["GHOST"]) == {"GHOST": None}
+
+    def test_unsorted_file_still_yields_the_max(self, store) -> None:
+        """Written straight to the parquet path, BYPASSING ``_save_df`` (which
+        sorts on the way in) — otherwise "unsorted" is untestable and a
+        last-row read would pass by accident."""
+        from datetime import date
+
+        path = store._price_path("ZZ")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-07-31", "2026-01-02", "2026-04-04"], utc=True),
+                "open": [1.0, 1.0, 1.0],
+                "high": [1.0, 1.0, 1.0],
+                "low": [1.0, 1.0, 1.0],
+                "close": [1.0, 1.0, 1.0],
+                "volume": [1.0, 1.0, 1.0],
+                "vwap": [1.0, 1.0, 1.0],
+            }
+        ).to_parquet(path, index=False)
+        assert store.price_freshness(["ZZ"])["ZZ"] == date(2026, 7, 31)

@@ -64,6 +64,14 @@ EVENT_MEMORY_PRESSURE = "memory_pressure"
 # exists to catch (deferred-graduations sweep, 2026-07-30).
 EVENT_FESTINA_DORMANT = "festina_dormant"
 EVENT_FESTINA_EXECUTION_GAP = "festina_execution_gap"
+# Equity price-cache scale seam (2026-08-01). A same-day close discontinuity at
+# a dyadic ratio, left behind when a split's re-adjustment covered only the
+# bounded ingest lookback window while the older prefix stayed at the pre-split
+# scale. Emitted by `scripts/price_cache_seam_watch.py` on a weekly timer. It is
+# SILENT corruption — the rows are present, so the R halt-gap guard passes and
+# every rstrat panel books a fabricated -75%/+199% day — so it needs a tracked,
+# closeable incident rather than a journal line nobody reads.
+EVENT_PRICE_CACHE_SEAM = "price_cache_seam"
 
 ALL_EVENT_TYPES = frozenset(
     {
@@ -84,6 +92,7 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_MEMORY_PRESSURE,
         EVENT_FESTINA_DORMANT,
         EVENT_FESTINA_EXECUTION_GAP,
+        EVENT_PRICE_CACHE_SEAM,
     }
 )
 
@@ -119,6 +128,10 @@ DEFAULT_SEVERITY: dict[str, str] = {
     # critical. An execution gap is a narrower downstream failure: warning.
     EVENT_FESTINA_DORMANT: SEVERITY_CRITICAL,
     EVENT_FESTINA_EXECUTION_GAP: SEVERITY_WARNING,
+    # Warning, not critical: the seam corrupts research/paper panels, never the
+    # live order path, and the repair is a deliberate operator re-ingest — this
+    # should open a tracked issue, not wake anyone at 3am.
+    EVENT_PRICE_CACHE_SEAM: SEVERITY_WARNING,
 }
 
 

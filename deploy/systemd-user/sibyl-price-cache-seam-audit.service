@@ -1,0 +1,54 @@
+[Unit]
+Description=Sibyl equity price-cache scale-seam audit (split-vs-crash signature)
+Documentation=file:/home/sibyl/sibyl/docs/runbooks/price_cache_seam_repair.md
+After=network-online.target
+Wants=network-online.target
+
+# scripts/audit_price_cache_adjustment.py is a correct four-leg split-vs-crash
+# discriminator that was wired to NOTHING until 2026-08-01 — no timer in either
+# scope, no CI job, no justfile target. It ran only when an operator remembered.
+# The fault it detects is created by a corporate action (a split whose
+# re-adjustment covered only the bounded ingest lookback window, leaving the
+# older prefix at the pre-split scale), so it RECURS at every split: on
+# 2026-08-01, BKNG / KLAC / DD / CRWD were each carrying a fabricated one-day
+# return (-96%, -89.8%, -75.2%, +198.8%) that every rstrat sleeve panel booked
+# as real. The seam sits between two PRESENT rows, so the R halt-gap guard
+# (GAP_MAX_CAL_DAYS in r_strategies/_common.R) cannot see it.
+#
+# ExecStart runs the alerting WRAPPER, not the bare auditor: the auditor prints
+# a report and always exits 0, so scheduling it alone would only move the
+# failure from "runs nowhere" to "runs into the journal". The wrapper persists
+# data/price_cache_seam_audit.json and fires the `price_cache_seam` webhook,
+# which routes to Slack #ops AND (via WebhookNotifier.from_env's auto-attached
+# incident ingress) opens a deduped GitHub issue that stays open until repaired.
+
+[Service]
+Type=oneshot
+# /etc/sibyl/env ONLY. The repo-root .env is mode 0600 and a user-scope unit
+# cannot read it — the PR #65 / 2026-05-13 outage regression, which
+# tests/integration/ops/test_env_file_readable.py exists to catch and did.
+# 99 of the sibling user units use this one file; nothing here needs more.
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14) — refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/price_cache_seam_watch.py
+
+# The wrapper exits 1 when it FINDS a seam (the webhook has already fired — that
+# is the primary signal). Accept exit 1 at the systemd level so a genuine
+# detection is not indistinguishable from a crash, which is how operators learn
+# to ignore a unit. Exit 2+ remains a real failure. Same convention as
+# sibyl-positions-reconcile.service.
+SuccessExitStatus=0 1
+
+# Whole-universe parquet scan: ~455 tickers x ~1300 rows. Seconds in practice;
+# 900s is generous headroom for a cold page cache on spinning storage.
+TimeoutStartSec=900
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-price-cache-seam-audit
+
+[Install]
+WantedBy=default.target

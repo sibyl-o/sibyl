@@ -358,3 +358,46 @@ class TestEdgeCases:
         meta = parser.parse("KXSB-26-KC")
         assert meta is not None
         assert meta.raw_id == "KXSB-26-KC"
+
+
+# ============================================================
+# SEASON_SCOPED_CONTRACT_TYPES — the shared "not a game" classifier
+# ============================================================
+
+
+class TestSeasonScopedContractTypes:
+    """The legacy ``KXNFL-{YY}-WIN-{TEAM}`` shape fabricates
+    ``home_team=<team>, away_team=""`` so it LOOKS game-shaped to every
+    consumer. Rather than change that (the contract id alone cannot
+    disambiguate season from per-game), the parser exports the classifier
+    its consumers should branch on instead of on those fields."""
+
+    def test_legacy_win_and_futures_are_season_scoped(self, parser):
+        from sibyl.domains.nfl.parser import SEASON_SCOPED_CONTRACT_TYPES
+
+        for cid in (
+            "KXNFL-26-WIN-KC",
+            "KXNFL-26-WINTOTAL-KC-O10.5",
+            "KXSB-26-KC",
+            "KXAFC-26-KC",
+            "KXNFC-26-PHI",
+            "KXNFLDIV-26-AFCWEST-KC",
+            "KXNFLMVP-26-patrick-mahomes",
+        ):
+            meta = parser.parse(cid)
+            assert meta is not None, cid
+            assert meta.contract_type in SEASON_SCOPED_CONTRACT_TYPES, cid
+
+    def test_per_game_shapes_are_not_season_scoped(self, parser):
+        from sibyl.domains.nfl.parser import SEASON_SCOPED_CONTRACT_TYPES
+
+        # A dateless SPREAD/TOTAL is still a GAME (it just carries no date) —
+        # misclassifying it would disable the lookahead guard for a real game.
+        for cid in (
+            "KXNFLGAME-26SEP08KCBAL-KC",
+            "KXNFL-26-SPREAD-KC-BAL-3.5",
+            "KXNFL-26-TOTAL-KC-BAL-47.5",
+        ):
+            meta = parser.parse(cid)
+            assert meta is not None, cid
+            assert meta.contract_type not in SEASON_SCOPED_CONTRACT_TYPES, cid

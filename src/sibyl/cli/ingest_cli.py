@@ -303,23 +303,43 @@ def _ingest_news(
         db.close()
 
 
+# Order here is a CORRECTNESS INVARIANT, not a preference.
+#
+# `games` is the parent table. `schema.sql` declares
+# `plays.game_id REFERENCES games(game_id) ON DELETE CASCADE`, and
+# `participation.(nflverse_game_id, play_id) REFERENCES plays(...) ON DELETE
+# CASCADE`. `ingest_current_season.R` replaces a season's `games` rows via
+# DELETE-then-insert, so it CASCADE-DELETES every play and participation row
+# stored for that season.
+#
+# Running it AFTER `ingest_pbp.R` therefore destroys the ~50k plays pbp just
+# wrote, every single run. That is exactly what production showed on
+# 2026-08-01 — 2025 and 2026 held 285/272 games and ZERO plays, wiping the whole
+# EPA / success-rate / explosive-play / third-down feature family for both
+# current seasons, while 2023/2024 (no longer re-ingested) still held ~49.5k.
+#
+# Parents before children. Do not reorder without re-reading schema.sql.
+NFL_ALL_INGEST_SCRIPTS: tuple[str, ...] = (
+    "ingest_current_season.R",  # games   — PARENT, must precede pbp and bulk
+    "ingest_pbp.R",  # plays   — child of games, parent of participation
+    "ingest_injuries.R",  # (no FK to games)
+    "ingest_tracking.R",  # (no FK to games)
+    "ingest_qbr.R",  # (no FK to games)
+    "ingest_coaching.R",  # (no FK to games)
+    "ingest_bulk.R",  # participation — child of plays, must run last
+)
+
+
 def _ingest_all(ingestion_dir: Path, season: int | None, console: Console) -> None:
-    """Run all NFL ingestion scripts."""
+    """Run all NFL ingestion scripts, parent tables first (see the constant above)."""
     import subprocess
 
-    scripts = [
-        "ingest_pbp.R",
-        "ingest_current_season.R",
-        "ingest_injuries.R",
-        "ingest_tracking.R",
-        "ingest_qbr.R",
-        "ingest_coaching.R",
-        "ingest_bulk.R",
-    ]
-    for script_name in scripts:
+    failed: list[str] = []
+    for script_name in NFL_ALL_INGEST_SCRIPTS:
         script = ingestion_dir / script_name
         if not script.exists():
             console.print(f"[yellow]Skipping {script_name} (not found)[/]")
+            failed.append(f"{script_name} (missing)")
             continue
         cmd = ["Rscript", str(script)]
         if season is not None:
@@ -328,6 +348,16 @@ def _ingest_all(ingestion_dir: Path, season: int | None, console: Console) -> No
         result = subprocess.run(cmd, capture_output=False)
         if result.returncode != 0:
             console.print(f"[red]{script_name} failed (exit {result.returncode})[/]")
+            failed.append(f"{script_name} (exit {result.returncode})")
+
+    # A per-script failure used to scroll past in a long journal. Restate them at
+    # the end so a half-completed run isn't mistaken for a clean one.
+    if failed:
+        console.print(f"[red]{len(failed)} of {len(NFL_ALL_INGEST_SCRIPTS)} scripts failed:[/]")
+        for entry in failed:
+            console.print(f"  [red]- {entry}[/]")
+    else:
+        console.print("[green]All NFL ingestion scripts completed.[/]")
 
 
 def _ingest_crypto(source: str, _season: int | None, console: Console) -> None:

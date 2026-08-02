@@ -520,11 +520,18 @@ class TestCostModel:
         assert KALSHI_COSTS.round_trip_cost_cents(50) == 6
 
     def test_kalshi_variable_fee_at_95c(self):
-        """Low fee at 95¢ (deep ITM): 0.07 × 0.95 × 0.05 × 100 = 0.33¢."""
+        """Low fee at 95¢ (deep ITM): 0.07 × 0.95 × 0.05 × 100 = 0.33¢.
+
+        This test used to assert ``per_side_cost_cents(95) == 1`` — i.e. that the
+        fee ROUNDED AWAY to nothing ("1 + 0.33 ≈ 1¢"). It was pinning the defect:
+        the venue rounds UP, so a real 1¢ is charged, and at 95¢ that is the band
+        ADR-027 measures at 10-20% of premium. The fee must survive into the cost.
+        """
         fee = KALSHI_COSTS._variable_fee_cents(95)
         assert abs(fee - 0.3325) < 0.01
-        # Per-side: 1 + 0.33 ≈ 1¢ (rounds)
-        assert KALSHI_COSTS.per_side_cost_cents(95) == 1
+        # 1¢ slippage + the venue's ceil'd 1¢ fee — the fee is no longer absorbed.
+        assert KALSHI_COSTS.per_side_cost_cents(95) == 2
+        assert KALSHI_COSTS.per_side_cost_cents(95) - KALSHI_COSTS.slippage_cents == 1
 
     def test_kalshi_variable_fee_at_5c(self):
         """Low fee at 5¢ (deep OTM): symmetric to 95¢."""
@@ -538,22 +545,71 @@ class TestCostModel:
             assert fees[i] <= fees[i + 1]
 
     def test_kalshi_fee_cents_quantity(self):
-        """fee_cents scales by quantity."""
-        assert KALSHI_COSTS.fee_cents(50, 10) == 20  # round(1.75) = 2 × 10
+        """fee_cents scales by quantity — ceiled ONCE on the order aggregate.
+
+        Was ``round(1.75) = 2`` per contract × 10 = 20¢. Kalshi charges
+        ``ceil(0.07·C·P·(1−P))`` on the aggregate:
+        ``ceil(7·10·50·50 / 10_000) = ceil(17.5) = 18``.
+        """
+        assert KALSHI_COSTS.fee_cents(50, 10) == 18
 
     def test_kalshi_net_edge_variable(self):
-        """Net edge uses variable round-trip cost."""
-        # At 50¢: RT = 6¢, so 10¢ gross → 4¢ net
+        """Net edge uses variable round-trip cost.
+
+        The 95¢ leg previously expected 8¢ net, on ``per_side = round(1 + 0.3325)
+        = 1¢``. That arithmetic discarded the fee entirely at the tails, which is
+        exactly where it bites hardest — so the edge gate was passing trades on a
+        cost the venue does charge.
+        """
+        # At 50¢: slippage 1 + fee 2 = 3/side, RT = 6¢, so 10¢ gross → 4¢ net
         assert KALSHI_COSTS.net_edge_cents(10, 50) == 4
-        # At 95¢: per_side = round(1 + 0.3325) = 1¢, RT = 2*1 = 2¢
-        # 10¢ gross → 8¢ net
-        assert KALSHI_COSTS.net_edge_cents(10, 95) == 8
+        # At 95¢: slippage 1 + fee 1 = 2/side, RT = 4¢, so 10¢ gross → 6¢ net
+        assert KALSHI_COSTS.net_edge_cents(10, 95) == 6
 
     def test_polymarket_preset(self):
         """POLYMARKET_COSTS preset: 1¢ slippage, 0¢ fixed, 0.1% pct."""
         assert POLYMARKET_COSTS.slippage_cents == 1
         assert POLYMARKET_COSTS.exchange_fee_cents == 0
         assert POLYMARKET_COSTS.exchange_fee_pct == 0.001
+
+    def test_kalshi_fee_never_zero_on_a_cheap_tail(self):
+        """ADR-027: the cheap tails are the MOST heavily taxed band, not a free one.
+
+        ``round(0.07·P·(1−P)·100)`` per contract returns EXACTLY 0¢ for
+        ``price_cents <= 7`` and ``>= 93`` — 20-33% of premium modelled as free,
+        which is precisely where the satellite mandate points. Kalshi rounds the
+        fee UP, so the floor on any non-degenerate order is 1¢.
+        """
+        for price in (1, 3, 5, 7, 93, 95, 97, 99):
+            assert KALSHI_COSTS.fee_cents(price, 1) >= 1, f"{price}¢ modelled as a free trade"
+
+    def test_kalshi_fee_ceils_once_on_the_aggregate_not_per_contract(self):
+        """Ceil ONCE on the order, not per contract (which over-charges ~2.2x)."""
+        # 7¢ × 100 contracts: 7·100·7·93 / 10_000 = 45.57 → 46¢.
+        # Ceiling each contract separately would charge 1¢ × 100 = 100¢.
+        assert KALSHI_COSTS.fee_cents(7, 100) == 46
+        # 50¢ × 10: 7·10·50·50 / 10_000 = 17.5 → 18¢ (not 2¢ × 10 = 20¢).
+        assert KALSHI_COSTS.fee_cents(50, 10) == 18
+        # Sub-additivity witness: the aggregate is strictly cheaper than N × the
+        # single-contract fee everywhere the single-contract fee is a fraction.
+        assert KALSHI_COSTS.fee_cents(7, 100) < 100 * KALSHI_COSTS.fee_cents(7, 1)
+
+    def test_kalshi_fee_matches_the_canonical_ledger_helper(self):
+        """One fee formula, one home — this model must not drift from the ledger's."""
+        from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+
+        for price in range(0, 101):
+            for qty in (0, 1, 3, 10, 100, 2_000):
+                assert KALSHI_COSTS.fee_cents(price, qty) == kalshi_fee_cents(price, qty), (
+                    f"drift at price={price}, qty={qty}"
+                )
+
+    def test_kalshi_fee_degenerate_inputs_are_zero(self):
+        """No variance term (0¢/100¢) or no contracts → no fee, never a crash."""
+        assert KALSHI_COSTS.fee_cents(0, 10) == 0
+        assert KALSHI_COSTS.fee_cents(100, 10) == 0
+        assert KALSHI_COSTS.fee_cents(50, 0) == 0
+        assert KALSHI_COSTS.fee_cents(50, -3) == 0
 
     def test_alpaca_preset(self):
         """ALPACA_COSTS preset: 1¢ slippage, 0¢ fee, 0% pct (zero-commission)."""

@@ -12,6 +12,8 @@ economics, and the NHL pattern is mirrored by MLB below).
 
 from __future__ import annotations
 
+import itertools
+import string
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
@@ -225,7 +227,53 @@ class TestMLBSettler:
 # ---------------------------------------------------------------------
 
 
+class _NFLStubDB:
+    """Routes the TWO queries the NFL settler makes.
+
+    ``games``-final-score lookup (keyed on the ET kickoff date) and the
+    Super-Bowl season-resolution probe (``game_type = 'SB'``) hit the same
+    ``fetch_one`` seam, so a single-row stub cannot express "the season is
+    over but this game is missing" — the exact state the season-futures
+    fallback turns on.
+    """
+
+    def __init__(self, *, game_row=None, sb_row=None, raise_exc=None, sb_raise=None) -> None:
+        self._game_row = game_row
+        self._sb_row = sb_row
+        self._raise = raise_exc
+        self._sb_raise = sb_raise
+        self.calls: list[tuple[str, tuple]] = []
+
+    @property
+    def sb_calls(self) -> list[tuple[str, tuple]]:
+        return [c for c in self.calls if "game_type" in c[0]]
+
+    @property
+    def game_calls(self) -> list[tuple[str, tuple]]:
+        return [c for c in self.calls if "game_type" not in c[0]]
+
+    def fetch_one(self, sql, params):
+        self.calls.append((sql, params))
+        if "game_type" in sql:  # season-resolution probe
+            if self._sb_raise is not None:
+                raise self._sb_raise
+            return self._sb_row
+        if self._raise is not None:
+            raise self._raise
+        return self._game_row
+
+
 class TestNFLSettler:
+    @pytest.fixture(autouse=True)
+    def _kalshi_unreachable(self, monkeypatch):
+        """Default: the Kalshi fallback resolves NOTHING and reports nothing
+        gone (as when creds are absent). Tests that exercise the fallback
+        override it explicitly. Without this the pre-existing cases become
+        wall-clock-dependent once their ticker dates go stale."""
+        monkeypatch.setattr(
+            factory_mod, "_kalshi_results_detailed", lambda cids: (dict.fromkeys(cids, None), set())
+        )
+
     def test_settles_completed_game_away_winner(self):
         # KXNFLGAME-26SEP08KCBAL-KC → KC away, BAL home, betting on KC.
         # Score BAL 17 - KC 24 → away won → favorable=True.
@@ -259,16 +307,212 @@ class TestNFLSettler:
         assert settle({cid}) == [(cid, False)]
 
     def test_skips_legacy_win_contract_without_date(self):
-        # KXNFL-26-WIN-KC parses (contract_type="win") but has no kickoff
-        # date — a raising db proves the settler never queries for it.
-        db = _StubDB(raise_exc=RuntimeError("db must not be touched"))
+        # KXNFL-26-WIN-KC parses (contract_type="win") but has no kickoff date,
+        # so the `games` final-score path is never queried for it. Its season is
+        # not over (no SB row) → season_pending, nothing settles.
+        db = _NFLStubDB(raise_exc=RuntimeError("games must not be queried"), sb_row=None)
         settle = factory_mod._make_nfl_settler(db=db)
         assert settle({"KXNFL-26-WIN-KC"}) == []
+        assert db.game_calls == []
 
     def test_skips_futures_contract(self):
-        db = _StubDB(raise_exc=RuntimeError("db must not be touched"))
+        db = _NFLStubDB(raise_exc=RuntimeError("games must not be queried"), sb_row=None)
         settle = factory_mod._make_nfl_settler(db=db)
         assert settle({"KXSB-26-KC"}) == []
+        assert db.game_calls == []
+
+    # ---- zero-settlement visibility (the 2026-07-08 → 2026-08-01 freeze) ----
+
+    def test_zero_settlement_pass_is_visible(self, caplog):
+        # THE bug: 6,265 open NFL rows, every miss a bare `continue`, nothing
+        # logged. A pass that attempts contracts and settles NOTHING must say so.
+        db = _NFLStubDB(sb_row=None)
+        settle = factory_mod._make_nfl_settler(db=db)
+        with caplog.at_level("WARNING"):
+            assert settle({"KXNFL-26-WIN-KC", "KXNFL-26-WIN-BUF"}) == []
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings, "a settle-nothing pass must not be silent"
+        text = " ".join(r.getMessage() for r in warnings)
+        assert "0 settled" in text
+        assert "attempted=2" in text
+
+    def test_pass_emits_per_counter_breakdown(self, caplog):
+        db = _NFLStubDB(game_row=(17, 24), sb_row=None)
+        settle = factory_mod._make_nfl_settler(db=db)
+        with caplog.at_level("INFO"):
+            settle({"KXNFLGAME-26SEP08KCBAL-KC", "KXNFL-26-WIN-KC", "NOT-AN-NFL-TICKER"})
+        text = " ".join(r.getMessage() for r in caplog.records)
+        assert "nfl settler:" in text
+        for counter in ("attempted=", "parsed=", "final=", "unparsed=", "season_pending="):
+            assert counter in text, counter
+
+    def test_settling_pass_does_not_warn(self, caplog):
+        db = _NFLStubDB(game_row=(17, 24))
+        settle = factory_mod._make_nfl_settler(db=db)
+        with caplog.at_level("WARNING"):
+            assert settle({"KXNFLGAME-26SEP08KCBAL-KC"}) == [("KXNFLGAME-26SEP08KCBAL-KC", True)]
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+    # ---- Kalshi-authoritative fallback for season futures ----
+
+    def test_season_future_settles_from_kalshi_once_season_is_over(self, monkeypatch):
+        # A FINAL Super Bowl row for season 2026 proves every 2026 season-scoped
+        # market has resolved — only THEN is Kalshi's authoritative result asked.
+        db = _NFLStubDB(sb_row=(31, 24))
+        monkeypatch.setattr(
+            factory_mod, "_kalshi_results_detailed", lambda cids: ({c: "yes" for c in cids}, set())
+        )
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle({"KXNFL-26-WIN-KC"}) == [("KXNFL-26-WIN-KC", True)]
+
+    def test_season_future_not_queried_before_the_super_bowl_is_final(self, monkeypatch):
+        # SB row exists but is NOT final (scores NULL) → season still in flight.
+        called: list = []
+
+        def _spy(cids):
+            called.append(list(cids))
+            return ({c: "yes" for c in cids}, set())
+
+        db = _NFLStubDB(sb_row=(None, None))
+        monkeypatch.setattr(factory_mod, "_kalshi_results_detailed", _spy)
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle({"KXNFL-26-WIN-KC"}) == []
+        assert called == [], "an in-flight season future must never be sent to Kalshi"
+
+    def test_season_probe_is_cached_per_season(self, monkeypatch):
+        db = _NFLStubDB(sb_row=(31, 24))
+        monkeypatch.setattr(
+            factory_mod, "_kalshi_results_detailed", lambda cids: ({c: "no" for c in cids}, set())
+        )
+        settle = factory_mod._make_nfl_settler(db=db)
+        settle({"KXNFL-26-WIN-KC", "KXNFL-26-WIN-BUF", "KXSB-26-KC"})
+        assert len(db.sb_calls) == 1, "one probe per distinct season, not per contract"
+
+    def test_season_probe_failure_is_fail_closed(self, monkeypatch):
+        # A DB error on the probe must NOT be read as "season over" — that would
+        # fire thousands of Kalshi GETs against live markets.
+        called: list = []
+        db = _NFLStubDB(sb_raise=RuntimeError("connection lost"))
+        monkeypatch.setattr(
+            factory_mod,
+            "_kalshi_results_detailed",
+            lambda cids: (called.append(list(cids)), ({}, set()))[1],
+        )
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle({"KXNFL-26-WIN-KC"}) == []
+        assert called == []
+
+    def test_kalshi_fallback_batch_is_bounded(self, monkeypatch):
+        sizes: list[int] = []
+
+        def _spy(cids):
+            sizes.append(len(cids))
+            return ({}, set())
+
+        db = _NFLStubDB(sb_row=(31, 24))
+        monkeypatch.setattr(factory_mod, "_kalshi_results_detailed", _spy)
+        settle = factory_mod._make_nfl_settler(db=db)
+        letters = string.ascii_uppercase
+        cids = {
+            f"KXNFL-26-WIN-{a}{b}{c}"
+            for a, b, c in itertools.islice(itertools.product(letters, letters, letters), 200)
+        }
+        settle(cids)
+        assert sizes and sizes[0] <= factory_mod._NFL_KALSHI_FALLBACK_MAX
+
+    # ---- provably-unresolvable classification ----
+
+    def test_kalshi_gone_is_reported_with_a_stable_reason(self, monkeypatch, caplog):
+        # Season over + Kalshi authoritatively 404s = the ONLY class this settler
+        # can PROVE will never resolve. It is reported (machine-groupable reason),
+        # never settled — a fabricated outcome would poison the scoreboard.
+        db = _NFLStubDB(sb_row=(31, 24))
+        monkeypatch.setattr(
+            factory_mod,
+            "_kalshi_results_detailed",
+            lambda cids: (dict.fromkeys(cids, None), set(cids)),
+        )
+        settle = factory_mod._make_nfl_settler(db=db)
+        with caplog.at_level("WARNING"):
+            assert settle({"KXNFL-26-WIN-KC"}) == []
+        text = " ".join(r.getMessage() for r in caplog.records)
+        assert factory_mod._NFL_UNRESOLVABLE_REASON in text
+        assert "KXNFL-26-WIN-KC" in text
+
+    def test_unresolved_but_present_market_is_not_reported_gone(self, monkeypatch, caplog):
+        # Kalshi returned the market without a terminal result → still live.
+        # Reporting it unresolvable would delete a real prediction from the sample.
+        db = _NFLStubDB(sb_row=(31, 24))
+        monkeypatch.setattr(
+            factory_mod,
+            "_kalshi_results_detailed",
+            lambda cids: (dict.fromkeys(cids, None), set()),
+        )
+        settle = factory_mod._make_nfl_settler(db=db)
+        with caplog.at_level("WARNING"):
+            assert settle({"KXNFL-26-WIN-KC"}) == []
+        text = " ".join(r.getMessage() for r in caplog.records)
+        assert factory_mod._NFL_UNRESOLVABLE_REASON not in text
+
+    # ---- moneyline fallback + mapping-defect safety ----
+
+    def test_stale_unmatched_moneyline_falls_back_to_kalshi(self, monkeypatch):
+        # A long-past game absent from `games` (ingest gap) is unresolvable from
+        # the DB forever; Kalshi's own result settles it.
+        db = _NFLStubDB(game_row=None)
+        monkeypatch.setattr(
+            factory_mod, "_kalshi_results_detailed", lambda cids: ({c: "no" for c in cids}, set())
+        )
+        settle = factory_mod._make_nfl_settler(db=db)
+        cid = "KXNFLGAME-20SEP13KCBAL-KC"  # season 2020 — provably stale
+        assert settle({cid}) == [(cid, False)]
+
+    def test_fresh_unmatched_moneyline_is_not_sent_to_kalshi(self, monkeypatch):
+        called: list = []
+
+        def _spy(cids):
+            called.append(list(cids))
+            return ({}, set())
+
+        db = _NFLStubDB(game_row=None)
+        monkeypatch.setattr(factory_mod, "_kalshi_results_detailed", _spy)
+        settle = factory_mod._make_nfl_settler(db=db)
+        today = datetime.now(UTC).date()
+        cid = f"KXNFLGAME-{today:%y%b%d}".upper() + "KCBAL-KC"
+        assert settle({cid}) == []
+        assert called == [], "an in-flight game must not be sent to Kalshi"
+
+    def test_team_outside_matchup_never_settles_as_a_loss(self, monkeypatch, caplog):
+        # Defense-in-depth (the MLB 2026-07-12 lesson): if a parse/mapping defect
+        # ever left team_db in NEITHER slot, `team_won` evaluates False and the
+        # contract books a fabricated LOSS. It must hold instead. `_split_teams`
+        # makes that unreachable today, so the defect is INJECTED at the parser.
+        from sibyl.domains.base import ContractMetadata
+        from sibyl.domains.nfl.parser import NFLContractParser
+
+        def _defective(self, contract_id):  # noqa: ARG001
+            return ContractMetadata(
+                domain="nfl",
+                contract_type="moneyline",
+                raw_id=contract_id,
+                extra={
+                    "team": "SF",  # plays in NEITHER slot of the KC@BAL matchup
+                    "home_team": "BAL",
+                    "away_team": "KC",
+                    "season": 2026,
+                    "game_date": "2026-09-08",
+                },
+            )
+
+        monkeypatch.setattr(NFLContractParser, "parse", _defective)
+        db = _NFLStubDB(game_row=(31, 24))
+        monkeypatch.setattr(
+            factory_mod, "_kalshi_results_detailed", lambda cids: (dict.fromkeys(cids, None), set())
+        )
+        settle = factory_mod._make_nfl_settler(db=db)
+        with caplog.at_level("WARNING"):
+            assert settle({"KXNFLGAME-26SEP08KCBAL-KC"}) == []
+        assert "not in matchup" in caplog.text
 
     def test_lar_maps_to_la_in_query_and_comparison(self):
         # Kalshi LAR → nflreadr LA. KXNFLGAME-26SEP13SEALAR-LAR → SEA away,
@@ -305,6 +549,28 @@ class TestNFLSettler:
         db = _StubDB(row=(17, 24))
         settle = factory_mod._make_nfl_settler(db=db)
         assert settle(set()) == []
+
+    def test_one_bad_contract_never_blanks_the_whole_pass(self, monkeypatch, caplog):
+        # Head-of-line safety (MLB has had this since 2026-07-12, NFL had not): an
+        # exception on ONE contract must not abort the sweep and discard the
+        # settlements already found — that is the same total-freeze class the
+        # per-reason counters exist to expose.
+        from sibyl.domains.nfl.parser import NFLContractParser
+
+        real_parse = NFLContractParser.parse
+
+        def _explode(self, contract_id):
+            if contract_id == "KXNFLGAME-26SEP08KCBAL-KC":
+                raise RuntimeError("parser blew up")
+            return real_parse(self, contract_id)
+
+        monkeypatch.setattr(NFLContractParser, "parse", _explode)
+        db = _NFLStubDB(game_row=(31, 13))
+        settle = factory_mod._make_nfl_settler(db=db)
+        with caplog.at_level("WARNING"):
+            out = settle({"KXNFLGAME-26SEP08KCBAL-KC", "KXNFLGAME-26SEP13SEALAR-LAR"})
+        assert out == [("KXNFLGAME-26SEP13SEALAR-LAR", True)]
+        assert "nfl settler: contract failed" in caplog.text
 
 
 # ---------------------------------------------------------------------

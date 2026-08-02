@@ -22,6 +22,8 @@ from __future__ import annotations
 import logging
 import math
 
+from sibyl.domains.equities.data.uw_signal_series import SignalSeries, collect_dated
+
 logger = logging.getLogger(__name__)
 
 NAN = float("nan")
@@ -59,6 +61,59 @@ class UWShortsFetcher:
             "ftds": ftds.get("data", []) if ftds else [],
             "borrow": borrow.get("data", []) if borrow else [],
         }
+
+    @staticmethod
+    def compute_signal_series(data: dict) -> SignalSeries:
+        """Expand the dated short streams into one signal row per date.
+
+        This lane is **mixed**, and the split matters:
+
+        =================== ============= =====================================
+        Stream              Shape         Treatment
+        =================== ============= =====================================
+        ``volume``          dated series  expanded (date key ``market_date``)
+        ``ftds``            dated series  expanded (date key ``date``)
+        ``interest``        snapshot      NOT expanded — snapshot only
+        ``borrow``          snapshot      NOT expanded — snapshot only
+        =================== ============= =====================================
+
+        ``/shorts/{ticker}/interest-float/v2`` returns a single current
+        object, not a history.  Carrying today's short interest, days-to-cover
+        or borrow rate back onto historical dates would fabricate history —
+        a model trained on it would be reading today's squeeze setup into
+        last year's rows.  So the historical rows this returns leave those
+        features NaN, and (because ``uw_squeeze_score`` is composed purely
+        from them) NaN there too.  The caller still writes the now-anchored
+        snapshot row, which is where those four features legitimately live.
+
+        Consumers tolerate the mixed shape: ``_uw_pit_dict`` in
+        ``equity_feature_assembly`` filters NaN **per field**, so a
+        historical row contributes its real short-volume features without
+        the absent snapshot fields dragging the row out.
+        """
+        volume_dated, volume_dropped = collect_dated(
+            data.get("volume") or [], date_keys=("market_date", "date")
+        )
+        ftd_dated, ftd_dropped = collect_dated(data.get("ftds") or [], date_keys=("date",))
+
+        days = sorted(
+            {day for day, _ in volume_dated} | {day for day, _ in ftd_dated},
+            reverse=True,
+        )
+
+        rows: list[dict] = []
+        for day in days:
+            # "At or before this date", newest first — what compute_signals wants.
+            vol_slice = [rec for rec_day, rec in volume_dated if rec_day <= day]
+            ftd_slice = [rec for rec_day, rec in ftd_dated if rec_day <= day]
+            # Deliberately pass EMPTY interest/borrow: the snapshot must not
+            # leak backwards into history.
+            signals = UWShortsFetcher.compute_signals(
+                {"interest": [], "volume": vol_slice, "ftds": ftd_slice, "borrow": []}
+            )
+            rows.append({"date": day, **signals})
+
+        return SignalSeries(rows=rows, dropped_undated=volume_dropped + ftd_dropped)
 
     @staticmethod
     def compute_signals(data: dict) -> dict[str, float]:

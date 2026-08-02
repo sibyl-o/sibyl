@@ -5,7 +5,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sibyl.domains.shared.cpcv import CPCVResult, CPCVSplit, CPCVSplitter
+from sibyl.domains.shared.cpcv import (
+    MIN_PBO_SPLITS,
+    CPCVResult,
+    CPCVSplit,
+    CPCVSplitter,
+)
 
 # ── Fixtures ──────────────────────────────────────────────────────────
 
@@ -253,8 +258,78 @@ class TestPBO:
         assert 0.0 < pbo < 1.0
 
     def test_pbo_insufficient_data(self):
-        assert CPCVSplitter.probability_of_backtest_overfit([0.5], [0.5]) == 0.0
-        assert CPCVSplitter.probability_of_backtest_overfit([], []) == 0.0
+        """Insufficient evidence is NOT a passing score — see TestPBOInsufficientEvidence."""
+        assert CPCVSplitter.probability_of_backtest_overfit([0.5], [0.5]) is None
+        assert CPCVSplitter.probability_of_backtest_overfit([], []) is None
+
+
+# ── DEFECT 1: zero scorable splits must not certify a perfect PBO ─────
+
+
+class TestPBOInsufficientEvidence:
+    """``PBO = 0.0`` is the BEST possible score and feeds a hard REJECT gate.
+
+    Returning it when *no* splits were scorable manufactures the strongest
+    possible overfit certificate out of zero evidence. "No evidence" and
+    "good evidence" must be distinguishable at the type level.
+    """
+
+    def test_zero_scorable_splits_returns_none_not_zero(self):
+        assert CPCVSplitter.probability_of_backtest_overfit([], []) is None
+
+    def test_below_min_splits_returns_none(self):
+        for n in range(MIN_PBO_SPLITS):
+            is_scores = [0.9 - 0.1 * i for i in range(n)]
+            oos_scores = [0.8 - 0.1 * i for i in range(n)]
+            assert CPCVSplitter.probability_of_backtest_overfit(is_scores, oos_scores) is None, (
+                f"{n} splits must not yield a PBO (min={MIN_PBO_SPLITS})"
+            )
+
+    def test_at_min_splits_returns_a_number(self):
+        is_scores = [0.9 - 0.1 * i for i in range(MIN_PBO_SPLITS)]
+        oos_scores = [0.8 - 0.1 * i for i in range(MIN_PBO_SPLITS)]
+        pbo = CPCVSplitter.probability_of_backtest_overfit(is_scores, oos_scores)
+        assert pbo is not None
+        assert 0.0 <= pbo <= 1.0
+
+    def test_zero_pbo_stays_legitimate_for_a_genuine_clean_set(self):
+        """Guard against over-correction: a real all-clean run still reports 0.0."""
+        is_scores = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
+        oos_scores = [0.89, 0.79, 0.69, 0.59, 0.49, 0.39]
+        pbo = CPCVSplitter.probability_of_backtest_overfit(is_scores, oos_scores)
+        assert pbo is not None
+        assert pbo == 0.0
+
+    def test_mismatched_score_lengths_raise(self):
+        with pytest.raises(ValueError, match="same length"):
+            CPCVSplitter.probability_of_backtest_overfit([0.1, 0.2, 0.3, 0.4], [0.1, 0.2])
+
+    def test_evaluate_with_every_split_purged_away_reports_no_pbo(self):
+        """All folds emptied by the purge → n_splits 0 → PBO must be None."""
+        rng = np.random.RandomState(7)
+        ts = np.arange(20, dtype=np.float64)
+        X = rng.randn(20, 3)
+        y = (rng.rand(20) > 0.5).astype(int)
+
+        s = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=1000, embargo_pct=0.0)
+        result = s.evaluate(ts, X, y, _SimpleModel)
+
+        assert result.n_splits == 0
+        assert result.pbo is None, "zero scorable splits must NOT report the best possible PBO"
+        assert result.insufficient_reason
+
+    def test_evaluate_with_real_splits_reports_a_number(self):
+        rng = np.random.RandomState(7)
+        ts = np.arange(100, dtype=np.float64)
+        X = rng.randn(100, 3)
+        y = (rng.rand(100) > 0.5).astype(int)
+
+        s = CPCVSplitter(n_groups=6, n_test_groups=2, purge_window=0, embargo_pct=0.0)
+        result = s.evaluate(ts, X, y, _SimpleModel)
+
+        assert result.n_splits == 15
+        assert result.pbo is not None
+        assert result.insufficient_reason is None
 
 
 # ── Deflated Sharpe Ratio ─────────────────────────────────────────────
@@ -592,8 +667,171 @@ class TestGroupAwareEvaluate:
         y = (rng.rand(n) > 0.5).astype(int)
         groups = np.array([f"g{i // 5}" for i in range(n)])  # 6 groups of 5
 
-        s = CPCVSplitter(n_groups=3, n_test_groups=1, purge_window=0, embargo_pct=0.0)
+        # >= MIN_PBO_SPLITS folds so a real PBO is computable.
+        s = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.0)
         result = s.evaluate(timestamps, X, y, _SimpleModel, groups=groups)
         assert isinstance(result, CPCVResult)
-        assert result.n_splits == 3
+        assert result.n_splits == 4
+        assert result.pbo is not None
         assert 0.0 <= result.pbo <= 1.0
+
+
+# ── DEFECT 2: purge must be measured on the LABEL TIME axis ──────────
+
+
+#: Label horizon of the synthetic panel below, in the same units as its
+#: timestamps (days).
+LABEL_HORIZON_DAYS = 4.0
+
+
+@pytest.fixture
+def ticker_major_panel():
+    """Ticker-major equities-style panel with heterogeneous per-ticker history.
+
+    Mirrors ``EquitiesTrainer._build_training_data``, which appends rows
+    ``for ticker in tickers: for dt in sample_dates`` — so ROW POSITION
+    encodes the TICKER, not time:
+
+    =======  ==========  ==========
+    ticker   days        row range
+    =======  ==========  ==========
+    AAA      0 .. 29     0 .. 29
+    BBB      20 .. 29    30 .. 39     (late IPO — short history)
+    CCC      0 .. 9      40 .. 49     (delisted early)
+    =======  ==========  ==========
+
+    With ``n_groups=5`` the time-ordered blocks are days 0-4, 5-9, 10-19,
+    20-24, 25-29; block index 2 (rows 10..19, AAA days 10-19) is the fold
+    used by the tests below.
+    """
+    days = list(range(30)) + list(range(20, 30)) + list(range(0, 10))
+    return np.array(days, dtype=np.float64)
+
+
+class TestTimeAxisPurge:
+    @staticmethod
+    def _block2(splits):
+        return next(sp for sp in splits if sp.test_groups == (2,))
+
+    def test_panel_layout_assumptions(self, ticker_major_panel):
+        """Pin the fixture's fold geometry so the leak assertions are readable."""
+        s = CPCVSplitter(n_groups=5, n_test_groups=1, purge_window=0, embargo_pct=0.0)
+        sp = self._block2(s.split(ticker_major_panel))
+        assert set(sp.test_indices) == set(range(10, 20))  # AAA days 10..19
+
+    def test_row_purge_leaves_label_overlapping_rows_that_time_purge_removes(
+        self, ticker_major_panel
+    ):
+        """The core defect: a purge counted in ROWS is not a purge in DAYS.
+
+        Test fold = AAA days 10..19, label horizon 4 days. Every row dated
+        in [6, 23] carries a label window overlapping the fold's, so all of
+        them must be purged. A purge of 4 *rows* spans only ~2 days here
+        (days 0-9 and 20-29 carry two rows each), leaving these
+        label-overlapping rows on BOTH sides of the boundary:
+
+          * day 7  → row 7 (AAA) and row 47 (CCC)  — left of the fold
+          * day 22 → row 22 (AAA) and row 32 (BBB) — right of the fold
+        """
+        ts = ticker_major_panel
+        leak = {7, 47, 22, 32}
+
+        row_based = CPCVSplitter(n_groups=5, n_test_groups=1, purge_window=4, embargo_pct=0.0)
+        row_train = set(self._block2(row_based.split(ts)).train_indices)
+        assert leak <= row_train, (
+            "fixture must exhibit the row-purge leak; "
+            f"missing from train: {sorted(leak - row_train)}"
+        )
+
+        time_based = CPCVSplitter(
+            n_groups=5,
+            n_test_groups=1,
+            purge_timedelta=LABEL_HORIZON_DAYS,
+            embargo_pct=0.0,
+        )
+        time_train = set(self._block2(time_based.split(ts)).train_indices)
+        assert not (leak & time_train), (
+            "time-axis purge must remove every label-overlapping row, "
+            f"still present: {sorted(leak & time_train)}"
+        )
+
+    def test_time_purge_holds_for_every_fold(self, ticker_major_panel):
+        """No surviving train row is within one label horizon of any test row."""
+        ts = ticker_major_panel
+        s = CPCVSplitter(
+            n_groups=5,
+            n_test_groups=2,
+            purge_timedelta=LABEL_HORIZON_DAYS,
+            embargo_pct=0.0,
+        )
+        for sp in s.split(ts):
+            train_t = ts[sp.train_indices]
+            test_t = ts[sp.test_indices]
+            gap = np.abs(train_t[:, None] - test_t[None, :]).min()
+            assert gap > LABEL_HORIZON_DAYS, (
+                f"fold {sp.test_groups}: train row {gap} days from a test row "
+                f"(label horizon {LABEL_HORIZON_DAYS})"
+            )
+
+    def test_time_purge_is_group_aware(self, ticker_major_panel):
+        """Grouped path honours the time purge too (whole-group removal)."""
+        ts = ticker_major_panel
+        # One group per ticker-day pair so groups do not mask the purge.
+        groups = np.array([f"d{int(t):02d}" for t in ts])
+        s = CPCVSplitter(
+            n_groups=5,
+            n_test_groups=1,
+            purge_timedelta=LABEL_HORIZON_DAYS,
+            embargo_pct=0.0,
+        )
+        for sp in s.split(ts, groups=groups):
+            train_t = ts[sp.train_indices]
+            test_t = ts[sp.test_indices]
+            assert np.abs(train_t[:, None] - test_t[None, :]).min() > LABEL_HORIZON_DAYS
+
+    def test_datetime64_timestamps_accept_a_timedelta_purge(self):
+        ts = np.array(
+            [f"2024-01-{d + 1:02d}" for d in range(30)] * 2,
+            dtype="datetime64[ns]",
+        )
+        s = CPCVSplitter(
+            n_groups=5,
+            n_test_groups=1,
+            purge_timedelta=np.timedelta64(3, "D"),
+            embargo_pct=0.0,
+        )
+        splits = s.split(ts)
+        assert splits
+        for sp in splits:
+            train_t = ts[sp.train_indices].astype("datetime64[D]")
+            test_t = ts[sp.test_indices].astype("datetime64[D]")
+            deltas = np.abs((train_t[:, None] - test_t[None, :]) / np.timedelta64(1, "D"))
+            assert deltas.min() > 3.0
+
+    def test_negative_purge_timedelta_rejected(self):
+        with pytest.raises(ValueError, match="purge_timedelta must be >= 0"):
+            CPCVSplitter(purge_timedelta=-1.0)
+
+
+class TestEmbargoTimeOrder:
+    def test_embargo_follows_time_order_not_row_position(self, ticker_major_panel):
+        """The embargo must start at the fold's temporally-last row.
+
+        Legacy code embargoed ``max(raw row index) + i``. On a ticker-major
+        panel the largest raw index in a fold belongs to an arbitrary ticker
+        at an arbitrary date, so the embargo lands on rows with no temporal
+        relationship to the fold.
+
+        Fold = AAA days 10..19 (rows 10..19). The two temporally-next rows
+        are AAA day 20 (row 20) and BBB day 20 (row 30); ``19 + 1, 19 + 2``
+        gives AAA days 20 and 21 instead, leaving BBB day 20 in training.
+        """
+        ts = ticker_major_panel
+        # embargo_size = max(1, int(50 * 0.05)) = 2
+        s = CPCVSplitter(n_groups=5, n_test_groups=1, purge_window=0, embargo_pct=0.05)
+        sp = next(x for x in s.split(ts) if x.test_groups == (2,))
+        train = set(sp.train_indices)
+
+        assert 20 not in train, "AAA day 20 is the fold's temporal successor"
+        assert 30 not in train, "BBB day 20 is equally the fold's temporal successor"
+        assert 21 in train, "the embargo covers 2 rows in TIME order, not 2 raw indices"

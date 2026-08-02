@@ -445,11 +445,17 @@ class TestFmpGatedEndpoints:
     def test_gated_endpoints_is_frozenset(self):
         assert isinstance(_FMP_GATED_ENDPOINTS, frozenset)
 
-    def test_gated_endpoints_known_set(self):
-        # financial_scores is gated on FMP Starter (a 402 endpoint). Test
-        # was written for "premium" tier where everything is open; on the
-        # current Starter plan the set is documented as just this one.
-        assert _FMP_GATED_ENDPOINTS == frozenset({"financial_scores"})
+    def test_financial_scores_is_not_gated(self):
+        """A live probe (2026-08-01) showed /stable/financial-scores returns 200.
+
+        It had been gated as a 402 endpoint, which suppressed a working, paid-for
+        call and left the Piotroski/Altman quality inputs empty. Gating something
+        that works looks identical downstream to something that returns nothing —
+        both yield an absent feature and no error — so this asserts the specific
+        entry rather than the whole set, and names the evidence that removed it.
+        Re-add it only against a fresh probe showing a non-200.
+        """
+        assert "financial_scores" not in _FMP_GATED_ENDPOINTS
 
     @pytest.mark.asyncio
     async def test_estimates_returns_valid_count(self, ingestion):

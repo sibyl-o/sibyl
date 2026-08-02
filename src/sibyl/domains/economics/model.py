@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.domains.economics.bayesian_expert import ImplausibleForecastError
 from sibyl.domains.economics.features import EconomicsFeatureExtractor
 from sibyl.learning.calibration import BayesianCalibrationTracker
 
@@ -47,6 +48,67 @@ def _safe_clamp(p: float, lo: float = 0.02, hi: float = 0.98) -> float:
 
 
 logger = logging.getLogger(__name__)
+
+# Feature names each rule-based estimator actually reads, keyed by indicator.
+#
+# This is the denominator PredictionQualityGate Check 3 (feature_nan_ratio)
+# uses via the prediction's `_model_feature_names`. It matters: the economics
+# extractor declares an 83-feature superset while any one estimator consumes
+# 5-9 of them, so gating on the extractor surface would compute a ~94% NaN
+# ratio on a perfectly healthy prediction and block economics permanently.
+# That is exactly the pathology Stream D1 (2026-05-27) fixed for crypto, where
+# the extractor declared 217 features and v17 consumed 65.
+#
+# Keep in sync with the corresponding `_predict_*` method's `features.get(...)`
+# calls — `tests/unit/domains/economics/test_model_emits_features.py` asserts
+# these names stay a strict subset of what the extractor emits.
+_RULE_BASED_INPUTS: dict[str, tuple[str, ...]] = {
+    "RATE_CUTS": ("fed_funds_rate", "yield_curve", "rate_momentum", "vix"),
+    "CPI": (
+        "breakeven_10y",
+        "breakeven_change_30d",
+        "cpinow_estimate",
+        "prior_cpi_yoy",
+        "dxy",
+        "dxy_change_30d",
+        "surprise_direction",
+    ),
+    "GDP": (
+        "gdpnow_estimate",
+        "yield_curve",
+        "ism_pmi",
+        "ism_change",
+        "hy_spread",
+        "prior_gdp_qoq",
+        "rate_trend_90d",
+    ),
+    "PAYROLLS": (
+        "icsa_4wk_avg",
+        "icsa_change_4w",
+        "prior_payrolls_k",
+        "mfg_employment",
+        "ism_change",
+        "hy_spread",
+        "surprise_direction",
+        "vix",
+    ),
+    "FED_DECISION": (
+        "yield_curve",
+        "rate_momentum",
+        "vix",
+        "fed_funds_rate",
+        "breakeven_10y",
+    ),
+    "FED_COMBO": (
+        "yield_curve",
+        "rate_momentum",
+        "vix",
+        "fed_funds_rate",
+        "breakeven_10y",
+        "fed_dissent_count",
+    ),
+    "CPI_MAX_YOY": ("prior_cpi_yoy", "cpinow_estimate", "breakeven_10y"),
+}
 
 # Default base probability when we have no signal
 _BASE_PROB = 0.5
@@ -187,6 +249,32 @@ class EconomicsPredictionModel(PredictionModel):
             # No direction specified — default to "above" for bracket contracts
             return dm.price_above(indicator, threshold)
 
+    @staticmethod
+    def _model_feature_names(
+        indicator: str,
+        *,
+        expert: Any = None,
+    ) -> tuple[str, ...]:
+        """Feature names that actually fed this prediction.
+
+        Consumed by ``PredictionQualityGate`` Check 3 as the NaN-ratio
+        denominator (see ``_RULE_BASED_INPUTS``). Returns an empty tuple for an
+        unrecognised indicator with no expert, which makes the gate fall back
+        to extractor scope — the documented default.
+
+        Note the FedWatch blend inputs (``fedwatch_*``) are deliberately
+        excluded: they arrive from a separate context source, not the FRED
+        ingest, so their routine absence is not feature starvation and must not
+        inflate the ratio.
+        """
+        names: set[str] = set(_RULE_BASED_INPUTS.get(indicator, ()))
+        if expert is not None:
+            try:
+                names.update(expert.feature_names)
+            except Exception:  # noqa: BLE001 - never break a prediction over telemetry
+                logger.debug("could not read feature_names off %r", expert, exc_info=True)
+        return tuple(sorted(names))
+
     def cache_features(self, contract_id: str, features: dict[str, float]) -> None:
         """Cache features for settlement-time Bayes updates."""
         self._prediction_cache[contract_id] = (time.monotonic(), features)
@@ -268,8 +356,29 @@ class EconomicsPredictionModel(PredictionModel):
                     "features": features,
                     "indicator": indicator,
                     "model_type": f"per_indicator_bayesian_{indicator.lower()}",
+                    # Private, for PredictionQualityGate Check 3 (feature NaN
+                    # ratio). Scoped to the expert's own trained inputs.
+                    "_features": features,
+                    "_model_feature_names": self._model_feature_names(
+                        indicator, expert=per_ind_expert
+                    ),
                 }
                 return result
+            except ImplausibleForecastError as exc:
+                # NOT a generic failure: the expert produced a NUMBER, and the
+                # number was outside what that indicator can plausibly print
+                # (the un-standardized-coefficient conditioning failure
+                # documented on INDICATOR_MU_PLAUSIBLE_RANGE). Caught ahead of
+                # the generic handler and logged with the reason, because a
+                # silent abstention is indistinguishable from an expert that was
+                # never loaded — and this one is a signal that the artifact
+                # needs a retrain, not that the model_dir is misconfigured.
+                logger.warning(
+                    "Per-indicator %s expert ABSTAINED — implausible forecast (%s); "
+                    "pricing falls back to the rule-based estimator",
+                    indicator,
+                    exc,
+                )
             except Exception:
                 logger.warning(
                     "Per-indicator expert failed for %s, falling back",
@@ -368,6 +477,14 @@ class EconomicsPredictionModel(PredictionModel):
             "features": features,
             "indicator": indicator,
             "model_type": model_type,
+            # Private, for PredictionQualityGate Check 3 (feature NaN ratio).
+            # Until this was emitted, the gate's NaN check silently never
+            # applied to economics at all — only crypto emitted these keys.
+            "_features": features,
+            "_model_feature_names": self._model_feature_names(
+                indicator,
+                expert=self._bayesian_expert if bayesian_prob is not None else None,
+            ),
         }
         if bayesian_prob is not None:
             result["bayesian_prob"] = bayesian_prob
@@ -819,7 +936,9 @@ class EconomicsPredictionModel(PredictionModel):
 
         # Single-month exceedance: P(CPI > threshold) ≈ Φ(-z + drift)
         p_single = 0.5 * math.erfc((z - drift) / math.sqrt(2))
-        p_single = max(0.01, min(0.95, p_single))
+        # Same NaN-laundering shape as the clamps in bayesian_expert.py:
+        # a bare max(0.01, min(0.95, NaN)) returns 0.95.
+        p_single = _safe_clamp(p_single, 0.01, 0.95)
 
         # Remaining months in the year (approximate)
         from datetime import datetime as dt

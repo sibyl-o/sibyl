@@ -35,12 +35,15 @@ class TestMergeStampsAvailableDate:
         rows = EquityIngestion._merge_fundamentals(ratios, [], {}, None, income_statement=[])
         assert rows[0]["available_date"] == "2025-04-01"
 
-    def test_no_available_date_when_feature_off(self):
-        # income_statement=None (flag OFF path) → write path byte-identical to
-        # legacy: no available_date column at all.
+    def test_axis_is_stamped_even_without_an_income_statement(self):
+        # The axis is stamped UNCONDITIONALLY. It used to be written only when
+        # the caller supplied an income statement (i.e. only under
+        # SIBYL_PIT_FUNDAMENTALS), which is why the production panel had no
+        # available_date column at all and the read flag was a no-op.
         ratios = [{"date": "2024-12-31", "priceToEarningsRatio": 15.0}]
         rows = EquityIngestion._merge_fundamentals(ratios, [], {}, None)
-        assert "available_date" not in rows[0]
+        assert rows[0]["available_date"] == "2025-04-01"
+        assert rows[0]["available_date_source"] == "assumed_lag"
 
     def test_join_tolerates_date_format_mismatch(self):
         # /ratios date vs /income-statement date can differ in format; the
@@ -102,10 +105,11 @@ class TestPitInvariant:
         assert honest is not None
         assert honest["pe"] == 15.0
 
-    def test_extractor_read_path_honours_flag(self, monkeypatch):
-        # End-to-end through the real extractor: with the flag OFF the leaky
-        # period-end row is visible; with it ON the not-yet-public row is
-        # withheld and the fundamental feature comes back NaN.
+    def test_extractor_read_path_honours_the_axis_without_a_flag(self, monkeypatch):
+        # End-to-end through the real extractor. The availability column is
+        # authoritative whenever it is PRESENT — it is not flag-gated, because
+        # production ran with SIBYL_PIT_FUNDAMENTALS unset and leaked for
+        # exactly that reason. The flag only makes a missing axis loud.
         import math
 
         from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
@@ -115,12 +119,15 @@ class TestPitInvariant:
         as_of = datetime(2025, 1, 15)  # after period-end, before availability
 
         monkeypatch.delenv("SIBYL_PIT_FUNDAMENTALS", raising=False)
-        off = ex._fundamental_features(df, as_of=as_of)
-        assert off["pe_ratio"] == 15.0  # leaks in (legacy behaviour)
+        assert math.isnan(ex._fundamental_features(df, as_of=as_of)["pe_ratio"])
 
         monkeypatch.setenv("SIBYL_PIT_FUNDAMENTALS", "1")
-        on = ex._fundamental_features(df, as_of=as_of)
-        assert math.isnan(on["pe_ratio"])  # correctly withheld
+        assert math.isnan(ex._fundamental_features(df, as_of=as_of)["pe_ratio"])
+
+        # A legacy panel with no axis still reads the (leaky) period-end, so a
+        # pre-re-ingest training run degrades rather than losing all 52 features.
+        legacy = df.drop(columns=["available_date"])
+        assert ex._fundamental_features(legacy, as_of=as_of)["pe_ratio"] == 15.0
 
 
 class TestFlag:

@@ -41,6 +41,35 @@ from sibyl.domains.base import ContractMetadata, ContractParser
 # All prefixes that identify NFL contracts on Kalshi.
 NFL_PREFIXES = ("KXNFLGAME", "KXNFL", "KXSB", "KXAFC", "KXNFC")
 
+# Contract classes with NO per-game start time BY CONSTRUCTION: the outcome is
+# decided by a SEASON (the postseason bracket / the 17-game record), not by one
+# kickoff, so there is no kickoff to look up and none to guard against.
+#
+# Why this is exported rather than re-derived at each call site: the legacy
+# ``KXNFL-{YY}-WIN-{TEAM}`` branch below FABRICATES ``home_team=<team>`` and
+# ``away_team=""`` (the contract id alone cannot say whether a KXNFL-* ticker is
+# season- or game-scoped, so those fields are a best-effort shim), which makes a
+# season future look game-shaped to anything that inspects them. Two consumers
+# must not be fooled:
+#   * ``cli/factory.py::_make_nfl_settler`` — these can never resolve against
+#     ``games`` final scores; only Kalshi's authoritative ``result`` settles them.
+#   * ``execution/live_trader.py::_resolve_nfl_game_start`` — the lookahead guard
+#     is INAPPLICABLE to a non-game, and must not confuse it with a kickoff lookup
+#     that FAILED (which stays fail-closed).
+# Deliberately EXCLUDES ``spread``/``total``: those are dateless but they ARE
+# games, so their start is merely unresolvable — fail-closed is correct for them.
+SEASON_SCOPED_CONTRACT_TYPES = frozenset(
+    {
+        "win",  # legacy KXNFL-{YY}-WIN-{TEAM} season future
+        "win_total",
+        "super_bowl",
+        "afc_championship",
+        "nfc_championship",
+        "division",
+        "mvp",
+    }
+)
+
 # Month abbreviation -> integer mapping for date parsing in KXNFLGAME tickers.
 _MONTH_MAP: dict[str, int] = {
     "JAN": 1,

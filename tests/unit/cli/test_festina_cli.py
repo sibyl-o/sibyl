@@ -2633,3 +2633,343 @@ def test_persist_equities_proxy_series_fail_soft_per_horizon(monkeypatch):
         db=None,
     )
     assert out == {63: 1}
+
+
+# ── ADR-027: the equities paper-decision slate ledger is wired into the run ──
+
+
+class _FakeSlateLedger:
+    """Captures ``record_slate`` calls; optionally raises to prove fail-softness."""
+
+    instances: list[_FakeSlateLedger] = []
+
+    def __init__(self, *args, **kwargs) -> None:
+        self.calls: list[tuple[list, dict]] = []
+        self.raises: Exception | None = None
+        type(self).instances.append(self)
+
+    def record_slate(self, names, **kwargs):
+        self.calls.append((list(names), kwargs))
+        if self.raises is not None:
+            raise self.raises
+        from sibyl.execution.equities_slate_ledger import SlateWriteResult
+
+        return SlateWriteResult(
+            attempted=len(self.calls[-1][0]),
+            recorded=len(self.calls[-1][0]),
+            event_ticker="EQSLATE:test",
+        )
+
+
+class _FakePriceStore:
+    """``EquityDataStore`` stand-in honouring the ``end=`` filter the real
+    ``_load_df`` applies — so a test can't accidentally pass while the caller
+    reads a bar it could not have seen at decision time."""
+
+    #: session date -> close in dollars, per ticker
+    BARS = {
+        "AAPL": [
+            (datetime(2026, 4, 16, tzinfo=UTC), 180.00),
+            (datetime(2026, 4, 17, tzinfo=UTC), 185.32),
+        ],
+        "MSFT": [(datetime(2026, 4, 17, tzinfo=UTC), 402.15)],
+        # XOM deliberately has NO price history → market price UNKNOWN.
+    }
+
+    def __init__(self, *args, **kwargs) -> None:
+        self.requested: list[str] = []
+
+    def load_prices(self, ticker, start=None, end=None):
+        import pandas as pd
+
+        self.requested.append(ticker)
+        bars = [b for b in self.BARS.get(ticker.upper(), []) if end is None or b[0] <= end]
+        return pd.DataFrame({"date": [b[0] for b in bars], "close": [b[1] for b in bars]})
+
+
+class _FakeProdModel:
+    model_id = "equities_v7"
+    version = 7
+    path = "models/equities_v7"
+
+
+def _invoke_run_with_persist(
+    tmp_path, *, ledger_raises: Exception | None = None, production=_FakeProdModel()
+):
+    """Run `festina run` with persistence + all PG/registry/price seams faked."""
+    _FakeSlateLedger.instances = []
+    tickers = _write_tickers(tmp_path, ["AAPL", "MSFT", "XOM"])
+    v7 = _write_v7_artifact(tmp_path, {"AAPL": 2.0, "MSFT": 0.1, "XOM": -1.5})
+
+    fake_repo = MagicMock()
+    fake_repo.insert_run_and_shadow.return_value = 42
+
+    fake_registry = MagicMock()
+    fake_registry.get_production.return_value = production
+
+    def _ledger_factory(*a, **k):
+        led = _FakeSlateLedger(*a, **k)
+        led.raises = ledger_raises
+        return led
+
+    with (
+        patch("sibyl.trading.festina.repo.FestinaRunRepository", MagicMock(return_value=fake_repo)),
+        patch("sibyl.cli.festina_cli._try_construct_event_bus", return_value=None),
+        patch("sibyl.models.registry.ModelRegistry", MagicMock(return_value=fake_registry)),
+        patch("sibyl.execution.equities_slate_ledger.EquitiesSlateLedger", _ledger_factory),
+        patch("sibyl.domains.equities.data.store.EquityDataStore", _FakePriceStore),
+    ):
+        result = CliRunner().invoke(
+            festina_app,
+            [
+                "run",
+                "--tickers-file",
+                str(tickers),
+                "--equities-v7-predictions",
+                str(v7),
+                "--min-sources",
+                "1",
+            ],
+        )
+    return result
+
+
+class TestRunRecordsEquitiesSlate:
+    """v7 — the canonical production strategy — had ZERO ``alpha_event_ledger``
+    rows. The writer existed but was dark; these pin that the Festina run path
+    now mints the slate, and that it can never break the run."""
+
+    def test_slate_is_recorded_after_the_run_persists(self, tmp_path):
+        result = _invoke_run_with_persist(tmp_path)
+        assert result.exit_code == 0, result.output
+        assert len(_FakeSlateLedger.instances) == 1
+        ((names, kwargs),) = _FakeSlateLedger.instances[0].calls
+
+        # Identity comes from the production registry row, never inferred.
+        assert kwargs["model_id"] == "equities_v7"
+        assert kwargs["model_version"] == 7
+        # A live run is NOT a backtest.
+        assert kwargs["is_backtest"] is False
+        # The production forward horizon is stamped on every row.
+        assert kwargs["horizon_bucket"] == "90d"
+
+        # Ranked by composite, descending, 1-based.
+        assert [n.ticker for n in names] == ["AAPL", "MSFT", "XOM"]
+        assert [n.rank for n in names] == [1, 2, 3]
+
+    def test_decision_prices_are_integer_cents_stamped_with_their_bar_date(self, tmp_path):
+        result = _invoke_run_with_persist(tmp_path)
+        assert result.exit_code == 0, result.output
+        ((names, _kwargs),) = _FakeSlateLedger.instances[0].calls
+        by_ticker = {n.ticker: n for n in names}
+
+        # $185.32 -> 18532 (project rule: money is integer cents, never a float)
+        assert by_ticker["AAPL"].price_cents == 18532
+        assert by_ticker["AAPL"].price_observed_at == datetime(2026, 4, 17, tzinfo=UTC)
+        assert by_ticker["MSFT"].price_cents == 40215
+
+        # No price history -> UNKNOWN, never a laundered placeholder.
+        assert by_ticker["XOM"].price_cents is None
+        assert by_ticker["XOM"].price_observed_at is None
+
+    def test_a_ledger_error_never_breaks_the_run(self, tmp_path):
+        result = _invoke_run_with_persist(tmp_path, ledger_raises=RuntimeError("ledger exploded"))
+        assert result.exit_code == 0, result.output
+        # The run itself still reports success…
+        assert "Persisted as festina_runs.run_id=42" in result.output
+        # …and the measurement failure is surfaced, not swallowed silently.
+        assert "slate" in result.output.lower()
+
+    def test_missing_production_model_does_not_break_the_run(self, tmp_path):
+        result = _invoke_run_with_persist(tmp_path, production=None)
+        assert result.exit_code == 0, result.output
+        assert "Persisted as festina_runs.run_id=42" in result.output
+
+
+class _CountingPriceStore(_FakePriceStore):
+    """Full-history store: returns every bar regardless of ``end=``.
+
+    Deliberately IGNORES the ``end`` filter so the lookahead tests below can
+    only pass if ``_DecisionPriceResolver`` does the session-anchor filtering
+    itself — a store-side filter would make them vacuous.
+    """
+
+    def load_prices(self, ticker, start=None, end=None):
+        import pandas as pd
+
+        self.requested.append(ticker)
+        bars = self.BARS.get(ticker.upper(), [])
+        return pd.DataFrame({"date": [b[0] for b in bars], "close": [b[1] for b in bars]})
+
+
+class TestDecisionPriceResolver:
+    """Decision-time price = last close at or before the most recently
+    COMPLETED NYSE session. Anchoring on the raw wall clock would record a
+    close that did not exist when the decision was made."""
+
+    def _resolver(self, store_cls=_CountingPriceStore):
+        from sibyl.cli.festina_cli import _DecisionPriceResolver
+
+        with patch("sibyl.domains.equities.data.store.EquityDataStore", store_cls):
+            return _DecisionPriceResolver(data_dir="unused")
+
+    def test_pre_open_run_does_not_see_todays_close(self):
+        # 2026-04-17 12:00 UTC == 08:00 ET, before the open. The most recently
+        # COMPLETED session is Thursday 2026-04-16.
+        cents, observed = self._resolver().resolve("AAPL", datetime(2026, 4, 17, 12, 0, tzinfo=UTC))
+        assert (cents, observed) == (18000, datetime(2026, 4, 16, tzinfo=UTC))
+
+    def test_post_close_run_uses_todays_close(self):
+        # 2026-04-17 21:00 UTC == 17:00 ET, after the 16:00 ET close.
+        cents, observed = self._resolver().resolve("AAPL", datetime(2026, 4, 17, 21, 0, tzinfo=UTC))
+        assert (cents, observed) == (18532, datetime(2026, 4, 17, tzinfo=UTC))
+
+    def test_no_history_is_unknown_not_a_guess(self):
+        assert self._resolver().resolve("XOM", datetime(2026, 4, 17, 21, 0, tzinfo=UTC)) == (
+            None,
+            None,
+        )
+
+    def test_decision_before_any_bar_is_unknown(self):
+        assert self._resolver().resolve("AAPL", datetime(2026, 1, 6, 21, 0, tzinfo=UTC)) == (
+            None,
+            None,
+        )
+
+    def test_non_positive_close_is_unknown_not_zero_cents(self):
+        class _BrokenStore(_CountingPriceStore):
+            BARS = {"AAPL": [(datetime(2026, 4, 17, tzinfo=UTC), 0.0)]}
+
+        assert self._resolver(_BrokenStore).resolve(
+            "AAPL", datetime(2026, 4, 17, 21, 0, tzinfo=UTC)
+        ) == (None, None)
+
+    def test_history_is_loaded_once_per_ticker(self):
+        """A multi-year backfill must not re-read the same parquet per run."""
+        from sibyl.cli.festina_cli import _DecisionPriceResolver
+
+        store = _CountingPriceStore()
+        with patch(
+            "sibyl.domains.equities.data.store.EquityDataStore", MagicMock(return_value=store)
+        ):
+            resolver = _DecisionPriceResolver(data_dir="unused")
+        for _ in range(5):
+            resolver.resolve("AAPL", datetime(2026, 4, 17, 21, 0, tzinfo=UTC))
+        assert store.requested == ["AAPL"]
+
+
+class TestBacktestIcSlateBackfill:
+    """`festina backtest-ic --persist` re-scores HISTORICAL rebalances, so the
+    slates it mints are backfill, not live decisions: they must be tagged
+    ``is_backtest=True`` or they contaminate the production scoreboard (and the
+    stale-open invariant, whose SELECT filters ``is_backtest = FALSE``)."""
+
+    def _runs(self):
+        return [
+            {
+                "run_id": 1,
+                "run_at": datetime(2026, 4, 16, 21, 0, tzinfo=UTC),
+                "scores": {"AAPL": {"composite": 1.5}, "MSFT": {"composite": -0.2}},
+            },
+            {
+                "run_id": 2,
+                "run_at": datetime(2026, 4, 17, 21, 0, tzinfo=UTC),
+                "scores": {"AAPL": {"composite": 0.4}, "MSFT": {"composite": 0.9}},
+            },
+        ]
+
+    def test_backfilled_slates_are_tagged_is_backtest(self):
+        from sibyl.cli.festina_cli import _record_equities_slate_backfill
+
+        _FakeSlateLedger.instances = []
+        with (
+            patch("sibyl.execution.equities_slate_ledger.EquitiesSlateLedger", _FakeSlateLedger),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", _FakePriceStore),
+        ):
+            n = _record_equities_slate_backfill(
+                self._runs(), model_id="equities_v7", model_version=7
+            )
+        assert n == 2
+        calls = _FakeSlateLedger.instances[0].calls
+        assert len(calls) == 2
+        for _names, kwargs in calls:
+            assert kwargs["is_backtest"] is True, (
+                "a backfilled historical slate tagged as live would be scored as "
+                "a real production prediction"
+            )
+
+    def test_each_run_gets_its_own_decision_time(self):
+        from sibyl.cli.festina_cli import _record_equities_slate_backfill
+
+        _FakeSlateLedger.instances = []
+        with (
+            patch("sibyl.execution.equities_slate_ledger.EquitiesSlateLedger", _FakeSlateLedger),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", _FakePriceStore),
+        ):
+            _record_equities_slate_backfill(self._runs(), model_id="equities_v7", model_version=7)
+        calls = _FakeSlateLedger.instances[0].calls
+        assert [k["as_of"] for _n, k in calls] == [
+            datetime(2026, 4, 16, 21, 0, tzinfo=UTC),
+            datetime(2026, 4, 17, 21, 0, tzinfo=UTC),
+        ]
+        # Second run ranks MSFT above AAPL — ranks are per-run, not global.
+        assert [n.ticker for n in calls[1][0]] == ["MSFT", "AAPL"]
+
+    def test_a_ledger_failure_is_counted_not_raised(self):
+        from sibyl.cli.festina_cli import _record_equities_slate_backfill
+
+        _FakeSlateLedger.instances = []
+
+        def _boom(*a, **k):
+            led = _FakeSlateLedger(*a, **k)
+            led.raises = RuntimeError("ledger exploded")
+            return led
+
+        with (
+            patch("sibyl.execution.equities_slate_ledger.EquitiesSlateLedger", _boom),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", _FakePriceStore),
+        ):
+            assert (
+                _record_equities_slate_backfill(
+                    self._runs(), model_id="equities_v7", model_version=7
+                )
+                == 0
+            )
+
+    @pytest.mark.parametrize(
+        "scores",
+        [
+            pytest.param({}, id="no-scores"),
+            # A run whose stored scores carry no `composite` is just as empty —
+            # recording it would mint a zero-name slate and count it as a
+            # measured rebalance.
+            pytest.param({"AAPL": {"acceleration": 0.2}}, id="scores-without-composite"),
+            pytest.param({"AAPL": {"composite": None}}, id="null-composite"),
+        ],
+    )
+    def test_runs_with_nothing_to_rank_are_skipped(self, scores):
+        from sibyl.cli.festina_cli import _record_equities_slate_backfill
+
+        _FakeSlateLedger.instances = []
+        runs = [{"run_id": 3, "run_at": datetime(2026, 4, 16, 21, 0, tzinfo=UTC), "scores": scores}]
+        with (
+            patch("sibyl.execution.equities_slate_ledger.EquitiesSlateLedger", _FakeSlateLedger),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", _FakePriceStore),
+        ):
+            assert _record_equities_slate_backfill(runs, model_id="x", model_version=1) == 0
+        assert _FakeSlateLedger.instances[0].calls == []
+
+    def test_a_run_with_an_unparseable_run_at_is_skipped(self):
+        """``predicted_at`` IS the natural key. A run whose decision time cannot
+        be recovered must be dropped, never given a substitute date — that would
+        collide unrelated rebalances onto one key and silently lose slates."""
+        from sibyl.cli.festina_cli import _record_equities_slate_backfill
+
+        _FakeSlateLedger.instances = []
+        runs = [{"run_id": 4, "run_at": "not-a-date", "scores": {"AAPL": {"composite": 1.0}}}]
+        with (
+            patch("sibyl.execution.equities_slate_ledger.EquitiesSlateLedger", _FakeSlateLedger),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", _FakePriceStore),
+        ):
+            assert _record_equities_slate_backfill(runs, model_id="x", model_version=1) == 0
+        assert _FakeSlateLedger.instances[0].calls == []

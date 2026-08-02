@@ -1256,7 +1256,35 @@ class CryptoModelTrainer:
                             random_state=42,
                         )
 
-                    splitter = CPCVSplitter(n_groups=10, n_test_groups=2, embargo_pct=0.02)
+                    # Purge on the LABEL SPAN. A contract's label is not
+                    # known until expiry, so a training row whose
+                    # [as_of, as_of + expiry_days] window reaches into a
+                    # test block is resolved by the same price path the
+                    # block scores. The splitter previously ran with the
+                    # default purge_window=0, so nothing BEFORE a test
+                    # block was ever purged and every fold boundary was
+                    # straddled — a one-directional leak that inflates the
+                    # OOS score and therefore DEFLATES PBO, i.e. it pushes
+                    # the gate toward passing. Use the widest label span in
+                    # the sample so the purge covers all of them.
+                    _pbo_purge = None
+                    if "expiry_days" in samples.columns:
+                        _expiry = pd.to_numeric(samples["expiry_days"], errors="coerce")
+                        _max_expiry = _expiry.max()
+                        if pd.notna(_max_expiry):
+                            _pbo_purge = np.timedelta64(max(int(_max_expiry), 0), "D")
+                    if _pbo_purge is None:
+                        logger.warning(
+                            "CPCV: no usable expiry_days column — running WITHOUT a "
+                            "label-span purge; PBO will be optimistically biased."
+                        )
+
+                    splitter = CPCVSplitter(
+                        n_groups=10,
+                        n_test_groups=2,
+                        embargo_pct=0.02,
+                        purge_timedelta=_pbo_purge,
+                    )
                     cpcv_result = splitter.evaluate(
                         _pbo_ts,
                         _pbo_X,
@@ -1264,15 +1292,28 @@ class CryptoModelTrainer:
                         _model_factory,
                     )
                     metrics["pbo"] = cpcv_result.pbo
+                    metrics["pbo_n_splits"] = cpcv_result.n_splits
                     if cpcv_result.deflated_sharpe is not None:
                         metrics["deflated_sharpe_ratio"] = cpcv_result.deflated_sharpe
-                    logger.info(
-                        "CPCV diagnostic: PBO=%.3f, deflated_sharpe=%s",
-                        cpcv_result.pbo,
-                        f"{cpcv_result.deflated_sharpe:.3f}"
-                        if cpcv_result.deflated_sharpe is not None
-                        else "N/A",
-                    )
+                    if cpcv_result.pbo is None:
+                        logger.error(
+                            "CPCV diagnostic: PBO NOT MEASURED over %d fold(s) "
+                            "(label-span purge=%s): %s",
+                            cpcv_result.n_splits,
+                            _pbo_purge,
+                            cpcv_result.insufficient_reason,
+                        )
+                    else:
+                        logger.info(
+                            "CPCV diagnostic: PBO=%.3f over %d folds "
+                            "(label-span purge=%s), deflated_sharpe=%s",
+                            cpcv_result.pbo,
+                            cpcv_result.n_splits,
+                            _pbo_purge,
+                            f"{cpcv_result.deflated_sharpe:.3f}"
+                            if cpcv_result.deflated_sharpe is not None
+                            else "N/A",
+                        )
                 except Exception:
                     logger.warning("CPCV/PBO diagnostic failed", exc_info=True)
 

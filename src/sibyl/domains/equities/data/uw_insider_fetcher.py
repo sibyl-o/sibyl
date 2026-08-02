@@ -18,6 +18,12 @@ import logging
 import math
 from datetime import UTC, datetime, timedelta
 
+from sibyl.domains.equities.data.uw_signal_series import (
+    SignalSeries,
+    collect_dated,
+    parse_record_date,
+)
+
 logger = logging.getLogger(__name__)
 
 NAN = float("nan")
@@ -73,9 +79,51 @@ class UWInsiderFetcher:
         return results
 
     @staticmethod
+    def compute_signal_series(
+        transactions: list[dict],
+        lookback_days: int = 90,
+    ) -> SignalSeries:
+        """Expand the insider transaction stream into one row per event date.
+
+        ``/insider/transactions`` returns up to 100 dated transactions, but
+        the lane used to reduce all of them to a single row stamped *today*
+        holding one 90-day rolling aggregate.  Every historical training
+        date therefore saw NaN.
+
+        Here each distinct ``transaction_date`` yields a row whose features
+        are the same 90-day rolling aggregate evaluated **as of that date**,
+        so an old row can never see a later filing.
+
+        Note this returns historical rows only.  The caller still writes
+        the now-anchored row, which is *not* redundant for this lane: when
+        the newest transaction is older than the lookback, the now-anchored
+        row is the one that honestly reads "no insider activity in the last
+        90 days", which a stale historical row would otherwise mask.
+        """
+        dated, dropped = collect_dated(transactions, date_keys=("transaction_date",))
+
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for day, _ in dated:  # newest first
+            if day in seen:
+                continue
+            seen.add(day)
+            rows.append(
+                {
+                    "date": day,
+                    **UWInsiderFetcher.compute_signals(
+                        transactions, lookback_days=lookback_days, as_of=day
+                    ),
+                }
+            )
+
+        return SignalSeries(rows=rows, dropped_undated=dropped)
+
+    @staticmethod
     def compute_signals(
         transactions: list[dict],
         lookback_days: int = 90,
+        as_of: str | None = None,
     ) -> dict[str, float]:
         """Compute 7 insider trading features.
 
@@ -87,6 +135,14 @@ class UWInsiderFetcher:
             uw_insider_officer_buys: Count of officer buys (strongest signal).
             uw_insider_cluster_flag: 1.0 if 3+ insiders bought in same window.
             uw_insider_conviction: Buy value / sell value ratio.
+
+        Args:
+            transactions: Normalized transactions from :meth:`fetch`.
+            lookback_days: Rolling window width in days.
+            as_of: Anchor the window at this ``YYYY-MM-DD`` date instead of
+                *now*, and additionally exclude transactions dated after it
+                (no lookahead).  ``None`` keeps the original now-anchored,
+                upper-unbounded behaviour byte-for-byte.
         """
         keys = [
             "uw_insider_net_buys",
@@ -102,8 +158,25 @@ class UWInsiderFetcher:
         if not transactions:
             return out
 
-        cutoff = (datetime.now(UTC) - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
-        recent = [t for t in transactions if t.get("transaction_date", "") >= cutoff]
+        if as_of is None:
+            # Legacy path: anchor at now, no upper bound.
+            cutoff = (datetime.now(UTC) - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+            recent = [t for t in transactions if t.get("transaction_date", "") >= cutoff]
+        else:
+            anchor = parse_record_date(as_of)
+            if anchor is None:
+                return out
+            cutoff = (
+                datetime.fromisoformat(anchor).replace(tzinfo=UTC) - timedelta(days=lookback_days)
+            ).strftime("%Y-%m-%d")
+            # Compare on the PARSED date: a timestamped "2026-04-01T12:00"
+            # sorts after the bare "2026-04-01" as a raw string and would
+            # wrongly fall outside its own as-of window.
+            recent = []
+            for t in transactions:
+                day = parse_record_date(t.get("transaction_date"))
+                if day is not None and cutoff <= day <= anchor:
+                    recent.append(t)
 
         if not recent:
             return out

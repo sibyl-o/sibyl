@@ -458,10 +458,18 @@ class NFLBacktester:
         logger.info("Fold %d train metrics: %s", test_season, metrics)
 
         # Load the just-trained model for inference
-        from sibyl.domains.nfl.model import NFLPredictionModel
+        from sibyl.domains.nfl.model import NFLModelLoadError, NFLPredictionModel
 
         model = NFLPredictionModel(model_dir=str(output_dir), db=self._db)
-        model.load()
+        try:
+            model.load()
+        except NFLModelLoadError:
+            # An explicit model_dir that won't load now RAISES (so a registry
+            # promotion to a missing artifact can't silently degrade a live book
+            # to a 0.5 stub). A backtest fold keeps its old contract: log and
+            # return an empty report rather than aborting the whole sweep.
+            logger.exception("Model failed to load for fold %d", test_season)
+            return SeasonReport(season=test_season, n_games=0, predictions=[])
 
         if not model._loaded:
             logger.error("Model failed to load for fold %d", test_season)
