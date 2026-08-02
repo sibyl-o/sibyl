@@ -2863,3 +2863,67 @@ New artifacts: `scripts/_gh_project_lib.py`, `scripts/sync_release_gate.py`,
 `scripts/setup_gh_dashboard.py`, `.github/workflows/release-gate-sync.yml`,
 `docs/superpowers/specs/2026-08-01-gh-projects-dev-dashboard-design.md`,
 `docs/superpowers/plans/2026-08-01-gh-projects-dev-dashboard.md`.
+
+## Session 2026-08-02 — Release Gate Sync's first scheduled run fails; migrated off `gh project` to `gh api graphql` + panel-review hardening (PR #1645)
+
+The #1622 dashboard's `release-gate-sync.yml` workflow (built the prior
+session) ran on schedule for the first time this morning and failed
+outright: `gh project list` exited 1 with `GraphQL: Resource not accessible
+by personal access token`. Root cause, found in stages: `gh project
+list/field-list/item-list/item-edit` do a CLIENT-SIDE preflight check for
+the classic `read:project` OAuth scope, read off the `X-OAuth-Scopes`
+response header — fine-grained PATs never populate that header (a different
+permission model entirely), so `gh project *` rejects a fine-grained
+`PROJECTS_SYNC_TOKEN` outright no matter how correctly its Projects
+permission is configured. This is a known, still-open `gh` CLI limitation
+(cli/cli#9403); no token configuration fixes it.
+
+Fix: `scripts/_gh_project_lib.py`'s project/field/item lookups, plus
+`sync_release_gate.py`'s three `item-edit` calls, now go through `gh api
+graphql` directly — no client-side preflight, evaluates the fine-grained
+PAT's real permissions correctly. Along the way, two token-provisioning
+mistakes surfaced and were corrected live (a classic-scoped token got pasted
+into the secret instead of the fine-grained one; then the CI's own
+`gh api graphql` call was found to exit non-zero on ANY GraphQL `errors`
+entry even when `data` still carried a fully usable result for a sibling
+field in the same response — this matters because the fix's owner-type
+auto-detection queries BOTH `organization(login:)` and `user(login:)` in one
+request by design, expecting exactly one to NOT_FOUND every call).
+
+A 4-lens Claude-agent panel review (no live `expert-panel` MCP session this
+worktree — see the `.mcp.json` worktree-copy gap noted below) of the initial
+fix found 8 confirmed issues: unguarded exceptions that would crash the
+workflow with a raw traceback (null GraphQL `nodes[]` entries, malformed
+JSON responses escaping `sync_release_gate.py`'s documented 0/1/2 exit-code
+contract), incomplete GraphQL union coverage (3 of 13
+`ProjectV2ItemFieldValue` types, 3 of 4 `ProjectV2FieldConfiguration` types),
+no pagination on any `first:100` list query, no organization-vs-user
+owner-type fallback (a regression vs. the old `gh project list --owner`'s
+auto-detection), and two untested error branches. All 8 were fixed in a
+second commit and re-verified.
+
+Verified end-to-end 3 times via `gh workflow run release-gate-sync.yml --ref
+claude/gh-sync-fix-2026-08-02` (testing the branch directly via
+`workflow_dispatch`, without needing to merge first) — the final run wrote
+real synced data to the live `Release Gate: v1.1` item, including
+`Repository`/`Labels` field values that the old code had been silently
+dropping. 80 unit tests pass, ruff clean.
+
+Side discoveries, noted/partially acted on but not fully resolved this
+session: `expert-panel`/`public`/`firecrawl` MCP servers only load from the
+MAIN checkout's gitignored, untracked `.mcp.json` — never copied into any
+worktree by `git worktree add` or `scripts/new-claude-session.sh`, so no
+worktree session has ever had them; `sibyl-datalayer2` had 5 pushed commits
+with no open PR at session start (a PR — #1644 — appeared during this
+session, presumably from that other worktree's own session); confirmed
+`mcp-expert-panel`'s OpenAI leg could be swapped from metered API billing to
+the Codex CLI's ChatGPT-subscription auth to cut cost, contingent on
+stripping `OPENAI_API_KEY` from the subprocess env (verified via `codex
+doctor`) — deferred, not implemented, since both the operator's ChatGPT and
+Claude usage were exhausted/near-exhausted this session.
+
+New artifacts: `docs/runbooks/gh-projects-milestones-dashboard.md` (operator
+guide — viewing the dashboard, how the sync works, filing work into a bucket
+Project, the `PROJECTS_SYNC_TOKEN` troubleshooting steps above, extending
+it). Modified: `scripts/_gh_project_lib.py`, `scripts/sync_release_gate.py`,
+their test files.
