@@ -14,7 +14,7 @@ import asyncio
 import logging
 import os
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pandas as pd
@@ -26,7 +26,23 @@ logger = logging.getLogger(__name__)
 
 ALPACA_DATA_URL = "https://data.alpaca.markets"
 START_DATE = "2020-01-01"
-END_DATE = datetime.now(UTC).date().isoformat()
+# YESTERDAY, not today. The consolidated (SIP) tape is entitlement-gated on
+# RECENCY: an `end` of today returns
+#     HTTP 403 {"message":"subscription does not permit querying recent SIP data"}
+# for EVERY ticker, while `end = today - 1` returns the full 1,653-bar history
+# (2020-01-02..last close) on the same credentials. Measured 2026-08-02: T-0 fails,
+# T-1 through T-7 all succeed.
+#
+# The failure mode this caused is worth naming: the script catches per-ticker and
+# continues, so a run against `end=today` does not abort — it walks all 899 tickers
+# logging 403s, writes nothing, and exits reporting completion. 184 tickers in
+# before it was killed, zero rows written.
+#
+# Deliberately NOT falling back to IEX for the recent tail. That would put two
+# volume bases in one column, which is the exact defect this whole re-ingest exists
+# to remove. A one-day gap at the end of a daily-bar store is the honest cost, and
+# the last row's `volume_basis` says what it is.
+END_DATE = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()
 DATA_DIR = "data/equities/prices"
 RATE_DELAY = 0.35  # ~170 req/min, well under 200/min limit
 
@@ -125,12 +141,25 @@ async def main() -> None:
     except ImportError:
         pass
 
-    api_key = os.environ.get("APCA_API_KEY_ID", "")
-    api_secret = os.environ.get("APCA_API_SECRET_KEY", "")
+    # CANONICAL credentials, via the shared factory. This read `APCA_API_KEY_ID` /
+    # `APCA_API_SECRET_KEY` until 2026-08-02 — names that appear NOWHERE in this
+    # deployment. `.env` and `/etc/sibyl/env` both carry `ALPACA_API_KEY` /
+    # `ALPACA_API_SECRET`, which is what `AlpacaAuth.from_env()` and every live
+    # service use. So the old read resolved to empty and the script exited at the
+    # guard below, having done nothing, with a message naming variables no one had
+    # ever set. It looked operational and was inert.
+    #
+    # Going through `from_env()` rather than re-reading os.environ here keeps ONE
+    # definition of what an Alpaca credential is named (CLAUDE.md: all auth classes
+    # use the from_env() factory), so the next rename cannot desynchronise them again.
+    from sibyl.exchanges.alpaca.auth import AlpacaAuth
 
-    if not api_key or not api_secret:
-        logger.error("APCA_API_KEY_ID and APCA_API_SECRET_KEY required")
+    try:
+        auth = AlpacaAuth.from_env()
+    except ValueError as exc:
+        logger.error("Alpaca credentials unavailable: %s", exc)
         return
+    api_key, api_secret = auth.api_key, auth.api_secret
 
     # Load universe
     from sibyl.domains.equities.data.universe import EquityUniverse

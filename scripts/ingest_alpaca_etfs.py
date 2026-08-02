@@ -22,10 +22,15 @@ import asyncio
 import logging
 import os
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 import httpx
 import pandas as pd
+
+from sibyl.domains.equities.data.price_fetcher import (
+    resolve_price_feed,
+    volume_basis_for_feed,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -38,11 +43,24 @@ RATE_DELAY = 0.35  # ~170 req/min, well under 200/min limit
 # 11 GICS sector ETFs + broad market + safe haven
 ETF_TICKERS = [
     # Sector ETFs
-    "XLK", "XLF", "XLE", "XLV", "XLI", "XLY", "XLP", "XLU", "XLRE", "XLC", "XLB",
+    "XLK",
+    "XLF",
+    "XLE",
+    "XLV",
+    "XLI",
+    "XLY",
+    "XLP",
+    "XLU",
+    "XLRE",
+    "XLC",
+    "XLB",
     # Broad market
-    "SPY", "QQQ",
+    "SPY",
+    "QQQ",
     # Safe haven / alternatives
-    "GLD", "TLT", "AGG",
+    "GLD",
+    "TLT",
+    "AGG",
 ]
 
 
@@ -54,7 +72,15 @@ async def fetch_bars(
     start_date: str,
     end_date: str,
 ) -> pd.DataFrame:
-    """Fetch all daily bars for a ticker from Alpaca IEX feed."""
+    """Fetch all daily bars for a ticker from the resolved Alpaca feed."""
+    # Same three defects as scripts/ingest_alpaca_prices.py, in a script that writes
+    # the SAME directory: a hardcoded feed, no basis stamp, and a truncating write.
+    # These 16 ETF files (SPY/QQQ/GLD/TLT/AGG + the 11 sector SPDRs) are the ones the
+    # 2026-08-02 SIP re-ingest could NOT fix, because they are not in the equity
+    # universe that script iterates — they surfaced only because the new
+    # `volume_basis` column was ABSENT from exactly these files.
+    feed = resolve_price_feed()
+    basis = volume_basis_for_feed(feed)
     headers = {
         "APCA-API-KEY-ID": api_key,
         "APCA-API-SECRET-KEY": api_secret,
@@ -64,7 +90,7 @@ async def fetch_bars(
         "start": start_date,
         "end": end_date,
         "limit": 10000,
-        "feed": "iex",
+        "feed": feed,
         "adjustment": "all",  # split + dividend adjusted
     }
 
@@ -91,19 +117,24 @@ async def fetch_bars(
             break
 
     if not all_bars:
-        return pd.DataFrame(columns=["date", "open", "high", "low", "close", "volume", "vwap"])
+        return pd.DataFrame(
+            columns=["date", "open", "high", "low", "close", "volume", "vwap", "volume_basis"]
+        )
 
     rows = []
     for bar in all_bars:
-        rows.append({
-            "date": datetime.fromisoformat(bar["t"].replace("Z", "+00:00")),
-            "open": float(bar["o"]),
-            "high": float(bar["h"]),
-            "low": float(bar["l"]),
-            "close": float(bar["c"]),
-            "volume": float(bar["v"]),
-            "vwap": float(bar.get("vw", 0.0)),
-        })
+        rows.append(
+            {
+                "date": datetime.fromisoformat(bar["t"].replace("Z", "+00:00")),
+                "open": float(bar["o"]),
+                "high": float(bar["h"]),
+                "low": float(bar["l"]),
+                "close": float(bar["c"]),
+                "volume": float(bar["v"]),
+                "vwap": float(bar.get("vw", 0.0)),
+                "volume_basis": basis,
+            }
+        )
 
     return pd.DataFrame(rows)
 
@@ -119,16 +150,8 @@ async def main(start_date: str, end_date: str) -> None:
 
     # Accept both Alpaca-canonical and Sibyl-canonical env var names.
     # /etc/sibyl/env on gmk uses ALPACA_API_KEY/ALPACA_API_SECRET.
-    api_key = (
-        os.environ.get("ALPACA_API_KEY")
-        or os.environ.get("APCA_API_KEY_ID")
-        or ""
-    )
-    api_secret = (
-        os.environ.get("ALPACA_API_SECRET")
-        or os.environ.get("APCA_API_SECRET_KEY")
-        or ""
-    )
+    api_key = os.environ.get("ALPACA_API_KEY") or os.environ.get("APCA_API_KEY_ID") or ""
+    api_secret = os.environ.get("ALPACA_API_SECRET") or os.environ.get("APCA_API_SECRET_KEY") or ""
 
     if not api_key or not api_secret:
         logger.error("ALPACA_API_KEY (or APCA_API_KEY_ID) + secret required")
@@ -136,7 +159,9 @@ async def main(start_date: str, end_date: str) -> None:
 
     logger.info(
         "Ingesting %d ETF tickers from Alpaca IEX (%s to %s)",
-        len(ETF_TICKERS), start_date, end_date,
+        len(ETF_TICKERS),
+        start_date,
+        end_date,
     )
 
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -148,16 +173,25 @@ async def main(start_date: str, end_date: str) -> None:
     async with httpx.AsyncClient(base_url=ALPACA_DATA_URL, timeout=30.0) as client:
         for i, ticker in enumerate(ETF_TICKERS):
             try:
-                df = await fetch_bars(
-                    client, ticker, api_key, api_secret, start_date, end_date
-                )
+                df = await fetch_bars(client, ticker, api_key, api_secret, start_date, end_date)
                 if not df.empty:
                     path = os.path.join(DATA_DIR, f"{ticker}.parquet")
-                    df.to_parquet(path, index=False)
+                    # Atomic: live services read this store during a re-ingest.
+                    tmp = f"{path}.tmp-{os.getpid()}"
+                    try:
+                        df.to_parquet(tmp, index=False)
+                        os.replace(tmp, path)
+                    finally:
+                        if os.path.exists(tmp):
+                            os.unlink(tmp)
                     total_rows += len(df)
                     logger.info(
                         "[%d/%d] %s: %d bars (total: %d)",
-                        i + 1, len(ETF_TICKERS), ticker, len(df), total_rows,
+                        i + 1,
+                        len(ETF_TICKERS),
+                        ticker,
+                        len(df),
+                        total_rows,
                     )
                 else:
                     logger.warning("[%d/%d] %s: no data", i + 1, len(ETF_TICKERS), ticker)
@@ -170,7 +204,10 @@ async def main(start_date: str, end_date: str) -> None:
     elapsed = time.monotonic() - t0
     logger.info(
         "Done: %d tickers, %d total rows, %d errors, %.1f seconds",
-        len(ETF_TICKERS), total_rows, errors, elapsed,
+        len(ETF_TICKERS),
+        total_rows,
+        errors,
+        elapsed,
     )
 
 

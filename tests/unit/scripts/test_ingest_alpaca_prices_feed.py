@@ -136,3 +136,94 @@ def test_the_startup_log_names_the_feed_it_actually_uses():
     src = _source()
     assert "from Alpaca IEX" not in src
     assert "feed=%s" in src and "basis=%s" in src
+
+
+def test_credentials_come_from_the_canonical_factory():
+    """It read `APCA_API_KEY_ID`/`APCA_API_SECRET_KEY` — names that exist NOWHERE in
+    this deployment. `.env` and `/etc/sibyl/env` both carry `ALPACA_API_KEY`/
+    `ALPACA_API_SECRET`, which is what `AlpacaAuth.from_env()` and every live service
+    use. So the script exited at its own guard having done nothing, printing a
+    message naming variables no one had ever set: operational-looking and inert.
+
+    Four sibling scripts still read the APCA_* names (ingest_alpaca_etfs.py,
+    audits/paper_trading_audit.py, ingestion/exchange_adapters/alpaca_lob.py,
+    monitoring/portal_routes.py) — reported, not fixed here.
+    """
+    src = _source()
+    # Assert on the READ, not on any mention — the comment above the fix names the
+    # old variables deliberately, and a bare substring check would forbid recording
+    # why the change exists.
+    for name in ("APCA_API_KEY_ID", "APCA_API_SECRET_KEY"):
+        assert f'environ.get("{name}"' not in src, f"{name} is being read again"
+        assert f'environ["{name}"]' not in src, f"{name} is being read again"
+    assert "AlpacaAuth.from_env()" in src
+
+
+def test_the_end_date_is_not_today():
+    """SIP is entitlement-gated on RECENCY, and the failure is silent-by-default.
+
+    `end=today` returns 403 "subscription does not permit querying recent SIP data"
+    for EVERY ticker. The script catches per-ticker and continues, so such a run
+    walks all 899 tickers, writes nothing, and exits reporting completion — it looks
+    like a successful ingest and is a no-op. Measured 2026-08-02: T-0 fails, T-1..T-7
+    succeed with the full 1,653-bar history.
+    """
+    src = _source()
+    assert "timedelta(days=1)" in src, "END_DATE must back off from today for SIP"
+    assert "END_DATE = datetime.now(UTC).date().isoformat()" not in src
+
+
+def test_no_iex_fallback_for_the_recent_tail():
+    """Filling the SIP-gated tail from IEX would put two volume bases in one column
+    — the exact defect the re-ingest exists to remove. A one-day gap is the honest
+    cost."""
+    src = _source()
+    body = src.split("END_DATE")[1][:600]
+    assert "iex" not in body.lower()
+
+
+# ── the SIBLING ingester writes the SAME directory ───────────────────────────
+#
+# `ingest_alpaca_etfs.py` writes `data/equities/prices/` too — SPY/QQQ/GLD/TLT/AGG
+# plus the 11 sector SPDRs. The SIP re-ingest could not fix those 16 files because
+# they are not in the equity universe the price ingester iterates, so they sat in a
+# repaired store still holding single-exchange volume.
+#
+# They surfaced only because the new `volume_basis` column was ABSENT from exactly
+# those files. That is the column earning its keep on its first run: a mixed-basis
+# store announced itself instead of waiting to be inferred from a seam.
+
+_ETF_SCRIPT = _SCRIPT.parent / "ingest_alpaca_etfs.py"
+
+
+def _etf_source() -> str:
+    return _ETF_SCRIPT.read_text()
+
+
+def test_the_etf_ingester_exists():
+    assert _ETF_SCRIPT.is_file(), _ETF_SCRIPT
+
+
+def test_the_etf_ingester_shares_the_price_store():
+    """If it ever stops writing the same directory this coupling test is moot —
+    and so is the mixed-basis hazard it guards."""
+    assert 'DATA_DIR = "data/equities/prices"' in _etf_source()
+
+
+def test_the_etf_ingester_does_not_hardcode_the_feed():
+    src = _etf_source()
+    assert '"feed": "iex"' not in src
+    assert '"feed": feed' in src
+    assert "resolve_price_feed()" in src
+
+
+def test_the_etf_ingester_stamps_the_basis():
+    src = _etf_source()
+    assert '"volume_basis": basis' in src
+    assert "volume_basis" in src.split("columns=")[1][:200]
+
+
+def test_the_etf_ingester_writes_atomically():
+    src = _etf_source()
+    assert "os.replace(" in src
+    assert "df.to_parquet(path" not in src
