@@ -1026,8 +1026,13 @@ class LiveTrader:
     # meant to report. Monotonic clock, so a wall-clock step cannot wedge the gate.
     _shadow_ladder_failures = 0
     _shadow_fail_logged_at = 0
-    #: Verdict of the boot-time shadow contract check: None = not checked (no shadow
-    #: attached), "" = healthy, else the reason it will not record.
+    #: Verdict of the boot-time shadow contract check.
+    #:   None            — not checked: no shadow attached, or detached again
+    #:   ""              — parameters actually walked, and all of them are callable
+    #:   "unverified: …" — could not check (test double, unintrospectable callable)
+    #:   anything else   — the reason(s) it will not record, "; "-joined
+    #: The "unverified" state exists because "" is a CLAIM, and a skip has no
+    #: grounds to make it.
     #:
     #: HONEST STATUS: this is RECORDED, not yet consumed. `get_stats()` surfaces it,
     #: but `LiveTrader.get_stats()` currently has no callers — so today the operative
@@ -1060,6 +1065,13 @@ class LiveTrader:
         self._shadow_forecaster = forecaster
         if forecaster is not None:
             self._assert_shadow_ladder_contract(forecaster)
+        else:
+            # Detach must CLEAR the verdict. Without this, a book that attached a
+            # healthy shadow and later detached keeps reporting "" (contract OK)
+            # with no shadow attached at all — the field would assert health for a
+            # leg that does not exist, which is the same misleading-operator-signal
+            # this whole check exists to prevent.
+            self._shadow_contract_error = None
         if hasattr(self._strategy, "set_shadow_forecaster"):
             try:
                 self._strategy.set_shadow_forecaster(forecaster)
@@ -6071,10 +6083,21 @@ class LiveTrader:
         """
         import inspect
 
-        self._shadow_contract_error = ""  # healthy until something says otherwise
+        # NOT set to "" yet. "" means VERIFIED HEALTHY, and the skip paths below
+        # return without walking a single parameter — labelling those "" would
+        # certify an unchecked collaborator, which is exactly the "manufactured
+        # confidence" this check exists to prevent. Each skip records WHY it could
+        # not verify instead.
+        self._shadow_contract_error = None
 
         def _fail(reason: str) -> None:
-            self._shadow_contract_error = reason
+            # ACCUMULATE. Last-write-wins loses the first reason when both
+            # parameters are broken, and worse, a later WARNING (kwargs-absorbed)
+            # could overwrite an earlier ERROR (positional-only) and silently
+            # downgrade the recorded severity. Both are logged either way; this
+            # keeps the summary field lossless too.
+            prior = self._shadow_contract_error
+            self._shadow_contract_error = f"{prior}; {reason}" if prior else reason
 
         method = getattr(forecaster, "record_event_ladder", None)
         if method is None:
@@ -6086,15 +6109,48 @@ class LiveTrader:
             )
             return
         name = type(forecaster).__name__
-        # A Mock/MagicMock introspects to `(*args, **kwargs)` — it would pass every
-        # check below while telling us nothing. Certifying a test double is worse
-        # than not checking: it manufactures confidence. Skip it explicitly.
+
+        # A bare Mock/MagicMock introspects to `(*args, **kwargs)`, so the loop
+        # below would flag it "absorbed by **kwargs" — technically true of a Mock
+        # and completely uninformative. Skip it, but record that we skipped: a test
+        # double must never be able to read as verified.
+        #
+        # (An earlier revision of this comment said a Mock "would pass every check
+        # below". That described the OLD name-membership logic, not this loop —
+        # under the current code it is flagged, not passed. Corrected because a
+        # comment describing superseded behaviour is how the last three defects in
+        # this file survived review.)
+        #
+        # An autospec'd double is deliberately NOT skipped: it introspects as the
+        # real function, so it gets genuinely verified. That is a property worth
+        # keeping.
         if type(method).__module__.startswith("unittest.mock"):
+            _fail("unverified: unittest.mock double")
             return
         try:
             params = inspect.signature(method).parameters
         except (TypeError, ValueError):  # builtins / C callables: unintrospectable
+            _fail("unverified: unintrospectable callable")
             return
+
+        # An `async def record_event_ladder` passes every signature check and then
+        # returns an UNAWAITED COROUTINE on every call. Nothing raises, so the
+        # catch-all never fires, and the shadow records nothing — precisely the
+        # silent outage this check exists to catch, sailing through it. Not
+        # hypothetical: the identical mistake (a sync wrapper around an async test)
+        # was made in this codebase earlier today and only surfaced because two
+        # tests failed loudly.
+        if inspect.iscoroutinefunction(method):
+            _fail("async def — the call site is synchronous")
+            logger.error(
+                "shadow forecaster %r.record_event_ladder is `async def` but the "
+                "ladder call site is synchronous — every call returns an unawaited "
+                "coroutine and the shadow half records NOTHING, silently",
+                name,
+            )
+            return
+
+        self._shadow_contract_error = ""  # real walk begins: healthy until _fail
 
         # POSITIONAL-ONLY is a real hole in a name-membership test: a collaborator
         # declared `(self, event_ticker, snapshot, quotes, /)` HAS both names, so a

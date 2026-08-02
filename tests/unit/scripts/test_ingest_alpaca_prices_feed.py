@@ -312,12 +312,84 @@ class TestShadowContractIntrospection:
             "both `snapshot` and `quotes` must be reported, not just the first"
         )
 
-    def test_a_mock_is_skipped_rather_than_certified(self, caplog):
-        """A MagicMock introspects to (*args, **kwargs) and would pass every check
-        while telling us nothing. Certifying a test double manufactures confidence."""
+    def test_a_mock_is_marked_UNVERIFIED_not_healthy(self, caplog):
+        """The panel's blocking finding: skipping is right, labelling it "" is not.
+
+        "" means "parameters walked, all callable" — a CLAIM. A skip has no grounds
+        to make it, and a test asserting `shadow_contract_error == ""` as a health
+        gate would then pass against a double that verified nothing. That is the
+        "manufactured confidence" the skip exists to avoid, reintroduced by the
+        diagnostic itself.
+        """
         from unittest.mock import MagicMock
 
-        assert self._check(MagicMock(), caplog) == []
+        self._check(MagicMock(), caplog)
+        assert self.last_verdict is not None
+        assert self.last_verdict.startswith("unverified:")
+        assert self.last_verdict != ""
+
+    def test_an_unintrospectable_callable_is_also_UNVERIFIED(self, caplog):
+        """Same argument for the unintrospectable path — it also returned "" before.
+
+        NB: `len` does NOT work as the double here. `inspect.signature(len)` succeeds
+        on modern CPython, so the first draft of this test walked the parameters and
+        reported "quotes not accepted" instead of exercising the path at all — the
+        test caught my wrong assumption about builtins. A bad `__signature__` is a
+        reliable way to make `inspect.signature` raise.
+        """
+
+        def _m(self, event_ticker, snapshot=None, quotes=None):
+            return 0
+
+        _m.__signature__ = "not a Signature object"
+
+        class _Unintrospectable:
+            record_event_ladder = _m
+
+        self._check(_Unintrospectable(), caplog)
+        assert self.last_verdict is not None and self.last_verdict.startswith("unverified:")
+
+    def test_an_async_collaborator_is_caught(self, caplog):
+        """`async def` passes every signature check and then returns an unawaited
+        coroutine on every call — nothing raises, the catch-all never fires, and the
+        shadow records nothing. Exactly the silent outage this check exists for,
+        sailing straight through it. The identical mistake was made in this codebase
+        earlier the same day (a sync wrapper around an async test)."""
+
+        class _Async:
+            async def record_event_ladder(self, event_ticker, snapshot=None, quotes=None):
+                return 0
+
+        msgs = self._check(_Async(), caplog, logging.ERROR)
+        assert any("async def" in m for m in msgs)
+        assert self.last_verdict and "async" in self.last_verdict
+
+    def test_two_broken_parameters_BOTH_survive_in_the_verdict(self, caplog):
+        """Last-write-wins lost the first reason — and worse, a later WARNING could
+        overwrite an earlier ERROR and silently downgrade the recorded severity."""
+
+        class _BothPositional:
+            def record_event_ladder(self, event_ticker, snapshot=None, quotes=None, /):
+                return 0
+
+        self._check(_BothPositional(), caplog, logging.ERROR)
+        assert "snapshot" in self.last_verdict and "quotes" in self.last_verdict
+
+    def test_detaching_the_shadow_clears_the_verdict(self, caplog):
+        """A book that attached a healthy shadow and then detached kept reporting ""
+        — asserting a healthy contract for a leg that no longer exists."""
+        from sibyl.execution.live_trader import LiveTrader
+
+        class _Good:
+            def record_event_ladder(self, event_ticker, snapshot=None, quotes=None):
+                return 0
+
+        lt = LiveTrader.__new__(LiveTrader)
+        lt._strategy = object()
+        lt.set_shadow_forecaster(_Good())
+        assert lt._shadow_contract_error == ""
+        lt.set_shadow_forecaster(None)
+        assert lt._shadow_contract_error is None
 
     def test_a_correct_collaborator_is_silent(self, caplog):
         class _Good:
