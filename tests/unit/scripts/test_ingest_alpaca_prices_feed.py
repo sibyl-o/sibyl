@@ -105,3 +105,34 @@ def test_the_script_still_compiles():
 @pytest.mark.parametrize("literal", ['feed": "iex', "feed='iex'", 'feed="iex"'])
 def test_no_iex_literal_anywhere_in_the_request_path(literal):
     assert literal not in _source()
+
+
+def test_the_parquet_write_is_atomic():
+    """Live paper-equities services read this store WHILE a re-ingest runs.
+
+    `df.to_parquet(path)` truncates the destination before it finishes writing, so
+    a crash, an OOM, or a reader arriving mid-write sees a partial file rather than
+    either the old one or the new one. A same-directory temp + `os.replace` makes
+    the swap a single rename.
+
+    This matters specifically because the remediation is a 899-ticker rewrite of the
+    trainer's source of truth, executed against a running fleet.
+    """
+    src = _source()
+    assert "os.replace(" in src, "the parquet swap must be a rename, not a truncating write"
+    assert ".tmp-" in src, "write to a same-directory temp so the rename stays atomic"
+    # ...and the direct write must be gone from the destination path.
+    assert "df.to_parquet(path" not in src
+
+
+def test_the_startup_log_names_the_feed_it_actually_uses():
+    """A log line asserting the wrong feed is how this defect stayed invisible.
+
+    The banner said "from Alpaca IEX" for as long as the request said `"feed":
+    "iex"` — and would have kept saying it after the fix, which is worse: an
+    operator reading the journal would have had positive confirmation of the wrong
+    thing.
+    """
+    src = _source()
+    assert "from Alpaca IEX" not in src
+    assert "feed=%s" in src and "basis=%s" in src

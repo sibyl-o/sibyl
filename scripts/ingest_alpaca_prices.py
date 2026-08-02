@@ -137,8 +137,14 @@ async def main() -> None:
 
     universe = EquityUniverse()
     tickers = universe.get_tickers()
+    feed = resolve_price_feed()
     logger.info(
-        "Ingesting %d tickers from Alpaca IEX (%s to %s)", len(tickers), START_DATE, END_DATE
+        "Ingesting %d tickers from Alpaca feed=%s basis=%s (%s to %s)",
+        len(tickers),
+        feed,
+        volume_basis_for_feed(feed),
+        START_DATE,
+        END_DATE,
     )
 
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -153,7 +159,19 @@ async def main() -> None:
                 df = await fetch_bars(client, ticker, api_key, api_secret)
                 if not df.empty:
                     path = os.path.join(DATA_DIR, f"{ticker}.parquet")
-                    df.to_parquet(path, index=False)
+                    # ATOMIC. Live paper-equities services read this exact store
+                    # while a re-ingest is running, and `to_parquet` truncates the
+                    # destination before it finishes writing — so a crash, an OOM,
+                    # or a reader arriving mid-write sees a partial file rather
+                    # than either the old one or the new one. Same-directory temp
+                    # + os.replace makes the swap a single rename.
+                    tmp = f"{path}.tmp-{os.getpid()}"
+                    try:
+                        df.to_parquet(tmp, index=False)
+                        os.replace(tmp, path)
+                    finally:
+                        if os.path.exists(tmp):
+                            os.unlink(tmp)
                     total_rows += len(df)
                     if (i + 1) % 50 == 0 or i == 0:
                         elapsed = time.monotonic() - t0
