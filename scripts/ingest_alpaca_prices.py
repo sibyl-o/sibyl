@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bulk ingest 5+ years of daily prices via Alpaca IEX feed.
+"""Bulk ingest 5+ years of daily prices via the Alpaca consolidated (SIP) feed.
 
 Replaces the Polygon-sourced 2-year price data with 6+ years from Alpaca,
 enabling proper train(3yr) + val(1yr) + test(6mo) temporal splits.
@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 import httpx
 import pandas as pd
 
+from sibyl.domains.equities.data.price_fetcher import resolve_price_feed, volume_basis_for_feed
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
@@ -35,7 +37,9 @@ async def fetch_bars(
     api_key: str,
     api_secret: str,
 ) -> pd.DataFrame:
-    """Fetch all daily bars for a ticker from Alpaca IEX feed."""
+    """Fetch all daily bars for a ticker from the resolved Alpaca feed."""
+    feed = resolve_price_feed()
+    basis = volume_basis_for_feed(feed)
     headers = {
         "APCA-API-KEY-ID": api_key,
         "APCA-API-SECRET-KEY": api_secret,
@@ -45,7 +49,18 @@ async def fetch_bars(
         "start": START_DATE,
         "end": END_DATE,
         "limit": 10000,
-        "feed": "iex",
+        # RESOLVED, never hardcoded. This script WRITES the parquet store that is
+        # the trainer's source of truth, so the feed it requests decides the volume
+        # basis of every future model — `volume` and `vwap` are FEED-SCOPED (Alpaca
+        # derives both from the trades the selected feed reports).
+        #
+        # It said "iex" until 2026-08-02. PR #1635 moved the SERVING fetcher to the
+        # consolidated tape but missed this one, so the two halves disagreed and a
+        # "re-ingest to fix the IEX volume defect" would have faithfully rewritten
+        # the defect across all 899 tickers. One resolver, one convention: a
+        # deliberate downgrade now has to go through SIBYL_EQUITY_PRICE_FEED, which
+        # logs a WARNING naming the consequence.
+        "feed": feed,
         "adjustment": "all",  # split + dividend adjusted
     }
 
@@ -72,7 +87,9 @@ async def fetch_bars(
             break
 
     if not all_bars:
-        return pd.DataFrame(columns=["date", "open", "high", "low", "close", "volume", "vwap"])
+        return pd.DataFrame(
+            columns=["date", "open", "high", "low", "close", "volume", "vwap", "volume_basis"]
+        )
 
     rows = []
     for bar in all_bars:
@@ -85,6 +102,14 @@ async def fetch_bars(
                 "close": float(bar["c"]),
                 "volume": float(bar["v"]),
                 "vwap": float(bar.get("vw", 0.0)),
+                # WHICH TAPE these numbers came off, stored beside them. `volume`
+                # and `vwap` are feed-scoped, so a store written by two different
+                # runs is a store with two different units in one column — and an
+                # interrupted re-ingest produces exactly that, silently. The seam
+                # DETECTOR (`price_fetcher.detect_volume_basis_seam`) infers a
+                # boundary after the fact; this records the fact itself, so a
+                # half-migrated store is readable rather than reconstructable.
+                "volume_basis": basis,
             }
         )
 
