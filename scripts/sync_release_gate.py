@@ -217,49 +217,10 @@ def sync_gate_status(
     # comment that matters (a criterion flipping) under identical daily noise.
     changed = _gate_changed(item, status, field_detail)
 
-    gh_lib.run_gh(
-        [
-            "project",
-            "item-edit",
-            "--id",
-            item["id"],
-            "--project-id",
-            project["id"],
-            "--field-id",
-            gate_field["id"],
-            "--single-select-option-id",
-            option_id,
-        ]
-    )
-    gh_lib.run_gh(
-        [
-            "project",
-            "item-edit",
-            "--id",
-            item["id"],
-            "--project-id",
-            project["id"],
-            "--field-id",
-            detail_field["id"],
-            "--text",
-            field_detail,
-        ]
-    )
+    gh_lib.set_item_single_select(project["id"], item["id"], gate_field["id"], option_id)
+    gh_lib.set_item_text(project["id"], item["id"], detail_field["id"], field_detail)
     today = datetime.date.today().isoformat()
-    gh_lib.run_gh(
-        [
-            "project",
-            "item-edit",
-            "--id",
-            item["id"],
-            "--project-id",
-            project["id"],
-            "--field-id",
-            synced_field["id"],
-            "--date",
-            today,
-        ]
-    )
+    gh_lib.set_item_date(project["id"], item["id"], synced_field["id"], today)
     if changed:
         gh_lib.run_gh(
             [

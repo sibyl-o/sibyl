@@ -216,16 +216,48 @@ def _patch_lookups(monkeypatch, item=_FAKE_ITEM):
     )
 
 
+def _patch_setters(monkeypatch):
+    """monkeypatch the three gh_lib.set_item_* GraphQL setters, capturing
+    each call's (project_id, item_id, field_id, value) as a tuple."""
+    calls = {"single_select": [], "text": [], "date": []}
+    monkeypatch.setattr(
+        sync_release_gate.gh_lib,
+        "set_item_single_select",
+        lambda project_id, item_id, field_id, option_id: calls["single_select"].append(
+            (project_id, item_id, field_id, option_id)
+        ),
+    )
+    monkeypatch.setattr(
+        sync_release_gate.gh_lib,
+        "set_item_text",
+        lambda project_id, item_id, field_id, text: calls["text"].append(
+            (project_id, item_id, field_id, text)
+        ),
+    )
+    monkeypatch.setattr(
+        sync_release_gate.gh_lib,
+        "set_item_date",
+        lambda project_id, item_id, field_id, date: calls["date"].append(
+            (project_id, item_id, field_id, date)
+        ),
+    )
+    return calls
+
+
 def test_sync_gate_status_dry_run_makes_no_gh_calls(monkeypatch):
     _patch_lookups(monkeypatch)
-    calls = []
-    monkeypatch.setattr(sync_release_gate.gh_lib, "run_gh", lambda *a, **k: calls.append(a) or "")
+    setter_calls = _patch_setters(monkeypatch)
+    run_gh_calls = []
+    monkeypatch.setattr(
+        sync_release_gate.gh_lib, "run_gh", lambda *a, **k: run_gh_calls.append(a) or ""
+    )
     results = [sync_release_gate.CriterionResult("M1", "FAIL", "detail")]
     status = sync_release_gate.sync_gate_status(
         "sibyl-o", "Release Ladder", "v1.1", results, dry_run=True
     )
     assert status == "FAIL"
-    assert calls == []
+    assert run_gh_calls == []
+    assert setter_calls == {"single_select": [], "text": [], "date": []}
 
 
 def test_sync_gate_status_missing_item_raises(monkeypatch):
@@ -236,22 +268,20 @@ def test_sync_gate_status_missing_item_raises(monkeypatch):
 
 def test_sync_gate_status_calls_item_edit_for_each_field(monkeypatch):
     _patch_lookups(monkeypatch)
-    calls = []
+    setter_calls = _patch_setters(monkeypatch)
+    comment_calls = []
     monkeypatch.setattr(
-        sync_release_gate.gh_lib, "run_gh", lambda args, **k: calls.append(args) or ""
+        sync_release_gate.gh_lib, "run_gh", lambda args, **k: comment_calls.append(args) or ""
     )
     results = [sync_release_gate.CriterionResult("M1", "FAIL", "no look yet")]
     sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", results, dry_run=False)
-    gate_status_call = [c for c in calls if "--single-select-option-id" in c]
-    assert len(gate_status_call) == 1
-    assert "OPT_FAIL" in gate_status_call[0]
-    detail_call = [c for c in calls if "--field-id" in c and "F_DETAIL" in c]
-    assert len(detail_call) == 1
-    assert "--text" in detail_call[0]
-    synced_call = [c for c in calls if "F_SYNCED" in c]
-    assert len(synced_call) == 1
-    assert "--date" in synced_call[0]
-    comment_call = [c for c in calls if c[:2] == ["issue", "comment"]]
+    assert len(setter_calls["single_select"]) == 1
+    assert setter_calls["single_select"][0] == ("PVT_LADDER", "ITEM_V11", "F_GATE", "OPT_FAIL")
+    assert len(setter_calls["text"]) == 1
+    assert setter_calls["text"][0][:3] == ("PVT_LADDER", "ITEM_V11", "F_DETAIL")
+    assert len(setter_calls["date"]) == 1
+    assert setter_calls["date"][0][:3] == ("PVT_LADDER", "ITEM_V11", "F_SYNCED")
+    comment_call = [c for c in comment_calls if c[:2] == ["issue", "comment"]]
     assert len(comment_call) == 1
     assert comment_call[0][2] == "https://github.com/sibyl-o/sibyl/issues/1621"
 
@@ -323,16 +353,16 @@ def test_fit_text_field_truncation_never_emits_invalid_utf8():
 def test_sync_gate_status_writes_the_clipped_text_not_the_full_table(monkeypatch):
     """The field gets the clipped rendering; the comment gets the full one."""
     _patch_lookups(monkeypatch)
-    calls = []
+    setter_calls = _patch_setters(monkeypatch)
+    comment_calls = []
     monkeypatch.setattr(
-        sync_release_gate.gh_lib, "run_gh", lambda args, **k: calls.append(args) or ""
+        sync_release_gate.gh_lib, "run_gh", lambda args, **k: comment_calls.append(args) or ""
     )
     results = _rows_from(LIVE_REMOTE_OUTPUT)
     sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", results, dry_run=False)
-    detail_call = next(c for c in calls if "F_DETAIL" in c)
-    written = detail_call[detail_call.index("--text") + 1]
+    written = setter_calls["text"][0][3]
     assert len(written.encode()) <= sync_release_gate._TEXT_FIELD_MAX_BYTES
-    comment_call = next(c for c in calls if c[:2] == ["issue", "comment"])
+    comment_call = next(c for c in comment_calls if c[:2] == ["issue", "comment"])
     body = comment_call[comment_call.index("--body") + 1]
     # The comment is NOT clipped — every row's full detail survives there.
     for row in results:
@@ -349,14 +379,17 @@ def test_sync_gate_status_skips_comment_when_nothing_changed(monkeypatch):
     detail = "M1  FAIL  no look yet"
     unchanged_item = dict(_FAKE_ITEM, **{"gate Status": "FAIL", "criteria Detail": detail})
     _patch_lookups(monkeypatch, item=unchanged_item)
-    calls = []
+    setter_calls = _patch_setters(monkeypatch)
+    comment_calls = []
     monkeypatch.setattr(
-        sync_release_gate.gh_lib, "run_gh", lambda args, **k: calls.append(args) or ""
+        sync_release_gate.gh_lib, "run_gh", lambda args, **k: comment_calls.append(args) or ""
     )
     sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", results, dry_run=False)
-    assert [c for c in calls if c[:2] == ["issue", "comment"]] == []
+    assert [c for c in comment_calls if c[:2] == ["issue", "comment"]] == []
     # ...but all three fields were still written.
-    assert len([c for c in calls if c[:2] == ["project", "item-edit"]]) == 3
+    assert len(setter_calls["single_select"]) == 1
+    assert len(setter_calls["text"]) == 1
+    assert len(setter_calls["date"]) == 1
 
 
 def test_sync_gate_status_comments_when_status_flips(monkeypatch):
@@ -365,12 +398,13 @@ def test_sync_gate_status_comments_when_status_flips(monkeypatch):
         _FAKE_ITEM, **{"gate Status": "PASS", "criteria Detail": "M1  FAIL  no look yet"}
     )
     _patch_lookups(monkeypatch, item=was_passing)
-    calls = []
+    _patch_setters(monkeypatch)
+    comment_calls = []
     monkeypatch.setattr(
-        sync_release_gate.gh_lib, "run_gh", lambda args, **k: calls.append(args) or ""
+        sync_release_gate.gh_lib, "run_gh", lambda args, **k: comment_calls.append(args) or ""
     )
     sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", results, dry_run=False)
-    assert len([c for c in calls if c[:2] == ["issue", "comment"]]) == 1
+    assert len([c for c in comment_calls if c[:2] == ["issue", "comment"]]) == 1
 
 
 def test_sync_gate_status_comments_when_detail_changes(monkeypatch):
@@ -380,12 +414,13 @@ def test_sync_gate_status_comments_when_detail_changes(monkeypatch):
     results = [sync_release_gate.CriterionResult("C10", "FAIL", "portal API drift")]
     stale = dict(_FAKE_ITEM, **{"gate Status": "FAIL", "criteria Detail": "M1  FAIL  no look yet"})
     _patch_lookups(monkeypatch, item=stale)
-    calls = []
+    _patch_setters(monkeypatch)
+    comment_calls = []
     monkeypatch.setattr(
-        sync_release_gate.gh_lib, "run_gh", lambda args, **k: calls.append(args) or ""
+        sync_release_gate.gh_lib, "run_gh", lambda args, **k: comment_calls.append(args) or ""
     )
     sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", results, dry_run=False)
-    assert len([c for c in calls if c[:2] == ["issue", "comment"]]) == 1
+    assert len([c for c in comment_calls if c[:2] == ["issue", "comment"]]) == 1
 
 
 def test_sync_gate_status_comments_when_current_value_unreadable(monkeypatch):
@@ -394,12 +429,13 @@ def test_sync_gate_status_comments_when_current_value_unreadable(monkeypatch):
     one redundant comment, never a swallowed gate flip."""
     results = [sync_release_gate.CriterionResult("M1", "FAIL", "no look yet")]
     _patch_lookups(monkeypatch, item=_FAKE_ITEM)  # no field values at all
-    calls = []
+    _patch_setters(monkeypatch)
+    comment_calls = []
     monkeypatch.setattr(
-        sync_release_gate.gh_lib, "run_gh", lambda args, **k: calls.append(args) or ""
+        sync_release_gate.gh_lib, "run_gh", lambda args, **k: comment_calls.append(args) or ""
     )
     sync_release_gate.sync_gate_status("sibyl-o", "Release Ladder", "v1.1", results, dry_run=False)
-    assert len([c for c in calls if c[:2] == ["issue", "comment"]]) == 1
+    assert len([c for c in comment_calls if c[:2] == ["issue", "comment"]]) == 1
 
 
 def test_sync_gate_status_missing_field_raises_lookup_error(monkeypatch):
@@ -456,14 +492,10 @@ def test_main_treats_empty_parse_as_skip_not_pending(monkeypatch, capsys):
     parse on a rung that DOES have a scorecard (v1.1, the only one wired) is
     a sync failure and must report SKIP (spec §4's failure mode)."""
     _patch_lookups(monkeypatch)
-    calls = []
-    monkeypatch.setattr(
-        sync_release_gate.gh_lib, "run_gh", lambda args, **k: calls.append(args) or ""
-    )
+    setter_calls = _patch_setters(monkeypatch)
+    monkeypatch.setattr(sync_release_gate.gh_lib, "run_gh", lambda args, **k: "")
     monkeypatch.setattr("sys.stdin", io.StringIO("not a valid table\n"))
     exit_code = sync_release_gate.main(["--rung", "v1.1"])
     assert exit_code == 0
-    gate_status_call = next(c for c in calls if "--single-select-option-id" in c)
-    assert "OPT_SKIP" in gate_status_call
-    detail_call = next(c for c in calls if "F_DETAIL" in c)
-    assert "no parseable criteria rows" in detail_call[detail_call.index("--text") + 1]
+    assert setter_calls["single_select"][0][3] == "OPT_SKIP"
+    assert "no parseable criteria rows" in setter_calls["text"][0][3]
