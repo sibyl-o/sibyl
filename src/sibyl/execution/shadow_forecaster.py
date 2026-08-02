@@ -46,7 +46,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import structlog
 
@@ -78,6 +78,25 @@ _ABSENCE_WARN_INTERVAL_S = 3600.0
 # spam. A NEW registry identity (a fresh promotion/registration) is never
 # subject to this cooldown — it resets the tracked failure immediately.
 _FAILED_LOAD_COOLDOWN_S = 1800.0
+
+
+class QuotePin(Protocol):
+    """What ``record_event_ladder`` needs of a caller-supplied quote map.
+
+    Structural, NOT an import of ``live_trader._PinnedQuotes`` — that would be a
+    circular import and would couple the shadow to a private class. A Protocol gets
+    the type checker to verify the call site anyway.
+
+    `Any` was the first choice here and it was wrong for a specific reason: the
+    previous revision's lesson was that adding this parameter silently broke a
+    duck-typed collaborator, and `Any` re-arms exactly that. Worse than the
+    signature break it would catch is the SILENT one it also catches — a
+    collaborator that accepts `quotes` and ignores it re-reads its own book, the
+    pin is bypassed, the two identities diverge, and NOTHING raises. A type error
+    in CI beats a metric that is quietly wrong for months.
+    """
+
+    def get(self, ticker: str) -> tuple[int, int, datetime] | None: ...
 
 
 class ShadowForecaster:
@@ -424,7 +443,7 @@ class ShadowForecaster:
         self,
         event_ticker: str,
         snapshot: datetime | None = None,
-        quotes: Any = None,
+        quotes: QuotePin | None = None,
     ) -> int:
         """Record one ``record_only=True`` ledger row per bracket of
         ``event_ticker``'s freshest cached partition.

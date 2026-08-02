@@ -320,7 +320,28 @@ def _ledger_quote_fields(signal: Any) -> tuple[int | None, int | None, datetime 
         meta.get("quote_ask_cents"),
         meta.get("quote_observed_at"),
     )
-    if not isinstance(bid, int) or not isinstance(ask, int) or isinstance(bid, bool):
+    # `bool` is a subclass of `int`, so `isinstance(True, int)` is True and a stray
+    # flag would be stored as 1c. Both sides need the check — an earlier revision
+    # guarded only `bid`, and the test written alongside it only covered `bid`,
+    # because guard and test came from the same wrong mental model.
+    # `bool` subclasses `int`, so `isinstance(True, int)` is True and a stray flag
+    # would be stored as 1c. BOTH sides need it — an earlier revision guarded only
+    # `bid`, and the test written alongside covered only `bid`, because guard and
+    # test came from the same wrong mental model.
+    #
+    # Written as explicit per-name checks rather than a loop so the type checker
+    # narrows them; a generator over `(bid, ask)` reads identically and narrows
+    # neither, which is how the range check below silently became `int >= None`.
+    if not isinstance(bid, int) or isinstance(bid, bool):
+        return None, None, None
+    if not isinstance(ask, int) or isinstance(ask, bool):
+        return None, None, None
+    # RANGE, not just type. These values arrive via `Signal.metadata`, a free-form
+    # dict any producer can write — `scanned_quote_cents`'s `two_sided_quote_ok`
+    # guard protects the path that produced them TODAY, not this one. `SMALLINT`
+    # accepts +-32767, so without this a crossed or out-of-range book lands in the
+    # baseline columns looking perfectly ordinary.
+    if not 0 <= bid <= ask <= 100:
         return None, None, None
     if isinstance(seen, str):
         try:

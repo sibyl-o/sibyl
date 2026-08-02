@@ -365,7 +365,16 @@ class TestLedgerQuoteFieldExtraction:
                 "quote_bid_cents": True,
                 "quote_ask_cents": 44,
                 "quote_observed_at": "2026-08-01T12:00:00+00:00",
-            },  # bool is not a price
+            },  # bool is not a price...
+            {
+                "quote_bid_cents": 40,
+                "quote_ask_cents": True,
+                "quote_observed_at": "2026-08-01T12:00:00+00:00",
+            },  # ...on EITHER side. `isinstance(True, int)` is True, so an ask-side
+            # flag would have been stored as 1c. The first guard checked only `bid`
+            # and the first test covered only `bid` — guard and test came from the
+            # same wrong mental model, so only a mutation restoring the one-sided
+            # guard could surface it.
         ],
     )
     def test_a_partial_or_malformed_quote_is_all_or_nothing(self, meta):
@@ -374,6 +383,45 @@ class TestLedgerQuoteFieldExtraction:
         from sibyl.execution import live_trader as lt
 
         assert lt._ledger_quote_fields(self._sig(**meta)) == (None, None, None)
+
+    @pytest.mark.parametrize(
+        "bid,ask",
+        [
+            (60, 40),  # crossed book
+            (-5, 44),  # negative
+            (40, 250),  # above 100
+            (101, 102),  # both above 100
+        ],
+    )
+    def test_an_out_of_range_or_crossed_book_is_rejected(self, bid, ask):
+        """Range, not just type. These arrive via `Signal.metadata`, a free-form dict
+        any producer can write — `scanned_quote_cents`'s two-sided guard protects the
+        path that produced them today, not this one. SMALLINT accepts +-32767, so a
+        crossed book would land in the baseline columns looking perfectly ordinary.
+        """
+        from sibyl.execution import live_trader as lt
+
+        assert lt._ledger_quote_fields(
+            self._sig(
+                quote_bid_cents=bid,
+                quote_ask_cents=ask,
+                quote_observed_at="2026-08-01T12:00:00+00:00",
+            )
+        ) == (None, None, None)
+
+    def test_a_locked_book_at_the_bounds_is_accepted(self):
+        """`bid == ask` is locked, not crossed, and 0/100 are legal bounds — the
+        guard must not be so tight it rejects real books."""
+        from sibyl.execution import live_trader as lt
+
+        bid, ask, _ = lt._ledger_quote_fields(
+            self._sig(
+                quote_bid_cents=44,
+                quote_ask_cents=44,
+                quote_observed_at="2026-08-01T12:00:00+00:00",
+            )
+        )
+        assert (bid, ask) == (44, 44)
 
     def test_never_raises_on_a_broken_signal(self):
         """A metadata problem must not stop a prediction being recorded."""

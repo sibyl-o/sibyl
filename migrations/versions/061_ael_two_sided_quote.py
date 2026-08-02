@@ -50,7 +50,6 @@ over history because the history will finally exist.
 
 from __future__ import annotations
 
-import sqlalchemy as sa
 from alembic import op
 
 revision: str = "061"
@@ -58,29 +57,56 @@ down_revision: str | None = "060"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
-_TABLE = "alpha_event_ledger"
-_COLUMNS = (
-    # The raw two-sided touch, exactly as the venue showed it. NOT side-relative:
-    # `quote_bid_cents` is always the YES bid and `quote_ask_cents` always the YES
-    # ask, whichever side the model took. That is the whole point — a benchmark
-    # built from these is independent of the model's choice.
-    sa.Column("quote_bid_cents", sa.SmallInteger(), nullable=True),
-    sa.Column("quote_ask_cents", sa.SmallInteger(), nullable=True),
-    # When the venue showed it — NOT when the row was written. The gap between
-    # this and `predicted_at` is the staleness a scorer needs in order to apply
-    # any freshness rule at all.
-    sa.Column("quote_observed_at", sa.DateTime(timezone=True), nullable=True),
-)
+# The columns, and what each one is FOR:
+#
+#   quote_bid_cents / quote_ask_cents
+#       The raw two-sided touch, exactly as the venue showed it. NOT side-relative:
+#       the bid is always the YES bid and the ask always the YES ask, whichever side
+#       the model took. That is the whole point — a benchmark built from these is
+#       independent of the model's choice, which `market_price_cents` can never be.
+#
+#   quote_observed_at
+#       When the venue showed it — NOT when the row was written. The gap between
+#       this and `predicted_at` is the staleness a scorer needs in order to apply
+#       any freshness rule at all.
+#
+# Written as raw DDL rather than `op.add_column` per column so all three share ONE
+# lock acquisition (see below).
 
 
 def upgrade() -> None:
-    for col in _COLUMNS:
-        op.add_column(_TABLE, col.copy())
+    # ONE `ALTER TABLE`, not three. A nullable no-default ADD COLUMN is catalog-only
+    # (no rewrite) on every supported PG, so the lock is held for milliseconds — but
+    # ACQUIRING `ACCESS EXCLUSIVE` conflicts with everything, including a routine
+    # SELECT's ACCESS SHARE. The hazard is the QUEUE, not the hold: if any backend is
+    # mid-transaction on this table, the ALTER waits, and every subsequent request —
+    # INCLUDING THE SETTLE-PATH WRITERS — queues behind the waiting ALTER. One slow
+    # analytics read can therefore stall live writes for its whole duration. Three
+    # separate statements meant three independent chances to do that.
+    #
+    # `lock_timeout` bounds it: on contention this aborts in 3s and the deploy retries,
+    # instead of forming a writer-blocking queue. SET LOCAL because alembic already
+    # wraps upgrade() in a transaction, so it reverts on its own.
+    op.execute("SET LOCAL lock_timeout = '3s'")
+    op.execute(
+        "ALTER TABLE alpha_event_ledger "
+        "ADD COLUMN quote_bid_cents SMALLINT, "
+        "ADD COLUMN quote_ask_cents SMALLINT, "
+        "ADD COLUMN quote_observed_at TIMESTAMPTZ"
+    )
 
 
 def downgrade() -> None:
     # SAFETY: this DROPS captured quote history that cannot be re-fetched from the
     # venue. Reversible only in the schema sense. `market_price_cents` is untouched,
     # so every existing reader keeps working either way.
-    for col in reversed(_COLUMNS):
-        op.drop_column(_TABLE, col.name)
+    #
+    # Same single-statement + bounded-wait discipline; DROP COLUMN is likewise
+    # catalog-only, but takes the identical lock.
+    op.execute("SET LOCAL lock_timeout = '3s'")
+    op.execute(
+        "ALTER TABLE alpha_event_ledger "
+        "DROP COLUMN quote_observed_at, "
+        "DROP COLUMN quote_ask_cents, "
+        "DROP COLUMN quote_bid_cents"
+    )

@@ -1853,6 +1853,14 @@ def test_an_unknown_flagged_row_surfaces_null_in_every_price_like_column():
     for col in price_like:
         assert row[col] is None, f"{col} materialized the sentinel: {row[col]!r}"
 
+    # edge_cents is the column the first pass MISSED. With no quote the ladder
+    # computes `model_prob_cents - 50`, an edge against a fabricated market — a
+    # plausible integer, in range, sitting one column over from the NULL everyone
+    # was watching. "No edge computable" is the true statement here.
+    assert row["edge_cents"] is None, (
+        f"edge_cents carried an edge against the 50c sentinel: {row['edge_cents']!r}"
+    )
+
 
 def test_without_the_unknown_flag_the_ledger_still_falls_back_to_the_signal():
     """The complement, so the test above cannot pass by the fallback being dead.
@@ -1868,3 +1876,6 @@ def test_without_the_unknown_flag_the_ledger_still_falls_back_to_the_signal():
 
     pid = ledger.record_prediction(sig, market_price_cents=None)
     assert db.rows[pid]["market_price_cents"] == 47
+    # ... and a genuine edge is still recorded, so the NULL above is the FLAG's
+    # doing rather than edge_cents having been broken outright.
+    assert db.rows[pid]["edge_cents"] == sig.edge_cents

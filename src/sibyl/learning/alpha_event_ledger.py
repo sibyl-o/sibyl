@@ -363,6 +363,35 @@ def mint_signal_provenance(
 # ── Ledger ─────────────────────────────────────────────────────────────────
 
 
+def _ledger_edge_cents(signal: Any, meta: dict[str, Any]) -> int | None:
+    """``signal.edge_cents``, or None when there was no market to have an edge on.
+
+    Same argument as ``LiveTrader._ledger_market_price_cents``, one column over,
+    and missed on the first pass. When no quote exists the ladder synthesizers
+    compute ``edge_cents = model_prob_cents - 50``: an edge measured against a
+    FABRICATED market. ``market_price_cents`` correctly goes NULL for those rows,
+    so the fabrication was invisible in the column everyone watches while sitting
+    in plain sight in the one beside it — a plausible integer, in range, derived
+    from the exact sentinel 1.03M rows were quarantined for.
+
+    ENFORCED HERE, not at the call site, because the two writers do not share one.
+    ``LiveTrader._record_crypto_full_ladders`` goes through
+    ``_record_alpha_prediction``; ``ShadowForecaster.record_event_ladder`` calls
+    ``record_prediction`` DIRECTLY. A live_trader-side mapper would have fixed
+    exactly half of a paired comparison — the specific failure this whole arc keeps
+    producing. The ledger owns ``MARKET_PRICE_UNKNOWN_KEY``, so it is where the
+    rule is unavoidable.
+
+    ``Signal.edge_cents`` itself is untouched: it is what the synthesizer used to
+    pick a side, and the side IS recorded. Only the measurement surface goes NULL,
+    because "no edge computable" is the true statement about it.
+    """
+    if meta.get(MARKET_PRICE_UNKNOWN_KEY):
+        return None
+    edge = getattr(signal, "edge_cents", None)
+    return int(edge) if edge is not None else None
+
+
 class AlphaEventLedger:
     """Two-phase, PG-backed alpha event ledger (ADR-021 P1-1).
 
@@ -849,7 +878,7 @@ class AlphaEventLedger:
             int(quote_bid_cents) if quote_bid_cents is not None else None,
             int(quote_ask_cents) if quote_ask_cents is not None else None,
             quote_observed_at,
-            int(signal.edge_cents) if getattr(signal, "edge_cents", None) is not None else None,
+            _ledger_edge_cents(signal, meta),
             side,
             bool(side),
             predicted_at,
