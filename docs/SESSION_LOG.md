@@ -17,6 +17,55 @@
 
 ## Per-Session Changelog
 
+### 2026-08-02 — data-layer deploy, the SIP re-ingest that inverted equities, and the cross-section sampling root cause
+
+**#1635 merged (`abeba5a4`) and deployed.** Migration 061 added `quote_bid_cents` /
+`quote_ask_cents` / `quote_observed_at` to `alpha_event_ledger` (one `ALTER`, `SET LOCAL
+lock_timeout='3s'`, catalog-only, 0.25s on 1.23M rows); `deploy-local.sh` restarted 43
+units with 0 stale. The post-merge hook deferred on the migration, which is what made
+the ordering safe — new code against an un-migrated schema would have silently stopped
+ALL alpha-ledger recording, since `record_prediction` is fail-soft.
+
+Verified in live data, not logs: production and shadow each wrote 1,952 crypto ladder
+rows with **zero disagreements** on the two-sided touch when joined on `(contract_id,
+predicted_at)`, and `edge_cents` is NULL on exactly the unquoted rows — the fabricated
+`model − 50` edge is gone from the ledger.
+
+**The SIP re-ingest (#1644, open).** Re-ingesting equities prices from the consolidated
+tape required three fixes first, each found only by attempting it: the bulk ingester
+still hardcoded `feed="iex"` (so the remediation would have rewritten the defect it was
+meant to remove); it read `APCA_API_*` credential names that exist nowhere in this
+deployment, so it exited at its own guard having done nothing; and SIP is recency-gated,
+returning 403 for every ticker when `end=today` while the per-ticker handler makes that
+look like a completed run. 439 tickers + 16 ETFs re-ingested, 720k rows. The new
+`volume_basis` column earned its keep immediately by surfacing 16 ETF files a sibling
+script had left on the old basis.
+
+**Then it inverted the flagship model** — rank IC +0.1237 (mono +0.7) to −0.0438 (mono
+−0.7). Six hypotheses were refuted by measurement before a panel established that the
+comparison itself was invalid (the two figures average over different date sets, 149 vs
+49).
+
+**Root cause: `trainer.py:1004`.** The date subsample is a POSITIONAL slice of each
+ticker's OWN index, taken inside the per-ticker loop, so tickers cluster into ~5 phase
+classes instead of aligning on a shared calendar. Both stores hold ~302 genuinely full
+cross-sections, but `compute_rank_ic` skips dates with <10 names — so IEX scores ~807
+mostly-small groups (~27 names) while SIP scores ~303 mostly-full ones (~437). The
+model is deployed to rank 439. A pre-existing defect that has shaped every equities
+number, including v7's registered 0.139; panel-rated CRITICAL, fix is a shared
+calendar. Not yet shipped.
+
+Production left on the IEX store with `SIBYL_EQUITY_PRICE_FEED=iex` pinned, because a
+model must be served the basis it was fit on; nothing promoted (the gate said REJECT).
+
+Also in #1644: shadow-contract boot check (catches a signature break, a `**kwargs`
+collaborator that would silently ignore the pin, positional-only params, and an `async
+def` that would return an unawaited coroutine forever), a rate-limited failure log, the
+retired 50c value-screen (absence is NULL now; 50c is a real and commonly-quoted price),
+and the false "OHLC are essentially feed-invariant" comment replaced with measurements —
+90-96% of rows differ between feeds, p99 3.4%, max 82%.
+
+
 ### 2026-06-28 — ADR-021 Phase 0/1: the measurement scoreboard (deactivate cruft + build the provenance keystone)
 
 **The headline.** Building on the same-day docs-only re-labeling logged below (#1107), this arc did the *code* half of ADR-021. A flywheel audit + 7-model panel found the loop earns "$0 by construction" with a root cause deeper than the actuation gap: there was **no way to measure whether a model actually improves** — `SettlementEvent` carries no model identity and `PerModelTracker` buckets by domain not model, so a per-`(model, version)` rolling quality series was structurally impossible. Phase 0 deactivated cruft + fail-closed the gates masking this; Phase 1 built the measurement keystone — the first real, model-attributed, longitudinal quality series.
