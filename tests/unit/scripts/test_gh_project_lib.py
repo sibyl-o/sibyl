@@ -184,6 +184,32 @@ def test_run_graphql_still_raises_on_other_not_found_errors(monkeypatch):
         gh_lib.run_graphql('query { organization(login: "x") { repository(name: "y") { id } } }')
 
 
+def test_run_graphql_raises_on_nonzero_exit_with_no_graphql_errors(monkeypatch):
+    """2026-08-02 panel-review finding: `gh api` prints an HTTP-error response
+    body (e.g. a 401 "Bad credentials") to stdout, and that body is
+    REST-shaped JSON with no `errors` key and no `data` key. Unguarded, that
+    parses fine, `errors or []` is empty, `hard_errors` is empty, and
+    `parsed.get("data") or {}` silently returns `{}` — indistinguishable
+    from a real empty-but-successful response. A revoked/rate-limited token
+    must not be misdiagnosed as "project not found"."""
+    body = json.dumps(
+        {"message": "Bad credentials", "documentation_url": "https://docs.github.com"}
+    )
+    monkeypatch.setattr(subprocess, "run", _fake_run(1, stdout=body))
+    with pytest.raises(gh_lib.GhCommandError) as exc_info:
+        gh_lib.run_graphql("query { viewer { login } }")
+    assert "Bad credentials" in str(exc_info.value)
+
+
+def test_run_graphql_raises_on_non_dict_json_body(monkeypatch):
+    """`json.loads` succeeding doesn't mean the body is a GraphQL response
+    shape — a bare `null`/array must not reach `parsed.get(...)` and crash
+    with an unguarded AttributeError."""
+    monkeypatch.setattr(subprocess, "run", _fake_run(0, stdout="null"))
+    with pytest.raises(gh_lib.GhCommandError, match="non-object JSON"):
+        gh_lib.run_graphql("query { viewer { login } }")
+
+
 def _mock_graphql(monkeypatch, mapping):
     """monkeypatch gh_lib.run_graphql to return mapping[query] (keyed by the
     exact query/mutation string), ignoring the variables passed. Fixtures
@@ -300,6 +326,133 @@ def test_find_project_by_title_paginates(monkeypatch):
     assert result == {"number": 2, "id": "PVT_2", "title": "Release Ladder"}
     assert len(calls) == 2
     assert "after" not in calls[0]
+    assert calls[1]["after"] == "CURSOR_1"
+
+
+def test_find_project_by_title_terminates_on_missing_endcursor(monkeypatch):
+    """2026-08-02 panel-review finding (independently caught by every
+    external reviewer that returned): `hasNextPage: true` with a missing/
+    null `endCursor` is a GraphQL contract violation, but if it ever
+    happens, the next request would omit `after` entirely, silently
+    re-fetch page 1, and loop forever. Must terminate instead of hanging."""
+    calls = []
+    poisoned_page = {
+        "organization": {
+            "projectsV2": {
+                "nodes": [{"number": 1, "id": "PVT_1", "title": "Measurement"}],
+                "pageInfo": {"hasNextPage": True, "endCursor": None},
+            }
+        }
+    }
+
+    def _fake(query, str_vars=None, int_vars=None):
+        calls.append(dict(str_vars or {}))
+        return poisoned_page
+
+    monkeypatch.setattr(gh_lib, "run_graphql", _fake)
+    result = gh_lib.find_project_by_title("sibyl-o", "Release Ladder")
+    assert result is None
+    assert len(calls) == 1  # terminated after the first page, did not loop
+
+
+def test_paginate_owner_scoped_stops_at_max_pages(monkeypatch):
+    """A pathological or adversarial API that always claims hasNextPage with
+    a real (changing) cursor must still be bounded — not an unbounded loop
+    burning Actions minutes."""
+    calls = []
+
+    def _fake(query, str_vars=None, int_vars=None):
+        calls.append(dict(str_vars or {}))
+        cursor = f"CURSOR_{len(calls)}"
+        return {
+            "organization": {
+                "projectsV2": {
+                    "nodes": [],
+                    "pageInfo": {"hasNextPage": True, "endCursor": cursor},
+                }
+            }
+        }
+
+    monkeypatch.setattr(gh_lib, "run_graphql", _fake)
+    result = gh_lib.find_project_by_title("sibyl-o", "Never Matches")
+    assert result is None
+    assert len(calls) == gh_lib._MAX_PAGES
+
+
+def test_find_field_by_name_paginates(monkeypatch):
+    """Same pagination contract as find_project_by_title, exercised through
+    the extra projectV2 nesting level — a copy/nesting regression here
+    wouldn't be caught by testing find_project_by_title alone."""
+    calls = []
+    pages = [
+        {
+            "organization": {
+                "projectV2": {
+                    "fields": {
+                        "nodes": [{"id": "F_1", "name": "Title"}],
+                        "pageInfo": {"hasNextPage": True, "endCursor": "CURSOR_1"},
+                    }
+                }
+            }
+        },
+        {
+            "organization": {
+                "projectV2": {
+                    "fields": {
+                        "nodes": [{"id": "F_2", "name": "Gate Status"}],
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    }
+                }
+            }
+        },
+    ]
+
+    def _fake(query, str_vars=None, int_vars=None):
+        calls.append(dict(str_vars or {}))
+        return pages[len(calls) - 1]
+
+    monkeypatch.setattr(gh_lib, "run_graphql", _fake)
+    result = gh_lib.find_field_by_name("sibyl-o", 2, "Gate Status")
+    assert result == {"id": "F_2", "name": "Gate Status"}
+    assert len(calls) == 2
+    assert calls[1]["after"] == "CURSOR_1"
+
+
+def test_find_item_by_content_title_paginates(monkeypatch):
+    """Same pagination contract, exercised through find_item_by_content_title
+    (which also applies the `transform=_item_from_node` reshape)."""
+    calls = []
+    pages = [
+        {
+            "organization": {
+                "projectV2": {
+                    "items": {
+                        "nodes": [_item_node("ITEM_1", "Release Gate: v1.0")],
+                        "pageInfo": {"hasNextPage": True, "endCursor": "CURSOR_1"},
+                    }
+                }
+            }
+        },
+        {
+            "organization": {
+                "projectV2": {
+                    "items": {
+                        "nodes": [_item_node("ITEM_2", "Release Gate: v1.1")],
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    }
+                }
+            }
+        },
+    ]
+
+    def _fake(query, str_vars=None, int_vars=None):
+        calls.append(dict(str_vars or {}))
+        return pages[len(calls) - 1]
+
+    monkeypatch.setattr(gh_lib, "run_graphql", _fake)
+    result = gh_lib.find_item_by_content_title("sibyl-o", 2, "Release Gate: v1.1")
+    assert result["id"] == "ITEM_2"
+    assert len(calls) == 2
     assert calls[1]["after"] == "CURSOR_1"
 
 
@@ -678,13 +831,22 @@ def test_find_item_by_content_title_project_not_found_returns_none(monkeypatch):
     assert gh_lib.find_item_by_content_title("sibyl-o", 999, "Anything") is None
 
 
-def test_set_item_single_select_sends_option_id(monkeypatch):
+_MUTATION_SUCCESS = {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "ITEM_1"}}}
+
+
+def _mock_mutation(monkeypatch, result=None):
     captured = {}
-    monkeypatch.setattr(
-        gh_lib,
-        "run_graphql",
-        lambda query, str_vars=None, int_vars=None: captured.update(query=query, str_vars=str_vars),
-    )
+
+    def _fake(query, str_vars=None, int_vars=None):
+        captured.update(query=query, str_vars=str_vars)
+        return _MUTATION_SUCCESS if result is None else result
+
+    monkeypatch.setattr(gh_lib, "run_graphql", _fake)
+    return captured
+
+
+def test_set_item_single_select_sends_option_id(monkeypatch):
+    captured = _mock_mutation(monkeypatch)
     gh_lib.set_item_single_select("PVT_1", "ITEM_1", "F_GATE", "OPT_FAIL")
     assert captured["query"] == gh_lib._SET_SINGLE_SELECT_MUTATION
     assert captured["str_vars"] == {
@@ -696,24 +858,35 @@ def test_set_item_single_select_sends_option_id(monkeypatch):
 
 
 def test_set_item_text_sends_text(monkeypatch):
-    captured = {}
-    monkeypatch.setattr(
-        gh_lib,
-        "run_graphql",
-        lambda query, str_vars=None, int_vars=None: captured.update(query=query, str_vars=str_vars),
-    )
+    captured = _mock_mutation(monkeypatch)
     gh_lib.set_item_text("PVT_1", "ITEM_1", "F_DETAIL", "M1  FAIL  x")
     assert captured["query"] == gh_lib._SET_TEXT_MUTATION
     assert captured["str_vars"]["text"] == "M1  FAIL  x"
 
 
 def test_set_item_date_sends_date(monkeypatch):
-    captured = {}
-    monkeypatch.setattr(
-        gh_lib,
-        "run_graphql",
-        lambda query, str_vars=None, int_vars=None: captured.update(query=query, str_vars=str_vars),
-    )
+    captured = _mock_mutation(monkeypatch)
     gh_lib.set_item_date("PVT_1", "ITEM_1", "F_SYNCED", "2026-08-02")
     assert captured["query"] == gh_lib._SET_DATE_MUTATION
     assert captured["str_vars"]["date"] == "2026-08-02"
+
+
+def test_set_item_single_select_raises_on_null_mutation_result(monkeypatch):
+    """A null updateProjectV2ItemFieldValue with no GraphQL errors reads as
+    a successful no-op unless explicitly checked — e.g. a token that can
+    read Projects but not write to them."""
+    _mock_mutation(monkeypatch, result={"updateProjectV2ItemFieldValue": None})
+    with pytest.raises(gh_lib.GhCommandError, match="returned null"):
+        gh_lib.set_item_single_select("PVT_1", "ITEM_1", "F_GATE", "OPT_FAIL")
+
+
+def test_set_item_text_raises_on_null_mutation_result(monkeypatch):
+    _mock_mutation(monkeypatch, result={"updateProjectV2ItemFieldValue": None})
+    with pytest.raises(gh_lib.GhCommandError, match="returned null"):
+        gh_lib.set_item_text("PVT_1", "ITEM_1", "F_DETAIL", "x")
+
+
+def test_set_item_date_raises_on_null_mutation_result(monkeypatch):
+    _mock_mutation(monkeypatch, result={"updateProjectV2ItemFieldValue": None})
+    with pytest.raises(gh_lib.GhCommandError, match="returned null"):
+        gh_lib.set_item_date("PVT_1", "ITEM_1", "F_SYNCED", "2026-08-02")

@@ -98,7 +98,10 @@ def _is_owner_resolution_error(error: dict) -> bool:
     directions (querying `organization()` for a User login, and `user()` for
     an Organization login) — same shape either way.
     """
-    return error.get("type") == "NOT_FOUND" and error.get("path") in (["organization"], ["user"])
+    path = error.get("path") or []
+    return (
+        error.get("type") == "NOT_FOUND" and len(path) == 1 and path[0] in ("organization", "user")
+    )
 
 
 def run_graphql(
@@ -120,12 +123,21 @@ def run_graphql(
     through `run_gh` would discard that usable `data` the moment `gh` set a
     non-zero exit code, for an "error" that isn't actually one.
 
-    Raises GhCommandError if: stdout isn't valid JSON at all (a genuine
-    transport failure — no `data` to salvage); or the response carries any
-    GraphQL error OTHER than the expected owner-resolution one (checked
-    directly against the body rather than trusting gh's exit code alone, so
-    a real logical error — bad permissions, a malformed query — can never be
-    mistaken for an empty-but-successful result).
+    Raises GhCommandError if: stdout isn't valid JSON at all, or isn't a JSON
+    object (a genuine transport failure — no `data` to salvage); the response
+    carries any GraphQL error OTHER than the expected owner-resolution one
+    (checked directly against the body rather than trusting gh's exit code
+    alone, so a real logical error — bad permissions, a malformed query — can
+    never be mistaken for an empty-but-successful result); or `gh` exited
+    non-zero with NO GraphQL `errors` at all (not even a tolerated
+    owner-resolution one) — that combination means the failure wasn't a
+    GraphQL-level error in the first place, e.g. an HTTP 401/403 whose
+    REST-shaped error body (`{"message": "Bad credentials", ...}`) happens to
+    parse as JSON but carries neither `errors` nor real `data`. Left
+    unguarded (2026-08-02 panel-review finding), that reads as an
+    empty-but-successful response and gets misdiagnosed three call frames up
+    as "project not found" — hours of debugging in the wrong direction for
+    what was actually a revoked/rate-limited token.
     """
     args = ["api", "graphql", "-f", f"query={query}"]
     for key, value in (str_vars or {}).items():
@@ -140,10 +152,16 @@ def run_graphql(
         raise GhCommandError(
             args, result.returncode, f"non-JSON stdout ({exc}): {stderr_or_stdout}"
         ) from exc
+    if not isinstance(parsed, dict):
+        raise GhCommandError(
+            args, result.returncode or 1, f"non-object JSON stdout: {result.stdout[:500]}"
+        )
     errors = parsed.get("errors") or []
     hard_errors = [e for e in errors if not _is_owner_resolution_error(e)]
     if hard_errors:
         raise GhCommandError(args, result.returncode or 1, json.dumps(hard_errors))
+    if result.returncode != 0 and not errors:
+        raise GhCommandError(args, result.returncode, result.stderr or result.stdout)
     return parsed.get("data") or {}
 
 
@@ -204,7 +222,7 @@ fragment ItemsPage on ProjectV2 {
         ... on PullRequest { title url }
         ... on DraftIssue { title }
       }
-      fieldValues(first: 50) { nodes { ...ItemFieldValue } }
+      fieldValues(first: 100) { nodes { ...ItemFieldValue } }
     }
     pageInfo { hasNextPage endCursor }
   }
@@ -214,6 +232,12 @@ fragment FieldName on ProjectV2FieldConfiguration {
   ... on ProjectV2FieldCommon { name }
 }
 
+# The labels/pullRequests/reviewers/users sub-connections below cap at
+# first:20 with no pagination — deliberately unpaginated (unlike
+# projects/fields/items/fieldValues above): these are display/change-
+# detection collapses of built-in GitHub metadata fields this dashboard
+# never reads today, not the 3 custom fields it actually syncs. A 21st
+# label/reviewer/etc. would silently drop from the joined string.
 fragment ItemFieldValue on ProjectV2ItemFieldValue {
   __typename
   ... on ProjectV2ItemFieldTextValue { text field { ...FieldName } }
@@ -257,47 +281,71 @@ fragment ItemFieldValue on ProjectV2ItemFieldValue {
 """
 
 
-def find_project_by_title(owner: str, title: str) -> dict | None:
-    """Look up a GH Project (v2) by exact title. None if no match."""
+_MAX_PAGES = 50  # 50 * first:100 = 5000 nodes/page-source; see _paginate_owner_scoped
+
+
+def _paginate_owner_scoped(query, connection_path, owner, match, int_vars=None, transform=None):
+    """Page through an owner-scoped (organization/user dual-root) GraphQL list
+    query, returning the first node for which `match(candidate)` is true
+    (after `transform`, if given), or None.
+
+    `connection_path` walks from `_owner_root(data)` down to the
+    `{nodes, pageInfo}` connection (e.g. `["projectsV2"]` or
+    `["projectV2", "fields"]`) — any missing/null key along the way (owner
+    doesn't exist, or a numbered project doesn't exist) returns None
+    immediately, distinct from "connection exists but has zero matches."
+
+    Bounded at `_MAX_PAGES` pages, and — the 2026-08-02 panel-review finding,
+    independently caught by every reviewer that returned an answer —
+    terminates if `hasNextPage: true` arrives with a missing/empty
+    `endCursor`: without that guard, the next request omits `after`
+    entirely, silently re-fetches page 1, and loops forever (a contract
+    violation GitHub shouldn't ever produce, but the cost of getting this
+    wrong is a hung nightly CI job burning Actions minutes until timeout, so
+    it's guarded regardless).
+    """
     after = None
-    while True:
+    for _ in range(_MAX_PAGES):
         str_vars = {"owner": owner}
         if after is not None:
             str_vars["after"] = after
-        data = run_graphql(_PROJECTS_QUERY, str_vars=str_vars)
-        root = _owner_root(data)
-        if root is None:
-            return None
-        connection = root.get("projectsV2") or {}
-        for project in connection.get("nodes") or []:
-            if project is not None and project.get("title") == title:
-                return project
+        data = run_graphql(query, str_vars=str_vars, int_vars=int_vars)
+        connection = _owner_root(data)
+        for key in connection_path:
+            connection = (connection or {}).get(key)
+            if connection is None:
+                return None
+        for node in connection.get("nodes") or []:
+            if node is None:
+                continue
+            candidate = transform(node) if transform else node
+            if match(candidate):
+                return candidate
         page_info = connection.get("pageInfo") or {}
         if not page_info.get("hasNextPage"):
             return None
         after = page_info.get("endCursor")
+        if not after:
+            return None
+    return None
+
+
+def find_project_by_title(owner: str, title: str) -> dict | None:
+    """Look up a GH Project (v2) by exact title. None if no match."""
+    return _paginate_owner_scoped(
+        _PROJECTS_QUERY, ["projectsV2"], owner, lambda p: p.get("title") == title
+    )
 
 
 def find_field_by_name(owner: str, project_number: int, name: str) -> dict | None:
     """Look up a custom field on a Project by exact name. None if no match."""
-    after = None
-    while True:
-        str_vars = {"owner": owner}
-        if after is not None:
-            str_vars["after"] = after
-        data = run_graphql(_FIELDS_QUERY, str_vars=str_vars, int_vars={"number": project_number})
-        root = _owner_root(data)
-        project = root.get("projectV2") if root else None
-        if project is None:
-            return None
-        connection = project.get("fields") or {}
-        for field in connection.get("nodes") or []:
-            if field is not None and field.get("name") == name:
-                return field
-        page_info = connection.get("pageInfo") or {}
-        if not page_info.get("hasNextPage"):
-            return None
-        after = page_info.get("endCursor")
+    return _paginate_owner_scoped(
+        _FIELDS_QUERY,
+        ["projectV2", "fields"],
+        owner,
+        lambda f: f.get("name") == name,
+        int_vars={"number": project_number},
+    )
 
 
 def require_field(owner: str, project_number: int, name: str) -> dict:
@@ -414,7 +462,7 @@ def _item_from_node(node: dict) -> dict:
     """
     content = node.get("content") or {}
     item: dict[str, Any] = {
-        "id": node["id"],
+        "id": node.get("id"),
         "content": {"title": content.get("title"), "url": content.get("url")},
     }
     for field_value in (node.get("fieldValues") or {}).get("nodes") or []:
@@ -429,27 +477,14 @@ def _item_from_node(node: dict) -> dict:
 
 def find_item_by_content_title(owner: str, project_number: int, title: str) -> dict | None:
     """Look up a Project item by its content's (issue/PR) exact title."""
-    after = None
-    while True:
-        str_vars = {"owner": owner}
-        if after is not None:
-            str_vars["after"] = after
-        data = run_graphql(_ITEMS_QUERY, str_vars=str_vars, int_vars={"number": project_number})
-        root = _owner_root(data)
-        project = root.get("projectV2") if root else None
-        if project is None:
-            return None
-        connection = project.get("items") or {}
-        for node in connection.get("nodes") or []:
-            if node is None:
-                continue
-            item = _item_from_node(node)
-            if item["content"].get("title") == title:
-                return item
-        page_info = connection.get("pageInfo") or {}
-        if not page_info.get("hasNextPage"):
-            return None
-        after = page_info.get("endCursor")
+    return _paginate_owner_scoped(
+        _ITEMS_QUERY,
+        ["projectV2", "items"],
+        owner,
+        lambda item: item["content"].get("title") == title,
+        int_vars={"number": project_number},
+        transform=_item_from_node,
+    )
 
 
 _SET_SINGLE_SELECT_MUTATION = """
@@ -480,9 +515,25 @@ mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $date: Date!) {
 """
 
 
+def _check_mutation_result(data: dict, mutation: str) -> None:
+    """A `data.updateProjectV2ItemFieldValue: null` response with no GraphQL
+    `errors` (so `run_graphql` didn't already raise) reads as a successful
+    no-op — e.g. a token that can read Projects but not write to them,
+    which GitHub doesn't always surface as a hard error. Turn that into a
+    named failure instead of a silently-skipped write."""
+    if not (data or {}).get("updateProjectV2ItemFieldValue"):
+        raise GhCommandError(
+            ["api", "graphql", "-f", f"query={mutation}"],
+            1,
+            "updateProjectV2ItemFieldValue returned null with no GraphQL errors "
+            "— the write may not have taken effect (check the token's Projects "
+            "write access)",
+        )
+
+
 def set_item_single_select(project_id: str, item_id: str, field_id: str, option_id: str) -> None:
     """Set a single-select field (e.g. `Gate Status`) on a Project item."""
-    run_graphql(
+    data = run_graphql(
         _SET_SINGLE_SELECT_MUTATION,
         str_vars={
             "projectId": project_id,
@@ -491,20 +542,23 @@ def set_item_single_select(project_id: str, item_id: str, field_id: str, option_
             "optionId": option_id,
         },
     )
+    _check_mutation_result(data, _SET_SINGLE_SELECT_MUTATION)
 
 
 def set_item_text(project_id: str, item_id: str, field_id: str, text: str) -> None:
     """Set a text field (e.g. `Criteria Detail`) on a Project item."""
-    run_graphql(
+    data = run_graphql(
         _SET_TEXT_MUTATION,
         str_vars={"projectId": project_id, "itemId": item_id, "fieldId": field_id, "text": text},
     )
+    _check_mutation_result(data, _SET_TEXT_MUTATION)
 
 
 def set_item_date(project_id: str, item_id: str, field_id: str, date: str) -> None:
     """Set a date field (e.g. `Last Synced`) on a Project item. `date` is an
     ISO-8601 string (e.g. `datetime.date.today().isoformat()`)."""
-    run_graphql(
+    data = run_graphql(
         _SET_DATE_MUTATION,
         str_vars={"projectId": project_id, "itemId": item_id, "fieldId": field_id, "date": date},
     )
+    _check_mutation_result(data, _SET_DATE_MUTATION)
