@@ -1130,3 +1130,50 @@ def test_shadow_ladder_unquoted_bracket_stores_no_touch_at_all():
         assert kwargs["quote_observed_at"] is None
     finally:
         bs.clear_scanned_markets()
+
+
+def test_shadow_ladder_uses_the_PINNED_map_not_the_live_cache():
+    """Handed a pin, the shadow must read IT — not re-read the scan cache.
+
+    A mutation replacing the pinned lookup with `None` survived every other test
+    here: they all arrange for the pin and the cache to agree, so reading either
+    gives the same answer. The pin only earns its keep when they DISAGREE, which is
+    exactly the mid-partition-refresh race it exists for. So this test makes them
+    disagree and asserts the shadow follows the pin.
+    """
+    from sibyl.domains.crypto import bracket_scan as bs
+    from sibyl.execution import live_trader as lt
+
+    ticker = f"{_LADDER_EVENT}-B60000"
+    bs.clear_scanned_markets()
+    bs.register_scanned_markets(_quoted_ladder_markets())  # bid/ask = 55/59
+    pin = lt._PinnedQuotes()
+    pinned = pin.get(ticker)
+    assert pinned is not None and pinned[:2] == (55, 59)
+
+    # The refresher moves the market between production's write and the shadow's.
+    bs.clear_scanned_markets()
+    moved = _quoted_ladder_markets()
+    for m in moved:
+        m["yes_bid"], m["yes_ask"] = 10, 14
+    bs.register_scanned_markets(moved)
+    try:
+        ledger = _FakeLedger()
+        fc = _forecaster(
+            ledger, entry=_entry(), model=_FakeModel(latest_partition_result={ticker: 0.6})
+        )
+        fc.record_event_ladder(_LADDER_EVENT, quotes=pin)
+
+        kwargs = ledger.call_kwargs[0]
+        assert (kwargs["quote_bid_cents"], kwargs["quote_ask_cents"]) == (55, 59), (
+            "the shadow re-read the live cache instead of the pinned map — the two "
+            "identities would be scored against different markets"
+        )
+    finally:
+        bs.clear_scanned_markets()
+
+
+def test_shadow_ladder_without_a_pin_still_reads_the_cache():
+    """Standalone callers pass no pin; that path must keep working."""
+    ledger = _record_quoted_ladder({f"{_LADDER_EVENT}-B60000": 0.6})
+    assert ledger.call_kwargs[0]["quote_bid_cents"] == 55

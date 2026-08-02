@@ -420,7 +420,12 @@ class ShadowForecaster:
             logger.warning("shadow_forecaster.warm failed", contract_id=contract_id, exc_info=True)
             self.errors += 1
 
-    def record_event_ladder(self, event_ticker: str, snapshot: datetime | None = None) -> int:
+    def record_event_ladder(
+        self,
+        event_ticker: str,
+        snapshot: datetime | None = None,
+        quotes: Any = None,
+    ) -> int:
         """Record one ``record_only=True`` ledger row per bracket of
         ``event_ticker``'s freshest cached partition.
 
@@ -515,7 +520,13 @@ class ShadowForecaster:
                     horizon_bucket = crypto_horizon_bucket(geom)
 
                     model_prob_cents = round(forecast_prob * 100)
-                    quote = scanned_quote_cents(ticker)
+                    # The caller pins one quote map per event so production and
+                    # this shadow cannot observe different books for the same event
+                    # (`live_trader._PinnedQuotes`). Standalone callers pass none and
+                    # read the cache directly, which is the pre-pin behaviour.
+                    quote = (
+                        quotes.get(ticker) if quotes is not None else scanned_quote_cents(ticker)
+                    )
                     if quote is None:
                         # Unknown stays unknown. The side is still recorded so the
                         # row is a complete forecast, but it is chosen against the

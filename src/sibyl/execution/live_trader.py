@@ -334,6 +334,44 @@ def _ledger_quote_fields(signal: Any) -> tuple[int | None, int | None, datetime 
     return bid, ask, seen
 
 
+class _PinnedQuotes:
+    """One event's quote observations, resolved at most ONCE per ticker.
+
+    Production and the ShadowForecaster write their halves of an event's ladder
+    microseconds apart, but the scan cache is refreshed by a SEPARATE loop
+    (`_contract_refresh_loop`, hourly). A refresh landing between the two writes
+    would give the two identities different books for the same event — one scored
+    against a market the other never saw. `_market_rps_for_event` is all-or-nothing
+    per event, so that does not blur a number, it silently DROPS the event from one
+    identity's baseline and keeps it in the other's: a partially-paired comparison,
+    which is worse than an unpaired one because it still looks like a pairing.
+
+    Rare (a millisecond window against an hourly refresh) but not rateable, and
+    exactly the class of race that shows up as inexplicable metric drift months
+    later. This is the same discipline already applied to `snapshot`, extended from
+    "one predicted_at per partition" to "one market observation per partition".
+
+    MEMOIZING rather than pre-enumerated on purpose: the two identities' partitions
+    need not contain the same tickers (they are different models), so a pre-built
+    map keyed off production's partition would hand the shadow a `None` for any
+    bracket only IT scored — silently converting "quoted" into "unquoted" and
+    re-creating the absence-coercion this whole arc is about, just in the opposite
+    direction.
+    """
+
+    __slots__ = ("_cache",)
+
+    def __init__(self) -> None:
+        self._cache: dict[str, tuple[int, int, datetime] | None] = {}
+
+    def get(self, ticker: str) -> tuple[int, int, datetime] | None:
+        if ticker not in self._cache:
+            # Resolved through the module global so a test patching
+            # `_scanned_quote_cents` still reaches this path.
+            self._cache[ticker] = _scanned_quote_cents(ticker)
+        return self._cache[ticker]
+
+
 class _NotAGame:
     """Type of the :data:`NOT_A_GAME` sentinel (a class so ``is`` + repr are clean)."""
 
@@ -5826,6 +5864,9 @@ class LiveTrader:
         snapshot = datetime.now(UTC)
 
         for event_ticker in events:
+            # Pin this event's quotes BEFORE either identity writes, so production
+            # and shadow can never observe different books for the same event.
+            quotes = _PinnedQuotes()
             # --- Production identity: the full ladder from the warm memo ---
             if callable(latest_partition):
                 try:
@@ -5857,7 +5898,7 @@ class LiveTrader:
                         # two-sided quote is usually sitting in the scan cache. Use
                         # it: edge-vs-market is unmeasurable without it (ADR-027),
                         # and it costs no additional API call.
-                        quote = _scanned_quote_cents(ticker)
+                        quote = quotes.get(ticker)
                         meta: dict[str, Any] = {
                             "forecast_prob": forecast_prob,
                             "record_only": True,
@@ -5914,16 +5955,27 @@ class LiveTrader:
                     )
 
             # --- Shadow identity: its own warm partition, record-only ---
-            # Pass the SAME snapshot production stamped, so all rows of BOTH
-            # identities' partitions share ONE predicted_at (the paired
-            # comparator's `since` predicate can never bisect a partition).
+            # Pass the SAME snapshot AND the SAME pinned quote map production used,
+            # so all rows of BOTH identities' partitions share ONE predicted_at (the
+            # paired comparator's `since` predicate can never bisect a partition) AND
+            # one market observation (neither identity can be scored against a market
+            # the other never saw).
             shadow = getattr(self, "_shadow_forecaster", None)
             if shadow is not None:
                 try:
-                    shadow.record_event_ladder(event_ticker, snapshot=snapshot)
+                    shadow.record_event_ladder(event_ticker, snapshot=snapshot, quotes=quotes)
                 except Exception:
-                    logger.debug(
-                        "crypto full-ladder: shadow record_event_ladder raised for %s",
+                    # WARNING, not debug. The production half already logs its
+                    # dropout loudly because a silent one starves the paired
+                    # comparator's production leg; the shadow leg is exactly as
+                    # load-bearing and was only whispering. Discovered the hard
+                    # way: adding the `quotes` kwarg broke a duck-typed
+                    # collaborator's signature, and this handler turned a
+                    # TypeError into a TOTAL, SILENT shadow outage that the test
+                    # suite caught only because it asserted on recorded rows.
+                    logger.warning(
+                        "crypto full-ladder: shadow record_event_ladder raised for "
+                        "%s; shadow half NOT recorded this cycle",
                         event_ticker,
                         exc_info=True,
                     )

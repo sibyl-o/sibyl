@@ -400,3 +400,94 @@ class TestLedgerQuoteFieldExtraction:
         assert yes_side != no_side
         assert yes_price != no_price  # the TRADED price flips with the side
         assert (bid, ask) == (40, 44)  # the RAW touch does not
+
+
+# ── one market observation per partition ─────────────────────────────────────
+#
+# Production and the shadow write their halves microseconds apart, but the scan
+# cache is refreshed by a SEPARATE hourly loop. A refresh landing between the two
+# writes gives the two identities different books for the same event. Because
+# `_market_rps_for_event` is all-or-nothing per event, that does not blur a number
+# — it DROPS the event from one identity's baseline and keeps it in the other's,
+# producing a partially-paired comparison that still looks like a pairing.
+
+
+class TestPinnedQuotes:
+    def test_a_ticker_is_resolved_at_most_once(self):
+        from sibyl.execution import live_trader as lt
+
+        calls: list[str] = []
+        real = lt._scanned_quote_cents
+        lt._scanned_quote_cents = lambda t: (calls.append(t), real(t))[1]
+        try:
+            bracket_scan.register_scanned_markets([_market(bid=40, ask=44)])
+            pin = lt._PinnedQuotes()
+            first, second = pin.get(TICKER), pin.get(TICKER)
+        finally:
+            lt._scanned_quote_cents = real
+
+        assert calls == [TICKER], "the pin must not re-read the cache"
+        assert first == second
+
+    def test_both_identities_see_the_SAME_book_across_a_mid_write_refresh(self):
+        """The race the pin exists to prevent, simulated directly."""
+        from sibyl.execution import live_trader as lt
+
+        bracket_scan.register_scanned_markets([_market(bid=40, ask=44)])
+        pin = lt._PinnedQuotes()
+        production_saw = pin.get(TICKER)
+
+        # The refresher fires between the two halves and moves the market.
+        bracket_scan.clear_scanned_markets()
+        bracket_scan.register_scanned_markets([_market(bid=70, ask=74)])
+        shadow_saw = pin.get(TICKER)
+
+        assert production_saw == shadow_saw, (
+            "a refresh between the two halves gave them different books — one "
+            "identity would be scored against a market the other never saw"
+        )
+
+    def test_the_pin_survives_the_cache_being_emptied_mid_partition(self):
+        """The worst version: presence itself diverges, not just the price."""
+        from sibyl.execution import live_trader as lt
+
+        bracket_scan.register_scanned_markets([_market(bid=40, ask=44)])
+        pin = lt._PinnedQuotes()
+        assert pin.get(TICKER) is not None
+        bracket_scan.clear_scanned_markets()
+        assert pin.get(TICKER) is not None, (
+            "quote PRESENCE diverged mid-partition: one identity gets a market "
+            "baseline and the other gets NULL for the same event"
+        )
+
+    def test_a_ticker_only_one_identity_scores_still_resolves(self):
+        """Memoizing, not pre-enumerated.
+
+        The two identities are different models, so their partitions need not hold
+        the same tickers. A map pre-built from production's partition would hand the
+        shadow None for any bracket only IT scored — turning "quoted" into
+        "unquoted", the same absence-coercion this arc is about, in reverse.
+        """
+        from sibyl.execution import live_trader as lt
+
+        other = TICKER.replace("B60000", "B61000")
+        bracket_scan.register_scanned_markets(
+            [_market(bid=40, ask=44), _market(ticker=other, bid=20, ask=24)]
+        )
+        pin = lt._PinnedQuotes()
+        pin.get(TICKER)  # production asks for its bracket only
+        assert pin.get(other) is not None  # the shadow's own bracket still resolves
+
+    def test_an_unresolvable_ticker_is_cached_as_absent_not_retried(self):
+        from sibyl.execution import live_trader as lt
+
+        calls: list[str] = []
+        real = lt._scanned_quote_cents
+        lt._scanned_quote_cents = lambda t: (calls.append(t), None)[1]
+        try:
+            pin = lt._PinnedQuotes()
+            assert pin.get(TICKER) is None
+            assert pin.get(TICKER) is None
+        finally:
+            lt._scanned_quote_cents = real
+        assert calls == [TICKER], "absence must be pinned too, or presence can diverge"
