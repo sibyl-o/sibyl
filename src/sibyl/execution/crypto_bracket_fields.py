@@ -234,6 +234,23 @@ def traded_side_quote(model_prob_cents: int, bid: int, ask: int) -> tuple[Any, i
     Both can be negative — a bracket the model likes less than the market does is
     a real observation, and clamping it to zero would erase exactly the rows an
     edge-vs-market metric needs.
+
+    WHAT THE SIDE MEANS FOR A NON-TRADING IDENTITY. The ShadowForecaster never
+    trades, so "which side would I take" is an execution assumption with no
+    referent for it. It is recorded anyway, deliberately, because `edge_cents` and
+    `market_price_cents` are EXPECTANCY quantities — what taking this view would
+    have cost — and expectancy is only defined against a side. The panel's
+    objection is nonetheless correct about the OTHER consumer: a market baseline
+    derived from `market_price_cents` alone inherits this side choice and so
+    becomes a function of the model being benchmarked, which is invalid for
+    `rps_skill`.
+
+    That is why migration 061 stores `quote_bid_cents`/`quote_ask_cents` — the RAW
+    touch, unchanged by the side. The two roles are now separable at scoring time:
+    expectancy reads the traded side, forecast skill reads the raw touch. This
+    function stays side-native on purpose; the fix belongs in the scorer, not here,
+    and canonicalizing at the write site would corrupt the fill cost basis (see
+    `scoreboard.canonical_market_p_yes_cents`, which says so explicitly).
     """
     # Deferred: `markets.base` pulls the exchange client layer, and this module is
     # imported on the record path of BOTH identities. Keep it lazy so importing the
