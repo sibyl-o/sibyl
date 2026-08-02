@@ -388,6 +388,9 @@ class AlphaEventLedger:
         "predicted_prob",
         "predicted_rank",
         "market_price_cents",
+        "quote_bid_cents",
+        "quote_ask_cents",
+        "quote_observed_at",
         "edge_cents",
         "side",
         "side_known",
@@ -700,6 +703,9 @@ class AlphaEventLedger:
         signal: Signal,
         *,
         market_price_cents: int | None = None,
+        quote_bid_cents: int | None = None,
+        quote_ask_cents: int | None = None,
+        quote_observed_at: datetime | None = None,
         predicted_rank: int | None = None,
         event_ticker: str | None = None,
         horizon_bucket: str | None = None,
@@ -720,11 +726,24 @@ class AlphaEventLedger:
         ``record_only`` (P1b) tags a row minted purely to complete a
         scalar-bracket partition's forecast ladder (quantity=0, no position) —
         NOT part of the natural key, so it never affects idempotency.
+
+        ``quote_bid_cents`` / ``quote_ask_cents`` / ``quote_observed_at`` are the
+        RAW two-sided touch and when the venue showed it, stored alongside — never
+        instead of — ``market_price_cents``. They are NOT side-relative: the bid is
+        always the YES bid whichever side was taken. That is what makes a market
+        baseline built from them independent of the model that took the side, which
+        ``market_price_cents`` alone can never be (see migration 061). Omitted or
+        ``None`` = the quote was not observed; there is no fallback and no
+        derivation, because a fabricated quote is what this whole path exists to
+        stop being.
         """
         try:
             return self._record_prediction(
                 signal,
                 market_price_cents=market_price_cents,
+                quote_bid_cents=quote_bid_cents,
+                quote_ask_cents=quote_ask_cents,
+                quote_observed_at=quote_observed_at,
                 predicted_rank=predicted_rank,
                 event_ticker=event_ticker,
                 horizon_bucket=horizon_bucket,
@@ -747,6 +766,9 @@ class AlphaEventLedger:
         signal: Signal,
         *,
         market_price_cents: int | None,
+        quote_bid_cents: int | None,
+        quote_ask_cents: int | None,
+        quote_observed_at: datetime | None,
         predicted_rank: int | None,
         event_ticker: str | None,
         horizon_bucket: str | None,
@@ -824,6 +846,9 @@ class AlphaEventLedger:
             predicted_prob,
             predicted_rank,
             int(market_price_cents) if market_price_cents is not None else None,
+            int(quote_bid_cents) if quote_bid_cents is not None else None,
+            int(quote_ask_cents) if quote_ask_cents is not None else None,
+            quote_observed_at,
             int(signal.edge_cents) if getattr(signal, "edge_cents", None) is not None else None,
             side,
             bool(side),

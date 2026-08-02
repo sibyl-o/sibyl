@@ -521,6 +521,7 @@ class ShadowForecaster:
                         # row is a complete forecast, but it is chosen against the
                         # placeholder, which is the only reference available.
                         market_price_cents = None
+                        quote_bid_cents = quote_ask_cents = None
                         quote_observed_at = None
                         edge_cents = model_prob_cents - _UNKNOWN_PRICE_CENTS
                         side = Side.YES if edge_cents >= 0 else Side.NO
@@ -531,14 +532,15 @@ class ShadowForecaster:
                             model_prob_cents, bid, ask
                         )
                         market_price_cents = price_cents
+                        # The RAW touch, not side-relative: what makes a market
+                        # baseline independent of the side this model chose.
+                        quote_bid_cents, quote_ask_cents = bid, ask
 
                     metadata: dict[str, Any] = {"forecast_prob": forecast_prob}
                     if market_price_cents is None:
                         # Declare the absence so the ledger does not fall back to
                         # the coerced sentinel.
                         metadata[MARKET_PRICE_UNKNOWN_KEY] = True
-                    else:
-                        metadata["quote_observed_at"] = quote_observed_at
 
                     sig = Signal(
                         contract_id=ticker,
@@ -564,6 +566,9 @@ class ShadowForecaster:
                         # A real traded-side touch when the scan cache has one;
                         # NULL when it does not — never the sentinel.
                         market_price_cents=market_price_cents,
+                        quote_bid_cents=quote_bid_cents,
+                        quote_ask_cents=quote_ask_cents,
+                        quote_observed_at=quote_observed_at,
                         event_ticker=leg_event_ticker,
                         strike_type=strike_type,
                         floor_strike=floor_strike,

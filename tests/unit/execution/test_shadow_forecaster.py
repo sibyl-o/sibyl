@@ -1075,13 +1075,58 @@ def test_shadow_ladder_unquoted_bracket_still_declares_unknown_never_a_sentinel(
         bs.clear_scanned_markets()
 
 
-def test_shadow_ladder_quoted_bracket_stamps_quote_observed_at():
-    """A recorded quote must carry WHEN it was observed, so a scorer can apply any
-    freshness rule after the fact rather than the write site refusing to record."""
+def test_shadow_ladder_quoted_bracket_persists_the_raw_touch_and_its_timestamp():
+    """The raw two-sided touch and its observation time must reach LEDGER COLUMNS.
+
+    Deliberately asserts the `record_prediction` kwargs, not `Signal.metadata`. An
+    earlier version of this test checked metadata and passed while the values went
+    NOWHERE: `record_prediction` builds its INSERT from a fixed `_INSERT_COLUMNS`
+    tuple and never persists metadata, so a metadata-only assertion is green whether
+    or not the data is stored (migration 061 added the columns).
+
+    The bid/ask are the RAW touch, NOT side-relative — that is what lets a market
+    baseline be independent of the side this model chose, so production and shadow
+    are scored against the SAME market.
+    """
     ledger = _record_quoted_ladder({f"{_LADDER_EVENT}-B60000": 0.6})
 
-    md = ledger.calls[0].metadata
-    assert "quote_observed_at" in md and md["quote_observed_at"] is not None
+    kwargs = ledger.call_kwargs[0]
+    assert (kwargs["quote_bid_cents"], kwargs["quote_ask_cents"]) == (55, 59), (
+        "the stored touch must be the raw YES bid/ask, not the traded side"
+    )
+    assert kwargs["quote_observed_at"] is not None
+
     from sibyl.execution.shadow_forecaster import MARKET_PRICE_UNKNOWN_KEY
 
-    assert MARKET_PRICE_UNKNOWN_KEY not in md
+    assert MARKET_PRICE_UNKNOWN_KEY not in ledger.calls[0].metadata
+
+
+def test_shadow_ladder_no_side_still_stores_the_unflipped_bid_and_ask():
+    """The side taken must not change the RAW touch that is stored."""
+    ledger = _record_quoted_ladder({f"{_LADDER_EVENT}-B60000": 0.20})
+
+    kwargs = ledger.call_kwargs[0]
+    assert ledger.calls[0].side is _side().NO
+    assert kwargs["market_price_cents"] == 100 - 55  # traded side: cost of NO
+    assert (kwargs["quote_bid_cents"], kwargs["quote_ask_cents"]) == (55, 59)
+
+
+def test_shadow_ladder_unquoted_bracket_stores_no_touch_at_all():
+    from sibyl.domains.crypto import bracket_scan as bs
+
+    bs.clear_scanned_markets()
+    bs.register_scanned_markets(_ladder_markets())  # geometry, but NO bid/ask
+    try:
+        ledger = _FakeLedger()
+        fc = _forecaster(
+            ledger,
+            entry=_entry(),
+            model=_FakeModel(latest_partition_result={f"{_LADDER_EVENT}-B60000": 0.6}),
+        )
+        fc.record_event_ladder(_LADDER_EVENT)
+        kwargs = ledger.call_kwargs[0]
+        assert kwargs["quote_bid_cents"] is None
+        assert kwargs["quote_ask_cents"] is None
+        assert kwargs["quote_observed_at"] is None
+    finally:
+        bs.clear_scanned_markets()

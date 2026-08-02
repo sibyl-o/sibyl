@@ -140,9 +140,16 @@ def crypto_horizon_bucket(signal: Any) -> str:
 # rows present, so a row-count check reports health.
 #
 # It is deliberately NOT a freshness policy for the METRIC. Every recovered quote
-# is stamped with `quote_observed_at`, so a scorer can apply whatever freshness
-# rule it wants after the fact; refusing to RECORD is strictly worse, because the
-# alternative is not a fresher quote, it is no observation at all.
+# is PERSISTED with its `quote_observed_at` (migration 061), so a scorer can apply
+# whatever freshness rule it wants after the fact; refusing to RECORD is strictly
+# worse, because the alternative is not a fresher quote, it is no observation at
+# all.
+#
+# That sentence was FALSE when first written, and the falsehood is the whole reason
+# migration 061 exists: `record_prediction` builds its INSERT from a fixed
+# `_INSERT_COLUMNS` tuple and `Signal.metadata` is never persisted, so the
+# `quote_observed_at` this path stamped went nowhere and no downstream filter was
+# possible. A bound is only as honest as the thing it defers to.
 #
 # SIZED TO THE WRITER'S CADENCE, which is NOT the poll cycle. `_SCANNED_AT` is
 # written only by `bracket_scan.register_scanned_markets`, reached from

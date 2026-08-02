@@ -299,6 +299,41 @@ from sibyl.learning.alpha_event_ledger import (  # noqa: E402
 _UNSET = object()
 
 
+def _ledger_quote_fields(signal: Any) -> tuple[int | None, int | None, datetime | None]:
+    """``(quote_bid_cents, quote_ask_cents, quote_observed_at)`` off a signal's metadata.
+
+    The raw two-sided touch rides `Signal.metadata` from the ladder writer to here,
+    then lands in its OWN ledger columns (migration 061). It has to be re-extracted
+    rather than passed as an argument because every caller of
+    ``_record_alpha_prediction`` shares one signature, and only the crypto ladder has
+    a quote to give.
+
+    Strict and all-or-nothing. A partial or malformed quote yields ``(None, None,
+    None)``: a lone bid cannot anchor a two-sided baseline, and half a quote recorded
+    as a whole one is precisely the class of plausible-looking fabrication this
+    column exists to end. Never raises — a metadata problem must not stop a
+    prediction being recorded.
+    """
+    meta = getattr(signal, "metadata", None) or {}
+    bid, ask, seen = (
+        meta.get("quote_bid_cents"),
+        meta.get("quote_ask_cents"),
+        meta.get("quote_observed_at"),
+    )
+    if not isinstance(bid, int) or not isinstance(ask, int) or isinstance(bid, bool):
+        return None, None, None
+    if isinstance(seen, str):
+        try:
+            seen = datetime.fromisoformat(seen)
+        except ValueError:
+            return None, None, None
+    if not isinstance(seen, datetime):
+        return None, None, None
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=UTC)
+    return bid, ask, seen
+
+
 class _NotAGame:
     """Type of the :data:`NOT_A_GAME` sentinel (a class so ``is`` + repr are clean)."""
 
@@ -5673,9 +5708,13 @@ class LiveTrader:
             # synthesized bracket signal). Defaults False so every other path — and
             # every non-crypto domain — is byte-behavior-unchanged.
             record_only = bool((signal.metadata or {}).get("record_only", False))
+            quote_bid, quote_ask, quote_seen_at = _ledger_quote_fields(signal)
             prediction_id = self._alpha_ledger.record_prediction(
                 signal,
                 market_price_cents=self._ledger_market_price_cents(signal),
+                quote_bid_cents=quote_bid,
+                quote_ask_cents=quote_ask,
+                quote_observed_at=quote_seen_at,
                 event_ticker=event_ticker,
                 horizon_bucket=horizon_bucket,
                 strike_type=strike_type,
@@ -5843,6 +5882,14 @@ class LiveTrader:
                             # the placeholder problem in the first place.
                             meta["quote_source"] = "kalshi_scan"
                             meta["quote_observed_at"] = quote_ts.isoformat()
+                            # The RAW two-sided touch, NOT side-relative: the bid is
+                            # the YES bid whichever side this model took. A market
+                            # baseline built from `market_price_cents` alone is a
+                            # function of the MODEL's side choice, so production and
+                            # shadow would be scored against different baselines
+                            # exactly where they disagree (migration 061).
+                            meta["quote_bid_cents"] = bid
+                            meta["quote_ask_cents"] = ask
                         sig = Signal(
                             contract_id=ticker,
                             side=side,

@@ -306,3 +306,97 @@ def _find_key(node, key):
             if found is not None:
                 return found
     return None
+
+
+# ── the raw touch must reach LEDGER COLUMNS, not just metadata ────────────────
+#
+# `record_prediction` builds its INSERT from a fixed `_INSERT_COLUMNS` tuple and
+# NEVER persists `Signal.metadata`. So the `quote_observed_at` this path stamped
+# into metadata went nowhere, and the comment justifying the staleness bound
+# ("a scorer can apply whatever freshness rule it wants after the fact") was false
+# — no scorer could see it. Migration 061 added the columns; these pin the wiring.
+
+
+class TestLedgerQuoteFieldExtraction:
+    """`_ledger_quote_fields` is what carries the touch from metadata to columns."""
+
+    def _sig(self, **meta):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(metadata=meta)
+
+    def test_a_complete_quote_round_trips(self):
+        from sibyl.execution import live_trader as lt
+
+        bid, ask, seen = lt._ledger_quote_fields(
+            self._sig(
+                quote_bid_cents=40,
+                quote_ask_cents=44,
+                quote_observed_at="2026-08-01T12:00:00+00:00",
+            )
+        )
+        assert (bid, ask) == (40, 44)
+        assert seen is not None and seen.tzinfo is not None
+
+    def test_a_naive_timestamp_is_assumed_utc_not_rejected(self):
+        from sibyl.execution import live_trader as lt
+
+        _, _, seen = lt._ledger_quote_fields(
+            self._sig(
+                quote_bid_cents=40, quote_ask_cents=44, quote_observed_at="2026-08-01T12:00:00"
+            )
+        )
+        assert seen is not None and seen.tzinfo is not None
+
+    @pytest.mark.parametrize(
+        "meta",
+        [
+            {},
+            {"quote_bid_cents": 40},  # half a quote
+            {"quote_ask_cents": 44},
+            {"quote_bid_cents": 40, "quote_ask_cents": 44},  # no timestamp
+            {"quote_bid_cents": 40, "quote_ask_cents": 44, "quote_observed_at": "nope"},
+            {
+                "quote_bid_cents": "40",
+                "quote_ask_cents": 44,
+                "quote_observed_at": "2026-08-01T12:00:00+00:00",
+            },  # wrong type
+            {
+                "quote_bid_cents": True,
+                "quote_ask_cents": 44,
+                "quote_observed_at": "2026-08-01T12:00:00+00:00",
+            },  # bool is not a price
+        ],
+    )
+    def test_a_partial_or_malformed_quote_is_all_or_nothing(self, meta):
+        """Half a quote recorded as a whole one is the exact class of
+        plausible-looking fabrication these columns exist to end."""
+        from sibyl.execution import live_trader as lt
+
+        assert lt._ledger_quote_fields(self._sig(**meta)) == (None, None, None)
+
+    def test_never_raises_on_a_broken_signal(self):
+        """A metadata problem must not stop a prediction being recorded."""
+        from sibyl.execution import live_trader as lt
+
+        assert lt._ledger_quote_fields(object()) == (None, None, None)
+
+    def test_the_stored_touch_is_raw_not_side_relative(self):
+        """The whole point: the bid is the YES bid whichever side was taken.
+
+        If these columns were side-relative they would carry the same model
+        dependence `market_price_cents` already has, and production vs shadow would
+        again be scored against different baselines exactly where they disagree.
+        """
+        from sibyl.execution import live_trader as lt
+
+        bracket_scan.register_scanned_markets([_market(bid=40, ask=44)])
+        quote = lt._scanned_quote_cents(TICKER)
+        assert quote is not None
+        bid, ask, _ = quote
+
+        yes_side, yes_price, _ = lt._traded_side_quote(90, bid, ask)  # model >> mid
+        no_side, no_price, _ = lt._traded_side_quote(10, bid, ask)  # model << mid
+        assert yes_side != no_side
+        assert yes_price != no_price  # the TRADED price flips with the side
+        assert (bid, ask) == (40, 44)  # the RAW touch does not

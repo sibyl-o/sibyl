@@ -1741,3 +1741,86 @@ def test_yes_side_fallback_does_not_trip(caplog, _reset_tripwire):
     assert db.rows[pid]["predicted_prob"] == pytest.approx(0.62)
     assert ael.SIDE_RELATIVE_NO_FALLBACKS == 0
     assert not [r for r in caplog.records if "P(bet side), NOT P(YES)" in r.getMessage()]
+
+
+# ── the raw two-sided touch must reach its OWN columns (migration 061) ────────
+#
+# `market_price_cents` is the TRADED-SIDE price, so `canonical_market_p_yes_cents`
+# recovers the ask from a YES row and the bid from a NO row — and the side is chosen
+# by `model >= mid`. The canonical "market ladder" is therefore ask on the brackets
+# the model likes and bid on the ones it doesn't: a benchmark that is a FUNCTION OF
+# THE MODEL being benchmarked. Two identities of a paired comparison then get two
+# different baselines, exactly where they disagree. These columns store the raw touch
+# so a side-independent baseline is reconstructable.
+#
+# A mutation nulling the stored bid survived the caller-side tests: they proved the
+# ladder PASSES the value, not that the ledger STORES it.
+
+
+def test_record_prediction_stores_the_raw_two_sided_touch():
+    from datetime import UTC, datetime
+
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    seen = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
+    pid = ledger.record_prediction(
+        _stamped_signal(),
+        market_price_cents=56,  # traded side (a NO entry: 100 - bid)
+        quote_bid_cents=44,
+        quote_ask_cents=48,
+        quote_observed_at=seen,
+    )
+    row = db.rows[pid]
+    assert row["quote_bid_cents"] == 44
+    assert row["quote_ask_cents"] == 48
+    assert row["quote_observed_at"] == seen
+    # The traded-side column keeps its own meaning — it is the fill cost basis.
+    assert row["market_price_cents"] == 56
+
+
+def test_record_prediction_defaults_the_touch_columns_to_null():
+    """Omitted = not observed. No derivation from market_price_cents: half a quote
+    inferred from the other half is a fabrication with a plausible face."""
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    pid = ledger.record_prediction(_stamped_signal(), market_price_cents=46)
+    row = db.rows[pid]
+    assert row["quote_bid_cents"] is None
+    assert row["quote_ask_cents"] is None
+    assert row["quote_observed_at"] is None
+
+
+def test_the_touch_columns_are_not_side_relative():
+    """A YES row and a NO row over the SAME book store the SAME bid/ask.
+
+    This is the property that makes the columns useful: `market_price_cents`
+    differs between the two (it is the cost of the side taken), the raw touch
+    does not.
+    """
+    from datetime import UTC, datetime
+
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    seen = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
+    bid, ask = 44, 48
+
+    yes = ledger.record_prediction(
+        _stamped_signal(contract_id="KXBTC-YES"),
+        market_price_cents=ask,
+        quote_bid_cents=bid,
+        quote_ask_cents=ask,
+        quote_observed_at=seen,
+    )
+    no = ledger.record_prediction(
+        _stamped_signal(contract_id="KXBTC-NO"),
+        market_price_cents=100 - bid,
+        quote_bid_cents=bid,
+        quote_ask_cents=ask,
+        quote_observed_at=seen,
+    )
+    a, b = db.rows[yes], db.rows[no]
+    assert a["market_price_cents"] != b["market_price_cents"]
+    assert (a["quote_bid_cents"], a["quote_ask_cents"]) == (
+        b["quote_bid_cents"],
+        b["quote_ask_cents"],
+    )
