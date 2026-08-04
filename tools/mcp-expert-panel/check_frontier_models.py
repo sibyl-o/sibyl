@@ -21,7 +21,8 @@ import urllib.request
 # (provider, key_env, models_url, auth_style, flagship_regex, configured_default)
 _PROVIDERS = [
     ("grok", "GROK_API_KEY", "https://api.x.ai/v1/models", "bearer", r"^grok-\d", "grok-4.5"),
-    ("openai", "OPENAI_API_KEY", "https://api.openai.com/v1/models", "bearer", r"^gpt-\d", "gpt-5.5-pro"),
+    # openai: intentionally absent — the leg runs on the codex CLI subscription
+    # (gpt-5.6-sol); freshness is governed by ~/.codex/config.toml, not an API listing.
     ("deepseek", "DEEPSEEK_API_KEY", "https://api.deepseek.com/models", "bearer", r"^deepseek", "deepseek-v4-pro"),
     ("glm", "ZAI_API_KEY", "https://api.z.ai/api/paas/v4/models", "bearer", r"^glm-\d", "glm-5.2"),
     ("kimi", "MOONSHOT_API_KEY", "https://api.moonshot.ai/v1/models", "bearer", r"^kimi", "kimi-k3"),
