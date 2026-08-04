@@ -89,18 +89,18 @@ PY_BIN="$REPO/.venv/bin/python"
   # Non-fatal (`|| echo …`): a comparison that can't read prod-v7 metadata
   # must not fail a job whose training already succeeded; it falls through to
   # the no-promote path (production v7 stays) with a WARN.
+  # The DECISION now lives in sibyl.autopilot.equities_gate so it can be TESTED.
+  # It sat inline here for four months, where nothing exercised it, and what it did
+  # was divide a candidate IC by the incumbent's with a hardcoded 0.139 fallback and
+  # NO check that the two were measured the same way — which is how v7's
+  # pseudo-cross-section number became a bar no candidate could clear (ADR-028).
+  # This heredoc now only marshals the two files; the logic is unit-tested.
   "$PY_BIN" <<PYEOF | tee -a "$LOG" || echo "[retrain] WARN: vs-v7 comparison failed; keeping v7 (no promote)" | tee -a "$LOG"
-import json
-new = json.load(open("$NEW_MODEL_DIR/metadata.json"))
-prod = json.load(open("models/equities_v7/metadata.json"))
-def _rank_ic(meta: dict) -> float:
-    m = meta.get("metrics") or {}
-    return m.get("rank_ic") or m.get("ic") or meta.get("rank_ic") or meta.get("ic") or 0.0
-new_ic = _rank_ic(new)
-prod_ic = _rank_ic(prod) or 0.139
-ratio = (new_ic / prod_ic) if prod_ic else 0
-print(f"new_ic={new_ic:.4f}  prod_ic={prod_ic:.4f}  ratio={ratio:.2%}")
-print(f"PROMOTION_DECISION={'PROMOTE' if ratio >= 0.95 else 'REJECT'}")
+import json, sys
+sys.path.insert(0, "src")
+from sibyl.autopilot.equities_gate import decide
+print(decide(json.load(open("$NEW_MODEL_DIR/metadata.json")),
+             json.load(open("models/equities_v7/metadata.json"))).render())
 PYEOF
 
   # `|| true`: if the comparison emitted no decision line, grep finds nothing

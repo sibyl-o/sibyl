@@ -35,9 +35,18 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = REPO_ROOT / "scripts" / "retrain_equities_weekly.sh"
 
-# rank_ic that clears the >=0.95 ratio gate vs the v7 baseline (0.139) -> PROMOTE.
-GOOD_METADATA = {"metrics": {"rank_ic": 0.15}, "n_features": 97}
-V7_METADATA = {"metrics": {"rank_ic": 0.139}, "n_features": 97}
+# rank_ic that clears the >=0.95 ratio gate vs the v7 baseline -> PROMOTE.
+#
+# Both fixtures carry a matching `basis` because ADR-028 made that a PRECONDITION of
+# comparing at all: the gate now refuses a ratio whose two sides were measured
+# differently, which is what let v7's 0.139 (minted on ~115-name pseudo-cross-
+# sections) stand as an unclearable bar for four months. A fixture without a basis
+# is now a REJECT, and `test_gate_refuses_when_the_basis_is_absent` pins that.
+_BASIS = "shared_calendar_cross_section"
+GOOD_METADATA = {"metrics": {"rank_ic": 0.15, "basis": _BASIS}, "n_features": 97}
+V7_METADATA = {"metrics": {"rank_ic": 0.139, "basis": _BASIS}, "n_features": 97}
+#: The pre-ADR-028 shape: a bare IC with no statement of how it was measured.
+UNLABELLED_V7_METADATA = {"metrics": {"rank_ic": 0.139}, "n_features": 97}
 
 
 def _make_sibyl_stub(path: Path, *, write_metadata: bool) -> None:
@@ -68,9 +77,18 @@ def sandbox(tmp_path: Path) -> dict[str, object]:
     (repo / "models" / "equities_v7" / "metadata.json").write_text(json.dumps(V7_METADATA))
 
     _make_sibyl_stub(venv_bin / "sibyl", write_metadata=True)
-    # The script's embedded heredocs are real Python — point .venv/bin/python
-    # at this interpreter.
-    os.symlink(sys.executable, venv_bin / "python")
+    # The script's Phase-2 heredoc imports `sibyl.autopilot.equities_gate` (the
+    # promotion decision lives there so it can be unit-tested — ADR-028). In
+    # PRODUCTION `$PY_BIN` is the real venv interpreter, which can import the
+    # package. A bare symlink here could NOT: Python resolves sys.prefix from the
+    # symlink's own location, so it would treat the empty sandbox `.venv` as its
+    # root and find no site-packages. Wrap instead, so the sandbox has the same
+    # import capability production does.
+    shim = venv_bin / "python"
+    shim.write_text(
+        f'#!/usr/bin/env bash\nexec env PYTHONPATH="{REPO_ROOT / "src"}" "{sys.executable}" "$@"\n'
+    )
+    shim.chmod(0o755)
 
     log_dir = tmp_path / "logs"
     return {"repo": repo, "log_dir": log_dir, "venv_bin": venv_bin}
@@ -172,3 +190,25 @@ def test_post_training_bookkeeping_is_guarded(sandbox):
 def test_script_is_executable():
     """Systemd ExecStart needs +x; easy to lose on a ``git restore``."""
     assert os.access(SCRIPT, os.X_OK), f"{SCRIPT} must be executable"
+
+
+def test_gate_refuses_when_the_basis_is_absent(sandbox):
+    """End-to-end: an incumbent with no declared basis must NOT be promoted against.
+
+    This is the historical shape — v7's metadata carried a bare `rank_ic` with no
+    statement of how it was measured, and the gate divided by it anyway. Even with a
+    candidate that clears the ratio (0.15 vs 0.139 = 108%), an unlabelled incumbent
+    now yields REJECT, because a ratio across two unknown measurements is not
+    evidence (ADR-028).
+    """
+    (Path(str(sandbox["repo"])) / "models" / "equities_v7" / "metadata.json").write_text(
+        json.dumps(UNLABELLED_V7_METADATA)
+    )
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "basis missing" in result.stdout
+    assert "PROMOTION_DECISION=REJECT" in result.stdout
+    # and nothing was registered
+    assert json.loads(_registry_path(sandbox).read_text()) == {}
