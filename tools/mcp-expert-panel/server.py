@@ -301,6 +301,40 @@ def _stderr_tail(stderr: bytes, limit: int = 300) -> str:
     return text[-limit:] if text else "(no stderr)"
 
 
+# The codex child must never see a credential that could bill the paid OpenAI API:
+# even with the key gone from _KEY_NAMES, the operator's login shell may still export
+# it, and codex MAY prefer an env API key over its ChatGPT login (version-dependent —
+# don't bet the no-spend guarantee on it). Panel review 2026-08-04 (GLM/Kimi/Grok).
+_CODEX_ENV_DENYLIST = frozenset({"OPENAI_API_KEY"})
+
+
+def _codex_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _CODEX_ENV_DENYLIST}
+
+
+async def _reap(proc) -> None:
+    """Ensure a spawned codex is dead and reaped. Never raises: reaping runs on error
+    paths (timeout, cancellation, unexpected exceptions) and must not mask their
+    messages — a ProcessLookupError from an already-dead child would otherwise escape
+    the except block it runs in and break the never-raises contract.
+    """
+    if proc is None or proc.returncode is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)  # whole group: codex may spawn children
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        # Bounded: a D-state child that ignores SIGKILL must not hang the panel leg.
+        async with asyncio.timeout(5.0):
+            await proc.wait()
+    except (TimeoutError, OSError):
+        pass
+
+
 # ---------------------------------------------------------------------------
 # Provider clients — each returns text or an "[ERROR] ..." string (never raises)
 # ---------------------------------------------------------------------------
@@ -363,7 +397,10 @@ async def _openai_respond(
     codex = shutil.which("codex")
     if not codex:
         return "[ERROR] codex CLI not found on PATH"
-    with tempfile.TemporaryDirectory(prefix="panel-codex-") as tmp:
+    # ignore_cleanup_errors: rmtree racing a not-yet-dead child's cwd must not raise
+    # past the never-raises boundary. POSIX-only wrapper (start_new_session/killpg) —
+    # this server only ever runs on the operator's Mac.
+    with tempfile.TemporaryDirectory(prefix="panel-codex-", ignore_cleanup_errors=True) as tmp:
         scratch = pathlib.Path(tmp) / "scratch"
         scratch.mkdir()
         out_file = pathlib.Path(tmp) / "last_message.txt"
@@ -378,23 +415,22 @@ async def _openai_respond(
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=str(scratch),
+                    env=_codex_env(),  # never hand the child a billable API key
                     start_new_session=True,  # own process group so timeout can kill children
                 )
                 _stdout, stderr_b = await proc.communicate(payload)
         except TimeoutError:
-            if proc is not None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    proc.kill()
-                await proc.wait()
-            return f"[ERROR] OpenAI ({model}) codex timed out after {int(STREAM_TOTAL_TIMEOUT)}s"
+            return f"[ERROR] OpenAI ({model}) codex timed out after {STREAM_TOTAL_TIMEOUT:g}s"
         except Exception as exc:  # noqa: BLE001
             return f"[ERROR] OpenAI ({model}) codex request failed: {_exc_str(exc)}"
+        finally:
+            # Runs before ANY exit — returns above, and BaseExceptions (CancelledError)
+            # neither handler sees. A live codex must not outlive its scratch dir.
+            await _reap(proc)
         if proc.returncode != 0:
             return f"[ERROR] OpenAI ({model}) codex exit {proc.returncode}: {_stderr_tail(stderr_b)}"
         try:
-            text = out_file.read_text().strip()
+            text = out_file.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             text = ""
         if not text:

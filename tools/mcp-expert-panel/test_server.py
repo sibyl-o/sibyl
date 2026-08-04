@@ -551,31 +551,44 @@ def test_stderr_tail_bounds_and_decodes():
 
 
 class _FakeCodexProc:
-    def __init__(self, returncode: int, stderr: bytes, delay: float = 0.0):
-        self.returncode = returncode
+    def __init__(self, exit_code: int, stderr: bytes, delay: float = 0.0):
+        self.returncode: int | None = None  # None while "running", like the real API
+        self._exit_code = exit_code
         self._stderr = stderr
         self._delay = delay
         self.stdin_payload: bytes | None = None
-        self.killed = False
-        self.pid = 4242424  # deliberately bogus: killpg must fall back to .kill()
+        self.killed = False  # .kill() fallback fired
+        self.killed_by_group = False  # os.killpg path fired (via the fake in _install_codex)
+        self.waited = False  # reaped — the no-zombie pin
+        self.pid = 4242424
 
     async def communicate(self, input: bytes | None = None):
         self.stdin_payload = input
         if self._delay:
             await asyncio.sleep(self._delay)
+        self.returncode = self._exit_code
         return b"", self._stderr
 
     def kill(self):
         self.killed = True
+        self.returncode = -9
 
     async def wait(self):
+        self.waited = True
         return self.returncode
 
 
-def _install_codex(monkeypatch, *, returncode=0, stderr=b"", answer="pong", delay=0.0):
-    """Fake `codex` on PATH + create_subprocess_exec; writes `answer` to the -o file."""
+def _install_codex(
+    monkeypatch, *, returncode=0, stderr=b"", answer="pong", delay=0.0, killpg_ok=False
+):
+    """Fake `codex` on PATH + create_subprocess_exec; writes `answer` to the -o file.
+
+    os.killpg is ALWAYS faked (recorded in calls["killpg"]) — never a live syscall
+    with the fake pid. Default raises ProcessLookupError to exercise the .kill()
+    fallback; killpg_ok=True simulates a successful group kill.
+    """
     proc = _FakeCodexProc(returncode, stderr, delay)
-    calls: dict = {}
+    calls: dict = {"killpg": []}
 
     async def fake_exec(*argv, **kwargs):
         calls["argv"] = list(argv)
@@ -584,8 +597,16 @@ def _install_codex(monkeypatch, *, returncode=0, stderr=b"", answer="pong", dela
             pathlib.Path(argv[argv.index("-o") + 1]).write_text(answer)
         return proc
 
+    def fake_killpg(pgid, sig):
+        calls["killpg"].append((pgid, sig))
+        if not killpg_ok:
+            raise ProcessLookupError
+        proc.killed_by_group = True
+        proc.returncode = -9
+
     monkeypatch.setattr(server.shutil, "which", lambda _name: "/fake/bin/codex")
     monkeypatch.setattr(server.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(server.os, "killpg", fake_killpg)
     return proc, calls
 
 
@@ -619,6 +640,10 @@ def test_codex_respond_runs_in_isolated_scratch_cwd(monkeypatch):
     assert kwargs["cwd"] == scratch
     assert kwargs["start_new_session"] is True
     assert "panel-codex-" in scratch  # per-call temp dir, not the repo
+    # stdio pins: stdout=PIPE would reintroduce JSONL parsing / deadlock risk silently.
+    assert kwargs["stdin"] is server.asyncio.subprocess.PIPE
+    assert kwargs["stdout"] is server.asyncio.subprocess.DEVNULL
+    assert kwargs["stderr"] is server.asyncio.subprocess.PIPE
 
 
 def test_codex_respond_missing_binary_is_loud_error(monkeypatch):
@@ -637,18 +662,62 @@ def test_codex_respond_empty_output_on_success_is_error(monkeypatch):
     assert _openai_call() == "[ERROR] OpenAI (gpt-5.6-sol) empty response (exit 0)"
 
 
-def test_codex_respond_timeout_kills_and_reports(monkeypatch):
-    proc, _calls = _install_codex(monkeypatch, delay=5.0)
+def test_codex_respond_timeout_kills_and_reaps(monkeypatch):
+    proc, calls = _install_codex(monkeypatch, delay=5.0)  # killpg raises -> .kill() fallback
     monkeypatch.setattr(server, "STREAM_TOTAL_TIMEOUT", 0.05)
     out = _openai_call()
     assert "timed out" in out and out.startswith("[ERROR] OpenAI (gpt-5.6-sol)")
-    assert proc.killed
+    assert calls["killpg"] == [(proc.pid, server.signal.SIGKILL)]
+    assert proc.killed and proc.waited  # fallback fired, zombie reaped
+
+
+def test_codex_respond_timeout_group_kill_success_skips_fallback(monkeypatch):
+    proc, calls = _install_codex(monkeypatch, delay=5.0, killpg_ok=True)
+    monkeypatch.setattr(server, "STREAM_TOTAL_TIMEOUT", 0.05)
+    out = _openai_call()
+    assert "timed out" in out
+    assert calls["killpg"] == [(proc.pid, server.signal.SIGKILL)]
+    assert proc.killed_by_group and not proc.killed and proc.waited
+
+
+def test_codex_respond_unexpected_error_reaps_process(monkeypatch):
+    # A non-timeout failure mid-communicate must not orphan a live codex (panel
+    # review 2026-08-04: the original except-path returned without killing).
+    proc, _calls = _install_codex(monkeypatch)
+
+    async def boom(input=None):
+        raise RuntimeError("event loop hiccup")
+
+    proc.communicate = boom
+    out = _openai_call()
+    assert out == (
+        "[ERROR] OpenAI (gpt-5.6-sol) codex request failed: RuntimeError: event loop hiccup"
+    )
+    assert proc.killed and proc.waited  # reaped on the unexpected-exception path too
 
 
 def test_codex_respond_effort_flows_into_argv(monkeypatch):
     _proc, calls = _install_codex(monkeypatch)
     _openai_call(effort="low")
     assert "model_reasoning_effort=medium" in calls["argv"]  # clamped
+
+
+def test_codex_env_scrubs_billable_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-would-bill")
+    monkeypatch.setenv("PANEL_TEST_HARMLESS", "keep")
+    env = server._codex_env()
+    assert "OPENAI_API_KEY" not in env
+    assert env["PANEL_TEST_HARMLESS"] == "keep"  # inheritance otherwise intact
+
+
+def test_codex_respond_child_env_never_carries_the_key(monkeypatch):
+    # THE runtime no-spend pin: even with the key exported in the parent env, the
+    # codex child must not receive it (codex may prefer an env key over its login).
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-would-bill")
+    _proc, calls = _install_codex(monkeypatch)
+    _openai_call()
+    child_env = calls["kwargs"]["env"]
+    assert child_env is not None and "OPENAI_API_KEY" not in child_env
 
 
 # ---------------------------------------------------------------------------
@@ -699,7 +768,15 @@ def test_status_payload_paid_legs_keep_key_fingerprints(monkeypatch):
     assert entry["cost"] == "paid" and "key" in entry and "auth" not in entry
 
 
-def test_server_source_never_references_openai_api_key():
-    # THE no-spend guarantee: no line of server.py can even name the key.
+def test_server_source_cannot_read_the_openai_api_key():
+    # The no-spend guarantee, scoped to READ/SEND paths: the key may be NAMED (the
+    # child-env denylist needs the literal), but nothing may read its value or talk
+    # to the paid API host. (Re-scoped 2026-08-04: the original "never name the key"
+    # grep would have rejected the env-scrub fix itself.)
     src = pathlib.Path(server.__file__).read_text()
-    assert "OPENAI_API_KEY" not in src
+    assert 'environ.get("OPENAI_API_KEY"' not in src
+    assert 'environ["OPENAI_API_KEY"]' not in src
+    assert "api.openai.com" not in src
+    assert "OPENAI_API_BASE" not in src
+    assert "OPENAI_API_KEY" not in server._KEY_NAMES
+    assert "OPENAI_API_KEY" in server._CODEX_ENV_DENYLIST
