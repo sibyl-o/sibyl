@@ -49,7 +49,12 @@
       "monotonicity": 0.7,
       "n_test": 17070,
       "rmse": 2.441033
-    }
+    },
+    "gate_bar_rank_ic": 0.0563,
+    "gate_bar_rank_ic_ir": 1.88,
+    "gate_bar_source": "v7 recipe (lambdarank/252d/freq5/sector-neutral/vol-adjust/boruta) retrained on shared_calendar_cross_section, 2026-08-03",
+    "artifact_trained_on_basis": "per_ticker_phase",
+    "artifact_scored_on_basis": "shared_calendar_cross_section"
   },
   "regime_weight_alpha": 0.0,
   "training_time_seconds": 605.3,

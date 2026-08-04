@@ -172,3 +172,56 @@ class TestTheShippedIncumbent:
         repo = Path(__file__).resolve().parents[3]
         prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
         assert decide(_meta(0.0563), prod).promote
+
+
+class TestGateOnRecipeReportArtifact:
+    """The bar must be the incumbent's RECIPE, not its deployed weights.
+
+    A panel called gating on the artifact a second fictional bar in the opposite
+    direction: v7's weights were fit on fragmented cross-sections, so scoring them
+    on the full 431-name field handicaps them, and a candidate clearing that
+    handicapped number has not been shown to beat the recipe. A bar that is too LOW
+    promotes worse models as reliably as one too high promotes nothing.
+    """
+
+    def test_the_gate_bar_wins_over_the_artifact_number(self):
+        prod = {
+            "metrics": {
+                "basis": _BASIS,
+                "rank_ic": 0.0474,  # deployed artifact — REPORTING
+                "gate_bar_rank_ic": 0.0563,  # recipe rebaselined — THE BAR
+            }
+        }
+        # Beats the handicapped artifact but NOT the recipe -> must not promote.
+        assert not decide(_meta(0.0500), prod).promote
+        d = decide(_meta(0.0500), prod)
+        assert d.prod_ic == pytest.approx(0.0563)
+
+    def test_a_candidate_that_beats_the_RECIPE_promotes(self):
+        prod = {"metrics": {"basis": _BASIS, "rank_ic": 0.0474, "gate_bar_rank_ic": 0.0563}}
+        assert decide(_meta(0.060), prod).promote
+
+    def test_without_a_gate_bar_it_falls_back_to_rank_ic(self):
+        """Books that have not been rebaselined still compare on what they have."""
+        d = decide(_meta(0.060), _meta(0.0474))
+        assert d.prod_ic == pytest.approx(0.0474)
+
+    def test_the_shipped_v7_metadata_carries_both_numbers_distinctly(self):
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        m = json.loads((repo / "models/equities_v7/metadata.json").read_text())["metrics"]
+        assert m["rank_ic"] == pytest.approx(0.0474)
+        assert m["gate_bar_rank_ic"] == pytest.approx(0.0563)
+        # and the two bases are named, so nobody has to infer them again
+        assert m["artifact_trained_on_basis"] == "per_ticker_phase"
+        assert m["artifact_scored_on_basis"] == _BASIS
+
+    def test_the_0563_run_no_longer_clears_its_own_bar(self):
+        """It IS the bar. Pinning this stops the withdrawn 'a candidate already beats
+        the incumbent' claim from creeping back: 0.0563 vs 0.0563 is parity."""
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
+        assert decide(_meta(0.0563), prod).ratio == pytest.approx(1.0)

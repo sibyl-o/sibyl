@@ -94,7 +94,14 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
             ),
         )
 
-    prod_ic = _rank_ic(prod_meta)
+    # GATE ON THE RECIPE, REPORT THE ARTIFACT. `gate_bar_rank_ic` is the incumbent's
+    # RECIPE retrained on the current basis; `rank_ic` is what the deployed weights
+    # actually score. Gating on the artifact would be a second fictional bar in the
+    # opposite direction — v7's weights were fit on fragmented cross-sections, so
+    # scoring them on the full field handicaps them, and clearing a handicapped
+    # number is not evidence of beating the recipe. A bar that is too LOW promotes
+    # worse models exactly as reliably as a bar that is too high promotes nothing.
+    prod_ic = _metrics(prod_meta).get("gate_bar_rank_ic") or _rank_ic(prod_meta)
     if not prod_ic:
         return GateDecision(
             promote=False,

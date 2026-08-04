@@ -76,12 +76,39 @@ clean score of the deployed weights, not an approximation:
 information ratio IMPROVES (1.06 → 1.33) as the mean falls: the old number was
 a noisier estimate of an easier problem.
 
-### A candidate already beats the incumbent
+### Two different numbers, and only one of them is the gate bar
 
-A model freshly trained on the shared calendar scores **0.0563 / IR 1.88**
-against v7's re-baselined **0.0474 / IR 1.33**. On the corrected basis a
-retrain is not merely defensible, it is indicated — and that comparison was
-impossible while the bar was fiction, because nothing could clear 0.139.
+An earlier draft of this ADR said "a candidate already beats the incumbent",
+comparing the 0.0563 shared-calendar run against v7's 0.0474. **That claim was
+wrong and is withdrawn** — it compared two things differing in more than one
+variable, which is the exact error that produced the invalid IEX-vs-SIP A/B
+earlier in the same investigation.
+
+The 0.0563 run is not a candidate. Its config matches v7's on every axis —
+`cross_sectional`, `lambdarank`, 252-day horizon, `sample_frequency_days=5`,
+`sector_neutral`, `vol_adjust`, Boruta — so it IS **v7's recipe retrained on
+the corrected basis**. The only difference is 113 features against v7's 97,
+because Boruta re-selected from a pool that has grown from 497 to 546
+candidates since April.
+
+That distinction sets which number does which job:
+
+| number | what it is | used for |
+|---|---|---|
+| **0.0474** | the DEPLOYED ARTIFACT scored on real cross-sections | REPORTING — what the thing that actually runs achieves |
+| **0.0563** | v7's RECIPE retrained on the corrected basis | THE GATE BAR — what a candidate must beat |
+
+Gating on 0.0474 would have been a second fictional bar in the opposite
+direction: v7's weights were fit on fragmented groups, so scoring them on 431
+names handicaps them, and a candidate clearing that handicapped number has not
+been shown to beat the recipe. **A bar that is too low promotes worse models
+just as surely as a bar that is too high promotes nothing.**
+
+Neither number licenses a promotion claim on its own. A 252-day forward label
+over a 12-month test window gives roughly ONE independent year of evidence, so
+the 0.0563-vs-0.0474 gap is nominal, not significant. What is established is
+that the recipe still works on an honest basis and that the gate is reachable
+again — not that any particular model is better.
 
 ## Measurements
 
