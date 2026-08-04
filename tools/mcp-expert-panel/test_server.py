@@ -485,3 +485,60 @@ def test_stream_sends_accept_event_stream_header(monkeypatch):
     _install_transport(monkeypatch, handler)
     assert _call() == "ok"
     assert seen["accept"] == "text/event-stream"
+
+
+# ---------------------------------------------------------------------------
+# Codex CLI leg (OpenAI via subscription) — pure helpers
+# ---------------------------------------------------------------------------
+
+
+def test_codex_effort_passes_through_supported_tiers():
+    assert server._codex_effort("max") == "max"
+    assert server._codex_effort("xhigh") == "xhigh"
+    assert server._codex_effort("high") == "high"
+    assert server._codex_effort("medium") == "medium"
+
+
+def test_codex_effort_clamps_low_off_and_unknown_to_medium():
+    # sol-tier models reject low efforts — mirror the old _openai_effort pro-clamp.
+    for effort in ("low", "minimal", "off", "", None, "weird"):
+        assert server._codex_effort(effort) == "medium"
+
+
+def test_codex_prompt_without_system_is_prompt_unchanged():
+    assert server._codex_prompt("", "just the question") == "just the question"
+
+
+def test_codex_prompt_prepends_system_preamble():
+    out = server._codex_prompt("be terse", "the question")
+    assert out == "<system>\nbe terse\n</system>\n\nthe question"
+
+
+def test_codex_argv_shape():
+    argv = server._codex_argv("/opt/homebrew/bin/codex", "gpt-5.6-sol", "max", "/tmp/s", "/tmp/o")
+    assert argv == [
+        "/opt/homebrew/bin/codex",
+        "exec",
+        "-m",
+        "gpt-5.6-sol",
+        "-s",
+        "read-only",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "-C",
+        "/tmp/s",
+        "-c",
+        "model_reasoning_effort=max",
+        "--color",
+        "never",
+        "-o",
+        "/tmp/o",
+        "-",
+    ]
+
+
+def test_stderr_tail_bounds_and_decodes():
+    assert server._stderr_tail(b"boom") == "boom"
+    assert server._stderr_tail(b"x" * 1000) == "x" * 300
+    assert server._stderr_tail(b"") == "(no stderr)"
+    assert server._stderr_tail(b"\xff\xfeok").endswith("ok")  # undecodable bytes replaced

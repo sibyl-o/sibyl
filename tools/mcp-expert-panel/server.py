@@ -238,6 +238,62 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
 
 
 # ---------------------------------------------------------------------------
+# Codex CLI leg (OpenAI via ChatGPT subscription) — pure helpers
+# ---------------------------------------------------------------------------
+
+# Panel semantic effort -> codex `model_reasoning_effort`. sol-tier models reject
+# low efforts (the retired API leg clamped -pro models for the same reason), so
+# low/off/unknown clamp to medium rather than 400 the leg.
+_CODEX_EFFORT = {"max": "max", "xhigh": "xhigh", "high": "high", "medium": "medium"}
+
+
+def _codex_effort(effort: str | None) -> str:
+    return _CODEX_EFFORT.get(effort or "", "medium")
+
+
+def _codex_prompt(system: str, prompt: str) -> str:
+    """codex exec has no system-prompt channel — prepend as a delimited preamble."""
+    if not system:
+        return prompt
+    return f"<system>\n{system}\n</system>\n\n{prompt}"
+
+
+def _codex_argv(
+    codex_bin: str, model: str, effort: str, scratch_dir: str, out_file: str
+) -> list[str]:
+    """Build the codex exec argv: pure model call, leg parity with the API legs.
+
+    read-only sandbox + empty scratch cwd (-C) + --ephemeral = codex sees exactly the
+    inline payload — no repo access, no persisted session. Final "-" = prompt on stdin
+    (review payloads exceed ARG_MAX). -o = final answer file (no stdout/JSONL parsing).
+    """
+    return [
+        codex_bin,
+        "exec",
+        "-m",
+        model,
+        "-s",
+        "read-only",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "-C",
+        scratch_dir,
+        "-c",
+        f"model_reasoning_effort={_codex_effort(effort)}",
+        "--color",
+        "never",
+        "-o",
+        out_file,
+        "-",
+    ]
+
+
+def _stderr_tail(stderr: bytes, limit: int = 300) -> str:
+    text = stderr.decode("utf-8", errors="replace").strip()
+    return text[-limit:] if text else "(no stderr)"
+
+
+# ---------------------------------------------------------------------------
 # Provider clients — each returns text or an "[ERROR] ..." string (never raises)
 # ---------------------------------------------------------------------------
 
