@@ -41,6 +41,9 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
+import signal
+import tempfile
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -100,10 +103,11 @@ mcp = FastMCP(
 GEMINI_DEFAULT = "gemini-3.1-pro-preview"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
-OPENAI_DEFAULT = "gpt-5.5-pro"  # strongest hard-reasoning model (was gpt-5.5)
-OPENAI_CODE_DEFAULT = "gpt-5.5-pro"  # gpt-5.3-codex sunset 2026-06; 5.5-pro for complex coding
-OPENAI_PRO = "gpt-5.5-pro"
-OPENAI_API_BASE = "https://api.openai.com/v1"
+# OpenAI leg = codex CLI on the ChatGPT SUBSCRIPTION (2026-08-04) — not the paid API.
+# Auth = `codex login` (ChatGPT); model/effort floor come from ~/.codex/config.toml but
+# we pin both explicitly per call. No OpenAI API key anywhere in this server.
+OPENAI_DEFAULT = "gpt-5.6-sol"
+OPENAI_CODE_DEFAULT = "gpt-5.6-sol"
 
 GROK_DEFAULT = "grok-4.5"  # flagship (frontier as of 2026-07-22; was grok-4.3)
 GROK_API_BASE = "https://api.x.ai/v1"
@@ -342,58 +346,56 @@ async def _gemini_respond(
         return f"[ERROR] Unexpected Gemini response: {str(data)[:400]}"
 
 
-def _openai_effort(model: str, effort: str) -> str | None:
-    """Map the panel's semantic effort to OpenAI's scale. 'max' -> 'xhigh' (the real ceiling).
-    gpt-5.5-pro rejects none/minimal/low, so clamp -pro models to 'medium' to dodge a 400."""
-    if not effort or effort == "off":
-        return None
-    eff = "xhigh" if effort == "max" else effort
-    if "pro" in model and eff in ("minimal", "low", "none"):
-        eff = "medium"
-    return eff
-
-
 async def _openai_respond(
     system, prompt, model=OPENAI_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    """OpenAI via /v1/responses (reaches gpt-5.x, -pro + reasoning effort up to xhigh)."""
-    api_key = os.environ.get("OPENAI_API_KEY", "")
-    if not api_key:
-        return "[ERROR] OPENAI_API_KEY not set"
-    body: dict = {"model": model, "input": prompt, "max_output_tokens": max_tokens}
-    if system:
-        body["instructions"] = system
-    eff = _openai_effort(model, effort)
-    if eff:
-        body["reasoning"] = {"effort": eff}
-    try:
-        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
-            resp = await client.post(
-                f"{OPENAI_API_BASE}/responses",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json=body,
-            )
-        data = resp.json()
-    except Exception as exc:  # noqa: BLE001
-        return f"[ERROR] OpenAI ({model}) request failed: {_exc_str(exc)}"
-    if isinstance(data, dict) and data.get("error"):
-        return f"[ERROR] OpenAI ({model}): {data['error'].get('message', data['error'])}"
-    try:
-        for item in data.get("output", []):
-            if item.get("type") == "message":
-                text = "".join(
-                    c.get("text", "")
-                    for c in item.get("content", [])
-                    if c.get("type") == "output_text"
+    """OpenAI via `codex exec` (ChatGPT subscription — burns NO API credits).
+
+    Pure model call for leg parity: read-only sandbox, empty scratch cwd, --ephemeral,
+    prompt on stdin, answer read from the -o last-message file. max_tokens is accepted
+    for registry-signature parity but unused — codex governs its own output budget.
+    """
+    del max_tokens  # signature parity with the API legs; codex has no direct equivalent
+    codex = shutil.which("codex")
+    if not codex:
+        return "[ERROR] codex CLI not found on PATH"
+    with tempfile.TemporaryDirectory(prefix="panel-codex-") as tmp:
+        scratch = pathlib.Path(tmp) / "scratch"
+        scratch.mkdir()
+        out_file = pathlib.Path(tmp) / "last_message.txt"
+        argv = _codex_argv(codex, model, effort, str(scratch), str(out_file))
+        payload = _codex_prompt(system, prompt).encode()
+        proc = None
+        try:
+            async with asyncio.timeout(STREAM_TOTAL_TIMEOUT):
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(scratch),
+                    start_new_session=True,  # own process group so timeout can kill children
                 )
-                if text:
-                    return text
-        return (
-            f"[ERROR] OpenAI ({model}) no message "
-            f"(status={data.get('status')}, incomplete={data.get('incomplete_details')})"
-        )
-    except (KeyError, IndexError, TypeError):
-        return f"[ERROR] Unexpected OpenAI response: {str(data)[:400]}"
+                _stdout, stderr_b = await proc.communicate(payload)
+        except TimeoutError:
+            if proc is not None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                await proc.wait()
+            return f"[ERROR] OpenAI ({model}) codex timed out after {int(STREAM_TOTAL_TIMEOUT)}s"
+        except Exception as exc:  # noqa: BLE001
+            return f"[ERROR] OpenAI ({model}) codex request failed: {_exc_str(exc)}"
+        if proc.returncode != 0:
+            return f"[ERROR] OpenAI ({model}) codex exit {proc.returncode}: {_stderr_tail(stderr_b)}"
+        try:
+            text = out_file.read_text().strip()
+        except OSError:
+            text = ""
+        if not text:
+            return f"[ERROR] OpenAI ({model}) empty response (exit 0)"
+        return text
 
 
 async def _chat_compat_respond(

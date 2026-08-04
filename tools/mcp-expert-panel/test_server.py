@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
 
 import httpx
 import pytest
@@ -542,3 +543,109 @@ def test_stderr_tail_bounds_and_decodes():
     assert server._stderr_tail(b"x" * 1000) == "x" * 300
     assert server._stderr_tail(b"") == "(no stderr)"
     assert server._stderr_tail(b"\xff\xfeok").endswith("ok")  # undecodable bytes replaced
+
+
+# ---------------------------------------------------------------------------
+# _openai_respond — codex exec subprocess wrapper (mocked, no real codex)
+# ---------------------------------------------------------------------------
+
+
+class _FakeCodexProc:
+    def __init__(self, returncode: int, stderr: bytes, delay: float = 0.0):
+        self.returncode = returncode
+        self._stderr = stderr
+        self._delay = delay
+        self.stdin_payload: bytes | None = None
+        self.killed = False
+        self.pid = 4242424  # deliberately bogus: killpg must fall back to .kill()
+
+    async def communicate(self, input: bytes | None = None):
+        self.stdin_payload = input
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        return b"", self._stderr
+
+    def kill(self):
+        self.killed = True
+
+    async def wait(self):
+        return self.returncode
+
+
+def _install_codex(monkeypatch, *, returncode=0, stderr=b"", answer="pong", delay=0.0):
+    """Fake `codex` on PATH + create_subprocess_exec; writes `answer` to the -o file."""
+    proc = _FakeCodexProc(returncode, stderr, delay)
+    calls: dict = {}
+
+    async def fake_exec(*argv, **kwargs):
+        calls["argv"] = list(argv)
+        calls["kwargs"] = kwargs
+        if answer is not None:
+            pathlib.Path(argv[argv.index("-o") + 1]).write_text(answer)
+        return proc
+
+    monkeypatch.setattr(server.shutil, "which", lambda _name: "/fake/bin/codex")
+    monkeypatch.setattr(server.asyncio, "create_subprocess_exec", fake_exec)
+    return proc, calls
+
+
+def _openai_call(**overrides) -> str:
+    kwargs = dict(system="sys", prompt="ping")
+    kwargs.update(overrides)
+    return asyncio.run(server._openai_respond(**kwargs))
+
+
+def test_codex_respond_success_reads_last_message_file(monkeypatch):
+    _proc, calls = _install_codex(monkeypatch, answer="pong from sol\n")
+    assert _openai_call() == "pong from sol"
+    argv = calls["argv"]
+    assert argv[0] == "/fake/bin/codex"
+    assert argv[argv.index("-m") + 1] == "gpt-5.6-sol"
+    assert "--ephemeral" in argv and "read-only" in argv and argv[-1] == "-"
+    assert "model_reasoning_effort=max" in argv  # default effort
+
+
+def test_codex_respond_pipes_system_and_prompt_via_stdin(monkeypatch):
+    proc, _calls = _install_codex(monkeypatch)
+    _openai_call(system="be terse", prompt="the q")
+    assert proc.stdin_payload == b"<system>\nbe terse\n</system>\n\nthe q"
+
+
+def test_codex_respond_runs_in_isolated_scratch_cwd(monkeypatch):
+    _proc, calls = _install_codex(monkeypatch)
+    _openai_call()
+    argv, kwargs = calls["argv"], calls["kwargs"]
+    scratch = argv[argv.index("-C") + 1]
+    assert kwargs["cwd"] == scratch
+    assert kwargs["start_new_session"] is True
+    assert "panel-codex-" in scratch  # per-call temp dir, not the repo
+
+
+def test_codex_respond_missing_binary_is_loud_error(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda _name: None)
+    assert _openai_call() == "[ERROR] codex CLI not found on PATH"
+
+
+def test_codex_respond_nonzero_exit_reports_stderr_tail(monkeypatch):
+    _install_codex(monkeypatch, returncode=1, stderr=b"error: not logged in\n", answer=None)
+    out = _openai_call()
+    assert out == "[ERROR] OpenAI (gpt-5.6-sol) codex exit 1: error: not logged in"
+
+
+def test_codex_respond_empty_output_on_success_is_error(monkeypatch):
+    _install_codex(monkeypatch, answer=None)  # exit 0 but no last-message file
+    assert _openai_call() == "[ERROR] OpenAI (gpt-5.6-sol) empty response (exit 0)"
+
+
+def test_codex_respond_timeout_kills_and_reports(monkeypatch):
+    proc, _calls = _install_codex(monkeypatch, delay=5.0)
+    monkeypatch.setattr(server, "STREAM_TOTAL_TIMEOUT", 0.05)
+    out = _openai_call()
+    assert "timed out" in out and out.startswith("[ERROR] OpenAI (gpt-5.6-sol)")
+    assert proc.killed
+
+
+def test_codex_respond_effort_flows_into_argv(monkeypatch):
+    _proc, calls = _install_codex(monkeypatch)
+    _openai_call(effort="low")
+    assert "model_reasoning_effort=medium" in calls["argv"]  # clamped
