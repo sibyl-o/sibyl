@@ -54,9 +54,21 @@ def _data_dir() -> Path:
 
 
 def _domain_from_state_filename(name: str) -> str:
-    """``paper_crypto_state.json`` → ``crypto``; ``paper_equities_250d_state.json``
-    → ``equities_250d``. Mirrors the dashboard's stem parsing."""
-    return name.removeprefix("paper_").removesuffix("_state.json")
+    """``paper_crypto_state.json`` -> ``crypto``; ``paper_equities_250d_state.json``
+    -> ``equities_250d``.
+
+    Delegates to the shared rule so the SOAK and the PRODUCER cannot disagree about
+    which domain a checkpoint belongs to — they previously shared a bug instead of a
+    function, which is why nothing looked inconsistent while 257 crypto fills sat
+    under a domain named "state.json".
+
+    Falls back to the raw stem when the name is not inferable, preserving this
+    script's historical behaviour of always returning SOMETHING to label a file by;
+    the ledger producer is the side that must refuse to guess.
+    """
+    from sibyl.learning.paper_ledger import domain_from_checkpoint_path
+
+    return domain_from_checkpoint_path(name) or name.removesuffix(".json")
 
 
 def _equities_value_ledgers(data_dir: Path) -> list[tuple[Path, str]]:

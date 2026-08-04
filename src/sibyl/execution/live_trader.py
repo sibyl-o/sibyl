@@ -1207,13 +1207,13 @@ class LiveTrader:
             plugins = getattr(registry, "_plugins", None)
             if isinstance(plugins, dict) and len(plugins) > 1:
                 return None
-        ckpt = getattr(self._config, "checkpoint_path", "")
-        if not ckpt:
-            return None
-        stem = Path(ckpt).name
-        if not stem.startswith("paper_") or not stem.endswith("_state.json"):
-            return None
-        return stem.removeprefix("paper_").removesuffix("_state.json")
+        # ONE implementation, in paper_ledger, because this rule was duplicated in
+        # four places and all four were wrong identically — see its docstring for
+        # the `paper_state.json` overlap that produced a domain literally named
+        # "state.json" for 257 live crypto fills.
+        from sibyl.learning.paper_ledger import domain_from_checkpoint_path
+
+        return domain_from_checkpoint_path(getattr(self._config, "checkpoint_path", ""))
 
     def _foreign_contract_blocked(self, contract_id: str) -> bool:
         """Block a signal whose contract belongs to no domain this trader handles.
