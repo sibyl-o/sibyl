@@ -649,3 +649,57 @@ def test_codex_respond_effort_flows_into_argv(monkeypatch):
     _proc, calls = _install_codex(monkeypatch)
     _openai_call(effort="low")
     assert "model_reasoning_effort=medium" in calls["argv"]  # clamped
+
+
+# ---------------------------------------------------------------------------
+# Key-blind registry: openai availability = codex on PATH, never a key
+# ---------------------------------------------------------------------------
+
+
+def _clear_provider_keys(monkeypatch):
+    for env, *_rest in server._PROVIDERS.values():
+        if env:
+            monkeypatch.delenv(env, raising=False)
+
+
+def test_available_models_openai_present_iff_codex_on_path(monkeypatch):
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setattr(server.shutil, "which", lambda _name: "/fake/bin/codex")
+    assert server._available_models() == ["openai"]
+    monkeypatch.setattr(server.shutil, "which", lambda _name: None)
+    assert server._available_models() == []
+
+
+def test_openai_registry_row_is_keyless_subscription():
+    env, _fn, default, cost = server._PROVIDERS["openai"]
+    assert env is None
+    assert default == "gpt-5.6-sol"
+    assert cost == "subscription"
+
+
+def test_status_payload_openai_has_no_key_fingerprint(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda _name: "/fake/bin/codex")
+    entry = server._status_payload()["providers"]["openai"]
+    assert entry == {
+        "cost": "subscription",
+        "default_model": "gpt-5.6-sol",
+        "auth": "codex CLI (ChatGPT login)",
+        "binary": "/fake/bin/codex",
+    }
+
+
+def test_status_payload_openai_missing_binary(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda _name: None)
+    assert server._status_payload()["providers"]["openai"]["binary"] == "MISSING"
+
+
+def test_status_payload_paid_legs_keep_key_fingerprints(monkeypatch):
+    monkeypatch.setenv("MOONSHOT_API_KEY", "k")
+    entry = server._status_payload()["providers"]["kimi"]
+    assert entry["cost"] == "paid" and "key" in entry and "auth" not in entry
+
+
+def test_server_source_never_references_openai_api_key():
+    # THE no-spend guarantee: no line of server.py can even name the key.
+    src = pathlib.Path(server.__file__).read_text()
+    assert "OPENAI_API_KEY" not in src

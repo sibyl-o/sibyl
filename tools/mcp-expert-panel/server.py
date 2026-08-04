@@ -8,7 +8,7 @@ Anthropic calls here (a second Claude adds no diversity).
 Defaults = STRONGEST model + MAXIMUM thinking on every leg (the panel is only invoked for
 HARD problems). Each leg is pinned to its best reasoning model and its top effort tier:
     Gemini    gemini-3.1-pro-preview      thinkingLevel=high   (max for 3.x; also the default)
-    OpenAI    gpt-5.5-pro                 reasoning.effort=xhigh
+    OpenAI    gpt-5.6-sol (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
     Grok      grok-4.5                    reasoning_effort=high (the /chat/completions ceiling)
     DeepSeek  deepseek-v4-pro             reasoning_effort=max  ("Think Max")
     GLM       glm-5.2                     reasoning_effort=max + thinking enabled
@@ -20,7 +20,8 @@ used to die idle (blank ReadTimeouts, edge disconnects); streamed reasoning delt
 wire hot and a mid-stream death after partial content returns the partial + [WARN] tail.
 
 POLICY / COST
-    - All PAID. Defaults deliberately MAXIMIZE thinking — economy is NOT the goal; correctness
+    - All PAID except OpenAI (codex CLI on the ChatGPT subscription — flat monthly, burns no
+      API credits). Defaults deliberately MAXIMIZE thinking — economy is NOT the goal; correctness
       on hard problems is. DEFAULT_MAX_TOKENS=64000 gives reasoning headroom so a max-thinking
       answer doesn't truncate (otherwise you pay for the thinking and get an unusable cut-off,
       then re-run = double bill). Cost is per ACTUAL token, so the generous cap is free insurance.
@@ -29,7 +30,8 @@ POLICY / COST
     - panel_status() reports which providers are configured + key fingerprints.
 
 Key resolution: a repo-root `.env` (if present) OVERRIDES the inherited env for
-the provider keys, so editing `.env` is enough.
+the provider keys, so editing `.env` is enough. The OpenAI key is deliberately
+NOT bridged — that leg authenticates via `codex login`, never a key.
 
 Usage (stdio): uv run --directory /path/to/mcp-expert-panel python server.py
 """
@@ -52,8 +54,9 @@ from mcp.server.fastmcp import FastMCP
 # .env bridge — repo-root .env overrides inherited env for our keys.
 # ---------------------------------------------------------------------------
 
+# Deliberately NO OpenAI key here: the OpenAI leg runs on the codex CLI subscription,
+# and the server must stay incapable of billing the OpenAI API even by accident.
 _KEY_NAMES = (
-    "OPENAI_API_KEY",
     "GEMINI_API_KEY",
     "GROK_API_KEY",
     "DEEPSEEK_API_KEY",
@@ -88,11 +91,12 @@ _load_env_keys()
 mcp = FastMCP(
     "expert-panel",
     instructions=(
-        "External model bridge: Gemini, OpenAI, Grok, DeepSeek, GLM (z.ai), Kimi (Moonshot), "
-        "Mistral (EU) — all PAID; Gemini/DeepSeek cheapest. "
-        "Claude Code provides the Claude perspective natively. BE ECONOMICAL with "
-        "paid providers — use the `providers` arg to limit which legs fire and lower "
-        "reasoning effort for routine questions. Call panel_status() to see what's configured."
+        "External model bridge: Gemini, OpenAI (codex CLI subscription), Grok, DeepSeek, "
+        "GLM (z.ai), Kimi (Moonshot), Mistral (EU) — six PAID APIs + one subscription leg; "
+        "Gemini/DeepSeek cheapest paid. Claude Code provides the Claude perspective natively. "
+        "BE ECONOMICAL with paid providers — use the `providers` arg to limit which legs fire "
+        "and lower reasoning effort for routine questions. Call panel_status() to see what's "
+        "configured."
     ),
 )
 
@@ -639,7 +643,7 @@ async def _mistral_respond(
 # by appending one row + (for OpenAI-compatible APIs) a one-line _*_respond wrapper.
 _PROVIDERS = {
     "gemini": ("GEMINI_API_KEY", _gemini_respond, GEMINI_DEFAULT, "paid"),
-    "openai": ("OPENAI_API_KEY", _openai_respond, OPENAI_DEFAULT, "paid"),
+    "openai": (None, _openai_respond, OPENAI_DEFAULT, "subscription"),
     "grok": ("GROK_API_KEY", _grok_respond, GROK_DEFAULT, "paid"),
     "deepseek": ("DEEPSEEK_API_KEY", _deepseek_respond, DEEPSEEK_DEFAULT, "paid"),
     "glm": ("ZAI_API_KEY", _glm_respond, GLM_DEFAULT, "paid"),
@@ -658,7 +662,14 @@ _LABELS = {
 
 
 def _available_models() -> list[str]:
-    return [name for name, (env, *_) in _PROVIDERS.items() if os.environ.get(env)]
+    out = []
+    for name, (env, *_rest) in _PROVIDERS.items():
+        if env is None:
+            if shutil.which("codex"):  # subscription leg: binary presence IS availability
+                out.append(name)
+        elif os.environ.get(env):
+            out.append(name)
+    return out
 
 
 def _select_providers(providers: str | None) -> list[str]:
@@ -713,7 +724,7 @@ async def ask_openai(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     reasoning_effort: str = "max",
 ) -> str:
-    """Ask OpenAI (PAID; Responses API; default gpt-5.5-pro at reasoning.effort=xhigh)."""
+    """Ask OpenAI (SUBSCRIPTION via codex CLI; default gpt-5.6-sol, model_reasoning_effort=max)."""
     return await _openai_respond(system, prompt, model, max_tokens, reasoning_effort)
 
 
@@ -826,8 +837,8 @@ async def panel_review(
     mistral_model: str = MISTRAL_DEFAULT,
 ) -> str:
     """
-    Independent code reviews from external models. Defaults OpenAI to the code model
-    (gpt-5.3-codex). One provider failing won't fail the panel.
+    Independent code reviews from external models. The OpenAI leg runs on the codex CLI
+    subscription (gpt-5.6-sol). One provider failing won't fail the panel.
 
     Args:
         code: The code to review.
@@ -868,28 +879,37 @@ async def panel_review(
     return "\n\n---\n\n".join(sections)
 
 
-@mcp.tool()
-async def panel_status() -> str:
-    """Report configured providers (+ cost), default models, and key fingerprints (no secrets)."""
-
+def _status_payload() -> dict:
     def fp(v: str) -> str:
         return f"sha8={hashlib.sha256(v.encode()).hexdigest()[:8]} len={len(v)}" if v else "MISSING"
 
-    return json.dumps(
-        {
-            "available": _available_models(),
-            "providers": {
-                name: {"cost": cost, "default_model": dm, "key": fp(os.environ.get(env, ""))}
-                for name, (env, _fn, dm, cost) in _PROVIDERS.items()
-            },
-            "max_tokens": DEFAULT_MAX_TOKENS,
-            "note": (
-                "Strongest model + MAX thinking per leg (panel is for hard problems). "
-                "Lower reasoning_effort or use `providers` to economize a call."
-            ),
-        },
-        indent=2,
-    )
+    providers: dict[str, dict] = {}
+    for name, (env, _fn, dm, cost) in _PROVIDERS.items():
+        if env is None:
+            providers[name] = {
+                "cost": cost,
+                "default_model": dm,
+                "auth": "codex CLI (ChatGPT login)",
+                "binary": shutil.which("codex") or "MISSING",
+            }
+        else:
+            providers[name] = {"cost": cost, "default_model": dm, "key": fp(os.environ.get(env, ""))}
+    return {
+        "available": _available_models(),
+        "providers": providers,
+        "max_tokens": DEFAULT_MAX_TOKENS,
+        "note": (
+            "Strongest model + MAX thinking per leg (panel is for hard problems). "
+            "OpenAI runs on the codex CLI subscription (no API credits); the other six "
+            "are paid APIs — lower reasoning_effort or use `providers` to economize."
+        ),
+    }
+
+
+@mcp.tool()
+async def panel_status() -> str:
+    """Report configured providers (+ cost), default models, and key fingerprints (no secrets)."""
+    return json.dumps(_status_payload(), indent=2)
 
 
 def main():
