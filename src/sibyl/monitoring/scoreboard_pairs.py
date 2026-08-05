@@ -265,9 +265,7 @@ NUMERICAL_IDENTITY_REASON = "numerically_identical"
 NUMERICAL_IDENTITY_EPSILON = 1e-4
 
 
-def _numerically_identical(
-    deltas: list[float], eps: float = NUMERICAL_IDENTITY_EPSILON
-) -> bool:
+def _numerically_identical(deltas: list[float], eps: float = NUMERICAL_IDENTITY_EPSILON) -> bool:
     """True when every matched delta is indistinguishable from zero."""
     return bool(deltas) and max(abs(d) for d in deltas) < eps
 
