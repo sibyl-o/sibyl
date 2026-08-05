@@ -80,6 +80,11 @@ from sibyl.trading.strategy import TradingStrategy
 
 logger = logging.getLogger(__name__)
 
+#: One-shot latch for `LiveTrader._ledger_domain_for`'s fallback warning. Module
+#: level, not instance level: the failure it reports is a half-built instance, on
+#: which an attribute latch may not survive.
+_LEDGER_DOMAIN_RESOLUTION_WARNED = False
+
 
 def _merge_retained_position_ids(new_ids: list[str], position_ids: Iterable[str]) -> list[str]:
     """Append open-position contract IDs that a fresh refresh dropped.
@@ -1215,6 +1220,94 @@ class LiveTrader:
 
         return domain_from_checkpoint_path(getattr(self._config, "checkpoint_path", ""))
 
+    def _ledger_domain_for(self, contract_id: str) -> str:
+        """THE ledger identity for an event on ``contract_id`` — "whose money moved".
+
+        ONE implementation, because the fill and settlement writers spelled this
+        out separately and drifted: settlement was handed the PLUGIN domain by its
+        caller while fill resolved the process-level one, so a single book wrote
+        its two event types under two identities (see
+        ``_shadow_ledger_settlement``). They also disagreed on the fallback — fill
+        passed the resolved value straight through, settlement coerced with
+        ``or "unknown"``. Stated precisely, because the imprecise version is the
+        kind of comment that gets believed: that COERCION asymmetry was LATENT.
+        ``_resolve_ledger_domain`` already ends ``return domain or "unknown"``, so
+        the trailing coercion could never fire. It is emphatically NOT the reason
+        the writers disagreed — they disagreed because they read the domain from
+        two different SOURCES, which is the live bug above. (An earlier draft of
+        this paragraph said the coercion meant "both writers produced identical
+        values", which is flatly false: producing different values is the entire
+        incident. Corrected on review — in a paragraph about precision, which is
+        the joke.) It would have become a second, independent split the moment
+        that distant guarantee changed. The
+        ``or "unknown"`` below is therefore belt-and-braces at the point of USE
+        rather than a dependency on a promise made three hundred lines away —
+        keeping it costs nothing and removes the coupling.
+
+        Two copies of a rule is the precondition; the copies being *nearly*
+        identical is what makes the drift survive review.
+
+        Distinct from the PLUGIN/market domain ("whose model predicted this"),
+        which the settlement record and the settlement bus event correctly use.
+
+        KNOWN LIMITATION, deliberately not addressed here: this resolves per
+        event, so a book whose registry gains or loses a plugin BETWEEN a fill and
+        its settlement can still land the two under different domains
+        (``_process_ledger_domain`` returns None once a second plugin registers).
+        Every production book today is single-domain and registers its plugins at
+        startup, so the incident this fixes cannot recur; closing the temporal gap
+        needs the domain persisted with the position, which is a larger change.
+
+        TOTAL AGAINST ``Exception`` — the signature says ``-> str`` and this makes
+        that true for every error a writer could survive. ``BaseException``
+        (``KeyboardInterrupt``, ``SystemExit``) still propagates, deliberately: a
+        shadow ledger must not intercept process-kill signals.
+        Both callers invoke it INSIDE their catch-all ``except Exception``,
+        so a raise here does not degrade the domain, it DROPS THE EVENT: the writer
+        logs at debug and no row is written at all. A fill with no settlement is
+        precisely the settlement-starved signature this whole investigation chased,
+        so the fail-soft path must not be able to manufacture one.
+        ``_resolve_ledger_domain`` already swallows its own registry/resolver
+        errors, but ``_process_ledger_domain`` does not — it touches
+        ``self._config`` and ``self._domain_registry`` directly, so a partially
+        constructed instance or a config property that raises reaches this frame.
+        Four review legs flagged it independently; the cost of being wrong is a
+        silently missing row, which is the one outcome this module exists to
+        prevent.
+        """
+        global _LEDGER_DOMAIN_RESOLUTION_WARNED
+
+        # FALL THROUGH, do not bail. Guarding only the step that can raise leaves
+        # the rest of the chain intact, so a contract the registry knows still
+        # lands under its CORRECT domain while the process-level lookup is broken.
+        # Bailing to "unknown" instead would re-create this module's own bug: the
+        # motivating failure (a partially constructed instance) is TRANSIENT, so
+        # early events would land "unknown" and later ones the real domain — one
+        # book, two identities, split by time instead of by event type.
+        # `_resolve_ledger_domain` is already self-guarding, so this is no less
+        # safe. It also keeps "unknown" meaning exactly one thing: the resolver
+        # ran and could not resolve.
+        try:
+            process_domain = self._process_ledger_domain()
+        except Exception:  # noqa: BLE001 — a dropped row is worse than a vague one
+            # LATCHED, and module-level rather than on `self`: the case this
+            # exists for is a half-built instance, where an attribute latch may
+            # not survive. Unlatched this is a WARNING plus a traceback ~2x per
+            # traded contract forever, which is the opposite of a shadow path and
+            # trains an operator to filter the module (the #1644 lesson).
+            if not _LEDGER_DOMAIN_RESOLUTION_WARNED:
+                _LEDGER_DOMAIN_RESOLUTION_WARNED = True
+                logger.warning(
+                    "ledger domain resolution raised for %s; falling back to "
+                    "per-contract resolution. Logged once per process.",
+                    contract_id,
+                    exc_info=True,
+                )
+            else:
+                logger.debug("ledger domain resolution still failing for %s", contract_id)
+            process_domain = None
+        return process_domain or self._resolve_ledger_domain(contract_id) or "unknown"
+
     def _foreign_contract_blocked(self, contract_id: str) -> bool:
         """Block a signal whose contract belongs to no domain this trader handles.
 
@@ -1295,8 +1388,9 @@ class LiveTrader:
 
             # Single-domain books tag with the process-level domain (= checkpoint
             # stem) so fills/seed/soak agree; multi-domain books fall back to
-            # per-contract resolution.
-            domain = self._process_ledger_domain() or self._resolve_ledger_domain(order.contract_id)
+            # per-contract resolution. SHARED with the settlement writer — see
+            # `_ledger_domain_for`; these were two copies and they drifted.
+            domain = self._ledger_domain_for(order.contract_id)
             side = getattr(order.side, "value", str(order.side))
             occurred = datetime.now(UTC)
             append_event(
@@ -1319,7 +1413,7 @@ class LiveTrader:
             logger.debug("shadow paper-ledger append failed", exc_info=True)
 
     def _shadow_ledger_settlement(
-        self, contract_id: str, domain: str, market_outcome_yes: bool, pnl_cents: int
+        self, contract_id: str, market_outcome_yes: bool, pnl_cents: int
     ) -> None:
         """Append a settlement to the shadow paper-ledger event log.
 
@@ -1327,6 +1421,23 @@ class LiveTrader:
         fail-soft. ``price_cents`` encodes the market outcome (100 = YES, 0 =
         NO) so the fold's ``settle_contract`` reproduces the live realized P&L;
         ``realized_pnl_cents`` carries the realized delta for cross-check.
+
+        TAKES NO ``domain`` ARGUMENT, deliberately. It used to, and the caller
+        handed it the PLUGIN/market domain — correct for the settlement record and
+        the bus event ("whose model predicted this"), wrong for the ledger ("whose
+        money moved"). One book therefore wrote its fills and its settlements under
+        two different identities: measured on live gmk 2026-08-04,
+        ``sibyl-paper-weather-ensemble`` filed 26 fills under ``weather_ensemble``
+        and every settlement under ``weather``, confirmed to the cent across all 10
+        of its contracts (a ``weather`` row equal to exactly -(ensemble cost basis)
+        on a loss, or ``qty*100 - cost`` on a win).
+
+        Passing the domain in was the defect, so the parameter is gone: this writer
+        now resolves it the SAME way ``_shadow_ledger_fill`` does, and a caller can
+        no longer express the wrong answer. Fixing the call site alone would have
+        left the next caller free to repeat it — and a test that pinned the call
+        site's argument still passed with the fix reverted, because the writer
+        faithfully recorded whatever it was handed.
         """
         import os
 
@@ -1339,10 +1450,15 @@ class LiveTrader:
                 idempotency_key,
             )
 
+            # THE SAME CALL the fill writer makes, not a copy of it. A book whose
+            # fills and settlements land under different domains is unreconcilable
+            # in both directions — the starved one reads as dead, the other's
+            # series is contaminated with a book that isn't it.
+            domain = self._ledger_domain_for(contract_id)
             occurred = datetime.now(UTC)
             append_event(
                 LedgerEvent(
-                    domain=domain or "unknown",
+                    domain=domain,
                     account=self._ledger_account(),
                     event_type="settlement",
                     contract_id=contract_id,
@@ -4515,7 +4631,16 @@ class LiveTrader:
                 # passed to settle_contract, so the fold replays the identical
                 # settlement. Outside the bus block so it fires even when the
                 # bus is absent.
-                self._shadow_ledger_settlement(contract_id, domain, favorable, pnl)
+                #
+                # NOTE it is NOT passed `domain`. The ledger domain is the BOOK
+                # ("whose money moved"); the `domain` in scope here is the
+                # PLUGIN/market domain ("whose model predicted this"), which is
+                # correct for the settlement record and the bus event above and
+                # wrong for the ledger. Handing it over is what made one book write
+                # its fills and settlements under two identities — see the writer's
+                # docstring. The writer now resolves its own domain, so this call
+                # site cannot get it wrong.
+                self._shadow_ledger_settlement(contract_id, favorable, pnl)
 
                 # Save checkpoint after settlement (PnL + kill switch + drawdown)
                 try:
