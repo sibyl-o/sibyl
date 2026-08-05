@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl playbook application resolver (pending -> succeeded/failed from PR merge + signature non-recurrence)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/resolve_playbook_applications.py
+TimeoutStartSec=300
+MemoryMax=256M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-playbook-resolver
+
+[Install]
+WantedBy=default.target

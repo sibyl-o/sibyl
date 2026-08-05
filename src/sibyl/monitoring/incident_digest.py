@@ -75,6 +75,12 @@ _KALSHI_STALL_H = 24.0  # settle cache older than this = STALLED (real money)
 _M2_FLOOR_ROWS = 30  # the pre-registered 30-row control floor
 _M2_FROZEN_BDAYS = 2  # last control row older than this = FROZEN
 _DEAD_PRODUCER_BDAYS = 5  # flat-NAV + no-trades window
+_KILL_RECS_PATH = Path("data/research/kill_recommendations.json")
+_OPTIONS_WRITER_STALE_H = 26.0  # daily writer + slack; older = the artifact stopped
+_KSI_ARTIFACT_DIR = Path("data/kill_switch_investigations")
+_RESOLVER_SIDECAR = Path("data/research/playbook_resolver_last.json")
+_RESOLVER_STALE_H = 50.0  # daily resolver + weekend slack
+_DISPATCH_LISTENER_UNIT = "sibyl-dispatch-listener.service"
 _M4_SIDECAR_STALE_H = 48.0  # sidecar older than this must not render a current verdict
 _DEAD_LIST_CAP = 10  # rendered dead-producer stems; the rest collapse to "+N more"
 _SECTION_TEXT_CAP = 2800  # Slack section hard limit is 3000 — keep visible headroom
@@ -469,6 +475,101 @@ def _load_dead_producer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
     return out
 
 
+def _load_options_writer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
+    """(g) Options measurement writer: ``kill_recommendations.json`` freshness +
+    explicit non-evaluable verdicts (2026-08-05). The Aug-04 class: the writer
+    crashed nightly for weeks while systemd logged "Finished" and the verdict
+    artifact silently stopped — a writer that writes nothing counts as dead,
+    and a non-evaluable arm blocks the campaign FALSIFIED branch (§5)."""
+    out: dict[str, Any] = {
+        "age_h": None,
+        "non_evaluable": None,
+        "n_strategies": None,
+        "error": None,
+    }
+    p = root / _KILL_RECS_PATH
+    if not p.exists():
+        out["error"] = f"{p.name} missing"
+        return out
+    age_h = _mtime_age_h(p, as_of)
+    if age_h is None:
+        out["error"] = f"{p.name} unstat-able"
+        return out
+    out["age_h"] = round(age_h, 1)
+    try:
+        data = json.loads(p.read_text())
+        strategies = data.get("strategies")
+        if not isinstance(strategies, dict) or not strategies:
+            # An empty/missing strategies map is NOT a healthy artifact — a
+            # populated family writes 11 entries; zero means the writer is
+            # broken in a new way (panel 2026-08-05: `or {}` rendered a fresh
+            # `{}` as "OK — 0 arm verdicts").
+            out["error"] = f"{p.name} has no strategies map"
+            return out
+        out["n_strategies"] = len(strategies)
+        out["non_evaluable"] = sorted(
+            stem for stem, v in strategies.items() if isinstance(v, dict) and v.get("non_evaluable")
+        )
+    except (OSError, ValueError):
+        out["error"] = f"{p.name} unreadable/unparseable"
+    return out
+
+
+def _load_improvement_loop_clock(root: Path, as_of: datetime, run_cmd: CmdRunner) -> dict[str, Any]:
+    """(h) Improvement-loop liveness (2026-08-05): the meta-loop's own
+    dead-producer check. The dispatch chain went dark for 7 days with no
+    watchdog line — the ADR-026 clocks covered trading producers but not the
+    loop that improves the system. Three sub-sources, each UNKNOWN-never-OK:
+    dispatch-listener ActiveState, newest investigator packet age, and the
+    playbook resolver's sidecar age."""
+    out: dict[str, Any] = {
+        "dispatch_state": None,
+        "dispatch_error": None,
+        "ksi_newest_age_h": None,
+        "ksi_error": None,
+        "resolver_age_h": None,
+        "resolver_error": None,
+    }
+    state, why = _unit_state(_DISPATCH_LISTENER_UNIT, run_cmd)
+    out["dispatch_state"], out["dispatch_error"] = state, why
+    art_dir = root / _KSI_ARTIFACT_DIR
+    packets = sorted(art_dir.glob("*.json")) if art_dir.is_dir() else []
+    if not packets:
+        out["ksi_error"] = f"no packets under {_KSI_ARTIFACT_DIR}"
+    else:
+        ages = [a for a in (_mtime_age_h(p, as_of) for p in packets) if a is not None]
+        if ages:
+            # Quiet is legitimate here (no critical trips = no packets) — the
+            # renderer reports the age as a FACT, it never alarms on it alone.
+            out["ksi_newest_age_h"] = round(min(ages), 1)
+        else:
+            out["ksi_error"] = "packets unstat-able"
+    sidecar = root / _RESOLVER_SIDECAR
+    if not sidecar.exists():
+        out["resolver_error"] = f"{sidecar.name} missing (resolver never ran)"
+    else:
+        age = _mtime_age_h(sidecar, as_of)
+        if age is None:
+            out["resolver_error"] = f"{sidecar.name} unstat-able"
+        else:
+            # Freshness alone is a liveness LIE (panel 2026-08-05): a resolver
+            # that ran but could not see GitHub / write the store still bumps
+            # the mtime. Validate the CONTENT — its own status field decides.
+            try:
+                side = json.loads(sidecar.read_text())
+            except (OSError, ValueError):
+                out["resolver_error"] = f"{sidecar.name} unparseable"
+            else:
+                status = str(side.get("status") or "")
+                if status != "ok":
+                    out["resolver_error"] = f"resolver status={status or 'missing'}"
+                else:
+                    out["resolver_age_h"] = round(age, 1)
+                    out["resolver_succeeded"] = side.get("resolved_succeeded")
+                    out["resolver_failed"] = side.get("resolved_failed")
+    return out
+
+
 def _load_arms_down_clock(run_cmd: CmdRunner) -> dict[str, Any]:
     """(f) Arms-down assertion: count active ``sibyl-strat@*`` user units.
     Expected 0 while the dx fleet is decommissioned — any active is a red line."""
@@ -531,6 +632,8 @@ def load_release_clocks(
         "look_defects": str(env.get(_LOOK_DEFECTS_ENV, "") or _LOOK_DEFECTS_UNSET),
         "dead_producers": _safe(lambda: _load_dead_producer_clock(root, as_of)),
         "arms_down": _safe(lambda: _load_arms_down_clock(run_cmd)),
+        "options_writer": _safe(lambda: _load_options_writer_clock(root, as_of)),
+        "improvement_loop": _safe(lambda: _load_improvement_loop_clock(root, as_of, run_cmd)),
     }
 
 
@@ -700,6 +803,85 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
         )
     else:
         lines.append("• Arms-down: OK — 0 sibyl-strat@ instances active (expected 0)")
+
+    # (g) Options measurement writer (2026-08-05): verdict-artifact freshness +
+    # explicit non-evaluable arms. STALLED/DEGRADED/UNKNOWN never render OK.
+    ow = clocks.get("options_writer") or {}
+    ow_age = ow.get("age_h")
+    if ow_age is None:
+        lines.append(f"• Options writer: UNKNOWN ({_sig(str(ow.get('error') or 'no data'))})")
+    elif isinstance(ow_age, int | float) and ow_age > _OPTIONS_WRITER_STALE_H:
+        # STALLED must not HIDE non-evaluable arms (panel 2026-08-05): when
+        # both hold, show both — dropping the names under STALLED loses the
+        # §5-blocking fact.
+        ne_stalled = ow.get("non_evaluable") or []
+        ne_bit = (
+            " + DEGRADED ("
+            + ", ".join(_escape_mrkdwn(str(s)) for s in ne_stalled[:_DEAD_LIST_CAP])
+            + ")"
+            if ne_stalled
+            else ""
+        )
+        lines.append(
+            f"• Options writer: STALLED{ne_bit} — kill verdicts {ow_age}h old "
+            f"(> {_OPTIONS_WRITER_STALE_H:g}h; daily writer stopped)"
+        )
+    elif ow.get("non_evaluable") is None:
+        lines.append(
+            f"• Options writer: UNKNOWN (verdict payload unreadable) — artifact {ow_age}h old"
+        )
+    elif ow["non_evaluable"]:
+        ne = ow["non_evaluable"]
+        names = ", ".join(_escape_mrkdwn(str(s)) for s in ne[:_DEAD_LIST_CAP])
+        lines.append(
+            f"• Options writer: DEGRADED — {len(ne)} non-evaluable arm(s) "
+            f"({names}); verdicts {ow_age}h old (blocks FALSIFIED branch per §5)"
+        )
+    else:
+        lines.append(
+            f"• Options writer: OK — {ow.get('n_strategies', 0)} arm verdicts, "
+            f"{ow_age}h old, 0 non-evaluable"
+        )
+
+    # (h) Improvement loop (2026-08-05): dispatch listener + investigator
+    # packets + playbook resolver. The dispatch chain going dark for 7 days
+    # with no watchdog line is the class this covers. Quiet KSI is a FACT, not
+    # an alarm (no critical trips = no packets); a stopped listener or a stale
+    # resolver IS an alarm.
+    il = clocks.get("improvement_loop") or {}
+    il_bits: list[str] = []
+    il_bad = False
+    d_state = il.get("dispatch_state")
+    if d_state is None:
+        why = _sig(str(il.get("dispatch_error") or "no data"))
+        il_bits.append(f"dispatch-listener UNKNOWN ({why})")
+        il_bad = True
+    elif not _is_active(d_state):
+        il_bits.append(f"dispatch-listener {_escape_mrkdwn(str(d_state))} — DARK")
+        il_bad = True
+    else:
+        il_bits.append("dispatch-listener active")
+    ksi_age = il.get("ksi_newest_age_h")
+    if ksi_age is None:
+        il_bits.append(f"investigator packets: {_sig(str(il.get('ksi_error') or 'no data'))}")
+    else:
+        il_bits.append(f"newest investigation {ksi_age}h old")
+    r_age = il.get("resolver_age_h")
+    if r_age is None:
+        il_bits.append(f"resolver UNKNOWN ({_sig(str(il.get('resolver_error') or 'no data'))})")
+        il_bad = True
+    elif isinstance(r_age, int | float) and r_age > _RESOLVER_STALE_H:
+        il_bits.append(f"resolver STALE ({r_age}h > {_RESOLVER_STALE_H:g}h)")
+        il_bad = True
+    else:
+        # Surface resolved counts (panel 2026-08-05): success crediting rests
+        # on signature stability, so an anomalous rate must at least be
+        # VISIBLE to the human reading the digest.
+        rs, rf = il.get("resolver_succeeded"), il.get("resolver_failed")
+        counts = f" ({rs}✓/{rf}✗)" if isinstance(rs, int) and isinstance(rf, int) else ""
+        il_bits.append(f"resolver ran {r_age}h ago{counts}")
+    verdict = "ATTENTION" if il_bad else "OK"
+    lines.append(f"• Improvement loop: {verdict} — {'; '.join(il_bits)}")
 
     return lines
 

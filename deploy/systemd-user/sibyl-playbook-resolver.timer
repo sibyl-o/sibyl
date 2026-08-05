@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily playbook application resolution (before Sunday 12:30 ET playbook synthesis, so weekly distillation sees fresh outcomes)
+
+[Timer]
+OnCalendar=*-*-* 16:15 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

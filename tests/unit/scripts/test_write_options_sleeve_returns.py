@@ -1021,3 +1021,173 @@ def test_run_once_strips_benchmark_stem_from_control_stems(tmp_path):
     rows = [json.loads(x) for x in (out_dir / "control_1n.jsonl").read_text().splitlines() if x]
     assert rows[0]["return"] == 0.02  # (0.01+0.03)/2 — benchmark NOT in the mean
     assert all(r["n_strategies"] == 2 for r in rows)
+
+
+# ---------------------------------------------------------------------------
+# 2026-08-05 hardening: kill-loop per-arm isolation, board cap, exit honesty
+# (the Aug-04 gmk crash: an 11th family arm hit max_active=10 inside the kill
+# loop, the family-level except discarded ALL verdicts, and the oneshot still
+# exited 0 — kill_recommendations.json silently never written.)
+# ---------------------------------------------------------------------------
+
+from sibyl.trading.sleeves.manifest import ManifestRow  # noqa: E402
+
+
+def _mrow(**kw):
+    base = dict(
+        name="covered_call",
+        runner="ocaml",
+        domain="options",
+        status="active",
+        thesis="t",
+        benchmark="b",
+        cost_model="c",
+        min_sample=30,
+        kill_criteria="PSR < 0.2 after 60 daily obs",
+        reason="",
+        psr_floor=0.2,
+        kill_min_obs=60,
+        max_drawdown_pct=20.0,
+    )
+    base.update(kw)
+    return ManifestRow(**base)
+
+
+def _covered_call_fixture(tmp_path):
+    trade_log = tmp_path / "options_trades.jsonl"
+    trade_log.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-07-01T15:00:00+00:00",
+                "request_id": "r1",
+                "strategy": "covered_call",
+                "underlying": "AAPL",
+                "legs": [
+                    {
+                        "symbol": "AAPL270117C00230000",
+                        "side": "sell",
+                        "qty": 1,
+                        "limit_price_cents": 450,
+                    }
+                ],
+                "status": "filled",
+                "fill_price_cents": 450,
+                "filled_quantity": 1,
+                "order_id": "o1",
+                "error": None,
+            }
+        )
+        + "\n"
+    )
+
+    class _Snap:
+        bid_price, ask_price, last_price = 4.40, 4.60, 4.50
+
+    async def fake_snapshots(symbols):
+        return {s: _Snap() for s in symbols}
+
+    return trade_log, fake_snapshots
+
+
+def test_kill_loop_completes_past_failing_arm_and_writes_all_verdicts(tmp_path, monkeypatch):
+    """One arm's scoring failure must not abort the FAMILY: every other arm's
+    verdict is still computed, kill_recommendations.json is still written, the
+    failing arm appears as an explicit non_evaluable verdict (visible — per §5
+    it blocks the FALSIFIED branch), and the summary reports degradation."""
+    import write_options_sleeve_returns as wosr
+
+    trade_log, fake_snapshots = _covered_call_fixture(tmp_path)
+    out_dir = tmp_path / "returns"
+    out_dir.mkdir()
+    # The python arm's returns series exists on disk (written by its own
+    # oneshot) but its scoring will raise — the Aug-04 crash class.
+    (out_dir / "pyarm.jsonl").write_text(json.dumps({"date": "2026-07-01", "return": 0.001}) + "\n")
+
+    real = wosr.score_sleeve
+
+    def boom(tournament, *, strategy, returns_path, as_of, n_trials, **kw):
+        if strategy == "pyarm":
+            raise ValueError("max_active=10 challengers already registered")
+        return real(
+            tournament,
+            strategy=strategy,
+            returns_path=returns_path,
+            as_of=as_of,
+            n_trials=n_trials,
+            **kw,
+        )
+
+    monkeypatch.setattr(wosr, "score_sleeve", boom)
+
+    kill_rows = {
+        "covered_call": _mrow(),
+        "pyarm": _mrow(name="pyarm", runner="python", max_drawdown_pct=None),
+    }
+    summary = asyncio.run(
+        run_once(
+            trade_log=trade_log,
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=out_dir,
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-01",
+            snapshot_fn=fake_snapshots,
+            db=None,
+            kill_rows=kill_rows,
+        )
+    )
+
+    kill_path = tmp_path / "kill_recommendations.json"
+    assert kill_path.exists(), "one bad arm must not lose the family's verdict artifact"
+    data = json.loads(kill_path.read_text())
+    strategies = data["strategies"]
+    assert "ocaml_covered_call" in strategies and "pyarm" in strategies
+    assert strategies["pyarm"]["non_evaluable"] is True
+    assert any("scoring failed" in r for r in strategies["pyarm"]["reasons"])
+    assert not strategies["ocaml_covered_call"].get("non_evaluable")
+    assert any("pyarm" in d for d in summary["degraded"])
+
+
+def test_kill_loop_healthy_run_reports_no_degradation(tmp_path):
+    trade_log, fake_snapshots = _covered_call_fixture(tmp_path)
+    summary = asyncio.run(
+        run_once(
+            trade_log=trade_log,
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-01",
+            snapshot_fn=fake_snapshots,
+            db=None,
+            kill_rows={"covered_call": _mrow()},
+        )
+    )
+    assert summary["degraded"] == []
+    data = json.loads((tmp_path / "kill_recommendations.json").read_text())
+    assert not data["strategies"]["ocaml_covered_call"].get("non_evaluable")
+
+
+def test_board_cap_covers_manifest_family():
+    """The root cause: the default 10-slot board cannot hold an 11-arm family.
+    The cap follows the family (+slack), never shrinks below the default."""
+    from write_options_sleeve_returns import _board_cap
+
+    assert _board_cap(None) == 10
+    assert _board_cap(0) == 10
+    assert _board_cap(5) == 10
+    assert _board_cap(11) == 13
+    assert _board_cap(20) == 22
+
+
+def test_exit_code_matrix():
+    """Exit honesty: degraded runs and should-have-written runs exit nonzero;
+    the sub-30-obs honesty-floor period (points REFUSED by design) stays 0."""
+    from write_options_sleeve_returns import exit_code_from_summary
+
+    floor = {"degraded": [], "points_written": 0, "max_scored_n_obs": 19}
+    assert exit_code_from_summary(floor) == 0  # honesty floor: expected zero
+    assert exit_code_from_summary({**floor, "degraded": ["pyarm: boom"]}) == 1
+    assert exit_code_from_summary({**floor, "max_scored_n_obs": 30}) == 1  # silent-zero class
+    assert (
+        exit_code_from_summary({"degraded": [], "points_written": 3, "max_scored_n_obs": 31}) == 0
+    )
+    assert exit_code_from_summary({"points_written": 0}) == 0  # missing keys fail-safe

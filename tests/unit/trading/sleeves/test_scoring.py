@@ -22,18 +22,67 @@ def test_score_sleeve_records_round(tmp_path):
             {"date": "2026-07-03", "return": 0.0007},
         ],
     )
-    rr = score_sleeve(t, strategy="csp", returns_path=str(rp), as_of="2026-07-03", n_trials=5)
+    rr, degraded = score_sleeve(
+        t, strategy="csp", returns_path=str(rp), as_of="2026-07-03", n_trials=5
+    )
     assert rr is not None and rr.ic is not None  # PSR landed in .ic
+    assert degraded is None
     assert "ocaml_csp" in t.state.challengers
 
 
 def test_score_sleeve_short_series_records_nothing(tmp_path):
     t = StrategyTournament(domain="options", state_path=str(tmp_path / "state.json"))
     rp = _returns_file(tmp_path, [{"date": "2026-07-01", "return": 0.001}])
-    assert (
-        score_sleeve(t, strategy="csp", returns_path=str(rp), as_of="2026-07-01", n_trials=5)
-        is None
+    rr, degraded = score_sleeve(
+        t, strategy="csp", returns_path=str(rp), as_of="2026-07-01", n_trials=5
     )
+    assert rr is None and degraded is None
+
+
+def test_score_sleeve_full_board_scores_without_recording(tmp_path):
+    """The 2026-08-04 crash class: a full board must DEGRADE the tournament
+    bookkeeping, never abort the caller — measurement (PSR for kill-eval)
+    survives, the board stays untouched, and the reason is surfaced."""
+    from sibyl.research.tournament import ChallengerSpec
+
+    t = StrategyTournament(domain="options", state_path=str(tmp_path / "state.json"), max_active=1)
+    t.register_challenger(ChallengerSpec(name="ocaml_other", parent_model_id="ocaml_other"))
+    rp = _returns_file(
+        tmp_path,
+        [
+            {"date": "2026-07-01", "return": 0.001},
+            {"date": "2026-07-02", "return": -0.0004},
+            {"date": "2026-07-03", "return": 0.0007},
+        ],
+    )
+    rr, degraded = score_sleeve(
+        t, strategy="csp", returns_path=str(rp), as_of="2026-07-03", n_trials=5
+    )
+    assert rr is not None and rr.ic is not None  # kill-eval still gets its PSR
+    assert degraded is not None and "max_active" in degraded
+    assert "ocaml_csp" not in t.state.challengers  # board untouched, no partial write
+
+
+def test_score_sleeve_unexpected_registration_error_degrades_not_raises(tmp_path, monkeypatch):
+    t = StrategyTournament(domain="options", state_path=str(tmp_path / "state.json"))
+
+    def boom(spec):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(t, "register_challenger", boom)
+    rp = _returns_file(
+        tmp_path,
+        [
+            {"date": "2026-07-01", "return": 0.001},
+            {"date": "2026-07-02", "return": -0.0004},
+            {"date": "2026-07-03", "return": 0.0007},
+        ],
+    )
+    rr, degraded = score_sleeve(
+        t, strategy="csp", returns_path=str(rp), as_of="2026-07-03", n_trials=5
+    )
+    assert rr is not None
+    assert degraded is not None and "disk full" in degraded
 
 
 class _FakeDb:
