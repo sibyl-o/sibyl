@@ -75,6 +75,8 @@ _KALSHI_STALL_H = 24.0  # settle cache older than this = STALLED (real money)
 _M2_FLOOR_ROWS = 30  # the pre-registered 30-row control floor
 _M2_FROZEN_BDAYS = 2  # last control row older than this = FROZEN
 _DEAD_PRODUCER_BDAYS = 5  # flat-NAV + no-trades window
+_KILL_RECS_PATH = Path("data/research/kill_recommendations.json")
+_OPTIONS_WRITER_STALE_H = 26.0  # daily writer + slack; older = the artifact stopped
 _M4_SIDECAR_STALE_H = 48.0  # sidecar older than this must not render a current verdict
 _DEAD_LIST_CAP = 10  # rendered dead-producer stems; the rest collapse to "+N more"
 _SECTION_TEXT_CAP = 2800  # Slack section hard limit is 3000 — keep visible headroom
@@ -469,6 +471,41 @@ def _load_dead_producer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
     return out
 
 
+def _load_options_writer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
+    """(g) Options measurement writer: ``kill_recommendations.json`` freshness +
+    explicit non-evaluable verdicts (2026-08-05). The Aug-04 class: the writer
+    crashed nightly for weeks while systemd logged "Finished" and the verdict
+    artifact silently stopped — a writer that writes nothing counts as dead,
+    and a non-evaluable arm blocks the campaign FALSIFIED branch (§5)."""
+    out: dict[str, Any] = {
+        "age_h": None,
+        "non_evaluable": None,
+        "n_strategies": None,
+        "error": None,
+    }
+    p = root / _KILL_RECS_PATH
+    if not p.exists():
+        out["error"] = f"{p.name} missing"
+        return out
+    age_h = _mtime_age_h(p, as_of)
+    if age_h is None:
+        out["error"] = f"{p.name} unstat-able"
+        return out
+    out["age_h"] = round(age_h, 1)
+    try:
+        data = json.loads(p.read_text())
+        strategies = data.get("strategies") or {}
+        out["n_strategies"] = len(strategies)
+        out["non_evaluable"] = sorted(
+            stem
+            for stem, v in strategies.items()
+            if isinstance(v, dict) and v.get("non_evaluable")
+        )
+    except (OSError, ValueError):
+        out["error"] = f"{p.name} unreadable/unparseable"
+    return out
+
+
 def _load_arms_down_clock(run_cmd: CmdRunner) -> dict[str, Any]:
     """(f) Arms-down assertion: count active ``sibyl-strat@*`` user units.
     Expected 0 while the dx fleet is decommissioned — any active is a red line."""
@@ -531,6 +568,7 @@ def load_release_clocks(
         "look_defects": str(env.get(_LOOK_DEFECTS_ENV, "") or _LOOK_DEFECTS_UNSET),
         "dead_producers": _safe(lambda: _load_dead_producer_clock(root, as_of)),
         "arms_down": _safe(lambda: _load_arms_down_clock(run_cmd)),
+        "options_writer": _safe(lambda: _load_options_writer_clock(root, as_of)),
     }
 
 
@@ -700,6 +738,37 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
         )
     else:
         lines.append("• Arms-down: OK — 0 sibyl-strat@ instances active (expected 0)")
+
+    # (g) Options measurement writer (2026-08-05): verdict-artifact freshness +
+    # explicit non-evaluable arms. STALLED/DEGRADED/UNKNOWN never render OK.
+    ow = clocks.get("options_writer") or {}
+    ow_age = ow.get("age_h")
+    if ow_age is None:
+        lines.append(
+            f"• Options writer: UNKNOWN ({_sig(str(ow.get('error') or 'no data'))})"
+        )
+    elif isinstance(ow_age, int | float) and ow_age > _OPTIONS_WRITER_STALE_H:
+        lines.append(
+            f"• Options writer: STALLED — kill verdicts {ow_age}h old "
+            f"(> {_OPTIONS_WRITER_STALE_H:g}h; daily writer stopped)"
+        )
+    elif ow.get("non_evaluable") is None:
+        lines.append(
+            f"• Options writer: UNKNOWN (verdict payload unreadable) — "
+            f"artifact {ow_age}h old"
+        )
+    elif ow["non_evaluable"]:
+        ne = ow["non_evaluable"]
+        names = ", ".join(_escape_mrkdwn(str(s)) for s in ne[:_DEAD_LIST_CAP])
+        lines.append(
+            f"• Options writer: DEGRADED — {len(ne)} non-evaluable arm(s) "
+            f"({names}); verdicts {ow_age}h old (blocks FALSIFIED branch per §5)"
+        )
+    else:
+        lines.append(
+            f"• Options writer: OK — {ow.get('n_strategies', 0)} arm verdicts, "
+            f"{ow_age}h old, 0 non-evaluable"
+        )
 
     return lines
 

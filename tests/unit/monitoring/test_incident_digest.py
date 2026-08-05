@@ -195,6 +195,12 @@ def _clocks(**kw: Any) -> dict[str, Any]:
         "look_defects": "<not yet filed>",
         "dead_producers": {"dead": [], "n_checked": 3, "trades_recent": True, "error": None},
         "arms_down": {"active": [], "error": None},
+        "options_writer": {
+            "age_h": 2.0,
+            "non_evaluable": [],
+            "n_strategies": 11,
+            "error": None,
+        },
     }
     base.update(kw)
     return base
@@ -226,6 +232,7 @@ class TestReleaseClockBuilder:
             "Look-integrity",
             "Dead-producer",
             "Arms-down",
+            "Options writer",
         ):
             assert needle in s
         # the Kalshi (real-money) line comes first in the section
@@ -531,9 +538,10 @@ class TestReleaseClockBuilder:
                 "look_defects": "<not yet filed>",
                 "dead_producers": dict(crashed),
                 "arms_down": dict(crashed),
+                "options_writer": dict(crashed),
             }
         )
-        assert len(lines) == 6
+        assert len(lines) == 7
         for line in lines:
             if "Look-integrity" in line:
                 continue
@@ -1008,6 +1016,7 @@ class TestLoadReleaseClocks:
             "look_defects",
             "dead_producers",
             "arms_down",
+            "options_writer",
         }
         # empty tree → every file-backed clock is an explicit error, not a crash
         assert clocks["kalshi"]["error"] is not None
@@ -1082,3 +1091,114 @@ class TestLoadReleaseClocks:
         assert "delta n/a" in s
         assert "Dead-producer: OK — none flagged (1 sleeve histories checked)" in s
         assert "Arms-down: OK — 0" in s
+
+
+class TestOptionsWriterClock:
+    """(g) 2026-08-05: the options measurement writer's verdict artifact.
+
+    The Aug-04 class: the writer crashed nightly, systemd logged "Finished",
+    and kill_recommendations.json silently stopped carrying the family. A
+    writer that writes nothing counts as dead."""
+
+    def test_ok_line(self) -> None:
+        text = _clock_text(_clocks())
+        assert "Options writer: OK — 11 arm verdicts, 2.0h old, 0 non-evaluable" in text
+
+    def test_stalled_when_artifact_old(self) -> None:
+        text = _clock_text(
+            _clocks(
+                options_writer={
+                    "age_h": 30.5,
+                    "non_evaluable": [],
+                    "n_strategies": 11,
+                    "error": None,
+                }
+            )
+        )
+        assert "Options writer: STALLED" in text and "30.5h old" in text
+        assert "Options writer: OK" not in text
+
+    def test_degraded_when_non_evaluable_arms(self) -> None:
+        text = _clock_text(
+            _clocks(
+                options_writer={
+                    "age_h": 2.0,
+                    "non_evaluable": ["vrp_harvest_paper"],
+                    "n_strategies": 11,
+                    "error": None,
+                }
+            )
+        )
+        assert "Options writer: DEGRADED — 1 non-evaluable arm(s)" in text
+        assert "vrp_harvest_paper" in text and "FALSIFIED" in text
+
+    def test_unknown_when_missing(self) -> None:
+        text = _clock_text(
+            _clocks(
+                options_writer={
+                    "age_h": None,
+                    "non_evaluable": None,
+                    "n_strategies": None,
+                    "error": "kill_recommendations.json missing",
+                }
+            )
+        )
+        assert "Options writer: UNKNOWN" in text and "missing" in text
+        assert "Options writer: OK" not in text
+
+    def test_unknown_when_payload_unreadable(self) -> None:
+        # age known (mtime stat worked) but the JSON didn't parse: never OK.
+        text = _clock_text(
+            _clocks(
+                options_writer={
+                    "age_h": 1.0,
+                    "non_evaluable": None,
+                    "n_strategies": None,
+                    "error": "kill_recommendations.json unreadable/unparseable",
+                }
+            )
+        )
+        assert "Options writer: UNKNOWN (verdict payload unreadable)" in text
+
+
+class TestOptionsWriterLoader:
+    def _write(self, tmp_path, payload: str) -> None:
+        p = tmp_path / "data" / "research" / "kill_recommendations.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(payload)
+
+    def test_loader_healthy(self, tmp_path) -> None:
+        import json as _json
+
+        from sibyl.monitoring.incident_digest import _load_options_writer_clock
+
+        self._write(
+            tmp_path,
+            _json.dumps(
+                {
+                    "strategies": {
+                        "ocaml_covered_call": {"kill_recommended": False},
+                        "pyarm": {"kill_recommended": False, "non_evaluable": True},
+                    }
+                }
+            ),
+        )
+        out = _load_options_writer_clock(tmp_path, AS_OF)
+        assert out["error"] is None
+        assert out["n_strategies"] == 2
+        assert out["non_evaluable"] == ["pyarm"]
+        assert isinstance(out["age_h"], float)
+
+    def test_loader_missing_file(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_options_writer_clock
+
+        out = _load_options_writer_clock(tmp_path, AS_OF)
+        assert out["age_h"] is None and "missing" in out["error"]
+
+    def test_loader_unparseable(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_options_writer_clock
+
+        self._write(tmp_path, "{not json")
+        out = _load_options_writer_clock(tmp_path, AS_OF)
+        assert out["age_h"] is not None  # stat worked
+        assert out["non_evaluable"] is None and "unreadable" in out["error"]
