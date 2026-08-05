@@ -15,8 +15,18 @@
 # So this is "ROCm-aware" mostly meaning: doesn't break on a GPU box.
 #
 # Promotion gate:
-#   - Validation Rank IC must be within 95% of current production
-#     v7 (IC=0.139). If new IC < 0.132, keep v7 (no promote).
+#   - Validation Rank IC must reach 95% of the incumbent's bar. The bar is
+#     `metrics.gate_bar_rank_ic` in models/equities_v7/metadata.json — NOT a
+#     number written here. These lines used to state a specific IC value and a
+#     specific reject threshold; ADR-028 invalidated both (they were measured on
+#     pseudo-cross-sections carrying a quarter of the universe the model ranks),
+#     and the prose could not be rebaselined along with the metadata, so the
+#     file that IMPLEMENTS the gate documented the wrong bar for four months.
+#     A gate bar restated in prose is a second source of truth. Say where the
+#     bar LIVES, never what it is — the actual values belong in ADR-028 and in
+#     the metadata, both of which get updated when the basis changes.
+#   - Both sides must declare a matching `metrics.basis`, or the comparison is
+#     REFUSED. See sibyl.autopilot.equities_gate.decide.
 #   - If passes, register in models/registry.json as next version
 #     (e.g. equities_v9_yyyymmdd) with status=candidate. Per ADR-011 PG is
 #     the registry source of truth and `sibyl train` already registered the

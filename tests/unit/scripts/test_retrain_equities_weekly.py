@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -212,3 +213,27 @@ def test_gate_refuses_when_the_basis_is_absent(sandbox):
     assert "PROMOTION_DECISION=REJECT" in result.stdout
     # and nothing was registered
     assert json.loads(_registry_path(sandbox).read_text()) == {}
+
+
+def test_the_header_does_not_restate_the_gate_bar_as_a_number():
+    """A gate bar written into prose is a second source of truth that cannot be
+    rebaselined — and this file carried one for four months.
+
+    Its header read "Rank IC must be within 95% of current production v7 (IC=0.139).
+    If new IC < 0.132, keep v7". ADR-028 invalidated 0.139 (measured on ~115-name
+    pseudo-cross-sections while the model ranks ~439) and moved the bar to
+    `metrics.gate_bar_rank_ic`. The comment did not move, so a reader auditing the
+    gate would have been told the wrong bar BY THE FILE THAT IMPLEMENTS IT.
+
+    Third sighting of the same anti-pattern (ADR-024 NFL, ADR-025 MLB/NHL, ADR-028
+    equities), so it gets a structural guard rather than a promise: the header may
+    say where the bar LIVES, never what it IS.
+    """
+    header = "\n".join(
+        line for line in SCRIPT.read_text().splitlines() if line.lstrip().startswith("#")
+    )
+    stale = re.findall(r"IC\s*[=<>]+\s*0\.\d+", header)
+    assert not stale, (
+        f"the header states a gate-bar VALUE: {stale}. Name the SOURCE "
+        "(metrics.gate_bar_rank_ic) instead — a number here cannot be rebaselined."
+    )

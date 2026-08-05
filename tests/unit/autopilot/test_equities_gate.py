@@ -165,8 +165,16 @@ class TestTheShippedIncumbent:
         assert m["invalidated_metrics_pre_2026_08_04"]["rank_ic"] == pytest.approx(0.139116)
 
     def test_a_candidate_on_the_same_basis_can_now_actually_clear_it(self):
-        """The point of the rebaseline: the gate is reachable again. The
-        shared-calendar retrain scored 0.0563 against the rebaselined 0.0474."""
+        """The point of the rebaseline: the gate is REACHABLE again.
+
+        A candidate at 0.0563 clears the shipped bar — which is itself 0.0563, so
+        this asserts reachability (ratio >= PROMOTE_RATIO), NOT that anything has
+        been shown to beat v7. An earlier version of this docstring said "0.0563
+        against the rebaselined 0.0474", which stopped being true the moment the bar
+        moved to `gate_bar_rank_ic`; see
+        `TestGateOnRecipeReportArtifact.test_the_0563_run_no_longer_clears_its_own_bar`
+        for the parity assertion that keeps the withdrawn claim from creeping back.
+        """
         from pathlib import Path
 
         repo = Path(__file__).resolve().parents[3]

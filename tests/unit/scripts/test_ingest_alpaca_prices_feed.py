@@ -230,6 +230,74 @@ def test_the_etf_ingester_writes_atomically():
     assert "df.to_parquet(path" not in src
 
 
+# ── the sibling's properties were guarded ONE-WAY ────────────────────────────
+#
+# The three tests below existed for `ingest_alpaca_prices.py` only, so when the ETF
+# script was moved onto the same resolver it inherited the feed switch WITHOUT the
+# two preconditions that make the feed switch safe. Both defects were live in the
+# merge candidate and neither was caught, because every guard named one file.
+#
+# The lesson this PR keeps re-learning: a test guards what it NAMES. Coupling two
+# scripts to one resolver couples them to one set of preconditions too.
+
+
+def test_the_etf_ingester_does_not_default_its_end_date_to_today():
+    """SIP is entitlement-gated on RECENCY, and this script now resolves SIP.
+
+    `--end` defaulted to today UTC, which was harmless while the request was
+    hardcoded to IEX. Switching the feed turned a fine default into a guaranteed
+    total failure: every ticker 403s, the per-ticker handler swallows it, and the
+    run walks all 16 ETFs writing nothing. Neither change is wrong alone — the
+    defect lives in the COUPLING, which is why it needs its own test.
+    """
+    src = _etf_source()
+    assert "timedelta(days=1)" in src, "ETF --end must back off from today for SIP"
+    assert "default=today_utc" not in src, "the ETF end date defaults to today again"
+
+
+def test_the_etf_startup_log_names_the_feed_it_actually_uses():
+    """The banner said "from Alpaca IEX" while the request resolved SIP.
+
+    That is worse than no banner: an operator reading the journal gets positive
+    confirmation of the wrong thing. The identical assertion has guarded the sibling
+    script since the first round of this PR — it simply never named this file.
+
+    Asserted on STRING LITERALS via AST, not on any mention. Written as a bare
+    substring check first, and it went red against the COMMENT that quotes the old
+    banner to explain the fix — the third time in this PR that a test forbade
+    recording why a change exists. A test must name the USE, not the word.
+    """
+    import ast
+
+    literals = [
+        n.value
+        for n in ast.walk(ast.parse(_etf_source()))
+        if isinstance(n, ast.Constant) and isinstance(n.value, str)
+    ]
+    offenders = [s for s in literals if "Alpaca IEX" in s]
+    assert not offenders, f"a log/doc string still asserts the IEX feed: {offenders}"
+    src = _etf_source()
+    assert "feed=%s" in src and "basis=%s" in src
+
+
+def test_the_etf_banner_cannot_name_an_unresolved_feed():
+    """Ordering, not text: the banner interpolates `feed`/`basis`, so resolution must
+    happen ABOVE it or the line raises NameError. Wrote it the wrong way round first
+    — the script is a `__main__` module nothing imports, so only a real multi-minute
+    ingest would have surfaced it."""
+    src = _etf_source()
+    assert "feed = resolve_price_feed()" in src
+    assert src.index("feed = resolve_price_feed()") < src.index(
+        '"Ingesting %d ETF tickers from Alpaca feed=%s'
+    ), "the banner reads `feed` before it is assigned"
+
+
+def test_the_etf_script_still_compiles():
+    """Same cheap guard the sibling has: these edits live in a module nothing
+    imports, so a NameError or syntax error would otherwise surface only mid-ingest."""
+    compile(_etf_source(), str(_ETF_SCRIPT), "exec")
+
+
 # ── panel-review round 2 ─────────────────────────────────────────────────────
 
 

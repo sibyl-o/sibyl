@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ingest daily ETF prices via Alpaca IEX feed.
+"""Ingest daily ETF prices via the Alpaca feed resolved by `resolve_price_feed()`.
 
 Fetches 6+ years of daily OHLCV for sector ETFs (GICS), broad market
 (SPY/QQQ), and safe-haven assets (GLD/TLT/AGG).  These are used by:
@@ -11,8 +11,9 @@ Usage:
     uv run python scripts/ingest_alpaca_etfs.py
     uv run python scripts/ingest_alpaca_etfs.py --start 2024-01-01
 
-End date defaults to today (UTC). The script is idempotent at the parquet
-level — each run overwrites the per-ticker file with the full history.
+End date defaults to YESTERDAY (UTC), not today — see `--end` below. The script
+is idempotent at the parquet level: each run atomically replaces the per-ticker
+file with the full history.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import glob
 import logging
 import os
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pandas as pd
@@ -158,17 +159,22 @@ async def main(start_date: str, end_date: str) -> None:
         logger.error("ALPACA_API_KEY (or APCA_API_KEY_ID) + secret required")
         return
 
+    # Resolved ONCE per run, not per ticker (see ingest_alpaca_prices.py) — and
+    # BEFORE the banner, so the banner can name what was actually resolved.
+    feed = resolve_price_feed()
+    basis = volume_basis_for_feed(feed)
+
+    # NAMES THE FEED IT ACTUALLY USES. This said "from Alpaca IEX" while the request
+    # below resolved SIP — positive confirmation of the wrong thing, which is worse
+    # than no banner, and is exactly what the sibling ingester's test forbids.
     logger.info(
-        "Ingesting %d ETF tickers from Alpaca IEX (%s to %s)",
+        "Ingesting %d ETF tickers from Alpaca feed=%s basis=%s (%s to %s)",
         len(ETF_TICKERS),
+        feed,
+        basis,
         start_date,
         end_date,
     )
-
-    # Resolved ONCE per run, not per ticker (see ingest_alpaca_prices.py).
-    feed = resolve_price_feed()
-    basis = volume_basis_for_feed(feed)
-    logger.info("ETF ingest using feed=%s basis=%s", feed, basis)
 
     os.makedirs(DATA_DIR, exist_ok=True)
     # Sweep temps orphaned by a SIGKILL between `to_parquet` and `os.replace`. The
@@ -230,7 +236,17 @@ async def main(start_date: str, end_date: str) -> None:
 
 
 if __name__ == "__main__":
-    today_utc = datetime.now(UTC).date().isoformat()
+    # YESTERDAY, not today — the same SIP recency gate documented at length in
+    # ingest_alpaca_prices.py, and this script now resolves the SAME feed. An `end`
+    # of today returns HTTP 403 "subscription does not permit querying recent SIP
+    # data" for EVERY ticker; the per-ticker handler swallows it and the run walks
+    # all 16 ETFs writing nothing.
+    #
+    # This default was `today` while the request was hardcoded to IEX, where it was
+    # harmless. Switching the feed made a previously-fine default a guaranteed
+    # total failure — the coupling is invisible from either change alone, which is
+    # why it is spelled out here rather than left to the next reader to rediscover.
+    yesterday_utc = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--start",
@@ -239,8 +255,8 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--end",
-        default=today_utc,
-        help="End date YYYY-MM-DD (default: today UTC)",
+        default=yesterday_utc,
+        help="End date YYYY-MM-DD (default: yesterday UTC — SIP is recency-gated)",
     )
     args = parser.parse_args()
     asyncio.run(main(args.start, args.end))
