@@ -116,3 +116,30 @@ def test_observe_mode_releases_after_the_drain_not_during():
 def test_empty_queue_is_noop():
     q = _FakeQueue([])
     assert consume_pending_retrains(max_tickets=5, queue=q, runner=_runner(0)) == []
+
+
+def test_observe_mode_does_not_mark_in_progress():
+    # Panel 2026-08-05: an observed ticket stays plainly `claimed` — stamping
+    # in_progress first would hand it the longer stale lease and muddy release().
+    q = _FakeQueue([_Ticket(6, {"domain": "nfl"})])
+    consume_pending_retrains(max_tickets=5, queue=q, runner=_runner(0), dry_run=True)
+    assert q.in_progress == []
+
+
+def test_mid_drain_exception_still_releases_observed():
+    # Panel 2026-08-05: the release loop lives in a finally — a mid-drain
+    # exception must not strand held tickets (the reclaimer would recover them
+    # only by burning the retry budget observe mode promises not to spend).
+    class _BoomQueue(_FakeQueue):
+        def claim_next(self, kinds=None, **_kw):
+            t = super().claim_next(kinds, **_kw)
+            if t is None:
+                raise RuntimeError("db hiccup")
+            return t
+
+    q = _BoomQueue([_Ticket(7, {"domain": "nfl"})])
+    try:
+        consume_pending_retrains(max_tickets=5, queue=q, runner=_runner(0), dry_run=True)
+    except RuntimeError:
+        pass
+    assert [t for t, _n in q.released] == [7]

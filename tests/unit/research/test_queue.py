@@ -340,7 +340,22 @@ class TestTerminalTransitions:
         assert "claimed_by=NULL" in sql and "claimed_at=NULL" in sql
         # Crucially, it does NOT bump retry_count (vs fail(retry=True)).
         assert "retry_count" not in sql
+        # Panel 2026-08-05: release may only undo an ACTIVE hold — never
+        # resurrect a ticket another worker completed/failed after a reclaim.
+        assert "status IN ('claimed', 'in_progress')" in sql
         assert args == ("register_failed:max_active", 11)
+
+    def test_release_noop_when_status_changed_underneath(self, fake_db, caplog) -> None:
+        import logging
+
+        mock_db, mock_cursor = fake_db
+        mock_cursor.rowcount = 0  # ticket was reclaimed/completed meanwhile
+        with (
+            patch("sibyl.research.queue.get_db", return_value=mock_db),
+            caplog.at_level(logging.WARNING, logger="sibyl.research.queue"),
+        ):
+            ResearchQueue().release(11, note="x")
+        assert any("release no-op" in r.message for r in caplog.records)
 
     def test_dead_letter_logs_error_when_budget_exhausted(self, fake_db, caplog) -> None:
         """When the SQL returns status='failed' (budget hit), log an error so

@@ -932,3 +932,28 @@ class TestPaperIntakeReaderTickets:
         mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
         assert any(tid == 60 and retry is False for tid, _m, retry in q.failed)
         assert q.released == []
+
+
+class TestPaperIntakeDryRunAndCrash:
+    """Panel 2026-08-05: reader tickets must be released under --dry-run too
+    (claim_next claimed them regardless), and a mid-drain exception must not
+    strand them (release loop lives in a finally)."""
+
+    def test_paper_intake_released_under_dry_run(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.claim_next.side_effect = [_ticket(ticket_id=52, origin="paper_intake"), None]
+        mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=True)
+        assert [tid for tid, _n in q.released] == [52]
+        assert all(tid != 52 for tid, *_ in q.failed)
+
+    def test_mid_drain_exception_releases_held_reader_tickets(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=53, origin="paper_intake"),
+            RuntimeError("db hiccup"),
+        ]
+        with pytest.raises(RuntimeError):
+            mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
+        assert [tid for tid, _n in q.released] == [53]

@@ -343,11 +343,22 @@ class ResearchQueue:
         guard, dead-lettered the oldest convertible hypothesis in ~3 days).
         """
         with self._db.transaction() as conn, conn.cursor() as cur:
+            # Status predicate (panel 2026-08-05): an unconditional update could
+            # resurrect a ticket another worker completed/failed after a stale
+            # reclaim handed it over — release() may only undo an ACTIVE hold.
             cur.execute(
                 "UPDATE research_queue SET status='queued', claimed_by=NULL, "
-                "claimed_at=NULL, error_message=%s WHERE ticket_id=%s",
+                "claimed_at=NULL, error_message=%s "
+                "WHERE ticket_id=%s AND status IN ('claimed', 'in_progress')",
                 (note or None, ticket_id),
             )
+            if cur.rowcount == 0:
+                logger.warning(
+                    "release no-op for ticket %d — status changed underneath (reclaimed "
+                    "or terminal); nothing overwritten",
+                    ticket_id,
+                )
+                return
         logger.info("released ticket %d back to queue (no budget consumed): %s", ticket_id, note)
 
     def cancel(self, ticket_id: int) -> None:

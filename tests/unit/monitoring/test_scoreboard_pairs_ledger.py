@@ -735,6 +735,7 @@ def test_identical_ladders_refused_not_passed():
     assert not res.sufficient
     assert res.verdict_inputs["reason"] == NUMERICAL_IDENTITY_REASON
     assert res.verdict_inputs["max_abs_delta"] == 0.0
+    assert res.verdict_inputs["zero_fraction"] == 1.0  # the #35 vacuity signature
     assert res.verdict_inputs["source"] == "alpha_ledger"
     assert res.n_matched == 6  # it DID pair — pairing isn't the problem
 
@@ -751,6 +752,7 @@ def test_sub_epsilon_residual_still_refused():
     assert res is not None and not res.sufficient
     assert res.verdict_inputs["reason"] == NUMERICAL_IDENTITY_REASON
     assert 0 < res.verdict_inputs["max_abs_delta"] < 1e-4
+    assert res.verdict_inputs["zero_fraction"] < 1.0  # residual, not pure vacuity
 
 
 def test_genuine_difference_passes_the_guard():
