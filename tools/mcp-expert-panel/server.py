@@ -8,7 +8,7 @@ Anthropic calls here (a second Claude adds no diversity).
 Defaults = STRONGEST model + MAXIMUM thinking on every leg (the panel is only invoked for
 HARD problems). Each leg is pinned to its best reasoning model and its top effort tier:
     Gemini    gemini-3.1-pro-preview      thinkingLevel=high   (max for 3.x; also the default)
-    OpenAI    gpt-5.5-pro                 reasoning.effort=xhigh
+    OpenAI    gpt-5.6-sol (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
     Grok      grok-4.5                    reasoning_effort=high (the /chat/completions ceiling)
     DeepSeek  deepseek-v4-pro             reasoning_effort=max  ("Think Max")
     GLM       glm-5.2                     reasoning_effort=max + thinking enabled
@@ -20,7 +20,8 @@ used to die idle (blank ReadTimeouts, edge disconnects); streamed reasoning delt
 wire hot and a mid-stream death after partial content returns the partial + [WARN] tail.
 
 POLICY / COST
-    - All PAID. Defaults deliberately MAXIMIZE thinking — economy is NOT the goal; correctness
+    - All PAID except OpenAI (codex CLI on the ChatGPT subscription — flat monthly, burns no
+      API credits). Defaults deliberately MAXIMIZE thinking — economy is NOT the goal; correctness
       on hard problems is. DEFAULT_MAX_TOKENS=64000 gives reasoning headroom so a max-thinking
       answer doesn't truncate (otherwise you pay for the thinking and get an unusable cut-off,
       then re-run = double bill). Cost is per ACTUAL token, so the generous cap is free insurance.
@@ -29,7 +30,8 @@ POLICY / COST
     - panel_status() reports which providers are configured + key fingerprints.
 
 Key resolution: a repo-root `.env` (if present) OVERRIDES the inherited env for
-the provider keys, so editing `.env` is enough.
+the provider keys, so editing `.env` is enough. The OpenAI key is deliberately
+NOT bridged — that leg authenticates via `codex login`, never a key.
 
 Usage (stdio): uv run --directory /path/to/mcp-expert-panel python server.py
 """
@@ -41,6 +43,9 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
+import signal
+import tempfile
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -49,8 +54,9 @@ from mcp.server.fastmcp import FastMCP
 # .env bridge — repo-root .env overrides inherited env for our keys.
 # ---------------------------------------------------------------------------
 
+# Deliberately NO OpenAI key here: the OpenAI leg runs on the codex CLI subscription,
+# and the server must stay incapable of billing the OpenAI API even by accident.
 _KEY_NAMES = (
-    "OPENAI_API_KEY",
     "GEMINI_API_KEY",
     "GROK_API_KEY",
     "DEEPSEEK_API_KEY",
@@ -85,11 +91,12 @@ _load_env_keys()
 mcp = FastMCP(
     "expert-panel",
     instructions=(
-        "External model bridge: Gemini, OpenAI, Grok, DeepSeek, GLM (z.ai), Kimi (Moonshot), "
-        "Mistral (EU) — all PAID; Gemini/DeepSeek cheapest. "
-        "Claude Code provides the Claude perspective natively. BE ECONOMICAL with "
-        "paid providers — use the `providers` arg to limit which legs fire and lower "
-        "reasoning effort for routine questions. Call panel_status() to see what's configured."
+        "External model bridge: Gemini, OpenAI (codex CLI subscription), Grok, DeepSeek, "
+        "GLM (z.ai), Kimi (Moonshot), Mistral (EU) — six PAID APIs + one subscription leg; "
+        "Gemini/DeepSeek cheapest paid. Claude Code provides the Claude perspective natively. "
+        "BE ECONOMICAL with paid providers — use the `providers` arg to limit which legs fire "
+        "and lower reasoning effort for routine questions. Call panel_status() to see what's "
+        "configured."
     ),
 )
 
@@ -100,10 +107,11 @@ mcp = FastMCP(
 GEMINI_DEFAULT = "gemini-3.1-pro-preview"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
-OPENAI_DEFAULT = "gpt-5.5-pro"  # strongest hard-reasoning model (was gpt-5.5)
-OPENAI_CODE_DEFAULT = "gpt-5.5-pro"  # gpt-5.3-codex sunset 2026-06; 5.5-pro for complex coding
-OPENAI_PRO = "gpt-5.5-pro"
-OPENAI_API_BASE = "https://api.openai.com/v1"
+# OpenAI leg = codex CLI on the ChatGPT SUBSCRIPTION (2026-08-04) — not the paid API.
+# Auth = `codex login` (ChatGPT); model/effort floor come from ~/.codex/config.toml but
+# we pin both explicitly per call. No OpenAI API key anywhere in this server.
+OPENAI_DEFAULT = "gpt-5.6-sol"
+OPENAI_CODE_DEFAULT = "gpt-5.6-sol"
 
 GROK_DEFAULT = "grok-4.5"  # flagship (frontier as of 2026-07-22; was grok-4.3)
 GROK_API_BASE = "https://api.x.ai/v1"
@@ -238,6 +246,96 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
 
 
 # ---------------------------------------------------------------------------
+# Codex CLI leg (OpenAI via ChatGPT subscription) — pure helpers
+# ---------------------------------------------------------------------------
+
+# Panel semantic effort -> codex `model_reasoning_effort`. sol-tier models reject
+# low efforts (the retired API leg clamped -pro models for the same reason), so
+# low/off/unknown clamp to medium rather than 400 the leg.
+_CODEX_EFFORT = {"max": "max", "xhigh": "xhigh", "high": "high", "medium": "medium"}
+
+
+def _codex_effort(effort: str | None) -> str:
+    return _CODEX_EFFORT.get(effort or "", "medium")
+
+
+def _codex_prompt(system: str, prompt: str) -> str:
+    """codex exec has no system-prompt channel — prepend as a delimited preamble."""
+    if not system:
+        return prompt
+    return f"<system>\n{system}\n</system>\n\n{prompt}"
+
+
+def _codex_argv(
+    codex_bin: str, model: str, effort: str, scratch_dir: str, out_file: str
+) -> list[str]:
+    """Build the codex exec argv: pure model call, leg parity with the API legs.
+
+    read-only sandbox + empty scratch cwd (-C) + --ephemeral = codex sees exactly the
+    inline payload — no repo access, no persisted session. Final "-" = prompt on stdin
+    (review payloads exceed ARG_MAX). -o = final answer file (no stdout/JSONL parsing).
+    """
+    return [
+        codex_bin,
+        "exec",
+        "-m",
+        model,
+        "-s",
+        "read-only",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "-C",
+        scratch_dir,
+        "-c",
+        f"model_reasoning_effort={_codex_effort(effort)}",
+        "--color",
+        "never",
+        "-o",
+        out_file,
+        "-",
+    ]
+
+
+def _stderr_tail(stderr: bytes, limit: int = 300) -> str:
+    text = stderr.decode("utf-8", errors="replace").strip()
+    return text[-limit:] if text else "(no stderr)"
+
+
+# The codex child must never see a credential that could bill the paid OpenAI API:
+# even with the key gone from _KEY_NAMES, the operator's login shell may still export
+# it, and codex MAY prefer an env API key over its ChatGPT login (version-dependent —
+# don't bet the no-spend guarantee on it). Panel review 2026-08-04 (GLM/Kimi/Grok).
+_CODEX_ENV_DENYLIST = frozenset({"OPENAI_API_KEY"})
+
+
+def _codex_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _CODEX_ENV_DENYLIST}
+
+
+async def _reap(proc) -> None:
+    """Ensure a spawned codex is dead and reaped. Never raises: reaping runs on error
+    paths (timeout, cancellation, unexpected exceptions) and must not mask their
+    messages — a ProcessLookupError from an already-dead child would otherwise escape
+    the except block it runs in and break the never-raises contract.
+    """
+    if proc is None or proc.returncode is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)  # whole group: codex may spawn children
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        # Bounded: a D-state child that ignores SIGKILL must not hang the panel leg.
+        async with asyncio.timeout(5.0):
+            await proc.wait()
+    except (TimeoutError, OSError):
+        pass
+
+
+# ---------------------------------------------------------------------------
 # Provider clients — each returns text or an "[ERROR] ..." string (never raises)
 # ---------------------------------------------------------------------------
 
@@ -286,58 +384,58 @@ async def _gemini_respond(
         return f"[ERROR] Unexpected Gemini response: {str(data)[:400]}"
 
 
-def _openai_effort(model: str, effort: str) -> str | None:
-    """Map the panel's semantic effort to OpenAI's scale. 'max' -> 'xhigh' (the real ceiling).
-    gpt-5.5-pro rejects none/minimal/low, so clamp -pro models to 'medium' to dodge a 400."""
-    if not effort or effort == "off":
-        return None
-    eff = "xhigh" if effort == "max" else effort
-    if "pro" in model and eff in ("minimal", "low", "none"):
-        eff = "medium"
-    return eff
-
-
 async def _openai_respond(
     system, prompt, model=OPENAI_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    """OpenAI via /v1/responses (reaches gpt-5.x, -pro + reasoning effort up to xhigh)."""
-    api_key = os.environ.get("OPENAI_API_KEY", "")
-    if not api_key:
-        return "[ERROR] OPENAI_API_KEY not set"
-    body: dict = {"model": model, "input": prompt, "max_output_tokens": max_tokens}
-    if system:
-        body["instructions"] = system
-    eff = _openai_effort(model, effort)
-    if eff:
-        body["reasoning"] = {"effort": eff}
-    try:
-        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
-            resp = await client.post(
-                f"{OPENAI_API_BASE}/responses",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json=body,
-            )
-        data = resp.json()
-    except Exception as exc:  # noqa: BLE001
-        return f"[ERROR] OpenAI ({model}) request failed: {_exc_str(exc)}"
-    if isinstance(data, dict) and data.get("error"):
-        return f"[ERROR] OpenAI ({model}): {data['error'].get('message', data['error'])}"
-    try:
-        for item in data.get("output", []):
-            if item.get("type") == "message":
-                text = "".join(
-                    c.get("text", "")
-                    for c in item.get("content", [])
-                    if c.get("type") == "output_text"
+    """OpenAI via `codex exec` (ChatGPT subscription — burns NO API credits).
+
+    Pure model call for leg parity: read-only sandbox, empty scratch cwd, --ephemeral,
+    prompt on stdin, answer read from the -o last-message file. max_tokens is accepted
+    for registry-signature parity but unused — codex governs its own output budget.
+    """
+    del max_tokens  # signature parity with the API legs; codex has no direct equivalent
+    codex = shutil.which("codex")
+    if not codex:
+        return "[ERROR] codex CLI not found on PATH"
+    # ignore_cleanup_errors: rmtree racing a not-yet-dead child's cwd must not raise
+    # past the never-raises boundary. POSIX-only wrapper (start_new_session/killpg) —
+    # this server only ever runs on the operator's Mac.
+    with tempfile.TemporaryDirectory(prefix="panel-codex-", ignore_cleanup_errors=True) as tmp:
+        scratch = pathlib.Path(tmp) / "scratch"
+        scratch.mkdir()
+        out_file = pathlib.Path(tmp) / "last_message.txt"
+        argv = _codex_argv(codex, model, effort, str(scratch), str(out_file))
+        payload = _codex_prompt(system, prompt).encode()
+        proc = None
+        try:
+            async with asyncio.timeout(STREAM_TOTAL_TIMEOUT):
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(scratch),
+                    env=_codex_env(),  # never hand the child a billable API key
+                    start_new_session=True,  # own process group so timeout can kill children
                 )
-                if text:
-                    return text
-        return (
-            f"[ERROR] OpenAI ({model}) no message "
-            f"(status={data.get('status')}, incomplete={data.get('incomplete_details')})"
-        )
-    except (KeyError, IndexError, TypeError):
-        return f"[ERROR] Unexpected OpenAI response: {str(data)[:400]}"
+                _stdout, stderr_b = await proc.communicate(payload)
+        except TimeoutError:
+            return f"[ERROR] OpenAI ({model}) codex timed out after {STREAM_TOTAL_TIMEOUT:g}s"
+        except Exception as exc:  # noqa: BLE001
+            return f"[ERROR] OpenAI ({model}) codex request failed: {_exc_str(exc)}"
+        finally:
+            # Runs before ANY exit — returns above, and BaseExceptions (CancelledError)
+            # neither handler sees. A live codex must not outlive its scratch dir.
+            await _reap(proc)
+        if proc.returncode != 0:
+            return f"[ERROR] OpenAI ({model}) codex exit {proc.returncode}: {_stderr_tail(stderr_b)}"
+        try:
+            text = out_file.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            text = ""
+        if not text:
+            return f"[ERROR] OpenAI ({model}) empty response (exit 0)"
+        return text
 
 
 async def _chat_compat_respond(
@@ -581,7 +679,7 @@ async def _mistral_respond(
 # by appending one row + (for OpenAI-compatible APIs) a one-line _*_respond wrapper.
 _PROVIDERS = {
     "gemini": ("GEMINI_API_KEY", _gemini_respond, GEMINI_DEFAULT, "paid"),
-    "openai": ("OPENAI_API_KEY", _openai_respond, OPENAI_DEFAULT, "paid"),
+    "openai": (None, _openai_respond, OPENAI_DEFAULT, "subscription"),
     "grok": ("GROK_API_KEY", _grok_respond, GROK_DEFAULT, "paid"),
     "deepseek": ("DEEPSEEK_API_KEY", _deepseek_respond, DEEPSEEK_DEFAULT, "paid"),
     "glm": ("ZAI_API_KEY", _glm_respond, GLM_DEFAULT, "paid"),
@@ -600,7 +698,14 @@ _LABELS = {
 
 
 def _available_models() -> list[str]:
-    return [name for name, (env, *_) in _PROVIDERS.items() if os.environ.get(env)]
+    out = []
+    for name, (env, *_rest) in _PROVIDERS.items():
+        if env is None:
+            if shutil.which("codex"):  # subscription leg: binary presence IS availability
+                out.append(name)
+        elif os.environ.get(env):
+            out.append(name)
+    return out
 
 
 def _select_providers(providers: str | None) -> list[str]:
@@ -655,7 +760,7 @@ async def ask_openai(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     reasoning_effort: str = "max",
 ) -> str:
-    """Ask OpenAI (PAID; Responses API; default gpt-5.5-pro at reasoning.effort=xhigh)."""
+    """Ask OpenAI (SUBSCRIPTION via codex CLI; default gpt-5.6-sol, model_reasoning_effort=max)."""
     return await _openai_respond(system, prompt, model, max_tokens, reasoning_effort)
 
 
@@ -768,8 +873,8 @@ async def panel_review(
     mistral_model: str = MISTRAL_DEFAULT,
 ) -> str:
     """
-    Independent code reviews from external models. Defaults OpenAI to the code model
-    (gpt-5.3-codex). One provider failing won't fail the panel.
+    Independent code reviews from external models. The OpenAI leg runs on the codex CLI
+    subscription (gpt-5.6-sol). One provider failing won't fail the panel.
 
     Args:
         code: The code to review.
@@ -810,28 +915,37 @@ async def panel_review(
     return "\n\n---\n\n".join(sections)
 
 
-@mcp.tool()
-async def panel_status() -> str:
-    """Report configured providers (+ cost), default models, and key fingerprints (no secrets)."""
-
+def _status_payload() -> dict:
     def fp(v: str) -> str:
         return f"sha8={hashlib.sha256(v.encode()).hexdigest()[:8]} len={len(v)}" if v else "MISSING"
 
-    return json.dumps(
-        {
-            "available": _available_models(),
-            "providers": {
-                name: {"cost": cost, "default_model": dm, "key": fp(os.environ.get(env, ""))}
-                for name, (env, _fn, dm, cost) in _PROVIDERS.items()
-            },
-            "max_tokens": DEFAULT_MAX_TOKENS,
-            "note": (
-                "Strongest model + MAX thinking per leg (panel is for hard problems). "
-                "Lower reasoning_effort or use `providers` to economize a call."
-            ),
-        },
-        indent=2,
-    )
+    providers: dict[str, dict] = {}
+    for name, (env, _fn, dm, cost) in _PROVIDERS.items():
+        if env is None:
+            providers[name] = {
+                "cost": cost,
+                "default_model": dm,
+                "auth": "codex CLI (ChatGPT login)",
+                "binary": shutil.which("codex") or "MISSING",
+            }
+        else:
+            providers[name] = {"cost": cost, "default_model": dm, "key": fp(os.environ.get(env, ""))}
+    return {
+        "available": _available_models(),
+        "providers": providers,
+        "max_tokens": DEFAULT_MAX_TOKENS,
+        "note": (
+            "Strongest model + MAX thinking per leg (panel is for hard problems). "
+            "OpenAI runs on the codex CLI subscription (no API credits); the other six "
+            "are paid APIs — lower reasoning_effort or use `providers` to economize."
+        ),
+    }
+
+
+@mcp.tool()
+async def panel_status() -> str:
+    """Report configured providers (+ cost), default models, and key fingerprints (no secrets)."""
+    return json.dumps(_status_payload(), indent=2)
 
 
 def main():

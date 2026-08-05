@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
 
 import httpx
 import pytest
@@ -485,3 +486,297 @@ def test_stream_sends_accept_event_stream_header(monkeypatch):
     _install_transport(monkeypatch, handler)
     assert _call() == "ok"
     assert seen["accept"] == "text/event-stream"
+
+
+# ---------------------------------------------------------------------------
+# Codex CLI leg (OpenAI via subscription) — pure helpers
+# ---------------------------------------------------------------------------
+
+
+def test_codex_effort_passes_through_supported_tiers():
+    assert server._codex_effort("max") == "max"
+    assert server._codex_effort("xhigh") == "xhigh"
+    assert server._codex_effort("high") == "high"
+    assert server._codex_effort("medium") == "medium"
+
+
+def test_codex_effort_clamps_low_off_and_unknown_to_medium():
+    # sol-tier models reject low efforts — mirror the old _openai_effort pro-clamp.
+    for effort in ("low", "minimal", "off", "", None, "weird"):
+        assert server._codex_effort(effort) == "medium"
+
+
+def test_codex_prompt_without_system_is_prompt_unchanged():
+    assert server._codex_prompt("", "just the question") == "just the question"
+
+
+def test_codex_prompt_prepends_system_preamble():
+    out = server._codex_prompt("be terse", "the question")
+    assert out == "<system>\nbe terse\n</system>\n\nthe question"
+
+
+def test_codex_argv_shape():
+    argv = server._codex_argv("/opt/homebrew/bin/codex", "gpt-5.6-sol", "max", "/tmp/s", "/tmp/o")
+    assert argv == [
+        "/opt/homebrew/bin/codex",
+        "exec",
+        "-m",
+        "gpt-5.6-sol",
+        "-s",
+        "read-only",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "-C",
+        "/tmp/s",
+        "-c",
+        "model_reasoning_effort=max",
+        "--color",
+        "never",
+        "-o",
+        "/tmp/o",
+        "-",
+    ]
+
+
+def test_stderr_tail_bounds_and_decodes():
+    assert server._stderr_tail(b"boom") == "boom"
+    assert server._stderr_tail(b"x" * 1000) == "x" * 300
+    assert server._stderr_tail(b"") == "(no stderr)"
+    assert server._stderr_tail(b"\xff\xfeok").endswith("ok")  # undecodable bytes replaced
+
+
+# ---------------------------------------------------------------------------
+# _openai_respond — codex exec subprocess wrapper (mocked, no real codex)
+# ---------------------------------------------------------------------------
+
+
+class _FakeCodexProc:
+    def __init__(self, exit_code: int, stderr: bytes, delay: float = 0.0):
+        self.returncode: int | None = None  # None while "running", like the real API
+        self._exit_code = exit_code
+        self._stderr = stderr
+        self._delay = delay
+        self.stdin_payload: bytes | None = None
+        self.killed = False  # .kill() fallback fired
+        self.killed_by_group = False  # os.killpg path fired (via the fake in _install_codex)
+        self.waited = False  # reaped — the no-zombie pin
+        self.pid = 4242424
+
+    async def communicate(self, input: bytes | None = None):
+        self.stdin_payload = input
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        self.returncode = self._exit_code
+        return b"", self._stderr
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+    async def wait(self):
+        self.waited = True
+        return self.returncode
+
+
+def _install_codex(
+    monkeypatch, *, returncode=0, stderr=b"", answer="pong", delay=0.0, killpg_ok=False
+):
+    """Fake `codex` on PATH + create_subprocess_exec; writes `answer` to the -o file.
+
+    os.killpg is ALWAYS faked (recorded in calls["killpg"]) — never a live syscall
+    with the fake pid. Default raises ProcessLookupError to exercise the .kill()
+    fallback; killpg_ok=True simulates a successful group kill.
+    """
+    proc = _FakeCodexProc(returncode, stderr, delay)
+    calls: dict = {"killpg": []}
+
+    async def fake_exec(*argv, **kwargs):
+        calls["argv"] = list(argv)
+        calls["kwargs"] = kwargs
+        if answer is not None:
+            pathlib.Path(argv[argv.index("-o") + 1]).write_text(answer)
+        return proc
+
+    def fake_killpg(pgid, sig):
+        calls["killpg"].append((pgid, sig))
+        if not killpg_ok:
+            raise ProcessLookupError
+        proc.killed_by_group = True
+        proc.returncode = -9
+
+    monkeypatch.setattr(server.shutil, "which", lambda _name: "/fake/bin/codex")
+    monkeypatch.setattr(server.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(server.os, "killpg", fake_killpg)
+    return proc, calls
+
+
+def _openai_call(**overrides) -> str:
+    kwargs = dict(system="sys", prompt="ping")
+    kwargs.update(overrides)
+    return asyncio.run(server._openai_respond(**kwargs))
+
+
+def test_codex_respond_success_reads_last_message_file(monkeypatch):
+    _proc, calls = _install_codex(monkeypatch, answer="pong from sol\n")
+    assert _openai_call() == "pong from sol"
+    argv = calls["argv"]
+    assert argv[0] == "/fake/bin/codex"
+    assert argv[argv.index("-m") + 1] == "gpt-5.6-sol"
+    assert "--ephemeral" in argv and "read-only" in argv and argv[-1] == "-"
+    assert "model_reasoning_effort=max" in argv  # default effort
+
+
+def test_codex_respond_pipes_system_and_prompt_via_stdin(monkeypatch):
+    proc, _calls = _install_codex(monkeypatch)
+    _openai_call(system="be terse", prompt="the q")
+    assert proc.stdin_payload == b"<system>\nbe terse\n</system>\n\nthe q"
+
+
+def test_codex_respond_runs_in_isolated_scratch_cwd(monkeypatch):
+    _proc, calls = _install_codex(monkeypatch)
+    _openai_call()
+    argv, kwargs = calls["argv"], calls["kwargs"]
+    scratch = argv[argv.index("-C") + 1]
+    assert kwargs["cwd"] == scratch
+    assert kwargs["start_new_session"] is True
+    assert "panel-codex-" in scratch  # per-call temp dir, not the repo
+    # stdio pins: stdout=PIPE would reintroduce JSONL parsing / deadlock risk silently.
+    assert kwargs["stdin"] is server.asyncio.subprocess.PIPE
+    assert kwargs["stdout"] is server.asyncio.subprocess.DEVNULL
+    assert kwargs["stderr"] is server.asyncio.subprocess.PIPE
+
+
+def test_codex_respond_missing_binary_is_loud_error(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda _name: None)
+    assert _openai_call() == "[ERROR] codex CLI not found on PATH"
+
+
+def test_codex_respond_nonzero_exit_reports_stderr_tail(monkeypatch):
+    _install_codex(monkeypatch, returncode=1, stderr=b"error: not logged in\n", answer=None)
+    out = _openai_call()
+    assert out == "[ERROR] OpenAI (gpt-5.6-sol) codex exit 1: error: not logged in"
+
+
+def test_codex_respond_empty_output_on_success_is_error(monkeypatch):
+    _install_codex(monkeypatch, answer=None)  # exit 0 but no last-message file
+    assert _openai_call() == "[ERROR] OpenAI (gpt-5.6-sol) empty response (exit 0)"
+
+
+def test_codex_respond_timeout_kills_and_reaps(monkeypatch):
+    proc, calls = _install_codex(monkeypatch, delay=5.0)  # killpg raises -> .kill() fallback
+    monkeypatch.setattr(server, "STREAM_TOTAL_TIMEOUT", 0.05)
+    out = _openai_call()
+    assert "timed out" in out and out.startswith("[ERROR] OpenAI (gpt-5.6-sol)")
+    assert calls["killpg"] == [(proc.pid, server.signal.SIGKILL)]
+    assert proc.killed and proc.waited  # fallback fired, zombie reaped
+
+
+def test_codex_respond_timeout_group_kill_success_skips_fallback(monkeypatch):
+    proc, calls = _install_codex(monkeypatch, delay=5.0, killpg_ok=True)
+    monkeypatch.setattr(server, "STREAM_TOTAL_TIMEOUT", 0.05)
+    out = _openai_call()
+    assert "timed out" in out
+    assert calls["killpg"] == [(proc.pid, server.signal.SIGKILL)]
+    assert proc.killed_by_group and not proc.killed and proc.waited
+
+
+def test_codex_respond_unexpected_error_reaps_process(monkeypatch):
+    # A non-timeout failure mid-communicate must not orphan a live codex (panel
+    # review 2026-08-04: the original except-path returned without killing).
+    proc, _calls = _install_codex(monkeypatch)
+
+    async def boom(input=None):
+        raise RuntimeError("event loop hiccup")
+
+    proc.communicate = boom
+    out = _openai_call()
+    assert out == (
+        "[ERROR] OpenAI (gpt-5.6-sol) codex request failed: RuntimeError: event loop hiccup"
+    )
+    assert proc.killed and proc.waited  # reaped on the unexpected-exception path too
+
+
+def test_codex_respond_effort_flows_into_argv(monkeypatch):
+    _proc, calls = _install_codex(monkeypatch)
+    _openai_call(effort="low")
+    assert "model_reasoning_effort=medium" in calls["argv"]  # clamped
+
+
+def test_codex_env_scrubs_billable_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-would-bill")
+    monkeypatch.setenv("PANEL_TEST_HARMLESS", "keep")
+    env = server._codex_env()
+    assert "OPENAI_API_KEY" not in env
+    assert env["PANEL_TEST_HARMLESS"] == "keep"  # inheritance otherwise intact
+
+
+def test_codex_respond_child_env_never_carries_the_key(monkeypatch):
+    # THE runtime no-spend pin: even with the key exported in the parent env, the
+    # codex child must not receive it (codex may prefer an env key over its login).
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-would-bill")
+    _proc, calls = _install_codex(monkeypatch)
+    _openai_call()
+    child_env = calls["kwargs"]["env"]
+    assert child_env is not None and "OPENAI_API_KEY" not in child_env
+
+
+# ---------------------------------------------------------------------------
+# Key-blind registry: openai availability = codex on PATH, never a key
+# ---------------------------------------------------------------------------
+
+
+def _clear_provider_keys(monkeypatch):
+    for env, *_rest in server._PROVIDERS.values():
+        if env:
+            monkeypatch.delenv(env, raising=False)
+
+
+def test_available_models_openai_present_iff_codex_on_path(monkeypatch):
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setattr(server.shutil, "which", lambda _name: "/fake/bin/codex")
+    assert server._available_models() == ["openai"]
+    monkeypatch.setattr(server.shutil, "which", lambda _name: None)
+    assert server._available_models() == []
+
+
+def test_openai_registry_row_is_keyless_subscription():
+    env, _fn, default, cost = server._PROVIDERS["openai"]
+    assert env is None
+    assert default == "gpt-5.6-sol"
+    assert cost == "subscription"
+
+
+def test_status_payload_openai_has_no_key_fingerprint(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda _name: "/fake/bin/codex")
+    entry = server._status_payload()["providers"]["openai"]
+    assert entry == {
+        "cost": "subscription",
+        "default_model": "gpt-5.6-sol",
+        "auth": "codex CLI (ChatGPT login)",
+        "binary": "/fake/bin/codex",
+    }
+
+
+def test_status_payload_openai_missing_binary(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda _name: None)
+    assert server._status_payload()["providers"]["openai"]["binary"] == "MISSING"
+
+
+def test_status_payload_paid_legs_keep_key_fingerprints(monkeypatch):
+    monkeypatch.setenv("MOONSHOT_API_KEY", "k")
+    entry = server._status_payload()["providers"]["kimi"]
+    assert entry["cost"] == "paid" and "key" in entry and "auth" not in entry
+
+
+def test_server_source_cannot_read_the_openai_api_key():
+    # The no-spend guarantee, scoped to READ/SEND paths: the key may be NAMED (the
+    # child-env denylist needs the literal), but nothing may read its value or talk
+    # to the paid API host. (Re-scoped 2026-08-04: the original "never name the key"
+    # grep would have rejected the env-scrub fix itself.)
+    src = pathlib.Path(server.__file__).read_text()
+    assert 'environ.get("OPENAI_API_KEY"' not in src
+    assert 'environ["OPENAI_API_KEY"]' not in src
+    assert "api.openai.com" not in src
+    assert "OPENAI_API_BASE" not in src
+    assert "OPENAI_API_KEY" not in server._KEY_NAMES
+    assert "OPENAI_API_KEY" in server._CODEX_ENV_DENYLIST
