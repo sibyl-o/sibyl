@@ -32,12 +32,35 @@ TS = datetime(2026, 6, 5, tzinfo=UTC)
 
 # ── fake DB: DELETE + INSERT(ON CONFLICT) + SELECT on paper_ledger_events ──
 class _Cur:
-    def __init__(self, store: list[dict]):
+    def __init__(self, store: list[dict], quarantine: list[dict] | None = None):
         self._store = store
+        self._quarantine = quarantine if quarantine is not None else []
         self.rowcount = 0
         self._result: list[tuple] = []
 
     def execute(self, sql: str, params: tuple) -> None:
+        _s = " ".join(sql.split())
+        # --- migration 062 surfaces the fake must model ---
+        if _s.startswith("INSERT INTO paper_ledger_reseed_quarantine"):
+            # Two shapes: the bulk INSERT…SELECT (4 params) and the zero-row
+            # MARKER insert (6 params). A reseed that displaced nothing still
+            # happened and still has to be counted, or the breaker never arms for
+            # the empty-log restore-gap case — which is the common one.
+            if len(params) == 4:
+                _batch, _reason, _dom, _acct = params
+                moved = [r for r in self._store if r["domain"] == _dom and r["account"] == _acct]
+            else:
+                _batch, _reason, _dom, _acct = params[0], params[1], params[2], params[3]
+                moved = []
+            self._quarantine.append({"batch": _batch, "rows": moved, "reason": _reason})
+            self.rowcount = len(moved)
+            return
+        if "FROM paper_ledger_reseed_quarantine" in _s:
+            # `reseed_count_for_book`: distinct batches for this book.
+            _dom, _acct = params[0], params[1]
+            n = len({q["batch"] for q in self._quarantine})
+            self._result = [(n,)]
+            return
         s = " ".join(sql.split())
         if s.startswith("DELETE FROM paper_ledger_events"):
             domain, account = params
@@ -101,6 +124,12 @@ class _Cur:
     def fetchall(self) -> list[tuple]:
         return self._result
 
+    def fetchone(self):
+        # `reseed_count_for_book` uses fetchone. Its absence here made the counter
+        # hit its fail-soft path and silently return 0, so the recurrence breaker
+        # never engaged and the test that names it failed — correctly.
+        return self._result[0] if self._result else None
+
     def __enter__(self):
         return self
 
@@ -109,20 +138,24 @@ class _Cur:
 
 
 class _Conn:
-    def __init__(self, store):
+    def __init__(self, store, quarantine):
         self._store = store
+        self._quarantine = quarantine
 
     def cursor(self):
-        return _Cur(self._store)
+        return _Cur(self._store, self._quarantine)
 
 
 class _FakeDB:
     def __init__(self, store: list[dict] | None = None):
         self._store: list[dict] = store if store is not None else []
+        # Quarantine survives across transactions, like the real table: it is what
+        # `reseed_count_for_book` reads to decide whether THIS heal is a recurrence.
+        self.quarantine: list[dict] = []
 
     @contextmanager
     def transaction(self):
-        yield _Conn(self._store)
+        yield _Conn(self._store, self.quarantine)
 
 
 class _BrokenDB:
@@ -210,3 +243,82 @@ def test_book_id_live_no_positions_is_none():
 
 def test_book_id_no_checkpoint_is_none():
     assert _ledger_book_id(_cfg("")) is None
+
+
+# ── #33: the healer must PRESERVE, and must REFUSE on recurrence ─────────────
+#
+# The boot healer is DELETE-all-then-reseed. It fired 5 times in 30 days
+# (weather_ensemble x3, futures, mlb), and on 2026-08-04 it deleted the 26 fills
+# that were the sole evidence for the split-identity bug PR #1697 fixed — while
+# the drift it was "healing" WAS that bug's symptom. Its own warning says
+# "investigate ... if it recurs every boot"; it recurred and nothing read it.
+#
+# Two properties close that: rows are quarantined before deletion, and a SECOND
+# heal inside the window is refused rather than performed.
+
+
+def _drifted_nonempty_log(db) -> PnLTracker:
+    """A book whose log is NON-EMPTY and does NOT fold back to its checkpoint.
+
+    Non-empty matters: an empty log drifts too (the restore-gap case the existing
+    tests cover) but has nothing to preserve, so it cannot show whether the healer
+    destroys evidence. Seeding from a DIFFERENT tracker gives real rows that fold
+    to the wrong numbers — the shape of a book whose emitter dropped events.
+    """
+    other = PnLTracker(initial_equity_cents=100_000)
+    other.record_fill("KXOTHER", Side.YES, 40, 7)
+    for ev in seed_events_from_tracker("crypto", other, TS):
+        append_event(ev, db=db)
+    return _tracker_with_open_lot()
+
+
+def test_the_healer_quarantines_every_row_before_deleting_it(monkeypatch):
+    """Preserve-don't-delete. The rows that explain a drift are exactly the rows
+    the healer destroys, which is why this is the load-bearing half."""
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+    db = _FakeDB()
+    tr = _drifted_nonempty_log(db)
+    before = [dict(r) for r in db._store]
+    assert before, "fixture is wrong: nothing in the log to preserve"
+
+    _shadow_reseed_on_boot(_cfg(), tr, db=db)
+
+    assert db.quarantine, "the healer deleted rows without quarantining them"
+    preserved = [r for batch in db.quarantine for r in batch["rows"]]
+    assert len(preserved) == len(before), (
+        f"quarantined {len(preserved)} of {len(before)} rows — a reseed must be "
+        "reversible, not destructive"
+    )
+    assert db.quarantine[0]["reason"] == "boot_drift", (
+        "the batch does not record WHY it happened, so a reader cannot tell an "
+        "automatic heal from an operator reseed"
+    )
+
+
+def test_a_SECOND_heal_in_the_window_is_REFUSED(monkeypatch):
+    """The recurrence breaker. A first heal has a known-benign cause (the
+    from_checkpoint restore gap); a second means the emitter defect is LIVE, and
+    healing again only deletes the next batch of evidence."""
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+    db = _FakeDB()
+    tr = _drifted_nonempty_log(db)
+
+    _shadow_reseed_on_boot(_cfg(), tr, db=db)  # first heal: allowed
+    assert len(db.quarantine) == 1, "the first heal should proceed"
+    healed = [dict(r) for r in db._store]
+    assert healed, "first heal should have written seed events"
+
+    # Re-drift exactly as production does: an event goes missing (append_event is
+    # fail-soft, so a transient PG blip drops a fill), and the book boots again.
+    db._store.pop()
+    _shadow_reseed_on_boot(_cfg(), tr, db=db)
+
+    assert len(db.quarantine) == 1, (
+        "the healer re-baselined a book it had already healed inside the window — "
+        "the recurrence breaker did not engage, and the evidence for the live "
+        "defect has been deleted a second time"
+    )
+    assert len(db._store) == len(healed) - 1, (
+        "a refusal must leave the log INTACT and drifted so the drift stays "
+        "diagnosable, not rewrite it"
+    )

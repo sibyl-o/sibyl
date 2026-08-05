@@ -2290,6 +2290,54 @@ def _ledger_book_id(
     return None
 
 
+#: How far back the recurrence breaker looks. A book that drifted, was healed, and
+#: drifts again inside this window has a LIVE emitter defect — healing it a second
+#: time only deletes the next batch of evidence. Wide enough that a daily restart
+#: cadence cannot slip a recurrence past it; narrow enough that a book genuinely
+#: fixed weeks ago is allowed one clean heal again.
+_RESEED_RECURRENCE_WINDOW_H = 168.0  # 7 days
+
+
+def _notify_reseed_refused(book: str, cash_delta: int, real_delta: int, prior_reseeds: int) -> bool:
+    """Raise the refusal as an INCIDENT, not just a log line.
+
+    The whole failure this closes is that the existing WARNING told an operator
+    exactly what to do ("investigate the live emitter coverage if it recurs every
+    boot") and nothing consumed it, through five occurrences.
+
+    SEVERITY IS LOAD-BEARING, and not for emphasis. Since P1c.1 a plain incident
+    recurrence at unchanged severity projects NOTHING — it bumps occurrence_count
+    in PG and stays out of GitHub and Slack. A refusal only reaches a human if it
+    escalates, so it is emitted at `critical` while the ordinary drift alert
+    (`scripts/paper_ledger_soak.py`) emits `ledger_drift` at `warning`. The
+    severity ratchet then turns the first refusal into a visible escalation on the
+    existing incident rather than a silent bump. `critical` also bypasses the
+    5-minute webhook dedup, which is keyed on (event_type, severity, message hash).
+
+    Best-effort, like every other producer in this repo: a failed alert must not
+    break a book's boot, and the refusal itself is already durable in the log and
+    in the un-deleted rows.
+    """
+    try:
+        from sibyl.monitoring.webhooks import WebhookNotifier
+
+        return bool(
+            WebhookNotifier.from_env().notify_sync(
+                "ledger_drift",
+                f"paper-ledger REFUSED to re-baseline book={book}: drifted again "
+                f"(cash {cash_delta}c, realized {real_delta}c) after {prior_reseeds} "
+                f"prior re-seed(s) in {_RESEED_RECURRENCE_WINDOW_H:.0f}h. The log is "
+                f"left drifted and INTACT so the evidence survives — the live emitter "
+                f"for this book is dropping events and needs investigation.",
+                {"domain": book, "entity": book, "prior_reseeds": prior_reseeds},
+                severity="critical",
+            )
+        )
+    except Exception:  # noqa: BLE001 — alerting is best-effort; the refusal is not
+        logger.warning("reseed-refusal alert dispatch failed", exc_info=True)
+        return False
+
+
 def _shadow_reseed_on_boot(
     trader_config: LiveTraderConfig,
     pnl_tracker: PnLTracker,
@@ -2325,6 +2373,7 @@ def _shadow_reseed_on_boot(
         from sibyl.learning.paper_ledger import (
             fold_to_tracker,
             load_events,
+            reseed_count_for_book,
             reseed_events,
             seed_events_from_tracker,
         )
@@ -2343,6 +2392,42 @@ def _shadow_reseed_on_boot(
         if abs(cash_delta) <= tolerance_cents and abs(real_delta) <= tolerance_cents:
             return  # the log already reproduces the checkpoint — nothing to heal
 
+        # RECURRENCE BREAKER. A FIRST heal has a known-benign explanation: the
+        # `from_checkpoint` restore gap this function's docstring describes. A
+        # SECOND one does not — it means whatever produced the drift is still
+        # producing it, and healing again only deletes the next batch of evidence.
+        #
+        # This is not hypothetical. The log line below already says "investigate
+        # the live emitter coverage if it recurs every boot"; it recurred 5 times
+        # in 30 days (weather_ensemble x3, futures, mlb), nothing consumed the
+        # line, and on 2026-08-04 the third weather_ensemble heal deleted the 26
+        # fills that were the sole evidence for the split-identity bug PR #1697
+        # then fixed. The drift WAS that bug's symptom. A self-healer that erases
+        # its own alarm is the mechanism by which, in this system's recurring
+        # phrase, silence gets treated as health.
+        #
+        # Refusing leaves the book drifted-but-honest, which is strictly the more
+        # informative state: the drift stays visible to the soak, and the rows
+        # that explain it stay on disk.
+        prior_reseeds = reseed_count_for_book(
+            book, account=account, since_hours=_RESEED_RECURRENCE_WINDOW_H, db=db
+        )
+        if prior_reseeds >= 1:
+            logger.error(
+                "ADR-013 shadow log drifted AGAIN for book=%s (Δcash=%dc Δreal=%dc) — "
+                "REFUSING to re-baseline: this book has already been re-seeded %d "
+                "time(s) in the last %.0fh, so the emitter defect is live and healing "
+                "would delete the evidence. Leaving the log drifted and intact. "
+                "Investigate the live emitter coverage for this book.",
+                book,
+                cash_delta,
+                real_delta,
+                prior_reseeds,
+                _RESEED_RECURRENCE_WINDOW_H,
+            )
+            _notify_reseed_refused(book, cash_delta, real_delta, prior_reseeds)
+            return
+
         events = seed_events_from_tracker(book, pnl_tracker, datetime.now(UTC), account=account)
         check = fold_to_tracker(events, initial)
         if (
@@ -2358,7 +2443,7 @@ def _shadow_reseed_on_boot(
                 check.realized_pnl_cents - pnl_tracker.realized_pnl_cents,
             )
             return
-        n = reseed_events(book, events, account=account, db=db)
+        n = reseed_events(book, events, account=account, reason="boot_drift", db=db)
         logger.warning(
             "ADR-013 shadow log drifted from the checkpoint at boot (book=%s, "
             "Δcash=%dc Δreal=%dc) — re-baselined the shadow log to %d seed events. "
