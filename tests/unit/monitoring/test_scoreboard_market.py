@@ -34,6 +34,8 @@ from sibyl.monitoring.scoreboard_market import (
     QuotedLadder,
     build_quoted_ladders,
     compare_to_market,
+    conditional_rps,
+    coverage_brier,
     raw_cumulative_rps,
 )
 from sibyl.monitoring.scoreboard_metrics import ranked_probability_score
@@ -228,17 +230,70 @@ def test_mass_gate_reads_MARKET_mass_not_model_mass():
     assert ladders[0].model_mass == pytest.approx(0.03)
 
 
-def test_outcome_outside_the_window_is_dropped_and_counted():
-    """RPS loses its directional meaning when the outcome is outside the window (the
-    observed partial cumulative is identically 0 whether it fell above or below), so
-    the ladder is dropped — but it must be COUNTED, because this is the conditioning
-    the metric's interpretation rests on."""
+def test_outcome_outside_the_window_is_RETAINED_for_coverage():
+    """THE SELECTION-BIAS FIX. An outside-window outcome is an OBSERVATION, not a
+    rejection: it is exactly the case where the market failed to quote the winning
+    region. Dropping it (the pre-2026-08-05 behaviour) deleted the model's wins
+    whenever the model correctly moved mass to an unquoted tail, while keeping every
+    case where the model is penalised for lower window mass — biasing the delta toward
+    the market. It must be kept, with realized_idx=None, and scored in COVERAGE."""
     rows = _five_bracket_ladder()
     rows[2]["outcome"] = False
     rows[4]["outcome"] = True  # winner is the greater-tail, outside the quoted window
     ladders, drops = build_quoted_ladders(rows)
-    assert ladders == []
+
+    assert len(ladders) == 1, "outside-window ladders must be RETAINED"
+    lad = ladders[0]
+    assert lad.realized_idx is None
+    assert lad.outcome_in_window is False
+    # Still counted, so the conditioning rate stays visible.
     assert drops[DROP_OUTCOME_OUTSIDE_WINDOW] == 1
+    # SHAPE is undefined here; COVERAGE is defined and is the whole point.
+    assert lad.model_shape_rps is None and lad.shape_delta is None
+    assert lad.model_coverage_brier is not None
+    assert lad.market_coverage_brier is not None
+
+
+def test_market_is_penalised_when_it_failed_to_quote_the_winner():
+    """The market claims 0.90 of mass in a window the outcome missed, so it eats a
+    0.81 Brier. A model that claimed less in that window is CORRECT and must win the
+    coverage term — the exact case the old drop erased."""
+    rows = _five_bracket_ladder()
+    rows[2]["outcome"] = False
+    rows[4]["outcome"] = True  # outcome outside the quoted window
+    for r in rows[1:4]:
+        r["predicted_prob"] = 0.10  # model says only 0.30 in-window: it hedged, rightly
+    lad = build_quoted_ladders(rows)[0][0]
+
+    assert lad.market_mass == pytest.approx(0.90)
+    assert lad.model_mass == pytest.approx(0.30)
+    assert lad.market_coverage_brier == pytest.approx(0.81)  # (0.90 - 0)^2
+    assert lad.model_coverage_brier == pytest.approx(0.09)  # (0.30 - 0)^2
+    assert lad.coverage_delta is not None and lad.coverage_delta > 0, (
+        "model correctly hedged an unquoted tail -> must WIN coverage"
+    )
+
+
+def test_coverage_brier_rewards_confidence_when_the_outcome_IS_in_window():
+    """The mirror case, so the coverage term is not just anti-confidence: claiming
+    0.99 in a window the outcome hits must beat claiming 0.30."""
+    assert coverage_brier(0.99, True) == pytest.approx(0.0001)
+    assert coverage_brier(0.30, True) == pytest.approx(0.49)
+    assert coverage_brier(0.99, False) == pytest.approx(0.9801)
+    assert coverage_brier(0.30, False) == pytest.approx(0.09)
+
+
+def test_conditional_rps_normalizes_so_shape_is_scale_free():
+    """SHAPE must judge only the distribution's shape. Two windows with identical
+    shape but different totals must score identically — the mass difference is the
+    COVERAGE term's business, and double-counting it here is what made the old
+    single-number metric improper."""
+    same_shape_thin = [0.06, 0.48, 0.06]
+    same_shape_full = [0.10, 0.80, 0.10]
+    a = conditional_rps(same_shape_thin, 1)
+    b = conditional_rps(same_shape_full, 1)
+    assert a is not None and b is not None
+    assert a == pytest.approx(b)
 
 
 @pytest.mark.parametrize("n_winners", [0, 2])
@@ -323,14 +378,16 @@ def _ladder(event, *, model=(0.1, 0.8, 0.1), market=(0.2, 0.6, 0.2), idx=1, at=T
 
 def test_positive_delta_means_the_model_beat_the_market():
     lad = _ladder("E1")  # model concentrates on the winner harder than the market
-    assert lad.model_rps is not None and lad.market_rps is not None
-    assert lad.model_rps < lad.market_rps
-    assert lad.delta is not None and lad.delta > 0
+    assert lad.model_shape_rps is not None and lad.market_shape_rps is not None
+    assert lad.model_shape_rps < lad.market_shape_rps
+    assert lad.shape_delta is not None and lad.shape_delta > 0
 
-    res = compare_to_market([lad], Counter(), model_id="crypto_v16b", model_version=0, min_events=1)
+    res = compare_to_market(
+        [lad], Counter(), model_id="crypto_v16b", model_version=0, min_events=1, min_days=1
+    )
     assert res.metric_kind == MARKET_METRIC_KIND
     assert res.higher_is_better is True
-    assert res.mean_delta is not None and res.mean_delta > 0
+    assert res.shape_delta is not None and res.shape_delta > 0
 
 
 def test_effective_sample_size_is_events_not_ladders():
@@ -357,6 +414,33 @@ def test_verdict_is_insufficient_below_the_event_floor():
     assert res.low_sample is True
 
 
+def test_plenty_of_events_inside_one_short_regime_is_STILL_insufficient():
+    """THE CONJUNCTIVE GATE. The first live cohort had 148 events — over any
+    event-count floor — but they sat inside FOUR DAYS, sharing one volatility regime,
+    one liquidity regime and one direction. An event-only floor stamps sufficient=True
+    on that, which is a verdict the data cannot support. Days must gate independently.
+    Unanimous panel finding 2026-08-05."""
+    one_regime = [_ladder(f"E{i}", at=TS) for i in range(200)]
+    res = compare_to_market(
+        one_regime, Counter(), model_id="m", model_version=0, min_events=100, min_days=14
+    )
+    assert res.n_events == 200 >= res.min_events, "event floor is cleared"
+    assert res.n_days == 1
+    assert res.sufficient is False, "…but one day of regime coverage is not a verdict"
+    assert res.low_sample is True
+
+
+def test_sufficient_requires_both_floors_cleared():
+    spread = [
+        _ladder(f"E{i}", at=datetime(2026, 8, 1 + (i % 20), 12, tzinfo=UTC)) for i in range(200)
+    ]
+    res = compare_to_market(
+        spread, Counter(), model_id="m", model_version=0, min_events=100, min_days=14
+    )
+    assert res.n_events == 200 and res.n_days == 20
+    assert res.sufficient is True
+
+
 def test_clustered_ci_is_wider_than_pretending_snapshots_are_independent():
     """The whole point of clustering: 20 snapshots of 2 events must NOT produce the
     tight interval that 20 independent events would. Same deltas, different grouping."""
@@ -369,12 +453,16 @@ def test_clustered_ci_is_wider_than_pretending_snapshots_are_independent():
         _ladder(f"E{i}", model=(0.1, 0.8, 0.1), market=(0.1, 0.8 - alternating[i % 2], 0.1))
         for i in range(20)
     ]
-    c = compare_to_market(clustered, Counter(), model_id="m", model_version=0, min_events=1)
-    i = compare_to_market(independent, Counter(), model_id="m", model_version=0, min_events=1)
+    c = compare_to_market(
+        clustered, Counter(), model_id="m", model_version=0, min_events=1, min_days=1
+    )
+    i = compare_to_market(
+        independent, Counter(), model_id="m", model_version=0, min_events=1, min_days=1
+    )
     assert c.n_events == 2 and i.n_events == 20
-    assert c.mean_delta == pytest.approx(i.mean_delta)  # identical point estimate
-    c_width = (c.delta_ci_high or 0) - (c.delta_ci_low or 0)
-    i_width = (i.delta_ci_high or 0) - (i.delta_ci_low or 0)
+    assert c.shape_delta == pytest.approx(i.shape_delta)  # identical point estimate
+    c_width = (c.shape_ci_high or 0) - (c.shape_ci_low or 0)
+    i_width = (i.shape_ci_high or 0) - (i.shape_ci_low or 0)
     assert c_width > i_width, "clustering must widen the interval, not narrow it"
 
 
@@ -410,7 +498,8 @@ def test_loader_passes_since_and_min_quoted_and_reads_full_ladders():
 
 def test_empty_input_reports_insufficient_with_reason_never_a_number():
     res = compare_to_market([], Counter({DROP_TOO_FEW_QUOTES: 7}), model_id="m", model_version=0)
-    assert res.mean_delta is None
+    assert res.coverage_delta is None
+    assert res.shape_delta is None
     assert res.sufficient is False
     assert res.drops == {DROP_TOO_FEW_QUOTES: 7}
     assert res.notes["reason"] == "no scoreable ladders"
