@@ -52,6 +52,26 @@ An event is on the quoted-window path iff it has >= MIN_QUOTED_BRACKETS live mar
 quotes. The paths are disjoint by construction and neither reinterprets the other's
 numbers.
 
+=== QUOTE POLARITY: WHY NO CONVERSION IS APPLIED HERE ===
+
+There is a live polarity trap one column over, and it is worth stating why it does not
+apply. ``market_price_cents`` is the TRADED-SIDE price: a YES entry pays the ask, a NO
+entry costs ``100 - bid``. About 99% of settled crypto ledger rows are NO-side, so any
+reader treating that column as P(YES) gets an inverted baseline —
+``scoreboard.canonical_market_p_yes_cents`` exists to complement it, and
+``tests/unit/monitoring/test_scoreboard_market_polarity.py`` pins both directions.
+
+This module reads ``quote_bid_cents`` / ``quote_ask_cents`` instead, which are the RAW
+two-sided YES touch (``paper_client`` assigns ``quote_bid_cents = yes_bid_cents``; see
+``crypto_bracket_fields.scanned_quote_cents``, whose whole reason for storing both
+sides is to avoid adding a second convention to the traded-side column). So
+``(bid + ask) / 200`` IS P(YES) and must NOT be complemented.
+
+The arithmetic corroborates the code, which is the check worth keeping: measured market
+mass over a ~4-bracket window is 0.990. Under a P(NO) orientation four near-the-money
+brackets would sum to ~3.0. A future edit that starts complementing here will show up
+immediately as a mass around 3, not as a subtly wrong score.
+
 === THE CLUSTERING CONSTRAINT (measured, not assumed) ===
 
 The live cohort pairs perfectly on the tick: 361 eligible ladders per model, all 361
