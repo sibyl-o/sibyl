@@ -317,3 +317,76 @@ def test_a_multi_domain_book_falls_back_per_contract_for_BOTH_writers(monkeypatc
         t._shadow_ledger_settlement(cid, True, 100)
         got = {e.domain for e in cap.events if e.contract_id == cid}
         assert got == {dom}, f"{cid} split across domains: {got}"
+
+
+def test_a_RAISING_process_domain_still_lands_the_event(monkeypatch):
+    """The helper must be TOTAL — a raise here drops the ROW, not just the label.
+
+    Four review legs flagged this independently and they were right: both writers
+    call the helper INSIDE their catch-all `except Exception`, so anything that
+    escapes it means no row is written at all. `_resolve_ledger_domain` swallows
+    its own errors, but `_process_ledger_domain` touches `self._config` and
+    `self._domain_registry` directly and does not.
+
+    My earlier raising-registry test did NOT cover this: it made `get_plugin`
+    explode, which `_resolve_ledger_domain` catches internally. This one breaks the
+    other dependency.
+    """
+    contract = "KXHIGHNY-26AUG05-B80.5"
+    cap = _CapturingLedger()
+    monkeypatch.setattr("sibyl.learning.paper_ledger.append_event", cap)
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+
+    class _ExplodingConfig:
+        @property
+        def ledger_domain(self):
+            raise RuntimeError("config boom")
+
+    t = LiveTrader.__new__(LiveTrader)
+    t._domain_registry = _FakeRegistry({contract: "weather"})
+    t._config = _ExplodingConfig()
+    t._ledger_account = lambda: "paper"
+
+    t._shadow_ledger_settlement(contract, True, 3000)
+    order = SimpleNamespace(
+        contract_id=contract, side="yes", quantity=1, order_id="o-x", fee_cents=0
+    )
+    t._shadow_ledger_fill(order, 50, quantity=1)
+
+    kinds = {e.event_type for e in cap.events}
+    assert kinds == {"settlement", "fill"}, (
+        f"a raising _process_ledger_domain DROPPED rows entirely, got {kinds}"
+    )
+    assert all(e.domain == "unknown" for e in cap.events), (
+        f"expected the degraded label, got {[e.domain for e in cap.events]}"
+    )
+
+
+def test_an_explicit_config_ledger_domain_wins(monkeypatch):
+    """`_process_ledger_domain` prefers `config.ledger_domain` over the checkpoint
+    stem, and nothing exercised that branch — a mutation ignoring `explicit` and
+    always using the stem stayed green. It is also the documented escape hatch for
+    a book whose filename cannot express its identity, so it needs to work."""
+    contract = "KXHIGHNY-26AUG05-B80.5"
+    cap = _CapturingLedger()
+    monkeypatch.setattr("sibyl.learning.paper_ledger.append_event", cap)
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+
+    t = LiveTrader.__new__(LiveTrader)
+    t._domain_registry = _FakeRegistry({contract: "weather"})
+    # Stem WOULD parse to "weather_ensemble"; plugin says "weather"; explicit wins.
+    t._config = SimpleNamespace(
+        checkpoint_path="data/paper_weather_ensemble_state.json",
+        ledger_domain="weather_ensemble_v2",
+    )
+    t._ledger_account = lambda: "paper"
+
+    order = SimpleNamespace(
+        contract_id=contract, side="yes", quantity=1, order_id="o-y", fee_cents=0
+    )
+    t._shadow_ledger_fill(order, 50, quantity=1)
+    t._shadow_ledger_settlement(contract, True, 100)
+
+    assert {e.domain for e in cap.events} == {"weather_ensemble_v2"}, (
+        f"explicit config.ledger_domain was ignored: {[e.domain for e in cap.events]}"
+    )

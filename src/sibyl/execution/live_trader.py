@@ -1224,10 +1224,17 @@ class LiveTrader:
         its two event types under two identities (see
         ``_shadow_ledger_settlement``). They also disagreed on the fallback — fill
         passed the resolved value straight through, settlement coerced with
-        ``or "unknown"`` — which is one falsy resolution away from re-splitting the
-        identity even with the primary bug fixed. Two copies of a rule is the
-        precondition; the copies being *nearly* identical is what makes the drift
-        survive review.
+        ``or "unknown"``. Stated precisely, because the imprecise version is the
+        kind of comment that gets believed: that asymmetry was LATENT, not live.
+        ``_resolve_ledger_domain`` already ends ``return domain or "unknown"``, so
+        the coercion could never fire and both writers produced identical values.
+        It would have become real the moment that distant guarantee changed. The
+        ``or "unknown"`` below is therefore belt-and-braces at the point of USE
+        rather than a dependency on a promise made three hundred lines away —
+        keeping it costs nothing and removes the coupling.
+
+        Two copies of a rule is the precondition; the copies being *nearly*
+        identical is what makes the drift survive review.
 
         Distinct from the PLUGIN/market domain ("whose model predicted this"),
         which the settlement record and the settlement bus event correctly use.
@@ -1239,10 +1246,35 @@ class LiveTrader:
         Every production book today is single-domain and registers its plugins at
         startup, so the incident this fixes cannot recur; closing the temporal gap
         needs the domain persisted with the position, which is a larger change.
+
+        TOTAL BY CONSTRUCTION — the signature says ``-> str`` and this makes that
+        true. Both callers invoke it INSIDE their catch-all ``except Exception``,
+        so a raise here does not degrade the domain, it DROPS THE EVENT: the writer
+        logs at debug and no row is written at all. A fill with no settlement is
+        precisely the settlement-starved signature this whole investigation chased,
+        so the fail-soft path must not be able to manufacture one.
+        ``_resolve_ledger_domain`` already swallows its own registry/resolver
+        errors, but ``_process_ledger_domain`` does not — it touches
+        ``self._config`` and ``self._domain_registry`` directly, so a partially
+        constructed instance or a config property that raises reaches this frame.
+        Four review legs flagged it independently; the cost of being wrong is a
+        silently missing row, which is the one outcome this module exists to
+        prevent.
         """
-        return (
-            self._process_ledger_domain() or self._resolve_ledger_domain(contract_id) or "unknown"
-        )
+        try:
+            return (
+                self._process_ledger_domain()
+                or self._resolve_ledger_domain(contract_id)
+                or "unknown"
+            )
+        except Exception:  # noqa: BLE001 — a dropped row is worse than a vague one
+            logger.warning(
+                "ledger domain resolution raised for %s; tagging 'unknown' so the "
+                "event is still recorded",
+                contract_id,
+                exc_info=True,
+            )
+            return "unknown"
 
     def _foreign_contract_blocked(self, contract_id: str) -> bool:
         """Block a signal whose contract belongs to no domain this trader handles.
