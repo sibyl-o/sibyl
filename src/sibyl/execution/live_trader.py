@@ -80,6 +80,11 @@ from sibyl.trading.strategy import TradingStrategy
 
 logger = logging.getLogger(__name__)
 
+#: One-shot latch for `LiveTrader._ledger_domain_for`'s fallback warning. Module
+#: level, not instance level: the failure it reports is a half-built instance, on
+#: which an attribute latch may not survive.
+_LEDGER_DOMAIN_RESOLUTION_WARNED = False
+
 
 def _merge_retained_position_ids(new_ids: list[str], position_ids: Iterable[str]) -> list[str]:
     """Append open-position contract IDs that a fresh refresh dropped.
@@ -1225,10 +1230,16 @@ class LiveTrader:
         ``_shadow_ledger_settlement``). They also disagreed on the fallback — fill
         passed the resolved value straight through, settlement coerced with
         ``or "unknown"``. Stated precisely, because the imprecise version is the
-        kind of comment that gets believed: that asymmetry was LATENT, not live.
+        kind of comment that gets believed: that COERCION asymmetry was LATENT.
         ``_resolve_ledger_domain`` already ends ``return domain or "unknown"``, so
-        the coercion could never fire and both writers produced identical values.
-        It would have become real the moment that distant guarantee changed. The
+        the trailing coercion could never fire. It is emphatically NOT the reason
+        the writers disagreed — they disagreed because they read the domain from
+        two different SOURCES, which is the live bug above. (An earlier draft of
+        this paragraph said the coercion meant "both writers produced identical
+        values", which is flatly false: producing different values is the entire
+        incident. Corrected on review — in a paragraph about precision, which is
+        the joke.) It would have become a second, independent split the moment
+        that distant guarantee changed. The
         ``or "unknown"`` below is therefore belt-and-braces at the point of USE
         rather than a dependency on a promise made three hundred lines away —
         keeping it costs nothing and removes the coupling.
@@ -1247,8 +1258,11 @@ class LiveTrader:
         startup, so the incident this fixes cannot recur; closing the temporal gap
         needs the domain persisted with the position, which is a larger change.
 
-        TOTAL BY CONSTRUCTION — the signature says ``-> str`` and this makes that
-        true. Both callers invoke it INSIDE their catch-all ``except Exception``,
+        TOTAL AGAINST ``Exception`` — the signature says ``-> str`` and this makes
+        that true for every error a writer could survive. ``BaseException``
+        (``KeyboardInterrupt``, ``SystemExit``) still propagates, deliberately: a
+        shadow ledger must not intercept process-kill signals.
+        Both callers invoke it INSIDE their catch-all ``except Exception``,
         so a raise here does not degrade the domain, it DROPS THE EVENT: the writer
         logs at debug and no row is written at all. A fill with no settlement is
         precisely the settlement-starved signature this whole investigation chased,
@@ -1261,20 +1275,38 @@ class LiveTrader:
         silently missing row, which is the one outcome this module exists to
         prevent.
         """
+        global _LEDGER_DOMAIN_RESOLUTION_WARNED
+
+        # FALL THROUGH, do not bail. Guarding only the step that can raise leaves
+        # the rest of the chain intact, so a contract the registry knows still
+        # lands under its CORRECT domain while the process-level lookup is broken.
+        # Bailing to "unknown" instead would re-create this module's own bug: the
+        # motivating failure (a partially constructed instance) is TRANSIENT, so
+        # early events would land "unknown" and later ones the real domain — one
+        # book, two identities, split by time instead of by event type.
+        # `_resolve_ledger_domain` is already self-guarding, so this is no less
+        # safe. It also keeps "unknown" meaning exactly one thing: the resolver
+        # ran and could not resolve.
         try:
-            return (
-                self._process_ledger_domain()
-                or self._resolve_ledger_domain(contract_id)
-                or "unknown"
-            )
+            process_domain = self._process_ledger_domain()
         except Exception:  # noqa: BLE001 — a dropped row is worse than a vague one
-            logger.warning(
-                "ledger domain resolution raised for %s; tagging 'unknown' so the "
-                "event is still recorded",
-                contract_id,
-                exc_info=True,
-            )
-            return "unknown"
+            # LATCHED, and module-level rather than on `self`: the case this
+            # exists for is a half-built instance, where an attribute latch may
+            # not survive. Unlatched this is a WARNING plus a traceback ~2x per
+            # traded contract forever, which is the opposite of a shadow path and
+            # trains an operator to filter the module (the #1644 lesson).
+            if not _LEDGER_DOMAIN_RESOLUTION_WARNED:
+                _LEDGER_DOMAIN_RESOLUTION_WARNED = True
+                logger.warning(
+                    "ledger domain resolution raised for %s; falling back to "
+                    "per-contract resolution. Logged once per process.",
+                    contract_id,
+                    exc_info=True,
+                )
+            else:
+                logger.debug("ledger domain resolution still failing for %s", contract_id)
+            process_domain = None
+        return process_domain or self._resolve_ledger_domain(contract_id) or "unknown"
 
     def _foreign_contract_blocked(self, contract_id: str) -> bool:
         """Block a signal whose contract belongs to no domain this trader handles.

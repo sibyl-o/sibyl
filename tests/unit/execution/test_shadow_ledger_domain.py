@@ -9,6 +9,7 @@ and that the producer actually writes the resolved domain.
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 
 from sibyl.execution.live_trader import LiveTrader
@@ -319,7 +320,7 @@ def test_a_multi_domain_book_falls_back_per_contract_for_BOTH_writers(monkeypatc
         assert got == {dom}, f"{cid} split across domains: {got}"
 
 
-def test_a_RAISING_process_domain_still_lands_the_event(monkeypatch):
+def test_a_RAISING_process_domain_still_lands_the_event(monkeypatch, caplog):
     """The helper must be TOTAL — a raise here drops the ROW, not just the label.
 
     Four review legs flagged this independently and they were right: both writers
@@ -347,18 +348,34 @@ def test_a_RAISING_process_domain_still_lands_the_event(monkeypatch):
     t._config = _ExplodingConfig()
     t._ledger_account = lambda: "paper"
 
-    t._shadow_ledger_settlement(contract, True, 3000)
-    order = SimpleNamespace(
-        contract_id=contract, side="yes", quantity=1, order_id="o-x", fee_cents=0
-    )
-    t._shadow_ledger_fill(order, 50, quantity=1)
+    import sibyl.execution.live_trader as lt_mod
+
+    monkeypatch.setattr(lt_mod, "_LEDGER_DOMAIN_RESOLUTION_WARNED", False)
+    with caplog.at_level(logging.WARNING):
+        t._shadow_ledger_settlement(contract, True, 3000)
+        order = SimpleNamespace(
+            contract_id=contract, side="yes", quantity=1, order_id="o-x", fee_cents=0
+        )
+        t._shadow_ledger_fill(order, 50, quantity=1)
 
     kinds = {e.event_type for e in cap.events}
     assert kinds == {"settlement", "fill"}, (
         f"a raising _process_ledger_domain DROPPED rows entirely, got {kinds}"
     )
-    assert all(e.domain == "unknown" for e in cap.events), (
-        f"expected the degraded label, got {[e.domain for e in cap.events]}"
+    # FALL-THROUGH, not bail-to-unknown. Only the step that raised is skipped, so
+    # the registry still supplies the CORRECT domain during the broken window.
+    # Bailing would tag early events "unknown" and later ones "weather" — one
+    # book, two identities, split by time instead of by event type, which is this
+    # module's own bug wearing a different hat.
+    assert all(e.domain == "weather" for e in cap.events), (
+        f"expected per-contract resolution to still work, got {[e.domain for e in cap.events]}"
+    )
+    # LATCHED: loud once, quiet after. Without this assertion the throttle ships
+    # unpinned and a mutation deleting the log stays green.
+    warns = [r for r in caplog.records if "ledger domain resolution raised" in r.getMessage()]
+    assert len(warns) == 1, (
+        f"expected exactly ONE warning across two events, got {len(warns)} — the "
+        "latch is not holding, and this path runs ~2x per traded contract forever"
     )
 
 
@@ -374,7 +391,9 @@ def test_an_explicit_config_ledger_domain_wins(monkeypatch):
 
     t = LiveTrader.__new__(LiveTrader)
     t._domain_registry = _FakeRegistry({contract: "weather"})
-    # Stem WOULD parse to "weather_ensemble"; plugin says "weather"; explicit wins.
+    # Plugin says "weather"; explicit config must beat it. (Deliberately NOT
+    # claiming what the stem would parse to — this test never executes that
+    # parse, and an unverified comment is the genre being corrected upstream.)
     t._config = SimpleNamespace(
         checkpoint_path="data/paper_weather_ensemble_state.json",
         ledger_domain="weather_ensemble_v2",
