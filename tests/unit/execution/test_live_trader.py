@@ -1034,6 +1034,10 @@ class TestStats:
             "signals_blocked",
             "signals_blocked_band",
             "api_errors",
+            # Shadow health, surfaced so a dead shadow leg is visible to a probe
+            # rather than only to whoever greps journald.
+            "shadow_contract_error",
+            "shadow_ladder_failures",
             "record_skipped_game_started",
             "record_skipped_no_game_start",
             "equity_cents",

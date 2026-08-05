@@ -276,6 +276,11 @@ _GAME_START_GUARDED_DOMAINS = frozenset({"mlb", "nfl", "nhl"})
 # `LiveTrader._ledger_market_price_cents`, which maps it to NULL.
 _CRYPTO_LADDER_UNKNOWN_PRICE_CENTS = 50
 
+#: How often the shadow-ladder failure WARNING may repeat. The first failure always
+#: logs; this only bounds the REPEATS, so a permanent break stays visible without
+#: emitting ~1,400 identical tracebacks an hour (24 events x 60s cycles).
+_SHADOW_FAIL_LOG_INTERVAL_S = 300.0
+
 # The two-sided-quote recovery lives in `crypto_bracket_fields` — the module that
 # exists precisely so the production record path and the ShadowForecaster stamp
 # IDENTICAL per-ticker fields. A quote is the same class of field as the bracket
@@ -1010,6 +1015,38 @@ class LiveTrader:
         self._nfl_db_missing_warned = False  # one-shot: NFL kickoff DB not wired
         self._nhl_db_missing_warned = False  # one-shot: NHL game-start DB not wired
 
+    # Shadow-ladder failure accounting for the rate-limited log in
+    # `_record_crypto_full_ladders`. CLASS attributes, not `__init__` state, and that
+    # is load-bearing: they are read inside an `except` block whose entire job is to
+    # be fail-soft, so an `AttributeError` there would convert a caught error into an
+    # escaping one. Any instance built without `__init__` — `__new__` in tests, a
+    # future `__reduce__`, an unpickle — would do exactly that. Proved by the test
+    # that already asserts this handler never propagates: it went red on the first
+    # attempt, and the escaping exception was the LOGGING, not the failure it was
+    # meant to report. Monotonic clock, so a wall-clock step cannot wedge the gate.
+    _shadow_ladder_failures = 0
+    _shadow_fail_logged_at = 0
+    #: Verdict of the boot-time shadow contract check.
+    #:   None            — not checked: no shadow attached, or detached again
+    #:   ""              — parameters actually walked, and all of them are callable
+    #:   "unverified: …" — could not check (test double, unintrospectable callable)
+    #:   anything else   — the reason(s) it will not record, "; "-joined
+    #: The "unverified" state exists because "" is a CLAIM, and a skip has no
+    #: grounds to make it.
+    #:
+    #: HONEST STATUS: this is RECORDED, not yet consumed. `get_stats()` surfaces it,
+    #: but `LiveTrader.get_stats()` currently has no callers — so today the operative
+    #: signal is still the ERROR log below, and this field is the in-process record a
+    #: future consumer will read. The panel's advice was "keep no-raise AND add a
+    #: flag/probe, don't rely on the log alone"; this is the flag, and the probe is
+    #: tracked separately. Said plainly because an earlier draft of this comment
+    #: claimed "a probe or an operator sees a dead shadow leg", which was aspirational
+    #: — and a comment asserting a consumer that does not exist is precisely the trap
+    #: that produced `quote_observed_at` (stamped into metadata never persisted) and
+    #: `volume_basis` (a column nothing read).
+    _shadow_contract_error: str | None = None
+    _shadow_fail_last_log_s = -_SHADOW_FAIL_LOG_INTERVAL_S
+
     def set_shadow_forecaster(self, forecaster: Any) -> None:
         """Attach the Phase-1 ``ShadowForecaster`` sidecar (ADR-023 Option B).
 
@@ -1026,6 +1063,15 @@ class LiveTrader:
         an error.
         """
         self._shadow_forecaster = forecaster
+        if forecaster is not None:
+            self._assert_shadow_ladder_contract(forecaster)
+        else:
+            # Detach must CLEAR the verdict. Without this, a book that attached a
+            # healthy shadow and later detached keeps reporting "" (contract OK)
+            # with no shadow attached at all — the field would assert health for a
+            # leg that does not exist, which is the same misleading-operator-signal
+            # this whole check exists to prevent.
+            self._shadow_contract_error = None
         if hasattr(self._strategy, "set_shadow_forecaster"):
             try:
                 self._strategy.set_shadow_forecaster(forecaster)
@@ -1161,13 +1207,13 @@ class LiveTrader:
             plugins = getattr(registry, "_plugins", None)
             if isinstance(plugins, dict) and len(plugins) > 1:
                 return None
-        ckpt = getattr(self._config, "checkpoint_path", "")
-        if not ckpt:
-            return None
-        stem = Path(ckpt).name
-        if not stem.startswith("paper_") or not stem.endswith("_state.json"):
-            return None
-        return stem.removeprefix("paper_").removesuffix("_state.json")
+        # ONE implementation, in paper_ledger, because this rule was duplicated in
+        # four places and all four were wrong identically — see its docstring for
+        # the `paper_state.json` overlap that produced a domain literally named
+        # "state.json" for 257 live crypto fills.
+        from sibyl.learning.paper_ledger import domain_from_checkpoint_path
+
+        return domain_from_checkpoint_path(getattr(self._config, "checkpoint_path", ""))
 
     def _foreign_contract_blocked(self, contract_id: str) -> bool:
         """Block a signal whose contract belongs to no domain this trader handles.
@@ -5994,12 +6040,160 @@ class LiveTrader:
                     # collaborator's signature, and this handler turned a
                     # TypeError into a TOTAL, SILENT shadow outage that the test
                     # suite caught only because it asserted on recorded rows.
-                    logger.warning(
-                        "crypto full-ladder: shadow record_event_ladder raised for "
-                        "%s; shadow half NOT recorded this cycle",
-                        event_ticker,
-                        exc_info=True,
-                    )
+                    # RATE-LIMITED. A permanently broken shadow raises once per
+                    # event per cycle — at 24 events and a 60s cycle that is ~1,400
+                    # identical stack traces an hour, which trains an operator to
+                    # filter the string. First failure is loud with the traceback;
+                    # after that, one line every `_SHADOW_FAIL_LOG_INTERVAL_S` with
+                    # the suppressed count, so the signal survives its own volume.
+                    self._shadow_ladder_failures += 1
+                    now_s = time.monotonic()
+                    if now_s - self._shadow_fail_last_log_s >= _SHADOW_FAIL_LOG_INTERVAL_S:
+                        logger.warning(
+                            "crypto full-ladder: shadow record_event_ladder raised "
+                            "for %s; shadow half NOT recorded (%d failure(s) since "
+                            "start, %d since the last of these lines)",
+                            event_ticker,
+                            self._shadow_ladder_failures,
+                            self._shadow_ladder_failures - self._shadow_fail_logged_at,
+                            exc_info=True,
+                        )
+                        self._shadow_fail_last_log_s = now_s
+                        self._shadow_fail_logged_at = self._shadow_ladder_failures
+
+    def _assert_shadow_ladder_contract(self, forecaster: Any) -> None:
+        """Fail at BOOT if the shadow cannot accept the pinned quote map.
+
+        The per-event handler around ``record_event_ladder`` catches everything, so
+        a signature mismatch there is not an error — it is a TOTAL, SILENT shadow
+        outage that renders one half of the ADR-023 paired comparison empty while
+        every other indicator looks healthy. That is not hypothetical: adding the
+        ``quotes`` kwarg did exactly this to a duck-typed collaborator, and only a
+        test asserting on recorded ROWS caught it.
+
+        A WARNING per event per cycle is the wrong instrument for a permanent,
+        structural break — it is unmissable for ten minutes and then it is
+        wallpaper. A startup failure is checked once, cannot be scrolled past, and
+        happens before any measurement is lost.
+
+        Deliberately NOT raising: a diagnostic must not be able to take down a book
+        that would otherwise trade. It logs at ERROR, which the deploy healthcheck
+        surfaces, and lets production run with the shadow leg explicitly known-dead
+        rather than silently so.
+        """
+        import inspect
+
+        # NOT set to "" yet. "" means VERIFIED HEALTHY, and the skip paths below
+        # return without walking a single parameter — labelling those "" would
+        # certify an unchecked collaborator, which is exactly the "manufactured
+        # confidence" this check exists to prevent. Each skip records WHY it could
+        # not verify instead.
+        self._shadow_contract_error = None
+
+        def _fail(reason: str) -> None:
+            # ACCUMULATE. Last-write-wins loses the first reason when both
+            # parameters are broken, and worse, a later WARNING (kwargs-absorbed)
+            # could overwrite an earlier ERROR (positional-only) and silently
+            # downgrade the recorded severity. Both are logged either way; this
+            # keeps the summary field lossless too.
+            prior = self._shadow_contract_error
+            self._shadow_contract_error = f"{prior}; {reason}" if prior else reason
+
+        method = getattr(forecaster, "record_event_ladder", None)
+        if method is None:
+            _fail("no record_event_ladder")
+            logger.error(
+                "shadow forecaster %r has no record_event_ladder — the shadow half "
+                "of the paired comparison will record NOTHING",
+                type(forecaster).__name__,
+            )
+            return
+        name = type(forecaster).__name__
+
+        # A bare Mock/MagicMock introspects to `(*args, **kwargs)`, so the loop
+        # below would flag it "absorbed by **kwargs" — technically true of a Mock
+        # and completely uninformative. Skip it, but record that we skipped: a test
+        # double must never be able to read as verified.
+        #
+        # (An earlier revision of this comment said a Mock "would pass every check
+        # below". That described the OLD name-membership logic, not this loop —
+        # under the current code it is flagged, not passed. Corrected because a
+        # comment describing superseded behaviour is how the last three defects in
+        # this file survived review.)
+        #
+        # An autospec'd double is deliberately NOT skipped: it introspects as the
+        # real function, so it gets genuinely verified. That is a property worth
+        # keeping.
+        if type(method).__module__.startswith("unittest.mock"):
+            _fail("unverified: unittest.mock double")
+            return
+        try:
+            params = inspect.signature(method).parameters
+        except (TypeError, ValueError):  # builtins / C callables: unintrospectable
+            _fail("unverified: unintrospectable callable")
+            return
+
+        # An `async def record_event_ladder` passes every signature check and then
+        # returns an UNAWAITED COROUTINE on every call. Nothing raises, so the
+        # catch-all never fires, and the shadow records nothing — precisely the
+        # silent outage this check exists to catch, sailing through it. Not
+        # hypothetical: the identical mistake (a sync wrapper around an async test)
+        # was made in this codebase earlier today and only surfaced because two
+        # tests failed loudly.
+        if inspect.iscoroutinefunction(method):
+            _fail("async def — the call site is synchronous")
+            logger.error(
+                "shadow forecaster %r.record_event_ladder is `async def` but the "
+                "ladder call site is synchronous — every call returns an unawaited "
+                "coroutine and the shadow half records NOTHING, silently",
+                name,
+            )
+            return
+
+        self._shadow_contract_error = ""  # real walk begins: healthy until _fail
+
+        # POSITIONAL-ONLY is a real hole in a name-membership test: a collaborator
+        # declared `(self, event_ticker, snapshot, quotes, /)` HAS both names, so a
+        # membership check certifies it — and then every keyword call raises. The
+        # call site passes `snapshot=`/`quotes=` by keyword, so positional-only is
+        # exactly as broken as absent, and must be reported as such.
+        accepts_kwargs = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        for required in ("snapshot", "quotes"):
+            p = params.get(required)
+            if p is not None and p.kind is not inspect.Parameter.POSITIONAL_ONLY:
+                continue
+            if p is not None:
+                _fail(f"{required} is positional-only")
+                logger.error(
+                    "shadow forecaster %r.record_event_ladder declares %r as "
+                    "POSITIONAL-ONLY — the call site passes it by keyword, so every "
+                    "ladder call will raise and the shadow half will record NOTHING",
+                    name,
+                    required,
+                )
+            elif accepts_kwargs:
+                # `**kwargs` ABSORBS the call, so nothing raises — the quieter and
+                # more dangerous failure: the pin is accepted and may be ignored,
+                # silently un-pinning the paired comparison. Deliberately NOT an
+                # early return (an earlier revision returned here and therefore
+                # skipped this loop entirely, checking nothing at all).
+                _fail(f"{required} absorbed by **kwargs (may be ignored)")
+                logger.warning(
+                    "shadow forecaster %r.record_event_ladder has no explicit %r "
+                    "parameter and absorbs it via **kwargs — the call will SUCCEED "
+                    "and the value may be silently ignored",
+                    name,
+                    required,
+                )
+            else:
+                _fail(f"{required} not accepted")
+                logger.error(
+                    "shadow forecaster %r.record_event_ladder does not accept %r — "
+                    "every ladder call will raise and the shadow half will record "
+                    "NOTHING this deploy",
+                    name,
+                    required,
+                )
 
     def _get_regime_state(self) -> int:
         """Extract regime state from the most recent cycle signals."""
@@ -6079,6 +6273,11 @@ class LiveTrader:
             "signals_blocked": self._signals_blocked,
             "signals_blocked_band": self._signals_blocked_band,
             "api_errors": self._api_errors,
+            # Shadow health. None = no shadow attached; "" = contract OK. Recorded
+            # here for a consumer that does not exist yet (see the field's comment) —
+            # the live signal today is the boot-time ERROR log.
+            "shadow_contract_error": self._shadow_contract_error,
+            "shadow_ladder_failures": self._shadow_ladder_failures,
             "record_skipped_game_started": (
                 dict(self._record_skipped_game_started)
                 if self._record_skipped_game_started

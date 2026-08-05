@@ -39,6 +39,7 @@ import os
 import sys
 from dataclasses import dataclass, replace
 from datetime import datetime
+from pathlib import Path
 
 from sibyl.markets.base import Side
 from sibyl.monitoring.pnl_tracker import PnLTracker
@@ -46,6 +47,7 @@ from sibyl.monitoring.pnl_tracker import PnLTracker
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "domain_from_checkpoint_path",
     "LedgerEvent",
     "idempotency_key",
     "append_event",
@@ -79,6 +81,60 @@ class LedgerEvent:
     multiplier: int = 1
     realized_pnl_cents: int | None = None
     trace_id: str | None = None
+
+
+def domain_from_checkpoint_path(checkpoint_path: str | None) -> str | None:
+    """``data/paper_crypto_state.json`` -> ``"crypto"``; anything ambiguous -> None.
+
+    THE ONE implementation of this rule. It existed in four places
+    (``live_trader._process_ledger_domain``, ``cli.factory``,
+    ``scripts/paper_ledger_soak``, ``monitoring.portal_routes``), all spelled
+    ``name.removeprefix("paper_").removesuffix("_state.json")``, and all wrong the
+    same way — which is worse than one wrong copy, because producer and consumer
+    AGREED on the wrong answer and nothing looked inconsistent.
+
+    THE BUG: for ``paper_state.json`` the two affixes OVERLAP. ``removeprefix``
+    leaves ``state.json``; ``removesuffix`` then finds no ``_state.json`` to strip
+    and returns it unchanged. The literal string ``"state.json"`` became a DOMAIN.
+    Measured on live gmk 2026-08-04: 257 crypto fills (136 KXETH + 121 KXBTC) filed
+    under ``domain='state.json'``, invisible to every per-domain reader. A
+    ``if book:`` truthiness guard does not catch it — ``"state.json"`` is truthy.
+
+    So the check is on the MIDDLE SEGMENT, not on the affixes independently: a
+    domain is what sits BETWEEN ``paper_`` and ``_state.json``, and if there is
+    nothing between them there is no domain to infer. Returning None makes the
+    caller fall back to per-contract resolution, which is a real answer; returning
+    a plausible-looking string does not.
+
+    Deliberately conservative about what it will infer. ``paper_state_weather_v2
+    .json`` (the LIVE weather book) is ``paper_state_<X>``, not ``paper_<X>_state``,
+    so it returns None rather than guessing ``weather_v2``. VERIFIED rather than
+    assumed: the ledger holds 1,732 rows under ``weather`` and zero under any
+    ``weather_v2``, so that book is already resolving per-contract and this returning
+    None changes nothing for it.
+
+    INFERENCE IS A FALLBACK, NOT THE CONTRACT. A domain is an identity and should be
+    DECLARED — set ``ledger_domain`` in the book's config and this function is never
+    consulted. Every name-based rule of this shape is a guess that happens to be
+    right, and the failure mode is silent: the wrong guess is a plausible string, not
+    an error. Deleting inference outright is the correct end state; it is left here
+    only because not every book declares one yet, and a book that silently stops
+    tagging is worse than one tagged by a rule that now refuses to guess.
+    """
+    if not checkpoint_path:
+        return None
+    name = Path(checkpoint_path).name
+    prefix, suffix = "paper_", "_state.json"
+    if not name.startswith(prefix) or not name.endswith(suffix):
+        return None
+    # The affixes must not overlap: `len(prefix) + len(suffix)` characters have to
+    # fit BEFORE there can be a middle. `paper_state.json` is 16 chars against a
+    # 6+11=17 minimum, which is exactly how it slipped through two independent
+    # affix checks.
+    if len(name) <= len(prefix) + len(suffix):
+        return None
+    domain = name[len(prefix) : -len(suffix)]
+    return domain or None
 
 
 def idempotency_key(

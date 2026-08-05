@@ -2269,13 +2269,14 @@ def _ledger_book_id(
     the same static resolver the producers fall back to — so a live book folds
     its real domain. Returns ``None`` when neither path yields an id.
     """
-    cp = getattr(trader_config, "checkpoint_path", "") or ""
-    if cp:
-        name = Path(cp).name
-        if name.startswith("paper_") and name.endswith("_state.json"):
-            book = name.removeprefix("paper_").removesuffix("_state.json")
-            if book:
-                return book
+    # Shared with live_trader / the soak via paper_ledger, so producer and consumer
+    # cannot drift. The old local copy had an `if book:` guard, which did NOT help:
+    # the bad value is the truthy string "state.json".
+    from sibyl.learning.paper_ledger import domain_from_checkpoint_path
+
+    book = domain_from_checkpoint_path(getattr(trader_config, "checkpoint_path", "") or "")
+    if book:
+        return book
     if pnl_tracker is not None:
         try:
             from sibyl.learning.ticker_domain_resolver import resolve_domain_from_ticker

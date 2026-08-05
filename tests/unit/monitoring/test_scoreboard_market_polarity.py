@@ -149,8 +149,20 @@ class TestMarketRpsUsesCanonicalPrices:
             _market_rps_for_event(complemented, 1)
         )
 
-    def test_placeholder_still_makes_the_event_ineligible(self):
+    def test_a_50c_bracket_no_longer_voids_the_event(self):
+        """Inverted 2026-08-02: 50c is a real price, and absence is NULL.
+
+        The daemon's fabricated 50s were quarantined and the writers now emit NULL,
+        so this screen had nothing left to catch and was voiding events containing a
+        legitimate coin-flip bracket — the most tightly quoted strike there is.
+        """
         rows = [{"market_price_cents": c, "side": "no"} for c in (20, 50, 60)]
+        assert _market_rps_for_event(rows, 0) is not None
+
+    def test_a_NULL_price_still_makes_the_event_ineligible(self):
+        """The guard MOVED here rather than vanishing: absence is what voids an
+        event, and absence is NULL."""
+        rows = [{"market_price_cents": c, "side": "no"} for c in (20, None, 60)]
         assert _market_rps_for_event(rows, 0) is None
 
 
@@ -186,17 +198,19 @@ class TestCostBasisIsNotCanonicalized:
         )
 
 
-class TestPlaceholderScreenIsDomainScoped:
-    """The 50c sentinel must be screened for crypto and KEPT for binary.
+class TestFiftyCentsIsARealQuoteInEveryDomain:
+    """The domain-scoped screen is GONE, because the tension it managed is resolved.
 
-    This is the tension the shared converter could not resolve: 50c is a
-    paper-daemon artifact in crypto and a legitimate quote in the binary
-    domains. Screening centrally drops real binary edges; not screening at all
-    lets crypto compute edge against a price the daemon invented. So the screen
-    is domain-scoped in the caller, and both directions are pinned here.
+    It existed because 50c meant two different things at once: a paper-daemon
+    "no quote" in crypto, and a legitimate coin-flip price in the binary domains.
+    A shared converter could not serve both, so the screen was scoped to crypto.
 
-    Note the crypto half is a NEW screen, not a restored one — main computed the
-    edge with no placeholder check at all.
+    Crypto now declares an absent quote as NULL (`MARKET_PRICE_UNKNOWN_KEY`), and
+    the historical fabrications were quarantined — 1,227,172 NULL rows against 487
+    non-quarantined 50c rows on live gmk, and those 487 are genuine quotes the
+    quarantine preserved. With one meaning per value, 50c is simply a price
+    everywhere, and keeping a domain-scoped screen would have left the module with
+    two conventions for "unknown" again.
     """
 
     @staticmethod
@@ -221,11 +235,13 @@ class TestPlaceholderScreenIsDomainScoped:
         )
         return res.signal.edge_vs_market
 
-    def test_crypto_placeholder_is_excluded_from_edge(self):
-        assert self._edge("crypto") is None, (
-            "a crypto 50c placeholder contributed an edge — that is an edge "
-            "measured against a quote the paper daemon invented"
-        )
+    def test_crypto_fifty_cents_now_contributes_an_edge_like_any_price(self):
+        # 0.9 * 100 - 50 = 40, exactly as it does for a binary domain below.
+        assert self._edge("crypto") == pytest.approx(40.0)
+
+    def test_a_NULL_crypto_price_contributes_NO_edge(self):
+        """Where the guard actually lives now."""
+        assert self._edge("crypto", market_price_cents=None) is None
 
     def test_binary_fifty_cents_is_a_real_quote_and_kept(self):
         # 0.9 * 100 - 50 = 40. Screening this would delete real binary signal.
@@ -237,6 +253,8 @@ class TestPlaceholderScreenIsDomainScoped:
     def test_crypto_non_placeholder_still_contributes(self):
         assert self._edge("crypto", market_price_cents=30) == pytest.approx(60.0)
 
-    def test_crypto_placeholder_on_a_no_row_is_also_excluded(self):
-        """100 - 50 == 50, so the sentinel is polarity-invariant."""
-        assert self._edge("crypto", side="no") is None
+    def test_a_no_side_50c_row_is_canonicalized_like_any_other(self):
+        """100 - 50 == 50, so this one value is polarity-invariant — which is why it
+        was a convenient sentinel, and why it is indistinguishable from a real
+        coin-flip quote. That ambiguity is the reason the marker moved to NULL."""
+        assert self._edge("crypto", side="no") == pytest.approx(40.0)

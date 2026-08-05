@@ -463,27 +463,36 @@ def test_crypto_series_row_and_sidecar_carry_market_baseline(tmp_path):
     assert sc["rps"] == pytest.approx(0.065)
 
 
-def test_crypto_placeholder_50_market_price_writes_null_baseline(tmp_path):
-    """The default fixture records market_price_cents = round(prob*100) = 20/50/30
-    — the `between` bracket sits at EXACTLY 50¢, the paper placeholder (S1: 4.9%
-    of live rows), so the event is market-INELIGIBLE: the model RPS series point
-    still lands (the baseline is a sidecar, never a filter) with market_rps /
-    rps_skill NULL — never a fabricated 0."""
+def test_crypto_50c_market_price_is_scored_end_to_end(tmp_path):
+    """Inverted 2026-08-02. The fixture records market_price_cents =
+    round(prob*100) = 20/50/30, so the `between` bracket sits at exactly 50¢.
+
+    That used to make the event market-INELIGIBLE, because 50 was the paper
+    daemon's "no quote". It no longer is: absence is NULL now, the fabricated 50s
+    were quarantined, and a 50¢ coin-flip bracket is an ordinary — indeed the most
+    tightly quoted — price. So the full subscriber path must now produce a market
+    baseline for this event rather than a NULL sidecar.
+
+    Market ladder (.20,.50,.30) and model (.20,.50,.30) are identical here, so the
+    baseline equals the model RPS and the skill is exactly zero. That is a stronger
+    assertion than "not None": it pins the VALUE, and zero-skill is the correct
+    answer when the model has simply reproduced the market.
+    """
     db = ScalarLedgerFakeDb()
     cfg = ScoreboardConfig(bootstrap_n=100, data_root=tmp_path)
     _ledger, scoreboard = _run(db, cfg, ["KXBTC-26JUN0508"])
 
     res = scoreboard.last_scalar_result
     assert res is not None
-    assert res.n_events == 1  # model scoring unaffected
+    assert res.n_events == 1
     assert res.rps == pytest.approx(0.065)
-    assert res.n_market_events == 0
-    assert res.health["n_market_ineligible_events"] == 1  # exclusion counted
+    assert res.n_market_events == 1
+    assert res.health["n_market_ineligible_events"] == 0
     rps_rows = [r for r in db.series if r.get("metric_kind") == "rps"]
     assert rps_rows
     last = rps_rows[-1]
-    assert last["market_rps"] is None
-    assert last["rps_skill"] is None
+    assert last["market_rps"] == pytest.approx(0.065)
+    assert last["rps_skill"] == pytest.approx(0.0)
 
 
 # --- 2026-07-31 heap-fragmentation incident -------------------------------------

@@ -58,10 +58,36 @@ POLYGON_BASE = "https://api.polygon.io"
 _ALPACA_PAGE_LIMIT = 10_000
 
 # ── Feed selection ───────────────────────────────────────────
-# `volume` and `vwap` are FEED-SCOPED: Alpaca derives both from the trades the
-# selected feed reports (`v` and `vw` come out of the same bar object), so the
-# feed choice sets the basis of both fields at once. `open/high/low/close` are
-# essentially feed-invariant.
+# EVERY OHLCV FIELD IS FEED-SCOPED. `volume` and `vwap` obviously so — Alpaca
+# derives both from the trades the selected feed reports. But so are the prices,
+# and an earlier revision of this comment claimed the opposite ("open/high/low/
+# close are essentially feed-invariant"). That was never measured and it is false.
+#
+# Measured 2026-08-02 across 150 tickers / 225,031 overlapping rows, IEX vs SIP,
+# same symbols, same dates, same `adjustment="all"`:
+#
+#     column   rows differing   median rel diff   p99      max
+#     open         96.0%            0.28%        3.36%    82%
+#     high         90.0%            0.15%        3.34%    81%
+#     low          90.7%            0.19%        3.47%    82%
+#     close        90.6%            0.06%        3.43%    82%
+#     vwap         97.3%            0.16%        3.37%   100%
+#
+# The reason is structural: a feed's "close" is its LAST TRADE, and IEX is ~4% of
+# consolidated volume, so for a name that does not print there near the bell the
+# IEX close is an earlier intraday price. Expressed against that day's consolidated
+# high-low range, |close_IEX - close_SIP| has a median of 0.025 but a p90 of 0.538,
+# and exceeds half the range on 10.8% of days.
+#
+# CONSEQUENCE FOR CALLERS: switching feeds changes the PRICE SERIES, therefore every
+# return, momentum, volatility and range feature, AND the forward-return LABELS a
+# model is fit on. It is not a volume-only knob. A model must be served the feed it
+# was trained on; see `SIBYL_EQUITY_PRICE_FEED` and the operator note in
+# /etc/sibyl/env. The tails also differ by corporate-action ADJUSTMENT, not just
+# staleness: 5 of 455 tickers show a persistent ratio step between feeds (CTRA
+# 5.59x, DOC 1.52x, GE 1.27x, FDX 1.26x, APTV 1.19x), and the consolidated store
+# additionally violates `volume_SIP >= volume_IEX` on 266 rows — so "consolidated"
+# is not automatically "correct" either.
 
 #: Consolidated tape (SIP) — every US exchange + TRF.  Whole-market volume/VWAP.
 FEED_CONSOLIDATED = "sip"

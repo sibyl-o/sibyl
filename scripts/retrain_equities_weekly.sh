@@ -15,8 +15,18 @@
 # So this is "ROCm-aware" mostly meaning: doesn't break on a GPU box.
 #
 # Promotion gate:
-#   - Validation Rank IC must be within 95% of current production
-#     v7 (IC=0.139). If new IC < 0.132, keep v7 (no promote).
+#   - Validation Rank IC must reach 95% of the incumbent's bar. The bar is
+#     `metrics.gate_bar_rank_ic` in models/equities_v7/metadata.json — NOT a
+#     number written here. These lines used to state a specific IC value and a
+#     specific reject threshold; ADR-028 invalidated both (they were measured on
+#     pseudo-cross-sections carrying a quarter of the universe the model ranks),
+#     and the prose could not be rebaselined along with the metadata, so the
+#     file that IMPLEMENTS the gate documented the wrong bar for four months.
+#     A gate bar restated in prose is a second source of truth. Say where the
+#     bar LIVES, never what it is — the actual values belong in ADR-028 and in
+#     the metadata, both of which get updated when the basis changes.
+#   - Both sides must declare a matching `metrics.basis`, or the comparison is
+#     REFUSED. See sibyl.autopilot.equities_gate.decide.
 #   - If passes, register in models/registry.json as next version
 #     (e.g. equities_v9_yyyymmdd) with status=candidate. Per ADR-011 PG is
 #     the registry source of truth and `sibyl train` already registered the
@@ -89,24 +99,36 @@ PY_BIN="$REPO/.venv/bin/python"
   # Non-fatal (`|| echo …`): a comparison that can't read prod-v7 metadata
   # must not fail a job whose training already succeeded; it falls through to
   # the no-promote path (production v7 stays) with a WARN.
-  "$PY_BIN" <<PYEOF | tee -a "$LOG" || echo "[retrain] WARN: vs-v7 comparison failed; keeping v7 (no promote)" | tee -a "$LOG"
-import json
-new = json.load(open("$NEW_MODEL_DIR/metadata.json"))
-prod = json.load(open("models/equities_v7/metadata.json"))
-def _rank_ic(meta: dict) -> float:
-    m = meta.get("metrics") or {}
-    return m.get("rank_ic") or m.get("ic") or meta.get("rank_ic") or meta.get("ic") or 0.0
-new_ic = _rank_ic(new)
-prod_ic = _rank_ic(prod) or 0.139
-ratio = (new_ic / prod_ic) if prod_ic else 0
-print(f"new_ic={new_ic:.4f}  prod_ic={prod_ic:.4f}  ratio={ratio:.2%}")
-print(f"PROMOTION_DECISION={'PROMOTE' if ratio >= 0.95 else 'REJECT'}")
-PYEOF
+  # The DECISION now lives in sibyl.autopilot.equities_gate so it can be TESTED.
+  # It sat inline here for four months, where nothing exercised it, and what it did
+  # was divide a candidate IC by the incumbent's with a hardcoded 0.139 fallback and
+  # NO check that the two were measured the same way — which is how v7's
+  # pseudo-cross-section number became a bar no candidate could clear (ADR-028).
+  # Invoked as the CLI SHIM, not as an ad-hoc heredoc. `equities_gate.main` is the
+  # half that guarantees a PROMOTION_DECISION line on EVERY path — unreadable file,
+  # malformed JSON, wrong arity. The heredoc that used to live here called `decide`
+  # directly with a bare `json.load`, so a malformed candidate metadata raised and
+  # printed NO decision line at all. That mattered because of the next paragraph.
+  DECISION_FILE="$NEW_MODEL_DIR/promotion_decision.txt"
+  PYTHONPATH="$REPO/src" "$PY_BIN" -m sibyl.autopilot.equities_gate \
+      "$NEW_MODEL_DIR/metadata.json" "models/equities_v7/metadata.json" \
+      > "$DECISION_FILE" 2>&1 \
+      || echo "[retrain] WARN: vs-v7 comparison exited non-zero; see $DECISION_FILE" | tee -a "$LOG"
+  cat "$DECISION_FILE" | tee -a "$LOG"
 
-  # `|| true`: if the comparison emitted no decision line, grep finds nothing
-  # and (under pipefail) would abort a successful retrain. Empty DECISION
-  # falls through to the no-promote branch below.
-  DECISION=$(grep "PROMOTION_DECISION=" "$LOG" | tail -1 | cut -d= -f2 || true)
+  # READ THE DECISION FROM THIS RUN'S FILE, NOT FROM THE ACCUMULATED LOG.
+  #
+  # This was `grep PROMOTION_DECISION= "$LOG" | tail -1`. "$LOG" is per-DAY
+  # (retrain-equities-$DATE.log) and appended with `tee -a`, so a second run on the
+  # same day — a retry, a manual re-run after a fix — reads the PREVIOUS run's
+  # decision whenever the current one emits none. A prior PROMOTE would then
+  # register a model that was never compared. Two panel legs found this
+  # independently and they were right: the log is a transcript, not a return value.
+  #
+  # `|| true` keeps a missing/unreadable file from aborting a retrain that already
+  # succeeded; an empty DECISION falls through to the no-promote branch, which is
+  # the safe direction.
+  DECISION=$(grep "PROMOTION_DECISION=" "$DECISION_FILE" 2>/dev/null | tail -1 | cut -d= -f2 || true)
   echo "[retrain] decision: $DECISION"
 
   # Phase 3: Auto-register if promoted. Non-fatal (`|| echo …`): the candidate

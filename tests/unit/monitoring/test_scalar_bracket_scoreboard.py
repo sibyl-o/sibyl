@@ -217,22 +217,35 @@ def test_market_ladder_normalized_identically_to_model():
     assert r.rps_skill == pytest.approx(0.0)
 
 
-def test_placeholder_50_excludes_event_from_baseline_not_model():
-    # E1 carries real market prices; E2 has a bracket at EXACTLY 50¢ — the paper
-    # placeholder (S1: 4.9% of live rows) — so E2 is ineligible for the MARKET
-    # baseline but must STILL be model-scored (the baseline is a sidecar, never
-    # a filter on the model series).
+def test_a_bracket_at_50c_is_a_REAL_PRICE_and_stays_eligible():
+    """50¢ used to mean "the daemon had no quote". It no longer does.
+
+    This test asserted the opposite until 2026-08-02, and was right to: the paper
+    daemon wrote 50 when it had no quote, so any event containing one was scored
+    against a fabricated ladder. Two things changed. The writers now declare an
+    absent quote explicitly (`MARKET_PRICE_UNKNOWN_KEY` → NULL) and the historical
+    fabrications were quarantined — measured on live gmk, 1,227,172 rows carry NULL
+    and exactly 487 non-quarantined rows sit at 50¢, which are the genuine 50¢
+    quotes the quarantine deliberately preserved.
+
+    So the screen had nothing left to catch and a real cost: 50¢ is a coin-flip
+    bracket, i.e. precisely the near-the-money strike a market quotes most tightly.
+    Screening it voided the best-quoted events. Absence is NULL; that contract is
+    pinned by `test_null_market_price_excludes_event_from_baseline_not_model`.
+    """
     e1 = _event("E1", market_cents=(10, 60, 30))
     e2 = _event("E2", market_cents=(20, 50, 30))
     r = compute_scalar_bracket_scoreboard(
         e1 + e2, model_id="m", model_version=1, domain="crypto", config=_CFG
     )
-    assert r.n_events == 2  # BOTH events model-scored
-    assert r.rps == pytest.approx(0.065)  # both events score 0.065 → mean 0.065
-    assert r.n_market_events == 1  # only E1 in the baseline
-    assert r.market_rps == pytest.approx(0.05)  # E1's market ladder alone
-    assert r.rps_skill == pytest.approx(-0.015)  # PAIRED on E1 only
-    assert r.health["n_market_ineligible_events"] == 1
+    assert r.n_events == 2
+    assert r.rps == pytest.approx(0.065)
+    # BOTH events now carry a market ladder. Derived by hand, not read off the run:
+    #   E1 market (.10,.60,.30) → 0.050;  E2 market (.20,.50,.30) → 0.065
+    assert r.n_market_events == 2
+    assert r.market_rps == pytest.approx(0.0575)  # mean(0.050, 0.065)
+    assert r.rps_skill == pytest.approx(-0.0075)  # paired mean of (market − model)
+    assert r.health["n_market_ineligible_events"] == 0
 
 
 def test_null_market_price_excludes_event_from_baseline_not_model():
@@ -248,11 +261,15 @@ def test_null_market_price_excludes_event_from_baseline_not_model():
 
 
 def test_no_eligible_events_is_null_safe_never_zero():
-    # Every event ineligible (one all-NULL, one with the 50¢ placeholder): the
-    # model series still scores; the market sidecar is NULL — never a
-    # fabricated 0 (fail-soft measurement honesty).
+    # Every event ineligible: the model series still scores; the market sidecar is
+    # NULL — never a fabricated 0 (fail-soft measurement honesty).
+    #
+    # BOTH events are all-NULL now. The second used to carry a 50¢ bracket and
+    # relied on the placeholder screen to be ineligible; 50¢ is a real price today
+    # (see `test_a_bracket_at_50c_is_a_REAL_PRICE_and_stays_eligible`), so using it
+    # here would have quietly made this test assert nothing about the NULL path.
     e1 = _event("E1")  # market_cents default (None, None, None)
-    e2 = _event("E2", market_cents=(20, 50, 30))
+    e2 = _event("E2")  # likewise — absence, not a coin-flip price
     r = compute_scalar_bracket_scoreboard(
         e1 + e2, model_id="m", model_version=1, domain="crypto", config=_CFG
     )
