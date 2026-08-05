@@ -28,6 +28,7 @@ import pytest
 from sibyl.db import SibylDatabase, SibylDatabaseConfig
 from sibyl.learning.paper_ledger import (
     LedgerEvent,
+    append_event,
     idempotency_key,
     load_events,
     reseed_count_for_book,
@@ -144,3 +145,221 @@ def test_every_displaced_row_is_preserved_verbatim(sibyl_db, book):
     assert [r[0] for r in preserved] == ["KX-D"], preserved
     assert preserved[0][1] == 3 and preserved[0][2] == 30
     assert preserved[0][3] is not None, "orig_seq was not preserved"
+
+
+# ── schema parity: the guard that actually catches a source ALTER ────────────
+#
+# An earlier comment in `reseed_events` claimed the explicit column list makes a
+# future `ALTER TABLE paper_ledger_events ADD COLUMN` fail loudly. It does the
+# OPPOSITE: explicit lists on both sides are stable under a source ALTER, nothing
+# errors, and the new column is silently absent from every future quarantine —
+# precisely the field an autopsy would want. A review leg caught the inversion.
+#
+# This is the real guard. It cannot live in a unit test: it compares the two tables
+# as the SERVER sees them.
+
+_PROVENANCE_COLUMNS = frozenset({"id", "reseed_batch_id", "reseed_at", "reseed_reason", "orig_seq"})
+
+
+def _columns(db, table: str) -> set[str]:
+    return set(_column_types(db, table))
+
+
+def _column_types(db, table: str) -> dict[str, str]:
+    """name -> data_type. Types matter as much as names: a column present in both
+    tables under DIFFERENT types passes a name-only check and then truncates or
+    errors at copy time (`ALTER COLUMN quantity TYPE bigint` on the source is the
+    concrete input two review legs named)."""
+    with db.transaction() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = %s",
+            (table,),
+        )
+        return {r[0]: r[1] for r in cur.fetchall()}
+
+
+def test_the_quarantine_can_hold_every_ledger_column(sibyl_db):
+    """Every `paper_ledger_events` column must exist in the quarantine table.
+
+    Add a column to the ledger without adding it here and this fails — which is the
+    loud failure the explicit column list does NOT give you. `seq` is exempt: it is
+    the source's identity column and is preserved as `orig_seq` instead.
+    """
+    source = _columns(sibyl_db, "paper_ledger_events") - {"seq"}
+    quarantine = _columns(sibyl_db, "paper_ledger_reseed_quarantine")
+    missing = source - quarantine
+    assert not missing, (
+        f"paper_ledger_events has column(s) the quarantine cannot store: {sorted(missing)}. "
+        "A reseed would silently drop them from the preserved rows. Add them to "
+        "migration 062's table AND to the INSERT…SELECT in reseed_events."
+    )
+
+
+def test_the_quarantine_has_no_columns_beyond_source_plus_provenance(sibyl_db):
+    """The other direction: a stray column here means the two drifted and the
+    INSERT…SELECT is no longer copying a full row."""
+    source = _columns(sibyl_db, "paper_ledger_events") - {"seq"}
+    quarantine = _columns(sibyl_db, "paper_ledger_reseed_quarantine")
+    unexpected = quarantine - source - _PROVENANCE_COLUMNS
+    assert not unexpected, (
+        f"quarantine has column(s) that are neither a ledger column nor declared "
+        f"provenance: {sorted(unexpected)}"
+    )
+
+
+def test_the_INSERT_actually_copies_every_source_column(sibyl_db, book):
+    """Parity of SCHEMA is not parity of the COPY. This asserts the statement in
+    `reseed_events` names every source column — the schema could match perfectly
+    while the INSERT…SELECT still omitted one."""
+    import inspect
+
+    from sibyl.learning import paper_ledger
+
+    src = inspect.getsource(paper_ledger.reseed_events)
+    body = src[src.index("INSERT INTO paper_ledger_reseed_quarantine") :]
+    body = body[: body.index("FROM paper_ledger_events")]
+    for col in _columns(sibyl_db, "paper_ledger_events") - {"seq"}:
+        assert col in body, (
+            f"reseed_events' quarantine INSERT never names {col!r}, so it is dropped "
+            "from every preserved row even though the column exists in both tables"
+        )
+
+
+# ── restore: preservation with no way back is an archive nobody uses ─────────
+
+
+def test_a_quarantined_batch_can_be_restored(sibyl_db, book):
+    from sibyl.learning.paper_ledger import list_quarantine_batches, restore_quarantined_batch
+
+    reseed_events(book, [_fill(book, "KX-R1", 5, 55)], reason="boot_drift", db=sibyl_db)
+    reseed_events(book, [_fill(book, "KX-R2", 6, 66)], reason="boot_drift", db=sibyl_db)
+
+    batches = [b for b in list_quarantine_batches(book, db=sibyl_db) if b["rows_displaced"]]
+    assert batches, "no batch with displaced rows to restore"
+    live_before = {e.contract_id for e in load_events(book, db=sibyl_db)}
+    assert "KX-R1" not in live_before, "fixture wrong: KX-R1 should have been displaced"
+
+    n = restore_quarantined_batch(batches[0]["batch_id"], db=sibyl_db)
+    assert n >= 1
+    assert "KX-R1" in {e.contract_id for e in load_events(book, db=sibyl_db)}
+
+
+def test_restore_skips_marker_rows(sibyl_db, book):
+    """A zero-row reseed's marker is bookkeeping, not a money event; restoring it
+    would inject a fabricated row into the ledger."""
+    from sibyl.learning.paper_ledger import list_quarantine_batches, restore_quarantined_batch
+
+    reseed_events(book, [_fill(book, "KX-R5", 9, 99)], reason="boot_drift", db=sibyl_db)
+    marker_batch = next(
+        b for b in list_quarantine_batches(book, db=sibyl_db) if b["rows_displaced"] == 0
+    )
+    assert restore_quarantined_batch(marker_batch["batch_id"], db=sibyl_db) == 0
+    assert all(e.contract_id != "__reseed_marker__" for e in load_events(book, db=sibyl_db))
+
+
+def test_a_restore_makes_the_FOLD_reproduce_the_restored_history(sibyl_db, book):
+    """THE property. Rows coming back is worthless if the fold then double-counts.
+
+    Found by probing before trusting the design: the first version of
+    `restore_quarantined_batch` was ADDITIVE, relying on
+    ON CONFLICT (domain, account, idempotency_key) DO NOTHING. But a reseed replaces
+    real fills with SYNTHETIC ones (`seed_events_from_tracker` mints a fresh
+    timestamp per open lot), so the keys never collide and the restored real fill
+    opened the same lot a second time:
+
+        truth 99400c -> after reseed 99400c -> after additive restore 98800c
+
+    Restore is now replace-with-preservation, the same shape as the reseed it
+    inverts. This asserts the money, not the row count.
+    """
+    from sibyl.learning.paper_ledger import (
+        append_event,
+        fold_to_tracker,
+        list_quarantine_batches,
+        restore_quarantined_batch,
+        seed_events_from_tracker,
+    )
+    from sibyl.markets.base import Side
+    from sibyl.monitoring.pnl_tracker import PnLTracker
+
+    initial = 100_000
+    truth = PnLTracker(initial_equity_cents=initial)
+    truth.record_fill("KXBTC", Side.YES, 60, 10)
+    append_event(_fill(book, "KXBTC", 10, 60), db=sibyl_db)
+    assert fold_to_tracker(load_events(book, db=sibyl_db), initial)._cash_cents == (
+        truth._cash_cents
+    ), "fixture wrong: the live log does not reproduce the truth before the reseed"
+
+    reseed_events(
+        book,
+        seed_events_from_tracker(book, truth, datetime.now(UTC)),
+        reason="boot_drift",
+        db=sibyl_db,
+    )
+    batch = next(b for b in list_quarantine_batches(book, db=sibyl_db) if b["rows_displaced"])
+    restore_quarantined_batch(batch["batch_id"], db=sibyl_db)
+
+    folded = fold_to_tracker(load_events(book, db=sibyl_db), initial)
+    assert folded._cash_cents == truth._cash_cents, (
+        f"restore double-counted: fold cash {folded._cash_cents} vs truth "
+        f"{truth._cash_cents}. The synthetic seed events and the restored real "
+        "events both opened the position."
+    )
+    assert folded.realized_pnl_cents == truth.realized_pnl_cents
+
+
+def test_a_restore_PRESERVES_what_it_displaces(sibyl_db, book):
+    """Undoing a reseed must not itself be destructive, or the operator has one
+    irreversible move and no way back from a wrong batch id."""
+    from sibyl.learning.paper_ledger import list_quarantine_batches, restore_quarantined_batch
+
+    reseed_events(book, [_fill(book, "KX-S1", 1, 11)], reason="boot_drift", db=sibyl_db)
+    reseed_events(book, [_fill(book, "KX-S2", 2, 22)], reason="boot_drift", db=sibyl_db)
+    batch = next(b for b in list_quarantine_batches(book, db=sibyl_db) if b["rows_displaced"])
+
+    restore_quarantined_batch(batch["batch_id"], db=sibyl_db)
+
+    reasons = {b["reason"] for b in list_quarantine_batches(book, db=sibyl_db)}
+    assert "restore_supersede" in reasons, (
+        "the restore deleted the live log without preserving it — the revert is "
+        f"not itself revertible. reasons seen: {sorted(reasons)}"
+    )
+
+
+def test_a_restore_preserves_ORDER_so_the_fold_replays_correctly(sibyl_db, book):
+    """`fold_to_tracker` replays in `seq ASC`, and restored rows get FRESH seqs. A
+    fill that folded before its settlement must still do so, or a settlement lands
+    with no open lot to close and both cash and realized diverge."""
+    from sibyl.learning.paper_ledger import list_quarantine_batches, restore_quarantined_batch
+
+    for cid, qty, px in (("KX-O1", 1, 10), ("KX-O2", 2, 20), ("KX-O3", 3, 30)):
+        append_event(_fill(book, cid, qty, px), db=sibyl_db)
+    ordered_before = [e.contract_id for e in load_events(book, db=sibyl_db)]
+
+    reseed_events(book, [_fill(book, "KX-NEW", 9, 90)], reason="boot_drift", db=sibyl_db)
+    batch = next(b for b in list_quarantine_batches(book, db=sibyl_db) if b["rows_displaced"])
+    restore_quarantined_batch(batch["batch_id"], db=sibyl_db)
+
+    assert [e.contract_id for e in load_events(book, db=sibyl_db)] == ordered_before, (
+        "restored rows came back in a different order than they were written"
+    )
+
+
+def test_shared_columns_have_the_SAME_TYPE_in_both_tables(sibyl_db):
+    """Name parity is not enough. `ALTER TABLE paper_ledger_events ALTER COLUMN
+    quantity TYPE bigint` leaves every name-based check green while the quarantine
+    silently narrows the value on copy — or errors at reseed time, which is the
+    destructive moment. Two review legs named this exact input."""
+    source = _column_types(sibyl_db, "paper_ledger_events")
+    quarantine = _column_types(sibyl_db, "paper_ledger_reseed_quarantine")
+    mismatched = {
+        col: (source[col], quarantine[col])
+        for col in set(source) & set(quarantine)
+        if col != "seq" and source[col] != quarantine[col]
+    }
+    assert not mismatched, (
+        "column(s) share a name but not a type between the ledger and its "
+        f"quarantine: {mismatched}. A reseed would narrow or reject these values at "
+        "exactly the moment the original rows are being destroyed."
+    )

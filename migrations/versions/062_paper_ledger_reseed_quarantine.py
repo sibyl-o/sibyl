@@ -56,7 +56,7 @@ def upgrade() -> None:
         sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
         sa.Column(
             "reseed_batch_id",
-            sa.String(),
+            sa.Text(),
             nullable=False,
             comment="One id per reseed call; count(DISTINCT) per book = recurrence counter.",
         ),
@@ -65,26 +65,32 @@ def upgrade() -> None:
         ),
         sa.Column(
             "reseed_reason",
-            sa.String(),
+            sa.Text(),
             nullable=True,
             comment="Free text from the caller, e.g. 'boot_drift' or 'operator_reseed'.",
         ),
         # --- the displaced row, verbatim. Same columns as paper_ledger_events,
         # --- including its original `seq`, so the log is reconstructable.
         sa.Column("orig_seq", sa.BigInteger(), nullable=True),
-        sa.Column("domain", sa.String(), nullable=False),
-        sa.Column("account", sa.String(), nullable=False),
-        sa.Column("event_type", sa.String(), nullable=False),
-        sa.Column("contract_id", sa.String(), nullable=False),
-        sa.Column("side", sa.String(), nullable=True),
+        sa.Column("domain", sa.Text(), nullable=False),
+        sa.Column("account", sa.Text(), nullable=False),
+        sa.Column("event_type", sa.Text(), nullable=False),
+        sa.Column("contract_id", sa.Text(), nullable=False),
+        sa.Column("side", sa.Text(), nullable=True),
         sa.Column("quantity", sa.Integer(), nullable=True),
         sa.Column("price_cents", sa.BigInteger(), nullable=True),
         sa.Column("fee_cents", sa.BigInteger(), nullable=True),
         sa.Column("multiplier", sa.Integer(), nullable=True),
         sa.Column("realized_pnl_cents", sa.BigInteger(), nullable=True),
         sa.Column("occurred_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("trace_id", sa.String(), nullable=True),
-        sa.Column("idempotency_key", sa.String(), nullable=True),
+        sa.Column("trace_id", sa.Text(), nullable=True),
+        sa.Column("idempotency_key", sa.Text(), nullable=True),
+        # TYPES MIRROR `paper_ledger_events` EXACTLY, including `text` rather than
+        # `varchar`. Postgres treats an unbounded varchar as text, so this is not a
+        # truncation risk — but a name-and-type parity test is only meaningful if
+        # the two tables genuinely match, and the test that caught this (a source
+        # `ALTER COLUMN ... TYPE bigint` is the case that DOES lose data) has to be
+        # green on the honest schema, not calibrated around a known divergence.
     )
     # The recurrence count is read on every book boot, so it gets an index.
     op.create_index(
