@@ -498,7 +498,14 @@ def _load_options_writer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
     out["age_h"] = round(age_h, 1)
     try:
         data = json.loads(p.read_text())
-        strategies = data.get("strategies") or {}
+        strategies = data.get("strategies")
+        if not isinstance(strategies, dict) or not strategies:
+            # An empty/missing strategies map is NOT a healthy artifact — a
+            # populated family writes 11 entries; zero means the writer is
+            # broken in a new way (panel 2026-08-05: `or {}` rendered a fresh
+            # `{}` as "OK — 0 arm verdicts").
+            out["error"] = f"{p.name} has no strategies map"
+            return out
         out["n_strategies"] = len(strategies)
         out["non_evaluable"] = sorted(
             stem for stem, v in strategies.items() if isinstance(v, dict) and v.get("non_evaluable")
@@ -545,7 +552,21 @@ def _load_improvement_loop_clock(root: Path, as_of: datetime, run_cmd: CmdRunner
         if age is None:
             out["resolver_error"] = f"{sidecar.name} unstat-able"
         else:
-            out["resolver_age_h"] = round(age, 1)
+            # Freshness alone is a liveness LIE (panel 2026-08-05): a resolver
+            # that ran but could not see GitHub / write the store still bumps
+            # the mtime. Validate the CONTENT — its own status field decides.
+            try:
+                side = json.loads(sidecar.read_text())
+            except (OSError, ValueError):
+                out["resolver_error"] = f"{sidecar.name} unparseable"
+            else:
+                status = str(side.get("status") or "")
+                if status != "ok":
+                    out["resolver_error"] = f"resolver status={status or 'missing'}"
+                else:
+                    out["resolver_age_h"] = round(age, 1)
+                    out["resolver_succeeded"] = side.get("resolved_succeeded")
+                    out["resolver_failed"] = side.get("resolved_failed")
     return out
 
 
@@ -790,8 +811,19 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
     if ow_age is None:
         lines.append(f"• Options writer: UNKNOWN ({_sig(str(ow.get('error') or 'no data'))})")
     elif isinstance(ow_age, int | float) and ow_age > _OPTIONS_WRITER_STALE_H:
+        # STALLED must not HIDE non-evaluable arms (panel 2026-08-05): when
+        # both hold, show both — dropping the names under STALLED loses the
+        # §5-blocking fact.
+        ne_stalled = ow.get("non_evaluable") or []
+        ne_bit = (
+            " + DEGRADED ("
+            + ", ".join(_escape_mrkdwn(str(s)) for s in ne_stalled[:_DEAD_LIST_CAP])
+            + ")"
+            if ne_stalled
+            else ""
+        )
         lines.append(
-            f"• Options writer: STALLED — kill verdicts {ow_age}h old "
+            f"• Options writer: STALLED{ne_bit} — kill verdicts {ow_age}h old "
             f"(> {_OPTIONS_WRITER_STALE_H:g}h; daily writer stopped)"
         )
     elif ow.get("non_evaluable") is None:
@@ -842,7 +874,12 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
         il_bits.append(f"resolver STALE ({r_age}h > {_RESOLVER_STALE_H:g}h)")
         il_bad = True
     else:
-        il_bits.append(f"resolver ran {r_age}h ago")
+        # Surface resolved counts (panel 2026-08-05): success crediting rests
+        # on signature stability, so an anomalous rate must at least be
+        # VISIBLE to the human reading the digest.
+        rs, rf = il.get("resolver_succeeded"), il.get("resolver_failed")
+        counts = f" ({rs}✓/{rf}✗)" if isinstance(rs, int) and isinstance(rf, int) else ""
+        il_bits.append(f"resolver ran {r_age}h ago{counts}")
     verdict = "ATTENTION" if il_bad else "OK"
     lines.append(f"• Improvement loop: {verdict} — {'; '.join(il_bits)}")
 

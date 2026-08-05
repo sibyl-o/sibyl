@@ -779,6 +779,9 @@ class KillSwitchInvestigatorSubscriber:
         scored back onto the playbooks it applied — 114 investigations were
         invisible to outcome-scoring for want of this field (2026-08-05).
         """
+        # Unlocked read-modify-write: safe ONLY because this subscriber is the
+        # sole packet writer and processes trips sequentially. If a second
+        # packet writer ever appears, merge fields instead of rewriting.
         path = self._artifact_dir / f"{trip_id}.json"
         packet = json.loads(path.read_text())
         packet["pr_url"] = pr_url

@@ -403,9 +403,21 @@ async def run_once(
     points_written = 0
     rr_by_strategy: dict[str, Any] = {}
     for strategy, returns_path in scored:
-        rr, deg = score_sleeve(
-            tournament, strategy=strategy, returns_path=returns_path, as_of=as_of, n_trials=n_trials
-        )
+        # Per-sleeve isolation (panel review 2026-08-05): a malformed returns
+        # file must not crash the whole oneshot before the kill loop and the
+        # verdict artifact — the same family-abort class as the kill loop's.
+        try:
+            rr, deg = score_sleeve(
+                tournament,
+                strategy=strategy,
+                returns_path=returns_path,
+                as_of=as_of,
+                n_trials=n_trials,
+            )
+        except Exception as exc:  # noqa: BLE001 — isolate the sleeve, keep the run
+            degraded.append(f"{strategy}: scoring failed: {exc}")
+            logger.warning("sleeve %s: scoring failed — skipped", strategy, exc_info=True)
+            continue
         if deg:
             degraded.append(deg)
         if rr is None:
@@ -560,6 +572,12 @@ async def run_once(
                         # day's lag cannot flip a 60-observation window — and a kill
                         # recommendation is observe-only regardless. Stated rather
                         # than hidden.
+                        #
+                        # record=False (panel 2026-08-05): pure measurement — no
+                        # board registration, no record_round. The python arm's
+                        # tournament lives in its OWN state file (W1-G), and
+                        # record_round appends blindly, so re-recording here on a
+                        # same-day rerun would double-count rounds.
                         rp = out_dir / f"{sleeve_stem(row)}.jsonl"
                         if rp.exists():
                             rr, deg = score_sleeve(
@@ -568,25 +586,55 @@ async def run_once(
                                 returns_path=rp,
                                 as_of=as_of,
                                 n_trials=n_trials,
+                                record=False,
                             )
                             if deg:
                                 degraded.append(deg)
+                            if rr is not None:
+                                # Fold into the summary's max_scored_n_obs so the
+                                # silent-zero tripwire also sees disk-scored arms
+                                # (panel 2026-08-05). Persist/PBO passes are done
+                                # by now — no double-write risk.
+                                rr_by_strategy[strategy] = rr
+                        else:
+                            # A PSR-floor-only arm with NO series on disk would
+                            # otherwise evaluate zero criteria and render a clean
+                            # verdict (panel 2026-08-05). Missing series = the
+                            # arm's own writer is broken — say so. (<2 returns
+                            # with a present file stays unmarked: normal accrual.)
+                            scoring_error = f"returns series missing: {rp.name}"
+                            degraded.append(f"{strategy}: {scoring_error}")
+                    # evaluate + assemble INSIDE the try (panel 2026-08-05): a
+                    # corrupt NAV history or an evaluate_kill raise must degrade
+                    # THIS arm, not abort the family via the outer except — the
+                    # exact artifact-loss class the Aug-04 incident had.
+                    verdict = evaluate_kill(
+                        row,
+                        _read_nav_history(sleeves_dir, strategy),
+                        psr=rr.ic if rr is not None else None,
+                        n_obs=rr.n_observations if rr is not None else 0,
+                    )
+                    verdict_dict = asdict(verdict)
                 except Exception as exc:  # noqa: BLE001 — isolate the arm, keep the family
-                    scoring_error = str(exc)
-                    rr = None
-                    degraded.append(f"{strategy}: kill-eval scoring failed: {exc}")
+                    scoring_error = scoring_error or str(exc)
+                    degraded.append(f"{strategy}: kill-eval failed: {exc}")
                     logger.warning(
-                        "kill-eval: scoring %s failed — arm marked non_evaluable",
+                        "kill-eval: %s failed — arm marked non_evaluable",
                         strategy,
                         exc_info=True,
                     )
-                verdict = evaluate_kill(
-                    row,
-                    _read_nav_history(sleeves_dir, strategy),
-                    psr=rr.ic if rr is not None else None,
-                    n_obs=rr.n_observations if rr is not None else 0,
-                )
-                verdict_dict = asdict(verdict)
+                    # Stub verdict: same key shape as asdict(KillVerdict) so
+                    # _by_stem and every artifact consumer see a uniform row.
+                    verdict = None
+                    verdict_dict = {
+                        "strategy": strategy,
+                        "kill_recommended": False,
+                        "reasons": [],
+                        "psr": None,
+                        "n_obs": 0,
+                        "drawdown_cents": 0,
+                        "drawdown_pct_of_base": 0.0,
+                    }
                 if scoring_error is not None:
                     # A PSR-floor-only arm with psr=None is silently unkillable;
                     # the artifact must SAY so rather than render a clean verdict.
@@ -595,7 +643,7 @@ async def run_once(
                         f"scoring failed: {scoring_error}"
                     ]
                 verdicts.append(verdict_dict)
-                if verdict.kill_recommended:
+                if verdict is not None and verdict.kill_recommended:
                     kill_recommended.append(strategy)
                     logger.warning(
                         "KILL RECOMMENDED (observe-only, nothing disabled): %s — %s",
@@ -716,6 +764,7 @@ def main() -> int:
     family: int | None = None
     control_stems: list[str] | None = None
     kill_rows: dict[str, ManifestRow] | None = None
+    manifest_error: str | None = None
     try:
         from sibyl.trading.sleeves.manifest import family_size, get_active, load_manifest
 
@@ -741,7 +790,8 @@ def main() -> int:
         # skips a criterion the row does not declare. So this widens WHO is
         # evaluated, never WHAT they are evaluated against.
         kill_rows = {r.name: r for r in get_active(rows, domain="options")}
-    except Exception:  # noqa: BLE001 — measurement oneshot is fail-soft off the hot path
+    except Exception as exc:  # noqa: BLE001 — degrade LOUDLY; never crash the oneshot
+        manifest_error = str(exc)
         logger.warning(
             "strategy manifest unreadable — sleeve family falls back to traded sleeves",
             exc_info=True,
@@ -762,6 +812,12 @@ def main() -> int:
             kill_rows=kill_rows,
         )
     )
+    if manifest_error is not None:
+        # A broken manifest disables family sizing AND all kill evaluation —
+        # the exact silent-zero class (panel 2026-08-05): during the sub-30-obs
+        # accrual period nothing else would trip the exit code, and systemd
+        # would log "Finished" on a run that evaluated no kills at all.
+        summary.setdefault("degraded", []).append(f"manifest unreadable: {manifest_error}")
     logger.info("options sleeves: %s", summary)
     return exit_code_from_summary(summary)
 

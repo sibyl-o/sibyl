@@ -1105,7 +1105,7 @@ def test_kill_loop_completes_past_failing_arm_and_writes_all_verdicts(tmp_path, 
 
     real = wosr.score_sleeve
 
-    def boom(tournament, *, strategy, returns_path, as_of, n_trials):
+    def boom(tournament, *, strategy, returns_path, as_of, n_trials, **kw):
         if strategy == "pyarm":
             raise ValueError("max_active=10 challengers already registered")
         return real(
@@ -1114,6 +1114,7 @@ def test_kill_loop_completes_past_failing_arm_and_writes_all_verdicts(tmp_path, 
             returns_path=returns_path,
             as_of=as_of,
             n_trials=n_trials,
+            **kw,
         )
 
     monkeypatch.setattr(wosr, "score_sleeve", boom)

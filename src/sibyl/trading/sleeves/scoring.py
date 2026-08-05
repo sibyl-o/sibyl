@@ -36,6 +36,7 @@ def score_sleeve(
     returns_path: str,
     as_of: str,
     n_trials: int,
+    record: bool = True,
 ) -> tuple[RoundResult | None, str | None]:
     """Register (if new) + score one sleeve's round.
 
@@ -46,11 +47,17 @@ def score_sleeve(
     needs. Registration failure must degrade, never abort the caller: on
     2026-08-04 an 11th family arm hit max_active=10 here and the raised
     ValueError aborted the whole kill loop, discarding every arm's verdict.
+
+    ``record=False`` = pure measurement: no registration, no ``record_round``
+    (panel review 2026-08-05: ``record_round`` appends blindly, so the kill
+    loop's score-from-disk path must not re-record a round — and the python
+    arm keeps its own tournament state per W1-G, so registering it on THIS
+    board was only ever a side effect).
     """
     name = sleeve_model_id(strategy)
     degraded: str | None = None
     registered = name in tournament.state.challengers
-    if not registered:
+    if record and not registered:
         try:
             tournament.register_challenger(ChallengerSpec(name=name, parent_model_id=name))
             registered = True
@@ -71,7 +78,7 @@ def score_sleeve(
     )
     if result.ic is None:  # <2 returns -> no PSR -> record nothing (no fake zero)
         return None, degraded
-    if registered:
+    if record and registered:
         tournament.record_round(result)
     return result, degraded
 

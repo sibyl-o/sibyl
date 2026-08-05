@@ -1297,7 +1297,7 @@ class TestImprovementLoopLoader:
         (art / "101.json").write_text("{}")
         side = tmp_path / "data" / "research" / "playbook_resolver_last.json"
         side.parent.mkdir(parents=True)
-        side.write_text("{}")
+        side.write_text(json.dumps({"status": "ok", "resolved_succeeded": 1, "resolved_failed": 0}))
 
         def fake_run(cmd):
             return (
@@ -1320,3 +1320,84 @@ class TestImprovementLoopLoader:
         out = _load_improvement_loop_clock(tmp_path, AS_OF, fake_run)
         assert out["ksi_error"] is not None
         assert "missing" in out["resolver_error"]
+
+
+class TestPanelClockHardening:
+    """2026-08-05 panel findings: the paths where broken could render OK."""
+
+    def test_empty_strategies_map_is_unknown_not_ok(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_options_writer_clock
+
+        p = tmp_path / "data" / "research" / "kill_recommendations.json"
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({"strategies": {}}))
+        out = _load_options_writer_clock(tmp_path, AS_OF)
+        assert out["non_evaluable"] is None and "no strategies map" in out["error"]
+        text = _clock_text(_clocks(options_writer=out))
+        assert "Options writer: UNKNOWN" in text and "Options writer: OK" not in text
+
+    def test_stalled_with_non_evaluable_shows_both(self) -> None:
+        text = _clock_text(
+            _clocks(
+                options_writer={
+                    "age_h": 30.0,
+                    "non_evaluable": ["vrp_harvest_paper"],
+                    "n_strategies": 11,
+                    "error": None,
+                }
+            )
+        )
+        assert "Options writer: STALLED + DEGRADED (vrp_harvest_paper)" in text
+
+    def test_degraded_sidecar_status_is_attention(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_improvement_loop_clock
+
+        side = tmp_path / "data" / "research" / "playbook_resolver_last.json"
+        side.parent.mkdir(parents=True)
+        side.write_text(json.dumps({"status": "degraded", "gh_failures": 3}))
+
+        def fake_run(cmd):
+            return (
+                0,
+                "LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n",
+                "",
+            )
+
+        out = _load_improvement_loop_clock(tmp_path, AS_OF, fake_run)
+        assert out["resolver_age_h"] is None and "status=degraded" in out["resolver_error"]
+        text = _clock_text(_clocks(improvement_loop=out))
+        assert "Improvement loop: ATTENTION" in text
+
+    def test_unparseable_sidecar_is_attention(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_improvement_loop_clock
+
+        side = tmp_path / "data" / "research" / "playbook_resolver_last.json"
+        side.parent.mkdir(parents=True)
+        side.write_text("{nope")
+
+        def fake_run(cmd):
+            return (
+                0,
+                "LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n",
+                "",
+            )
+
+        out = _load_improvement_loop_clock(tmp_path, AS_OF, fake_run)
+        assert "unparseable" in out["resolver_error"]
+
+    def test_healthy_line_carries_resolved_counts(self) -> None:
+        text = _clock_text(
+            _clocks(
+                improvement_loop={
+                    "dispatch_state": "active (running)",
+                    "dispatch_error": None,
+                    "ksi_newest_age_h": 6.0,
+                    "ksi_error": None,
+                    "resolver_age_h": 20.0,
+                    "resolver_error": None,
+                    "resolver_succeeded": 2,
+                    "resolver_failed": 1,
+                }
+            )
+        )
+        assert "resolver ran 20.0h ago (2✓/1✗)" in text
