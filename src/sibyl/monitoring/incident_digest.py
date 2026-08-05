@@ -79,6 +79,9 @@ _KILL_RECS_PATH = Path("data/research/kill_recommendations.json")
 _OPTIONS_WRITER_STALE_H = 26.0  # daily writer + slack; older = the artifact stopped
 _KSI_ARTIFACT_DIR = Path("data/kill_switch_investigations")
 _RESOLVER_SIDECAR = Path("data/research/playbook_resolver_last.json")
+_RV_SOAK_STATE = Path("data/research/crypto_rv_soak_score_state.json")
+_RV_SOAK_EVENTS = Path("data/research/crypto_rv_soak_events.jsonl")
+_RV_SOAK_TAKER_STALE_H = 2.0  # 15-min cycles; older = the taker stopped
 _RESOLVER_STALE_H = 50.0  # daily resolver + weekend slack
 _DISPATCH_LISTENER_UNIT = "sibyl-dispatch-listener.service"
 _M4_SIDECAR_STALE_H = 48.0  # sidecar older than this must not render a current verdict
@@ -570,6 +573,42 @@ def _load_improvement_loop_clock(root: Path, as_of: datetime, run_cmd: CmdRunner
     return out
 
 
+def _load_rv_soak_clock(root: Path, as_of: datetime) -> dict[str, Any]:
+    """(i) Crypto RV-soak accrual (2026-08-05): the soak ran ~2 weeks with the
+    taker alive and n_v18=0 — every one of ~2.49M evaluated events failed some
+    pre-registered gate (spread band 58%, bracket type 32%, ...). A soak that
+    accrues nothing can never reach its GO decision, and nothing surfaced that.
+    Sources: the scorer's state sidecar (n/verdict) + the events file mtime
+    (taker liveness). Gate recalibration is an OPERATOR/protocol decision —
+    this clock only makes the standstill visible."""
+    out: dict[str, Any] = {
+        "n": None,
+        "verdict": None,
+        "taker_age_h": None,
+        "error": None,
+    }
+    state_p = root / _RV_SOAK_STATE
+    if not state_p.exists():
+        out["error"] = f"{state_p.name} missing"
+        return out
+    try:
+        state = json.loads(state_p.read_text())
+    except (OSError, ValueError):
+        out["error"] = f"{state_p.name} unreadable/unparseable"
+        return out
+    n = state.get("n")
+    out["n"] = int(n) if isinstance(n, (int, float)) else None
+    out["verdict"] = str(state.get("verdict") or "") or None
+    events_p = root / _RV_SOAK_EVENTS
+    if events_p.exists():
+        age = _mtime_age_h(events_p, as_of)
+        if age is not None:
+            out["taker_age_h"] = round(age, 1)
+    if out["n"] is None:
+        out["error"] = f"{state_p.name} has no n field"
+    return out
+
+
 def _load_arms_down_clock(run_cmd: CmdRunner) -> dict[str, Any]:
     """(f) Arms-down assertion: count active ``sibyl-strat@*`` user units.
     Expected 0 while the dx fleet is decommissioned — any active is a red line."""
@@ -634,6 +673,7 @@ def load_release_clocks(
         "arms_down": _safe(lambda: _load_arms_down_clock(run_cmd)),
         "options_writer": _safe(lambda: _load_options_writer_clock(root, as_of)),
         "improvement_loop": _safe(lambda: _load_improvement_loop_clock(root, as_of, run_cmd)),
+        "rv_soak": _safe(lambda: _load_rv_soak_clock(root, as_of)),
     }
 
 
@@ -882,6 +922,33 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
         il_bits.append(f"resolver ran {r_age}h ago{counts}")
     verdict = "ATTENTION" if il_bad else "OK"
     lines.append(f"• Improvement loop: {verdict} — {'; '.join(il_bits)}")
+
+    # (i) RV-soak accrual (2026-08-05): a taker that runs forever while
+    # accruing n=0 can never reach its pre-registered GO decision. ATTENTION,
+    # not an alarm bell — the fix is an operator gate-calibration decision.
+    rv = clocks.get("rv_soak") or {}
+    rv_n = rv.get("n")
+    if rv_n is None:
+        lines.append(f"• RV soak: UNKNOWN ({_sig(str(rv.get('error') or 'no data'))})")
+    else:
+        t_age = rv.get("taker_age_h")
+        taker_bit = (
+            "taker stopped"
+            if not isinstance(t_age, int | float)
+            else (
+                f"taker STALLED ({t_age}h)"
+                if t_age > _RV_SOAK_TAKER_STALE_H
+                else f"taker alive ({t_age}h)"
+            )
+        )
+        v = _escape_mrkdwn(str(rv.get("verdict") or "?"))
+        if rv_n == 0:
+            lines.append(
+                f"• RV soak: ATTENTION — n=0 accrued, {taker_bit}; gates pass nothing "
+                f"(operator calibration decision pending); verdict {v}"
+            )
+        else:
+            lines.append(f"• RV soak: OK — n={rv_n} accrued, {taker_bit}; verdict {v}")
 
     return lines
 
