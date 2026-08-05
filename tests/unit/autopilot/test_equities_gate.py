@@ -198,6 +198,7 @@ class TestGateOnRecipeReportArtifact:
                 "basis": _BASIS,
                 "rank_ic": 0.0474,  # deployed artifact — REPORTING
                 "gate_bar_rank_ic": 0.0563,  # recipe rebaselined — THE BAR
+                "gate_bar_basis": _BASIS,  # and the bar states its OWN basis
             }
         }
         # Beats the handicapped artifact but NOT the recipe -> must not promote.
@@ -206,7 +207,14 @@ class TestGateOnRecipeReportArtifact:
         assert d.prod_ic == pytest.approx(0.0563)
 
     def test_a_candidate_that_beats_the_RECIPE_promotes(self):
-        prod = {"metrics": {"basis": _BASIS, "rank_ic": 0.0474, "gate_bar_rank_ic": 0.0563}}
+        prod = {
+            "metrics": {
+                "basis": _BASIS,
+                "rank_ic": 0.0474,
+                "gate_bar_rank_ic": 0.0563,
+                "gate_bar_basis": _BASIS,
+            }
+        }
         assert decide(_meta(0.060), prod).promote
 
     def test_without_a_gate_bar_it_falls_back_to_rank_ic(self):
@@ -225,6 +233,83 @@ class TestGateOnRecipeReportArtifact:
         assert m["artifact_trained_on_basis"] == "per_ticker_phase"
         assert m["artifact_scored_on_basis"] == _BASIS
 
+    def test_the_bar_must_declare_its_OWN_basis(self):
+        """The artifact-basis check does not cover the bar, which came from another run.
+
+        Five panel legs found this independently and it is the sharpest finding of the
+        review: leave the bar unbound and a future rebaseline can re-score the
+        artifact, update `metrics.basis`, forget `gate_bar_rank_ic`, and produce a
+        green-looking ratio against a stale foreign-basis bar — this ADR's own
+        anti-pattern rebuilt behind a passing check. Free text in `gate_bar_source`
+        is not something a program can compare.
+        """
+        prod = {
+            "metrics": {
+                "basis": _BASIS,
+                "rank_ic": 0.0474,
+                "gate_bar_rank_ic": 0.0563,
+                "gate_bar_source": "prose that a program cannot check",
+            }
+        }
+        d = decide(_meta(0.99), prod)
+        assert not d.promote
+        assert "gate_bar_basis is not" in d.reason
+
+    def test_a_bar_from_a_DIFFERENT_basis_is_refused(self):
+        prod = {
+            "metrics": {
+                "basis": _BASIS,  # artifact re-scored on the new basis...
+                "rank_ic": 0.0474,
+                "gate_bar_rank_ic": 0.0563,
+                "gate_bar_basis": "per_ticker_phase",  # ...but the BAR is stale
+            }
+        }
+        d = decide(_meta(0.99), prod)
+        assert not d.promote
+        assert "GATE BAR BASIS MISMATCH" in d.reason
+
+    def test_an_explicit_zero_bar_is_not_swallowed_by_truthiness(self):
+        """`get(...) or _rank_ic(...)` substituted the ARTIFACT number for an explicit
+        `gate_bar_rank_ic: 0.0` — gating on exactly the value the surrounding comment
+        rejects. A zero bar is a real claim ("this recipe has no measurable skill")
+        and must refuse, not silently fall back to something more permissive."""
+        prod = {
+            "metrics": {
+                "basis": _BASIS,
+                "rank_ic": 0.0474,  # the tempting fallback
+                "gate_bar_rank_ic": 0.0,
+                "gate_bar_basis": _BASIS,
+            }
+        }
+        d = decide(_meta(0.046), prod)
+        assert not d.promote, "an explicit zero bar fell back to the artifact IC"
+        assert "refusing to divide" in d.reason
+
+    @pytest.mark.parametrize(("bar", "candidate"), [(-0.05, -0.10), (-0.05, -0.048)])
+    def test_a_NEGATIVE_bar_is_refused_rather_than_inverting_the_comparison(self, bar, candidate):
+        """A negative bar flips the sense of `ratio >= 0.95`.
+
+        bar -0.05 against a candidate at -0.10 gives ratio 2.0, which clears the
+        threshold and promotes a model twice as anti-predictive as the incumbent.
+        `if not prod_ic` caught zero and absent but not the SIGN, because a negative
+        float is truthy. Both directions are parametrized: the inverted-promote and
+        the mirror case where a genuinely better (less negative) candidate would have
+        been rejected.
+        """
+        prod = {"metrics": {"basis": _BASIS, "gate_bar_rank_ic": bar, "gate_bar_basis": _BASIS}}
+        d = decide(_meta(candidate), prod)
+        assert not d.promote
+        assert "NEGATIVE" in d.reason
+        assert d.ratio is None, "it must refuse BEFORE dividing, not report a ratio"
+
+    def test_the_shipped_metadata_declares_the_bars_basis(self):
+        """Adding the check without adding the field would refuse every candidate."""
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        m = json.loads((repo / "models/equities_v7/metadata.json").read_text())["metrics"]
+        assert m["gate_bar_basis"] == _BASIS
+
     def test_the_0563_run_no_longer_clears_its_own_bar(self):
         """It IS the bar. Pinning this stops the withdrawn 'a candidate already beats
         the incumbent' claim from creeping back: 0.0563 vs 0.0563 is parity."""
@@ -233,3 +318,78 @@ class TestGateOnRecipeReportArtifact:
         repo = Path(__file__).resolve().parents[3]
         prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
         assert decide(_meta(0.0563), prod).ratio == pytest.approx(1.0)
+
+
+class TestTheProducerSide:
+    """A gate nothing can open is the same failure as a gate nothing can clear.
+
+    `decide` refuses any comparison whose two sides do not both declare a `basis`.
+    Nothing wrote one into new candidate metadata, so every future retrain would have
+    been REJECTed forever with "basis missing" — an unclearable bar replaced by an
+    unopenable gate. I tested only the side I had just changed; an expert panel found
+    the other half. These tests exist so the two halves are pinned TOGETHER.
+    """
+
+    def test_the_trainer_declares_a_sampling_basis(self):
+        from sibyl.domains.equities.trainer import SAMPLING_BASIS
+
+        assert SAMPLING_BASIS == _BASIS
+
+    def test_the_trainer_stamps_it_into_the_metadata_it_writes(self):
+        """Asserted on the metadata-assembly expression, because building a real model
+        here would take minutes. The BEHAVIOURAL half is the round-trip below."""
+        import inspect
+
+        from sibyl.domains.equities import trainer as mod
+
+        src = inspect.getsource(mod)
+        assert '"metrics": {**metrics, "basis": SAMPLING_BASIS}' in src, (
+            "the trainer no longer stamps a basis into metadata.json — every "
+            "candidate it produces will be refused by the gate with 'basis missing'"
+        )
+
+    def test_a_freshly_stamped_candidate_can_actually_be_compared(self):
+        """The round trip that matters: what the trainer writes must be something the
+        gate will accept. Built from the trainer's own constant, so renaming the basis
+        in one place and not the other fails here rather than in production."""
+        from sibyl.domains.equities.trainer import SAMPLING_BASIS
+
+        candidate = {"metrics": {"rank_ic": 0.070, "basis": SAMPLING_BASIS}}
+        prod = {
+            "metrics": {
+                "basis": SAMPLING_BASIS,
+                "rank_ic": 0.0474,
+                "gate_bar_rank_ic": 0.0563,
+                "gate_bar_basis": SAMPLING_BASIS,
+            }
+        }
+        d = decide(candidate, prod)
+        assert d.promote, f"a freshly-trained candidate could not be compared: {d.reason}"
+        assert d.prod_ic == pytest.approx(0.0563)
+
+    def test_a_candidate_from_the_real_shipped_incumbent_is_comparable(self):
+        from pathlib import Path
+
+        from sibyl.domains.equities.trainer import SAMPLING_BASIS
+
+        repo = Path(__file__).resolve().parents[3]
+        prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
+        d = decide({"metrics": {"rank_ic": 0.070, "basis": SAMPLING_BASIS}}, prod)
+        assert d.promote, d.reason
+
+
+class TestTheCliShimEmitsADecisionOnEveryPath:
+    """The shell greps stdout for this line; a missing answer reads like a considered
+    one. `decide` used to sit OUTSIDE the try, so valid JSON that is not an object
+    parsed fine and then raised on `.get`."""
+
+    @pytest.mark.parametrize("payload", ["[]", '"a string"', "null", "42"])
+    def test_valid_json_that_is_not_an_object_still_emits_a_decision(
+        self, payload, tmp_path, capsys
+    ):
+        bad = tmp_path / "bad.json"
+        bad.write_text(payload)
+        good = tmp_path / "prod.json"
+        good.write_text(json.dumps(_meta(0.0474)))
+        assert main([str(bad), str(good)]) == 1
+        assert "PROMOTION_DECISION=REJECT" in capsys.readouterr().out

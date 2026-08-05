@@ -33,6 +33,20 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+#: HOW the metrics in this trainer's `metadata.json` were measured. Stamped into
+#: `metrics.basis` so `sibyl.autopilot.equities_gate.decide` can refuse to compare a
+#: candidate against an incumbent measured a different way (ADR-028).
+#:
+#: A metric is a claim about a basis, and a basis that is not recorded alongside it
+#: cannot be checked — v7's metadata recorded `n_periods` and `n_test`, the two
+#: numbers whose ratio exposed this, and nobody divided them for four months.
+#:
+#: CHANGE THIS STRING whenever the sampling or scoring construction changes in a way
+#: that makes old numbers non-comparable. That is the entire point: the gate keys off
+#: string equality, so a silent change of method with an unchanged label re-creates
+#: exactly the defect ADR-028 exists to end.
+SAMPLING_BASIS = "shared_calendar_cross_section"
+
 #: Probability of Backtest Overfitting must sit below this to certify a
 #: model. Documented as a HARD REQUIREMENT (see the crypto retrain
 #: checklist) and consumed downstream by ``autopilot.overfitting_gate``.
@@ -986,7 +1000,15 @@ class EquitiesModelTrainer:
                 continue  # contributes no dates; the main loop logs the skip
             if _p is None or _p.empty:
                 continue
-            _cal.update(pd.to_datetime(_p["date"]).tolist())
+            # `utc=True` on BOTH sides of the eventual membership test. Without it a
+            # universe whose frames disagree — one ticker tz-naive, the rest tz-aware
+            # — makes `sorted(_cal)` below raise "Cannot compare tz-naive and
+            # tz-aware timestamps" and takes down the whole training run, and the
+            # `except` above does not cover it (it guards the LOAD, not the sort).
+            # UTC is not an arbitrary choice: `_build_feature_matrix` already
+            # normalises to `pd.to_datetime(df["_date"], utc=True)` further down, so
+            # this makes the sampling key agree with the key the frame ends up with.
+            _cal.update(pd.to_datetime(_p["date"], utc=True).tolist())
         _step = max(1, self.config.sample_frequency_days)
         # UNION, not intersection: an intersection collapses toward the
         # least-covered ticker and would silently shrink the calendar to whichever
@@ -1001,6 +1023,11 @@ class EquitiesModelTrainer:
             _step,
             len(_cal),
         )
+        #: Tickers that matched NO shared date. A handful is normal (a name whose
+        #: whole usable history post-dates the last sampled date). A large share is
+        #: the signature of a key mismatch, and the cross-section would silently
+        #: shrink rather than fail — the exact class of defect this fix ends.
+        _no_shared_dates: list[str] = []
 
         for i, ticker in enumerate(tickers):
             if progress_cb:
@@ -1049,7 +1076,30 @@ class EquitiesModelTrainer:
             # ticker's own valid forward-return index, so a name without a bar (or
             # without a complete label window) on a shared date is simply absent from
             # that cross-section rather than shifting its own phase to compensate.
-            sample_dates = [d for d in fwd_return.index if d in _shared_calendar]
+            #
+            # NORMALISED ON BOTH SIDES BEFORE THE MEMBERSHIP TEST. The calendar was
+            # built through `pd.to_datetime`; this index was NOT — it inherits
+            # whatever dtype `prices["date"]` happens to carry. Today both are
+            # datetime64, so a raw comparison works. If one ticker's frame ever
+            # arrives object-dtype, its keys stop hashing equal to the calendar's and
+            # it contributes ZERO rows — silently, because a ticker with no shared
+            # dates is indistinguishable from a ticker with a short history. The
+            # post-loop `if not all_rows: raise` only catches the case where EVERY
+            # ticker mismatches; a PARTIAL mismatch just deletes those names from the
+            # cross-section, which is the defect this whole change exists to end.
+            # Converting both sides removes the hazard instead of detecting it.
+            #
+            # `dt` stays the ORIGINAL index value: it is used for `fwd_return.loc[dt]`
+            # and passed to `build_feature_row`, both of which want the frame's key.
+            _keys = pd.to_datetime(fwd_return.index, utc=True)
+            sample_dates = [
+                d for d, k in zip(fwd_return.index, _keys, strict=True) if k in _shared_calendar
+            ]
+            if not sample_dates:
+                # Legitimate for a name whose history post-dates the last sampled
+                # date; a symptom when it happens broadly. Counted, so the summary
+                # after the loop can state the scale instead of each name whispering.
+                _no_shared_dates.append(ticker)
 
             for dt in sample_dates:
                 row = _efa.build_feature_row(
@@ -1069,6 +1119,27 @@ class EquitiesModelTrainer:
                 features["_date"] = dt
                 features["_fwd_return"] = float(fwd_return.loc[dt])
                 all_rows.append(features)
+
+        # STATE THE SHRINKAGE. `if not all_rows` below catches only a TOTAL failure;
+        # this names a partial one, which is the shape that actually happened (the
+        # median cross-section carried 27 of 439 names and nothing said so for four
+        # months). Reported as a proportion, because the number that matters is how
+        # much of the universe reached the ranker, not how many names were odd.
+        if _no_shared_dates:
+            _share = len(_no_shared_dates) / max(1, len(tickers))
+            logger.log(
+                logging.WARNING if _share > 0.10 else logging.INFO,
+                "%d/%d tickers (%.1f%%) matched NO shared sampling date%s",
+                len(_no_shared_dates),
+                len(tickers),
+                100.0 * _share,
+                (
+                    " — above 10%, check that every price frame carries datetime "
+                    f"dates; first few: {_no_shared_dates[:5]}"
+                    if _share > 0.10
+                    else " (short histories; expected)"
+                ),
+            )
 
         if not all_rows:
             raise ValueError("No samples extracted. Check that data is ingested.")
@@ -2128,7 +2199,19 @@ class EquitiesModelTrainer:
             "xgb_params": self.config.xgb_params,
             "n_estimators": self.config.n_estimators,
             "use_boruta": self.config.use_boruta,
-            "metrics": metrics,
+            # THE PRODUCER SIDE OF THE ADR-028 GATE. `equities_gate.decide` refuses to
+            # compare two metrics unless BOTH declare a matching `basis`. Nothing
+            # stamped one here, so every future candidate would have been rejected
+            # forever with "basis missing" — an unclearable bar replaced by an
+            # unopenable gate, which is the same four-month silence in politer
+            # clothing. Found by an expert panel reviewing the CONSUMER half; the
+            # producer half had no test at all, because I only wrote tests for the
+            # side I had just changed.
+            #
+            # Stamped from a module constant tied to the sampling CODE, not from a
+            # config value, so the label cannot drift from what actually happened:
+            # the shared calendar is unconditional in `_build_feature_matrix`.
+            "metrics": {**metrics, "basis": SAMPLING_BASIS},
             "regime_weight_alpha": self.config.regime_weight_alpha,
             "training_time_seconds": round(training_time, 1),
             "trained_at": datetime.now(UTC).isoformat(),

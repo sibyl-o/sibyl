@@ -45,21 +45,45 @@ SCRIPT = REPO_ROOT / "scripts" / "retrain_equities_weekly.sh"
 # is now a REJECT, and `test_gate_refuses_when_the_basis_is_absent` pins that.
 _BASIS = "shared_calendar_cross_section"
 GOOD_METADATA = {"metrics": {"rank_ic": 0.15, "basis": _BASIS}, "n_features": 97}
-V7_METADATA = {"metrics": {"rank_ic": 0.139, "basis": _BASIS}, "n_features": 97}
+#: SHIPPED SHAPE, deliberately. This fixture carried only `rank_ic` + `basis`, so the
+#: end-to-end run exercised the FALLBACK branch and the whole `gate_bar_rank_ic` path
+#: could have been deleted with this suite still green — four panel legs said so
+#: independently, and the integration test is the one that caught the two previous
+#: sightings of this anti-pattern. It now mirrors production: bar, bar-basis, and the
+#: artifact number that must NOT be gated on.
+V7_METADATA = {
+    "metrics": {
+        "rank_ic": 0.0474,
+        "basis": _BASIS,
+        "gate_bar_rank_ic": 0.0563,
+        "gate_bar_basis": _BASIS,
+    },
+    "n_features": 97,
+}
 #: The pre-ADR-028 shape: a bare IC with no statement of how it was measured.
 UNLABELLED_V7_METADATA = {"metrics": {"rank_ic": 0.139}, "n_features": 97}
+#: Clears the ARTIFACT (0.0474) but not the RECIPE bar (0.0563). The whole point of
+#: the split, driven through the shell rather than asserted on `decide` directly.
+BEATS_ARTIFACT_NOT_RECIPE_METADATA = {
+    "metrics": {"rank_ic": 0.0500, "basis": _BASIS},
+    "n_features": 97,
+}
 
 
-def _make_sibyl_stub(path: Path, *, write_metadata: bool) -> None:
+def _make_sibyl_stub(path: Path, *, write_metadata: bool, candidate: dict | None = None) -> None:
     """A fake ``sibyl`` that, on ``train equities --output DIR …``, writes
     ``DIR/metadata.json`` (or, when ``write_metadata`` is false, writes
-    nothing — simulating a trainer that exits 0 but produces no model)."""
+    nothing — simulating a trainer that exits 0 but produces no model).
+
+    ``candidate`` overrides what that metadata says, so a test can drive a specific
+    IC through the REAL shell wrapper rather than asserting on ``decide`` directly.
+    """
     body = '#!/usr/bin/env bash\nout=""\n'
     body += (
         'while [ $# -gt 0 ]; do case "$1" in --output) out="$2"; shift 2;; *) shift;; esac; done\n'
     )
     if write_metadata:
-        meta = json.dumps(GOOD_METADATA)
+        meta = json.dumps(candidate if candidate is not None else GOOD_METADATA)
         body += 'mkdir -p "$out"\n'
         body += f"cat > \"$out/metadata.json\" <<'META'\n{meta}\nMETA\n"
     path.write_text(body)
@@ -144,11 +168,19 @@ def test_promote_with_registry_absent_still_exits_zero(sandbox):
 
 def test_comparison_failure_keeps_v7_and_exits_zero(sandbox):
     """If the vs-v7 comparison can't run (prod metadata missing), the retrain
-    falls through to no-promote and still exits 0 — training succeeded."""
+    falls through to no-promote and still exits 0 — training succeeded.
+
+    Stronger than it used to be. The old inline heredoc raised on the missing file
+    and printed NO decision line, leaving DECISION empty and relying on the
+    downstream `else` branch. Going through `equities_gate.main` means an
+    unreadable side produces an EXPLICIT REJECT — a refusal is a real answer, and
+    an absent one reads exactly like a considered one.
+    """
     (Path(str(sandbox["repo"])) / "models" / "equities_v7" / "metadata.json").unlink()
     result = _run(sandbox)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "vs-v7 comparison failed; keeping v7" in result.stdout
+    assert "could not read metadata" in result.stdout
+    assert "PROMOTION_DECISION=REJECT" in result.stdout
     assert "not promoting" in result.stdout
 
 
@@ -181,11 +213,20 @@ def test_post_training_bookkeeping_is_guarded(sandbox):
     a green retrain (the OPS #1789 incident class)."""
     src = SCRIPT.read_text()
     # vs-v7 comparison and registry write fall through to a WARN.
-    assert "WARN: vs-v7 comparison failed" in src
+    assert "WARN: vs-v7 comparison exited non-zero" in src
     assert "WARN: registry.json candidate write failed" in src
     # The decision/summary greps can't abort under pipefail on no-match.
-    assert 'DECISION=$(grep "PROMOTION_DECISION=" "$LOG" | tail -1 | cut -d= -f2 || true)' in src
+    assert (
+        'DECISION=$(grep "PROMOTION_DECISION=" "$DECISION_FILE" 2>/dev/null '
+        "| tail -1 | cut -d= -f2 || true)" in src
+    )
     assert "| tail -10 || true)" in src
+    # And the decision must NOT be read back out of the accumulated per-day log:
+    # a second run on the same day would inherit the previous run's verdict.
+    assert 'grep "PROMOTION_DECISION=" "$LOG"' not in src, (
+        "the decision is being read from the append-only log again — a same-day "
+        "re-run can inherit a stale PROMOTE (see test_a_stale_decision_...)"
+    )
 
 
 def test_script_is_executable():
@@ -237,3 +278,86 @@ def test_the_header_does_not_restate_the_gate_bar_as_a_number():
         f"the header states a gate-bar VALUE: {stale}. Name the SOURCE "
         "(metrics.gate_bar_rank_ic) instead — a number here cannot be rebaselined."
     )
+
+
+def test_the_recipe_bar_governs_END_TO_END_not_just_in_the_unit_test(sandbox):
+    """Drive a candidate that beats the ARTIFACT but not the RECIPE through the shell.
+
+    Four panel legs made the same point: the sandbox fixture carried no
+    `gate_bar_rank_ic`, so this integration suite exercised only the fallback branch
+    and the entire recipe-gate could have been deleted with everything still green.
+    The integration test is the one that caught the two previous sightings of this
+    anti-pattern, so it has to be the one that pins the new behaviour.
+
+    Candidate 0.0500 clears the deployed artifact (0.0474 -> 105%) and misses the
+    recipe bar (0.0563 -> 89%). REJECT is the correct answer, and it must come out of
+    the real script, not out of `decide` called directly.
+    """
+    _make_sibyl_stub(
+        Path(str(sandbox["venv_bin"])) / "sibyl",
+        write_metadata=True,
+        candidate=BEATS_ARTIFACT_NOT_RECIPE_METADATA,
+    )
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PROMOTION_DECISION=REJECT" in result.stdout
+    assert "prod_ic=0.0563" in result.stdout, (
+        "the shell compared against the ARTIFACT (0.0474), not the RECIPE bar — "
+        f"got: {result.stdout}"
+    )
+    assert json.loads(_registry_path(sandbox).read_text()) == {}
+
+
+def test_a_candidate_that_beats_the_recipe_bar_is_registered_END_TO_END(sandbox):
+    """The mirror. Without a PROMOTE path through the shell, a typo in the decision
+    plumbing (`= "PROMOTEE"`, a renamed grep variable) passes every other test."""
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox)  # GOOD_METADATA: rank_ic 0.15 vs bar 0.0563
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PROMOTION_DECISION=PROMOTE" in result.stdout
+    assert "prod_ic=0.0563" in result.stdout
+    assert json.loads(_registry_path(sandbox).read_text()) != {}, (
+        "a promoted candidate was not registered — the decision never reached Phase 3"
+    )
+
+
+def test_a_stale_decision_from_an_earlier_run_cannot_be_reused(sandbox):
+    """The log is a TRANSCRIPT, not a return value.
+
+    `DECISION=$(grep PROMOTION_DECISION= "$LOG" | tail -1)` read a per-DAY,
+    append-only log. A second run on the same day whose comparison emits NOTHING
+    inherits the PREVIOUS run's verdict — and a prior PROMOTE registers a model that
+    was never compared. Two panel legs found this independently.
+
+    THE FIXTURE HAS TO SILENCE PHASE 2, and that is the whole subtlety. My first
+    version seeded a stale PROMOTE and let this run emit a REJECT — but the REJECT is
+    appended AFTER the seeded line, so `tail -1` picks it up and the test passed even
+    with the bug restored. The mutation harness caught it: a guard that cannot fail is
+    not a guard. The hole only opens when this run produces no decision at all (a
+    missing interpreter, a broken PYTHONPATH, an OOM kill), so the stub below exits
+    silently and non-zero.
+    """
+    log_dir = Path(str(sandbox["log_dir"]))
+    log_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%d")
+    (log_dir / f"retrain-equities-{stamp}.log").write_text(
+        "[retrain] an earlier run today, which PROMOTED\nPROMOTION_DECISION=PROMOTE\n"
+    )
+
+    # Phase 2 and Phase 3 both use $PY_BIN; training uses $SIBYL_BIN and is unaffected.
+    broken = Path(str(sandbox["venv_bin"])) / "python"
+    broken.write_text("#!/usr/bin/env bash\nexit 1\n")
+    broken.chmod(0o755)
+
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "not promoting" in result.stdout, (
+        "a silent Phase 2 inherited the earlier run's PROMOTE from the shared "
+        f"per-day log instead of falling through to no-promote: {result.stdout}"
+    )
+    assert "[retrain] decision: PROMOTE" not in result.stdout

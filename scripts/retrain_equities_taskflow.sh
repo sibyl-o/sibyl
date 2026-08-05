@@ -152,12 +152,29 @@ def _get(meta, *keys, default=0.0):
         if v is not None:
             return v
     return default
+# NO HARDCODED INCUMBENT DEFAULTS. These read `default=0.139` / `1.05` / `0.89` —
+# v7's PRE-REBASELINE metrics, invalidated by ADR-028 because they were measured on
+# ~115-name pseudo-cross-sections while the model is deployed to rank ~439. This is
+# the FOURTH site of that anti-pattern and the SECOND in this domain:
+# retrain_equities_weekly.sh carried the identical `or 0.139`, and fixing only that
+# one would have left the invalidated bar governing this path while ADR-028 claimed
+# it was retired. Found by grepping for readers of v7's metadata after a panel asked
+# what else depended on it — not by looking for it.
+#
+# A default here is worse than an error. It substitutes a number for a MISSING
+# measurement at exactly the moment the read failed, and the substitute cannot be
+# rebaselined because it lives in code rather than in the metadata. With no default,
+# an unreadable incumbent yields 0.0, the ratios below come out 0, and nothing
+# promotes — fail-closed, with the operator able to see which side was unreadable.
+#
+# `gate_bar_*` first: the incumbent's RECIPE on the current basis is the bar; its
+# deployed artifact's score is for REPORTING (ADR-028, sibyl.autopilot.equities_gate).
 new_ic = _get(new, "rank_ic", "ic")
-prod_ic = _get(prod, "rank_ic", "ic", default=0.139)
+prod_ic = _get(prod, "gate_bar_rank_ic", "rank_ic", "ic")
 new_ir = _get(new, "rank_ic_ir", "ic_ir")
-prod_ir = _get(prod, "rank_ic_ir", "ic_ir", default=1.05)
+prod_ir = _get(prod, "gate_bar_rank_ic_ir", "rank_ic_ir", "ic_ir")
 new_hit = _get(new, "hit_rate")
-prod_hit = _get(prod, "hit_rate", default=0.89)
+prod_hit = _get(prod, "hit_rate")
 ic_ratio = (new_ic / prod_ic) if prod_ic else 0
 ir_ratio = (new_ir / prod_ir) if prod_ir else 0
 hit_ratio = (new_hit / prod_hit) if prod_hit else 0

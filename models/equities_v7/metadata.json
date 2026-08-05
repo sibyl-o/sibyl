@@ -53,6 +53,7 @@
     "gate_bar_rank_ic": 0.0563,
     "gate_bar_rank_ic_ir": 1.88,
     "gate_bar_source": "v7 recipe (lambdarank/252d/freq5/sector-neutral/vol-adjust/boruta) retrained on shared_calendar_cross_section, 2026-08-03",
+    "gate_bar_basis": "shared_calendar_cross_section",
     "artifact_trained_on_basis": "per_ticker_phase",
     "artifact_scored_on_basis": "shared_calendar_cross_section"
   },

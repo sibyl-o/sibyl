@@ -101,11 +101,61 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
     # scoring them on the full field handicaps them, and clearing a handicapped
     # number is not evidence of beating the recipe. A bar that is too LOW promotes
     # worse models exactly as reliably as a bar that is too high promotes nothing.
-    prod_ic = _metrics(prod_meta).get("gate_bar_rank_ic") or _rank_ic(prod_meta)
+    #
+    # `is not None`, NOT `or`. An explicit `gate_bar_rank_ic: 0.0` is a real claim —
+    # "the incumbent recipe has no measurable skill" — and truthiness would silently
+    # substitute the artifact's number for it, gating on precisely the value the
+    # paragraph above rejects.
+    m = _metrics(prod_meta)
+    gate_bar = m.get("gate_bar_rank_ic")
+    prod_ic = _rank_ic(prod_meta) if gate_bar is None else gate_bar
+
+    # THE BAR CARRIES ITS OWN BASIS, and it must be checked separately. The equality
+    # test above compares the two ARTIFACTS' bases — but the number actually divided
+    # by came from a DIFFERENT run. Leave that unbound and a future rebaseline can
+    # re-score the artifact, update `metrics.basis`, forget `gate_bar_rank_ic`, and
+    # produce a green-looking ratio against a stale foreign-basis bar: this ADR's own
+    # anti-pattern, rebuilt behind a passing check. Prose in `gate_bar_source` is not
+    # a substitute for a field a program can compare.
+    if gate_bar is not None:
+        gate_bar_basis = m.get("gate_bar_basis")
+        if not gate_bar_basis:
+            return GateDecision(
+                promote=False,
+                reason=(
+                    "gate_bar_rank_ic is present but gate_bar_basis is not — the bar "
+                    "came from a different run and its basis is unrecorded, so the "
+                    "ratio cannot be shown to be a like-for-like comparison (ADR-028)"
+                ),
+            )
+        if gate_bar_basis != new_basis:
+            return GateDecision(
+                promote=False,
+                reason=(
+                    f"GATE BAR BASIS MISMATCH bar={gate_bar_basis!r} "
+                    f"candidate={new_basis!r} — the bar was measured another way; "
+                    "retrain the incumbent's recipe on the candidate's basis"
+                ),
+            )
+
+    # NON-POSITIVE BARS ARE REFUSED, not divided by. A negative bar INVERTS the
+    # comparison: bar -0.05 against a candidate at -0.10 gives ratio 2.0, which
+    # clears 0.95 and promotes a model twice as anti-predictive as the incumbent.
+    # `if not prod_ic` caught 0 and absent but not the sign, because a negative float
+    # is truthy. Five of six panel legs found this independently.
     if not prod_ic:
         return GateDecision(
             promote=False,
             reason="incumbent rank_ic is 0/absent — refusing to divide by a missing bar",
+        )
+    if prod_ic < 0:
+        return GateDecision(
+            promote=False,
+            reason=(
+                f"incumbent bar is NEGATIVE ({prod_ic:.4f}) — a ratio against it "
+                "inverts the comparison and would promote a worse model; the "
+                "incumbent needs re-baselining, not a challenger"
+            ),
         )
 
     new_ic = _rank_ic(new_meta)
@@ -130,14 +180,20 @@ def main(argv: list[str] | None = None) -> int:
         print("usage: equities_gate NEW_METADATA.json PROD_METADATA.json")
         print("PROMOTION_DECISION=REJECT")
         return 2
+    # `decide` is INSIDE the try. It was outside, so a file holding valid JSON that
+    # is not an object — `[]`, `"x"`, `null` — parsed fine and then raised
+    # AttributeError on `.get`, exiting without a decision line and breaking this
+    # function's one contract. The shell greps for that line; a missing answer reads
+    # exactly like a considered one.
     try:
         new_meta = json.loads(open(args[0]).read())
         prod_meta = json.loads(open(args[1]).read())
+        rendered = decide(new_meta, prod_meta).render()
     except Exception as exc:  # noqa: BLE001 — an unreadable side must not promote
         print(f"could not read metadata ({type(exc).__name__}: {exc})")
         print("PROMOTION_DECISION=REJECT")
         return 1
-    print(decide(new_meta, prod_meta).render())
+    print(rendered)
     return 0
 
 
