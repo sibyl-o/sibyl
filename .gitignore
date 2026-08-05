@@ -13,7 +13,11 @@ build/
 # Aider tool artifacts (2026-08-05 sync finding). ~1.2 MB of tag cache plus a
 # chat history that can carry pasted context — all untracked and, until now, one
 # stray `git add -A` in the primary checkout away from being committed.
-.aider*
+# ROOT-ANCHORED deliberately: aider writes these into the directory it runs from,
+# which is the repo root. An unanchored `.aider*` would also shadow any future
+# nested dotfile starting with `.aider` (e.g. a tracked `.aider.conf.yml`), which
+# is real config people do commit.
+/.aider*
 
 # Nested Serena project dirs. The ROOT .serena carries its own .serena/.gitignore
 # with `/cache`, but a nested copy (r_strategies/.serena/) has no equivalent, so

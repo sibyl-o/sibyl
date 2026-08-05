@@ -15,8 +15,12 @@ paths:
 
 ## Key Classes
 - `RiskManager.check_signal()` (`src/sibyl/risk/risk_manager.py`) — runs all 6
-  layers, returns **`RiskCheckResult`** (`.approved`, `.reason`, `.layer`,
-  `.reduced`, plus per-layer sub-results for observability)
+  layers, returns **`RiskCheckResult`** (`.approved`, `.signal`, `.reason`,
+  `.layer`, `.original_quantity`, `.reduced`). It carries typed sub-results for
+  SOME layers only — `health_result` / `limit_result` / `liquidity_result` /
+  `cvar_result` / `drift_result` / `margin_result` — plus a bare
+  `kill_switch_active` bool. **VPIN has no stored sub-result**, so do not expect
+  one object per layer.
 - `ExpiryGammaScaler` (`expiry_scaler.py`) — adjusts position size near contract expiry
 - `DrawdownPredictor` (`drawdown_predictor.py`) — forecasts drawdown trajectory
 
