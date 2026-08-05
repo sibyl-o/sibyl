@@ -201,6 +201,14 @@ def _clocks(**kw: Any) -> dict[str, Any]:
             "n_strategies": 11,
             "error": None,
         },
+        "improvement_loop": {
+            "dispatch_state": "active (running)",
+            "dispatch_error": None,
+            "ksi_newest_age_h": 6.0,
+            "ksi_error": None,
+            "resolver_age_h": 20.0,
+            "resolver_error": None,
+        },
     }
     base.update(kw)
     return base
@@ -233,6 +241,7 @@ class TestReleaseClockBuilder:
             "Dead-producer",
             "Arms-down",
             "Options writer",
+            "Improvement loop",
         ):
             assert needle in s
         # the Kalshi (real-money) line comes first in the section
@@ -539,9 +548,10 @@ class TestReleaseClockBuilder:
                 "dead_producers": dict(crashed),
                 "arms_down": dict(crashed),
                 "options_writer": dict(crashed),
+                "improvement_loop": dict(crashed),
             }
         )
-        assert len(lines) == 7
+        assert len(lines) == 8
         for line in lines:
             if "Look-integrity" in line:
                 continue
@@ -1017,6 +1027,7 @@ class TestLoadReleaseClocks:
             "dead_producers",
             "arms_down",
             "options_writer",
+            "improvement_loop",
         }
         # empty tree → every file-backed clock is an explicit error, not a crash
         assert clocks["kalshi"]["error"] is not None
@@ -1202,3 +1213,110 @@ class TestOptionsWriterLoader:
         out = _load_options_writer_clock(tmp_path, AS_OF)
         assert out["age_h"] is not None  # stat worked
         assert out["non_evaluable"] is None and "unreadable" in out["error"]
+
+
+class TestImprovementLoopClock:
+    """(h) 2026-08-05: the meta-loop's own dead-producer check — the dispatch
+    chain was dark for 7 days with no watchdog line."""
+
+    def test_ok_line(self) -> None:
+        text = _clock_text(_clocks())
+        assert (
+            "Improvement loop: OK — dispatch-listener active; "
+            "newest investigation 6.0h old; resolver ran 20.0h ago" in text
+        )
+
+    def test_dark_listener_is_attention(self) -> None:
+        text = _clock_text(
+            _clocks(
+                improvement_loop={
+                    "dispatch_state": "inactive (dead)",
+                    "dispatch_error": None,
+                    "ksi_newest_age_h": 6.0,
+                    "ksi_error": None,
+                    "resolver_age_h": 20.0,
+                    "resolver_error": None,
+                }
+            )
+        )
+        assert "Improvement loop: ATTENTION" in text and "DARK" in text
+
+    def test_resolver_never_ran_is_attention(self) -> None:
+        text = _clock_text(
+            _clocks(
+                improvement_loop={
+                    "dispatch_state": "active (running)",
+                    "dispatch_error": None,
+                    "ksi_newest_age_h": 6.0,
+                    "ksi_error": None,
+                    "resolver_age_h": None,
+                    "resolver_error": "playbook_resolver_last.json missing (resolver never ran)",
+                }
+            )
+        )
+        assert "Improvement loop: ATTENTION" in text and "resolver UNKNOWN" in text
+
+    def test_stale_resolver_is_attention(self) -> None:
+        text = _clock_text(
+            _clocks(
+                improvement_loop={
+                    "dispatch_state": "active (running)",
+                    "dispatch_error": None,
+                    "ksi_newest_age_h": 6.0,
+                    "ksi_error": None,
+                    "resolver_age_h": 80.0,
+                    "resolver_error": None,
+                }
+            )
+        )
+        assert "Improvement loop: ATTENTION" in text and "resolver STALE" in text
+
+    def test_quiet_investigator_is_a_fact_not_an_alarm(self) -> None:
+        # No packets (no critical trips) must not flip the verdict by itself.
+        text = _clock_text(
+            _clocks(
+                improvement_loop={
+                    "dispatch_state": "active (running)",
+                    "dispatch_error": None,
+                    "ksi_newest_age_h": None,
+                    "ksi_error": "no packets under data/kill_switch_investigations",
+                    "resolver_age_h": 20.0,
+                    "resolver_error": None,
+                }
+            )
+        )
+        assert "Improvement loop: OK" in text and "no packets" in text
+
+
+class TestImprovementLoopLoader:
+    def test_loader_reads_sidecar_and_packets(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_improvement_loop_clock
+
+        art = tmp_path / "data" / "kill_switch_investigations"
+        art.mkdir(parents=True)
+        (art / "101.json").write_text("{}")
+        side = tmp_path / "data" / "research" / "playbook_resolver_last.json"
+        side.parent.mkdir(parents=True)
+        side.write_text("{}")
+
+        def fake_run(cmd):
+            return (
+                0,
+                "LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n",
+                "",
+            )
+
+        out = _load_improvement_loop_clock(tmp_path, AS_OF, fake_run)
+        assert out["dispatch_state"] is not None
+        assert isinstance(out["ksi_newest_age_h"], float)
+        assert isinstance(out["resolver_age_h"], float)
+
+    def test_loader_empty_tree_reports_explicit_absence(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_improvement_loop_clock
+
+        def fake_run(cmd):
+            return (1, "", "systemctl unavailable")
+
+        out = _load_improvement_loop_clock(tmp_path, AS_OF, fake_run)
+        assert out["ksi_error"] is not None
+        assert "missing" in out["resolver_error"]

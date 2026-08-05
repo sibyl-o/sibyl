@@ -77,6 +77,10 @@ _M2_FROZEN_BDAYS = 2  # last control row older than this = FROZEN
 _DEAD_PRODUCER_BDAYS = 5  # flat-NAV + no-trades window
 _KILL_RECS_PATH = Path("data/research/kill_recommendations.json")
 _OPTIONS_WRITER_STALE_H = 26.0  # daily writer + slack; older = the artifact stopped
+_KSI_ARTIFACT_DIR = Path("data/kill_switch_investigations")
+_RESOLVER_SIDECAR = Path("data/research/playbook_resolver_last.json")
+_RESOLVER_STALE_H = 50.0  # daily resolver + weekend slack
+_DISPATCH_LISTENER_UNIT = "sibyl-dispatch-listener.service"
 _M4_SIDECAR_STALE_H = 48.0  # sidecar older than this must not render a current verdict
 _DEAD_LIST_CAP = 10  # rendered dead-producer stems; the rest collapse to "+N more"
 _SECTION_TEXT_CAP = 2800  # Slack section hard limit is 3000 — keep visible headroom
@@ -506,6 +510,49 @@ def _load_options_writer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
     return out
 
 
+def _load_improvement_loop_clock(
+    root: Path, as_of: datetime, run_cmd: CmdRunner
+) -> dict[str, Any]:
+    """(h) Improvement-loop liveness (2026-08-05): the meta-loop's own
+    dead-producer check. The dispatch chain went dark for 7 days with no
+    watchdog line — the ADR-026 clocks covered trading producers but not the
+    loop that improves the system. Three sub-sources, each UNKNOWN-never-OK:
+    dispatch-listener ActiveState, newest investigator packet age, and the
+    playbook resolver's sidecar age."""
+    out: dict[str, Any] = {
+        "dispatch_state": None,
+        "dispatch_error": None,
+        "ksi_newest_age_h": None,
+        "ksi_error": None,
+        "resolver_age_h": None,
+        "resolver_error": None,
+    }
+    state, why = _unit_state(_DISPATCH_LISTENER_UNIT, run_cmd)
+    out["dispatch_state"], out["dispatch_error"] = state, why
+    art_dir = root / _KSI_ARTIFACT_DIR
+    packets = sorted(art_dir.glob("*.json")) if art_dir.is_dir() else []
+    if not packets:
+        out["ksi_error"] = f"no packets under {_KSI_ARTIFACT_DIR}"
+    else:
+        ages = [a for a in (_mtime_age_h(p, as_of) for p in packets) if a is not None]
+        if ages:
+            # Quiet is legitimate here (no critical trips = no packets) — the
+            # renderer reports the age as a FACT, it never alarms on it alone.
+            out["ksi_newest_age_h"] = round(min(ages), 1)
+        else:
+            out["ksi_error"] = "packets unstat-able"
+    sidecar = root / _RESOLVER_SIDECAR
+    if not sidecar.exists():
+        out["resolver_error"] = f"{sidecar.name} missing (resolver never ran)"
+    else:
+        age = _mtime_age_h(sidecar, as_of)
+        if age is None:
+            out["resolver_error"] = f"{sidecar.name} unstat-able"
+        else:
+            out["resolver_age_h"] = round(age, 1)
+    return out
+
+
 def _load_arms_down_clock(run_cmd: CmdRunner) -> dict[str, Any]:
     """(f) Arms-down assertion: count active ``sibyl-strat@*`` user units.
     Expected 0 while the dx fleet is decommissioned — any active is a red line."""
@@ -569,6 +616,7 @@ def load_release_clocks(
         "dead_producers": _safe(lambda: _load_dead_producer_clock(root, as_of)),
         "arms_down": _safe(lambda: _load_arms_down_clock(run_cmd)),
         "options_writer": _safe(lambda: _load_options_writer_clock(root, as_of)),
+        "improvement_loop": _safe(lambda: _load_improvement_loop_clock(root, as_of, run_cmd)),
     }
 
 
@@ -769,6 +817,40 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
             f"• Options writer: OK — {ow.get('n_strategies', 0)} arm verdicts, "
             f"{ow_age}h old, 0 non-evaluable"
         )
+
+    # (h) Improvement loop (2026-08-05): dispatch listener + investigator
+    # packets + playbook resolver. The dispatch chain going dark for 7 days
+    # with no watchdog line is the class this covers. Quiet KSI is a FACT, not
+    # an alarm (no critical trips = no packets); a stopped listener or a stale
+    # resolver IS an alarm.
+    il = clocks.get("improvement_loop") or {}
+    il_bits: list[str] = []
+    il_bad = False
+    d_state = il.get("dispatch_state")
+    if d_state is None:
+        il_bits.append(f"dispatch-listener UNKNOWN ({_sig(str(il.get('dispatch_error') or 'no data'))})")
+        il_bad = True
+    elif not _is_active(d_state):
+        il_bits.append(f"dispatch-listener {_escape_mrkdwn(str(d_state))} — DARK")
+        il_bad = True
+    else:
+        il_bits.append("dispatch-listener active")
+    ksi_age = il.get("ksi_newest_age_h")
+    if ksi_age is None:
+        il_bits.append(f"investigator packets: {_sig(str(il.get('ksi_error') or 'no data'))}")
+    else:
+        il_bits.append(f"newest investigation {ksi_age}h old")
+    r_age = il.get("resolver_age_h")
+    if r_age is None:
+        il_bits.append(f"resolver UNKNOWN ({_sig(str(il.get('resolver_error') or 'no data'))})")
+        il_bad = True
+    elif isinstance(r_age, int | float) and r_age > _RESOLVER_STALE_H:
+        il_bits.append(f"resolver STALE ({r_age}h > {_RESOLVER_STALE_H:g}h)")
+        il_bad = True
+    else:
+        il_bits.append(f"resolver ran {r_age}h ago")
+    verdict = "ATTENTION" if il_bad else "OK"
+    lines.append(f"• Improvement loop: {verdict} — {'; '.join(il_bits)}")
 
     return lines
 
