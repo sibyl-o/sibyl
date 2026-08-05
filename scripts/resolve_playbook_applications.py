@@ -153,14 +153,10 @@ def resolve_applications(
         merged_at = _parse_dt(pr.get("merged_at"))
         if state == "MERGED" and merged_at is not None:
             if signature and recurred_after(signature, merged_at):
-                out.append(
-                    Resolution(pid, ref, "failed", f"recurred after merge of {pr_url}")
-                )
+                out.append(Resolution(pid, ref, "failed", f"recurred after merge of {pr_url}"))
             elif now >= merged_at + timedelta(days=quiet_days):
                 out.append(
-                    Resolution(
-                        pid, ref, "succeeded", f"{pr_url} merged; {quiet_days}d quiet"
-                    )
+                    Resolution(pid, ref, "succeeded", f"{pr_url} merged; {quiet_days}d quiet")
                 )
             # else: quiet window still running — pending
         elif state == "CLOSED":
@@ -169,9 +165,7 @@ def resolve_applications(
     return out
 
 
-def fetch_pr_states(
-    urls: set[str], runner=subprocess.run
-) -> dict[str, dict[str, Any]]:
+def fetch_pr_states(urls: set[str], runner=subprocess.run) -> dict[str, dict[str, Any]]:
     """gh-backed PR state lookup; a failed lookup omits the URL (stays pending)."""
     out: dict[str, dict[str, Any]] = {}
     for url in sorted(urls):
@@ -230,7 +224,9 @@ def main() -> int:
     succeeded = failed = 0
     for r in resolutions:
         if args.dry_run:
-            logger.info("DRY-RUN would resolve %s %s -> %s (%s)", r.playbook_id, r.ref, r.status, r.reason)
+            logger.info(
+                "DRY-RUN would resolve %s %s -> %s (%s)", r.playbook_id, r.ref, r.status, r.reason
+            )
             continue
         try:
             store.record_application(r.playbook_id, r.ref, r.status)
@@ -238,7 +234,9 @@ def main() -> int:
             failed += r.status == "failed"
             logger.info("resolved %s %s -> %s (%s)", r.playbook_id, r.ref, r.status, r.reason)
         except Exception:  # noqa: BLE001 — one row must not kill the sweep
-            logger.warning("record_application failed for %s %s", r.playbook_id, r.ref, exc_info=True)
+            logger.warning(
+                "record_application failed for %s %s", r.playbook_id, r.ref, exc_info=True
+            )
     if not args.dry_run:
         store.recompute_scores(auto_deprecate=True)  # still env-quarantined
     summary = {

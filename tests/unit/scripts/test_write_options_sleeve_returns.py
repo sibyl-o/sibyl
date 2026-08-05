@@ -1101,9 +1101,7 @@ def test_kill_loop_completes_past_failing_arm_and_writes_all_verdicts(tmp_path, 
     out_dir.mkdir()
     # The python arm's returns series exists on disk (written by its own
     # oneshot) but its scoring will raise — the Aug-04 crash class.
-    (out_dir / "pyarm.jsonl").write_text(
-        json.dumps({"date": "2026-07-01", "return": 0.001}) + "\n"
-    )
+    (out_dir / "pyarm.jsonl").write_text(json.dumps({"date": "2026-07-01", "return": 0.001}) + "\n")
 
     real = wosr.score_sleeve
 
@@ -1188,5 +1186,7 @@ def test_exit_code_matrix():
     assert exit_code_from_summary(floor) == 0  # honesty floor: expected zero
     assert exit_code_from_summary({**floor, "degraded": ["pyarm: boom"]}) == 1
     assert exit_code_from_summary({**floor, "max_scored_n_obs": 30}) == 1  # silent-zero class
-    assert exit_code_from_summary({"degraded": [], "points_written": 3, "max_scored_n_obs": 31}) == 0
+    assert (
+        exit_code_from_summary({"degraded": [], "points_written": 3, "max_scored_n_obs": 31}) == 0
+    )
     assert exit_code_from_summary({"points_written": 0}) == 0  # missing keys fail-safe

@@ -44,7 +44,12 @@ class TestDecisionTable:
         out = _resolve(
             [(7, "trip:101", "")],
             {101: _art()},
-            {"https://github.com/o/r/pull/1": {"state": "MERGED", "merged_at": T0 + timedelta(days=1)}},
+            {
+                "https://github.com/o/r/pull/1": {
+                    "state": "MERGED",
+                    "merged_at": T0 + timedelta(days=1),
+                }
+            },
         )
         assert [(r.playbook_id, r.status) for r in out] == [(7, "succeeded")]
 

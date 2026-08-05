@@ -501,18 +501,14 @@ def _load_options_writer_clock(root: Path, as_of: datetime) -> dict[str, Any]:
         strategies = data.get("strategies") or {}
         out["n_strategies"] = len(strategies)
         out["non_evaluable"] = sorted(
-            stem
-            for stem, v in strategies.items()
-            if isinstance(v, dict) and v.get("non_evaluable")
+            stem for stem, v in strategies.items() if isinstance(v, dict) and v.get("non_evaluable")
         )
     except (OSError, ValueError):
         out["error"] = f"{p.name} unreadable/unparseable"
     return out
 
 
-def _load_improvement_loop_clock(
-    root: Path, as_of: datetime, run_cmd: CmdRunner
-) -> dict[str, Any]:
+def _load_improvement_loop_clock(root: Path, as_of: datetime, run_cmd: CmdRunner) -> dict[str, Any]:
     """(h) Improvement-loop liveness (2026-08-05): the meta-loop's own
     dead-producer check. The dispatch chain went dark for 7 days with no
     watchdog line — the ADR-026 clocks covered trading producers but not the
@@ -792,9 +788,7 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
     ow = clocks.get("options_writer") or {}
     ow_age = ow.get("age_h")
     if ow_age is None:
-        lines.append(
-            f"• Options writer: UNKNOWN ({_sig(str(ow.get('error') or 'no data'))})"
-        )
+        lines.append(f"• Options writer: UNKNOWN ({_sig(str(ow.get('error') or 'no data'))})")
     elif isinstance(ow_age, int | float) and ow_age > _OPTIONS_WRITER_STALE_H:
         lines.append(
             f"• Options writer: STALLED — kill verdicts {ow_age}h old "
@@ -802,8 +796,7 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
         )
     elif ow.get("non_evaluable") is None:
         lines.append(
-            f"• Options writer: UNKNOWN (verdict payload unreadable) — "
-            f"artifact {ow_age}h old"
+            f"• Options writer: UNKNOWN (verdict payload unreadable) — artifact {ow_age}h old"
         )
     elif ow["non_evaluable"]:
         ne = ow["non_evaluable"]
@@ -828,7 +821,8 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
     il_bad = False
     d_state = il.get("dispatch_state")
     if d_state is None:
-        il_bits.append(f"dispatch-listener UNKNOWN ({_sig(str(il.get('dispatch_error') or 'no data'))})")
+        why = _sig(str(il.get("dispatch_error") or "no data"))
+        il_bits.append(f"dispatch-listener UNKNOWN ({why})")
         il_bad = True
     elif not _is_active(d_state):
         il_bits.append(f"dispatch-listener {_escape_mrkdwn(str(d_state))} — DARK")

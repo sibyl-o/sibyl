@@ -576,7 +576,8 @@ async def run_once(
                     rr = None
                     degraded.append(f"{strategy}: kill-eval scoring failed: {exc}")
                     logger.warning(
-                        "kill-eval: scoring %s failed — arm marked non_evaluable", strategy,
+                        "kill-eval: scoring %s failed — arm marked non_evaluable",
+                        strategy,
                         exc_info=True,
                     )
                 verdict = evaluate_kill(
@@ -654,9 +655,7 @@ async def run_once(
         "sleeves_withheld": withheld,
         "rounds_scored": len(scored),
         "points_written": points_written,
-        "max_scored_n_obs": max(
-            (rr.n_observations for rr in rr_by_strategy.values()), default=0
-        ),
+        "max_scored_n_obs": max((rr.n_observations for rr in rr_by_strategy.values()), default=0),
         "degraded": degraded,
         "control_points": len(control_rows),
         "pbo_recorded": pbo_recorded,
