@@ -78,6 +78,15 @@ MAX_FORMULA_FEATURES_PER_CHALLENGER = 5
 # ADR-005 flywheel (D1).
 SUPPORTED_ORIGINS = frozenset({"weekly_synthesis", "feature_drift", "alpha_decay"})
 
+# Another consumer's tickets, never this converter's (2026-08-05): the arxiv
+# paper-intake producer (deploy/claude-routines/10-research-producer.sh) stamps
+# origin=paper_intake for the Tue/Thu reader routine. The materializer must
+# hold-and-release these — terminal-failing them (the old path) destroyed the
+# reader's backlog daily; releasing them mid-drain would drain-spin (oldest-first
+# claim_next hands the released ticket straight back).
+PAPER_INTAKE_ORIGIN = "paper_intake"
+READER_TICKET_SKIP = "reader_ticket"
+
 # Origins whose HYPOTHESIS tickets PROPOSE features (a structured
 # feature_additions/feature_subset). These get emission-time catalog validation
 # + the no-op skip: a non-catalog or empty proposal means a parent-clone that
@@ -434,6 +443,20 @@ def materialize_one(
     origin = str(payload.get("origin") or "")
     domain = str(payload.get("domain") or "")
 
+    if origin == PAPER_INTAKE_ORIGIN:
+        # NOT this converter's ticket (2026-08-05): paper-intake HYPOTHESIS
+        # tickets belong to the Tue/Thu arxiv reader routine. Terminal-failing
+        # them here (the old unsupported_origin path) destroyed the reader's
+        # backlog every day at 04:30 before it ever ran. run() holds these
+        # claimed for the drain and releases them at the end — never fails.
+        return MaterializeOutcome(
+            ticket_id=ticket_id,
+            challenger_name=None,
+            tournament_run_ticket_id=None,
+            skipped=True,
+            skip_reason=f"{READER_TICKET_SKIP}:{origin}",
+        )
+
     if origin not in SUPPORTED_ORIGINS:
         return MaterializeOutcome(
             ticket_id=ticket_id,
@@ -682,6 +705,7 @@ def run(
     a fake tournament to force a specific instance.
     """
     outcomes: list[MaterializeOutcome] = []
+    held_for_release: list[int] = []
     for _ in range(max_spawn):
         ticket = queue.claim_next(
             kinds=["HYPOTHESIS"],
@@ -725,6 +749,13 @@ def run(
                 outcomes.append(outcome)
                 logger.info("tournament at capacity — stopping drain (%s)", reason)
                 break
+            if reason.startswith(READER_TICKET_SKIP):
+                # paper_intake: hold claimed for the rest of the drain (so
+                # claim_next can't hand it back) and release at the end — the
+                # Tue/Thu reader's ticket survives untouched, no retry budget.
+                held_for_release.append(outcome.ticket_id)
+                outcomes.append(outcome)
+                continue
             # Permanent structural mismatches → terminal-fail so the drain
             # advances (failed tickets are operator-requeueable). invalid_spec
             # is a malformed payload that won't fix itself on retry.
@@ -744,6 +775,16 @@ def run(
                     exc,
                 )
         outcomes.append(outcome)
+    for tid in held_for_release:
+        try:
+            queue.release(tid, note="paper_intake — reader routine's ticket, not materialized")
+        except Exception as exc:  # noqa: BLE001 — best-effort; stays claimed, never failed
+            logger.debug("paper_intake release failed for %d: %s", tid, exc)
+    if held_for_release:
+        logger.info(
+            "released %d paper_intake ticket(s) untouched for the reader routine",
+            len(held_for_release),
+        )
     return outcomes
 
 

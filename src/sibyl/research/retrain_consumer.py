@@ -59,6 +59,13 @@ def consume_pending_retrains(
     """Claim and process up to ``max_tickets`` RETRAIN tickets. Best-effort; never raises."""
     queue = queue or ResearchQueue()
     results: list[dict[str, Any]] = []
+    # Observe-mode tickets are HELD claimed for the whole drain, then released
+    # together (2026-08-05): releasing inside the loop would let oldest-first
+    # claim_next hand the same ticket straight back (drain-spin), and the old
+    # terminal `complete({'status': 'dry_run'})` DESTROYED the drift backlog —
+    # every episode observed was an episode the real consumer could never
+    # replay when SIBYL_RETRAIN_CONSUMER finally flips on.
+    observed: list[int] = []
     for _ in range(max(1, int(max_tickets))):
         ticket = queue.claim_next(kinds=["RETRAIN"])
         if ticket is None:
@@ -78,8 +85,8 @@ def consume_pending_retrains(
             continue
 
         if dry_run:
-            queue.complete(ticket.ticket_id, {"status": "dry_run", "domain": domain})
-            results.append({"ticket_id": ticket.ticket_id, "status": "dry_run", "domain": domain})
+            observed.append(ticket.ticket_id)
+            results.append({"ticket_id": ticket.ticket_id, "status": "observed", "domain": domain})
             continue
 
         ok, detail = _dispatch_retrain(domain, timeout_s=timeout_s, runner=runner)
@@ -104,6 +111,13 @@ def consume_pending_retrains(
             domain,
             "ok" if ok else "requeued",
         )
+    for tid in observed:
+        try:
+            queue.release(tid, note="observe mode — not dispatched (replayable)")
+        except Exception as exc:  # noqa: BLE001 — best-effort; ticket stays claimed, not lost
+            logger.warning("observe release failed for %d: %s", tid, exc)
+    if observed:
+        logger.info("observe mode: released %d RETRAIN ticket(s) back to the queue", len(observed))
     return results
 
 
@@ -114,8 +128,9 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     # Opt-in (default OFF/observe): a stray deploy must NOT auto-trigger heavy
-    # retrains during paper soak. Observe mode claims+completes tickets without
-    # dispatching, proving the loop end-to-end. Set SIBYL_RETRAIN_CONSUMER=1 to dispatch.
+    # retrains during paper soak. Observe mode claims tickets, proves the loop
+    # end-to-end, then RELEASES them (2026-08-05 — the old terminal completion
+    # destroyed the drift backlog). Set SIBYL_RETRAIN_CONSUMER=1 to dispatch.
     enabled = os.environ.get("SIBYL_RETRAIN_CONSUMER") == "1"
     dry_run = args.dry_run or not enabled
     if not enabled and not args.dry_run:

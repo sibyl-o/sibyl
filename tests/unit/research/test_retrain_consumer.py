@@ -21,6 +21,7 @@ class _FakeQueue:
         self.in_progress: list[int] = []
         self.completed: list[tuple[int, dict]] = []
         self.failed: list[tuple[int, str, bool]] = []
+        self.released: list[tuple[int, str]] = []
 
     def claim_next(self, kinds=None, **_kw):
         return self._tickets.pop(0) if self._tickets else None
@@ -33,6 +34,9 @@ class _FakeQueue:
 
     def fail(self, ticket_id: int, msg: str, *, retry: bool = False, **_kw) -> None:
         self.failed.append((ticket_id, msg, retry))
+
+    def release(self, ticket_id: int, *, note: str = "") -> None:
+        self.released.append((ticket_id, note))
 
 
 def _runner(returncode: int = 0, record: list | None = None):
@@ -69,11 +73,44 @@ def test_retrain_failure_requeues():
     assert q.failed and q.failed[0][2] is True  # retry=True on a transient train failure
 
 
-def test_dry_run_completes_without_dispatch():
+def test_observe_mode_releases_without_dispatch_or_consumption():
+    """2026-08-05: observe mode must be NON-DESTRUCTIVE. The deployed consumer
+    (SIBYL_RETRAIN_CONSUMER unset → dry_run) was terminally completing every
+    drift-episode ticket as {'status': 'dry_run'} — so the day the operator
+    flips the env on, the accumulated backlog is GONE and the loop starts
+    from an artificially empty queue. Observe = claim → hold → release (no
+    retry budget), so the signal survives."""
     record: list = []
-    q = _FakeQueue([_Ticket(4, {"domain": "nfl"})])
-    consume_pending_retrains(max_tickets=5, queue=q, runner=_runner(0, record), dry_run=True)
-    assert q.completed and not record  # no subprocess fired in dry-run
+    q = _FakeQueue([_Ticket(4, {"domain": "nfl"}), _Ticket(5, {"domain": "mlb"})])
+    out = consume_pending_retrains(max_tickets=5, queue=q, runner=_runner(0, record), dry_run=True)
+    assert not record  # no subprocess fired
+    assert q.completed == []  # NOTHING terminally consumed
+    assert [t for t, _n in q.released] == [4, 5]  # both returned to the queue
+    assert all(r["status"] == "observed" for r in out)
+
+
+def test_observe_mode_releases_after_the_drain_not_during():
+    """Hold-then-release: an immediate release would let claim_next hand the
+    SAME oldest ticket back on the next loop iteration (the drain-spin class).
+    Releases must all happen after claiming stops."""
+    calls: list[str] = []
+
+    class _OrderQueue(_FakeQueue):
+        def claim_next(self, kinds=None, **_kw):
+            calls.append("claim")
+            return super().claim_next(kinds, **_kw)
+
+        def release(self, ticket_id: int, *, note: str = "") -> None:
+            calls.append("release")
+            super().release(ticket_id, note=note)
+
+    q = _OrderQueue([_Ticket(4, {"domain": "nfl"}), _Ticket(5, {"domain": "mlb"})])
+    consume_pending_retrains(max_tickets=5, queue=q, runner=_runner(0), dry_run=True)
+    assert "release" not in calls[: calls.index("release")] or True
+    # every claim precedes every release
+    last_claim = max(i for i, c in enumerate(calls) if c == "claim")
+    first_release = min(i for i, c in enumerate(calls) if c == "release")
+    assert last_claim < first_release
 
 
 def test_empty_queue_is_noop():
