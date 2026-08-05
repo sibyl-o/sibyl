@@ -71,6 +71,4 @@ def downgrade() -> None:
     op.execute("DROP INDEX IF EXISTS idx_lessons_caused_by_ticket")
     op.execute("DROP INDEX IF EXISTS idx_research_queue_caused_by_lesson")
     op.execute("ALTER TABLE lessons DROP COLUMN IF EXISTS caused_by_ticket_id")
-    op.execute(
-        "ALTER TABLE research_queue DROP COLUMN IF EXISTS caused_by_lesson_id"
-    )
+    op.execute("ALTER TABLE research_queue DROP COLUMN IF EXISTS caused_by_lesson_id")

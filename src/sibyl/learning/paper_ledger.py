@@ -52,6 +52,10 @@ __all__ = [
     "idempotency_key",
     "append_event",
     "reseed_events",
+    "reseed_count_for_book",
+    "list_quarantine_batches",
+    "restore_quarantined_batch",
+    "RESEED_REASON_OPERATOR",
     "load_events",
     "fold_to_tracker",
     "fold_matches_tracker",
@@ -256,11 +260,282 @@ def append_event(event: LedgerEvent, *, db: object | None = None) -> bool:
         return False
 
 
+#: The `reseed_reason` the AUTOMATIC boot healer stamps. Shared so the producer and
+#: the recurrence counter cannot drift apart on a free-text string — the same class
+#: of bug as the four-copy checkpoint parse this module already carries a scar from.
+_RESEED_REASON_BOOT = "boot_drift"
+
+#: The `reseed_reason` an OPERATOR reseed stamps. Deliberately distinct from
+#: `_RESEED_REASON_BOOT`: `reseed_count_for_book` counts only automatic heals, so an
+#: operator repairing a book after fixing its emitter must not consume the book's one
+#: automatic heal and block the very recovery they are performing.
+RESEED_REASON_OPERATOR = "operator_reseed"
+
+#: The `reseed_reason` stamped on rows a RESTORE displaced. A restore replaces the
+#: live log, so it preserves what it removes exactly as a reseed does — otherwise
+#: undoing a reseed would itself be destructive.
+_RESEED_REASON_RESTORE_SUPERSEDE = "restore_supersede"
+
+#: Marks a reseed that displaced ZERO rows. Such a reseed still happened and must
+#: still be counted, or the breaker never arms for the empty-log restore-gap case.
+#: `orig_seq IS NULL` distinguishes it from a real displaced row.
+_RESEED_MARKER_EVENT = "__reseed_marker__"
+
+
+def reseed_count_for_book(
+    domain: str,
+    *,
+    account: str = "paper",
+    since_hours: float | None = None,
+    db: object | None = None,
+) -> int:
+    """How many times this book's log has ALREADY been re-baselined.
+
+    The recurrence counter behind the boot path's refuse-on-repeat rule. A first
+    reseed has a known-benign explanation — the ``from_checkpoint`` restore gap
+    documented in ``_shadow_reseed_on_boot``, where restored lots have no opening
+    fill in the shadow log. A SECOND one does not: it means whatever produced the
+    drift is still producing it, and healing again just deletes the next batch of
+    evidence.
+
+    Counts distinct reseed batches, not rows, so a book reseeded once with 200 rows
+    reads as 1. ``since_hours`` bounds the window; None counts all of history.
+
+    FAIL-SOFT TO ZERO, deliberately. Zero means "no prior reseed known", which
+    PERMITS the heal — so a DB error or a missing table degrades to exactly today's
+    behaviour rather than making every book permanently un-healable.
+
+    That is only safe because the two mechanisms are LAYERED, and the layering is
+    the point: :func:`reseed_events` quarantines unconditionally, so evidence
+    survives a heal whether or not this counter can be read. This function adds the
+    second property — stopping the LOOP — and losing it degrades the system to
+    "preserves but keeps healing", not to "destroys". Fail-open on the counter
+    would be the wrong call if the quarantine were conditional on it.
+    """
+    try:
+        if db is None:
+            from sibyl.db import get_db
+
+            db = get_db()
+        # `reason = 'boot_drift'` ONLY. An operator running the reseed tool to
+        # repair a book after fixing its emitter must NOT count as a prior
+        # automatic heal — otherwise the fix itself arms the breaker and blocks
+        # the one heal the book then needs.
+        sql = (
+            "SELECT count(DISTINCT reseed_batch_id) FROM paper_ledger_reseed_quarantine "
+            "WHERE domain = %s AND account = %s AND reseed_reason = %s"
+        )
+        params: tuple[object, ...] = (domain, account, _RESEED_REASON_BOOT)
+        if since_hours is not None:
+            # `%s * interval '1 hour'`, NOT `make_interval(hours => %s)`.
+            # `make_interval`'s `hours` parameter is int4; psycopg binds a Python
+            # float as float8, float8->int4 is an assignment cast rather than an
+            # implicit one, and function resolution fails outright:
+            #   42883: function make_interval(hours => double precision) does not exist
+            # That exception hit this function's fail-soft path and returned 0,
+            # which PERMITS the heal — so the breaker was dead on arrival in
+            # production while every unit test passed, because a fake DB does not
+            # execute SQL. Five review legs found it independently. Multiplying an
+            # interval takes a double and needs no cast.
+            sql += " AND reseed_at > now() - (%s * interval '1 hour')"
+            params = (*params, float(since_hours))
+        with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+            cur.execute(sql, params)
+            row = cur.fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
+    except Exception:  # noqa: BLE001 — a diagnostic must not break a book's boot
+        logger.debug("reseed_count_for_book failed for %s/%s", domain, account, exc_info=True)
+        return 0
+
+
+def list_quarantine_batches(
+    domain: str | None = None,
+    *,
+    account: str = "paper",
+    db: object | None = None,
+) -> list[dict[str, object]]:
+    """The reseeds that have happened, newest first — the manifest side of the table.
+
+    Preservation with no way to SEE what was preserved is preservation nobody uses.
+    Returns one row per batch: id, book, reason, when, and how many ledger rows it
+    displaced (marker rows excluded from the count, since they displaced nothing).
+
+    RAISES rather than returning ``[]`` on error. An empty list means "no reseeds
+    have happened", and that is a load-bearing statement — an operator reading it
+    concludes nothing was destroyed. Making a failed query indistinguishable from
+    genuinely-no-rows is the same defect this module has already been bitten by
+    twice (the ledger's swallowed reads; the counter's fail-soft zero). Nothing on
+    the trading path calls this; the CLI catches and prints.
+    """
+    if db is None:
+        from sibyl.db import get_db
+
+        db = get_db()
+    sql = (
+        "SELECT reseed_batch_id, domain, account, reseed_reason, max(reseed_at) AS at, "
+        "       count(*) FILTER (WHERE orig_seq IS NOT NULL) AS rows_displaced "
+        "FROM paper_ledger_reseed_quarantine WHERE account = %s"
+    )
+    params: tuple[object, ...] = (account,)
+    if domain is not None:
+        sql += " AND domain = %s"
+        params = (*params, domain)
+    sql += " GROUP BY reseed_batch_id, domain, account, reseed_reason ORDER BY at DESC"
+    with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+        cur.execute(sql, params)
+        rows = cur.fetchall() or []
+    return [
+        {
+            "batch_id": r[0],
+            "domain": r[1],
+            "account": r[2],
+            "reason": r[3],
+            "reseed_at": r[4],
+            "rows_displaced": int(r[5] or 0),
+        }
+        for r in rows
+    ]
+
+
+def restore_quarantined_batch(
+    batch_id: str,
+    *,
+    account: str = "paper",
+    db: object | None = None,
+) -> int:
+    """REPLACE the book's live log with a quarantined batch. Returns rows restored.
+
+    The inverse of :func:`reseed_events`, and it has to be the same SHAPE as its
+    inverse: a reseed is replace-with-preservation, so a restore is too. The
+    current log is quarantined under a fresh batch (``reseed_reason
+    = 'restore_supersede'``) before it is removed, so an operator who restores the
+    wrong batch can restore their way back out.
+
+    WHY NOT ADDITIVE — measured, not reasoned. The first version of this function
+    inserted the batch alongside whatever was live, relying on
+    ``ON CONFLICT (domain, account, idempotency_key) DO NOTHING`` for safety. That
+    is only idempotent against BYTE-IDENTICAL rows, and the rows a reseed leaves
+    behind are SYNTHETIC: ``seed_events_from_tracker`` mints one fill per open FIFO
+    lot with a fresh timestamp, so its idempotency key never collides with the real
+    fill it replaced. Restoring on top therefore opened the same lot twice. Probed
+    against real Postgres before changing anything:
+
+        truth (checkpoint)      cash=99400
+        after reseed            cash=99400   1 synthetic fill
+        after additive restore  cash=98800   2 fills, same lot  <-- off by the lot cost
+
+    Replacing makes the fold reproduce the restored history exactly, which is the
+    only reason to keep the rows at all.
+
+    ``seq`` is not carried over — it is the destination's identity column — so
+    restored rows get fresh, monotonically increasing seq values. Their ORDER is
+    preserved by inserting ``ORDER BY orig_seq``, which matters because
+    ``fold_to_tracker`` replays in ``seq ASC``: a fill that folded before its
+    settlement must still do so afterwards.
+
+    Marker rows (``orig_seq IS NULL``) recorded a reseed that displaced nothing;
+    they are bookkeeping, not money events, and are skipped.
+
+    NOT fail-soft, matching :func:`reseed_events`: an operator running a restore
+    needs to see it fail, and one transaction means a partial restore is not a
+    possible outcome.
+    """
+    import uuid
+
+    if db is None:
+        from sibyl.db import get_db
+
+        db = get_db()
+    with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+        cur.execute(
+            "SELECT DISTINCT domain FROM paper_ledger_reseed_quarantine "
+            "WHERE reseed_batch_id = %s AND account = %s AND orig_seq IS NOT NULL",
+            (batch_id, account),
+        )
+        domains = [r[0] for r in (cur.fetchall() or [])]
+        if not domains:
+            logger.info("restore: batch %s holds no displaced rows — nothing to do", batch_id)
+            return 0
+        if len(domains) > 1:
+            # One reseed is one book by construction. More than one means the batch
+            # id was reused or hand-edited, and guessing which book to overwrite is
+            # not a decision this function gets to make.
+            raise RuntimeError(
+                f"quarantine batch {batch_id} spans multiple books {sorted(domains)} — "
+                "refusing to restore into an ambiguous target"
+            )
+        domain = domains[0]
+
+        # 1. PRESERVE what we are about to displace, so the restore is reversible.
+        supersede_batch = uuid.uuid4().hex
+        cur.execute(
+            """
+            INSERT INTO paper_ledger_reseed_quarantine (
+                reseed_batch_id, reseed_reason, orig_seq,
+                domain, account, event_type, contract_id, side, quantity,
+                price_cents, fee_cents, multiplier, realized_pnl_cents,
+                occurred_at, trace_id, idempotency_key
+            )
+            SELECT %s, %s, seq,
+                   domain, account, event_type, contract_id, side, quantity,
+                   price_cents, fee_cents, multiplier, realized_pnl_cents,
+                   occurred_at, trace_id, idempotency_key
+            FROM paper_ledger_events
+            WHERE domain = %s AND account = %s
+            """,
+            (supersede_batch, _RESEED_REASON_RESTORE_SUPERSEDE, domain, account),
+        )
+        superseded = cur.rowcount or 0
+
+        # 2. Clear, then 3. re-insert the batch IN ITS ORIGINAL ORDER.
+        cur.execute(
+            "DELETE FROM paper_ledger_events WHERE domain = %s AND account = %s",
+            (domain, account),
+        )
+        deleted = cur.rowcount or 0
+        if superseded != deleted:
+            raise RuntimeError(
+                f"restore supersede/delete mismatch for {domain}/{account}: "
+                f"preserved {superseded}, deleted {deleted} — refusing to destroy "
+                "rows that were not preserved"
+            )
+        cur.execute(
+            """
+            INSERT INTO paper_ledger_events (
+                domain, account, event_type, contract_id, side, quantity,
+                price_cents, fee_cents, multiplier, realized_pnl_cents,
+                occurred_at, trace_id, idempotency_key
+            )
+            SELECT domain, account, event_type, contract_id, side, quantity,
+                   price_cents, fee_cents, multiplier, realized_pnl_cents,
+                   occurred_at, trace_id, idempotency_key
+            FROM paper_ledger_reseed_quarantine
+            WHERE reseed_batch_id = %s AND account = %s AND orig_seq IS NOT NULL
+            ORDER BY orig_seq
+            ON CONFLICT (domain, account, idempotency_key) DO NOTHING
+            """,
+            (batch_id, account),
+        )
+        restored = cur.rowcount or 0
+    logger.info(
+        "restored %d row(s) from batch %s into %s/%s; the %d displaced row(s) are "
+        "preserved under batch %s",
+        restored,
+        batch_id,
+        domain,
+        account,
+        superseded,
+        supersede_batch,
+    )
+    return restored
+
+
 def reseed_events(
     domain: str,
     events: list[LedgerEvent],
     *,
     account: str = "paper",
+    reason: str = "unspecified",
     db: object | None = None,
 ) -> int:
     """Atomically replace a book's log: DELETE all ``(domain, account)`` rows
@@ -277,15 +552,104 @@ def reseed_events(
 
     Unlike :func:`append_event` this is NOT fail-soft: a DB error raises so the
     operator sees a failed reseed (the transaction rolls back — no partial log).
+
+    QUARANTINES BEFORE IT DELETES (migration 062). Every displaced row is copied to
+    ``paper_ledger_reseed_quarantine`` in the SAME transaction, so a reseed is
+    auditable and reversible rather than destructive. This is not defensive
+    programming in the abstract: on 2026-08-04 the automatic boot caller deleted
+    the 26 fills that were the only evidence for the split-identity bug PR #1697
+    fixed — and the drift it was "healing" WAS that bug's symptom. Preserving is
+    also the house pattern (the 1.03M fabricated 50c rows; the 276 mis-tagged
+    ``state.json`` rows).
+
+    ``reseed_batch_id`` groups one call, so ``count(DISTINCT reseed_batch_id)`` per
+    book is a recurrence counter — the signal that separates a possibly-benign
+    first heal from a defect healing itself in a loop. See
+    :func:`reseed_count_for_book`.
     """
+    import uuid
+
+    batch_id = uuid.uuid4().hex
     if db is None:
         from sibyl.db import get_db
 
         db = get_db()
     with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+        # PRESERVE FIRST, in the same transaction — if the copy fails the DELETE
+        # never happens, which is the correct direction for a destructive op.
+        #
+        # THE COLUMN LIST IS A KNOWN GAP, stated plainly because an earlier version
+        # of this comment claimed the opposite. Explicit lists on BOTH sides are
+        # stable under `ALTER TABLE paper_ledger_events ADD COLUMN`: nothing errors,
+        # the statement keeps working, and the new column is simply never copied —
+        # silently absent from every future quarantine, which is exactly the field
+        # a future autopsy would want. `SELECT *` would not help either (the target
+        # list is fixed). The real guard is a schema-parity check that the
+        # quarantine payload columns match the source table; that is not built yet
+        # and is tracked with the rest of #33.
+        cur.execute(
+            """
+            INSERT INTO paper_ledger_reseed_quarantine (
+                reseed_batch_id, reseed_reason, orig_seq,
+                domain, account, event_type, contract_id, side, quantity,
+                price_cents, fee_cents, multiplier, realized_pnl_cents,
+                occurred_at, trace_id, idempotency_key
+            )
+            SELECT %s, %s, seq,
+                   domain, account, event_type, contract_id, side, quantity,
+                   price_cents, fee_cents, multiplier, realized_pnl_cents,
+                   occurred_at, trace_id, idempotency_key
+            FROM paper_ledger_events
+            WHERE domain = %s AND account = %s
+            """,
+            (batch_id, reason, domain, account),
+        )
+        quarantined = cur.rowcount or 0
         cur.execute(
             "DELETE FROM paper_ledger_events WHERE domain = %s AND account = %s",
             (domain, account),
+        )
+        deleted = cur.rowcount or 0
+        if quarantined != deleted:
+            # Cannot happen inside one transaction on one predicate — which is why
+            # a mismatch means an assumption broke, not that a row moved. Raising
+            # rolls the DELETE back; this function's contract is already
+            # not-fail-soft, so an operator sees it.
+            raise RuntimeError(
+                f"reseed quarantine/delete mismatch for {domain}/{account}: "
+                f"quarantined {quarantined}, deleted {deleted} — refusing to "
+                "destroy rows that were not preserved"
+            )
+        if quarantined == 0:
+            # A RESEED THAT DISPLACED NOTHING STILL HAPPENED, and it must still be
+            # counted. The empty log is not an edge case — it is the COMMON
+            # restore-gap trigger (`from_checkpoint` assigns positions directly, so
+            # a freshly restored book has open lots and no opening fills). Without
+            # this marker the INSERT…SELECT writes no rows, no batch id is
+            # persisted, and `reseed_count_for_book` reports 0 forever: the
+            # recurrence breaker would never arm for precisely the books that
+            # trigger it most.
+            #
+            # A marker row rather than a second table, so the one table keeps
+            # serving all three jobs (manifest, counter, signal source). It is
+            # self-describing: `event_type` names it and `orig_seq` is NULL, so no
+            # reader can mistake it for a displaced ledger row.
+            cur.execute(
+                """
+                INSERT INTO paper_ledger_reseed_quarantine (
+                    reseed_batch_id, reseed_reason, orig_seq,
+                    domain, account, event_type, contract_id
+                ) VALUES (%s, %s, NULL, %s, %s, %s, %s)
+                """,
+                (batch_id, reason, domain, account, _RESEED_MARKER_EVENT, _RESEED_MARKER_EVENT),
+            )
+        logger.info(
+            "reseed %s: quarantined %d row(s) for %s/%s before re-baselining (reason=%s)",
+            batch_id,
+            quarantined,
+            domain,
+            account,
+            reason,
         )
         inserted = 0
         for ev in events:

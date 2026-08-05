@@ -2290,6 +2290,145 @@ def _ledger_book_id(
     return None
 
 
+#: How far back the recurrence breaker looks. A book that drifted, was healed, and
+#: drifts again inside this window has a LIVE emitter defect — healing it a second
+#: time only deletes the next batch of evidence.
+#:
+#: MEASURED, not guessed (this was judgement until a review asked). The five
+#: observed automatic reseeds on gmk, 2026-07-06..08-05:
+#:
+#:     Aug 01 03:37  mlb               (only occurrence)
+#:     Aug 01 07:38  weather_ensemble  ─┐ 23.2h
+#:     Aug 01 07:41  futures           (only occurrence)
+#:     Aug 02 06:47  weather_ensemble  ─┘ ─┐ 62.8h
+#:     Aug 04 21:34  weather_ensemble       ─┘
+#:
+#: The only book that recurred did so at 23.2h and 62.8h. 168h covers the observed
+#: maximum with 2.7x headroom, which is the margin that matters: a window SHORTER
+#: than a real recurrence interval silently disarms the breaker (the drift returns
+#: after the window and heals again, deleting evidence), while one too long only
+#: delays a legitimate post-fix heal — and the operator tool bypasses the breaker
+#: entirely, so that delay is never a lockout. The asymmetry is why this errs long.
+#:
+#: Re-measure if the observed cadence changes:
+#:     SELECT domain, reseed_at,
+#:            reseed_at - lag(reseed_at) OVER (PARTITION BY domain ORDER BY reseed_at)
+#:     FROM paper_ledger_reseed_quarantine WHERE reseed_reason = 'boot_drift';
+_RESEED_RECURRENCE_WINDOW_ENV = "SIBYL_RESEED_RECURRENCE_WINDOW_H"
+_RESEED_RECURRENCE_WINDOW_DEFAULT_H = 168.0  # 7d; observed max recurrence 62.8h
+
+
+def _reseed_recurrence_window_h() -> float:
+    """The window, overridable per-deploy without a code change.
+
+    An operator who has just fixed an emitter and wants the book re-baselined
+    immediately can drop this to 0 rather than wait out the window — the same
+    escape the operator reseed tool provides, reachable from the unit's
+    EnvironmentFile. Fail-soft to the measured default on anything unparseable,
+    because a malformed env var must not disarm the breaker.
+    """
+    import os
+
+    raw = os.environ.get(_RESEED_RECURRENCE_WINDOW_ENV)
+    if not raw:
+        return _RESEED_RECURRENCE_WINDOW_DEFAULT_H
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            "%s=%r is not a number — using the default %.0fh",
+            _RESEED_RECURRENCE_WINDOW_ENV,
+            raw,
+            _RESEED_RECURRENCE_WINDOW_DEFAULT_H,
+        )
+        return _RESEED_RECURRENCE_WINDOW_DEFAULT_H
+    if value < 0:
+        logger.warning(
+            "%s=%r is negative — using the default %.0fh",
+            _RESEED_RECURRENCE_WINDOW_ENV,
+            raw,
+            _RESEED_RECURRENCE_WINDOW_DEFAULT_H,
+        )
+        return _RESEED_RECURRENCE_WINDOW_DEFAULT_H
+    if value == 0:
+        # ZERO IS A FULL DISABLE, and it must not be a quiet one. A 0h window makes
+        # `reseed_count_for_book` count nothing, so `prior_reseeds >= 1` is never
+        # true and every repeat heal proceeds — the exact behaviour this breaker
+        # exists to stop, reachable by setting one env var. It stays permitted
+        # (an operator who has just fixed an emitter legitimately wants the next
+        # heal to run) but it announces itself at ERROR every boot, so a value left
+        # in an EnvironmentFile by accident cannot masquerade as a working guard.
+        logger.error(
+            "%s=0 — the reseed recurrence breaker is DISABLED for this process. "
+            "Repeat drift will be re-baselined and its evidence deleted. Unset the "
+            "variable to restore the %.0fh default.",
+            _RESEED_RECURRENCE_WINDOW_ENV,
+            _RESEED_RECURRENCE_WINDOW_DEFAULT_H,
+        )
+    return value
+
+
+def _notify_reseed_refused(
+    book: str, cash_delta: int, real_delta: int, prior_reseeds: int, window_h: float
+) -> bool:
+    """Raise the refusal as an INCIDENT, not just a log line.
+
+    The whole failure this closes is that the existing WARNING told an operator
+    exactly what to do ("investigate the live emitter coverage if it recurs every
+    boot") and nothing consumed it, through five occurrences.
+
+    THIS OPENS ITS OWN INCIDENT — it does NOT escalate the soak's, and an earlier
+    version of this docstring claimed it did. Checked rather than assumed: the
+    signature is `event_type|canonical(domain)|canonical(entity)|template(reason)`,
+    and `scripts/paper_ledger_soak.py` emits `ledger_drift` with
+    `{"drifted": [...], "canonical": ...}` — no `domain` key and no entity key, so
+    its signature carries empty scopes. This one passes the book in both, so all
+    three components differ and the two fork.
+
+    Forking is the right outcome, which is why the fix was to the comment and not
+    to the code. "Some books drifted" and "book X was REFUSED re-baselining, its
+    evidence is intact, go look" are different conditions with different responses,
+    and only the second is scoped to a book an operator can act on.
+
+    THE LIFECYCLE, stated because it is the part that decides whether a human ever
+    sees this. A NEW incident always projects, so the FIRST refusal for a book
+    reaches GitHub and Slack. Subsequent refusals are plain recurrences at unchanged
+    severity, which since P1c.1 project NOTHING — they bump `occurrence_count` and
+    surface in the 9am digest. That is deliberate and correct: this book refuses on
+    EVERY boot until its emitter is fixed, so projecting each time would rebuild the
+    exact alert flood the incident pipeline exists to prevent. If the incident is
+    later closed (3-day TTL, or an operator closing the issue) the next refusal
+    inserts a fresh row and projects again, so the signal cannot be permanently lost.
+
+    `critical` rather than `warning` for two concrete reasons, not emphasis: it
+    bypasses the 5-minute webhook dedup keyed on (event_type, severity, message
+    hash), and it ranks the incident above the soak's routine warning in the digest's
+    top-5-by-occurrence ordering.
+
+    Best-effort, like every other producer in this repo: a failed alert must not
+    break a book's boot, and the refusal itself is already durable in the log and
+    in the un-deleted rows.
+    """
+    try:
+        from sibyl.monitoring.webhooks import WebhookNotifier
+
+        return bool(
+            WebhookNotifier.from_env().notify_sync(
+                "ledger_drift",
+                f"paper-ledger REFUSED to re-baseline book={book}: drifted again "
+                f"(cash {cash_delta}c, realized {real_delta}c) after {prior_reseeds} "
+                f"prior re-seed(s) in {window_h:.0f}h. The log is "
+                f"left drifted and INTACT so the evidence survives — the live emitter "
+                f"for this book is dropping events and needs investigation.",
+                {"domain": book, "entity": book, "prior_reseeds": prior_reseeds},
+                severity="critical",
+            )
+        )
+    except Exception:  # noqa: BLE001 — alerting is best-effort; the refusal is not
+        logger.warning("reseed-refusal alert dispatch failed", exc_info=True)
+        return False
+
+
 def _shadow_reseed_on_boot(
     trader_config: LiveTraderConfig,
     pnl_tracker: PnLTracker,
@@ -2325,6 +2464,7 @@ def _shadow_reseed_on_boot(
         from sibyl.learning.paper_ledger import (
             fold_to_tracker,
             load_events,
+            reseed_count_for_book,
             reseed_events,
             seed_events_from_tracker,
         )
@@ -2343,6 +2483,41 @@ def _shadow_reseed_on_boot(
         if abs(cash_delta) <= tolerance_cents and abs(real_delta) <= tolerance_cents:
             return  # the log already reproduces the checkpoint — nothing to heal
 
+        # RECURRENCE BREAKER. A FIRST heal has a known-benign explanation: the
+        # `from_checkpoint` restore gap this function's docstring describes. A
+        # SECOND one does not — it means whatever produced the drift is still
+        # producing it, and healing again only deletes the next batch of evidence.
+        #
+        # This is not hypothetical. The log line below already says "investigate
+        # the live emitter coverage if it recurs every boot"; it recurred 5 times
+        # in 30 days (weather_ensemble x3, futures, mlb), nothing consumed the
+        # line, and on 2026-08-04 the third weather_ensemble heal deleted the 26
+        # fills that were the sole evidence for the split-identity bug PR #1697
+        # then fixed. The drift WAS that bug's symptom. A self-healer that erases
+        # its own alarm is the mechanism by which, in this system's recurring
+        # phrase, silence gets treated as health.
+        #
+        # Refusing leaves the book drifted-but-honest, which is strictly the more
+        # informative state: the drift stays visible to the soak, and the rows
+        # that explain it stay on disk.
+        window_h = _reseed_recurrence_window_h()
+        prior_reseeds = reseed_count_for_book(book, account=account, since_hours=window_h, db=db)
+        if prior_reseeds >= 1:
+            logger.error(
+                "ADR-013 shadow log drifted AGAIN for book=%s (Δcash=%dc Δreal=%dc) — "
+                "REFUSING to re-baseline: this book has already been re-seeded %d "
+                "time(s) in the last %.0fh, so the emitter defect is live and healing "
+                "would delete the evidence. Leaving the log drifted and intact. "
+                "Investigate the live emitter coverage for this book.",
+                book,
+                cash_delta,
+                real_delta,
+                prior_reseeds,
+                window_h,
+            )
+            _notify_reseed_refused(book, cash_delta, real_delta, prior_reseeds, window_h)
+            return
+
         events = seed_events_from_tracker(book, pnl_tracker, datetime.now(UTC), account=account)
         check = fold_to_tracker(events, initial)
         if (
@@ -2358,7 +2533,7 @@ def _shadow_reseed_on_boot(
                 check.realized_pnl_cents - pnl_tracker.realized_pnl_cents,
             )
             return
-        n = reseed_events(book, events, account=account, db=db)
+        n = reseed_events(book, events, account=account, reason="boot_drift", db=db)
         logger.warning(
             "ADR-013 shadow log drifted from the checkpoint at boot (book=%s, "
             "Δcash=%dc Δreal=%dc) — re-baselined the shadow log to %d seed events. "

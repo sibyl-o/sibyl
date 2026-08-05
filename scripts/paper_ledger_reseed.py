@@ -106,7 +106,11 @@ def reseed_one_book(
     ``action``: ``reseeded`` (wrote) / ``dry-run`` (would write, verify passed)
     / ``refused`` (verify FAILED — not written) / ``error`` / ``skipped``.
     """
-    from sibyl.learning.paper_ledger import load_events, reseed_events
+    from sibyl.learning.paper_ledger import (
+        RESEED_REASON_OPERATOR,
+        load_events,
+        reseed_events,
+    )
 
     result: dict[str, Any] = {
         "book": state_path.name,
@@ -138,7 +142,13 @@ def reseed_one_book(
 
     if execute:
         try:
-            inserted = reseed_events(domain, events, account=account, db=db)
+            # STAMPED as an operator action, not left to default "unspecified".
+            # `reseed_count_for_book` counts only `boot_drift` batches, so this
+            # repair does not arm the boot-path recurrence breaker against the
+            # book being repaired.
+            inserted = reseed_events(
+                domain, events, account=account, reason=RESEED_REASON_OPERATOR, db=db
+            )
         except Exception as exc:  # noqa: BLE001 — surface a failed reseed; txn already rolled back
             result["action"] = "error"
             result["reason"] = f"write: {exc}"
@@ -219,6 +229,22 @@ def main(argv: list[str] | None = None) -> int:
         "--domain", default=None, help="Reseed only this book (e.g. economics, equities_250d)."
     )
     g.add_argument("--all", action="store_true", help="Reseed every soak-tracked book.")
+    # QUARANTINE (migration 062). Reseeds preserve what they delete; these are the
+    # two operations that make that preservation usable rather than merely stored.
+    g.add_argument(
+        "--list-quarantine",
+        action="store_true",
+        help="List reseed batches held in quarantine (newest first). Read-only.",
+    )
+    g.add_argument(
+        "--restore-batch",
+        metavar="BATCH_ID",
+        default=None,
+        help=(
+            "REPLACE the live log for a book with a quarantined batch. Destructive "
+            "(the displaced rows are preserved first); requires --execute."
+        ),
+    )
     p.add_argument(
         "--execute",
         action="store_true",
@@ -229,6 +255,68 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
     args = p.parse_args(argv)
+
+    # --- quarantine modes: read-only listing, and the restore ----------------
+    if args.list_quarantine:
+        from sibyl.learning.paper_ledger import list_quarantine_batches
+
+        try:
+            batches = list_quarantine_batches()
+        except Exception as exc:  # noqa: BLE001 — an empty list must not mean "broken"
+            print(f"cannot read the quarantine: {exc}")
+            return 1
+        if args.as_json:
+            print(json.dumps(batches, indent=2, default=str))
+        elif not batches:
+            print("no quarantined reseed batches")
+        else:
+            print(f"{len(batches)} quarantined reseed batch(es), newest first:\n")
+            for b in batches:
+                print(
+                    f"  {b['reseed_at']}  {b['domain']:<20} {b['reason']:<16} "
+                    f"{b['rows_displaced']:>5} row(s)  {b['batch_id']}"
+                )
+            print("\nrestore one with:  --restore-batch <BATCH_ID>")
+        return 0
+
+    if args.restore_batch:
+        from sibyl.learning.paper_ledger import (
+            list_quarantine_batches,
+            restore_quarantined_batch,
+        )
+
+        # --execute GATED, same as a reseed. An earlier version was not, on the
+        # reasoning that restore was additive and idempotent so the worst case was
+        # a no-op. That reasoning died when restore became replace-with-
+        # preservation to stop it double-counting: it now DELETES the live log
+        # before re-inserting. Same destructiveness, same catch.
+        try:
+            batches = {b["batch_id"]: b for b in list_quarantine_batches()}
+        except Exception as exc:  # noqa: BLE001 — surface it rather than guess
+            print(f"cannot read the quarantine: {exc}")
+            return 1
+        target = batches.get(args.restore_batch)
+        if target is None:
+            print(f"no quarantine batch {args.restore_batch!r} — try --list-quarantine")
+            return 1
+        if not args.execute:
+            print(
+                f"DRY-RUN: would REPLACE the live log for {target['domain']}/"
+                f"{target['account']} with {target['rows_displaced']} row(s) from "
+                f"batch {args.restore_batch} ({target['reason']}, "
+                f"{target['reseed_at']}).\n"
+                "The rows currently live would be preserved under a new "
+                "'restore_supersede' batch first, so this is reversible.\n"
+                "Re-run with --execute to perform it."
+            )
+            return 0
+        try:
+            n = restore_quarantined_batch(args.restore_batch)
+        except Exception as exc:  # noqa: BLE001 — surface it; the txn rolled back
+            print(f"restore FAILED: {exc}")
+            return 1
+        print(f"restored {n} row(s) from batch {args.restore_batch}")
+        return 0
 
     results = run_reseed(
         only_domain=args.domain, execute=args.execute, tolerance_cents=args.tolerance

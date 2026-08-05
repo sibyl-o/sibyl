@@ -44,14 +44,34 @@ reseed = _load_reseed()
 
 # ── minimal fake DB: DELETE + INSERT(ON CONFLICT) + SELECT on the event log ──
 class _Cur:
-    def __init__(self, store: list[dict]):
+    def __init__(self, store: list[dict], quarantine: list[dict] | None = None):
         self._store = store
+        self._quarantine = quarantine if quarantine is not None else []
         self.rowcount = 0
         self._result: list[tuple] = []
 
     def execute(self, sql: str, params: tuple) -> None:
         s = " ".join(sql.split())
-        if s.startswith("DELETE FROM paper_ledger_events"):
+        if s.startswith("INSERT INTO paper_ledger_reseed_quarantine"):
+            # Migration 062: `reseed_events` copies every row it is about to delete
+            # into the quarantine table, in the SAME transaction, and then REFUSES
+            # to proceed if the two counts disagree. The fake must model that write
+            # or the invariant fires against the double rather than against a
+            # defect — which is exactly what happened when this was first added.
+            # Two shapes: the bulk INSERT…SELECT (4 params) and the zero-row MARKER
+            # insert (6 params) recording a reseed that displaced nothing. Every
+            # test in THIS file has a non-empty log, so the marker path is unreached
+            # here today — handled anyway, because a fake that unpacks a fixed arity
+            # breaks confusingly the first time it IS reached.
+            _batch, _reason, domain, account = params[0], params[1], params[2], params[3]
+            moved = (
+                [r for r in self._store if r["domain"] == domain and r["account"] == account]
+                if len(params) == 4
+                else []
+            )
+            self._quarantine.extend(moved)
+            self.rowcount = len(moved)
+        elif s.startswith("DELETE FROM paper_ledger_events"):
             domain, account = params
             before = len(self._store)
             self._store[:] = [
