@@ -287,3 +287,21 @@ def test_unsupported_domain_raises():
             FakeBinaryDb({}), domain="weather", challenger=_CHAL, incumbent=_INC
         )
     assert "weather" not in BINARY_LEDGER_DOMAINS
+
+
+def test_numerically_identical_briers_refused_not_passed():
+    """#35's guard, binary flavor: if a sports path ever collapses to a shared
+    forecast (the crypto-ladder class), Δ≡0 must refuse — never auto-pass."""
+    from sibyl.monitoring.scoreboard_pairs import NUMERICAL_IDENTITY_REASON
+
+    db = FakeBinaryDb(
+        {
+            _CHAL: [_row("C1", 0.7, True), _row("C2", 0.4, False), _row("C3", 0.55, True)],
+            _INC: [_row("C1", 0.7, True), _row("C2", 0.4, False), _row("C3", 0.55, True)],
+        }
+    )
+    pc = _run(db)
+    assert pc is not None and not pc.sufficient
+    assert pc.verdict_inputs["reason"] == NUMERICAL_IDENTITY_REASON
+    assert pc.verdict_inputs["max_abs_delta"] == 0.0
+    assert pc.n_matched == 3
