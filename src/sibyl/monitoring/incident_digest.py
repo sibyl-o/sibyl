@@ -81,7 +81,9 @@ _KSI_ARTIFACT_DIR = Path("data/kill_switch_investigations")
 _RESOLVER_SIDECAR = Path("data/research/playbook_resolver_last.json")
 _RV_SOAK_STATE = Path("data/research/crypto_rv_soak_score_state.json")
 _RV_SOAK_EVENTS = Path("data/research/crypto_rv_soak_events.jsonl")
-_RV_SOAK_TAKER_STALE_H = 2.0  # 15-min cycles; older = the taker stopped
+_RV_SOAK_TAKER_STALE_H = 0.75  # 3 missed 15-min cycles (panel: 2.0h hid 8 dead cycles)
+_RV_SOAK_SCORER_STALE_H = 26.0  # daily scorer + slack; a frozen sidecar must not render OK
+_RV_SOAK_BAD_VERDICTS = frozenset({"STOP", "ABORT", "HALT"})
 _RESOLVER_STALE_H = 50.0  # daily resolver + weekend slack
 _DISPATCH_LISTENER_UNIT = "sibyl-dispatch-listener.service"
 _M4_SIDECAR_STALE_H = 48.0  # sidecar older than this must not render a current verdict
@@ -578,13 +580,17 @@ def _load_rv_soak_clock(root: Path, as_of: datetime) -> dict[str, Any]:
     taker alive and n_v18=0 — every one of ~2.49M evaluated events failed some
     pre-registered gate (spread band 58%, bracket type 32%, ...). A soak that
     accrues nothing can never reach its GO decision, and nothing surfaced that.
-    Sources: the scorer's state sidecar (n/verdict) + the events file mtime
-    (taker liveness). Gate recalibration is an OPERATOR/protocol decision —
-    this clock only makes the standstill visible."""
+    Sources: the scorer's state sidecar (n/verdict + its OWN mtime — a dead
+    scorer with a live taker freezes n at a healthy-looking value, the same
+    stall one component over) + the events-file mtime (taker liveness). Gate
+    recalibration is an OPERATOR/protocol decision — this clock only makes the
+    standstill visible. Ages are RAW here; the renderer rounds for display only
+    (panel: threshold logic must never depend on display rounding)."""
     out: dict[str, Any] = {
         "n": None,
         "verdict": None,
         "taker_age_h": None,
+        "scorer_age_h": None,
         "error": None,
     }
     state_p = root / _RV_SOAK_STATE
@@ -596,16 +602,32 @@ def _load_rv_soak_clock(root: Path, as_of: datetime) -> dict[str, Any]:
     except (OSError, ValueError):
         out["error"] = f"{state_p.name} unreadable/unparseable"
         return out
-    n = state.get("n")
-    out["n"] = int(n) if isinstance(n, (int, float)) else None
+    if not isinstance(state, dict):
+        out["error"] = f"{state_p.name} is not a JSON object"
+        return out
+    # n: a non-negative integer. bool is an int subclass (true would become
+    # n=1); strings like "0" must coerce rather than mask a real stall as
+    # UNKNOWN; negatives are corruption, never "accrued".
+    n_raw = state.get("n")
+    if isinstance(n_raw, bool):
+        n_val = None
+    else:
+        try:
+            n_val = int(float(n_raw)) if n_raw is not None else None
+        except (TypeError, ValueError):
+            n_val = None
+    out["n"] = n_val if (n_val is None or n_val >= 0) else None
     out["verdict"] = str(state.get("verdict") or "") or None
+    scorer_age = _mtime_age_h(state_p, as_of)
+    if scorer_age is not None:
+        out["scorer_age_h"] = max(scorer_age, 0.0)
     events_p = root / _RV_SOAK_EVENTS
     if events_p.exists():
         age = _mtime_age_h(events_p, as_of)
         if age is not None:
-            out["taker_age_h"] = round(age, 1)
+            out["taker_age_h"] = max(age, 0.0)
     if out["n"] is None:
-        out["error"] = f"{state_p.name} has no n field"
+        out["error"] = f"{state_p.name} has no usable n field"
     return out
 
 
@@ -924,29 +946,38 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
     lines.append(f"• Improvement loop: {verdict} — {'; '.join(il_bits)}")
 
     # (i) RV-soak accrual (2026-08-05): a taker that runs forever while
-    # accruing n=0 can never reach its pre-registered GO decision. ATTENTION,
-    # not an alarm bell — the fix is an operator gate-calibration decision.
+    # accruing n=0 can never reach its pre-registered GO decision. The status
+    # token is a WORST-CONDITION ladder (panel: n>0 with a dead taker rendered
+    # OK — accrual from last week plus a dead producer is not health): UNKNOWN
+    # (unreadable) > ATTENTION (taker dead/stalled, scorer frozen, adverse
+    # verdict, or n=0) > OK. The fix for n=0 is an operator gate-calibration
+    # decision; the clock only keeps the standstill visible.
     rv = clocks.get("rv_soak") or {}
     rv_n = rv.get("n")
     if rv_n is None:
         lines.append(f"• RV soak: UNKNOWN ({_sig(str(rv.get('error') or 'no data'))})")
     else:
+        problems: list[str] = []
         t_age = rv.get("taker_age_h")
-        taker_bit = (
-            "taker stopped"
-            if not isinstance(t_age, int | float)
-            else (
-                f"taker STALLED ({t_age}h)"
-                if t_age > _RV_SOAK_TAKER_STALE_H
-                else f"taker alive ({t_age}h)"
-            )
-        )
-        v = _escape_mrkdwn(str(rv.get("verdict") or "?"))
+        if not isinstance(t_age, int | float):
+            taker_bit = "taker liveness unknown (no events file)"
+            problems.append(taker_bit)
+        elif t_age > _RV_SOAK_TAKER_STALE_H:
+            taker_bit = f"taker STALLED ({t_age:.1f}h > {_RV_SOAK_TAKER_STALE_H:g}h)"
+            problems.append(taker_bit)
+        else:
+            taker_bit = f"taker alive ({t_age:.1f}h)"
+        s_age = rv.get("scorer_age_h")
+        if isinstance(s_age, int | float) and s_age > _RV_SOAK_SCORER_STALE_H:
+            problems.append(f"scorer frozen ({s_age:.1f}h > {_RV_SOAK_SCORER_STALE_H:g}h)")
+        verdict_raw = str(rv.get("verdict") or "?")
+        v = _escape_mrkdwn(verdict_raw)
+        if verdict_raw.upper() in _RV_SOAK_BAD_VERDICTS:
+            problems.append(f"verdict {v}")
         if rv_n == 0:
-            lines.append(
-                f"• RV soak: ATTENTION — n=0 accrued, {taker_bit}; gates pass nothing "
-                f"(operator calibration decision pending); verdict {v}"
-            )
+            problems.append("n=0 accrued — gates pass nothing (operator calibration pending)")
+        if problems:
+            lines.append(f"• RV soak: ATTENTION — {'; '.join(problems)}; n={rv_n}; verdict {v}")
         else:
             lines.append(f"• RV soak: OK — n={rv_n} accrued, {taker_bit}; verdict {v}")
 
