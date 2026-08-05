@@ -76,6 +76,41 @@ PUTWRITE_BENCHMARK_STEMS = ("ocaml_vrp_harvest", "vrp_harvest_paper")
 # (block >= 5 obs); probability_backtest_overfitting needs >= 4 folds.
 PBO_N_BLOCKS = 6
 
+# Board slack above the manifest family: the yardsticks never register, but a
+# race between a manifest edit and this oneshot must degrade, not crash.
+BOARD_SLACK = 2
+
+
+def _board_cap(family_size: int | None) -> int:
+    """Tournament board cap sized to the MANIFEST FAMILY, never below default.
+
+    The 2026-08-04 crash: 10 ocaml sleeves filled the default 10-slot board
+    exactly, so the 11th family arm (the python one, scored inside the kill
+    loop) raised register_failed:max_active and the whole kill loop aborted.
+    The family is pre-registered, not discovered — the cap must follow it.
+    """
+    from sibyl.research.tournament import MAX_ACTIVE_CHALLENGERS
+
+    return max(MAX_ACTIVE_CHALLENGERS, (family_size or 0) + BOARD_SLACK)
+
+
+def exit_code_from_summary(summary: dict[str, Any]) -> int:
+    """Exit honesty (2026-08-05): systemd must not log "Finished" on a run
+    that swallowed a failure or silently wrote nothing.
+
+    1 iff (a) anything degraded (scoring/registration/kill-eval failures), or
+    (b) the writer wrote zero points while some scored sleeve had reached the
+    MIN_OBSERVATIONS floor — i.e. a point SHOULD have been written. The
+    sub-floor accrual period (points REFUSED by design, n_obs < 30) exits 0.
+    """
+    if summary.get("degraded"):
+        return 1
+    if not summary.get("points_written") and int(summary.get("max_scored_n_obs") or 0) >= (
+        MIN_OBSERVATIONS
+    ):
+        return 1
+    return 0
+
 
 def _by_stem(verdicts: list[dict], kill_rows: dict[str, ManifestRow]) -> dict[str, dict]:
     """Re-key verdicts by the decision look's JOIN KEY. Never silently drops one.
@@ -327,9 +362,12 @@ async def run_once(
         if name in (CONTROL_MODEL_ID, BENCHMARK_MODEL_ID):
             continue  # yardsticks are never sleeves
         states.setdefault(name, SleeveState(strategy=name))
-    tournament = StrategyTournament(domain="options", state_path=state_path)
+    tournament = StrategyTournament(
+        domain="options", state_path=state_path, max_active=_board_cap(family_size)
+    )
     processed: list[str] = []
     withheld: list[str] = []
+    degraded: list[str] = []
     scored: list[tuple[str, str]] = []  # (strategy, returns_path)
     for strategy in sorted(states):
         state = states[strategy]
@@ -365,9 +403,11 @@ async def run_once(
     points_written = 0
     rr_by_strategy: dict[str, Any] = {}
     for strategy, returns_path in scored:
-        rr = score_sleeve(
+        rr, deg = score_sleeve(
             tournament, strategy=strategy, returns_path=returns_path, as_of=as_of, n_trials=n_trials
         )
+        if deg:
+            degraded.append(deg)
         if rr is None:
             continue
         rr_by_strategy[strategy] = rr
@@ -497,36 +537,63 @@ async def run_once(
             # as a family.
             for strategy in sorted(kill_rows):
                 row = kill_rows[strategy]
+                # Per-arm isolation (2026-08-05): one arm's scoring failure must
+                # not abort the FAMILY loop. On 2026-08-04 the python arm's
+                # registration crash discarded every arm's verdict mid-loop —
+                # during a 357%/670% drawdown event — and kill_recommendations
+                # .json was silently never written. A failing arm now yields an
+                # explicit non_evaluable verdict (visible; per §5 it blocks the
+                # campaign FALSIFIED branch) and marks the run degraded.
+                scoring_error: str | None = None
                 rr = rr_by_strategy.get(strategy)
-                if rr is None:
-                    # An arm this run did not score — the python arm, whose
-                    # series is written by scripts/write_python_strat_returns.py
-                    # at 22:30, 15 min AFTER this oneshot. Score it from the
-                    # series already on disk so its pre-registered criterion can
-                    # actually fire.
-                    #
-                    # DOCUMENTED STALENESS: that series is therefore one run old
-                    # here. Immaterial to the criterion — the manifest
-                    # pre-registers "PSR < 0.2 after 60 daily obs", so a single
-                    # day's lag cannot flip a 60-observation window — and a kill
-                    # recommendation is observe-only regardless. Stated rather
-                    # than hidden.
-                    rp = out_dir / f"{sleeve_stem(row)}.jsonl"
-                    if rp.exists():
-                        rr = score_sleeve(
-                            tournament,
-                            strategy=strategy,
-                            returns_path=rp,
-                            as_of=as_of,
-                            n_trials=n_trials,
-                        )
+                try:
+                    if rr is None:
+                        # An arm this run did not score — the python arm, whose
+                        # series is written by scripts/write_python_strat_returns.py
+                        # at 22:30, 15 min AFTER this oneshot. Score it from the
+                        # series already on disk so its pre-registered criterion can
+                        # actually fire.
+                        #
+                        # DOCUMENTED STALENESS: that series is therefore one run old
+                        # here. Immaterial to the criterion — the manifest
+                        # pre-registers "PSR < 0.2 after 60 daily obs", so a single
+                        # day's lag cannot flip a 60-observation window — and a kill
+                        # recommendation is observe-only regardless. Stated rather
+                        # than hidden.
+                        rp = out_dir / f"{sleeve_stem(row)}.jsonl"
+                        if rp.exists():
+                            rr, deg = score_sleeve(
+                                tournament,
+                                strategy=strategy,
+                                returns_path=rp,
+                                as_of=as_of,
+                                n_trials=n_trials,
+                            )
+                            if deg:
+                                degraded.append(deg)
+                except Exception as exc:  # noqa: BLE001 — isolate the arm, keep the family
+                    scoring_error = str(exc)
+                    rr = None
+                    degraded.append(f"{strategy}: kill-eval scoring failed: {exc}")
+                    logger.warning(
+                        "kill-eval: scoring %s failed — arm marked non_evaluable", strategy,
+                        exc_info=True,
+                    )
                 verdict = evaluate_kill(
                     row,
                     _read_nav_history(sleeves_dir, strategy),
                     psr=rr.ic if rr is not None else None,
                     n_obs=rr.n_observations if rr is not None else 0,
                 )
-                verdicts.append(asdict(verdict))
+                verdict_dict = asdict(verdict)
+                if scoring_error is not None:
+                    # A PSR-floor-only arm with psr=None is silently unkillable;
+                    # the artifact must SAY so rather than render a clean verdict.
+                    verdict_dict["non_evaluable"] = True
+                    verdict_dict["reasons"] = list(verdict_dict.get("reasons") or []) + [
+                        f"scoring failed: {scoring_error}"
+                    ]
+                verdicts.append(verdict_dict)
                 if verdict.kill_recommended:
                     kill_recommended.append(strategy)
                     logger.warning(
@@ -573,14 +640,24 @@ async def run_once(
                 )
             )
             tmp.replace(kill_path)
-        except Exception:  # noqa: BLE001 — observe-only, never the oneshot's exit
-            logger.warning("kill-criteria evaluation failed — skipped", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 — last resort: degrade, never crash the oneshot
+            # Per-arm failures are handled inside the loop; reaching here means
+            # the verdict ARTIFACT itself failed (e.g. the JSON write). That is
+            # a degraded run — exit_code_from_summary turns it into a nonzero
+            # exit so systemd pages instead of logging "Finished" (2026-08-05;
+            # the old silent `skipped` hid the Aug-04 family abort for weeks).
+            degraded.append(f"kill-criteria artifact failed: {exc}")
+            logger.warning("kill-criteria evaluation failed — degraded", exc_info=True)
 
     return {
         "sleeves_processed": processed,
         "sleeves_withheld": withheld,
         "rounds_scored": len(scored),
         "points_written": points_written,
+        "max_scored_n_obs": max(
+            (rr.n_observations for rr in rr_by_strategy.values()), default=0
+        ),
+        "degraded": degraded,
         "control_points": len(control_rows),
         "pbo_recorded": pbo_recorded,
         "kill_recommended": kill_recommended,
@@ -687,7 +764,7 @@ def main() -> int:
         )
     )
     logger.info("options sleeves: %s", summary)
-    return 0
+    return exit_code_from_summary(summary)
 
 
 if __name__ == "__main__":

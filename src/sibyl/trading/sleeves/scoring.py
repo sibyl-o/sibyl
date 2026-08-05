@@ -36,11 +36,32 @@ def score_sleeve(
     returns_path: str,
     as_of: str,
     n_trials: int,
-) -> RoundResult | None:
-    """Register (if new) + score one sleeve's round; None => nothing recorded."""
+) -> tuple[RoundResult | None, str | None]:
+    """Register (if new) + score one sleeve's round.
+
+    Returns ``(result, degraded)``. ``result is None`` => nothing recordable
+    (<2 returns — no PSR, no fake zero). ``degraded`` non-None => tournament
+    registration failed, so the round was NOT recorded on the board — but the
+    MEASUREMENT still happened: ``result`` carries the PSR the kill evaluator
+    needs. Registration failure must degrade, never abort the caller: on
+    2026-08-04 an 11th family arm hit max_active=10 here and the raised
+    ValueError aborted the whole kill loop, discarding every arm's verdict.
+    """
     name = sleeve_model_id(strategy)
-    if name not in tournament.state.challengers:
-        tournament.register_challenger(ChallengerSpec(name=name, parent_model_id=name))
+    degraded: str | None = None
+    registered = name in tournament.state.challengers
+    if not registered:
+        try:
+            tournament.register_challenger(ChallengerSpec(name=name, parent_model_id=name))
+            registered = True
+        except Exception as exc:  # noqa: BLE001 — degrade, never abort (see docstring)
+            degraded = f"{name}: tournament registration failed: {exc}"
+            logger.error(
+                "sleeve %s: tournament registration failed — scoring proceeds, "
+                "round NOT recorded on the board: %s",
+                name,
+                exc,
+            )
     result = score_round_for_strategy_pnl(
         challenger_name=name,
         as_of=as_of,
@@ -49,9 +70,10 @@ def score_sleeve(
         n_trials=max(1, int(n_trials)),
     )
     if result.ic is None:  # <2 returns -> no PSR -> record nothing (no fake zero)
-        return None
-    tournament.record_round(result)
-    return result
+        return None, degraded
+    if registered:
+        tournament.record_round(result)
+    return result, degraded
 
 
 def persist_sleeve_point(
