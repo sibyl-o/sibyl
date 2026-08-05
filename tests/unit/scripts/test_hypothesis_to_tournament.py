@@ -896,3 +896,64 @@ class TestRoutine08FeatureProposalClosesLoop:
             feature_name="volume_imbalance_ratio", ticket_id=89
         )
         assert payload["origin"] in mod.SUPPORTED_ORIGINS
+
+
+class TestPaperIntakeReaderTickets:
+    """2026-08-05: paper_intake HYPOTHESIS tickets belong to the Tue/Thu arxiv
+    reader routine. The daily materializer must hold them claimed for the drain
+    (so oldest-first claim_next can't hand them back) and release them at the
+    end — never terminal-fail them (the old unsupported_origin path destroyed
+    the reader's backlog every day at 04:30 before it ever ran)."""
+
+    def test_paper_intake_released_not_failed_and_drain_continues(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=50, origin="paper_intake"),
+            _ticket(ticket_id=51, title="ok", origin="weekly_synthesis"),
+            None,
+        ]
+        outcomes = mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
+        assert len(outcomes) == 2  # the reader ticket did NOT stop the drain
+        assert outcomes[0].skipped is True
+        assert outcomes[0].skip_reason.startswith("reader_ticket")
+        assert all(tid != 50 for tid, *_ in q.failed)  # never terminal-failed
+        assert [tid for tid, _note in q.released] == [50]  # released at drain end
+        # the convertible ticket behind it still materialized
+        assert outcomes[1].skipped is False
+
+    def test_originless_ticket_still_terminal_fails(self):
+        # Grandfathered behavior: an origin-LESS ticket remains a permanent
+        # structural mismatch (head-of-line protection) — only the explicit
+        # paper_intake stamp routes to the reader.
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.claim_next.side_effect = [_ticket(ticket_id=60, origin=""), None]
+        mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
+        assert any(tid == 60 and retry is False for tid, _m, retry in q.failed)
+        assert q.released == []
+
+
+class TestPaperIntakeDryRunAndCrash:
+    """Panel 2026-08-05: reader tickets must be released under --dry-run too
+    (claim_next claimed them regardless), and a mid-drain exception must not
+    strand them (release loop lives in a finally)."""
+
+    def test_paper_intake_released_under_dry_run(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.claim_next.side_effect = [_ticket(ticket_id=52, origin="paper_intake"), None]
+        mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=True)
+        assert [tid for tid, _n in q.released] == [52]
+        assert all(tid != 52 for tid, *_ in q.failed)
+
+    def test_mid_drain_exception_releases_held_reader_tickets(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=53, origin="paper_intake"),
+            RuntimeError("db hiccup"),
+        ]
+        with pytest.raises(RuntimeError):
+            mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
+        assert [tid for tid, _n in q.released] == [53]

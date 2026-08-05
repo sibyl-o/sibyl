@@ -124,8 +124,12 @@ PYEOF
             URL=$(echo "$PAPER" | jq -r '.url')
             TITLE=$(echo "$PAPER" | jq -r '.title')
             ARXIV_ID=$(echo "$URL" | grep -oE 'arxiv\.org/(abs|pdf)/[0-9]{4}\.[0-9]{4,5}' | sed -E 's|.*/(.*)|\1|' | head -1)
+            # origin=paper_intake (2026-08-05): without it the daily 04:30
+            # hypothesis_to_tournament materializer terminal-failed these as
+            # unsupported_origin, destroying whatever the Tue/Thu 03:00 reader
+            # hadn't consumed yet.
             PAYLOAD=$(jq -n --arg u "$URL" --arg t "$TITLE" --arg a "${ARXIV_ID:-}" \
-                '{paper_url: $u, title: $t, arxiv_id: $a}')
+                '{paper_url: $u, title: $t, arxiv_id: $a, origin: "paper_intake"}')
             if TID=$(uv run sibyl research queue enqueue HYPOTHESIS "$PAYLOAD" --priority 4 2>&1); then
                 log "  + queued hypothesis: $TITLE"
                 N=$((N + 1))

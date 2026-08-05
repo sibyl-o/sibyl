@@ -78,6 +78,15 @@ MAX_FORMULA_FEATURES_PER_CHALLENGER = 5
 # ADR-005 flywheel (D1).
 SUPPORTED_ORIGINS = frozenset({"weekly_synthesis", "feature_drift", "alpha_decay"})
 
+# Another consumer's tickets, never this converter's (2026-08-05): the arxiv
+# paper-intake producer (deploy/claude-routines/10-research-producer.sh) stamps
+# origin=paper_intake for the Tue/Thu reader routine. The materializer must
+# hold-and-release these — terminal-failing them (the old path) destroyed the
+# reader's backlog daily; releasing them mid-drain would drain-spin (oldest-first
+# claim_next hands the released ticket straight back).
+PAPER_INTAKE_ORIGIN = "paper_intake"
+READER_TICKET_SKIP = "reader_ticket"
+
 # Origins whose HYPOTHESIS tickets PROPOSE features (a structured
 # feature_additions/feature_subset). These get emission-time catalog validation
 # + the no-op skip: a non-catalog or empty proposal means a parent-clone that
@@ -434,6 +443,21 @@ def materialize_one(
     origin = str(payload.get("origin") or "")
     domain = str(payload.get("domain") or "")
 
+    if origin == PAPER_INTAKE_ORIGIN:
+        # NOT this converter's ticket (2026-08-05): paper-intake HYPOTHESIS
+        # tickets belong to the Tue/Thu 03:00 arxiv reader routine. The old
+        # unsupported_origin path terminal-failed them at every 04:30 drain —
+        # destroying whatever the reader hadn't consumed yet (it reads ~one per
+        # run, the producer enqueues up to five weekly). run() holds these
+        # claimed for the drain and releases them at the end — never fails.
+        return MaterializeOutcome(
+            ticket_id=ticket_id,
+            challenger_name=None,
+            tournament_run_ticket_id=None,
+            skipped=True,
+            skip_reason=f"{READER_TICKET_SKIP}:{origin}",
+        )
+
     if origin not in SUPPORTED_ORIGINS:
         return MaterializeOutcome(
             ticket_id=ticket_id,
@@ -682,68 +706,99 @@ def run(
     a fake tournament to force a specific instance.
     """
     outcomes: list[MaterializeOutcome] = []
-    for _ in range(max_spawn):
-        ticket = queue.claim_next(
-            kinds=["HYPOTHESIS"],
-            worker_id="auto:hypothesis_to_tournament",
-        )
-        if ticket is None:
-            break
-        outcome = materialize_one(
-            ticket,
-            tournament=tournament,
-            queue=queue,
-            rounds=rounds,
-            dry_run=dry_run,
-        )
-        # A skipped ticket must NOT be re-queued: claim_next is oldest-first
-        # (priority DESC, created_at ASC), so retry=True re-claimed the same
-        # unconvertible ticket every iteration of this drain — one missing-origin
-        # ticket spun the loop and starved the convertible backlog (45 good
-        # tickets blocked behind 23 origin-less ones for days). Unsupported
-        # origin/domain are PERMANENT structural mismatches → terminal-fail so
-        # the drain advances; when Stage 3b lands a new domain Tournament class,
-        # the synthesizer emits fresh tickets (failed ones are operator-requeueable).
-        # Transient skips (e.g. complete_failed) keep retrying.
-        if outcome.skipped and not dry_run:
-            reason = outcome.skip_reason or "skipped"
-            # Capacity full: release THIS ticket back to the queue (no progress
-            # lost) and STOP the drain — nothing else can register until a slot
-            # frees (the weekly round runner's prune_underperformers). Use
-            # release(), NOT fail(retry=True): capacity is a not-our-fault stop,
-            # so it must not consume the retry budget. The #840 budget guard
-            # made fail(retry=True) dead-letter a ticket after _MAX_RETRIES, and
-            # this converter runs DAILY while slots only free WEEKLY — so the
-            # oldest convertible hypothesis was dead-lettered in ~3 days, before
-            # any slot freed (re-audit 2026-06-10). release() leaves retry_count
-            # untouched so the ticket waits indefinitely for a real slot.
-            if reason.startswith("register_failed:max_active"):
-                try:
-                    queue.release(outcome.ticket_id, note=reason)
-                except Exception as exc:  # noqa: BLE001 — best-effort
-                    logger.debug("capacity release failed for %d: %s", outcome.ticket_id, exc)
-                outcomes.append(outcome)
-                logger.info("tournament at capacity — stopping drain (%s)", reason)
-                break
-            # Permanent structural mismatches → terminal-fail so the drain
-            # advances (failed tickets are operator-requeueable). invalid_spec
-            # is a malformed payload that won't fix itself on retry.
-            permanent = reason.startswith(
-                ("unsupported_origin", "unsupported_domain", "invalid_spec")
+    held_for_release: list[int] = []
+    try:
+        for _ in range(max_spawn):
+            ticket = queue.claim_next(
+                kinds=["HYPOTHESIS"],
+                worker_id="auto:hypothesis_to_tournament",
             )
+            if ticket is None:
+                break
+            outcome = materialize_one(
+                ticket,
+                tournament=tournament,
+                queue=queue,
+                rounds=rounds,
+                dry_run=dry_run,
+            )
+            # Reader tickets are held EVEN under --dry-run (panel 2026-08-05):
+            # claim_next claimed them regardless, and the old placement under
+            # `not dry_run` left them claimed with no release. Exact-prefix
+            # match: a future reason like "reader_ticket_queue_full" must not
+            # silently route here.
+            if outcome.skipped and (outcome.skip_reason or "").startswith(READER_TICKET_SKIP + ":"):
+                # paper_intake: hold claimed for the rest of the drain (so
+                # claim_next can't hand it back) and release at the end — the
+                # Tue/Thu reader's ticket survives untouched, no retry budget.
+                held_for_release.append(outcome.ticket_id)
+                outcomes.append(outcome)
+                continue
+            # A skipped ticket must NOT be re-queued: claim_next is oldest-first
+            # (priority DESC, created_at ASC), so retry=True re-claimed the same
+            # unconvertible ticket every iteration of this drain — one missing-origin
+            # ticket spun the loop and starved the convertible backlog (45 good
+            # tickets blocked behind 23 origin-less ones for days). Unsupported
+            # origin/domain are PERMANENT structural mismatches → terminal-fail so
+            # the drain advances; when Stage 3b lands a new domain Tournament class,
+            # the synthesizer emits fresh tickets (failed ones are operator-requeueable).
+            # Transient skips (e.g. complete_failed) keep retrying.
+            if outcome.skipped and not dry_run:
+                reason = outcome.skip_reason or "skipped"
+                # Capacity full: release THIS ticket back to the queue (no progress
+                # lost) and STOP the drain — nothing else can register until a slot
+                # frees (the weekly round runner's prune_underperformers). Use
+                # release(), NOT fail(retry=True): capacity is a not-our-fault stop,
+                # so it must not consume the retry budget. The #840 budget guard
+                # made fail(retry=True) dead-letter a ticket after _MAX_RETRIES, and
+                # this converter runs DAILY while slots only free WEEKLY — so the
+                # oldest convertible hypothesis was dead-lettered in ~3 days, before
+                # any slot freed (re-audit 2026-06-10). release() leaves retry_count
+                # untouched so the ticket waits indefinitely for a real slot.
+                if reason.startswith("register_failed:max_active"):
+                    try:
+                        queue.release(outcome.ticket_id, note=reason)
+                    except Exception as exc:  # noqa: BLE001 — best-effort
+                        logger.warning("capacity release failed for %d: %s", outcome.ticket_id, exc)
+                    outcomes.append(outcome)
+                    logger.info("tournament at capacity — stopping drain (%s)", reason)
+                    break
+                # Permanent structural mismatches → terminal-fail so the drain
+                # advances (failed tickets are operator-requeueable). invalid_spec
+                # is a malformed payload that won't fix itself on retry.
+                permanent = reason.startswith(
+                    ("unsupported_origin", "unsupported_domain", "invalid_spec")
+                )
+                try:
+                    queue.fail(
+                        outcome.ticket_id,
+                        error_message=reason,
+                        retry=not permanent,
+                    )
+                except Exception as exc:  # noqa: BLE001 — best-effort
+                    logger.warning(
+                        "fail failed for ticket %d: %s",
+                        outcome.ticket_id,
+                        exc,
+                    )
+            outcomes.append(outcome)
+    finally:
+        # finally (panel 2026-08-05): a mid-drain exception must not strand the
+        # reader's tickets in `claimed` — the stale reclaimer would recover them
+        # at the cost of retry budget, which this path promises not to spend.
+        released = 0
+        for tid in held_for_release:
             try:
-                queue.fail(
-                    outcome.ticket_id,
-                    error_message=reason,
-                    retry=not permanent,
-                )
-            except Exception as exc:  # noqa: BLE001 — best-effort
-                logger.debug(
-                    "fail release failed for ticket %d: %s",
-                    outcome.ticket_id,
-                    exc,
-                )
-        outcomes.append(outcome)
+                queue.release(tid, note="paper_intake — reader routine's ticket, not materialized")
+                released += 1
+            except Exception as exc:  # noqa: BLE001 — reclaimer is the backstop
+                logger.warning("paper_intake release failed for %d: %s", tid, exc)
+        if held_for_release:
+            logger.info(
+                "released %d of %d paper_intake ticket(s) untouched for the reader routine",
+                released,
+                len(held_for_release),
+            )
     return outcomes
 
 

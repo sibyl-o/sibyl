@@ -249,6 +249,35 @@ _CRYPTO_MATCH_KEY = ("contract_id",)
 # itself is Δ≡0 by construction — a guaranteed, meaningless non-inferiority "pass").
 SELF_COMPARISON_REASON = "self_comparison"
 
+# #35 (2026-08-05): the self-comparison guard keys on the (model_id, model_version)
+# TUPLE — but two DISTINCT identities can still emit numerically identical forecasts.
+# The live case: with the v18 density OFF, crypto's bracket ladder is a pure
+# lognormal(spot, vol, tte) with zero learned parameters, so production and shadow
+# produce the same ladder, Δ≡0 at any n, and ``ci_low > -epsilon`` auto-passes
+# non-inferiority on ANY gate consuming this verdict while the comparison stays
+# vacuous. Identical numbers are not a COMPARISON — refuse (INSUFFICIENT), never PASS.
+#
+# SEMANTICS (deliberate, panel 2026-08-05): the check runs in the gate's own LOSS
+# space (per-event RPS / per-contract Brier deltas), not forecast space. Loss deltas
+# are non-injective — materially different forecasts CAN produce sub-epsilon loss
+# deltas — and such a set is refused too, BY DESIGN: if the metric the gate acts on
+# cannot tell the two identities apart, there is nothing for the gate to act on.
+# This makes the threshold a minimum-effect floor as much as an identity test; the
+# ``zero_fraction`` diagnostic in verdict_inputs separates the two cases (the #35
+# vacuity signature is zero_fraction ≈ 1.0; a genuine-but-negligible edge is not).
+NUMERICAL_IDENTITY_REASON = "numerically_identical"
+
+# Genuine model differences move per-event RPS / per-contract Brier deltas at
+# ≥1e-3; the observed vacuous residual (a per-artifact vol-fallback difference,
+# visible only near the money) is ≤~2e-6. 1e-4 splits the two by an order of
+# magnitude each way.
+NUMERICAL_IDENTITY_EPSILON = 1e-4
+
+
+def _numerically_identical(deltas: list[float], eps: float = NUMERICAL_IDENTITY_EPSILON) -> bool:
+    """True when every matched delta is indistinguishable from zero."""
+    return bool(deltas) and max(abs(d) for d in deltas) < eps
+
 
 def _parse_row_ts(value: Any) -> datetime | None:
     """Parse an outcome-row timestamp field; naive values are assumed UTC."""
@@ -1065,6 +1094,56 @@ def crypto_paired_comparison_ledger(
         result.verdict_inputs["source"] = "alpha_ledger"
         return result
 
+    max_abs_delta = max(abs(d) for d in deltas)
+    if _numerically_identical(deltas):
+        # #35: two labels, one forecast. A Δ≡0 set at ANY n would auto-pass
+        # non-inferiority (ci_low > -epsilon is true for a [0,0] CI) — the
+        # verbatim failure SELF_COMPARISON_REASON exists to prevent, reached
+        # via numerics instead of labels. Refuse; the honest verdict is that
+        # nothing was compared. zero_fraction ≈ 1.0 = the #35 vacuity
+        # signature; lower = a genuine-but-unmeasurable edge (also refused).
+        logger.warning(
+            "crypto_paired_comparison_ledger NUMERICALLY IDENTICAL refused: %s v%s vs "
+            "%s v%s — max|Δrps|=%.3g over %d matched events (< %g)",
+            challenger_id,
+            challenger_version,
+            incumbent_id,
+            incumbent_version,
+            max_abs_delta,
+            n_matched,
+            NUMERICAL_IDENTITY_EPSILON,
+        )
+        result = _insufficient(
+            domain="crypto",
+            metric_kind=CRYPTO_LEDGER_METRIC_KIND,
+            higher_is_better=False,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            match_key=_CRYPTO_LEDGER_MATCH_KEY,
+            n_matched=n_matched,
+            n_dropped=n_unpaired,
+            min_n=min_n,
+            mean_delta=float(np.mean(deltas)),
+            reason=NUMERICAL_IDENTITY_REASON,
+        )
+        result.verdict_inputs["max_abs_delta"] = max_abs_delta
+        result.verdict_inputs["zero_fraction"] = sum(1 for x in deltas if x == 0.0) / len(deltas)
+        result.verdict_inputs["source"] = "alpha_ledger"
+        return result
+    if max_abs_delta < 10 * NUMERICAL_IDENTITY_EPSILON:
+        # Drift observability (panel 2026-08-05): the vacuous residual is bounded
+        # by TODAY'S vol-fallback gap — a future pair drifting toward the
+        # threshold must be visible before it crosses back into auto-pass.
+        logger.warning(
+            "crypto_paired_comparison_ledger near identity threshold: max|Δrps|=%.3g "
+            "(< 10x %g) over %d events — verify the identities genuinely differ",
+            max_abs_delta,
+            NUMERICAL_IDENTITY_EPSILON,
+            n_matched,
+        )
+
     arr = np.asarray(deltas, dtype=float)
     mean_delta = float(np.mean(arr))
     # Bootstrap the mean delta by resampling the MATCHED EVENTS: across-event
@@ -1453,6 +1532,55 @@ def binary_paired_comparison_ledger(
         result.verdict_inputs["n_event_dedup_dropped"] = n_event_dedup_dropped
         result.verdict_inputs["source"] = "alpha_ledger"
         return result
+
+    max_abs_delta = max(abs(x) for x in deltas)
+    if _numerically_identical(deltas):
+        # #35's guard, binary flavor: sports/equities paths are believed
+        # genuinely model-driven, so this should never fire — but "believed"
+        # is exactly what the crypto ladder was, and a Δ≡0 set here would
+        # auto-pass the same non-inferiority check. Refuse, and the doctor
+        # parity probe will say WHY. See the loss-space SEMANTICS note on
+        # NUMERICAL_IDENTITY_REASON.
+        logger.warning(
+            "binary_paired_comparison_ledger %s NUMERICALLY IDENTICAL refused: %s v%s "
+            "vs %s v%s — max|Δbrier|=%.3g over %d matched contracts (< %g)",
+            d,
+            challenger_id,
+            challenger_version,
+            incumbent_id,
+            incumbent_version,
+            max_abs_delta,
+            n_matched,
+            NUMERICAL_IDENTITY_EPSILON,
+        )
+        result = _insufficient(
+            domain=d,
+            metric_kind=BINARY_LEDGER_METRIC_KIND,
+            higher_is_better=False,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            match_key=_BINARY_LEDGER_MATCH_KEY,
+            n_matched=n_matched,
+            n_dropped=n_unpaired,
+            min_n=min_n,
+            mean_delta=float(np.mean(deltas)),
+            reason=NUMERICAL_IDENTITY_REASON,
+        )
+        result.verdict_inputs["max_abs_delta"] = max_abs_delta
+        result.verdict_inputs["zero_fraction"] = sum(1 for x in deltas if x == 0.0) / len(deltas)
+        result.verdict_inputs["source"] = "alpha_ledger"
+        return result
+    if max_abs_delta < 10 * NUMERICAL_IDENTITY_EPSILON:
+        logger.warning(
+            "binary_paired_comparison_ledger %s near identity threshold: max|Δbrier|=%.3g "
+            "(< 10x %g) over %d contracts — verify the identities genuinely differ",
+            d,
+            max_abs_delta,
+            NUMERICAL_IDENTITY_EPSILON,
+            n_matched,
+        )
 
     arr = np.asarray(deltas, dtype=float)
     mean_delta = float(np.mean(arr))

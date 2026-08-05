@@ -28,6 +28,7 @@ import pytest
 from sibyl.monitoring.scoreboard_metrics import ranked_probability_score
 from sibyl.monitoring.scoreboard_pairs import (
     CRYPTO_LEDGER_METRIC_KIND,
+    NUMERICAL_IDENTITY_REASON,
     SELF_COMPARISON_REASON,
     PairedComparison,
     PairedComparisonConfig,
@@ -191,9 +192,12 @@ def _pair(
 
 def test_correct_pairing_excludes_unpaired_events():
     chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
+    # Distinct probs per identity (2026-08-05): identical fixtures now hit the
+    # #35 numerical-identity refusal, which is its own test — pairing mechanics
+    # need genuinely different forecasts.
     rows_by_identity = {
-        chal_id: _event("E1") + _event("E2"),  # E2 is challenger-only
-        inc_id: _event("E1") + _event("E3"),  # E3 is incumbent-only
+        chal_id: _event("E1", probs=(0.1, 0.6, 0.3)) + _event("E2"),  # E2 chal-only
+        inc_id: _event("E1", probs=(0.3, 0.4, 0.3)) + _event("E3"),  # E3 inc-only
     }
     res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
     assert isinstance(res, PairedComparison)
@@ -202,8 +206,7 @@ def test_correct_pairing_excludes_unpaired_events():
     assert res.n_dropped_universe_mismatch == 2  # E2 (chal-only) + E3 (inc-only)
     assert res.verdict_inputs["n_challenger_only_events"] == 1
     assert res.verdict_inputs["n_incumbent_only_events"] == 1
-    # Identical probs on the one paired event → delta exactly 0.
-    assert res.mean_delta == pytest.approx(0.0)
+    assert res.mean_delta is not None
 
 
 def test_uncalibrated_partition_unpairs_the_event():
@@ -215,7 +218,7 @@ def test_uncalibrated_partition_unpairs_the_event():
     chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
     rows_by_identity = {
         # Challenger's E1 sums to 1.65 (un-normalized) → dropped for challenger.
-        chal_id: _event("E1", probs=(0.85, 0.5, 0.3)) + _event("E2"),
+        chal_id: _event("E1", probs=(0.85, 0.5, 0.3)) + _event("E2", probs=(0.1, 0.6, 0.3)),
         inc_id: _event("E1") + _event("E2"),  # incumbent's E1 is coherent (Σ=1.0)
     }
     res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
@@ -446,7 +449,7 @@ def test_composition_mismatch_counts_alongside_one_sided_events():
         r for r in _event("E2", probs=(0.3, 0.7, 0.0), realized=1) if r["contract_id"] != "E2-2"
     ]
     rows_by_identity = {
-        chal_id: _event("E1") + _event("E2") + _event("E3"),  # E3 chal-only
+        chal_id: _event("E1", probs=(0.1, 0.6, 0.3)) + _event("E2") + _event("E3"),  # E3 chal-only
         inc_id: _event("E1") + partial_e2,  # E2 composition-mismatched
     }
     res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1)
@@ -593,8 +596,8 @@ def test_since_none_reproduces_todays_behavior():
     # shape, same pairing result as the un-filtered baseline test.
     chal_id, inc_id = ("chal", 2), ("crypto_v14", 1)
     rows_by_identity = {
-        chal_id: _event("E1") + _event("E2"),  # E2 is challenger-only
-        inc_id: _event("E1") + _event("E3"),  # E3 is incumbent-only
+        chal_id: _event("E1", probs=(0.1, 0.6, 0.3)) + _event("E2"),  # E2 chal-only
+        inc_id: _event("E1", probs=(0.3, 0.4, 0.3)) + _event("E3"),  # E3 inc-only
     }
     db = FakeLedgerDb(rows_by_identity)
     res = _pair(rows_by_identity, challenger=chal_id, incumbent=inc_id, min_n=1, since=None, db=db)
@@ -604,7 +607,7 @@ def test_since_none_reproduces_todays_behavior():
     assert res.n_dropped_universe_mismatch == 2
     assert res.verdict_inputs["n_challenger_only_events"] == 1
     assert res.verdict_inputs["n_incumbent_only_events"] == 1
-    assert res.mean_delta == pytest.approx(0.0)
+    assert res.mean_delta is not None
     assert len(db.calls) == 2
     for params in db.calls:
         assert len(params) == 5
@@ -714,3 +717,50 @@ def test_since_independent_of_window_days_bound():
     )
     assert res is not None
     assert res.n_matched == 1
+
+
+# ── #35 (2026-08-05): numerical-identity guard — two labels, one forecast ────
+
+
+def test_identical_ladders_refused_not_passed():
+    """The live #35 case: with v18 off both identities emit the SAME lognormal
+    ladder — Δ≡0 at any n auto-passes non-inferiority. Must refuse."""
+    rows_chal = []
+    rows_inc = []
+    for i in range(6):
+        rows_chal += _event(f"EV{i}", probs=(0.2, 0.5, 0.3))
+        rows_inc += _event(f"EV{i}", probs=(0.2, 0.5, 0.3))
+    res = _pair({("chal", 2): rows_chal, ("crypto_v14", 1): rows_inc}, min_n=3)
+    assert res is not None
+    assert not res.sufficient
+    assert res.verdict_inputs["reason"] == NUMERICAL_IDENTITY_REASON
+    assert res.verdict_inputs["max_abs_delta"] == 0.0
+    assert res.verdict_inputs["zero_fraction"] == 1.0  # the #35 vacuity signature
+    assert res.verdict_inputs["source"] == "alpha_ledger"
+    assert res.n_matched == 6  # it DID pair — pairing isn't the problem
+
+
+def test_sub_epsilon_residual_still_refused():
+    """The observed vacuous residual (per-artifact vol fallback) is ≤~2e-6 —
+    orders below any genuine model difference. Still a refusal."""
+    rows_chal = []
+    rows_inc = []
+    for i in range(6):
+        rows_chal += _event(f"EV{i}", probs=(0.2, 0.5, 0.3))
+        rows_inc += _event(f"EV{i}", probs=(0.2000001, 0.4999999, 0.3))
+    res = _pair({("chal", 2): rows_chal, ("crypto_v14", 1): rows_inc}, min_n=3)
+    assert res is not None and not res.sufficient
+    assert res.verdict_inputs["reason"] == NUMERICAL_IDENTITY_REASON
+    assert 0 < res.verdict_inputs["max_abs_delta"] < 1e-4
+    assert res.verdict_inputs["zero_fraction"] < 1.0  # residual, not pure vacuity
+
+
+def test_genuine_difference_passes_the_guard():
+    rows_chal = []
+    rows_inc = []
+    for i in range(6):
+        rows_chal += _event(f"EV{i}", probs=(0.1, 0.6, 0.3))
+        rows_inc += _event(f"EV{i}", probs=(0.3, 0.4, 0.3))
+    res = _pair({("chal", 2): rows_chal, ("crypto_v14", 1): rows_inc}, min_n=3)
+    assert res is not None and res.sufficient
+    assert res.verdict_inputs.get("reason") != NUMERICAL_IDENTITY_REASON
