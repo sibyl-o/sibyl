@@ -375,6 +375,23 @@ class PlaybookStore:
                 (json.dumps(apps), times_applied, times_succeeded, score, playbook_id),
             )
 
+    def pending_applications(self) -> list[tuple[int, str, str]]:
+        """``(playbook_id, ref, applied_at)`` for every still-pending application.
+
+        The resolver's work queue (2026-08-05): scripts/
+        resolve_playbook_applications.py joins these refs (``trip:<id>``) to the
+        investigator's packet artifacts and resolves them to succeeded/failed
+        once the outcome (PR merge + signature non-recurrence) is knowable.
+        """
+        out: list[tuple[int, str, str]] = []
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, applications FROM playbooks")
+            for pid, apps in cur.fetchall():
+                for a in Playbook._as_json(apps, []):
+                    if a.get("status") == "pending" and a.get("ref"):
+                        out.append((int(pid), str(a["ref"]), str(a.get("at") or "")))
+        return out
+
     def recompute_scores(self, *, auto_deprecate: bool = True) -> dict[str, int]:
         """Recompute ``success_score`` for all rows; optionally deprecate.
 

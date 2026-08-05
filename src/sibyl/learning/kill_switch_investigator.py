@@ -417,6 +417,15 @@ class KillSwitchInvestigatorSubscriber:
                 note="pr_open_failed",
             )
 
+        try:
+            self._record_pr_url(trip_id, pr_url)
+        except Exception:  # noqa: BLE001 — writeback is informational, never load-bearing
+            logger.warning(
+                "kill_switch_investigator: pr_url writeback failed for trip %s",
+                trip_id,
+                exc_info=True,
+            )
+
         ci_stabilized = self._maybe_rerun_ci(
             pr_url=pr_url,
             trip_id=trip_id,
@@ -761,6 +770,22 @@ class KillSwitchInvestigatorSubscriber:
         tmp.replace(path)
         logger.info("kill_switch_investigator: wrote packet %s", path)
         return path
+
+    def _record_pr_url(self, trip_id: int, pr_url: str) -> None:
+        """Stamp the opened PR onto the packet artifact (atomic rewrite).
+
+        The trip→PR join the playbook application resolver needs: without it an
+        investigation's outcome (PR merged? trip class stopped?) can never be
+        scored back onto the playbooks it applied — 114 investigations were
+        invisible to outcome-scoring for want of this field (2026-08-05).
+        """
+        path = self._artifact_dir / f"{trip_id}.json"
+        packet = json.loads(path.read_text())
+        packet["pr_url"] = pr_url
+        packet["pr_opened_at"] = datetime.now(UTC).isoformat()
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(packet, indent=2, default=str))
+        tmp.replace(path)
 
     def _write_response(
         self,

@@ -1312,3 +1312,66 @@ class TestDiffCorruptionHardening:
         fixed = sub._normalize_diff(patch)
         assert fixed.endswith("\n")
         assert fixed.count("\n") == patch.count("\n")  # no spurious lines added
+
+
+# ── pr_url writeback (2026-08-05 meta-loop measurement) ────────────────
+
+
+class TestPrUrlWriteback:
+    """The trip→PR join the application resolver needs: 114 investigations were
+    invisible to playbook outcome-scoring because pr_url died in a Telegram
+    message. After a successful PR open, the packet artifact carries it."""
+
+    def _clean_diff_response(self, tmp_repo) -> str:
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        diff = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=tmp_repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        target.write_text(original)
+        return f"Root cause: BETA matters.\n\n```diff\n{diff}```\n\nTest plan: vibes\n"
+
+    def test_packet_artifact_gains_pr_url_after_pr_open(self, tmp_repo, artifact_dir):
+        sub, _, _runner = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response=self._clean_diff_response(tmp_repo),
+        )
+        result = sub.handle(trip_id=440, payload=_trip_payload(), domain="crypto")
+        assert result.status == "pr_opened"
+        packet = json.loads((artifact_dir / "440.json").read_text())
+        assert packet["pr_url"] == "https://example/pr/1"
+        assert packet["pr_opened_at"]  # ISO timestamp present
+
+    def test_no_pr_means_no_pr_url_key(self, tmp_repo, artifact_dir):
+        sub, _, _runner = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="root cause: x\n\n_no diff_\n",
+        )
+        result = sub.handle(trip_id=441, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
+        packet = json.loads((artifact_dir / "441.json").read_text())
+        assert "pr_url" not in packet
+
+    def test_writeback_failure_is_fail_soft(self, tmp_repo, artifact_dir, monkeypatch):
+        sub, _, _runner = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response=self._clean_diff_response(tmp_repo),
+        )
+
+        def boom(*a, **k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(sub, "_record_pr_url", boom, raising=False)
+        # A writeback failure must not demote a successful investigation...
+        # actually _record_pr_url is fail-soft INTERNALLY; patching it to raise
+        # simulates the underlying write failing — handle() must still succeed.
+        result = sub.handle(trip_id=442, payload=_trip_payload(), domain="crypto")
+        assert result.status == "pr_opened"
