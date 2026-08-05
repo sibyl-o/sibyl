@@ -7,7 +7,7 @@ Run the training command for the specified domain:
 uv run sibyl train $ARGUMENTS
 ```
 
-Available domains: nfl, crypto, mlb, nhl, weather, equities
+Available domains: nfl, crypto, mlb, nhl, weather, equities, economics
 
 Common flags:
 - `--seasons 2022,2023,2024` (sports domains)
@@ -18,5 +18,7 @@ Common flags:
 
 After training completes:
 1. Report accuracy, AUC, and feature count
-2. Check `models/registry.json` for the new entry
+2. Confirm the new entry with `uv run sibyl model list` — **not** by reading
+   `models/registry.json`, which is gitignored and regenerated under the ADR-011
+   PG registry backend (absent locally and on gmk, so reading it audits nothing)
 3. Run validation tests: `uv run pytest tests/unit/domains/$DOMAIN/ -q`

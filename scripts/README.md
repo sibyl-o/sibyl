@@ -155,7 +155,7 @@ Scripts for experimental analysis and model development:
 
 ### Session, sync & ops tooling (added 2026-07-22 `/sync` pass)
 
-Referenced elsewhere in `CLAUDE.md` but previously absent from this inventory (`scripts/` has grown to ~365 files; this closes the gap for the ones with standing cross-references, not a full re-inventory):
+Referenced elsewhere in `CLAUDE.md` but previously absent from this inventory (`scripts/` has grown to ~404 files, 393 of them at the top level; this closes the gap for the ones with standing cross-references, not a full re-inventory):
 
 | Script | Purpose | Used by |
 |--------|---------|---------|
@@ -174,6 +174,14 @@ Referenced elsewhere in `CLAUDE.md` but previously absent from this inventory (`
 | `install_r_worker_deps.sh` | Install the warm R worker's accelerator + strategy packages into the user R library | gmk R-worker provisioning |
 | `check_mlb_live_secondary.py` | ADR-025 §4 live-secondary promotion check (MLB/NHL forward gate vs anchor/market baseline) | manual operator run |
 | `write_options_sleeve_returns.py` | Oneshot: options trade log → per-strategy sleeve NAV → returns → tournament + scoreboard | `sibyl-options-sleeves.{service,timer}` |
+| `sync_rstrat_roster.py` | Regenerate `r_strategies/README.md`'s theme-grouped roster tables from `roster.toml`'s `edge`/`pkg` fields (`--check` for the drift gate, `--apply` to write); a sleeve missing either field renders `*(undocumented)*` | `just rstrat-roster` / `just rstrat-roster-fix` / `/sync` |
+| `incident_sweep.py` | `flock` single-flight driver for `monitoring/incident_reconcile.py` — recovery-close → TTL close → PG↔GitHub reconcile (gmk has no inbound webhook, so this sweep is the only thing that ever observes an operator's manual GitHub close). The ONLY caller passing `allow_create=True`, so it is the sole place in the system that can mint a GitHub issue (capped `max_creates=5` + consecutive-failure breaker). Flag-gated: exit 3 no-op unless `SIBYL_INCIDENTS_{ENABLED,GITHUB}` + a token are set | `sibyl-incident-sweep.timer` (boot + every 10 min) |
+| `run_settlement_reconciler.py` | M5 aged-open backstop (ADR-026): back-fills `alpha_event_ledger` rows the live settle sweep missed — cache replay, then one bounded Kalshi bulk-API attempt; quarantines only API-checked contracts, never price-derives a settlement | `sibyl-settlement-reconciler.timer` (daily 14:30 UTC, `--execute`) |
+| `resolve_playbook_applications.py` | The missing half of the procedural-memory loop (#1704): the kill-switch investigator records a `pending` application for every playbook it injects and nothing ever resolved them, so `times_succeeded` stayed 0 storewide and every `success_score` was a frozen 0.0. Resolves pending → succeeded/failed from PR-merge state + signature non-recurrence, conservatively (success is never credited without evidence), ahead of Sunday's weekly distillation | `sibyl-playbook-resolver.timer` (daily 16:15 UTC) |
+| `price_cache_seam_watch.py` | Alerting wrapper around `audit_price_cache_adjustment.py` — the bare auditor only prints, so the unit runs the wrapper to get the webhook → incident → GitHub-issue path (#1635). Companion repair path: `reingest_ticker_prices.py` + runbook `price_cache_seam_repair.md` | `sibyl-price-cache-seam-audit.timer` (Sun 02:00 UTC) |
+| `audit_price_cache_adjustment.py` | The bare auditor: split-vs-crash signature detection over the equity price cache (print-only; wrap with `price_cache_seam_watch.py` for alerting) | manual / via the watch wrapper |
+| `secret_value_canary.py` | Provider-agnostic canary that greps a working tree for the actual LIVE values of known env-var credentials (`security/secret_canary.py`), belt-and-suspenders to gitleaks' pattern rules — trusted-context-only (post-merge/self-hosted), never a PR-authored job | post-merge / self-hosted CI (#1464) |
+| `audit_docs_coverage.py` | Docs-coverage **ratchet**: a module counts as documented if its basename is mentioned anywhere in its OWN directory's `README.md`/`CLAUDE.md`, or path-qualified (`monitoring/incident_store.py`) in `docs/KEY_CLASSES.md`/`.claude/rules/*.md`. Deliberately mention-anywhere, not row-exact (a rubber-stamp row is worse than none); only dirs that ALREADY have a README are scanned, so it never demands one the threshold convention says shouldn't exist. `--update-baseline` is SHRINK-ONLY unless `--admit-new` | `just audit-docs [--check]`; `--check` is in `just pre-push` + CI |
 
 ### Crypto v18 density + RV-overlay soak (#1422/#1437)
 

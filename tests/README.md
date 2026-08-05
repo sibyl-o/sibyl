@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 1710 `.py` files under `tests/` (1616 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1742 `.py` files under `tests/` (1648 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
 ```
-~28.6K Unit Tests       ████████████████████████████████████████  97%
-   802 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
+ 29,600 Unit Tests      ████████████████████████████████████████  97%
+    817 Integration     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
   ─────────────────────────────────────────────────────────────────
-~29.4K Total Tests      1616 `test_*.py` (1710 .py total) — collected, CI green
+ 30,417 Total Tests     1648 `test_*.py` (1742 .py total) — collected, CI green
 ```
 
 > These counts are NOT covered by `just stats` — `scripts/sync_stats.py` syncs only
@@ -18,74 +18,64 @@ Test suite for Sibyl. 1710 `.py` files under `tests/` (1616 `test_*.py`) across 
 
 ## Directory Structure
 
+Counts below are `test_*.py` files. A directory's own count is its **top level**;
+nested subpackages are listed separately (so `trading/` reads 93 here and 166 in
+the module table, which is recursive).
+
 ```
   tests/
-  ├── integration/                    Require external services (opt-in)
-  │   ├── conftest.py                 DB + crypto data + shared factories
-  │   ├── execution/                  Execution integration tests
-  │   │   └── test_copy_trade_e2e.py  Copy trade full pipeline E2E
-  │   ├── test_chaos.py               Chaos/fault injection tests
-  │   ├── test_config_wiring.py       TOML → create_live_trader() assembly
-  │   ├── test_crypto_money_path.py   Crypto money path E2E
-  │   ├── test_crypto_trainer.py      Crypto trainer with real parquet
-  │   ├── test_deployment_configs.py  Deployment config validation
-  │   ├── test_economics_fetchers.py  Economics fetcher endpoints
-  │   ├── test_economics_pipeline.py  Economics prediction pipeline
-  │   ├── test_equities_v5b_pipeline.py  Equities v5b pipeline
-  │   ├── test_execution_modules_wiring.py  Execution module wiring
-  │   ├── test_execution_monitoring.py  Executor → TCA → PnL → DataQuality
-  │   ├── test_final11_integrity.py   Final 11 integrity checks
-  │   ├── test_full_money_path.py     Full money path E2E
-  │   ├── test_futures.py             NFL futures model E2E
-  │   ├── test_nfl_features.py        NFL feature extraction from DB
-  │   ├── test_nfl_pipeline.py        Full NFL prediction pipeline
-  │   ├── test_options_e2e.py         Options pipeline E2E
-  │   ├── test_paper_equities_pipeline.py  Equities paper trading (63 tests)
-  │   ├── test_paper_trading.py       Paper trading async loop
-  │   ├── test_risk_cascade.py        6-layer risk hierarchy wired stack
-  │   ├── test_schema.py              DB schema validation
-  │   ├── test_settlement_loop.py     SettlementBus → online learning loop
-  │   ├── test_temporal_safety.py     Temporal leakage checks
-  │   └── test_training.py            NFL training pipeline
+  ├── integration/                    50 files — require external services (opt-in, `-m integration`)
+  │   ├── conftest.py                 DB + crypto-data fixtures + shared factories
+  │   ├── _fakes.py                   Shared fake clients/brokers
+  │   ├── broker/               1     IBKR probe state machine
+  │   ├── dashboard/            2     Endpoint smoke + public health endpoint
+  │   ├── data/                 2     Heartbeat writer + `.last_check` sidecar
+  │   ├── execution/            1     Copy-trade full-pipeline E2E
+  │   ├── monitoring/           1     Incident store against real PG
+  │   ├── ops/                  1     `/etc/sibyl/env` readability
+  │   ├── risk/                 1     Kill-switch recovery
+  │   ├── scripts/              1     Session-guard regression
+  │   ├── settlement/           5     Scoreboard (equities/crypto/pairs) + settlement-stream health
+  │   └── test_*.py            35     Money path · festina pipeline+smoke · learning-loop E2E ·
+  │                                   kill-switch-investigator E2E · migrations 042-044 ·
+  │                                   MCP contract · deribit/options/v17-cohort · schema ·
+  │                                   temporal safety · risk cascade · deployment configs
   │
-  └── unit/                           Self-contained, no external deps
-      ├── agents/                     Trading validator, portfolio monitor, auditor
-      ├── cli/                        Factory, CLI commands, soak tests
-      ├── config/                     TOML config loader
-      ├── doctor/                     Probe contract + units/capacity/ledger probes (#1609)
-      ├── domains/                    All 7 domain plugins
-      │   ├── crypto/                 59 files (model, parser, features, data, cross-exchange)
-      │   │   └── data/               Fetcher tests (derivatives, IV, macro, fear & greed)
-      │   ├── economics/              6 files (model, parser, features, plugin, bayesian, backtest)
-      │   ├── mlb/                    17 files (model, trainer, 6 sub-extractors, DB, API)
-      │   ├── nfl/                    14 files + features/ + futures/ + ingestion/
-      │   │   ├── features/           8 sub-extractor tests
-      │   │   ├── futures/            Elo ratings, MC simulator, futures model
-      │   │   └── ingestion/          R ingestion pipeline
-      │   ├── nhl/                    10 files + features/
-      │   │   └── features/           8 sub-extractor tests
-      │   ├── equities/               12 files (model, trainer, plugin, features, data, backtest)
-      │   ├── shared/                 CPCV, Glicko-2, target permutation, TailGAN
-      │   └── weather/                7 files (model, parser, fetcher, plugin, bayesian, forecastex_scanner)
-      ├── exchanges/                  Kalshi + Polymarket + Alpaca + Kraken + IBKR client tests
-      │   ├── kalshi/
-      │   ├── polymarket/
-      │   ├── alpaca/
-      │   ├── kraken/
-      │   └── ibkr/
-      ├── execution/                  64 files (live trader, executor, arb, microprice, robustness)
-      ├── integrations/               MLflow, DuckDB, Prefect
-      ├── learning/                   94 files (calibration, drift, stacking, ensemble, bayesian)
-      ├── markets/                    ABC, paper client, market router
-      ├── models/                     Model registry
-      ├── monitoring/                 PnL, alerts, calibration, trade logger, SHAP
-      ├── research/                   Research registry
-      ├── risk/                       25 files (6-layer risk hierarchy)
-      ├── trading/                    106 files (strategies, Kelly, ensemble, selectors)
-      ├── test_cache.py               TTLCache utility
-      ├── test_domain_plugin_audit.py DomainRegistry routing hardening
-      ├── test_log_config.py          structlog configuration
-      └── test_production_audit.py    Production readiness checks
+  └── unit/                        1585 files — self-contained, no external deps
+      ├── scripts/            168     Script-level guards, audits, sync/roster tooling
+      ├── monitoring/         169     PnL, alerts, calibration, portal routes, incidents, scoreboard
+      │   └── opportunities/    9
+      ├── learning/           115     Calibration, drift, stacking, alpha ledger, playbooks
+      ├── domains/              2     (registry + routing health) + the 8 plugin dirs below
+      │   ├── crypto/         121     Model, parser, features, cross-exchange, v18 density
+      │   │   ├── data/        11     Fetchers (derivatives, IV, macro, fear & greed)
+      │   │   ├── models/       4 · diagnostics/ 2 · training/ 2
+      │   ├── equities/       120     Model, trainer, plugin, features, feature catalog
+      │   │   ├── data/         5 · dl_experts/ 4 · festina/ 4
+      │   ├── mlb/             41     Model, trainer, sub-extractors, DB, API
+      │   ├── weather/         38     Model, parser, fetcher, ladder cache, ForecastEx scanner
+      │   ├── shared/          36     CPCV, Glicko-2, target permutation, TailGAN, Hawkes
+      │   ├── nhl/             23     + features/ 11 (sub-extractors)
+      │   ├── economics/       22     Model, parser, features, plugin, bayesian, backtest
+      │   ├── nfl/             16     + features/ 12 · futures/ 3 · ingestion/ 3
+      │   └── futures/          1     Contract parser + stub model (ADR-003)
+      ├── trading/             93     Strategies, Kelly, allocators, regime tactics
+      │   ├── hedging/         18 · festina/ 17 · basis/ 11 · futures/ 11
+      │   ├── crypto_rv_overlay/ 9 · sleeves/ 7
+      ├── execution/           85     Live trader, executor, arb, microprice, robustness
+      │   └── csp_executor/    13
+      ├── research/            54     Registry, scout, tournament, digest
+      ├── cli/                 47     Factory, CLI sub-modules, soak tests
+      ├── risk/                38     6-layer risk hierarchy + Greeks/multi-leg limits
+      ├── exchanges/           28     kalshi · polymarket · alpaca · kraken · ibkr ·
+      │                               ironbeam · public · tradier · bybit
+      ├── autopilot/ 18 · optim/ 16 · positions/ 16 · markets/ 14 · ipc/ 12
+      ├── backtesting/ 11 · supervisor/ 11 · architect/ 10 · deploy/ 10 · dispatch/ 9
+      ├── config/ 8 · models/ 7 · chat_ops/ 7 · ingestion/ 6 · agents/ 4 · doctor/ 4
+      ├── llm/ 4 · security/ 4 · integrations/ 3 · pricing/ 3 · auditing/ 1 · compat/ 1
+      ├── orchestration/ 1 · push/ 1 · serving/ 1 · tracking/ 1
+      └── test_*.py            21     Cache · db + db-write guard · build/version ·
+                                      production audit · property-based · observability
 ```
 
 ## Running Tests
@@ -120,17 +110,27 @@ From `pyproject.toml`:
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-m 'not integration'"
-timeout = 30
+addopts = "-m 'not integration' -n 4 --dist worksteal --disable-socket --allow-unix-socket"
+timeout = 60
 markers = [
     "integration: requires devdb01 PostgreSQL (deselect with '-m not integration')",
+    "slow: trainer tests that fit XGBoost models (skip with '-m not slow')",
+    "enable_socket: opt this unit test back in to real network access (rare; integration tests use -m integration instead)",
+    "serial: must run in a single worker — has process-level state (env vars, singletons, cwd) that contaminates xdist neighbors. See docs/plans/test-ordering-flakiness.md (A11).",
 ]
 ```
 
 Key settings:
 - `asyncio_mode = "auto"` -- async test functions automatically detected
-- `addopts = "-m 'not integration'"` -- integration tests excluded by default
-- `timeout = 30` -- per-test timeout (pytest-timeout)
+- `-m 'not integration'` -- integration tests excluded by default
+- `-n 4 --dist worksteal` -- xdist parallelism. A test with process-level state
+  (env vars, singletons, cwd) contaminates its worker's neighbors — mark it `serial`.
+- `--disable-socket --allow-unix-socket` (audit B3) -- a unit test that opens a TCP
+  socket fails fast, so a network flake can't masquerade as a test failure. Opt a
+  specific unit test back in with the `enable_socket` marker.
+- `timeout = 60` -- per-test timeout (pytest-timeout). Raised from 30s because the
+  CPU-constrained gmk runner pool competes with prod; the slowest modules (R-worker,
+  Mamba) carry their own `timeout(120)` override.
 
 ## Integration Test Requirements
 
@@ -150,13 +150,20 @@ Integration tests require external services and are opt-in:
 | `test_config_wiring.py` | No external deps (TOML config parsing) |
 | `test_risk_cascade.py` | No external deps (risk hierarchy wiring) |
 | `test_execution_monitoring.py` | No external deps (PaperClient + parquet) |
-| `test_paper_equities_pipeline.py` | No external deps (paper equities pipeline, 63 tests) |
+| `test_paper_equities_pipeline.py` | No external deps (paper equities pipeline, 71 tests) |
+| `settlement/*.py` | PostgreSQL — scoreboard + `model_performance_series` round-trips |
+| `monitoring/test_incident_store_pg.py` | PostgreSQL — `incidents` partial-unique-index behavior |
+| `test_migration_04{2,3,4}_*.py` | PostgreSQL — per-migration schema assertions |
 
 ### Integration Fixtures (`integration/conftest.py`)
 
 ```python
 @pytest.fixture(scope="session")
-def db():
+def db_config():
+    """NFLDatabaseConfig from environment (defaults to devdb01)."""
+
+@pytest.fixture(scope="session")
+def db(db_config):
     """Session-scoped DB connection. Skips when unreachable."""
 
 @pytest.fixture(scope="session")
@@ -170,14 +177,15 @@ make_signal()              # Signal with sensible defaults
 make_ohlcv()               # Synthetic BTC OHLCV DataFrame
 ```
 
-Both session fixtures skip gracefully when their dependencies are unavailable.
-The factory functions require no external services and are used across all 4 new test files.
+Both session fixtures skip gracefully when their dependencies are unavailable — a
+missing devdb01 is a SKIP, never a red. Shared fake clients/brokers live alongside
+in `integration/_fakes.py`. The factory functions require no external services.
 
 ## Test Organization Conventions
 
 - **Unit tests** are fully self-contained -- all external dependencies are mocked
 - **Domain tests** mirror source structure: `tests/unit/domains/<domain>/` matches `src/sibyl/domains/<domain>/`
-- **Feature sub-extractors** each get their own test file (MLB 6, NFL 8, NHL 8)
+- **Feature sub-extractors** each get their own test file — NFL `features/` 12, NHL `features/` 11 (MLB's live flat in `domains/mlb/`)
 - **Session-named tests** (e.g., `test_c4_strategy_improvements.py`) track implementation sessions and cover cross-cutting changes
 - **Stress tests** in `test_risk_stress.py` run boundary condition scenarios (previously integration, reclassified to unit in D7)
 
@@ -185,18 +193,22 @@ The factory functions require no external services and are used across all 4 new
 
 | Module | Test Files | Approx. `def test_` |
 |--------|:----------:|:-----------------:|
-| trading | 166 | ~2810 |
-| monitoring | 178 | ~2780 |
-| domains/crypto | 140 | ~2540 |
-| domains/equities | 126 | ~2430 |
-| learning | 113 | ~2120 |
-| execution | 96 | ~1870 |
-| risk | 38 | ~880 |
+| monitoring | 178 | ~3410 |
+| trading | 166 | ~2970 |
+| domains/crypto | 140 | ~2700 |
+| domains/equities | 133 | ~2580 |
+| learning | 115 | ~2280 |
+| execution | 98 | ~2090 |
+| risk | 38 | ~900 |
 | domains/mlb | 41 | ~800 |
-| domains/nhl | 34 | ~760 |
-| domains/weather | 37 | ~600 |
-| domains/nfl | 32 | ~570 |
-| domains/economics | 26 | ~510 |
-| Other (cli, research, agents, markets, exchanges, scripts, doctor, etc.) | ~751 | ~7000 |
+| domains/nhl | 34 | ~750 |
+| domains/weather | 38 | ~660 |
+| domains/nfl | 34 | ~650 |
+| domains/economics | 30 | ~570 |
+| Other (scripts, research, cli, exchanges, autopilot, optim, positions, doctor, etc.) | 540 | ~8370 |
 
-> Basis: `test_*.py` files under `tests/unit/` only (1554 total; integration tests, conftest and fixture modules sit outside the table). Named rows are exact; Other is the computed residual, so the rows sum to the unit total by construction.
+> Basis: `test_*.py` files under `tests/unit/` only — 1585 files, 28,721 raw `def test_`
+> (integration tests, conftest and fixture modules sit outside the table; the 29,600
+> *collected* unit count is higher because it expands `@pytest.mark.parametrize`).
+> File counts are **recursive** per module. Named rows are exact; Other is the computed
+> residual, so the rows sum to the unit total by construction.

@@ -21,7 +21,7 @@
 
 Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and nine exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket, Tradier, Ironbeam (CME futures), plus standalone Bybit for crypto LOB capture) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
 
-**Status:** **Equities v7** (LightGBM LambdaRank, Rank IC=0.139) under the **Festina** weekly discipline is the canonical production strategy; six other domains run autonomous paper-trading flywheels. Latest release **v1.0.0** (2026-06-15) — the **v1.0 GA cut** ([ADR-006](docs/adr/006-v1.0-ga-readiness.md), all 12 criteria met).
+**Status:** **Equities v7** (LightGBM LambdaRank, Rank IC=**0.0474** — the [ADR-028](docs/adr/028-equities-cross-section-rebaseline.md) rebaseline onto real shared-calendar cross-sections; the long-quoted 0.139 was an artifact of per-ticker phase sampling and is retired) under the **Festina** weekly discipline is the canonical production strategy; six other domains run autonomous paper-trading flywheels. Latest release **v1.0.0** (2026-06-15) — the **v1.0 GA cut** ([ADR-006](docs/adr/006-v1.0-ga-readiness.md), all 12 criteria met).
 
 ## Install
 
@@ -48,7 +48,7 @@ cd ocaml && dune exec sibyl-dx -- paper -config configs/paper_vol_arb.toml
 
 ## Architecture
 
-The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. A parallel **derivatives & hedging** layer (Phase 3 / WS-D) runs a canonical position book (`src/sibyl/ipc/book_state.py`), an Intent-Ack option-execution engine (OCaml computes order intents, Python validates + executes), and a multi-leg net-Greeks risk check — all paper-first behind fail-closed gates. Current release is **v1.0.0** (2026-06-15) — the **v1.0 GA cut**, with all twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) met (the 30-day incident-free soak completed). See [`docs/adr/`](docs/adr/) for the strategic ADRs (001 exception discipline · 002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity · 011 registry→PG cutover · 012 deep-hedger unfreeze + addendum · 013 canonical paper ledger · 015 continuous-strategy flywheel · 016 carry-forward Bayesian tournament · 017 options strategy taxonomy · 018 volatility strategy suite · 019 v2.0 GA readiness · 020 equities live-routing path · 021 measurement-first flywheel · 022 CSP executor fold · 023 fast-domain flywheel honesty layer · 024 NFL gate rebaseline · 025 MLB/NHL leakage rebaseline · 026 v1.1 readiness).
+The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=**0.0474**, IR=**1.331**) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. A parallel **derivatives & hedging** layer (Phase 3 / WS-D) runs a canonical position book (`src/sibyl/ipc/book_state.py`), an Intent-Ack option-execution engine (OCaml computes order intents, Python validates + executes), and a multi-leg net-Greeks risk check — all paper-first behind fail-closed gates. Current release is **v1.0.0** (2026-06-15) — the **v1.0 GA cut**, with all twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) met (the 30-day incident-free soak completed). See [`docs/adr/`](docs/adr/) for the strategic ADRs (001 exception discipline · 002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity · 011 registry→PG cutover · 012 deep-hedger unfreeze + addendum · 013 canonical paper ledger · 015 continuous-strategy flywheel · 016 carry-forward Bayesian tournament · 017 options strategy taxonomy · 018 volatility strategy suite · 019 v2.0 GA readiness · 020 equities live-routing path · 021 measurement-first flywheel · 022 CSP executor fold · 023 fast-domain flywheel honesty layer · 024 NFL gate rebaseline · 025 MLB/NHL leakage rebaseline · 026 v1.1 readiness · 027 satellite mandate: alpha over preservation · 028 equities cross-section rebaseline).
 
 ### System Overview
 
@@ -81,7 +81,7 @@ Seven domains route through a shared plugin architecture. Each domain implements
 | MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
 | NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (~89 features) | NHL Stats API → PostgreSQL |
 | Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (58 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |
-| Equities | Stock tickers (S&P 500) | **LightGBM LambdaRank** cross-sectional (v7, IC=0.139, IR=1.056, 97/497 features) + Claude LLM analyst | Polygon + FMP + SEC EDGAR + UW → Parquet |
+| Equities | Stock tickers (S&P 500) | **LightGBM LambdaRank** cross-sectional (v7, IC=0.0474, IR=1.331 per ADR-028, 97/497 features) + Claude LLM analyst | Polygon + FMP + SEC EDGAR + UW → Parquet |
 
 ### Exchange Abstraction
 
@@ -551,7 +551,7 @@ configs/
 
 ### Deployment
 
-480 systemd units (238 system-scope + 242 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
+484 systemd units (238 system-scope + 246 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
 deploy/systemd/        (system-scope)
@@ -579,18 +579,18 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1247 files, ~416K LOC |
-| R scripts | 84 files (37 discoverable + 3 retired + shared helper) |
+| Python source | ~1251 files, ~423K LOC |
+| R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
-| OCaml source | 249 files (130 lib + 119 test, ~24K + ~25K LOC) |
-| Unit tests | ~28.1K Python + ~1380 OCaml |
-| Integration tests | 782 |
-| Alembic migrations | 60 |
+| OCaml source | 249 files (130 lib + 119 test, ~25K + ~26K LOC) |
+| Unit tests | ~29.6K Python collected + ~1380 OCaml |
+| Integration tests | 817 |
+| Alembic migrations | 62 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
-| Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + MLB `mlb_20260712` + NHL `nhl_honest_20260711` (both ADR-025 rebaselines, version 0) + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
+| Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + MLB `mlb_20260712` + NHL `nhl_honest_20260711` (both ADR-025 rebaselines, version 0) + Weather v2; 1 shadow: Equities v8_use_meta_features, soaking vs v7 — its registered IC=0.158/IR=1.221/PBO=0.0 was measured on the basis **ADR-028 invalidated** and has not been re-scored; v8c demoted). Under ADR-028 the equities promotion bar is Rank IC **0.0563** / IR **1.88** (v7's recipe retrained on shared-calendar cross-sections), deliberately not the deployed artifact's own 0.0474. Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist), Tradier (equities+options, sandbox/live), Ironbeam (CME futures execution), Bybit (standalone — crypto perp/LOB capture) |
-| Systemd units | 480 (238 system-scope + 242 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 484 (238 system-scope + 246 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | **v1.0.0** (2026-06-15) — v1.0 GA cut per ADR-006 (all 12 mechanical criteria met) |
 
@@ -643,8 +643,8 @@ sibyl config show · sibyl db status · sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (~28.1K)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~28.1K + 782)
+uv run pytest tests/ -q                         # Unit tests (~29.6K)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~29.6K + 817)
 uv run ruff check src/ tests/                    # Lint (must also pass `ruff format --check`)
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
 cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1380)

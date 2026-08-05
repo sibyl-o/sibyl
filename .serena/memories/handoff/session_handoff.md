@@ -1,52 +1,55 @@
-# Session handoff — 2026-08-01 (afternoon): the twelve-PR train, M2 ruled unreachable, Path R default
+# Current session handoff — as of 2026-08-05 (evening)
 
-**Board state: CLEAN.** Open PRs: #1561 (dependabot, parked past the look), #1622 (NOT ours — operator's other surface). All 16 audited units on their declared broker accounts (oracle green).
+Rolling pointer. Full detail for the latest session:
+`mem:handoff/session_2026-08-05_ledger_identity_quotedgrid_edge_vs_market`.
 
-## What this session established (read these before touching strategy)
+## Where things stand
 
-1. **M2 is structurally unreachable on the current options campaign** —
-   `docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`. Butterfly NAV negative
-   since 07-16 (engine sized vs the ~$100k shared account; sleeve base $10k);
-   `returns_writer.py` correctly refuses returns on a ≤0 base; family membership is
-   prereg-frozen. No honest reconstruction exists. Never redefine the
-   `compute_control_1n` intersection mid-campaign.
-2. **Path R is the DEFAULT** (6-leg panel voided the earlier Path-M vote — it predated
-   the dead-producer evidence): §8-terminate + fix dx via board #6→#7→#47→#49
-   (~2–4 solo OCaml weeks), reseal prospectively. The ~Aug-8 conversation decides HOW
-   (incl. rebuild-vs-subtract), reading the RCA doc + the plan file
-   (`~/.claude/plans/i-have-a-fundamental-wild-dusk.md`). Crypto decides separately
-   (rescore gates on the #1600-completion PR, still unbuilt — see #1619's sibling work).
-3. **The dx arms are stopped, DISABLED, and SIGKILL-protected** — do NOT start any
-   `sibyl-strat@*` until the chain ships (#1605 alone is NOT sufficient). dx-paper runs
-   but is kill-latched (expected; #1551 stays accurate). The 2 orphan AAPL puts have
-   resting GTC closes (`operator_flatten:2026-08-01:1/2`) — VERIFY FILLS Mon 08-03
-   after open, update `data/dx_manual_closes.jsonl` fill_pending, broker-verify zero
-   positions on PA3XOZNPY2Y4.
+**main is at `84958ea6`.** Four PRs merged 2026-08-05: #1697 (ledger identity), #1701
+(reseed quarantine + recurrence breaker, migration 062), #1704 (options kill-path crash +
+meta-loop outcome measurement), #1706 (numerical-identity gate guard for #35 + research
+loop input preservation). #1644 merged 2026-08-04 (equities SIP re-ingest + gate basis).
 
-## Shipped (all panel-reviewed, all deployed via the new deploy-local postcondition)
+**Open: PR #1703 (draft)** — edge-vs-market comparator on the quoted grid, branch
+`claude/quotedgrid-2026-08-05`, HEAD `38a3c0c3`. Panel-reviewed 7/7 and restructured into
+a coverage + conditional-shape decomposition after the review found the single-number
+design improper and biased toward the market. Read-only: no migration, no writer, no
+production path touched. NOT merged — needs a merge call.
 
-#1557 #1562 #1614 #1609(doctor) #1606(polarity) #1607(memory) #1605(ownership mint)
-#1582(oracle+union discovery) #1615(paper-mlb unit+PG gates+RCA doc) #1620(release-clock
-watchdog — digest ALWAYS posts when clocks populated; live-verified 13:46)
-#1593(deploy postcondition, round-7) #1623(dx-kernel isolation — the oracle's first live
-catch, 11 min post-deploy). Closed: #1403→#1618, #1541→#1619. New issues: #1617
-(kill-eval 11th-stem vs max_active=10 — strategies map EMPTY while sleeves are
-kill-recommended; do NOT silently raise the cap), #1621 (watchdog follow-ups).
+## The live number (first real edge-vs-market measurement)
 
-## Standing verifications
+```
+coverage  model Brier 0.0275  market 0.0178   Δ -0.0097  CI [-0.0150, -0.0032]
+shape     model RPS   0.1515  market 0.1004   Δ -0.0512  CI [-0.0636, -0.0388]
+363 ladders / 150 events / 4 days   →  LOW SAMPLE, no verdict
+```
+The crypto model **loses** to the market, mostly on shape. Pre-registered read
+**2026-08-19**; cohort accrues ~20-30 distinct events/day. Quote capture began 2026-08-02,
+so there is no earlier data by construction.
 
-- Sun 03:05 first DL-retrain under OOMPolicy=continue → close #1602/#1588 on success.
-- Sun 05:30 borg under #1546 — verify via journal + `systemctl show -p Result`, NEVER the digest (#1564).
-- Daily 08:30 oracle + 09:00 release-clocks digest — the clocks are the attention surface now.
-- M4 fresh rows from weekend MLB games (70/100 at last check).
+## Open work, highest-value first
 
-## Method notes that paid for themselves today
+1. **#34 — time-critical.** Pre-registered verification of #1697 on the weather_ensemble
+   settlement (`KXHIGHNY-26AUG05-B82.5`: 127 @ 6889¢; `KXHIGHLAX-26AUG05-B77.5`: 183 @
+   11246¢). Three pre-registered outcomes incl. "no rows under either domain = a DIFFERENT
+   defect, NOT a pass". If the window passes unobserved the pre-registration is spent.
+2. **#30 — equities IEX-vs-SIP.** My A/B was INVALID (panel caught it). Live store
+   re-pinned to IEX as mitigation; SIP assembly defects are real; root cause still open.
+3. **#29 — doctor probe: shadow-vs-production ledger parity.** Got more valuable: it is
+   exactly the probe that would have caught #35 automatically, and a probe REPORTS rather
+   than gates, so it can sweep all domains at once.
+4. **#35 follow-on (option B).** The #1706 guard stops the false signal; it does not
+   restore a real one. While v18 is off, retraining crypto cannot move a single bracket
+   probability. Needs the model re-coupled to the ladder. Research task, wants its own
+   ticket.
+5. **#20** weather quarantine (flag fails open); **#28** Alpaca ingester dedup (deliberate
+   debt, guard test in place).
 
-- Panel findings ≈ half refuted when adjudicated against source — payload compression
-  makes legs hallucinate (`ReadWritePaths` "relative paths", `mtime.date()` "on a float",
-  `env=None` "crash" — all artifacts). Adjudicate per-finding vs source, always.
-- CI false-red tally: 7/7 environmental (dune timeouts under 4-concurrent-job pool
-  saturation + audit_wiring/msgarch/borg-shell flakes). Serial re-runs cleared all.
-  Board #36's case strengthens.
-- `new-claude-session.sh` hangs in non-interactive contexts (venv bootstrap); plain
-  `git worktree add` + the primary's venv for scripts works.
+## Two corrections carried forward
+
+- **`live_gate_mode` is PER-DOMAIN**: equities `mandatory`; crypto/economics/nfl/mlb/nhl/
+  weather `advisory`. CLAUDE.md's unqualified "BOUND mandatory" line was wrong and #1706
+  corrected it. Open the TOML, not the description.
+- **A LADDER is `(event_ticker, model_id, model_version, predicted_at)`.** Grouping by
+  `event_ticker` alone conflates models and snapshots and yields impossible statistics
+  (winners-per-event mode of 5 on a one-winner partition).
