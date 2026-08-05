@@ -1430,7 +1430,14 @@ class TestRvSoakClock:
 
     def test_missing_state_is_unknown(self) -> None:
         text = _clock_text(
-            _clocks(rv_soak={"n": None, "verdict": None, "taker_age_h": None, "error": "crypto_rv_soak_score_state.json missing"})
+            _clocks(
+                rv_soak={
+                    "n": None,
+                    "verdict": None,
+                    "taker_age_h": None,
+                    "error": "crypto_rv_soak_score_state.json missing",
+                }
+            )
         )
         assert "RV soak: UNKNOWN" in text and "missing" in text
 
