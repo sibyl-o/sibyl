@@ -343,10 +343,124 @@ def test_new_finding_alerts_even_while_old_one_in_cooldown() -> None:
     current = {old_key: _finding(old_key), new_key: _finding(new_key)}
     notify = NotifySpy()
     state = mod.apply_alert_policy(current, prev, NOW + timedelta(minutes=5), notify)
+    # ONE alert, TRIGGERED by the new finding only (the old one is in cooldown).
     assert len(notify.calls) == 1
-    message = notify.calls[0][0]
-    assert "sibyl-b.service" in message and "sibyl-a.service" not in message
+    message, details, _sev = notify.calls[0]
+    # ...but it REPORTS the complete current set (#1712). A due-filtered message
+    # made the downstream incident signature a PARTIAL set, so each newly-failing
+    # unit minted a disjoint singleton incident that supersede could never
+    # collapse. `due` gates WHETHER to send, never WHAT is reported.
+    assert "sibyl-b.service" in message
+    assert "sibyl-a.service" in message
+    assert details["findings"] == [old_key, new_key]
+    assert details["triggering"] == [new_key]
+    # The cooldown finding is reported but NOT re-stamped — it keeps its own
+    # re-alert clock, so a drip of new failures cannot silence it forever.
     assert state["findings"][old_key]["last_alert_at"] == NOW.isoformat()
+    assert state["findings"][new_key]["last_alert_at"] == (NOW + timedelta(minutes=5)).isoformat()
+
+
+def test_unchanged_fully_due_set_realerts_byte_identical() -> None:
+    """Guards message VOLATILITY, not the #1712 partial-set bug.
+
+    HONEST SCOPE (7/7 panel + local mutation testing agree): this test passes on
+    the PRE-FIX code too. Both sweeps have every finding due, so `batch ==
+    reported` in both and the old batch-only message was identical as well. It
+    therefore does NOT discriminate #1712 — do not read it as that regression
+    lock. Byte-equality is only achievable in the fully-due case anyway; a
+    STAGGERED realert legitimately differs in the triggering count.
+
+    What it does pin, which is still worth having: nothing nondeterministic
+    (timestamp, hostname, dict ordering) leaks into the message, so an unchanged
+    fully-due condition hashes to one signature.
+
+    The real #1712 discriminators are
+    `test_same_unit_set_different_triggering_subset_keeps_signature_stable`,
+    `test_growing_finding_set_reports_a_strict_superset`, and the extended
+    `test_new_finding_alerts_even_while_old_one_in_cooldown` — all three
+    mutation-verified to redden when `reported` is reverted to `batch`.
+    """
+    keys = ["failed:system:sibyl-a.service", "failed:system:sibyl-b.service"]
+    current = {k: _finding(k) for k in keys}
+    first = NotifySpy()
+    state = mod.apply_alert_policy(current, {}, NOW, first)
+    later = NOW + timedelta(seconds=mod.REALERT_SECONDS + 60)
+    second = NotifySpy()
+    mod.apply_alert_policy(current, state, later, second)
+    assert first.calls[0][1]["findings"] == second.calls[0][1]["findings"] == keys
+    # Byte-identical enumeration => identical downstream dedup signature.
+    assert first.calls[0][0] == second.calls[0][0]
+
+
+def test_same_unit_set_different_triggering_subset_keeps_signature_stable() -> None:
+    """Same units down, DIFFERENT triggering subset -> the signature-bearing part
+    of the message (the unit enumeration) must be byte-identical.
+
+    The header carries `len(batch)`, which legitimately varies for one unchanged
+    unit set (one finding due vs both). That is safe ONLY because the downstream
+    canonicalizer collapses NUMBERS to `<n>`. This test pins the part that is not
+    number-protected: if anyone ever puts non-numeric volatility in the header or
+    the per-unit lines (a status word, a timestamp, a "(new)" marker), the sets
+    would fork into separate incident rows again — the #1712 failure mode.
+    """
+    a, b = "failed:system:sibyl-a.service", "failed:system:sibyl-b.service"
+    current = {a: _finding(a), b: _finding(b)}
+
+    # Sweep 1: `a` alone is known and due; `b` arrives new -> both due.
+    both_due = NotifySpy()
+    state = mod.apply_alert_policy(current, {}, NOW, both_due)
+
+    # Sweep 2: same set, but only `a` has aged past its cooldown.
+    # Poking the returned state is deliberate: `state` is the public,
+    # persisted-between-sweeps return value, and this exact shape IS reachable in
+    # production — `b` first appearing while `a` was in cooldown stamps `b`
+    # later. Driving it through 3-4 real sweeps would obscure the assertion.
+    state["findings"][b]["last_alert_at"] = (
+        NOW + timedelta(seconds=mod.REALERT_SECONDS)
+    ).isoformat()
+    one_due = NotifySpy()
+    mod.apply_alert_policy(
+        current, state, NOW + timedelta(seconds=mod.REALERT_SECONDS + 60), one_due
+    )
+
+    # Triggering subsets genuinely differ...
+    assert both_due.calls[0][1]["triggering"] == [a, b]
+    assert one_due.calls[0][1]["triggering"] == [a]
+    # ...but the reported set — and the enumeration body — do not.
+    assert both_due.calls[0][1]["findings"] == one_due.calls[0][1]["findings"] == [a, b]
+    body_first = both_due.calls[0][0].split("\n", 1)[1]
+    body_second = one_due.calls[0][0].split("\n", 1)[1]
+    assert body_first == body_second
+    # The headers differ ONLY in digits (what `<n>` canonicalization erases).
+    # Deliberate proxy: stripping digits is strictly COARSER than the real
+    # `\d+ -> <n>` substitution, so it cannot false-PASS on a numeric change —
+    # and a word-level fork (`finding` vs `findings`) still fails it, which is
+    # the case that actually matters here.
+    strip_digits = str.maketrans("", "", "0123456789")
+    head_first = both_due.calls[0][0].split("\n", 1)[0].translate(strip_digits)
+    head_second = one_due.calls[0][0].split("\n", 1)[0].translate(strip_digits)
+    assert head_first == head_second
+
+
+def test_growing_finding_set_reports_a_strict_superset() -> None:
+    """A set that GROWS emits a strict superset — the relation
+    run_supersede_sweep needs to retire the narrower incident. Before #1712 the
+    second alert named only the new unit, yielding a disjoint singleton.
+    """
+    a, b = "failed:system:sibyl-a.service", "failed:system:sibyl-b.service"
+    first = NotifySpy()
+    state = mod.apply_alert_policy({a: _finding(a)}, {}, NOW, first)
+    second = NotifySpy()
+    mod.apply_alert_policy(
+        {a: _finding(a), b: _finding(b)}, state, NOW + timedelta(minutes=5), second
+    )
+    before = set(first.calls[0][1]["findings"])
+    after = set(second.calls[0][1]["findings"])
+    # Exact sets, not just `after > before` — a bare superset check would also
+    # accept stale or spurious extra members and still pass.
+    assert before == {a}
+    assert after == {a, b}
+    assert second.calls[0][1]["triggering"] == [b]
 
 
 def test_failed_send_leaves_alert_unstamped_for_retry() -> None:
