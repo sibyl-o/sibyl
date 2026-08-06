@@ -570,21 +570,35 @@ def _reasoning_on(effort) -> bool:
     return bool(effort) and effort != "off"
 
 
-# Permanent per-provider effort ceilings (operator decision 2026-08-06, from a
+# Permanent per-provider effort ceilings (OPERATOR decision 2026-08-06, from a
 # 4-round scored adjudication: Mistral ~0-for-5 on substantive claims; DeepSeek
 # fabricated CRITICAL blockers for post-cutoff versions on #1732). These legs
 # stay on the roster for convergence signal but never burn max thinking. The
 # cap is a CEILING: a caller's lower request (e.g. "off") still wins.
+#
+# Governance note (panel #1735 review, Kimi): any panel opinion about changing
+# THIS dict is conflicted — the panel would be adjudicating its own compute.
+# Changes here are operator-only decisions; panel output about the cap is
+# evidence, never approval.
+#
+# Economy verified by token measurement (2026-08-06, same fixed prompt):
+#   Mistral  high=1771 completion tokens vs none/omitted=375/307  (~5x cheaper)
+#   DeepSeek max=270 reasoning/609 total vs low=179/334           (~45% cheaper)
 _EFFORT_CAP = {"DeepSeek": "low", "Mistral": "low"}
 _EFFORT_RANK = {"off": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
 
 
 def _cap_effort(provider: str, effort: str) -> str:
+    # Normalize before ranking so "High"/" low " don't dodge or over-trip the
+    # ceiling. Unknown strings rank as max — fail-CLOSED toward the cap: on a
+    # cost ceiling the safe direction for garbage input is cheap, not expensive.
+    effort = (effort or "").strip().lower()
     cap = _EFFORT_CAP.get(provider)
     if cap is None:
         return effort
     if _EFFORT_RANK.get(effort, _EFFORT_RANK["max"]) <= _EFFORT_RANK[cap]:
         return effort
+    print(f"[effort-cap] {provider}: {effort!r} clamped to {cap!r}", flush=True)
     return cap
 
 
@@ -632,15 +646,17 @@ def _mistral_extra(model: str, effort: str) -> dict | None:
     "medium-3-5" gate, which went stale the moment #1431 bumped the default to medium-2604.
 
     Historically hardcoded "high" whenever reasoning was on — which silently
-    defeated economy requests. Live probe 2026-08-06: the API 400s on
-    reasoning_effort="low"/"medium" — "high" is the ONLY accepted value, so
-    OMITTING the param (lighter default thinking) is the economy lever, and
-    that is how the permanent _EFFORT_CAP bites on this leg.
+    defeated economy requests. Live probes 2026-08-06: the API 400s on
+    reasoning_effort="low"/"medium"; "high" and "none" are the accepted values.
+    Token measurement (same fixed prompt): high=1771 completion tokens,
+    none=375, omitted=307 — so "none" ≈ omitted, both ~5x cheaper than high;
+    absent does NOT default to high. Capped efforts send an EXPLICIT "none"
+    (self-documenting in request logs; immune to a future absent⇒high change).
     """
     if not (_reasoning_on(effort) and "mistral-medium" in model):
         return None
     if _EFFORT_RANK.get(effort, _EFFORT_RANK["max"]) <= _EFFORT_RANK["medium"]:
-        return None
+        return {"reasoning_effort": "none"}
     return {"reasoning_effort": "high"}
 
 
