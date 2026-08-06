@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.db import get_db
+from sibyl.monitoring.flywheel_velocity import RING_KEYS, compute_flywheel_velocity
 from sibyl.monitoring.incident_redact import redact
 
 # Same-package private reuse: `_escape_mrkdwn` is incident_slack's own mrkdwn
@@ -115,6 +116,12 @@ class DigestSnapshot:
     # section, so an unreadable source is an explicit UNKNOWN line, never a
     # silent omission.
     release_clocks: dict[str, Any] | None = None
+    # Flywheel-velocity rollup (RSI item 2): ``{ring: metrics | {"error": ...}}``
+    # from ``flywheel_velocity.compute_flywheel_velocity``. None = not populated
+    # (old callers/tests keep the pre-velocity contract); a populated dict — even
+    # one full of per-ring "error" entries — always renders a "Flywheel velocity"
+    # section, so an unreadable ring is an explicit UNKNOWN, never a silent gap.
+    flywheel_velocity: dict[str, Any] | None = None
 
 
 def load_snapshot(as_of: datetime) -> DigestSnapshot:
@@ -699,6 +706,21 @@ def load_release_clocks(
     }
 
 
+def load_flywheel_velocity(as_of: datetime, *, db: Any | None = None) -> dict[str, Any]:
+    """Populate the flywheel-velocity snapshot (RSI item 2). NEVER raises.
+
+    ``compute_flywheel_velocity`` is already per-ring fail-soft; this wrapper
+    additionally guards the top-level call (e.g. an unavailable connection pool)
+    so a wholly-broken DB degrades every ring to an explicit UNKNOWN instead of
+    taking the digest down — mirroring ``load_release_clocks``'s contract. The
+    read is bounded, read-only SELECT-only, and never on any trading path."""
+    try:
+        return compute_flywheel_velocity(db if db is not None else get_db(), as_of)
+    except Exception as exc:  # noqa: BLE001 — fail-soft by contract
+        reason = f"velocity load failed: {exc!r:.160}"
+        return {key: {"error": reason} for key in RING_KEYS}
+
+
 def _sig(s: str) -> str:
     """Redact -> truncate(120) -> escape — must match SlackProjector's pipeline
     order (``incident_slack.py``'s title formatting), so the same signature
@@ -986,6 +1008,127 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _fmt_hours(value: Any) -> str:
+    """``2.0h`` for a real number, ``n/a`` for None — never fabricate a 0.0h age
+    for a median/oldest that genuinely had no rows to compute from."""
+    return f"{value}h" if isinstance(value, int | float) and not isinstance(value, bool) else "n/a"
+
+
+def _flywheel_velocity_lines(velocity: Mapping[str, Any]) -> list[str]:
+    """Render one line per flywheel ring: ``ring: key-number (raw counts)``.
+
+    Pure — mirrors ``_release_clock_lines``. Contract: a ring that came back as
+    ``{"error": ...}`` renders an explicit ``UNKNOWN (why)`` (redact→escape'd),
+    never a fabricated zero-throughput line; healthy lines lead with the raw
+    counts a reader can re-derive the funnel from (the doctor ``measured`` rule).
+    """
+    lines: list[str] = []
+
+    def _ring(key: str) -> tuple[dict[str, Any], bool]:
+        r = velocity.get(key)
+        if isinstance(r, dict) and "error" not in r:
+            return r, True
+        why = r.get("error") if isinstance(r, dict) else "missing ring"
+        return {"error": why or "no data"}, False
+
+    # generation — research_queue throughput + open backlog age.
+    g, ok = _ring("generation")
+    if not ok:
+        lines.append(f"• Generation: UNKNOWN ({_sig(str(g['error']))})")
+    else:
+        lines.append(
+            "• Generation (research_queue): "
+            f"{int(g.get('created_7d', 0))} created / {int(g.get('completed_7d', 0))} completed 7d "
+            f"({int(g.get('created_30d', 0))}/{int(g.get('completed_30d', 0))} 30d); "
+            f"{int(g.get('open_count', 0))} open, oldest {_fmt_hours(g.get('open_age_oldest_h'))}, "
+            f"median {_fmt_hours(g.get('open_age_median_h'))}"
+        )
+
+    # evaluation — strategy_trials accrual + recency.
+    e, ok = _ring("evaluation")
+    if not ok:
+        lines.append(f"• Evaluation: UNKNOWN ({_sig(str(e['error']))})")
+    else:
+        last = e.get("last_registered_age_h")
+        last_bit = f"last {last}h ago" if isinstance(last, int | float) else "none recorded"
+        r7, r30 = int(e.get("registered_7d", 0)), int(e.get("registered_30d", 0))
+        ntot, ndom = int(e.get("n_trials_total", 0)), int(e.get("distinct_domains", 0))
+        lines.append(
+            "• Evaluation (strategy_trials): "
+            f"{r7} trial(s)/7d, {r30}/30d — {ntot} total across {ndom} domain(s); {last_bit}"
+        )
+
+    # promotion — model_registry (UNKNOWN on JSON backend, by design).
+    p, ok = _ring("promotion")
+    if not ok:
+        lines.append(f"• Promotion: UNKNOWN ({_sig(str(p['error']))})")
+    else:
+        tot = p.get("total_by_status") or {}
+        prod, shadow = int(tot.get("production", 0)), int(tot.get("shadow_production", 0))
+        paper, head = int(tot.get("paper_active", 0)), int(p.get("prod_shadow_updated_30d", 0))
+        lines.append(
+            "• Promotion (model_registry): "
+            f"{head} prod/shadow updated 30d [proxy] — "
+            f"totals prod {prod}, shadow {shadow}, paper {paper}"
+        )
+
+    # measurement — model_performance_series heartbeat.
+    m, ok = _ring("measurement")
+    if not ok:
+        lines.append(f"• Measurement: UNKNOWN ({_sig(str(m['error']))})")
+    else:
+        stalest = m.get("stalest_domain")
+        stale_bit = (
+            f"; stalest {_escape_mrkdwn(str(stalest))} {_fmt_hours(m.get('stalest_age_h'))}"
+            if stalest
+            else ""
+        )
+        pts = int(m.get("total_points_7d", 0))
+        recent, ndom = int(m.get("domains_with_recent", 0)), int(m.get("n_domains", 0))
+        lines.append(
+            "• Measurement (model_performance_series): "
+            f"{pts} point(s)/7d across {recent}/{ndom} domain(s){stale_bit}"
+        )
+
+    # meta_loop — playbooks procedural memory.
+    ml, ok = _ring("meta_loop")
+    if not ok:
+        lines.append(f"• Meta-loop: UNKNOWN ({_sig(str(ml['error']))})")
+    else:
+        lines.append(
+            "• Meta-loop (playbooks): "
+            f"{int(ml.get('active', 0))} active / {int(ml.get('deprecated', 0))} deprecated, "
+            f"{int(ml.get('applied_ever', 0))} ever-applied; resolved "
+            f"{int(ml.get('applications_succeeded_30d', 0))}✓/"
+            f"{int(ml.get('applications_failed_30d', 0))}✗ 30d"
+        )
+
+    # dispatch — autodev throughput + completion time.
+    d, ok = _ring("dispatch")
+    if not ok:
+        lines.append(f"• Dispatch: UNKNOWN ({_sig(str(d['error']))})")
+    else:
+        lines.append(
+            "• Dispatch (dispatch_tasks): "
+            f"{int(d.get('completed_7d', 0))}✓/{int(d.get('failed_7d', 0))}✗ 7d, "
+            f"{int(d.get('queued', 0))} queued / {int(d.get('claimed', 0))} active; "
+            f"median {_fmt_hours(d.get('completion_median_h'))}"
+        )
+
+    return lines
+
+
+def _mrkdwn_section(header: str, lines: list[str]) -> dict[str, Any]:
+    """A Slack ``section`` block of ``header`` + one line per entry, truncated
+    VISIBLY below Slack's 3000-char hard limit (a rejected post is a silent
+    watchdog outage). Shared by the release-clock and flywheel-velocity sections
+    so their truncation behavior can never drift apart."""
+    section = header + "\n" + "\n".join(lines)
+    if len(section) > _SECTION_TEXT_CAP:
+        section = section[: _SECTION_TEXT_CAP - len(_TRUNCATED_SUFFIX)] + _TRUNCATED_SUFFIX
+    return {"type": "section", "text": {"type": "mrkdwn", "text": section}}
+
+
 def build_digest(snap: DigestSnapshot) -> tuple[str, list[dict[str, Any]]] | None:
     """Build the Slack ``(text, blocks)`` payload, or ``None`` to suppress an
     empty day (nothing open, nothing new, nothing escalated, nothing muted
@@ -1037,16 +1180,19 @@ def build_digest(snap: DigestSnapshot) -> tuple[str, list[dict[str, Any]]] | Non
         },
     ]
     if snap.release_clocks is not None:
-        clock_lines = _release_clock_lines(snap.release_clocks)
-        section = "*Release clocks (ADR-026):*\n" + "\n".join(clock_lines)
-        if len(section) > _SECTION_TEXT_CAP:
-            # Slack rejects section texts over 3000 chars — a rejected post is
-            # a silent watchdog outage, so truncate VISIBLY instead.
-            section = section[: _SECTION_TEXT_CAP - len(_TRUNCATED_SUFFIX)] + _TRUNCATED_SUFFIX
         blocks.append(
-            {
-                "type": "section",
-                "text": {"type": "mrkdwn", "text": section},
-            }
+            _mrkdwn_section(
+                "*Release clocks (ADR-026):*", _release_clock_lines(snap.release_clocks)
+            )
+        )
+    # Flywheel velocity (RSI item 2), AFTER the release clocks. Appended whenever
+    # populated — its own section is content, exactly like the clocks watchdog.
+    # Empty-day suppression is unchanged: the real driver populates release_clocks
+    # too, whose non-None value already defeats suppression above.
+    if snap.flywheel_velocity is not None:
+        blocks.append(
+            _mrkdwn_section(
+                "*Flywheel velocity:*", _flywheel_velocity_lines(snap.flywheel_velocity)
+            )
         )
     return text, blocks
