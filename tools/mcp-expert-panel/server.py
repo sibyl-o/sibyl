@@ -127,9 +127,10 @@ KIMI_API_BASE = "https://api.moonshot.ai/v1"  # China override: https://api.moon
 
 # mistral-medium = the EU REASONING flagship (plain mistral-large is NON-reasoning, wrong for a
 # review panel). Stay in the medium/reasoning tier; 3.5 is the frontier medium as of 2026-08-06
-# (verified live against the account's key: needs real max_tokens headroom or it 'finish_reason
-# =length's on the reasoning tokens before emitting content — same failure mode DEFAULT_MAX_TOKENS
-# exists to avoid; a bare-minimum probe call will look broken when it isn't).
+# (verified live against the account's key, incl. confirming the API echoes back the exact model
+# ID requested — no silent alias/fallback). Needs real max_tokens headroom or it returns
+# finish_reason="length" on reasoning tokens before emitting content — same failure mode
+# DEFAULT_MAX_TOKENS exists to avoid; a bare-minimum probe call will look broken when it isn't.
 MISTRAL_DEFAULT = "mistral-medium-3.5"  # was mistral-medium-2604
 MISTRAL_API_BASE = "https://api.mistral.ai/v1"
 
@@ -818,7 +819,7 @@ async def ask_mistral(
     model: str = MISTRAL_DEFAULT,
     max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> str:
-    """Ask Mistral (PAID, EU; OpenAI-compatible; default mistral-medium-2604 reasoning model)."""
+    """Ask Mistral (PAID, EU; OpenAI-compatible; default mistral-medium-3.5 reasoning model)."""
     return await _mistral_respond(system, prompt, model, max_tokens)
 
 

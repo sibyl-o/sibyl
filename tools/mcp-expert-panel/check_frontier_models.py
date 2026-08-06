@@ -27,7 +27,7 @@ _PROVIDERS = [
     ("glm", "ZAI_API_KEY", "https://api.z.ai/api/paas/v4/models", "bearer", r"^glm-\d", "glm-5.2"),
     ("kimi", "MOONSHOT_API_KEY", "https://api.moonshot.ai/v1/models", "bearer", r"^kimi", "kimi-k3"),
     # mistral: medium is the REASONING flagship (large is non-reasoning) -> match only medium.
-    ("mistral", "MISTRAL_API_KEY", "https://api.mistral.ai/v1/models", "bearer", r"^mistral-medium", "mistral-medium-2604"),
+    ("mistral", "MISTRAL_API_KEY", "https://api.mistral.ai/v1/models", "bearer", r"^mistral-medium", "mistral-medium-3.5"),
     ("gemini", "GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/models", "query", r"gemini-\d.*(pro|ultra)", "gemini-3.1-pro-preview"),
 ]
 
