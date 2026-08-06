@@ -31,9 +31,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# Safe at module scope: incident_policy is pure, dependency-free policy tables
-# (it imports nothing but __future__), so this cannot create an import cycle
-# with the incident stack that imports webhooks.
+# Safe at module scope on TWO counts, both verified: `incident_policy` is pure,
+# dependency-free policy tables (its only import is __future__), AND
+# `sibyl/monitoring/__init__.py` is empty, so resolving the package cannot drag
+# in `incident_hook` (which imports webhooks). Either alone would be enough;
+# both are stated because the first is the one people check.
+#
+# Do NOT de-lazify the `incident_hook` import inside `from_env()` on the
+# strength of this — THAT edge is the real cycle.
 from sibyl.monitoring import incident_policy as _incident_policy
 
 logger = logging.getLogger(__name__)
@@ -526,14 +531,27 @@ class WebhookNotifier:
         # and made every `paper_daemon_down` incident immortal — #1610/#1611 sat
         # open 5 days with `recovery_pending_since` NULL while the watchdog had
         # logged "recovery notified" and its send had genuinely succeeded.
-        _is_recovery = _incident_policy.is_recovery_event(event_type)
+        # NOTE the ordering: the policy lookup is INSIDE the `and` so `or`
+        # short-circuits it away whenever the hook is absent or the severity
+        # already qualifies. Hoisting it to a local would run it on every
+        # notify AND place it outside the try/except below — putting the one
+        # call that does not need to be on the unguarded send path.
+        #
+        # Architectural note: `AlertManager` calls its incident hook
+        # UNCONDITIONALLY and lets `IncidentIngress.handle` be the only gate.
+        # This stack re-implements a severity gate instead, and that asymmetry
+        # is what produced this bug. Collapsing the duplicate filter is the
+        # real fix; this bypass is deliberately the surgical one.
         if self._incident_hook is not None and (
-            sev in self.config.incident_severities or _is_recovery
+            sev in self.config.incident_severities or _incident_policy.is_recovery_event(event_type)
         ):
             try:
                 self._incident_hook(event_type, message, sev, details)
-            except Exception as exc:  # noqa: BLE001 — never break webhook on hook failure
-                logger.warning("incident_hook raised: %s", exc)
+            except Exception:  # noqa: BLE001 — never break webhook on hook failure
+                # exc_info: these failures are swallowed by design, so the log
+                # is the ONLY signal. This bug class already hid for 5 days;
+                # a bare message without a traceback is how that happens.
+                logger.warning("incident_hook raised", exc_info=True)
 
         channel = channel_for_severity(sev)
         bot_token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
