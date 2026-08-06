@@ -13,4 +13,12 @@ ExecStart=/home/sibyl/sibyl/scripts/sibyl_alert_ipc_stale.sh
 # represent normal operation (the script is doing its job), not a process
 # failure. Without this, every non-zero exit registered as a systemd
 # 'failed' state and tripped sibyl-process-watchdog flapping detection.
-SuccessExitStatus=1 2
+# Exit 2 = ran to completion and detected something (the alert already went
+# out via Telegram). Exit 1 = the script itself broke.
+#
+# This was `SuccessExitStatus=1 2`, which rendered a CRASHED script as
+# success — `set -e` surfaces crashes as exit 1, so a dead staleness checker
+# looked healthy indefinitely. Narrowed to 2 alongside #1613, which moved
+# detections off exit 1 and added `trap 'exit 1' ERR` so every crash lands
+# on 1 and nothing else does.
+SuccessExitStatus=2

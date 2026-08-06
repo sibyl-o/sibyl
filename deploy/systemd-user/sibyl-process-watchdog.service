@@ -2,16 +2,25 @@
 Description=Sibyl Process restart-loop detection
 After=network-online.target
 Wants=network-online.target
-# NO OnFailure here (deliberate): this unit EXITS 1 as its normal
-# "alert raised" breadcrumb (see SuccessExitStatus below), so an instant
-# failure page would fire on every legitimate flap alert. Genuine crashes
-# are covered by the 15-min unit-liveness sweeper instead.
+# NO OnFailure here (deliberate): a failure page on this unit would be a page
+# about the MONITOR, and the finding itself already went out via Telegram.
+# The 15-min unit-liveness sweeper covers genuine crashes.
+#
+# HISTORY (#1613): this comment used to say the unit "EXITS 1 as its normal
+# alert-raised breadcrumb" and that the sweeper covered crashes. Both halves
+# were true; together they were self-defeating. `set -e` surfaces crashes as
+# exit 1 too, so the sweeper could not tell "alerted successfully" from
+# "died" — it filed a unit-liveness incident on every legitimate alert while
+# providing no crash detection at all. Detections now exit 2; exit 1 means
+# broken, and the sweeper finally does what this comment always claimed.
 
 [Service]
 Environment=SIBYL_TELEGRAM_FAST=1
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Exit 2 = rate-limited or warmup window (benign no-op); only exit 1 = real alert.
+# Exit 2 = ran to completion and detected something (alerted, or suppressed by
+# the cooldown). Exit 1 = the script broke. See #1613 — a detection is a
+# SUCCESSFUL run of a watchdog, not a failure of it.
 SuccessExitStatus=2
 ExecStart=/home/sibyl/sibyl/scripts/sibyl_alert_process_watchdog.sh

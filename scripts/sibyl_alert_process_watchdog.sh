@@ -8,6 +8,19 @@
 # Exit codes match sibyl_alert_killswitch.sh.
 
 set -euo pipefail
+# Force EVERY crash to exit 1, so the exit code space is unambiguous:
+#   0 = ran clean, nothing found
+#   2 = ran to completion AND detected something (alerted, or cooldown-suppressed)
+#   1 = the script itself broke
+#
+# Without this trap, `set -e` propagates the FAILING COMMAND's status — and
+# `grep` exits 2 on error, `curl` exits 2 on bad usage, python can sys.exit(2).
+# A crash exiting 2 would then render as "detected and handled" = SUCCESS, which
+# is strictly worse than the ambiguity this change removes. The trap is not
+# optional garnish; it is what makes exit 2 safe to treat as success (#1613).
+#
+# Deliberate `exit 0`/`exit 2` statements do NOT fire the ERR trap — verified.
+trap 'exit 1' ERR
 export PATH="$HOME/.local/bin:$PATH"
 
 STATE=/tmp/sibyl-alert-process-watchdog.state
@@ -93,4 +106,9 @@ fi
 
 { echo "$NOW"; echo "$KEY"; } > "$STATE"
 emit_alert "🚨 services flapping in last 1h (≥${THRESHOLD} restarts):"$'\n'"$RESTARTS"
-exit 1
+  # Detection, not failure: the alert has ALREADY been emitted above.
+  # Exit 2 (SuccessExitStatus) so systemd records the run as the success
+  # it was. Before #1613 this was `exit 1`, which marked the unit FAILED
+  # on every legitimate alert — and since `set -e` also surfaces crashes
+  # as exit 1, a working watchdog and a dead one were indistinguishable.
+exit 2
