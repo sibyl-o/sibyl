@@ -71,7 +71,7 @@ uv run --directory /path/to/<server> python server.py
 | DeepSeek | `DEEPSEEK_API_KEY` | `deepseek-v4-pro` | `reasoning_effort=max` + thinking enabled |
 | GLM (z.ai) | `ZAI_API_KEY` | `glm-5.2` | `reasoning_effort=max` + thinking enabled |
 | Kimi (Moonshot) | `MOONSHOT_API_KEY` | `kimi-k3` | forced full thinking (no param) |
-| Mistral (EU) | `MISTRAL_API_KEY` | `mistral-medium-2604` | `reasoning_effort=high` (its REASONING flagship; the medium tier IS the reasoning tier) |
+| Mistral (EU) | `MISTRAL_API_KEY` | `mistral-medium-3.5` | `reasoning_effort=high` (its REASONING flagship; the medium tier IS the reasoning tier) |
 
 | Shared const | Value | Effect |
 |--------------|-------|--------|

@@ -13,7 +13,7 @@ HARD problems). Each leg is pinned to its best reasoning model and its top effor
     DeepSeek  deepseek-v4-pro             reasoning_effort=max  ("Think Max")
     GLM       glm-5.2                     reasoning_effort=max + thinking enabled
     Kimi      kimi-k3                     forced full thinking  (no dial to raise)
-    Mistral   mistral-medium-2604         reasoning_effort=high  (EU reasoning flagship)
+    Mistral   mistral-medium-3.5          reasoning_effort=high  (EU reasoning flagship)
 
 The five /chat/completions legs STREAM (2026-07-23): long always-on-thinking generations
 used to die idle (blank ReadTimeouts, edge disconnects); streamed reasoning deltas keep the
@@ -126,8 +126,12 @@ KIMI_DEFAULT = "kimi-k3"  # Moonshot frontier (2026-07-22; was kimi-k2.7-code �
 KIMI_API_BASE = "https://api.moonshot.ai/v1"  # China override: https://api.moonshot.cn/v1
 
 # mistral-medium = the EU REASONING flagship (plain mistral-large is NON-reasoning, wrong for a
-# review panel). Stay in the medium/reasoning tier; -2604 is the frontier medium as of 2026-07-22.
-MISTRAL_DEFAULT = "mistral-medium-2604"  # was mistral-medium-3-5
+# review panel). Stay in the medium/reasoning tier; 3.5 is the frontier medium as of 2026-08-06
+# (verified live against the account's key, incl. confirming the API echoes back the exact model
+# ID requested — no silent alias/fallback). Needs real max_tokens headroom or it returns
+# finish_reason="length" on reasoning tokens before emitting content — same failure mode
+# DEFAULT_MAX_TOKENS exists to avoid; a bare-minimum probe call will look broken when it isn't.
+MISTRAL_DEFAULT = "mistral-medium-3.5"  # was mistral-medium-2604
 MISTRAL_API_BASE = "https://api.mistral.ai/v1"
 
 # DEFAULT_MAX_TOKENS: headroom so MAX-thinking answers don't truncate. Reasoning tokens bill as
@@ -815,7 +819,7 @@ async def ask_mistral(
     model: str = MISTRAL_DEFAULT,
     max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> str:
-    """Ask Mistral (PAID, EU; OpenAI-compatible; default mistral-medium-2604 reasoning model)."""
+    """Ask Mistral (PAID, EU; OpenAI-compatible; default mistral-medium-3.5 reasoning model)."""
     return await _mistral_respond(system, prompt, model, max_tokens)
 
 
