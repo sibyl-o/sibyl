@@ -2976,3 +2976,113 @@ guide — viewing the dashboard, how the sync works, filing work into a bucket
 Project, the `PROJECTS_SYNC_TOKEN` troubleshooting steps above, extending
 it). Modified: `scripts/_gh_project_lib.py`, `scripts/sync_release_gate.py`,
 their test files.
+
+## Session 2026-08-05 — Ledger identity repaired, the drift healer taught to preserve, and the first real edge-vs-market number (PRs #1697, #1701, #1704, #1706; open draft #1703)
+
+One theme ran through every item this session, and it is worth naming because it
+recurred in four independent places: **the guard checks the label, not the thing.**
+A settlement writer tagged by the market rather than by the book; a drift healer
+that erased the evidence of the defect it was healing; a self-comparison guard that
+compares model *ids* while two different ids emit the same numbers; and a promotion
+gate whose "mandatory" binding turned out to be per-domain advisory. Each was found
+by asking what a mechanism actually reads, rather than what its name implies.
+
+**One book, one ledger identity (PR #1697, `18af5a22`).** The fill writer resolved a
+book's ledger domain via `_process_ledger_domain()` (the checkpoint stem) while the
+settlement path used the plugin/market domain, so a single book's fills and its
+settlements landed under two different `domain` values — and since
+`paper_ledger_events`' UNIQUE constraint is `(domain, account, idempotency_key)`,
+they could not even collide to reveal the split. `_ledger_domain_for()` now serves
+both writers, falling back per-contract with a once-per-process warning. Deployed to
+gmk; 276 mis-tagged rows repaired behind a backup table; the deployed resolver was
+verified to return `weather_ensemble` for the ensemble's real contracts versus
+`weather` for the plain book.
+
+**The drift healer preserves what it deletes (PR #1701, `000c0dfe`, migration 062).**
+`reseed_events` is DELETE-all-then-INSERT, and it is reached automatically at every
+book boot whenever the shadow log stops folding back to its checkpoint. It fired five
+times in thirty days. On 2026-08-04 it deleted the 26 fills that were the *sole
+evidence* for the split-identity bug #1697 went on to fix — and the drift it was
+"healing" **was that bug's symptom**. The healer erased the symptom and the evidence,
+the book came back looking clean, and the defect re-accumulated until the next
+restart. Migration 062 adds `paper_ledger_reseed_quarantine`: rows are copied inside
+the SAME transaction as the DELETE, with a rowcount-equality `RuntimeError` if the two
+disagree, and `reseed_batch_id` gives the boot path a recurrence counter so a live
+defect can no longer heal itself in a loop. Panel review caught two CRITICALs before
+merge — `make_interval(hours => …)` takes int4 and psycopg binds a Python float as
+float8, so the breaker was dead on arrival with 29k tests green (fixed to
+`%s * interval '1 hour'`); and an additive restore path that double-counted
+(99400→98800), rewritten as replace-with-preservation. Both the quarantine WRITE and
+the refusal branch were then OBSERVED end-to-end on live PG, because a counter that
+returns 0 is indistinguishable from a broken one.
+
+**The first real edge-vs-market number (PR #1703, draft).** ADR-027 mandates
+edge-vs-*market*, but every scoreboard in `monitoring/` compared a model to another
+*model*. This became buildable only on 2026-08-02, when real Kalshi quotes started
+landing on the same ledger row as the model's probability at the same tick — there is
+not one quoted row before that date. A bounded read-only cohort audit first dissolved
+the alarm that had blocked the work: the "70% of ladders have no winner" statistic was
+24,534 **single-contract predictions averaging 1.0 brackets each**, from a recording
+regime that stopped on 2026-07-23 — not a completeness gap, since real ladders average
+128 brackets and have exactly one winner. That statistic had itself been an artifact of
+grouping by `event_ticker` alone, which conflates models and snapshots and produced a
+winners-per-event mode of *five* on a partition where exactly one bracket can settle.
+The correct unit is `(event_ticker, model_id, model_version, predicted_at)` — the
+table's own natural key with `contract_id` generalised.
+
+Panel review (7/7) then found the first design both **improper and biased**. Improper
+because minimizing `E[(CDF_pred(k) − CDF_obs(k))²]` gives `CDF_pred(k) = P(Y≤k | Y∈W)`,
+which reaches 1 at the window top — so a raw un-normalized score is minimized by the
+*conditional* distribution, not the truthful unconditional subvector. Biased because
+dropping outcome-outside-window ladders conditioned on the outcome asymmetrically: a
+model that correctly moved mass into an unquoted tail had its win deleted when that
+tail settled, while every case where it was penalised for lower window mass was
+retained, and the market's failure to quote the winning region was never scored at all
+— a selection mechanism favouring the market, pushing in exactly the direction of the
+conclusion the metric was drawing. Both were fixed by **decomposing** into *coverage*
+(a proper binary Brier on "does the outcome land in the quoted window", computed over
+every ladder including outside-window ones) and *shape* (normalized RPS, in-window
+only, where conditioning makes normalizing required rather than merely permitted).
+Sufficiency became conjunctive — events **and** ≥14 days — because 148 events inside a
+four-day regime is not 148 temporally diverse events.
+
+The result, correctly flagged LOW SAMPLE: coverage Δ −0.0097 (CI [−0.0150, −0.0032]),
+shape Δ −0.0512 (CI [−0.0636, −0.0388]), over 363 ladders / 150 events / 4 days.
+**The crypto model loses to the market, mostly on shape.** Pre-registered read is
+2026-08-19. Twelve mutations were run against the module; two survived the first pass
+and both were real — a bare `raw_leaky > raw_full` inequality that the renormalizing
+mutation satisfied with 1e-17 of floating-point dust, and a comment calling the
+contiguity backstop "unreachable" when it is in fact the second layer.
+
+**Crypto's bracket ladder is model-independent by construction (settled; fixed by PR
+#1706, `84958ea6`).** Chasing why two registry-distinct crypto models emitted
+probabilities identical to 1.5e-6 across 88,768 predictions led to
+`_coherent_partition_for_event`, which builds the entire ladder from
+`density_source_for(...)` → `lognormal_p_above(spot, vol, tte, rate)` — a pure analytic
+function with **zero learned parameters** whenever the v18 flag is off, which it is on
+gmk. The ladder therefore cannot depend on which artifact is loaded. This was
+deliberate: the 2026-07-14 revision benched the XGB `p_above` sweep because it was flat
+in the boundary and PAVA telescoped that flat CDF into a degenerate partition. It was
+the right fix for that problem; what went unnoticed is that it also severed the model
+from the bracket forecast. The consequence reached the promotion path —
+`live_confirmation`'s non-inferiority branch is `ci_low > -epsilon_degradation`, which
+with Δ≡0 is true for any positive epsilon, so `PASS_NON_INFERIORITY` fired
+automatically. `SELF_COMPARISON_REASON`'s own comment names that exact failure, but its
+guard tests the `(model_id, model_version)` tuple, which differs here. PR #1706 (a
+parallel session) added a **numerical**-identity guard —
+`NUMERICAL_IDENTITY_EPSILON = 1e-4`, `max|Δ| < eps` → refuse as INSUFFICIENT — wired
+into both the crypto and binary ledger comparators, with a warning at 10× the threshold
+so the bar stays visible. A correction belongs in the record: `live_gate_mode` is
+**per-domain** (equities `mandatory`; crypto and the rest `advisory`), so the vacuous
+PASS annotated crypto promotions rather than gating them; CLAUDE.md's unqualified
+"BOUND mandatory" line was wrong and #1706 corrected it. The guard stops the false
+signal but not its cause: while v18 is off, retraining crypto cannot move a single
+bracket probability, so crypto challenger evaluation on brackets is still measuring the
+lognormal rather than the challenger.
+
+New artifacts: `migrations/versions/062_paper_ledger_reseed_quarantine.py`,
+`tests/integration/test_reseed_quarantine_pg.py`,
+`src/sibyl/monitoring/scoreboard_market.py` (open draft #1703),
+`tests/unit/monitoring/test_scoreboard_market.py` (open draft #1703),
+`scripts/report_market_edge.py` (open draft #1703),
+`docs/superpowers/plans/2026-08-05-master-measurement-plan.md`.
