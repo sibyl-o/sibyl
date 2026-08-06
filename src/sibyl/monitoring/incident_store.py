@@ -73,6 +73,12 @@ class IncidentStore:
                 f"ON CONFLICT (signature_hash) WHERE state IN {_ACTIVE_STATES} "
                 "DO UPDATE SET "
                 "  occurrence_count = incidents.occurrence_count + 1, "
+                # payload carries the RAW (number-preserving) message. Refresh it
+                # on every re-fire: for a measurement alert the numbers ARE the
+                # content, and a body frozen at first-fire would report
+                # `r=0.005, n=20` while the live reading is `r=0.091, n=46`
+                # (#1721). signature_debug/the dedup key are untouched.
+                "  payload = EXCLUDED.payload, "
                 "  last_seen_at = now(), "
                 "  recovery_pending_since = NULL, "
                 "  severity = CASE "
@@ -337,7 +343,7 @@ class IncidentStore:
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT id, signature_hash, signature_debug, severity, domain, state, "
-                "close_reason, gh_issue_number, reopen_count, muted_until "
+                "close_reason, gh_issue_number, reopen_count, muted_until, payload "
                 "FROM incidents WHERE id=%s",
                 (incident_id,),
             )
@@ -355,6 +361,9 @@ class IncidentStore:
                 "gh_issue_number": row[7],
                 "reopen_count": row[8],
                 "muted_until": row[9],
+                # JSONB -> dict via psycopg2; `or {}` guards the NOT NULL
+                # DEFAULT '{}' and any legacy row.
+                "payload": row[10] or {},
             }
 
     def set_muted_until(self, incident_id: int, until: datetime) -> None:

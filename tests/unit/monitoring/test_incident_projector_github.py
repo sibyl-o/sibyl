@@ -14,7 +14,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from sibyl.monitoring.incident_projector_github import GitHubProjector
+from sibyl.monitoring.incident_projector_github import (
+    GitHubProjector,
+    _issue_body_context,
+    _observed_values,
+)
 
 
 def _projector(
@@ -215,3 +219,55 @@ def test_project_uses_injected_redactor_for_comment() -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ---------------------------------------------------------------------------
+# #1721 — the issue body must carry the RAW values, not the dedup key
+# ---------------------------------------------------------------------------
+
+
+def _inc_with_payload(payload: object) -> dict:
+    return {
+        "id": 1,
+        "severity": "warning",
+        "domain": None,
+        "state": "open",
+        # What the operator used to get: the canonicalized dedup key, with every
+        # number collapsed to `<n>` by incident_signature.py.
+        "signature_debug": (
+            "model_degradation|||model discrimination degraded: "
+            "pearson r=<n> (threshold=<n>), brier=<n>, n=<n>"
+        ),
+        "payload": payload,
+    }
+
+
+def test_issue_body_carries_raw_observed_values() -> None:
+    """The numbers ARE the content for a measurement alert (#1721).
+
+    `signature_debug` is built for HASHING — `r=0.005` and `r=0.033` must collapse
+    onto one signature or every re-fire forks a row. Rendering it as the operator
+    payload therefore strips exactly the information. The raw message was already
+    persisted in `payload`; it was simply never read back.
+    """
+    raw = "Model discrimination degraded: Pearson r=0.005 (threshold=0.150), Brier=0.2943, n=20"
+    body = _issue_body_context(_inc_with_payload({"message": raw, "details": {}}))
+    assert "### Observed values" in body
+    assert raw in body
+    # The canonicalized signature is still present — the dedup key is unchanged.
+    assert "pearson r=<n>" in body
+
+
+def test_issue_body_omits_section_when_payload_unusable() -> None:
+    """Fail-soft: a legacy/malformed payload renders exactly as before."""
+    for bad in ({}, None, {"message": ""}, {"message": "   "}, {"message": 42}, "notadict"):
+        body = _issue_body_context(_inc_with_payload(bad))
+        assert "### Observed values" not in body
+        assert "Severity: warning" in body
+
+
+def test_observed_values_survives_a_missing_payload_key() -> None:
+    """A row dict predating the payload column must not raise."""
+    inc = _inc_with_payload({"message": "x"})
+    del inc["payload"]
+    assert _observed_values(inc) == ""

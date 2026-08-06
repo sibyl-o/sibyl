@@ -31,24 +31,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# Safe at module scope. Two conditions, BOTH required and both verified:
-#   1. `sibyl/monitoring/__init__.py` is empty (0 lines) — `from sibyl.monitoring
-#      import X` runs the package initializer first, so a cycle there would bite
-#      regardless of how pure X is.
-#   2. `incident_policy` is pure, dependency-free policy tables (only import is
-#      __future__).
-# Neither alone suffices: a pure submodule cannot save you from an importing
-# __init__, and an empty __init__ cannot save you from an importing submodule.
-#
-# For the record, verified empirically rather than assumed: NO module in the
-# incident stack imports `webhooks` (`rg` finds none, and importing
-# `incident_hook` leaves `sibyl.monitoring.webhooks` out of `sys.modules`), so
-# there is no cycle here today. The lazy `incident_hook` import inside
-# `from_env()` is fail-soft optionality — it sits in an `if incident_hook is
-# None` / try-except block — NOT cycle avoidance. An earlier revision of this
-# comment claimed otherwise; that claim was wrong.
-from sibyl.monitoring import incident_policy as _incident_policy
-
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -236,9 +218,11 @@ class WebhookConfig:
     # it via `WebhookNotifier(config=..., chat_action_hook=fn)`.
     chat_action_severities: frozenset[str] = frozenset({"warning"})
 
-    # Incident bridge (spec §5). Actionable severities that fan into
-    # IncidentIngress. critical+warning become incidents; info is notice-only.
-    incident_severities: frozenset[str] = frozenset({"critical", "warning"})
+    # NOTE: there is deliberately no `incident_severities` knob. It used to
+    # gate the incident bridge here, which dropped info-severity recovery
+    # events and made recovery-paired incidents immortal (#1723). The bridge
+    # is now unconditional and `IncidentIngress` owns the severity policy —
+    # a duplicate knob here would be a trap that silently does nothing.
 
     def __post_init__(self) -> None:
         if self.require_https:
@@ -366,7 +350,7 @@ class WebhookNotifier:
         self._chat_action_hook = chat_action_hook
         self._total_chat_actions = 0
         # Incident bridge hook: callable (event_type, message, severity, details)
-        # fired fail-soft for severities in config.incident_severities.
+        # fired fail-soft for severities in config.chat_action_severities.
         self._incident_hook = incident_hook
 
     # -- Factory ------------------------------------------------------------
@@ -473,10 +457,6 @@ class WebhookNotifier:
                 event_type,
             )
             return False
-        if event_type not in self.config.notify_events:
-            logger.debug("Event type %s not in notify_events, skipping", event_type)
-            return True
-
         details = details or {}
 
         # Resolve severity → channel. If the env var is set, prefer that
@@ -487,6 +467,59 @@ class WebhookNotifier:
         sev = severity or severity_for(event_type)
         if sev not in ALL_SEVERITIES:
             sev = SEVERITY_WARNING
+
+        # ── SYSTEM OF RECORD ─────────────────────────────────────────────
+        # The incident bridge runs HERE — above `notify_events` and above the
+        # dedup — because everything below this point is NOTIFICATION SHAPING
+        # (which Slack channel, how chatty) while PG `incidents` is the
+        # system of record. A projection preference must never decide what
+        # the system remembers (#1726).
+        #
+        # This ordering bug has bitten three times on this one path. Each
+        # gate `return True`, so every instance looked like success:
+        #   1. FIXED (#1723) — an `incident_severities` check sat here and
+        #      dropped `info`, so `paper_daemon_recovered` never reached the
+        #      ingress. `ttl_due_closes` EXCLUDES every key of RECOVERY_PAIRS
+        #      ("quiet != recovered"), so the recovery event is the ONLY close
+        #      path — #1610/#1611 stayed open 5 days with
+        #      `recovery_pending_since` NULL while the watchdog had logged a
+        #      genuinely successful send.
+        #   2. `notify_events` — narrowing it for Slack hygiene silently
+        #      redefined what the tracker records.
+        #   3. dedup — `dedup_bypass_severities` is {"critical"} and
+        #      recoveries are `info`, so a duplicate recovery inside the 300s
+        #      window was eaten and its fault stayed open forever.
+        #
+        # Exempting recoveries gate-by-gate was rejected (7/7 design consult):
+        # it is how three gates accumulated, and every future notification
+        # feature — quiet hours, batching, routing — would silently steal
+        # events from the record if placed where those gates sit.
+        #
+        # Safe because the store dedups on its own, better than a message
+        # hash: `ON CONFLICT (signature_hash) WHERE state IN (<active>) DO
+        # UPDATE SET occurrence_count = occurrence_count + 1`. A re-fire is an
+        # occurrence bump, never a duplicate row or duplicate GitHub issue.
+        # And `IncidentIngress` keeps ALL its own policy — recovery early
+        # close, severity gate, event-type allowlist, inhibition — so the
+        # filtering layer did not disappear, it stopped being duplicated in
+        # the wrong place. Matches `AlertManager`, which has always called its
+        # incident hook unconditionally and let the ingress be the sole gate.
+        #
+        # Deliberately still BELOW the ALL_EVENT_TYPES check above: a wholly
+        # unregistered event type is a caller bug and must not reach the SoR.
+        if self._incident_hook is not None:
+            try:
+                self._incident_hook(event_type, message, sev, details)
+            except Exception:  # noqa: BLE001 — never break webhook on hook failure
+                # exc_info: these failures are swallowed by design, so the log
+                # is the ONLY signal. This bug class already hid for 5 days;
+                # a bare message without a traceback is how that happens.
+                logger.warning("incident_hook raised", exc_info=True)
+
+        # ── NOTIFICATION SHAPING (Slack only, below this line) ────────────
+        if event_type not in self.config.notify_events:
+            logger.debug("Event type %s not in notify_events, skipping", event_type)
+            return True
 
         # Tier-2 audit (2026-05-21): dedup. Suppress identical alerts
         # fired within `dedup_ttl_s` of each other. Catches the
@@ -526,45 +559,11 @@ class WebhookNotifier:
             except Exception as exc:  # noqa: BLE001 — never break webhook on hook failure
                 logger.warning("chat_action_hook raised: %s", exc)
 
-        # Incident bridge (spec §5): fan actionable alerts into the incident
-        # source-of-truth. Best-effort — never breaks the webhook send path.
-        #
-        # RECOVERY events bypass the severity gate. They are sent at `info` by
-        # design (a recovery is not a fault), but `IncidentIngress.handle`
-        # deliberately processes them BEFORE its own severity gate because they
-        # are the ONLY close path for a recovery-paired fault: `ttl_due_closes`
-        # EXCLUDES every key of `RECOVERY_PAIRS` on the "quiet != recovered"
-        # argument, so nothing else ever retires those rows. Gating them on
-        # `incident_severities` (critical/warning) therefore dropped them here
-        # and made every `paper_daemon_down` incident immortal — #1610/#1611 sat
-        # open 5 days with `recovery_pending_since` NULL while the watchdog had
-        # logged "recovery notified" and its send had genuinely succeeded.
-        # NOTE the ordering: the policy lookup is INSIDE the condition, so it is
-        # skipped entirely when the hook is absent (short-circuited by `and`) or
-        # when the severity already qualifies (short-circuited by `or`).
-        # Hoisting it to a local would run a pointless lookup on every notify.
-        # That is the WHOLE argument — it is about wasted work, not safety: a
-        # condition is evaluated BEFORE the `try` below, so inline and hoisted
-        # are equally unguarded, and `is_recovery_event` is a pure dict
-        # membership test that cannot raise anyway. (An earlier revision of this
-        # comment claimed inlining put the call inside the try/except. It does
-        # not, and that reasoning should not be reused.)
-        #
-        # Architectural note: `AlertManager` calls its incident hook
-        # UNCONDITIONALLY and lets `IncidentIngress.handle` be the only gate.
-        # This stack re-implements a severity gate instead, and that asymmetry
-        # is what produced this bug. Collapsing the duplicate filter is the
-        # real fix; this bypass is deliberately the surgical one.
-        if self._incident_hook is not None and (
-            sev in self.config.incident_severities or _incident_policy.is_recovery_event(event_type)
-        ):
-            try:
-                self._incident_hook(event_type, message, sev, details)
-            except Exception:  # noqa: BLE001 — never break webhook on hook failure
-                # exc_info: these failures are swallowed by design, so the log
-                # is the ONLY signal. This bug class already hid for 5 days;
-                # a bare message without a traceback is how that happens.
-                logger.warning("incident_hook raised", exc_info=True)
+        # (The incident bridge used to sit here. It now runs ABOVE the
+        # notify_events and dedup gates — see the SYSTEM OF RECORD block.
+        # `config.incident_severities` is no longer consulted on this path:
+        # `IncidentIngress` applies the authoritative severity gate itself,
+        # and duplicating it here is what dropped info-severity recoveries.)
 
         channel = channel_for_severity(sev)
         bot_token = os.environ.get("SLACK_BOT_TOKEN", "").strip()

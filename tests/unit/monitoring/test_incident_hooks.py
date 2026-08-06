@@ -56,9 +56,21 @@ async def test_webhook_invokes_incident_hook_on_info_recovery_event():
 
 
 @pytest.mark.asyncio
-async def test_webhook_does_not_invoke_incident_hook_on_plain_info():
-    """The bypass is scoped to RECOVERY events ONLY — an ordinary info alert
-    stays notice-only and must never enter the incident source-of-truth.
+async def test_webhook_forwards_every_registered_event_regardless_of_severity():
+    """#1726: the webhook no longer filters for the incident bridge.
+
+    This test REPLACES `test_webhook_does_not_invoke_incident_hook_on_plain_info`,
+    which pinned the old contract (a webhook-level `incident_severities` gate).
+    That gate is gone: it was notification policy sitting upstream of the system
+    of record, and it is what dropped info-severity recoveries and made
+    recovery-paired incidents immortal (#1723).
+
+    The guarantee that test protected — a plain info alert must not become an
+    incident — is NOT dropped. It moved one layer down, to the authority that
+    owns severity policy, and is pinned by
+    `test_incident_ingress.py::test_info_severity_is_ignored`
+    (`store.record.assert_not_called()`). Enforcing it in two places is exactly
+    the duplication that produced the bug.
     """
     calls = []
 
@@ -66,12 +78,44 @@ async def test_webhook_does_not_invoke_incident_hook_on_plain_info():
         calls.append((event_type, severity))
 
     n = WebhookNotifier(WebhookConfig(urls=[]), incident_hook=hook)
-    # Assert the return value too: this is a NEGATIVE assertion, so on its own an
-    # empty `calls` could equally mean "notify early-returned before the bridge".
-    # `is True` plus the positive test above (identical config, hook DOES fire)
-    # pins that the bridge was reached and deliberately declined.
     assert await n.notify("large_trade", "filled", severity="info") is True
-    assert calls == []
+    assert calls == [("large_trade", "info")]
+
+
+@pytest.mark.asyncio
+async def test_webhook_forwards_to_incident_bridge_despite_notify_events_and_dedup():
+    """#1726: notification-shaping gates must not gate the system of record.
+
+    Two gates used to sit ABOVE the bridge and `return True`, so each silently
+    suppressed an SoR write while reporting success:
+      * `notify_events` — narrowing it for Slack hygiene redefined what the
+        tracker remembers;
+      * the 5-min dedup — `dedup_bypass_severities` is {"critical"}, and
+        recoveries are `info`, so a duplicate recovery was eaten and its paired
+        fault stayed open forever.
+    """
+    calls = []
+
+    def hook(event_type, message, severity, details):
+        calls.append((event_type, severity))
+
+    # notify_events deliberately EXCLUDES the event: Slack stays silent, the
+    # system of record must not.
+    cfg = WebhookConfig(urls=[], notify_events=frozenset({"kill_switch"}))
+    n = WebhookNotifier(cfg, incident_hook=hook)
+    assert await n.notify("paper_daemon_recovered", "back up", severity="info") is True
+    assert calls == [("paper_daemon_recovered", "info")]
+
+    # Same message twice inside dedup_ttl_s: the second is deduped for Slack,
+    # but must STILL reach the bridge — this is the latent immortal-incident bug.
+    calls.clear()
+    n2 = WebhookNotifier(WebhookConfig(urls=[]), incident_hook=hook)
+    await n2.notify("paper_daemon_recovered", "identical", severity="info")
+    await n2.notify("paper_daemon_recovered", "identical", severity="info")
+    assert calls == [
+        ("paper_daemon_recovered", "info"),
+        ("paper_daemon_recovered", "info"),
+    ], "a deduped-for-Slack recovery must still reach the incident bridge"
 
 
 def test_alert_manager_invokes_incident_hook():

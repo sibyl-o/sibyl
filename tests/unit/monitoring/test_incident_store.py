@@ -367,6 +367,7 @@ def test_get_returns_dict_with_fixed_column_order(fake_db):
         123,
         0,
         None,
+        {"message": "raw with numbers 0.005", "details": {}},
     )
     with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
         inc = IncidentStore().get(7)
@@ -381,10 +382,16 @@ def test_get_returns_dict_with_fixed_column_order(fake_db):
         "gh_issue_number": 123,
         "reopen_count": 0,
         "muted_until": None,
+        # payload carries the RAW, number-preserving message so the GitHub
+        # projection can render values that signature_debug has collapsed to
+        # `<n>` (#1721). It is LAST deliberately: this row is unpacked
+        # positionally, so appending is the only safe way to extend it.
+        "payload": {"message": "raw with numbers 0.005", "details": {}},
     }
     sql, args = cur.execute.call_args[0]
     assert "SELECT id, signature_hash, signature_debug, severity, domain, state" in sql
     assert "close_reason" in sql and "gh_issue_number" in sql and "reopen_count" in sql
+    assert "payload" in sql
     assert "muted_until" in sql
     assert "FROM incidents WHERE id=%s" in sql
     assert args == (7,)

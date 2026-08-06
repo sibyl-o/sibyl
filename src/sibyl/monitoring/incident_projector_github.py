@@ -36,13 +36,43 @@ class _IncidentStoreLike(Protocol):
     def increment_reopen_count(self, incident_id: int) -> None: ...
 
 
+def _observed_values(inc: dict[str, Any]) -> str:
+    """The RAW alert message, or "" when unavailable.
+
+    `signature_debug` is engineered for HASHING: `incident_signature.py`
+    collapses every number to `<n>` so that `r=0.005` and `r=0.033` dedup onto
+    one row. Rendering it as the operator payload therefore strips exactly the
+    part that carries the information — a `model_degradation` issue read
+    "pearson r=<n> (threshold=<n>), brier=<n>, n=<n>", which says only that a
+    threshold exists (#1721). The raw message was already persisted in
+    `payload`; it was simply never read back.
+
+    Fail-soft by construction: a malformed or legacy payload yields "" and the
+    body renders exactly as before rather than breaking the projection.
+    """
+    payload = inc.get("payload")
+    if not isinstance(payload, dict):
+        return ""
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return ""
+    return message.strip()
+
+
 def _issue_body_context(inc: dict[str, Any]) -> str:
-    return (
-        f"Severity: {inc['severity']}\n"
-        f"Domain: {inc['domain']}\n"
-        f"State: {inc['state']}\n"
-        f"Signature: {inc['signature_debug']}"
-    )
+    parts = [
+        f"Severity: {inc['severity']}",
+        f"Domain: {inc['domain']}",
+        f"State: {inc['state']}",
+        f"Signature: {inc['signature_debug']}",
+    ]
+    observed = _observed_values(inc)
+    if observed:
+        # Secret redaction still applies (the caller wraps this in `redactor`);
+        # what does NOT apply is the signature canonicalizer, which is the whole
+        # point — this section exists to carry the values it erases.
+        parts.append(f"\n### Observed values\n\n```\n{observed}\n```")
+    return "\n".join(parts)
 
 
 def ensure_issue(
@@ -171,6 +201,17 @@ class GitHubProjector:
                 else:
                     body = self._redactor(
                         f"Recurred (occurrence #{action.get('occurrence_count')})."
+                    )
+                # Carry the CURRENT raw values (#1721). The issue body is written
+                # once at creation, so without this the only numbers on the issue
+                # are whatever was true when it opened — actively misleading for a
+                # measurement alert whose reading has since moved. `payload` is
+                # refreshed on every re-fire by the store's upsert.
+                inc = self._store.get(action["incident_id"])
+                observed = _observed_values(inc) if inc else ""
+                if observed:
+                    body += self._redactor(
+                        f"\n\n### Observed values (current)\n\n```\n{observed}\n```"
                     )
                 self._client.comment(number, body)
         else:
