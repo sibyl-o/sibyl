@@ -41,6 +41,23 @@ class TestFillProcessing:
         # Cash: 100000 - 60*10 = 99400
         assert tracker._cash_cents == 99_400
 
+    def test_position_fill_lots_exposes_fifo_lots(self):
+        """WS-3 panel F1: the settle path reads the FIFO lots to compute a
+        MEASURED per-lot entry fee — multi-price accumulation must surface each
+        (price, qty) pair, and a flat contract must return []."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KXNFL-KC", Side.YES, 10, 10)
+        tracker.record_fill("KXNFL-KC", Side.YES, 50, 10)
+        assert tracker.position_fill_lots("KXNFL-KC") == [(10, 10), (50, 10)]
+        assert sum(q for _p, q in tracker.position_fill_lots("KXNFL-KC")) == (
+            tracker.position_quantity("KXNFL-KC")
+        )
+        assert tracker.position_fill_lots("KXNFL-UNKNOWN") == []
+        # Settlement deletes the position — lots read AFTER are gone, which is
+        # exactly why the settle path captures them first.
+        tracker.settle_contract("KXNFL-KC", True)
+        assert tracker.position_fill_lots("KXNFL-KC") == []
+
     def test_round_trip_profit(self):
         """Buy YES at 60, YES rises to 70 → close via NO@30 → +10¢/contract profit.
 

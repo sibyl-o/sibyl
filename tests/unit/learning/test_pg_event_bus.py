@@ -107,6 +107,37 @@ class TestSerialization:
         assert restored.floor_strike == 2070.0
         assert restored.cap_strike == 2089.99
 
+    def test_quantity_roundtrip_and_omitted_when_none(self):
+        """WS-3: the fee input must survive the cross-process PG loop (the
+        strike_type trap — silently stripping it re-opens the cost_cents-NULL
+        hole), and forecast/record-only events stay compact without the key."""
+        event = SettlementEvent(
+            contract_id="KXMLBGAME-26AUG05-SEA",
+            predicted_prob=0.6,
+            outcome=True,
+            realized_pnl_cents=400,
+            side="yes",
+            domain="mlb",
+            settled_at=datetime(2026, 8, 5, 12, 0, tzinfo=UTC),
+            quantity=25,
+        )
+        payload = _serialize_settlement(event)
+        assert payload["quantity"] == 25
+        assert _deserialize_settlement(payload).quantity == 25
+
+        bare = SettlementEvent(
+            contract_id="C001",
+            predicted_prob=0.5,
+            outcome=True,
+            realized_pnl_cents=0,
+            side="yes",
+            domain="test",
+            settled_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        bare_payload = _serialize_settlement(bare)
+        assert "quantity" not in bare_payload
+        assert _deserialize_settlement(bare_payload).quantity is None
+
     def test_bracket_geometry_omitted_when_none(self):
         """Threshold events stay compact — no bracket keys."""
         event = SettlementEvent(

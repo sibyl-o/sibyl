@@ -32,9 +32,9 @@ def test_ledger_domains_and_scoreboard_routing_agree():
     scored = set(cfg.domains) | set(cfg.scalar_bracket_domains) | set(cfg.crps_domains)
 
     # Every domain we RECORD must also be SCORED, else open rows accrue forever with no
-    # series point (the silent rows-with-no-series failure) — EXCEPT the deliberate
-    # RECORD_ONLY domains (economics: mixed binary+Fed-partition geometry whose
-    # settlement-shape router is not built yet; it records to start the monthly clock).
+    # series point (the silent rows-with-no-series failure) — EXCEPT any deliberate
+    # RECORD_ONLY domains (empty since WS-3 promoted economics to the interim
+    # binary-strikes series; the mechanism stays for the next deferred domain).
     unscored = set(_LEDGER_DOMAINS) - scored - RECORD_ONLY_DOMAINS
     assert not unscored, (
         f"domains in _LEDGER_DOMAINS but neither routed by ScoreboardConfig nor "
@@ -123,6 +123,29 @@ def test_mlb_is_routed_binary_not_scalar():
     assert "mlb" in cfg.domains
     assert "mlb" not in cfg.scalar_bracket_domains
     assert "mlb" in _LEDGER_DOMAINS
+
+
+def test_economics_is_routed_binary_and_recorded():
+    # WS-3 (master measurement plan 2026-08-05): the interim binary-strikes series.
+    # Economics threshold strikes (KXGDP/KXCPI/KXPAYROLLS/KXRATECUTCOUNT) route via
+    # compute_scoreboard (Brier); the Fed partition (KXFEDDECISION) is excluded by
+    # the scoreboard's ticker-prefix guard, NOT by domain routing — so economics
+    # must be in the binary tuple, recorded, settler-resolvable, and OUT of
+    # RECORD_ONLY_DOMAINS (a scored domain cannot also claim the exemption).
+    from sibyl.monitoring.scoreboard import _BINARY_GAME_TICKER_PREFIXES, _SERIES_EPOCH
+
+    cfg = ScoreboardConfig()
+    assert "economics" in cfg.domains
+    assert "economics" not in cfg.scalar_bracket_domains
+    assert "economics" not in cfg.crps_domains
+    assert "economics" in _LEDGER_DOMAINS
+    assert "economics" in _RESULT_RESOLVABLE_DOMAINS
+    assert "economics" not in RECORD_ONLY_DOMAINS
+    # The two guards that make the interim series honest must exist: the partition
+    # excluded by prefix, and the pre-#1161 flipped-prob history excluded by epoch.
+    econ_prefixes = _BINARY_GAME_TICKER_PREFIXES["economics"]
+    assert not any(p.startswith("KXFEDDECISION") for p in econ_prefixes)
+    assert "economics" in _SERIES_EPOCH
 
 
 def test_nhl_is_routed_binary_and_recorded():

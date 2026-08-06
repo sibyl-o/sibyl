@@ -62,6 +62,10 @@ import structlog.contextvars
 
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.learning.alpha_event_ledger import (
+    KALSHI_FEE_DOMAINS,
+    kalshi_fee_cents,
+)
+from sibyl.learning.alpha_event_ledger import (
     OPEN_FORECAST_DEFAULT_LIMIT as _OPEN_FORECAST_DEFAULT_LIMIT,
 )
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
@@ -175,25 +179,25 @@ def settled_id_confidently_foreign(
 # Domains whose predictions are recorded into the ADR-021 alpha_event_ledger.
 # PR-1 was NFL-only; PR-3a added crypto (scalar-bracket / RPS scoring); PR-3b
 # adds mlb (pure binary, same-day settle → Brier/rank-IC via compute_scoreboard).
-# weather (#1146) records pre-gate (CRPS). economics (PR3) records POST-gate but
-# is RECORD-ONLY (see RECORD_ONLY_DOMAINS). nhl (2026-07-01 cross-domain fan-out) is
+# weather (#1146) records pre-gate (CRPS). economics (PR3) records POST-gate; scored
+# since WS-3 (interim binary-strikes Brier). nhl (2026-07-01 cross-domain fan-out) is
 # pure binary like mlb — its settler (`_make_nhl_settler`) + `_RESULT_RESOLVABLE_DOMAINS`
 # membership were already wired; it was starved SOLELY by absence here + from
 # `ScoreboardConfig.domains`. Both added together (pair-locked). Off-season now, so rows
 # accrue when the NHL season opens — the STRUCTURAL fix, not a live number today.
 _LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather", "economics", "nhl"})
 
-# Recorded-but-deliberately-NOT-yet-scored domains. economics has MIXED geometry —
-# binary threshold strikes (KXCPI/GDP/PAYROLLS…, independent above/below) PLUS Fed
-# partitions (KXFEDDECISION, exactly-one-of hold/cut/hike) — so the scoreboard needs
-# a per-prefix settlement-shape router that isn't built yet (do NOT RPS-group the
-# independent strikes, do NOT binary-score the partition). Recording now starts the
-# monthly-cadence clock (CPI/payrolls monthly, GDP quarterly, FOMC ~8×/yr) so a
-# meaningful longitudinal series exists once the scorer lands. The gate-consistency
-# invariant (test_scoreboard_gate_consistency) exempts these from its "every recorded
-# domain is routed by ScoreboardConfig" rule. Rows land binary-shaped (no
-# event_ticker/strike geometry) — harmless while scoring is deferred.
-RECORD_ONLY_DOMAINS = frozenset({"economics"})
+# Recorded-but-deliberately-NOT-yet-scored domains. Empty since WS-3 (master
+# measurement plan 2026-08-05) promoted economics to the interim binary-strikes
+# Brier series: its threshold strikes (KXGDP/KXCPI/KXPAYROLLS/KXRATECUTCOUNT,
+# independent above/below claims) score via compute_scoreboard while the Fed
+# partition (KXFEDDECISION, exactly-one-of — do NOT binary-score a partition) is
+# excluded by the scoreboard's ticker-prefix guard until a per-prefix shape
+# router exists. The mechanism stays: the gate-consistency invariant
+# (test_scoreboard_gate_consistency) exempts members from its "every recorded
+# domain is routed by ScoreboardConfig" rule, so the next deferred domain
+# declares itself here instead of silently producing rows-with-no-series.
+RECORD_ONLY_DOMAINS: frozenset[str] = frozenset()
 
 # ADR-021 #52-weather (2026-06-29): forecast-skill domains whose predictions are
 # recorded for EVERY scanned contract at decision time — BEFORE the risk-approval gate
@@ -4315,6 +4319,18 @@ class LiveTrader:
                     self._config.contract_ids.remove(contract_id)
                 continue
 
+            # WS-3: capture the FILLED quantity AND the FIFO fill lots before
+            # settle_contract deletes the position (record_settlement pops the
+            # dict entry). The lots are the fee input: the signal-registry
+            # quantity is the REQUESTED size and the signal price is the
+            # DECISION price, so a fee derived from them fabricates on any
+            # multi-lot position (panel F1). Anything unprovable publishes
+            # None (un-costed, the honest direction) — same fail-closed rule
+            # the cost producer applies.
+            _q = self._pnl_tracker.position_quantity(contract_id)
+            filled_qty = _q if isinstance(_q, int) and not isinstance(_q, bool) and _q > 0 else None
+            _lots = self._pnl_tracker.position_fill_lots(contract_id)
+            filled_lots = _lots if isinstance(_lots, list) else []
             pnl = self._pnl_tracker.settle_contract(contract_id, favorable)
             # AU-FOLLOWUP-4 (audit 2026-05-21): mirror the close on the
             # paper market client. Without this, PnLTracker drops the
@@ -4603,6 +4619,21 @@ class LiveTrader:
                             _opened_at = datetime.fromisoformat(_opened_raw)
                         except (ValueError, TypeError):
                             _opened_at = None
+                    # WS-3 panel F1: MEASURED per-lot entry fee, provable only —
+                    # the lots must fully account for the captured position qty
+                    # (same _PositionState by construction; a mismatch signals
+                    # tracker corruption) and every lot must carry a real 1..99
+                    # fill price. Kalshi-fee venues only; anything else stays
+                    # None = un-costed.
+                    _entry_fee: int | None = None
+                    if (
+                        filled_qty is not None
+                        and domain in KALSHI_FEE_DOMAINS
+                        and filled_lots
+                        and sum(q for _p, q in filled_lots) == filled_qty
+                        and all(0 < p < 100 and q > 0 for p, q in filled_lots)
+                    ):
+                        _entry_fee = sum(kalshi_fee_cents(p, q) for p, q in filled_lots)
                     self._settlement_bus.publish(
                         SettlementEvent(
                             contract_id=contract_id,
@@ -4621,8 +4652,15 @@ class LiveTrader:
                             entry_price_cents=sig_data.get("price_cents"),
                             edge_cents=sig_data.get("edge_cents"),
                             regime_id=_meta.get("regime_id"),
-                            cost_cents=None,
+                            # WS-3 panel F1: the publish site now HAS the venue
+                            # fee inputs (the pre-settle FIFO lots), so a
+                            # provable position carries its MEASURED per-lot
+                            # entry fee. Quantity and cost publish as a PAIR —
+                            # qty without a measured cost would re-open the
+                            # derive-from-decision-price fabrication downstream.
+                            cost_cents=_entry_fee,
                             realized_value=realized_value,
+                            quantity=filled_qty if _entry_fee is not None else None,
                         )
                     )
 

@@ -396,7 +396,12 @@ def test_record_prediction_idempotent_on_natural_key():
 
 
 def _settlement_for(
-    sig: Signal, *, pnl: int, outcome: bool = True, cost: int | None = None
+    sig: Signal,
+    *,
+    pnl: int,
+    outcome: bool = True,
+    cost: int | None = None,
+    quantity: int | None = None,
 ) -> SettlementEvent:
     meta = sig.metadata
     return SettlementEvent(
@@ -415,6 +420,7 @@ def _settlement_for(
         edge_cents=sig.edge_cents,
         regime_id=meta.get("regime_id"),
         cost_cents=cost,
+        quantity=quantity,
     )
 
 
@@ -607,6 +613,46 @@ class TestCostProducer:
         assert ledger.mark_settled(ev, quantity=1) is True
         assert db.rows[pid]["cost_cents"] == 1
         assert db.rows[pid]["realized_pnl_cents"] == 94
+
+    def test_derives_fee_from_event_quantity_attribute(self):
+        # WS-3: THE production path. The bus subscriber calls
+        # ``mark_settled(event, is_backtest=...)`` with no quantity kwarg, so the
+        # fee only derives if the event itself carries the fill qty — this is the
+        # round trip the SettlementEvent.quantity field exists to close.
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        ev = _settlement_for(sig, pnl=400, quantity=10)
+        assert ledger.mark_settled(ev) is True
+        row = db.rows[pid]
+        assert row["cost_cents"] == 18  # ceil(0.07 × 10 × 0.5 × 0.5 × 100)
+        assert row["realized_pnl_cents"] == 382
+
+    def test_explicit_quantity_kwarg_beats_event_attribute(self):
+        # Precedence pin: a measured/caller-supplied qty (1 → 2¢ at 50¢) must win
+        # over the event's own attribute (10 → 18¢); values chosen to disagree so
+        # a precedence swap reddens this test.
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        ev = _settlement_for(sig, pnl=98, quantity=10)
+        assert ledger.mark_settled(ev, quantity=1) is True
+        assert db.rows[pid]["cost_cents"] == 2
+        assert db.rows[pid]["realized_pnl_cents"] == 96
+
+    def test_forecast_settle_never_derives_a_fee_even_with_quantity(self):
+        # A forecast settle had no position and paid no fee — the reason gate must
+        # hold even if a future emitter mistakenly stamps a qty on a forecast event.
+        db = FakeDb()
+        ledger = AlphaEventLedger(db=db)
+        sig = _stamped_signal(price_cents=50)
+        pid = ledger.record_prediction(sig)
+        ev = _settlement_for(sig, pnl=0, quantity=10)
+        assert ledger.mark_settled(ev, settle_reason="forecast") is True
+        assert db.rows[pid]["cost_cents"] is None
+        assert db.rows[pid]["realized_pnl_cents"] == 0
 
     def test_no_quantity_leaves_cost_null(self):
         # Today's SettlementEvent carries no quantity, so this is the LIVE path:

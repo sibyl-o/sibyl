@@ -99,12 +99,14 @@ def test_other_domains_report_not_tracked(client, monkeypatch: pytest.MonkeyPatc
     _patched_db(monkeypatch, [])
     resp = client.get("/api/portal/rolling-ic")
     body = resp.json()
-    # ScoreboardConfig wired set: domains + scalar_bracket + crps.
-    for d in ("crypto", "nfl", "mlb", "nhl", "weather"):
+    # ScoreboardConfig wired set: domains + scalar_bracket + crps. economics
+    # joined via WS-3 (interim binary-strikes series), so it now honestly
+    # reports awaiting_data — a writer exists.
+    for d in ("crypto", "nfl", "mlb", "nhl", "weather", "economics"):
         assert body["domains"][d]["status"] == "awaiting_data", d
         assert body["domains"][d]["series"] == []
     # Genuinely unwired domains keep the honest `not_tracked`.
-    for d in ("economics", "futures"):
+    for d in ("futures",):
         assert body["domains"][d]["status"] == "not_tracked", d
         assert body["domains"][d]["series"] == []
 
