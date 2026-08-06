@@ -62,6 +62,10 @@ import structlog.contextvars
 
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.learning.alpha_event_ledger import (
+    KALSHI_FEE_DOMAINS,
+    kalshi_fee_cents,
+)
+from sibyl.learning.alpha_event_ledger import (
     OPEN_FORECAST_DEFAULT_LIMIT as _OPEN_FORECAST_DEFAULT_LIMIT,
 )
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
@@ -4315,14 +4319,18 @@ class LiveTrader:
                     self._config.contract_ids.remove(contract_id)
                 continue
 
-            # WS-3: capture the FILLED quantity before settle_contract deletes the
-            # position (record_settlement pops the dict entry) — this is the fee
-            # input _derive_cost_cents needs, and the signal-registry quantity is
-            # the REQUESTED size, not what filled. Anything but a positive int
-            # publishes None (un-costed, the honest direction) — same fail-closed
-            # rule the cost producer applies.
+            # WS-3: capture the FILLED quantity AND the FIFO fill lots before
+            # settle_contract deletes the position (record_settlement pops the
+            # dict entry). The lots are the fee input: the signal-registry
+            # quantity is the REQUESTED size and the signal price is the
+            # DECISION price, so a fee derived from them fabricates on any
+            # multi-lot position (panel F1). Anything unprovable publishes
+            # None (un-costed, the honest direction) — same fail-closed rule
+            # the cost producer applies.
             _q = self._pnl_tracker.position_quantity(contract_id)
             filled_qty = _q if isinstance(_q, int) and not isinstance(_q, bool) and _q > 0 else None
+            _lots = self._pnl_tracker.position_fill_lots(contract_id)
+            filled_lots = _lots if isinstance(_lots, list) else []
             pnl = self._pnl_tracker.settle_contract(contract_id, favorable)
             # AU-FOLLOWUP-4 (audit 2026-05-21): mirror the close on the
             # paper market client. Without this, PnLTracker drops the
@@ -4611,6 +4619,21 @@ class LiveTrader:
                             _opened_at = datetime.fromisoformat(_opened_raw)
                         except (ValueError, TypeError):
                             _opened_at = None
+                    # WS-3 panel F1: MEASURED per-lot entry fee, provable only —
+                    # the lots must fully account for the captured position qty
+                    # (same _PositionState by construction; a mismatch signals
+                    # tracker corruption) and every lot must carry a real 1..99
+                    # fill price. Kalshi-fee venues only; anything else stays
+                    # None = un-costed.
+                    _entry_fee: int | None = None
+                    if (
+                        filled_qty is not None
+                        and domain in KALSHI_FEE_DOMAINS
+                        and filled_lots
+                        and sum(q for _p, q in filled_lots) == filled_qty
+                        and all(0 < p < 100 and q > 0 for p, q in filled_lots)
+                    ):
+                        _entry_fee = sum(kalshi_fee_cents(p, q) for p, q in filled_lots)
                     self._settlement_bus.publish(
                         SettlementEvent(
                             contract_id=contract_id,
@@ -4629,11 +4652,15 @@ class LiveTrader:
                             entry_price_cents=sig_data.get("price_cents"),
                             edge_cents=sig_data.get("edge_cents"),
                             regime_id=_meta.get("regime_id"),
-                            cost_cents=None,
+                            # WS-3 panel F1: the publish site now HAS the venue
+                            # fee inputs (the pre-settle FIFO lots), so a
+                            # provable position carries its MEASURED per-lot
+                            # entry fee. Quantity and cost publish as a PAIR —
+                            # qty without a measured cost would re-open the
+                            # derive-from-decision-price fabrication downstream.
+                            cost_cents=_entry_fee,
                             realized_value=realized_value,
-                            # WS-3: the fill qty captured above; None when flat so
-                            # _derive_cost_cents refuses rather than fabricating a fee.
-                            quantity=filled_qty,
+                            quantity=filled_qty if _entry_fee is not None else None,
                         )
                     )
 

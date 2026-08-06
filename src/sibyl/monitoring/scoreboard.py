@@ -1183,6 +1183,16 @@ _SERIES_EPOCH: dict[str, datetime] = {
     "economics": datetime(2026, 7, 1, tzinfo=UTC),
 }
 
+# Epoch parameter for domains with no series epoch — a floor every real row
+# clears. The epoch MUST also be applied in SQL (panel F5): ``_LEDGER_SELECT``'s
+# ``DISTINCT ON (contract_id) ... ORDER BY predicted_at ASC`` picks each
+# contract's EARLIEST row, so a contract with both a pre-epoch and a post-epoch
+# row (8 live economics contracts on 2026-08-06) would surface its corrupt
+# earliest row and then be dropped whole by the Python guard — losing the clean
+# row. Filtering before the DISTINCT keeps the earliest POST-epoch row instead.
+# The Python guard below stays as the tested backstop (FakeDbs don't run SQL).
+_EPOCH_FLOOR = datetime(1970, 1, 1, tzinfo=UTC)
+
 _LEDGER_SELECT = (
     "SELECT predicted_prob, outcome, side_known, side, market_price_cents, edge_cents, "
     "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, predicted_at, "
@@ -1198,6 +1208,9 @@ _LEDGER_SELECT = (
     # the MLB 07-11/12 burst) are flagged out of measurement without deletion.
     "AND NOT COALESCE(quarantined, FALSE) "
     "AND settled_at >= %s "
+    # Series-epoch floor (panel F5): must precede the DISTINCT ON so a
+    # straddling contract's earliest POST-epoch row wins (see _EPOCH_FLOOR).
+    "AND predicted_at >= %s "
     "ORDER BY contract_id, predicted_at ASC"
     ") d ORDER BY settled_at ASC"
 )
@@ -2091,6 +2104,20 @@ class ScoreboardSubscriber:
             self._on_settlement_scalar(event, db, domain, str(model_id), int(model_version))
             return
 
+        # Panel F3 (2026-08-06): a settlement for a contract the domain's series
+        # will prefix-EXCLUDE (Fed partition legs, sports season futures) leaves
+        # the scoreable cohort unchanged — recomputing would only append a
+        # redundant identical sidecar point per excluded-leg settle.
+        _prefixes = _BINARY_GAME_TICKER_PREFIXES.get(domain)
+        _cid = str(getattr(event, "contract_id", "") or "")
+        if _prefixes and not _cid.startswith(_prefixes):
+            logger.debug(
+                "ScoreboardSubscriber: %s settlement %s outside the series prefixes — no recompute",
+                domain,
+                _cid,
+            )
+            return
+
         # Binary (NFL/MLB) recompute — shared with the on-demand rescore so the two
         # paths can never diverge (the #1133 dedup must apply identically to both).
         self._recompute_binary(db, domain, str(model_id), int(model_version))
@@ -2106,7 +2133,7 @@ class ScoreboardSubscriber:
         cutoff = datetime.now(UTC) - timedelta(days=self._config.window_days)
         rows = db.fetch_all_dicts(
             _LEDGER_SELECT,
-            (model_id, model_version, domain, cutoff),
+            (model_id, model_version, domain, cutoff, _SERIES_EPOCH.get(domain, _EPOCH_FLOOR)),
         )
         # Game-ticker guard (2026-07-12): the binary game domains' series score
         # GAME contracts only. The off-season NFL sweep recorded 6,265
@@ -2156,6 +2183,10 @@ class ScoreboardSubscriber:
                 if not isinstance(ts, datetime):
                     return False
                 if ts.tzinfo is None:
+                    # UTC-only system: PG timestamptz always returns aware, so a
+                    # naive value can only come from a test fixture — assume UTC
+                    # rather than dropping the row (panel DS3: assumption made
+                    # visible, not silent).
                     ts = ts.replace(tzinfo=UTC)
                 return ts >= epoch
 
@@ -2220,6 +2251,14 @@ class ScoreboardSubscriber:
         if epoch is not None:
             result.health["pre_epoch_rows_excluded"] = n_pre_epoch
             result.health["series_epoch"] = epoch.isoformat()
+        # Ladder legs of one release share the realized scalar (dependent
+        # observations, panel F4) — surface how many independent EVENT groups
+        # back n_settled so a reader never mistakes 40 strikes of one GDP print
+        # for 40 observations. Cluster bootstrap by release is the follow-up;
+        # this is the honesty light.
+        result.health["n_event_groups"] = len(
+            {str(r.get("contract_id") or "").rsplit("-", 1)[0] for r in rows}
+        )
         if self._ledger is not None:
             result.health["ledger_skipped_missing_identity"] = getattr(
                 self._ledger, "skipped_missing_identity", None

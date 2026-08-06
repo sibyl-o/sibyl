@@ -1782,10 +1782,11 @@ class TestSettlementBusIntegration:
         assert received[0].realized_pnl_cents == 500
 
     async def test_settlement_event_carries_fill_qty_captured_before_settle(self):
-        """WS-3: the published event's ``quantity`` is the FILLED position qty
-        read from the tracker BEFORE ``settle_contract`` deletes the position
-        (``record_settlement`` pops the dict entry — read after, and a real
-        tracker reports 0, silently re-opening the cost_cents-NULL hole)."""
+        """WS-3: the published event carries the FILLED position qty AND its
+        MEASURED per-lot entry fee, both read from the tracker BEFORE
+        ``settle_contract`` deletes the position (``record_settlement`` pops the
+        dict entry — read after, and a real tracker reports 0/flat, silently
+        re-opening the cost_cents-NULL hole)."""
         received: list[SettlementEvent] = []
 
         class _Collector:
@@ -1803,6 +1804,7 @@ class TestSettlementBusIntegration:
             "price_cents": 50,
             "edge_cents": 5,
             "metadata": {},
+            "domain": "mlb",
         }
         mocks["pnl_tracker"].open_position_ids = {"TEST-01"}
         calls: list[str] = []
@@ -1811,19 +1813,98 @@ class TestSettlementBusIntegration:
             calls.append("qty")
             return 20
 
+        def _lots(cid: str) -> list[tuple[int, int]]:
+            calls.append("lots")
+            return [(50, 20)]
+
         def _settle(cid: str, favorable: bool) -> int:
             calls.append("settle")
             return 500
 
         mocks["pnl_tracker"].position_quantity.side_effect = _qty
+        mocks["pnl_tracker"].position_fill_lots.side_effect = _lots
         mocks["pnl_tracker"].settle_contract.side_effect = _settle
 
         trader._settle_expired()
 
         assert len(received) == 1
         assert received[0].quantity == 20
-        # THE invariant: qty read before the position-deleting settle.
-        assert calls == ["qty", "settle"]
+        # Measured fee: ceil(0.07 × 20 × 0.5 × 0.5 × 100) = 35¢, from the LOT
+        # price — not derived downstream from the decision-time signal price.
+        assert received[0].cost_cents == 35
+        # THE invariant: qty + lots read before the position-deleting settle.
+        assert calls == ["qty", "lots", "settle"]
+
+    async def test_multi_lot_position_carries_per_lot_measured_fee(self):
+        """Panel F1: a position accumulated at different prices is fee'd per
+        LOT — fills at 10¢ and 50¢ must not be charged as if the whole position
+        filled at the last signal price."""
+        received: list[SettlementEvent] = []
+
+        class _Collector:
+            def on_settlement(self, event: SettlementEvent) -> None:
+                received.append(event)
+
+        bus = SettlementBus()
+        bus.subscribe(_Collector())
+        trader, mocks = _make_trader(contract_ids=["TEST-01"], settlement_bus=bus)
+        trader._contract_settler = lambda ids: [("TEST-01", True)]
+        trader._signal_registry["TEST-01"] = {
+            "model_prob": 0.65,
+            "confidence": 0.8,
+            "side": "YES",
+            "price_cents": 50,  # decision price — must NOT drive the fee
+            "edge_cents": 5,
+            "metadata": {},
+            "domain": "mlb",
+        }
+        mocks["pnl_tracker"].open_position_ids = {"TEST-01"}
+        mocks["pnl_tracker"].position_quantity.return_value = 20
+        mocks["pnl_tracker"].position_fill_lots.return_value = [(10, 10), (50, 10)]
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+
+        trader._settle_expired()
+
+        assert len(received) == 1
+        # ceil(7·10·10·90/10000)=7  +  ceil(7·10·50·50/10000)=18 → 25¢.
+        # Deriving from the decision price instead would charge
+        # kalshi_fee_cents(50, 20)=35¢ — the fabrication F1 names.
+        assert received[0].cost_cents == 25
+        assert received[0].quantity == 20
+
+    async def test_unprovable_lots_publish_no_qty_and_no_cost(self):
+        """Lots that don't account for the position (tracker corruption, or a
+        mock without lots) publish NEITHER qty nor cost — qty alone would let
+        the downstream derive fabricate a fee from the decision price."""
+        received: list[SettlementEvent] = []
+
+        class _Collector:
+            def on_settlement(self, event: SettlementEvent) -> None:
+                received.append(event)
+
+        bus = SettlementBus()
+        bus.subscribe(_Collector())
+        trader, mocks = _make_trader(contract_ids=["TEST-01"], settlement_bus=bus)
+        trader._contract_settler = lambda ids: [("TEST-01", True)]
+        trader._signal_registry["TEST-01"] = {
+            "model_prob": 0.65,
+            "confidence": 0.8,
+            "side": "YES",
+            "price_cents": 50,
+            "edge_cents": 5,
+            "metadata": {},
+            "domain": "mlb",
+        }
+        mocks["pnl_tracker"].open_position_ids = {"TEST-01"}
+        mocks["pnl_tracker"].position_quantity.return_value = 20
+        mocks["pnl_tracker"].position_fill_lots.return_value = [(50, 15)]  # 15 ≠ 20
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+
+        trader._settle_expired()
+
+        assert len(received) == 1
+        assert received[0].quantity is None
+        assert received[0].cost_cents is None
 
     async def test_flat_contract_publishes_quantity_none(self):
         """A 0-qty read (already-flat contract) must publish None, not 0 — the

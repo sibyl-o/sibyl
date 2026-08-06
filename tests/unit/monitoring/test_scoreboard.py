@@ -127,7 +127,9 @@ class LedgerScoreboardFakeDb:
     ) -> list[dict[str, Any]]:
         params = params or ()
         assert "FROM alpha_event_ledger" in query
-        model_id, model_version, domain, cutoff = params
+        # 5th param = the series-epoch floor (panel F5). The FakeDb ignores it —
+        # the Python epoch backstop is the tested path; SQL applies it in prod.
+        model_id, model_version, domain, cutoff, _epoch = params
         out: list[dict[str, Any]] = []
         for row in self.ledger.values():
             if row.get("settled_at") is None:
@@ -632,11 +634,15 @@ def test_end_to_end_economics_binary_strikes_flow(tmp_path):
         scoreboard.on_settlement(ev)
 
     # (a) A Fed-partition leg: settled, identity-complete — excluded by prefix only.
+    # Its settlement must not even trigger a recompute (panel F3: the cohort is
+    # unchanged, so recomputing would only append a redundant sidecar point).
     fed = _econ_signal("KXFEDDECISION-26JUL-C25", 0.9, 85)
     ledger.record_prediction(fed, market_price_cents=85)
     fed_ev = _settlement(fed, outcome=False, pnl=0)
     ledger.on_settlement(fed_ev)
+    computed_before_fed = scoreboard.computed
     scoreboard.on_settlement(fed_ev)
+    assert scoreboard.computed == computed_before_fed  # F3: no recompute triggered
 
     # (b) A pre-epoch threshold row: recorded before the #1161 fix deployed, so its
     # predicted_prob is the flipped bet-confidence. Backdate the ledger row.
@@ -658,6 +664,60 @@ def test_end_to_end_economics_binary_strikes_flow(tmp_path):
     assert health["non_game_rows_excluded"] == 1
     assert health["pre_epoch_rows_excluded"] == 1
     assert health["series_epoch"] == "2026-07-01T00:00:00+00:00"
+    # Panel F4: 3 strikes across 2 releases (KXGDP-26JUL ×2, KXCPI-26JUL ×1) —
+    # the dependence between same-release legs is visible, not laundered into n.
+    assert health["n_event_groups"] == 2
+
+
+def test_straddling_contract_keeps_its_post_epoch_row(tmp_path):
+    """Panel F5: a contract with rows on BOTH sides of the series epoch (8 live
+    economics contracts) must keep its earliest POST-epoch row — epoch filtering
+    runs BEFORE the per-contract dedup, in Python here and inside the SQL
+    subquery in prod (asserted by the _LEDGER_SELECT invariant test). The
+    pre-fix ordering surfaced the corrupt earliest row and then dropped the
+    contract whole."""
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=100, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+
+    # Pre-epoch row: recorded 2026-06-30 (flipped-prob era), settled directly.
+    old = _signal(
+        "KXGDP-26JUL-T2.0",
+        0.9,
+        85,
+        domain="economics",
+        model_id="economics_bayesian_v3",
+        model_version=3,
+    )
+    old_pid = ledger.record_prediction(old, market_price_cents=85)
+    db.ledger[old_pid]["predicted_at"] = datetime(2026, 6, 30, 12, 0, tzinfo=UTC)
+    db.ledger[old_pid]["settled_at"] = datetime(2026, 7, 30, 12, 0, tzinfo=UTC)
+    db.ledger[old_pid]["outcome"] = False
+
+    # Post-epoch row for the SAME contract (restart re-mint), settled via event.
+    new = _signal(
+        "KXGDP-26JUL-T2.0",
+        0.7,
+        60,
+        domain="economics",
+        model_id="economics_bayesian_v3",
+        model_version=3,
+    )
+    ledger.record_prediction(new, market_price_cents=60)
+    ev = _settlement(new, outcome=True, pnl=0)
+    ledger.on_settlement(ev)
+    scoreboard.on_settlement(ev)
+
+    assert scoreboard.last_result is not None
+    # The contract survives with its clean post-epoch row (n=1), the corrupt
+    # pre-epoch row is excluded — not the whole contract.
+    assert scoreboard.last_result.signal.n == 1
+    assert scoreboard.last_result.health["pre_epoch_rows_excluded"] == 1
+    sidecar = tmp_path / "economics" / "rolling_ic.jsonl"
+    last = json.loads(sidecar.read_text().splitlines()[-1])
+    assert last["n_observations"] == 1
+    assert last["brier"] == pytest.approx(0.09)  # (0.7-1)² — the clean row only
 
 
 def test_scoreboard_surfaces_ledger_health_counters(tmp_path):
@@ -808,8 +868,8 @@ def test_ledger_select_pushes_dedup_down_to_sql():
       ``ORDER BY settled_at ASC`` outer (earliest-per-contract, chronological result).
     * The exact column list is unchanged (same projection ``compute_scoreboard`` reads).
     * ``FROM alpha_event_ledger`` is still present so the substring-matching FakeDbs match.
-    * Exactly four ``%s`` placeholders → the (model_id, model_version, domain, cutoff)
-      param order is unchanged.
+    * Exactly five ``%s`` placeholders → the (model_id, model_version, domain,
+      cutoff, epoch_floor) param order, with the epoch inside the subquery.
     """
     assert "DISTINCT ON (contract_id)" in _LEDGER_SELECT
     assert "ORDER BY contract_id, predicted_at ASC" in _LEDGER_SELECT
@@ -827,8 +887,13 @@ def test_ledger_select_pushes_dedup_down_to_sql():
         "settled_at, horizon_bucket"
     )
     assert _LEDGER_SELECT.count(cols) == 2  # outer + inner projection, both verbatim
-    # Unchanged 4-param order (model_id, model_version, domain, cutoff).
-    assert _LEDGER_SELECT.count("%s") == 4
+    # 5-param order (model_id, model_version, domain, cutoff, epoch_floor). The
+    # epoch predicate must sit INSIDE the subquery, BEFORE the DISTINCT ON picks
+    # each contract's earliest row (panel F5: a straddling contract must keep its
+    # earliest POST-epoch row, not surface the corrupt pre-epoch one and vanish).
+    assert _LEDGER_SELECT.count("%s") == 5
+    inner = _LEDGER_SELECT.split(") d ")[0]
+    assert "AND predicted_at >= %s" in inner
 
 
 def test_reemission_result_unchanged_with_sql_pushdown(tmp_path):
