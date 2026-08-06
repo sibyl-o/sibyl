@@ -53,6 +53,7 @@ from sibyl.learning.settlement_bus import (
     SettlementBus,
     SettlementEvent,
     SettlementSubscriber,
+    coerce_quantity,
 )
 
 logger = logging.getLogger(__name__)
@@ -741,8 +742,9 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         cost_cents=payload.get("cost_cents"),
         # ADR-021 #52-weather: absent in legacy/non-weather rows → None (dataclass default).
         realized_value=payload.get("realized_value"),
-        # WS-3: absent in legacy rows → None (dataclass default).
-        quantity=payload.get("quantity"),
+        # WS-3: absent in legacy rows → None; corrupt store bytes coerced to
+        # None (panel backfill: the durable path must match the live guard).
+        quantity=coerce_quantity(payload.get("quantity")),
     )
 
 

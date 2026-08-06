@@ -1210,7 +1210,12 @@ _LEDGER_SELECT = (
     "AND settled_at >= %s "
     # Series-epoch floor (panel F5): must precede the DISTINCT ON so a
     # straddling contract's earliest POST-epoch row wins (see _EPOCH_FLOOR).
-    "AND predicted_at >= %s "
+    # NULL-tolerant (panel backfill): a bare >= drops predicted_at-IS-NULL rows
+    # for EVERY domain (NULL fails any comparison) — zero such rows exist today
+    # (measured 2026-08-06), but NULLs must pass SQL so the PYTHON backstop
+    # stays the single NULL authority (it drops them for epoch domains only,
+    # COUNTED into health).
+    "AND (predicted_at IS NULL OR predicted_at >= %s) "
     "ORDER BY contract_id, predicted_at ASC"
     ") d ORDER BY settled_at ASC"
 )
@@ -1908,6 +1913,7 @@ class ScoreboardSubscriber:
         # Legs skipped by the cheap partition pre-filter (2026-07-31 memory incident).
         self.skipped_incomplete_partition = 0
         self.skipped_backtest = 0
+        self.skipped_non_series = 0  # settles outside the domain's series prefixes
         self.computed = 0
         self.last_result: ScoreboardResult | None = None
         self.last_scalar_result: ScalarBracketResult | None = None
@@ -2005,6 +2011,7 @@ class ScoreboardSubscriber:
             "scoreboard_queue_depth": self.queue_depth,
             "scoreboard_dropped_queue_full": self.dropped_queue_full,
             "scoreboard_worker_alive": self.worker_alive if self._defer else None,
+            "scoreboard_skipped_non_series": self.skipped_non_series,
         }
 
     def _drain_forever(self) -> None:
@@ -2111,6 +2118,9 @@ class ScoreboardSubscriber:
         _prefixes = _BINARY_GAME_TICKER_PREFIXES.get(domain)
         _cid = str(getattr(event, "contract_id", "") or "")
         if _prefixes and not _cid.startswith(_prefixes):
+            # Counted, never silent (panel backfill): a stale allowlist dropping
+            # a future legitimate series must be visible in worker health.
+            self.skipped_non_series += 1
             logger.debug(
                 "ScoreboardSubscriber: %s settlement %s outside the series prefixes — no recompute",
                 domain,
@@ -2249,6 +2259,10 @@ class ScoreboardSubscriber:
             if excluded_sample:
                 result.health["non_game_excluded_sample"] = excluded_sample
         if epoch is not None:
+            # In prod the SQL pushdown already filtered pre-epoch rows, so this
+            # counts what the BACKSTOP caught (NULL-predicted_at rows, and
+            # everything under FakeDbs); the SQL-side exclusion is attested by
+            # series_epoch presence, not this counter (panel backfill).
             result.health["pre_epoch_rows_excluded"] = n_pre_epoch
             result.health["series_epoch"] = epoch.isoformat()
         # Ladder legs of one release share the realized scalar (dependent
@@ -2257,7 +2271,7 @@ class ScoreboardSubscriber:
         # for 40 observations. Cluster bootstrap by release is the follow-up;
         # this is the honesty light.
         result.health["n_event_groups"] = len(
-            {str(r.get("contract_id") or "").rsplit("-", 1)[0] for r in rows}
+            {str(r["contract_id"]).rsplit("-", 1)[0] for r in rows if r.get("contract_id")}
         )
         if self._ledger is not None:
             result.health["ledger_skipped_missing_identity"] = getattr(

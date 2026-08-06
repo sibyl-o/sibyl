@@ -144,7 +144,16 @@ HTTP_TIMEOUT = 600.0  # non-streaming legs (Gemini, OpenAI /responses)
 # bounds the gap BETWEEN chunks; the asyncio cap bounds total wall time (> old 600s, so a
 # long k3/medium-2604 think is no longer a death sentence — but still bounded).
 STREAM_TIMEOUT = httpx.Timeout(connect=30.0, read=300.0, write=60.0, pool=30.0)
-STREAM_TOTAL_TIMEOUT = 1800.0
+# 1500, not 1800 (2026-08-06): Claude Code's MCP client aborts a tool call after
+# ~1800s with no response/progress, and panel_review emits nothing until ALL
+# legs finish — so a single leg running to a 1800s cap put the aggregate's
+# completion just PAST the client's abort, and the whole panel died at ~1802s
+# with every leg's work discarded (twice on 2026-08-05, on a ~330-line diff at
+# high and then medium effort). 1500 guarantees the panel returns (worst case:
+# slowest leg errors at 1500s, aggregation adds seconds) comfortably inside the
+# client window. Belt: the repo .mcp.json (untracked) also sets a per-server
+# client timeout of 3600s.
+STREAM_TOTAL_TIMEOUT = 1500.0
 
 # ---------------------------------------------------------------------------
 # Small pure helpers (unit-tested in test_server.py)
