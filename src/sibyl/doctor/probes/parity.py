@@ -125,7 +125,8 @@ def _fetch(db: Any, sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
             cur.execute(sql, params)
             cols = [d[0] for d in cur.description]
             return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
-    return db.fetch_all_dicts(sql, params)
+    rows: list[dict[str, Any]] = db.fetch_all_dicts(sql, params)
+    return rows
 
 
 def _pair_stats(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
