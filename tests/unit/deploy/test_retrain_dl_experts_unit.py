@@ -17,9 +17,27 @@ costs that one arch, not the whole cohort. ``memory.oom.group`` stays 0 (only
 ``OOMPolicy=kill`` sets it to 1), so the kernel kills just the offending child,
 never the bash parent that drives the loop.
 
+OPS #2504 (re-fired 2026-08-06 off a STALE 2026-07-26 journal): the OOM the
+ticket captured was already fixed — the deployed unit carries MemoryMax=24G
+(bumped from 12G on 2026-07-29 after mamba peaked at 12G+10.1G swap, incident
+#1493) plus OOMPolicy=continue, and the first run since (2026-08-02) finished
+``status=0/SUCCESS`` at a 17.3G peak. But the memory-safety *values* that fix
+established lived only in the unit's comments: the tests below guarded
+``OOMPolicy`` and merely that ``MemoryMax`` was *set*, not its magnitude. So a
+future edit could drop the cap back to 12G (→ incident #1493 recurs) or delete
+the ``MemorySwapMax`` thrash-bound (→ the "10.1G swap for hours" degradation
+returns) with every test still green — the exact silent-regression class that
+already bit once as OPS #2408 (a 30G-sized sample cap copied into a 12G unit).
+The value tests below pin the exact canonical strings (24G / 8G / 500).
+Mechanics, stated precisely (panel round): the FINITE MemoryMax is what
+contains an OOM to this unit's cgroup (memcg-local victim selection);
+OOMPolicy=continue only keeps the unit running after such an in-cgroup kill;
+OOMScoreAdjust handles the separate box-wide-OOM case by making the retrain
+the preferred victim over PG/paper traders.
+
 Parse-only: this NEVER starts the unit — it guards the unit-file contract so a
-future edit can't silently revert to the default ``OOMPolicy=stop``. Mirrors the
-``test_retrain_root_env.py`` parse-only pattern.
+future edit can't silently revert to the default ``OOMPolicy=stop`` or shrink
+the cap. Mirrors the ``test_retrain_root_env.py`` parse-only pattern.
 """
 
 from __future__ import annotations
@@ -95,4 +113,74 @@ def test_script_still_isolates_and_continues_per_arch() -> None:
     assert "(continuing)" in src, (
         "the per-arch loop must continue past a failed arch (fail-soft) — "
         "OOMPolicy=continue is what makes that hold under an OOM-kill too"
+    )
+
+
+def test_memory_max_is_pinned_to_the_incident_value() -> None:
+    """MemoryMax must be EXACTLY the incident-established 24G (#1493).
+
+    Panel round on the original draft (6 legs, 2026-08-06): a floor
+    (``>= 24G``) still passes mutations the house rule exists to catch — 48G
+    would silently erode host headroom for PG + the paper traders on the 58G
+    box. Pinning the CANONICAL STRING also deletes the custom systemd-size
+    parser the draft carried (suffix-grammar fidelity, ``float`` fuzz, and
+    ``-O``-stripped asserts all stop being possible failure modes when the
+    contract is one string equality). Changing the unit's value now requires
+    changing this constant in the same commit — that is the contract working,
+    not friction. Scope note (panel): this is a SOURCE-contract test on the
+    repo unit file; runtime drop-ins / ``systemctl edit`` drift on gmk are the
+    deploy-oracle layer's job (doctor units probe follow-up), not this file's.
+    """
+    values = _directive(_service(), "MemoryMax")
+    assert values, "MemoryMax must remain set"
+    # systemd: last assignment wins within the file.
+    assert values[-1] == "24G", (
+        f"MemoryMax={values[-1]!r} != the pinned '24G' — 12G OOM-killed mamba mid-train "
+        "(incident #1493; the 2026-08-02 run peaked at 17.3G under 24G). Shrinking recurs "
+        "the incident; raising erodes PG/paper-trader headroom on the 58G box. Either way: "
+        "change this pin DELIBERATELY, in the same commit, with the incident math redone."
+    )
+
+
+def test_swap_is_pinned_to_the_incident_value() -> None:
+    """MemorySwapMax must be EXACTLY 8G — the thrash bound, pinned.
+
+    cgroup v2 semantics (panel round settled a leg dispute here):
+    ``MemorySwapMax`` sets ``memory.swap.max`` — a limit on SWAP ALONE, not
+    memory+swap (that was cgroup v1's ``memsw``). Empirical confirmation on
+    our own box: the 2026-08-02 run peaked at 17.3G RSS under
+    ``MemorySwapMax=8G`` — impossible under a memory+swap reading. The bound
+    exists because the pre-fix unit swapped 10.1G for hours (#1493) and the
+    2026-05-21 run thrashed 42.9G; RAISING it re-opens that regime, so an
+    inequality in either direction is the wrong shape — pin it.
+    """
+    swap = _directive(_service(), "MemorySwapMax")
+    assert swap, (
+        "MemorySwapMax must remain set — unset defaults to unbounded cgroup swap, "
+        "the 'swap 10.1G for hours' degradation incident #1493 fixed"
+    )
+    assert swap[-1] == "8G", (
+        f"MemorySwapMax={swap[-1]!r} != the pinned '8G' thrash bound — larger re-opens "
+        "the swap-for-hours regime (42.9G on 2026-05-21); smaller starves legitimate "
+        "spill. Change deliberately, in the same commit as the incident math."
+    )
+
+
+def test_oom_score_adjust_is_pinned() -> None:
+    """OOMScoreAdjust must be EXACTLY 500 — the retrain is the PREFERRED
+    victim under a box-wide OOM (positive = MORE likely to be killed), so a
+    blowout here is sacrificed before PG / the live paper traders. (The
+    original draft said "deprioritised", which inverts the semantics — a
+    reader "fixing" that to negative would break the strategy; panel catch.)
+    A near-zero positive value would make the preference cosmetic, so the
+    value is pinned, not floored."""
+    adj = _directive(_service(), "OOMScoreAdjust")
+    assert adj, (
+        "OOMScoreAdjust must remain set — it makes the retrain (not PG/traders) the "
+        "preferred OOM victim if the whole box goes OOM"
+    )
+    assert adj[-1] == "500", (
+        f"OOMScoreAdjust={adj[-1]!r} != the pinned '500' — positive means PREFERRED "
+        "victim (killed first, protecting PG + paper traders); 500 is the deliberate "
+        "strength of that preference. Change it deliberately or not at all."
     )
