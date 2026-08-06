@@ -59,6 +59,39 @@ def _observed_values(inc: dict[str, Any]) -> str:
     return message.strip()
 
 
+# Generous vs observed reality (122 live incidents: max 929 chars, mean 152) but
+# far under GitHub's 65536-char issue-body limit, leaving room for the rest of
+# the body. #1722 made unit-liveness alerts enumerate the COMPLETE failed-unit
+# set, so these messages grow with the fleet — a bound belongs here now.
+_OBSERVED_CAP = 8000
+
+
+def _fenced(text: str) -> str:
+    """Render `text` in a code fence that the text itself cannot break.
+
+    A message containing ``` would close a 3-backtick fence early and spill the
+    remainder as markdown. Pick a fence longer than the longest backtick run.
+    No live message contains a backtick today, but AlertManager uses free-text
+    alert TITLES as its message, so this is externally-sourced text.
+
+    Truncation here is SAFE, unlike in the unit-liveness sweeper (#1722): the
+    dedup signature is computed at INGRESS from the raw message, so this body is
+    a pure projection. Shortening it loses display detail and cannot fork a
+    signature. Do not reason from #1722's "never truncate" rule to here — it is
+    the opposite case.
+    """
+    if len(text) > _OBSERVED_CAP:
+        omitted = len(text) - _OBSERVED_CAP
+        text = text[:_OBSERVED_CAP] + f"\n… [{omitted} more chars omitted]"
+    longest = 0
+    run = 0
+    for ch in text:
+        run = run + 1 if ch == "`" else 0
+        longest = max(longest, run)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
+
+
 def _issue_body_context(inc: dict[str, Any]) -> str:
     parts = [
         f"Severity: {inc['severity']}",
@@ -71,7 +104,7 @@ def _issue_body_context(inc: dict[str, Any]) -> str:
         # Secret redaction still applies (the caller wraps this in `redactor`);
         # what does NOT apply is the signature canonicalizer, which is the whole
         # point — this section exists to carry the values it erases.
-        parts.append(f"\n### Observed values\n\n```\n{observed}\n```")
+        parts.append("\n### Observed values\n\n" + _fenced(observed))
     return "\n".join(parts)
 
 
@@ -211,7 +244,7 @@ class GitHubProjector:
                 observed = _observed_values(inc) if inc else ""
                 if observed:
                     body += self._redactor(
-                        f"\n\n### Observed values (current)\n\n```\n{observed}\n```"
+                        "\n\n### Observed values (current)\n\n" + _fenced(observed)
                     )
                 self._client.comment(number, body)
         else:

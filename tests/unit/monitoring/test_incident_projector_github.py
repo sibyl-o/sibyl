@@ -271,3 +271,35 @@ def test_observed_values_survives_a_missing_payload_key() -> None:
     inc = _inc_with_payload({"message": "x"})
     del inc["payload"]
     assert _observed_values(inc) == ""
+
+
+def test_observed_values_fence_cannot_be_broken_by_the_message() -> None:
+    """Externally-sourced text must not escape its code fence.
+
+    AlertManager uses free-text alert TITLES as the message, so a ``` in the
+    content would close a 3-backtick fence early and spill the rest as markdown.
+    """
+    raw = "before ``` after ```` end"
+    body = _issue_body_context(_inc_with_payload({"message": raw, "details": {}}))
+    fence_line = next(ln for ln in body.splitlines() if ln.startswith("`"))
+    # Fence must be strictly longer than the longest backtick run in the content.
+    assert len(fence_line) > 4
+    assert body.count(fence_line) == 2, "exactly one opening and one closing fence"
+    assert raw in body
+
+
+def test_observed_values_are_capped_for_the_github_body_limit() -> None:
+    """The body has no cap anywhere else, and #1722 made unit-liveness messages
+    enumerate the COMPLETE failed-unit set, so they grow with the fleet."""
+    raw = "x" * 20000
+    body = _issue_body_context(_inc_with_payload({"message": raw, "details": {}}))
+    assert len(body) < 12000
+    assert "more chars omitted" in body
+
+
+def test_short_message_is_rendered_untruncated_with_a_plain_fence() -> None:
+    """The common case must be untouched: no truncation marker, normal fence."""
+    raw = "Model discrimination degraded: Pearson r=0.005 (threshold=0.150), n=20"
+    body = _issue_body_context(_inc_with_payload({"message": raw, "details": {}}))
+    assert "```\n" + raw + "\n```" in body
+    assert "omitted" not in body
