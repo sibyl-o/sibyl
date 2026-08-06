@@ -1006,3 +1006,8 @@ def test_binary_series_excludes_non_game_tickers(tmp_path):
     assert res is not None
     assert res.signal.n == 1  # only the game contract scored
     assert res.health["non_game_rows_excluded"] == 1
+    # The sample must ride with the count for prefix-only domains (nfl has no
+    # series epoch) — regression pin: the WS-3 epoch-guard insertion briefly
+    # moved this line under the epoch branch, which would have silently dropped
+    # the diagnostic for every sports domain.
+    assert res.health["non_game_excluded_sample"] == ["KXNFL-26-WIN-KC"]

@@ -2215,11 +2215,11 @@ class ScoreboardSubscriber:
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
         if prefix:
             result.health["non_game_rows_excluded"] = n_non_game
+            if excluded_sample:
+                result.health["non_game_excluded_sample"] = excluded_sample
         if epoch is not None:
             result.health["pre_epoch_rows_excluded"] = n_pre_epoch
             result.health["series_epoch"] = epoch.isoformat()
-            if excluded_sample:
-                result.health["non_game_excluded_sample"] = excluded_sample
         if self._ledger is not None:
             result.health["ledger_skipped_missing_identity"] = getattr(
                 self._ledger, "skipped_missing_identity", None
