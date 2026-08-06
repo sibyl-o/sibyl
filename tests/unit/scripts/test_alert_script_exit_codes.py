@@ -22,6 +22,7 @@ otherwise propagate, and only running it proves that.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -54,7 +55,13 @@ def test_every_alert_script_traps_errors_to_exit_1(name: str) -> None:
     SUCCESS. That is strictly worse than the ambiguity this change removes.
     """
     body = (_SCRIPTS_DIR / name).read_text()
-    assert "set -euo pipefail" in body
+    # `-E` (errtrace) is load-bearing: without it bash does NOT inherit the ERR
+    # trap into functions/subshells/command substitutions, so a failure inside
+    # `emit_alert` exits with the FAILING COMMAND's status — and a status of 2
+    # would be read as a DETECTION. Parse the DIRECTIVE, not raw text: the
+    # preamble comment quotes the old `set -euo pipefail` to explain the change.
+    directives = [ln.strip() for ln in body.splitlines() if ln.strip().startswith("set -")]
+    assert "set -eEuo pipefail" in directives, f"{name}: set directives {directives}"
     assert "trap 'exit 1' ERR" in body
 
 
@@ -66,9 +73,10 @@ def test_no_alert_script_exits_1_deliberately(name: str) -> None:
     tell such an exit from a crash.
     """
     lines = (_SCRIPTS_DIR / name).read_text().splitlines()
-    offenders = [
-        (i + 1, ln) for i, ln in enumerate(lines) if ln.strip() == "exit 1" and "trap" not in ln
-    ]
+    # Regex, not equality: `exit 1  # still fine right?` would slip past an
+    # exact match and silently reintroduce the conflation (panel finding).
+    exit_1 = re.compile(r"^\s*exit\s+1\s*(#.*)?$")
+    offenders = [(i + 1, ln) for i, ln in enumerate(lines) if exit_1.match(ln) and "trap" not in ln]
     assert offenders == [], f"{name} has deliberate exit-1 site(s): {offenders}"
 
 
@@ -119,3 +127,48 @@ def test_units_treat_detection_as_success_and_nothing_else(unit: str, expected: 
         ln.strip() for ln in text.splitlines() if ln.strip().startswith("SuccessExitStatus=")
     ]
     assert directives == [expected], f"{unit}: effective directives {directives}"
+
+
+@pytest.mark.parametrize("name", _ALERT_SCRIPTS)
+def test_alert_delivery_failure_is_not_swallowed(name: str) -> None:
+    """An undelivered alert must NOT report success.
+
+    Post-#1613 a detection exits 2 = SUCCESS. If `telegram_notify` failure were
+    still swallowed by `|| true`, the alert would be blackholed AND the unit
+    green — strictly worse than before, when a detection at least showed red.
+    """
+    body = (_SCRIPTS_DIR / name).read_text()
+    assert "telegram_notify" in body
+    # Only the INVOCATION matters. `source .../telegram_notify.sh … || true` is
+    # legitimately tolerant — a missing library is handled by the `command -v`
+    # guard, and a hard failure there would break the script for a reason that
+    # has nothing to do with delivery. Match calls that pass arguments.
+    offenders = [
+        ln
+        for ln in body.splitlines()
+        if "|| true" in ln and re.search(r'(?<!source )\btelegram_notify\s+"', ln)
+    ]
+    assert offenders == [], f"{name}: delivery failure masked: {offenders}"
+
+
+def test_err_trap_is_inherited_into_functions(tmp_path: Path) -> None:
+    """The exact hole `-E` closes, and why the preamble is not just style.
+
+    Without errtrace, a helper exiting 2 propagates 2 — which SuccessExitStatus=2
+    renders as a DETECTION, i.e. a crashed script reported as a successful catch.
+    """
+
+    def run(preamble: str) -> int:
+        script = tmp_path / f"fn_{abs(hash(preamble))}.sh"
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            f"{preamble}\n"
+            "trap 'exit 1' ERR\n"
+            "helper() { python3 -c 'import sys; sys.exit(2)'; }\n"
+            "helper\n"
+        )
+        script.chmod(0o755)
+        return subprocess.run([str(script)], capture_output=True).returncode
+
+    assert run("set -euo pipefail") == 2, "without -E the trap is NOT inherited (the bug)"
+    assert run("set -eEuo pipefail") == 1, "with -E a crash in a function becomes 1"
