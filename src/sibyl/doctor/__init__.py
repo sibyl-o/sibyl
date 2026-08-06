@@ -17,6 +17,7 @@ from sibyl.doctor.probe import (
 )
 from sibyl.doctor.probes.capacity import CapacityProbe
 from sibyl.doctor.probes.ledger import LedgerProbe
+from sibyl.doctor.probes.parity import ParityProbe
 from sibyl.doctor.probes.units import UnitsProbe
 
 # Order matters for output: cheapest and most-often-decisive first. During an
@@ -30,7 +31,7 @@ from sibyl.doctor.probes.units import UnitsProbe
 # so nothing breaks; but a diagnostic must never become a startup dependency of
 # the trading daemon, and that property should hold by construction rather than
 # by everyone remembering it when they add the next probe.
-_PROBE_TYPES: tuple[type[Probe], ...] = (UnitsProbe, CapacityProbe, LedgerProbe)
+_PROBE_TYPES: tuple[type[Probe], ...] = (UnitsProbe, CapacityProbe, LedgerProbe, ParityProbe)
 
 
 def all_probes() -> tuple[Probe, ...]:
