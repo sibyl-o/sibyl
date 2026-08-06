@@ -31,14 +31,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# Safe at module scope on TWO counts, both verified: `incident_policy` is pure,
-# dependency-free policy tables (its only import is __future__), AND
-# `sibyl/monitoring/__init__.py` is empty, so resolving the package cannot drag
-# in `incident_hook` (which imports webhooks). Either alone would be enough;
-# both are stated because the first is the one people check.
+# Safe at module scope. Two conditions, BOTH required and both verified:
+#   1. `sibyl/monitoring/__init__.py` is empty (0 lines) — `from sibyl.monitoring
+#      import X` runs the package initializer first, so a cycle there would bite
+#      regardless of how pure X is.
+#   2. `incident_policy` is pure, dependency-free policy tables (only import is
+#      __future__).
+# Neither alone suffices: a pure submodule cannot save you from an importing
+# __init__, and an empty __init__ cannot save you from an importing submodule.
 #
-# Do NOT de-lazify the `incident_hook` import inside `from_env()` on the
-# strength of this — THAT edge is the real cycle.
+# For the record, verified empirically rather than assumed: NO module in the
+# incident stack imports `webhooks` (`rg` finds none, and importing
+# `incident_hook` leaves `sibyl.monitoring.webhooks` out of `sys.modules`), so
+# there is no cycle here today. The lazy `incident_hook` import inside
+# `from_env()` is fail-soft optionality — it sits in an `if incident_hook is
+# None` / try-except block — NOT cycle avoidance. An earlier revision of this
+# comment claimed otherwise; that claim was wrong.
 from sibyl.monitoring import incident_policy as _incident_policy
 
 logger = logging.getLogger(__name__)
@@ -531,11 +539,16 @@ class WebhookNotifier:
         # and made every `paper_daemon_down` incident immortal — #1610/#1611 sat
         # open 5 days with `recovery_pending_since` NULL while the watchdog had
         # logged "recovery notified" and its send had genuinely succeeded.
-        # NOTE the ordering: the policy lookup is INSIDE the `and` so `or`
-        # short-circuits it away whenever the hook is absent or the severity
-        # already qualifies. Hoisting it to a local would run it on every
-        # notify AND place it outside the try/except below — putting the one
-        # call that does not need to be on the unguarded send path.
+        # NOTE the ordering: the policy lookup is INSIDE the condition, so it is
+        # skipped entirely when the hook is absent (short-circuited by `and`) or
+        # when the severity already qualifies (short-circuited by `or`).
+        # Hoisting it to a local would run a pointless lookup on every notify.
+        # That is the WHOLE argument — it is about wasted work, not safety: a
+        # condition is evaluated BEFORE the `try` below, so inline and hoisted
+        # are equally unguarded, and `is_recovery_event` is a pure dict
+        # membership test that cannot raise anyway. (An earlier revision of this
+        # comment claimed inlining put the call inside the try/except. It does
+        # not, and that reasoning should not be reused.)
         #
         # Architectural note: `AlertManager` calls its incident hook
         # UNCONDITIONALLY and lets `IncidentIngress.handle` be the only gate.

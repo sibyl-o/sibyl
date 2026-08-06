@@ -66,7 +66,11 @@ async def test_webhook_does_not_invoke_incident_hook_on_plain_info():
         calls.append((event_type, severity))
 
     n = WebhookNotifier(WebhookConfig(urls=[]), incident_hook=hook)
-    await n.notify("large_trade", "filled", severity="info")
+    # Assert the return value too: this is a NEGATIVE assertion, so on its own an
+    # empty `calls` could equally mean "notify early-returned before the bridge".
+    # `is True` plus the positive test above (identical config, hook DOES fire)
+    # pins that the bridge was reached and deliberately declined.
+    assert await n.notify("large_trade", "filled", severity="info") is True
     assert calls == []
 
 
