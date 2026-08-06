@@ -128,20 +128,32 @@ async def settle_expired_positions(
     return n_settled
 
 
-async def _touch_depth_contracts(client: Any, ticker: str, side: str | None) -> int:
-    """Resting contracts at the touch on the side the taker would consume.
+# Touch snapshot: ((bid_price, bid_qty) | None, (ask_price, ask_qty) | None),
+# or None when the orderbook itself was unavailable.
+_TouchSnap = tuple[tuple[int, int] | None, tuple[int, int] | None]
 
-    Taking YES crosses to the best YES ask (resting NO orders); taking NO
-    consumes the best YES bid. Fail-soft to 0 — an orderbook error must leave
-    the skip standing, never crash the soak.
+
+async def _touch_snapshot(client: Any, ticker: str) -> _TouchSnap | None:
+    """Both touch levels from ONE orderbook fetch, or None on any error.
+
+    The caller memoizes the result — INCLUDING None — per ticker per cycle, so
+    the two density variants always share the same snapshot (or the same
+    outage): v18 evaluates first, and an uncached transient failure would make
+    liquidity availability asymmetric between the arms of the pre-registered
+    comparison (panel 2026-08-06). Taking YES crosses to the best YES ask
+    (resting NO orders); taking NO consumes the best YES bid.
     """
     try:
         book = await client.get_orderbook(ticker)
-        levels = book.yes_asks if side == "yes" else book.yes_bids
-        return int(levels[0].quantity) if levels else 0
+        bid = book.yes_bids[0] if book.yes_bids else None
+        ask = book.yes_asks[0] if book.yes_asks else None
+        return (
+            (int(bid.price_cents), int(bid.quantity)) if bid else None,
+            (int(ask.price_cents), int(ask.quantity)) if ask else None,
+        )
     except Exception:
-        logger.warning("rv-soak: orderbook depth fetch failed for %s", ticker, exc_info=True)
-        return 0
+        logger.warning("rv-soak: orderbook fetch failed for %s", ticker, exc_info=True)
+        return None
 
 
 async def evaluate_and_open_positions(
@@ -202,6 +214,10 @@ async def evaluate_and_open_positions(
 
     n_opened = 0
     n_logged = 0
+    # WS-1d: per-cycle touch-snapshot memo (ticker → snapshot-or-None). Failures
+    # are cached too, so both density variants see the same book or the same
+    # outage — never one arm retrying its way past the other's failure.
+    touch_snaps: dict[str, _TouchSnap | None] = {}
 
     def _log_skip(event_ticker: str, variant: _DensityVariant, asset: str, reason: str) -> None:
         """One complete traded=False row + the n_logged bump. Panel-review fix
@@ -352,39 +368,64 @@ async def evaluate_and_open_positions(
                 # zero_size_after_bounds (12,017 of 2,575,692; traded=0 for the
                 # soak's entire life, by construction). Fetch the real touch
                 # depth lazily — only for these near-misses (~9/cycle), never
-                # the full scan — and re-evaluate. evaluate_bracket is read-only
-                # over ``state``, so the second call is side-effect-free; an
-                # orderbook failure leaves depth absent and the skip stands.
+                # the full scan — and re-evaluate (evaluate_bracket is read-only
+                # over ``state``; the second call is side-effect-free).
+                # Panel hardening (gemini+openai, 2026-08-06): ONE snapshot per
+                # ticker per cycle memoized INCLUDING failures (both variants
+                # share fate — v18 runs first, an uncached transient would bias
+                # arm availability); the CONSUMED side's touch must PRICE-MATCH
+                # the evaluated quote (depth at a moved price does not exist at
+                # the price we size at); the per-SIDE depth goes into a COPY of
+                # the market dict — a side-blind shared key would hand variant B
+                # the wrong side's liquidity when the densities pick opposite
+                # sides. Distinct durable skip reasons so a ledger-only analysis
+                # can tell an outage from genuine illiquidity (the diagnostic
+                # blindness that delayed THIS root cause).
+                eval_market = market
                 if (
                     client is not None
                     and not decision.should_trade
                     and decision.reason == "zero_size_after_bounds"
                     and "visible_depth_contracts" not in market
                 ):
-                    depth = await _touch_depth_contracts(
-                        client, market["ticker"], decision.side
+                    _ticker = str(market["ticker"])
+                    if _ticker not in touch_snaps:
+                        touch_snaps[_ticker] = await _touch_snapshot(client, _ticker)
+                    snap = touch_snaps[_ticker]
+                    if snap is None:
+                        _log_skip(event_ticker, variant, asset, "orderbook_unavailable")
+                        continue
+                    _bid_level, _ask_level = snap
+                    _level = _ask_level if decision.side == "yes" else _bid_level
+                    if _level is None or _level[1] <= 0:
+                        _log_skip(event_ticker, variant, asset, "empty_touch_depth")
+                        continue
+                    _quote = (
+                        int(market["yes_ask"]) if decision.side == "yes" else int(market["yes_bid"])
                     )
-                    if depth > 0:
-                        market["visible_depth_contracts"] = depth
-                        decision = evaluate_bracket(
-                            market,
-                            spot=ctx.spot,
-                            vol=ctx.vol,
-                            tte=tte,
-                            v18=v18_arg,
-                            density_variant=variant,
-                            state=state,
-                            now=now,
-                            now_monotonic=now_monotonic,
-                            asset=asset,
-                        )
+                    if _level[0] != _quote:
+                        _log_skip(event_ticker, variant, asset, "touch_price_moved")
+                        continue
+                    eval_market = {**market, "visible_depth_contracts": _level[1]}
+                    decision = evaluate_bracket(
+                        eval_market,
+                        spot=ctx.spot,
+                        vol=ctx.vol,
+                        tte=tte,
+                        v18=v18_arg,
+                        density_variant=variant,
+                        state=state,
+                        now=now,
+                        now_monotonic=now_monotonic,
+                        asset=asset,
+                    )
 
                 if not decision.should_trade:
                     _log_skip(event_ticker, variant, asset, decision.reason)
                     continue
 
                 assert decision.side is not None and decision.size_cents is not None
-                bid_cents, ask_cents = int(market["yes_bid"]), int(market["yes_ask"])
+                bid_cents, ask_cents = int(eval_market["yes_bid"]), int(eval_market["yes_ask"])
                 price_cents = ask_cents if decision.side == "yes" else (100 - bid_cents)
                 # Panel-review fix (#1): NO `max(1, ...)`. A sub-contract stake
                 # (Kelly/depth cap prescribes < 1 whole contract) must SKIP, not
@@ -395,10 +436,10 @@ async def evaluate_and_open_positions(
                 if n_contracts < 1:
                     _log_skip(event_ticker, variant, asset, "sub_contract_size")
                     continue
-                depth = int(market.get("visible_depth_contracts", 0))
+                depth = int(eval_market.get("visible_depth_contracts", 0))
 
                 pending = propose_fill(
-                    contract_id=market["ticker"],
+                    contract_id=eval_market["ticker"],
                     side=decision.side,
                     bid_cents=bid_cents,
                     ask_cents=ask_cents,

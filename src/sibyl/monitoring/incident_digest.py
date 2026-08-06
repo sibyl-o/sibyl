@@ -977,7 +977,7 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
         if verdict_raw.upper() in _RV_SOAK_BAD_VERDICTS:
             problems.append(f"verdict {v}")
         if rv_n == 0:
-            problems.append("n=0 accrued — gates pass nothing")
+            problems.append("n=0 — no settled observations accrued")
         if problems:
             lines.append(f"• RV soak: ATTENTION — {'; '.join(problems)}; n={rv_n}; verdict {v}")
         else:
