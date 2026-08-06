@@ -19,7 +19,11 @@ name: Notify red main
 
 on:
   workflow_run:
-    workflows: ["CI", "Test", "Secret Canary"]
+    # Secret Canary removed 2026-08-06: it is fail-closed (SIBYL_CANARY_STRICT)
+    # so a misconfigured runner env pages just like a real finding, and it ran
+    # daily. Now weekly; a genuine finding still surfaces via GitHub's own
+    # scheduled-workflow-failure email.
+    workflows: ["CI", "Test"]
     types: [completed]
 
 # Tier-1 audit (2026-05-21): coalesce notifications when CI flips red
