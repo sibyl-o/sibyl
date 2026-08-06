@@ -527,6 +527,12 @@ def apply_alert_policy(
         # signature (occurrence bump, no new row) and a GROWING one emit a
         # strict superset (supersedable). It also strictly improves the alert:
         # "b just failed, a is still down" beats "b failed".
+        #
+        # `reported` must ALWAYS be the complete set — never truncate, cap or
+        # paginate it. A size cap was proposed in review as a webhook-payload
+        # safeguard; it would reintroduce #1712 exactly, because a truncated
+        # enumeration is a PARTIAL set and partial sets are what fork signatures
+        # into disjoint immortal incidents. Bound the payload some other way.
         reported = [k for k in sorted_effective if effective[k]["severity"] == severity]
         # The header carries BOTH counts so the message itself distinguishes
         # "what is down" from "what triggered this page" — otherwise the added
@@ -539,8 +545,7 @@ def apply_alert_policy(
         # fork a new incident row — reintroducing the exact instability this
         # change removes.
         message = (
-            f"Unit liveness: {len(reported)} {severity} finding(s), "
-            f"{len(batch)} triggering\n"
+            f"Unit liveness: {len(reported)} {severity} finding(s), {len(batch)} triggering\n"
         ) + "\n".join(effective[k]["summary"] for k in reported)
         # Stamp ONLY the due keys. Stamping every reported key would reset the
         # cooldown of findings that did not trigger this alert, so a steady

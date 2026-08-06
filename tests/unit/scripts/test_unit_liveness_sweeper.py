@@ -360,9 +360,25 @@ def test_new_finding_alerts_even_while_old_one_in_cooldown() -> None:
     assert state["findings"][new_key]["last_alert_at"] == (NOW + timedelta(minutes=5)).isoformat()
 
 
-def test_stable_finding_set_reports_identical_units_across_realerts() -> None:
-    """#1712 invariant: an unchanged condition re-emits an IDENTICAL unit
-    enumeration, so the incident layer bumps ONE row instead of forking a new one.
+def test_unchanged_fully_due_set_realerts_byte_identical() -> None:
+    """Guards message VOLATILITY, not the #1712 partial-set bug.
+
+    HONEST SCOPE (7/7 panel + local mutation testing agree): this test passes on
+    the PRE-FIX code too. Both sweeps have every finding due, so `batch ==
+    reported` in both and the old batch-only message was identical as well. It
+    therefore does NOT discriminate #1712 — do not read it as that regression
+    lock. Byte-equality is only achievable in the fully-due case anyway; a
+    STAGGERED realert legitimately differs in the triggering count.
+
+    What it does pin, which is still worth having: nothing nondeterministic
+    (timestamp, hostname, dict ordering) leaks into the message, so an unchanged
+    fully-due condition hashes to one signature.
+
+    The real #1712 discriminators are
+    `test_same_unit_set_different_triggering_subset_keeps_signature_stable`,
+    `test_growing_finding_set_reports_a_strict_superset`, and the extended
+    `test_new_finding_alerts_even_while_old_one_in_cooldown` — all three
+    mutation-verified to redden when `reported` is reverted to `batch`.
     """
     keys = ["failed:system:sibyl-a.service", "failed:system:sibyl-b.service"]
     current = {k: _finding(k) for k in keys}
@@ -395,6 +411,10 @@ def test_same_unit_set_different_triggering_subset_keeps_signature_stable() -> N
     state = mod.apply_alert_policy(current, {}, NOW, both_due)
 
     # Sweep 2: same set, but only `a` has aged past its cooldown.
+    # Poking the returned state is deliberate: `state` is the public,
+    # persisted-between-sweeps return value, and this exact shape IS reachable in
+    # production — `b` first appearing while `a` was in cooldown stamps `b`
+    # later. Driving it through 3-4 real sweeps would obscure the assertion.
     state["findings"][b]["last_alert_at"] = (
         NOW + timedelta(seconds=mod.REALERT_SECONDS)
     ).isoformat()
@@ -412,6 +432,10 @@ def test_same_unit_set_different_triggering_subset_keeps_signature_stable() -> N
     body_second = one_due.calls[0][0].split("\n", 1)[1]
     assert body_first == body_second
     # The headers differ ONLY in digits (what `<n>` canonicalization erases).
+    # Deliberate proxy: stripping digits is strictly COARSER than the real
+    # `\d+ -> <n>` substitution, so it cannot false-PASS on a numeric change —
+    # and a word-level fork (`finding` vs `findings`) still fails it, which is
+    # the case that actually matters here.
     strip_digits = str.maketrans("", "", "0123456789")
     head_first = both_due.calls[0][0].split("\n", 1)[0].translate(strip_digits)
     head_second = one_due.calls[0][0].split("\n", 1)[0].translate(strip_digits)
@@ -432,7 +456,11 @@ def test_growing_finding_set_reports_a_strict_superset() -> None:
     )
     before = set(first.calls[0][1]["findings"])
     after = set(second.calls[0][1]["findings"])
-    assert after > before, "grown set must be a strict superset, not a disjoint singleton"
+    # Exact sets, not just `after > before` — a bare superset check would also
+    # accept stale or spurious extra members and still pass.
+    assert before == {a}
+    assert after == {a, b}
+    assert second.calls[0][1]["triggering"] == [b]
 
 
 def test_failed_send_leaves_alert_unstamped_for_retry() -> None:
