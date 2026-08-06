@@ -293,6 +293,20 @@ dev = [
 ]
 
 [tool.uv]
+# Spec-level CVE lockout for TRANSITIVE dependencies.
+#
+# Bumping only uv.lock leaves the SPEC still permitting the vulnerable version,
+# so any later re-resolve silently regresses — the lesson panel review caught on
+# #1694 (cryptography/PYSEC-2026-3552), where the floor had to be raised in
+# `[project] dependencies` as well as the lock. `cryptography` is a DIRECT
+# dependency so its floor lives there; a transitive package has no such home,
+# and `constraint-dependencies` is uv's equivalent: it constrains resolution
+# WITHOUT declaring a dependency we do not import.
+constraint-dependencies = [
+    # CVE-2026-71554, fixed in 4.4.1. Reaches us transitively via httpx[http2].
+    "h2>=4.4.1",
+]
+
 # Linux (ROCm 6.4 production) + macOS (dev).
 # Lock to 3.13 for now: pytorch-triton-rocm has no published cp314 wheels,
 # which blocks lock refreshes for security updates on the deep extra.
