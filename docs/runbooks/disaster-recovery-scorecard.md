@@ -76,18 +76,23 @@ encryption, and 2GiB single-file caps.) Wiring is deployed INERT; to activate:
    > not by cloning the primary's source list — see step 2.
 2. **Operator (or session, given the URL):** write the config + init:
    ```bash
-   echo 'BORG_REPO=ssh://<user>@<host>/<repo-path>' | sudo tee /etc/sibyl/borg-offsite.env
+   # Create it EMPTY with the final owner+mode FIRST, so there is never a window where
+   # a unit can read a root:root or world-readable env file (see gotcha 2 below).
+   sudo install -m 640 -o root -g sibyl /dev/null /etc/sibyl/borg-offsite.env
+   echo 'BORG_REPO=ssh://<user>@<host>/<repo-path>' | sudo tee -a /etc/sibyl/borg-offsite.env >/dev/null
    # CROWN-JEWELS SCOPE (2026-08-06). The offsite leg covers the HOUSE-LEVEL event
    # only. Everything the local layers already hold — data/ is 17 GB of re-fetchable
    # or regenerable state — is excluded, leaving the pg_dump (~180 MB), the LIVE
-   # models (the NFL/MLB/NHL production artifacts exist on gmk ONLY, not in git), and
-   # configs. Result: 0.54 GB against a 10 GB cap instead of a wedged 9.79 GB.
-   # Append to the SAME file (a re-seed MUST restore this line):
-   sudo tee -a /etc/sibyl/borg-offsite.env >/dev/null <<'EOF'
-   SIBYL_BORG_EXCLUDES=/home/sibyl/sibyl/data/dashboard-audit:/home/sibyl/sibyl/data/validator_decisions.jsonl:/home/sibyl/sibyl/data/research:/home/sibyl/sibyl/data/lessons_vector.lance:/home/sibyl/sibyl/data/audit:/home/sibyl/sibyl/data/lob:/home/sibyl/sibyl/data/equities:/home/sibyl/sibyl/data/llm_reports:/home/sibyl/sibyl/data/ledger_price_quarantine_snapshot.jsonl:/home/sibyl/sibyl/data/kill_switch_investigations:/home/sibyl/sibyl/data/crypto:/home/sibyl/sibyl/data/rag_index:/home/sibyl/sibyl/models/_archive
-   EOF
-   sudo chmod 640 /etc/sibyl/borg-offsite.env
-   sudo chown root:sibyl /etc/sibyl/borg-offsite.env   # NOT root:root — see the gotcha below
+   # models (the NFL/MLB/NHL production artifacts exist on gmk ONLY, not in git),
+   # configs, and data/lob (captured order-book history — NOT re-fetchable, so it
+   # stays). Result: ~0.8 GB against a 10 GB cap instead of a wedged 9.79 GB.
+   # Append to the SAME file (a re-seed MUST restore this line). Deliberately a
+   # single-quoted echo, NOT a heredoc: this block is indented under a list item, and
+   # a plain `<<'EOF'` heredoc does not accept an indented terminator — it swallows
+   # the rest of the snippet into the env file and you end up with the very
+   # broken-env-file failure documented at the bottom of this runbook.
+   echo 'SIBYL_BORG_EXCLUDES=/home/sibyl/sibyl/data/dashboard-audit:/home/sibyl/sibyl/data/validator_decisions.jsonl:/home/sibyl/sibyl/data/research:/home/sibyl/sibyl/data/lessons_vector.lance:/home/sibyl/sibyl/data/audit:/home/sibyl/sibyl/data/equities:/home/sibyl/sibyl/data/llm_reports:/home/sibyl/sibyl/data/ledger_price_quarantine_snapshot.jsonl:/home/sibyl/sibyl/data/kill_switch_investigations:/home/sibyl/sibyl/data/crypto:/home/sibyl/sibyl/data/rag_index:/home/sibyl/sibyl/models/_archive' | sudo tee -a /etc/sibyl/borg-offsite.env >/dev/null
+   sudo bash -n /etc/sibyl/borg-offsite.env && echo "env parses OK"   # ALWAYS, after any edit
    # init with the SAME passphrase custody as the other repos:
    sudo bash -c 'set -a; . /etc/sibyl/borg.env; . /etc/sibyl/borg-offsite.env; set +a
      BORG_RSH="ssh -i /root/.ssh/id_ed25519_borg_offsite -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile=/home/sibyl/backups/borg-offsite-known_hosts" \
@@ -99,16 +104,16 @@ encryption, and 2GiB single-file caps.) Wiring is deployed INERT; to activate:
 
    **Verify the seed rather than trusting `Result=success`** — a backup that runs
    cleanly while silently omitting the crown jewels is the failure mode this scope
-   change could introduce. List the archive and count what matters:
+   change could introduce. Run `scripts/verify_offsite_archive.sh` (added 2026-08-06):
+
    ```bash
-   # want: pg_dump >= 1, models/ >= 1, configs/ >= 1
-   sudo bash -c 'set -a; . /etc/sibyl/borg.env; . /etc/sibyl/borg-offsite.env; set +a
-     export BORG_CONFIG_DIR=/home/sibyl/backups/borg-offsite-config
-     export BORG_CACHE_DIR=/home/sibyl/backups/borg-offsite-cache
-     A=$(borg list "$BORG_REPO" --short | tail -1)
-     borg list "$BORG_REPO::$A" --format "{path}{NEWLINE}" > /tmp/a.txt
-     for p in dump sibyl/models/ sibyl/configs/; do printf "%-18s %s\n" "$p" "$(grep -c "$p" /tmp/a.txt)"; done'
+   sudo bash /home/sibyl/sibyl/scripts/verify_offsite_archive.sh ; echo "exit=$?"
    ```
+
+   It ASSERTS rather than prints — exit 0 only if the pg_dump, live `models/`,
+   `configs/` and `data/lob` are all present. A verifier that prints `0` and exits `0`
+   is itself a silent failure, which is the whole theme of this page; in a real
+   recovery a stressed operator will skim past a zero but not past a red `FAIL`.
 
 **ACTIVATED + PROVEN (2026-07-12):** borgbase repo `ssh://io1io3o3@io1io3o3.repo.borgbase.com/./repo`
 (Repository ID `923dbda434e06d…`), first seed verified, both timers enabled, and the
