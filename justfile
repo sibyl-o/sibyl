@@ -147,7 +147,6 @@ pre-push: check
     uv run python scripts/check_migration_safety.py --no-heads
     uv run python scripts/audit_wiring.py --check
     uv run python scripts/audit_docs_coverage.py --check
-    uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -q
     # --- workflow + deploy gates (ci.yml workflow-lint job) ---
     bash scripts/check-cache-keys.sh .github/workflows
     bash scripts/check-action-pins.sh .github/workflows

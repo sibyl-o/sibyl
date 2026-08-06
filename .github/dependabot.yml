@@ -1,4 +1,13 @@
-# Refresh SHA-pinned GitHub Actions + Python dependencies weekly.
+# Refresh SHA-pinned GitHub Actions + Python dependencies monthly.
+#
+# Cadence dropped weekly -> monthly on 2026-08-06: the weekly interval was
+# producing ~35 PRs/60d (~4/wk), each fanning out full CI on the self-hosted
+# pool and churning uv.lock (a known gmk pull-blocker). Note what `monthly`
+# actually is: a CHECK cadence, not a hard PR cap. Grouped minor/patch bumps
+# collapse to one PR per ecosystem per run, but non-ignored MAJORS still open
+# individually, and Dependabot SECURITY-update PRs are advisory-triggered and
+# ignore this schedule entirely. open-pull-requests-limit caps concurrently
+# open PRs, not monthly volume.
 #
 # Pinning (PR #109) is correct security hygiene, but pinned SHAs bitrot:
 # CVEs go unfixed, runner OS bumps surface incompatibilities, and a deleted
@@ -9,8 +18,8 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    open-pull-requests-limit: 3
     labels:
       - dependencies
       - github-actions
@@ -31,8 +40,8 @@ updates:
   - package-ecosystem: uv
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 10
+      interval: monthly
+    open-pull-requests-limit: 5
     labels:
       - dependencies
       - python

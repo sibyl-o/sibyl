@@ -22,9 +22,10 @@ on:
   pull_request:
     branches: [main]
 
-# Least-privilege default. Per-job `permissions:` blocks elevate as needed
-# (today: `secret-scan` needs `pull-requests: read` for gitleaks' PR commit
-# walk). All other jobs are strictly read-only.
+# Least-privilege default. Per-job `permissions:` blocks elevate as needed.
+# As of 2026-08-06 NO job here elevates: the only one that did — `secret-scan`,
+# which needed `pull-requests: read` for gitleaks' PR commit walk — moved to
+# secret-canary.yml. Every job in this workflow is strictly read-only.
 permissions:
   contents: read
 
@@ -108,64 +109,16 @@ jobs:
         # a throwaway /tmp repo — keeps the guards from silently rotting.
         run: bash scripts/test-session-guards.sh
 
-  # Secret scanning — defense-in-depth replacement for GHAS-gated
-  # secret scanning push protection (not available on private repos
-  # at Free tier). Pre-commit hook (.pre-commit-config.yaml) blocks
-  # local commits; this job catches anything that bypassed pre-commit
-  # (contributor without the hook, --no-verify push, etc).
-  # 2026-05-21 Tier-1: runs on ubuntu-latest (no host-state dependency).
-  secret-scan:
-    runs-on: ubuntu-latest
-    needs: workflow-lint
-    timeout-minutes: 3
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # gitleaks needs full history to scan all commits in the PR, not
-          # just the tip. Shallow clones miss secrets introduced mid-branch
-          # and squashed away at the tip.
-          fetch-depth: 0
-          persist-credentials: false   # SEC-4: no token in .git/config
-      - uses: ./.github/actions/clean-runner-tmp
-      # SEC-5 / COR-7 (audit 2026-05-29): the gitleaks-ACTION (v2.3.x) has a
-      # documented Install bug, which is why the prior step carried
-      # `continue-on-error: true` — making the only CI secret gate a no-op
-      # on a Free-tier repo with no GHAS push protection. Replaced with a
-      # direct invocation of the SAME gitleaks BINARY the pre-commit hook
-      # pins (v8.30.1) so CI and local run byte-identical rules, and the
-      # step actually FAILS on a finding.
-      - name: Install gitleaks v8.30.1 (matches .pre-commit-config.yaml)
-        run: |
-          set -euo pipefail
-          curl -fsSL -o /tmp/gitleaks.tar.gz \
-            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
-          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
-          gitleaks version
-      - name: gitleaks detect (gates merges)
-        # Scans full history (fetch-depth: 0). --exit-code 1 fails the job on
-        # any NEW finding. --baseline-path grandfathers the 10 pre-existing
-        # historical findings audited 2026-05-29 as false-positives (fake API
-        # keys in test fixtures / docs / planning memos — real creds are
-        # env-sourced from /etc/sibyl/env, never committed). The full-history
-        # scan here is what surfaced them; pre-commit's staged-only mode never
-        # did. Regenerate the baseline after a deliberate triage (same
-        # --log-opts as the gate below, so the baseline matches what CI sees):
-        #   gitleaks detect --source . --config .gitleaks.toml --log-opts="HEAD" \
-        #     --redact --report-path .gitleaks-baseline.json
-        #
-        # --log-opts="HEAD" (2026-07-25, root-caused repo-wide-red incident):
-        # actions/checkout's fetch-depth:0 fetches EVERY remote branch, not
-        # just the ref under test (`+refs/heads/*:refs/remotes/origin/*`).
-        # Gitleaks with no --log-opts walks ALL of them, so a fixture-shaped
-        # test literal on any OTHER open branch fails *every* run on *every*
-        # branch, including push-to-main. `--log-opts="HEAD"` restricts the
-        # walk to HEAD's own ancestry — still the ref's FULL history (mid-
-        # branch commits included, per the comment above), just not siblings'.
-        run: gitleaks detect --source . --config .gitleaks.toml --baseline-path .gitleaks-baseline.json --log-opts="HEAD" --redact --no-banner --exit-code 1
+  # Secret scanning moved OFF the PR path 2026-08-06 (was: `secret-scan`, a
+  # gitleaks job on every PR). It was never a required check on `main` — the
+  # step formerly named "gates merges" gated nothing — so it bought a
+  # full-history scan per PR and no enforcement. The same binary, config,
+  # baseline and --log-opts now run in .github/workflows/secret-canary.yml, but
+  # as a WEEKLY POST-MERGE TRIPWIRE: a deliberate downgrade, not an equivalent
+  # relocation. See docs/CI_GATES.md.
+  # Baseline + --log-opts="HEAD" semantics (the 2026-07-25 repo-wide-red
+  # root-cause: checkout's fetch-depth:0 fetches EVERY remote branch, so an
+  # unscoped gitleaks walk failed every run on every branch) moved with it.
 
   # The secret-VALUE canary (greps the tree for live /etc/sibyl/env values) lives
   # in its own workflow — .github/workflows/secret-canary.yml — because it must

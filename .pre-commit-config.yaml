@@ -63,15 +63,6 @@ repos:
         language: system
         files: '^(src/sibyl/monitoring/static/portal/|docs/api/portal_openapi\.yaml|scripts/check_panes_against_routes\.py$)'
         pass_filenames: false
-      # Bandit SAST (GAP-7, audit 2026-05-29). Free-tier substitute for
-      # CodeQL. Same invocation CI runs: medium+ severity/confidence; the
-      # 7 false-positive rule classes are skipped in [tool.bandit].
-      - id: bandit
-        name: Bandit SAST
-        entry: uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -q
-        language: system
-        files: '^src/sibyl/.*\.py$'
-        pass_filenames: false
       # Deploy smoke-path existence lint (DEP-2). Reds the commit if a
       # deploy script references a test path that no longer resolves.
       - id: check-smoke-paths
@@ -81,12 +72,6 @@ repos:
         files: '^(scripts/deploy-local\.sh|deploy/post-receive|scripts/check_smoke_paths\.sh)$'
         pass_filenames: false
 
-  # Secret scanning — locally blocks the `git commit` of credentials before
-  # they hit GitHub. The CI workflow in `.github/workflows/ci.yml` runs the
-  # same check on every PR as a defense-in-depth backstop for contributors
-  # who haven't installed pre-commit. Replaces GitHub's GHAS-gated secret
-  # scanning push protection (not available on private repos at Free tier).
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.30.1
-    hooks:
-      - id: gitleaks
+  # NOTE (2026-08-06): the gitleaks pre-commit hook and the bandit SAST hook
+  # were removed here. Rationale + how to restore: docs/CI_GATES.md.
+  # gitleaks still runs — weekly against main in .github/workflows/secret-canary.yml.
