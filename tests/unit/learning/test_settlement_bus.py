@@ -252,3 +252,34 @@ class TestPersistence:
         bus.publish(_event())
         # No file created, but retry queue still works
         assert bus.retry_queue_depth == 1
+
+
+class TestCoerceQuantity:
+    """Panel backfill (2026-08-06): the ONE sanitizer for every ingress path."""
+
+    def test_valid_positive_int_passes(self):
+        from sibyl.learning.settlement_bus import coerce_quantity
+
+        assert coerce_quantity(25) == 25
+
+    def test_everything_unprovable_is_none(self):
+        from sibyl.learning.settlement_bus import coerce_quantity
+
+        for bad in (True, False, 0, -3, 2.0, "12", None, [12]):
+            assert coerce_quantity(bad) is None, bad
+
+    def test_replay_coerces_corrupt_store_bytes(self, tmp_path):
+        # A hand-edited/corrupt retry row with quantity=true must rehydrate as
+        # None, matching the live emit's guard (asymmetric ingress was the flag).
+        import json
+
+        persist_file = tmp_path / "retry.jsonl"
+        bus1 = SettlementBus(persistence_path=persist_file)
+        bus1.subscribe(_ExplodingSubscriber())
+        bus1.publish(_event())
+        raw = json.loads(persist_file.read_text().strip())
+        raw["event"]["quantity"] = True
+        persist_file.write_text(json.dumps(raw) + "\n")
+        recovered = SettlementBus(persistence_path=persist_file).replay_events()
+        assert len(recovered) == 1
+        assert recovered[0].quantity is None

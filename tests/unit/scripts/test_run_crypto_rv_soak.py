@@ -940,4 +940,22 @@ class TestDepthProducer:
             raise RuntimeError("down")
 
         boom.get_orderbook = _boom
-        assert await _soak._touch_snapshot(boom, "T") is None
+        # Transport failure and schema breakage are DISTINCT durable outcomes
+        # (panel backfill): an API regression must not read as a transient outage.
+        assert await _soak._touch_snapshot(boom, "T") == _soak._SNAP_UNAVAILABLE
+
+        schema = MagicMock()
+
+        class _BadLevel:
+            price_cents = None  # int(None) → parse failure, fetch succeeded
+            quantity = 5
+
+        class _BadBook:
+            yes_bids = [_BadLevel()]
+            yes_asks = [_BadLevel()]
+
+        async def _bad_book(ticker):
+            return _BadBook()
+
+        schema.get_orderbook = _bad_book
+        assert await _soak._touch_snapshot(schema, "T") == _soak._SNAP_SCHEMA_INVALID

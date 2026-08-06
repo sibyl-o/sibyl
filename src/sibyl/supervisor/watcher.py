@@ -142,7 +142,7 @@ def _replay_settlements(
     Returns:
         The new high-water mark (total lines processed).
     """
-    from sibyl.learning.settlement_bus import SettlementEvent
+    from sibyl.learning.settlement_bus import SettlementEvent, coerce_quantity
 
     if not settlements_path.exists():
         return start_offset
@@ -181,14 +181,7 @@ def _replay_settlements(
         # WS-3: the settlements.jsonl record has carried "quantity" since the
         # ADR-021 provenance write; thread it through (same None-vs-missing
         # guard as the numerics above — an explicit null must not int()-crash).
-        quantity_raw = data.get("quantity")
-        quantity = (
-            quantity_raw
-            if isinstance(quantity_raw, int)
-            and not isinstance(quantity_raw, bool)
-            and quantity_raw > 0
-            else None
-        )
+        quantity = coerce_quantity(data.get("quantity"))
         event = SettlementEvent(
             contract_id=data.get("contract_id", ""),
             predicted_prob=float(predicted_prob) if predicted_prob is not None else 0.5,

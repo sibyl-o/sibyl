@@ -893,7 +893,9 @@ def test_ledger_select_pushes_dedup_down_to_sql():
     # earliest POST-epoch row, not surface the corrupt pre-epoch one and vanish).
     assert _LEDGER_SELECT.count("%s") == 5
     inner = _LEDGER_SELECT.split(") d ")[0]
-    assert "AND predicted_at >= %s" in inner
+    # NULL-tolerant (panel backfill): NULL predicted_at must pass SQL for every
+    # domain — the Python backstop is the single NULL authority (counted).
+    assert "AND (predicted_at IS NULL OR predicted_at >= %s)" in inner
 
 
 def test_reemission_result_unchanged_with_sql_pushdown(tmp_path):

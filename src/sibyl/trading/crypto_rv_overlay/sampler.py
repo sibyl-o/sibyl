@@ -30,6 +30,12 @@ from sibyl.trading.crypto_rv_overlay.rules import (
     staleness_ok,
 )
 
+# The depth-producer in scripts/run_crypto_rv_soak.py triggers on EXACTLY this
+# reason (panel backfill 2026-08-06): a rename here would silently disable the
+# lazy orderbook fetch and return the soak to n=0. Shared constant + a pin test
+# make a rename redden tests instead of starving the soak.
+ZERO_SIZE_REASON = "zero_size_after_bounds"
+
 DensityVariant = Literal["v18", "lognormal"]
 
 
@@ -249,7 +255,7 @@ def evaluate_bracket(
     )
     if size_cents <= 0:
         return TakerDecision(
-            should_trade=False, side=side, reason="zero_size_after_bounds", net_edge_cents=net_edge
+            should_trade=False, side=side, reason=ZERO_SIZE_REASON, net_edge_cents=net_edge
         )
 
     return TakerDecision(
