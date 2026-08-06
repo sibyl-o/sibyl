@@ -4448,9 +4448,10 @@ def _make_economics_settler():
       * KXRATECUTCOUNT-{YY}{MON}{DD}-T{N} — count of >=25bp Fed cuts via DFF
         before/after every FOMC meeting between today and the horizon day.
 
-    Other types (KXGDP, KXFEDCOMBO, KXLCPIMAXYOY) are skipped — they need
-    per-type semantics not blocking the flywheel. See TODOs in the dispatch
-    loop below.
+    Other types (KXFEDCOMBO, KXLCPIMAXYOY) are skipped — they need per-type
+    semantics not blocking the flywheel. See TODOs in the dispatch loop below.
+    (KXGDP settles too — annualized QoQ growth from GDPC1 levels; an earlier
+    version of this docstring listed it as skipped.)
 
     KXFEDDECISION ticker convention (verified against live Kalshi titles
     2026-05-09): the parser's "digit × 25 = bps" docstring is misleading.

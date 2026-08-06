@@ -515,6 +515,23 @@ class PnLTracker:
     # Accounting self-consistency (the audit's "loud-failure backstop")
     # ------------------------------------------------------------------
 
+    def position_fill_lots(self, contract_id: str) -> list[tuple[int, int]]:
+        """Open FIFO fill lots as ``(price_cents, quantity)`` tuples ([] if flat).
+
+        Read-only. The settle path reads this BEFORE ``settle_contract`` so the
+        published SettlementEvent can carry a MEASURED per-lot entry fee rather
+        than a fee derived from the decision-time signal price (WS-3 panel F1:
+        a position accumulated across fills at different prices would otherwise
+        be fee'd as if the whole position filled at the last signal price).
+        Per-lot ceil can only over-charge relative to Kalshi's per-order ceil
+        when one order partial-fills into several lots — the conservative
+        direction for a promotion gate.
+        """
+        pos = self._positions.get(contract_id)
+        if pos is None:
+            return []
+        return list(pos.fills_fifo)
+
     def position_quantity(self, contract_id: str) -> int:
         """Open quantity held for ``contract_id`` (0 if flat). Read-only.
 

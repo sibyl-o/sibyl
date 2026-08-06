@@ -213,6 +213,27 @@ class TestPersistence:
         assert r.floor_strike == 2070.0
         assert r.cap_strike == 2089.99
 
+    def test_replay_preserves_quantity(self, tmp_path):
+        """WS-3: dropping ``quantity`` on crash-restart replay would strip the fee
+        input and re-open the cost_cents-NULL hole the field exists to close."""
+        persist_file = tmp_path / "retry.jsonl"
+        bus1 = SettlementBus(persistence_path=persist_file)
+        bus1.subscribe(_ExplodingSubscriber())
+        event = SettlementEvent(
+            contract_id="KXMLBGAME-26AUG05-SEA",
+            predicted_prob=0.6,
+            outcome=True,
+            realized_pnl_cents=400,
+            side="yes",
+            domain="mlb",
+            settled_at=datetime.now(UTC),
+            quantity=25,
+        )
+        bus1.publish(event)
+        recovered = SettlementBus(persistence_path=persist_file).replay_events()
+        assert len(recovered) == 1
+        assert recovered[0].quantity == 25
+
     def test_stats_includes_all_metrics(self, tmp_path):
         bus = SettlementBus(persistence_path=tmp_path / "retry.jsonl")
         bus.subscribe(_ExplodingSubscriber())

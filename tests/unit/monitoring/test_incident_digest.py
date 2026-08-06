@@ -209,6 +209,13 @@ def _clocks(**kw: Any) -> dict[str, Any]:
             "resolver_age_h": 20.0,
             "resolver_error": None,
         },
+        "rv_soak": {
+            "n": 12,
+            "verdict": "CONTINUE",
+            "taker_age_h": 0.3,
+            "scorer_age_h": 2.0,
+            "error": None,
+        },
     }
     base.update(kw)
     return base
@@ -242,6 +249,7 @@ class TestReleaseClockBuilder:
             "Arms-down",
             "Options writer",
             "Improvement loop",
+            "RV soak",
         ):
             assert needle in s
         # the Kalshi (real-money) line comes first in the section
@@ -549,9 +557,10 @@ class TestReleaseClockBuilder:
                 "arms_down": dict(crashed),
                 "options_writer": dict(crashed),
                 "improvement_loop": dict(crashed),
+                "rv_soak": dict(crashed),
             }
         )
-        assert len(lines) == 8
+        assert len(lines) == 9
         for line in lines:
             if "Look-integrity" in line:
                 continue
@@ -1028,6 +1037,7 @@ class TestLoadReleaseClocks:
             "arms_down",
             "options_writer",
             "improvement_loop",
+            "rv_soak",
         }
         # empty tree → every file-backed clock is an explicit error, not a crash
         assert clocks["kalshi"]["error"] is not None
@@ -1401,3 +1411,99 @@ class TestPanelClockHardening:
             )
         )
         assert "resolver ran 20.0h ago (2✓/1✗)" in text
+
+
+class TestRvSoakClock:
+    """(i) 2026-08-05, panel-hardened: the status token is a WORST-CONDITION
+    ladder — n>0 with a dead taker/frozen scorer must never render OK."""
+
+    def _rv(self, **kw):
+        base = {
+            "n": 12,
+            "verdict": "CONTINUE",
+            "taker_age_h": 0.3,
+            "scorer_age_h": 2.0,
+            "error": None,
+        }
+        base.update(kw)
+        return base
+
+    def test_zero_accrual_with_live_taker_is_attention(self) -> None:
+        text = _clock_text(_clocks(rv_soak=self._rv(n=0)))
+        assert "RV soak: ATTENTION" in text
+        assert "n=0 accrued — gates pass nothing (operator calibration pending)" in text
+
+    def test_accruing_soak_with_live_taker_and_scorer_is_ok(self) -> None:
+        text = _clock_text(_clocks(rv_soak=self._rv()))
+        assert "RV soak: OK — n=12 accrued, taker alive (0.3h)" in text
+
+    def test_accrual_with_dead_taker_is_attention_not_ok(self) -> None:
+        # THE panel case: accrual from last week + dead taker rendered OK.
+        text = _clock_text(_clocks(rv_soak=self._rv(taker_age_h=9.0)))
+        assert "RV soak: ATTENTION" in text and "taker STALLED (9.0h" in text
+        assert "RV soak: OK" not in text
+
+    def test_missing_events_file_is_attention_not_ok(self) -> None:
+        text = _clock_text(_clocks(rv_soak=self._rv(taker_age_h=None)))
+        assert "RV soak: ATTENTION" in text and "taker liveness unknown" in text
+
+    def test_frozen_scorer_is_attention_even_with_positive_n(self) -> None:
+        # Panel: scorer dies, taker keeps appending — n freezes at a healthy
+        # value; the exact stall this clock exists to surface, one component over.
+        text = _clock_text(_clocks(rv_soak=self._rv(scorer_age_h=50.0)))
+        assert "RV soak: ATTENTION" in text and "scorer frozen (50.0h" in text
+
+    def test_adverse_verdict_is_attention(self) -> None:
+        text = _clock_text(_clocks(rv_soak=self._rv(verdict="STOP")))
+        assert "RV soak: ATTENTION" in text and "verdict STOP" in text
+
+    def test_missing_state_is_unknown(self) -> None:
+        text = _clock_text(
+            _clocks(
+                rv_soak={
+                    "n": None,
+                    "verdict": None,
+                    "taker_age_h": None,
+                    "scorer_age_h": None,
+                    "error": "crypto_rv_soak_score_state.json missing",
+                }
+            )
+        )
+        assert "RV soak: UNKNOWN" in text and "missing" in text
+
+    def test_loader_reads_state_events_and_scorer_age(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_rv_soak_clock
+
+        state = tmp_path / "data" / "research" / "crypto_rv_soak_score_state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"verdict": "CONTINUE", "n": 0}))
+        (tmp_path / "data" / "research" / "crypto_rv_soak_events.jsonl").write_text("x\n")
+        out = _load_rv_soak_clock(tmp_path, AS_OF)
+        assert out["n"] == 0 and out["verdict"] == "CONTINUE"
+        assert isinstance(out["taker_age_h"], float)
+        assert isinstance(out["scorer_age_h"], float)
+
+    def test_loader_rejects_bool_negative_and_coerces_string_n(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_rv_soak_clock
+
+        state = tmp_path / "data" / "research" / "crypto_rv_soak_score_state.json"
+        state.parent.mkdir(parents=True)
+        for raw, expect in ((True, None), (-5, None), ("0", 0), (3.7, 3)):
+            state.write_text(json.dumps({"verdict": "CONTINUE", "n": raw}))
+            out = _load_rv_soak_clock(tmp_path, AS_OF)
+            assert out["n"] == expect, (raw, out["n"])
+
+    def test_loader_non_dict_state_is_error(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_rv_soak_clock
+
+        state = tmp_path / "data" / "research" / "crypto_rv_soak_score_state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps([1, 2, 3]))
+        out = _load_rv_soak_clock(tmp_path, AS_OF)
+        assert out["n"] is None and "not a JSON object" in out["error"]
+
+    def test_loader_missing_state_reports_error(self, tmp_path) -> None:
+        from sibyl.monitoring.incident_digest import _load_rv_soak_clock
+
+        out = _load_rv_soak_clock(tmp_path, AS_OF)
+        assert out["n"] is None and "missing" in out["error"]

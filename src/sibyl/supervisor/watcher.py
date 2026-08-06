@@ -178,6 +178,17 @@ def _replay_settlements(
         predicted_prob = data.get("predicted_prob")
         realized_pnl_cents = data.get("realized_pnl_cents")
         settled_at = data.get("settled_at") or data.get("timestamp")
+        # WS-3: the settlements.jsonl record has carried "quantity" since the
+        # ADR-021 provenance write; thread it through (same None-vs-missing
+        # guard as the numerics above — an explicit null must not int()-crash).
+        quantity_raw = data.get("quantity")
+        quantity = (
+            quantity_raw
+            if isinstance(quantity_raw, int)
+            and not isinstance(quantity_raw, bool)
+            and quantity_raw > 0
+            else None
+        )
         event = SettlementEvent(
             contract_id=data.get("contract_id", ""),
             predicted_prob=float(predicted_prob) if predicted_prob is not None else 0.5,
@@ -187,6 +198,7 @@ def _replay_settlements(
             side=data.get("side", "yes"),
             domain=domain,
             settled_at=datetime.fromisoformat(settled_at) if settled_at else datetime.now(UTC),
+            quantity=quantity,
         )
         trigger.on_settlement(event)
         replayed += 1
