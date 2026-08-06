@@ -444,6 +444,12 @@ def apply_alert_policy(
 
     - NEW findings (not in the previous state) alert immediately.
     - PERSISTING findings re-alert only after ``REALERT_SECONDS``.
+    - Whichever findings TRIGGER a send, the message REPORTS the complete
+      current set for that severity (``details["findings"]``), with the
+      triggering subset under ``details["new"]``. Only the triggering subset
+      has ``last_alert_at`` stamped, so each finding keeps its own cadence.
+      This is load-bearing for the incident tracker downstream, whose dedup
+      signature is the unit enumeration in this message — see #1712.
     - CLEARED findings get one grouped recovery notice (info severity) —
       but a previous finding may only be cleared when its ``(scope, kind)``
       query domain is in ``verified`` (i.e. the check actually ran this
@@ -503,10 +509,32 @@ def apply_alert_policy(
     )
     for severity in due_severities:
         batch = [k for k in due if effective[k]["severity"] == severity]
-        message = f"Unit liveness: {len(batch)} {severity} finding(s)\n" + "\n".join(
-            effective[k]["summary"] for k in batch
+        # `due` decides WHETHER to alert; it must NOT decide WHAT the alert
+        # says. Report the COMPLETE current set for this severity.
+        #
+        # The incident layer derives its dedup signature from this message's
+        # unit enumeration (incident_signature.py canonicalizes it to a sorted
+        # SET). A due-filtered list therefore makes every signature a PARTIAL
+        # set: a unit that starts failing while others sit in cooldown alerts
+        # ALONE, minting a one-element incident that `run_supersede_sweep` can
+        # never collapse — disjoint sets are incomparable, so containment has
+        # nothing to work with. That is the #1712 accumulation engine: 16 of
+        # the 22 open incidents on 2026-08-06, including `{ownership-sweep}`
+        # and `{paper-ledger-soak}` filed as disjoint singletons 14 min apart.
+        #
+        # Reporting the full set makes a STABLE condition re-emit an IDENTICAL
+        # signature (occurrence bump, no new row) and a GROWING one emit a
+        # strict superset (supersedable). It also strictly improves the alert:
+        # "b just failed, a is still down" beats "b failed".
+        reported = [k for k in sorted(effective) if effective[k]["severity"] == severity]
+        message = f"Unit liveness: {len(reported)} {severity} finding(s)\n" + "\n".join(
+            effective[k]["summary"] for k in reported
         )
-        if notify(message, {"findings": batch}, severity):
+        # Stamp ONLY the due keys. Stamping every reported key would reset the
+        # cooldown of findings that did not trigger this alert, so a steady
+        # drip of new failures would keep pushing the old ones' re-alert clock
+        # forward and they would go permanently silent.
+        if notify(message, {"findings": reported, "new": batch}, severity):
             alerted.update(batch)
 
     # Recovery notices are NOT fire-and-forget: keys whose send failed

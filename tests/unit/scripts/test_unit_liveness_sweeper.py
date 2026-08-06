@@ -343,10 +343,54 @@ def test_new_finding_alerts_even_while_old_one_in_cooldown() -> None:
     current = {old_key: _finding(old_key), new_key: _finding(new_key)}
     notify = NotifySpy()
     state = mod.apply_alert_policy(current, prev, NOW + timedelta(minutes=5), notify)
+    # ONE alert, TRIGGERED by the new finding only (the old one is in cooldown).
     assert len(notify.calls) == 1
-    message = notify.calls[0][0]
-    assert "sibyl-b.service" in message and "sibyl-a.service" not in message
+    message, details, _sev = notify.calls[0]
+    # ...but it REPORTS the complete current set (#1712). A due-filtered message
+    # made the downstream incident signature a PARTIAL set, so each newly-failing
+    # unit minted a disjoint singleton incident that supersede could never
+    # collapse. `due` gates WHETHER to send, never WHAT is reported.
+    assert "sibyl-b.service" in message
+    assert "sibyl-a.service" in message
+    assert details["findings"] == [old_key, new_key]
+    assert details["new"] == [new_key]
+    # The cooldown finding is reported but NOT re-stamped — it keeps its own
+    # re-alert clock, so a drip of new failures cannot silence it forever.
     assert state["findings"][old_key]["last_alert_at"] == NOW.isoformat()
+    assert state["findings"][new_key]["last_alert_at"] == (NOW + timedelta(minutes=5)).isoformat()
+
+
+def test_stable_finding_set_reports_identical_units_across_realerts() -> None:
+    """#1712 invariant: an unchanged condition re-emits an IDENTICAL unit
+    enumeration, so the incident layer bumps ONE row instead of forking a new one.
+    """
+    keys = ["failed:system:sibyl-a.service", "failed:system:sibyl-b.service"]
+    current = {k: _finding(k) for k in keys}
+    first = NotifySpy()
+    state = mod.apply_alert_policy(current, {}, NOW, first)
+    later = NOW + timedelta(seconds=mod.REALERT_SECONDS + 60)
+    second = NotifySpy()
+    mod.apply_alert_policy(current, state, later, second)
+    assert first.calls[0][1]["findings"] == second.calls[0][1]["findings"] == keys
+    # Byte-identical enumeration => identical downstream dedup signature.
+    assert first.calls[0][0] == second.calls[0][0]
+
+
+def test_growing_finding_set_reports_a_strict_superset() -> None:
+    """A set that GROWS emits a strict superset — the relation
+    run_supersede_sweep needs to retire the narrower incident. Before #1712 the
+    second alert named only the new unit, yielding a disjoint singleton.
+    """
+    a, b = "failed:system:sibyl-a.service", "failed:system:sibyl-b.service"
+    first = NotifySpy()
+    state = mod.apply_alert_policy({a: _finding(a)}, {}, NOW, first)
+    second = NotifySpy()
+    mod.apply_alert_policy(
+        {a: _finding(a), b: _finding(b)}, state, NOW + timedelta(minutes=5), second
+    )
+    before = set(first.calls[0][1]["findings"])
+    after = set(second.calls[0][1]["findings"])
+    assert after > before, "grown set must be a strict superset, not a disjoint singleton"
 
 
 def test_failed_send_leaves_alert_unstamped_for_retry() -> None:
