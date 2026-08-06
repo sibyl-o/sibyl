@@ -21,8 +21,14 @@ on:
   workflow_run:
     # Secret Canary removed 2026-08-06: it is fail-closed (SIBYL_CANARY_STRICT)
     # so a misconfigured runner env pages just like a real finding, and it ran
-    # daily. Now weekly; a genuine finding still surfaces via GitHub's own
-    # scheduled-workflow-failure email.
+    # daily. Now weekly and UNPAGED.
+    #
+    # Caveat recorded deliberately: the remaining fallback is GitHub's
+    # scheduled-workflow-failure email, which is notification-preference
+    # dependent and routes to the account that last touched the cron line. That
+    # is NOT equivalent to this pager — a genuine leaked-key finding now has
+    # materially higher alert latency. Accepted for a single-operator repo;
+    # re-add "Secret Canary" to the list below to restore paging.
     workflows: ["CI", "Test"]
     types: [completed]
 

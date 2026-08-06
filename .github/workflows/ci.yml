@@ -111,9 +111,11 @@ jobs:
 
   # Secret scanning moved OFF the PR path 2026-08-06 (was: `secret-scan`, a
   # gitleaks job on every PR). It was never a required check on `main` — the
-  # step name "gates merges" below was wrong — so it cost a full-history scan
-  # per PR while gating nothing. The same gitleaks invocation now runs weekly
-  # against main in .github/workflows/secret-canary.yml. See docs/CI_GATES.md.
+  # step formerly named "gates merges" gated nothing — so it bought a
+  # full-history scan per PR and no enforcement. The same binary, config,
+  # baseline and --log-opts now run in .github/workflows/secret-canary.yml, but
+  # as a WEEKLY POST-MERGE TRIPWIRE: a deliberate downgrade, not an equivalent
+  # relocation. See docs/CI_GATES.md.
   # Baseline + --log-opts="HEAD" semantics (the 2026-07-25 repo-wide-red
   # root-cause: checkout's fetch-depth:0 fetches EVERY remote branch, so an
   # unscoped gitleaks walk failed every run on every branch) moved with it.

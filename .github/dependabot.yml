@@ -2,8 +2,12 @@
 #
 # Cadence dropped weekly -> monthly on 2026-08-06: the weekly interval was
 # producing ~35 PRs/60d (~4/wk), each fanning out full CI on the self-hosted
-# pool and churning uv.lock (a known gmk pull-blocker). Monthly keeps the
-# bitrot protection below at ~1 grouped PR per ecosystem per month.
+# pool and churning uv.lock (a known gmk pull-blocker). Note what `monthly`
+# actually is: a CHECK cadence, not a hard PR cap. Grouped minor/patch bumps
+# collapse to one PR per ecosystem per run, but non-ignored MAJORS still open
+# individually, and Dependabot SECURITY-update PRs are advisory-triggered and
+# ignore this schedule entirely. open-pull-requests-limit caps concurrently
+# open PRs, not monthly volume.
 #
 # Pinning (PR #109) is correct security hygiene, but pinned SHAs bitrot:
 # CVEs go unfixed, runner OS bumps surface incompatibilities, and a deleted
