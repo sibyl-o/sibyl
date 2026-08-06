@@ -123,11 +123,15 @@ class ScoreboardConfig:
     # nhl (2026-07-01) is the same pure-binary moneyline shape as mlb. Scalar-bracket
     # (crypto) domains are routed SEPARATELY (``scalar_bracket_domains``) because their
     # authoritative score is event-level RPS, not per-row Brier — keep them OUT of this
-    # tuple. Weather is CRPS (``crps_domains``); economics needs per-settlement shape
-    # routing (mixed binary + Fed partitions) so it stays RECORD_ONLY for now. This tuple
-    # MUST stay in sync with live_trader._LEDGER_DOMAINS for binary domains (see the
-    # gate-consistency test) — a one-sided add silently produces rows-with-no-series.
-    domains: tuple[str, ...] = ("nfl", "mlb", "nhl")
+    # tuple. Weather is CRPS (``crps_domains``). economics (WS-3, master measurement
+    # plan 2026-08-05) is the INTERIM binary-strikes series: its threshold strikes
+    # (KXGDP/KXCPI/KXPAYROLLS/KXRATECUTCOUNT — independent above/below claims) Brier
+    # cleanly, while the Fed partition (KXFEDDECISION, exactly-one-of) is excluded by
+    # the ticker-prefix guard until a per-prefix shape router exists — do NOT
+    # binary-score a partition. This tuple MUST stay in sync with
+    # live_trader._LEDGER_DOMAINS for binary domains (see the gate-consistency test)
+    # — a one-sided add silently produces rows-with-no-series.
+    domains: tuple[str, ...] = ("nfl", "mlb", "nhl", "economics")
     # Scalar-bracket (mutually-exclusive ORDERED partition) domains scored with
     # event-level RPS (ADR-021 PR-3a). Crypto first; weather follows once its
     # ladder geometry is stamped onto the ledger.
@@ -1144,16 +1148,39 @@ def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]
 # the in-memory unit FakeDbs — which return every row and substring-match the query
 # instead of executing it — keep deduping; the substring ``FROM alpha_event_ledger``
 # is preserved so those fakes still match.
-# Binary game domains score GAME contracts only (2026-07-12): each domain's
-# dated game series. Season/franchise futures (Super Bowl, Cup, pennants,
-# legacy KXNFL-{YY}-WIN season markets) are a DIFFERENT bet class predicted
-# months out — blending them into the game model's Brier/IC corrupts the
-# series the promotion gates read. Rows excluded by this guard are counted
-# into the result's health dict, never silently dropped.
-_BINARY_GAME_TICKER_PREFIXES: dict[str, str] = {
-    "nfl": "KXNFLGAME-",
-    "mlb": "KXMLBGAME-",
-    "nhl": "KXNHLGAME-",
+# Per-domain ticker-prefix INCLUSION guard for the binary Brier series (values are
+# tuples — ``str.startswith`` accepts them natively). Two distinct corruptions it
+# blocks, both "different bet class in the same series":
+#   * sports (2026-07-12): GAME contracts only — season/franchise futures (Super
+#     Bowl, Cup, legacy KXNFL-{YY}-WIN) are predicted months out; blending them
+#     into the game model's Brier/IC corrupts the series the promotion gates read.
+#   * economics (WS-3): threshold strikes only — KXFEDDECISION is a mutually-
+#     exclusive PARTITION (exactly one of hold/cut/hike settles YES), and
+#     binary-scoring a partition's legs as independent rows is the shape error
+#     the RECORD_ONLY deferral existed to prevent. Its interim exclusion here is
+#     what makes the binary-strikes series honest; a per-prefix shape router
+#     (RPS for the partition) can lift it later.
+# Rows excluded by this guard are counted into the result's health dict, never
+# silently dropped.
+_BINARY_GAME_TICKER_PREFIXES: dict[str, tuple[str, ...]] = {
+    "nfl": ("KXNFLGAME-",),
+    "mlb": ("KXMLBGAME-",),
+    "nhl": ("KXNHLGAME-",),
+    "economics": ("KXGDP-", "KXCPI-", "KXPAYROLLS-", "KXRATECUTCOUNT-"),
+}
+
+# Series epoch: the earliest ``predicted_at`` a domain's ledger rows carry a
+# trustworthy ``predicted_prob``. Before #1161 (merged 2026-06-30, the ADR-021 #24
+# forecast-not-bet-confidence fix) the recorded prob was the POST-flip traded-side
+# ``model_prob`` — on a side='no' row that is P(NO) against a YES-space ``outcome``,
+# i.e. inverted. Measured on gmk 2026-08-05: economics NO-rows predicted 06-30 are
+# 269/286 above 0.5 (the flipped signature); 07-01 onward are 0/296. Launching the
+# series over the mixed history would ship a Brier dominated by pre-fix inversion,
+# so scoring starts where the recorded forecast became a calibrated P(YES).
+# Excluded rows are counted into health, never silently dropped. Rows with no
+# usable ``predicted_at`` are excluded too (fail-closed: cannot prove post-epoch).
+_SERIES_EPOCH: dict[str, datetime] = {
+    "economics": datetime(2026, 7, 1, tzinfo=UTC),
 }
 
 _LEDGER_SELECT = (
@@ -2115,6 +2142,36 @@ class ScoreboardSubscriber:
                     excluded_sample,
                 )
             rows = game_rows
+        # WS-3 epoch guard (see _SERIES_EPOCH): drop rows recorded before the
+        # domain's series epoch — their predicted_prob is the pre-#1161 flipped
+        # bet-confidence, and one launch over mixed history poisons the series
+        # the promotion gates read. Python-side like the dedup backstop (the
+        # unit FakeDbs don't execute SQL); counted into health, never silent.
+        epoch = _SERIES_EPOCH.get(domain)
+        n_pre_epoch = 0
+        if epoch is not None:
+
+            def _post_epoch(r: dict[str, Any]) -> bool:
+                ts = r.get("predicted_at")
+                if not isinstance(ts, datetime):
+                    return False
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=UTC)
+                return ts >= epoch
+
+            fresh_rows = [r for r in rows if _post_epoch(r)]
+            n_pre_epoch = len(rows) - len(fresh_rows)
+            if n_pre_epoch:
+                logger.warning(
+                    "scoreboard %s v%s domain=%s: excluded %d pre-epoch ledger row(s) "
+                    "(predicted_at < %s) from the series",
+                    model_id,
+                    model_version,
+                    domain,
+                    n_pre_epoch,
+                    epoch.isoformat(),
+                )
+            rows = fresh_rows
         # Collapse paper-daemon re-emissions to ONE settled row per contract (the
         # earliest/decision-time ``predicted_at``) BEFORE counting/scoring. Without
         # this, a held bet's many re-emitted settled rows each count as an
@@ -2158,6 +2215,9 @@ class ScoreboardSubscriber:
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
         if prefix:
             result.health["non_game_rows_excluded"] = n_non_game
+        if epoch is not None:
+            result.health["pre_epoch_rows_excluded"] = n_pre_epoch
+            result.health["series_epoch"] = epoch.isoformat()
             if excluded_sample:
                 result.health["non_game_excluded_sample"] = excluded_sample
         if self._ledger is not None:

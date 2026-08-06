@@ -1781,6 +1781,80 @@ class TestSettlementBusIntegration:
         assert received[0].outcome is True
         assert received[0].realized_pnl_cents == 500
 
+    async def test_settlement_event_carries_fill_qty_captured_before_settle(self):
+        """WS-3: the published event's ``quantity`` is the FILLED position qty
+        read from the tracker BEFORE ``settle_contract`` deletes the position
+        (``record_settlement`` pops the dict entry — read after, and a real
+        tracker reports 0, silently re-opening the cost_cents-NULL hole)."""
+        received: list[SettlementEvent] = []
+
+        class _Collector:
+            def on_settlement(self, event: SettlementEvent) -> None:
+                received.append(event)
+
+        bus = SettlementBus()
+        bus.subscribe(_Collector())
+        trader, mocks = _make_trader(contract_ids=["TEST-01"], settlement_bus=bus)
+        trader._contract_settler = lambda ids: [("TEST-01", True)]
+        trader._signal_registry["TEST-01"] = {
+            "model_prob": 0.65,
+            "confidence": 0.8,
+            "side": "YES",
+            "price_cents": 50,
+            "edge_cents": 5,
+            "metadata": {},
+        }
+        mocks["pnl_tracker"].open_position_ids = {"TEST-01"}
+        calls: list[str] = []
+
+        def _qty(cid: str) -> int:
+            calls.append("qty")
+            return 20
+
+        def _settle(cid: str, favorable: bool) -> int:
+            calls.append("settle")
+            return 500
+
+        mocks["pnl_tracker"].position_quantity.side_effect = _qty
+        mocks["pnl_tracker"].settle_contract.side_effect = _settle
+
+        trader._settle_expired()
+
+        assert len(received) == 1
+        assert received[0].quantity == 20
+        # THE invariant: qty read before the position-deleting settle.
+        assert calls == ["qty", "settle"]
+
+    async def test_flat_contract_publishes_quantity_none(self):
+        """A 0-qty read (already-flat contract) must publish None, not 0 — the
+        cost producer treats None as un-costed; 0 would be a fabricated claim."""
+        received: list[SettlementEvent] = []
+
+        class _Collector:
+            def on_settlement(self, event: SettlementEvent) -> None:
+                received.append(event)
+
+        bus = SettlementBus()
+        bus.subscribe(_Collector())
+        trader, mocks = _make_trader(contract_ids=["TEST-01"], settlement_bus=bus)
+        trader._contract_settler = lambda ids: [("TEST-01", True)]
+        trader._signal_registry["TEST-01"] = {
+            "model_prob": 0.65,
+            "confidence": 0.8,
+            "side": "YES",
+            "price_cents": 50,
+            "edge_cents": 5,
+            "metadata": {},
+        }
+        mocks["pnl_tracker"].open_position_ids = {"TEST-01"}
+        mocks["pnl_tracker"].position_quantity.return_value = 0
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+
+        trader._settle_expired()
+
+        assert len(received) == 1
+        assert received[0].quantity is None
+
     async def test_no_bus_does_not_raise(self):
         trader, mocks = _make_trader(contract_ids=["TEST-01"])
         trader._contract_settler = lambda ids: [("TEST-01", True)]

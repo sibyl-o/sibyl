@@ -175,25 +175,25 @@ def settled_id_confidently_foreign(
 # Domains whose predictions are recorded into the ADR-021 alpha_event_ledger.
 # PR-1 was NFL-only; PR-3a added crypto (scalar-bracket / RPS scoring); PR-3b
 # adds mlb (pure binary, same-day settle → Brier/rank-IC via compute_scoreboard).
-# weather (#1146) records pre-gate (CRPS). economics (PR3) records POST-gate but
-# is RECORD-ONLY (see RECORD_ONLY_DOMAINS). nhl (2026-07-01 cross-domain fan-out) is
+# weather (#1146) records pre-gate (CRPS). economics (PR3) records POST-gate; scored
+# since WS-3 (interim binary-strikes Brier). nhl (2026-07-01 cross-domain fan-out) is
 # pure binary like mlb — its settler (`_make_nhl_settler`) + `_RESULT_RESOLVABLE_DOMAINS`
 # membership were already wired; it was starved SOLELY by absence here + from
 # `ScoreboardConfig.domains`. Both added together (pair-locked). Off-season now, so rows
 # accrue when the NHL season opens — the STRUCTURAL fix, not a live number today.
 _LEDGER_DOMAINS = frozenset({"nfl", "crypto", "mlb", "weather", "economics", "nhl"})
 
-# Recorded-but-deliberately-NOT-yet-scored domains. economics has MIXED geometry —
-# binary threshold strikes (KXCPI/GDP/PAYROLLS…, independent above/below) PLUS Fed
-# partitions (KXFEDDECISION, exactly-one-of hold/cut/hike) — so the scoreboard needs
-# a per-prefix settlement-shape router that isn't built yet (do NOT RPS-group the
-# independent strikes, do NOT binary-score the partition). Recording now starts the
-# monthly-cadence clock (CPI/payrolls monthly, GDP quarterly, FOMC ~8×/yr) so a
-# meaningful longitudinal series exists once the scorer lands. The gate-consistency
-# invariant (test_scoreboard_gate_consistency) exempts these from its "every recorded
-# domain is routed by ScoreboardConfig" rule. Rows land binary-shaped (no
-# event_ticker/strike geometry) — harmless while scoring is deferred.
-RECORD_ONLY_DOMAINS = frozenset({"economics"})
+# Recorded-but-deliberately-NOT-yet-scored domains. Empty since WS-3 (master
+# measurement plan 2026-08-05) promoted economics to the interim binary-strikes
+# Brier series: its threshold strikes (KXGDP/KXCPI/KXPAYROLLS/KXRATECUTCOUNT,
+# independent above/below claims) score via compute_scoreboard while the Fed
+# partition (KXFEDDECISION, exactly-one-of — do NOT binary-score a partition) is
+# excluded by the scoreboard's ticker-prefix guard until a per-prefix shape
+# router exists. The mechanism stays: the gate-consistency invariant
+# (test_scoreboard_gate_consistency) exempts members from its "every recorded
+# domain is routed by ScoreboardConfig" rule, so the next deferred domain
+# declares itself here instead of silently producing rows-with-no-series.
+RECORD_ONLY_DOMAINS: frozenset[str] = frozenset()
 
 # ADR-021 #52-weather (2026-06-29): forecast-skill domains whose predictions are
 # recorded for EVERY scanned contract at decision time — BEFORE the risk-approval gate
@@ -4315,6 +4315,14 @@ class LiveTrader:
                     self._config.contract_ids.remove(contract_id)
                 continue
 
+            # WS-3: capture the FILLED quantity before settle_contract deletes the
+            # position (record_settlement pops the dict entry) — this is the fee
+            # input _derive_cost_cents needs, and the signal-registry quantity is
+            # the REQUESTED size, not what filled. Anything but a positive int
+            # publishes None (un-costed, the honest direction) — same fail-closed
+            # rule the cost producer applies.
+            _q = self._pnl_tracker.position_quantity(contract_id)
+            filled_qty = _q if isinstance(_q, int) and not isinstance(_q, bool) and _q > 0 else None
             pnl = self._pnl_tracker.settle_contract(contract_id, favorable)
             # AU-FOLLOWUP-4 (audit 2026-05-21): mirror the close on the
             # paper market client. Without this, PnLTracker drops the
@@ -4623,6 +4631,9 @@ class LiveTrader:
                             regime_id=_meta.get("regime_id"),
                             cost_cents=None,
                             realized_value=realized_value,
+                            # WS-3: the fill qty captured above; None when flat so
+                            # _derive_cost_cents refuses rather than fabricating a fee.
+                            quantity=filled_qty,
                         )
                     )
 

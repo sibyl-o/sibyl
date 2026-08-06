@@ -100,6 +100,19 @@ class SettlementEvent:
     # ``pg_event_bus._serialize_settlement`` / ``_deserialize_settlement`` or it
     # silently strips cross-process (the documented strike_type round-trip trap).
     realized_value: float | None = None
+    # WS-3 (master measurement plan): contracts FILLED for this settlement — the
+    # missing input that let ``AlphaEventLedger._derive_cost_cents`` return None on
+    # every live row, leaving cost_cents NULL ledger-wide and every gross-vs-net
+    # comparison biased exactly where ADR-027's fee-honesty hunt lives. Populated
+    # only by genuine position settles (the fill qty captured BEFORE
+    # ``PnLTracker.settle_contract`` deletes the position); forecast-sweep and
+    # crypto record-only publishes carry None (no position ⇒ no fee — and
+    # ``FORECAST_SETTLE_REASONS`` refuses cost derivation for them anyway).
+    # New-rows-forward: historical NULLs stay NULL. Optional + None (trace_id
+    # precedent). MUST be mirrored in ``replay_events`` below AND in
+    # ``pg_event_bus._serialize_settlement`` / ``_deserialize_settlement`` or it
+    # silently strips cross-process (the documented strike_type round-trip trap).
+    quantity: int | None = None
 
 
 @dataclass(frozen=True)
@@ -547,6 +560,9 @@ class SettlementBus:
                             # ADR-021 #52-weather: same asdict()-serializes-all trap —
                             # read it back or a crash-restart strips the realized value.
                             realized_value=ev.get("realized_value"),
+                            # WS-3: same trap — dropping it here would strip the fee
+                            # input on crash-restart replay.
+                            quantity=ev.get("quantity"),
                         )
                     )
             # Clear the file after successful read

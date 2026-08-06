@@ -595,6 +595,71 @@ def test_end_to_end_mlb_binary_flow_writes_brier_sidecar(tmp_path):
     assert last["rank_ic"] is not None
 
 
+def test_end_to_end_economics_binary_strikes_flow(tmp_path):
+    """WS-3 interim economics series: threshold strikes (KXGDP/KXCPI/…) route
+    through the binary Brier path, while (a) the Fed PARTITION (KXFEDDECISION,
+    exactly-one-of) is prefix-EXCLUDED — binary-scoring a partition's legs is the
+    shape error the RECORD_ONLY deferral existed to prevent — and (b) rows
+    recorded before the 2026-07-01 series epoch (pre-#1161 flipped
+    bet-confidence) are epoch-EXCLUDED. Both exclusions are counted into health.
+
+    The hand-checked Brier is over ONLY the three clean strikes:
+      probs [.7,.3,.6], outcomes [Y,N,Y] → ((.3)²+(.3)²+(.4)²)/3 = 0.11333.
+    The excluded rows carry deliberately terrible probs (0.9 vs opposite
+    outcomes) so a dropped guard shifts the Brier far outside the approx
+    tolerance — the assertion fails the way the guard would fail.
+    """
+    db = LedgerScoreboardFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=200, data_root=tmp_path)
+    ledger = AlphaEventLedger(db=db)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+
+    def _econ_signal(cid: str, prob: float, market: int) -> Signal:
+        return _signal(
+            cid, prob, market, domain="economics", model_id="economics_bayesian_v3", model_version=3
+        )
+
+    clean = [
+        ("KXGDP-26JUL-T2.5", 0.7, 60, True),
+        ("KXGDP-26JUL-T3.5", 0.3, 40, False),
+        ("KXCPI-26JUL-T0.3", 0.6, 55, True),
+    ]
+    for cid, prob, market, outcome in clean:
+        sig = _econ_signal(cid, prob, market)
+        ledger.record_prediction(sig, market_price_cents=market)
+        ev = _settlement(sig, outcome=outcome, pnl=0)
+        ledger.on_settlement(ev)
+        scoreboard.on_settlement(ev)
+
+    # (a) A Fed-partition leg: settled, identity-complete — excluded by prefix only.
+    fed = _econ_signal("KXFEDDECISION-26JUL-C25", 0.9, 85)
+    ledger.record_prediction(fed, market_price_cents=85)
+    fed_ev = _settlement(fed, outcome=False, pnl=0)
+    ledger.on_settlement(fed_ev)
+    scoreboard.on_settlement(fed_ev)
+
+    # (b) A pre-epoch threshold row: recorded before the #1161 fix deployed, so its
+    # predicted_prob is the flipped bet-confidence. Backdate the ledger row.
+    old = _econ_signal("KXGDP-26JUN-T1.5", 0.9, 85)
+    old_pid = ledger.record_prediction(old, market_price_cents=85)
+    db.ledger[old_pid]["predicted_at"] = datetime(2026, 6, 30, 12, 0, tzinfo=UTC)
+    old_ev = _settlement(old, outcome=False, pnl=0)
+    ledger.on_settlement(old_ev)
+    scoreboard.on_settlement(old_ev)
+
+    assert scoreboard.computed >= 1
+    sidecar = tmp_path / "economics" / "rolling_ic.jsonl"
+    assert sidecar.is_file()
+    last = json.loads(sidecar.read_text().splitlines()[-1])
+    assert last["n_observations"] == 3  # partition + pre-epoch rows excluded
+    assert last["brier"] == pytest.approx(0.34 / 3)
+    # Both exclusions are visible in health, never silent.
+    health = scoreboard.last_result.health
+    assert health["non_game_rows_excluded"] == 1
+    assert health["pre_epoch_rows_excluded"] == 1
+    assert health["series_epoch"] == "2026-07-01T00:00:00+00:00"
+
+
 def test_scoreboard_surfaces_ledger_health_counters(tmp_path):
     # Panel order: the ledger-health counters (a biased denominator) must be
     # visible in the scoreboard output.

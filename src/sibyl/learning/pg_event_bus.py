@@ -694,6 +694,10 @@ def _serialize_settlement(event: SettlementEvent) -> dict:
     # when None so non-weather events stay compact.
     if event.realized_value is not None:
         payload["realized_value"] = event.realized_value
+    # WS-3: the fee input (contracts filled). Same round-trip trap — dropped when
+    # None so forecast/record-only events stay compact.
+    if event.quantity is not None:
+        payload["quantity"] = event.quantity
     return payload
 
 
@@ -737,6 +741,8 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         cost_cents=payload.get("cost_cents"),
         # ADR-021 #52-weather: absent in legacy/non-weather rows → None (dataclass default).
         realized_value=payload.get("realized_value"),
+        # WS-3: absent in legacy rows → None (dataclass default).
+        quantity=payload.get("quantity"),
     )
 
 

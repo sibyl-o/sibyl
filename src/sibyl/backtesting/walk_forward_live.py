@@ -1313,6 +1313,7 @@ class WalkForwardLiveBacktester:
 
                 from sibyl.learning.settlement_bus import SettlementEvent
 
+                _qty = sig_data.get("quantity")
                 bus.publish(
                     SettlementEvent(
                         contract_id=cid,
@@ -1322,6 +1323,9 @@ class WalkForwardLiveBacktester:
                         side=sig_data.get("side", "yes"),
                         domain=self._config.domain,
                         settled_at=datetime.now(UTC),
+                        # WS-3 parity with the live emit (backtest events are
+                        # gated out of the ledger; consumers see one shape).
+                        quantity=_qty if isinstance(_qty, int) and _qty > 0 else None,
                     )
                 )
 

@@ -996,9 +996,10 @@ class AlphaEventLedger:
         column stays NULL, the honest "un-costed" flag) whenever any of them is
         missing — a fabricated cost is strictly worse than an absent one:
 
-        * ``quantity`` — contracts filled. NOT on ``SettlementEvent`` today, so on
-          the live path this is ``None`` and no cost is derived. It is read from
-          the explicit kwarg first, then from an event attribute if one appears.
+        * ``quantity`` — contracts filled. Carried on ``SettlementEvent`` since
+          WS-3 (populated by genuine position settles from the pre-settle fill
+          qty; forecast-sweep and record-only publishes carry ``None``). Read
+          from the explicit kwarg first, then from the event attribute.
           Deliberately NOT reconstructed from ``gross_pnl_cents / (100 − entry)``:
           that inversion assumes a single-price fill and silently invents a
           quantity for partial fills, which is the fabrication class this exists
