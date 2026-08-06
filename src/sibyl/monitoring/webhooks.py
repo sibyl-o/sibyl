@@ -31,6 +31,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+# Safe at module scope. Two conditions, BOTH required and both verified:
+#   1. `sibyl/monitoring/__init__.py` is empty (0 lines) — `from sibyl.monitoring
+#      import X` runs the package initializer first, so a cycle there would bite
+#      regardless of how pure X is.
+#   2. `incident_policy` is pure, dependency-free policy tables (only import is
+#      __future__).
+# Neither alone suffices: a pure submodule cannot save you from an importing
+# __init__, and an empty __init__ cannot save you from an importing submodule.
+#
+# For the record, verified empirically rather than assumed: NO module in the
+# incident stack imports `webhooks` (`rg` finds none, and importing
+# `incident_hook` leaves `sibyl.monitoring.webhooks` out of `sys.modules`), so
+# there is no cycle here today. The lazy `incident_hook` import inside
+# `from_env()` is fail-soft optionality — it sits in an `if incident_hook is
+# None` / try-except block — NOT cycle avoidance. An earlier revision of this
+# comment claimed otherwise; that claim was wrong.
+from sibyl.monitoring import incident_policy as _incident_policy
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -510,11 +528,43 @@ class WebhookNotifier:
 
         # Incident bridge (spec §5): fan actionable alerts into the incident
         # source-of-truth. Best-effort — never breaks the webhook send path.
-        if self._incident_hook is not None and sev in self.config.incident_severities:
+        #
+        # RECOVERY events bypass the severity gate. They are sent at `info` by
+        # design (a recovery is not a fault), but `IncidentIngress.handle`
+        # deliberately processes them BEFORE its own severity gate because they
+        # are the ONLY close path for a recovery-paired fault: `ttl_due_closes`
+        # EXCLUDES every key of `RECOVERY_PAIRS` on the "quiet != recovered"
+        # argument, so nothing else ever retires those rows. Gating them on
+        # `incident_severities` (critical/warning) therefore dropped them here
+        # and made every `paper_daemon_down` incident immortal — #1610/#1611 sat
+        # open 5 days with `recovery_pending_since` NULL while the watchdog had
+        # logged "recovery notified" and its send had genuinely succeeded.
+        # NOTE the ordering: the policy lookup is INSIDE the condition, so it is
+        # skipped entirely when the hook is absent (short-circuited by `and`) or
+        # when the severity already qualifies (short-circuited by `or`).
+        # Hoisting it to a local would run a pointless lookup on every notify.
+        # That is the WHOLE argument — it is about wasted work, not safety: a
+        # condition is evaluated BEFORE the `try` below, so inline and hoisted
+        # are equally unguarded, and `is_recovery_event` is a pure dict
+        # membership test that cannot raise anyway. (An earlier revision of this
+        # comment claimed inlining put the call inside the try/except. It does
+        # not, and that reasoning should not be reused.)
+        #
+        # Architectural note: `AlertManager` calls its incident hook
+        # UNCONDITIONALLY and lets `IncidentIngress.handle` be the only gate.
+        # This stack re-implements a severity gate instead, and that asymmetry
+        # is what produced this bug. Collapsing the duplicate filter is the
+        # real fix; this bypass is deliberately the surgical one.
+        if self._incident_hook is not None and (
+            sev in self.config.incident_severities or _incident_policy.is_recovery_event(event_type)
+        ):
             try:
                 self._incident_hook(event_type, message, sev, details)
-            except Exception as exc:  # noqa: BLE001 — never break webhook on hook failure
-                logger.warning("incident_hook raised: %s", exc)
+            except Exception:  # noqa: BLE001 — never break webhook on hook failure
+                # exc_info: these failures are swallowed by design, so the log
+                # is the ONLY signal. This bug class already hid for 5 days;
+                # a bare message without a traceback is how that happens.
+                logger.warning("incident_hook raised", exc_info=True)
 
         channel = channel_for_severity(sev)
         bot_token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
