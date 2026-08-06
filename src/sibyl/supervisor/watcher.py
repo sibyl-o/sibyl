@@ -184,7 +184,9 @@ def _replay_settlements(
         quantity_raw = data.get("quantity")
         quantity = (
             quantity_raw
-            if isinstance(quantity_raw, int) and not isinstance(quantity_raw, bool)
+            if isinstance(quantity_raw, int)
+            and not isinstance(quantity_raw, bool)
+            and quantity_raw > 0
             else None
         )
         event = SettlementEvent(

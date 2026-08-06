@@ -1325,7 +1325,12 @@ class WalkForwardLiveBacktester:
                         settled_at=datetime.now(UTC),
                         # WS-3 parity with the live emit (backtest events are
                         # gated out of the ledger; consumers see one shape).
-                        quantity=_qty if isinstance(_qty, int) and _qty > 0 else None,
+                        # bool excluded: True is an int and would publish qty=1.
+                        quantity=(
+                            _qty
+                            if isinstance(_qty, int) and not isinstance(_qty, bool) and _qty > 0
+                            else None
+                        ),
                     )
                 )
 
