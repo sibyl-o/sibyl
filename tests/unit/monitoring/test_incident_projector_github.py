@@ -14,7 +14,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from sibyl.monitoring.incident_projector_github import GitHubProjector
+from sibyl.monitoring.incident_projector_github import (
+    GitHubProjector,
+    _issue_body_context,
+    _observed_values,
+)
 
 
 def _projector(
@@ -215,3 +219,124 @@ def test_project_uses_injected_redactor_for_comment() -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ---------------------------------------------------------------------------
+# #1721 — the issue body must carry the RAW values, not the dedup key
+# ---------------------------------------------------------------------------
+
+
+def _inc_with_payload(payload: object) -> dict:
+    return {
+        "id": 1,
+        "severity": "warning",
+        "domain": None,
+        "state": "open",
+        # What the operator used to get: the canonicalized dedup key, with every
+        # number collapsed to `<n>` by incident_signature.py.
+        "signature_debug": (
+            "model_degradation|||model discrimination degraded: "
+            "pearson r=<n> (threshold=<n>), brier=<n>, n=<n>"
+        ),
+        "payload": payload,
+    }
+
+
+def test_issue_body_carries_raw_observed_values() -> None:
+    """The numbers ARE the content for a measurement alert (#1721).
+
+    `signature_debug` is built for HASHING — `r=0.005` and `r=0.033` must collapse
+    onto one signature or every re-fire forks a row. Rendering it as the operator
+    payload therefore strips exactly the information. The raw message was already
+    persisted in `payload`; it was simply never read back.
+    """
+    raw = "Model discrimination degraded: Pearson r=0.005 (threshold=0.150), Brier=0.2943, n=20"
+    body = _issue_body_context(_inc_with_payload({"message": raw, "details": {}}))
+    assert "### Observed values" in body
+    assert raw in body
+    # The canonicalized signature is still present — the dedup key is unchanged.
+    assert "pearson r=<n>" in body
+
+
+def test_issue_body_omits_section_when_payload_unusable() -> None:
+    """Fail-soft: a legacy/malformed payload renders exactly as before."""
+    for bad in ({}, None, {"message": ""}, {"message": "   "}, {"message": 42}, "notadict"):
+        body = _issue_body_context(_inc_with_payload(bad))
+        assert "### Observed values" not in body
+        assert "Severity: warning" in body
+
+
+def test_observed_values_survives_a_missing_payload_key() -> None:
+    """A row dict predating the payload column must not raise."""
+    inc = _inc_with_payload({"message": "x"})
+    del inc["payload"]
+    assert _observed_values(inc) == ""
+
+
+def test_observed_values_fence_cannot_be_broken_by_the_message() -> None:
+    """Externally-sourced text must not escape its code fence.
+
+    AlertManager uses free-text alert TITLES as the message, so a ``` in the
+    content would close a 3-backtick fence early and spill the rest as markdown.
+    """
+    raw = "before ``` after ```` end"
+    body = _issue_body_context(_inc_with_payload({"message": raw, "details": {}}))
+    fence_line = next(ln for ln in body.splitlines() if ln.startswith("`"))
+    # Fence must be strictly longer than the longest backtick run in the content.
+    assert len(fence_line) > 4
+    assert body.count(fence_line) == 2, "exactly one opening and one closing fence"
+    assert raw in body
+
+
+def test_observed_values_are_capped_for_the_github_body_limit() -> None:
+    """The body has no cap anywhere else, and #1722 made unit-liveness messages
+    enumerate the COMPLETE failed-unit set, so they grow with the fleet."""
+    raw = "x" * 20000
+    body = _issue_body_context(_inc_with_payload({"message": raw, "details": {}}))
+    assert len(body) < 12000
+    assert "more chars omitted" in body
+
+
+def test_short_message_is_rendered_untruncated_with_a_plain_fence() -> None:
+    """The common case must be untouched: no truncation marker, normal fence."""
+    raw = "Model discrimination degraded: Pearson r=0.005 (threshold=0.150), n=20"
+    body = _issue_body_context(_inc_with_payload({"message": raw, "details": {}}))
+    assert "```\n" + raw + "\n```" in body
+    assert "omitted" not in body
+
+
+def test_recurrence_comment_carries_current_observed_values() -> None:
+    """The issue body is written ONCE at creation, so without this the only
+    numbers on the issue are whatever was true when it opened — actively
+    misleading for a measurement alert whose reading has since moved.
+    """
+    store, client = MagicMock(), MagicMock()
+    store.get.return_value = _inc_with_payload(
+        {"message": "Pearson r=0.091 (threshold=0.150), n=46", "details": {}}
+    )
+    with patch("sibyl.monitoring.incident_projector_github.ensure_issue", return_value=77):
+        GitHubProjector(client, store).project(
+            {"action": "recurrence", "incident_id": 1, "occurrence_count": 4}
+        )
+    number, body = client.comment.call_args[0]
+    assert number == 77
+    assert "occurrence #4" in body
+    assert "### Observed values (current)" in body
+    assert "r=0.091" in body and "n=46" in body
+
+
+def test_recurrence_comment_still_posts_when_the_lookup_fails() -> None:
+    """A transient DB error on an OPTIONAL enrichment read must not suppress the
+    comment. The projection slot is already claimed, so a raise here loses the
+    hour's one recurrence notice rather than deferring it.
+    """
+    store, client = MagicMock(), MagicMock()
+    store.get.side_effect = RuntimeError("connection reset")
+    with patch("sibyl.monitoring.incident_projector_github.ensure_issue", return_value=77):
+        GitHubProjector(client, store).project(
+            {"action": "recurrence", "incident_id": 1, "occurrence_count": 4}
+        )
+    client.comment.assert_called_once()
+    _number, body = client.comment.call_args[0]
+    assert "occurrence #4" in body
+    assert "Observed values" not in body

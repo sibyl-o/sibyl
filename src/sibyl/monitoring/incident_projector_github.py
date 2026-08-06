@@ -36,13 +36,76 @@ class _IncidentStoreLike(Protocol):
     def increment_reopen_count(self, incident_id: int) -> None: ...
 
 
+def _observed_values(inc: dict[str, Any]) -> str:
+    """The RAW alert message, or "" when unavailable.
+
+    `signature_debug` is engineered for HASHING: `incident_signature.py`
+    collapses every number to `<n>` so that `r=0.005` and `r=0.033` dedup onto
+    one row. Rendering it as the operator payload therefore strips exactly the
+    part that carries the information — a `model_degradation` issue read
+    "pearson r=<n> (threshold=<n>), brier=<n>, n=<n>", which says only that a
+    threshold exists (#1721). The raw message was already persisted in
+    `payload`; it was simply never read back.
+
+    Fail-soft by construction: a malformed or legacy payload yields "" and the
+    body renders exactly as before rather than breaking the projection.
+    """
+    payload = inc.get("payload")
+    if not isinstance(payload, dict):
+        return ""
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return ""
+    return message.strip()
+
+
+# Generous vs observed reality (122 live incidents: max 929 chars, mean 152) but
+# far under GitHub's 65536-char issue-body limit, leaving room for the rest of
+# the body. #1722 made unit-liveness alerts enumerate the COMPLETE failed-unit
+# set, so these messages grow with the fleet — a bound belongs here now.
+_OBSERVED_CAP = 8000
+
+
+def _fenced(text: str) -> str:
+    """Render `text` in a code fence that the text itself cannot break.
+
+    A message containing ``` would close a 3-backtick fence early and spill the
+    remainder as markdown. Pick a fence longer than the longest backtick run.
+    No live message contains a backtick today, but AlertManager uses free-text
+    alert TITLES as its message, so this is externally-sourced text.
+
+    Truncation here is SAFE, unlike in the unit-liveness sweeper (#1722): the
+    dedup signature is computed at INGRESS from the raw message, so this body is
+    a pure projection. Shortening it loses display detail and cannot fork a
+    signature. Do not reason from #1722's "never truncate" rule to here — it is
+    the opposite case.
+    """
+    if len(text) > _OBSERVED_CAP:
+        omitted = len(text) - _OBSERVED_CAP
+        text = text[:_OBSERVED_CAP] + f"\n… [{omitted} more chars omitted]"
+    longest = 0
+    run = 0
+    for ch in text:
+        run = run + 1 if ch == "`" else 0
+        longest = max(longest, run)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
+
+
 def _issue_body_context(inc: dict[str, Any]) -> str:
-    return (
-        f"Severity: {inc['severity']}\n"
-        f"Domain: {inc['domain']}\n"
-        f"State: {inc['state']}\n"
-        f"Signature: {inc['signature_debug']}"
-    )
+    parts = [
+        f"Severity: {inc['severity']}",
+        f"Domain: {inc['domain']}",
+        f"State: {inc['state']}",
+        f"Signature: {inc['signature_debug']}",
+    ]
+    observed = _observed_values(inc)
+    if observed:
+        # Secret redaction still applies (the caller wraps this in `redactor`);
+        # what does NOT apply is the signature canonicalizer, which is the whole
+        # point — this section exists to carry the values it erases.
+        parts.append("\n### Observed values\n\n" + _fenced(observed))
+    return "\n".join(parts)
 
 
 def ensure_issue(
@@ -171,6 +234,34 @@ class GitHubProjector:
                 else:
                     body = self._redactor(
                         f"Recurred (occurrence #{action.get('occurrence_count')})."
+                    )
+                # Carry the CURRENT raw values (#1721). The issue body is written
+                # once at creation, so without this the only numbers on the issue
+                # are whatever was true when it opened — actively misleading for a
+                # measurement alert whose reading has since moved. `payload` is
+                # refreshed on every re-fire by the store's upsert.
+                # Defensive by necessity, NOT by habit. `project()` raises on
+                # delivery failure by design so the ingress retries — but this
+                # read feeds an OPTIONAL context section, and a transient DB
+                # error here would suppress the whole comment. Worse, the
+                # projection slot is already claimed (`claim_projection_slot`,
+                # 3600s window), so the hour's ONE recurrence notice would be
+                # lost rather than retried. Fail-loud belongs on `comment()`,
+                # which is the actual delivery.
+                try:
+                    inc = self._store.get(action["incident_id"])
+                except Exception:  # noqa: BLE001 — enrichment must never block delivery
+                    logger.warning(
+                        "observed-values lookup failed for incident %s; "
+                        "posting recurrence comment without it",
+                        action.get("incident_id"),
+                        exc_info=True,
+                    )
+                    inc = None
+                observed = _observed_values(inc) if inc else ""
+                if observed:
+                    body += self._redactor(
+                        "\n\n### Observed values (current)\n\n" + _fenced(observed)
                     )
                 self._client.comment(number, body)
         else:
