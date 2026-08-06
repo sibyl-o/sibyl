@@ -202,12 +202,18 @@ class TestBorgExitCodePolicy:
             # is the remote "committed the archive, then the final commit/SSH
             # teardown dropped" case the script must recover from.
             '    if [ -n "${FAKE_BORG_ARCHIVES:-}" ] && [ "${FAKE_BORG_CREATE_COMMITS:-1}" = "1" ]; then\n'
-            '      for a in "$@"; do case "$a" in *::*) echo "${a##*::}" >> "$FAKE_BORG_ARCHIVES" ;; esac; done\n'
+            '      for a in "$@"; do case "$a" in *::*) echo "${a##*::}${FAKE_BORG_ARCHIVE_SUFFIX:-}" >> "$FAKE_BORG_ARCHIVES" ;; esac; done\n'
             "    fi\n"
             '    exit "${FAKE_BORG_CREATE_RC:-0}" ;;\n'
             '  prune)  exit "${FAKE_BORG_PRUNE_RC:-0}" ;;\n'
             '  compact) exit "${FAKE_BORG_COMPACT_RC:-0}" ;;\n'
             "  list)\n"
+            # Panel: count EVERY list call so tests can pin exact retry counts
+            # (an off-by-one or a retry on an authoritative miss passes
+            # outcome-only assertions invisibly).
+            '    if [ -n "${FAKE_BORG_LIST_CALLS:-}" ]; then\n'
+            '      echo x >> "${FAKE_BORG_LIST_CALLS}"\n'
+            "    fi\n"
             # Transient-failure injection: FAKE_BORG_LIST_FAIL_FILE holds a
             # countdown; while it is >0 the fake decrements it and exits 2 (repo
             # unreachable), then behaves normally. Models a flaky WAN link that
@@ -251,6 +257,7 @@ class TestBorgExitCodePolicy:
         repo_url: str | None = None,
         track_archives: bool = False,
         create_commits: bool = True,
+        archive_suffix: str | None = None,
         excludes: str | None = None,
         keep_daily: str | None = None,
         keep_weekly: str | None = None,
@@ -301,7 +308,13 @@ class TestBorgExitCodePolicy:
             # Never sleep between archive-confirmation retries in tests (default
             # is 5s) — keeps the OPS #2668 retry path fast to exercise.
             "SIBYL_BORG_CONFIRM_SLEEP": "0",
+            # Every list invocation appends here — tests assert EXACT counts.
+            "FAKE_BORG_LIST_CALLS": str(tmp_path / "list_calls"),
         }
+        if archive_suffix is not None:
+            # The committed manifest entry gets this suffix (e.g. ".checkpoint"
+            # — an interrupted create's leftover, which must never confirm).
+            env["FAKE_BORG_ARCHIVE_SUFFIX"] = archive_suffix
         if list_fail_times is not None:
             # File-backed countdown consumed by the fake `borg list`: the first
             # `list_fail_times` confirmation lists exit 2 (repo unreachable),
@@ -410,6 +423,10 @@ class TestBorgExitCodePolicy:
         assert "committed to the remote repo" in result.stderr
         summary = (tmp_path / "summary.jsonl").read_text()
         assert '"create_recovered":true' in summary, f"recovery not surfaced in summary: {summary}"
+        # Exact bound (panel): 2 failed + 1 successful CONFIRMATION lists, plus
+        # the success path's ARCHIVES_AFTER summary list = exactly 4 total.
+        # (Abort paths exit before the summary, hence 3 in the fatal test.)
+        assert len((tmp_path / "list_calls").read_text().splitlines()) == 4
 
     def test_create_error_exit2_remote_committed_confirm_persistent_failure_is_fatal(
         self, tmp_path: Path
@@ -437,7 +454,45 @@ class TestBorgExitCodePolicy:
             f"{result.returncode}\nstderr: {result.stderr}"
         )
         assert "retrying" in result.stderr, "should have attempted bounded retries first"
+        assert "giving up after 3 attempt(s)" in result.stderr
         assert "borg create failed" in result.stderr
+        # Exact bound (panel): exhaustion = exactly 3 list calls, never more.
+        assert len((tmp_path / "list_calls").read_text().splitlines()) == 3
+
+    def test_reachable_repo_without_archive_never_retries(self, tmp_path: Path):
+        """THE central invariant (panel: unpinned in the draft): a clean listing
+        that lacks the archive is DEFINITIVE not-committed — exactly one list
+        call, no retry, immediate loud abort. A regression that hoists the
+        retry outside the rc-check passes every other test but reddens here."""
+        result, _ = self._run_live(
+            tmp_path,
+            create_rc=2,
+            repo_url="ssh://fake@offsite.example/./repo",
+            track_archives=True,
+            create_commits=False,  # nothing written — manifest authoritative
+        )
+        assert result.returncode == 2
+        assert "retrying" not in result.stderr, (
+            f"an authoritative miss must not retry:\n{result.stderr}"
+        )
+        assert len((tmp_path / "list_calls").read_text().splitlines()) == 1
+
+    def test_checkpoint_archive_never_counts_as_committed(self, tmp_path: Path):
+        """Exact-match pin (panel): an interrupted create leaves
+        '<name>.checkpoint' in the manifest — a substring/grep match would
+        fabricate success from it. Only the exact name may confirm."""
+        result, archives = self._run_live(
+            tmp_path,
+            create_rc=2,
+            repo_url="ssh://fake@offsite.example/./repo",
+            track_archives=True,
+            create_commits=True,
+            archive_suffix=".checkpoint",
+        )
+        assert result.returncode == 2, (
+            f"a .checkpoint entry must never confirm the archive "
+            f"(rc={result.returncode})\nstderr: {result.stderr}"
+        )
 
     def test_create_error_exit2_remote_not_committed_is_fatal(self, tmp_path: Path):
         """Remote repo: create exits 2 and NO archive committed -> abort 2.
