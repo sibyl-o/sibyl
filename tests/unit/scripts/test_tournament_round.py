@@ -676,6 +676,17 @@ class TestMainOutputFormatting:
             )
 
         set_scorer("crypto", _scorer)
+        # Isolate main()'s ticket-drain from the ambient DB. --all-active drains
+        # pending TOURNAMENT_RUN tickets via ResearchQueue(), which hits the
+        # ambient pool and trips db.AmbientDbWriteUnderTest — a *BaseException*
+        # (by design uncatchable) that main()'s `except Exception` cannot
+        # swallow, so it would crash the round. Inject a fake queue with no
+        # pending tickets: the drain is a clean no-op and the scoring output
+        # under test is unaffected. ResearchQueue is imported inside main(), so
+        # patch it on its source module, not on `mod`.
+        fake_queue = _fake_queue()
+        fake_queue.claim_next.return_value = None
+        monkeypatch.setattr("sibyl.research.queue.ResearchQueue", lambda *a, **k: fake_queue)
         monkeypatch.setattr(
             sys, "argv", ["tournament_round.py", "--domain", "crypto", "--all-active"]
         )
