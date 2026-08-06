@@ -235,6 +235,9 @@ class HRRRFetcher:
             # #20 fail-closed basis gate (see station_tz.TZ_BASIS_STATION_LOCAL).
             if parsed.tz_basis != TZ_BASIS_STATION_LOCAL:
                 return None
+            parsed.tz_basis = ""  # normalize: marker is a FILE property, so a
+            # loaded object equals its live-fetched twin (panel: consumers that
+            # diff forecasts must not see a phantom change).
             return parsed
         except (json.JSONDecodeError, TypeError, KeyError):
             return None

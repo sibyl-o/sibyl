@@ -21,6 +21,7 @@ import pytest
 
 from sibyl.domains.weather.data.ecmwf_fetcher import ECMWFFetcher
 from sibyl.domains.weather.data.ensemble_fetcher import EnsembleFetcher, EnsembleForecast
+from sibyl.domains.weather.data.gem_fetcher import GEMFetcher
 from sibyl.domains.weather.data.hrrr_fetcher import HRRRFetcher
 from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData, OpenMeteoFetcher
 from sibyl.domains.weather.station_tz import TZ_BASIS_STATION_LOCAL
@@ -41,8 +42,10 @@ def _ensemble(city="NYC", target_date="2026-08-06"):
         (lambda d: ECMWFFetcher(cache_dir=d, cache_ttl_hours=9999), _forecast),
         (lambda d: HRRRFetcher(cache_dir=d, cache_ttl_hours=9999), _forecast),
         (lambda d: EnsembleFetcher(cache_dir=d, cache_ttl_hours=9999), _ensemble),
+        # GEM was the FIFTH loader, caught by the panel round.
+        (lambda d: GEMFetcher(cache_dir=d, cache_ttl_hours=9999), _forecast),
     ],
-    ids=["openmeteo", "ecmwf", "hrrr", "ensemble"],
+    ids=["openmeteo", "ecmwf", "hrrr", "ensemble", "gem"],
 )
 class TestCacheTzBasis:
     def test_save_then_load_round_trips_with_marker(self, tmp_path, make_fetcher, make_data):
@@ -55,6 +58,9 @@ class TestCacheTzBasis:
         loaded = f._load_cache(data.city, data.target_date)
         assert loaded is not None
         assert loaded.forecast_high_f == 88.0 if hasattr(loaded, "forecast_high_f") else True
+        # Normalized on load: the marker is a FILE property, so a loaded object
+        # equals its live-fetched twin (no phantom diff for consumers).
+        assert loaded.tz_basis == ""
 
     def test_legacy_unmarked_file_is_refused(self, tmp_path, make_fetcher, make_data):
         """The pre-2026-08-01 shape: a valid JSON with NO tz_basis key — must

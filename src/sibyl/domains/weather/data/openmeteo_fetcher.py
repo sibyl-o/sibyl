@@ -107,11 +107,6 @@ class ForecastData:
 
     city: str
     target_date: str
-    # Timezone-basis marker (#20): stamped by _save_cache, REQUIRED by
-    # _load_cache. Default "" = a legacy pre-2026-08-01 (UTC-day) cache file —
-    # refused on read. Live-fetched objects carry "" harmlessly (the marker is
-    # a property of the cache FILE, not the in-memory forecast).
-    tz_basis: str = ""
     forecast_high_f: float | None = None  # GFS predicted daily high (Fahrenheit)
     forecast_low_f: float | None = None  # GFS predicted daily low (Fahrenheit)
     forecast_date: str = ""  # Date the forecast was issued
@@ -139,6 +134,11 @@ class ForecastData:
 
     # Evapotranspiration
     et0_evapotranspiration_mm: float | None = None
+    # Timezone-basis marker (#20): stamped by _save_cache, REQUIRED by
+    # _load_cache. Default "" = a legacy pre-2026-08-01 (UTC-day) cache file —
+    # refused on read. Live-fetched objects carry "" harmlessly (the marker is
+    # a property of the cache FILE, not the in-memory forecast).
+    tz_basis: str = ""
 
 
 # Common daily variable list for both forecast and historical endpoints
@@ -358,6 +358,9 @@ class OpenMeteoFetcher:
             # marker is a pre-2026-08-01 UTC-day aggregate — refuse (= miss).
             if parsed.tz_basis != TZ_BASIS_STATION_LOCAL:
                 return None
+            parsed.tz_basis = ""  # normalize: marker is a FILE property, so a
+            # loaded object equals its live-fetched twin (panel: consumers that
+            # diff forecasts must not see a phantom change).
             return parsed
         except (json.JSONDecodeError, TypeError, KeyError):
             return None

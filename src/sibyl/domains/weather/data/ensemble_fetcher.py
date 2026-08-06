@@ -35,9 +35,6 @@ class EnsembleForecast:
 
     city: str
     target_date: str
-    # Timezone-basis marker (#20): stamped by _save_cache, REQUIRED by
-    # _load_cache; "" = legacy pre-2026-08-01 UTC-day cache file (refused).
-    tz_basis: str = ""
     n_members: int = 0
 
     # Temperature high
@@ -62,6 +59,9 @@ class EnsembleForecast:
     # Snowfall
     snow_mean: float | None = None
     snow_std: float | None = None
+    # Timezone-basis marker (#20): stamped by _save_cache, REQUIRED by
+    # _load_cache; "" = legacy pre-2026-08-01 UTC-day cache file (refused).
+    tz_basis: str = ""
 
 
 class EnsembleFetcher:
@@ -238,6 +238,9 @@ class EnsembleFetcher:
             # #20 fail-closed basis gate (see station_tz.TZ_BASIS_STATION_LOCAL).
             if parsed.tz_basis != TZ_BASIS_STATION_LOCAL:
                 return None
+            parsed.tz_basis = ""  # normalize: marker is a FILE property, so a
+            # loaded object equals its live-fetched twin (panel: consumers that
+            # diff forecasts must not see a phantom change).
             return parsed
         except (json.JSONDecodeError, TypeError, KeyError):
             return None
