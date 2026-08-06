@@ -128,6 +128,22 @@ async def settle_expired_positions(
     return n_settled
 
 
+async def _touch_depth_contracts(client: Any, ticker: str, side: str | None) -> int:
+    """Resting contracts at the touch on the side the taker would consume.
+
+    Taking YES crosses to the best YES ask (resting NO orders); taking NO
+    consumes the best YES bid. Fail-soft to 0 — an orderbook error must leave
+    the skip standing, never crash the soak.
+    """
+    try:
+        book = await client.get_orderbook(ticker)
+        levels = book.yes_asks if side == "yes" else book.yes_bids
+        return int(levels[0].quantity) if levels else 0
+    except Exception:
+        logger.warning("rv-soak: orderbook depth fetch failed for %s", ticker, exc_info=True)
+        return 0
+
+
 async def evaluate_and_open_positions(
     *,
     markets_by_event: dict[str, list[dict[str, Any]]],
@@ -139,6 +155,7 @@ async def evaluate_and_open_positions(
     ledger_path: Path,
     now: datetime,
     now_monotonic: float,
+    client: Any | None = None,  # WS-1d: orderbook source for the depth producer
 ) -> tuple[int, int]:
     """Two-phase per cycle -- the cross-cycle anti-pickoff guard.
 
@@ -327,6 +344,40 @@ async def evaluate_and_open_positions(
                     now_monotonic=now_monotonic,
                     asset=asset,
                 )
+
+                # WS-1d pre-step (2026-08-06): ``visible_depth_contracts`` had NO
+                # producer — Kalshi's get_markets never returns it, the sizing
+                # rule's .get(..., 0) default zeroed the depth cap, and EVERY
+                # event that cleared the quality gates died at
+                # zero_size_after_bounds (12,017 of 2,575,692; traded=0 for the
+                # soak's entire life, by construction). Fetch the real touch
+                # depth lazily — only for these near-misses (~9/cycle), never
+                # the full scan — and re-evaluate. evaluate_bracket is read-only
+                # over ``state``, so the second call is side-effect-free; an
+                # orderbook failure leaves depth absent and the skip stands.
+                if (
+                    client is not None
+                    and not decision.should_trade
+                    and decision.reason == "zero_size_after_bounds"
+                    and "visible_depth_contracts" not in market
+                ):
+                    depth = await _touch_depth_contracts(
+                        client, market["ticker"], decision.side
+                    )
+                    if depth > 0:
+                        market["visible_depth_contracts"] = depth
+                        decision = evaluate_bracket(
+                            market,
+                            spot=ctx.spot,
+                            vol=ctx.vol,
+                            tte=tte,
+                            v18=v18_arg,
+                            density_variant=variant,
+                            state=state,
+                            now=now,
+                            now_monotonic=now_monotonic,
+                            asset=asset,
+                        )
 
                 if not decision.should_trade:
                     _log_skip(event_ticker, variant, asset, decision.reason)
@@ -533,6 +584,7 @@ async def _daemon_loop(
                 ledger_path=ledger_path,
                 now=now,
                 now_monotonic=mono,
+                client=client,
             )
             logger.info(
                 "crypto_rv_soak cycle-%06d: settled=%d opened=%d skips_logged=%d",

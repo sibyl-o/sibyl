@@ -950,8 +950,10 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
     # token is a WORST-CONDITION ladder (panel: n>0 with a dead taker rendered
     # OK — accrual from last week plus a dead producer is not health): UNKNOWN
     # (unreadable) > ATTENTION (taker dead/stalled, scorer frozen, adverse
-    # verdict, or n=0) > OK. The fix for n=0 is an operator gate-calibration
-    # decision; the clock only keeps the standstill visible.
+    # verdict, or n=0) > OK. 2026-08-06 root cause of the original n=0:
+    # ``visible_depth_contracts`` had no producer, so the depth cap was
+    # degenerate-zero and nothing could ever size — fixed in the soak script;
+    # the clock stays cause-neutral and only keeps a standstill visible.
     rv = clocks.get("rv_soak") or {}
     rv_n = rv.get("n")
     if rv_n is None:
@@ -975,7 +977,7 @@ def _release_clock_lines(clocks: Mapping[str, Any]) -> list[str]:
         if verdict_raw.upper() in _RV_SOAK_BAD_VERDICTS:
             problems.append(f"verdict {v}")
         if rv_n == 0:
-            problems.append("n=0 accrued — gates pass nothing (operator calibration pending)")
+            problems.append("n=0 accrued — gates pass nothing")
         if problems:
             lines.append(f"• RV soak: ATTENTION — {'; '.join(problems)}; n={rv_n}; verdict {v}")
         else:
