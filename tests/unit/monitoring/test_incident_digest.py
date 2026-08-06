@@ -1431,7 +1431,7 @@ class TestRvSoakClock:
     def test_zero_accrual_with_live_taker_is_attention(self) -> None:
         text = _clock_text(_clocks(rv_soak=self._rv(n=0)))
         assert "RV soak: ATTENTION" in text
-        assert "n=0 accrued — gates pass nothing (operator calibration pending)" in text
+        assert "n=0 — no settled observations accrued" in text
 
     def test_accruing_soak_with_live_taker_and_scorer_is_ok(self) -> None:
         text = _clock_text(_clocks(rv_soak=self._rv()))

@@ -712,3 +712,232 @@ class TestSoakSpotWiring:
 
         _, _, _, later = await _soak._discover_and_snapshot(_empty_client(), svc)
         assert later == {}
+
+
+class TestDepthProducer:
+    """WS-1d pre-step (2026-08-06): ``visible_depth_contracts`` had NO producer —
+    Kalshi's get_markets never returns it, so the sizing rule's default-0 zeroed
+    the depth cap and every gate-clearing event died at zero_size_after_bounds
+    (12,017 of 2,575,692 ledger rows; traded=0 for the soak's whole life). These
+    tests drive the REAL 8-rule chain on a production-shaped market dict (no
+    depth key) and prove the lazy, memoized, price-coherent, per-side orderbook
+    producer closes the round trip without biasing the paired comparison."""
+
+    def _production_market(self):
+        # Tuned so the real chain reaches Rule 7: spread 5 ∈ [2,8], lognormal
+        # (vol=0.30, tte=1d) band prob ≈ 62¢ vs mid 42.5 → side YES @45, net
+        # edge ≈ 15¢ ≥ max(6, 1.5×5). NO visible_depth_contracts key — the
+        # production shape straight off client.get_markets.
+        m = _between_market(bid=40, ask=45)
+        del m["visible_depth_contracts"]
+        return m
+
+    def _kwargs(self, state, ledger_path, event_ticker="KXBTC-260722EVT"):
+        return dict(
+            asset_of_event={event_ticker: "BTC"},
+            tte_of_event={event_ticker: 1.0 / 365},
+            asset_contexts={"BTC": MagicMock(spot=64_500.0, vol=0.30, log_return=0.001)},
+            v18_density=None,
+            state=state,
+            ledger_path=ledger_path,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+        )
+
+    def _client_with_book(self, *, bid=(40, 300), ask=(45, 500), calls=None):
+        from sibyl.markets.base import OrderBook, OrderBookLevel
+
+        client = MagicMock()
+
+        async def _get_orderbook(ticker):
+            if calls is not None:
+                calls.append(ticker)
+            return OrderBook(
+                contract_id=ticker,
+                yes_bids=[OrderBookLevel(price_cents=bid[0], quantity=bid[1])],
+                yes_asks=[OrderBookLevel(price_cents=ask[0], quantity=ask[1])],
+            )
+
+        client.get_orderbook = _get_orderbook
+        return client
+
+    @pytest.mark.asyncio
+    async def test_missing_depth_producer_fetches_orderbook_and_trades(self, tmp_path):
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        market = self._production_market()
+        calls: list[str] = []
+        client = self._client_with_book(calls=calls)
+
+        n_opened, n_logged = await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [market]},
+            client=client,
+            **self._kwargs(state, ledger_path),
+        )
+
+        # The round trip: zero_size → snapshot fetch → re-evaluate → propose.
+        assert state.has_pending_fill("KXBTC-260722EVT", "v18") is True
+        assert state.has_pending_fill("KXBTC-260722EVT", "lognormal") is True
+        assert n_logged == 0  # no skip rows — both variants proposed
+        # One fetch total: the per-cycle memo serves both variants.
+        assert calls == [market["ticker"]]
+        # The SHARED dict is never mutated — per-side depth rides a copy, so a
+        # variant choosing the other side can never inherit this side's depth.
+        assert "visible_depth_contracts" not in market
+
+    @pytest.mark.asyncio
+    async def test_opposite_side_variants_get_their_own_sides_depth(self, tmp_path, monkeypatch):
+        """Panel (gemini CRITICAL / openai MAJOR): when the two densities pick
+        OPPOSITE sides, each must size against ITS side's touch — ask depth for
+        the YES taker, bid depth for the NO taker — never a side-blind cache."""
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        seen_depths: dict[str, int] = {}
+
+        def _side_split_eval(market, *, density_variant, **kw):
+            depth = market.get("visible_depth_contracts")
+            side = "yes" if density_variant == "v18" else "no"
+            if depth is None:
+                return sampler_mod.TakerDecision(
+                    should_trade=False, side=side, reason="zero_size_after_bounds"
+                )
+            seen_depths[density_variant] = depth
+            # Stop here — the depth routing is the unit under test.
+            return sampler_mod.TakerDecision(
+                should_trade=False, side=side, reason="edge_below_threshold"
+            )
+
+        monkeypatch.setattr(sampler_mod, "evaluate_bracket", _side_split_eval)
+
+        state = SamplerState(bankroll_cents=10_000)
+        market = self._production_market()
+        calls: list[str] = []
+        client = self._client_with_book(bid=(40, 2), ask=(45, 500), calls=calls)
+
+        await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [market]},
+            client=client,
+            **self._kwargs(state, tmp_path / "events.jsonl"),
+        )
+
+        assert seen_depths == {"v18": 500, "lognormal": 2}
+        assert calls == [market["ticker"]]  # one snapshot serves both sides
+
+    @pytest.mark.asyncio
+    async def test_orderbook_failure_is_memoized_and_durably_distinct(self, tmp_path):
+        """Panel: a transient outage must hit BOTH variants identically (the
+        memo caches the failure — no second-variant retry), and the ledger row
+        must say orderbook_unavailable, not masquerade as zero liquidity."""
+        import json
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        market = self._production_market()
+        client = MagicMock()
+        boom_calls: list[str] = []
+
+        async def _boom(ticker):
+            boom_calls.append(ticker)
+            raise RuntimeError("kalshi down")
+
+        client.get_orderbook = _boom
+
+        n_opened, n_logged = await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [market]},
+            client=client,
+            **self._kwargs(state, ledger_path),
+        )
+
+        assert n_opened == 0
+        assert n_logged == 2
+        rows = [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
+        assert {r["skip_reason"] for r in rows} == {"orderbook_unavailable"}
+        assert boom_calls == [market["ticker"]]  # failure memoized — ONE attempt
+        assert "visible_depth_contracts" not in market
+
+    @pytest.mark.asyncio
+    async def test_moved_touch_price_refuses_the_depth(self, tmp_path):
+        """Panel (openai MAJOR): depth at a price the book has moved away from
+        does not exist at the price we size at — refuse, distinctly."""
+        import json
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        market = self._production_market()
+        # Book's best ask moved to 55; the evaluated quote says 45.
+        client = self._client_with_book(bid=(40, 300), ask=(55, 500))
+
+        n_opened, n_logged = await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [market]},
+            client=client,
+            **self._kwargs(state, ledger_path),
+        )
+
+        assert n_opened == 0
+        rows = [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
+        assert {r["skip_reason"] for r in rows} == {"touch_price_moved"}
+
+    @pytest.mark.asyncio
+    async def test_empty_touch_is_durably_distinct(self, tmp_path):
+        import json
+
+        from sibyl.markets.base import OrderBook
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        market = self._production_market()
+        client = MagicMock()
+
+        async def _empty(ticker):
+            return OrderBook(contract_id=ticker)
+
+        client.get_orderbook = _empty
+
+        await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [market]},
+            client=client,
+            **self._kwargs(state, ledger_path),
+        )
+        rows = [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
+        assert {r["skip_reason"] for r in rows} == {"empty_touch_depth"}
+
+    @pytest.mark.asyncio
+    async def test_no_client_keeps_prior_behavior(self, tmp_path):
+        import json
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        market = self._production_market()
+
+        n_opened, n_logged = await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [market]},
+            **self._kwargs(state, ledger_path),
+        )
+
+        assert n_opened == 0 and n_logged == 2
+        rows = [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
+        assert {r["skip_reason"] for r in rows} == {"zero_size_after_bounds"}
+
+    @pytest.mark.asyncio
+    async def test_touch_snapshot_shape(self):
+        # Both levels from one fetch; empty book → (None, None); error → None.
+        from sibyl.markets.base import OrderBook
+
+        client = self._client_with_book(bid=(40, 222), ask=(45, 111))
+        assert await _soak._touch_snapshot(client, "T") == ((40, 222), (45, 111))
+
+        empty = MagicMock()
+
+        async def _empty_book(ticker):
+            return OrderBook(contract_id=ticker)
+
+        empty.get_orderbook = _empty_book
+        assert await _soak._touch_snapshot(empty, "T") == (None, None)
+
+        boom = MagicMock()
+
+        async def _boom(ticker):
+            raise RuntimeError("down")
+
+        boom.get_orderbook = _boom
+        assert await _soak._touch_snapshot(boom, "T") is None
