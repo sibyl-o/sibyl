@@ -240,7 +240,24 @@ class GitHubProjector:
                 # are whatever was true when it opened — actively misleading for a
                 # measurement alert whose reading has since moved. `payload` is
                 # refreshed on every re-fire by the store's upsert.
-                inc = self._store.get(action["incident_id"])
+                # Defensive by necessity, NOT by habit. `project()` raises on
+                # delivery failure by design so the ingress retries — but this
+                # read feeds an OPTIONAL context section, and a transient DB
+                # error here would suppress the whole comment. Worse, the
+                # projection slot is already claimed (`claim_projection_slot`,
+                # 3600s window), so the hour's ONE recurrence notice would be
+                # lost rather than retried. Fail-loud belongs on `comment()`,
+                # which is the actual delivery.
+                try:
+                    inc = self._store.get(action["incident_id"])
+                except Exception:  # noqa: BLE001 — enrichment must never block delivery
+                    logger.warning(
+                        "observed-values lookup failed for incident %s; "
+                        "posting recurrence comment without it",
+                        action.get("incident_id"),
+                        exc_info=True,
+                    )
+                    inc = None
                 observed = _observed_values(inc) if inc else ""
                 if observed:
                     body += self._redactor(

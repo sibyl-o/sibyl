@@ -590,3 +590,27 @@ def test_unknown_event_type_counts_defaults_to_the_policy_allowlist(fake_db):
         IncidentStore().unknown_event_type_counts()
     _, args = cur.execute.call_args[0]
     assert set(args[0]) == set(policy.INCIDENT_EVENT_TYPES)
+
+
+def test_record_refreshes_payload_but_never_erases_it(fake_db):
+    """`payload` is NOT NULL DEFAULT '{}'. A producer that omits it must not
+    blank a rich payload and silently kill observed values on every future
+    recurrence comment (#1721 panel finding).
+    """
+    db, cur = fake_db
+    cur.fetchone.return_value = (1, 1, True, "open", "warning", None, None)
+    with patch("sibyl.monitoring.incident_store.get_db", return_value=db):
+        IncidentStore().record(
+            signature_hash="h",
+            signature_debug="d",
+            event_type="model_degradation",
+            domain=None,
+            entity=None,
+            severity="warning",
+            payload={"message": "r=0.005"},
+        )
+    sql = cur.execute.call_args[0][0]
+    # Refreshed on re-fire...
+    assert "payload = CASE WHEN EXCLUDED.payload" in sql
+    # ...but an empty incoming payload falls back to the stored one.
+    assert "THEN incidents.payload ELSE EXCLUDED.payload END" in sql

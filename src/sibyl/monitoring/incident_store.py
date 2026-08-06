@@ -78,7 +78,13 @@ class IncidentStore:
                 # content, and a body frozen at first-fire would report
                 # `r=0.005, n=20` while the live reading is `r=0.091, n=46`
                 # (#1721). signature_debug/the dedup key are untouched.
-                "  payload = EXCLUDED.payload, "
+                # Refresh, but NEVER erase. The column is `NOT NULL DEFAULT
+                # '{}'`, so a producer that omits payload (or a backfill/manual
+                # caller) would otherwise overwrite a rich payload with `{}` and
+                # silently blank the observed values on every future recurrence
+                # comment — a data loss with no error anywhere.
+                "  payload = CASE WHEN EXCLUDED.payload = '{}'::jsonb "
+                "                 THEN incidents.payload ELSE EXCLUDED.payload END, "
                 "  last_seen_at = now(), "
                 "  recovery_pending_since = NULL, "
                 "  severity = CASE "

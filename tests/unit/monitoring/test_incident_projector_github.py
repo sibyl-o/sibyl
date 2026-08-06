@@ -303,3 +303,40 @@ def test_short_message_is_rendered_untruncated_with_a_plain_fence() -> None:
     body = _issue_body_context(_inc_with_payload({"message": raw, "details": {}}))
     assert "```\n" + raw + "\n```" in body
     assert "omitted" not in body
+
+
+def test_recurrence_comment_carries_current_observed_values() -> None:
+    """The issue body is written ONCE at creation, so without this the only
+    numbers on the issue are whatever was true when it opened — actively
+    misleading for a measurement alert whose reading has since moved.
+    """
+    store, client = MagicMock(), MagicMock()
+    store.get.return_value = _inc_with_payload(
+        {"message": "Pearson r=0.091 (threshold=0.150), n=46", "details": {}}
+    )
+    with patch("sibyl.monitoring.incident_projector_github.ensure_issue", return_value=77):
+        GitHubProjector(client, store).project(
+            {"action": "recurrence", "incident_id": 1, "occurrence_count": 4}
+        )
+    number, body = client.comment.call_args[0]
+    assert number == 77
+    assert "occurrence #4" in body
+    assert "### Observed values (current)" in body
+    assert "r=0.091" in body and "n=46" in body
+
+
+def test_recurrence_comment_still_posts_when_the_lookup_fails() -> None:
+    """A transient DB error on an OPTIONAL enrichment read must not suppress the
+    comment. The projection slot is already claimed, so a raise here loses the
+    hour's one recurrence notice rather than deferring it.
+    """
+    store, client = MagicMock(), MagicMock()
+    store.get.side_effect = RuntimeError("connection reset")
+    with patch("sibyl.monitoring.incident_projector_github.ensure_issue", return_value=77):
+        GitHubProjector(client, store).project(
+            {"action": "recurrence", "incident_id": 1, "occurrence_count": 4}
+        )
+    client.comment.assert_called_once()
+    _number, body = client.comment.call_args[0]
+    assert "occurrence #4" in body
+    assert "Observed values" not in body
