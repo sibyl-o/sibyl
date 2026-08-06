@@ -133,11 +133,19 @@ async def settle_expired_positions(
 _TouchSnap = tuple[tuple[int, int] | None, tuple[int, int] | None]
 
 
-async def _touch_snapshot(client: Any, ticker: str) -> _TouchSnap | None:
-    """Both touch levels from ONE orderbook fetch, or None on any error.
+# Memoized snapshot states: a real snapshot, "unavailable" (transport error),
+# or "schema_invalid" (book fetched but unparseable — a Kalshi API regression
+# must not masquerade as a transient outage in the durable ledger; panel
+# backfill 2026-08-06).
+_SNAP_UNAVAILABLE = "unavailable"
+_SNAP_SCHEMA_INVALID = "schema_invalid"
 
-    The caller memoizes the result — INCLUDING None — per ticker per cycle, so
-    the two density variants always share the same snapshot (or the same
+
+async def _touch_snapshot(client: Any, ticker: str) -> _TouchSnap | str:
+    """Both touch levels from ONE orderbook fetch, or a distinct failure token.
+
+    The caller memoizes the result — INCLUDING failures — per ticker per cycle,
+    so the two density variants always share the same snapshot (or the same
     outage): v18 evaluates first, and an uncached transient failure would make
     liquidity availability asymmetric between the arms of the pre-registered
     comparison (panel 2026-08-06). Taking YES crosses to the best YES ask
@@ -145,6 +153,10 @@ async def _touch_snapshot(client: Any, ticker: str) -> _TouchSnap | None:
     """
     try:
         book = await client.get_orderbook(ticker)
+    except Exception:
+        logger.warning("rv-soak: orderbook fetch failed for %s", ticker, exc_info=True)
+        return _SNAP_UNAVAILABLE
+    try:
         bid = book.yes_bids[0] if book.yes_bids else None
         ask = book.yes_asks[0] if book.yes_asks else None
         return (
@@ -152,8 +164,8 @@ async def _touch_snapshot(client: Any, ticker: str) -> _TouchSnap | None:
             (int(ask.price_cents), int(ask.quantity)) if ask else None,
         )
     except Exception:
-        logger.warning("rv-soak: orderbook fetch failed for %s", ticker, exc_info=True)
-        return None
+        logger.warning("rv-soak: orderbook SCHEMA invalid for %s", ticker, exc_info=True)
+        return _SNAP_SCHEMA_INVALID
 
 
 async def evaluate_and_open_positions(
@@ -206,7 +218,7 @@ async def evaluate_and_open_positions(
     from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
     from sibyl.trading.crypto_rv_overlay.fills import confirm_fill, propose_fill
     from sibyl.trading.crypto_rv_overlay.ledger import SoakEvent, append_soak_event
-    from sibyl.trading.crypto_rv_overlay.sampler import evaluate_bracket
+    from sibyl.trading.crypto_rv_overlay.sampler import ZERO_SIZE_REASON, evaluate_bracket
     from sibyl.trading.crypto_rv_overlay.settlement import OpenLeg
 
     for asset, ctx in asset_contexts.items():
@@ -217,7 +229,7 @@ async def evaluate_and_open_positions(
     # WS-1d: per-cycle touch-snapshot memo (ticker → snapshot-or-None). Failures
     # are cached too, so both density variants see the same book or the same
     # outage — never one arm retrying its way past the other's failure.
-    touch_snaps: dict[str, _TouchSnap | None] = {}
+    touch_snaps: dict[str, _TouchSnap | str] = {}
 
     def _log_skip(event_ticker: str, variant: _DensityVariant, asset: str, reason: str) -> None:
         """One complete traded=False row + the n_logged bump. Panel-review fix
@@ -385,15 +397,24 @@ async def evaluate_and_open_positions(
                 if (
                     client is not None
                     and not decision.should_trade
-                    and decision.reason == "zero_size_after_bounds"
+                    and decision.reason == ZERO_SIZE_REASON
                     and "visible_depth_contracts" not in market
                 ):
+                    # Defensive (panel backfill): a zero-size decision always
+                    # carries a real side (Rule 1 precedes sizing), but a
+                    # non-yes/no value must never silently map to bid depth.
+                    if decision.side not in ("yes", "no"):
+                        _log_skip(event_ticker, variant, asset, "side_indeterminate")
+                        continue
                     _ticker = str(market["ticker"])
                     if _ticker not in touch_snaps:
                         touch_snaps[_ticker] = await _touch_snapshot(client, _ticker)
                     snap = touch_snaps[_ticker]
-                    if snap is None:
+                    if snap == _SNAP_UNAVAILABLE:
                         _log_skip(event_ticker, variant, asset, "orderbook_unavailable")
+                        continue
+                    if snap == _SNAP_SCHEMA_INVALID:
+                        _log_skip(event_ticker, variant, asset, "touch_schema_invalid")
                         continue
                     _bid_level, _ask_level = snap
                     _level = _ask_level if decision.side == "yes" else _bid_level

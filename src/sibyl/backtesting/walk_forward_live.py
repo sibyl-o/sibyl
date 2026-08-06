@@ -1313,7 +1313,6 @@ class WalkForwardLiveBacktester:
 
                 from sibyl.learning.settlement_bus import SettlementEvent
 
-                _qty = sig_data.get("quantity")
                 bus.publish(
                     SettlementEvent(
                         contract_id=cid,
@@ -1323,14 +1322,10 @@ class WalkForwardLiveBacktester:
                         side=sig_data.get("side", "yes"),
                         domain=self._config.domain,
                         settled_at=datetime.now(UTC),
-                        # WS-3 parity with the live emit (backtest events are
-                        # gated out of the ledger; consumers see one shape).
-                        # bool excluded: True is an int and would publish qty=1.
-                        quantity=(
-                            _qty
-                            if isinstance(_qty, int) and not isinstance(_qty, bool) and _qty > 0
-                            else None
-                        ),
+                        # Panel backfill (3 legs, 2026-08-06): NO quantity here.
+                        # sig_data carries the REQUESTED size, not a fill, and the
+                        # live emit publishes qty only PAIRED with a measured fee —
+                        # a qty-without-cost event is the one shape WS-3 forbids.
                     )
                 )
 

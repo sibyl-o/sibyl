@@ -4626,12 +4626,25 @@ class LiveTrader:
                     # fill price. Kalshi-fee venues only; anything else stays
                     # None = un-costed.
                     _entry_fee: int | None = None
+                    # Shape + int-strictness (panel backfill 2026-08-06): a
+                    # malformed lot must yield None, never an exception — the
+                    # position is already deleted, so an exception here loses
+                    # the settlement event permanently.
+                    _lots_ok = all(
+                        isinstance(lot, tuple)
+                        and len(lot) == 2
+                        and type(lot[0]) is int
+                        and type(lot[1]) is int
+                        and 0 < lot[0] < 100
+                        and lot[1] > 0
+                        for lot in filled_lots
+                    )
                     if (
                         filled_qty is not None
                         and domain in KALSHI_FEE_DOMAINS
                         and filled_lots
+                        and _lots_ok
                         and sum(q for _p, q in filled_lots) == filled_qty
-                        and all(0 < p < 100 and q > 0 for p, q in filled_lots)
                     ):
                         _entry_fee = sum(kalshi_fee_cents(p, q) for p, q in filled_lots)
                     self._settlement_bus.publish(

@@ -33,6 +33,20 @@ from typing import Protocol, runtime_checkable
 logger = logging.getLogger(__name__)
 
 
+def coerce_quantity(value: object) -> int | None:
+    """The ONE quantity sanitizer for every SettlementEvent ingress path.
+
+    Panel backfill (2026-08-06): validation was asymmetric — the live emit and
+    the watcher JSONL replay coerced (strict non-bool int, > 0) while the bus
+    retry replay and the PG deserialize passed raw store bytes through. The
+    fee consumer carries its own guard, so nothing could fabricate — this is
+    one-shape depth for the next consumer. Anything unprovable is None.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
 @dataclass(frozen=True)
 class SettlementEvent:
     """Immutable record of a settled contract outcome.
@@ -562,7 +576,7 @@ class SettlementBus:
                             realized_value=ev.get("realized_value"),
                             # WS-3: same trap — dropping it here would strip the fee
                             # input on crash-restart replay.
-                            quantity=ev.get("quantity"),
+                            quantity=coerce_quantity(ev.get("quantity")),
                         )
                     )
             # Clear the file after successful read

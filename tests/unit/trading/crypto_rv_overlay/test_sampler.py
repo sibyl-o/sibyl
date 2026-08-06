@@ -412,3 +412,14 @@ class TestSamplerKalshiFee:
         assert decision.net_edge_cents == 5  # 99 - 93 - 1c fee
         assert decision.should_trade is False
         assert decision.reason == "edge_below_threshold"
+
+
+class TestZeroSizeReasonPin:
+    def test_missing_depth_emits_exactly_the_producer_trigger_reason(self):
+        """Panel backfill (2026-08-06): the depth producer in
+        run_crypto_rv_soak.py triggers on EXACTLY ``ZERO_SIZE_REASON`` — a
+        rename here must redden this pin instead of silently re-starving the
+        soak (the n=0 class this arc exists to close)."""
+        from sibyl.trading.crypto_rv_overlay.sampler import ZERO_SIZE_REASON
+
+        assert ZERO_SIZE_REASON == "zero_size_after_bounds"
