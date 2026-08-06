@@ -446,7 +446,7 @@ def apply_alert_policy(
     - PERSISTING findings re-alert only after ``REALERT_SECONDS``.
     - Whichever findings TRIGGER a send, the message REPORTS the complete
       current set for that severity (``details["findings"]``), with the
-      triggering subset under ``details["new"]``. Only the triggering subset
+      triggering subset under ``details["triggering"]``. Only that subset
       has ``last_alert_at`` stamped, so each finding keeps its own cadence.
       This is load-bearing for the incident tracker downstream, whose dedup
       signature is the unit enumeration in this message — see #1712.
@@ -507,6 +507,7 @@ def apply_alert_policy(
         {effective[k]["severity"] for k in due},
         key=lambda s: (_SEVERITY_ORDER.get(s, len(_SEVERITY_ORDER)), s),
     )
+    sorted_effective = sorted(effective)  # hoisted: stable order, sorted once
     for severity in due_severities:
         batch = [k for k in due if effective[k]["severity"] == severity]
         # `due` decides WHETHER to alert; it must NOT decide WHAT the alert
@@ -526,15 +527,30 @@ def apply_alert_policy(
         # signature (occurrence bump, no new row) and a GROWING one emit a
         # strict superset (supersedable). It also strictly improves the alert:
         # "b just failed, a is still down" beats "b failed".
-        reported = [k for k in sorted(effective) if effective[k]["severity"] == severity]
-        message = f"Unit liveness: {len(reported)} {severity} finding(s)\n" + "\n".join(
-            effective[k]["summary"] for k in reported
-        )
+        reported = [k for k in sorted_effective if effective[k]["severity"] == severity]
+        # The header carries BOTH counts so the message itself distinguishes
+        # "what is down" from "what triggered this page" — otherwise the added
+        # context reads as N brand-new failures. Both are numbers, which the
+        # incident canonicalizer collapses to `<n>`, so this is signature-safe.
+        #
+        # Do NOT "fix" the `finding(s)` pluralization into `finding`/`findings`:
+        # the canonicalizer strips NUMBERS, not words, so `<n> finding` and
+        # `<n> findings` are DIFFERENT signatures and a set crossing 1 would
+        # fork a new incident row — reintroducing the exact instability this
+        # change removes.
+        message = (
+            f"Unit liveness: {len(reported)} {severity} finding(s), "
+            f"{len(batch)} triggering\n"
+        ) + "\n".join(effective[k]["summary"] for k in reported)
         # Stamp ONLY the due keys. Stamping every reported key would reset the
         # cooldown of findings that did not trigger this alert, so a steady
         # drip of new failures would keep pushing the old ones' re-alert clock
         # forward and they would go permanently silent.
-        if notify(message, {"findings": reported, "new": batch}, severity):
+        #
+        # `triggering`, not `new`: `batch` is the DUE set, which is new findings
+        # PLUS 6h re-alerts PLUS failed-send retries. Calling it "new" would be
+        # factually wrong for two of those three cases.
+        if notify(message, {"findings": reported, "triggering": batch}, severity):
             alerted.update(batch)
 
     # Recovery notices are NOT fire-and-forget: keys whose send failed

@@ -353,7 +353,7 @@ def test_new_finding_alerts_even_while_old_one_in_cooldown() -> None:
     assert "sibyl-b.service" in message
     assert "sibyl-a.service" in message
     assert details["findings"] == [old_key, new_key]
-    assert details["new"] == [new_key]
+    assert details["triggering"] == [new_key]
     # The cooldown finding is reported but NOT re-stamped — it keeps its own
     # re-alert clock, so a drip of new failures cannot silence it forever.
     assert state["findings"][old_key]["last_alert_at"] == NOW.isoformat()
@@ -374,6 +374,48 @@ def test_stable_finding_set_reports_identical_units_across_realerts() -> None:
     assert first.calls[0][1]["findings"] == second.calls[0][1]["findings"] == keys
     # Byte-identical enumeration => identical downstream dedup signature.
     assert first.calls[0][0] == second.calls[0][0]
+
+
+def test_same_unit_set_different_triggering_subset_keeps_signature_stable() -> None:
+    """Same units down, DIFFERENT triggering subset -> the signature-bearing part
+    of the message (the unit enumeration) must be byte-identical.
+
+    The header carries `len(batch)`, which legitimately varies for one unchanged
+    unit set (one finding due vs both). That is safe ONLY because the downstream
+    canonicalizer collapses NUMBERS to `<n>`. This test pins the part that is not
+    number-protected: if anyone ever puts non-numeric volatility in the header or
+    the per-unit lines (a status word, a timestamp, a "(new)" marker), the sets
+    would fork into separate incident rows again — the #1712 failure mode.
+    """
+    a, b = "failed:system:sibyl-a.service", "failed:system:sibyl-b.service"
+    current = {a: _finding(a), b: _finding(b)}
+
+    # Sweep 1: `a` alone is known and due; `b` arrives new -> both due.
+    both_due = NotifySpy()
+    state = mod.apply_alert_policy(current, {}, NOW, both_due)
+
+    # Sweep 2: same set, but only `a` has aged past its cooldown.
+    state["findings"][b]["last_alert_at"] = (
+        NOW + timedelta(seconds=mod.REALERT_SECONDS)
+    ).isoformat()
+    one_due = NotifySpy()
+    mod.apply_alert_policy(
+        current, state, NOW + timedelta(seconds=mod.REALERT_SECONDS + 60), one_due
+    )
+
+    # Triggering subsets genuinely differ...
+    assert both_due.calls[0][1]["triggering"] == [a, b]
+    assert one_due.calls[0][1]["triggering"] == [a]
+    # ...but the reported set — and the enumeration body — do not.
+    assert both_due.calls[0][1]["findings"] == one_due.calls[0][1]["findings"] == [a, b]
+    body_first = both_due.calls[0][0].split("\n", 1)[1]
+    body_second = one_due.calls[0][0].split("\n", 1)[1]
+    assert body_first == body_second
+    # The headers differ ONLY in digits (what `<n>` canonicalization erases).
+    strip_digits = str.maketrans("", "", "0123456789")
+    head_first = both_due.calls[0][0].split("\n", 1)[0].translate(strip_digits)
+    head_second = one_due.calls[0][0].split("\n", 1)[0].translate(strip_digits)
+    assert head_first == head_second
 
 
 def test_growing_finding_set_reports_a_strict_superset() -> None:
