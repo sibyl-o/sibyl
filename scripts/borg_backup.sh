@@ -97,20 +97,81 @@ run_borg() {
 # the final repository commit or the SSH channel drops on a flaky link (the
 # offsite borgbase repo over home upload; OPS #2407). This lets the caller tell
 # that recoverable blip (the backup DID happen) apart from a genuine failure
-# where no archive was written. It never fabricates success: a dropped
-# connection also fails this `borg list`, so the genuine-failure path still
-# aborts. Pure-bash line match (no `grep -q` pipe) to sidestep the SIGPIPE +
-# pipefail interaction that could false-negative an early-exiting grep.
+# where no archive was written.
+#
+# BOUNDED RETRY on an unreachable repo (OPS #2668): the confirmation `borg list`
+# runs over the SAME flaky WAN link that just dropped `borg create`'s final
+# commit, so a single unretried list often fails too — and then a genuinely
+# committed archive false-negates and the caller aborts loud, re-creating the
+# exact cry-wolf OPS #2407 set out to kill (the 2026-08-04 offsite trip: a full
+# --stats block in the journal, yet "borg create failed (exit 2)"). So when the
+# list itself FAILS to reach the repo, retry a bounded number of times before
+# concluding failure. A reachable repo whose manifest simply lacks the archive
+# is a DEFINITIVE "not committed" — return 1 at once, no retry (retrying cannot
+# change a reachable repo's contents, and would only delay a real-failure
+# abort). It never fabricates success: if EVERY attempt fails to reach the repo
+# we still return 1 and the caller aborts. Attempts / inter-try sleep are
+# env-tunable (SIBYL_BORG_CONFIRM_ATTEMPTS / SIBYL_BORG_CONFIRM_SLEEP; tests set
+# sleep 0); defaults: 3 attempts with 2 inter-try sleeps of 5s (~10s of sleep; the
+# bound is COUNT-based — each borg invocation additionally takes however long
+# ssh/borg take to fail, so budget accordingly in the backup window). Pure-bash line match (no `grep -q`
+# pipe) to sidestep the SIGPIPE + pipefail interaction that could
+# false-negative an early-exiting grep.
 # ---------------------------------------------------------------------------
 archive_committed() {
-    local name="$1" listing line
-    listing="$(borg list --short "$BORG_REPO" 2>/dev/null)" || return 1
-    while IFS= read -r line; do
-        if [ "$line" = "$name" ]; then
-            return 0
+    local name="$1" listing line rc attempt err first_err
+    local attempts="${SIBYL_BORG_CONFIRM_ATTEMPTS:-3}"
+    local sleep_s="${SIBYL_BORG_CONFIRM_SLEEP:-5}"
+    # Panel round (7 legs, 2026-08-06): validate + clamp the env knobs. A
+    # non-integer attempts makes `[ -ge ]` exit 2, which as an `if` condition
+    # is merely FALSY under errexit — an infinite retry loop inside the backup
+    # window. Clamp keeps the loud abort timely even under a fat-fingered env.
+    case "$attempts" in ''|*[!0-9]*)
+        log WARN "invalid SIBYL_BORG_CONFIRM_ATTEMPTS='${attempts}' — using 3"
+        attempts=3 ;;
+    esac
+    [ "$attempts" -ge 1 ] || attempts=1
+    [ "$attempts" -le 10 ] || attempts=10
+    case "$sleep_s" in ''|*[!0-9]*)
+        log WARN "invalid SIBYL_BORG_CONFIRM_SLEEP='${sleep_s}' — using 5"
+        sleep_s=5 ;;
+    esac
+    attempt=1
+    err="$(mktemp)"
+    while : ; do
+        rc=0
+        listing="$(borg list --short "$BORG_REPO" 2>"$err")" || rc=$?
+        if [ "$rc" -le 1 ]; then
+            # A listing we can inspect (0 = clean, 1 = borg warning). POSITIVE
+            # evidence is authoritative at either: an exact name match means
+            # the archive committed, warnings notwithstanding. Exact match is
+            # load-bearing — an interrupted create leaves "<name>.checkpoint"
+            # in the manifest and must never count as committed.
+            while IFS= read -r line; do
+                if [ "$line" = "$name" ]; then
+                    rm -f "$err"
+                    return 0
+                fi
+            done <<< "$listing"
+            if [ "$rc" -eq 0 ]; then
+                # Clean listing WITHOUT the archive: definitive not-committed.
+                # No retry — retrying cannot change a reachable manifest.
+                rm -f "$err"
+                return 1
+            fi
+            # rc=1 without the name: the warning listing may be PARTIAL, so
+            # absence is NOT evidence — fall through to the unknown/retry path.
         fi
-    done <<< "$listing"
-    return 1
+        first_err="$(head -n1 "$err" 2>/dev/null || true)"
+        if [ "$attempt" -ge "$attempts" ]; then
+            log WARN "archive confirmation: giving up after ${attempts} attempt(s), last exit ${rc}${first_err:+: ${first_err}} — treating as NOT committed"
+            rm -f "$err"
+            return 1
+        fi
+        log WARN "archive confirmation: borg list failed (exit ${rc}, attempt ${attempt}/${attempts})${first_err:+: ${first_err}} — retrying in ${sleep_s}s"
+        attempt=$(( attempt + 1 ))
+        sleep "$sleep_s" || true
+    done
 }
 
 # ---------------------------------------------------------------------------

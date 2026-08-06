@@ -96,7 +96,16 @@ prune/compact instead of aborting — aborting would both cry wolf AND skip
 prune/compact, letting this quota-capped repo grow unreclaimed toward its cap. A
 recovered run exits 0 and stamps `"create_recovered":true` into
 `/var/log/sibyl-borg-backup.jsonl`. A genuine failure (nothing written; a dropped
-connection also lists no archive) still aborts loud. **Operator:** a one-off
+connection also lists no archive) still aborts loud. **Confirmation retry (OPS
+#2668, 2026-08-06):** that `borg list` check runs over the same flaky link that
+just dropped create, so a single unretried list can itself fail and false-negate
+a genuinely committed archive (the 2026-08-04 trip aborted "borg create failed"
+with a full `--stats` block in the journal). The check now retries a bounded
+number of times when the list FAILS to reach the repo
+(`SIBYL_BORG_CONFIRM_ATTEMPTS`/`SIBYL_BORG_CONFIRM_SLEEP`, default 3 × 5s); a
+reachable repo whose manifest lacks the archive is still an immediate "not
+committed", and exhausting the retries still aborts loud — the retry only
+rescues a link that recovers, never fabricates success. **Operator:** a one-off
 `create_recovered:true` is a benign WAN blip; recurring ones mean a chronically
 flaky link OR the borgbase free tier nearing its 10 GB cap — check
 `borg info "$BORG_REPO"` and tighten offsite retention if so.
