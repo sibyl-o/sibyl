@@ -68,7 +68,7 @@ security control.
 |---|---|---|---|
 | bandit SAST | pre-commit + pre-push + test.yml `lint` (**required**) | not run | re-add the step to test.yml `lint`, plus the `.pre-commit-config.yaml` hook and the `justfile` line |
 | gitleaks | pre-commit hook + ci.yml `secret-scan` on every PR | weekly, main only | re-add the `secret-scan` job to ci.yml |
-| Secret Canary | daily cron + every push to main, paged Telegram | weekly cron only, no page | re-add `"Secret Canary"` to notify-red-main.yml `workflows:` |
+| Secret Canary | daily cron + every push to main | weekly cron only — **still paged** | cadence in secret-canary.yml `schedule:` |
 | Dependabot | weekly, limits 5 / 10 | monthly, limits 3 / 5 | `.github/dependabot.yml` |
 
 Unchanged: GitHub-side secret scanning, push protection and code scanning were

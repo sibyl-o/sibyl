@@ -19,17 +19,22 @@ name: Notify red main
 
 on:
   workflow_run:
-    # Secret Canary removed 2026-08-06: it is fail-closed (SIBYL_CANARY_STRICT)
-    # so a misconfigured runner env pages just like a real finding, and it ran
-    # daily. Now weekly and UNPAGED.
+    # Secret Canary STAYS on this pager, deliberately (2026-08-06).
     #
-    # Caveat recorded deliberately: the remaining fallback is GitHub's
-    # scheduled-workflow-failure email, which is notification-preference
-    # dependent and routes to the account that last touched the cron line. That
-    # is NOT equivalent to this pager — a genuine leaked-key finding now has
-    # materially higher alert latency. Accepted for a single-operator repo;
-    # re-add "Secret Canary" to the list below to restore paging.
-    workflows: ["CI", "Test"]
+    # It is fail-closed (SIBYL_CANARY_STRICT), so a misconfigured runner env
+    # reds it exactly like a real finding — that false-positive stream is what
+    # made it noisy. The fix for that was CADENCE, not de-paging: daily +
+    # every-push-to-main -> weekly cuts the false pages ~7x while keeping an
+    # immediate alert for the one case that actually matters, a live credential
+    # on a real-money system. Dropping to GitHub's scheduled-failure email
+    # instead would be a genuine downgrade — that email is
+    # notification-preference dependent and routes to whichever account last
+    # touched the cron line, not necessarily the operator.
+    #
+    # NB: since 2026-08-06 that workflow has TWO jobs (secret-canary and
+    # gitleaks-scan), and workflow_run fires on the WORKFLOW conclusion — so
+    # this now pages on a gitleaks pattern hit as well as a value-canary hit.
+    workflows: ["CI", "Test", "Secret Canary"]
     types: [completed]
 
 # Tier-1 audit (2026-05-21): coalesce notifications when CI flips red
