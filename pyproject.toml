@@ -303,7 +303,14 @@ dev = [
 # and `constraint-dependencies` is uv's equivalent: it constrains resolution
 # WITHOUT declaring a dependency we do not import.
 constraint-dependencies = [
-    # CVE-2026-71554, fixed in 4.4.1. Reaches us transitively via httpx[http2].
+    # CVE-2026-71554, fixed in 4.4.1. Reaches us via httpx[http2], which this
+    # project declares DIRECTLY — and the codec is on live paths, not merely
+    # present: apns_client.py runs `httpx.Client(http2=True)` (APNs has no
+    # HTTP/1 fallback) and the Polymarket client enables it whenever h2 imports.
+    #
+    # REMOVAL CONDITION: this entry goes inert — silently, with no warning from
+    # uv — if h2 ever leaves the resolution graph. Drop it once nothing in the
+    # tree pulls httpx[http2], rather than leaving it as archaeology.
     "h2>=4.4.1",
 ]
 
