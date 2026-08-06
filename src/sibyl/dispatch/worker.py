@@ -53,6 +53,23 @@ DEFAULT_CLAUDE_BIN = os.environ.get("SIBYL_DISPATCH_CLAUDE_BIN", "claude")
 DEFAULT_GH_BIN = os.environ.get("SIBYL_DISPATCH_GH_BIN", "gh")
 MAX_RETRIES = 2
 
+# HTTPS push target for the token transport. The worktree's `origin` stays
+# SSH for fetches; only the push goes over HTTPS because the systemd worker
+# has no usable ssh-agent (tasks 111/112: rc=128 at push after a full
+# claude turn, then cleanup destroyed the unpushed work).
+GH_REPO_SLUG = os.environ.get("SIBYL_DISPATCH_REPO_SLUG", "sibyl-o/sibyl")
+
+
+class PushError(RuntimeError):
+    """Pushing the dispatch branch to origin failed.
+
+    Distinguished from generic failures because the local worktree now holds
+    COMPLETED, UNPUSHED work: the handler must preserve the worktree instead
+    of cleaning it, and must not retry (a retry re-runs the whole claude turn
+    from scratch — it cannot fix a transport failure, but it does burn ~an
+    hour and, pre-fix, destroyed the first turn's work)."""
+
+
 # Iterate-to-green: how many fix-up turns after the first implement turn
 # before we give up and hand off a [needs-human] draft PR.
 MAX_GATE_ITERS = int(os.environ.get("SIBYL_AUTODEV_MAX_ITERS", "4"))
@@ -131,6 +148,13 @@ def run_once(
     repo_root = repo_root or Path.cwd()
     try:
         return _execute(q, task, repo_root=repo_root)
+    except PushError as exc:
+        # Never retry a push failure: the claude work is DONE and preserved
+        # in the worktree; a retry would re-run the whole turn from scratch.
+        # The operator (or a future resume path) pushes the preserved branch.
+        q.fail(task.dispatch_id, f"PushError: {exc}", retry=False)
+        logger.exception("dispatch %d push failed (work preserved)", task.dispatch_id)
+        return WorkerResult(task.dispatch_id, "failed", error=f"PushError: {exc}")
     except Exception as exc:  # noqa: BLE001
         # Any uncaught exception — retry if we haven't burned through MAX_RETRIES.
         retry = task.retry_count < MAX_RETRIES
@@ -177,14 +201,26 @@ def _execute(
     worktree = _make_worktree(repo_root, tag)
     logger.info("worktree created at %s", worktree)
 
+    preserve = False
     try:
         return _execute_inner(q, task, worktree=worktree)
+    except PushError as exc:
+        # The worktree holds completed work that never reached origin —
+        # cleanup here would destroy the only copy (tasks 111/112 lost two
+        # full claude turns this way). Keep it and tell the operator where.
+        preserve = True
+        raise PushError(f"{exc}; work preserved at {worktree}") from None
     finally:
-        # Always remove the worktree (+ local branch). The branch is pushed
-        # to origin (PRs track origin), so the local copies are disposable.
-        # Keeps an unattended box from piling up worktrees, and lets a
-        # same-id retry recreate cleanly.
-        _cleanup_worktree(repo_root, worktree)
+        if preserve:
+            logger.warning(
+                "dispatch %d: push failed — worktree kept: %s", task.dispatch_id, worktree
+            )
+        else:
+            # Remove the worktree (+ local branch). The branch is pushed to
+            # origin (PRs track origin), so the local copies are disposable.
+            # Keeps an unattended box from piling up worktrees, and lets a
+            # same-id retry recreate cleanly.
+            _cleanup_worktree(repo_root, worktree)
 
 
 def _execute_inner(
@@ -233,43 +269,66 @@ def _execute_inner(
         _git(worktree, "add", "-A")
         _git(worktree, "commit", "-m", f"dispatch {task.dispatch_id}: agent staging commit")
     branch = _current_branch(worktree)
-    _git(worktree, "push", "-u", "origin", branch)
-    pr_url = _open_pr(
-        worktree,
-        task=task,
-        branch=branch,
-        green=green,
-        gate_tail="" if green else gate_tail,
-    )
+    sha = _git(worktree, "rev-parse", "HEAD").strip()
+    _push_branch(worktree, branch)
+    try:
+        pr_url = _open_pr(
+            worktree,
+            task=task,
+            branch=branch,
+            green=green,
+            gate_tail="" if green else gate_tail,
+        )
+    except Exception as exc:
+        # The push landed, so the work is safe on origin — make sure the
+        # failed row says WHERE, or the branch reference dies with this
+        # exception and the PR has to be reconstructed by archaeology.
+        raise RuntimeError(
+            f"PR creation failed but branch is pushed: {branch}@{sha[:8]} — "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
 
-    # 5. Conditional auto-merge. Only engage when the operator opted in
+    # 5. Post-PR steps are NON-FATAL from here down: the work is pushed and
+    #    the PR exists, so an automerge/notify hiccup must degrade to
+    #    "left for human", never flip a delivered task to failed.
+    #    Conditional auto-merge only engages when the operator opted in
     #    (SIBYL_AUTODEV_AUTOMERGE=1) AND the gate is green — otherwise we
     #    must NOT call maybe_automerge, because its `gh pr checks --watch`
     #    would block this worker on CI (~25 min) for a PR we won't merge.
-    changed = _changed_paths(worktree, branch)
-    if not green:
-        merge_action = "skipped_red"
-    elif not AUTOMERGE_ENABLED:
-        merge_action = "left_for_human"
-    else:
-        decision = automerge.maybe_automerge(
-            branch,
-            changed,
-            gh_runner=_gh_runner(worktree),
-            do_merge=True,
+    changed: list[str] = []
+    try:
+        changed = _changed_paths(worktree, branch)
+        if not green:
+            merge_action = "skipped_red"
+        elif not AUTOMERGE_ENABLED:
+            merge_action = "left_for_human"
+        else:
+            decision = automerge.maybe_automerge(
+                branch,
+                changed,
+                gh_runner=_gh_runner(worktree),
+                do_merge=True,
+            )
+            merge_action = decision.action
+    except Exception:  # noqa: BLE001 — PR is open; degrade, don't fail
+        logger.warning(
+            "dispatch %d: post-PR automerge step raised (PR %s stands)",
+            task.dispatch_id,
+            pr_url,
+            exc_info=True,
         )
-        merge_action = decision.action
+        merge_action = "post_pr_error"
 
     # 5b. Complement-mode operator ping. If the PR was opened but NOT
     #     auto-merged (non-safe diff, red gate, CI red, …), request a
     #     Telegram tap-to-approve via the chat_actions substrate. Safe+green
     #     PRs that auto-merged stay silent — that's the whole point of
     #     "complement": only human-needed PRs interrupt you.
+    #     (_maybe_request_pr_approval is internally fail-soft.)
     if merge_action != "merged":
         _maybe_request_pr_approval(task, pr_url, reason=merge_action, green=green)
 
     # 6. Record outcome.
-    sha = _git(worktree, "rev-parse", "HEAD").strip()
     outcome: dict[str, Any] = {
         "summary": _truncate(task.subtask_brief, 200),
         "commit": sha,
@@ -603,6 +662,112 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         timeout=60,
     ).stdout
+
+
+def _scrub(text: str, secret: str | None) -> str:
+    return text.replace(secret, "***") if secret else text
+
+
+def _gh_token(cwd: Path) -> str | None:
+    """The gh CLI's auth token, or None. The value must never reach a log
+    line, exception message, or persisted git config — callers scrub."""
+    try:
+        proc = subprocess.run(
+            [DEFAULT_GH_BIN, "auth", "token"],
+            cwd=cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() or None
+
+
+def _remote_branch_sha(cwd: Path, branch: str) -> str | None:
+    """SHA of ``origin/<branch>`` per the remote itself, or None if absent."""
+    try:
+        out = _git(cwd, "ls-remote", "origin", f"refs/heads/{branch}").strip()
+    except subprocess.CalledProcessError:
+        return None
+    return out.split()[0] if out else None
+
+
+def _set_upstream(cwd: Path, branch: str) -> None:
+    """Point ``branch`` at ``origin/<branch>`` after a URL push (which,
+    unlike ``push -u origin``, does not set tracking). Best-effort: nothing
+    downstream hard-requires tracking; ``_changed_paths`` uses origin/main."""
+    try:
+        _git(cwd, "fetch", "origin", branch)
+        _git(cwd, "branch", f"--set-upstream-to=origin/{branch}", branch)
+    except (OSError, subprocess.SubprocessError):
+        logger.debug("could not set upstream for %s", branch, exc_info=True)
+
+
+def _push_branch(cwd: Path, branch: str) -> None:
+    """Push ``branch`` to origin; raise :class:`PushError` on failure.
+
+    Transport order:
+
+    1. Short-circuit: if origin already has this branch at our HEAD (the
+       agent pushed it itself, or a previous attempt landed), succeed.
+    2. Token HTTPS (``gh auth token``) — works under systemd where the SSH
+       remote fails rc=128 with no usable agent. The token appears only in
+       the in-memory argv, never in the remote config; stderr from a failed
+       attempt is scrubbed before it can reach a log or exception.
+    3. Plain ``git push -u origin`` fallback — covers interactive hosts
+       where SSH works and gh is unauthenticated.
+    """
+    head = _git(cwd, "rev-parse", "HEAD").strip()
+    if _remote_branch_sha(cwd, branch) == head:
+        logger.info("branch %s already on origin at %s — push skipped", branch, head[:8])
+        return
+
+    attempts: list[str] = []
+    token = _gh_token(cwd)
+    if token:
+        try:
+            subprocess.run(
+                ["git", "push", _https_push_url(token), f"HEAD:refs/heads/{branch}"],
+                cwd=cwd,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except subprocess.CalledProcessError as exc:
+            # Do NOT chain/re-raise exc — its .cmd carries the token URL.
+            attempts.append(
+                f"token-https rc={exc.returncode}: {_scrub(exc.stderr or '', token)[-300:].strip()}"
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            attempts.append(f"token-https {type(exc).__name__}")
+        else:
+            _set_upstream(cwd, branch)
+            return
+    else:
+        attempts.append("token-https skipped: no gh token")
+
+    try:
+        subprocess.run(
+            ["git", "push", "-u", "origin", branch],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.CalledProcessError as exc:
+        attempts.append(f"ssh-origin rc={exc.returncode}: {(exc.stderr or '')[-300:].strip()}")
+        raise PushError(f"push of {branch} failed ({'; '.join(attempts)})") from None
+    except (OSError, subprocess.SubprocessError) as exc:
+        attempts.append(f"ssh-origin {type(exc).__name__}")
+        raise PushError(f"push of {branch} failed ({'; '.join(attempts)})") from None
+
+
+def _https_push_url(token: str) -> str:
+    return f"https://x-access-token:{token}@github.com/{GH_REPO_SLUG}.git"
 
 
 def _has_dirty_tree(cwd: Path) -> bool:
