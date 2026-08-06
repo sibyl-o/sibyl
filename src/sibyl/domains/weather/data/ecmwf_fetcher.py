@@ -27,6 +27,7 @@ from sibyl.domains.weather.data.openmeteo_fetcher import (
     _parse_daily_response,
     request_timezone,
 )
+from sibyl.domains.weather.station_tz import TZ_BASIS_STATION_LOCAL
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +198,14 @@ class ECMWFFetcher:
                     return None
 
             raw = json.loads(path.read_text())
-            return ForecastData(**raw)
+            parsed = ForecastData(**raw)
+            # #20 fail-closed basis gate (see station_tz.TZ_BASIS_STATION_LOCAL).
+            if parsed.tz_basis != TZ_BASIS_STATION_LOCAL:
+                return None
+            parsed.tz_basis = ""  # normalize: marker is a FILE property, so a
+            # loaded object equals its live-fetched twin (panel: consumers that
+            # diff forecasts must not see a phantom change).
+            return parsed
         except (json.JSONDecodeError, TypeError, KeyError):
             return None
 
@@ -205,4 +213,6 @@ class ECMWFFetcher:
         path = self._cache_key(data.city, data.target_date)
         if path is None:
             return
-        path.write_text(json.dumps(asdict(data)))
+        payload = asdict(data)
+        payload["tz_basis"] = TZ_BASIS_STATION_LOCAL  # #20 basis marker
+        path.write_text(json.dumps(payload))

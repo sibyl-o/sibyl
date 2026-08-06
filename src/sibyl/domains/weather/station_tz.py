@@ -34,6 +34,16 @@ logger = logging.getLogger(__name__)
 # Keys mirror ``nws_fetcher.CITY_STATIONS`` exactly; the pairing is locked by
 # ``tests/unit/domains/weather/test_fetcher.py::test_every_station_has_a_timezone``
 # so a new city cannot ship with a station but no day boundary.
+# Cache-file timezone-basis marker (#20, 2026-08-06). The 2026-08-01 forecast-
+# timezone fix moved every fetcher request onto the STATION-LOCAL day (this
+# module's map); cache files written before it hold UTC-day aggregates and are
+# structurally indistinguishable from clean ones — no field records the basis,
+# so a reader "fails open" and would serve them if its TTL were ever disabled.
+# New cache writes stamp this marker; loaders REFUSE files without it
+# (fail-closed — a refusal is only a cache miss, the fetcher refetches on the
+# correct basis). ~1,230 legacy files on gmk become inert without any sweep.
+TZ_BASIS_STATION_LOCAL = "station_local"
+
 CITY_TIMEZONES: dict[str, str] = {
     "NYC": "America/New_York",  # KNYC — Central Park
     "CHI": "America/Chicago",  # KORD — O'Hare
