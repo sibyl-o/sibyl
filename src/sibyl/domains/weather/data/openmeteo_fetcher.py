@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 
-from sibyl.domains.weather.station_tz import city_timezone
+from sibyl.domains.weather.station_tz import TZ_BASIS_STATION_LOCAL, city_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,11 @@ class ForecastData:
 
     city: str
     target_date: str
+    # Timezone-basis marker (#20): stamped by _save_cache, REQUIRED by
+    # _load_cache. Default "" = a legacy pre-2026-08-01 (UTC-day) cache file —
+    # refused on read. Live-fetched objects carry "" harmlessly (the marker is
+    # a property of the cache FILE, not the in-memory forecast).
+    tz_basis: str = ""
     forecast_high_f: float | None = None  # GFS predicted daily high (Fahrenheit)
     forecast_low_f: float | None = None  # GFS predicted daily low (Fahrenheit)
     forecast_date: str = ""  # Date the forecast was issued
@@ -348,7 +353,12 @@ class OpenMeteoFetcher:
                     return None
 
             raw = json.loads(path.read_text())
-            return ForecastData(**raw)
+            parsed = ForecastData(**raw)
+            # #20 fail-closed basis gate: a file without the station-local
+            # marker is a pre-2026-08-01 UTC-day aggregate — refuse (= miss).
+            if parsed.tz_basis != TZ_BASIS_STATION_LOCAL:
+                return None
+            return parsed
         except (json.JSONDecodeError, TypeError, KeyError):
             return None
 
@@ -358,7 +368,9 @@ class OpenMeteoFetcher:
             return
         from dataclasses import asdict
 
-        path.write_text(json.dumps(asdict(data)))
+        payload = asdict(data)
+        payload["tz_basis"] = TZ_BASIS_STATION_LOCAL  # #20 basis marker
+        path.write_text(json.dumps(payload))
 
 
 def _parse_daily_response(

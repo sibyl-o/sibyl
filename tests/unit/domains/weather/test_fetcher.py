@@ -18,6 +18,7 @@ from sibyl.domains.weather.data.openmeteo_fetcher import (
     ForecastData,
     OpenMeteoFetcher,
 )
+from sibyl.domains.weather.station_tz import TZ_BASIS_STATION_LOCAL
 
 # -------------------------------------------------------------------
 # TestOpenMeteoFetcher
@@ -62,6 +63,10 @@ class TestOpenMeteoFetcher:
                         "forecast_high_f": 35.0,
                         "forecast_low_f": 20.0,
                         "forecast_date": "2026-01-14",
+                        # #20: a valid cache FILE carries the basis marker —
+                        # an unmarked file is legacy and correctly refused
+                        # (covered by test_cache_tz_basis.py).
+                        "tz_basis": TZ_BASIS_STATION_LOCAL,
                     }
                 )
             )
@@ -140,7 +145,9 @@ class TestForecastData:
                 snowfall_sum_in=1.5,
             )
             cache_path = Path(td) / "NYC_2026-02-01.json"
-            cache_path.write_text(json.dumps(asdict(full_data)))
+            payload = asdict(full_data)
+            payload["tz_basis"] = TZ_BASIS_STATION_LOCAL  # #20: valid-file shape
+            cache_path.write_text(json.dumps(payload))
 
             result = await fetcher.fetch_forecast("NYC", "2026-02-01")
             assert result.wind_speed_max_mph == 15.0

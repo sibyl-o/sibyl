@@ -22,6 +22,8 @@ from pathlib import Path
 
 import httpx
 
+from sibyl.domains.weather.station_tz import TZ_BASIS_STATION_LOCAL
+
 logger = logging.getLogger(__name__)
 
 ENSEMBLE_BASE = "https://ensemble-api.open-meteo.com/v1/ensemble"
@@ -33,6 +35,9 @@ class EnsembleForecast:
 
     city: str
     target_date: str
+    # Timezone-basis marker (#20): stamped by _save_cache, REQUIRED by
+    # _load_cache; "" = legacy pre-2026-08-01 UTC-day cache file (refused).
+    tz_basis: str = ""
     n_members: int = 0
 
     # Temperature high
@@ -229,7 +234,11 @@ class EnsembleFetcher:
                     return None
 
             raw = json.loads(path.read_text())
-            return EnsembleForecast(**raw)
+            parsed = EnsembleForecast(**raw)
+            # #20 fail-closed basis gate (see station_tz.TZ_BASIS_STATION_LOCAL).
+            if parsed.tz_basis != TZ_BASIS_STATION_LOCAL:
+                return None
+            return parsed
         except (json.JSONDecodeError, TypeError, KeyError):
             return None
 
@@ -237,7 +246,9 @@ class EnsembleFetcher:
         path = self._cache_key(data.city, data.target_date)
         if path is None:
             return
-        path.write_text(json.dumps(asdict(data)))
+        payload = asdict(data)
+        payload["tz_basis"] = TZ_BASIS_STATION_LOCAL  # #20 basis marker
+        path.write_text(json.dumps(payload))
 
 
 # ------------------------------------------------------------------
