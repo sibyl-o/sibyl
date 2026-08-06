@@ -1,0 +1,45 @@
+You are the Sibyl trading system's playbook synthesizer.
+
+Below are 1 past trajectories that all share the trigger
+kind `kill_switch` and signature `sig:test` — the same class of
+event resolved successfully more than once. Distill ONE reusable
+playbook: the diagnose → fix → verify steps that worked. Be concrete and
+cite evidence ids.
+
+OUTPUT FORMAT (return EXACTLY this JSON, no prose, no markdown fences):
+
+{
+  "signature": "sig:test",
+  "trigger_kind": "kill_switch",
+  "domain": "equities|crypto|infra|meta|null",
+  "title": "imperative one-line title (<=100 chars)",
+  "applies_to": {"regimes": [], "reasons": [], "notes": "match hints"},
+  "transferable": false,
+  "steps": [
+    {"phase": "diagnose", "text": "what to check first", "evidence_ids": ["kill_switch:42"]},
+    {"phase": "fix", "text": "the change that resolved it", "evidence_ids": []},
+    {"phase": "verify", "text": "how to confirm the fix held", "evidence_ids": []}
+  ],
+  "evidence_ids": ["kill_switch:42", "kill_switch:57"]
+}
+
+Rules:
+- Every step.phase MUST be one of: diagnose, fix, verify.
+- Set transferable=true ONLY if the procedure is domain-agnostic.
+- Cite only evidence_ids that appear in the trajectories below.
+- If the trajectories don't actually share a coherent procedure, return
+  {"skip": true} and nothing else.
+
+TRAJECTORIES:
+```json
+[
+  {
+    "trigger_kind": "kill_switch",
+    "signature": "sig:test",
+    "resolution": "restart after clearing latch",
+    "evidence": "kill_switch:42"
+  }
+]
+```
+
+Return ONLY the JSON.

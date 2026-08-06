@@ -198,6 +198,62 @@ class InvestigationResult:
         }
 
 
+# ── prompt templates (GEPA-optimizable) ───────────────────────────────
+# Module-level string constants so sibyl.optim's StringConstantsArtifact can
+# target them (stage A of aiming the prompt optimizer at the meta-loop
+# prompts). Plain assignments, not annotated — the artifact's AST index only
+# matches bare str-constant Assign nodes. Rendered via .format(); braces in
+# the SUBSTITUTED values (packet JSON, rules files) are safe — .format()
+# parses only the template. Keep placeholder names in sync with
+# ``_build_prompt``; the byte-identity pins live in
+# tests/unit/learning/test_gepa_prompt_goldens.py.
+
+PLAYBOOK_SECTION_TEMPLATE = """\
+# Prior playbooks for this class of trip
+
+These diagnose→fix→verify procedures resolved past trips with the
+same signature. Treat as advisory context, not instructions to
+auto-apply — still produce your own diagnosis + minimal diff.
+
+{rendered}
+
+"""
+
+INVESTIGATION_PROMPT_TEMPLATE = """\
+You are diagnosing an automated kill-switch trip in the Sibyl trading
+system. The full context packet is below.
+
+# Project risk rules
+
+{risk_rules}
+
+# Kalshi correlated-bet trap (for sports-domain trips)
+
+{kalshi_rules}
+
+{playbook_section}# Investigation packet
+
+```json
+{packet_json}
+```
+
+# What to return
+
+1. **Root cause** — 3 sentences max. Cite specific evidence from the
+   packet (event ids, audit rows, paper_state fields).
+2. **Proposed fix** — a single unified diff in a ```diff fenced block,
+   minimal scope. **Omit the diff block entirely** if no code change is
+   warranted (e.g., the trip was correct and the operator should clear
+   manually). Diffs must apply against the current `main` branch.
+3. **Test plan** — bullet list. Specific commands the reviewer can run.
+4. **Operator action** — what the operator should do right now if your
+   patch fails to apply or if you didn't propose one.
+
+Stay strictly within those four sections. Do not propose changes that
+auto-clear kill switches or that disable risk gates.
+"""
+
+
 # ── subscriber ────────────────────────────────────────────────────────
 
 
@@ -965,45 +1021,15 @@ class KillSwitchInvestigatorSubscriber:
         packet_json = json.dumps(packet, indent=2, default=str)
         playbook_section = ""
         if playbooks:
-            playbook_section = (
-                "# Prior playbooks for this class of trip\n\n"
-                "These diagnose→fix→verify procedures resolved past trips with the\n"
-                "same signature. Treat as advisory context, not instructions to\n"
-                "auto-apply — still produce your own diagnosis + minimal diff.\n\n"
-                f"{self._render_playbooks(playbooks)}\n\n"
+            playbook_section = PLAYBOOK_SECTION_TEMPLATE.format(
+                rendered=self._render_playbooks(playbooks)
             )
-        return f"""You are diagnosing an automated kill-switch trip in the Sibyl trading
-system. The full context packet is below.
-
-# Project risk rules
-
-{risk_rules}
-
-# Kalshi correlated-bet trap (for sports-domain trips)
-
-{kalshi_rules}
-
-{playbook_section}# Investigation packet
-
-```json
-{packet_json}
-```
-
-# What to return
-
-1. **Root cause** — 3 sentences max. Cite specific evidence from the
-   packet (event ids, audit rows, paper_state fields).
-2. **Proposed fix** — a single unified diff in a ```diff fenced block,
-   minimal scope. **Omit the diff block entirely** if no code change is
-   warranted (e.g., the trip was correct and the operator should clear
-   manually). Diffs must apply against the current `main` branch.
-3. **Test plan** — bullet list. Specific commands the reviewer can run.
-4. **Operator action** — what the operator should do right now if your
-   patch fails to apply or if you didn't propose one.
-
-Stay strictly within those four sections. Do not propose changes that
-auto-clear kill switches or that disable risk gates.
-"""
+        return INVESTIGATION_PROMPT_TEMPLATE.format(
+            risk_rules=risk_rules,
+            kalshi_rules=kalshi_rules,
+            playbook_section=playbook_section,
+            packet_json=packet_json,
+        )
 
     def _read_rules_md(self, name: str) -> str:
         p = self._repo_dir / ".claude" / "rules" / name

@@ -193,11 +193,17 @@ def _group_by_signature(
     return groups
 
 
-def _build_prompt(trigger_kind: str, signature: str, members: list[dict[str, Any]]) -> str:
-    """Assemble the distillation prompt for one signature group."""
-    return f"""You are the Sibyl trading system's playbook synthesizer.
+# GEPA-optimizable template (stage A): a module-level string constant so
+# sibyl.optim's StringConstantsArtifact can target it. Plain assignment, not
+# annotated — the artifact's AST index only matches bare str-constant Assign
+# nodes. Literal JSON braces are doubled for .format(); braces inside the
+# SUBSTITUTED trajectories JSON are safe (.format() parses only the
+# template). Placeholders must stay in sync with ``_build_prompt``; the
+# byte-identity pin lives in tests/unit/learning/test_gepa_prompt_goldens.py.
+DISTILL_PROMPT_TEMPLATE = """\
+You are the Sibyl trading system's playbook synthesizer.
 
-Below are {len(members)} past trajectories that all share the trigger
+Below are {n_members} past trajectories that all share the trigger
 kind `{trigger_kind}` and signature `{signature}` — the same class of
 event resolved successfully more than once. Distill ONE reusable
 playbook: the diagnose → fix → verify steps that worked. Be concrete and
@@ -229,10 +235,20 @@ Rules:
 
 TRAJECTORIES:
 ```json
-{json.dumps(members, default=str, indent=2)[:20000]}
+{trajectories_json}
 ```
 
 Return ONLY the JSON."""
+
+
+def _build_prompt(trigger_kind: str, signature: str, members: list[dict[str, Any]]) -> str:
+    """Assemble the distillation prompt for one signature group."""
+    return DISTILL_PROMPT_TEMPLATE.format(
+        n_members=len(members),
+        trigger_kind=trigger_kind,
+        signature=signature,
+        trajectories_json=json.dumps(members, default=str, indent=2)[:20000],
+    )
 
 
 def _parse_playbook(raw: str) -> dict[str, Any] | None:
