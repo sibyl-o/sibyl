@@ -316,6 +316,9 @@ class TestDispatchRing:
                     {"status": "completed", "created_at": ago(50), "completed_at": ago(48)},
                     {"status": "completed", "created_at": ago(30), "completed_at": ago(24)},
                     {"status": "failed", "created_at": ago(20), "completed_at": ago(10)},
+                    # cancel stamps completed_at too (queue.py) — must be counted,
+                    # not fall through both terminal branches uncounted
+                    {"status": "cancelled", "created_at": ago(15), "completed_at": ago(12)},
                     # completed 12.5d ago — outside the 7d window
                     {"status": "completed", "created_at": ago(400), "completed_at": ago(300)},
                 ]
@@ -328,6 +331,7 @@ class TestDispatchRing:
         assert out["claimed"] == 1
         assert out["completed_7d"] == 2  # 48h + 24h (300h excluded)
         assert out["failed_7d"] == 1
+        assert out["cancelled_7d"] == 1  # in-window terminal, not silently dropped
 
     def test_completion_median(self) -> None:
         out = _dispatch_ring(self._db(), NOW)
@@ -427,6 +431,7 @@ def _healthy_velocity() -> dict[str, Any]:
         "dispatch": {
             "completed_7d": 8,
             "failed_7d": 1,
+            "cancelled_7d": 2,
             "queued": 2,
             "claimed": 1,
             "completion_median_h": 3.5,
@@ -451,7 +456,9 @@ class TestRenderer:
             "Meta-loop (playbooks): 9 active / 2 deprecated, 5 ever-applied; resolved 3✓/1✗ 30d"
             in s
         )
-        assert "Dispatch (dispatch_tasks): 8✓/1✗ 7d, 2 queued / 1 active; median 3.5h" in s
+        assert (
+            "Dispatch (dispatch_tasks): 8✓/1✗/2 cancelled 7d, 2 queued / 1 active; median 3.5h" in s
+        )
 
     def test_none_ages_render_na_not_zero(self) -> None:
         vel = _healthy_velocity()

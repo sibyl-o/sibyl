@@ -1110,7 +1110,8 @@ def _flywheel_velocity_lines(velocity: Mapping[str, Any]) -> list[str]:
     else:
         lines.append(
             "• Dispatch (dispatch_tasks): "
-            f"{int(d.get('completed_7d', 0))}✓/{int(d.get('failed_7d', 0))}✗ 7d, "
+            f"{int(d.get('completed_7d', 0))}✓/{int(d.get('failed_7d', 0))}✗/"
+            f"{int(d.get('cancelled_7d', 0))} cancelled 7d, "
             f"{int(d.get('queued', 0))} queued / {int(d.get('claimed', 0))} active; "
             f"median {_fmt_hours(d.get('completion_median_h'))}"
         )

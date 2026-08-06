@@ -375,7 +375,7 @@ def _dispatch_ring(db: Any, now: datetime) -> dict[str, Any]:
         "WHERE created_at >= %s OR completed_at >= %s OR status = ANY(%s)",
         (cutoff, cutoff, list(_OPEN_STATUSES)),
     )
-    queued = claimed = completed_7d = failed_7d = 0
+    queued = claimed = completed_7d = failed_7d = cancelled_7d = 0
     completion_hours: list[float] = []
     for r in rows:
         status = r.get("status")
@@ -392,11 +392,18 @@ def _dispatch_ring(db: Any, now: datetime) -> dict[str, Any]:
                 completion_hours.append(dur)
         elif status == "failed":
             failed_7d += 1
+        elif status == "cancelled":
+            # ``cancel`` also stamps ``completed_at`` (queue.py), so a cancelled
+            # task passes the window gate above — count it explicitly rather
+            # than letting it fall through both terminal branches uncounted
+            # (the silent-omission mode this module's contract forbids).
+            cancelled_7d += 1
     return {
         "queued": queued,
         "claimed": claimed,
         "completed_7d": completed_7d,
         "failed_7d": failed_7d,
+        "cancelled_7d": cancelled_7d,
         "completion_median_h": _median(completion_hours),
     }
 
