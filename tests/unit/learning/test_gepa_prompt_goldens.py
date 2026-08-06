@@ -46,17 +46,77 @@ def syn():
 
 
 class TestByteIdentityPins:
+    """Goldens were captured from PRE-refactor code (main @ 0767b939) by
+    goldens/capture_gepa_goldens.py. An ACCEPTED GEPA mutation is SUPPOSED
+    to redden these pins: recapture deliberately (re-run the capture script
+    on the mutated tree) and review the golden diff — never regenerate
+    automatically (panel #1731, Kimi M3 / OpenAI)."""
+
     def test_ksi_prompt_no_playbooks_matches_golden(self, sub) -> None:
-        golden = (_GOLDENS / "ksi_prompt_no_playbooks.golden.txt").read_text()
+        golden = (_GOLDENS / "ksi_prompt_no_playbooks.golden.txt").read_text(encoding="utf-8")
+        # Right-branch proof: this golden must be the WITHOUT-playbooks
+        # rendering, or the pin pins the wrong bytes forever (Kimi M1).
+        assert "# Prior playbooks" not in golden
         assert sub._build_prompt(KSI_PACKET) == golden
 
     def test_ksi_prompt_with_playbook_matches_golden(self, sub) -> None:
-        golden = (_GOLDENS / "ksi_prompt_with_playbook.golden.txt").read_text()
+        golden = (_GOLDENS / "ksi_prompt_with_playbook.golden.txt").read_text(encoding="utf-8")
+        assert "# Prior playbooks" in golden
+        assert KSI_PLAYBOOK["title"] in golden
         assert sub._build_prompt(KSI_PACKET, [KSI_PLAYBOOK]) == golden
 
     def test_distill_prompt_matches_golden(self, syn) -> None:
-        golden = (_GOLDENS / "distill_prompt.golden.txt").read_text()
+        golden = (_GOLDENS / "distill_prompt.golden.txt").read_text(encoding="utf-8")
+        assert "sig:test" in golden
+        assert f"Below are {len(DISTILL_MEMBERS)} past trajectories" in golden
         assert syn._build_prompt("kill_switch", "sig:test", DISTILL_MEMBERS) == golden
+
+
+# The exact placeholder multiset each template must carry. The stage-B
+# mutation gate enforces this same contract before scoring a candidate —
+# a DROPPED placeholder renders silently (.format() ignores unused kwargs,
+# so e.g. losing {packet_json} ships an investigator prompt with no packet),
+# while an ADDED/renamed one raises KeyError in a production daemon
+# (panel #1731 consensus finding, 5/7 legs).
+_TEMPLATE_CONTRACTS = {
+    "INVESTIGATION_PROMPT_TEMPLATE": frozenset(
+        {"risk_rules", "kalshi_rules", "playbook_section", "packet_json"}
+    ),
+    "PLAYBOOK_SECTION_TEMPLATE": frozenset({"rendered"}),
+    "DISTILL_PROMPT_TEMPLATE": frozenset(
+        {"n_members", "trigger_kind", "signature", "trajectories_json"}
+    ),
+}
+
+
+class TestTemplateContracts:
+    """Field-set equality BOTH directions + sentinel render per template."""
+
+    def _check(self, template: str, required: frozenset[str]) -> None:
+        import string
+
+        fields = {
+            name.split(".")[0].split("[")[0]
+            for _, name, _, _ in string.Formatter().parse(template)
+            if name
+        }
+        assert fields == required, (sorted(required - fields), sorted(fields - required))
+        sentinels = {k: f"<<{k}>>" for k in required}
+        rendered = template.format(**sentinels)
+        for s in sentinels.values():
+            assert s in rendered
+
+    def test_ksi_templates(self) -> None:
+        from sibyl.learning import kill_switch_investigator as ksi
+
+        self._check(
+            ksi.INVESTIGATION_PROMPT_TEMPLATE,
+            _TEMPLATE_CONTRACTS["INVESTIGATION_PROMPT_TEMPLATE"],
+        )
+        self._check(ksi.PLAYBOOK_SECTION_TEMPLATE, _TEMPLATE_CONTRACTS["PLAYBOOK_SECTION_TEMPLATE"])
+
+    def test_distill_template(self, syn) -> None:
+        self._check(syn.DISTILL_PROMPT_TEMPLATE, _TEMPLATE_CONTRACTS["DISTILL_PROMPT_TEMPLATE"])
 
 
 class TestArtifactDiscoverability:
