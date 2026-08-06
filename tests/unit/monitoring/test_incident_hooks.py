@@ -33,6 +33,43 @@ async def test_webhook_incident_hook_failure_never_breaks_notify():
     assert await n.notify("ledger_drift", "drift", severity="critical") is True
 
 
+@pytest.mark.asyncio
+async def test_webhook_invokes_incident_hook_on_info_recovery_event():
+    """A recovery event must reach the ingress DESPITE being info severity.
+
+    `paper_daemon_down` is a key of `RECOVERY_PAIRS`, and `ttl_due_closes`
+    EXCLUDES every such key ("quiet != recovered"). So the paired recovery event
+    is the ONLY path that ever closes those rows. Recoveries are sent at `info`
+    by design, and `incident_severities` is {critical, warning} — gating the hook
+    on it dropped them here and made every paper_daemon_down incident immortal
+    (#1610/#1611 sat open 5 days with recovery_pending_since NULL, while the
+    watchdog had logged "recovery notified" and its send had truly succeeded).
+    """
+    calls = []
+
+    def hook(event_type, message, severity, details):
+        calls.append((event_type, severity))
+
+    n = WebhookNotifier(WebhookConfig(urls=[]), incident_hook=hook)
+    assert await n.notify("paper_daemon_recovered", "back up", severity="info") is True
+    assert calls == [("paper_daemon_recovered", "info")]
+
+
+@pytest.mark.asyncio
+async def test_webhook_does_not_invoke_incident_hook_on_plain_info():
+    """The bypass is scoped to RECOVERY events ONLY — an ordinary info alert
+    stays notice-only and must never enter the incident source-of-truth.
+    """
+    calls = []
+
+    def hook(event_type, message, severity, details):
+        calls.append((event_type, severity))
+
+    n = WebhookNotifier(WebhookConfig(urls=[]), incident_hook=hook)
+    await n.notify("large_trade", "filled", severity="info")
+    assert calls == []
+
+
 def test_alert_manager_invokes_incident_hook():
     calls = []
 

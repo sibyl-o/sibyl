@@ -31,6 +31,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+# Safe at module scope: incident_policy is pure, dependency-free policy tables
+# (it imports nothing but __future__), so this cannot create an import cycle
+# with the incident stack that imports webhooks.
+from sibyl.monitoring import incident_policy as _incident_policy
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -510,7 +515,21 @@ class WebhookNotifier:
 
         # Incident bridge (spec §5): fan actionable alerts into the incident
         # source-of-truth. Best-effort — never breaks the webhook send path.
-        if self._incident_hook is not None and sev in self.config.incident_severities:
+        #
+        # RECOVERY events bypass the severity gate. They are sent at `info` by
+        # design (a recovery is not a fault), but `IncidentIngress.handle`
+        # deliberately processes them BEFORE its own severity gate because they
+        # are the ONLY close path for a recovery-paired fault: `ttl_due_closes`
+        # EXCLUDES every key of `RECOVERY_PAIRS` on the "quiet != recovered"
+        # argument, so nothing else ever retires those rows. Gating them on
+        # `incident_severities` (critical/warning) therefore dropped them here
+        # and made every `paper_daemon_down` incident immortal — #1610/#1611 sat
+        # open 5 days with `recovery_pending_since` NULL while the watchdog had
+        # logged "recovery notified" and its send had genuinely succeeded.
+        _is_recovery = _incident_policy.is_recovery_event(event_type)
+        if self._incident_hook is not None and (
+            sev in self.config.incident_severities or _is_recovery
+        ):
             try:
                 self._incident_hook(event_type, message, sev, details)
             except Exception as exc:  # noqa: BLE001 — never break webhook on hook failure
