@@ -97,20 +97,53 @@ run_borg() {
 # the final repository commit or the SSH channel drops on a flaky link (the
 # offsite borgbase repo over home upload; OPS #2407). This lets the caller tell
 # that recoverable blip (the backup DID happen) apart from a genuine failure
-# where no archive was written. It never fabricates success: a dropped
-# connection also fails this `borg list`, so the genuine-failure path still
-# aborts. Pure-bash line match (no `grep -q` pipe) to sidestep the SIGPIPE +
-# pipefail interaction that could false-negative an early-exiting grep.
+# where no archive was written.
+#
+# BOUNDED RETRY on an unreachable repo (OPS #2668): the confirmation `borg list`
+# runs over the SAME flaky WAN link that just dropped `borg create`'s final
+# commit, so a single unretried list often fails too — and then a genuinely
+# committed archive false-negates and the caller aborts loud, re-creating the
+# exact cry-wolf OPS #2407 set out to kill (the 2026-08-04 offsite trip: a full
+# --stats block in the journal, yet "borg create failed (exit 2)"). So when the
+# list itself FAILS to reach the repo, retry a bounded number of times before
+# concluding failure. A reachable repo whose manifest simply lacks the archive
+# is a DEFINITIVE "not committed" — return 1 at once, no retry (retrying cannot
+# change a reachable repo's contents, and would only delay a real-failure
+# abort). It never fabricates success: if EVERY attempt fails to reach the repo
+# we still return 1 and the caller aborts. Attempts / inter-try sleep are
+# env-tunable (SIBYL_BORG_CONFIRM_ATTEMPTS / SIBYL_BORG_CONFIRM_SLEEP; tests set
+# sleep 0); defaults 3 x 5s cover a brief teardown/reconnect window without
+# materially delaying a genuine failure. Pure-bash line match (no `grep -q`
+# pipe) to sidestep the SIGPIPE + pipefail interaction that could
+# false-negative an early-exiting grep.
 # ---------------------------------------------------------------------------
 archive_committed() {
-    local name="$1" listing line
-    listing="$(borg list --short "$BORG_REPO" 2>/dev/null)" || return 1
-    while IFS= read -r line; do
-        if [ "$line" = "$name" ]; then
-            return 0
+    local name="$1" listing line rc attempt
+    local attempts="${SIBYL_BORG_CONFIRM_ATTEMPTS:-3}"
+    local sleep_s="${SIBYL_BORG_CONFIRM_SLEEP:-5}"
+    attempt=1
+    while : ; do
+        rc=0
+        listing="$(borg list --short "$BORG_REPO" 2>/dev/null)" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            # Repo reachable: its manifest is authoritative.
+            while IFS= read -r line; do
+                if [ "$line" = "$name" ]; then
+                    return 0
+                fi
+            done <<< "$listing"
+            return 1
         fi
-    done <<< "$listing"
-    return 1
+        # list FAILED — repo unreachable (link still flaky / brief post-drop
+        # lock). The archive's presence is UNKNOWN, not absent; give the link a
+        # bounded chance to recover so we can actually confirm it.
+        if [ "$attempt" -ge "$attempts" ]; then
+            return 1
+        fi
+        log WARN "archive confirmation: borg list failed (exit ${rc}, attempt ${attempt}/${attempts}) — retrying in ${sleep_s}s"
+        attempt=$(( attempt + 1 ))
+        sleep "$sleep_s"
+    done
 }
 
 # ---------------------------------------------------------------------------
