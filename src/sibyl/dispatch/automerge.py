@@ -28,17 +28,61 @@ logger = logging.getLogger(__name__)
 SAFE = "safe"
 NEEDS_HUMAN = "needs_human"
 
-# Prefixes/suffixes that are auto-merge eligible. Deliberately narrow:
-# nothing here can alter trading/runtime behavior.
-#   - tests/**         test code only
+# Kill switch IN CODE, not only in unit env (2026-08-06). `maybe_automerge`
+# still classifies — the shadow signal is how we learn whether any class is
+# ever provably safe — but it never merges while this is True.
+#
+# Why in code as well as env: `SIBYL_AUTODEV_AUTOMERGE=1` is one drop-in away,
+# and the panel review of this module (PR #1738) established that NO class in
+# this repo is currently provable-inert. Markdown is agent instruction
+# surface; docs/ carries CI gate inputs. A gate whose only remaining "safe"
+# class is unproven should not be one env var from merging unreviewed bot
+# diffs on a repo with no branch protection.
+#
+# Clear this ONLY together with an in-loop adversarial review step that gates
+# the merge on its verdict (dispatch backlog), plus a stated re-expansion
+# criterion — not because the loop feels slow.
+AUTOMERGE_SUSPENDED = True
+
+# Prefixes/suffixes that are auto-merge eligible:
 #   - docs/**          documentation
 #   - **/*.md          any markdown (READMEs, TODOS, ADR prose)
-#   - scripts/check_*  the lint/drift guards (additive, CI-enforced)
-_SAFE_DIR_PREFIXES = ("tests/", "docs/")
+#
+# CALIBRATED DOWN 2026-08-06 — `tests/**` and `scripts/check_*.py` were
+# REMOVED from this allowlist on evidence, not theory.
+#
+# The original rationale ("nothing here can alter trading/runtime behavior")
+# is true, but it measures the wrong hazard. The autodev loop's first four
+# PRs were reviewed by a 7-model panel and **4 of 4 needed substantive
+# fixes**. The decisive case is #1718, which touched exactly ONE file —
+# `tests/unit/deploy/test_retrain_dl_experts_unit.py`, classified SAFE by
+# this module — and shipped with a wrong hand-rolled suffix parser,
+# presence-guards where the house rule requires pinned values, and an
+# OOM-mechanics narrative that INVERTED cgroup-v2 victim selection. None of
+# that can lose money directly. All of it can make a future reader (or
+# model) believe a guard holds when it does not.
+#
+# That is the hazard test/lint paths actually carry: not blast radius but
+# DURABLE FALSE ASSURANCE, in a system whose entire safety story is "tests
+# and gates hold". A defective guard that auto-merges is indistinguishable
+# from a working one until the day it was supposed to fire. The same
+# argument retires `scripts/check_*.py` — lint guards are assurance code by
+# definition.
+#
+# Docs stay eligible: a wrong sentence in a runbook is discoverable by the
+# next reader and asserts nothing to the machine.
+#
+# Re-expanding needs NEW evidence — a run of bot PRs whose test changes
+# survive adversarial review unamended, or an in-loop review step that
+# catches these before the merge gate. Do not widen this because the
+# classifier "feels too strict".
+_SAFE_DIR_PREFIXES = ("docs/",)
 
-# Paths that must NEVER auto-merge — listed explicitly for documentation
-# even though the default-deny logic already covers them. A change that
-# touches any of these → the whole PR is needs_human.
+# Paths that must NEVER auto-merge. These are now ENFORCED (deny-wins,
+# checked before any allow rule) — until 2026-08-06 this tuple was defined
+# and referenced nowhere, so it documented an invariant the module did not
+# hold: `src/sibyl/risk/README.md` and `deploy/README.md` classified SAFE
+# straight through the markdown rule.
 _DANGER_PREFIXES = (
     "src/sibyl/trading/",
     "src/sibyl/risk/",
@@ -51,6 +95,24 @@ _DANGER_PREFIXES = (
     "ocaml/",
 )
 
+# Machine-read text that LOOKS like prose. Markdown in THIS repo is an
+# instruction surface, not documentation: CLAUDE.md and .claude/rules/*.md
+# load into every agent session, skills/*/SKILL.md are auto-discovered and
+# executed, docs/adr/*.md carry decision gates, and docs/ holds two CI gate
+# inputs (docs_coverage_baseline.json, api/portal_openapi.yaml). Letting the
+# worker auto-merge these means letting it rewrite its own instructions.
+# Deny-wins, same as _DANGER_PREFIXES.
+_MACHINE_READ_PREFIXES = (
+    ".claude/",
+    ".github/",
+    "skills/",
+    "docs/adr/",
+    "docs/api/",
+    "docs/preregistration/",
+    "docs/superpowers/",
+)
+_MACHINE_READ_FILES = ("CLAUDE.md", "AGENTS.md", "README.md")
+
 
 @dataclass
 class MergeDecision:
@@ -62,17 +124,20 @@ class MergeDecision:
 def _path_is_safe(path: str) -> bool:
     p = PurePosixPath(path.strip().lstrip("./"))
     s = p.as_posix()
-    if not s:
+    if not s or ".." in p.parts:
         return False
-    if s.endswith(".md"):
-        return True
-    if any(s.startswith(prefix) for prefix in _SAFE_DIR_PREFIXES):
-        return True
-    # scripts/check_*.py — the additive lint guards only (NOT arbitrary
-    # scripts, which can touch deploy/data/live state).
-    if s.startswith("scripts/") and p.name.startswith("check_") and p.suffix == ".py":
-        return True
-    return False
+    # DENY WINS, before any allow rule.
+    if any(s.startswith(prefix) for prefix in _DANGER_PREFIXES):
+        return False
+    if any(s.startswith(prefix) for prefix in _MACHINE_READ_PREFIXES):
+        return False
+    if p.name in _MACHINE_READ_FILES:
+        return False
+    # Allow: markdown only, and only under the prose roots. `docs/**` is NOT
+    # blanket-eligible — it carries JSON/YAML that CI gates read.
+    if p.suffix != ".md":
+        return False
+    return any(s.startswith(prefix) for prefix in _SAFE_DIR_PREFIXES)
 
 
 def classify_diff(changed_paths: Iterable[str]) -> str:
@@ -135,9 +200,22 @@ def maybe_automerge(
 
     ``do_merge=False`` stops after the CI check and reports
     ``"would_merge"`` (used for dry-run verification).
+
+    SUSPENDED (2026-08-06): while :data:`AUTOMERGE_SUSPENDED` is set, this
+    never merges — it classifies (so the shadow signal keeps accruing) and
+    returns ``left_as_draft`` before touching ``gh``. See the constant.
     """
     sleep_fn = sleep_fn or time.sleep
     classification = classify_diff(changed_paths)
+    if AUTOMERGE_SUSPENDED:
+        logger.info(
+            "pr %s classified %s — auto-merge SUSPENDED, leaving for human review",
+            pr_ref,
+            classification,
+        )
+        return MergeDecision(
+            "left_as_draft", classification, "auto-merge suspended pending in-loop review"
+        )
     if classification != SAFE:
         logger.info("pr %s classified needs_human — leaving as draft", pr_ref)
         return MergeDecision("left_as_draft", classification, "diff touches non-allowlisted paths")

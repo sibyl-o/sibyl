@@ -15,17 +15,87 @@ from sibyl.dispatch import automerge as am
 @pytest.mark.parametrize(
     "path",
     [
-        "tests/unit/dispatch/test_foo.py",
         "docs/SESSION_LOG.md",
-        "docs/runbooks/anything.txt",  # under docs/
-        "README.md",
-        "src/sibyl/domains/crypto/README.md",  # any markdown
-        "scripts/check_innerhtml_escapes.py",
-        "./tests/unit/foo.py",  # leading ./ tolerated
+        "docs/runbooks/some-runbook.md",
+        "./docs/x.md",  # leading ./ tolerated
     ],
 )
 def test_safe_paths(path: str) -> None:
     assert am.classify_diff([path]) == am.SAFE
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # Markdown in THIS repo is agent instruction surface, not prose.
+        "CLAUDE.md",  # loaded into every agent session
+        ".claude/rules/kalshi-betting.md",  # path-scoped auto-load
+        "skills/greeks/SKILL.md",  # auto-discovered + executed
+        "docs/adr/002-festina-operating-discipline.md",  # decision gate
+        "docs/superpowers/plans/x.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "AGENTS.md",
+        "README.md",  # stats block is generated + CI-checked
+        "src/sibyl/domains/crypto/README.md",
+    ],
+)
+def test_machine_read_markdown_is_not_auto_mergeable(path: str) -> None:
+    """The worker must never auto-merge a rewrite of its own instructions."""
+    assert am.classify_diff([path]) == am.NEEDS_HUMAN
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # docs/ is NOT blanket-safe: it carries CI gate inputs.
+        "docs/docs_coverage_baseline.json",
+        "docs/api/portal_openapi.yaml",
+        "docs/runbooks/anything.txt",
+        "docs/conf.py",
+    ],
+)
+def test_non_markdown_under_docs_is_not_auto_mergeable(path: str) -> None:
+    assert am.classify_diff([path]) == am.NEEDS_HUMAN
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/sibyl/risk/README.md",
+        "deploy/README.md",
+        "configs/README.md",
+        "ocaml/README.md",
+    ],
+)
+def test_danger_prefix_markdown_is_denied(path: str) -> None:
+    """Pre-2026-08-06 these classified SAFE through the blanket markdown
+    rule. Note this passes via several independent rules now — the
+    deny-wins invariant itself is pinned by the test below."""
+    assert am.classify_diff([path]) == am.NEEDS_HUMAN
+
+
+def test_danger_prefixes_deny_even_a_widened_allowlist(monkeypatch) -> None:
+    """DENY MUST WIN over ALLOW — the invariant `_DANGER_PREFIXES` exists to
+    hold, and the one a future maintainer will actually lean on.
+
+    With today's docs-only allowlist no path can be both allowed and
+    dangerous, so a naive test of this invariant passes for the wrong
+    reason (mutation-confirmed: deleting the deny check reddened nothing).
+    So widen the allowlist the way a future PR might, and assert the deny
+    still wins."""
+    monkeypatch.setattr(am, "_SAFE_DIR_PREFIXES", ("docs/", "src/", "deploy/", "configs/"))
+    assert am.classify_diff(["src/sibyl/domains/crypto/notes.md"]) == am.SAFE  # widening works
+    for dangerous in (
+        "src/sibyl/risk/notes.md",
+        "src/sibyl/execution/notes.md",
+        "deploy/notes.md",
+        "configs/notes.md",
+    ):
+        assert am.classify_diff([dangerous]) == am.NEEDS_HUMAN, dangerous
+
+
+def test_traversal_segments_rejected() -> None:
+    assert am.classify_diff(["docs/../src/sibyl/risk/x.md"]) == am.NEEDS_HUMAN
 
 
 @pytest.mark.parametrize(
@@ -39,13 +109,36 @@ def test_safe_paths(path: str) -> None:
         "deploy/systemd-user/foo.service",
         "alembic/versions/034_x.py",
         "ocaml/lib/pricing/heston.ml",
-        "scripts/deploy_something.py",  # scripts/ but not check_*
-        "scripts/check_thing.sh",  # check_ but not .py
+        "scripts/deploy_something.py",
         "src/sibyl/domains/equities/model.py",
     ],
 )
 def test_needs_human_paths(path: str) -> None:
     assert am.classify_diff([path]) == am.NEEDS_HUMAN
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # The 2026-08-06 calibration. Assurance code — tests and lint guards —
+        # is NOT auto-merge eligible: a defective guard is indistinguishable
+        # from a working one until the day it was supposed to fire.
+        "tests/unit/dispatch/test_foo.py",
+        "tests/unit/deploy/test_retrain_dl_experts_unit.py",  # the #1718 file
+        "./tests/unit/foo.py",
+        "scripts/check_innerhtml_escapes.py",
+    ],
+)
+def test_assurance_code_is_not_auto_mergeable(path: str) -> None:
+    assert am.classify_diff([path]) == am.NEEDS_HUMAN
+
+
+def test_pr_1718_diff_would_not_auto_merge() -> None:
+    """Regression pin on the calibration's own evidence: #1718's complete
+    changed-file set (one test file) must classify needs_human. With the
+    pre-calibration allowlist this returned SAFE, and the PR carried a wrong
+    parser, unpinned value guards, and inverted OOM-mechanics prose."""
+    assert am.classify_diff(["tests/unit/deploy/test_retrain_dl_experts_unit.py"]) == am.NEEDS_HUMAN
 
 
 def test_mixed_diff_is_needs_human() -> None:
@@ -59,6 +152,17 @@ def test_empty_diff_is_needs_human() -> None:
 
 
 # ── maybe_automerge orchestration ─────────────────────────────────────
+
+
+@pytest.fixture
+def unsuspended(monkeypatch):
+    """Lift the code-level suspension so the merge machinery is testable.
+
+    The machinery must keep working (it is re-enabled together with the
+    in-loop review step); ``test_suspension_blocks_merge_of_safe_diff``
+    pins the suspension itself.
+    """
+    monkeypatch.setattr(am, "AUTOMERGE_SUSPENDED", False)
 
 
 def _runner(script):
@@ -75,6 +179,18 @@ def _runner(script):
     return run
 
 
+def test_suspension_blocks_merge_of_safe_diff() -> None:
+    """Even a SAFE diff with green CI must not merge while suspended, and
+    gh must never be invoked."""
+    run = _runner({"checks": (0, "all good", ""), "merge": (0, "merged", "")})
+    dec = am.maybe_automerge("123", ["docs/x.md"], gh_runner=run)
+    assert am.AUTOMERGE_SUSPENDED is True
+    assert dec.action == "left_as_draft"
+    assert dec.classification == am.SAFE  # shadow signal still accrues
+    assert "suspended" in dec.detail
+    assert run.calls == []
+
+
 def test_needs_human_leaves_draft_no_gh_calls() -> None:
     run = _runner({})
     dec = am.maybe_automerge("123", ["src/sibyl/risk/x.py"], gh_runner=run)
@@ -82,28 +198,28 @@ def test_needs_human_leaves_draft_no_gh_calls() -> None:
     assert run.calls == []  # never touched gh
 
 
-def test_safe_ci_green_merges() -> None:
+def test_safe_ci_green_merges(unsuspended) -> None:
     run = _runner({"checks": (0, "all good", ""), "merge": (0, "merged", "")})
     dec = am.maybe_automerge("123", ["docs/x.md"], gh_runner=run)
     assert dec.action == "merged"
     assert [c[1] for c in run.calls] == ["checks", "merge"]
 
 
-def test_safe_ci_red_does_not_merge() -> None:
+def test_safe_ci_red_does_not_merge(unsuspended) -> None:
     run = _runner({"checks": (8, "", "some checks failed")})
     dec = am.maybe_automerge("123", ["docs/x.md"], gh_runner=run)
     assert dec.action == "ci_failed"
     assert [c[1] for c in run.calls] == ["checks"]  # never reached merge
 
 
-def test_dry_run_stops_at_would_merge() -> None:
+def test_dry_run_stops_at_would_merge(unsuspended) -> None:
     run = _runner({"checks": (0, "", "")})
     dec = am.maybe_automerge("123", ["docs/x.md"], gh_runner=run, do_merge=False)
     assert dec.action == "would_merge"
     assert [c[1] for c in run.calls] == ["checks"]
 
 
-def test_waits_through_check_registration_race() -> None:
+def test_waits_through_check_registration_race(unsuspended) -> None:
     """REGRESSION: a just-opened PR often has no checks registered yet, so
     `gh pr checks --watch` returns 'no checks' immediately. We must wait +
     retry until checks appear, not falsely mark it ci_failed."""
@@ -124,7 +240,7 @@ def test_waits_through_check_registration_race() -> None:
     assert slept == [20.0]
 
 
-def test_gives_up_if_checks_never_register() -> None:
+def test_gives_up_if_checks_never_register(unsuspended) -> None:
     def run(args):
         if args[1] == "checks":
             return (1, "", "no checks reported")
