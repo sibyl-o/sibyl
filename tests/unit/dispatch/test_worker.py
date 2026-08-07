@@ -296,6 +296,28 @@ class TestRunOnce:
         assert outcome["merge_action"] == "post_pr_error"
         mock_queue.fail.assert_not_called()
 
+    def test_raising_review_step_still_completes(self, mock_queue, tmp_path) -> None:
+        """Step 5b (PR pre-review) is NON-FATAL: even if the review step
+        raises, the PR is already open, so the task must still complete —
+        never flip a delivered task to failed on an advisory-review hiccup."""
+        from contextlib import ExitStack
+
+        mock_queue.claim_next.return_value = _task()
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(0, "")):
+                es.enter_context(p)
+            es.enter_context(
+                patch(
+                    "sibyl.dispatch.worker._maybe_review_pr",
+                    side_effect=RuntimeError("review boom"),
+                )
+            )
+            result = run_once(repo_root=tmp_path)
+        assert result.status == "completed"
+        assert result.pr_url == "https://example.com/pr/1"
+        mock_queue.complete.assert_called_once()
+        mock_queue.fail.assert_not_called()
+
     def test_open_pr_failure_after_push_never_retries_and_cleans_up(
         self, mock_queue, tmp_path
     ) -> None:
@@ -578,6 +600,10 @@ def test_maybe_request_pr_approval_enqueues_and_notifies(monkeypatch) -> None:
     from sibyl.chat_ops.telegram_sender import SendResult
     from sibyl.dispatch import worker
 
+    # Hermetic: /etc/sibyl/env may set the freeze var to "0", which would make
+    # _maybe_request_pr_approval early-return before the enqueue we assert on.
+    monkeypatch.delenv("SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL", raising=False)
+
     captured: dict = {}
 
     class _FakeCA:
@@ -612,6 +638,9 @@ def test_maybe_request_pr_approval_enqueues_and_notifies(monkeypatch) -> None:
 def test_maybe_request_pr_approval_failsoft_on_enqueue_error(monkeypatch) -> None:
     """A chat_ops/DB hiccup must never raise out of the worker."""
     from sibyl.dispatch import worker
+
+    # Hermetic: reach the enqueue path even if the ambient freeze var is "0".
+    monkeypatch.delenv("SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL", raising=False)
 
     class _BoomCA:
         def request(self, *a, **k):
@@ -662,6 +691,100 @@ def test_merge_approval_requests_enabled_default_on(monkeypatch) -> None:
     assert worker._merge_approval_requests_enabled() is True
     monkeypatch.setenv("SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL", "0")
     assert worker._merge_approval_requests_enabled() is False
+
+
+def test_pr_review_enabled_default_off(monkeypatch) -> None:
+    """Ships dark: unset → OFF; only '1' turns the pre-review on."""
+    from sibyl.dispatch import worker
+
+    monkeypatch.delenv("SIBYL_AUTODEV_PR_REVIEW", raising=False)
+    assert worker._pr_review_enabled() is False
+    monkeypatch.setenv("SIBYL_AUTODEV_PR_REVIEW", "1")
+    assert worker._pr_review_enabled() is True
+    monkeypatch.setenv("SIBYL_AUTODEV_PR_REVIEW", "0")
+    assert worker._pr_review_enabled() is False
+
+
+def test_pr_review_max_lines_default_and_override(monkeypatch) -> None:
+    from sibyl.dispatch import worker
+
+    monkeypatch.delenv("SIBYL_AUTODEV_PR_REVIEW_MAX_LINES", raising=False)
+    assert worker._pr_review_max_lines() == 2000
+    monkeypatch.setenv("SIBYL_AUTODEV_PR_REVIEW_MAX_LINES", "500")
+    assert worker._pr_review_max_lines() == 500
+    # A malformed value falls back to the default (fail-soft), never crashes.
+    monkeypatch.setenv("SIBYL_AUTODEV_PR_REVIEW_MAX_LINES", "not-an-int")
+    assert worker._pr_review_max_lines() == 2000
+
+
+def test_maybe_review_pr_noop_when_disabled(monkeypatch, tmp_path) -> None:
+    """Disabled (default): the review step is a clean no-op — it must not even
+    compute the diff or import the panel."""
+    from sibyl.dispatch import worker
+
+    monkeypatch.delenv("SIBYL_AUTODEV_PR_REVIEW", raising=False)
+    called = {"diff": False}
+    monkeypatch.setattr(
+        "sibyl.dispatch.worker._branch_diff",
+        lambda cwd, branch: called.__setitem__("diff", True) or "diff",
+    )
+    worker._maybe_review_pr(_task(), "https://x/pr/1", worktree=tmp_path, branch="claude/x")
+    assert called["diff"] is False
+
+
+def test_maybe_review_pr_enabled_invokes_review_pr(monkeypatch, tmp_path) -> None:
+    """Enabled: computes the branch diff and delegates to pr_review.review_pr
+    with the default panel + this worktree's gh runner."""
+    from sibyl.dispatch import pr_review, worker
+
+    monkeypatch.setenv("SIBYL_AUTODEV_PR_REVIEW", "1")
+    monkeypatch.setattr(
+        "sibyl.dispatch.worker._branch_diff", lambda cwd, branch: "diff --git a/x b/x\n+y\n"
+    )
+    monkeypatch.setattr("sibyl.dispatch.worker._gh_runner", lambda cwd: lambda args: (0, "", ""))
+
+    captured: dict = {}
+
+    def fake_review_pr(pr_url, diff_text, *, panel_fn, gh_runner, max_diff_lines, head_sha=None):
+        captured.update(
+            pr_url=pr_url,
+            diff_text=diff_text,
+            panel_fn=panel_fn,
+            max_diff_lines=max_diff_lines,
+            head_sha=head_sha,
+        )
+        return pr_review.ReviewResult(
+            posted=True,
+            finding_count=0,
+            detail="ok",
+            status=pr_review.ReviewStatus.POSTED,
+            verdict="APPROVE",
+        )
+
+    monkeypatch.setattr("sibyl.dispatch.pr_review.review_pr", fake_review_pr)
+
+    worker._maybe_review_pr(
+        _task(dispatch_id=5), "https://x/pr/5", worktree=tmp_path, branch="claude/x"
+    )
+    assert captured["pr_url"] == "https://x/pr/5"
+    assert "diff --git" in captured["diff_text"]
+    assert captured["panel_fn"] is pr_review.default_panel_fn
+    assert captured["max_diff_lines"] == 2000
+
+
+def test_maybe_review_pr_skips_on_empty_diff(monkeypatch, tmp_path) -> None:
+    """An empty branch diff → skip (don't call the panel)."""
+    from sibyl.dispatch import worker
+
+    monkeypatch.setenv("SIBYL_AUTODEV_PR_REVIEW", "1")
+    monkeypatch.setattr("sibyl.dispatch.worker._branch_diff", lambda cwd, branch: "   \n")
+    called = {"review": False}
+    monkeypatch.setattr(
+        "sibyl.dispatch.pr_review.review_pr",
+        lambda *a, **k: called.__setitem__("review", True),
+    )
+    worker._maybe_review_pr(_task(), "https://x/pr/1", worktree=tmp_path, branch="claude/x")
+    assert called["review"] is False
 
 
 def test_worktree_cleanup_runs_even_on_no_changes(mock_queue, tmp_path) -> None:

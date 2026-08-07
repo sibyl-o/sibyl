@@ -120,6 +120,29 @@ def _merge_approval_requests_enabled() -> bool:
     return os.environ.get("SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL", "1") == "1"
 
 
+def _pr_review_enabled() -> bool:
+    """Whether the worker posts an automated expert-panel review after opening
+    a PR (step 5b). Read at call time so it can be flipped via ``/etc/sibyl/env``
+    and monkeypatched in tests. Default OFF — ships dark; the operator opts in
+    with ``SIBYL_AUTODEV_PR_REVIEW=1`` (the PR #1738 precondition for ever
+    re-expanding the automerge allowlist)."""
+    return os.environ.get("SIBYL_AUTODEV_PR_REVIEW", "0") == "1"
+
+
+def _pr_review_max_lines() -> int:
+    """Diff-size ceiling above which the pre-review is skipped (cost cap).
+    ``SIBYL_AUTODEV_PR_REVIEW_MAX_LINES`` (default 2000). A malformed value
+    falls back to the default rather than crashing the (fail-soft) step."""
+    raw = os.environ.get("SIBYL_AUTODEV_PR_REVIEW_MAX_LINES")
+    if raw is None:
+        return 2000
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("invalid SIBYL_AUTODEV_PR_REVIEW_MAX_LINES=%r — using 2000", raw)
+        return 2000
+
+
 # Tail of the gate output fed back to claude / embedded in the draft PR.
 _GATE_TAIL_CHARS = 4000
 
@@ -350,7 +373,25 @@ def _execute_inner(
         )
         merge_action = "post_pr_error"
 
-    # 5b. Complement-mode operator ping. If the PR was opened but NOT
+    # 5b. In-loop adversarial pre-review. Post an automatic expert-panel
+    #     review as a PR comment BEFORE a human looks at it (the PR #1738
+    #     precondition for re-expanding the automerge allowlist). Runs for
+    #     every opened PR, gated OFF by default (SIBYL_AUTODEV_PR_REVIEW=1).
+    #     NON-FATAL, same rule as every post-PR step (#1725): the PR is
+    #     already open, so a review hiccup must degrade to "no review comment",
+    #     never flip a delivered task to failed. Placed before the operator
+    #     ping so the review is on the PR by the time the operator taps.
+    try:
+        _maybe_review_pr(task, pr_url, worktree=worktree, branch=branch)
+    except Exception:  # noqa: BLE001 — review is advisory; PR already stands
+        logger.warning(
+            "dispatch %d: PR review step raised (PR %s stands)",
+            task.dispatch_id,
+            pr_url,
+            exc_info=True,
+        )
+
+    # 5c. Complement-mode operator ping. If the PR was opened but NOT
     #     auto-merged (non-safe diff, red gate, CI red, …), request a
     #     Telegram tap-to-approve via the chat_actions substrate. Safe+green
     #     PRs that auto-merged stay silent — that's the whole point of
@@ -548,6 +589,65 @@ def _maybe_request_pr_approval(
         action_id,
         reason,
     )
+
+
+def _maybe_review_pr(task: DispatchTask, pr_url: str, *, worktree: Path, branch: str) -> None:
+    """Post an automated expert-panel review comment on the just-opened PR.
+
+    Gated OFF by default (``SIBYL_AUTODEV_PR_REVIEW=1``). Skips (with a logged
+    reason) when the diff exceeds ``SIBYL_AUTODEV_PR_REVIEW_MAX_LINES`` (cost
+    cap). Delegates to :func:`sibyl.dispatch.pr_review.review_pr`, injecting
+    the default ``claude --print`` panel and this worktree's gh runner.
+
+    Fail-soft: ``review_pr`` never raises, and the caller additionally wraps
+    this in try/except — a review hiccup must never fail a delivered task.
+    """
+    if not _pr_review_enabled():
+        return
+    diff_text = _branch_diff(worktree, branch)
+    if not diff_text.strip():
+        logger.info("dispatch %d: empty branch diff — skipping PR review", task.dispatch_id)
+        return
+
+    from sibyl.dispatch import pr_review
+
+    # Bind the attestation to the exact commit reviewed: a clean marker must
+    # not keep vouching for the branch after later pushes.
+    try:
+        head_sha = _git(worktree, "rev-parse", "HEAD").strip()[:12] or None
+    except (OSError, subprocess.SubprocessError):
+        head_sha = None
+
+    result = pr_review.review_pr(
+        pr_url,
+        diff_text,
+        panel_fn=pr_review.default_panel_fn,
+        gh_runner=_gh_runner(worktree),
+        max_diff_lines=_pr_review_max_lines(),
+        head_sha=head_sha,
+    )
+    # Log the STATUS, not just a boolean: "the reviewer died" and "the
+    # reviewer found nothing" must never read the same in the journal.
+    logger.info(
+        "dispatch %d: PR pre-review status=%s findings=%d severities=%s "
+        "verdict=%s consistent=%s (%s)",
+        task.dispatch_id,
+        result.status.value,
+        result.finding_count,
+        result.severities,
+        result.verdict,
+        result.consistent,
+        result.detail,
+    )
+    if result.status is not pr_review.ReviewStatus.POSTED or not result.consistent:
+        logger.warning(
+            "dispatch %d: PR pre-review did NOT produce a passing attestation "
+            "(status=%s consistent=%s) — %s",
+            task.dispatch_id,
+            result.status.value,
+            result.consistent,
+            pr_url,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -923,6 +1023,19 @@ def _changed_paths(cwd: Path, branch: str) -> list[str]:
     except subprocess.CalledProcessError:
         return []
     return [line.strip() for line in diff.splitlines() if line.strip()]
+
+
+def _branch_diff(cwd: Path, branch: str) -> str:
+    """The full unified diff the PR shows (three-dot merge-base vs origin/main).
+
+    Same base as :func:`_changed_paths` so what the reviewer sees matches the
+    PR. Best-effort: returns "" if git fails, in which case the review is
+    skipped (never fatal)."""
+    try:
+        return _git(cwd, "diff", f"origin/main...{branch}")
+    except (OSError, subprocess.SubprocessError):
+        logger.debug("could not compute branch diff for %s", branch, exc_info=True)
+        return ""
 
 
 def _open_pr(
