@@ -652,13 +652,21 @@ recompute, count. `K` pairs admit `2^K` relabelings, so the smallest p-value the
 test can EVER return is `2^-K`.** That is a combinatorial bound, not an estimate,
 and it settles D6 without any appeal to power:
 
-| `K` pairs | smallest achievable one-sided p |
-|---|---|
-| **1 — the design as written** | **0.5000** |
-| 4 | 0.0625 — cannot reach α = 0.05 |
-| **5** | **0.0312 — the floor for α = 0.05** |
-| 8 | 0.0039 |
-| 10 | 0.0010 |
+| `K` pairs | one-sided floor | **two-sided floor** (the protocol's α) |
+|---|---|---|
+| **1 — the design as written** | **0.5000** | **1.0000** |
+| 4 | 0.0625 | 0.1250 |
+| 5 | 0.0312 | 0.0625 — still cannot reach 0.05 |
+| **6** | 0.0156 | **0.0312 — the floor for the declared α** |
+| 8 | 0.0039 | 0.0078 |
+| 10 | 0.0010 | 0.0020 |
+| **12 — frozen** | **0.0002** | **0.0005** |
+
+Both columns are shown because §2 declares **two-sided** α = 0.05, and the
+two-sided floor is `2·2^-K` — so the reachability threshold is **K = 6**, not the
+K = 5 that a one-sided reading gives. An earlier draft of this table showed only
+the one-sided column and asserted K = 5; see the correction under "Frozen
+design" below.
 
 **The pre-registered design ran K = 1, so its minimum achievable p-value was
 0.5.** It was structurally incapable of producing a significant result at *any*
