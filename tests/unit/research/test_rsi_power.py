@@ -37,10 +37,22 @@ class TestStructuralFloor:
         """
         assert min_achievable_p(1) == 0.5
 
-    def test_five_pairs_is_the_floor_for_alpha_005(self) -> None:
+    def test_five_pairs_is_the_floor_for_a_ONE_sided_alpha_005(self) -> None:
         assert min_achievable_p(4) == pytest.approx(0.0625)  # cannot reach 0.05
         assert min_achievable_p(5) == pytest.approx(0.03125)  # just clears
         assert smallest_k_for_alpha(0.05) == 5
+
+    def test_the_protocols_own_two_sided_alpha_moves_the_floor_to_six(self) -> None:
+        """§2 declares TWO-sided alpha = 0.05, and the floor is not the same.
+
+        The first version of this module tested one-sided at 0.05 — a bar twice
+        as permissive as the protocol's own — which inflated every power figure
+        and reported K=5 as the floor (GLM, CRITICAL). Two-sided, K=5's floor is
+        2/32 = 0.0625 and cannot reach 0.05 at all; the true floor is K=6.
+        """
+        assert min_achievable_p(5, one_sided=False) == pytest.approx(0.0625)
+        assert min_achievable_p(6, one_sided=False) == pytest.approx(0.03125)
+        assert smallest_k_for_alpha(0.05, one_sided=False) == 6
 
     def test_floor_halves_with_each_added_pair(self) -> None:
         for k in range(1, 12):
@@ -120,10 +132,60 @@ class TestPower:
         assert many > few
 
     def test_the_chosen_design_has_usable_power(self) -> None:
-        """K=8, H=12 — the configuration A2 freezes. Pinned so a later edit to
-        the design cannot quietly drop it below the power it was sold on."""
-        p = power(true_slope=0.015, base_rate=0.15, k_pairs=8, n_blocks=12, replicates=200, seed=7)
-        assert p >= 0.85, p
+        """K=12, H=12 under the protocol's OWN rule — the configuration A2
+        freezes. Pinned so a later edit cannot quietly drop it below the power
+        it was sold on.
+
+        K was raised from 8 after the one-sided/two-sided correction: at K=8 the
+        corrected power against a +12pp rise is 0.60, well short of the
+        conventional 0.80.
+        """
+        p = power(
+            true_slope=0.010,
+            base_rate=0.15,
+            k_pairs=12,
+            n_blocks=12,
+            interim_block=6,
+            replicates=150,
+            seed=7,
+        )
+        assert p >= 0.80, p
+
+    def test_the_conjunction_is_strictly_harder_than_dominance_alone(self) -> None:
+        """Intersection-union costs power, and must — that is the point.
+
+        A dominance-only test is satisfied by both arms DECLINING with A
+        declining more slowly, which is not the claim in §2 (Kimi). Requiring
+        A's own slope to clear as well can only shrink the rejection region.
+        """
+        res = run_experiment(
+            adaptive=TrajectorySpec(0.15, 0.02),
+            frozen=TrajectorySpec(0.15, 0.0),
+            k_pairs=8,
+            n_blocks=12,
+            seed=5,
+        )
+        assert res.significant(alpha=0.024) is (res.p_dominance <= 0.024 and res.p_a_rises <= 0.024)
+        # and the conjunction can never fire where dominance alone would not
+        assert not (res.significant(alpha=0.024) and res.p_dominance > 0.024)
+
+    def test_both_arms_declining_is_not_an_rsi_result(self) -> None:
+        """THE case the second conjunct exists for.
+
+        Both arms fall, A more slowly. Dominance is strongly satisfied — A beats
+        F — but A did not RISE, so the claim is false and the conjunction must
+        refuse it.
+        """
+        res = run_experiment(
+            adaptive=TrajectorySpec(0.60, -0.005),  # declining
+            frozen=TrajectorySpec(0.60, -0.030),  # declining faster
+            k_pairs=10,
+            n_blocks=12,
+            seed=3,
+        )
+        assert res.p_dominance < 0.05, "A should dominate F here"
+        assert res.p_a_rises > 0.05, "but A did not rise"
+        assert res.significant(alpha=0.024) is False
 
     def test_a_short_horizon_is_underpowered_even_with_enough_pairs(self) -> None:
         """Why the interim at block 6 is an interim and not an early exit."""

@@ -136,22 +136,58 @@ def _ols_slope(y: Sequence[float]) -> float:
     return num / den if den else 0.0
 
 
+#: O'Brien–Fleming boundaries for TWO looks at two-sided alpha = 0.05 — the
+#: design §2 actually declares. Standard OBF constants (z = 1.977·√(K/k)):
+#: interim two-sided 0.0052, final two-sided 0.0480. Stated ONE-SIDED here
+#: because :func:`sign_flip_p` returns a one-sided p by default.
+#:
+#: The first version of this module tested one-sided at 0.05 — a bar TWICE as
+#: permissive as the protocol's own two-sided 0.05, which inflated every
+#: reported power figure (GLM, CRITICAL). These constants exist so the
+#: simulation cannot drift from the protocol again.
+OBF_INTERIM_ALPHA_ONE_SIDED = 0.0026
+OBF_FINAL_ALPHA_ONE_SIDED = 0.0240
+
+
 @dataclass(frozen=True)
 class PairedResult:
-    """One realized experiment: K pairs, each an (adaptive, frozen) trajectory."""
+    """One realized experiment: K pairs, each an (adaptive, frozen) trajectory.
+
+    Two p-values, because the claim has two conjuncts. ``p_dominance`` tests
+    "A's slope exceeds F's"; ``p_a_rises`` tests "A's slope exceeds zero".
+    """
 
     per_pair_delta: list[float]
+    per_pair_adaptive_slope: list[float]
     observed: float
-    p_value: float
+    p_dominance: float
+    p_a_rises: float
     k_pairs: int
     n_blocks: int
 
-    @property
-    def significant(self) -> bool:
-        return self.p_value <= 0.05
+    def significant(self, *, alpha: float = OBF_FINAL_ALPHA_ONE_SIDED) -> bool:
+        """Intersection-union: BOTH conjuncts of the claim must clear.
+
+        The claim in §2 is "`A`'s acceptance rate RISES over blocks **and**
+        DOMINATES `F`'s". A dominance test alone is satisfied by both arms
+        *declining* with `A` declining more slowly (Kimi, MEDIUM) — which is
+        not the claim, and in a frozen document the claim and the test must be
+        coextensive.
+
+        An intersection-union test needs no multiplicity correction: requiring
+        every conjunct to clear at level alpha keeps the conjunction at level
+        alpha, because rejecting the union null requires rejecting the hardest
+        component.
+        """
+        return self.p_dominance <= alpha and self.p_a_rises <= alpha
 
 
-def sign_flip_p(deltas: Sequence[float], *, one_sided: bool = True) -> float:
+def sign_flip_p(
+    deltas: Sequence[float],
+    *,
+    one_sided: bool = True,
+    rng: random.Random | None = None,
+) -> float:
     """Exact randomization p over per-pair slope differences.
 
     Under the null that feedback did nothing, which member of a pair was
@@ -162,16 +198,23 @@ def sign_flip_p(deltas: Sequence[float], *, one_sided: bool = True) -> float:
     The p-value is computed with the observed assignment INCLUDED in the null
     reference set, which is why it can never be 0 — the standard correction that
     keeps a permutation test honest at small K.
+
+    ``rng`` is injectable for the sampled branch. It previously hard-coded
+    ``random.Random(0)`` *inside* the function, so every call above K=20 drew
+    the identical permutation stream and the Monte-Carlo error across
+    simulation replicates was perfectly correlated rather than independent
+    (Gemini, HIGH). K=12 is the frozen design so this branch is not on the live
+    path, but the boundary is reachable and the defect was real.
     """
     k = len(deltas)
     if k == 0:
         return 1.0
     observed = sum(deltas) / k
     if k > 20:  # 2^20 enumerations is the practical ceiling; sample instead
-        rng = random.Random(0)
+        draws = rng if rng is not None else random.Random(0)
         hits, n_draws = 0, 100_000
         for _ in range(n_draws):
-            flipped = sum(d if rng.random() < 0.5 else -d for d in deltas) / k
+            flipped = sum(d if draws.random() < 0.5 else -d for d in deltas) / k
             if (flipped >= observed) if one_sided else (abs(flipped) >= abs(observed)):
                 hits += 1
         return (hits + 1) / (n_draws + 1)
@@ -199,16 +242,24 @@ def run_experiment(
     a single-trajectory design cannot have.
     """
     deltas: list[float] = []
+    a_slopes: list[float] = []
     for pair in range(k_pairs):
         rng_a = random.Random(_derive_seed(seed, pair, "adaptive"))
         rng_f = random.Random(_derive_seed(seed, pair, "frozen"))
         a = simulate_arm(adaptive, n_blocks=n_blocks, slots_per_block=slots_per_block, rng=rng_a)
         f = simulate_arm(frozen, n_blocks=n_blocks, slots_per_block=slots_per_block, rng=rng_f)
-        deltas.append(_ols_slope(a) - _ols_slope(f))
+        slope_a = _ols_slope(a)
+        a_slopes.append(slope_a)
+        deltas.append(slope_a - _ols_slope(f))
+    perm_rng = random.Random(_derive_seed(seed, k_pairs, "permutation"))
     return PairedResult(
         per_pair_delta=deltas,
+        per_pair_adaptive_slope=a_slopes,
         observed=sum(deltas) / k_pairs if k_pairs else 0.0,
-        p_value=sign_flip_p(deltas),
+        p_dominance=sign_flip_p(deltas, rng=perm_rng),
+        # Second conjunct: does A rise at all? Sign-flipping A's own slopes
+        # tests them against zero, which is what "RISES" claims.
+        p_a_rises=sign_flip_p(a_slopes, rng=perm_rng),
         k_pairs=k_pairs,
         n_blocks=n_blocks,
     )
@@ -223,8 +274,14 @@ def power(
     slots_per_block: int = DEFAULT_SLOTS_PER_BLOCK,
     replicates: int = 400,
     seed: int = 0,
+    interim_block: int | None = None,
 ) -> float:
-    """Fraction of simulated experiments that would reject at alpha = 0.05.
+    """Rejection rate under the protocol's OWN decision rule.
+
+    That rule is: two-sided alpha = 0.05 spent by O'Brien–Fleming over two
+    looks, with the intersection-union conjunction at each look. Pass
+    ``interim_block`` (6, per §2) to include the interim; omit it for
+    final-look-only.
 
     ``true_slope = 0.0`` gives the empirical FALSE-POSITIVE rate, which is the
     number that decides whether the design is honest before it decides whether
@@ -234,15 +291,28 @@ def power(
     frozen = TrajectorySpec(base=base_rate, slope=0.0)
     hits = 0
     for r in range(replicates):
+        rep_seed = seed * 100_003 + r
+        if interim_block is not None:
+            look = run_experiment(
+                adaptive=adaptive,
+                frozen=frozen,
+                k_pairs=k_pairs,
+                n_blocks=interim_block,
+                slots_per_block=slots_per_block,
+                seed=rep_seed,
+            )
+            if look.significant(alpha=OBF_INTERIM_ALPHA_ONE_SIDED):
+                hits += 1
+                continue
         res = run_experiment(
             adaptive=adaptive,
             frozen=frozen,
             k_pairs=k_pairs,
             n_blocks=n_blocks,
             slots_per_block=slots_per_block,
-            seed=seed * 100_003 + r,
+            seed=rep_seed,
         )
-        if res.significant:
+        if res.significant(alpha=OBF_FINAL_ALPHA_ONE_SIDED):
             hits += 1
     return hits / replicates
 

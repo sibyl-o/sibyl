@@ -668,55 +668,70 @@ measurement. Pseudoreplication is normally described as an error that inflates
 significance; resampling events would indeed have done that. Taking the honest
 unit instead reveals something worse — there was no test at all.
 
-**Frozen design: `K = 8` paired trajectories, `H = 12` blocks, 20 slots per arm
-per block.** Simulated at a 0.15 base pass rate, α = 0.05:
+**Frozen design: `K = 12` paired trajectories, `H = 12` blocks, 20 slots per arm
+per block.** Simulated at a 0.15 base pass rate, under **the protocol's own
+decision rule** — two-sided α = 0.05 spent by O'Brien–Fleming over two looks
+(interim one-sided 0.0026, final one-sided 0.0240), with the intersection-union
+conjunction required at each look:
 
-| true slope (per-block rise) | over H=12 | K=5 | K=6 | **K=8** | K=10 |
+| true slope (per-block rise) | over H=12 | K=8 | K=10 | **K=12** | K=14 |
 |---|---|---|---|---|---|
-| 0.005 | +6pp | 0.13 | 0.23 | **0.33** | 0.40 |
-| 0.010 | +12pp | 0.38 | 0.65 | **0.79** | 0.87 |
-| 0.015 | +18pp | 0.62 | 0.89 | **0.98** | 1.00 |
-| 0.020 | +24pp | 0.85 | 0.97 | **1.00** | 1.00 |
+| 0.010 | +12pp | 0.60 | 0.76 | **0.86** | 0.92 |
+| 0.015 | +18pp | 0.92 | 0.97 | **0.99** | 1.00 |
+| 0.020 | +24pp | 0.98 | 1.00 | **1.00** | 1.00 |
 
-*(250 replicates per cell at `seed=7`; recomputable by anyone calling
-`rsi_power.power(...)` with that seed — see the reproducibility note below.)*
+Measured false-positive rate at a true slope of zero: **0.003** at K=12 (0.013 at
+K=8) — far below α, because discreteness, the OBF boundary and the
+intersection-union conjunction each push the same direction. The design is
+conservative before it is sensitive.
 
-Measured false-positive rate at a true slope of zero, 300 replicates:
-**0.053** at K=8, 0.023 at K=5, 0.050 at K=10. The K=8 figure sits *marginally
-above* α and is reported that way rather than rounded down: at a true rate of
-0.05 the Monte-Carlo SE over 300 replicates is `√(0.05·0.95/300) ≈ 0.0126`, so
-0.053 is squarely within noise of nominal — but "within noise of nominal" is not
-the claim "≤ 0.05", and the panel was right that a bare *target* ≤5% is a hope
-rather than a decision rule. §5.3's null world settles this against the **real**
-arms, with a stated rule; this table does not.
-
-`H = 12` is vindicated rather than merely kept: at K=8 and slope 0.015, horizon 6
-yields power 0.36 against horizon 12's 0.98 — which is also why the block-6 look
-is an **interim** and not an early exit.
-
-Owned consequence: the design is **underpowered against a small true effect**
-(0.33 at +6pp over the horizon). A null is therefore substantially more likely to
-mean *"this experiment could not see it"* than *"it is not there"*, and §8 must
-report it that way. That is the price of `K = 8`; it is stated here rather than
-discovered at horizon.
-
-> **A2 reproducibility defect — found while reading the diff for merge, after
-> the panel had already reviewed.** The first version of this module seeded each
-> arm with `hash((seed, pair, arm))`. Python salts `str.__hash__` per interpreter
-> (PEP 456), so **every number in the original table was unreproducible across
-> processes**: identical arguments returned 0.016643 in one run and 0.025664 in
-> the next. The simulation was still drawing valid samples, so the estimates
-> themselves were sound — but a power table a third party cannot recompute is not
-> evidence, and recomputability is the property this whole document leans on.
-> Seeds now derive via BLAKE2b, the same choice and the same reason as
-> `rsi_controls.holdout_arm`. The table above is the regenerated one.
+> **A2 correction — the first table tested a bar twice as permissive as the
+> protocol's own.** `run_experiment` called `sign_flip_p` with its default
+> `one_sided=True` and thresholded at 0.05, so the reported figures were
+> one-sided-at-0.05 power. §2 declares **two-sided α = 0.05**, which is a
+> one-sided 0.025 bar (GLM, CRITICAL). Two consequences, both material:
 >
-> The reproducibility test **passed the entire time**. It called `run_experiment`
-> twice inside one process and compared them — which cannot detect a per-process
-> salt. Only a pinned literal can, because a literal is the one assertion that
-> has to survive a fresh interpreter. That is now
-> `test_seeding_is_stable_across_processes_not_just_within_one`, and it is the
-> third test this week found to be passing for the wrong reason.
+> * **The floor moves.** `min_achievable_p` two-sided is `2·2^-K`, so K=5 has a
+>   floor of 0.0625 and **cannot reach 0.05 at all**. The floor is **K=6**, not
+>   K=5 as A2 first stated.
+> * **K=8 no longer suffices.** Corrected power against a +12pp rise falls from
+>   the reported 0.79 to **0.60**. `K` is raised to **12** (0.86). GLM predicted
+>   "~0.55–0.65" for this cell before the rerun; the measured 0.60 landed inside
+>   that interval.
+>
+> A second conjunct was added at the same time. The claim in §2 is "`A`'s rate
+> **rises** *and* **dominates** `F`'s", but the statistic tested dominance only —
+> and mean(slope_A − slope_F) is satisfied by *both arms declining* with `A`
+> declining more slowly (Kimi). In a frozen document the claim and the test must
+> be coextensive, so promotion now requires an **intersection-union** test: `A`'s
+> own slopes must clear zero as well. IUT needs no multiplicity correction, and
+> it cost almost nothing in practice (0.64 → 0.60 at K=8) because an arm that
+> genuinely rises clears both conjuncts anyway.
+
+**At a fixed proposal budget, buy PAIRS, not SLOTS.** `K` enters the permutation
+floor exponentially (`2^-K`) while slots only shrink binomial noise within a
+block, so the two knobs are not interchangeable at equal cost: at ~3,840
+proposals, `K=16 × 10 slots` reaches 0.73 where `K=8 × 20 slots` reaches 0.63.
+The frozen design keeps 20 slots for a reason unrelated to power — a block's
+pass fraction has to be estimable at all — but any future budget increase should
+be spent on trajectories first.
+
+Total proposal budget at the frozen design: `12 pairs × 2 arms × 12 blocks × 20
+slots` = **5,760 generated challengers**. That is the real cost of the honest
+unit, and it is roughly 3× what the original K=1 design would have consumed
+while producing a p-value that could not go below 0.5.
+
+**Does the interim cost power?** No, in both directions, and this was checked
+rather than assumed. The sign-flip p-value is **discrete**, attainable only at
+`j/2^K`, so the OBF final boundary frequently lands in the same gap as the
+unadjusted one; and the interim can only *add* rejections. Under the corrected
+rule the interim contributes a small positive increment, and the FPR stays at
+0.003 — the adjustment is paid for by discreteness, not by power.
+
+Owned consequence, restated at the corrected numbers: the design remains
+**underpowered against a small true effect** — roughly 0.30 at +6pp over the
+horizon. A null is therefore substantially more likely to mean *"this experiment
+could not see it"* than *"it is not there"*, and §8 must report it that way.
 
 **Rejected from this round.** Mistral's "re-pre-register on a fresh incumbent or
 a different domain": four legs addressed this directly and none supported it. The
