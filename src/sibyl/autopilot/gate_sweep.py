@@ -54,10 +54,20 @@ logger = logging.getLogger(__name__)
 # other status is not claiming to be promotable and is not swept.
 _ARMED_STATUS = "shadow_production"
 
+# NO COALESCE on version. A NULL version and a genuine version 0 are different
+# facts, and in THIS repo version 0 is a real identity — mlb and nhl are both
+# registered at version 0 (the ADR-025 §4 honest rebaselines), and their ledger
+# rows key on it. Collapsing NULL into 0 would silently sweep an unversioned row
+# as if it were those models (panel review of #1756, 3 legs).
 _ARMED_SQL = (
-    "SELECT domain, model_id, COALESCE(version, 0) AS version "
+    "SELECT domain, model_id, version "
     "FROM model_registry WHERE status = %s ORDER BY domain, model_id"
 )
+
+#: Verdict strings that constitute a real pass. An allowlist, never a truthy
+#: field: a schema drift that returns the STRING "false" would make
+#: ``bool(...)`` True and fail the gate OPEN.
+_PASSING_VERDICTS = frozenset({"pass_superiority", "pass_non_inferiority"})
 
 
 @dataclass(frozen=True)
@@ -65,26 +75,58 @@ class GateResult:
     """One challenger's verdict, or the error that prevented one.
 
     ``verdict`` is None only when the gate raised — an infrastructure failure,
-    which is reported rather than silently swallowed. A gate that cannot run is
-    NOT a passing gate, and callers must treat ``verdict is None`` as
-    non-passing (mirrors the ReviewStatus discipline in ``dispatch/pr_review``:
-    "the checker died" must never read as "the checker approved").
+    reported rather than silently swallowed. A gate that cannot run is NOT a
+    passing gate (mirrors the ReviewStatus discipline in
+    ``dispatch/pr_review``: "the checker died" must never read as "the checker
+    approved").
+
+    ``pre_registered`` and ``n_matched`` are ``None`` when the gate raised —
+    NOT ``False``/``0``. Fabricating a definite value for something never
+    measured is the same class of dishonesty the whole kernel exists to avoid.
     """
 
     domain: str
     challenger_id: str
-    challenger_version: int
+    challenger_version: int | None
     verdict: str | None
     passed: bool
-    pre_registered: bool
-    n_matched: int
+    pre_registered: bool | None
+    n_matched: int | None
     reason: str
     error: str | None = None
 
     @property
     def actionable(self) -> bool:
-        """True only for a real PASS. Errors and INSUFFICIENT are not passes."""
-        return self.error is None and self.passed
+        """True only for a real, pre-registered, canonically-named PASS.
+
+        Every conjunct closes a distinct failure: ``error is None`` (a dead
+        gate is not an approval), ``pre_registered`` (an unregistered trial is
+        unconfirmable by design — if the gate ever returned ``passed=True``
+        without one, this would report an actionable pass on the exact
+        condition the anti-hypothesis-shopping rule exists to prevent), and the
+        verdict allowlist (a truthy non-boolean cannot fail this open).
+        """
+        return (
+            self.error is None
+            and bool(self.pre_registered)
+            and self.passed is True
+            and self.verdict in _PASSING_VERDICTS
+        )
+
+    @property
+    def decisive(self) -> bool:
+        """Did the gate reach a DECISION (pass or fail), as opposed to
+        declining to decide?
+
+        INSUFFICIENT is not a rejection — it means "not yet evaluated". The
+        pre-registration's acceptance rate must count only decisive verdicts;
+        carrying insufficiencies into the denominator drives the rate toward
+        zero and confounds the very trend being measured.
+        """
+        if self.error is not None or not self.pre_registered:
+            return False
+        v = self.verdict or ""
+        return v in _PASSING_VERDICTS or v.startswith("fail")
 
 
 def sweep(db: Any, *, domains: tuple[str, ...] | None = None) -> list[GateResult]:
@@ -102,13 +144,14 @@ def sweep(db: Any, *, domains: tuple[str, ...] | None = None) -> list[GateResult
         if domains and domain not in domains:
             continue
         challenger_id = str(row["model_id"])
-        version = int(row["version"] or 0)
+        raw_version = row.get("version")
+        version = None if raw_version is None else int(raw_version)
         try:
             verdict = live_confirmation(
                 db,
                 domain=domain,
                 challenger_id=challenger_id,
-                challenger_version=version,
+                challenger_version=version if version is not None else 0,
             ).to_dict()
         except Exception as exc:  # noqa: BLE001 — one bad row must not blind the rest
             logger.warning("gate_sweep: %s/%s raised", domain, challenger_id, exc_info=True)
@@ -119,42 +162,92 @@ def sweep(db: Any, *, domains: tuple[str, ...] | None = None) -> list[GateResult
                     challenger_version=version,
                     verdict=None,
                     passed=False,
-                    pre_registered=False,
-                    n_matched=0,
+                    # UNKNOWN, not False/0 — the gate never got far enough to
+                    # measure these, and a fabricated definite value is exactly
+                    # the dishonesty this kernel exists to prevent.
+                    pre_registered=None,
+                    n_matched=None,
                     reason="gate raised",
                     error=f"{type(exc).__name__}: {exc}",
                 )
             )
             continue
+        raw_verdict = verdict.get("verdict")
+        raw_reason = verdict.get("reason")
+        raw_n = verdict.get("n_matched")
         results.append(
             GateResult(
                 domain=domain,
                 challenger_id=challenger_id,
                 challenger_version=version,
-                verdict=str(verdict.get("verdict")),
-                passed=bool(verdict.get("passed")),
-                pre_registered=bool(verdict.get("pre_registered")),
-                n_matched=int(verdict.get("n_matched") or 0),
-                reason=str(verdict.get("reason") or ""),
+                # Never str() a None into the string "None" — a missing verdict
+                # is missing, not a verdict literally named None.
+                verdict=None if raw_verdict is None else str(raw_verdict),
+                passed=verdict.get("passed") is True,
+                pre_registered=(
+                    None
+                    if verdict.get("pre_registered") is None
+                    else bool(verdict.get("pre_registered"))
+                ),
+                n_matched=None if raw_n is None else int(raw_n),
+                reason="" if raw_reason is None else str(raw_reason),
             )
         )
     return results
 
 
 def summarize(results: list[GateResult]) -> dict[str, Any]:
-    """Aggregate a sweep for logging/digest use.
+    """Aggregate a sweep into a TRUE PARTITION of outcomes.
 
-    ``unregistered`` is surfaced as a first-class count because it is the
-    throughput constraint: a challenger nobody pre-registered can never be
-    confirmed, no matter how good it is.
+    Every result lands in exactly one bucket, checked by an assertion. The
+    previous version was not a partition and misreported in two ways (panel
+    review of #1756):
+
+    * A registered challenger with an INSUFFICIENT verdict (``n < min_n``)
+      satisfied "registered and not passed" and was counted as **rejected** —
+      claiming the gate rejected a challenger when it had declined to decide.
+    * A hypothetical ``passed=True`` with no pre-registration counted in BOTH
+      ``n_passed`` and ``unregistered``. Unreachable today; the summary is
+      exactly where you would want to detect it becoming reachable.
+
+    ``ineligible`` (was ``unregistered``) is NOT a neutral category: something
+    reached ``shadow_production`` without a frozen pre-registration, which is a
+    process breach and should page an operator, not read as a healthy zero.
+
+    NOTE FOR THE RSI EXPERIMENT: do NOT derive the acceptance statistic from
+    this function. Its denominator is armed registry rows; the experiment's
+    denominator is assigned proposal slots, and proposals that never reach the
+    registry are invisible here.
     """
+    buckets = {"errors": 0, "ineligible": 0, "passed": 0, "rejected": 0, "insufficient": 0}
+    for r in results:
+        # Precedence is deliberate and mutually exclusive, worst-first.
+        if r.error is not None:
+            buckets["errors"] += 1
+        elif not r.pre_registered:
+            buckets["ineligible"] += 1
+        elif r.actionable:
+            buckets["passed"] += 1
+        elif r.decisive:
+            buckets["rejected"] += 1
+        else:
+            buckets["insufficient"] += 1
+
+    total = sum(buckets.values())
+    assert total == len(results), (
+        f"summarize buckets are not a partition: {total} != {len(results)}"
+    )
+
     return {
         "n_armed": len(results),
-        "n_passed": sum(1 for r in results if r.actionable),
-        "n_rejected": sum(
-            1 for r in results if r.error is None and r.pre_registered and not r.passed
-        ),
-        "unregistered": sum(1 for r in results if r.error is None and not r.pre_registered),
-        "errors": sum(1 for r in results if r.error is not None),
+        "n_passed": buckets["passed"],
+        "n_rejected": buckets["rejected"],
+        "n_insufficient": buckets["insufficient"],
+        "ineligible": buckets["ineligible"],
+        "errors": buckets["errors"],
+        # Decisive verdicts only — the honest denominator for any per-sweep
+        # acceptance rate. Insufficiencies are "not yet evaluated".
+        "n_decisive": buckets["passed"] + buckets["rejected"],
+        "complete": buckets["errors"] == 0,
         "results": [asdict(r) for r in results],
     }

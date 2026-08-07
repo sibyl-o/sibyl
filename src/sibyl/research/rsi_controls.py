@@ -131,8 +131,46 @@ class IncrementalInfo:
     market_log_score: float
 
     @property
+    def deployed_bits_per_event(self) -> float:
+        """CO-PRIMARY: bits the DEPLOYED forecast actually gains over market.
+
+        Panel review of PR #1756 (OpenAI, CRITICAL) raised a shrinkage attack
+        on conditional-information metrics in general::
+
+            Q_eta = sigmoid(logit(M) + eta * (logit(Q) - logit(M)))
+
+        Given ``M`` and ``eta``, ``Q`` remains recoverable — so a *conditional*
+        estimator can report undiminished information while the forecast being
+        served collapses onto the market as ``eta -> 0``. The metric would then
+        credit information the system never expresses.
+
+        That attack defeats the logit-rescaling / likelihood-ratio family. It
+        does NOT defeat the convex blend used here: ``lambda`` is confined to
+        ``[0, 1]`` in PROBABILITY space, so it cannot rescale a shrunk forecast
+        back out, and ``bits_per_event`` decays with ``eta`` in lockstep with the
+        deployed gain (verified empirically; pinned by
+        ``test_eta_shrinkage_decays_both_metrics_together``).
+
+        But that immunity is an emergent property of the estimator's SHAPE, not
+        a stated guarantee — a later refactor to a rescaling estimator would
+        silently reopen it. So the deployed gain is reported alongside as a
+        co-primary: it is bounded above by what is actually served and goes to
+        zero as the forecast approaches the market, whatever the estimator does.
+        """
+        return (self.challenger_log_score - self.market_log_score) / math.log(2.0)
+
+    @property
     def adds_information(self) -> bool:
         return self.bits_per_event > 0.0
+
+    @property
+    def expresses_information(self) -> bool:
+        """Both the information AND its expression clear zero.
+
+        A promotion rule must use THIS, not :attr:`adds_information` alone:
+        information that exists but is never served cannot help anyone.
+        """
+        return self.bits_per_event > 0.0 and self.deployed_bits_per_event > 0.0
 
 
 def incremental_information(

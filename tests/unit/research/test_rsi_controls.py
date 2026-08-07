@@ -8,6 +8,7 @@ channel a feedback-driven generator is most likely to find.
 
 from __future__ import annotations
 
+import math
 import random
 
 import pytest
@@ -142,6 +143,65 @@ class TestIncrementalInformation:
         # ...yet it carries information, and the blend must find it.
         assert info.bits_per_event > 0.02
         assert 0.0 < info.lambda_star < 1.0
+
+    def test_eta_shrinkage_decays_both_metrics_together(self) -> None:
+        """OpenAI's CRITICAL counterexample from the #1756 panel, pinned.
+
+        The attack on conditional-information metrics::
+
+            Q_eta = sigmoid(logit(M) + eta * (logit(Q) - logit(M)))
+
+        Given M and eta, Q is recoverable — so an estimator that can RESCALE
+        (logit-space / likelihood-ratio families) reports undiminished
+        information while the served forecast collapses onto the market.
+
+        The convex blend used here cannot rescale: lambda is confined to
+        [0,1] in PROBABILITY space. So as eta -> 0 the measured information
+        must decay in lockstep with what is actually deployed. If a future
+        refactor adopts a rescaling estimator, this test reddens — which is
+        the point of pinning it.
+        """
+        rng = random.Random(5)
+        market: list[float] = []
+        sharp: list[float] = []
+        outcomes: list[int] = []
+        for _ in range(2000):
+            true_p = rng.uniform(0.2, 0.8)
+            outcomes.append(1 if rng.random() < true_p else 0)
+            market.append(0.5)
+            sharp.append(min(0.97, max(0.03, true_p)))
+
+        def logit(p: float) -> float:
+            return math.log(p / (1.0 - p))
+
+        def sigmoid(x: float) -> float:
+            return 1.0 / (1.0 + math.exp(-x))
+
+        previous_bits = None
+        for eta in (1.0, 0.3, 0.05, 0.01):
+            shrunk = [
+                sigmoid(logit(m) + eta * (logit(q) - logit(m)))
+                for m, q in zip(market, sharp, strict=True)
+            ]
+            info = incremental_information(shrunk, market, outcomes)
+            # The blend is an UPPER BOUND on the deployed gain (it may mix in a
+            # little market and do marginally better), but it cannot run away
+            # from it — which is exactly the property the eta attack tries to
+            # break, and which a rescaling estimator would lose.
+            assert info.bits_per_event >= info.deployed_bits_per_event - 1e-12
+            assert info.deployed_bits_per_event == pytest.approx(info.bits_per_event, abs=1e-3)
+            # ...and both decay monotonically toward zero as eta shrinks.
+            if previous_bits is not None:
+                assert info.bits_per_event < previous_bits
+            previous_bits = info.bits_per_event
+        assert previous_bits is not None and previous_bits < 0.01
+
+    def test_expressed_information_requires_both(self) -> None:
+        """Promotion must use expresses_information: information that exists
+        but is never served cannot help anyone."""
+        market, outcomes = self._world()
+        info = incremental_information(market, market, outcomes)
+        assert info.expresses_information is False
 
     def test_a_worse_challenger_never_goes_negative(self) -> None:
         """Measures CONTRIBUTION: the blend can always fall back to the
