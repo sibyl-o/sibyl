@@ -28,13 +28,39 @@ logger = logging.getLogger(__name__)
 SAFE = "safe"
 NEEDS_HUMAN = "needs_human"
 
-# Prefixes/suffixes that are auto-merge eligible. Deliberately narrow:
-# nothing here can alter trading/runtime behavior.
-#   - tests/**         test code only
+# Prefixes/suffixes that are auto-merge eligible:
 #   - docs/**          documentation
 #   - **/*.md          any markdown (READMEs, TODOS, ADR prose)
-#   - scripts/check_*  the lint/drift guards (additive, CI-enforced)
-_SAFE_DIR_PREFIXES = ("tests/", "docs/")
+#
+# CALIBRATED DOWN 2026-08-06 — `tests/**` and `scripts/check_*.py` were
+# REMOVED from this allowlist on evidence, not theory.
+#
+# The original rationale ("nothing here can alter trading/runtime behavior")
+# is true, but it measures the wrong hazard. The autodev loop's first four
+# PRs were reviewed by a 7-model panel and **4 of 4 needed substantive
+# fixes**. The decisive case is #1718, which touched exactly ONE file —
+# `tests/unit/deploy/test_retrain_dl_experts_unit.py`, classified SAFE by
+# this module — and shipped with a wrong hand-rolled suffix parser,
+# presence-guards where the house rule requires pinned values, and an
+# OOM-mechanics narrative that INVERTED cgroup-v2 victim selection. None of
+# that can lose money directly. All of it can make a future reader (or
+# model) believe a guard holds when it does not.
+#
+# That is the hazard test/lint paths actually carry: not blast radius but
+# DURABLE FALSE ASSURANCE, in a system whose entire safety story is "tests
+# and gates hold". A defective guard that auto-merges is indistinguishable
+# from a working one until the day it was supposed to fire. The same
+# argument retires `scripts/check_*.py` — lint guards are assurance code by
+# definition.
+#
+# Docs stay eligible: a wrong sentence in a runbook is discoverable by the
+# next reader and asserts nothing to the machine.
+#
+# Re-expanding needs NEW evidence — a run of bot PRs whose test changes
+# survive adversarial review unamended, or an in-loop review step that
+# catches these before the merge gate. Do not widen this because the
+# classifier "feels too strict".
+_SAFE_DIR_PREFIXES = ("docs/",)
 
 # Paths that must NEVER auto-merge — listed explicitly for documentation
 # even though the default-deny logic already covers them. A change that
@@ -66,13 +92,7 @@ def _path_is_safe(path: str) -> bool:
         return False
     if s.endswith(".md"):
         return True
-    if any(s.startswith(prefix) for prefix in _SAFE_DIR_PREFIXES):
-        return True
-    # scripts/check_*.py — the additive lint guards only (NOT arbitrary
-    # scripts, which can touch deploy/data/live state).
-    if s.startswith("scripts/") and p.name.startswith("check_") and p.suffix == ".py":
-        return True
-    return False
+    return any(s.startswith(prefix) for prefix in _SAFE_DIR_PREFIXES)
 
 
 def classify_diff(changed_paths: Iterable[str]) -> str:

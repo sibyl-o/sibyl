@@ -15,13 +15,11 @@ from sibyl.dispatch import automerge as am
 @pytest.mark.parametrize(
     "path",
     [
-        "tests/unit/dispatch/test_foo.py",
         "docs/SESSION_LOG.md",
         "docs/runbooks/anything.txt",  # under docs/
         "README.md",
         "src/sibyl/domains/crypto/README.md",  # any markdown
-        "scripts/check_innerhtml_escapes.py",
-        "./tests/unit/foo.py",  # leading ./ tolerated
+        "./docs/x.md",  # leading ./ tolerated
     ],
 )
 def test_safe_paths(path: str) -> None:
@@ -39,13 +37,36 @@ def test_safe_paths(path: str) -> None:
         "deploy/systemd-user/foo.service",
         "alembic/versions/034_x.py",
         "ocaml/lib/pricing/heston.ml",
-        "scripts/deploy_something.py",  # scripts/ but not check_*
-        "scripts/check_thing.sh",  # check_ but not .py
+        "scripts/deploy_something.py",
         "src/sibyl/domains/equities/model.py",
     ],
 )
 def test_needs_human_paths(path: str) -> None:
     assert am.classify_diff([path]) == am.NEEDS_HUMAN
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # The 2026-08-06 calibration. Assurance code — tests and lint guards —
+        # is NOT auto-merge eligible: a defective guard is indistinguishable
+        # from a working one until the day it was supposed to fire.
+        "tests/unit/dispatch/test_foo.py",
+        "tests/unit/deploy/test_retrain_dl_experts_unit.py",  # the #1718 file
+        "./tests/unit/foo.py",
+        "scripts/check_innerhtml_escapes.py",
+    ],
+)
+def test_assurance_code_is_not_auto_mergeable(path: str) -> None:
+    assert am.classify_diff([path]) == am.NEEDS_HUMAN
+
+
+def test_pr_1718_diff_would_not_auto_merge() -> None:
+    """Regression pin on the calibration's own evidence: #1718's complete
+    changed-file set (one test file) must classify needs_human. With the
+    pre-calibration allowlist this returned SAFE, and the PR carried a wrong
+    parser, unpinned value guards, and inverted OOM-mechanics prose."""
+    assert am.classify_diff(["tests/unit/deploy/test_retrain_dl_experts_unit.py"]) == am.NEEDS_HUMAN
 
 
 def test_mixed_diff_is_needs_human() -> None:
