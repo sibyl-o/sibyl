@@ -252,12 +252,18 @@ jobs:
         run: uv lock --check
       - name: Check deploy.conf ↔ pyproject prod extras
         run: bash scripts/check-deploy-extras.sh
-      - name: pip-audit (known-CVE gate)
+      - name: pip-audit — base deps (BLOCKING)
         # CI audit 2026-06-04: a dependency bump to a KNOWN-vulnerable version
         # must red the PR, not surface next-morning in the (non-blocking)
         # nightly pip-audit. The lock is clean today (nightly pip-audit green).
         # Accepted/unfixable advisories go in .github/pip-audit-ignore.txt so a
         # newly-published CVE on an UNCHANGED dep can't permanently tarpit PRs.
+        #
+        # SCOPE (#1754): this audits BASE dependencies only — a bare `uv export`
+        # omits every extra. Production installs `--extra prod`, so the packages
+        # this step covers are a strict SUBSET of what ships. The prod set is
+        # audited by the ADVISORY step below; keeping this one narrow is the
+        # deliberate trade that stops a prod-only CVE from blocking every merge.
         run: |
           # --no-emit-project: audit the DEPENDENCIES, not the sibyl package
           # itself. pip-audit resolves the reqs in an ephemeral py3.11 env;
@@ -267,6 +273,60 @@ jobs:
             | awk '{print "--ignore-vuln", $1}' | tr '\n' ' ')
           echo "ignoring: ${ignores:-(none)}"
           uv tool run pip-audit -r /tmp/sibyl-reqs.txt --progress-spinner off $ignores
+
+      - name: pip-audit — prod extra (ADVISORY, never blocks)
+        # #1754: the blocking step above audits ~54 packages; production ships
+        # ~210 (`deploy.conf` pins `--extra prod`, and deploy/post-receive runs
+        # `uv sync --frozen "${EXTRAS[@]}"`). That left ~156 SHIPPED packages —
+        # aiohttp, asyncpg, alembic, anthropic, catboost — never CVE-scanned.
+        # h2/CVE-2026-71554 was caught only because httpx is a BASE dep.
+        #
+        # Advisory, not blocking, deliberately: widening a REQUIRED check 4x
+        # means any newly-published CVE anywhere in the prod tree blocks every
+        # merge until bumped or ignored — the tarpit the step above already
+        # warns about, and the friction the operator deliberately reduced in
+        # #1717. Coverage without a new merge-blocker.
+        #
+        # `if: always()` so the prod picture is still produced when the blocking
+        # step failed — that is exactly when you want to see the whole tree.
+        # `continue-on-error` keeps the JOB green regardless of findings.
+        if: always()
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          uv export --extra prod --format requirements-txt --no-hashes \
+            --no-emit-project > /tmp/sibyl-prod-reqs.txt
+          ignores=$(grep -vE '^\s*(#|$)' .github/pip-audit-ignore.txt 2>/dev/null \
+            | awk '{print "--ignore-vuln", $1}' | tr '\n' ' ')
+          base=$(grep -cvE '^\s*(#|$)' /tmp/sibyl-reqs.txt 2>/dev/null || echo 0)
+          prod=$(grep -cvE '^\s*(#|$)' /tmp/sibyl-prod-reqs.txt)
+          # An advisory nobody reads is the same as no gate at all, so the
+          # result goes to the job summary rather than only the log.
+          {
+            echo "### pip-audit — prod extra (advisory)"
+            echo
+            echo "Base deps audited by the blocking gate: **${base}**"
+            echo "Prod deps shipped to production: **${prod}**"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          if uv tool run pip-audit -r /tmp/sibyl-prod-reqs.txt \
+               --progress-spinner off $ignores > /tmp/prod-audit.txt 2>&1; then
+            echo "No known CVEs in the prod dependency set. ✅" >> "$GITHUB_STEP_SUMMARY"
+            cat /tmp/prod-audit.txt
+          else
+            {
+              echo "**Findings in the prod extra — advisory, not blocking:**"
+              echo
+              echo '```'
+              cat /tmp/prod-audit.txt
+              echo '```'
+              echo
+              echo "These packages SHIP to production. Triage them even though"
+              echo "this step is green — see #1754 for why it is advisory."
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat /tmp/prod-audit.txt
+            echo "::warning title=Prod-extra CVEs::Known CVEs in shipped packages — see the job summary."
+          fi
 
       - name: Sibyl audit pipeline gate (Phase B #14)
         # The 36+ checks under src/sibyl/auditing/checks/ catch a long tail
