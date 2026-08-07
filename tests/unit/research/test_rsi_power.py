@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from sibyl.research.rsi_power import (
+    OBF_FINAL_ALPHA_ONE_SIDED,
     TrajectorySpec,
     delta_min_from_nulls,
     min_achievable_p,
@@ -106,12 +107,45 @@ class TestSignFlipInference:
 
 
 class TestPower:
-    def test_false_positive_rate_is_controlled(self) -> None:
-        """With no true effect, rejection must sit at or below alpha. This is
-        the number that decides whether the design is honest, before any
-        question of whether it is sensitive."""
-        fpr = power(true_slope=0.0, base_rate=0.15, k_pairs=8, n_blocks=12, replicates=200, seed=1)
-        assert fpr <= 0.08, fpr
+    def test_false_positive_rate_is_controlled_at_the_frozen_design(self) -> None:
+        """The property the whole gate rests on, at the config A2 freezes.
+
+        Type I error must sit at or below the NOMINAL one-sided final boundary
+        (0.0240), not merely below some loose bar. Checked against the real
+        decision rule — two-sided alpha spent by O'Brien-Fleming over two looks,
+        intersection-union at each — because that rule changed after the panel
+        reviewed the module, and an unsound rule would be undetectable from the
+        power figures alone.
+
+        Measured well below nominal (~0.008): discreteness, the OBF boundary and
+        the IUT conjunction each push the same way. Conservative is the safe
+        direction for a promotion gate.
+        """
+        fpr = power(
+            true_slope=0.0,
+            base_rate=0.15,
+            k_pairs=12,
+            n_blocks=12,
+            interim_block=6,
+            replicates=200,
+            seed=11,
+        )
+        assert fpr <= OBF_FINAL_ALPHA_ONE_SIDED, fpr
+
+    def test_type_one_error_is_not_an_artifact_of_one_base_rate(self) -> None:
+        """A rule that controls Type I only near a 0.15 pass rate would be
+        controlling it by accident."""
+        for base in (0.05, 0.50):
+            fpr = power(
+                true_slope=0.0,
+                base_rate=base,
+                k_pairs=12,
+                n_blocks=12,
+                interim_block=6,
+                replicates=150,
+                seed=13,
+            )
+            assert fpr <= OBF_FINAL_ALPHA_ONE_SIDED, (base, fpr)
 
     def test_power_rises_with_effect_size(self) -> None:
         weak = power(
