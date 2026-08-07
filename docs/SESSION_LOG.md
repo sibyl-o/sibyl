@@ -3086,3 +3086,95 @@ New artifacts: `migrations/versions/062_paper_ledger_reseed_quarantine.py`,
 `tests/unit/monitoring/test_scoreboard_market.py` (open draft #1703),
 `scripts/report_market_edge.py` (open draft #1703),
 `docs/superpowers/plans/2026-08-05-master-measurement-plan.md`.
+
+## Session 2026-08-06 — GitHub cleanup, fifteen dead units traced to one unquoted character, and the offsite backup rescued by scope rather than capacity (PRs #1703, #1645, #1695, #1708 merged; #1561 closed; #1714 open; issue #1712)
+
+A cleanup session that turned into production repair. The through-line, again, was
+**guards that check the label rather than the thing** — and this time three of the
+defects were mine, introduced while fixing the previous one.
+
+**GitHub cleanup (PRs 6 → 1, branches 15 → 2).** Merged #1703 (the edge-vs-market
+comparator, panel-reviewed twice the day before), #1645 (`sync_release_gate.py` graphql
+fix) and #1695; closed #1561 (28 dependabot updates, conflicting with 5 red checks, a
+week stale) with the reason recorded on the PR — force-pushing a rebase onto a dependabot
+branch permanently breaks dependabot's own rebase, so regeneration beats repair. Ten
+remote branches were deleted, each verified first rather than assumed: six whose PRs
+GitHub reported merged, two orphans, and **two whose closed PRs made them look abandoned
+when the work had actually shipped under different numbers** — `dispatch-103`'s borg
+prune as #1546 and `dispatch-104`'s `OOMPolicy=continue` as #1547, both confirmed present
+on main before deletion. Locally: 6 worktrees removed, 14 stale `active-sessions.json`
+entries swept, 5 stale branches deleted.
+
+**The issue backlog was left alone, deliberately.** 53 open issues looked like neglect;
+it is mostly design. PG holds exactly 23 open incidents and GitHub exactly 23 open
+incident issues — a healthy 1:1 projection with 98 others correctly resolved — so closing
+them would desync the system of record from its projection and hide live failures. Of the
+other 30, ~20 are the intentional release-gate/milestone scaffolding from #1622 and only
+~9 are ordinary follow-ups. What did come out of the survey is issue **#1712**: five
+separate issues exist for one flapping unit because `incident_reconcile.py` supersedes
+only on STRICT CONTAINMENT, so failed-unit sets that overlap without containment
+(`{X,A}` vs `{X,B}`) never collapse. The honest count of distinct problems is ~10, not 23.
+
+**Fifteen failed units, and six of them died on one unquoted character.**
+`/etc/sibyl/env` is a systemd `EnvironmentFile=`, but several units *shell-source* it from
+their `ExecStart`. systemd's own parser tolerates an unquoted value; bash does not. An
+ops-settable variable had been filled in as free text —
+`SIBYL_RELEASE_LOOK_DEFECT_PRS=#1619 (defects 2/3/4 extraction — ticketed, not yet filed)`
+— and the bare `(` made every shell-sourcing unit exit `2/INVALIDARGUMENT`. That is why
+the failure set looked arbitrary: it was precisely the shell-sourcing units
+(`crypto-on-freshness`, `dashboard-audit-hourly`, both festina backfills, mlb/nhl
+`on-completion`). Quoting it fixed all six. **Repairing it then caused a second outage**:
+`shutil.copystat` carries mode and timestamps but NOT ownership, so the atomic replace
+left the file `root:root` instead of `root:sibyl` and every *user-scope* unit failed
+`Failed to load environment files: Permission denied` for about four minutes —
+`sibyl-incident-sweep` was the casualty, caught from the journal rather than from the
+verification, which had only checked that bash could PARSE the file, not that the service
+user could READ it. The eight `sibyl-strat@*` arms turned out not to be broken at all:
+all `enabled=disabled` since the Aug-1 M2-unreachable decision and merely left in a stale
+`failed` state by the SIGKILL, so `reset-failed` cleared them without starting or
+re-enabling anything. Fleet went 15 → 0.
+
+**The offsite backup was rescued by scope, not capacity.** `sibyl-borg-backup-offsite`
+had been dead since Aug 4 with the BorgBase repo pinned at 9.79/10.00 GB. The #1546
+prune-before-create fix was working correctly — prune ran clean (`failed=0`) and simply
+had nothing left to give at 5 archives / 3d-1w-1m retention. The real defect was that all
+three borg legs shared one `SOURCE_PATHS` list: right for the 200 GB BorgWarehouse
+primary and the USB second copy where space is free, fatal for a 10 GB offsite leg where
+every byte is scarce, since `data/` is 17 GB of state the local layers already hold.
+Re-scoping to crown jewels (pg_dump + live models + configs + `data/lob`) took the SAME
+quota from 9.79 GB wedged to **0.81 GB** — an ~18x headroom swing with no provider change
+and no DR loss — then deleting the five pre-fix archives and compacting reclaimed ~9.4 GB.
+The survey also surfaced a **fourth backup layer nobody had documented**:
+`sibyl-o/sibyl-db-backups`, age-encrypted weekly pg_dump GitHub releases, which means the
+database has four copies, two of them off-premises, and did even while BorgBase was down.
+The genuinely gmk-only artifacts are the NFL/MLB/NHL production models — which is why
+`models/` is in the crown-jewels scope at all.
+
+**#34 verified: the ledger-identity fix confirmed on live settlement data.** The
+prediction was registered the previous day, before the outcome: `KXHIGHNY-26AUG05-B82.5`
+under the `weather_ensemble` book, WIN → `realized_pnl_cents = +5811`, and explicitly
+"no rows under either domain = a DIFFERENT defect, NOT a pass". The settlement landed at
+`2026-08-06 00:03:27` with **+5811 under `weather_ensemble`** — the same domain as its
+fills, which is the entire point of #1697. A separate `weather` settlement (−250) for the
+same contract is correct rather than a leak: the plain weather book independently held it
+at its own prices, so two books settled under two identities with two coherent folds.
+
+**PR #1714 (open) fixes a runbook that told you to recreate the outage.** The DR
+scorecard's activation steps still set the single `data/dashboard-audit` exclude that had
+just proved insufficient, and claimed the 10 GB tier "fits the whole deduped repo today" —
+true when written, false as `data/` grew, and believing it is exactly how the leg died.
+Panel review (7/7) then found four more, **two of them defects introduced by the fix**: a
+heredoc placed inside an indented markdown list item that cannot terminate and silently
+writes the rest of the snippet into the env file (reproduced locally — the runbook was
+instructing operators to create the very broken-env-file failure documented two paragraphs
+below), and an exclusion of `data/lob` that contradicted the crown-jewels criterion stated
+in the same paragraph — captured order-book history is not re-fetchable, and restoring it
+cost 0.27 GB against 9 GB of headroom. The panel's claim that `{NEWLINE}` is not a borg
+placeholder was checked and **rejected**: on borg 1.4.0 `{path}{NL}` and `{path}{NEWLINE}`
+produce byte-identical output, 8,843 lines each. The inline verification snippet was
+replaced with `scripts/verify_offsite_archive.sh`, which asserts instead of printing —
+a verifier that prints `0` and exits `0` is itself a silent failure — and was proven in
+both directions against the live repo: PASS on the newest archive, and `data/lob 0
+MISSING` / exit 1 against the 12:10:35 archive built while `lob` was still excluded.
+
+New artifacts: `scripts/verify_offsite_archive.sh`.

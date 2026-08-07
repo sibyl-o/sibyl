@@ -1,55 +1,52 @@
-# Current session handoff — as of 2026-08-05 (evening)
+# Current session handoff — as of 2026-08-06 (end of session)
 
-Rolling pointer. Full detail for the latest session:
-`mem:handoff/session_2026-08-05_ledger_identity_quotedgrid_edge_vs_market`.
+Detail: `mem:handoff/session_2026-08-05_ledger_identity_quotedgrid_edge_vs_market` (prior
+session), `mem:systems/backup_topology_and_offsite_scope_2026-08-06`,
+`mem:systems/etc_sibyl_env_quoting_trap_2026-08-06`, and `docs/SESSION_LOG.md`
+(2026-08-06 entry).
 
-## Where things stand
+## State
 
-**main is at `84958ea6`.** Four PRs merged 2026-08-05: #1697 (ledger identity), #1701
-(reseed quarantine + recurrence breaker, migration 062), #1704 (options kill-path crash +
-meta-loop outcome measurement), #1706 (numerical-identity gate guard for #35 + research
-loop input preservation). #1644 merged 2026-08-04 (equities SIP re-ingest + gate basis).
+**main is at `03ee67c3`.** Merged 2026-08-06: #1710 (WS-3 econ binary-strikes Brier),
+#1703 (edge-vs-market comparator), #1645 (release-gate graphql), #1695 (cryptography),
+#1708 (/sync closeout), #1713 (rv-soak depth producer). Closed: #1561 (stale dependabot).
 
-**Open: PR #1703 (draft)** — edge-vs-market comparator on the quoted grid, branch
-`claude/quotedgrid-2026-08-05`, HEAD `38a3c0c3`. Panel-reviewed 7/7 and restructured into
-a coverage + conditional-shape decomposition after the review found the single-number
-design improper and biased toward the market. Read-only: no migration, no writer, no
-production path touched. NOT merged — needs a merge call.
+**OPEN: PR #1714** — DR runbook corrections + `scripts/verify_offsite_archive.sh`.
+Panel-reviewed 7/7, all findings applied, needs a merge call.
 
-## The live number (first real edge-vs-market measurement)
+**gmk** is at main, fleet is **0 failed units** (was 15). Offsite backup healthy at
+**0.81 / 10 GB**.
 
-```
-coverage  model Brier 0.0275  market 0.0178   Δ -0.0097  CI [-0.0150, -0.0032]
-shape     model RPS   0.1515  market 0.1004   Δ -0.0512  CI [-0.0636, -0.0388]
-363 ladders / 150 events / 4 days   →  LOW SAMPLE, no verdict
-```
-The crypto model **loses** to the market, mostly on shape. Pre-registered read
-**2026-08-19**; cohort accrues ~20-30 distinct events/day. Quote capture began 2026-08-02,
-so there is no earlier data by construction.
+## Open work
 
-## Open work, highest-value first
+1. **#1712 / task #36 — incident signature explosion.** Overlapping unit-liveness sets
+   never supersede (strict-containment only), so one flapping unit spawns N issues. 5
+   issues for `crypto-on-freshness` alone. Honest distinct-problem count ~10, not 23.
+   Three fix options sketched on the issue; wants a design pass.
+2. **#30 — equities IEX-vs-SIP root cause.** Mitigation IS live (store re-pinned to IEX);
+   the SIP assembly defects are real and unexplained.
+3. **#29 — doctor probe: shadow-vs-production ledger parity.** More valuable than when
+   filed: it is exactly the probe that would have caught #35 automatically, and a probe
+   REPORTS rather than gates so it can sweep all domains at once.
+4. **#20** weather quarantine (a flag fails open); **#28** Alpaca ingester dedup
+   (deliberate debt, guard test in place — do it next time either script changes).
+5. **#35 follow-on (unticketed).** The #1706 numerical-identity guard stops the false
+   signal but not its cause: while `SIBYL_CRYPTO_V18_DENSITY` is OFF, the crypto bracket
+   ladder is `lognormal_p_above(spot, vol, tte)` with zero learned parameters, so
+   retraining crypto cannot move a single bracket probability. Re-coupling the model to
+   the ladder is a research task.
 
-1. **#34 — time-critical.** Pre-registered verification of #1697 on the weather_ensemble
-   settlement (`KXHIGHNY-26AUG05-B82.5`: 127 @ 6889¢; `KXHIGHLAX-26AUG05-B77.5`: 183 @
-   11246¢). Three pre-registered outcomes incl. "no rows under either domain = a DIFFERENT
-   defect, NOT a pass". If the window passes unobserved the pre-registration is spent.
-2. **#30 — equities IEX-vs-SIP.** My A/B was INVALID (panel caught it). Live store
-   re-pinned to IEX as mitigation; SIP assembly defects are real; root cause still open.
-3. **#29 — doctor probe: shadow-vs-production ledger parity.** Got more valuable: it is
-   exactly the probe that would have caught #35 automatically, and a probe REPORTS rather
-   than gates, so it can sweep all domains at once.
-4. **#35 follow-on (option B).** The #1706 guard stops the false signal; it does not
-   restore a real one. While v18 is off, retraining crypto cannot move a single bracket
-   probability. Needs the model re-coupled to the ladder. Research task, wants its own
-   ticket.
-5. **#20** weather quarantine (flag fails open); **#28** Alpaca ingester dedup (deliberate
-   debt, guard test in place).
+## Dates that matter
 
-## Two corrections carried forward
+- **2026-08-19** — pre-registered read of the edge-vs-market comparator. Cohort accrues
+  ~20-30 distinct events/day. Do NOT read it early.
+- **2026-08-08** — the M2/arms decision (the 8 `sibyl-strat@*` arms remain deliberately
+  `disabled`; they were cleared out of a stale `failed` state, not re-enabled).
 
-- **`live_gate_mode` is PER-DOMAIN**: equities `mandatory`; crypto/economics/nfl/mlb/nhl/
-  weather `advisory`. CLAUDE.md's unqualified "BOUND mandatory" line was wrong and #1706
-  corrected it. Open the TOML, not the description.
-- **A LADDER is `(event_ticker, model_id, model_version, predicted_at)`.** Grouping by
-  `event_ticker` alone conflates models and snapshots and yields impossible statistics
-  (winners-per-event mode of 5 on a one-winner partition).
+## Verified this session
+
+**#34 PASSED.** The #1697 ledger-identity fix confirmed on live settlement data against a
+prediction registered before the outcome: `KXHIGHNY-26AUG05-B82.5` settled
+`+5811` under **`weather_ensemble`** — the same domain as its fills — at 00:03:27. The
+separate `weather` settlement (−250) for the same contract is correct: two books, two
+identities, two coherent folds.

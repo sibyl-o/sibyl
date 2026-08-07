@@ -102,6 +102,31 @@ ARTIFACT_SPECS: dict[str, ArtifactSpec] = {
         test_paths=("tests/unit/research/test_sec_scout_prompt_contract.py",),
         reward_status="ready",
     ),
+    # Stage B: the flywheel's own meta-prompts. No direct quantitative outcome —
+    # LLM-judge rubrics replaying the REAL compose path, guarded by the
+    # placeholder mutation gate (rewards/_mutation_gate.py) before any scoring.
+    "ksi_investigation_prompt": ArtifactSpec(
+        key="ksi_investigation_prompt",
+        description="Kill-switch-investigator prompt (INVESTIGATION_PROMPT_TEMPLATE + "
+        "PLAYBOOK_SECTION_TEMPLATE); reward = LLM-judge on 4-section structure, "
+        "evidence-cited root cause, diff minimality; hard-zero for auto-clear/disable-gate.",
+        file_rel="src/sibyl/learning/kill_switch_investigator.py",
+        symbols=("INVESTIGATION_PROMPT_TEMPLATE", "PLAYBOOK_SECTION_TEMPLATE"),
+        version_symbol=None,
+        test_paths=("tests/unit/optim/rewards/test_ksi_prompt.py",),
+        reward_status="ready",
+    ),
+    "playbook_distill_prompt": ArtifactSpec(
+        key="playbook_distill_prompt",
+        description="Playbook-distillation prompt (scripts/playbook_synthesis.py "
+        "DISTILL_PROMPT_TEMPLATE); reward = LLM-judge on diagnose→fix→verify steps, "
+        "concreteness, signature-fit, non-contradiction of the reference playbook.",
+        file_rel="scripts/playbook_synthesis.py",
+        symbols=("DISTILL_PROMPT_TEMPLATE",),
+        version_symbol=None,
+        test_paths=("tests/unit/optim/rewards/test_playbook_distill_prompt.py",),
+        reward_status="ready",
+    ),
 }
 
 
@@ -155,6 +180,14 @@ def get_reward(artifact_key: str, *, repo_dir: Path | str) -> RewardBundle:
         from sibyl.optim.rewards.sec_scout_prompt import build_reward as _sec_reward
 
         return _sec_reward(repo_dir=repo_dir)
+    if artifact_key == "ksi_investigation_prompt":
+        from sibyl.optim.rewards.ksi_prompt import build_reward as _ksi_reward
+
+        return _ksi_reward(repo_dir=repo_dir)
+    if artifact_key == "playbook_distill_prompt":
+        from sibyl.optim.rewards.playbook_distill_prompt import build_reward as _distill_reward
+
+        return _distill_reward(repo_dir=repo_dir)
     raise NotImplementedError(
         f"reward bundle for {artifact_key!r} is not wired yet (planned: {spec.reward_status})"
     )
@@ -181,6 +214,14 @@ def build_panel(artifact_key: str, *, repo_dir: Path | str) -> Path:
         # SEC bodies aren't persisted → build_panel fetches them via the default
         # rate-limited EDGAR fetcher (make_edgar_fetch_fn) — real network at build time.
         return _sec_build(repo_dir=repo_dir)
+    if artifact_key == "ksi_investigation_prompt":
+        from sibyl.optim.rewards.ksi_prompt import build_panel as _ksi_build
+
+        return _ksi_build(repo_dir=repo_dir)
+    if artifact_key == "playbook_distill_prompt":
+        from sibyl.optim.rewards.playbook_distill_prompt import build_panel as _distill_build
+
+        return _distill_build(repo_dir=repo_dir)
     raise NotImplementedError(
         f"eval-panel builder for {artifact_key!r} is not wired yet (planned: {spec.reward_status})"
     )

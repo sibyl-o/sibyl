@@ -37,7 +37,26 @@ the operator 2026-07-13 (custody = **Bitwarden**):
 
 ## Offsite gap (the one open decision)
 
-All three copies share one building. Options (operator to choose):
+> **Topology as of 2026-08-06 — there are FOUR layers, not three, and two are
+> off-premises.** The heading below predates two of them; kept for the decision history.
+>
+> | layer | scope | where | cadence |
+> |---|---|---|---|
+> | `sibyl-borg-backup` | **everything**, zero excludes | BorgWarehouse on TrueNAS (`:30407`), 200 GB quota — *in the building* | daily |
+> | `sibyl-borg-backup-external` | everything | USB `/mnt/sibyl-external` — *in the building* | daily |
+> | `sibyl-borg-backup-offsite` | **crown jewels** (pg_dump + live models + configs) | BorgBase 10 GB — **off-premises** | daily |
+> | **`sibyl-o/sibyl-db-backups`** | **pg_dump only**, age-encrypted release assets | **GitHub — off-premises** | weekly |
+>
+> So the DATABASE — the least reconstructible thing — has four copies, two of them
+> off-premises, and that was already true while the BorgBase leg was down. The genuinely
+> gmk-only artifacts are the **NFL/MLB/NHL production models**, which exist nowhere in
+> git; they are why `models/` is in the crown-jewels scope.
+>
+> Note the primary is only ~6% full (12.8 / 200 GB) because borg dedups 224 GB of
+> original data down to ~13 GB. Capacity there is not a concern; do NOT confuse the
+> primary's headroom with the offsite leg's, which is a different budget entirely.
+
+All three *borg* copies share one building. Options (operator to choose):
 1. **Remote borg repo** (borgbase / rsync.net / any ssh host) — third `sibyl-borg-backup-offsite` unit, same script, `BORG_REPO` override; encrypted client-side so the host is untrusted. ~minutes/day of upload after the first seed.
 2. **Rotated off-premise drive** — a second USB drive swapped weekly and stored elsewhere; zero new services, but discipline-dependent (RPO = rotation cadence).
 3. **Accept the risk** until v3 (live capital) forces the pre-condition — record the acceptance here.
@@ -47,25 +66,54 @@ rejected: no cross-version dedup — ~400MB+/day of permanent new storage vs bor
 ~10GB steady-state — plaintext objects server-side vs borg's client-side repokey
 encryption, and 2GiB single-file caps.) Wiring is deployed INERT; to activate:
 
-1. **Operator:** create a borg-speaking account (borgbase.com free 10GB tier fits the
-   whole deduped repo today; rsync.net borg tier ~$2/mo). Register gmk's deploy key
+1. **Operator:** create a borg-speaking account (borgbase.com free 10 GB tier; rsync.net
+   borg tier ~$2/mo). Register gmk's deploy key
    (`sudo cat /root/.ssh/id_ed25519_borg_offsite.pub`) and create one repository.
-2. **Operator (or session, given the URL):** write the one-line config + init:
+   > ⚠️ **The 10 GB tier does NOT fit the full source set — do not try.** This runbook
+   > previously claimed it "fits the whole deduped repo today"; that was true when
+   > written and became false as `data/` grew, which is exactly how the offsite leg
+   > died silently for ~5 days (2026-08-01 → 08-06). Scope the offsite leg by THREAT,
+   > not by cloning the primary's source list — see step 2.
+2. **Operator (or session, given the URL):** write the config + init:
    ```bash
-   echo 'BORG_REPO=ssh://<user>@<host>/<repo-path>' | sudo tee /etc/sibyl/borg-offsite.env
-   # Quota-capped free tier (10 GB): also exclude the regenerable bulk so the
-   # working set fits — data/dashboard-audit alone is ~9.6 GB of hourly visual-
-   # audit artifacts. Append to the SAME file (a re-seed MUST restore this line):
-   echo 'SIBYL_BORG_EXCLUDES=/home/sibyl/sibyl/data/dashboard-audit' | sudo tee -a /etc/sibyl/borg-offsite.env
-   sudo chmod 640 /etc/sibyl/borg-offsite.env
+   # Create it EMPTY with the final owner+mode FIRST, so there is never a window where
+   # a unit can read a root:root or world-readable env file (see gotcha 2 below).
+   sudo install -m 640 -o root -g sibyl /dev/null /etc/sibyl/borg-offsite.env
+   echo 'BORG_REPO=ssh://<user>@<host>/<repo-path>' | sudo tee -a /etc/sibyl/borg-offsite.env >/dev/null
+   # CROWN-JEWELS SCOPE (2026-08-06). The offsite leg covers the HOUSE-LEVEL event
+   # only. Everything the local layers already hold — data/ is 17 GB of re-fetchable
+   # or regenerable state — is excluded, leaving the pg_dump (~180 MB), the LIVE
+   # models (the NFL/MLB/NHL production artifacts exist on gmk ONLY, not in git),
+   # configs, and data/lob (captured order-book history — NOT re-fetchable, so it
+   # stays). Result: ~0.8 GB against a 10 GB cap instead of a wedged 9.79 GB.
+   # Append to the SAME file (a re-seed MUST restore this line). Deliberately a
+   # single-quoted echo, NOT a heredoc: this block is indented under a list item, and
+   # a plain `<<'EOF'` heredoc does not accept an indented terminator — it swallows
+   # the rest of the snippet into the env file and you end up with the very
+   # broken-env-file failure documented at the bottom of this runbook.
+   echo 'SIBYL_BORG_EXCLUDES=/home/sibyl/sibyl/data/dashboard-audit:/home/sibyl/sibyl/data/validator_decisions.jsonl:/home/sibyl/sibyl/data/research:/home/sibyl/sibyl/data/lessons_vector.lance:/home/sibyl/sibyl/data/audit:/home/sibyl/sibyl/data/equities:/home/sibyl/sibyl/data/llm_reports:/home/sibyl/sibyl/data/ledger_price_quarantine_snapshot.jsonl:/home/sibyl/sibyl/data/kill_switch_investigations:/home/sibyl/sibyl/data/crypto:/home/sibyl/sibyl/data/rag_index:/home/sibyl/sibyl/models/_archive' | sudo tee -a /etc/sibyl/borg-offsite.env >/dev/null
+   sudo bash -n /etc/sibyl/borg-offsite.env && echo "env parses OK"   # ALWAYS, after any edit
    # init with the SAME passphrase custody as the other repos:
    sudo bash -c 'set -a; . /etc/sibyl/borg.env; . /etc/sibyl/borg-offsite.env; set +a
      BORG_RSH="ssh -i /root/.ssh/id_ed25519_borg_offsite -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile=/home/sibyl/backups/borg-offsite-known_hosts" \
      borg init --encryption=repokey-blake2 "$BORG_REPO"'
    sudo systemctl enable --now sibyl-borg-backup-offsite.timer sibyl-borg-restore-drill-offsite.timer
-   sudo systemctl start sibyl-borg-backup-offsite.service   # first seed (~10GB, hours)
+   sudo systemctl start sibyl-borg-backup-offsite.service   # crown-jewels seed: ~0.5 GB, ~75s
    ```
    Then flip item 9 to PROVEN after the first offsite drill passes (4th Sunday).
+
+   **Verify the seed rather than trusting `Result=success`** — a backup that runs
+   cleanly while silently omitting the crown jewels is the failure mode this scope
+   change could introduce. Run `scripts/verify_offsite_archive.sh` (added 2026-08-06):
+
+   ```bash
+   sudo bash /home/sibyl/sibyl/scripts/verify_offsite_archive.sh ; echo "exit=$?"
+   ```
+
+   It ASSERTS rather than prints — exit 0 only if the pg_dump, live `models/`,
+   `configs/` and `data/lob` are all present. A verifier that prints `0` and exits `0`
+   is itself a silent failure, which is the whole theme of this page; in a real
+   recovery a stressed operator will skim past a zero but not past a red `FAIL`.
 
 **ACTIVATED + PROVEN (2026-07-12):** borgbase repo `ssh://io1io3o3@io1io3o3.repo.borgbase.com/./repo`
 (Repository ID `923dbda434e06d…`), first seed verified, both timers enabled, and the
@@ -123,6 +171,39 @@ retention lives in the version-controlled `sibyl-borg-backup-offsite.service`, s
 `git pull` alone does NOT apply it — `sudo cp` the unit + `daemon-reload` alongside
 the script pull. If it STILL breaches after both land, the excluded working set
 itself exceeds 10 GB → widen `SIBYL_BORG_EXCLUDES` or raise the BorgBase plan.
+
+**…and it breached again (2026-08-06). The 07-29 fix was necessary, not sufficient.**
+The last paragraph's escape hatch is what actually came due: with only
+`data/dashboard-audit` excluded, the remaining working set grew past 10 GB and the leg
+died silently from **2026-08-01 to 08-06** — prune ran fine (`failed=0`) and had nothing
+left to give at 5 archives, then `create` aborted on quota every night. Two lessons, and
+the second is the durable one:
+
+- **Prune cannot fix a scope problem.** Once retention is at 3d/1w/1m and the repo is
+  still at 98%, every further turn of the retention screw buys hours, not headroom.
+- **Backup layers must be scoped by the THREAT each covers, not cloned from each other.**
+  All three legs shared one `SOURCE_PATHS` list. That is right for the 200 GB
+  BorgWarehouse primary and the USB second-copy, where space is free, and wrong for a
+  10 GB offsite leg where every byte is scarce. Re-scoping to crown jewels took the SAME
+  quota from 9.79 GB (wedged) to **0.54 GB** — an ~18× headroom swing with no provider
+  change and no DR loss, because the excluded data is fully held by the local layers.
+
+**Gotcha that took out six unrelated units (2026-08-06):** `/etc/sibyl/env` is an
+`EnvironmentFile=`, but several units *shell-source* it from their `ExecStart`. systemd's
+own parser tolerates an unquoted value; **bash does not**. An ops-settable variable was
+filled in as free text —
+`SIBYL_RELEASE_LOOK_DEFECT_PRS=#1619 (defects 2/3/4 extraction — ticketed, not yet filed)`
+— and the bare `(` made every shell-sourcing unit exit `2/INVALIDARGUMENT`
+(`crypto-on-freshness`, `dashboard-audit-hourly`, both festina backfills, mlb/nhl
+`on-completion`). **Always quote values in `/etc/sibyl/env`**, and validate with
+`sudo bash -n /etc/sibyl/env` after any edit.
+
+**Second gotcha, from repairing the first:** when rewriting a file under `/etc/sibyl`
+atomically, `shutil.copystat` / `cp -p` carry mode and timestamps but **NOT ownership**.
+A root-owned atomic replace left the file `root:root` instead of `root:sibyl`, and every
+*user-scope* unit then failed `Failed to load environment files: Permission denied` —
+a different, louder failure than the one being fixed. Set uid/gid explicitly and re-check
+with `ls -l` before walking away.
 
 ## Drill cadence & how to re-verify
 
