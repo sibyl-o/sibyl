@@ -170,6 +170,25 @@ would block the worker on `--watch` (~25 min) for a PR it won't merge.
 a Telegram tap-to-approve (`_maybe_request_pr_approval` → `chat_ops`
 substrate). `pr_merge_consumer` then applies the ✅/❌ decision.
 
+**In-loop pre-review (`pr_review.py`, step 5b):** once the PR is open — and
+before the operator ping — the worker can post an automatic expert-panel
+review as a PR comment (gated OFF by `SIBYL_AUTODEV_PR_REVIEW=1`). This is
+the PR #1738 precondition for ever re-expanding the automerge allowlist:
+4 of 4 bot PRs (including a test-only PR that classified SAFE) needed
+panel-found fixes, so every bot PR now gets a skeptical read before a human
+spends attention on it. `review_pr` is a pure-ish orchestrator with both
+seams injected — the panel (`default_panel_fn` → `claude --print` via
+`claude_print_invoker.call_llm`, the shared headless-LLM contract) and the
+gh CLI (`gh pr comment --body-file`, never inline). It is advisory and
+fail-soft end to end: an oversized diff (over
+`SIBYL_AUTODEV_PR_REVIEW_MAX_LINES`), a panel outage, or a gh failure all
+degrade to "no review comment", never failing the delivered task. The
+review prompt demands a per-finding severity tag + an explicit verdict
+line, and the comment ends with a machine-greppable marker
+(`<!-- review: critical=0 high=1 medium=3 low=2 -->`) so a future automerge
+gate can parse CRITICAL/HIGH counts — that wiring is deliberately **not**
+done here (parsing contract only).
+
 ## Environment knobs
 
 ### Worker / dispatch (`worker.py`, `scripts/dispatch_worker.py`)
@@ -181,6 +200,8 @@ substrate). `pr_merge_consumer` then applies the ✅/❌ decision.
 | `SIBYL_AUTODEV_AUTOMERGE` | `0` | `1` enables conditional *silent* auto-merge (safe-path + green CI). The supervisor exports `1`; the gmk oneshot worker leaves it off. |
 | `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL` | `1` | `0` makes autodev purely PR-opening: the PR opens and waits on GitHub as the review queue, but no `PR` chat-action / Telegram tap-to-approve nudge is emitted (nothing prompts a one-tap `chatops resolve --confirm` merge). PRs accumulate for batch review. Use during a release freeze. Independent of `AUTOMERGE`. |
 | `SIBYL_AUTODEV_PR_APPROVAL_EXPIRY_S` | `86400` | How long a Telegram PR-approval request stays actionable (24h). |
+| `SIBYL_AUTODEV_PR_REVIEW` | `0` | `1` posts an automatic expert-panel review as a PR comment before a human looks at it (step 5b, `pr_review.py`). Ships dark; the PR #1738 precondition for re-expanding the automerge allowlist. Fully advisory — never a merge gate, never fails the task. |
+| `SIBYL_AUTODEV_PR_REVIEW_MAX_LINES` | `2000` | Skip the pre-review when the branch diff exceeds this many lines (cost cap). The skip is logged with its reason. |
 | `SIBYL_DISPATCH_TIMEOUT_S` | `1800` | Timeout for a single `just pre-push` gate run. |
 | `SIBYL_DISPATCH_CLAUDE_BIN` | `claude` | `claude` binary used by the worker's binary preflight. |
 | `SIBYL_DISPATCH_GH_BIN` | `gh` | `gh` binary for PR create/merge. |
