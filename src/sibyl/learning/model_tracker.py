@@ -114,7 +114,6 @@ class PerModelTracker:
             )
             self._domains[domain] = metrics
 
-        metrics.n_predictions += 1
         # MONEY FIRST, unconditionally. side_known=False events are published
         # precisely so counting subscribers (this one, by name — audit MEDIUM-3
         # 2026-05-30) still fold their realized P&L; an early return above this
@@ -128,6 +127,12 @@ class PerModelTracker:
         p_yes = event.prob_yes
         if p_yes is None:
             return
+        # n_predictions is the ACCURACY denominator (n_correct/n_predictions in
+        # the alert path). A side-unknown row can never score n_correct, so
+        # counting it here would bias measured accuracy DOWN and could
+        # false-fire the accuracy alert. Money above is unconditional; scoring
+        # stats — denominator included — only for scoreable rows.
+        metrics.n_predictions += 1
         metrics.brier_sum += (p_yes - float(event.outcome)) ** 2
 
         # Determine correctness: predicted >0.5 and outcome True, or <0.5 and False

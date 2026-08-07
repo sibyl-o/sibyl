@@ -345,3 +345,29 @@ class TestAlertConfidenceGate:
         report = mon.report()
         assert report.is_degraded
         assert am.alert.called, "a genuinely broken signal must still page"
+
+    def test_pearson_ci_branch_pages_without_brier_breach(self) -> None:
+        """Pins the pearson-CI path SPECIFICALLY. The constant-outcome case
+        above pages via the Brier branch (r is None there), so without this
+        test the CI arithmetic itself — direction, n-3, the 1.645 — is
+        unpinned: `upper = anything < threshold` mutants would survive.
+
+        Anti-aligned probs hugging 0.5: r = -1.0 exactly (two-point,
+        perfectly anti-correlated) while Brier stays BELOW its threshold
+        ((0.53)^2 = 0.2809 < 0.30), so only the pearson CI can authorize
+        the page.
+        """
+        am = MagicMock()
+        mon = SignalCorrelationMonitor(
+            SignalCorrelationConfig(window=200, min_observations=20),
+            alert_manager=am,
+        )
+        for i in range(60):
+            if i % 2 == 0:
+                mon.on_settlement(_event(0.53, outcome=False))
+            else:
+                mon.on_settlement(_event(0.47, outcome=True))
+        report = mon.report()
+        assert report.rolling_brier is not None and report.rolling_brier < 0.30
+        assert report.pearson_r is not None and report.pearson_r < -0.9
+        assert am.alert.called, "confidently negative r must page via the CI branch"

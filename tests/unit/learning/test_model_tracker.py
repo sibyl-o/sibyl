@@ -360,3 +360,15 @@ class TestYesSpacePairing:
         assert m.realized_pnl_cents == 777
         assert m.brier_sum == 0.0
         assert m.n_correct == 0
+
+    def test_side_unknown_does_not_inflate_the_accuracy_denominator(self) -> None:
+        """n_predictions is the accuracy denominator (n_correct/n_predictions
+        in the alert path). A side-unknown row can never score n_correct, so
+        counting it would bias measured accuracy DOWN and could false-fire the
+        accuracy alert."""
+        tracker = PerModelTracker()
+        tracker.on_settlement(self._no_event(0.8, outcome_yes=False, side_known=False))
+        tracker.on_settlement(self._no_event(0.8, outcome_yes=False))  # scored, correct
+        m = tracker._domains["nfl"]
+        assert m.n_predictions == 1
+        assert tracker.accuracy("nfl") == 1.0
