@@ -611,21 +611,43 @@ def _maybe_review_pr(task: DispatchTask, pr_url: str, *, worktree: Path, branch:
 
     from sibyl.dispatch import pr_review
 
+    # Bind the attestation to the exact commit reviewed: a clean marker must
+    # not keep vouching for the branch after later pushes.
+    try:
+        head_sha = _git(worktree, "rev-parse", "HEAD").strip()[:12] or None
+    except (OSError, subprocess.SubprocessError):
+        head_sha = None
+
     result = pr_review.review_pr(
         pr_url,
         diff_text,
         panel_fn=pr_review.default_panel_fn,
         gh_runner=_gh_runner(worktree),
         max_diff_lines=_pr_review_max_lines(),
+        head_sha=head_sha,
     )
+    # Log the STATUS, not just a boolean: "the reviewer died" and "the
+    # reviewer found nothing" must never read the same in the journal.
     logger.info(
-        "dispatch %d: PR pre-review posted=%s findings=%d severities=%s (%s)",
+        "dispatch %d: PR pre-review status=%s findings=%d severities=%s "
+        "verdict=%s consistent=%s (%s)",
         task.dispatch_id,
-        result.posted,
+        result.status.value,
         result.finding_count,
         result.severities,
+        result.verdict,
+        result.consistent,
         result.detail,
     )
+    if result.status is not pr_review.ReviewStatus.POSTED or not result.consistent:
+        logger.warning(
+            "dispatch %d: PR pre-review did NOT produce a passing attestation "
+            "(status=%s consistent=%s) — %s",
+            task.dispatch_id,
+            result.status.value,
+            result.consistent,
+            pr_url,
+        )
 
 
 # ---------------------------------------------------------------------------

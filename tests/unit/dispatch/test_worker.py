@@ -745,14 +745,21 @@ def test_maybe_review_pr_enabled_invokes_review_pr(monkeypatch, tmp_path) -> Non
 
     captured: dict = {}
 
-    def fake_review_pr(pr_url, diff_text, *, panel_fn, gh_runner, max_diff_lines):
+    def fake_review_pr(pr_url, diff_text, *, panel_fn, gh_runner, max_diff_lines, head_sha=None):
         captured.update(
             pr_url=pr_url,
             diff_text=diff_text,
             panel_fn=panel_fn,
             max_diff_lines=max_diff_lines,
+            head_sha=head_sha,
         )
-        return pr_review.ReviewResult(posted=True, finding_count=0, severities={}, detail="ok")
+        return pr_review.ReviewResult(
+            posted=True,
+            finding_count=0,
+            detail="ok",
+            status=pr_review.ReviewStatus.POSTED,
+            verdict="APPROVE",
+        )
 
     monkeypatch.setattr("sibyl.dispatch.pr_review.review_pr", fake_review_pr)
 
