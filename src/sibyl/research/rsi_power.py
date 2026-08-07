@@ -38,6 +38,7 @@ Everything here is pure: no I/O, no DB, no clock, seeds passed explicitly.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 from collections.abc import Sequence
@@ -47,6 +48,26 @@ from itertools import product
 #: Slots assigned per arm per block. Fixed here so power results are
 #: reproducible against a stated design rather than an ambient one.
 DEFAULT_SLOTS_PER_BLOCK = 20
+
+
+def _derive_seed(seed: int, pair: int, arm: str) -> int:
+    """Per-(experiment, pair, arm) RNG seed that is stable ACROSS PROCESSES.
+
+    The obvious spelling — ``hash((seed, pair, arm))`` — is wrong here, and was
+    the first version of this function. Python salts ``str.__hash__`` per
+    interpreter (PEP 456 / ``PYTHONHASHSEED``), so a tuple containing a string
+    hashes differently in every process. The simulation still looked
+    deterministic *within* one run, which is exactly why it slipped through:
+    the reproducibility test compared two calls in the same process and passed
+    for the wrong reason.
+
+    That is not a cosmetic defect for this module. The pre-registration cites
+    its power table as evidence, and evidence a third party cannot recompute is
+    not evidence. BLAKE2b is used instead — the same choice, for the same
+    reason, as the holdout partition in ``rsi_controls.holdout_arm``.
+    """
+    digest = hashlib.blake2b(f"rsi-power:{seed}:{pair}:{arm}".encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "big")
 
 
 def min_achievable_p(k_pairs: int, *, one_sided: bool = True) -> float:
@@ -179,8 +200,8 @@ def run_experiment(
     """
     deltas: list[float] = []
     for pair in range(k_pairs):
-        rng_a = random.Random((seed, pair, "adaptive").__hash__())
-        rng_f = random.Random((seed, pair, "frozen").__hash__())
+        rng_a = random.Random(_derive_seed(seed, pair, "adaptive"))
+        rng_f = random.Random(_derive_seed(seed, pair, "frozen"))
         a = simulate_arm(adaptive, n_blocks=n_blocks, slots_per_block=slots_per_block, rng=rng_a)
         f = simulate_arm(frozen, n_blocks=n_blocks, slots_per_block=slots_per_block, rng=rng_f)
         deltas.append(_ols_slope(a) - _ols_slope(f))

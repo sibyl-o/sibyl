@@ -673,22 +673,50 @@ per block.** Simulated at a 0.15 base pass rate, α = 0.05:
 
 | true slope (per-block rise) | over H=12 | K=5 | K=6 | **K=8** | K=10 |
 |---|---|---|---|---|---|
-| 0.005 | +6pp | 0.14 | 0.28 | **0.35** | 0.45 |
-| 0.010 | +12pp | 0.42 | 0.65 | **0.79** | 0.88 |
-| 0.015 | +18pp | 0.69 | 0.89 | **0.96** | 0.99 |
-| 0.020 | +24pp | 0.88 | 0.98 | **1.00** | 1.00 |
+| 0.005 | +6pp | 0.13 | 0.23 | **0.33** | 0.40 |
+| 0.010 | +12pp | 0.38 | 0.65 | **0.79** | 0.87 |
+| 0.015 | +18pp | 0.62 | 0.89 | **0.98** | 1.00 |
+| 0.020 | +24pp | 0.85 | 0.97 | **1.00** | 1.00 |
 
-Measured false-positive rate at a true slope of zero: **0.033** at K=8 (0.027 at
-K=5, 0.047 at K=10) — at or below α, so the design is honest before it is
-sensitive. `H = 12` is vindicated rather than merely kept: at K=8 and slope
-0.015, horizon 6 yields power 0.38 against horizon 12's 0.96, which is also why
-the block-6 look is an **interim** and not an early exit.
+*(250 replicates per cell at `seed=7`; recomputable by anyone calling
+`rsi_power.power(...)` with that seed — see the reproducibility note below.)*
+
+Measured false-positive rate at a true slope of zero, 300 replicates:
+**0.053** at K=8, 0.023 at K=5, 0.050 at K=10. The K=8 figure sits *marginally
+above* α and is reported that way rather than rounded down: at a true rate of
+0.05 the Monte-Carlo SE over 300 replicates is `√(0.05·0.95/300) ≈ 0.0126`, so
+0.053 is squarely within noise of nominal — but "within noise of nominal" is not
+the claim "≤ 0.05", and the panel was right that a bare *target* ≤5% is a hope
+rather than a decision rule. §5.3's null world settles this against the **real**
+arms, with a stated rule; this table does not.
+
+`H = 12` is vindicated rather than merely kept: at K=8 and slope 0.015, horizon 6
+yields power 0.36 against horizon 12's 0.98 — which is also why the block-6 look
+is an **interim** and not an early exit.
 
 Owned consequence: the design is **underpowered against a small true effect**
-(0.35 at +6pp over the horizon). A null is therefore substantially more likely to
+(0.33 at +6pp over the horizon). A null is therefore substantially more likely to
 mean *"this experiment could not see it"* than *"it is not there"*, and §8 must
 report it that way. That is the price of `K = 8`; it is stated here rather than
 discovered at horizon.
+
+> **A2 reproducibility defect — found while reading the diff for merge, after
+> the panel had already reviewed.** The first version of this module seeded each
+> arm with `hash((seed, pair, arm))`. Python salts `str.__hash__` per interpreter
+> (PEP 456), so **every number in the original table was unreproducible across
+> processes**: identical arguments returned 0.016643 in one run and 0.025664 in
+> the next. The simulation was still drawing valid samples, so the estimates
+> themselves were sound — but a power table a third party cannot recompute is not
+> evidence, and recomputability is the property this whole document leans on.
+> Seeds now derive via BLAKE2b, the same choice and the same reason as
+> `rsi_controls.holdout_arm`. The table above is the regenerated one.
+>
+> The reproducibility test **passed the entire time**. It called `run_experiment`
+> twice inside one process and compared them — which cannot detect a per-process
+> salt. Only a pinned literal can, because a literal is the one assertion that
+> has to survive a fresh interpreter. That is now
+> `test_seeding_is_stable_across_processes_not_just_within_one`, and it is the
+> third test this week found to be passing for the wrong reason.
 
 **Rejected from this round.** Mistral's "re-pre-register on a fresh incumbent or
 a different domain": four legs addressed this directly and none supported it. The

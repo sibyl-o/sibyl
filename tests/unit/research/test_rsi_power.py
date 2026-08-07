@@ -156,15 +156,45 @@ class TestExperimentShape:
         assert len(res.per_pair_delta) == 6
         assert res.k_pairs == 6
 
-    def test_identical_seeds_reproduce(self) -> None:
-        kw = dict(
+    def test_seeding_is_stable_across_processes_not_just_within_one(self) -> None:
+        """The reproducibility property, pinned to a LITERAL.
+
+        The previous version of this test called `run_experiment` twice in one
+        process and asserted the results matched. That passes under
+        `hash((seed, pair, arm))` — which is what the code used — even though
+        `str.__hash__` is salted per interpreter (PEP 456), so the simulation
+        produced DIFFERENT numbers in every new process. Observed before the
+        fix: 0.016643357, then 0.025664336, from identical arguments.
+
+        A same-process comparison cannot detect that. Only a pinned literal can,
+        because it is the one assertion that has to survive a fresh interpreter.
+        This matters beyond tidiness: the pre-registration cites this module's
+        power table as evidence, and a number a skeptic cannot recompute is not
+        evidence.
+        """
+        res = run_experiment(
             adaptive=TrajectorySpec(0.15, 0.02),
             frozen=TrajectorySpec(0.15, 0.0),
             k_pairs=5,
             n_blocks=12,
             seed=99,
         )
-        assert run_experiment(**kw).observed == run_experiment(**kw).observed  # type: ignore[arg-type]
+        assert res.observed == pytest.approx(0.0220979021, abs=1e-9)
+
+    def test_seed_derivation_does_not_use_salted_string_hashing(self) -> None:
+        """Guards the mechanism, not just one output value.
+
+        Pins the exact derived seed for a known (seed, pair, arm). If anyone
+        reverts to `hash(...)` on a tuple containing a string, this reddens in
+        the very next process.
+        """
+        from sibyl.research.rsi_power import _derive_seed
+
+        first = _derive_seed(99, 0, "adaptive")
+        assert first == _derive_seed(99, 0, "adaptive")
+        assert first != _derive_seed(99, 0, "frozen")
+        assert first != _derive_seed(99, 1, "adaptive")
+        assert first == 2464978024435889177
 
 
 class TestDeltaMinCalibration:
