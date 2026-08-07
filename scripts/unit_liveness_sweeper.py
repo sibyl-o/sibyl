@@ -444,6 +444,12 @@ def apply_alert_policy(
 
     - NEW findings (not in the previous state) alert immediately.
     - PERSISTING findings re-alert only after ``REALERT_SECONDS``.
+    - Whichever findings TRIGGER a send, the message REPORTS the complete
+      current set for that severity (``details["findings"]``), with the
+      triggering subset under ``details["triggering"]``. Only that subset
+      has ``last_alert_at`` stamped, so each finding keeps its own cadence.
+      This is load-bearing for the incident tracker downstream, whose dedup
+      signature is the unit enumeration in this message — see #1712.
     - CLEARED findings get one grouped recovery notice (info severity) —
       but a previous finding may only be cleared when its ``(scope, kind)``
       query domain is in ``verified`` (i.e. the check actually ran this
@@ -501,12 +507,55 @@ def apply_alert_policy(
         {effective[k]["severity"] for k in due},
         key=lambda s: (_SEVERITY_ORDER.get(s, len(_SEVERITY_ORDER)), s),
     )
+    sorted_effective = sorted(effective)  # hoisted: stable order, sorted once
     for severity in due_severities:
         batch = [k for k in due if effective[k]["severity"] == severity]
-        message = f"Unit liveness: {len(batch)} {severity} finding(s)\n" + "\n".join(
-            effective[k]["summary"] for k in batch
-        )
-        if notify(message, {"findings": batch}, severity):
+        # `due` decides WHETHER to alert; it must NOT decide WHAT the alert
+        # says. Report the COMPLETE current set for this severity.
+        #
+        # The incident layer derives its dedup signature from this message's
+        # unit enumeration (incident_signature.py canonicalizes it to a sorted
+        # SET). A due-filtered list therefore makes every signature a PARTIAL
+        # set: a unit that starts failing while others sit in cooldown alerts
+        # ALONE, minting a one-element incident that `run_supersede_sweep` can
+        # never collapse — disjoint sets are incomparable, so containment has
+        # nothing to work with. That is the #1712 accumulation engine: 16 of
+        # the 22 open incidents on 2026-08-06, including `{ownership-sweep}`
+        # and `{paper-ledger-soak}` filed as disjoint singletons 14 min apart.
+        #
+        # Reporting the full set makes a STABLE condition re-emit an IDENTICAL
+        # signature (occurrence bump, no new row) and a GROWING one emit a
+        # strict superset (supersedable). It also strictly improves the alert:
+        # "b just failed, a is still down" beats "b failed".
+        #
+        # `reported` must ALWAYS be the complete set — never truncate, cap or
+        # paginate it. A size cap was proposed in review as a webhook-payload
+        # safeguard; it would reintroduce #1712 exactly, because a truncated
+        # enumeration is a PARTIAL set and partial sets are what fork signatures
+        # into disjoint immortal incidents. Bound the payload some other way.
+        reported = [k for k in sorted_effective if effective[k]["severity"] == severity]
+        # The header carries BOTH counts so the message itself distinguishes
+        # "what is down" from "what triggered this page" — otherwise the added
+        # context reads as N brand-new failures. Both are numbers, which the
+        # incident canonicalizer collapses to `<n>`, so this is signature-safe.
+        #
+        # Do NOT "fix" the `finding(s)` pluralization into `finding`/`findings`:
+        # the canonicalizer strips NUMBERS, not words, so `<n> finding` and
+        # `<n> findings` are DIFFERENT signatures and a set crossing 1 would
+        # fork a new incident row — reintroducing the exact instability this
+        # change removes.
+        message = (
+            f"Unit liveness: {len(reported)} {severity} finding(s), {len(batch)} triggering\n"
+        ) + "\n".join(effective[k]["summary"] for k in reported)
+        # Stamp ONLY the due keys. Stamping every reported key would reset the
+        # cooldown of findings that did not trigger this alert, so a steady
+        # drip of new failures would keep pushing the old ones' re-alert clock
+        # forward and they would go permanently silent.
+        #
+        # `triggering`, not `new`: `batch` is the DUE set, which is new findings
+        # PLUS 6h re-alerts PLUS failed-send retries. Calling it "new" would be
+        # factually wrong for two of those three cases.
+        if notify(message, {"findings": reported, "triggering": batch}, severity):
             alerted.update(batch)
 
     # Recovery notices are NOT fire-and-forget: keys whose send failed

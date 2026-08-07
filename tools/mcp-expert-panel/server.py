@@ -5,15 +5,17 @@ Bridges Claude Code to external (non-Claude) frontier models so the panel
 is a *diverse* set of voices. Claude Code IS the Claude perspective — no
 Anthropic calls here (a second Claude adds no diversity).
 
-Defaults = STRONGEST model + MAXIMUM thinking on every leg (the panel is only invoked for
-HARD problems). Each leg is pinned to its best reasoning model and its top effort tier:
+Defaults = STRONGEST model + MAXIMUM thinking on the trusted legs (the panel is only
+invoked for HARD problems). Two legs carry a PERMANENT low-effort ceiling (_EFFORT_CAP,
+operator decision 2026-08-06 after a 4-round scored adjudication) — they stay on the
+roster for convergence/dissent signal, priced accordingly:
     Gemini    gemini-3.1-pro-preview      thinkingLevel=high   (max for 3.x; also the default)
     OpenAI    gpt-5.6-sol (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
     Grok      grok-4.5                    reasoning_effort=high (the /chat/completions ceiling)
-    DeepSeek  deepseek-v4-pro             reasoning_effort=max  ("Think Max")
+    DeepSeek  deepseek-v4-pro             CAPPED low  (fabrication risk under uncertainty)
     GLM       glm-5.2                     reasoning_effort=max + thinking enabled
     Kimi      kimi-k3                     forced full thinking  (no dial to raise)
-    Mistral   mistral-medium-2604         reasoning_effort=high  (EU reasoning flagship)
+    Mistral   mistral-medium-3.5          CAPPED low  (lowest scored hit rate)
 
 The five /chat/completions legs STREAM (2026-07-23): long always-on-thinking generations
 used to die idle (blank ReadTimeouts, edge disconnects); streamed reasoning deltas keep the
@@ -126,8 +128,12 @@ KIMI_DEFAULT = "kimi-k3"  # Moonshot frontier (2026-07-22; was kimi-k2.7-code �
 KIMI_API_BASE = "https://api.moonshot.ai/v1"  # China override: https://api.moonshot.cn/v1
 
 # mistral-medium = the EU REASONING flagship (plain mistral-large is NON-reasoning, wrong for a
-# review panel). Stay in the medium/reasoning tier; -2604 is the frontier medium as of 2026-07-22.
-MISTRAL_DEFAULT = "mistral-medium-2604"  # was mistral-medium-3-5
+# review panel). Stay in the medium/reasoning tier; 3.5 is the frontier medium as of 2026-08-06
+# (verified live against the account's key, incl. confirming the API echoes back the exact model
+# ID requested — no silent alias/fallback). Needs real max_tokens headroom or it returns
+# finish_reason="length" on reasoning tokens before emitting content — same failure mode
+# DEFAULT_MAX_TOKENS exists to avoid; a bare-minimum probe call will look broken when it isn't.
+MISTRAL_DEFAULT = "mistral-medium-3.5"  # was mistral-medium-2604
 MISTRAL_API_BASE = "https://api.mistral.ai/v1"
 
 # DEFAULT_MAX_TOKENS: headroom so MAX-thinking answers don't truncate. Reasoning tokens bill as
@@ -437,7 +443,9 @@ async def _openai_respond(
             # neither handler sees. A live codex must not outlive its scratch dir.
             await _reap(proc)
         if proc.returncode != 0:
-            return f"[ERROR] OpenAI ({model}) codex exit {proc.returncode}: {_stderr_tail(stderr_b)}"
+            return (
+                f"[ERROR] OpenAI ({model}) codex exit {proc.returncode}: {_stderr_tail(stderr_b)}"
+            )
         try:
             text = out_file.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
@@ -562,6 +570,38 @@ def _reasoning_on(effort) -> bool:
     return bool(effort) and effort != "off"
 
 
+# Permanent per-provider effort ceilings (OPERATOR decision 2026-08-06, from a
+# 4-round scored adjudication: Mistral ~0-for-5 on substantive claims; DeepSeek
+# fabricated CRITICAL blockers for post-cutoff versions on #1732). These legs
+# stay on the roster for convergence signal but never burn max thinking. The
+# cap is a CEILING: a caller's lower request (e.g. "off") still wins.
+#
+# Governance note (panel #1735 review, Kimi): any panel opinion about changing
+# THIS dict is conflicted — the panel would be adjudicating its own compute.
+# Changes here are operator-only decisions; panel output about the cap is
+# evidence, never approval.
+#
+# Economy verified by token measurement (2026-08-06, same fixed prompt):
+#   Mistral  high=1771 completion tokens vs none/omitted=375/307  (~5x cheaper)
+#   DeepSeek max=270 reasoning/609 total vs low=179/334           (~45% cheaper)
+_EFFORT_CAP = {"DeepSeek": "low", "Mistral": "low"}
+_EFFORT_RANK = {"off": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
+
+
+def _cap_effort(provider: str, effort: str) -> str:
+    # Normalize before ranking so "High"/" low " don't dodge or over-trip the
+    # ceiling. Unknown strings rank as max — fail-CLOSED toward the cap: on a
+    # cost ceiling the safe direction for garbage input is cheap, not expensive.
+    effort = (effort or "").strip().lower()
+    cap = _EFFORT_CAP.get(provider)
+    if cap is None:
+        return effort
+    if _EFFORT_RANK.get(effort, _EFFORT_RANK["max"]) <= _EFFORT_RANK[cap]:
+        return effort
+    print(f"[effort-cap] {provider}: {effort!r} clamped to {cap!r}", flush=True)
+    return cap
+
+
 # Per-provider mapping of the panel's semantic effort → each API's own scale/ceiling.
 _GROK_EFFORT = {
     "max": "high",
@@ -571,13 +611,16 @@ _GROK_EFFORT = {
     "low": "low",
     "minimal": "low",
 }
+# NOTE: "low"/"minimal" historically floored UP to "high" here, which silently
+# defeated every economy request on this leg. With the permanent cap above,
+# "low" must actually mean low ("low" is a live-verified valid value).
 _DEEPSEEK_EFFORT = {
     "max": "max",
     "xhigh": "max",
     "high": "high",
     "medium": "high",
-    "low": "high",
-    "minimal": "high",
+    "low": "low",
+    "minimal": "low",
 }
 
 
@@ -601,9 +644,19 @@ def _mistral_extra(model: str, effort: str) -> dict | None:
     The medium tier IS Mistral's reasoning tier (plain mistral-large is non-reasoning and
     400s on the param), so gate on the tier prefix — not a pinned version like the old
     "medium-3-5" gate, which went stale the moment #1431 bumped the default to medium-2604.
+
+    Historically hardcoded "high" whenever reasoning was on — which silently
+    defeated economy requests. Live probes 2026-08-06: the API 400s on
+    reasoning_effort="low"/"medium"; "high" and "none" are the accepted values.
+    Token measurement (same fixed prompt): high=1771 completion tokens,
+    none=375, omitted=307 — so "none" ≈ omitted, both ~5x cheaper than high;
+    absent does NOT default to high. Capped efforts send an EXPLICIT "none"
+    (self-documenting in request logs; immune to a future absent⇒high change).
     """
     if not (_reasoning_on(effort) and "mistral-medium" in model):
         return None
+    if _EFFORT_RANK.get(effort, _EFFORT_RANK["max"]) <= _EFFORT_RANK["medium"]:
+        return {"reasoning_effort": "none"}
     return {"reasoning_effort": "high"}
 
 
@@ -629,6 +682,7 @@ async def _deepseek_respond(
 ) -> str:
     # deepseek-v4-pro "Think Max": reasoning_effort + thinking enabled; absent ⇒ "high".
     # CoT bills toward max_tokens (keep ≤64K). Don't add logprobs or echo reasoning_content.
+    effort = _cap_effort("DeepSeek", effort)
     extra = (
         {"reasoning_effort": _DEEPSEEK_EFFORT.get(effort, "max"), "thinking": {"type": "enabled"}}
         if (_reasoning_on(effort) and "deepseek-v4" in model)
@@ -670,8 +724,9 @@ async def _kimi_respond(
 async def _mistral_respond(
     system, prompt, model=MISTRAL_DEFAULT, max_tokens=DEFAULT_MAX_TOKENS, effort="max"
 ) -> str:
-    # mistral-medium-* is the REASONING tier; reasoning_effort="high" = full thinking chunk
-    # (its documented max). EU = the only non-US/China voice. Gate detail: _mistral_extra.
+    # mistral-medium-* is the REASONING tier. EU = the only non-US/China voice.
+    # Permanently capped to low effort (see _EFFORT_CAP). Gate detail: _mistral_extra.
+    effort = _cap_effort("Mistral", effort)
     return await _chat_compat_respond(
         "Mistral",
         MISTRAL_API_BASE,
@@ -815,7 +870,7 @@ async def ask_mistral(
     model: str = MISTRAL_DEFAULT,
     max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> str:
-    """Ask Mistral (PAID, EU; OpenAI-compatible; default mistral-medium-2604 reasoning model)."""
+    """Ask Mistral (PAID, EU; OpenAI-compatible; default mistral-medium-3.5 reasoning model)."""
     return await _mistral_respond(system, prompt, model, max_tokens)
 
 
@@ -938,7 +993,14 @@ def _status_payload() -> dict:
                 "binary": shutil.which("codex") or "MISSING",
             }
         else:
-            providers[name] = {"cost": cost, "default_model": dm, "key": fp(os.environ.get(env, ""))}
+            providers[name] = {
+                "cost": cost,
+                "default_model": dm,
+                "key": fp(os.environ.get(env, "")),
+            }
+    for name, cap in _EFFORT_CAP.items():
+        if name in providers:
+            providers[name]["effort_cap"] = cap
     return {
         "available": _available_models(),
         "providers": providers,

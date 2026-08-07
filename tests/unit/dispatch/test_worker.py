@@ -57,6 +57,7 @@ def _common_patches(tmp_path, *, claude_result, gate=(0, ""), changed=None):
         patch("sibyl.dispatch.worker._discard_lockfile_churn"),
         patch("sibyl.dispatch.worker._current_branch", return_value="claude/x"),
         patch("sibyl.dispatch.worker._git", return_value="abc123\n"),
+        patch("sibyl.dispatch.worker._push_branch"),
         patch("sibyl.dispatch.worker._open_pr", return_value="https://example.com/pr/1"),
         patch("sibyl.dispatch.worker._changed_paths", return_value=changed),
         patch("sibyl.dispatch.worker._gh_runner", return_value=lambda args: (0, "", "")),
@@ -242,6 +243,306 @@ class TestRunOnce:
             result = run_once(repo_root=tmp_path)
         assert result.status == "failed"
         assert mock_queue.fail.call_args.kwargs.get("retry") is False
+
+    def test_push_error_preserves_worktree_and_never_retries(self, mock_queue, tmp_path) -> None:
+        """A failed push must NOT clean the worktree (the only copy of the
+        work) and must NOT retry (a retry re-runs the whole claude turn —
+        tasks 111/112 each burned turns this way and lost the work)."""
+        from contextlib import ExitStack
+
+        from sibyl.dispatch.worker import PushError
+
+        mock_queue.claim_next.return_value = _task(retry_count=0)
+        with ExitStack() as es:
+            cleanup = None
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(0, "")):
+                entered = es.enter_context(p)
+                if getattr(p, "attribute", "") == "_cleanup_worktree":
+                    cleanup = entered
+            es.enter_context(
+                patch(
+                    "sibyl.dispatch.worker._push_branch",
+                    side_effect=PushError("push of claude/x failed (token-https rc=128)"),
+                )
+            )
+            result = run_once(repo_root=tmp_path)
+        assert result.status == "failed"
+        assert mock_queue.fail.call_args.kwargs.get("retry") is False
+        err = mock_queue.fail.call_args.args[1]
+        assert "work preserved at" in err
+        assert cleanup is not None
+        cleanup.assert_not_called()
+        mock_queue.complete.assert_not_called()
+
+    def test_post_pr_step_failure_still_completes(self, mock_queue, tmp_path) -> None:
+        """Once the branch is pushed and the PR exists, an automerge/counting
+        hiccup must degrade to left-for-human, never fail the task."""
+        from contextlib import ExitStack
+
+        mock_queue.claim_next.return_value = _task()
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(0, "")):
+                es.enter_context(p)
+            es.enter_context(
+                patch(
+                    "sibyl.dispatch.worker._changed_paths",
+                    side_effect=OSError("git exploded"),
+                )
+            )
+            result = run_once(repo_root=tmp_path)
+        assert result.status == "completed"
+        assert result.pr_url == "https://example.com/pr/1"
+        outcome = mock_queue.complete.call_args.kwargs["outcome"]
+        assert outcome["merge_action"] == "post_pr_error"
+        mock_queue.fail.assert_not_called()
+
+    def test_open_pr_failure_after_push_never_retries_and_cleans_up(
+        self, mock_queue, tmp_path
+    ) -> None:
+        """If PR creation dies after a successful push: the failed row names
+        branch@sha, the task is NOT retried even with retries remaining (a
+        fresh turn diverges and buries this pointer under a non-fast-forward
+        PushError — panel #1725 A1), and the worktree IS cleaned (the work
+        is on origin, so preservation is not needed)."""
+        from contextlib import ExitStack
+
+        mock_queue.claim_next.return_value = _task(retry_count=0)
+        with ExitStack() as es:
+            cleanup = None
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(0, "")):
+                entered = es.enter_context(p)
+                if getattr(p, "attribute", "") == "_cleanup_worktree":
+                    cleanup = entered
+            es.enter_context(
+                patch(
+                    "sibyl.dispatch.worker._open_pr",
+                    side_effect=RuntimeError("gh is down"),
+                )
+            )
+            result = run_once(repo_root=tmp_path)
+        assert result.status == "failed"
+        assert mock_queue.fail.call_args.kwargs.get("retry") is False
+        err = mock_queue.fail.call_args.args[1]
+        assert "branch is pushed: claude/x@abc123" in err
+        assert "gh is down" in err
+        assert cleanup is not None
+        cleanup.assert_called_once()
+
+
+class TestPushBranch:
+    """Transport behavior of _push_branch — credential-helper HTTPS first,
+    SSH fallback, idempotent short-circuit, ambiguity recheck, and no token
+    material anywhere in argv."""
+
+    HEAD = "abc123deadbeef"
+
+    def _git_side_effect(self):
+        def fake_git(cwd, *args):
+            if args[:1] == ("rev-parse",):
+                return self.HEAD + "\n"
+            if args[:2] == ("remote", "get-url"):
+                return "git@github.com:sibyl-o/sibyl.git\n"
+            if args[:1] in (("update-ref",), ("branch",)):
+                return ""
+            raise AssertionError(f"unexpected _git call: {args}")
+
+        return fake_git
+
+    def test_short_circuit_when_remote_matches_head(self, tmp_path) -> None:
+        from sibyl.dispatch import worker
+
+        with (
+            patch("sibyl.dispatch.worker._git", side_effect=self._git_side_effect()),
+            patch("sibyl.dispatch.worker._remote_branch_sha", return_value=self.HEAD),
+            patch("sibyl.dispatch.worker.subprocess.run") as run,
+        ):
+            worker._push_branch(tmp_path, "claude/x")
+        run.assert_not_called()
+
+    def test_https_push_success_skips_ssh_and_carries_no_token(self, tmp_path) -> None:
+        import subprocess as sp
+
+        from sibyl.dispatch import worker
+
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            patch("sibyl.dispatch.worker._git", side_effect=self._git_side_effect()),
+            patch("sibyl.dispatch.worker._remote_branch_sha", return_value=None),
+            patch("sibyl.dispatch.worker.subprocess.run", side_effect=fake_run),
+        ):
+            worker._push_branch(tmp_path, "claude/x")
+        assert len(calls) == 1
+        cmd = calls[0]
+        assert cmd[0] == "git" and "push" in cmd
+        # Auth goes through the gh credential helper; argv must contain the
+        # helper config and NO credential material of any form.
+        assert any("auth git-credential" in c for c in cmd)
+        assert not any("x-access-token" in c or "ghp_" in c or "@github.com" in c for c in cmd)
+        assert cmd[-2] == "https://github.com/sibyl-o/sibyl.git"
+        assert cmd[-1] == "HEAD:refs/heads/claude/x"
+
+    def test_https_failure_falls_back_to_ssh(self, tmp_path) -> None:
+        import subprocess as sp
+
+        from sibyl.dispatch import worker
+
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if "https://github.com/sibyl-o/sibyl.git" in cmd:
+                raise sp.CalledProcessError(128, cmd, output="", stderr="fatal: auth")
+            return sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            patch("sibyl.dispatch.worker._git", side_effect=self._git_side_effect()),
+            patch("sibyl.dispatch.worker._remote_branch_sha", return_value=None),
+            patch("sibyl.dispatch.worker.subprocess.run", side_effect=fake_run),
+        ):
+            worker._push_branch(tmp_path, "claude/x")
+        assert len(calls) == 2
+        assert calls[1] == ["git", "push", "-u", "origin", "claude/x"]
+
+    def test_both_transports_fail_raises_push_error_with_both_attempts(self, tmp_path) -> None:
+        import subprocess as sp
+
+        from sibyl.dispatch import worker
+        from sibyl.dispatch.worker import PushError
+
+        def fake_run(cmd, **kwargs):
+            raise sp.CalledProcessError(128, cmd, output="", stderr="fatal: nope")
+
+        with (
+            patch("sibyl.dispatch.worker._git", side_effect=self._git_side_effect()),
+            patch("sibyl.dispatch.worker._remote_branch_sha", return_value=None),
+            patch("sibyl.dispatch.worker.subprocess.run", side_effect=fake_run),
+            pytest.raises(PushError) as excinfo,
+        ):
+            worker._push_branch(tmp_path, "claude/x")
+        msg = str(excinfo.value)
+        assert "https rc=128" in msg
+        assert "ssh-origin rc=128" in msg
+
+    def test_landed_then_timed_out_push_is_success(self, tmp_path) -> None:
+        """A push can land and then time out on the response. If the remote
+        ends up at our HEAD, that is success, not failure (panel A4)."""
+        import subprocess as sp
+
+        from sibyl.dispatch import worker
+
+        remote_reads: list[str | None] = [None, self.HEAD]  # pre-push, recheck
+
+        def fake_run(cmd, **kwargs):
+            raise sp.TimeoutExpired(cmd, 120)
+
+        with (
+            patch("sibyl.dispatch.worker._git", side_effect=self._git_side_effect()),
+            patch(
+                "sibyl.dispatch.worker._remote_branch_sha",
+                side_effect=lambda cwd, branch: remote_reads.pop(0),
+            ),
+            patch("sibyl.dispatch.worker.subprocess.run", side_effect=fake_run),
+        ):
+            worker._push_branch(tmp_path, "claude/x")  # must not raise
+        assert remote_reads == []
+
+    def test_unexpected_exception_becomes_push_error(self, tmp_path) -> None:
+        """Even a failure BEFORE the transports (e.g. rev-parse dying) must
+        surface as PushError so the preserve handler engages (panel A3)."""
+        import subprocess as sp
+
+        from sibyl.dispatch import worker
+        from sibyl.dispatch.worker import PushError
+
+        with (
+            patch(
+                "sibyl.dispatch.worker._git",
+                side_effect=sp.CalledProcessError(1, ["git"], output="", stderr="corrupt"),
+            ),
+            pytest.raises(PushError),
+        ):
+            worker._push_branch(tmp_path, "claude/x")
+
+    def test_remote_branch_sha_timeout_returns_none(self, tmp_path) -> None:
+        """An ls-remote timeout is 'unknown', never an escaping exception —
+        the escaping path re-created the 111/112 work loss (panel A3)."""
+        import subprocess as sp
+
+        from sibyl.dispatch import worker
+
+        with (
+            patch("sibyl.dispatch.worker._git", side_effect=self._git_side_effect()),
+            patch(
+                "sibyl.dispatch.worker.subprocess.run",
+                side_effect=sp.TimeoutExpired(["git"], 30),
+            ),
+        ):
+            assert worker._remote_branch_sha(tmp_path, "claude/x") is None
+
+
+class TestMakeWorktreePreserveGuard:
+    """The stale pre-clean must never delete a PRESERVED worktree (panel A2
+    — a requeue, incl. the automatic reclaim_stale path, would otherwise
+    destroy the only copy of unpushed work)."""
+
+    def _run(self, repo_root, monkeypatch):
+        import subprocess as sp
+
+        from sibyl.dispatch import worker
+
+        helper = repo_root / "scripts" / "new-claude-session.sh"
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_text("#!/bin/sh\n")
+
+        made = repo_root.parent / f"{repo_root.name}-dispatch-9"
+
+        def fake_run(cmd, **kwargs):
+            made.mkdir(exist_ok=True)
+            return sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr("sibyl.dispatch.worker.subprocess.run", fake_run)
+        return worker._make_worktree(repo_root, "dispatch-9")
+
+    def test_preserved_stale_worktree_moved_aside_not_deleted(self, tmp_path, monkeypatch) -> None:
+        from sibyl.dispatch import worker
+
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        stale = tmp_path / "repo-dispatch-9"
+        stale.mkdir()
+        (stale / worker.PRESERVED_MARKER).touch()
+        (stale / "work.py").write_text("the only copy")
+
+        cleanup_calls = []
+        monkeypatch.setattr(
+            "sibyl.dispatch.worker._cleanup_worktree",
+            lambda root, wt: cleanup_calls.append(wt),
+        )
+        result = self._run(repo_root, monkeypatch)
+        assert result == tmp_path / "repo-dispatch-9"
+        assert cleanup_calls == []  # never deleted
+        aside = [p for p in tmp_path.iterdir() if p.name.startswith("repo-dispatch-9.preserved-")]
+        assert len(aside) == 1
+        assert (aside[0] / "work.py").read_text() == "the only copy"
+
+    def test_unpreserved_stale_worktree_still_cleaned(self, tmp_path, monkeypatch) -> None:
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        stale = tmp_path / "repo-dispatch-9"
+        stale.mkdir()
+
+        cleanup_calls = []
+        monkeypatch.setattr(
+            "sibyl.dispatch.worker._cleanup_worktree",
+            lambda root, wt: cleanup_calls.append(wt),
+        )
+        self._run(repo_root, monkeypatch)
+        assert cleanup_calls == [stale]
 
 
 class TestChangedPaths:
