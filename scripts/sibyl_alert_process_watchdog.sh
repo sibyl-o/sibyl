@@ -7,7 +7,34 @@
 #
 # Exit codes match sibyl_alert_killswitch.sh.
 
-set -euo pipefail
+# `-E` (errtrace) is LOAD-BEARING, not style: without it bash does NOT inherit
+# the ERR trap into shell functions, command substitutions or subshells, so a
+# failure inside `emit_alert` would exit with the FAILING COMMAND's status.
+# Verified: with `set -euo pipefail` a helper doing `sys.exit(2)` exits 2 — which
+# SuccessExitStatus=2 would render as a DETECTION. `set -eEuo pipefail` exits 1.
+set -eEuo pipefail
+# Force crashes to exit 1, so the exit code space is unambiguous:
+#   0 = ran clean, nothing found
+#   2 = ran to completion AND detected something (alerted, or cooldown-suppressed)
+#   1 = the script itself broke
+#
+# Without this trap, `set -e` propagates the FAILING COMMAND's status — and
+# `grep` exits 2 on error, `curl` exits 2 on bad usage, python can sys.exit(2).
+# A crash exiting 2 would then render as "detected and handled" = SUCCESS, which
+# is strictly worse than the ambiguity this change removes. The trap is not
+# optional garnish; it is what makes exit 2 safe to treat as success (#1613).
+#
+#
+# HONEST SCOPE — this does NOT catch everything. The ERR trap is suppressed in
+# exactly the contexts `set -e` is: an `if` condition, the non-final member of
+# `&&`/`||`, a `!`-negated command, and anything guarded by `|| true`. The
+# collection pipelines here still use `|| true`, so a BROKEN collector (missing
+# binary, bad flag) yields empty output and takes the "nothing found" path to
+# exit 0. That is pre-existing and is tracked separately — do not read the line
+# above as "no crash can ever escape".
+#
+# Deliberate `exit 0`/`exit 2` statements do NOT fire the ERR trap — verified.
+trap 'exit 1' ERR
 export PATH="$HOME/.local/bin:$PATH"
 
 STATE=/tmp/sibyl-alert-process-watchdog.state
@@ -26,7 +53,12 @@ emit_alert() {
     local body="$1"
     echo "$body"
     if command -v telegram_notify >/dev/null 2>&1; then
-        telegram_notify "sibyl-process-watchdog" "$body" || true
+        # NO `|| true`: post-#1613 a detection exits 2 = SUCCESS, so swallowing a
+        # delivery failure would leave the alert blackholed AND the unit green —
+        # strictly worse than before, when a detection at least showed red. An
+        # alerter that cannot deliver is the exact silence the liveness sweeper
+        # exists to prevent, so let it crash: ERR trap -> exit 1 -> unit FAILED.
+        telegram_notify "sibyl-process-watchdog" "$body"
     fi
 }
 
@@ -93,4 +125,9 @@ fi
 
 { echo "$NOW"; echo "$KEY"; } > "$STATE"
 emit_alert "🚨 services flapping in last 1h (≥${THRESHOLD} restarts):"$'\n'"$RESTARTS"
-exit 1
+  # Detection, not failure: the alert has ALREADY been emitted above.
+  # Exit 2 (SuccessExitStatus) so systemd records the run as the success
+  # it was. Before #1613 this was `exit 1`, which marked the unit FAILED
+  # on every legitimate alert — and since `set -e` also surfaces crashes
+  # as exit 1, a working watchdog and a dead one were indistinguishable.
+exit 2

@@ -1,0 +1,174 @@
+"""Exit-code contract for the `scripts/sibyl_alert_*.sh` family (#1613).
+
+The three alert scripts share one vocabulary, and its whole point is that a
+machine — `scripts/unit_liveness_sweeper.py`, via systemd's failed-unit list —
+can distinguish these three states:
+
+    0  ran clean, nothing found
+    2  ran to completion AND detected something (alerted, or cooldown-suppressed)
+    1  the script itself broke
+
+Before #1613 a detection exited 1, which systemd rendered FAILED. Two bad
+consequences, both live: the liveness sweeper filed an incident about the
+WATCHDOG on every legitimate alert (16 of 22 open incidents on 2026-08-06 were
+unit-liveness rows), and because `set -euo pipefail` also surfaces a crash as
+exit 1, "I found a problem" and "I am broken" were the same state — so a dead
+watchdog was invisible.
+
+These tests execute the real scripts. They are deliberately BEHAVIORAL rather
+than grep-based: the trap's whole job is to override what `set -e` would
+otherwise propagate, and only running it proves that.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
+_ALERT_SCRIPTS = [
+    "sibyl_alert_process_watchdog.sh",
+    "sibyl_alert_killswitch.sh",
+    "sibyl_alert_ipc_stale.sh",
+]
+_UNITS = {
+    "deploy/systemd-user/sibyl-process-watchdog.service": "SuccessExitStatus=2",
+    "deploy/systemd-user/sibyl-killswitch-monitor.service": "SuccessExitStatus=2",
+    "deploy/systemd/sibyl-ipc-staleness.service": "SuccessExitStatus=2",
+}
+
+
+@pytest.mark.parametrize("name", _ALERT_SCRIPTS)
+def test_script_is_syntactically_valid(name: str) -> None:
+    assert subprocess.run(["bash", "-n", str(_SCRIPTS_DIR / name)]).returncode == 0
+
+
+@pytest.mark.parametrize("name", _ALERT_SCRIPTS)
+def test_every_alert_script_traps_errors_to_exit_1(name: str) -> None:
+    """The trap is what makes exit 2 safe to treat as success.
+
+    Without it `set -e` propagates the FAILING COMMAND's status, and `grep`
+    exits 2 on error — so a crash would render as "detected and handled", i.e.
+    SUCCESS. That is strictly worse than the ambiguity this change removes.
+    """
+    body = (_SCRIPTS_DIR / name).read_text()
+    # `-E` (errtrace) is load-bearing: without it bash does NOT inherit the ERR
+    # trap into functions/subshells/command substitutions, so a failure inside
+    # `emit_alert` exits with the FAILING COMMAND's status — and a status of 2
+    # would be read as a DETECTION. Parse the DIRECTIVE, not raw text: the
+    # preamble comment quotes the old `set -euo pipefail` to explain the change.
+    directives = [ln.strip() for ln in body.splitlines() if ln.strip().startswith("set -")]
+    assert "set -eEuo pipefail" in directives, f"{name}: set directives {directives}"
+    assert "trap 'exit 1' ERR" in body
+
+
+@pytest.mark.parametrize("name", _ALERT_SCRIPTS)
+def test_no_alert_script_exits_1_deliberately(name: str) -> None:
+    """Exit 1 must be reachable ONLY via the trap (i.e. a genuine crash).
+
+    A deliberate `exit 1` would reintroduce the conflation: the sweeper cannot
+    tell such an exit from a crash.
+    """
+    lines = (_SCRIPTS_DIR / name).read_text().splitlines()
+    # Regex, not equality: `exit 1  # still fine right?` would slip past an
+    # exact match and silently reintroduce the conflation (panel finding).
+    exit_1 = re.compile(r"^\s*exit\s+1\s*(#.*)?$")
+    offenders = [(i + 1, ln) for i, ln in enumerate(lines) if exit_1.match(ln) and "trap" not in ln]
+    assert offenders == [], f"{name} has deliberate exit-1 site(s): {offenders}"
+
+
+# --------------------------------------------------------------------------
+# Behavioral: the trap actually overrides what `set -e` would propagate.
+# --------------------------------------------------------------------------
+
+_PREAMBLE = "set -euo pipefail\ntrap 'exit 1' ERR\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "why"),
+    [
+        ("exit 0", 0, "deliberate clean exit is untouched by the trap"),
+        ("exit 2", 2, "deliberate DETECTION exit is untouched by the trap"),
+        ("grep -q x /nonexistent-file-xyz", 1, "grep's error status 2 is forced to 1"),
+        ("python3 -c 'import sys; sys.exit(2)'", 1, "a child exiting 2 is forced to 1"),
+        ("false", 1, "a plain failure stays 1"),
+    ],
+)
+def test_trap_semantics(tmp_path: Path, body: str, expected: int, why: str) -> None:
+    """Pins the exact property the unit files' SuccessExitStatus=2 relies on.
+
+    `exit 2` MUST survive (it is the detection signal) while every crash — even
+    one whose natural status is 2 — MUST become 1.
+    """
+    script = tmp_path / "probe.sh"
+    script.write_text(f"#!/usr/bin/env bash\n{_PREAMBLE}{body}\n")
+    script.chmod(0o755)
+    got = subprocess.run([str(script)], capture_output=True).returncode
+    assert got == expected, f"{why}: expected {expected}, got {got}"
+
+
+@pytest.mark.parametrize(("unit", "expected"), _UNITS.items())
+def test_units_treat_detection_as_success_and_nothing_else(unit: str, expected: str) -> None:
+    """All three units must agree on `SuccessExitStatus=2`.
+
+    `sibyl-ipc-staleness.service` previously carried `SuccessExitStatus=1 2`,
+    which rendered a CRASHED script as success — the same defect in the opposite
+    direction, live and undetected.
+    """
+    text = (Path(__file__).resolve().parents[3] / unit).read_text()
+    # Parse DIRECTIVES, not raw text: these files explain the old value in a
+    # comment ("This was `SuccessExitStatus=1 2`, which rendered a CRASHED
+    # script as success"), and a substring check would flag that prose as a
+    # live setting. Caught by this very test on first run.
+    directives = [
+        ln.strip() for ln in text.splitlines() if ln.strip().startswith("SuccessExitStatus=")
+    ]
+    assert directives == [expected], f"{unit}: effective directives {directives}"
+
+
+@pytest.mark.parametrize("name", _ALERT_SCRIPTS)
+def test_alert_delivery_failure_is_not_swallowed(name: str) -> None:
+    """An undelivered alert must NOT report success.
+
+    Post-#1613 a detection exits 2 = SUCCESS. If `telegram_notify` failure were
+    still swallowed by `|| true`, the alert would be blackholed AND the unit
+    green — strictly worse than before, when a detection at least showed red.
+    """
+    body = (_SCRIPTS_DIR / name).read_text()
+    assert "telegram_notify" in body
+    # Only the INVOCATION matters. `source .../telegram_notify.sh … || true` is
+    # legitimately tolerant — a missing library is handled by the `command -v`
+    # guard, and a hard failure there would break the script for a reason that
+    # has nothing to do with delivery. Match calls that pass arguments.
+    offenders = [
+        ln
+        for ln in body.splitlines()
+        if "|| true" in ln and re.search(r'(?<!source )\btelegram_notify\s+"', ln)
+    ]
+    assert offenders == [], f"{name}: delivery failure masked: {offenders}"
+
+
+def test_err_trap_is_inherited_into_functions(tmp_path: Path) -> None:
+    """The exact hole `-E` closes, and why the preamble is not just style.
+
+    Without errtrace, a helper exiting 2 propagates 2 — which SuccessExitStatus=2
+    renders as a DETECTION, i.e. a crashed script reported as a successful catch.
+    """
+
+    def run(preamble: str) -> int:
+        script = tmp_path / f"fn_{abs(hash(preamble))}.sh"
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            f"{preamble}\n"
+            "trap 'exit 1' ERR\n"
+            "helper() { python3 -c 'import sys; sys.exit(2)'; }\n"
+            "helper\n"
+        )
+        script.chmod(0o755)
+        return subprocess.run([str(script)], capture_output=True).returncode
+
+    assert run("set -euo pipefail") == 2, "without -E the trap is NOT inherited (the bug)"
+    assert run("set -eEuo pipefail") == 1, "with -E a crash in a function becomes 1"
