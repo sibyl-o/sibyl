@@ -710,8 +710,16 @@ conservative before it is sensitive.
 
 **At a fixed proposal budget, buy PAIRS, not SLOTS.** `K` enters the permutation
 floor exponentially (`2^-K`) while slots only shrink binomial noise within a
-block, so the two knobs are not interchangeable at equal cost: at ~3,840
-proposals, `K=16 × 10 slots` reaches 0.73 where `K=8 × 20 slots` reaches 0.63.
+block, so the two knobs are not interchangeable at equal cost. Measured under
+the corrected rule at a fixed ~3,840 proposals:
+
+| configuration | proposals | power @ +12pp |
+|---|---|---|
+| `K=8 × 20 slots` | 3,840 | 0.61 |
+| `K=16 × 10 slots` | 3,840 | 0.69 |
+| `K=20 × 8 slots` | 3,840 | **0.78** |
+
+Same budget, materially different power.
 The frozen design keeps 20 slots for a reason unrelated to power — a block's
 pass fraction has to be estimable at all — but any future budget increase should
 be spent on trajectories first.
@@ -732,6 +740,41 @@ Owned consequence, restated at the corrected numbers: the design remains
 **underpowered against a small true effect** — roughly 0.30 at +6pp over the
 horizon. A null is therefore substantially more likely to mean *"this experiment
 could not see it"* than *"it is not there"*, and §8 must report it that way.
+
+### What the randomization test REQUIRES of the real run (not the simulation)
+
+The sign-flip inference was checked and found valid, but its validity rests on
+things the *protocol* must do, not things the module can guarantee. Stated here
+so they are frozen rather than assumed:
+
+* **The randomization must physically happen.** Fisher's framework licenses the
+  permutation because the assignment actually was random — a notional or
+  after-the-fact labelling does not earn the null distribution. Which trajectory
+  in each pair receives real feedback is drawn at pair creation, from a logged
+  seed, before either arm runs.
+* **No cross-arm interference within a pair.** `A`'s outputs must never enter
+  `F`'s inputs. With a frozen clone on a shared event window this is plausible
+  by construction, but plausible-by-construction is what §6's config hash is for;
+  it is now an explicit CI-asserted invariant rather than an assumption.
+* **The null being tested is the SHARP null** — no effect in *any* pair, not
+  merely no effect on average. A rejection licenses "feedback changed something
+  in at least one trajectory", which is the correct and narrower reading.
+* **The lattice makes the test mildly conservative.** Attainable levels are
+  discrete, so K=12's effective level sits slightly below the nominal 0.024
+  rather than at it. This costs a little power and buys nothing back; it is
+  noted so the achieved level is not later mistaken for the nominal one.
+
+**Confirmed sound on independent check, and left alone:** `2^-K` as the floor;
+the enumerated and sampled p-value branches as consistent estimators of one
+estimand (`hits/2^K` is exactly the Phipson–Smyth `(b+1)/(m+1)` convention at
+`m = 2^K − 1`, so the enumerated branch is **not** anti-conservative — a concern
+raised and retired); and the unweighted OLS slope on block pass-fractions, which
+is unbiased because `E[Y_b]` is exactly linear pre-clip, and whose efficiency
+loss under heteroskedastic binomial variance cannot threaten validity since a
+randomization p-value is exact for *any* statistic. A weighted or logit-GLM
+statistic would buy marginal power at the cost of a more complex frozen
+definition; for a module whose job is *sizing*, the mildly conservative
+statistic is the safe direction.
 
 **Rejected from this round.** Mistral's "re-pre-register on a fresh incumbent or
 a different domain": four legs addressed this directly and none supported it. The
