@@ -58,7 +58,10 @@ class EquitiesBayesianUpdateSubscriber:
             return
 
         observed = 1.0 if event.outcome else 0.0
-        self._expert.on_observation(observed=observed, predicted=event.predicted_prob)
+        p_yes = event.prob_yes  # YES-space or skip (#1682)
+        if p_yes is None:
+            return
+        self._expert.on_observation(observed=observed, predicted=p_yes)
         self._since_save += 1
 
         logger.info(

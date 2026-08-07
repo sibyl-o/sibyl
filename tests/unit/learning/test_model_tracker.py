@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from sibyl.learning.model_tracker import PerModelTracker
 from sibyl.learning.settlement_bus import SettlementEvent
 
@@ -321,3 +323,40 @@ class TestMultipleDomains:
             tracker.on_settlement(_event(domain="crypto", predicted_prob=0.7, outcome=False))
         assert tracker.accuracy("nfl") == 1.0
         assert tracker.accuracy("crypto") == 0.0
+
+
+class TestYesSpacePairing:
+    """#1682 — Brier/accuracy must be computed in YES-space."""
+
+    def _no_event(self, prob_no: float, outcome_yes: bool, side_known: bool = True, pnl: int = 100):
+        return SettlementEvent(
+            contract_id=f"TEST-{next(_counter)}",
+            predicted_prob=prob_no,
+            outcome=outcome_yes,
+            realized_pnl_cents=pnl,
+            side="no",
+            domain="nfl",
+            settled_at=datetime.now(UTC),
+            side_known=side_known,
+        )
+
+    def test_winning_no_trade_scores_as_correct(self) -> None:
+        """P(NO)=0.8, NO settles: the model was RIGHT. Raw pairing scored it
+        wrong (0.8 vs outcome 0 -> predicted_yes True != False) and booked
+        Brier 0.64 for a good call."""
+        tracker = PerModelTracker()
+        tracker.on_settlement(self._no_event(0.8, outcome_yes=False))
+        m = tracker._domains["nfl"]
+        assert m.n_correct == 1
+        assert m.brier_sum == pytest.approx(0.04)  # (0.2 - 0)^2
+
+    def test_side_unknown_still_counts_money_but_not_stats(self) -> None:
+        """The MEDIUM-3 guard: side_known=False events exist precisely so
+        counting subscribers still fold realized P&L. The YES-space skip must
+        not reintroduce that undercount."""
+        tracker = PerModelTracker()
+        tracker.on_settlement(self._no_event(0.8, outcome_yes=False, side_known=False, pnl=777))
+        m = tracker._domains["nfl"]
+        assert m.realized_pnl_cents == 777
+        assert m.brier_sum == 0.0
+        assert m.n_correct == 0

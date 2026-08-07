@@ -115,11 +115,23 @@ class PerModelTracker:
             self._domains[domain] = metrics
 
         metrics.n_predictions += 1
-        metrics.brier_sum += (event.predicted_prob - float(event.outcome)) ** 2
+        # MONEY FIRST, unconditionally. side_known=False events are published
+        # precisely so counting subscribers (this one, by name — audit MEDIUM-3
+        # 2026-05-30) still fold their realized P&L; an early return above this
+        # line would silently reintroduce that undercount.
         metrics.realized_pnl_cents += event.realized_pnl_cents
 
+        # YES-space or skip THE PROB STATS ONLY (#1682): predicted_prob is
+        # side-relative while outcome is YES-space — raw pairing corrupted
+        # Brier/accuracy on every NO trade. prob_yes is None when the side is
+        # unknown; the row still counted money above, it just can't score.
+        p_yes = event.prob_yes
+        if p_yes is None:
+            return
+        metrics.brier_sum += (p_yes - float(event.outcome)) ** 2
+
         # Determine correctness: predicted >0.5 and outcome True, or <0.5 and False
-        predicted_yes = event.predicted_prob >= 0.5
+        predicted_yes = p_yes >= 0.5
         if predicted_yes == event.outcome:
             metrics.n_correct += 1
             metrics.alpha += 1

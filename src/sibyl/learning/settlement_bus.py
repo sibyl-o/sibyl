@@ -128,6 +128,46 @@ class SettlementEvent:
     # silently strips cross-process (the documented strike_type round-trip trap).
     quantity: int | None = None
 
+    @property
+    def prob_yes(self) -> float | None:
+        """``predicted_prob`` normalized to YES-space, or ``None`` if unknowable.
+
+        THE SPACE MISMATCH THIS EXISTS TO FIX (#1682, the #1161 side-flip class
+        on the settle path): position publishers stamp ``predicted_prob`` from
+        ``Signal.model_prob``, which is SIDE-relative — P(the side I bought pays
+        out); the field's own edge arithmetic proves it (``edge_cents =
+        model_prob_cents - price_cents`` where ``price_cents`` is the SIDE's
+        price). ``outcome`` however is YES-space at every publisher (the settle
+        sweep's ``favorable`` comes from the settler's ``== "yes"``; the trade
+        logger param at the same site is literally named ``outcome_yes``).
+
+        Consequence of pairing them raw: every NO trade contributes an
+        ANTI-correlated observation by construction — a skilled model buys NO
+        when P(YES) is low, i.e. HIGH predicted_prob paired with outcome=0. A
+        mixed YES/NO book from a good model therefore shows Pearson r ≈ 0 and
+        garbage Brier — exactly the false ``model_degradation`` alert stream
+        this repaired (r ∈ [-0.06, +0.09], Brier 0.29-0.34, #1682).
+
+        Every statistical consumer that pairs a probability against
+        ``outcome`` MUST use this property, not ``predicted_prob``.
+        ``predicted_prob`` stays side-relative on the wire deliberately —
+        8 publish sites and historical PG/JSONL rows deserialize unchanged,
+        and ``trade_reviewer`` renders it next to ``Side:`` where the
+        side-relative reading is the natural one.
+
+        Returns ``None`` when ``side_known`` is False — the space is
+        unknowable and a consumer must SKIP the row, not guess. Only an
+        explicit ``side == "no"`` flips: the observe-only ledger republishes
+        hardcode ``side="yes"`` with a contract-space forecast (pass-through
+        correct), and non-binary domains use other side vocabularies that
+        must not be flipped by accident.
+        """
+        if not self.side_known:
+            return None
+        if str(self.side).strip().lower() == "no":
+            return 1.0 - self.predicted_prob
+        return self.predicted_prob
+
 
 @dataclass(frozen=True)
 class MarkToMarketEvent:

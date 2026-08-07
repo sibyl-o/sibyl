@@ -70,7 +70,13 @@ class BayesianCalibrationTracker:
     # -- SettlementSubscriber protocol ------------------------------------
 
     def on_settlement(self, event: SettlementEvent) -> None:
-        bucket = self._bucket_for(event.predicted_prob)
+        # YES-space or skip (#1682): pairing side-relative predicted_prob with a
+        # YES-space outcome fed the recalibration layer corrupted evidence on
+        # every NO trade — alpha/beta tallies landing in the wrong bucket sense.
+        p_yes = event.prob_yes
+        if p_yes is None:
+            return
+        bucket = self._bucket_for(p_yes)
         if event.outcome:
             self.buckets[bucket]["alpha"] += 1
         else:

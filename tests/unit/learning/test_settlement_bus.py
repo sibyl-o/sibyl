@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 
 
@@ -283,3 +285,45 @@ class TestCoerceQuantity:
         recovered = SettlementBus(persistence_path=persist_file).replay_events()
         assert len(recovered) == 1
         assert recovered[0].quantity is None
+
+
+# ---------------------------------------------------------------------------
+# prob_yes — the YES-space normalization (#1682, the settle-path side-flip)
+# ---------------------------------------------------------------------------
+
+
+class TestProbYes:
+    def _event(self, prob: float, side: str, side_known: bool = True) -> SettlementEvent:
+        return SettlementEvent(
+            contract_id="T-1",
+            predicted_prob=prob,
+            outcome=True,
+            realized_pnl_cents=0,
+            side=side,
+            domain="nfl",
+            settled_at=datetime.now(UTC),
+            side_known=side_known,
+        )
+
+    def test_yes_side_passes_through(self) -> None:
+        assert self._event(0.69, "yes").prob_yes == 0.69
+
+    def test_no_side_flips_to_yes_space(self) -> None:
+        """The core of #1682: P(NO pays) = 0.69 means P(YES) = 0.31."""
+        assert self._event(0.69, "no").prob_yes == pytest.approx(0.31)
+
+    def test_case_and_whitespace_insensitive(self) -> None:
+        assert self._event(0.7, " NO ").prob_yes == pytest.approx(0.3)
+        assert self._event(0.7, "YES").prob_yes == 0.7
+
+    def test_unknown_side_returns_none_not_a_guess(self) -> None:
+        """side_known=False means the space is unknowable. A consumer must
+        skip the row; guessing either way corrupts whichever stat consumes it."""
+        assert self._event(0.7, "yes", side_known=False).prob_yes is None
+
+    def test_non_binary_side_vocabulary_is_never_flipped(self) -> None:
+        """Only an explicit "no" flips. The observe-only ledger republishes
+        hardcode side="yes" with a contract-space forecast, and non-binary
+        domains use other vocabularies (e.g. BUY/SELL) that must pass through."""
+        assert self._event(0.7, "BUY").prob_yes == 0.7
+        assert self._event(0.7, "").prob_yes == 0.7

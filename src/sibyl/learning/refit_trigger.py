@@ -82,7 +82,10 @@ class BayesianRefitTrigger:
         if event.domain != self.domain:
             return
         self._n_observations += 1
-        predicted_yes = event.predicted_prob >= 0.5
+        p_yes = event.prob_yes  # YES-space or skip (#1682)
+        if p_yes is None:
+            return
+        predicted_yes = p_yes >= 0.5
         if predicted_yes == event.outcome:
             self._alpha += 1
         else:
