@@ -1,0 +1,186 @@
+"""Tests for the two-arm experiment's power and calibration machinery.
+
+The load-bearing test here is the first one. Everything else checks that the
+simulator behaves; that one records why the simulator had to exist.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from sibyl.research.rsi_power import (
+    TrajectorySpec,
+    delta_min_from_nulls,
+    min_achievable_p,
+    power,
+    run_experiment,
+    sign_flip_p,
+    smallest_k_for_alpha,
+)
+
+
+class TestStructuralFloor:
+    def test_the_original_one_trajectory_design_could_never_have_won(self) -> None:
+        """THE finding. K=1 admits two relabelings, so min p = 0.5.
+
+        The pre-registration as written ran ONE adaptive trajectory against ONE
+        frozen trajectory and treated its twelve blocks as replicates. Under a
+        randomization test whose unit is the thing the treatment was actually
+        assigned to — the trajectory pair — that design cannot return a p-value
+        below 0.5 at ANY effect size. It was structurally incapable of
+        producing the result it was built to look for, and no amount of data
+        collection would have fixed it.
+
+        Pseudoreplication is usually described as a significance-inflating
+        error. Here it ran the other way: resampling events would have inflated
+        confidence, while the honest unit reveals there was no test at all.
+        """
+        assert min_achievable_p(1) == 0.5
+
+    def test_five_pairs_is_the_floor_for_alpha_005(self) -> None:
+        assert min_achievable_p(4) == pytest.approx(0.0625)  # cannot reach 0.05
+        assert min_achievable_p(5) == pytest.approx(0.03125)  # just clears
+        assert smallest_k_for_alpha(0.05) == 5
+
+    def test_floor_halves_with_each_added_pair(self) -> None:
+        for k in range(1, 12):
+            assert min_achievable_p(k + 1) == pytest.approx(min_achievable_p(k) / 2)
+
+    def test_two_sided_floor_is_twice_the_one_sided(self) -> None:
+        assert min_achievable_p(6, one_sided=False) == pytest.approx(2 * min_achievable_p(6))
+
+
+class TestSignFlipInference:
+    def test_p_is_never_zero(self) -> None:
+        """The observed assignment is in its own null reference set. A
+        permutation test that can return 0 is reporting a certainty it did not
+        earn."""
+        assert sign_flip_p([1.0] * 8) > 0.0
+
+    def test_all_positive_deltas_give_the_floor(self) -> None:
+        assert sign_flip_p([0.3] * 6) == pytest.approx(min_achievable_p(6))
+
+    def test_symmetric_deltas_are_unremarkable(self) -> None:
+        assert sign_flip_p([0.2, -0.2, 0.2, -0.2, 0.2, -0.2]) > 0.3
+
+    def test_sign_matters_not_just_magnitude(self) -> None:
+        """A uniformly NEGATIVE effect must not read as significant on a
+        one-sided test for a positive one."""
+        assert sign_flip_p([-0.3] * 6) == pytest.approx(1.0)
+
+    def test_empty_is_not_significant(self) -> None:
+        assert sign_flip_p([]) == 1.0
+
+    def test_the_sampled_branch_also_never_returns_zero(self) -> None:
+        """Above K=20 the test samples instead of enumerating, and that branch
+        has its own continuity correction.
+
+        Caught by mutation testing: removing `+1` from the sampled path left
+        every test green, because none of them used more than 20 pairs. An
+        uncorrected sampled p-value can report exactly 0 — a certainty no
+        finite number of draws can establish.
+        """
+        p = sign_flip_p([1.0] * 24)  # 24 > 20, forces the sampling branch
+        assert p > 0.0
+        assert p < 0.01  # still decisive, just not impossibly so
+
+    def test_enumerated_and_sampled_branches_agree_near_the_boundary(self) -> None:
+        """The two branches must estimate the same quantity; a discontinuity at
+        K=20 would mean the reported p depends on which code path ran."""
+        deltas = [0.1, -0.05, 0.2, 0.15, -0.02, 0.08] * 3  # K=18, enumerated
+        enumerated = sign_flip_p(deltas)
+        sampled = sign_flip_p(deltas + [0.0, 0.0, 0.0])  # K=21, sampled; zeros are neutral
+        assert abs(enumerated - sampled) < 0.05
+
+
+class TestPower:
+    def test_false_positive_rate_is_controlled(self) -> None:
+        """With no true effect, rejection must sit at or below alpha. This is
+        the number that decides whether the design is honest, before any
+        question of whether it is sensitive."""
+        fpr = power(true_slope=0.0, base_rate=0.15, k_pairs=8, n_blocks=12, replicates=200, seed=1)
+        assert fpr <= 0.08, fpr
+
+    def test_power_rises_with_effect_size(self) -> None:
+        weak = power(
+            true_slope=0.005, base_rate=0.15, k_pairs=8, n_blocks=12, replicates=150, seed=2
+        )
+        strong = power(
+            true_slope=0.020, base_rate=0.15, k_pairs=8, n_blocks=12, replicates=150, seed=2
+        )
+        assert strong > weak
+
+    def test_power_rises_with_more_pairs(self) -> None:
+        few = power(
+            true_slope=0.010, base_rate=0.15, k_pairs=5, n_blocks=12, replicates=150, seed=4
+        )
+        many = power(
+            true_slope=0.010, base_rate=0.15, k_pairs=10, n_blocks=12, replicates=150, seed=4
+        )
+        assert many > few
+
+    def test_the_chosen_design_has_usable_power(self) -> None:
+        """K=8, H=12 — the configuration A2 freezes. Pinned so a later edit to
+        the design cannot quietly drop it below the power it was sold on."""
+        p = power(true_slope=0.015, base_rate=0.15, k_pairs=8, n_blocks=12, replicates=200, seed=7)
+        assert p >= 0.85, p
+
+    def test_a_short_horizon_is_underpowered_even_with_enough_pairs(self) -> None:
+        """Why the interim at block 6 is an interim and not an early exit."""
+        short = power(
+            true_slope=0.015, base_rate=0.15, k_pairs=8, n_blocks=6, replicates=150, seed=5
+        )
+        full = power(
+            true_slope=0.015, base_rate=0.15, k_pairs=8, n_blocks=12, replicates=150, seed=5
+        )
+        assert short < full
+
+
+class TestExperimentShape:
+    def test_frozen_arm_has_no_trend_by_construction(self) -> None:
+        spec = TrajectorySpec(base=0.2, slope=0.0)
+        assert spec.pass_prob(0) == spec.pass_prob(11)
+
+    def test_probabilities_stay_in_range(self) -> None:
+        assert TrajectorySpec(base=0.9, slope=0.5).pass_prob(10) == 1.0
+        assert TrajectorySpec(base=0.1, slope=-0.5).pass_prob(10) == 0.0
+
+    def test_result_reports_one_delta_per_pair(self) -> None:
+        res = run_experiment(
+            adaptive=TrajectorySpec(0.15, 0.02),
+            frozen=TrajectorySpec(0.15, 0.0),
+            k_pairs=6,
+            n_blocks=12,
+            seed=11,
+        )
+        assert len(res.per_pair_delta) == 6
+        assert res.k_pairs == 6
+
+    def test_identical_seeds_reproduce(self) -> None:
+        kw = dict(
+            adaptive=TrajectorySpec(0.15, 0.02),
+            frozen=TrajectorySpec(0.15, 0.0),
+            k_pairs=5,
+            n_blocks=12,
+            seed=99,
+        )
+        assert run_experiment(**kw).observed == run_experiment(**kw).observed  # type: ignore[arg-type]
+
+
+class TestDeltaMinCalibration:
+    def test_null_world_can_only_raise_the_bar(self) -> None:
+        """The rule's direction is the whole point: a calibration that could
+        LOWER the threshold would let a noisy pipeline argue itself an easier
+        test."""
+        assert delta_min_from_nulls([0.0001] * 100) == 0.005
+        assert delta_min_from_nulls([]) == 0.005
+
+    def test_a_noisy_null_world_raises_the_bar(self) -> None:
+        noisy = [0.001 * i for i in range(100)]  # P95 ~ 0.094, far above the floor
+        assert delta_min_from_nulls(noisy) > 0.005
+
+    def test_uses_the_95th_percentile_not_the_max(self) -> None:
+        """One freak null replicate must not set the threshold for the whole
+        experiment."""
+        vals = [0.0001] * 99 + [10.0]
+        assert delta_min_from_nulls(vals) == 0.005

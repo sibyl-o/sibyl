@@ -1,0 +1,245 @@
+"""Power and calibration for the two-arm RSI experiment — run BEFORE block 1.
+
+Why this module exists
+----------------------
+Amendment A2 left two things open, and they are the same thing wearing two
+hats. The pre-registration named its endpoint in prose ("`A`'s acceptance rate
+rises and dominates `F`'s") and named its threshold by taste (`δ_min = 0.005
+nats/event`). Neither is a decision rule. This module turns both into numbers
+before any real observation exists, using only synthetic data — so nothing here
+can contaminate the experiment it is sizing.
+
+The unit problem (A2 D6)
+------------------------
+The original design ran ONE adaptive trajectory against ONE frozen trajectory
+and treated its twelve blocks as replicates. They are not: twelve blocks are
+repeated measures along two paths, and the treatment — feedback — was assigned
+exactly twice. That is pseudoreplication in Hurlbert's sense, and it inflates
+significance without bound because the replication is in the *measurement*, not
+in the *assignment*.
+
+So the experimental unit here is the **trajectory pair**. `K` pairs are run,
+each initialized identically, with feedback randomized within pair. The test
+statistic is the paired difference in block-trend slopes, and inference is by
+**sign-flip randomization over pairs** — relabel which member of each pair was
+the treated one, recompute, count. That permutation is exact, needs no
+asymptotics, and its unit is the same unit the treatment was assigned to.
+
+One consequence falls straight out of the combinatorics and is worth stating
+before any simulation runs: `K` pairs admit `2^K` relabelings, so the smallest
+achievable one-sided p-value is `2^-K`. **K = 4 cannot produce p < 0.05 no
+matter how large the effect** (min p = 0.0625). K = 5 is the floor, and it can
+only ever *just* clear. This is a structural bound, not a power estimate —
+:func:`min_achievable_p` states it, and it is the first thing that should have
+been checked about a twelve-block design with two trajectories.
+
+Everything here is pure: no I/O, no DB, no clock, seeds passed explicitly.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from collections.abc import Sequence
+from dataclasses import dataclass
+from itertools import product
+
+#: Slots assigned per arm per block. Fixed here so power results are
+#: reproducible against a stated design rather than an ambient one.
+DEFAULT_SLOTS_PER_BLOCK = 20
+
+
+def min_achievable_p(k_pairs: int, *, one_sided: bool = True) -> float:
+    """Smallest p-value a sign-flip test over ``k_pairs`` can ever return.
+
+    With `K` pairs there are `2^K` equally-likely relabelings under the null,
+    so no observed effect — however large — can be rarer than `1/2^K`. A design
+    whose floor sits above alpha is incapable of significance and should be
+    resized before it is run, not after.
+    """
+    if k_pairs < 1:
+        return 1.0
+    floor = 1.0 / (2.0**k_pairs)
+    return floor if one_sided else min(1.0, 2.0 * floor)
+
+
+def smallest_k_for_alpha(alpha: float = 0.05, *, one_sided: bool = True) -> int:
+    """Fewest trajectory pairs that make ``alpha`` reachable at all."""
+    k = 1
+    while min_achievable_p(k, one_sided=one_sided) > alpha and k < 64:
+        k += 1
+    return k
+
+
+@dataclass(frozen=True)
+class TrajectorySpec:
+    """One arm's per-block pass probability as a function of adaptation step.
+
+    ``base`` is the block-0 pass probability; ``slope`` is the per-block rise.
+    The frozen arm is exactly this with ``slope = 0.0`` — which is what makes
+    the two arms byte-comparable rather than merely similar.
+    """
+
+    base: float
+    slope: float
+
+    def pass_prob(self, block: int) -> float:
+        return min(1.0, max(0.0, self.base + self.slope * block))
+
+
+def simulate_arm(
+    spec: TrajectorySpec,
+    *,
+    n_blocks: int,
+    slots_per_block: int,
+    rng: random.Random,
+) -> list[float]:
+    """Per-block observed pass FRACTION for one arm of one trajectory."""
+    out: list[float] = []
+    for b in range(n_blocks):
+        p = spec.pass_prob(b)
+        passes = sum(1 for _ in range(slots_per_block) if rng.random() < p)
+        out.append(passes / slots_per_block)
+    return out
+
+
+def _ols_slope(y: Sequence[float]) -> float:
+    """Least-squares slope of ``y`` against block index. Zero for n < 2."""
+    n = len(y)
+    if n < 2:
+        return 0.0
+    mean_x = (n - 1) / 2.0
+    mean_y = sum(y) / n
+    num = sum((i - mean_x) * (v - mean_y) for i, v in enumerate(y))
+    den = sum((i - mean_x) ** 2 for i in range(n))
+    return num / den if den else 0.0
+
+
+@dataclass(frozen=True)
+class PairedResult:
+    """One realized experiment: K pairs, each an (adaptive, frozen) trajectory."""
+
+    per_pair_delta: list[float]
+    observed: float
+    p_value: float
+    k_pairs: int
+    n_blocks: int
+
+    @property
+    def significant(self) -> bool:
+        return self.p_value <= 0.05
+
+
+def sign_flip_p(deltas: Sequence[float], *, one_sided: bool = True) -> float:
+    """Exact randomization p over per-pair slope differences.
+
+    Under the null that feedback did nothing, which member of a pair was
+    labelled "adaptive" is arbitrary, so every one of the `2^K` sign patterns is
+    equally likely. Enumerate them exactly when `K` is small (the regime this
+    experiment lives in) and count how many reach the observed mean.
+
+    The p-value is computed with the observed assignment INCLUDED in the null
+    reference set, which is why it can never be 0 — the standard correction that
+    keeps a permutation test honest at small K.
+    """
+    k = len(deltas)
+    if k == 0:
+        return 1.0
+    observed = sum(deltas) / k
+    if k > 20:  # 2^20 enumerations is the practical ceiling; sample instead
+        rng = random.Random(0)
+        hits, n_draws = 0, 100_000
+        for _ in range(n_draws):
+            flipped = sum(d if rng.random() < 0.5 else -d for d in deltas) / k
+            if (flipped >= observed) if one_sided else (abs(flipped) >= abs(observed)):
+                hits += 1
+        return (hits + 1) / (n_draws + 1)
+    hits = 0
+    for signs in product((1.0, -1.0), repeat=k):
+        flipped = sum(s * d for s, d in zip(signs, deltas, strict=True)) / k
+        if (flipped >= observed) if one_sided else (abs(flipped) >= abs(observed)):
+            hits += 1
+    return hits / (2.0**k)
+
+
+def run_experiment(
+    *,
+    adaptive: TrajectorySpec,
+    frozen: TrajectorySpec,
+    k_pairs: int,
+    n_blocks: int,
+    slots_per_block: int = DEFAULT_SLOTS_PER_BLOCK,
+    seed: int = 0,
+) -> PairedResult:
+    """Simulate one whole experiment and test it the way the protocol will.
+
+    Each pair gets its own seed, so pairs are independent by construction —
+    which is the property the trajectory-level claim rests on and the property
+    a single-trajectory design cannot have.
+    """
+    deltas: list[float] = []
+    for pair in range(k_pairs):
+        rng_a = random.Random((seed, pair, "adaptive").__hash__())
+        rng_f = random.Random((seed, pair, "frozen").__hash__())
+        a = simulate_arm(adaptive, n_blocks=n_blocks, slots_per_block=slots_per_block, rng=rng_a)
+        f = simulate_arm(frozen, n_blocks=n_blocks, slots_per_block=slots_per_block, rng=rng_f)
+        deltas.append(_ols_slope(a) - _ols_slope(f))
+    return PairedResult(
+        per_pair_delta=deltas,
+        observed=sum(deltas) / k_pairs if k_pairs else 0.0,
+        p_value=sign_flip_p(deltas),
+        k_pairs=k_pairs,
+        n_blocks=n_blocks,
+    )
+
+
+def power(
+    *,
+    true_slope: float,
+    base_rate: float,
+    k_pairs: int,
+    n_blocks: int,
+    slots_per_block: int = DEFAULT_SLOTS_PER_BLOCK,
+    replicates: int = 400,
+    seed: int = 0,
+) -> float:
+    """Fraction of simulated experiments that would reject at alpha = 0.05.
+
+    ``true_slope = 0.0`` gives the empirical FALSE-POSITIVE rate, which is the
+    number that decides whether the design is honest before it decides whether
+    the design is sensitive.
+    """
+    adaptive = TrajectorySpec(base=base_rate, slope=true_slope)
+    frozen = TrajectorySpec(base=base_rate, slope=0.0)
+    hits = 0
+    for r in range(replicates):
+        res = run_experiment(
+            adaptive=adaptive,
+            frozen=frozen,
+            k_pairs=k_pairs,
+            n_blocks=n_blocks,
+            slots_per_block=slots_per_block,
+            seed=seed * 100_003 + r,
+        )
+        if res.significant:
+            hits += 1
+    return hits / replicates
+
+
+def delta_min_from_nulls(null_infos: Sequence[float], *, floor_nats: float = 0.005) -> float:
+    """Pre-registered calibration rule for δ_min (A2 D7).
+
+    ``δ_min = max(floor, P95 of per-event incremental information across the
+    null-world replicates)``. The floor is kept because it has an independent
+    derivation — 0.005 nats is exactly a consistent 5-percentage-point edge at
+    even odds — and the null world may only RAISE the bar, never lower it.
+
+    Directionality matters: a rule that could lower the threshold would let a
+    noisy pipeline argue its way to an easier test. This one can only make the
+    claim harder, which is the safe direction for a promotion gate.
+    """
+    if not null_infos:
+        return floor_nats
+    ordered = sorted(null_infos)
+    idx = min(len(ordered) - 1, max(0, int(math.ceil(0.95 * len(ordered))) - 1))
+    return max(floor_nats, ordered[idx])

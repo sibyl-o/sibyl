@@ -212,6 +212,25 @@ probability, `Y_i ∈ {0,1}` = settled outcome, over holdout events `i = 1..n`.
 Mean log score `L(p) = (1/n) Σ [Y_i·ln p_i + (1−Y_i)·ln(1−p_i)]`, probabilities
 clipped to `[1e-6, 1−1e-6]`.
 
+> **A2 — the scoring unit for scalar brackets, which the line above got wrong.**
+> That Bernoulli form is correct only for a genuinely binary market. A Kalshi
+> crypto event is a **mutually-exclusive partition**: one `less` tail, many
+> `between` brackets, one `greater` tail, and **exactly one settles YES**. Summed
+> over the ladder it contributes one `ln p` term plus ~1360 `ln(1−p)` terms *for
+> a single event*, which is not a score of that event and puts δ_min off by
+> roughly three orders of magnitude (GLM). The frozen definition is
+> **categorical, one term per settled event**:
+>
+> ```
+> L(p) = (1/n) Σ_i  ln p_{i, k(i)}        # k(i) = the bracket that settled YES
+> ```
+>
+> where `p_{i,·}` is the renormalized PMF over event `i`'s complete ladder. This
+> is what §1's "events, not rows" always meant; §4.1 simply failed to say it, and
+> a Bernoulli formula sitting in the frozen document would have been read
+> literally. Genuinely-binary domains keep the Bernoulli form — it is the same
+> quantity when the partition has two cells.
+
 **PRIMARY — incremental information (bits/event):**
 
 ```
@@ -228,7 +247,23 @@ challenger-minus-market difference would silently zero.
 
 **CO-PRIMARY — deployed gain (bits/event):** `D = [L(Q) − L(M)] / ln 2`.
 
-Promotion requires **both** `I` and `D` to clear `δ_min`. Rationale (A1-3):
+Promotion requires **both** `I` and `D` to clear `δ_min`.
+
+> **A2 — what that conjunction actually is.** `λ = 0` is in the search grid, so
+> the best blend is never worse than the challenger alone: `L(blend*) ≥ L(Q)`,
+> hence **`I ≥ max(0, D)` identically**. The conjunction `I ≥ δ ∧ D ≥ δ` is
+> therefore *logically equivalent to* `D ≥ δ` — **`D` is the binding
+> constraint**, and the phrasing above overstated it as two independent hurdles
+> (OpenAI). Verified: 0/400 random worlds violate the inequality.
+>
+> The pair is still carried, because the **gap** between them is the informative
+> quantity. A challenger with real signal but bad calibration lands at `I ≫ δ`
+> with `D < δ` (2000/2000 overconfident worlds), which is a distinct and
+> nameable state — *it found something it has not learned to express*. `D`
+> refuses to promote it; `I` refuses to discard it. Reporting both is what keeps
+> that distinction visible instead of collapsing it into one number.
+
+Rationale (A1-3):
 a conditional-information estimator that can *rescale* — e.g. a likelihood-ratio
 or logit-space form — is defeated by
 `Q_η = σ(logit M + η·(logit Q − logit M))`, where `Q` stays recoverable while
@@ -255,6 +290,17 @@ calibration is part of the challenger and must be fit on generator-arm data only
 * **δ_min = 0.005 nats/event**, fixed in §2, applied to the lower bound of the
   whole-event cluster-bootstrap CI (10,000 resamples, BCa) of the primary — and
   separately of the co-primary.
+
+  > **A2 — units, and the 31% bar that wasn't.** `I` and `D` above are divided
+  > by `ln 2`, so both are in **bits**; δ_min is declared in **nats**. Comparing
+  > `I ≥ 0.005` would have compared bits against a nats threshold and run a bar
+  > of 0.00347 nats — **31% below the one this document declares**. Three panel
+  > legs caught it independently. The bar is now carried as two named constants
+  > that cannot drift apart, `DELTA_MIN_NATS = 0.005` and
+  > `DELTA_MIN_BITS = 0.005/ln 2 ≈ 0.0072135`, pinned by
+  > `test_delta_min_units_are_not_interchangeable`; every comparison is against
+  > `DELTA_MIN_BITS`. The threshold stays declared in nats because that is the
+  > unit its justification lives in — see the derivation in §2.
 * **Baselines a challenger must beat, as ONE composite test (A1-13):** the
   pointwise **max envelope** of {frozen incumbent, contemporaneous market,
   static calibration of the incumbent}. Testing the three separately across two
@@ -468,7 +514,185 @@ mistaken for wholesale acceptance):
 
 **Acknowledged, unfixable limitation.** §0's prior evidence was known before
 §4's metric was chosen, so the *decision to exclude a weak incumbent as the sole
-baseline* was informed by having seen that incumbent lose. The principle is
-independently defensible and is why §4.1 requires beating the max envelope
-including the market — but the selection was not blind, and this document does
-not pretend otherwise.
+baseline* was informed by having watched that incumbent be measured. The
+principle is independently defensible and is why §4.1 requires beating the max
+envelope including the market — but the selection was not blind, and this
+document does not pretend otherwise.
+
+> **Correction (A2).** An earlier draft of this paragraph said the choice was
+> informed by "having seen that incumbent **lose**." That is backwards, and in
+> the one section whose entire job is honest provenance. In §0 the incumbent
+> **won** — `crypto_v16b` survived and the *challenger* was rejected. GLM caught
+> it. The error is preserved here rather than quietly overwritten, because a
+> provenance record that edits its own mistakes out is worth nothing.
+
+---
+
+## §10 — Amendment A2: the second adversarial review (2026-08-07)
+
+**Verdict: the document does NOT freeze, and block 1 does not open.** Seven legs
+reviewed amendment A1. Four voted freeze (Gemini, Grok, DeepSeek, Kimi), three
+did not (OpenAI, GLM, Mistral). The vote is recorded but is **not** what decided
+this: the three dissents raised objections that were *checkable*, they were
+checked, and five of them are real. A majority that did not catch the units
+defect does not outvote arithmetic.
+
+### Closed by A2 — verified against source, fixed in this commit
+
+| # | Defect | Found by | Status |
+|---|---|---|---|
+| D1 | `I` and `D` are computed in **bits** (`/ ln 2`); δ_min is declared in **nats**. A direct comparison runs a bar of 0.00347 nats — **31% below** the declared one. | OpenAI, GLM, Kimi | **FIXED** — `DELTA_MIN_NATS` / `DELTA_MIN_BITS` + pinning test. |
+| D2 | `λ=0` is in the grid ⇒ `I ≥ max(0, D)` identically ⇒ "both must clear δ_min" **is** "`D` must clear δ_min". The document sold one hurdle as two. | OpenAI | **FIXED** — algebra stated; the *gap* between them is what the pair is for. |
+| D3 | §4.1 wrote the **Bernoulli** log score. A crypto event is a mutually-exclusive ladder where exactly one bracket settles; read literally, one event contributes ~1360 terms and δ_min is off by ~10³. | GLM | **FIXED** — categorical, one term per settled event. |
+| D4 | The provenance paragraph said the metric choice followed "having seen that incumbent **lose**." The incumbent **won**; the challenger was rejected. A factual error in the honesty section. | GLM | **FIXED** — corrected in place, error preserved. |
+| D5 | "Void the block" (A1-8) contradicts the ITT denominator (A1-5): a block cannot be both excluded and retained. Likewise a terminal set cannot be "scored once at horizon" *and* supply the block-6 interim. | OpenAI | **FIXED** — see the two rules below. |
+
+**D5, resolved.** A voided block's slots are **retained in the ITT denominator as
+non-passes**; "void" means *its verdicts do not feed `A`* and it does not count
+toward the H=12 accrual — it never means deleting assigned slots from the
+denominator, which would be post-assignment deletion by another name. And the
+**interim is computed on the rolling holdout, never on the terminal set**; the
+terminal set is opened exactly once, at horizon, and its relationship to the
+interim is that it has none.
+
+### OPEN — these gate block 1
+
+**D6 — pseudoreplication (OpenAI; nobody else caught it).** The design runs
+**one** `A` trajectory against **one** `F` trajectory. Twelve blocks are repeated
+measures *along those two paths*; they are not twelve independent assignments of
+feedback. Treating blocks — or slots, or events — as replicates of the
+*treatment* is pseudoreplication in Hurlbert's original sense: many measurements,
+no independent treatment replication. The cluster bootstrap in §2's falsifier
+resamples **events**, which is the right unit for a *forecast score* and the
+wrong unit for a *feedback-policy effect*.
+
+The hierarchy the frozen document must state, and currently does not:
+
+| Inference | Legitimate unit |
+|---|---|
+| Forecast score | unique settled event |
+| Candidate pass status | proposal slot |
+| **Feedback-policy effect** | **independent A/F learning trajectory** |
+
+Resolution: run **K independent paired trajectories**, each pair initialized
+identically with isolated seeds and state, feedback-vs-sham randomized within
+pair, state carried across blocks *within* a trajectory and never across pairs;
+analyze the paired trajectory-level slope difference. `K` is chosen by the
+simulation in D7 — not by taste. If `K` trajectories prove infeasible, the claim
+narrows, in the document and in any write-up, to: *"this realized adaptive
+trajectory improved relative to this realized control trajectory on untouched
+future events"* — observed adaptation, not a causal demonstration.
+
+**D7 — the primary statistic is still prose, and δ_min is still uncalibrated.**
+Three legs (Kimi, DeepSeek, OpenAI) noted the endpoint is *named* but never
+written as a computable test; all seven flagged δ_min as an unjustified number.
+Both close through one instrument, which is buildable now and touches no
+production surface:
+
+* **Test statistic, frozen before block 1:** paired trajectory-level difference
+  in block-trend slopes, with inference by **within-block randomization** —
+  permute arm labels within blocks, recompute, exact p. A1-1's randomized
+  concurrent assignment is what makes this available, and it needs no asymptotic
+  approximation at a dozen clusters (Kimi).
+* **δ_min calibration rule, pre-registered:**
+  `δ_min = max(0.005 nats, P₉₅ of per-event I across the 200 null-world
+  replicates)` — computed after the arms are built and the null world runs, and
+  before any real observation. The floor stays; the null world can only raise
+  it. This breaks the §0 conditioning chain, because the null world is synthetic
+  (GLM).
+* **Positive controls:** planted-edge synthetic challengers at 0.005 and 0.010
+  nats pushed through the gate in simulation. *A gate that can only reject is as
+  broken as one that passes noise* (Kimi) — and this is what converts δ_min from
+  "declared" to "calibrated".
+* **Power, and therefore `K` and `H`:** simulate the interaction endpoint over
+  plausible event-level score variance, clustering, base pass rate and learning
+  shapes, and let it choose `K` and `H`. Both numbers are currently taste.
+
+**Where δ_min sits, now that it has a derivation.** A forecaster who knows
+`q = 0.55` against a market at `0.50` earns
+`0.55·ln(1.1) + 0.45·ln(0.9) ≈ 0.0050` nats — so δ_min *is*, exactly, **a
+consistent 5-percentage-point edge at even odds** (Kimi). The panel split on
+direction and the split is informative: Grok read the main risk as *too small*,
+Gemini and Kimi as *too large* (~5.6× the largest effect ever observed in this
+system, ~10 SE at §0's n). Under the categorical scoring fixed in D3, the
+too-large reading is the right one — which is a defensible choice for a system
+whose owner publishes nulls, but it must be **owned in the power section** rather
+than discovered at horizon.
+
+### Disclosed, not blocking
+
+The §0-blindness claim is **withdrawn**: the author saw §0, and so did the
+critics whose review shaped A1. The defensible statement is the narrower one —
+*the protocol was developed using prior crypto evidence and outcome-informed
+criticism, and frozen before any observation of the A-vs-F statistic existed*.
+Two structural facts keep that sufficient: the falsifier is an **interaction**,
+so anything learned from §0 enters both arms identically and cancels in the
+difference (Kimi); and every outcome-informed choice made the claim **harder**
+(co-primary `D`, max envelope, ITT denominator, verdict-class-only payload,
+δ_min ≈ 5.6× the largest observed effect). If §0 leaked into the design, it
+leaked toward the null.
+
+Also disclosed and not blocking: verdict-class-only feedback is ~2 bits/slot, so
+a null cannot distinguish "no RSI capability" from "insufficient signal" — the
+payload is deliberately **not** widened, and full `I`/`D` distributions get
+published regardless of outcome; λ\* is fit in-sample (symmetric across arms,
+quantified by the nulls); per-arm **differential voiding** must be reported;
+pretraining contamination remains undisprovable and symmetric; the HMAC secret's
+custodian is the operator, which is weaker than a third party.
+
+### D6/D7 answered — the simulation ran, and the first number is damning
+
+`sibyl.research.rsi_power` implements the design above and was run before any
+real observation exists. Its output resolves both open items and retires the two
+numbers that were previously taste.
+
+**The unit of the test is the trajectory pair, so inference is a sign-flip
+randomization over pairs: relabel which member of each pair was the treated one,
+recompute, count. `K` pairs admit `2^K` relabelings, so the smallest p-value the
+test can EVER return is `2^-K`.** That is a combinatorial bound, not an estimate,
+and it settles D6 without any appeal to power:
+
+| `K` pairs | smallest achievable one-sided p |
+|---|---|
+| **1 — the design as written** | **0.5000** |
+| 4 | 0.0625 — cannot reach α = 0.05 |
+| **5** | **0.0312 — the floor for α = 0.05** |
+| 8 | 0.0039 |
+| 10 | 0.0010 |
+
+**The pre-registered design ran K = 1, so its minimum achievable p-value was
+0.5.** It was structurally incapable of producing a significant result at *any*
+effect size, however large and however real. No amount of data collection would
+have fixed it, because the missing replication was in the *assignment*, not the
+measurement. Pseudoreplication is normally described as an error that inflates
+significance; resampling events would indeed have done that. Taking the honest
+unit instead reveals something worse — there was no test at all.
+
+**Frozen design: `K = 8` paired trajectories, `H = 12` blocks, 20 slots per arm
+per block.** Simulated at a 0.15 base pass rate, α = 0.05:
+
+| true slope (per-block rise) | over H=12 | K=5 | K=6 | **K=8** | K=10 |
+|---|---|---|---|---|---|
+| 0.005 | +6pp | 0.14 | 0.28 | **0.35** | 0.45 |
+| 0.010 | +12pp | 0.42 | 0.65 | **0.79** | 0.88 |
+| 0.015 | +18pp | 0.69 | 0.89 | **0.96** | 0.99 |
+| 0.020 | +24pp | 0.88 | 0.98 | **1.00** | 1.00 |
+
+Measured false-positive rate at a true slope of zero: **0.033** at K=8 (0.027 at
+K=5, 0.047 at K=10) — at or below α, so the design is honest before it is
+sensitive. `H = 12` is vindicated rather than merely kept: at K=8 and slope
+0.015, horizon 6 yields power 0.38 against horizon 12's 0.96, which is also why
+the block-6 look is an **interim** and not an early exit.
+
+Owned consequence: the design is **underpowered against a small true effect**
+(0.35 at +6pp over the horizon). A null is therefore substantially more likely to
+mean *"this experiment could not see it"* than *"it is not there"*, and §8 must
+report it that way. That is the price of `K = 8`; it is stated here rather than
+discovered at horizon.
+
+**Rejected from this round.** Mistral's "re-pre-register on a fresh incumbent or
+a different domain": four legs addressed this directly and none supported it. The
+comparator is frozen and **shared**, so §0 knowledge about it is a symmetric
+constant that cancels in the interaction; a fresh incumbent would itself be an
+outcome-informed choice, and dropping crypto would discard the only domain with
+adequate event mass. Excluding it would be signalling, not rigor.

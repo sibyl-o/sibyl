@@ -196,6 +196,65 @@ class TestIncrementalInformation:
             previous_bits = info.bits_per_event
         assert previous_bits is not None and previous_bits < 0.01
 
+    def test_delta_min_units_are_not_interchangeable(self) -> None:
+        """The defect three panel legs caught independently.
+
+        This module computes BITS (everything divides by ln 2); the
+        pre-registration declares delta_min in NATS. Comparing
+        ``bits_per_event >= 0.005`` silently runs a bar 31% below the declared
+        one. The two constants must therefore differ by exactly ln 2, and the
+        bits bar must be the LARGER number.
+        """
+        from sibyl.research.rsi_controls import DELTA_MIN_BITS, DELTA_MIN_NATS
+
+        assert DELTA_MIN_NATS == 0.005
+        assert DELTA_MIN_BITS == pytest.approx(0.0072135, abs=1e-6)
+        assert DELTA_MIN_BITS > DELTA_MIN_NATS
+        assert DELTA_MIN_BITS * math.log(2.0) == pytest.approx(DELTA_MIN_NATS)
+
+    def test_the_co_primary_conjunction_is_bound_by_deployed_gain(self) -> None:
+        """lambda=0 is in the grid, so I >= max(0, D) ALWAYS.
+
+        Consequence: 'I clears the bar AND D clears the bar' is equivalent to
+        'D clears the bar'. The pre-registration described these as two
+        independent hurdles; they are one. Pinned so nobody re-derives the
+        overstatement, and so a future estimator change that breaks the
+        inequality is caught here.
+        """
+        rng = random.Random(31)
+        for _ in range(50):
+            n = 200
+            market, challenger, outcomes = [], [], []
+            for _ in range(n):
+                true_p = rng.uniform(0.15, 0.85)
+                outcomes.append(1 if rng.random() < true_p else 0)
+                market.append(min(0.98, max(0.02, true_p + rng.gauss(0, 0.12))))
+                challenger.append(min(0.98, max(0.02, true_p + rng.gauss(0, 0.2))))
+            info = incremental_information(challenger, market, outcomes)
+            assert info.bits_per_event >= max(0.0, info.deployed_bits_per_event) - 1e-12
+
+    def test_an_informative_but_unexpressed_challenger_is_refused_promotion(self) -> None:
+        """The state the pair exists to NAME rather than collapse.
+
+        A wildly overconfident challenger carries real information (I is large)
+        but serves a forecast worse than the market (D is negative). It must
+        fail ``clears_bar`` — the system may not promote information it cannot
+        express — while ``adds_information`` still reports that the signal is
+        there.
+        """
+        rng = random.Random(23)
+        market, challenger, outcomes = [], [], []
+        for _ in range(1200):
+            true_p = rng.uniform(0.25, 0.75)
+            outcomes.append(1 if rng.random() < true_p else 0)
+            market.append(0.5)
+            challenger.append(0.97 if true_p > 0.5 else 0.03)
+
+        info = incremental_information(challenger, market, outcomes)
+        assert info.adds_information is True
+        assert info.deployed_bits_per_event < 0.0
+        assert info.clears_bar() is False
+
     def test_expressed_information_requires_both(self) -> None:
         """Promotion must use expresses_information: information that exists
         but is never served cannot help anyone."""

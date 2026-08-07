@@ -114,6 +114,21 @@ def _log_score(probs: Sequence[float], outcomes: Sequence[int]) -> float:
     return total / len(probs)
 
 
+#: Promotion threshold, declared in NATS because that is the unit its
+#: justification is stated in: a forecaster who knows q = 0.55 against a market
+#: at 0.50 earns E[Δ log score] = 0.55·ln(1.1) + 0.45·ln(0.9) ≈ 0.0050 nats. So
+#: δ_min *is* "a consistent 5-percentage-point edge at even odds".
+DELTA_MIN_NATS = 0.005
+
+#: The SAME bar in the unit this module actually computes. Everything here
+#: divides by ln 2, so a comparison of ``bits_per_event >= 0.005`` would be
+#: comparing bits against a nats threshold and silently running a bar 31% below
+#: the one the document declares (0.005 bits = 0.00347 nats). Three panel legs
+#: caught that independently; the constants exist so the two units cannot drift
+#: apart again, and ``test_delta_min_units_are_not_interchangeable`` pins it.
+DELTA_MIN_BITS = DELTA_MIN_NATS / math.log(2.0)
+
+
 @dataclass(frozen=True)
 class IncrementalInfo:
     """How much the challenger adds ON TOP OF the market, not versus it.
@@ -122,6 +137,10 @@ class IncrementalInfo:
     It is the interpretable output: at 1.0 the challenger contributed nothing
     the market did not already carry, and ``bits_per_event`` is ~0 no matter
     how good the challenger's raw score looked.
+
+    UNITS: every field here is in **bits per event**. The pre-registration
+    declares δ_min in **nats**. Compare against :data:`DELTA_MIN_BITS`, never
+    against the bare number 0.005.
     """
 
     bits_per_event: float
@@ -171,6 +190,29 @@ class IncrementalInfo:
         information that exists but is never served cannot help anyone.
         """
         return self.bits_per_event > 0.0 and self.deployed_bits_per_event > 0.0
+
+    def clears_bar(self, *, bar_bits: float = DELTA_MIN_BITS) -> bool:
+        """The promotion predicate — and an honest note about what binds it.
+
+        ``lambda = 0`` is IN the search grid, so the best blend is never worse
+        than the challenger alone::
+
+            L(blend*) >= L(Q)  =>  I >= max(0, D)
+
+        Therefore ``I >= bar AND D >= bar`` is *logically equivalent to*
+        ``D >= bar``. The conjunction reads like two independent hurdles; it is
+        one, and **D is the binding constraint** (verified: 0/400 random worlds
+        violate the inequality). The panel was right to flag that the document
+        overstated this.
+
+        The pair is still worth carrying, because the GAP between them is
+        meaningful: a challenger with real signal but bad calibration has
+        ``I >> bar`` while ``D < bar`` (2000/2000 overconfident worlds land
+        there). That is a genuine, nameable state — "it found something it has
+        not learned to express" — and it is exactly what ``D`` refuses to
+        promote and ``I`` refuses to discard.
+        """
+        return self.deployed_bits_per_event >= bar_bits and self.bits_per_event >= bar_bits
 
 
 def incremental_information(
