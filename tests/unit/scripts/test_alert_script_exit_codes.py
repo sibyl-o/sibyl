@@ -22,6 +22,7 @@ otherwise propagate, and only running it proves that.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -172,3 +173,53 @@ def test_err_trap_is_inherited_into_functions(tmp_path: Path) -> None:
 
     assert run("set -euo pipefail") == 2, "without -E the trap is NOT inherited (the bug)"
     assert run("set -eEuo pipefail") == 1, "with -E a crash in a function becomes 1"
+
+
+# --------------------------------------------------------------------------
+# HOME guard — a LIVE dead watchdog, found by #1613 the moment it shipped
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", _ALERT_SCRIPTS)
+def test_alert_scripts_default_HOME_for_system_scope(name: str) -> None:
+    """systemd SYSTEM-scope units run as root with no HOME, which is fatal
+    under `set -u` at `export PATH="$HOME/.local/bin:$PATH"`.
+
+    This was not hypothetical. `sibyl-ipc-staleness.service` is system-scope and
+    died on EVERY run at that line — while its old `SuccessExitStatus=1 2`
+    reported the crash as success, so the IPC staleness checker was
+    non-functional and invisible. #1613 narrowed the unit to `2`, the unit went
+    red within 60 seconds, and this bug surfaced.
+
+    Applied to all three scripts, not just the system-scope one, so moving a
+    unit between scopes cannot resurrect it.
+    """
+    body = (_SCRIPTS_DIR / name).read_text()
+    lines = body.splitlines()
+    guard = next(
+        (i for i, ln in enumerate(lines) if ln.strip() == ': "${HOME:=/home/sibyl}"'), None
+    )
+    assert guard is not None, f"{name}: missing the HOME default"
+    use = next(
+        (i for i, ln in enumerate(lines) if "$HOME" in ln and ln.strip().startswith("export")), None
+    )
+    assert use is not None, f"{name}: expected an `export …$HOME…` line"
+    assert guard < use, f"{name}: HOME guard must precede its first use (guard={guard}, use={use})"
+
+
+def test_home_guard_actually_prevents_the_crash(tmp_path: Path) -> None:
+    """Behavioral: the guard is what makes a no-HOME run survive, not decoration."""
+
+    def run(preamble: str) -> int:
+        script = tmp_path / f"h_{abs(hash(preamble))}.sh"
+        script.write_text(
+            "#!/usr/bin/env bash\nset -eEuo pipefail\ntrap 'exit 1' ERR\n"
+            f"{preamble}"
+            'export PATH="$HOME/.local/bin:$PATH"\n'
+        )
+        script.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "HOME"}
+        return subprocess.run([str(script)], capture_output=True, env=env).returncode
+
+    assert run("") == 1, "without the guard, an unset HOME kills the script (the live bug)"
+    assert run(': "${HOME:=/home/sibyl}"\n') == 0, "with the guard it runs clean"

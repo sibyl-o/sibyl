@@ -38,6 +38,16 @@ set -eEuo pipefail
 #
 # Deliberate `exit 0`/`exit 2` statements do NOT fire the ERR trap — verified.
 trap 'exit 1' ERR
+# systemd SYSTEM-scope services run as root with no HOME set, which crashes the
+# line below under `set -u`. Default to the deploy user's home so
+# $HOME/.local/bin still resolves. Same fix as scripts/dashboard_audit_runner.sh.
+#
+# This was a LIVE dead watchdog: sibyl-ipc-staleness.service is system-scope, so
+# every run died here — and its old `SuccessExitStatus=1 2` reported that crash
+# as SUCCESS, so the IPC staleness checker was non-functional and invisible
+# until #1613 narrowed the unit to `2`. Applied to all three alert scripts, not
+# just the system-scope one, so moving a unit between scopes cannot resurrect it.
+: "${HOME:=/home/sibyl}"
 export PATH="$HOME/.local/bin:$PATH"
 
 STATE=/tmp/sibyl-alert-killswitch.state
