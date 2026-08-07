@@ -59,6 +59,7 @@ def main() -> int:
 
     from sibyl.monitoring.incident_digest import (
         build_digest,
+        load_flywheel_velocity,
         load_release_clocks,
         load_snapshot,
     )
@@ -76,7 +77,10 @@ def main() -> int:
         # the repo (not cwd) so a stray WorkingDirectory can't silently read
         # the wrong tree's data/.
         snap = load_snapshot(as_of)
-        return replace(snap, release_clocks=load_release_clocks(as_of, root=REPO_ROOT))
+        snap = replace(snap, release_clocks=load_release_clocks(as_of, root=REPO_ROOT))
+        # Flywheel velocity (RSI item 2): fail-soft loader, per-ring UNKNOWN on an
+        # unreadable source. Read-only PG, never on a trading path.
+        return replace(snap, flywheel_velocity=load_flywheel_velocity(as_of))
 
     return _run(post=client.post, load=_load, build=build_digest, env=dict(os.environ))
 
