@@ -3178,3 +3178,102 @@ both directions against the live repo: PASS on the newest archive, and `data/lob
 MISSING` / exit 1 against the 12:10:35 archive built while `lob` was still excluded.
 
 New artifacts: `scripts/verify_offsite_archive.sh`.
+
+## Session 2026-08-06 (evening) → 2026-08-08 — The incident backlog's three root causes, a dead watchdog found in 60 seconds, and the system's first completed pre-registered verdict (PRs #1722, #1723, #1727, #1730, #1733, #1737, #1742, #1758, #1759, #1760, #1763, #1765; issue #1764)
+
+Opened on "there are 54 incidents open, let's start closing those out" and ended on
+the first pre-registered promotion verdict this system has ever carried to completion.
+The through-line was **a projection mistaken for the thing it projects** — GitHub issues
+are a *view* of the PG `incidents` table, and nearly every defect found here came from
+some component treating the view as the record.
+
+**The backlog was 53 rows, and 21 of them were deliberate trackers.** Triage first, fix
+second: of the real engineering issues, three shared causes rather than being three dozen
+independent bugs.
+
+*Cause 1 — accumulation (#1722).* `scripts/unit_liveness_sweeper.py` used one variable,
+`due`, to decide both **whether to alert** and **what the alert said**. A finding outside
+its cooldown was therefore invisible in the message even while still failing, so an
+operator reading an alert saw a strict subset of what was wrong. The fix separates the two
+readings — `reported` (everything effective) vs `batch` (what triggers) — and stamps the
+cooldown on `batch` only. The commit carries an explicit warning not to "fix" the
+`finding(s)` pluralization or truncate `reported`: the signature canonicalizer strips
+*numbers*, not words, so either edit would silently re-shard one incident into many.
+
+*Cause 2 — the recovery orphan (#1723).* `paper_daemon_recovered` events were being
+dropped by the incident severity gate *before* reaching the store, so the row that opened
+on `paper_daemon_down` could never close. The bridge moved above `notify_events` and the
+dedup layer. `WebhookConfig.incident_severities` was deleted outright rather than
+rewired — nothing set it, and an inert knob that looks like a control is a trap for the
+next reader.
+
+*Cause 3 — an unreadable projection (#1727).* The GitHub projector rendered the
+canonicalized signature (`<n>` in place of every number) as if it were the operator
+payload, so an issue said "3 units failed" as "`<n>` units failed". Fixed with
+`_observed_values()` + dynamic-length fences; the store's upsert now refreshes payload but
+**never erases** it (`CASE WHEN EXCLUDED.payload = '{}'::jsonb THEN incidents.payload …`),
+because a recurrence arriving with an empty payload was blanking the only copy of the
+observed values.
+
+**A dead watchdog, found within 60 seconds of shipping the fix that exposed it (#1730,
+#1742).** The three `sibyl_alert_*.sh` scripts exited 1 on *detection* — which systemd
+rendered FAILED, so the liveness sweeper filed an incident about the **watchdog** on every
+legitimate alert (16 of 22 open rows on 2026-08-06). Worse, `set -euo pipefail` also
+surfaces a *crash* as exit 1, so "I found a problem" and "I am broken" were the same
+state. Detections became exit 2, with `trap 'exit 1' ERR` and — load-bearing — `set -eEuo`
+so the trap is inherited into functions; without `-E` a helper exiting 2 would propagate 2
+and be read as a **successful catch**. `sibyl-ipc-staleness.service` then turned out to
+carry `SuccessExitStatus=1 2`, rendering a crashed script as success: the same defect in
+the opposite direction, live and undetected. Tightening it to `2` immediately turned the
+unit red, revealing that the script had been dying on an unset `HOME` under systemd's
+root context for its entire life. The watchdog had never once worked.
+
+**The confidence gate stopped manufacturing false degradation (#1760, closing #1682).**
+`SettlementEvent` compared a **side-relative** predicted probability against a YES-space
+outcome, so every correct NO prediction scored as a miss. The premise was proved rather
+than assumed — `trading/directional.py:~1010` performs `model_prob = 1.0 - model_prob` on
+the NO branch, so the two spaces were demonstrably different. Added a `prob_yes` property
+that returns `None` when the side is unknown (never a guess), plus Fisher z-transform CI
+gating on the correlation alert and a symmetric lower-bound gate on Brier degradation, so
+the monitor can no longer alert on noise in either direction.
+
+**Two CI gates were found to be measuring nothing.** #1734: `uv lock --check` ran *after*
+`setup-sibyl-venv`, whose bare `uv sync` silently heals the lockfile first — the gate could
+not fail (reproduced empirically; diagnosed, fix deferred). #1754/#1758: the pip-audit gate
+covered base dependencies only, leaving ~74% of the installed surface unscanned; per the
+operator's call the prod extra is now audited **advisory** while base deps stay blocking.
+
+**The system's first completed pre-registered verdict — and it was a FAIL (#1764).**
+`mlb_20260712` reached n=100/100 on its ADR-025 look-1 and missed **both** legs: Δ+0.0139
+excess vs market against a +0.01 bar, and Brier 0.2592 against a 0.25 ceiling. The bar was
+written on 2026-07-15 and was not touched after seeing the data. The model was revoked to
+`deprecated` in PG. Two execution traps were hit and recorded: an env-less gmk CLI first
+revoked the **JSON mirror** rather than PG — the assertion passed in the wrong universe —
+and gmk carries twin configs `paper-mlb.toml` / `paper_mlb.toml` with opposite semantics,
+where only the unit's ExecStart identifies the live one. Because `get_production("mlb")`
+now returns None and an unresolvable sentinel raises, the live config was deliberately
+pinned to the artifact path; un-pinning it would crash-loop the paper book and strand ~10
+open positions, which settle in-daemon.
+
+**That pin then became machinery instead of a memory (#1765).** The operator's instruction
+— "restore `@production` when a successor promotes" — is exactly the kind of deferred
+conditional that rots, so it was encoded as an audit check. `check_paper_configs_follow_registry`
+asserts a config carries a sentinel **iff** its domain has a resolvable model, and fires
+`block_deploy` on gmk the moment a successor promotes while the config stays pinned. Panel
+review (7 legs) unanimously caught that `@paper_active` resolves a *fallback chain*
+(`get_paper_active` **or** `get_production`), so treating all sentinels alike would have
+cried crash-loop at a daemon that starts fine; two legs independently found a **fifth
+state** the four-quadrant table missed — a pin whose path has been GC'd or typo'd reports
+green while being precisely the crash-loop the check exists to prevent. Registry-unreachable
+findings were also upgraded from `warn` to `block_deploy` under `SIBYL_AUDIT_ENFORCE_PROD`,
+since a `warn` passes `--fail-on-block-deploy` and would have been false comfort on the one
+host where the gate matters. Live-verified on gmk: 3 sports paper configs correctly wired,
+with `_live_config_path` resolving the hyphen twin from ExecStart as designed.
+
+Incident backlog closed out at **5 open**, from 53. Fleet at 0 failed units in both
+systemd scopes.
+
+New artifacts: `src/sibyl/auditing/checks/models.py::{evaluate_paper_registry_wiring,
+check_paper_configs_follow_registry}`, `tests/unit/auditing/test_paper_registry_wiring.py`,
+`tests/unit/scripts/test_alert_script_exit_codes.py`,
+`scripts/verify_offsite_archive.sh` (#1714).
