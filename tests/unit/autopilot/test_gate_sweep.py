@@ -142,8 +142,8 @@ def test_one_bad_challenger_does_not_blind_the_others(monkeypatch) -> None:
     assert all(r.error is None for r in results[1:])
 
 
-def test_summarize_surfaces_unregistered_as_first_class(monkeypatch) -> None:
-    """Unregistered is the throughput constraint, so it gets its own count."""
+def test_summarize_surfaces_ineligible_as_first_class(monkeypatch) -> None:
+    """Ineligible is the throughput constraint, so it gets its own count."""
     db = _FakeDb()
     seq = [
         _verdict(),  # rejected, registered
@@ -156,8 +156,124 @@ def test_summarize_surfaces_unregistered_as_first_class(monkeypatch) -> None:
     assert summary["n_armed"] == 3
     assert summary["n_passed"] == 1
     assert summary["n_rejected"] == 1
-    assert summary["unregistered"] == 1
+    assert summary["ineligible"] == 1
     assert summary["errors"] == 0
+    assert summary["n_decisive"] == 2
+
+
+def test_registered_insufficiency_is_not_a_rejection(monkeypatch) -> None:
+    """THE misreport the panel found (5 legs, verified).
+
+    A pre-registered challenger whose trial has too few matched events
+    satisfies "registered and not passed" — the old arithmetic called that a
+    REJECTION, claiming the gate rejected a challenger when it had declined to
+    decide. That inflates the rejection count and, worse, corrupts the
+    denominator of any acceptance rate derived from it.
+    """
+    db = _FakeDb(rows=[_ARMED[0]])
+    monkeypatch.setattr(
+        gs,
+        "live_confirmation",
+        lambda *a, **k: _Ret(
+            _verdict(
+                verdict="insufficient",
+                passed=False,
+                pre_registered=True,  # registered — but undecided
+                n_matched=4,
+                reason="INSUFFICIENT: n_matched=4 < min_n=12",
+            )
+        ),
+    )
+    summary = gs.summarize(gs.sweep(db))
+    assert summary["n_rejected"] == 0, "an undecided trial is not a rejection"
+    assert summary["n_insufficient"] == 1
+    assert summary["n_decisive"] == 0
+
+
+def test_buckets_are_a_true_partition(monkeypatch) -> None:
+    """Every result lands in exactly one bucket — pinned by the assertion in
+    summarize(). Catches gate-contract drift the moment it appears."""
+    db = _FakeDb()
+    seq = [
+        _verdict(verdict="pass_superiority", passed=True),
+        _verdict(verdict="insufficient", passed=False, pre_registered=True, n_matched=2),
+        _verdict(verdict="insufficient_no_pre_registration", pre_registered=False),
+    ]
+    it = iter(seq)
+    monkeypatch.setattr(gs, "live_confirmation", lambda *a, **k: _Ret(next(it)))
+    s = gs.summarize(gs.sweep(db))
+    assert (
+        s["n_passed"] + s["n_rejected"] + s["n_insufficient"] + s["ineligible"] + s["errors"]
+        == s["n_armed"]
+    )
+
+
+def test_pass_without_pre_registration_is_not_actionable(monkeypatch) -> None:
+    """The one condition the whole edifice exists to prevent.
+
+    If the gate ever returned passed=True on an unregistered challenger — a
+    bug or contract drift — the sweep must NOT report an actionable pass."""
+    db = _FakeDb(rows=[_ARMED[0]])
+    monkeypatch.setattr(
+        gs,
+        "live_confirmation",
+        lambda *a, **k: _Ret(
+            _verdict(verdict="pass_superiority", passed=True, pre_registered=False)
+        ),
+    )
+    (result,) = gs.sweep(db)
+    assert result.actionable is False
+    assert gs.summarize([result])["n_passed"] == 0
+
+
+def test_a_truthy_non_boolean_cannot_fail_the_gate_open(monkeypatch) -> None:
+    """bool("false") is True. Actionability derives from a verdict allowlist,
+    never from a truthy field, so schema drift cannot open the gate."""
+    db = _FakeDb(rows=[_ARMED[0]])
+    monkeypatch.setattr(
+        gs,
+        "live_confirmation",
+        lambda *a, **k: _Ret(_verdict(verdict="something_unrecognized", passed="false")),
+    )
+    (result,) = gs.sweep(db)
+    assert result.actionable is False
+
+
+def test_null_version_is_not_collapsed_into_zero(monkeypatch) -> None:
+    """version 0 is a REAL identity in this repo — mlb and nhl are both
+    registered at version 0 and their ledger rows key on it. A NULL version is
+    a different fact and must not masquerade as theirs."""
+    db = _FakeDb(rows=[{"domain": "crypto", "model_id": "c1", "version": None}])
+    monkeypatch.setattr(gs, "live_confirmation", lambda *a, **k: _Ret(_verdict()))
+    (result,) = gs.sweep(db)
+    assert result.challenger_version is None
+
+
+def test_query_does_not_collapse_null_version_in_sql(monkeypatch) -> None:
+    """The DB half of the same invariant.
+
+    Guarding only the Python side is insufficient: a `COALESCE(version, 0)`
+    in the query means the DB never returns NULL, so the Python guard never
+    fires and a versionless row is swept as if it were a genuine version 0.
+    """
+    db = _FakeDb(rows=[])
+    monkeypatch.setattr(gs, "live_confirmation", lambda *a, **k: _Ret(_verdict()))
+    gs.sweep(db)
+    sql = " ".join(db.statements).lower()
+    assert "coalesce" not in sql, "the query must not collapse NULL version into 0"
+
+
+def test_error_path_does_not_fabricate_measurements(monkeypatch) -> None:
+    """A raised gate never measured pre-registration or n — reporting False/0
+    would assert facts nobody established."""
+    db = _FakeDb(rows=[_ARMED[0]])
+    monkeypatch.setattr(
+        gs, "live_confirmation", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    (result,) = gs.sweep(db)
+    assert result.pre_registered is None
+    assert result.n_matched is None
+    assert gs.summarize([result])["complete"] is False
 
 
 @pytest.mark.parametrize("domains,expected", [(("crypto",), 1), (("crypto", "hedging"), 2)])
