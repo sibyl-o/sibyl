@@ -16,7 +16,7 @@ Alert scripts exited **1 on detection** → systemd FAILED → the sweeper filed
 
 New vocabulary: **0** clean · **2** detected · **1** broken (reachable ONLY via `trap 'exit 1' ERR`).
 - **`set -eEuo`, not `-euo`** — without `-E` the ERR trap is not inherited into functions, so a helper exiting 2 propagates 2 and `SuccessExitStatus=2` reads a crash as a successful catch.
-- `sibyl-ipc-staleness.service` carried **`SuccessExitStatus=1 2`** = the same defect mirrored (a crashed script reported as success). Tightening to `2` turned it red **within 60 seconds** — the script had been dying on an unset `HOME` under systemd's root context for its entire life.
+- `sibyl-ipc-staleness.service` carried **`SuccessExitStatus=1 2`** = the same defect mirrored (a crashed script reported as success). Tightening to `2` turned it red **within 60 seconds** — the script had been dying on an unset `HOME` under systemd's root context. Stated as the observable: **every run inside journald's retention window (floor 2026-08-04) failed this way and there is no record of a clean one.** The unit predates the window, so "it never once worked" is an inference the available evidence cannot establish — do not repeat it as measured.
 
 ## MLB: the first completed pre-registered verdict (#1764)
 `mlb_20260712` hit n=100/100 on ADR-025 look-1 and missed BOTH legs: Δ**+0.0139** excess vs market (bar +0.01) AND Brier **0.2592** > the 0.25 ceiling. Bar written 2026-07-15, untouched after seeing data. Revoked to `deprecated` in PG; timer `sibyl-adr025-mlb-look1` disabled.

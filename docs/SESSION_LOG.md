@@ -3226,7 +3226,10 @@ and be read as a **successful catch**. `sibyl-ipc-staleness.service` then turned
 carry `SuccessExitStatus=1 2`, rendering a crashed script as success: the same defect in
 the opposite direction, live and undetected. Tightening it to `2` immediately turned the
 unit red, revealing that the script had been dying on an unset `HOME` under systemd's
-root context for its entire life. The watchdog had never once worked.
+root context. Stated as the observable, not the inference: **every run inside
+journald's retention window (from 2026-08-04, the floor) failed this way, and
+there is no record of a clean one** — the unit predates the window, so "it never
+once worked" is not something the evidence on hand can actually establish.
 
 **The confidence gate stopped manufacturing false degradation (#1760, closing #1682).**
 `SettlementEvent` compared a **side-relative** predicted probability against a YES-space
