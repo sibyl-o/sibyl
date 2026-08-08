@@ -3179,7 +3179,7 @@ MISSING` / exit 1 against the 12:10:35 archive built while `lob` was still exclu
 
 New artifacts: `scripts/verify_offsite_archive.sh`.
 
-## Session 2026-08-06 (evening) → 2026-08-08 — The incident backlog's three root causes, a dead watchdog found in 60 seconds, and the system's first completed pre-registered verdict (PRs #1722, #1723, #1727, #1730, #1733, #1737, #1742, #1758, #1759, #1760, #1763, #1765; issue #1764)
+## Session 2026-08-06 (evening) → 2026-08-08 — The incident backlog's three root causes, a dead watchdog found in 60 seconds, and the system's first completed pre-registered verdict (PRs #1722, #1723, #1727, #1730, #1733, #1737, #1742, #1758, #1759, #1760, #1763, #1765; issues #1734, #1764)
 
 Opened on "there are 54 incidents open, let's start closing those out" and ended on
 the first pre-registered promotion verdict this system has ever carried to completion.
@@ -3187,9 +3187,12 @@ The through-line was **a projection mistaken for the thing it projects** — Git
 are a *view* of the PG `incidents` table, and nearly every defect found here came from
 some component treating the view as the record.
 
-**The backlog was 53 rows, and 21 of them were deliberate trackers.** Triage first, fix
-second: of the real engineering issues, three shared causes rather than being three dozen
-independent bugs.
+**The backlog was 53 rows, and triage came before any fix** — roughly 21 were deliberate
+trackers or duplicates rather than distinct engineering faults. Of what remained, three shared
+causes accounted for nearly all of it rather than three dozen independent bugs. (Accounting, since
+the two numbers below share no denominator: the 53→5 figure counts `incident`-labelled
+issues, which is the pipeline's own output; the trackers were a separate slice of the
+wider open-issue list.)
 
 *Cause 1 — accumulation (#1722).* `scripts/unit_liveness_sweeper.py` used one variable,
 `due`, to decide both **whether to alert** and **what the alert said**. A finding outside
@@ -3246,7 +3249,10 @@ not fail (reproduced empirically; diagnosed, fix deferred). #1754/#1758: the pip
 covered base dependencies only, leaving ~74% of the installed surface unscanned; per the
 operator's call the prod extra is now audited **advisory** while base deps stay blocking.
 
-**The system's first completed pre-registered verdict — and it was a FAIL (#1764).**
+**The first pre-registered look to reach its decision n and be adjudicated — and it was a
+FAIL (#1764).** (Stated that way deliberately: it is the first ADR-025 look this system has
+carried to a verdict; the other registered looks were still accruing, and Wave-3's bar is
+not decidable until 2026-08-19.)
 `mlb_20260712` reached n=100/100 on its ADR-025 look-1 and missed **both** legs: Δ+0.0139
 excess vs market against a +0.01 bar, and Brier 0.2592 against a 0.25 ceiling. The bar was
 written on 2026-07-15 and was not touched after seeing the data. The model was revoked to
@@ -3273,8 +3279,11 @@ since a `warn` passes `--fail-on-block-deploy` and would have been false comfort
 host where the gate matters. Live-verified on gmk: 3 sports paper configs correctly wired,
 with `_live_config_path` resolving the hyphen twin from ExecStart as designed.
 
-Incident backlog closed out at **5 open**, from 53. Fleet at 0 failed units in both
-systemd scopes.
+Incident backlog closed out at **5 open**, from 53 (126 closed). Fleet at 0 failed units in
+both systemd scopes. One residual row is worth reading as confirmation rather than as debt:
+issue #1736's title still renders `<n> paper book(s) frozen`. The #1727 fix corrects the
+projection at write time, so it repairs *new* rows and comments — it does not retroactively
+rewrite titles already posted to GitHub. The surviving `<n>` is the defect's own fingerprint.
 
 New artifacts: `src/sibyl/auditing/checks/models.py::{evaluate_paper_registry_wiring,
 check_paper_configs_follow_registry}`, `tests/unit/auditing/test_paper_registry_wiring.py`,

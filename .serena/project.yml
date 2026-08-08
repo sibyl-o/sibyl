@@ -87,7 +87,7 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   NFL nfl_lf4_20260711 (88 features, 63.6% holdout acc, AUC 0.678, promoted 2026-07-11,
   supersedes v4/92ft; PG-registered production, artifact lives on gmk only, not in this
   checkout), Crypto v16b (53
-  features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, Rank IC=0.0474, IR=1.331 —
+  features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, **training/holdout** Rank IC=0.0474, IR=1.331, n_test=21530 —
   the ADR-028 2026-08-04 shared-calendar rebaseline; the retired 0.139/1.056 pair is an
   artifact of per-ticker phase sampling. Compare challengers against the GATE BAR
   0.0563 / IR 1.88, never against the deployed artifact's own number),
