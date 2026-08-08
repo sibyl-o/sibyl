@@ -846,9 +846,12 @@ D_inc = [L(Q) − L(P_inc)] / ln 2                                 # deployed ga
 ```
 
 λ* searched 1 → 0 on the same 101-point grid, ties to λ = 1. Promotion requires
-the whole-event cluster-bootstrap CI lower bound of **both** to clear δ_min
-(the A2 algebra carries over: `I_inc ≥ max(0, D_inc)` identically, so `D_inc`
-is the binding constraint and the gap remains the diagnostic).
+the whole-event cluster-bootstrap CI lower bound of **both** to clear δ_min,
+with **λ* re-searched inside every bootstrap resample** — that clause is what
+makes the A2 algebra carry over to the lower bounds (per-resample
+`I_inc ≥ max(0, D_inc)`, hence `LB(I_inc) ≥ LB(D_inc)`, hence `D_inc` binds).
+With a λ* frozen from the full sample the per-resample ordering can break and
+the "binds" claim would be circular (panel R2, Kimi).
 
 **Why this preserves the anti-Goodhart architecture.** The blend construction is
 baseline-agnostic: a challenger that imitates or shrinks toward the *incumbent*
@@ -898,25 +901,40 @@ re-gates on the market (that would re-import the infeasibility):
 4. **RPS-vs-market** is pre-registered as a never-gated secondary diagnostic on
    the quote-bearing stream (bounded, so it stays estimable at diagnostic n).
 
-**Identity guard is numeric-tolerance, not byte-equality (panel R1, Kimi).** A
-challenger with per-event `|Δ| ≤ 1e-9` nats against the incumbent on ≥99% of
-paired events is an ITT non-pass. Byte-identity is evadable by 1e-15 jitter —
+**Identity guard is numeric-tolerance, not byte-equality (panel R1, Kimi).**
+The CANONICAL predicate — the one the gate enforces — is stated once, here:
+a challenger whose per-event categorical log-score delta against the incumbent
+satisfies `|Δ| ≤ 1e-9` nats on ≥ 99% of paired events (after snapshot
+reduction) is an ITT non-pass. The #1706 guard and the reproduction script's
+row-level `1e-12` comparison are DISCOVERY diagnostics, deliberately finer;
+they inform but do not define eligibility (panel R2, Grok — the draft left
+three different predicates loose). Byte-identity is evadable by 1e-15 jitter —
 which the pipeline null-generator itself emits — and the one historical
 challenger differed at 1e-12 while being the same forecaster.
 
-**Ceiling-effect tripwire (panel R1, GLM).** If the incumbent is SO weak that
-the gate saturates — both arms passing > 90% of decided trials through block 2 —
-the verdict channel's entropy collapses and the "rise" component becomes
-untestable at the top. Response, pre-registered: halt after block 2, re-derive
-δ_min UPWARD (the allowed direction) by amendment before block 3. C1's static
-floor measurement (below) exists to make this scenario visible before block 1.
+**Ceiling-effect tripwire (panel R1, GLM; re-stated in ITT form in R2).** If
+the incumbent is SO weak that the gate saturates, the verdict channel's entropy
+collapses and the "rise" component becomes untestable at the top. The first
+draft's condition ("> 90% of *decided* trials") is undefined at zero decided
+trials and trips spuriously at 1/1 — so the condition is restated on the ITT
+denominator the primary endpoint already uses: **the tripwire fires when
+`n_pass ≥ ⌈0.9 · n_assigned_slots⌉` in EACH arm through block 2** (at the
+frozen config: ≥ 432 passes of 480 assigned slots per arm). Zero decided means
+zero passes and never trips. Response, pre-registered: halt after block 2,
+re-derive δ_min UPWARD (the allowed direction) by amendment before block 3.
+C1's static floor measurement (below) exists to make this scenario visible
+before block 1.
 
 ### A3-2 — Blocks are event-count-based, and calibration study C1 sets the count
 
-Block duration was never specified; the accrual numbers now force the choice.
-A block closes when **n_min freshly-settled paired events** have accrued
-(event-count, not calendar — calendar blocks would make block size covary with
-exchange listing behavior).
+**A3 explicitly supersedes §3's `N_block = 250` rule** — the first draft of
+this section claimed block duration "was never specified," which is FALSE (§3
+froze 250; panel R2, OpenAI, against the document itself). Under A3 a block
+opens immediately after the preceding block closes and closes when **n_min
+freshly-settled paired events** have accrued (event-count, not calendar —
+calendar blocks would make block size covary with exchange listing behavior).
+The 250 figure has no remaining normative force; it was sized for the old
+market-envelope gate this amendment retires.
 
 `n_min` is fixed by **calibration study C1**, run BEFORE block 1 on development
 data only. Panel R1 hardened every numbered step:
@@ -944,9 +962,10 @@ data only. Panel R1 hardened every numbered step:
    multiplier becomes 1.96 and n_min rises 27% — the CI convention and the
    formula must move together or not at all.
 4. **C1 also publishes:** the full Δ distribution per pair (deciles, tail
-   mass), v18's mean `I_inc` with CI — the STATIC FLOOR, i.e. how much a
-   no-skill fitted density beats the lognormal by, which is what makes the
-   ceiling-effect scenario visible before block 1 — and σ_p under the pipeline
+   mass), v18's mean `I_inc` **and `D_inc`** with CIs — the STATIC FLOOR, i.e.
+   how much a no-skill fitted density beats the lognormal by; `D_inc` is the
+   binding gate criterion, so reporting `I_inc` alone could not diagnose gate
+   saturation (panel R2, OpenAI) — and σ_p under the pipeline
    null-generator's jitter distribution, which calibrates the 200 replicates to
    a measured scale. Then the projected block wall-clock
    (`n_min / ≤45 events·day⁻¹` — a hard ceiling, not a growth rate) and total
@@ -956,10 +975,20 @@ data only. Panel R1 hardened every numbered step:
 C1's σ_p is still an estimate from densities nobody generated. At the close of
 block 1, the realized per-event σ_p, lag-1..5 autocorrelations, and tail mass
 are computed **from the F arm only** — F is adaptation-free, so this touches no
-quantity the A−F contrast depends on. Committed adjustment, not discretionary:
-`n_min ← n_min · min(1 + 2Σρ̂, 2.0)` and `σ_p ← max(σ_C1_upper, σ̂_F)` for
-blocks ≥ 2, and the 18-month projection is re-evaluated. All formulas fixed
-here, pre-data, so nothing can be tuned to arm results.
+quantity the A−F contrast depends on. Committed adjustment, not discretionary,
+**as one composed formula** (panel R2: the first draft's two separate updates
+did not compose — the σ update never reached `n_min`, and a negative Σρ̂ let
+the "inflation" factor SHRINK it):
+
+```
+σ_used      ← max(σ_C1_upper, σ̂_F)
+n_iid       ← ⌈((1.645 + 0.842) · σ_used / δ_bits)²⌉
+acf_factor  ← max(1.0, min(1 + 2Σρ̂, 2.0))       # floored: can only inflate
+n_min       ← ⌈n_iid · acf_factor⌉                # for blocks ≥ 2
+```
+
+and the 18-month projection is re-evaluated. All formulas fixed here,
+pre-data, so nothing can be tuned to arm results.
 
 **Decision rule, pre-registered:** if C1 (or the block-1 audit) projects total
 duration > **18 months**, the experiment does NOT silently continue; an A4
@@ -996,12 +1025,35 @@ with distinct jobs:
      show legitimately positive `I_inc` there. Panel R1, OpenAI.)
   2. **shuffled labels** — kept, but re-labeled as the LEAKAGE stress test.
   3. **truth-plus-noise market** — for the diagnostics' calibration.
-  **Decision rules, exact:** false promotions in **≤ 4 / 200** replicates
-  (Clopper–Pearson one-sided 95% upper bound 0.0452 < 0.05; 5/200 fails at
-  0.0518 — bounds computed, not recalled), AND arm×step interaction rejections
-  at the OBF final boundary in ≤ 4 / 200, AND the mean A−F slope across
-  replicates has a 95% CI containing zero — each evaluated per world. Any
-  failure blocks promotion claims, exactly as A1-9 provided.
+  **Replicate accounting (panel R2 — three legs caught the same padding):**
+  each world runs **200 exchangeable replicates + 1 shared-stream invariance
+  run = 201**; all rules are evaluated on the 200 exchangeable only. The
+  invariance run has its own binary assertion — per-pair deltas exactly zero,
+  zero promotions — and **a promotion inside it is a harness bug that HALTS
+  everything**, never a count toward any threshold. (The first draft padded
+  the Clopper–Pearson denominator with the replicate that structurally cannot
+  promote.)
+  **Decision rules, exact, per world:**
+  * false promotions in **≤ 4 / 200** exchangeable replicates (CP one-sided
+    95% upper bound 0.0452 < 0.05; 5/200 fails at 0.0518 — bounds computed,
+    not recalled) — applied to the **incumbent-generated world only**, which
+    is the one world where every promotion is false by construction. In the
+    shuffled-label world a promotion can be LEGITIMATE (the marginal-hugging
+    case above), so a false-promotion ceiling there would fail on real
+    signal, not leakage (panel R2, OpenAI — the draft contradicted its own
+    world taxonomy). The shuffled-label world's criteria are the two below
+    plus a REPORTED promotion count.
+  * **full-decision-rule rejections ≤ 4 / 200** — where "rejection" means the
+    complete pre-registered IUT-at-OBF-boundaries promotion decision, NOT the
+    raw interaction test alone. The draft indexed ≤4/200 to the raw 0.0240
+    boundary, whose expected null count is 200·0.024 = 4.8 — a PERFECTLY
+    CALIBRATED instrument would fail that check 52.6% of the time (panel R2,
+    Kimi — correction #6's mirror image: a criterion that fails when nothing
+    is wrong). The full rule's measured Type I is 0.003–0.013, expected count
+    0.6–2.6, so ≤4/200 passes a healthy instrument with probability
+    0.88–1.00.
+  * the mean A−F slope across the 200 has a 95% CI containing zero.
+  Any failure blocks promotion claims, exactly as A1-9 provided.
 * **Adaptive canary — ONE short real-LLM run, re-specified because the first
   draft's canary COULD NOT FAIL.** As first written (K = 4, "no positive
   interaction at the interim boundary"): four pairs admit 2⁴ = 16 sign
@@ -1009,19 +1061,29 @@ with distinct jobs:
   unreachable by combinatorics and the criterion passes with probability 1
   under ANY wiring, however broken. That is correction **#6**, the same class
   as #1, caught by the same instrument (`min_achievable_p`), in the amendment
-  written in response to the review that caught #1. The replacement, same
-  ~640-proposal budget (**K = 8 × H = 2 × 20 slots**), runs on
-  incumbent-generated outcomes and must clear THREE failable criteria:
-  1. spurious gate-pass count per arm-block ≤ the 95th percentile of the
-     matched-configuration pipeline-null distribution (threshold DERIVED from
-     the 200 replicates, not asserted);
-  2. the A−F statistic does not attain its most extreme sign assignment
-     (false-flag rate 1/256 ≈ 0.4%);
-  3. the canary's per-event Δ deciles fall within pre-set bands of the
-     pipeline-null's (two-sample KS at α = 0.01) — the one criterion that
-     tests the ASSUMPTION the whole two-layer substitute imports, that
-     seeded-jitter nulls resemble real LLM proposals. Without it that
-     assumption is simply unexamined.
+  written in response to the review that caught #1. The replacement budget is
+  **2 arms × K = 8 pairs × H = 2 blocks × 20 slots = 640 proposals** — written
+  as the full product because the draft's "(K = 8 × H = 2 × 20 slots)"
+  multiplies to 320 and made the reader supply the arm factor (panel R2, three
+  legs independently). It runs on incumbent-generated outcomes and must clear
+  THREE failable criteria:
+  1. the **maximum** spurious gate-pass count across the canary's arm-blocks
+     ≤ the 95th percentile of the pipeline-null distribution of the SAME
+     maximum statistic at matched configuration (max-across, not 32 pointwise
+     comparisons — panel R2, OpenAI); and **before the canary runs, the
+     derived threshold must be strictly below the attainable maximum, else A4
+     is forced** — a threshold at the ceiling would recreate the cannot-fail
+     bug this criterion replaced;
+  2. the A−F statistic does not attain its most extreme sign assignment —
+     false-flag rate **at least** 1/256, exact only when the extremum is
+     unique; ties resolve TOWARD flagging;
+  3. the pooled canary per-event Δ sample vs the pooled matched-configuration
+     pipeline-null Δ sample, **two-sample Kolmogorov–Smirnov at α = 0.01**
+     (one test, exact samples named — the draft conflated "decile bands" with
+     a KS test, which are different procedures; panel R2, OpenAI). This is
+     the one criterion that tests the ASSUMPTION the whole two-layer
+     substitute imports — that seeded-jitter nulls resemble real LLM
+     proposals. Without it that assumption is simply unexamined.
   **Failure consequence, pre-registered (panel R1, GLM):** any criterion
   failing HALTS the experiment before block 1 and forces an A4 amendment.
   Not a flag, not a caveat.
@@ -1035,6 +1097,12 @@ null worlds are what make noise-steering uninformative (panel R1, Kimi). Both
 disclosed as limitations in §8.
 
 ### A3-4 — Eligibility: a challenger must be able to differ
+
+One sentence of role clarity, because a reviewer conflated them (panel R2):
+**the frozen incumbent is and remains `crypto_v16b` v0** (A1-7); the **v18
+family is the challengers' PROPOSAL SPACE**, not the incumbent; and the model
+found row-level identical to the incumbent was challenger
+`crypto_20260704_1900`, not v18.
 
 The generator's proposal space MUST include serving-path density parameters
 (the v18 family: per-asset `loc`, `c`, `nu`, family switches). A proposal that
@@ -1108,3 +1176,59 @@ Kimi's quantitative closure of the winsorization door is worth preserving: the
 right tail CARRIES the +0.03 mean (median −0.10), so any cap aggressive enough
 to fix the variance drives the point estimate negative — the rescue destroys
 the thing it rescues.
+
+### A3 panel round R2 — the merge-gate review of the diff itself (2026-08-08)
+
+The revised A3 text and the reproduction script were reviewed as the diff that
+would merge. The round found real defects **introduced while applying R1's
+fixes** — which is why the merge gate exists. All verified before adoption:
+
+* **Kimi — correction #6's mirror image.** The "interaction rejections ≤4/200"
+  criterion was indexed to the raw 0.0240 boundary, whose expected null count
+  is 4.8: a perfectly calibrated instrument fails 52.6% of the time (verified:
+  `P(X≥5 | Bin(200, 0.024)) = 0.526`). A criterion that cannot fail and a
+  criterion that fails when nothing is wrong are the same bug class in
+  opposite directions, and this design has now produced one of each. Re-bound
+  to the full IUT decision rule (measured Type I 0.003–0.013 → expected
+  0.6–2.6, healthy-instrument pass probability 0.88–1.00).
+* **OpenAI — the document contradicted itself about its own locked text.**
+  A3-2 claimed block duration "was never specified"; §3 froze `N_block = 250`.
+  Now an explicit supersession. Also: the audit's two update formulas did not
+  compose (σ never reached `n_min`; negative Σρ̂ shrank it — now one composed
+  formula with the ACF factor floored at 1.0); the false-promotion ceiling was
+  applied to worlds the same section declares non-null (now
+  incumbent-world-only); the CP denominator was padded with the
+  cannot-promote invariance replicate (now 200 exchangeable + 1 invariance
+  per world, rules on the 200); canary criterion 1 lacked a failability
+  guarantee (now max-across-arm-blocks with a pre-run threshold-below-ceiling
+  assertion) and criterion 3 conflated decile bands with a KS test (now one
+  named test with exact samples).
+* **Three legs independently** — the canary budget "(K=8 × H=2 × 20 slots)"
+  multiplies to 320; the 640 required the unstated arm factor. Now the full
+  product.
+* **Grok/OpenAI/Kimi — ceiling tripwire** was 0/0-undefined at zero decided
+  trials; restated on the ITT denominator (≥ ⌈0.9 · assigned slots⌉ per arm).
+* **Script** (all adopted): the printed "frozen rule" used a two-sided-95 iid
+  bootstrap lower bound where A3 froze a one-sided 95% bound under day-block
+  clustering — relabeled and recomputed, with the clustered one-sided bound as
+  the frozen-rule line and the iid two-sided kept as a labeled diagnostic;
+  snapshot selection now counts DISTINCT contracts and dedupes repeated
+  contract rows; both the 50%- and 80%-power n figures are printed with the
+  formula each answers; the incumbent/proposal-space/challenger role mapping
+  is stated in a comment; rows differing only at float-noise level are
+  reported as `materially_differ(>1e-6) = 0` rather than "differ".
+
+**Rejected, with reasons:** *Grok — "incumbent identity mismatch: script uses
+v16b, amendment centres on v18."* Misreading: v16b IS the frozen incumbent
+(A1-7); the v18 family is the proposal space. The script computes the
+incumbent's ledger rows correctly. Adopted instead: the one-sentence role
+clarification in A3-4, because a document two reviewers can misread the same
+way is inviting it. *Mistral — "add the ACF inflation and σ upper bound to the
+script's n figure."* The script is the historical trigger diagnostic, not C1;
+its job is to reproduce §11's cited numbers, which predate those guards. The
+cross-reference comment it now carries says exactly that.
+
+**Verified sound in R2 and left alone:** `DELTA_MIN_BITS`, the K≥9 floor
+derivation, the 1/256 extremum probability, the 4/200 and 5/200 CP bounds, the
+50%/80% power arithmetic, and R1's panel record (OpenAI checked the identity
+attribution specifically and found no misattribution).
