@@ -211,7 +211,10 @@ _SPORTS_PAPER_UNITS = {
 
 
 def evaluate_paper_registry_wiring(
-    model_dir: str | None, has_production: bool, has_paper_active: bool = False
+    model_dir: str | None,
+    has_production: bool,
+    has_paper_active: bool = False,
+    pin_exists: bool | None = None,
 ) -> tuple[bool, str]:
     """The four-quadrant truth table for a paper config's registry wiring.
 
@@ -254,6 +257,21 @@ def evaluate_paper_registry_wiring(
             "production model — promotion gate flips are NOT reaching this "
             'daemon; restore model_dir = "@production" (see #1764)'
         )
+    # FIFTH state (panel: Grok + Kimi, independently): a pin whose path is
+    # GONE — artifact GC'd, renamed, or typo'd — crash-loops on restart just
+    # like an unresolvable sentinel, and the four-quadrant table green-lit it.
+    # `pin_exists is None` = the caller could not check (off-host): stay
+    # conservative and do not fail on unknowable state.
+    if pin_exists is False:
+        return False, (
+            f"model_dir={model_dir!r} is pinned to a path that does not exist — "
+            "next daemon restart crash-loops the book exactly like an "
+            "unresolvable sentinel"
+        )
+    if has_production:
+        # unreachable in the current flow (pin+production returned above), but
+        # keep the guard explicit for future reorderings.
+        return True, "pinned + production — severed wire (handled above)"
     return True, "pinned + no production model — the deliberate post-revocation state"
 
 
@@ -280,7 +298,13 @@ def _live_config_path(unit: str) -> Path | None:
         return None
     if result.returncode != 0:
         return None
-    m = re.search(r"--config[= ]+(\S+)", result.stdout)
+    # Drop comment lines first: `systemctl cat` interleaves file-path headers
+    # and drop-in comments, and a commented-out `--config /old/path.toml` in a
+    # drop-in would otherwise win the search (panel finding).
+    live_lines = "\n".join(
+        ln for ln in result.stdout.splitlines() if not ln.lstrip().startswith("#")
+    )
+    m = re.search(r"--config[= ]+(\S+)", live_lines)
     return Path(m.group(1).rstrip("\\")) if m else None
 
 
@@ -331,6 +355,7 @@ def check_paper_configs_follow_registry() -> Finding:
             summary="registry backend is not pg (off-host) — skipped",
         )
 
+    enforce_prod = os.environ.get("SIBYL_AUDIT_ENFORCE_PROD") == "1"
     try:
         from sibyl.models.registry import ModelRegistry
 
@@ -339,13 +364,14 @@ def check_paper_configs_follow_registry() -> Finding:
         return Finding(
             surface=surface,
             check_id=check_id,
-            severity="warn",
+            # On gmk a dead registry means this check saw NOTHING — letting
+            # that pass --fail-on-block-deploy is false comfort on exactly
+            # the host where the gate matters (panel: OpenAI, CRITICAL).
+            severity="block_deploy" if enforce_prod else "warn",
             ok=False,
             summary=f"registry unreachable: {type(exc).__name__}",
             actual=str(exc)[:200],
         )
-
-    enforce_prod = os.environ.get("SIBYL_AUDIT_ENFORCE_PROD") == "1"
     failures: list[dict[str, Any]] = []
     skipped: list[str] = []
     checked = 0
@@ -362,7 +388,14 @@ def check_paper_configs_follow_registry() -> Finding:
         except Exception:
             skipped.append(domain)  # registry hiccup: say so, don't fabricate
             continue
-        ok, why = evaluate_paper_registry_wiring(model_dir, has_production, has_paper_active)
+        pin_exists: bool | None = None
+        if model_dir and model_dir not in _MODEL_DIR_SENTINELS and model_dir != _PARSE_ERROR:
+            # Daemons resolve relative pins against their WorkingDirectory
+            # (/home/sibyl/sibyl == repo root, where the audit also runs).
+            pin_exists = Path(model_dir).is_dir()
+        ok, why = evaluate_paper_registry_wiring(
+            model_dir, has_production, has_paper_active, pin_exists
+        )
         if not ok:
             failures.append(
                 {"domain": domain, "config": str(cfg), "model_dir": model_dir, "why": why}
@@ -399,7 +432,7 @@ def check_paper_configs_follow_registry() -> Finding:
         return Finding(
             surface=surface,
             check_id=check_id,
-            severity="warn",
+            severity="block_deploy" if enforce_prod else "warn",
             ok=False,
             summary=(
                 f"{checked - len(skipped)} config(s) wired ok but "
