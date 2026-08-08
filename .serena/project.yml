@@ -87,8 +87,15 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   NFL nfl_lf4_20260711 (88 features, 63.6% holdout acc, AUC 0.678, promoted 2026-07-11,
   supersedes v4/92ft; PG-registered production, artifact lives on gmk only, not in this
   checkout), Crypto v16b (53
-  features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139, IR=1.056),
-  Equities v8_use_meta_features shadow_production (IC=0.158, IR=1.221, PBO=0.0). Festina
+  features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, **training/holdout** Rank IC=0.0474, IR=1.331, n_test=21530 —
+  the ADR-028 2026-08-04 shared-calendar rebaseline; the retired 0.139/1.056 pair is an
+  artifact of per-ticker phase sampling. Compare challengers against the GATE BAR
+  0.0563 / IR 1.88, never against the deployed artifact's own number),
+  Equities v8_use_meta_features shadow_production (IC=0.158, IR=1.221, PBO=0.0 — still on
+  the PRE-ADR-028 basis, not comparable to v7's 0.0474 until re-scored).
+  NO production MLB model since 2026-08-08: mlb_20260712 was revoked after FAILING its
+  pre-registered ADR-025 look-1 verdict at n=100/100 (issue #1764), so get_production("mlb")
+  returns None and /etc/sibyl/paper-mlb.toml is deliberately pinned to the artifact path. Festina
   loop closed end-to-end on paper 2026-04-18: signals→ConvictionComposite →operator
   gate (HOLD/WATCH/TRIM/EXIT)→ConvictionAllocator (long-only convex QP via scipy SLSQP)→paper
   executor (idempotent ledger). Closed-loop research factory live on NucBox 2026-04-25:
@@ -100,10 +107,10 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
   live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
   Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  ~1247 source files, ~1710 test .py files (~28.6K unit collected + 802 integration),
-  ~416K src LOC, 60 alembic migrations, 480 deploy units (as of
-  2026-08-01). R-strategy
-  flywheel suite (r_strategies/, 84 .R files — 37 discoverable wave-2-P1 sleeves
+  ~1261 source files, ~1710 test .py files (~28.6K unit collected + 802 integration),
+  ~429K src LOC, 62 alembic migrations, 484 deploy units (as of
+  2026-08-08). R-strategy
+  flywheel suite (r_strategies/, 41 .R files — 37 discoverable wave-2-P1 sleeves
   [35 scoring + 2 null] + shared _common.R + 3 retired) feeds the `rstrat`
   PSR/DSR tournament weekly (sibyl-r-strategies.timer) — research/ paper-only, no
   capital routed (#1411/#1419/#1420/#1423/#1424/#1448/#1466). Fast-domain
