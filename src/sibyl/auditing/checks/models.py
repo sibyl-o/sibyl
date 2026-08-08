@@ -390,8 +390,8 @@ def check_paper_configs_follow_registry() -> Finding:
             continue
         pin_exists: bool | None = None
         if model_dir and model_dir not in _MODEL_DIR_SENTINELS and model_dir != _PARSE_ERROR:
-            # Daemons resolve relative pins against their WorkingDirectory
-            # (/home/sibyl/sibyl == repo root, where the audit also runs).
+            # Daemons resolve relative pins against their WorkingDirectory,
+            # which is the repo root — the same cwd the audit runs from.
             pin_exists = Path(model_dir).is_dir()
         ok, why = evaluate_paper_registry_wiring(
             model_dir, has_production, has_paper_active, pin_exists
