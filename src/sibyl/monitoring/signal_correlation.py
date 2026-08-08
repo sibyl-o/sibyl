@@ -83,14 +83,22 @@ class SignalCorrelationMonitor:
         """Ingest a settlement event into the rolling window."""
         if not self._config.enabled:
             return
-        self._predictions.append(event.predicted_prob)
+        # YES-space or nothing (#1682). `predicted_prob` is SIDE-relative at
+        # position publishers while `outcome` is YES-space, so pairing them raw
+        # made every NO trade an anti-correlated observation by construction —
+        # a skilled mixed book measured r ≈ 0 and fired false degradation
+        # alerts. `prob_yes` is None when side_known=False: skip, don't guess.
+        p_yes = event.prob_yes
+        if p_yes is None:
+            return
+        self._predictions.append(p_yes)
         self._outcomes.append(float(event.outcome))
         self._n_updates += 1
 
         # Check for degradation after sufficient observations
         if len(self._predictions) >= self._config.min_observations:
             report = self.report()
-            if report.is_degraded:
+            if report.is_degraded and self._alert_supported(report):
                 logger.warning(
                     "signal_correlation degraded: pearson_r=%.3f brier=%.4f accuracy=%.3f n=%d",
                     report.pearson_r or 0.0,
@@ -99,6 +107,57 @@ class SignalCorrelationMonitor:
                     report.n_observations,
                 )
                 self._maybe_alert(report)
+
+    def _alert_supported(self, report: CorrelationReport) -> bool:
+        """Does the DATA support paging, or is `is_degraded` sampling noise?
+
+        At the min_observations floor (n=20) Pearson r has a standard error of
+        ~0.23 — the #1682 alert stream fired on r ∈ [-0.06, +0.09] against a
+        0.15 threshold, a range indistinguishable from zero at that n (7-leg
+        panel, unanimous). The REPORT still shows the point estimate; paging
+        additionally requires the one-sided 95% Fisher upper bound of r to sit
+        BELOW the threshold, i.e. "confidently degraded", not "noisily low".
+
+        The Brier branch is deliberately left ungated: with prob_yes pairing
+        its breach magnitude is meaningful, and gating both branches on the
+        pearson CI would let a genuinely mis-calibrated model hide behind a
+        noisy r.
+        """
+        # SYMMETRIC confidence (panel round 2): the first cut gated pearson but
+        # let a raw Brier breach page unconditionally — so at n=20 a Brier of
+        # 0.31 vs a 0.30 threshold (well inside its own sampling noise) paged
+        # anyway, re-opening the exact small-n hole the pearson gate closes.
+        # Both branches now require their one-sided 95% bound to clear the
+        # threshold: Brier's LOWER bound above it, pearson's UPPER bound below.
+        brier_confident = self._brier_confidently_degraded()
+        r = report.pearson_r
+        n = report.n_observations
+        if r is None or n < 4:
+            # No usable r (zero-variance outcome window): Brier is the only
+            # page path, still confidence-gated.
+            return brier_confident
+        if brier_confident:
+            return True
+        z = math.atanh(max(-0.999999, min(0.999999, r)))
+        upper = math.tanh(z + 1.645 / math.sqrt(n - 3))
+        return upper < self._config.pearson_threshold
+
+    def _brier_confidently_degraded(self) -> bool:
+        """One-sided 95% LOWER bound of the mean squared error above threshold.
+
+        The Brier score in the report is a sample mean over the window; its own
+        SE is sd(sq_errors)/sqrt(n). A constant-error window has sd=0 and the
+        bound equals the point estimate — a genuinely terrible model (e.g.
+        Brier 0.81 from confident-and-wrong) still pages immediately.
+        """
+        n = len(self._predictions)
+        if n < 2:
+            return False
+        sq_errors = [(p - o) ** 2 for p, o in zip(self._predictions, self._outcomes, strict=True)]
+        mean = sum(sq_errors) / n
+        var = sum((e - mean) ** 2 for e in sq_errors) / (n - 1)
+        lower = mean - 1.645 * math.sqrt(var / n)
+        return lower > self._config.brier_threshold
 
     # -- Public interface -------------------------------------------------
 
@@ -151,11 +210,24 @@ class SignalCorrelationMonitor:
                 AlertLevel.WARNING,
                 "Signal Correlation Degraded",
                 (
-                    f"Model discrimination degraded: "
-                    f"Pearson r={report.pearson_r:.3f} "
+                    # None-safe formatting: pearson_r is None on a zero-variance
+                    # window (e.g. every settlement in the window had the same
+                    # outcome) and rolling_brier can be None likewise. The old
+                    # `f"{None:.3f}"` raised INSIDE the try, so a Brier-degraded
+                    # model with a constant-outcome window could never page —
+                    # the alert silently no-opped. Found by the #1682 tests.
+                    f"Model discrimination degraded: Pearson r={report.pearson_r:.3f} "
+                    if report.pearson_r is not None
+                    else "Model discrimination degraded: Pearson r=n/a "
+                )
+                + (
                     f"(threshold={self._config.pearson_threshold:.3f}), "
-                    f"Brier={report.rolling_brier:.4f}, "
-                    f"n={report.n_observations}"
+                    + (
+                        f"Brier={report.rolling_brier:.4f}, "
+                        if report.rolling_brier is not None
+                        else "Brier=n/a, "
+                    )
+                    + f"n={report.n_observations}"
                 ),
                 {
                     # Registered policy slug (P1a canonicalization pattern):

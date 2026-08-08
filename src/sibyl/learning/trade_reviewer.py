@@ -188,6 +188,9 @@ class ClaudeTradeReviewer:
             contract_id=event.contract_id,
             domain=event.domain,
             side=event.side,
+            # Deliberately side-relative (NOT prob_yes): this renders next to
+            # `Side:` in a human/LLM review prompt, where "we bought NO at 69%"
+            # is the natural reading. Statistical consumers must use prob_yes.
             predicted_prob=event.predicted_prob,
             outcome="YES (event occurred)" if event.outcome else "NO (event did not occur)",
             realized_pnl=event.realized_pnl_cents / 100.0,

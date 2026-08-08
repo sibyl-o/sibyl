@@ -163,3 +163,59 @@ class TestPersistence:
         assert "buckets" in data
         assert "n_updates" in data
         assert "n_buckets" in data
+
+
+class TestYesSpaceBuckets:
+    """#1682 — a NO trade's evidence must land in the YES-space bucket.
+
+    Raw pairing put a winning NO trade (P(NO)=0.8, NO settles) in the 0.8
+    bucket as a MISS (outcome False -> beta), teaching the recalibration
+    layer that confident predictions fail — live corrupted evidence on every
+    NO trade, feeding adjusted_prob back into decisioning.
+    """
+
+    def test_no_trade_evidence_lands_in_yes_space_bucket(self) -> None:
+        from datetime import UTC, datetime
+
+        from sibyl.learning.settlement_bus import SettlementEvent
+
+        tracker = BayesianCalibrationTracker(n_buckets=10, prior_strength=0.0, min_observations=0)
+        tracker.on_settlement(
+            SettlementEvent(
+                contract_id="T-NO",
+                predicted_prob=0.8,  # P(NO)
+                outcome=False,  # contract settled NO -> the trade WON
+                realized_pnl_cents=100,
+                side="no",
+                domain="nfl",
+                settled_at=datetime.now(UTC),
+            )
+        )
+        # YES-space: p_yes = 1-0.8, outcome False -> beta in p_yes's bucket.
+        # Computed from the same expression the code evaluates (1.0 - 0.8 is
+        # 0.19999…, one bucket below a literal 0.2 — float boundary).
+        low_bucket = tracker._bucket_for(1.0 - 0.8)
+        high_bucket = tracker._bucket_for(0.8)
+        assert tracker.buckets[low_bucket]["beta"] >= 1.0
+        # The 0.8 bucket must be untouched (raw pairing put the miss THERE).
+        assert tracker.buckets[high_bucket]["beta"] == 0.0
+
+    def test_side_unknown_is_skipped(self) -> None:
+        from datetime import UTC, datetime
+
+        from sibyl.learning.settlement_bus import SettlementEvent
+
+        tracker = BayesianCalibrationTracker(n_buckets=10, prior_strength=0.0, min_observations=0)
+        tracker.on_settlement(
+            SettlementEvent(
+                contract_id="T-U",
+                predicted_prob=0.8,
+                outcome=False,
+                realized_pnl_cents=0,
+                side="no",
+                domain="nfl",
+                settled_at=datetime.now(UTC),
+                side_known=False,
+            )
+        )
+        assert tracker.n_updates == 0

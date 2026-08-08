@@ -68,8 +68,12 @@ class EconomicsRefitTrigger:
             state = _IndicatorState(self._prior_strength)
             self._indicators[indicator] = state
 
+        p_yes = event.prob_yes  # YES-space or skip (#1682)
+        if p_yes is None:
+            return
+        # Count only SCORED observations (see refit_trigger.py — same gate).
         state.n_observations += 1
-        predicted_yes = event.predicted_prob >= 0.5
+        predicted_yes = p_yes >= 0.5
         if predicted_yes == event.outcome:
             state.alpha += 1
         else:
