@@ -1232,3 +1232,412 @@ cross-reference comment it now carries says exactly that.
 derivation, the 1/256 extremum probability, the 4/200 and 5/200 CP bounds, the
 50%/80% power arithmetic, and R1's panel record (OpenAI checked the identity
 attribution specifically and found no misattribution).
+
+---
+
+## §12 — Amendment A4 (DRAFT — pending panel review; not yet in force): the gate keeps the metric and drops the magnitude bar, because C1 measured that no attainable-and-resolvable magnitude exists
+
+**Status: PROPOSED. Nothing in this section is normative until it survives panel
+review and merges. Zero observations of the A-vs-F statistic exist.**
+
+### The trigger — calibration studies C1 and C1-RPS (2026-08-08, dev data)
+
+C1 ran the A3-2 density panel under the frozen categorical log score
+(`scripts/rsi_c1_calibration.py`, n=997 preliminary):
+
+* **The 18-month rule TRIPPED on every pair independently.** Formal rule
+  (max-over-panel σ_p = 2.82 bits, `tailflat`): n_min = 947,002 → 9,300
+  months. Friendliest pair (v18: sd 0.50, 90% UB 0.66): n_min ≈ 51,400 →
+  **~42 years**. Break-even σ_p for 18 months is 0.131 bits; the minimum
+  observed sd is 3.8× above it. H (floor 4) saves ≤3×; K is duration-neutral;
+  closing a ~28× gap through δ_min means a bar of ~0.026 nats — ABOVE the
+  best real challenger's measured effect. No knob setting works.
+* **The static floor:** v18's true effect is `D_inc = +0.0128` bits/event —
+  almost exactly the gate's 2δ design point — with `I_inc` one-sided 95% LB
+  **+0.0016 > 0**: the information is real and confirmable, the *magnitude
+  bar* is what cannot be paid. Per-event log-score noise between similar
+  densities is ~0.5 bits around ~0.013 bits of signal (SNR ≈ 0.026/event).
+* Usable accrual is **~40/day**, not the 45 ceiling: 38% of historical events
+  void on thin ladders (671/1,780), plus 6% on failed inversion.
+
+C1-RPS re-ran the identical panel under the bounded production RPS
+(`scripts/rsi_c1_rps.py`, the §0 gate's own scoring, exact
+`ranked_probability_score` convention):
+
+* RPS **is** resolvable at experimental n (δ=0.001 → n_min = 1,487 → 14.7
+  months), **and v18's RPS effect is +0.00001** — zero. The real challenger
+  class improves TAIL quality; a bounded, mode-weighted score is structurally
+  blind to it. The attainability column is "no" at every candidate δ.
+* This also retro-explains §0: the gate that decided at n=1,050 in one month
+  was measuring on a scale where genuine tail improvements are invisible.
+
+**The fork, stated plainly:** under the log score the experiment is winnable
+but unmeasurable (decades per verdict); under RPS it is measurable but
+unwinnable (the known real improvement class scores zero). Both are foreknown
+0-vs-0 — theater — and A3's C1 instrument exists precisely to catch this
+before data.
+
+### A4-1 — The gate becomes an INFORMATION-CONFIRMATION gate
+
+The gated criterion becomes, on same-tick paired events, categorical scoring,
+λ* re-searched per resample, day-block bootstrap (all per A3):
+
+```
+PASS  ⇔  one-sided 95% lower confidence bound of I_inc  >  0
+```
+
+* **Correction to the draft's own claim (panel R1-A4):** an imitator's LB is
+  **= 0, never < 0** — the LB of a max(0,·) statistic cannot be negative. The
+  strict inequality in `PASS ⇔ LB > 0` is what does the work: an imitator or
+  any challenger whose I mass sits at zero in ≥5% of resamples cannot pass.
+* **δ_min is retired as a gating quantity.** Its job — a fixed, identical,
+  non-learnable threshold (A1-11) — is inherited intact by ZERO, which is the
+  one threshold that cannot be shopped in either direction. Its magnitude
+  ("unambiguously material") presumed effects of that size exist to find; C1
+  measured that they do not, at any resolvable scale, in this domain.
+* **`D_inc` leaves the gate and joins the reported diagnostics** alongside
+  `I_mkt`/`D_mkt` and RPS-vs-market. Every PASS is annotated with its `D_inc`
+  CI; a PASS whose `D_inc` upper bound < 0 is labeled *"information not yet
+  expressible"*. Rationale for demotion: promotion here is to SHADOW (paper)
+  only — nothing live routes on it (§7, ADR-005) — and C1 showed `D_inc`'s
+  variance (~0.5 bits/event) makes any deployed-gain bar either unpayable or
+  vacuous. The A1-3 expression concern is real but belongs to the LIVE gate,
+  which this experiment never touches.
+* **What survives unchanged:** the frozen incumbent baseline (A3-1), the
+  identity guard (imitation still earns I = 0 exactly, and LB(0) < 0 — an
+  imitator can NEVER pass), the ITT denominator, the IUT trend statistic at
+  OBF boundaries, sign-flip inference over K=12 pairs, the null worlds and
+  canary (A3-3), the market-blind policy, and the Aug-19 quarantine.
+
+**The claim narrows a third time, and is restated in full:** the RSI claim
+becomes — `A`'s rate of producing challengers with **confirmed incremental
+information over the frozen incumbent** (I_inc LB > 0) rises over blocks and
+dominates `F`'s. Not market-beating. Not deployable-gain. Confirmed
+information, at a 95% one-sided bar, against a frozen comparator. That is
+what this domain's data can adjudicate inside 15 months, and it is still a
+real meta-level claim: an imitator cannot pass, and the null false-pass rate
+of the exact implemented gate was MEASURED at **3/100** under the frozen
+jitter prior on real ladders (design target ≤5%; four panel legs disagreed
+about this rate by two orders of magnitude — from ~0% to ~100% — and the
+measurement adjudicated it).
+
+> **The draft's arm-symmetry claim was FALSE and is withdrawn (Kimi, R1-A4).**
+> "False passes cancel in the interaction" holds only if the null pass rate is
+> challenger-class-independent — and it is not. The concrete exploit: a
+> challenger that shaves sub-0.1%-per-event tail mass gains a sliver of log
+> score on ~every event and loses catastrophically only on events too rare to
+> appear inside a 37-day block; no bootstrap can see unsampled regimes. Once
+> `A` LEARNS to propose that class, false passes become arm-specific and the
+> interaction manufactures a "real" effect out of unsampled risk. The fix is
+> structural, frozen here: **a challenger tail-floor envelope** — eligibility
+> requires challenger density ≥ **0.25 ×** the incumbent's tail mass beyond
+> the incumbent's frozen 0.5% quantile on each side; violations are ITT
+> non-passes. This kills the channel at the source; the residual scope limit
+> (a pass certifies information *in sampled regimes*) is disclosed in §8.
+
+### A4-2 — Re-derived block size and duration (from C1's measured quantities)
+
+v18 — a true-effect ≈ +0.019-bit-I challenger — cleared the A4-1 gate at
+n = 997 in the calibration window (LB +0.0016). **That is a retrospective
+statement about the same data that motivated this amendment**, and six panel
+legs independently flagged the winner's curse: v18 sits at z ≈ 1.79 against a
+1.645 bar, so PROSPECTIVE per-block power at the v18 design point is ~56% at
+n = 1,000 — a coin flip — and v18 is plausibly a CEILING for the effect sizes
+the generator will actually produce, not a typical draw. Block size is
+therefore set at **n_min = 1,500 freshly-settled paired events** (per-block
+power ≈ 71% at the v18 point, ~50% under a 30% effect deflation), giving at
+the measured usable accrual (~40/day):
+
+* block wall-clock ≈ **37.5 days**
+* H = 12 → total ≈ **15 months** — the 18-month rule clears with a 3-month
+  margin, on measured numbers rather than hope.
+* The block-1 F-arm variance audit (A3-2) still runs; its committed formula
+  now inflates n_min if realized I-statistic noise exceeds C1's implied scale.
+
+**Expected pass rates become non-degenerate**, which the trend statistic
+needs: a per-trial 5% false-pass floor plus real-signal passes puts the base
+rate plausibly in the 5–15% band — the neighborhood the A2 power simulation
+assumed (0.15) rather than the ~0% the δ_min bar forced.
+
+### A4-3 — Honesty about direction, because this is the first bar-LOWERING amendment
+
+Every prior amendment made the claim harder or the design stricter. A4 makes
+passing EASIER, and no directionality argument hides that. The defense is
+specific: (i) the quantity being abandoned was measured — by the instrument
+this document mandated for exactly this purpose — to make the experiment
+foreknown-null at ANY challenger quality, which is not rigor but its costume;
+(ii) the change happens with ZERO observations of the primary statistic, on
+dev data, before any arm exists; (iii) every anti-gaming control survives,
+the per-trial false-pass rate is the designed 5% and arm-symmetric, and the
+null worlds + canary calibrate the machinery end-to-end before block 1;
+(iv) the alternative — running a foreknown 0-vs-0 for 10 months — spends the
+same resources to learn nothing and call it discipline.
+
+### Rejected alternatives, with the measurements that killed them
+
+* **RPS gate at any δ** — feasible, unwinnable (v18 effect +0.00001; grid in
+  `scripts/rsi_c1_rps.py` output). Kept as a reported diagnostic.
+* **Log-score δ_min at any value** — unwinnable or unpayable (C1 grid).
+* **Winsorized/trimmed/capped log deltas** — improper or statistic-gameable
+  (win-small-often/lose-huge-rarely defeats symmetric trimming); panel R1
+  rejected propriety-breaking rescues and C1's tail-carried mean confirms the
+  mechanism.
+* **Tail-conditional scoring** (score only events realizing in incumbent
+  tails) — the estimand is real but subset accrual (~5% of events) puts it
+  back at multi-year per-trial resolution.
+
+### A4 panel round R1 + measurement adjudication (2026-08-08)
+
+Seven legs reviewed the A4 draft (max effort). All seven said adoptable-with-
+fixes; they **contradicted each other by two orders of magnitude on the
+central question** — the null false-pass rate of the λ*-per-resample bootstrap
+LB (Gemini: ~100%, CRITICAL, "noise passes almost surely"; GLM: ~5.3%; Kimi:
+~1%, "conservative"; DeepSeek: possibly ~0%). Per the standing rule, the
+disagreement was settled by measurement, not by vote:
+`/tmp/c1_gate_calib` ran the EXACT implemented gate (λ* re-searched per
+resample, max(0,·), day-block bootstrap, 5th percentile, strict > 0) against
+100 renormalized jitter-prior challengers on the real ladders:
+
+> **Measured null false-pass rate: 3/100.** Design target ≤ 5%.
+
+* **REFUTED by measurement:** Gemini's CRITICAL. The error: LB ≥ 0 was
+  conflated with the pass rule LB **>** 0 — under null, ≥5% of resamples land
+  at exactly 0, the 5th percentile is 0, and 0 > 0 fails. (An honest note:
+  the author's own first synthetic check "confirmed" Gemini at 64% — because
+  it applied multiplicative jitter WITHOUT ladder renormalization, handing
+  the blend a mechanical E[ε]>1 edge the real pipeline divides out. A null
+  world must be constructed null; the same lesson as A3-3's world taxonomy.)
+* **CONFIRMED:** the boundary is conservative (Kimi/GLM/Grok), and the exact
+  LB algorithm is now specified normatively: percentile day-block bootstrap,
+  2,000 resamples, λ* re-searched per resample, per-resample max(0,·), LB =
+  5th percentile, pass ⇔ LB > 0.
+* **Subsample power, honestly labeled:** v18 pass rate 57% at n=500, 83% at
+  n=750, "100%" at n=1,000 — but n=1,000 of a 997-event window IS the full
+  window, so that row restates the one observed pass and is NOT prospective
+  power. The analytic prospective estimate (~56% at n=1,000, z=1.79) governs;
+  hence n_min = 1,500.
+
+**Adopted (and applied above or listed as obligations):**
+
+1. **Recalibration-envelope baseline (OpenAI — the construct-validity attack;
+   GLM/Kimi's "calibration-farming" corner).** A fixed uniform or temperature
+   flattening of an overconfident incumbent yields genuine blend gains with
+   zero event-specific information; an I-only gate against the raw incumbent
+   would certify "knows the incumbent is overconfident" — one bit, learnable
+   once, farmable forever. The gate's baseline therefore becomes the
+   **cross-fitted temperature-recalibrated incumbent**: P_recal =
+   renorm(P_inc^(1/τ)) with τ chosen by day-fold cross-fit from the frozen
+   grid {0.7, 0.8, …, 1.5}; PASS ⇔ LB of I(blend(P_recal, Q)) − L(P_recal)
+   > 0. A pass then certifies information BEYOND recalibration.
+   **Measurement C2 is mandated before A4 freezes:** v18's I against P_recal
+   (does the one real challenger survive the harder baseline?) and the null
+   rate of the exact envelope gate. If v18 fails C2, A4 must be redesigned —
+   better to learn that now than in block 3.
+2. **Tail-floor envelope** (Kimi's must-fix; applied in A4-1 above) + the
+   withdrawal of the false arm-symmetry claim.
+3. **n_min = 1,500** (winner's curse; six legs; applied in A4-2).
+4. **Type I under A4 must be re-derived, never inherited** (Kimi): the quoted
+   0.003–0.013 belongs to the OLD rule. The A3-3 pipeline-null suite runs the
+   exact A4 gate; its measured per-trial component is now 3%.
+5. **Two-tier structure** (Grok/GLM/Kimi/OpenAI): Tier-1 = information
+   confirmation (this gate; promotes to the quarantined label). Tier-2 =
+   deferred magnitude ESTIMAND, no bar: every pass's D_inc CI is reported,
+   and the frozen-λ̂ blend is shadow-tracked for one block post-pass, so
+   "inexpressible" converts to "expressed, with one block's lag" or stays
+   honestly negative. Magnitude is deferred, not dropped.
+6. **Claim renaming** (GLM/OpenAI): passes are labeled
+   `shadow_information_confirmed`, never `shadow_production`; the claim reads
+   "finds complementary information expressible as convex-blend improvement
+   over the recalibrated frozen incumbent." Per-pass challenger-class
+   taxonomy (family-swap / shrink / mean-shift / tail-surgery / side-info)
+   is reported (Kimi), so the published record shows WHAT was learned.
+7. **RPS conclusion narrowed** (DeepSeek/Kimi/OpenAI): the measured
+   invisibility is specific to tail-shape improvements at matched (μ,s), and
+   the 0.0001 sd is panel-flattered ~10–25× (matching removes vol-estimate
+   noise; production-representative sds: 0.0010–0.0025). The defensible
+   statement: no practically attainable RPS gain exists for the challenger
+   class constructible today. "RPS impossible" is withdrawn.
+8. **The 42-year derivation, shown** (Kimi/OpenAI asked): n₈₀ =
+   ⌈((1.645+0.842)·0.6577/0.0072135)²⌉ ≈ 51,400 events per trial ÷ 40.1/day
+   ≈ 1,282 days per block × H=12 = 15,384 days ≈ 42 years. (OpenAI's 21.9y
+   used the point sd without the H compounding.)
+9. **Cross-pair correlation disclosure** (OpenAI): all pairs score the same
+   shared event stream, so pair deltas are cross-correlated through common
+   shocks. Sign-flip inference stays EXACT (each pair's label was physically
+   randomized), but the A2 power simulation assumed independent pairs and is
+   therefore optimistic; disclosed in §8.
+
+**Rejected, with reasons:** *Mistral — "no fixes needed; winner's curse
+negligible (block size based on variance, not effect magnitude)."* The LB>0
+clearing is a mean-vs-SE comparison; effect magnitude is central, and the
+measured z=1.79 makes the curse quantitative, not negligible. *Gemini's
+fixed-λ* fix* — unnecessary given the measured 3% (its premise was refuted),
+and fixing λ* full-sample would UNDERstate λ-selection uncertainty; the
+specified re-searched algorithm is kept, now with its measured size.
+
+**STATUS: A4 remains DRAFT.** It freezes only after C2 (recalibration-envelope
+measurement) passes review — the one open question with the power to force a
+redesign.
+
+### C2 result — the envelope's own control-check failed, and the gate design iterates once more (2026-08-08)
+
+C2 ran the R1-A4 item-1 gate (cross-fitted temperature-recalibrated baseline,
+n = 999 events) and returned three findings:
+
+1. **v18 survives the envelope**: LB +0.00293 — *stronger* than vs the raw
+   incumbent (+0.00170), because the cross-fit chose τ̂ = 0.8–0.9: the
+   incumbent is UNDERconfident, and sharpening it makes v18's tail information
+   more visible.
+2. **OpenAI's attack was real**: a pure recalibration challenger PASSES the
+   raw-baseline A4 gate (LB +0.00048) and is killed by the envelope (LB 0).
+   Calibration-farming was not a theoretical concern.
+3. **The envelope gate itself is broken: measured null false-pass 26/60 =
+   43%** against the same jitter prior that gave 3/100 on the raw baseline.
+   Mechanism: the cross-fitted sharpening over-corrects on held-out days, so
+   the baseline becomes miscalibrated in the OPPOSITE direction — and any
+   flattish no-information challenger earns genuine blend gains by partially
+   undoing the over-sharpening. The cure re-created the disease it treated,
+   pointed the other way. (The same lesson, third occurrence today: every new
+   control needs its own null measurement before it is trusted.)
+
+**Superseding gate design (C2b, measurement running before adoption):** drop
+cross-fitting entirely. `PASS ⇔ min over τ ∈ {0.7, 0.8, …, 1.5} of
+LB(I vs P_τ) > 0` — an intersection over the FROZEN temperature family, each
+`P_τ = renorm(P_inc^(1/τ))` a deterministic transform with zero fitted
+parameters. Properties: a pure recalibration challenger cannot pass (against
+its own τ it earns exactly 0); a null challenger must beat all nine baselines
+simultaneously (null rate ≤ the raw gate's measured 3%); intersection-union
+needs no multiplicity correction; and v18's two already-measured legs
+(+0.0017 at τ=1.0, +0.0029 at τ≈0.85) suggest it clears. C2b measures all
+nine v18 legs, the recalibration-challenger kill, and the min-gate null rate.
+A4 freezes only if C2b returns: v18 min-leg LB > 0, recalibration challenger
+FAIL, null rate ≤ 5%.
+
+### C2b result — the min-over-τ gate passes all three pre-stated conditions (2026-08-08)
+
+Measured on 999 events / 25 days, exact A4 LB algorithm per leg:
+
+| condition (pre-stated above) | required | measured |
+|---|---|---|
+| v18 clears every τ ∈ {0.7…1.5} | min-leg LB > 0 | **+0.00116** (binding leg τ=0.9; all nine legs positive, τ=0.7: +0.0104 … τ=1.5: +0.0488) |
+| pure recalibration challenger | FAIL | **FAIL** — min leg exactly 0 at its own family member (τ=0.8), as the algebra requires |
+| min-gate null false-pass rate | ≤ 5% | **0/60** (jitter prior; the intersection drove the raw gate's 3% to 0 — conservative direction) |
+
+**The A4 gate, final form:** `PASS ⇔ min over τ ∈ {0.7, 0.8, …, 1.5} of
+LB(I(blend(P_τ, Q)) − L(P_τ)) > 0`, each `P_τ = renorm(P_inc^(1/τ))`
+deterministic, each LB the exact specified algorithm (day-block percentile
+bootstrap, 2,000 resamples, λ* re-searched per resample, per-resample
+max(0,·), 5th percentile, strict > 0). Everything else in A4 as adjudicated:
+n_min = 1,500; tail-floor envelope; identity guard; ITT; two-tier reporting;
+`shadow_information_confirmed` labeling; per-pass taxonomy.
+
+Power note, disclosed: v18's binding-leg LB (+0.00116) is smaller than its
+raw-gate LB (+0.00170), so the intersection costs some power against the
+weakest leg; the n_min = 1,500 winner's-curse margin was sized for exactly
+this kind of erosion, and the block-1 F-arm audit adjusts if realized noise
+exceeds C1's scale.
+
+Reproduction: `scripts/rsi_c2_envelope.py` (C2) and
+`scripts/rsi_c2b_min_gate.py` (C2b).
+
+### A4 panel round R2 — the merge-gate review found the measurement layer short (2026-08-08)
+
+Six legs reviewed the final diff. The gate CONSTRUCTION survived (four legs
+independently confirmed the shared-resample min-of-LBs design is correct and
+conservative; the own-family kill works as the algebra requires); the
+MEASUREMENTS did not:
+
+* **nboot mismatch (all six):** the spec says 2,000 resamples; the headline
+  v18 legs were measured at 1,500 and the null suite at 300. A freeze may not
+  cite measurements of a different algorithm than it freezes. Partially cured
+  before the round closed: the seed-stability run measured the binding leg at
+  **B = 2,000 across 8 independent seeds — all positive, min +0.00110** — and
+  40 additional null replicates brought the jitter family to **1/100**
+  (exact one-sided 95% upper bound ≈ 4.7% ≤ 5%). The full null suite re-runs
+  at spec in C3.
+* **The mid-grid recalibration hole (four legs independently):** a pure
+  recalibration at τ′ = 0.85 — exactly where C2 measured the incumbent's true
+  miscalibration — has no exact-zero own-family leg on the nine-point grid
+  and could in principle gain on all nine legs with zero outcome information.
+  The structural fix, adopted: **a TENTH leg at the challenger's own
+  outcome-free projected temperature** `τ*(Q) = argmin_τ mean‖P_τ − Q‖²`
+  (full-ladder L2, computed from the incumbent and the challenger ONLY — no
+  outcome contact, so no C2-style overfit channel). Any pure recalibration
+  meets itself at its own τ* and earns exactly 0 → cannot pass. C3 measures
+  whether v18 survives the τ*-leg (the live risk: a continuum minimum can be
+  harder than the grid minimum) and the null families at spec.
+* **Label correction:** the C2 "flattener (τ′=0.8)" SHARPENS under
+  `p^(1/τ)` — the record now calls it the *recalibration (sharpener)
+  challenger*. The C2 attack passed the raw gate by sharpening an
+  underconfident incumbent; the envelope's failure mode was the opposite
+  direction. Both directions are now named correctly.
+* **Scope of the no-information guarantee, stated precisely (OpenAI):** the
+  gate's null guarantee covers OUTCOME-FREE transforms of the incumbent
+  (temperature family and its mixtures — the measurable no-info class). A
+  challenger built by fitting calibration maps to PAST OUTCOMES carries real
+  (if modest) predictive information; it passes legitimately, is labeled by
+  the per-pass taxonomy as shrink/calibration-class, and the transfer test +
+  trend statistic prevent one static calibration bit from masquerading as
+  RSI. "Not explainable by nine temperatures" was never the claim;
+  "confirmed information beyond every outcome-free recalibration" is.
+* **Rejected with reasons:** Mistral's CRITICAL "shared resample stream
+  breaks the intersection" (four legs + construction: a fixed challenger
+  cannot align with resamples drawn after it; sharing the stream is the
+  conservative configuration, now PINNED in the spec); the "0/60 upper bound
+  5.95%" arithmetic (exact one-sided bound is 4.87%; two legs used the
+  two-sided or rule-of-three form).
+
+**Spec pins, normative:** B = 2,000 resamples; one resample stream per
+bootstrap iteration scored against every leg; the decision is the MIN OF
+PER-LEG LBs, never the LB of the per-resample min (strictly harsher — do not
+"fix" this post-freeze); LB = sorted[int(0.05·B)] (zero-indexed, the
+(0.05B+1)-th smallest); challenger and baseline realized-cell probabilities
+clipped identically to [1e-6, 1−1e-6]; bootstrap seeds recorded in the run
+artifact; measurement window disclosed (the C2b record used the full 999-event
+/ 25-day dev window — n_min = 1,500 is the EXPERIMENT's per-block accrual
+floor, not a constraint on dev measurements, which are labeled with their n).
+
+**A4 status: construction frozen; freeze-at-merge awaits C3** — the 10-leg
+v18 measurement and the null-family suite at spec. If v18 fails the τ*-leg
+or any outcome-free null family exceeds 5%, the gate iterates again before
+any experiment is built.
+
+### C3/C3b — the freeze measurements, complete (2026-08-08)
+
+**C3 (10-leg gate, B=2,000, 999–1,003 events / 25 days):** v18 passed at MIN
++0.00145 with the τ*-projection leg delivering the cleanest fact in the whole
+arc — the projection found v18's own effective temperature (τ* = 0.871) and
+v18 **beats its own temperature shadow** (+0.00178): its information is
+genuinely non-temperature. All five mid-grid recalibrations and the C2
+envelope-as-challenger died at exactly 0 on their own projection. Null
+families: jitter 1/100 (CP UB ≈ 4.7%), Dirichlet-mixture 0/100 — but
+**day-heterogeneous τ passed 7/100**, the exact cluster-aligned family one R2
+leg predicted: day-level calibration wobble is outcome-free yet structurally
+invisible to a day-block bootstrap. A genuine Type-I breach, caught by
+measurement.
+
+**C3b closes it with leg 11 — the per-day projected temperature composite**
+(per settle-day outcome-free L2 projection τ*_d, the cluster-level analog of
+the τ*-leg; the leg set now mirrors the data's dependence structure: one
+global projection, one per-cluster projection):
+
+| condition | measured |
+|---|---|
+| v18 through the **11-leg** gate | **PASSES, MIN = +0.00089** (binding leg = τ*_day; zero-count 30/2000 vs the 100-rank flip threshold, MC rank-SE ≈ 10 — not seed-fragile) |
+| day-heterogeneous τ ×100 | **1/100** (was 7/100; CP UB ≈ 4.7% ≤ 5%) |
+| mid-grid recals + envelope | all FAIL at exactly 0 |
+| jitter / Dirichlet-mix | 1/100, 0/100 — conservative upper bounds under 11 legs (adding a conjunct only lowers pass rates) |
+
+**THE GATE, FINAL FROZEN FORM:** `PASS ⇔ min over ELEVEN legs of
+LB(I(blend(P_leg, Q)) − L(P_leg)) > 0` — legs = nine frozen temperatures
+{0.7…1.5}, the global outcome-free projection τ*(Q), and the per-day
+outcome-free projection composite τ*_d(Q); B = 2,000; one shared resample
+stream; min-of-per-leg-LBs; sorted[int(0.05·B)]; symmetric clipping; strict
+inequality. Honest note: v18's binding margin thinned across the arc
+(+0.00170 raw → +0.00145 ten-leg → +0.00089 eleven-leg) — each leg that
+closed a no-information family also shaved the real challenger's measured
+residue. That is the correct direction of trade, it is what "confirmed
+information" ought to mean, and the block-1 F-arm audit adjusts n_min if the
+realized noise exceeds C1's scale. Reproduction: `scripts/rsi_c3_freeze_gate.py`.
+
+**A4 status: measurement-complete. FROZEN AT MERGE.**
