@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from sibyl.auditing.framework import Finding, Severity, register_check
 from sibyl.models.registry_diff import compare_backends
@@ -186,4 +187,195 @@ def check_registry_json_pg_consistency() -> Finding:
             ],
         },
         remediation=remediation,
+    )
+
+
+# ---------------------------------------------------------------------------
+# paper config ↔ registry wiring (#1764 — the standing trap left by the
+# ADR-025 look-1 revocation)
+# ---------------------------------------------------------------------------
+
+# KEEP IN SYNC with cli/factory._REGISTRY_MODEL_DIR_SENTINELS — enforced by
+# test_sentinel_set_matches_factory, not by this comment. Duplicated rather
+# than imported because auditing checks must stay import-light (factory drags
+# the full trading stack).
+_MODEL_DIR_SENTINELS = frozenset(
+    {"@production", "registry", "registry:production", "@paper_active"}
+)
+
+_SPORTS_PAPER_UNITS = {
+    "mlb": "sibyl-paper-mlb.service",
+    "nhl": "sibyl-paper-nhl.service",
+    "nfl": "sibyl-paper-nfl.service",
+}
+
+
+def evaluate_paper_registry_wiring(model_dir: str | None, has_production: bool) -> tuple[bool, str]:
+    """The four-quadrant truth table for a paper config's registry wiring.
+
+    Pure by design (planner pattern) so every quadrant is unit-testable
+    without systemd or PG. Both failure quadrants are states this repo has
+    actually been in:
+
+    * pin + production        -> the #1050 registry-follows wiring is severed:
+      a `sports_promotion` gate flip never reaches the daemon, and nobody
+      notices until someone asks why the new model isn't serving (#1764's
+      standing trap — the deliberate post-revocation pin MUST be restored to
+      a sentinel when a successor promotes).
+    * sentinel + no production -> `_resolve_model_dir` raises on an
+      unresolvable sentinel, so the NEXT restart (deploy hooks restart stale
+      daemons daily) crash-loops the book and strands its open positions —
+      the exact near-miss of the 2026-08-08 mlb_20260712 revocation.
+    """
+    if model_dir is None:
+        return False, "config has no [domains.*] model_dir"
+    is_sentinel = model_dir in _MODEL_DIR_SENTINELS
+    if is_sentinel and has_production:
+        return True, "sentinel + production model — wiring intact"
+    if is_sentinel and not has_production:
+        return False, (
+            f"model_dir={model_dir!r} is unresolvable (no production model) — "
+            "next daemon restart crash-loops the book; pin an explicit "
+            "artifact path until a successor promotes"
+        )
+    if not is_sentinel and has_production:
+        return False, (
+            f"model_dir={model_dir!r} is PINNED while the registry has a "
+            "production model — promotion gate flips are NOT reaching this "
+            'daemon; restore model_dir = "@production" (see #1764)'
+        )
+    return True, "pinned + no production model — the deliberate post-revocation state"
+
+
+def _live_config_path(unit: str) -> Path | None:
+    """The ``--config <path>`` the LIVE unit actually uses, via systemctl.
+
+    Resolving from ExecStart rather than a filename convention is the point:
+    /etc/sibyl carries hyphen/underscore twin files with OPPOSITE model_dir
+    semantics (paper-mlb.toml vs paper_mlb.toml), and reading the wrong twin
+    nearly produced a false "revocation is serving-safe" conclusion on
+    2026-08-08. Only ExecStart knows which twin is real.
+    """
+    import re
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "cat", unit],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    m = re.search(r"--config[= ]+(\S+)", result.stdout)
+    return Path(m.group(1).rstrip("\\")) if m else None
+
+
+def _config_model_dir(path: Path, domain: str) -> str | None:
+    import tomllib
+
+    try:
+        data = tomllib.loads(path.read_text())
+    except Exception:
+        return None
+    dom = data.get("domains", {}).get(domain, {})
+    val = dom.get("model_dir")
+    return str(val) if val is not None else None
+
+
+@register_check(
+    surface="models/paper_registry_wiring",
+    check_id="paper_config_follows_registry",
+    description=(
+        "each sports paper daemon's LIVE config (resolved from ExecStart, not "
+        "filename convention) either follows the registry via a sentinel when "
+        "a production model exists, or is explicitly pinned when none does — "
+        "the two failure quadrants are a silently-severed promotion wire "
+        "(#1764) and a crash-loop-on-restart sentinel"
+    ),
+)
+def check_paper_configs_follow_registry() -> Finding:
+    import os
+
+    check_id = "paper_config_follows_registry"
+    surface = "models/paper_registry_wiring"
+
+    # Production existence comes from the registry the DAEMONS read. On a box
+    # without PG (CI, dev mac) this raises or returns json-backend results that
+    # do not describe gmk — self-skip rather than report host-state noise.
+    if os.environ.get("SIBYL_REGISTRY_BACKEND") != "pg":
+        return Finding(
+            surface=surface,
+            check_id=check_id,
+            severity="info",
+            ok=True,
+            summary="registry backend is not pg (off-host) — skipped",
+        )
+
+    try:
+        from sibyl.models.registry import ModelRegistry
+
+        registry = ModelRegistry()
+    except Exception as exc:
+        return Finding(
+            surface=surface,
+            check_id=check_id,
+            severity="warn",
+            ok=False,
+            summary=f"registry unreachable: {type(exc).__name__}",
+            actual=str(exc)[:200],
+        )
+
+    enforce_prod = os.environ.get("SIBYL_AUDIT_ENFORCE_PROD") == "1"
+    failures: list[dict[str, Any]] = []
+    checked = 0
+    for domain, unit in _SPORTS_PAPER_UNITS.items():
+        cfg = _live_config_path(unit)
+        if cfg is None or not cfg.is_file():
+            continue  # unit absent on this host — not this check's business
+        checked += 1
+        model_dir = _config_model_dir(cfg, domain)
+        try:
+            has_production = registry.get_production(domain) is not None
+        except Exception:
+            continue  # per-domain registry hiccup: skip, don't fabricate
+        ok, why = evaluate_paper_registry_wiring(model_dir, has_production)
+        if not ok:
+            failures.append(
+                {"domain": domain, "config": str(cfg), "model_dir": model_dir, "why": why}
+            )
+
+    if checked == 0:
+        return Finding(
+            surface=surface,
+            check_id=check_id,
+            severity="info",
+            ok=True,
+            summary="no sports paper units resolvable on this host — skipped",
+        )
+    if failures:
+        return Finding(
+            surface=surface,
+            check_id=check_id,
+            severity="block_deploy" if enforce_prod else "warn",
+            ok=False,
+            summary=f"{len(failures)} paper config(s) mis-wired vs registry",
+            expected="sentinel iff a production model exists (per domain)",
+            actual="; ".join(f"{f['domain']}: {f['why']}" for f in failures),
+            detail={"failures": failures},
+            remediation=(
+                'pin + production: restore model_dir = "@production" in the '
+                "listed config, then restart the daemon. sentinel + no "
+                "production: pin the artifact path explicitly. Context: #1764."
+            ),
+        )
+    return Finding(
+        surface=surface,
+        check_id=check_id,
+        severity="info",
+        ok=True,
+        summary=f"{checked} sports paper config(s) correctly wired vs registry",
     )
