@@ -123,20 +123,41 @@ class SignalCorrelationMonitor:
         pearson CI would let a genuinely mis-calibrated model hide behind a
         noisy r.
         """
+        # SYMMETRIC confidence (panel round 2): the first cut gated pearson but
+        # let a raw Brier breach page unconditionally — so at n=20 a Brier of
+        # 0.31 vs a 0.30 threshold (well inside its own sampling noise) paged
+        # anyway, re-opening the exact small-n hole the pearson gate closes.
+        # Both branches now require their one-sided 95% bound to clear the
+        # threshold: Brier's LOWER bound above it, pearson's UPPER bound below.
+        brier_confident = self._brier_confidently_degraded()
         r = report.pearson_r
         n = report.n_observations
         if r is None or n < 4:
-            # No usable r: only a Brier breach can page.
-            return report.rolling_brier is not None and (
-                report.rolling_brier > self._config.brier_threshold
-            )
-        if report.rolling_brier is not None and (
-            report.rolling_brier > self._config.brier_threshold
-        ):
+            # No usable r (zero-variance outcome window): Brier is the only
+            # page path, still confidence-gated.
+            return brier_confident
+        if brier_confident:
             return True
         z = math.atanh(max(-0.999999, min(0.999999, r)))
         upper = math.tanh(z + 1.645 / math.sqrt(n - 3))
         return upper < self._config.pearson_threshold
+
+    def _brier_confidently_degraded(self) -> bool:
+        """One-sided 95% LOWER bound of the mean squared error above threshold.
+
+        The Brier score in the report is a sample mean over the window; its own
+        SE is sd(sq_errors)/sqrt(n). A constant-error window has sd=0 and the
+        bound equals the point estimate — a genuinely terrible model (e.g.
+        Brier 0.81 from confident-and-wrong) still pages immediately.
+        """
+        n = len(self._predictions)
+        if n < 2:
+            return False
+        sq_errors = [(p - o) ** 2 for p, o in zip(self._predictions, self._outcomes, strict=True)]
+        mean = sum(sq_errors) / n
+        var = sum((e - mean) ** 2 for e in sq_errors) / (n - 1)
+        lower = mean - 1.645 * math.sqrt(var / n)
+        return lower > self._config.brier_threshold
 
     # -- Public interface -------------------------------------------------
 

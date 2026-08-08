@@ -134,10 +134,20 @@ class SettlementEvent:
 
         THE SPACE MISMATCH THIS EXISTS TO FIX (#1682, the #1161 side-flip class
         on the settle path): position publishers stamp ``predicted_prob`` from
-        ``Signal.model_prob``, which is SIDE-relative — P(the side I bought pays
-        out); the field's own edge arithmetic proves it (``edge_cents =
-        model_prob_cents - price_cents`` where ``price_cents`` is the SIDE's
-        price). ``outcome`` however is YES-space at every publisher (the settle
+        ``Signal.model_prob``, which is SIDE-relative — proven AT THE SOURCE,
+        not inferred: ``directional.py``'s NO branch executes
+        ``model_prob = 1.0 - model_prob``, and the ADR-021 #24 comment above it
+        documents both spaces (the ledger deliberately snapshots the UNflipped
+        ``forecast_prob`` because the flipped value corrupted measurement —
+        this property is the same fix the bus path never got). Corroborated on
+        31,140 live NO-side ledger rows: contract-space P(YES) ≈ 0.21 against
+        YES ≈ 43¢, i.e. the side-relative value stamped on the bus was ≈ 0.79.
+
+        PUBLISHER CONTRACT (panel round 2): ``predicted_prob`` with an explicit
+        ``side="no"`` MUST be side-relative — never publish a YES-space
+        probability with ``side="no"``, or this property double-flips it.
+
+        ``outcome`` however is YES-space at every publisher (the settle
         sweep's ``favorable`` comes from the settler's ``== "yes"``; the trade
         logger param at the same site is literally named ``outcome_yes``).
 

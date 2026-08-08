@@ -371,3 +371,26 @@ class TestAlertConfidenceGate:
         assert report.rolling_brier is not None and report.rolling_brier < 0.30
         assert report.pearson_r is not None and report.pearson_r < -0.9
         assert am.alert.called, "confidently negative r must page via the CI branch"
+
+    def test_noisy_brier_just_over_threshold_does_not_page(self) -> None:
+        """Panel round 2: the first cut let a raw Brier breach bypass the
+        confidence gate entirely, re-opening the small-n hole. Alternating
+        (0.8 -> NO, 0.9 -> YES) gives Brier 0.325 > 0.30 (is_degraded) with
+        sq-error sd ≈ 0.32, so the one-sided lower bound sits ~0.21 — well
+        inside noise. Meanwhile r = +1.0, so the pearson branch cannot page:
+        only an unguarded Brier branch could, and it must not.
+        """
+        am = MagicMock()
+        mon = SignalCorrelationMonitor(
+            SignalCorrelationConfig(window=200, min_observations=20),
+            alert_manager=am,
+        )
+        for i in range(20):
+            if i % 2 == 0:
+                mon.on_settlement(_event(0.8, outcome=False))  # (0.8)^2 = 0.64
+            else:
+                mon.on_settlement(_event(0.9, outcome=True))  # (0.1)^2 = 0.01
+        report = mon.report()
+        assert report.rolling_brier is not None and report.rolling_brier > 0.30
+        assert report.is_degraded
+        assert not am.alert.called, "a Brier breach inside its own noise must not page"
