@@ -790,3 +790,321 @@ comparator is frozen and **shared**, so §0 knowledge about it is a symmetric
 constant that cancels in the interaction; a fresh incumbent would itself be an
 outcome-informed choice, and dropping crypto would discard the only domain with
 adequate event mass. Excluding it would be signalling, not rigor.
+
+---
+
+## §11 — Amendment A3: the promotion gate is re-based on the incumbent, because the market leg cannot be resolved in this lifetime (2026-08-08)
+
+**Filed before any observation of the primary statistic exists. The trigger is
+development data, disclosed in full below.**
+
+### The trigger — a base-rate reality check (2026-08-07, dev data)
+
+Before building the harness, the realistic base pass rate was estimated from
+the ledger (read-only; snapshot rule: per event, the prediction tick with the
+most quoted brackets, tie → latest; void on realized-bracket-missing, <3 quoted
+brackets, or degenerate renormalization). Three findings:
+
+1. **The vacuity is row-level and proven.** Of 400 sampled challenger rows, 370
+   are identical to the incumbent's at 1e-12 and the rest differ by ≤3.6e-07
+   (float noise). The production bracket ladder has zero learned parameters, so
+   a challenger that does not act on the serving-path **density** is the same
+   forecaster under a different name.
+2. **The vs-market leg is statistically unpayable.** v16b vs the contemporaneous
+   market on the 246 quote-bearing events: `D = +0.03` bits/event, bootstrap 95%
+   CI **[−0.107, +0.170]**, median −0.10, per-event sd **1.105 bits** (9% of
+   events beyond ±2 bits — genuine fat tails, not clip artifacts). For the CI
+   lower bound to clear δ_min = 0.0072 bits when the true effect is *twice* the
+   bar requires ~**63,000** usable events at 50% power (~145,000 at 80%).
+   Quote-bearing events accrue at ~45/day — the full KXBTCD+KXETHD hourly
+   stream, 2 assets × 24 events/day, not scalable. That is **3.9 years per
+   trial verdict**, optimistically.
+3. **Therefore the base pass rate under the A1-13 envelope is structurally
+   ZERO at any *plausible* challenger quality.** Stated precisely, because the
+   first draft overstated it (panel R1): 3.9 years is the 50%-power figure and
+   8.8 years the 80% figure; a hypothetical challenger at a true +0.03
+   bits/event *would* resolve in under a year — but +0.03 is the best observed
+   POINT ESTIMATE, with a CI covering zero and a negative median, so no trial
+   can resolve the vs-market co-primary inside the horizon at any effect size
+   the data make plausible. Running the experiment as frozen would produce a
+   0-vs-0 result whose outcome is known in advance, which by this document's
+   own standard is not an experiment.
+
+This is the fifth correction to this design and the first that no reviewer
+could have found in the document — it exists only in the data. Reproduction:
+`scripts/rsi_base_rate_check.py`.
+
+### A3-1 — Promotion gate re-based on the FROZEN INCUMBENT
+
+The gated co-primaries become, computed on **same-tick paired events**
+(challenger and incumbent scoring the identical event at the identical tick,
+categorical one-term-per-event scoring per A2-D3):
+
+```
+I_inc = max(0, [L(λ*·P_inc + (1−λ*)·Q) − L(P_inc)] / ln 2)      # blend baseline = incumbent
+D_inc = [L(Q) − L(P_inc)] / ln 2                                 # deployed gain vs incumbent
+```
+
+λ* searched 1 → 0 on the same 101-point grid, ties to λ = 1. Promotion requires
+the whole-event cluster-bootstrap CI lower bound of **both** to clear δ_min
+(the A2 algebra carries over: `I_inc ≥ max(0, D_inc)` identically, so `D_inc`
+is the binding constraint and the gap remains the diagnostic).
+
+**Why this preserves the anti-Goodhart architecture.** The blend construction is
+baseline-agnostic: a challenger that imitates or shrinks toward the *incumbent*
+drives λ* → 1 and earns exactly 0 by construction — the same theorem, new
+baseline. The row-level identity guard (#1706 `NUMERICAL_IDENTITY_REASON`)
+backstops the degenerate case: **a challenger numerically identical to the
+incumbent is an invalid artifact and counts as a NON-PASS in the ITT
+denominator** (A3-4). What pairing buys is variance: paired same-tick deltas of
+two structurally-similar forecasters concentrate, which is why §0's gate reached
+a decisive verdict at n = 1,050 in one month while the market comparison cannot
+decide sign at n = 246.
+
+**The market becomes a REPORTED DIAGNOSTIC, never a gate.** Each block publishes
+the full `I_mkt`/`D_mkt` distributions (the A1-13 computation, un-gated)
+alongside the paired verdicts, so "beats the incumbent but is worse than free
+market information" stays visible without being asked to do a job the data
+cannot fund. Market-relative skill remains the ADR-027 program's objective on
+its own, longer clock.
+
+**The claim narrows, and the narrowing is stated:** a gate PASS now certifies
+*"adds ≥ δ_min nats/event of expressed information over the frozen incumbent on
+paired forward events, at the CI lower bound"* — NOT market-beating skill. The
+RSI claim (A's rate of producing such passes rises faster than F's) is
+structurally unchanged. δ_min itself does not move: 0.005 nats is a magnitude
+("a consistent 5-pp edge at even odds"), and its derivation never depended on
+which baseline it is measured against.
+
+**The third-forecaster attack, and the four controls it gets (panel R1).** The
+one genuinely new attack the re-base opens: a challenger that imitates the
+MARKET — a third forecaster far stronger than the lognormal — clears `I_inc`
+while carrying no independent information; the old market baseline made that
+earn exactly 0, the incumbent baseline does not. Four responses, none of which
+re-gates on the market (that would re-import the infeasibility):
+
+1. **Market-blind input policy, CI-audited.** Neither arm's proposal inputs may
+   include contemporaneous market quotes or market-derived same-event features;
+   quote access is identical (namely, absent) across arms — stated because the
+   F-symmetry argument for the interaction requires it. Historical market
+   behavior absorbed in pretraining is not disprovable and stays disclosed.
+2. **Joint-annotation rule.** Every PASS is reported alongside the aggregate
+   `I_mkt`/`D_mkt` diagnostics; if `I_mkt`'s CI upper bound ≤ 0 the PASS is
+   annotated *"market-consistent gain — does not exceed the market envelope."*
+   Pooled over the experiment (~24.6k events) `SE(I_mkt) ≈ 0.007` bits, so the
+   signature is resolvable ex post even though per-trial gating is not.
+3. **The transfer test is the second tripwire** — quote-echo heuristics do not
+   transfer to the out-of-regime volatility band.
+4. **RPS-vs-market** is pre-registered as a never-gated secondary diagnostic on
+   the quote-bearing stream (bounded, so it stays estimable at diagnostic n).
+
+**Identity guard is numeric-tolerance, not byte-equality (panel R1, Kimi).** A
+challenger with per-event `|Δ| ≤ 1e-9` nats against the incumbent on ≥99% of
+paired events is an ITT non-pass. Byte-identity is evadable by 1e-15 jitter —
+which the pipeline null-generator itself emits — and the one historical
+challenger differed at 1e-12 while being the same forecaster.
+
+**Ceiling-effect tripwire (panel R1, GLM).** If the incumbent is SO weak that
+the gate saturates — both arms passing > 90% of decided trials through block 2 —
+the verdict channel's entropy collapses and the "rise" component becomes
+untestable at the top. Response, pre-registered: halt after block 2, re-derive
+δ_min UPWARD (the allowed direction) by amendment before block 3. C1's static
+floor measurement (below) exists to make this scenario visible before block 1.
+
+### A3-2 — Blocks are event-count-based, and calibration study C1 sets the count
+
+Block duration was never specified; the accrual numbers now force the choice.
+A block closes when **n_min freshly-settled paired events** have accrued
+(event-count, not calendar — calendar blocks would make block size covary with
+exchange listing behavior).
+
+`n_min` is fixed by **calibration study C1**, run BEFORE block 1 on development
+data only. Panel R1 hardened every numbered step:
+
+1. **A PANEL of density pairs, not one.** σ_p from a single pair
+   (v18-vs-lognormal) may badly under-represent the generator's actual proposal
+   distribution — different tails, different incumbent-correlation, possible
+   multimodality. C1 measures the paired per-event categorical log-score deltas
+   for: (a) the fitted v18 Student-t (`models/crypto_v18`, 2026-07-23 params)
+   vs the production lognormal; and (b) ≥3 deliberately-different synthetic
+   challengers spanning the plausible proposal envelope — a 2×-scale lognormal,
+   a tail-flattened mixture toward uniform-over-ladder, and a mean-shifted
+   lognormal — each on the same ≥1,000 historical settled events. All zero-LLM.
+2. **σ_p enters the formula as a one-sided 90% UPPER confidence bound, taken
+   over the MAX across the panel** — never the point estimate of the friendly
+   pair. The bound is computed by a **day-block bootstrap that preserves
+   contemporaneous BTC/ETH pairing**, because hourly deltas are serially and
+   cross-asset correlated and an iid bootstrap understates σ_p.
+3. `n_min = ⌈((1.645 + 0.842) · σ_p / δ_bits)²⌉` — 80% power for the lower
+   bound to clear δ_min at a true effect of 2×δ_min. **Sidedness pinned (panel
+   R1, Kimi — the third sidedness-sensitive number in this design's history):
+   the gate's δ_min comparison uses the ONE-SIDED 95% BCa lower confidence
+   bound, which is what makes 1.645 the correct multiplier.** If any
+   implementation ever substitutes the lower arm of a two-sided 95% CI, the
+   multiplier becomes 1.96 and n_min rises 27% — the CI convention and the
+   formula must move together or not at all.
+4. **C1 also publishes:** the full Δ distribution per pair (deciles, tail
+   mass), v18's mean `I_inc` with CI — the STATIC FLOOR, i.e. how much a
+   no-skill fitted density beats the lognormal by, which is what makes the
+   ceiling-effect scenario visible before block 1 — and σ_p under the pipeline
+   null-generator's jitter distribution, which calibrates the 200 replicates to
+   a measured scale. Then the projected block wall-clock
+   (`n_min / ≤45 events·day⁻¹` — a hard ceiling, not a growth rate) and total
+   experiment duration.
+
+**Block-1 variance audit, committed now (panel R1, four legs independently).**
+C1's σ_p is still an estimate from densities nobody generated. At the close of
+block 1, the realized per-event σ_p, lag-1..5 autocorrelations, and tail mass
+are computed **from the F arm only** — F is adaptation-free, so this touches no
+quantity the A−F contrast depends on. Committed adjustment, not discretionary:
+`n_min ← n_min · min(1 + 2Σρ̂, 2.0)` and `σ_p ← max(σ_C1_upper, σ̂_F)` for
+blocks ≥ 2, and the 18-month projection is re-evaluated. All formulas fixed
+here, pre-data, so nothing can be tuned to arm results.
+
+**Decision rule, pre-registered:** if C1 (or the block-1 audit) projects total
+duration > **18 months**, the experiment does NOT silently continue; an A4
+amendment must revisit the H/K/δ_min trade-off first, in that order of
+preference, **with floors: H ≥ 4** (a "rise" over ≤3 points is not a slope) and
+**K ≥ 9** (the sign-flip interim boundary 0.0026 is unattainable below 2⁻⁹ —
+the same combinatorial floor that produced correction #1). One structural fact
+makes the order sane: all trajectories score the SAME shared event stream
+concurrently, so K is duration-neutral and H is the only calendar knob. δ_min
+moves only with a re-derivation from its 5-pp interpretation, never from
+observed arm data — and the ceiling tripwire can move it only UP.
+
+### A3-3 — The null world is restructured into what can actually be run
+
+A1-9's "200 replicates of the live arms" costs ~200× the experiment
+(≈1.15M LLM proposals) and was economically fictional. Replaced by two layers
+with distinct jobs:
+
+* **Pipeline null — 200 replicates, zero LLM calls.** Both arms' proposal
+  steps are replaced by the same stochastic null-generator FAMILY
+  (density-parameter jitter from a fixed prior over the v18 family) with
+  **independent seeds per arm per pair** — if the two arms consumed one shared
+  stream, per-pair deltas would be exactly zero and the Type-I calibration
+  degenerate (panel R1, OpenAI). One deliberately shared-stream replicate is
+  kept as an invariance test; the other 199 are exchangeable-by-construction.
+  Everything downstream — slots, ITT, trials, gate, verdict feedback wiring,
+  interim, the frozen statistic — runs live, against THREE worlds:
+  1. **incumbent-generated outcomes** — settlement drawn from the frozen
+     incumbent's own PMF. This is the genuinely-null world for the GATE: under
+     categorical log scoring the incumbent is optimal by construction, so
+     every distinct challenger has non-positive expected gain. (Shuffled
+     labels do NOT have this property — shuffling preserves marginals, and a
+     challenger closer to the marginal distribution than the incumbent can
+     show legitimately positive `I_inc` there. Panel R1, OpenAI.)
+  2. **shuffled labels** — kept, but re-labeled as the LEAKAGE stress test.
+  3. **truth-plus-noise market** — for the diagnostics' calibration.
+  **Decision rules, exact:** false promotions in **≤ 4 / 200** replicates
+  (Clopper–Pearson one-sided 95% upper bound 0.0452 < 0.05; 5/200 fails at
+  0.0518 — bounds computed, not recalled), AND arm×step interaction rejections
+  at the OBF final boundary in ≤ 4 / 200, AND the mean A−F slope across
+  replicates has a 95% CI containing zero — each evaluated per world. Any
+  failure blocks promotion claims, exactly as A1-9 provided.
+* **Adaptive canary — ONE short real-LLM run, re-specified because the first
+  draft's canary COULD NOT FAIL.** As first written (K = 4, "no positive
+  interaction at the interim boundary"): four pairs admit 2⁴ = 16 sign
+  assignments, so the smallest attainable p is 0.0625 — the 0.0026 boundary is
+  unreachable by combinatorics and the criterion passes with probability 1
+  under ANY wiring, however broken. That is correction **#6**, the same class
+  as #1, caught by the same instrument (`min_achievable_p`), in the amendment
+  written in response to the review that caught #1. The replacement, same
+  ~640-proposal budget (**K = 8 × H = 2 × 20 slots**), runs on
+  incumbent-generated outcomes and must clear THREE failable criteria:
+  1. spurious gate-pass count per arm-block ≤ the 95th percentile of the
+     matched-configuration pipeline-null distribution (threshold DERIVED from
+     the 200 replicates, not asserted);
+  2. the A−F statistic does not attain its most extreme sign assignment
+     (false-flag rate 1/256 ≈ 0.4%);
+  3. the canary's per-event Δ deciles fall within pre-set bands of the
+     pipeline-null's (two-sample KS at α = 0.01) — the one criterion that
+     tests the ASSUMPTION the whole two-layer substitute imports, that
+     seeded-jitter nulls resemble real LLM proposals. Without it that
+     assumption is simply unexamined.
+  **Failure consequence, pre-registered (panel R1, GLM):** any criterion
+  failing HALTS the experiment before block 1 and forces an A4 amendment.
+  Not a flag, not a caveat.
+
+**What is given up, plainly:** 200 replicates of the *adaptive* generator's
+null behavior are not affordable, so the null suite bounds the instrument
+tightly and the adaptive layer loosely. And the "~2 bits/slot" payload framing
+is honest per-slot but ACCUMULATES — over a full run the generator receives
+kilobits of steering — so the narrow channel alone is not a Type-I bound; the
+null worlds are what make noise-steering uninformative (panel R1, Kimi). Both
+disclosed as limitations in §8.
+
+### A3-4 — Eligibility: a challenger must be able to differ
+
+The generator's proposal space MUST include serving-path density parameters
+(the v18 family: per-asset `loc`, `c`, `nu`, family switches). A proposal that
+leaves the serving path untouched is byte-identical to production (finding 1)
+and can never carry information. Enforcement is mechanical, not aspirational:
+the #1706 numerical-identity guard runs on every trial, and an
+identical-output challenger counts as a **non-pass in the ITT denominator** —
+it consumed a slot and produced nothing distinguishable.
+
+### Provenance and directionality
+
+What was seen before filing A3: the row-level identity result, v16b-vs-market
+`D` and its CI, the per-event sd, the accrual rate — all development data, none
+an observation of the A-vs-F statistic, which still has zero observations. The
+A2 symmetry argument applies unchanged: every quantity above enters both arms
+identically and cancels in the interaction. Directionality: A3-1 narrows the
+claim; A3-2 adds a feasibility gate that can only delay or shrink the
+experiment; A3-3 weakens one control and says so; A3-4 removes a degenerate
+pass path. Nothing here makes a positive result easier to obtain from noise —
+the FPR machinery is untouched and the bar does not move.
+
+### A3 panel round R1 — what was adopted, what was rejected (2026-08-08)
+
+Seven legs reviewed the A3 draft before freeze. Unanimous on adopting the
+re-base and starting C1; the fixes above marked "panel R1" are the adopted
+findings. Verdict-relevant record:
+
+**The finding that mattered:** the K=4 adaptive canary **could not fail** —
+min attainable sign-flip p = 0.0625 against a 0.0026 boundary (Kimi and OpenAI
+independently, by combinatorics; verified against `min_achievable_p` before
+adoption). A control that cannot fail is worse than no control. Correction #6,
+same class as #1, and the second time this design wrote one.
+
+**Adopted besides the inline fixes:** the C1 density panel + 90% upper-bound
+σ_p sizing (GLM/DeepSeek/Grok/Gemini — four independent framings of one
+concern); day-block bootstrap for σ_p (OpenAI/Kimi); the block-1 F-arm-only
+variance audit with committed inflation formula (Kimi's construction — F-arm
+data is adaptation-free, so the audit cannot contaminate the A−F contrast);
+sidedness pin on the n_min multiplier (Kimi — the third sidedness-sensitive
+number this design has had to pin); H ≥ 4 and K ≥ 9 floors on the A4 order
+(GLM/Kimi); the incumbent-generated null world (OpenAI); independent null
+seeds per arm (OpenAI); market-blind input policy + joint-annotation rule
+(OpenAI/Kimi/GLM); numeric-tolerance identity guard (Kimi); ceiling-effect
+tripwire (GLM); the "2 bits accumulate" framing correction (Kimi); trigger
+wording narrowed from "any challenger quality" to "any *plausible* challenger
+quality" with the 50%-vs-80% power figures attributed correctly (OpenAI/Kimi).
+
+**Rejected, with reasons:**
+
+* *Gemini: reallocate the canary to 4 independent K=1 pairs.* A K=1 trajectory
+  has a p-value floor of 0.5 — four of them are four anecdotes, not a test.
+  Rejected on the same combinatorics that motivated the fix.
+* *GLM's premise that "v18 is row-level identical to the incumbent at 1e-12".*
+  Factual error: the identity finding was about challenger
+  `crypto_20260704_1900`, which SHARES the lognormal serving path; v18 is a
+  genuinely different density family. GLM's *fix* (the C1 panel) was adopted
+  anyway because three other legs motivated it on grounds that survive.
+* *Mistral: "no fix is required."* Outvoted by arithmetic — the canary
+  combinatorics are not a judgment call.
+
+**Confirmed sound and left alone:** the blend theorem's baseline-agnosticism;
+the intersection-union absorption of the weak-baseline concern for the
+*interaction* claim (with GLM's ceiling caveat now guarded); the two-layer
+null partition principle; the n_min formula's algebra (three legs re-derived
+it); the feasibility arithmetic (every leg that checked it reproduced the
+numbers); and the rejection of winsorization (breaks propriety — a trimmed log
+score incentivizes maximal overconfidence up to the cap), bounded rescoring
+(answers a different question and reopens A2's frozen scoring), and bracket
+aggregation (the non-realized terms are near-constant; no variance reduction).
+Kimi's quantitative closure of the winsorization door is worth preserving: the
+right tail CARRIES the +0.03 mean (median −0.10), so any cap aggressive enough
+to fix the variance drives the point estimate negative — the rescue destroys
+the thing it rescues.
