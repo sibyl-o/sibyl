@@ -1512,3 +1512,30 @@ needs no multiplicity correction; and v18's two already-measured legs
 nine v18 legs, the recalibration-challenger kill, and the min-gate null rate.
 A4 freezes only if C2b returns: v18 min-leg LB > 0, recalibration challenger
 FAIL, null rate ≤ 5%.
+
+### C2b result — the min-over-τ gate passes all three pre-stated conditions (2026-08-08)
+
+Measured on 999 events / 25 days, exact A4 LB algorithm per leg:
+
+| condition (pre-stated above) | required | measured |
+|---|---|---|
+| v18 clears every τ ∈ {0.7…1.5} | min-leg LB > 0 | **+0.00116** (binding leg τ=0.9; all nine legs positive, τ=0.7: +0.0104 … τ=1.5: +0.0488) |
+| pure recalibration challenger | FAIL | **FAIL** — min leg exactly 0 at its own family member (τ=0.8), as the algebra requires |
+| min-gate null false-pass rate | ≤ 5% | **0/60** (jitter prior; the intersection drove the raw gate's 3% to 0 — conservative direction) |
+
+**The A4 gate, final form:** `PASS ⇔ min over τ ∈ {0.7, 0.8, …, 1.5} of
+LB(I(blend(P_τ, Q)) − L(P_τ)) > 0`, each `P_τ = renorm(P_inc^(1/τ))`
+deterministic, each LB the exact specified algorithm (day-block percentile
+bootstrap, 2,000 resamples, λ* re-searched per resample, per-resample
+max(0,·), 5th percentile, strict > 0). Everything else in A4 as adjudicated:
+n_min = 1,500; tail-floor envelope; identity guard; ITT; two-tier reporting;
+`shadow_information_confirmed` labeling; per-pass taxonomy.
+
+Power note, disclosed: v18's binding-leg LB (+0.00116) is smaller than its
+raw-gate LB (+0.00170), so the intersection costs some power against the
+weakest leg; the n_min = 1,500 winner's-curse margin was sized for exactly
+this kind of erosion, and the block-1 F-arm audit adjusts if realized noise
+exceeds C1's scale.
+
+**A4 status: measurement-complete. It freezes at merge.** Reproduction:
+`scripts/rsi_c2_envelope.py` (C2) and `scripts/rsi_c2b_min_gate.py` (C2b).
