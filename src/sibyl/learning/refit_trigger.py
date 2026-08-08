@@ -81,8 +81,15 @@ class BayesianRefitTrigger:
     def on_settlement(self, event: SettlementEvent) -> None:
         if event.domain != self.domain:
             return
+        p_yes = event.prob_yes  # YES-space or skip (#1682)
+        if p_yes is None:
+            return
+        # Count only SCORED observations: n_observations gates the refit
+        # decision against min_observations, and a side-unknown row that cannot
+        # move alpha/beta must not help clear that gate — the trigger would
+        # reach "enough evidence" on rows that carried none.
         self._n_observations += 1
-        predicted_yes = event.predicted_prob >= 0.5
+        predicted_yes = p_yes >= 0.5
         if predicted_yes == event.outcome:
             self._alpha += 1
         else:
