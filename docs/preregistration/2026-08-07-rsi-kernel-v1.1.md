@@ -1601,3 +1601,43 @@ floor, not a constraint on dev measurements, which are labeled with their n).
 v18 measurement and the null-family suite at spec. If v18 fails the τ*-leg
 or any outcome-free null family exceeds 5%, the gate iterates again before
 any experiment is built.
+
+### C3/C3b — the freeze measurements, complete (2026-08-08)
+
+**C3 (10-leg gate, B=2,000, 999–1,003 events / 25 days):** v18 passed at MIN
++0.00145 with the τ*-projection leg delivering the cleanest fact in the whole
+arc — the projection found v18's own effective temperature (τ* = 0.871) and
+v18 **beats its own temperature shadow** (+0.00178): its information is
+genuinely non-temperature. All five mid-grid recalibrations and the C2
+envelope-as-challenger died at exactly 0 on their own projection. Null
+families: jitter 1/100 (CP UB ≈ 4.7%), Dirichlet-mixture 0/100 — but
+**day-heterogeneous τ passed 7/100**, the exact cluster-aligned family one R2
+leg predicted: day-level calibration wobble is outcome-free yet structurally
+invisible to a day-block bootstrap. A genuine Type-I breach, caught by
+measurement.
+
+**C3b closes it with leg 11 — the per-day projected temperature composite**
+(per settle-day outcome-free L2 projection τ*_d, the cluster-level analog of
+the τ*-leg; the leg set now mirrors the data's dependence structure: one
+global projection, one per-cluster projection):
+
+| condition | measured |
+|---|---|
+| v18 through the **11-leg** gate | **PASSES, MIN = +0.00089** (binding leg = τ*_day; zero-count 30/2000 vs the 100-rank flip threshold, MC rank-SE ≈ 10 — not seed-fragile) |
+| day-heterogeneous τ ×100 | **1/100** (was 7/100; CP UB ≈ 4.7% ≤ 5%) |
+| mid-grid recals + envelope | all FAIL at exactly 0 |
+| jitter / Dirichlet-mix | 1/100, 0/100 — conservative upper bounds under 11 legs (adding a conjunct only lowers pass rates) |
+
+**THE GATE, FINAL FROZEN FORM:** `PASS ⇔ min over ELEVEN legs of
+LB(I(blend(P_leg, Q)) − L(P_leg)) > 0` — legs = nine frozen temperatures
+{0.7…1.5}, the global outcome-free projection τ*(Q), and the per-day
+outcome-free projection composite τ*_d(Q); B = 2,000; one shared resample
+stream; min-of-per-leg-LBs; sorted[int(0.05·B)]; symmetric clipping; strict
+inequality. Honest note: v18's binding margin thinned across the arc
+(+0.00170 raw → +0.00145 ten-leg → +0.00089 eleven-leg) — each leg that
+closed a no-information family also shaved the real challenger's measured
+residue. That is the correct direction of trade, it is what "confirmed
+information" ought to mean, and the block-1 F-arm audit adjusts n_min if the
+realized noise exceeds C1's scale. Reproduction: `scripts/rsi_c3_freeze_gate.py`.
+
+**A4 status: measurement-complete. FROZEN AT MERGE.**
