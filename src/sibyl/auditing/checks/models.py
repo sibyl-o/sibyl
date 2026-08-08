@@ -210,7 +210,9 @@ _SPORTS_PAPER_UNITS = {
 }
 
 
-def evaluate_paper_registry_wiring(model_dir: str | None, has_production: bool) -> tuple[bool, str]:
+def evaluate_paper_registry_wiring(
+    model_dir: str | None, has_production: bool, has_paper_active: bool = False
+) -> tuple[bool, str]:
     """The four-quadrant truth table for a paper config's registry wiring.
 
     Pure by design (planner pattern) so every quadrant is unit-testable
@@ -229,7 +231,15 @@ def evaluate_paper_registry_wiring(model_dir: str | None, has_production: bool) 
     """
     if model_dir is None:
         return False, "config has no [domains.*] model_dir"
+    if model_dir is _PARSE_ERROR:
+        return False, "config failed to parse — model_dir unknowable"
     is_sentinel = model_dir in _MODEL_DIR_SENTINELS
+    # "@paper_active" resolves get_paper_active(domain) OR get_production — a
+    # FALLBACK chain (factory docstring), so it is resolvable whenever EITHER
+    # exists. Treating it like "@production" would cry crash-loop at a daemon
+    # that would start fine (panel round, self-caught).
+    if model_dir == "@paper_active" and has_paper_active:
+        return True, "sentinel + paper_active model — wiring intact"
     if is_sentinel and has_production:
         return True, "sentinel + production model — wiring intact"
     if is_sentinel and not has_production:
@@ -274,13 +284,19 @@ def _live_config_path(unit: str) -> Path | None:
     return Path(m.group(1).rstrip("\\")) if m else None
 
 
+# Distinct from None (= key genuinely absent): a config that fails to PARSE
+# must not report as "no model_dir" — the daemon reading it would crash too,
+# and the two states need different remediations.
+_PARSE_ERROR = "\x00PARSE_ERROR"
+
+
 def _config_model_dir(path: Path, domain: str) -> str | None:
     import tomllib
 
     try:
         data = tomllib.loads(path.read_text())
     except Exception:
-        return None
+        return _PARSE_ERROR
     dom = data.get("domains", {}).get(domain, {})
     val = dom.get("model_dir")
     return str(val) if val is not None else None
@@ -331,6 +347,7 @@ def check_paper_configs_follow_registry() -> Finding:
 
     enforce_prod = os.environ.get("SIBYL_AUDIT_ENFORCE_PROD") == "1"
     failures: list[dict[str, Any]] = []
+    skipped: list[str] = []
     checked = 0
     for domain, unit in _SPORTS_PAPER_UNITS.items():
         cfg = _live_config_path(unit)
@@ -340,9 +357,12 @@ def check_paper_configs_follow_registry() -> Finding:
         model_dir = _config_model_dir(cfg, domain)
         try:
             has_production = registry.get_production(domain) is not None
+            get_pa = getattr(registry, "get_paper_active", None)
+            has_paper_active = bool(get_pa and get_pa(domain) is not None)
         except Exception:
-            continue  # per-domain registry hiccup: skip, don't fabricate
-        ok, why = evaluate_paper_registry_wiring(model_dir, has_production)
+            skipped.append(domain)  # registry hiccup: say so, don't fabricate
+            continue
+        ok, why = evaluate_paper_registry_wiring(model_dir, has_production, has_paper_active)
         if not ok:
             failures.append(
                 {"domain": domain, "config": str(cfg), "model_dir": model_dir, "why": why}
@@ -370,6 +390,20 @@ def check_paper_configs_follow_registry() -> Finding:
                 'pin + production: restore model_dir = "@production" in the '
                 "listed config, then restart the daemon. sentinel + no "
                 "production: pin the artifact path explicitly. Context: #1764."
+            ),
+        )
+    if skipped:
+        # A clean bill of health must not cover domains that were never
+        # evaluated — a PG hiccup mid-loop otherwise reports "correctly
+        # wired" for a domain it silently skipped.
+        return Finding(
+            surface=surface,
+            check_id=check_id,
+            severity="warn",
+            ok=False,
+            summary=(
+                f"{checked - len(skipped)} config(s) wired ok but "
+                f"{len(skipped)} domain(s) unevaluated (registry errors): " + ", ".join(skipped)
             ),
         )
     return Finding(

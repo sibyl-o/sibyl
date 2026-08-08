@@ -57,3 +57,31 @@ def test_sentinel_set_matches_factory() -> None:
     from sibyl.cli.factory import _REGISTRY_MODEL_DIR_SENTINELS
 
     assert _MODEL_DIR_SENTINELS == _REGISTRY_MODEL_DIR_SENTINELS
+
+
+class TestPaperActiveFallback:
+    def test_paper_active_resolves_without_production(self) -> None:
+        """@paper_active is a FALLBACK CHAIN (get_paper_active or
+        get_production) — with a paper_active model set it resolves fine, and
+        calling it a crash-loop would cry wolf at a daemon that starts."""
+        ok, why = evaluate_paper_registry_wiring("@paper_active", False, True)
+        assert ok, why
+
+    def test_paper_active_with_neither_is_still_the_crash_loop(self) -> None:
+        ok, why = evaluate_paper_registry_wiring("@paper_active", False, False)
+        assert not ok
+        assert "crash-loop" in why
+
+    def test_production_sentinel_ignores_paper_active(self) -> None:
+        """@production does NOT fall back to paper_active — a paper_active
+        model must not silence the crash-loop verdict for it."""
+        ok, _ = evaluate_paper_registry_wiring("@production", False, True)
+        assert not ok
+
+
+def test_parse_error_is_not_reported_as_missing_key() -> None:
+    from sibyl.auditing.checks.models import _PARSE_ERROR
+
+    ok, why = evaluate_paper_registry_wiring(_PARSE_ERROR, True)
+    assert not ok
+    assert "parse" in why.lower()
