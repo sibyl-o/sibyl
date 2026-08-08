@@ -1537,5 +1537,67 @@ weakest leg; the n_min = 1,500 winner's-curse margin was sized for exactly
 this kind of erosion, and the block-1 F-arm audit adjusts if realized noise
 exceeds C1's scale.
 
-**A4 status: measurement-complete. It freezes at merge.** Reproduction:
-`scripts/rsi_c2_envelope.py` (C2) and `scripts/rsi_c2b_min_gate.py` (C2b).
+Reproduction: `scripts/rsi_c2_envelope.py` (C2) and
+`scripts/rsi_c2b_min_gate.py` (C2b).
+
+### A4 panel round R2 — the merge-gate review found the measurement layer short (2026-08-08)
+
+Six legs reviewed the final diff. The gate CONSTRUCTION survived (four legs
+independently confirmed the shared-resample min-of-LBs design is correct and
+conservative; the own-family kill works as the algebra requires); the
+MEASUREMENTS did not:
+
+* **nboot mismatch (all six):** the spec says 2,000 resamples; the headline
+  v18 legs were measured at 1,500 and the null suite at 300. A freeze may not
+  cite measurements of a different algorithm than it freezes. Partially cured
+  before the round closed: the seed-stability run measured the binding leg at
+  **B = 2,000 across 8 independent seeds — all positive, min +0.00110** — and
+  40 additional null replicates brought the jitter family to **1/100**
+  (exact one-sided 95% upper bound ≈ 4.7% ≤ 5%). The full null suite re-runs
+  at spec in C3.
+* **The mid-grid recalibration hole (four legs independently):** a pure
+  recalibration at τ′ = 0.85 — exactly where C2 measured the incumbent's true
+  miscalibration — has no exact-zero own-family leg on the nine-point grid
+  and could in principle gain on all nine legs with zero outcome information.
+  The structural fix, adopted: **a TENTH leg at the challenger's own
+  outcome-free projected temperature** `τ*(Q) = argmin_τ mean‖P_τ − Q‖²`
+  (full-ladder L2, computed from the incumbent and the challenger ONLY — no
+  outcome contact, so no C2-style overfit channel). Any pure recalibration
+  meets itself at its own τ* and earns exactly 0 → cannot pass. C3 measures
+  whether v18 survives the τ*-leg (the live risk: a continuum minimum can be
+  harder than the grid minimum) and the null families at spec.
+* **Label correction:** the C2 "flattener (τ′=0.8)" SHARPENS under
+  `p^(1/τ)` — the record now calls it the *recalibration (sharpener)
+  challenger*. The C2 attack passed the raw gate by sharpening an
+  underconfident incumbent; the envelope's failure mode was the opposite
+  direction. Both directions are now named correctly.
+* **Scope of the no-information guarantee, stated precisely (OpenAI):** the
+  gate's null guarantee covers OUTCOME-FREE transforms of the incumbent
+  (temperature family and its mixtures — the measurable no-info class). A
+  challenger built by fitting calibration maps to PAST OUTCOMES carries real
+  (if modest) predictive information; it passes legitimately, is labeled by
+  the per-pass taxonomy as shrink/calibration-class, and the transfer test +
+  trend statistic prevent one static calibration bit from masquerading as
+  RSI. "Not explainable by nine temperatures" was never the claim;
+  "confirmed information beyond every outcome-free recalibration" is.
+* **Rejected with reasons:** Mistral's CRITICAL "shared resample stream
+  breaks the intersection" (four legs + construction: a fixed challenger
+  cannot align with resamples drawn after it; sharing the stream is the
+  conservative configuration, now PINNED in the spec); the "0/60 upper bound
+  5.95%" arithmetic (exact one-sided bound is 4.87%; two legs used the
+  two-sided or rule-of-three form).
+
+**Spec pins, normative:** B = 2,000 resamples; one resample stream per
+bootstrap iteration scored against every leg; the decision is the MIN OF
+PER-LEG LBs, never the LB of the per-resample min (strictly harsher — do not
+"fix" this post-freeze); LB = sorted[int(0.05·B)] (zero-indexed, the
+(0.05B+1)-th smallest); challenger and baseline realized-cell probabilities
+clipped identically to [1e-6, 1−1e-6]; bootstrap seeds recorded in the run
+artifact; measurement window disclosed (the C2b record used the full 999-event
+/ 25-day dev window — n_min = 1,500 is the EXPERIMENT's per-block accrual
+floor, not a constraint on dev measurements, which are labeled with their n).
+
+**A4 status: construction frozen; freeze-at-merge awaits C3** — the 10-leg
+v18 measurement and the null-family suite at spec. If v18 fails the τ*-leg
+or any outcome-free null family exceeds 5%, the gate iterates again before
+any experiment is built.
