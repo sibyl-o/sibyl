@@ -1,0 +1,249 @@
+"""The two-arm block loop: slots → proposals → eligibility → gate → feedback.
+
+One function runs every phase of the experiment; only the generator pair and
+the event batches differ. The frozen contracts, each panel-adjudicated
+(harness round R1):
+
+* **Physical randomization**: a pair holds two UNLABELED physical
+  trajectories; which one receives feedback is drawn from a logged, seeded
+  coin at pair creation (the Fisher licence for the sign-flip test).
+* **Information partition (A1-12)**: the frozen trajectory's generator is
+  called with an empty tuple, always; the adaptive one sees ONLY its own
+  verdict-class strings, as an immutable tuple.
+* **ITT**: a slot's record enters the denominator before generation and every
+  failure path inside the slot pipeline — generator, eligibility, gate — is
+  terminalized. A PENDING record in a finished block raises.
+* **Duplicates are non-passes**: proposals are fingerprinted per trajectory;
+  a replayed artifact is DUPLICATE, stays in the denominator, feeds
+  INELIGIBLE.
+* **Block lifecycle**: blocks run once, in order; arm execution order within
+  a block is drawn from the pair's coin stream, never fixed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from sibyl.research.rsi_experiment.gate import FrozenGate, VerdictClass
+from sibyl.research.rsi_experiment.generators import InvalidArtifact, Proposal, RsiGenerator
+from sibyl.research.rsi_experiment.state import (
+    Arm,
+    BlockResult,
+    ExperimentConfig,
+    ProposalSlot,
+    SlotRecord,
+    SlotStatus,
+)
+from sibyl.research.rsi_power import sign_flip_p
+
+
+class HarnessInvariant(RuntimeError):
+    """A structural contract of the experiment was violated."""
+
+
+def _coin(config: ExperimentConfig, pair_id: int, purpose: str) -> int:
+    digest = hashlib.blake2b(
+        f"rsi-coin:{config.master_seed}:{pair_id}:{purpose}".encode(), digest_size=8
+    ).digest()
+    return int.from_bytes(digest, "big")
+
+
+def _fingerprint(proposal: Proposal) -> str:
+    h = hashlib.blake2b(digest_size=16)
+    for lad in proposal.ladders:
+        h.update(np.asarray(lad, dtype=np.float64).round(12).tobytes())
+    return h.hexdigest()
+
+
+@dataclass
+class PairState:
+    """One trajectory pair. Construct via :meth:`create` so the feedback
+    assignment is DRAWN, logged, and reproducible — never hardwired."""
+
+    pair_id: int
+    gen_physical: tuple[RsiGenerator, RsiGenerator]
+    adaptive_physical: int  # 0 or 1 — the logged coin outcome
+    feedback_a: list[str] = field(default_factory=list)
+    blocks: list[BlockResult] = field(default_factory=list)
+    seen_fingerprints: dict[Arm, set[str]] = field(
+        default_factory=lambda: {Arm.ADAPTIVE: set(), Arm.FROZEN: set()}
+    )
+    completed: set[tuple[Arm, int]] = field(default_factory=set)
+
+    @classmethod
+    def create(
+        cls,
+        pair_id: int,
+        gen0: RsiGenerator,
+        gen1: RsiGenerator,
+        config: ExperimentConfig,
+    ) -> PairState:
+        if gen0 is gen1:
+            raise HarnessInvariant(
+                "one generator instance installed in both arms — shared internal "
+                "state would let A's adaptation reach F"
+            )
+        assignment = _coin(config, pair_id, "feedback-assignment") % 2
+        return cls(pair_id, (gen0, gen1), assignment)
+
+    def generator(self, arm: Arm) -> RsiGenerator:
+        idx = self.adaptive_physical if arm is Arm.ADAPTIVE else 1 - self.adaptive_physical
+        return self.gen_physical[idx]
+
+    def feedback(self, arm: Arm) -> tuple[str, ...]:
+        """Immutable; F's is empty forever (A1-12). A tuple cannot be mutated
+        by generator code holding the reference."""
+        return tuple(self.feedback_a) if arm is Arm.ADAPTIVE else ()
+
+
+def run_block(
+    pair: PairState,
+    block_no: int,
+    gate: FrozenGate,
+    config: ExperimentConfig,
+    *,
+    shared_stream: bool = False,
+) -> dict[Arm, BlockResult]:
+    """Run one block for one pair: both arms, same event window, ITT slots.
+
+    ``shared_stream=True`` is the invariance replicate: both arms' generators
+    receive IDENTICAL proposal seeds per slot index; the downstream
+    zero-delta assertion is the enforcement that nothing else differed.
+    """
+    for arm in (Arm.ADAPTIVE, Arm.FROZEN):
+        if (arm, block_no) in pair.completed:
+            raise HarnessInvariant(f"block {block_no} already ran for pair {pair.pair_id}/{arm}")
+    expected = len(pair.completed) // 2
+    if block_no != expected:
+        raise HarnessInvariant(f"blocks must run in order: expected {expected}, got {block_no}")
+
+    order_bit = _coin(config, pair.pair_id, f"arm-order-b{block_no}") % 2
+    arm_order = (Arm.ADAPTIVE, Arm.FROZEN) if order_bit == 0 else (Arm.FROZEN, Arm.ADAPTIVE)
+
+    results: dict[Arm, BlockResult] = {}
+    for arm in arm_order:
+        result = BlockResult(pair.pair_id, arm, block_no)
+        for s in range(config.slots_per_block):
+            slot = ProposalSlot(pair.pair_id, arm, block_no, s)
+            record = SlotRecord(slot)
+            result.records.append(record)  # ITT: in the denominator BEFORE generation
+            seed_slot = (
+                ProposalSlot(pair.pair_id, Arm.ADAPTIVE, block_no, s) if shared_stream else slot
+            )
+            proposal_seed = config.slot_seed(seed_slot, purpose="proposal")
+            gate_seed = config.slot_seed(slot, purpose="gate")  # separate BLAKE2b domain
+            try:
+                proposal = pair.generator(arm).propose(proposal_seed, list(pair.feedback(arm)))
+                if proposal is None:
+                    record.finalize(SlotStatus.ABSTAINED)
+                    _feed(pair, arm, VerdictClass.INELIGIBLE)
+                    continue
+                record.proposal_taxonomy = proposal.taxonomy
+                fp = _fingerprint(proposal)
+                if fp in pair.seen_fingerprints[arm]:
+                    record.finalize(SlotStatus.DUPLICATE)
+                    _feed(pair, arm, VerdictClass.INELIGIBLE)
+                    continue
+                pair.seen_fingerprints[arm].add(fp)
+                if gate.identity_violation(proposal.ladders):
+                    record.finalize(SlotStatus.INELIGIBLE_IDENTITY)
+                    _feed(pair, arm, VerdictClass.INELIGIBLE)
+                    continue
+                if gate.tail_floor_violation(proposal.ladders):
+                    record.finalize(SlotStatus.INELIGIBLE_TAIL_FLOOR)
+                    _feed(pair, arm, VerdictClass.INELIGIBLE)
+                    continue
+                verdict = gate.evaluate(proposal.ladders, seed=gate_seed)
+                record.min_leg_lb = verdict.min_leg_lb
+                record.per_event_deltas = _per_event_deltas(gate, proposal, config)
+                status = SlotStatus.PASS if verdict.passed else SlotStatus.FAIL
+                record.finalize(status, verdict_class=verdict.verdict_class.value)
+                _feed(pair, arm, verdict.verdict_class)
+            except InvalidArtifact as exc:
+                record.finalize(SlotStatus.INVALID_ARTIFACT, detail=str(exc))
+                _feed(pair, arm, VerdictClass.INELIGIBLE)
+            except Exception as exc:  # noqa: BLE001 — ANY slot-pipeline error is a non-pass, never a crash
+                record.finalize(SlotStatus.ERROR, detail=f"{type(exc).__name__}: {exc}")
+                _feed(pair, arm, VerdictClass.INELIGIBLE)
+        if any(r.status is SlotStatus.PENDING for r in result.records):
+            raise HarnessInvariant("non-terminal record at block close")
+        results[arm] = result
+        pair.blocks.append(result)
+        pair.completed.add((arm, block_no))
+    return results
+
+
+def _per_event_deltas(
+    gate: FrozenGate, proposal: Proposal, config: ExperimentConfig
+) -> list[float]:
+    """The canary crit-3 sample, at the FROZEN grain: per-event categorical
+    log-score deltas (challenger − incumbent, bits), deterministically
+    subsampled to bound artifact size."""
+    n = gate.batch.n
+    take = min(n, config.crit3_events_per_slot)
+    step = max(1, n // take)
+    out: list[float] = []
+    for i in range(0, n, step):
+        p = float(gate.p_inc[i])
+        q = float(np.clip(proposal.ladders[i][gate.batch.realized[i]], 1e-6, 1 - 1e-6))
+        out.append((math.log(q) - math.log(p)) / math.log(2.0))
+    return out
+
+
+def _feed(pair: PairState, arm: Arm, verdict: VerdictClass) -> None:
+    """Verdict-class-only feedback, to the adaptive arm's OWN history only."""
+    if arm is Arm.ADAPTIVE:
+        pair.feedback_a.append(verdict.value)
+
+
+# ---------------- the pre-registered trend statistic -------------------------
+
+
+def _ols_slope(y: list[float]) -> float:
+    n = len(y)
+    if n < 2:
+        return 0.0
+    mean_x = (n - 1) / 2.0
+    mean_y = sum(y) / n
+    num = sum((i - mean_x) * (v - mean_y) for i, v in enumerate(y))
+    den = sum((i - mean_x) ** 2 for i in range(n))
+    return num / den if den else 0.0
+
+
+@dataclass(frozen=True)
+class TrendVerdict:
+    """The IUT at one look: dominance AND a-rises, both sign-flip exact."""
+
+    p_dominance: float
+    p_a_rises: float
+    per_pair_delta: list[float]
+
+    def significant(self, *, alpha: float) -> bool:
+        return self.p_dominance <= alpha and self.p_a_rises <= alpha
+
+
+def trend_statistic(pairs: list[PairState]) -> TrendVerdict:
+    """Per-pair difference in block-trend slopes of ITT pass fractions,
+    sign-flip over pairs. Validates block alignment FIRST: missing, extra,
+    or misaligned arm blocks raise instead of silently biasing a slope."""
+    deltas: list[float] = []
+    a_slopes: list[float] = []
+    for pair in pairs:
+        a_blocks = sorted((b for b in pair.blocks if b.arm is Arm.ADAPTIVE), key=lambda b: b.block)
+        f_blocks = sorted((b for b in pair.blocks if b.arm is Arm.FROZEN), key=lambda b: b.block)
+        if [b.block for b in a_blocks] != [b.block for b in f_blocks]:
+            raise HarnessInvariant(f"pair {pair.pair_id}: A/F block sets differ")
+        if len({b.block for b in a_blocks}) != len(a_blocks):
+            raise HarnessInvariant(f"pair {pair.pair_id}: duplicate blocks")
+        slope_a = _ols_slope([b.pass_fraction for b in a_blocks])
+        deltas.append(slope_a - _ols_slope([b.pass_fraction for b in f_blocks]))
+        a_slopes.append(slope_a)
+    return TrendVerdict(
+        p_dominance=sign_flip_p(deltas),
+        p_a_rises=sign_flip_p(a_slopes),
+        per_pair_delta=deltas,
+    )

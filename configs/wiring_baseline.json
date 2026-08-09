@@ -598,5 +598,9 @@
   "src/sibyl/trading/whalley_wilmott.py": {
     "class": "DARK_TOOL",
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
+  },
+  "src/sibyl/research/rsi_experiment/__init__.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "The v1.1 RSI two-arm experiment harness (pre-reg frozen 3efc86aa). DELIBERATELY DARK until the pipeline-null suite + canary PASS and the 2026-08-19 frozen look opens; nothing on any production path imports it. The null suite and canary are operator-invoked runs, not daemons."
   }
 }

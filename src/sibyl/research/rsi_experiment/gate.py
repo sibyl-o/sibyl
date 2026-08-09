@@ -1,0 +1,234 @@
+"""The 11-leg information-confirmation gate — A4 final form, ported verbatim
+from the MEASURED implementation (`scripts/rsi_c3_freeze_gate.py`, C3/C3b).
+
+PASS ⇔ min over ELEVEN legs of LB(I(blend(P_leg, Q)) − L(P_leg)) > 0
+  legs = nine frozen temperatures {0.7..1.5}
+       + the global outcome-free projection τ*(Q)
+       + the per-day outcome-free projection composite τ*_d(Q)
+
+Measured properties this port must preserve (C3b, 2026-08-08): v18 MIN
++0.00089; every pure recalibration (grid, mid-grid, cross-fitted envelope)
+dies at exactly 0 on its own projection leg; null rates 1/100, 0/100, 1/100.
+Conventions pinned by the pre-reg: B = 2,000; ONE shared resample stream
+scored against every leg; the decision is the MIN OF PER-LEG LBs, never the
+LB of the per-resample min; LB = sorted[int(0.05·B)]; symmetric clipping;
+strict inequality; λ* re-searched inside every resample, ties to λ = 1.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from collections import defaultdict
+from dataclasses import dataclass
+from enum import StrEnum
+
+import numpy as np
+from scipy.optimize import minimize_scalar
+
+from sibyl.research.rsi_experiment.state import ExperimentConfig
+
+_LN2 = math.log(2.0)
+_CLIP = 1e-6
+_LAMBDA_GRID = np.linspace(0.0, 1.0, 101)
+
+
+class VerdictClass(StrEnum):
+    """The ONLY payload the adaptive arm may ever receive (~2 bits/slot)."""
+
+    PASS = "pass"
+    FAIL = "fail"
+    INELIGIBLE = "ineligible"
+
+
+@dataclass(frozen=True)
+class EventBatch:
+    """The paired evaluation window: incumbent ladders + realized cells.
+
+    ``ladders``: renormalized incumbent PMF per event (list of 1-D arrays,
+    ragged). ``realized``: index of the settled bracket per event. ``days``:
+    settle-day label per event — the bootstrap's cluster unit.
+    """
+
+    ladders: list[np.ndarray]
+    realized: list[int]
+    days: list[object]
+
+    @property
+    def n(self) -> int:
+        return len(self.ladders)
+
+    def day_blocks(self) -> list[np.ndarray]:
+        by_day: dict[object, list[int]] = defaultdict(list)
+        for i, d in enumerate(self.days):
+            by_day[d].append(i)
+        return [np.array(v) for v in by_day.values()]
+
+
+@dataclass(frozen=True)
+class GateVerdict:
+    """Full verdict for the RECORD. Feedback to A is ``verdict_class`` ONLY."""
+
+    verdict_class: VerdictClass
+    min_leg_lb: float | None
+    legs: dict[str, float] | None
+    tau_star: float | None
+    reason: str = ""
+
+    @property
+    def passed(self) -> bool:
+        return self.verdict_class is VerdictClass.PASS
+
+
+def _recal_ladder(inc: np.ndarray, tau: float) -> np.ndarray:
+    w = inc ** (1.0 / tau)
+    total = w.sum()
+    return w / total if total > 0 else inc
+
+
+def _realized_cell(ladder: np.ndarray, ridx: int) -> float:
+    return float(np.clip(ladder[ridx], _CLIP, 1.0 - _CLIP))
+
+
+def _i_stat(p: np.ndarray, q: np.ndarray) -> float:
+    """Convex-blend incremental information on realized cells, bits/event.
+    λ searched 1 → 0, ties to λ = 1 (pure baseline); per-call max(0, ·)."""
+    blends = np.log(np.outer(_LAMBDA_GRID, p) + np.outer(1.0 - _LAMBDA_GRID, q)).mean(axis=1)
+    base = blends[-1]
+    best = base
+    for v in blends[::-1]:
+        if v > best + 1e-12:
+            best = v
+    return float(max(0.0, (best - base) / _LN2))
+
+
+class FrozenGate:
+    """The A4 gate over a fixed :class:`EventBatch`.
+
+    Instantiated once per evaluation window; the temperature baselines are
+    precomputed (deterministic in the incumbent — zero fitted parameters).
+    """
+
+    def __init__(self, batch: EventBatch, config: ExperimentConfig | None = None) -> None:
+        self.batch = batch
+        self.config = config or ExperimentConfig()
+        self.blocks = batch.day_blocks()
+        self._base: dict[str, np.ndarray] = {
+            str(tau): np.array(
+                [
+                    _realized_cell(_recal_ladder(batch.ladders[i], tau), batch.realized[i])
+                    for i in range(batch.n)
+                ]
+            )
+            for tau in self.config.tau_grid
+        }
+        self.p_inc = np.array(
+            [_realized_cell(batch.ladders[i], batch.realized[i]) for i in range(batch.n)]
+        )
+
+    # ---------------- eligibility (BEFORE the gate; ITT non-passes) ----------
+
+    def identity_violation(self, chal_ladders: list[np.ndarray]) -> bool:
+        """Canonical predicate (A3-1): per-event |Δ log-score| ≤ 1e-9 nats on
+        ≥ 99% of paired events ⇒ the challenger is the incumbent renamed."""
+        q = np.array(
+            [_realized_cell(chal_ladders[i], self.batch.realized[i]) for i in range(self.batch.n)]
+        )
+        delta = np.abs(np.log(q) - np.log(self.p_inc))
+        frac_identical = float((delta <= self.config.identity_tol_nats).mean())
+        return frac_identical >= self.config.identity_frac
+
+    def tail_floor_violation(self, chal_ladders: list[np.ndarray]) -> bool:
+        """Frozen tail envelope (A4): challenger tail mass ≥ ratio × incumbent
+        tail mass beyond the incumbent's tail quantile, per side, per event —
+        aggregated as a violation if breached on > 1% of events (a single
+        boundary-rounding event must not void a challenger)."""
+        ratio, q_tail = self.config.tail_floor_ratio, self.config.tail_quantile
+        violations = 0
+        for i in range(self.batch.n):
+            inc, chal = self.batch.ladders[i], chal_ladders[i]
+            cum = np.cumsum(inc)
+            lo_mask = cum <= q_tail
+            hi_mask = (1.0 - cum + inc) <= q_tail
+            # A coarse ladder can put more than q_tail in its outermost
+            # bracket, emptying the mask and silently disabling the envelope
+            # exactly where tails are coarsest — always include the outermost
+            # bracket on each side.
+            lo_mask[0] = True
+            hi_mask[-1] = True
+            for mask in (lo_mask, hi_mask):
+                inc_mass = float(inc[mask].sum())
+                if inc_mass <= 0:
+                    continue
+                if float(chal[mask].sum()) < ratio * inc_mass:
+                    violations += 1
+                    break
+        return violations > 0.01 * self.batch.n
+
+    # ---------------- projections (outcome-free, deterministic) --------------
+
+    def _tau_star(self, chal_ladders: list[np.ndarray], idxs: list[int] | None = None) -> float:
+        sel = range(self.batch.n) if idxs is None else idxs
+
+        def dist(tau: float) -> float:
+            return float(
+                np.mean(
+                    [
+                        np.sum((_recal_ladder(self.batch.ladders[i], tau) - chal_ladders[i]) ** 2)
+                        for i in sel
+                    ]
+                )
+            )
+
+        res = minimize_scalar(dist, bounds=(0.5, 2.0), method="bounded", options={"xatol": 1e-3})
+        return float(res.x)
+
+    # ---------------- the gate ----------------------------------------------
+
+    def evaluate(self, chal_ladders: list[np.ndarray], *, seed: int) -> GateVerdict:
+        """Run the 11-leg gate. Eligibility is the CALLER's job (the runner
+        finalizes ineligible slots before ever reaching here); this method
+        still refuses identity violations defensively."""
+        if self.identity_violation(chal_ladders):
+            return GateVerdict(VerdictClass.INELIGIBLE, None, None, None, "identity guard")
+
+        cfg = self.config
+        q = np.array(
+            [_realized_cell(chal_ladders[i], self.batch.realized[i]) for i in range(self.batch.n)]
+        )
+        # legs 10 & 11: global + per-day outcome-free projections
+        ts = self._tau_star(chal_ladders)
+        base_star = np.array(
+            [
+                _realized_cell(_recal_ladder(self.batch.ladders[i], ts), self.batch.realized[i])
+                for i in range(self.batch.n)
+            ]
+        )
+        by_day: dict[object, list[int]] = defaultdict(list)
+        for i, d in enumerate(self.batch.days):
+            by_day[d].append(i)
+        tau_day = {d: self._tau_star(chal_ladders, idxs) for d, idxs in by_day.items()}
+        base_day = np.array(
+            [
+                _realized_cell(
+                    _recal_ladder(self.batch.ladders[i], tau_day[self.batch.days[i]]),
+                    self.batch.realized[i],
+                )
+                for i in range(self.batch.n)
+            ]
+        )
+        legs_src = dict(self._base)
+        legs_src["tau*"] = base_star
+        legs_src["tau*_day"] = base_day
+
+        rng = random.Random(seed)
+        outs: dict[str, list[float]] = {k: [] for k in legs_src}
+        nblocks = len(self.blocks)
+        for _ in range(cfg.b_boot):
+            idx = np.concatenate([self.blocks[rng.randrange(nblocks)] for _ in range(nblocks)])
+            for k, b in legs_src.items():
+                outs[k].append(_i_stat(b[idx], q[idx]))
+        legs = {k: sorted(v)[int(0.05 * cfg.b_boot)] for k, v in outs.items()}
+        min_lb = min(legs.values())
+        vc = VerdictClass.PASS if min_lb > 0 else VerdictClass.FAIL
+        return GateVerdict(vc, min_lb, legs, ts, "")

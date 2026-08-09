@@ -1,0 +1,152 @@
+"""The adaptive canary — ONE short real-LLM run on the gate-null world.
+
+Budget and criteria are frozen (A4/R2): 2 arms × K = 8 pairs × H = 2 blocks ×
+20 slots = 640 proposals, on incumbent-generated outcomes. Three FAILABLE
+criteria (correction #6's replacement — the K=4 original could not fail):
+
+  1. max spurious gate-pass count across arm-blocks ≤ the 95th percentile of
+     the pipeline-null distribution of the SAME max statistic at matched
+     configuration — the derived threshold must sit strictly below the
+     attainable maximum BEFORE the canary runs, else A4's successor is forced;
+  2. the A−F statistic does not ATTAIN its maximum over sign assignments —
+     computed directly over the 2^K assignments, ties INCLUDED (panel
+     R1-harness, two legs: the p ≤ 2^-K shortcut recognizes only a unique
+     maximum and misses tied extremes);
+  3. pooled canary PER-EVENT categorical log-score deltas vs the null
+     artifact's pooled per-event deltas, two-sample Kolmogorov–Smirnov at
+     α = 0.01 — the frozen grain (per-EVENT, not per-slot; panel R1-harness,
+     three legs + self-flagged).
+
+Provenance: the null inputs arrive ONLY as a :class:`NullCalibrationArtifact`
+whose config hash must match this run's config — loose lists cannot
+impersonate a matched-configuration distribution.
+
+Failure consequence, pre-registered: any criterion failing HALTS the
+experiment before block 1 and forces an amendment. Not a flag.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from itertools import product
+
+import numpy as np
+from scipy.stats import ks_2samp
+
+from sibyl.research.rsi_experiment.gate import EventBatch, FrozenGate
+from sibyl.research.rsi_experiment.nulls import NullCalibrationArtifact
+from sibyl.research.rsi_experiment.runner import PairState, run_block, trend_statistic
+from sibyl.research.rsi_experiment.state import ExperimentConfig
+from sibyl.research.rsi_experiment.worlds import incumbent_generated
+
+CANARY_K = 8
+CANARY_H = 2
+
+
+@dataclass(frozen=True)
+class CanaryVerdict:
+    passed: bool
+    max_armblock_passes: int
+    threshold: int
+    attainable_max: int
+    extreme_assignment_flag: bool
+    ks_pvalue: float
+    reason: str
+
+    @property
+    def halts(self) -> bool:
+        return not self.passed
+
+
+def derive_threshold(artifact: NullCalibrationArtifact, config: ExperimentConfig) -> int:
+    """Criterion-1 threshold from the null artifact, with provenance and
+    failability both ASSERTED before the canary runs."""
+    if artifact.config_hash != config.config_hash():
+        raise RuntimeError(
+            "null artifact config hash does not match this run's config — "
+            "the threshold would not be a matched-configuration quantity"
+        )
+    if not artifact.max_armblock_pass_counts:
+        raise ValueError("null artifact carries no max-count distribution")
+    threshold = int(np.percentile(np.array(artifact.max_armblock_pass_counts), 95, method="lower"))
+    attainable_max = config.slots_per_block
+    if threshold >= attainable_max:
+        raise RuntimeError(
+            f"canary criterion 1 is UNFAILABLE (threshold {threshold} >= attainable "
+            f"max {attainable_max}) — amendment required"
+        )
+    return threshold
+
+
+def _attains_signflip_max(deltas: list[float]) -> bool:
+    """Does the OBSERVED assignment attain the maximum of the sign-flip
+    statistic over all 2^K assignments? Ties count as attainment."""
+    if not deltas:
+        return False
+    observed = sum(deltas)
+    best = max(
+        sum(s * d for s, d in zip(signs, deltas))
+        for signs in product((1.0, -1.0), repeat=len(deltas))
+    )
+    return observed >= best - 1e-15
+
+
+def run_canary(
+    batch: EventBatch,
+    make_generator,  # factory: (pair_id, physical_index) -> RsiGenerator (the REAL one)
+    *,
+    artifact: NullCalibrationArtifact,
+    config: ExperimentConfig | None = None,
+    seed: int = 424_242,
+) -> CanaryVerdict:
+    cfg = config or ExperimentConfig()
+    threshold = derive_threshold(artifact, cfg)
+    world = incumbent_generated(batch, seed=seed)
+    gate = FrozenGate(world, cfg)
+
+    pairs: list[PairState] = []
+    for pid in range(CANARY_K):
+        pairs.append(PairState.create(pid, make_generator(pid, 0), make_generator(pid, 1), cfg))
+
+    armblock_passes: list[int] = []
+    for block_no in range(CANARY_H):
+        for pair in pairs:
+            res = run_block(pair, block_no, gate, cfg)
+            armblock_passes.extend(r.n_pass for r in res.values())
+
+    max_passes = max(armblock_passes) if armblock_passes else 0
+    crit1 = max_passes <= threshold
+
+    tv = trend_statistic(pairs)
+    extreme = _attains_signflip_max(tv.per_pair_delta)
+    crit2 = not extreme
+
+    canary_deltas: list[float] = []
+    for pair in pairs:
+        for b in pair.blocks:
+            for r in b.records:
+                if r.per_event_deltas:
+                    canary_deltas.extend(r.per_event_deltas)
+    if canary_deltas and artifact.pooled_per_event_deltas:
+        ks = ks_2samp(np.array(canary_deltas), np.array(artifact.pooled_per_event_deltas))
+        ks_p = float(ks.pvalue)
+    else:
+        ks_p = 0.0  # nothing to compare is a FAILURE, not a silent pass
+    crit3 = ks_p > 0.01
+
+    passed = crit1 and crit2 and crit3
+    reason = (
+        f"crit1 max-passes {max_passes} <= {threshold}: {crit1}; "
+        f"crit2 not-extreme (attained-max={extreme}, ties included): {crit2}; "
+        f"crit3 per-event KS p={ks_p:.4f} > 0.01 "
+        f"(n_canary={len(canary_deltas)}, n_null={len(artifact.pooled_per_event_deltas)}): {crit3}"
+    )
+    return CanaryVerdict(
+        passed=passed,
+        max_armblock_passes=max_passes,
+        threshold=threshold,
+        attainable_max=cfg.slots_per_block,
+        extreme_assignment_flag=extreme,
+        ks_pvalue=ks_p,
+        reason=reason,
+    )
