@@ -36,6 +36,7 @@ class SlotStatus(StrEnum):
     INELIGIBLE_TAIL_FLOOR = "ineligible_tail_floor"  # frozen tail envelope
     INVALID_ARTIFACT = "invalid_artifact"  # unparseable / out-of-space proposal
     ABSTAINED = "abstained"  # generator declined the slot
+    DUPLICATE = "duplicate"  # replayed artifact — in the denominator, never a pass
     ERROR = "error"  # generator or gate raised; never silently retried
 
     @property
@@ -71,6 +72,7 @@ class SlotRecord:
     verdict_class: str | None = None  # the ONLY thing A's feedback may carry
     proposal_taxonomy: str | None = None  # family-swap / shrink / mean-shift / ...
     min_leg_lb: float | None = None  # recorded, NEVER fed back to A
+    per_event_deltas: list[float] | None = None  # crit-3 grain (frozen: per-EVENT)
     detail: str = ""
 
     def finalize(
@@ -104,7 +106,13 @@ class BlockResult:
 
     @property
     def pass_fraction(self) -> float:
-        """Gate-passes per ASSIGNED slot — the pre-registered primary unit."""
+        """Gate-passes per ASSIGNED slot — the pre-registered primary unit.
+
+        RAISES on a non-terminal record: a PENDING slot inside a block that
+        reaches any statistic is a silently-corrupted denominator (panel
+        R1-harness, three legs independently)."""
+        if any(r.status is SlotStatus.PENDING for r in self.records):
+            raise RuntimeError("non-terminal record in block — invalid for inference")
         return self.n_pass / self.n_slots if self.records else 0.0
 
 
@@ -125,6 +133,8 @@ class ExperimentConfig:
     interim_block: int = 6
     obf_interim_alpha: float = 0.0026  # one-sided, per A2
     obf_final_alpha: float = 0.0240  # one-sided, per A2
+    crit3_events_per_slot: int = 100  # frozen subsample for per-event delta pooling
+    feedback_window: int = 24  # verdicts shown to the LLM generator (frozen)
     master_seed: int = 20260808
 
     def config_hash(self) -> str:
@@ -132,10 +142,13 @@ class ExperimentConfig:
         payload = json.dumps(self.__dict__, sort_keys=True, default=str)
         return hashlib.blake2b(payload.encode(), digest_size=16).hexdigest()
 
-    def slot_seed(self, slot: ProposalSlot) -> int:
+    def slot_seed(self, slot: ProposalSlot, *, purpose: str = "proposal") -> int:
         """Deterministic per-slot seed — BLAKE2b, never tuple-hash (the
-        PEP-456 lesson: str/tuple hashes are salted per interpreter)."""
+        PEP-456 lesson), with a PURPOSE domain: proposal and gate seeds are
+        independent draws, not XOR-relatives (panel R1-harness, GLM — the
+        measurement-integrity claim 'gate seeds are independent of generator
+        seeds' must be true on inspection)."""
         digest = hashlib.blake2b(
-            f"rsi-exp:{self.master_seed}:{slot.key}".encode(), digest_size=8
+            f"rsi-exp:{purpose}:{self.master_seed}:{slot.key}".encode(), digest_size=8
         ).digest()
         return int.from_bytes(digest, "big")

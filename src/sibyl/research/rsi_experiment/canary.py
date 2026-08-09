@@ -6,29 +6,37 @@ criteria (correction #6's replacement — the K=4 original could not fail):
 
   1. max spurious gate-pass count across arm-blocks ≤ the 95th percentile of
      the pipeline-null distribution of the SAME max statistic at matched
-     configuration — and the derived threshold must sit strictly below the
-     attainable maximum BEFORE the canary runs, else A4 is forced;
-  2. the A−F statistic does not attain its most extreme sign assignment
-     (false-flag ≥ 1/256; ties resolve TOWARD flagging);
-  3. pooled canary per-event Δ sample vs pooled matched-config pipeline-null
-     Δ sample, two-sample Kolmogorov–Smirnov at α = 0.01 — the criterion that
-     tests the two-layer substitute's imported assumption (jitter ≈ LLM).
+     configuration — the derived threshold must sit strictly below the
+     attainable maximum BEFORE the canary runs, else A4's successor is forced;
+  2. the A−F statistic does not ATTAIN its maximum over sign assignments —
+     computed directly over the 2^K assignments, ties INCLUDED (panel
+     R1-harness, two legs: the p ≤ 2^-K shortcut recognizes only a unique
+     maximum and misses tied extremes);
+  3. pooled canary PER-EVENT categorical log-score deltas vs the null
+     artifact's pooled per-event deltas, two-sample Kolmogorov–Smirnov at
+     α = 0.01 — the frozen grain (per-EVENT, not per-slot; panel R1-harness,
+     three legs + self-flagged).
+
+Provenance: the null inputs arrive ONLY as a :class:`NullCalibrationArtifact`
+whose config hash must match this run's config — loose lists cannot
+impersonate a matched-configuration distribution.
 
 Failure consequence, pre-registered: any criterion failing HALTS the
-experiment before block 1 and forces an A4-successor amendment. Not a flag.
+experiment before block 1 and forces an amendment. Not a flag.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import product
 
 import numpy as np
 from scipy.stats import ks_2samp
 
 from sibyl.research.rsi_experiment.gate import EventBatch, FrozenGate
-from sibyl.research.rsi_experiment.generators import FittedGeometry, RsiGenerator
+from sibyl.research.rsi_experiment.nulls import NullCalibrationArtifact
 from sibyl.research.rsi_experiment.runner import PairState, run_block, trend_statistic
-from sibyl.research.rsi_experiment.state import Arm, ExperimentConfig
+from sibyl.research.rsi_experiment.state import ExperimentConfig
 from sibyl.research.rsi_experiment.worlds import incumbent_generated
 
 CANARY_K = 8
@@ -50,42 +58,55 @@ class CanaryVerdict:
         return not self.passed
 
 
-def derive_threshold(null_max_counts: list[int], *, slots_per_block: int) -> int:
-    """Criterion-1 threshold from the pipeline-null distribution of the max
-    arm-block pass count. Asserts failability BEFORE the canary runs: a
-    threshold at the attainable ceiling would recreate the cannot-fail bug."""
-    if not null_max_counts:
-        raise ValueError("pipeline-null max-count distribution is empty")
-    threshold = int(np.percentile(np.array(null_max_counts), 95, method="lower"))
-    attainable_max = slots_per_block
+def derive_threshold(artifact: NullCalibrationArtifact, config: ExperimentConfig) -> int:
+    """Criterion-1 threshold from the null artifact, with provenance and
+    failability both ASSERTED before the canary runs."""
+    if artifact.config_hash != config.config_hash():
+        raise RuntimeError(
+            "null artifact config hash does not match this run's config — "
+            "the threshold would not be a matched-configuration quantity"
+        )
+    if not artifact.max_armblock_pass_counts:
+        raise ValueError("null artifact carries no max-count distribution")
+    threshold = int(np.percentile(np.array(artifact.max_armblock_pass_counts), 95, method="lower"))
+    attainable_max = config.slots_per_block
     if threshold >= attainable_max:
         raise RuntimeError(
             f"canary criterion 1 is UNFAILABLE (threshold {threshold} >= attainable "
-            f"max {attainable_max}) — A4-successor amendment required"
+            f"max {attainable_max}) — amendment required"
         )
     return threshold
 
 
+def _attains_signflip_max(deltas: list[float]) -> bool:
+    """Does the OBSERVED assignment attain the maximum of the sign-flip
+    statistic over all 2^K assignments? Ties count as attainment."""
+    if not deltas:
+        return False
+    observed = sum(deltas)
+    best = max(
+        sum(s * d for s, d in zip(signs, deltas))
+        for signs in product((1.0, -1.0), repeat=len(deltas))
+    )
+    return observed >= best - 1e-15
+
+
 def run_canary(
     batch: EventBatch,
-    geom: FittedGeometry,  # noqa: ARG001 — carried for symmetry with the null suite entry point
-    make_generator,  # factory: (pair_id, arm) -> RsiGenerator (the REAL one)
+    make_generator,  # factory: (pair_id, physical_index) -> RsiGenerator (the REAL one)
     *,
-    null_max_counts: list[int],
-    null_deltas: list[float],
+    artifact: NullCalibrationArtifact,
     config: ExperimentConfig | None = None,
     seed: int = 424_242,
 ) -> CanaryVerdict:
     cfg = config or ExperimentConfig()
-    threshold = derive_threshold(null_max_counts, slots_per_block=cfg.slots_per_block)
+    threshold = derive_threshold(artifact, cfg)
     world = incumbent_generated(batch, seed=seed)
     gate = FrozenGate(world, cfg)
 
     pairs: list[PairState] = []
     for pid in range(CANARY_K):
-        gen_a: RsiGenerator = make_generator(pid, Arm.ADAPTIVE)
-        gen_f: RsiGenerator = make_generator(pid, Arm.FROZEN)
-        pairs.append(PairState(pid, gen_a, gen_f))
+        pairs.append(PairState.create(pid, make_generator(pid, 0), make_generator(pid, 1), cfg))
 
     armblock_passes: list[int] = []
     for block_no in range(CANARY_H):
@@ -97,21 +118,17 @@ def run_canary(
     crit1 = max_passes <= threshold
 
     tv = trend_statistic(pairs)
-    # criterion 2: most extreme sign assignment == the sign-flip floor 2^-K;
-    # ties resolve toward flagging (>= rather than >).
-    floor = 1.0 / (2.0**CANARY_K)
-    extreme = tv.p_dominance <= floor + 1e-15
+    extreme = _attains_signflip_max(tv.per_pair_delta)
     crit2 = not extreme
 
-    canary_deltas = [
-        r.min_leg_lb
-        for pair in pairs
-        for b in pair.blocks
-        for r in b.records
-        if r.min_leg_lb is not None
-    ]
-    if canary_deltas and null_deltas:
-        ks = ks_2samp(np.array(canary_deltas), np.array(null_deltas))
+    canary_deltas: list[float] = []
+    for pair in pairs:
+        for b in pair.blocks:
+            for r in b.records:
+                if r.per_event_deltas:
+                    canary_deltas.extend(r.per_event_deltas)
+    if canary_deltas and artifact.pooled_per_event_deltas:
+        ks = ks_2samp(np.array(canary_deltas), np.array(artifact.pooled_per_event_deltas))
         ks_p = float(ks.pvalue)
     else:
         ks_p = 0.0  # nothing to compare is a FAILURE, not a silent pass
@@ -120,8 +137,9 @@ def run_canary(
     passed = crit1 and crit2 and crit3
     reason = (
         f"crit1 max-passes {max_passes} <= {threshold}: {crit1}; "
-        f"crit2 not-extreme (p_dom={tv.p_dominance:.4f} vs floor {floor:.4f}): {crit2}; "
-        f"crit3 KS p={ks_p:.4f} > 0.01: {crit3}"
+        f"crit2 not-extreme (attained-max={extreme}, ties included): {crit2}; "
+        f"crit3 per-event KS p={ks_p:.4f} > 0.01 "
+        f"(n_canary={len(canary_deltas)}, n_null={len(artifact.pooled_per_event_deltas)}): {crit3}"
     )
     return CanaryVerdict(
         passed=passed,

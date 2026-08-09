@@ -99,7 +99,7 @@ def _i_stat(p: np.ndarray, q: np.ndarray) -> float:
     for v in blends[::-1]:
         if v > best + 1e-12:
             best = v
-    return max(0.0, (best - base) / _LN2)
+    return float(max(0.0, (best - base) / _LN2))
 
 
 class FrozenGate:
@@ -122,7 +122,7 @@ class FrozenGate:
             )
             for tau in self.config.tau_grid
         }
-        self._p_inc = np.array(
+        self.p_inc = np.array(
             [_realized_cell(batch.ladders[i], batch.realized[i]) for i in range(batch.n)]
         )
 
@@ -134,7 +134,7 @@ class FrozenGate:
         q = np.array(
             [_realized_cell(chal_ladders[i], self.batch.realized[i]) for i in range(self.batch.n)]
         )
-        delta = np.abs(np.log(q) - np.log(self._p_inc))
+        delta = np.abs(np.log(q) - np.log(self.p_inc))
         frac_identical = float((delta <= self.config.identity_tol_nats).mean())
         return frac_identical >= self.config.identity_frac
 

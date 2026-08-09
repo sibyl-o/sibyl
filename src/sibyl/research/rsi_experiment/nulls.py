@@ -32,10 +32,26 @@ from sibyl.research.rsi_experiment.generators import (
 from sibyl.research.rsi_experiment.runner import PairState, run_block, trend_statistic
 from sibyl.research.rsi_experiment.state import Arm, ExperimentConfig
 from sibyl.research.rsi_experiment.worlds import GATE_NULL_WORLD, WORLDS
+from sibyl.research.rsi_power import min_achievable_p
 
 
 class HarnessBug(RuntimeError):
     """The invariance replicate promoted — the machinery itself is broken."""
+
+
+@dataclass
+class NullCalibrationArtifact:
+    """Typed provenance for the canary (panel R1-harness, OpenAI): the canary
+    accepts ONLY this, and validates the config hash — arbitrary lists cannot
+    impersonate a matched-configuration null distribution."""
+
+    config_hash: str
+    world: str
+    n_replicates: int
+    k_pairs: int
+    h_blocks: int
+    max_armblock_pass_counts: list[float] = field(default_factory=list)
+    pooled_per_event_deltas: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -46,11 +62,19 @@ class WorldSuiteResult:
     rule_rejections: int = 0  # replicates where the FULL IUT decision fired
     slope_deltas: list[float] = field(default_factory=list)  # mean A−F slope per replicate
     promotion_count_reported: int = 0  # non-gating worlds: raw pass count
+    artifact: NullCalibrationArtifact | None = None
 
     def verdict(self, *, is_gate_null: bool) -> tuple[bool, str]:
-        arr = np.array(self.slope_deltas) if self.slope_deltas else np.zeros(1)
+        arr = np.array(self.slope_deltas, dtype=float)
+        if len(arr) != self.n_replicates or not np.isfinite(arr).all():
+            return False, "slope-delta series incomplete or non-finite"
         se = float(arr.std(ddof=1) / np.sqrt(len(arr))) if len(arr) > 1 else 0.0
-        ci_ok = abs(float(arr.mean())) <= 1.96 * se if se > 0 else True
+        lo, hi = float(arr.mean()) - 1.96 * se, float(arr.mean()) + 1.96 * se
+        # explicit endpoints: with SE == 0 the point interval contains zero
+        # only when the mean IS zero — 200 identical nonzero deltas must FAIL
+        # (panel R1-harness, OpenAI: the old ci_ok=True-on-zero-SE silently
+        # passed constant bias).
+        ci_ok = lo <= 0.0 <= hi
         parts = [f"slope CI ∋ 0: {ci_ok}"]
         ok = ci_ok and self.rule_rejections <= 4
         parts.append(
@@ -86,7 +110,7 @@ def _replicate(
         }
     )
     pairs = [
-        PairState(pid, NullJitterGenerator(geom), NullJitterGenerator(geom))
+        PairState.create(pid, NullJitterGenerator(geom), NullJitterGenerator(geom), cfg)
         for pid in range(k_pairs)
     ]
     passes = 0
@@ -117,6 +141,18 @@ def run_world_suite(
     replicates or worlds.
     """
     cfg = config or ExperimentConfig()
+    # PREFLIGHT (panel R1-harness, OpenAI CRITICAL — the fourth cannot-fail
+    # instance this design produced): the full-rule rejection criterion is
+    # meaningless unless the sign-flip floor at this replicate scale can reach
+    # the boundary. K=2 gives a floor of 0.25 against alpha=0.024 and the
+    # criterion is structurally zero. Refuse to run a suite that cannot fail.
+    if min_achievable_p(k_pairs) > cfg.obf_final_alpha:
+        raise HarnessBug(
+            f"replicate k_pairs={k_pairs}: sign-flip floor "
+            f"{min_achievable_p(k_pairs):.4f} > alpha {cfg.obf_final_alpha} — "
+            "the rejection criterion cannot fire; raise k_pairs (floor: "
+            "min_achievable_p(K) <= alpha requires K >= 9 one-sided)"
+        )
     make_world = WORLDS[world]
     result = WorldSuiteResult(world=world)
 
@@ -139,6 +175,8 @@ def run_world_suite(
     if inv_passes > 0:
         raise HarnessBug(f"invariance replicate PROMOTED in world {world} — halting")
 
+    artifact_max_counts: list[float] = []
+    artifact_deltas: list[float] = []
     rng = random.Random(base_seed)
     for rep in range(n_replicates):
         wseed = rng.randrange(1 << 30)
@@ -156,6 +194,14 @@ def run_world_suite(
         if world == GATE_NULL_WORLD and passes > 0:
             result.false_promotions += 1
         result.promotion_count_reported += passes
+        rep_max = 0
+        for pair in pairs:
+            for b in pair.blocks:
+                rep_max = max(rep_max, b.n_pass)
+                for r in b.records:
+                    if r.per_event_deltas:
+                        artifact_deltas.extend(r.per_event_deltas)
+        artifact_max_counts.append(float(rep_max))
         tv = trend_statistic(pairs)
         if tv.significant(alpha=cfg.obf_final_alpha):
             result.rule_rejections += 1
@@ -167,4 +213,13 @@ def run_world_suite(
                 f"promo-reps={result.false_promotions} rule-rej={result.rule_rejections}",
                 flush=True,
             )
+    result.artifact = NullCalibrationArtifact(
+        config_hash=cfg.config_hash(),
+        world=world,
+        n_replicates=result.n_replicates,
+        k_pairs=k_pairs,
+        h_blocks=h_blocks,
+        max_armblock_pass_counts=artifact_max_counts,
+        pooled_per_event_deltas=artifact_deltas,
+    )
     return result

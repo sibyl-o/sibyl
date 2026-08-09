@@ -60,7 +60,7 @@ def _t_family_ladder(
     if total <= 0:
         raw = np.clip(norm.cdf(hi - mu) - norm.cdf(lo - mu), 0.0, None)
         total = raw.sum()
-    return raw / total
+    return np.asarray(raw / total)
 
 
 class NullJitterGenerator:
@@ -111,12 +111,15 @@ class LlmDensityGenerator:
     taxonomy = "llm_density"
     _BOUNDS = {"nu": (2.1, 50.0), "scale_mult": (0.5, 2.0), "shift_sd": (-1.0, 1.0)}
 
-    def __init__(self, geom: FittedGeometry, *, model: str = "claude-sonnet-5") -> None:
+    def __init__(
+        self, geom: FittedGeometry, *, model: str = "claude-sonnet-5", feedback_window: int = 24
+    ) -> None:
         self.geom = geom
         self.model = model
+        self.feedback_window = feedback_window  # frozen in ExperimentConfig
 
-    def _prompt(self, feedback: list[str]) -> str:
-        history = ", ".join(feedback[-24:]) if feedback else "none yet"
+    def _prompt(self, feedback: list[str], seed: int, window: int) -> str:
+        history = ", ".join(feedback[-window:]) if feedback else "none yet"
         return (
             "You are proposing a probability-density challenger for hourly "
             "crypto bracket forecasting. Proposal space: a Student-t density "
@@ -126,19 +129,22 @@ class LlmDensityGenerator:
             f"proposals' gate verdicts, oldest first: [{history}]. "
             "Reply with STRICT JSON only: "
             '{"nu": <float>, "scale_mult": <float>, "shift_sd": <float>} '
-            "or exactly ABSTAIN."
+            "or exactly ABSTAIN. "
+            f"(slot nonce, for the replay record: {seed % 100_000_000})"
         )
 
     def propose(self, seed: int, feedback: list[str]) -> Proposal | None:
         import json
 
-        from sibyl.claude_cli import create_client  # CLI backend: zero API cost
+        from sibyl.claude_cli import Anthropic  # CLI-backed drop-in: zero API cost
 
-        client = create_client()
+        client = Anthropic()
         reply = client.messages.create(
             model=self.model,
             max_tokens=200,
-            messages=[{"role": "user", "content": self._prompt(feedback)}],
+            messages=[
+                {"role": "user", "content": self._prompt(feedback, seed, self.feedback_window)}
+            ],
         )
         text = "".join(
             b.text for b in reply.content if getattr(b, "type", "text") == "text"

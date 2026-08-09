@@ -21,6 +21,7 @@ from sibyl.research.rsi_experiment.generators import (
     NullJitterGenerator,
     Proposal,
 )
+from sibyl.research.rsi_experiment.nulls import NullCalibrationArtifact
 from sibyl.research.rsi_experiment.runner import PairState, run_block, trend_statistic
 from sibyl.research.rsi_experiment.state import (
     Arm,
@@ -93,11 +94,16 @@ class TestItt:
         b = ExperimentConfig(slots_per_block=21).config_hash()
         assert a != b
 
-    def test_slot_seed_is_stable_across_processes(self) -> None:
-        """BLAKE2b, never salted hashing — the PEP-456 lesson, pinned as a
-        literal that must survive a fresh interpreter."""
-        seed = ExperimentConfig().slot_seed(ProposalSlot(3, Arm.FROZEN, 7, 11))
-        assert seed == 4557992461438756959
+    def test_slot_seed_is_stable_across_processes_and_purpose_domained(self) -> None:
+        """BLAKE2b, never salted hashing (PEP-456), pinned as literals that
+        must survive a fresh interpreter — and the proposal/gate domains are
+        INDEPENDENT draws, not XOR-relatives (panel R1-harness, GLM)."""
+        slot = ProposalSlot(3, Arm.FROZEN, 7, 11)
+        prop = ExperimentConfig().slot_seed(slot, purpose="proposal")
+        gate = ExperimentConfig().slot_seed(slot, purpose="gate")
+        assert prop == 4859396312549327390
+        assert gate == 16074900136071290012
+        assert prop != gate
 
 
 # ---------------- gate: the frozen algorithm ---------------------------------
@@ -184,10 +190,12 @@ class TestInformationPartition:
         always — even after A has accumulated history."""
         batch, geom = _make_batch(n_events=30, n_days=3)
         gate = FrozenGate(batch, FAST)
-        spy_a, spy_f = _SpyGenerator(geom), _SpyGenerator(geom)
-        pair = PairState(0, spy_a, spy_f)
+        spy0, spy1 = _SpyGenerator(geom), _SpyGenerator(geom)
+        pair = PairState.create(0, spy0, spy1, FAST)
         for block in range(2):
             run_block(pair, block, gate, FAST)
+        spy_a = pair.generator(Arm.ADAPTIVE)
+        spy_f = pair.generator(Arm.FROZEN)
         assert all(fb == [] for fb in spy_f.seen_feedback)
         assert any(fb for fb in spy_a.seen_feedback[1:])  # A DID accumulate
 
@@ -198,7 +206,7 @@ class TestInformationPartition:
         it. A's history length must equal A's OWN slot count exactly."""
         batch, geom = _make_batch(n_events=30, n_days=3)
         gate = FrozenGate(batch, FAST)
-        pair = PairState(0, NullJitterGenerator(geom), NullJitterGenerator(geom))
+        pair = PairState.create(0, NullJitterGenerator(geom), NullJitterGenerator(geom), FAST)
         for block in range(3):
             run_block(pair, block, gate, FAST)
         n_a_slots = sum(b.n_slots for b in pair.blocks if b.arm is Arm.ADAPTIVE)
@@ -209,13 +217,14 @@ class TestInformationPartition:
         no leg values, no CIs can transit a channel this narrow."""
         batch, geom = _make_batch(n_events=30, n_days=3)
         gate = FrozenGate(batch, FAST)
-        spy = _SpyGenerator(geom)
-        pair = PairState(0, spy, NullJitterGenerator(geom))
+        spy0, spy1 = _SpyGenerator(geom), _SpyGenerator(geom)
+        pair = PairState.create(0, spy0, spy1, FAST)
         run_block(pair, 0, gate, FAST)
         run_block(pair, 1, gate, FAST)
         allowed = {v.value for v in VerdictClass}
-        for fb in spy.seen_feedback:
-            assert set(fb) <= allowed
+        for spy in (spy0, spy1):
+            for fb in spy.seen_feedback:
+                assert set(fb) <= allowed
 
     def test_generator_error_is_a_non_pass_not_a_crash(self) -> None:
         class Boom:
@@ -226,12 +235,79 @@ class TestInformationPartition:
 
         batch, geom = _make_batch(n_events=30, n_days=3)
         gate = FrozenGate(batch, FAST)
-        pair = PairState(0, Boom(), NullJitterGenerator(geom))
+        pair = PairState.create(0, Boom(), Boom(), FAST)
         res = run_block(pair, 0, gate, FAST)
         a = res[Arm.ADAPTIVE]
         assert a.n_slots == FAST.slots_per_block  # ITT: all slots counted
         assert a.n_pass == 0
         assert all(r.status is SlotStatus.INVALID_ARTIFACT for r in a.records)
+
+
+class TestPhysicalRandomization:
+    def test_assignment_sequence_is_drawn_logged_and_pinned(self) -> None:
+        """The Fisher licence (panel R1-harness, OpenAI CRITICAL): which
+        physical trajectory receives feedback is DRAWN from the seeded coin at
+        pair creation. Pinned as a literal sequence; both outcomes occur."""
+        from sibyl.research.rsi_experiment.runner import _coin
+
+        cfg = ExperimentConfig()
+        seq = [_coin(cfg, pid, "feedback-assignment") % 2 for pid in range(12)]
+        assert seq == [0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 0]
+        assert set(seq) == {0, 1}
+
+    def test_shared_generator_instance_is_refused(self) -> None:
+        batch, geom = _make_batch(n_events=20, n_days=2)
+        gen = NullJitterGenerator(geom)
+        from sibyl.research.rsi_experiment.runner import HarnessInvariant
+
+        with pytest.raises(HarnessInvariant):
+            PairState.create(0, gen, gen, FAST)
+
+    def test_duplicate_proposal_is_a_non_pass(self) -> None:
+        """The doc requires duplicates in the denominator as non-passes; a
+        generator replaying one artifact cannot manufacture pass-rate."""
+
+        class Replay:
+            taxonomy = "replay"
+
+            def __init__(self, geom):
+                self._p = NullJitterGenerator(geom).propose(7, [])
+
+            def propose(self, seed, feedback):  # noqa: ARG002
+                return self._p
+
+        batch, geom = _make_batch(n_events=30, n_days=3)
+        gate = FrozenGate(batch, FAST)
+        pair = PairState.create(0, Replay(geom), Replay(geom), FAST)
+        res = run_block(pair, 0, gate, FAST)
+        for arm_result in res.values():
+            statuses = [r.status for r in arm_result.records]
+            assert statuses.count(SlotStatus.DUPLICATE) == FAST.slots_per_block - 1
+
+    def test_block_lifecycle_rejects_reruns_and_disorder(self) -> None:
+        from sibyl.research.rsi_experiment.runner import HarnessInvariant
+
+        batch, geom = _make_batch(n_events=20, n_days=2)
+        gate = FrozenGate(batch, FAST)
+        pair = PairState.create(0, NullJitterGenerator(geom), NullJitterGenerator(geom), FAST)
+        run_block(pair, 0, gate, FAST)
+        with pytest.raises(HarnessInvariant):
+            run_block(pair, 0, gate, FAST)  # rerun
+        with pytest.raises(HarnessInvariant):
+            run_block(pair, 5, gate, FAST)  # out of order
+
+
+class TestNullSuitePreflight:
+    def test_suite_refuses_a_k_whose_floor_cannot_reject(self) -> None:
+        """The FOURTH cannot-fail instance (panel R1-harness, OpenAI
+        CRITICAL): K=2 gives a sign-flip floor of 0.25 against alpha=0.024,
+        making the rejection criterion structurally zero. The suite must
+        refuse to run it."""
+        from sibyl.research.rsi_experiment.nulls import HarnessBug, run_world_suite
+
+        batch, geom = _make_batch(n_events=20, n_days=2)
+        with pytest.raises(HarnessBug, match="cannot fire"):
+            run_world_suite(batch, geom, "incumbent_generated", k_pairs=2, n_replicates=1)
 
 
 # ---------------- worlds -----------------------------------------------------
@@ -268,20 +344,53 @@ class TestTrendAndCanary:
         gate = FrozenGate(batch, FAST)
         pairs = []
         for pid in range(4):
-            pair = PairState(pid, NullJitterGenerator(geom), NullJitterGenerator(geom))
+            pair = PairState.create(pid, NullJitterGenerator(geom), NullJitterGenerator(geom), FAST)
             run_block(pair, 0, gate, FAST)
             run_block(pair, 1, gate, FAST)
             pairs.append(pair)
         tv = trend_statistic(pairs)
         assert tv.p_dominance >= 1.0 / 2.0**4 - 1e-12
 
+    @staticmethod
+    def _artifact(counts, cfg) -> NullCalibrationArtifact:
+        return NullCalibrationArtifact(
+            config_hash=cfg.config_hash(),
+            world="incumbent_generated",
+            n_replicates=len(counts),
+            k_pairs=9,
+            h_blocks=2,
+            max_armblock_pass_counts=list(map(float, counts)),
+            pooled_per_event_deltas=[0.0, 0.1],
+        )
+
     def test_canary_threshold_derivation_asserts_failability(self) -> None:
         """Correction #6's pinned replacement: a threshold at the attainable
         ceiling must raise BEFORE the canary runs, not pass silently."""
+        cfg = ExperimentConfig()
         with pytest.raises(RuntimeError, match="UNFAILABLE"):
-            derive_threshold([20] * 100, slots_per_block=20)
-        assert derive_threshold([0, 0, 1, 0, 2] * 40, slots_per_block=20) <= 2
+            derive_threshold(self._artifact([20] * 100, cfg), cfg)
+        assert derive_threshold(self._artifact([0, 0, 1, 0, 2] * 40, cfg), cfg) <= 2
 
     def test_canary_threshold_requires_a_distribution(self) -> None:
+        cfg = ExperimentConfig()
         with pytest.raises(ValueError):
-            derive_threshold([], slots_per_block=20)
+            derive_threshold(self._artifact([], cfg), cfg)
+
+    def test_canary_threshold_validates_provenance(self) -> None:
+        """A null artifact from a DIFFERENT config must be refused — loose
+        lists cannot impersonate a matched-configuration distribution."""
+        cfg = ExperimentConfig()
+        art = self._artifact([0, 1] * 50, ExperimentConfig(slots_per_block=21))
+        with pytest.raises(RuntimeError, match="config hash"):
+            derive_threshold(art, cfg)
+
+    def test_canary_extreme_flag_catches_tied_maxima(self) -> None:
+        """Panel R1-harness (OpenAI, with a worked counterexample; Kimi
+        independently): seven positives plus one ZERO tie for the maximum
+        over sign assignments — the p <= 2^-K shortcut misses it, direct
+        attainment does not."""
+        from sibyl.research.rsi_experiment.canary import _attains_signflip_max
+
+        assert _attains_signflip_max([0.3] * 7 + [0.0]) is True
+        assert _attains_signflip_max([0.3] * 7 + [-0.2]) is False
+        assert _attains_signflip_max([]) is False
