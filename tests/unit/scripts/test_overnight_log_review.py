@@ -150,6 +150,48 @@ def test_run_log_review_no_alerts_skips_webhook(log_review_mod, tmp_path) -> Non
     assert webhook_calls == []
 
 
+def test_review_chunks_time_budget_marks_unreviewed_units(log_review_mod) -> None:
+    # A zero budget aborts before any LLM call. Un-reviewed units must be flagged
+    # honestly, NOT rendered as clean (score 0) reviews — otherwise a real
+    # anomaly in a skipped unit hides behind an all-clear.
+    chunks = {"sibyl-alpha": "log a", "sibyl-beta": "log b"}
+    rows = log_review_mod._review_chunks(
+        chunks, model="m", client=_FakeClient({}), time_budget_s=0.0
+    )
+    assert len(rows) == 2
+    for row in rows:
+        assert row["aborted"] is True
+        assert row["aborted_reason"] == "time_budget"
+        assert "not reviewed" in row["summary"]
+        assert not row.get("parse_error")
+        assert row["anomaly_score"] == 0
+
+
+def test_run_log_review_time_budget_writes_partial_and_no_false_alert(
+    log_review_mod, tmp_path
+) -> None:
+    # A blown budget must still write a file (partial output beats a SIGTERM's
+    # zero output) and must NOT fire the anomaly webhook off un-reviewed units.
+    webhook_calls: list[dict] = []
+    with patch.object(
+        log_review_mod, "_post_webhook", lambda u, p: webhook_calls.append({"u": u, "p": p}) or True
+    ):
+        out = log_review_mod.run_log_review(
+            since="24 hours ago",
+            output_dir=tmp_path,
+            webhook_url="https://example.test/hook",
+            alert_threshold=70,
+            journalctl_impl=lambda *a, **kw: _sample_journal(),
+            client=_FakeClient({}),
+            time_budget_s=0.0,
+        )
+    assert out.exists()
+    rows = [json.loads(line) for line in out.read_text().splitlines() if line]
+    assert rows
+    assert all(r.get("aborted") for r in rows)
+    assert webhook_calls == []
+
+
 def test_run_log_review_non_sibyl_lines_filtered(log_review_mod, tmp_path) -> None:
     mixed = _sample_journal() + "2026-04-24T05:00:10+00:00 gmk sshd[999]: login\n"
     out = log_review_mod.run_log_review(

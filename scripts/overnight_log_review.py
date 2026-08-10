@@ -12,6 +12,12 @@ triggers a webhook alert.
 Tokens/s is irrelevant — this runs while the operator is asleep. The 70B
 can take 30-60s per service chunk.
 
+A wall-clock ``--time-budget-s`` caps the total scan so the oneshot always
+reaches the write step before its systemd ``TimeoutStartSec`` — without it a
+slow/large fleet grinds past the limit, gets SIGTERMed, and writes *nothing*
+(the JSONL is only flushed at the end). Units the budget didn't reach are
+written as ``aborted`` rather than dropped.
+
 Usage:
     uv run python scripts/overnight_log_review.py [--since "24 hours ago"]
                                                   [--units "sibyl-*"]
@@ -19,6 +25,7 @@ Usage:
                                                   [--webhook-url URL]
                                                   [--alert-threshold 70]
                                                   [--max-chars-per-service 20000]
+                                                  [--time-budget-s 12600]
 """
 
 from __future__ import annotations
@@ -136,8 +143,16 @@ def _review_chunks(
     *,
     model: str,
     client: Any | None = None,
+    time_budget_s: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Run the LLM over each service chunk; return aggregated result dicts."""
+    """Run the LLM over each service chunk; return aggregated result dicts.
+
+    ``time_budget_s`` bounds the total wall-clock spent in the LLM loop so a
+    slow/large fleet can't grind the oneshot past its systemd ``TimeoutStartSec``
+    (which would SIGTERM the process and write nothing). Units the budget didn't
+    reach come back flagged ``aborted`` rather than silently dropped — see
+    ``run_batch``'s ``max_total_seconds``.
+    """
     from sibyl.llm.batch_jobs import run_batch
 
     items = [{"service": svc, "chunk": text} for svc, text in sorted(chunks.items())]
@@ -152,6 +167,7 @@ def _review_chunks(
         },
         model=model,
         client=client,
+        max_total_seconds=time_budget_s,
     )
 
     aggregated: list[dict[str, Any]] = []
@@ -165,6 +181,20 @@ def _review_chunks(
             row.setdefault("anomaly_score", 0)
             row.setdefault("summary", "")
             row.setdefault("action_recommended", "none")
+        elif r.extra.get("aborted"):
+            # The batch stopped before reaching this unit (time budget spent or
+            # backend down). Label it honestly: an UN-reviewed unit must never
+            # look like a reviewed-and-clean one (score 0), or a real anomaly in
+            # a skipped unit would be silently hidden behind an all-clear.
+            reason = r.extra.get("aborted_reason", "aborted")
+            row = {
+                "service": svc,
+                "anomaly_score": 0,
+                "summary": f"not reviewed: {r.error or 'batch aborted before this unit'}",
+                "action_recommended": "re-run review; batch did not reach this unit",
+                "aborted": True,
+                "aborted_reason": reason,
+            }
         else:
             row = {
                 "service": svc,
@@ -187,12 +217,16 @@ def run_log_review(
     alert_threshold: int = 70,
     max_chars_per_service: int = 20_000,
     model: str = "claude-haiku-4-5-20251001",
+    time_budget_s: float | None = None,
     client: Any | None = None,
     journalctl_impl: Any | None = None,
 ) -> Path:
     """Main entry point; returns the path of the JSONL report.
 
-    ``client`` and ``journalctl_impl`` are injected by tests.
+    ``time_budget_s`` caps the total wall-clock spent scoring service chunks so
+    the oneshot always reaches the write step before its systemd
+    ``TimeoutStartSec`` (a SIGTERM there would produce zero output). ``None``
+    means no budget. ``client`` and ``journalctl_impl`` are injected by tests.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     date_tag = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -236,7 +270,7 @@ def run_log_review(
             )
         return out_path
 
-    results = _review_chunks(chunks, model=model, client=client)
+    results = _review_chunks(chunks, model=model, client=client, time_budget_s=time_budget_s)
 
     with out_path.open("w", encoding="utf-8") as fh:
         for row in results:
@@ -282,6 +316,17 @@ def main(
     model: str = typer.Option(
         "claude-haiku-4-5-20251001", "--model", help="Claude model name (translated for Ollama)"
     ),
+    time_budget_s: float = typer.Option(
+        0.0,
+        "--time-budget-s",
+        help=(
+            "Total wall-clock budget (seconds) for the LLM scan. Units not reached "
+            "in time are written as 'aborted' rather than dropped, so a timeout "
+            "yields partial output instead of nothing. Keep it below the unit's "
+            "systemd TimeoutStartSec (leave margin for one in-flight read timeout). "
+            "0 (default) means no budget."
+        ),
+    ),
 ) -> None:
     """Review yesterday's sibyl-* logs with the local LLM and alert on anomalies."""
     out = run_log_review(
@@ -292,6 +337,7 @@ def main(
         alert_threshold=alert_threshold,
         max_chars_per_service=max_chars_per_service,
         model=model,
+        time_budget_s=time_budget_s if time_budget_s > 0 else None,
     )
     typer.echo(str(out))
 

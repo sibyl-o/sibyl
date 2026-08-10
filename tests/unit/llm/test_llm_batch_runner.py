@@ -238,3 +238,103 @@ def test_run_batch_circuit_breaker_disabled_processes_all() -> None:
     assert client.messages.calls == 10
     assert len(results) == 10
     assert not any(r.extra.get("aborted") for r in results)
+
+
+def test_run_batch_circuit_breaker_abort_tagged_backend_down() -> None:
+    # Circuit-breaker aborts must be distinguishable from time-budget aborts so a
+    # reader can tell "backend dead" from "healthy but slow".
+    client = _CountingBoomClient()
+    items = [{"x": i} for i in range(6)]
+    results = run_batch(
+        items=items,
+        prompt_template="x={x}",
+        client=client,
+        max_consecutive_failures=2,
+    )
+    aborted = [r for r in results if r.extra.get("aborted")]
+    assert aborted  # at least one item was aborted after the breaker tripped
+    assert all(r.extra.get("aborted_reason") == "backend_down" for r in aborted)
+
+
+class _ClockedClient:
+    """Fake client whose every ``create()`` advances a shared monotonic clock.
+
+    Lets tests drive ``run_batch``'s wall-clock budget deterministically without
+    real sleeps: pass ``now=client.now`` and the clock only moves as items are
+    processed.
+    """
+
+    def __init__(self, step: float, text: str = '{"ok": 1}') -> None:
+        self.t = 0.0
+        self.step = step
+        self.calls = 0
+        outer = self
+
+        class _Proxy:
+            def create(self, **_kw: Any) -> _FakeResponse:
+                outer.calls += 1
+                outer.t += outer.step
+                return _FakeResponse(content=[_FakeTextBlock(text=text)])
+
+        self.messages = _Proxy()
+
+    def now(self) -> float:
+        return self.t
+
+
+def test_run_batch_time_budget_aborts_remaining() -> None:
+    # An alive-but-slow backend never trips the consecutive-failure breaker (each
+    # call succeeds), so only the wall-clock budget can stop the grind before the
+    # caller's systemd TimeoutStartSec.
+    client = _ClockedClient(step=100.0)
+    items = [{"x": i} for i in range(10)]
+    results = run_batch(
+        items=items,
+        prompt_template="x={x}",
+        client=client,
+        max_total_seconds=250.0,
+        now=client.now,
+    )
+    # One result per input item — nothing silently dropped.
+    assert len(results) == 10
+    # 3 calls at 100s each -> clock reaches 300 >= 250 before item 4 starts.
+    assert client.calls == 3
+    assert all(not r.extra.get("aborted") for r in results[:3])
+    assert all(r.parsed == {"ok": 1} for r in results[:3])
+    # The remainder is flagged aborted with a time-budget reason, distinct from
+    # the backend-down circuit breaker.
+    assert all(r.extra.get("aborted") for r in results[3:])
+    assert all(r.extra.get("aborted_reason") == "time_budget" for r in results[3:])
+    assert all(r.error and "time budget" in r.error for r in results[3:])
+    assert all(r.parsed is None for r in results[3:])
+
+
+def test_run_batch_time_budget_none_processes_all() -> None:
+    # Budget disabled (default) — even a slow clock processes every item.
+    client = _ClockedClient(step=10_000.0)
+    items = [{"x": i} for i in range(4)]
+    results = run_batch(
+        items=items,
+        prompt_template="x={x}",
+        client=client,
+        max_total_seconds=None,
+        now=client.now,
+    )
+    assert client.calls == 4
+    assert len(results) == 4
+    assert not any(r.extra.get("aborted") for r in results)
+
+
+def test_run_batch_time_budget_generous_processes_all() -> None:
+    # A budget larger than the whole run is a no-op.
+    client = _ClockedClient(step=10.0)
+    items = [{"x": i} for i in range(5)]
+    results = run_batch(
+        items=items,
+        prompt_template="x={x}",
+        client=client,
+        max_total_seconds=10_000.0,
+        now=client.now,
+    )
+    assert client.calls == 5
+    assert not any(r.extra.get("aborted") for r in results)
