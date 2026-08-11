@@ -75,15 +75,16 @@ def _run_journalctl(since: str, units: str) -> str:
     # journalctl isn't installed (dev laptops, CI).
     cmd = [
         "journalctl",
-        "--since", since,
-        "--unit", units,
+        "--since",
+        since,
+        "--unit",
+        units,
         "--no-pager",
-        "--output", "short-iso",
+        "--output",
+        "short-iso",
     ]
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=120, check=False
-        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
     except FileNotFoundError:
         logger.warning("journalctl not available on this host")
         return ""
@@ -189,7 +190,9 @@ def _review_chunks(
             reason = r.extra.get("aborted_reason", "aborted")
             row = {
                 "service": svc,
-                "anomaly_score": 0,
+                # null, not 0: a score-only reader must not count an
+                # un-reviewed unit as reviewed-and-clean
+                "anomaly_score": None,
                 "summary": f"not reviewed: {r.error or 'batch aborted before this unit'}",
                 "action_recommended": "re-run review; batch did not reach this unit",
                 "aborted": True,
@@ -272,12 +275,30 @@ def run_log_review(
 
     results = _review_chunks(chunks, model=model, client=client, time_budget_s=time_budget_s)
 
+    # Run-level completeness signal (panel review of #1776, 5/7 legs): a partial
+    # scan must be observable at RUN level, not only per-row — a score-only
+    # aggregator over the rows would read a mostly-aborted night as all-clear.
+    aborted_rows = [r for r in results if r.get("aborted")]
     with out_path.open("w", encoding="utf-8") as fh:
         for row in results:
             fh.write(json.dumps(row, sort_keys=True) + "\n")
+        fh.write(
+            json.dumps(
+                {
+                    "type": "run_summary",
+                    "date": date_tag,
+                    "units_total": len(results),
+                    "units_reviewed": len(results) - len(aborted_rows),
+                    "units_aborted": len(aborted_rows),
+                    "aborted_reasons": sorted({str(r.get("aborted_reason")) for r in aborted_rows}),
+                },
+                sort_keys=True,
+            )
+            + "\n"
+        )
 
-    # Alerting path.
-    alerts = [r for r in results if int(r.get("anomaly_score", 0)) >= alert_threshold]
+    # Alerting path (aborted rows carry anomaly_score=None — never alertable).
+    alerts = [r for r in results if int(r.get("anomaly_score") or 0) >= alert_threshold]
     webhook_url = webhook_url or os.environ.get("SIBYL_OPS_WEBHOOK_URL") or ""
     if alerts and webhook_url:
         _post_webhook(
@@ -290,11 +311,41 @@ def run_log_review(
             },
         )
 
+    if aborted_rows:
+        # Greppable one-liner for journald consumers; the CLI turns this state
+        # into exit 2 so systemd (and the incident pipeline) sees the unit as
+        # NOT-successful instead of a silent partial success.
+        logger.error(
+            "OVERNIGHT_REVIEW_INCOMPLETE reviewed=%d aborted=%d reasons=%s",
+            len(results) - len(aborted_rows),
+            len(aborted_rows),
+            ",".join(sorted({str(r.get("aborted_reason")) for r in aborted_rows})),
+        )
     logger.info(
         "wrote %d service result(s) to %s; %d alert(s) >= %d",
-        len(results), out_path, len(alerts), alert_threshold,
+        len(results),
+        out_path,
+        len(alerts),
+        alert_threshold,
     )
     return out_path
+
+
+def _count_aborted_rows(report_path: Path) -> int:
+    """Count service rows flagged ``aborted`` in a written report.
+
+    Drives the CLI's exit-2 (incomplete-scan) contract; the run_summary row
+    never carries ``aborted`` so it is never counted.
+    """
+    aborted = 0
+    for line in report_path.read_text(encoding="utf-8").splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict) and rec.get("aborted"):
+            aborted += 1
+    return aborted
 
 
 @app.command()
@@ -329,6 +380,8 @@ def main(
     ),
 ) -> None:
     """Review yesterday's sibyl-* logs with the local LLM and alert on anomalies."""
+    if time_budget_s < 0:
+        raise typer.BadParameter("--time-budget-s must be >= 0 (0 disables the budget)")
     out = run_log_review(
         since=since,
         units=units,
@@ -340,6 +393,15 @@ def main(
         time_budget_s=time_budget_s if time_budget_s > 0 else None,
     )
     typer.echo(str(out))
+    # Exit-code contract (house convention: 2 = detected, 1 = broken): an
+    # incomplete scan exits 2 AFTER the partial report is written, so systemd
+    # records the oneshot as failed and the unit-liveness incident pipeline
+    # surfaces the under-provisioning — a partial scan must never be a silent
+    # success (panel review of #1776), while a SIGTERM'd scan writes nothing.
+    aborted = _count_aborted_rows(out)
+    if aborted:
+        typer.echo(f"INCOMPLETE: {aborted} unit(s) not reviewed — exiting 2", err=True)
+        raise typer.Exit(code=2)
 
 
 if __name__ == "__main__":

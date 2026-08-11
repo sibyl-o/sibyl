@@ -97,7 +97,7 @@ def _load_log_review_alerts(reports_dir: Path, since: datetime) -> list[dict[str
                     rec = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(rec, dict) and int(rec.get("anomaly_score", 0)) >= 70:
+                if isinstance(rec, dict) and int(rec.get("anomaly_score") or 0) >= 70:
                     rec["_date"] = tag
                     rows.append(rec)
         except OSError:
