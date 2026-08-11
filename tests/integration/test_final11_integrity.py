@@ -812,12 +812,24 @@ class TestDLSmoke:
 # ---------------------------------------------------------------------------
 
 
+# Timeout stack (one source of truth — #1781/#1784; the 2026-08-10 lesson is
+# that these layers drift apart when tuned independently):
+#   - each PHASE cap kills its own subprocess (TimeoutExpired fails the test
+#     right there), so the outer never needs the SUM of caps — it needs the
+#     worst realistic phase mix: steady-state deps ~0s (idempotent; minutes
+#     cold), contended build ≤ _DUNE_BUILD_TIMEOUT (measured 2.5× slowdown ×
+#     6 min cold build), test on a built tree ~8s (its cap is a hang valve).
+#   - the CI job-level timeout-minutes in integration.yml must exceed this
+#     outer plus the rest of the shard, or the runner kills the job with no
+#     pytest report at all — keep them in sync when tuning.
+_OPAM_DEPS_TIMEOUT = 900
+_DUNE_BUILD_TIMEOUT = 1200
+_DUNE_TEST_TIMEOUT = 300
+_OUTER_TIMEOUT = _DUNE_BUILD_TIMEOUT + _DUNE_TEST_TIMEOUT + 180
+
+
 @pytest.mark.integration
-# 1500 > the 1200s _opam_run subprocess budget below (+ dune test headroom):
-# the outer pytest-timeout must never undercut the inner budget, or the
-# 420→1200 contention fix (#1781) is dead code — this exact pair fired
-# 2026-08-10 when 600 outer capped a contended >600s build.
-@pytest.mark.timeout(1500)
+@pytest.mark.timeout(_OUTER_TIMEOUT)
 def test_ocaml_exotic_combinator_build_and_test() -> None:
     """OCaml: dune build + test pass; exotic/combinator tests included."""
     ocaml_dir = ROOT / "ocaml"
@@ -837,7 +849,9 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
     # 360s × 2.5 contention = 900s point estimate, ×1.33 → 1200s (a timeout
     # tuned to the exact worst case flakes on any variance). TimeoutExpired
     # is deliberately NOT retried below — only ETXTBSY is.
-    def _opam_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+    def _opam_run(
+        args: list[str], timeout: int = _DUNE_BUILD_TIMEOUT, **kwargs: object
+    ) -> subprocess.CompletedProcess:
         # Retry on ETXTBSY ("Text file busy"). The integration job uses
         # the SHARED default opam root (~/.opam/<switch>/), unlike the
         # dedicated `ocaml` workflow which partitions OPAMROOT per
@@ -856,7 +870,7 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
                 cwd=str(ocaml_dir),
                 capture_output=True,
                 text=True,
-                timeout=1200,
+                timeout=timeout,
                 **kwargs,
             )
             if last.returncode == 0 or "Text file busy" not in (last.stderr or ""):
@@ -879,7 +893,7 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
         cwd=str(ocaml_dir),
         capture_output=True,
         text=True,
-        timeout=900,
+        timeout=_OPAM_DEPS_TIMEOUT,
     )
     assert deps.returncode == 0, f"opam install --deps-only failed:\n{deps.stderr}"
 
@@ -887,8 +901,9 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
     result = _opam_run(["dune", "build"])
     assert result.returncode == 0, f"dune build failed:\n{result.stderr}"
 
-    # Run full test suite (dune test runs all registered test executables)
-    result = _opam_run(["dune", "test", "--force"])
+    # Run full test suite (dune test runs all registered test executables).
+    # Hang valve, not a budget — ~8s on a built tree.
+    result = _opam_run(["dune", "test", "--force"], timeout=_DUNE_TEST_TIMEOUT)
     assert result.returncode == 0, f"dune test failed:\n{result.stderr}\n{result.stdout}"
 
     # Verify test files exist and are non-trivial
