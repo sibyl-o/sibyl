@@ -824,11 +824,15 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
         pytest.skip("opam not installed")
 
     # Use opam exec to ensure OCaml environment is available.
-    # Subprocess timeout bumped 180→420s because the 8-runner gmk pool now has
-    # per-runner OPAMTMP dirs (`/home/sibyl/opam-tmp-gmk-nucbox-{N}`), so
-    # cold-cache `dune build` on the full 88-lib OCaml tree regularly takes
-    # 4-6 min. The dedicated `ocaml` workflow has comparable headroom; this
-    # keeps the integration shard consistent.
+    # Subprocess timeout history: 180→420s for the 8-runner gmk pool's
+    # per-runner OPAMTMP dirs (cold-cache `dune build` on the full 88-lib
+    # tree takes 4-6 min unloaded); 420→1200s after the 2026-08-10 Nightly
+    # red — the Monday 02:30 tournament-round timers (a ~10h LambdaRank
+    # training on the same 16-core box) slowed every CI job ~2.5× and the
+    # build alone blew 420s. Policy: worst measured wall clock × margin —
+    # 360s × 2.5 contention = 900s point estimate, ×1.33 → 1200s (a timeout
+    # tuned to the exact worst case flakes on any variance). TimeoutExpired
+    # is deliberately NOT retried below — only ETXTBSY is.
     def _opam_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
         # Retry on ETXTBSY ("Text file busy"). The integration job uses
         # the SHARED default opam root (~/.opam/<switch>/), unlike the
@@ -848,7 +852,7 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
                 cwd=str(ocaml_dir),
                 capture_output=True,
                 text=True,
-                timeout=420,
+                timeout=1200,
                 **kwargs,
             )
             if last.returncode == 0 or "Text file busy" not in (last.stderr or ""):
