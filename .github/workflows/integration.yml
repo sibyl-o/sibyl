@@ -21,7 +21,11 @@ permissions:
 jobs:
   integration:
     runs-on: self-hosted
-    timeout-minutes: 30
+    # Must exceed the OCaml build test's outer pytest-timeout (1680s, one
+    # source of truth in tests/integration/test_final11_integrity.py) PLUS
+    # the rest of the shard under contention (~2.5× measured 2026-08-10) —
+    # at 30 the runner killed contended jobs with no pytest report.
+    timeout-minutes: 50
     services:
       postgres:
         image: timescale/timescaledb:latest-pg16
