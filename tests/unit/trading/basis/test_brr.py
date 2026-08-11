@@ -2,22 +2,29 @@
 
 All tests are fixture-driven; no network calls (enforced by --disable-socket).
 Fixture provenance: trimmed real __NEXT_DATA__ captured from
-https://www.cfbenchmarks.com/data/indices/BRR on 2026-07-03.
-Key path: props.pageProps.indexConfig.rrs — [{value: str, time: int_ms, star: null}].
-Trimmed to 5 rows (first 2 old ~108k + last 3 ~60-61k).
+https://www.cfbenchmarks.com/data/indices/BRR on 2026-07-03 and
+https://www.cfbenchmarks.com/data/indices/ETHUSD_RTI on 2026-08-10.
+Key paths: props.pageProps.indexConfig.rrs on RR pages —
+[{value: str, time: int_ms, star: null}], trimmed to 5 rows (first 2 old
+~108k + last 3 ~60-61k) — and props.pageProps.indexConfig.rtis on RTI pages —
+[{value: str, time: int_ms}], trimmed to 3 rows (the 2026-08-06 breakage:
+RTI pages carry no ``rrs`` key at all).
 """
 
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from sibyl.trading.basis.brr import BRRValue, parse_brr_next_data, validate_brr
 
 FIXTURE = Path(__file__).parent / "fixtures" / "brr_page_next_data.json"
+RTI_FIXTURE = Path(__file__).parent / "fixtures" / "ethusd_rti_page_next_data.json"
 
 
-def _html_from_fixture() -> str:
-    payload = FIXTURE.read_text()
+def _html_from_fixture(fixture: Path = FIXTURE) -> str:
+    payload = fixture.read_text()
     return f'<script id="__NEXT_DATA__" type="application/json">{payload}</script>'
 
 
@@ -47,16 +54,53 @@ class TestParse:
         assert brr.value_cents == round(61905.85 * 100)
 
     def test_raises_on_missing_next_data(self) -> None:
-        import pytest
-
         with pytest.raises(ValueError, match="__NEXT_DATA__"):
             parse_brr_next_data("<html><body>no script here</body></html>", "BRR")
 
     def test_raises_on_wrong_index_id(self) -> None:
-        import pytest
-
         with pytest.raises(ValueError, match="externalIndexId"):
             parse_brr_next_data(_html_from_fixture(), "BRTI")
+
+
+class TestParseRti:
+    """RTI-type pages (e.g. ETHUSD_RTI) publish under ``indexConfig.rtis``.
+
+    Live regression captured 2026-08-10: since ~2026-08-06 the ETHUSD_RTI page
+    carries NO ``indexConfig.rrs`` key — the real-time series lives at
+    ``props.pageProps.indexConfig.rtis`` ([{value: str, time: int_ms}], no
+    ``star`` field). The parser must read both shapes; the basis-harvest ETH
+    leg broke on this for 4 days (hourly fail-closed skips).
+    """
+
+    def test_extracts_newest_rti_value_and_timestamp(self) -> None:
+        brr = parse_brr_next_data(_html_from_fixture(RTI_FIXTURE), "ETHUSD_RTI")
+        # Fixture newest: value="1872.72" at time=1786408456000 → 187_272 cents
+        assert brr.value_cents == round(1872.72 * 100)
+        assert brr.as_of == datetime.fromtimestamp(1786408456000 / 1000, tz=UTC)
+
+    def test_newest_wins_over_earlier_entries(self) -> None:
+        brr = parse_brr_next_data(_html_from_fixture(RTI_FIXTURE), "ETHUSD_RTI")
+        raw = json.loads(RTI_FIXTURE.read_text())
+        rtis = raw["props"]["pageProps"]["indexConfig"]["rtis"]
+        assert brr.as_of == max(datetime.fromtimestamp(v["time"] / 1000, tz=UTC) for v in rtis)
+
+    def test_raises_on_wrong_index_id(self) -> None:
+        with pytest.raises(ValueError, match="externalIndexId"):
+            parse_brr_next_data(_html_from_fixture(RTI_FIXTURE), "BRR")
+
+    def test_raises_when_neither_rrs_nor_rtis_present(self) -> None:
+        # Fail-closed: an indexConfig with neither key must still raise, never
+        # silently return a value (per global constraints §3).
+        payload = json.dumps(
+            {
+                "props": {
+                    "pageProps": {"externalIndexId": "BRR", "indexConfig": {"family": "CME-CF"}}
+                }
+            }
+        )
+        html = f'<script id="__NEXT_DATA__" type="application/json">{payload}</script>'
+        with pytest.raises(ValueError, match="rrs"):
+            parse_brr_next_data(html, "BRR")
 
 
 class TestValidate:

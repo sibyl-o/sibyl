@@ -1,0 +1,31 @@
+{
+ "props": {
+  "pageProps": {
+   "indexConfig": {
+    "family": "CME-CF",
+    "rtis": [
+     {
+      "value": "1870.19",
+      "time": 1786404857000
+     },
+     {
+      "value": "1872.72",
+      "time": 1786408455000
+     },
+     {
+      "value": "1872.72",
+      "time": 1786408456000
+     }
+    ]
+   },
+   "indexType": "RTI",
+   "externalIndexId": "ETHUSD_RTI"
+  },
+  "__N_SSP": true
+ },
+ "page": "/data/indices/[externalIndexId]",
+ "query": {
+  "externalIndexId": "ETHUSD_RTI"
+ },
+ "buildId": "trimmed-for-test"
+}

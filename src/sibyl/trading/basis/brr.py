@@ -18,6 +18,13 @@ Key path discovered from live capture (2026-07-03):
     Each entry: ``{"value": "<float_str>", "time": <int_ms>, "star": null}``
     The entry with the largest ``time`` (milliseconds since Unix epoch) is the
     most recent BRR publication.
+
+RTI variant discovered from live capture (2026-08-10, the 2026-08-06 basis
+breakage): RTI-type pages (e.g. ``ETHUSD_RTI``) carry no ``rrs`` key at all —
+the series lives at ``props → pageProps → indexConfig → rtis`` with the same
+``{"value": "<float_str>", "time": <int_ms>}`` entries (no ``star``). The
+parser reads ``rrs`` first, then ``rtis``, and stays fail-closed when neither
+is present.
 """
 
 from __future__ import annotations
@@ -61,10 +68,12 @@ class BRRValue:
 
 
 def parse_brr_next_data(html: str, index_id: str) -> BRRValue:
-    """Extract the most recent BRR from a cfbenchmarks.com HTML page.
+    """Extract the most recent reference rate from a cfbenchmarks.com HTML page.
 
     Parses the embedded ``__NEXT_DATA__`` JSON block and returns the entry
-    with the largest ``time`` in ``props.pageProps.indexConfig.rrs``.
+    with the largest ``time`` in ``props.pageProps.indexConfig.rrs`` (RR-type
+    pages, e.g. BRR) or ``…indexConfig.rtis`` (RTI-type pages, e.g.
+    ETHUSD_RTI, which carry no ``rrs`` key — observed live 2026-08-10).
 
     Parameters
     ----------
@@ -101,12 +110,25 @@ def parse_brr_next_data(html: str, index_id: str) -> BRRValue:
             f"externalIndexId mismatch: page has {page_index_id!r}, requested {index_id!r}"
         )
 
-    try:
-        rrs: list[dict] = page_props["indexConfig"]["rrs"]
-    except (KeyError, TypeError) as exc:
-        raise ValueError(f"indexConfig.rrs not found in __NEXT_DATA__: {exc}") from exc
+    index_config = page_props.get("indexConfig")
+    if not isinstance(index_config, dict):
+        raise ValueError("indexConfig not found in __NEXT_DATA__")
+
+    # RR-type pages publish under ``rrs``; RTI-type pages moved the series to
+    # ``rtis`` (same {value, time} entries, no ``star``). Neither present →
+    # fail closed, never guess.
+    rrs: list[dict] | None = None
+    for key in ("rrs", "rtis"):
+        candidate = index_config.get(key)
+        if isinstance(candidate, list):
+            rrs = candidate
+            break
+    if rrs is None:
+        raise ValueError(
+            "indexConfig.rrs/rtis not found in __NEXT_DATA__ — cfbenchmarks page structure changed"
+        )
     if not rrs:
-        raise ValueError("indexConfig.rrs is empty — no BRR values available")
+        raise ValueError("indexConfig.rrs/rtis is empty — no reference-rate values available")
 
     newest = max(rrs, key=lambda v: int(v["time"]))  # time is int milliseconds
     # RHAFZ (half-away-from-zero) per the house money convention — never banker's
