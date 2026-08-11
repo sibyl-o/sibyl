@@ -23,8 +23,12 @@ RTI variant discovered from live capture (2026-08-10, the 2026-08-06 basis
 breakage): RTI-type pages (e.g. ``ETHUSD_RTI``) carry no ``rrs`` key at all —
 the series lives at ``props → pageProps → indexConfig → rtis`` with the same
 ``{"value": "<float_str>", "time": <int_ms>}`` entries (no ``star``). The
-parser reads ``rrs`` first, then ``rtis``, and stays fail-closed when neither
-is present.
+parser selects the series key from the page's own ``pageProps.indexType``
+declaration ("RR" → ``rrs``, "RTI" → ``rtis``; both observed live
+2026-08-10), fails closed on an unrecognized declared type, and only probes
+``rrs`` then ``rtis`` when the page declares nothing. An empty or wrong-typed
+selected series is always an error — never a silent substitution of the other
+series.
 """
 
 from __future__ import annotations
@@ -114,23 +118,53 @@ def parse_brr_next_data(html: str, index_id: str) -> BRRValue:
     if not isinstance(index_config, dict):
         raise ValueError("indexConfig not found in __NEXT_DATA__")
 
-    # RR-type pages publish under ``rrs``; RTI-type pages moved the series to
-    # ``rtis`` (same {value, time} entries, no ``star``). Neither present →
-    # fail closed, never guess.
-    rrs: list[dict] | None = None
-    for key in ("rrs", "rtis"):
-        candidate = index_config.get(key)
-        if isinstance(candidate, list):
-            rrs = candidate
+    # Series-key selection (panel review of #1780): the page DECLARES its
+    # series family — pageProps.indexType "RR" → ``rrs``, "RTI" → ``rtis``
+    # (both verified live 2026-08-10). Honor the declaration when present; an
+    # unrecognized declared type fails closed rather than shape-guessing. Only
+    # an UNDECLARED page (trimmed/legacy captures) falls back to key-probing,
+    # rrs first — and there a present-but-wrong-type preferred key is an
+    # ERROR, never a silent fallthrough. A present-but-EMPTY series also fails
+    # rather than substituting the other key: swapping a daily print for a
+    # real-time tick (or vice versa) is a different economic quantity.
+    series_key_by_type = {"RR": "rrs", "RTI": "rtis"}
+    declared = page_props.get("indexType")
+    series: list[dict] | None = None
+    selected_key = ""
+    if declared is not None:
+        selected_key = series_key_by_type.get(declared, "")
+        if not selected_key:
+            raise ValueError(f"unrecognized indexType {declared!r} — refusing to guess series key")
+        candidate = index_config.get(selected_key)
+        if not isinstance(candidate, list):
+            raise ValueError(
+                f"indexConfig.{selected_key} missing or not a list "
+                f"(indexType={declared!r}) — cfbenchmarks page structure changed"
+            )
+        series = candidate
+    else:
+        for key in ("rrs", "rtis"):
+            if key not in index_config:
+                continue
+            candidate = index_config[key]
+            if not isinstance(candidate, list):
+                raise ValueError(
+                    f"indexConfig.{key} is {type(candidate).__name__}, expected list "
+                    "— cfbenchmarks page structure changed"
+                )
+            series, selected_key = candidate, key
             break
-    if rrs is None:
+        if series is None:
+            raise ValueError(
+                "indexConfig.rrs/rtis not found in __NEXT_DATA__ — "
+                "cfbenchmarks page structure changed"
+            )
+    if not series:
         raise ValueError(
-            "indexConfig.rrs/rtis not found in __NEXT_DATA__ — cfbenchmarks page structure changed"
+            f"indexConfig.{selected_key} is empty — no reference-rate values available"
         )
-    if not rrs:
-        raise ValueError("indexConfig.rrs/rtis is empty — no reference-rate values available")
 
-    newest = max(rrs, key=lambda v: int(v["time"]))  # time is int milliseconds
+    newest = max(series, key=lambda v: int(v["time"]))  # time is int milliseconds
     # RHAFZ (half-away-from-zero) per the house money convention — never banker's
     # round(); the BRRValue docstring documents half-up and BRR values are positive.
     value_cents = _round_half_away(float(newest["value"]) * 100)

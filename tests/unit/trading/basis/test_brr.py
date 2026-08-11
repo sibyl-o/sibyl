@@ -103,6 +103,70 @@ class TestParseRti:
             parse_brr_next_data(html, "BRR")
 
 
+def _page(
+    *,
+    index_id: str = "BRR",
+    index_type: str | None = None,
+    **config_keys: object,
+) -> str:
+    """Build a minimal __NEXT_DATA__ page for series-selection tests."""
+    page_props: dict = {"externalIndexId": index_id, "indexConfig": dict(config_keys)}
+    if index_type is not None:
+        page_props["indexType"] = index_type
+    payload = json.dumps({"props": {"pageProps": page_props}})
+    return f'<script id="__NEXT_DATA__" type="application/json">{payload}</script>'
+
+
+RRS_ROW = {"value": "61905.85", "time": 1751554800000, "star": None}
+RTI_ROW = {"value": "1872.72", "time": 1786408456000}
+
+
+class TestSeriesSelection:
+    """The precedence matrix (panel review of #1780): the page's declared
+    ``indexType`` picks the series key; ambiguity and shape drift fail closed
+    instead of silently substituting a different economic series."""
+
+    def test_declared_rti_with_both_keys_uses_rtis_not_rrs(self) -> None:
+        # The anti-silent-switch case: an RTI page that GAINS an rrs key must
+        # keep serving the real-time series, not switch to a daily print.
+        html = _page(index_id="ETHUSD_RTI", index_type="RTI", rrs=[RRS_ROW], rtis=[RTI_ROW])
+        brr = parse_brr_next_data(html, "ETHUSD_RTI")
+        assert brr.value_cents == round(1872.72 * 100)
+
+    def test_declared_rr_with_both_keys_uses_rrs(self) -> None:
+        html = _page(index_type="RR", rrs=[RRS_ROW], rtis=[RTI_ROW])
+        brr = parse_brr_next_data(html, "BRR")
+        assert brr.value_cents == round(61905.85 * 100)
+
+    def test_declared_rti_missing_rtis_never_falls_through_to_rrs(self) -> None:
+        html = _page(index_id="ETHUSD_RTI", index_type="RTI", rrs=[RRS_ROW])
+        with pytest.raises(ValueError, match=r"indexConfig\.rtis"):
+            parse_brr_next_data(html, "ETHUSD_RTI")
+
+    def test_unrecognized_declared_type_refuses_to_guess(self) -> None:
+        html = _page(index_type="SR", rrs=[RRS_ROW])
+        with pytest.raises(ValueError, match="refusing to guess"):
+            parse_brr_next_data(html, "BRR")
+
+    def test_undeclared_wrong_typed_rrs_is_an_error_not_a_fallthrough(self) -> None:
+        # Present-but-wrong-type is page-structure corruption — a LOUDER
+        # signal than absence; it must never silently select rtis.
+        html = _page(rrs={"entries": [RRS_ROW]}, rtis=[RTI_ROW])
+        with pytest.raises(ValueError, match=r"indexConfig\.rrs is dict"):
+            parse_brr_next_data(html, "BRR")
+
+    def test_undeclared_empty_rrs_fails_never_substitutes_rtis(self) -> None:
+        html = _page(rrs=[], rtis=[RTI_ROW])
+        with pytest.raises(ValueError, match=r"indexConfig\.rrs is empty"):
+            parse_brr_next_data(html, "BRR")
+
+    def test_undeclared_both_populated_prefers_rrs(self) -> None:
+        # Pin the legacy-probe precedence so a future edit can't invert it.
+        html = _page(rrs=[RRS_ROW], rtis=[RTI_ROW])
+        brr = parse_brr_next_data(html, "BRR")
+        assert brr.value_cents == round(61905.85 * 100)
+
+
 class TestValidate:
     def _fresh(self, value_cents: int) -> BRRValue:
         return BRRValue(value_cents=value_cents, as_of=datetime.now(UTC))
