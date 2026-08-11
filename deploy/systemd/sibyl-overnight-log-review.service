@@ -13,17 +13,28 @@ WorkingDirectory=/home/sibyl/sibyl
 # is no 70B pulled), writes data/llm_reports/log_review_{date}.jsonl, and
 # posts a webhook alert if any service scores anomaly >= 70.
 Environment=SIBYL_LLM_BACKEND=ollama
+# --time-budget-s is a SOFT wall-clock cap the script enforces itself; it MUST
+# stay below the hard TimeoutStartSec below, with margin for one in-flight
+# Ollama read timeout (SIBYL_OLLAMA_READ_TIMEOUT, default 300s). 12600 (3.5h)
+# vs 14400 (4h) leaves ~30min. When the budget is hit the script stops, writes
+# what it has (units not reached are flagged "aborted", not dropped), and exits
+# 2 — the partial report survives, AND the unit shows failed so the incident
+# pipeline surfaces chronic under-provisioning (deliberately no
+# SuccessExitStatus=2: a partial scan must never be a silent green).
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/overnight_log_review.py \
     --since "24 hours ago" \
     --units "sibyl-*" \
     --output-dir /home/sibyl/sibyl/data/llm_reports \
-    --alert-threshold 70
+    --alert-threshold 70 \
+    --time-budget-s 12600
 # Was 3600s: the serial per-unit Ollama scan outgrew the 1h budget as the
 # sibyl-* fleet grew (broken nightly since 2026-05-20, producing ZERO output
-# because the jsonl is only written at the end). 14400 (4h) restores headroom
-# as a stopgap. FOLLOW-UP: make the scan incremental (write each unit's result
-# as it completes) and/or curate the unit set so a timeout yields partial
-# output instead of nothing — see the 2026-06-05 dashboard triage.
+# because the jsonl is only written at the end). 14400 (4h) restores headroom.
+# The "timeout yields nothing" half of the old FOLLOW-UP is now handled by the
+# --time-budget-s soft cap above (OPS_TICKET #2772) — the run exits cleanly with
+# partial output before this hard limit. Remaining nice-to-have: truly
+# incremental writes (flush each unit as it completes) so even a SIGKILL/OOM
+# leaves partial output, and/or curating the unit set. See 2026-06-05 triage.
 TimeoutStartSec=14400
 MemoryMax=2G
 NoNewPrivileges=yes

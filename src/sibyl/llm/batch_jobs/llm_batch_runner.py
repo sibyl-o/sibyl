@@ -22,7 +22,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -152,10 +152,12 @@ def run_batch(
     model: str = DEFAULT_MODEL,
     max_concurrency: int = 1,
     max_consecutive_failures: int = DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    max_total_seconds: float | None = None,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     temperature: float = DEFAULT_TEMPERATURE,
     system: str | None = None,
     client: Any = None,
+    now: Callable[[], float] = time.monotonic,
 ) -> list[BatchResult]:
     """Iterate ``items``, call the LLM serially, return parsed results.
 
@@ -182,12 +184,27 @@ def run_batch(
         hammering a backend that's clearly down/hung (which, for an overnight
         oneshot, otherwise grinds past its systemd ``TimeoutStartSec``). A
         success resets the run. ``0`` disables the breaker. Default 5.
+    max_total_seconds:
+        Wall-clock budget for the whole batch. The consecutive-failure breaker
+        only catches a *hard-down* backend — an alive-but-slow or flapping one
+        (where lone successes keep resetting the counter) can still grind a
+        large batch past the caller's systemd ``TimeoutStartSec`` and get
+        SIGTERMed with *zero* output. Once the cumulative elapsed time reaches
+        this budget, stop starting new items and return the rest as ``aborted``
+        results (one per item, nothing dropped) so the caller can still write a
+        complete, partial-but-honest result set. Set it comfortably below the
+        unit's ``TimeoutStartSec`` (leave margin for one in-flight call's read
+        timeout). ``None`` (default) disables the budget. See OPS_TICKET #2772.
     max_tokens, temperature, system:
         Passed through to ``messages.create``.
     client:
         Optional pre-constructed LLM client. If ``None``,
         ``get_llm_client()`` is invoked — useful for dependency injection
         in tests.
+    now:
+        Monotonic clock used for the wall-clock budget and per-item timing.
+        Injectable so tests can drive the budget deterministically; defaults
+        to ``time.monotonic``.
 
     Returns
     -------
@@ -208,6 +225,7 @@ def run_batch(
     items_list = list(items)
     total = len(items_list)
     consecutive_failures = 0
+    batch_started = now()
     for idx, item in enumerate(items_list, start=1):
         # Circuit breaker: a down/hung backend fails every call, so once we've
         # seen enough in a row, stop and mark the rest aborted rather than
@@ -232,7 +250,37 @@ def run_batch(
                         raw="",
                         parsed=None,
                         error=abort_msg,
-                        extra={"aborted": True},
+                        extra={"aborted": True, "aborted_reason": "backend_down"},
+                    )
+                )
+            break
+
+        # Wall-clock budget: the consecutive-failure breaker above only trips on
+        # a *hard-down* backend. An alive-but-slow/flapping one (lone successes
+        # keep resetting the counter) can still grind past the caller's systemd
+        # TimeoutStartSec and get SIGTERMed with ZERO output. Stop cleanly once
+        # the cumulative budget is spent and mark the rest aborted so the caller
+        # still returns a full, writable result set. See OPS_TICKET #2772.
+        if max_total_seconds is not None and (now() - batch_started) >= max_total_seconds:
+            remaining = items_list[idx - 1 :]
+            elapsed_total = now() - batch_started
+            logger.warning(
+                "run_batch: time budget of %.0fs exceeded (%.0fs elapsed); "
+                "aborting remaining %d/%d item(s)",
+                max_total_seconds,
+                elapsed_total,
+                len(remaining),
+                total,
+            )
+            abort_msg = f"aborted: batch time budget of {max_total_seconds:.0f}s exceeded"
+            for skipped in remaining:
+                results.append(
+                    BatchResult(
+                        item=skipped,
+                        raw="",
+                        parsed=None,
+                        error=abort_msg,
+                        extra={"aborted": True, "aborted_reason": "time_budget"},
                     )
                 )
             break
@@ -246,7 +294,7 @@ def run_batch(
             )
             continue
 
-        started = time.monotonic()
+        started = now()
         try:
             resp = client.messages.create(
                 model=model,
@@ -256,7 +304,7 @@ def run_batch(
                 system=system,
             )
         except Exception as exc:
-            elapsed = time.monotonic() - started
+            elapsed = now() - started
             consecutive_failures += 1
             logger.exception("LLM call failed for item %d/%d", idx, total)
             results.append(
@@ -267,7 +315,7 @@ def run_batch(
             continue
 
         consecutive_failures = 0
-        elapsed = time.monotonic() - started
+        elapsed = now() - started
         try:
             text = resp.content[0].text if resp.content else ""
         except (AttributeError, IndexError):

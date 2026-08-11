@@ -120,7 +120,7 @@ def test_run_log_review_anomaly_detected_triggers_webhook(log_review_mod, tmp_pa
 
     assert out.exists()
     rows = [json.loads(line) for line in out.read_text().splitlines() if line]
-    by_svc = {r["service"]: r for r in rows}
+    by_svc = {r["service"]: r for r in rows if r.get("type") != "run_summary"}
     assert by_svc["sibyl-alpha"]["anomaly_score"] == 5
     assert by_svc["sibyl-beta"]["anomaly_score"] == 92
     # Webhook fired once with both services' full info + alert subset.
@@ -150,6 +150,118 @@ def test_run_log_review_no_alerts_skips_webhook(log_review_mod, tmp_path) -> Non
     assert webhook_calls == []
 
 
+def test_review_chunks_time_budget_marks_unreviewed_units(log_review_mod) -> None:
+    # A zero budget aborts before any LLM call. Un-reviewed units must be flagged
+    # honestly, NOT rendered as clean (score 0) reviews — otherwise a real
+    # anomaly in a skipped unit hides behind an all-clear.
+    chunks = {"sibyl-alpha": "log a", "sibyl-beta": "log b"}
+    rows = log_review_mod._review_chunks(
+        chunks, model="m", client=_FakeClient({}), time_budget_s=0.0
+    )
+    assert len(rows) == 2
+    for row in rows:
+        assert row["aborted"] is True
+        assert row["aborted_reason"] == "time_budget"
+        assert "not reviewed" in row["summary"]
+        assert not row.get("parse_error")
+        # None, not 0: a score-only reader must not count an un-reviewed unit
+        # as reviewed-and-clean (panel review of #1776).
+        assert row["anomaly_score"] is None
+
+
+def test_run_log_review_time_budget_writes_partial_and_no_false_alert(
+    log_review_mod, tmp_path
+) -> None:
+    # A blown budget must still write a file (partial output beats a SIGTERM's
+    # zero output) and must NOT fire the anomaly webhook off un-reviewed units.
+    webhook_calls: list[dict] = []
+    with patch.object(
+        log_review_mod, "_post_webhook", lambda u, p: webhook_calls.append({"u": u, "p": p}) or True
+    ):
+        out = log_review_mod.run_log_review(
+            since="24 hours ago",
+            output_dir=tmp_path,
+            webhook_url="https://example.test/hook",
+            alert_threshold=70,
+            journalctl_impl=lambda *a, **kw: _sample_journal(),
+            client=_FakeClient({}),
+            time_budget_s=0.0,
+        )
+    assert out.exists()
+    rows = [json.loads(line) for line in out.read_text().splitlines() if line]
+    assert rows
+    service_rows = [r for r in rows if r.get("type") != "run_summary"]
+    assert service_rows
+    assert all(r.get("aborted") for r in service_rows)
+    assert webhook_calls == []
+    # The run-level completeness signal: one summary row with honest counts.
+    summaries = [r for r in rows if r.get("type") == "run_summary"]
+    assert len(summaries) == 1
+    assert summaries[0]["units_aborted"] == len(service_rows)
+    assert summaries[0]["units_reviewed"] == 0
+    assert summaries[0]["aborted_reasons"] == ["time_budget"]
+
+
+def test_run_log_review_reviewed_anomaly_still_alerts(log_review_mod, tmp_path) -> None:
+    # Guard the alert path in the OTHER direction from the no-false-alert test:
+    # the None-tolerant score coercion must not suppress a genuinely anomalous
+    # reviewed unit — an over-eager "skip aborted" filter that swallows real
+    # alerts would be worse than the false-positive it prevents.
+    webhook_calls: list[dict] = []
+    client = _FakeClient(
+        {"sibyl-beta": '{"anomaly_score": 95, "summary": "OOM loop", "action_recommended": "page"}'}
+    )
+    with patch.object(
+        log_review_mod, "_post_webhook", lambda u, p: webhook_calls.append({"u": u, "p": p}) or True
+    ):
+        out = log_review_mod.run_log_review(
+            since="24 hours ago",
+            output_dir=tmp_path,
+            webhook_url="https://example.test/hook",
+            alert_threshold=70,
+            journalctl_impl=lambda *a, **kw: _sample_journal(),
+            client=client,
+            time_budget_s=None,
+        )
+    rows = [json.loads(line) for line in out.read_text().splitlines() if line]
+    assert any((r.get("anomaly_score") or 0) >= 70 for r in rows)
+    assert len(webhook_calls) == 1
+    alerted_services = [a["service"] for a in webhook_calls[0]["p"]["alerts"]]
+    assert "sibyl-beta" in alerted_services
+
+
+def test_count_aborted_rows_counts_only_aborted_service_rows(log_review_mod, tmp_path) -> None:
+    # The CLI's exit-2 contract counts aborted SERVICE rows; the run_summary
+    # row and reviewed rows never count, and junk lines are skipped.
+    report = tmp_path / "log_review_2026-08-10.jsonl"
+    report.write_text(
+        "\n".join(
+            [
+                json.dumps({"service": "sibyl-a", "anomaly_score": 12}),
+                json.dumps({"service": "sibyl-b", "anomaly_score": None, "aborted": True}),
+                json.dumps({"service": "sibyl-c", "anomaly_score": None, "aborted": True}),
+                json.dumps({"type": "run_summary", "units_aborted": 2, "units_reviewed": 1}),
+                "not json",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert log_review_mod._count_aborted_rows(report) == 2
+
+
+def test_count_aborted_rows_clean_run_is_zero(log_review_mod, tmp_path) -> None:
+    report = tmp_path / "log_review_2026-08-10.jsonl"
+    report.write_text(
+        json.dumps({"service": "sibyl-a", "anomaly_score": 0})
+        + "\n"
+        + json.dumps({"type": "run_summary", "units_aborted": 0, "units_reviewed": 1})
+        + "\n",
+        encoding="utf-8",
+    )
+    assert log_review_mod._count_aborted_rows(report) == 0
+
+
 def test_run_log_review_non_sibyl_lines_filtered(log_review_mod, tmp_path) -> None:
     mixed = _sample_journal() + "2026-04-24T05:00:10+00:00 gmk sshd[999]: login\n"
     out = log_review_mod.run_log_review(
@@ -163,5 +275,5 @@ def test_run_log_review_non_sibyl_lines_filtered(log_review_mod, tmp_path) -> No
         ),
     )
     rows = [json.loads(line) for line in out.read_text().splitlines() if line]
-    services = {r["service"] for r in rows}
+    services = {r["service"] for r in rows if r.get("type") != "run_summary"}
     assert "sshd" not in services

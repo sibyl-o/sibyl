@@ -255,9 +255,7 @@ def section_debate_verdicts(data_dir: Path, date: str, *, limit: int = 5) -> lis
         verdict = (row.get("judge") or {}).get("verdict") or {}
         repeat = verdict.get("would_repeat_score", "?")
         rationale = verdict.get("rationale") or ""
-        out.append(
-            f"`{fill_id}` [{domain}] repeat={repeat}: {_truncate(str(rationale), 180)}"
-        )
+        out.append(f"`{fill_id}` [{domain}] repeat={repeat}: {_truncate(str(rationale), 180)}")
     return _bullet(out, "no debate verdicts")
 
 
@@ -563,6 +561,15 @@ def build_headline(
             service = top.get("service", "?")
             return f"Log anomaly: {service} score={score}"
 
+    # An incomplete overnight scan must not read as an all-clear: aborted rows
+    # carry anomaly_score=None, so score-only logic above never sees them.
+    n_aborted = sum(1 for r in log_rows if r.get("aborted"))
+    if n_aborted:
+        return (
+            f"Overnight log review INCOMPLETE — {n_aborted} unit(s) not reviewed; "
+            "sections below cover only the reviewed prefix."
+        )
+
     return "Nothing screaming overnight — review sections below."
 
 
@@ -603,7 +610,9 @@ def build_brief_struct(
             audit_rows.extend(_read_jsonl(cand))
 
     headline = build_headline(
-        sec_rows=sec_rows, log_rows=log_rows, audit_rows=audit_rows,
+        sec_rows=sec_rows,
+        log_rows=log_rows,
+        audit_rows=audit_rows,
     )
 
     # Sections (order is the contract).
@@ -613,9 +622,7 @@ def build_brief_struct(
     sections.append(("Notable Fills", _multi_day(section_fills, data_dir, dates)))
     sections.append(("Regime", section_regime(data_dir)))
     sections.append(("Anomalies", _multi_day(section_log_anomalies, data_dir, dates)))
-    sections.append(
-        ("Top Debate Verdicts", _multi_day(section_debate_verdicts, data_dir, dates))
-    )
+    sections.append(("Top Debate Verdicts", _multi_day(section_debate_verdicts, data_dir, dates)))
 
     # Optional sections — only include when they have content.
     extras = [
@@ -629,9 +636,7 @@ def build_brief_struct(
             sections.append((header, lines))
 
     sections.append(("This Week's PM Letter Excerpt", section_pm_letter(data_dir)))
-    sections.append(
-        ("Open Questions", _multi_day(section_open_questions, data_dir, dates))
-    )
+    sections.append(("Open Questions", _multi_day(section_open_questions, data_dir, dates)))
 
     return Brief(date=date, now=now, headline=headline, sections=sections)
 
@@ -679,9 +684,7 @@ def build_brief(
     coverage_days: int = 1,
 ) -> str:
     """Return the assembled Markdown brief."""
-    brief = build_brief_struct(
-        date=date, data_dir=data_dir, now=now, coverage_days=coverage_days
-    )
+    brief = build_brief_struct(date=date, data_dir=data_dir, now=now, coverage_days=coverage_days)
     return render_markdown(brief)
 
 
@@ -1002,9 +1005,7 @@ def push_to_webhook(
         os.environ.get("SLACK_BOT_TOKEN", "").strip()
     )
     if not has_urls and not has_channel:
-        logger.info(
-            "no webhook URLs or SLACK_CHANNEL_DIGEST configured; skipping push"
-        )
+        logger.info("no webhook URLs or SLACK_CHANNEL_DIGEST configured; skipping push")
         return False
 
     # Discord/Matrix bodies have a 2k-char-ish ceiling — chunk if needed.
@@ -1026,9 +1027,7 @@ def push_to_webhook(
         # tests with stub notifiers continue to work, and warn so we know.
         logger.debug("notifier.notify_sync does not accept severity kwarg")
         try:
-            return bool(
-                notifier.notify_sync("system", body, {"source": "operator_brief"})
-            )
+            return bool(notifier.notify_sync("system", body, {"source": "operator_brief"}))
         except Exception as exc:  # noqa: BLE001
             logger.warning("webhook push failed: %s", exc)
             return False
@@ -1084,9 +1083,7 @@ def run(
     if not no_llm_headline:
         try:
             text = llm_headline(_structured_summary(brief))
-            brief.llm_headline = [
-                ln.rstrip() for ln in text.splitlines() if ln.strip()
-            ]
+            brief.llm_headline = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
         except Exception as exc:  # noqa: BLE001 — never block the brief.
             logger.warning("LLM headline injection failed: %s", exc)
 
