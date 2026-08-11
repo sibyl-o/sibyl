@@ -134,6 +134,12 @@ class ExperimentConfig:
     obf_interim_alpha: float = 0.0026  # one-sided, per A2
     obf_final_alpha: float = 0.0240  # one-sided, per A2
     crit3_events_per_slot: int = 100  # frozen subsample for per-event delta pooling
+    #: A3-4 proposal box, hash-covered so artifacts distinguish prior versions
+    proposal_bounds: tuple[float, ...] = (2.1, 50.0, 0.5, 2.0, -1.0, 1.0)
+    #: starvation floors (panel R2-harness): a suite passes only with real
+    #: gated exposure — pooled AND per-replicate
+    min_gated_fraction_pooled: float = 0.25
+    min_gated_fraction_replicate: float = 0.10
     feedback_window: int = 24  # verdicts shown to the LLM generator (frozen)
     master_seed: int = 20260808
 
