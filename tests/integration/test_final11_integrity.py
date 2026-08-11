@@ -813,7 +813,11 @@ class TestDLSmoke:
 
 
 @pytest.mark.integration
-@pytest.mark.timeout(600)
+# 1500 > the 1200s _opam_run subprocess budget below (+ dune test headroom):
+# the outer pytest-timeout must never undercut the inner budget, or the
+# 420→1200 contention fix (#1781) is dead code — this exact pair fired
+# 2026-08-10 when 600 outer capped a contended >600s build.
+@pytest.mark.timeout(1500)
 def test_ocaml_exotic_combinator_build_and_test() -> None:
     """OCaml: dune build + test pass; exotic/combinator tests included."""
     ocaml_dir = ROOT / "ocaml"

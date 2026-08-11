@@ -12,6 +12,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import audit_wiring as A  # noqa: E402
 
+# The baseline-sync tests walk the entire repo; on a contended runner that
+# blows the global 60s cap (fired 2026-08-10). Same per-module override
+# convention as the R-worker/DL modules (pyproject addopts note).
+pytestmark = pytest.mark.timeout(120)
+
 
 def test_public_symbols_excludes_private(tmp_path: Path) -> None:
     f = tmp_path / "m.py"
