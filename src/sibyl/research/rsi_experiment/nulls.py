@@ -52,6 +52,11 @@ class NullCalibrationArtifact:
     h_blocks: int
     max_armblock_pass_counts: list[float] = field(default_factory=list)
     pooled_per_event_deltas: list[float] = field(default_factory=list)
+    gated_slots: int = 0
+    expected_slots: int = 0
+    gated_per_replicate: list[int] = field(default_factory=list)
+    shard_index: int | None = None
+    n_shards: int | None = None
 
 
 @dataclass
@@ -65,6 +70,24 @@ class WorldSuiteResult:
     artifact: NullCalibrationArtifact | None = None
 
     def verdict(self, *, is_gate_null: bool) -> tuple[bool, str]:
+        # VACUITY GUARD (suite run 1, 2026-08-09): a suite in which no slot
+        # ever reached the gate produces a pristine 0-everything verdict while
+        # measuring nothing — the eligibility layer can starve the gate
+        # silently. No gated evidence, no verdict.
+        if self.artifact is None or len(self.artifact.pooled_per_event_deltas) == 0:
+            return False, "VACUOUS: no gated evidence — no calibration occurred"
+        # STARVATION FLOORS (panel R2-harness, six legs): a 1%-gated suite
+        # passes every rule BECAUSE starvation widens CIs and shrinks counts.
+        # Exposure is a precondition of calibration, pooled and per-replicate.
+        art = self.artifact
+        if art.expected_slots > 0:
+            frac = art.gated_slots / art.expected_slots
+            if frac < 0.25:
+                return False, f"STARVED: only {frac:.1%} of slots gated (floor 25%)"
+        exp_per_rep = art.expected_slots / max(1, art.n_replicates)
+        if any(g < 0.10 * exp_per_rep for g in art.gated_per_replicate):
+            n_bad = sum(1 for g in art.gated_per_replicate if g < 0.10 * exp_per_rep)
+            return False, f"STARVED: {n_bad} replicate(s) below the 10% per-replicate floor"
         arr = np.array(self.slope_deltas, dtype=float)
         if len(arr) != self.n_replicates or not np.isfinite(arr).all():
             return False, "slope-delta series incomplete or non-finite"
@@ -172,11 +195,22 @@ def run_world_suite(
         f = [b.pass_fraction for b in pair.blocks if b.arm is Arm.FROZEN]
         if any(abs(x - y) > 0 for x, y in zip(a, f)):
             raise HarnessBug(f"invariance replicate: arm deltas nonzero in world {world}")
-    if inv_passes > 0:
-        raise HarnessBug(f"invariance replicate PROMOTED in world {world} — halting")
+    # SYMMETRIC promotions are NOT a bug (suite run 2 postmortem, 2026-08-09):
+    # under shared streams both arms pass or fail IDENTICALLY, and the null
+    # generator legitimately passes the gate at its measured ~1% rate — so
+    # "zero promotions" fires on nothing-wrong with ~30% probability per
+    # replicate (the criterion-fires-when-nothing-is-wrong class, second
+    # occurrence). The machinery invariant is ARM SYMMETRY, which the
+    # delta check above enforces exactly; symmetric passes are logged.
+    if inv_passes > 0 and progress:
+        print(
+            f"  [{world}] invariance replicate: {inv_passes} SYMMETRIC passes (legit)",
+            flush=True,
+        )
 
     artifact_max_counts: list[float] = []
     artifact_deltas: list[float] = []
+    artifact_gated_per_rep: list[int] = []
     rng = random.Random(base_seed)
     for rep in range(n_replicates):
         wseed = rng.randrange(1 << 30)
@@ -195,13 +229,17 @@ def run_world_suite(
             result.false_promotions += 1
         result.promotion_count_reported += passes
         rep_max = 0
+        rep_gated = 0
         for pair in pairs:
             for b in pair.blocks:
                 rep_max = max(rep_max, b.n_pass)
                 for r in b.records:
                     if r.per_event_deltas:
                         artifact_deltas.extend(r.per_event_deltas)
+                    if r.min_leg_lb is not None:
+                        rep_gated += 1
         artifact_max_counts.append(float(rep_max))
+        artifact_gated_per_rep.append(rep_gated)
         tv = trend_statistic(pairs)
         if tv.significant(alpha=cfg.obf_final_alpha):
             result.rule_rejections += 1
@@ -213,6 +251,7 @@ def run_world_suite(
                 f"promo-reps={result.false_promotions} rule-rej={result.rule_rejections}",
                 flush=True,
             )
+    slots_per_rep = k_pairs * 2 * h_blocks * cfg.slots_per_block
     result.artifact = NullCalibrationArtifact(
         config_hash=cfg.config_hash(),
         world=world,
@@ -221,5 +260,8 @@ def run_world_suite(
         h_blocks=h_blocks,
         max_armblock_pass_counts=artifact_max_counts,
         pooled_per_event_deltas=artifact_deltas,
+        gated_slots=sum(artifact_gated_per_rep),
+        expected_slots=slots_per_rep * result.n_replicates,
+        gated_per_replicate=artifact_gated_per_rep,
     )
     return result

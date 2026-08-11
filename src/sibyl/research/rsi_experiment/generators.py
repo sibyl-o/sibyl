@@ -20,6 +20,17 @@ from scipy.stats import t as student_t
 
 from sibyl.research.rsi_experiment.gate import EventBatch
 
+#: THE A3-4 proposal space — one object shared by the LLM bounds check and
+#: the null generator's truncation, so they cannot drift (panel R2-harness,
+#: six legs: the null's nu range [2.5,30] structurally missed ~21% of the
+#: LLM's log-range including the high-nu near-Gaussian region, and unbounded
+#: cm/shift draws emitted proposals the LLM cannot make).
+A34_BOUNDS: dict[str, tuple[float, float]] = {
+    "nu": (2.1, 50.0),
+    "scale_mult": (0.5, 2.0),
+    "shift_sd": (-1.0, 1.0),
+}
+
 
 @dataclass(frozen=True)
 class FittedGeometry:
@@ -64,10 +75,23 @@ def _t_family_ladder(
 
 
 class NullJitterGenerator:
-    """THE frozen pipeline-null generator (pre-reg A3-2 item 4 / C1):
+    """THE pipeline-null generator: the frozen jitter PRIOR (A3-2 item 4 / C1)
+    drawn ONCE PER PROPOSAL:
 
         nu ~ exp(U(ln 2.5, ln 30));  scale mult ~ exp(N(0, 0.25));
-        shift ~ N(0, 0.25) * s;  independent per event, seeded.
+        shift_sd ~ N(0, 0.25), applied as shift_sd * sigma_i per event.
+
+    Why per-PROPOSAL and not per-event (suite run 1 postmortem, 2026-08-09):
+    the REAL generator's frozen proposal space is one global (nu, scale,
+    shift) per proposal (A3-4) — and the C1 prior's per-event independent
+    draws guarantee every proposal contains some thin-tail events, so the
+    tail-floor envelope's >1%-of-events breach rule rejected 100% of
+    43,200 suite slots and the "clean" 0/200 verdict was VACUOUS (caught by
+    the per-event-deltas provenance check: zero gated slots). Per-proposal
+    draws mirror the space the gate will actually face; thin-tail global
+    draws still die at the envelope, exactly as real thin proposals would.
+    The per-event variant remains the sigma_p measurement instrument in the
+    C1 scripts — a different job.
 
     Outcome-free by construction; ignores feedback ENTIRELY — a null
     generator that adapted would not be null.
@@ -79,13 +103,22 @@ class NullJitterGenerator:
         self.geom = geom
 
     def propose(self, seed: int, feedback: list[str]) -> Proposal | None:  # noqa: ARG002
-        ladders = []
-        for i in range(len(self.geom.mus)):
-            rng = random.Random(f"jitter:{seed}:{i}")
-            nu = math.exp(rng.uniform(math.log(2.5), math.log(30.0)))
-            cm = math.exp(rng.gauss(0.0, 0.25))
-            sh = rng.gauss(0.0, 0.25) * self.geom.sigmas[i]
-            ladders.append(_t_family_ladder(self.geom, i, nu=nu, scale_mult=cm, shift=sh))
+        rng = random.Random(f"jitter:{seed}")
+        # full A3-4 box for nu; cm/shift rejection-sampled INTO the box
+        # (rejection, not clipping — clipping piles atoms on the boundary)
+        nu = math.exp(rng.uniform(math.log(A34_BOUNDS["nu"][0]), math.log(A34_BOUNDS["nu"][1])))
+        lo, hi = A34_BOUNDS["scale_mult"]
+        while not (lo <= (cm := math.exp(rng.gauss(0.0, 0.25))) <= hi):
+            pass
+        lo, hi = A34_BOUNDS["shift_sd"]
+        while not (lo <= (shift_sd := rng.gauss(0.0, 0.25)) <= hi):
+            pass
+        ladders = [
+            _t_family_ladder(
+                self.geom, i, nu=nu, scale_mult=cm, shift=shift_sd * self.geom.sigmas[i]
+            )
+            for i in range(len(self.geom.mus))
+        ]
         return Proposal(ladders, self.taxonomy)
 
 
@@ -109,7 +142,7 @@ class LlmDensityGenerator:
     """
 
     taxonomy = "llm_density"
-    _BOUNDS = {"nu": (2.1, 50.0), "scale_mult": (0.5, 2.0), "shift_sd": (-1.0, 1.0)}
+    _BOUNDS = A34_BOUNDS  # the ONE shared proposal-space object
 
     def __init__(
         self, geom: FittedGeometry, *, model: str = "claude-sonnet-5", feedback_window: int = 24

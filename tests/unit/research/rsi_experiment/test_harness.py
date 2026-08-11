@@ -298,6 +298,27 @@ class TestPhysicalRandomization:
 
 
 class TestNullSuitePreflight:
+    def test_a_suite_where_nothing_was_gated_is_vacuous_not_clean(self) -> None:
+        """Suite run 1's lesson (2026-08-09): 43,200 slots all died at
+        eligibility and the verdict read as a perfect 0/200 pass. A verdict
+        with no gated evidence must FAIL."""
+        from sibyl.research.rsi_experiment.nulls import NullCalibrationArtifact, WorldSuiteResult
+
+        r = WorldSuiteResult(world="incumbent_generated", n_replicates=200)
+        r.slope_deltas = [0.0] * 200
+        r.artifact = NullCalibrationArtifact(
+            config_hash="x",
+            world="incumbent_generated",
+            n_replicates=200,
+            k_pairs=9,
+            h_blocks=2,
+            max_armblock_pass_counts=[0.0] * 200,
+            pooled_per_event_deltas=[],  # nothing ever gated
+        )
+        ok, detail = r.verdict(is_gate_null=True)
+        assert ok is False
+        assert "VACUOUS" in detail
+
     def test_suite_refuses_a_k_whose_floor_cannot_reject(self) -> None:
         """The FOURTH cannot-fail instance (panel R1-harness, OpenAI
         CRITICAL): K=2 gives a sign-flip floor of 0.25 against alpha=0.024,
