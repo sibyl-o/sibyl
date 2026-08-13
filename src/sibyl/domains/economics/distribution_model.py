@@ -20,8 +20,11 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -206,12 +209,33 @@ class DistributionModel:
         dist = self._get_or_default(indicator)
         if dist.dist_type == "poisson":
             # P(X > k) = 1 - P(X ≤ k)
-            return max(0.01, min(0.99, 1.0 - _poisson_cdf(int(threshold), dist.mu)))
-        return max(0.01, min(0.99, 1.0 - _normal_cdf(threshold, dist.mu, dist.sigma)))
+            p = 1.0 - _poisson_cdf(int(threshold), dist.mu)
+        else:
+            p = 1.0 - _normal_cdf(threshold, dist.mu, dist.sigma)
+        if math.isnan(p):
+            # Degenerate parameters (e.g. sigma<=0) make the CDF NaN. Without
+            # this guard the clamp chain min(0.99, nan) returned 0.99 — a
+            # maximally-CONFIDENT price from garbage. 0.5 is the honest
+            # uninformative fallback, and it must never be silent (the 50¢-
+            # placeholder lesson): log the degenerate params loudly.
+            logger.warning(
+                "price_above(%s, %s) is NaN (mu=%s sigma=%s type=%s) — "
+                "falling back to uninformative 0.5",
+                indicator,
+                threshold,
+                dist.mu,
+                dist.sigma,
+                dist.dist_type,
+            )
+            p = 0.5
+        return max(0.01, min(0.99, p))
 
     def price_below(self, indicator: str, threshold: float) -> float:
         """P(X ≤ threshold) for the indicator's distribution."""
-        return max(0.01, min(0.99, 1.0 - self.price_above(indicator, threshold)))
+        p = 1.0 - self.price_above(indicator, threshold)
+        if math.isnan(p):
+            p = 0.5
+        return max(0.01, min(0.99, p))
 
     def price_bracket(
         self,
