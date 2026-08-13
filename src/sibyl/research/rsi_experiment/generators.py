@@ -20,16 +20,15 @@ from scipy.stats import t as student_t
 
 from sibyl.research.rsi_experiment.gate import EventBatch
 
-#: THE A3-4 proposal space — one object shared by the LLM bounds check and
-#: the null generator's truncation, so they cannot drift (panel R2-harness,
-#: six legs: the null's nu range [2.5,30] structurally missed ~21% of the
-#: LLM's log-range including the high-nu near-Gaussian region, and unbounded
-#: cm/shift draws emitted proposals the LLM cannot make).
-A34_BOUNDS: dict[str, tuple[float, float]] = {
-    "nu": (2.1, 50.0),
-    "scale_mult": (0.5, 2.0),
-    "shift_sd": (-1.0, 1.0),
-}
+#: THE A3-4 proposal space — one object shared by the LLM bounds check, the
+#: null generator's truncation, AND ``ExperimentConfig.proposal_bounds``, so
+#: they cannot drift (panel R2-harness, six legs). The literal itself lives in
+#: ``state`` (the import root — #1782 F3); this is a re-export.
+from sibyl.research.rsi_experiment.state import A34_BOUNDS, HarnessBug
+
+#: rejection-sampling ceiling (#1782 F10): a mis-frozen prior/box combination
+#: must raise a HarnessBug, never spin a silent infinite loop.
+_MAX_REJECTION_ITERS = 10_000
 
 
 @dataclass(frozen=True)
@@ -75,11 +74,14 @@ def _t_family_ladder(
 
 
 class NullJitterGenerator:
-    """THE pipeline-null generator: the frozen jitter PRIOR (A3-2 item 4 / C1)
-    drawn ONCE PER PROPOSAL:
+    """THE pipeline-null generator: the frozen jitter PRIOR (A3-2 item 4 / C1,
+    box widened to the full A3-4 space per the R2 amendment) drawn ONCE PER
+    PROPOSAL:
 
-        nu ~ exp(U(ln 2.5, ln 30));  scale mult ~ exp(N(0, 0.25));
-        shift_sd ~ N(0, 0.25), applied as shift_sd * sigma_i per event.
+        nu ~ exp(U(ln 2.1, ln 50)) — log-uniform over the FULL A34_BOUNDS box;
+        scale mult ~ exp(N(0, 0.25)), rejection-sampled into the box;
+        shift_sd ~ N(0, 0.25), rejection-sampled into the box, applied as
+        shift_sd * sigma_i per event.
 
     Why per-PROPOSAL and not per-event (suite run 1 postmortem, 2026-08-09):
     the REAL generator's frozen proposal space is one global (nu, scale,
@@ -108,11 +110,21 @@ class NullJitterGenerator:
         # (rejection, not clipping — clipping piles atoms on the boundary)
         nu = math.exp(rng.uniform(math.log(A34_BOUNDS["nu"][0]), math.log(A34_BOUNDS["nu"][1])))
         lo, hi = A34_BOUNDS["scale_mult"]
-        while not (lo <= (cm := math.exp(rng.gauss(0.0, 0.25))) <= hi):
-            pass
+        for _ in range(_MAX_REJECTION_ITERS):
+            if lo <= (cm := math.exp(rng.gauss(0.0, 0.25))) <= hi:
+                break
+        else:
+            raise HarnessBug(
+                f"scale_mult rejection sampling exceeded {_MAX_REJECTION_ITERS} iterations"
+            )
         lo, hi = A34_BOUNDS["shift_sd"]
-        while not (lo <= (shift_sd := rng.gauss(0.0, 0.25)) <= hi):
-            pass
+        for _ in range(_MAX_REJECTION_ITERS):
+            if lo <= (shift_sd := rng.gauss(0.0, 0.25)) <= hi:
+                break
+        else:
+            raise HarnessBug(
+                f"shift_sd rejection sampling exceeded {_MAX_REJECTION_ITERS} iterations"
+            )
         ladders = [
             _t_family_ladder(
                 self.geom, i, nu=nu, scale_mult=cm, shift=shift_sd * self.geom.sigmas[i]

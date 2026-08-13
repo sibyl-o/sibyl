@@ -14,6 +14,34 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 
+class HarnessBug(RuntimeError):
+    """The harness machinery itself is broken — HALT everything, never a count.
+
+    Raised by the invariance replicate's zero-delta check, the null-suite
+    preflight, and the null generator's rejection-sampling caps. Lives here
+    (the import root) so both ``nulls`` and ``generators`` can raise it
+    without a cycle."""
+
+
+#: THE A3-4 proposal space — ONE literal (issue #1782 F3; panel R2-harness,
+#: six legs: the null's earlier nu range [2.5, 30] structurally missed ~21%
+#: of the LLM's log-range, and unbounded cm/shift draws emitted proposals the
+#: LLM cannot make). Defined HERE, the package's import root, so
+#: :class:`ExperimentConfig.proposal_bounds`, the LLM bounds check, and the
+#: null generator's truncation all derive from the same object and cannot
+#: drift. ``generators`` re-exports it.
+A34_BOUNDS: dict[str, tuple[float, float]] = {
+    "nu": (2.1, 50.0),
+    "scale_mult": (0.5, 2.0),
+    "shift_sd": (-1.0, 1.0),
+}
+
+#: the flattened, hash-covered form: (nu_lo, nu_hi, cm_lo, cm_hi, sh_lo, sh_hi)
+_A34_FLAT: tuple[float, ...] = tuple(
+    v for name in ("nu", "scale_mult", "shift_sd") for v in A34_BOUNDS[name]
+)
+
+
 class Arm(StrEnum):
     """A = adaptive (receives verdict-class feedback), F = frozen (never)."""
 
@@ -134,12 +162,18 @@ class ExperimentConfig:
     obf_interim_alpha: float = 0.0026  # one-sided, per A2
     obf_final_alpha: float = 0.0240  # one-sided, per A2
     crit3_events_per_slot: int = 100  # frozen subsample for per-event delta pooling
-    #: A3-4 proposal box, hash-covered so artifacts distinguish prior versions
-    proposal_bounds: tuple[float, ...] = (2.1, 50.0, 0.5, 2.0, -1.0, 1.0)
+    #: A3-4 proposal box, DERIVED from :data:`A34_BOUNDS` (the ONE literal —
+    #: #1782 F3) and hash-covered so artifacts distinguish prior versions
+    proposal_bounds: tuple[float, ...] = _A34_FLAT
     #: starvation floors (panel R2-harness): a suite passes only with real
     #: gated exposure — pooled AND per-replicate
     min_gated_fraction_pooled: float = 0.25
     min_gated_fraction_replicate: float = 0.10
+    #: the gate's pre-registered per-EVALUATION design pass rate under the
+    #: gate-null world — the prevalence bound's target (#1782 item 11):
+    #: the suite fails when the pooled pass-rate's one-sided 95% lower CP
+    #: bound exceeds this (measured healthy behavior is ~0.06–1%)
+    gate_design_pass_rate: float = 0.05
     feedback_window: int = 24  # verdicts shown to the LLM generator (frozen)
     master_seed: int = 20260808
 

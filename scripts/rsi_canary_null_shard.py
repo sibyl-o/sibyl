@@ -18,8 +18,13 @@ import pickle
 import sys
 
 from sibyl.research.rsi_experiment.canary import CANARY_H, CANARY_K
-from sibyl.research.rsi_experiment.nulls import run_world_suite
+from sibyl.research.rsi_experiment.nulls import (
+    DEFAULT_GEOMETRY_PATH,
+    file_sha256,
+    run_world_suite,
+)
 from sibyl.research.rsi_experiment.state import ExperimentConfig
+from sibyl.research.rsi_experiment.worlds import GATE_NULL_WORLD
 
 
 def main() -> None:
@@ -31,12 +36,13 @@ def main() -> None:
     reps_total = int(sys.argv[3]) if len(sys.argv) > 3 else 200
     base, extra = divmod(reps_total, nshards)
     reps = base + (1 if shard < extra else 0)  # no silent remainder drop
-    batch, geom = load_geometry("/tmp/rsi_geometry.npz")
+    batch, geom = load_geometry(DEFAULT_GEOMETRY_PATH)
+    geometry_sha = file_sha256(DEFAULT_GEOMETRY_PATH)  # provenance stamp (#1782 F12)
     cfg = ExperimentConfig()  # slots_per_block=20 — the canary's own config
     res = run_world_suite(
         batch,
         geom,
-        "incumbent_generated",
+        GATE_NULL_WORLD,
         config=cfg,
         n_replicates=reps,
         k_pairs=CANARY_K,  # matched: 8 (preflight: floor 2^-8=0.0039 <= 0.024)
@@ -44,18 +50,24 @@ def main() -> None:
         base_seed=7_000_000 + 1000 * shard,
         progress=True,
     )
-    ok, detail = res.verdict(is_gate_null=True)
+    ok, detail = res.verdict(is_gate_null=True, config=cfg)
     print(
         f"CANARY-NULL SHARD {shard}: reps={res.n_replicates} "
-        f"false_promo={res.false_promotions} rule_rej={res.rule_rejections}"
+        f"decision_false_promo={res.false_promotions} "
+        f"gate_pass_reps={res.replicates_with_gate_pass} mirror_rej={res.rule_rejections}"
     )
-    print(f"  verdict at shard scale: {detail}")
+    # ADVISORY ONLY (#1792 panel): the 4/200-scaled bars floor to small
+    # integers at shard n, so a healthy null false-FAILs here at a material
+    # rate — the BINDING verdict is the pooled one at the design n.
+    print(f"  verdict at shard scale (ADVISORY — pooled verdict is binding): {detail}")
     if res.artifact is not None:
         res.artifact.shard_index = shard
         res.artifact.n_shards = nshards
+        res.artifact.geometry_sha256 = geometry_sha
     with open(f"/tmp/rsi_canary_null_{shard}.artifact.pkl", "wb") as f:
         pickle.dump(res.artifact, f)
     print("artifact saved", flush=True)
 
 
-main()
+if __name__ == "__main__":
+    main()
