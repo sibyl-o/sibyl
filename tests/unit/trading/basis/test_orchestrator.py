@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import math
 import re
 import statistics
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,26 @@ CONFIG = BasisHarvestConfig(
     spot_taker_fee_bps=26,
     sleeve_equity_usd=100_000.0,
     contracts={"MBT": MBT_SPEC},
+)
+
+MET_SPEC = ContractSpec(
+    kraken_symbol="ETHUSD",
+    contract_size_coin=0.1,
+    tick_cents_per_contract=3,
+    slippage_cents_per_contract=3,
+    futures_fee_per_side_cents=100,
+)
+
+MET_CONFIG = BasisHarvestConfig(
+    spot_taker_fee_bps=26,
+    sleeve_equity_usd=100_000.0,
+    contracts={"MET": MET_SPEC},
+)
+
+DUAL_CONFIG = BasisHarvestConfig(
+    spot_taker_fee_bps=26,
+    sleeve_equity_usd=100_000.0,
+    contracts={"MBT": MBT_SPEC, "MET": MET_SPEC},
 )
 
 
@@ -300,6 +321,27 @@ def _brr_http_get(value_usd: float, as_of: datetime) -> Any:
     return _get
 
 
+def _rti_http_get(value_usd: float, as_of: datetime) -> Any:
+    """Canned cfbenchmarks RTI-type page: declares indexType RTI, series in ``rtis``."""
+    payload = {
+        "props": {
+            "pageProps": {
+                "externalIndexId": "ETHUSD_RTI",
+                "indexType": "RTI",
+                "indexConfig": {
+                    "rtis": [{"value": f"{value_usd:.2f}", "time": int(as_of.timestamp() * 1000)}]
+                },
+            }
+        }
+    }
+    html = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(payload)}</script>'
+
+    async def _get(url: str) -> str:
+        return html
+
+    return _get
+
+
 def _yyyymmdd(d: datetime) -> str:
     return d.strftime("%Y%m%d")
 
@@ -312,6 +354,7 @@ def _seed_state_db(
     cash: int = 10_000_000,
     last_mark: dict[str, int] | None = None,
     realized_components: dict[str, int] | None = None,
+    error_skip_streak: int = 0,
 ) -> FakePaperStateDB:
     fake = FakePaperStateDB()
     seed = BasisLedger(CONFIG, fake)
@@ -326,6 +369,8 @@ def _seed_state_db(
         seed.realized_components_cents = dict(realized_components)
     if last_success:
         seed.last_success_iso = last_success
+    if error_skip_streak:
+        seed.error_skip_streak = error_skip_streak
     seed.save()
     fake.save_count = 0  # reset so tests measure only run_once's own writes
     return fake
@@ -1046,3 +1091,374 @@ class TestDryRun:
         assert report["fills_applied"] == 0
         assert state_db.save_count == 0  # nothing persisted
         assert score_db.executes == []
+
+
+# =====================================================================
+# (10) Skip-streak dead-man — error skips accrue, healthy cycles reset
+# =====================================================================
+
+
+class TestDeadmanStreak:
+    """D1: consecutive ERROR-class skips accrue in durable state; HEALTHY
+    cycles (planner evaluated, skipped_reason None — economic HOLD/SKIP
+    included) reset; EXPECTED skips (market-closure class: no_futures_quotes /
+    stale_futures_quotes — CME closes Fri 5pm→Sun 6pm ET) HOLD the streak so
+    weekends never false-trip. At the threshold the report flags
+    ``deadman_tripped`` and the greppable BASIS_HARVEST_DEADMAN one-liner is
+    logged."""
+
+    def _error_cycle(
+        self,
+        tmp_path: Path,
+        state_db: FakePaperStateDB,
+        config: BasisHarvestConfig = CONFIG,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return orchestrator.run_once_sync(
+            config=config,
+            ib=_RaisingIB(),  # forces skipped_reason="quote_fetch_error: ..."
+            dtb3_bps=435.0,
+            capture_dir=tmp_path / "empty",
+            state_db=state_db,
+            now=datetime.now(UTC),
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+            **kwargs,
+        )
+
+    def _closure_cycle(
+        self,
+        tmp_path: Path,
+        state_db: FakePaperStateDB,
+    ) -> dict[str, Any]:
+        """EXPECTED-class skip: an empty IB (weekend shape — the delayed feed
+        drops NaN bid/ask so no quote survives ⇒ ``no_futures_quotes``)."""
+        return orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=_FakeIB({}, {}),
+            dtb3_bps=435.0,
+            capture_dir=tmp_path / "empty",
+            state_db=state_db,
+            now=datetime.now(UTC),
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+    def test_streak_accumulates_only_on_error_skips(self, tmp_path: Path) -> None:
+        state_db = _seed_state_db()
+        r1 = self._error_cycle(tmp_path, state_db)
+        assert r1["skipped_reason"] is not None
+        assert r1["error_skip_streak"] == 1
+        assert r1["deadman_tripped"] is False
+        r2 = self._error_cycle(tmp_path, state_db)
+        assert r2["error_skip_streak"] == 2
+        assert r2["deadman_tripped"] is False
+        # Durable: the counter survives the save→load round-trip.
+        assert BasisLedger.load(CONFIG, state_db).error_skip_streak == 2
+
+    def test_healthy_economic_skip_resets_streak(self, tmp_path: Path) -> None:
+        """A cycle where the planner evaluated and decided (no fill, economic
+        SKIP, skipped_reason=None) is HEALTHY — it resets the streak."""
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        # futures ≈ spot ⇒ planner SKIPs the root; the cycle itself succeeds.
+        fake_ib = _make_ib({"MBT": [(expiry, 60000.0, 60010.0, 59990.0)]})
+        state_db = _seed_state_db(error_skip_streak=2)
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+        assert report["skipped_reason"] is None
+        assert report["fills_applied"] == 0  # economic skip, not an error
+        assert report["error_skip_streak"] == 0
+        assert report["deadman_tripped"] is False
+        assert BasisLedger.load(CONFIG, state_db).error_skip_streak == 0
+
+    def test_deadman_fires_at_threshold(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        state_db = _seed_state_db(error_skip_streak=2)
+        with caplog.at_level(logging.ERROR, logger="sibyl.trading.basis.orchestrator"):
+            report = self._error_cycle(tmp_path, state_db)  # 3rd consecutive error
+        assert report["error_skip_streak"] == 3
+        assert report["deadman_tripped"] is True
+        assert "BASIS_HARVEST_DEADMAN streak=3" in caplog.text
+        assert "quote_fetch_error" in caplog.text  # reason=<last skipped_reason>
+
+    def test_threshold_config_surfaced(self, tmp_path: Path) -> None:
+        cfg = replace(CONFIG, deadman_error_skip_threshold=1)
+        state_db = _seed_state_db()
+        report = self._error_cycle(tmp_path, state_db, config=cfg)
+        assert report["error_skip_streak"] == 1
+        assert report["deadman_tripped"] is True
+
+    def test_below_threshold_not_tripped(self, tmp_path: Path) -> None:
+        cfg = replace(CONFIG, deadman_error_skip_threshold=5)
+        state_db = _seed_state_db(error_skip_streak=3)
+        report = self._error_cycle(tmp_path, state_db, config=cfg)
+        assert report["error_skip_streak"] == 4
+        assert report["deadman_tripped"] is False
+
+    def test_weekend_closure_skips_never_trip(self, tmp_path: Path) -> None:
+        """Weekend shape: hours of market-closure skips accrue NOTHING — no
+        false dead-man ~3 h after Friday close, no hourly re-page all weekend."""
+        state_db = _seed_state_db()
+        for _ in range(4):  # more than a threshold's worth of closure cycles
+            r = self._closure_cycle(tmp_path, state_db)
+            assert r["skipped_reason"] == "no_futures_quotes"
+            assert r["error_skip_streak"] == 0
+            assert r["deadman_tripped"] is False
+        assert BasisLedger.load(CONFIG, state_db).error_skip_streak == 0
+
+    def test_stale_quotes_closure_class_holds_streak(self, tmp_path: Path) -> None:
+        """stale_futures_quotes (Friday-close quotes aging out) is closure-class:
+        the streak is HELD — neither incremented nor reset."""
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        state_db = _seed_state_db(error_skip_streak=2)
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now + timedelta(minutes=30),  # > 25 min → every quote stale
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["skipped_reason"] == "stale_futures_quotes"
+        assert report["error_skip_streak"] == 2  # held, not incremented
+        assert report["deadman_tripped"] is False
+        assert BasisLedger.load(CONFIG, state_db).error_skip_streak == 2
+
+    def test_mixed_sequence_closure_holds_then_error_trips(self, tmp_path: Path) -> None:
+        """error, error, closure (hold at 2), error → trips at 3."""
+        state_db = _seed_state_db()
+        assert self._error_cycle(tmp_path, state_db)["error_skip_streak"] == 1
+        assert self._error_cycle(tmp_path, state_db)["error_skip_streak"] == 2
+        held = self._closure_cycle(tmp_path, state_db)
+        assert held["error_skip_streak"] == 2
+        assert held["deadman_tripped"] is False
+        tripped = self._error_cycle(tmp_path, state_db)
+        assert tripped["error_skip_streak"] == 3
+        assert tripped["deadman_tripped"] is True
+
+    def test_halt_gate_neither_accrues_nor_resets(self, tmp_path: Path) -> None:
+        """The halt gate returns before the ledger is even read — the streak
+        block must be unreachable (nothing persisted, durable streak unchanged)."""
+        from sibyl.monitoring.strategy_kill_switch import halt_file
+
+        halt_file("basis_harvest", "operator test halt")
+        state_db = _seed_state_db(error_skip_streak=2)
+        report = self._error_cycle(tmp_path, state_db)
+        assert report["halted"] is True
+        assert report["deadman_tripped"] is False
+        assert state_db.save_count == 0  # ledger never touched
+        assert BasisLedger.load(CONFIG, state_db).error_skip_streak == 2
+
+    def test_dry_run_neither_accrues_nor_resets(self, tmp_path: Path) -> None:
+        """dry_run skips the whole finalize block — an error skip during a
+        dry-run must not mutate the durable streak."""
+        state_db = _seed_state_db(error_skip_streak=2)
+        report = self._error_cycle(tmp_path, state_db, dry_run=True)
+        assert report["skipped_reason"] is not None
+        assert report["deadman_tripped"] is False
+        assert state_db.save_count == 0  # nothing persisted
+        assert BasisLedger.load(CONFIG, state_db).error_skip_streak == 2
+
+    def test_null_streak_in_stored_state_coerces_to_zero(self, tmp_path: Path) -> None:
+        """A stored null (legacy/hand-edited row) must load as 0, not None —
+        None + 1 would TypeError the cycle into exit 1 instead of exit 2."""
+        state_db = _seed_state_db()
+        assert state_db._stored is not None
+        state_db._stored["extras"]["error_skip_streak"] = None
+        assert BasisLedger.load(CONFIG, state_db).error_skip_streak == 0
+        report = self._error_cycle(tmp_path, state_db)  # increments from 0, no crash
+        assert report["error_skip_streak"] == 1
+
+
+# =====================================================================
+# (11) Per-index RTI-aware staleness — MET gets the tighter RTI budget
+# =====================================================================
+
+
+class TestPerIndexStaleness:
+    """D2: MET settles on ETHUSD_RTI (real-time index). Two-tier posture:
+    WARN (log, no skip) past the soft ``rti_max_age_s`` (1 h, provisional —
+    the __NEXT_DATA__ cache lag is unmeasured); fail-closed skip with the
+    DISTINCT reason ``rti_stale`` only past ``rti_max_age_hard_s`` (3 h).
+    MBT keeps the pre-registered 36 h ``brr_max_age_s``."""
+
+    def _met_cycle(
+        self,
+        tmp_path: Path,
+        real_now: datetime,
+        *,
+        rti_age: timedelta,
+        config: BasisHarvestConfig = MET_CONFIG,
+    ) -> dict[str, Any]:
+        cap = tmp_path / "lob"
+        _write_book(cap, "ETHUSD", real_now, bid_usd=2999.00, ask_usd=3001.00)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MET": [(expiry, 3150.0, 3151.0, 3149.0)]})
+        state_db = _seed_state_db(last_success=(real_now - timedelta(hours=1)).isoformat())
+        return orchestrator.run_once_sync(
+            config=config,
+            ib=fake_ib,
+            http_get=_rti_http_get(3000.00, real_now - rti_age),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+    def test_met_fresh_rti_no_warn_no_skip(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """30 min: inside the soft budget — no warn, no skip."""
+        with caplog.at_level(logging.WARNING, logger="sibyl.trading.basis.orchestrator"):
+            report = self._met_cycle(tmp_path, datetime.now(UTC), rti_age=timedelta(minutes=30))
+        assert report["skipped_reason"] is None
+        assert "soft budget" not in caplog.text
+
+    def test_met_warn_tier_logs_but_does_not_skip(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """2 h: past the 1 h soft budget, inside the 3 h hard budget — WARN
+        with the measured age (calibration data), cycle proceeds."""
+        with caplog.at_level(logging.WARNING, logger="sibyl.trading.basis.orchestrator"):
+            report = self._met_cycle(tmp_path, datetime.now(UTC), rti_age=timedelta(hours=2))
+        assert report["skipped_reason"] is None
+        assert "soft budget" in caplog.text
+        assert "7200" in caplog.text  # the measured age, journaled
+
+    def test_met_hard_stale_skips_with_rti_reason(self, tmp_path: Path) -> None:
+        """4 h: past the 3 h hard budget — fail-closed skip, and the reason
+        distinguishes rti_stale from the generic brr_stale."""
+        report = self._met_cycle(tmp_path, datetime.now(UTC), rti_age=timedelta(hours=4))
+        assert report["skipped_reason"] == "rti_stale"
+        assert report["fills_applied"] == 0
+
+    def test_rti_budgets_config_surfaced(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Both tiers honored from config: with soft=5 min / hard=10 min, a
+        30 min age hard-skips; with soft=10 min / hard=2 h it only warns."""
+        hard_cfg = replace(MET_CONFIG, rti_max_age_s=300.0, rti_max_age_hard_s=600.0)
+        report = self._met_cycle(
+            tmp_path / "hard", datetime.now(UTC), rti_age=timedelta(minutes=30), config=hard_cfg
+        )
+        assert report["skipped_reason"] == "rti_stale"
+
+        warn_cfg = replace(MET_CONFIG, rti_max_age_s=600.0, rti_max_age_hard_s=7200.0)
+        with caplog.at_level(logging.WARNING, logger="sibyl.trading.basis.orchestrator"):
+            report = self._met_cycle(
+                tmp_path / "warn",
+                datetime.now(UTC),
+                rti_age=timedelta(minutes=30),
+                config=warn_cfg,
+            )
+        assert report["skipped_reason"] is None
+        assert "soft budget" in caplog.text
+
+    def test_mbt_brr_budget_unchanged(self, tmp_path: Path) -> None:
+        """BRR 5 h old (> both RTI budgets, well under 36 h RR budget) still
+        passes for MBT — the RR-type leg keeps the pre-registered budget."""
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        state_db = _seed_state_db()
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, real_now - timedelta(hours=5)),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["skipped_reason"] is None
+        assert report["actions"][0]["action"] == "open"
+
+    def test_max_age_helper_returns_hard_budget_for_rti(self) -> None:
+        cfg = replace(
+            CONFIG, brr_max_age_s=36.0 * 3600.0, rti_max_age_s=3600.0, rti_max_age_hard_s=10800.0
+        )
+        assert orchestrator._brr_max_age_s("BRR", cfg) == 36.0 * 3600.0
+        assert orchestrator._brr_max_age_s("ETHUSD_RTI", cfg) == 10800.0  # HARD, not soft
+
+    # -- mixed dual-root cycles: does the ETH page couple the BTC leg? --------
+
+    def _dual_cycle(
+        self, tmp_path: Path, real_now: datetime, *, rti_age: timedelta
+    ) -> dict[str, Any]:
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        _write_book(cap, "ETHUSD", real_now, bid_usd=2999.00, ask_usd=3001.00)
+        mbt_expiry = _yyyymmdd(real_now + timedelta(days=90))
+        met_expiry = _yyyymmdd(real_now + timedelta(days=91))  # distinct ticker key
+        fake_ib = _make_ib(
+            {
+                "MBT": [(mbt_expiry, 63000.0, 63010.0, 62950.0)],
+                "MET": [(met_expiry, 3150.0, 3151.0, 3149.0)],
+            }
+        )
+        brr_get = _brr_http_get(59995.00, real_now - timedelta(hours=1))
+        rti_get = _rti_http_get(3000.00, real_now - rti_age)
+
+        async def _get(url: str) -> str:
+            return await (rti_get(url) if "ETHUSD_RTI" in url else brr_get(url))
+
+        state_db = _seed_state_db(last_success=(real_now - timedelta(hours=1)).isoformat())
+        return orchestrator.run_once_sync(
+            config=DUAL_CONFIG,
+            ib=fake_ib,
+            http_get=_get,
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+    def test_eth_warn_does_not_couple_btc_leg(self, tmp_path: Path) -> None:
+        """ETH RTI in the WARN tier: the whole cycle proceeds — MBT still opens."""
+        report = self._dual_cycle(tmp_path, datetime.now(UTC), rti_age=timedelta(hours=2))
+        assert report["skipped_reason"] is None
+        actions = {a["root"]: a["action"] for a in report["actions"]}
+        assert actions["MBT"] == "open"
+
+    def test_eth_hard_stale_still_fail_closes_whole_cycle(self, tmp_path: Path) -> None:
+        """Hard tier keeps the fail-closed whole-cycle contract (the documented
+        coupling — now reserved for genuinely broken RTI data)."""
+        report = self._dual_cycle(tmp_path, datetime.now(UTC), rti_age=timedelta(hours=4))
+        assert report["skipped_reason"] == "rti_stale"
+        assert report["fills_applied"] == 0
