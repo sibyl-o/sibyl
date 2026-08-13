@@ -335,8 +335,6 @@ class MLBOpportunityScanner:
             "away_team": extras["away_team"],
             "game_date": game_date,
             "games_df": sliced,
-            "pitching_df": supporting.get("pitching_df"),
-            "batting_df": supporting.get("batting_df"),
             "statcast_df": supporting.get("statcast_df"),
             "rosters_df": supporting.get("rosters_df"),
             "standings_df": supporting.get("standings_df"),
@@ -377,8 +375,6 @@ class MLBOpportunityScanner:
                 "AND away_score IS NOT NULL",
                 (history_min,),
             ),
-            ("pitching_df", "SELECT * FROM mlb_pitching_stats WHERE season = ANY(%s)", (seasons,)),
-            ("batting_df", "SELECT * FROM mlb_batting_stats WHERE season = ANY(%s)", (seasons,)),
             ("rosters_df", "SELECT * FROM mlb_rosters WHERE season = ANY(%s)", (seasons,)),
             ("standings_df", "SELECT * FROM mlb_standings WHERE season = ANY(%s)", (seasons,)),
         )
