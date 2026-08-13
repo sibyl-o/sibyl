@@ -477,7 +477,14 @@ async def evaluate_and_open_positions(
                 # book), biasing the soak's absolute P&L.
                 n_contracts = decision.size_cents // max(price_cents, 1)
                 if n_contracts < 1:
-                    _log_skip(event_ticker, variant, asset, "sub_contract_size")
+                    _log_skip(
+                        event_ticker,
+                        variant,
+                        asset,
+                        "sub_contract_size",
+                        spread_cents=decision.spread_cents,
+                        net_edge_cents=decision.net_edge_cents,
+                    )
                     continue
                 depth = int(eval_market.get("visible_depth_contracts", 0))
 
@@ -492,7 +499,14 @@ async def evaluate_and_open_positions(
                     now_monotonic=now_monotonic,
                 )
                 if pending is None:
-                    _log_skip(event_ticker, variant, asset, "depth_gate_rejected")
+                    _log_skip(
+                        event_ticker,
+                        variant,
+                        asset,
+                        "depth_gate_rejected",
+                        spread_cents=decision.spread_cents,
+                        net_edge_cents=decision.net_edge_cents,
+                    )
                     continue
 
                 state.mark_pending(event_ticker, variant, pending)
