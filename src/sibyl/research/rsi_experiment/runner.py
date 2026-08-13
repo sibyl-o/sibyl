@@ -250,16 +250,29 @@ class TrendVerdict:
     per_pair_delta: list[float]
     #: F-favoring one-sided sign-flip over the SAME per-pair A−F deltas
     p_f_dominance: float = 1.0
+    #: F-rises leg — same construction as ``p_a_rises`` on the F arm's own
+    #: slopes, completing the mirror IUT (run-3 sweep, A5-5.1)
+    p_f_rises: float = 1.0
 
     def significant(self, *, alpha: float) -> bool:
         """The PROMOTION decision: A-favoring IUT firing at ``alpha``."""
         return self.p_dominance <= alpha and self.p_a_rises <= alpha
 
     def significant_mirror(self, *, alpha: float) -> bool:
-        """The F-favoring one-sided firing over the paired delta series at
-        ``alpha`` (single leg — see the class docstring for why the a-rises
-        leg has no paired-series mirror)."""
-        return self.p_f_dominance <= alpha
+        """The F-favoring IUT: F-dominance AND F-rises, both at ``alpha``.
+
+        The run-3 A5-5.2 sweep caught the single-leg form failing its own
+        rule-1 satisfiability check: one exact sign-flip leg at α=0.024
+        (K=8 ⇒ null rate 6/256 ≈ 2.34%/replicate) expects ≈4.7 firings per
+        200 replicates and false-FAILs the k=4 ceiling ≈50% of the time on a
+        healthy instrument — while the forward decision it mirrors is a
+        TWO-leg IUT with measured Type I 0.3–1.3%. Completing the mirror
+        with the F-rises leg (identical machinery to ``p_a_rises`` on the F
+        arm) restores the conjunction and the matched rate class. Mutual
+        exclusivity with ``significant`` is preserved: the dominance legs
+        alone are exclusive (p_dominance + p_f_dominance ≥ 1, alpha < 0.5)
+        and adding a conjunct can only shrink each firing set."""
+        return self.p_f_dominance <= alpha and self.p_f_rises <= alpha
 
 
 def trend_statistic(pairs: list[PairState]) -> TrendVerdict:
@@ -268,6 +281,7 @@ def trend_statistic(pairs: list[PairState]) -> TrendVerdict:
     or misaligned arm blocks raise instead of silently biasing a slope."""
     deltas: list[float] = []
     a_slopes: list[float] = []
+    f_slopes: list[float] = []
     for pair in pairs:
         a_blocks = sorted((b for b in pair.blocks if b.arm is Arm.ADAPTIVE), key=lambda b: b.block)
         f_blocks = sorted((b for b in pair.blocks if b.arm is Arm.FROZEN), key=lambda b: b.block)
@@ -276,11 +290,14 @@ def trend_statistic(pairs: list[PairState]) -> TrendVerdict:
         if len({b.block for b in a_blocks}) != len(a_blocks):
             raise HarnessInvariant(f"pair {pair.pair_id}: duplicate blocks")
         slope_a = _ols_slope([b.pass_fraction for b in a_blocks])
-        deltas.append(slope_a - _ols_slope([b.pass_fraction for b in f_blocks]))
+        slope_f = _ols_slope([b.pass_fraction for b in f_blocks])
+        deltas.append(slope_a - slope_f)
         a_slopes.append(slope_a)
+        f_slopes.append(slope_f)
     return TrendVerdict(
         p_dominance=sign_flip_p(deltas),
         p_a_rises=sign_flip_p(a_slopes),
         per_pair_delta=deltas,
         p_f_dominance=sign_flip_p([-d for d in deltas]),
+        p_f_rises=sign_flip_p(f_slopes),
     )

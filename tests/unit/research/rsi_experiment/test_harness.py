@@ -1184,3 +1184,68 @@ class TestDirectionalCountersEndToEnd:
         expected = (1, 0) if winning_arm is Arm.ADAPTIVE else (0, 1)
         assert (result.false_promotions, result.rule_rejections) == expected
         assert not (result.false_promotions and result.rule_rejections)  # mutually exclusive
+
+
+class TestMirrorExchangeability:
+    """Run-3 sweep (#1796 panel): the mirror's legitimacy rests on A↔F
+    exchangeability under the null — the label-swap maps the forward pair
+    (p_dominance, p_a_rises) to the mirror pair (p_f_dominance, p_f_rises)
+    EXACTLY, correlation structure included. Pin it, plus the measured null
+    rates at the run-3 design (K=8, H=2)."""
+
+    @staticmethod
+    def _stat_quad(a_slopes, f_slopes):
+        from sibyl.research.rsi_power import sign_flip_p
+
+        deltas = [a - f for a, f in zip(a_slopes, f_slopes, strict=True)]
+        return (
+            sign_flip_p(deltas),
+            sign_flip_p(a_slopes),
+            sign_flip_p([-d for d in deltas]),
+            sign_flip_p(f_slopes),
+        )
+
+    def test_label_swap_maps_forward_to_mirror_exactly(self):
+        import random
+
+        rng = random.Random(42)
+        for _ in range(50):
+            a = [rng.gauss(0, 1) for _ in range(8)]
+            f = [rng.gauss(0, 1) for _ in range(8)]
+            p_dom, p_ar, p_fd, p_fr = self._stat_quad(a, f)
+            q_dom, q_ar, q_fd, q_fr = self._stat_quad(f, a)  # the label swap
+            assert (p_dom, p_ar) == (q_fd, q_fr)
+            assert (p_fd, p_fr) == (q_dom, q_ar)
+
+    def test_mirror_iut_null_rate_at_run3_design(self):
+        """Seeded MC at K=8/H=2 with C3-class per-slot pass rates: the
+        two-leg mirror IUT fires ≪ the k=4/200 ceiling's healthy band, the
+        forward and mirror rates are symmetric, and forward/mirror NEVER
+        co-fire. (Full 20k-rep verification in the run-3 sweep doc:
+        mirror 0.01–0.13%/replicate across p_slot ∈ {0.01, 0.03}.)"""
+        import random
+
+        rng = random.Random(20260813)
+        K, H, SLOTS, ALPHA, N = 8, 2, 20, 0.024, 2000
+
+        def block_pf(p_slot):
+            return sum(1 for _ in range(SLOTS) if rng.random() < p_slot) / SLOTS
+
+        fwd = mir = 0
+        for _ in range(N):
+            a_slopes, f_slopes = [], []
+            for _ in range(K):
+                a = [block_pf(0.03) for _ in range(H)]
+                f = [block_pf(0.03) for _ in range(H)]
+                a_slopes.append(a[1] - a[0])
+                f_slopes.append(f[1] - f[0])
+            p_dom, p_ar, p_fd, p_fr = self._stat_quad(a_slopes, f_slopes)
+            fired_fwd = p_dom <= ALPHA and p_ar <= ALPHA
+            fired_mir = p_fd <= ALPHA and p_fr <= ALPHA
+            assert not (fired_fwd and fired_mir)  # exclusivity, every rep
+            fwd += fired_fwd
+            mir += fired_mir
+        # Healthy band: ≤ ~0.5% per replicate at 3× calibration (measured
+        # 0.09–0.13% at 20k reps); allow generous MC slack at N=2000.
+        assert mir / N < 0.01
+        assert fwd / N < 0.01
