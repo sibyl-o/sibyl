@@ -41,7 +41,9 @@ MAILTO=""
 # Each routine drains ONE ticket and exits. Skip-locked queue means
 # concurrency=2 on overlap nights (Tue/Thu 02:00 + 03:00) is safe.
 
-# 22:00 ET (02:00 UTC, EDT) — drain one AUDIT ticket, weeknights
+# 02:00 LOCAL (America/New_York — gmk cron evaluates fields in LOCAL time,
+# not UTC; the old "22:00 ET (02:00 UTC)" comment was wrong) — drain one
+# AUDIT ticket, weeknights. Field value deliberately unchanged.
 0 2 * * 1-5  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/07-research-audit.sh
 
 # 23:00 ET (03:00 UTC, EDT) — drain one HYPOTHESIS ticket, Tue/Thu
@@ -53,7 +55,8 @@ MAILTO=""
 0 14 * * 6  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/09-research-tournament.sh
 
 # Producer (zero LLM cost) — drops tickets into research_queue.
-# 22:00 ET Sun (02:00 UTC Mon, EDT) — drop one AUDIT ticket per Sibyl module/domain
+# 02:00 LOCAL Mon (America/New_York; see timezone note at bottom) — drop one
+# AUDIT ticket per Sibyl module/domain
 0 2 * * 1  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/10-research-producer.sh produce-audit
 # 06:00 ET Mon (10:00 UTC, EDT) — drop ≤5 HYPOTHESIS tickets from recent arxiv-fin
 0 10 * * 1  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/10-research-producer.sh produce-hypothesis
@@ -137,11 +140,15 @@ MAILTO=""
 # reasons within a single domain silo, 22 bridges across them. ADR-005 §6.
 0 14 * * 0  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/22-cross-domain-tournament-digest.sh
 
-# DST notes:
-# All times are in UTC for cron compatibility (cron doesn't honor TZ
-# changes well on Debian). The EDT offsets are +4 from CT/-4 from UTC.
-# When EST is in effect (Nov-Mar), shift each line by +1 UTC hour or
-# manually edit. systemd timers (festina-{run,backfill,execute}) use
-# Timezone= directive and handle this automatically — those are
-# preferred for the trading-relevant times; these claude routines are
-# tolerant of being a few minutes off.
+# Timezone notes (corrected 2026-08):
+# gmk's cron evaluates schedule fields in the machine's LOCAL timezone
+# (America/New_York), NOT UTC — the old note here claiming "all times are
+# in UTC" was wrong, and the per-line "(HH:MM UTC, EDT)" annotations above
+# describe the original intent, not observed behavior (verified for the
+# 07-research-audit line, which fires 02:00 ET; assume the same local-time
+# reading for every line until individually re-verified). The field VALUES
+# are deliberately left as-is — retuning the actual run times is a separate
+# operator decision. DST shifts move these runs with local wall-clock time.
+# systemd timers (festina-{run,backfill,execute}) use the Timezone=
+# directive and are preferred for trading-relevant times; these claude
+# routines are tolerant of being a few hours off.

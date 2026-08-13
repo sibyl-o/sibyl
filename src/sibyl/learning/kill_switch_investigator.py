@@ -1164,9 +1164,13 @@ class KillSwitchInvestigatorSubscriber:
 
         Thin shim over :func:`sibyl.optim.pr_writer.draft_pr_from_diff` — this
         builds the kill-switch-specific branch name, commit message, PR title,
-        and body; the generic helper drives git/gh (and restores HEAD on every
-        outcome). Returns the PR URL on success, None on any failure (the
-        caller falls back to investigation-only Telegram).
+        and body; the generic helper drives git/gh in a THROWAWAY worktree
+        (created under ``scratch_dir``), so the daemon's own checkout is never
+        branched, dirtied, or committed in — on gmk the prod checkout's
+        pre-commit session guard forbids main-checkout commits, and the old
+        in-place flow stranded applied patches as uncommitted drift there.
+        Returns the PR URL on success, None on any failure (the caller falls
+        back to investigation-only Telegram).
         """
         short_reason = (reason[:24] or "trip").replace("_", "-")
         branch = f"claude/auto-investigate-killswitch-{trip_id}-{short_reason}"

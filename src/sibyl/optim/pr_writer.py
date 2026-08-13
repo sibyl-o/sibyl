@@ -2,7 +2,7 @@
 
 Extracted from ``sibyl.learning.kill_switch_investigator._open_pr`` so the
 kill-switch investigator and the prompt optimizer share one tested implementation
-of the branch → apply → commit → push → ``gh pr create --draft`` → restore-HEAD
+of the worktree → apply → commit → push → ``gh pr create --draft`` → cleanup
 dance — including the same API-key-scrubbed subprocess env (so a stray
 ``ANTHROPIC_API_KEY`` can never leak into commit metadata or a PR body).
 
@@ -15,19 +15,28 @@ Design notes
 * **Injection seam.** ``subprocess_runner`` defaults to :func:`subprocess.run`
   but is overridable so unit tests can drive it against a real tiny git repo with
   ``gh`` stubbed (the ``kill_switch_investigator`` test pattern).
-* **HEAD is always restored.** On success *and* every failure path the helper
-  returns the working tree to the commit it started on, so a long-lived checkout
-  (the kill-switch daemon, or an operator workstation) is never left sitting on a
-  throwaway branch. The remote branch is preserved when it has already been
-  pushed (it is the PR's head, or a retry candidate).
+* **The caller's checkout is never mutated.** All work happens in a THROWAWAY
+  git worktree created off the repo's current HEAD: the diff is applied there,
+  the commit happens there, and ``gh pr create`` runs from there. ``repo_dir``
+  itself never changes branch, never gains staged/unstaged edits, and keeps any
+  pre-existing dirt exactly as it was. On gmk this is load-bearing twice over:
+  the prod checkout's pre-commit session guard forbids commits from the main
+  checkout (so the old in-place ``checkout -B`` + apply + commit flow had its
+  commit blocked and stranded the applied diff as uncommitted drift on main),
+  and a long-lived daemon checkout must never be left sitting on a throwaway
+  branch. The worktree is removed on success *and* every failure path; the
+  branch ref survives worktree removal when it is the PR head (or a pushed
+  retry candidate) and is deleted when nothing was pushed.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,7 +84,9 @@ class PRResult:
     ``pr_url`` is non-None only on full success. ``error`` is a short token
     naming the first failing step (``rev_parse`` / ``checkout`` / ``apply`` /
     ``commit`` / ``push`` / ``gh_unavailable`` / ``gh_failed`` / ``no_url``);
-    it is ``None`` on success.
+    it is ``None`` on success. ``checkout`` now names the worktree-creation
+    step (the token is kept for contract stability). ``head_before`` is the
+    source repo's HEAD at call time — also the base commit of the PR branch.
     """
 
     pr_url: str | None
@@ -100,30 +111,40 @@ def draft_pr_from_diff(
     gh_timeout_s: int = GH_SUBPROC_TIMEOUT_S,
     scratch_dir: Path | str | None = None,
 ) -> PRResult:
-    """Apply ``diff`` on a fresh ``branch`` and open a draft PR.
+    """Apply ``diff`` on a fresh ``branch`` in a throwaway worktree and open a draft PR.
 
     Sequence (each git call uses :func:`scrubbed_env`):
 
-    1. snapshot HEAD (``git rev-parse HEAD``)
-    2. ``git checkout -B <branch>``
-    3. ``git apply --3way <patch>``
-    4. ``git add -A`` + ``git commit -m <commit_message>``
-    5. ``git push -u <remote> <branch>``
-    6. ``gh pr create --draft --head <branch> --title <pr_title> --body <pr_body>``
-    7. restore HEAD to the pre-run commit (branch kept — it is the PR head)
+    1. snapshot HEAD (``git rev-parse HEAD`` in ``repo_dir``)
+    2. ``git worktree add -B <branch> <tmp> <head>`` — throwaway worktree,
+       branch reset to the snapshot commit
+    3. ``git apply --3way <patch>`` *in the worktree*
+    4. ``git add -A`` + ``git commit -m <commit_message>`` *in the worktree*
+    5. ``git push -u <remote> <branch>`` from the worktree
+    6. ``gh pr create --draft --head <branch> --title <pr_title> --body
+       <pr_body>`` with cwd = the worktree (repo convention)
+    7. ``git worktree remove`` (branch ref kept — it is the PR head)
 
-    Returns a :class:`PRResult`. Never raises: any failure is logged, HEAD is
-    restored, and the error token is reported on the result. The caller is
-    responsible for pre-validating that ``diff`` applies (``git apply --check``)
-    if it wants to distinguish "won't apply" from other failures before calling.
+    ``repo_dir`` is never mutated: no branch switch, no staged changes, and any
+    pre-existing uncommitted state is left untouched (the diff is the payload —
+    both callers pass an in-memory patch, not working-tree edits). The worktree
+    lives under ``scratch_dir`` when given (kill-switch investigator passes its
+    artifact dir — real disk, not tmpfs) else a system temp dir; either way it
+    is removed on every path, with ``rm -rf`` + ``git worktree prune`` as the
+    fallback if ``git worktree remove --force`` itself fails.
+
+    Returns a :class:`PRResult`. Never raises on subprocess failure: any
+    failing step is logged, the worktree is cleaned up, and the error token is
+    reported on the result. The caller is responsible for pre-validating that
+    ``diff`` applies (``git apply --check``) if it wants to distinguish "won't
+    apply" from other failures before calling.
     """
     repo_dir = Path(repo_dir)
-    cwd = str(repo_dir)
 
-    def _git(*args: str) -> str:
+    def _git(*args: str, cwd: Path) -> str:
         proc = subprocess_runner(
             [git_bin, *args],
-            cwd=cwd,
+            cwd=str(cwd),
             check=True,
             capture_output=True,
             text=True,
@@ -132,22 +153,28 @@ def draft_pr_from_diff(
         )
         return proc.stdout
 
-    def _restore_head(head_before: str, delete_branch: str | None) -> None:
+    def _remove_worktree(wt: Path) -> None:
+        """Remove the throwaway worktree; never let cleanup itself raise."""
         try:
-            _git("checkout", head_before)
-        except subprocess.CalledProcessError:
-            logger.debug("pr_writer: HEAD restore failed", exc_info=True)
-        if delete_branch is not None:
+            _git("worktree", "remove", "--force", str(wt), cwd=repo_dir)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+            logger.debug("pr_writer: worktree remove failed; falling back to rm+prune")
+            shutil.rmtree(wt, ignore_errors=True)
             try:
-                # Best-effort local-branch delete; the remote branch (if any)
-                # is left in place.
-                _git("branch", "-D", delete_branch)
-            except subprocess.CalledProcessError:
-                pass
+                _git("worktree", "prune", cwd=repo_dir)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+                logger.debug("pr_writer: worktree prune failed", exc_info=True)
 
-    # 1. Snapshot HEAD so we can restore on any outcome.
+    def _delete_branch(name: str) -> None:
+        """Best-effort local-branch delete (only when nothing was pushed)."""
+        try:
+            _git("branch", "-D", name, cwd=repo_dir)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+            pass
+
+    # 1. Snapshot HEAD — the worktree's base commit and the PR's merge base.
     try:
-        head_before = _git("rev-parse", "HEAD").strip()
+        head_before = _git("rev-parse", "HEAD", cwd=repo_dir).strip()
     except subprocess.CalledProcessError as exc:
         logger.warning("pr_writer: rev-parse HEAD failed (%s); aborting PR creation", exc)
         return PRResult(pr_url=None, branch=branch, head_before=None, error="rev_parse")
@@ -156,45 +183,54 @@ def draft_pr_from_diff(
     scratch.mkdir(parents=True, exist_ok=True)
     patch_path = Path(tempfile.mkstemp(suffix=".patch", dir=str(scratch))[1])
     patch_path.write_text(diff)
+    wt_path = scratch / f"wt-{uuid.uuid4().hex[:12]}"
 
     try:
-        # 2. Fresh branch off current HEAD.
+        # 2. Throwaway worktree with the branch force-reset to the snapshot.
+        # -B fails if the branch is checked out in another worktree (incl. the
+        # main checkout itself) — reported under the legacy "checkout" token.
         try:
-            _git("checkout", "-B", branch)
+            _git("worktree", "add", "-B", branch, str(wt_path), head_before, cwd=repo_dir)
         except subprocess.CalledProcessError as exc:
-            logger.warning("pr_writer: checkout -B failed: %s", exc)
-            _restore_head(head_before, None)
+            logger.warning("pr_writer: worktree add failed: %s", exc)
             return PRResult(None, branch, head_before, "checkout")
 
-        # 3. Apply the diff. --recount forgives wrong @@ hunk line-counts
-        # (a common LLM-diff corruption) by recomputing them from the body,
-        # so a patch that passed the caller's pre-validation `git apply
-        # --check --recount` also applies here instead of failing the parse.
+        # 3. Apply the diff in the worktree. --recount forgives wrong @@ hunk
+        # line-counts (a common LLM-diff corruption) by recomputing them from
+        # the body, so a patch that passed the caller's pre-validation
+        # `git apply --check --recount` also applies here instead of failing
+        # the parse. The worktree is pristine at the snapshot commit, so a
+        # dirty source checkout can't make the apply conflict.
         try:
-            _git("apply", "--recount", "--3way", str(patch_path))
+            _git("apply", "--recount", "--3way", str(patch_path), cwd=wt_path)
         except subprocess.CalledProcessError as exc:
             logger.warning("pr_writer: git apply failed: %s", exc)
-            _restore_head(head_before, branch)
+            _remove_worktree(wt_path)
+            _delete_branch(branch)
             return PRResult(None, branch, head_before, "apply")
 
-        # 4. Stage + commit.
+        # 4. Stage + commit (in the worktree — the session guard allows it).
         try:
-            _git("add", "-A")
-            _git("commit", "-m", commit_message)
+            _git("add", "-A", cwd=wt_path)
+            _git("commit", "-m", commit_message, cwd=wt_path)
         except subprocess.CalledProcessError as exc:
             logger.warning("pr_writer: commit failed: %s", exc)
-            _restore_head(head_before, branch)
+            _remove_worktree(wt_path)
+            _delete_branch(branch)
             return PRResult(None, branch, head_before, "commit")
 
         # 5. Push.
         try:
-            _git("push", "-u", remote, branch)
+            _git("push", "-u", remote, branch, cwd=wt_path)
         except subprocess.CalledProcessError as exc:
             logger.warning("pr_writer: push failed: %s", exc)
-            _restore_head(head_before, branch)
+            _remove_worktree(wt_path)
+            _delete_branch(branch)
             return PRResult(None, branch, head_before, "push")
 
-        # 6. Open the draft PR.
+        # 6. Open the draft PR — from the worktree (repo convention). The
+        # branch is kept on gh failure: it is pushed, so it's a retry
+        # candidate / inspectable head.
         try:
             proc = subprocess_runner(
                 [
@@ -209,7 +245,7 @@ def draft_pr_from_diff(
                     "--body",
                     pr_body,
                 ],
-                cwd=cwd,
+                cwd=str(wt_path),
                 capture_output=True,
                 text=True,
                 timeout=gh_timeout_s,
@@ -218,7 +254,7 @@ def draft_pr_from_diff(
             )
         except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
             logger.warning("pr_writer: gh pr create unavailable: %s", exc)
-            _restore_head(head_before, None)
+            _remove_worktree(wt_path)
             return PRResult(None, branch, head_before, "gh_unavailable")
         except subprocess.CalledProcessError as exc:
             logger.warning(
@@ -226,13 +262,13 @@ def draft_pr_from_diff(
                 exc.returncode,
                 (exc.stderr or "")[:400],
             )
-            _restore_head(head_before, None)
+            _remove_worktree(wt_path)
             return PRResult(None, branch, head_before, "gh_failed")
     finally:
         patch_path.unlink(missing_ok=True)
 
-    # 7. Restore HEAD (branch kept — it is the PR head).
-    _restore_head(head_before, None)
+    # 7. Drop the worktree (branch ref kept — it is the PR head).
+    _remove_worktree(wt_path)
 
     pr_url = extract_pr_url(proc.stdout)
     if pr_url is None:
