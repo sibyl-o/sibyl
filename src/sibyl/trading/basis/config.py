@@ -42,7 +42,13 @@ class BasisHarvestConfig:
     futures_quote_max_age_s: float = 1500.0  # delayed feed: 15 min + margin
     kraken_match_tolerance_s: float = 120.0
     brr_max_age_s: float = 36.0 * 3600.0  # RR-type indices (BRR): once-daily 4pm-London print
-    rti_max_age_s: float = 3600.0  # RTI-type (ETHUSD_RTI): real-time tick; 1h covers cache lag
+    # RTI-type (ETHUSD_RTI) two-tier staleness. The __NEXT_DATA__ page-cache
+    # lag is UNMEASURED, so the 1h soft budget is PROVISIONAL (revisit after a
+    # week of observed payload ages — the WARN lines carry the data): past it
+    # the orchestrator only WARNS; the cycle fail-closes (rti_stale) only past
+    # the hard budget.
+    rti_max_age_s: float = 3600.0  # soft: WARN past this (provisional)
+    rti_max_age_hard_s: float = 3.0 * 3600.0  # hard: SKIP cycle (rti_stale) past this
     dtb3_max_age_days: int = 7
     sleeve_equity_usd: float = 100_000.0
     min_open_interest: int = 0  # 0 = OI floor disabled when feed lacks OI
@@ -69,4 +75,19 @@ def load_basis_config(path: Path | None = None) -> BasisHarvestConfig:
             )
         if spec.slippage_cents_per_contract < spec.tick_cents_per_contract:
             raise ValueError(f"{root}: slippage below one tick violates the pre-registered floor")
-    return BasisHarvestConfig(**raw, contracts=contracts)
+    cfg = BasisHarvestConfig(**raw, contracts=contracts)
+    if cfg.deadman_error_skip_threshold <= 0:
+        raise ValueError(
+            f"deadman_error_skip_threshold must be > 0 (got {cfg.deadman_error_skip_threshold})"
+        )
+    if cfg.rti_max_age_s <= 0 or cfg.rti_max_age_hard_s <= 0:
+        raise ValueError(
+            f"rti_max_age_s ({cfg.rti_max_age_s}) and rti_max_age_hard_s "
+            f"({cfg.rti_max_age_hard_s}) must be > 0"
+        )
+    if cfg.rti_max_age_hard_s < cfg.rti_max_age_s:
+        raise ValueError(
+            f"rti_max_age_hard_s ({cfg.rti_max_age_hard_s}) must be >= rti_max_age_s "
+            f"({cfg.rti_max_age_s}) — the WARN tier sits inside the SKIP tier"
+        )
+    return cfg

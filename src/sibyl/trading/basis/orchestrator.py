@@ -103,18 +103,50 @@ _ROOT_TO_BRR_INDEX: dict[str, str] = {"MBT": "BRR", "MET": "ETHUSD_RTI"}
 #: CF Benchmarks RTI-type index ids carry this suffix (e.g. ETHUSD_RTI).
 _RTI_SUFFIX: str = "_RTI"
 
+#: Dead-man skip classification (FROZEN allowlist). EXPECTED skips — the
+#: market-closure / staleness-outside-trading-hours class — do NOT accrue the
+#: error-skip streak: CME micros close Fri 5pm→Sun 6pm ET (plus the daily
+#: 5–6pm ET pause), during which the delayed feed yields an empty quote list
+#: (NaN bid/ask dropped ⇒ ``no_futures_quotes``) or only quotes past
+#: ``futures_quote_max_age_s`` (⇒ ``stale_futures_quotes``). Those are the
+#: market being SHUT, not the pipeline being broken — without this split the
+#: dead-man would false-page ~3 h after every Friday close and re-page hourly
+#: all weekend. Every OTHER reason is error-class and accrues: parse/schema
+#: failures (``error:``, ``quote_fetch_error:``), API failures
+#: (``dtb3_fetch_failed``), and stale data on sources that publish through
+#: weekends (``dtb3_stale`` — 7 d budget already spans closures;
+#: ``no_fresh_spot_book`` — Kraken trades 24/7; ``brr_stale``/``brr_sanity``
+#: — BRR prints daily; ``rti_stale`` — a real-time index). EXPECTED skips
+#: HOLD the streak (no increment, no reset): a closed-market cycle is
+#: evidence of nothing either way.
+_EXPECTED_SKIP_REASONS: frozenset[str] = frozenset(
+    {
+        "no_futures_quotes",
+        "stale_futures_quotes",
+    }
+)
+
+
+def _is_error_skip(reason: str) -> bool:
+    """True when a skip reason is error-class (accrues the dead-man streak)."""
+    return reason not in _EXPECTED_SKIP_REASONS
+
 
 def _brr_max_age_s(index_id: str, config: BasisHarvestConfig) -> float:
-    """Per-index staleness budget for ``validate_brr`` (fail-closed unchanged).
+    """Per-index HARD staleness budget for ``validate_brr`` (fail-closed).
 
     RR-type indices (BRR) print once daily at 4 pm London, so the pre-registered
     36 h ``brr_max_age_s`` budget is appropriate there. RTI-type indices
     (ETHUSD_RTI) tick roughly every second — 36 h of staleness on a real-time
-    index is meaningless — so ``*_RTI`` ids get the tighter ``rti_max_age_s``
-    budget (default 1 h, still generous for the embedded ``__NEXT_DATA__``
-    page-cache lag). Stale → skip with reason, exactly as before.
+    index is meaningless — but the embedded ``__NEXT_DATA__`` page-cache lag is
+    UNMEASURED, so the RTI posture is two-tier: past the soft ``rti_max_age_s``
+    (1 h default, provisional until a week of observed payload ages is logged)
+    the orchestrator only WARNS with the measured age; the cycle fail-closes
+    (``rti_stale``) only past ``rti_max_age_hard_s`` (3 h default), which is
+    what this function returns. The split keeps a mis-guessed soft budget from
+    coupling the healthy BTC leg to the ETH page's cache behavior.
     """
-    return config.rti_max_age_s if index_id.endswith(_RTI_SUFFIX) else config.brr_max_age_s
+    return config.rti_max_age_hard_s if index_id.endswith(_RTI_SUFFIX) else config.brr_max_age_s
 
 
 class _SkipCycle(Exception):
@@ -306,9 +338,12 @@ async def _build_market_snapshot(
             sigma_daily_by_root[root] = sigma
 
         # BRR reference rate — validated before use (never trade blind). The
-        # staleness budget is per-index: RR-type keeps brr_max_age_s, RTI-type
-        # (real-time tick) gets the tighter rti_max_age_s.
+        # staleness budget is per-index: RR-type keeps brr_max_age_s; RTI-type
+        # (real-time tick) is two-tier — WARN past rti_max_age_s, fail-closed
+        # skip only past rti_max_age_hard_s, with the distinct skip reason
+        # ``rti_stale`` (never the generic ``brr_stale``).
         index_id = _ROOT_TO_BRR_INDEX[root]
+        is_rti = index_id.endswith(_RTI_SUFFIX)
         brr = await fetch_brr(index_id=index_id, http_get=http_get)
         reason = validate_brr(
             brr,
@@ -318,7 +353,25 @@ async def _build_market_snapshot(
             sanity_band=0.02,
         )
         if reason is not None:
-            raise _SkipCycle(f"brr_{reason.split(':', 1)[0]}")
+            kind = reason.split(":", 1)[0]
+            if is_rti and kind == "stale":
+                # Journal the full validate_brr reason (it carries the measured
+                # age — budget-calibration data) before the short machine reason.
+                logger.warning("basis_harvest: %s hard-stale — %s", index_id, reason)
+                raise _SkipCycle("rti_stale")
+            raise _SkipCycle(f"brr_{kind}")
+        if is_rti:
+            rti_age_s = (now - brr.as_of).total_seconds()
+            if rti_age_s > config.rti_max_age_s:
+                logger.warning(
+                    "basis_harvest: %s RTI age %.0fs exceeds soft budget %.0fs "
+                    "(hard skip at %.0fs) — WARN only; the soft budget is "
+                    "provisional until a week of observed payload ages is measured",
+                    index_id,
+                    rti_age_s,
+                    config.rti_max_age_s,
+                    config.rti_max_age_hard_s,
+                )
         brr_by_root[root] = brr.value_cents
 
         for rq in rqs:
@@ -545,11 +598,14 @@ async def run_once(
     A cycle is successful when inputs are gathered and the plan is executed; the
     daily mark is optional — a mark-refused cycle still advances ``last_success``.
 
-    Skip-streak dead-man (the 2026-08-06→10 silent-outage guard): an ERROR skip
-    (``skipped_reason`` set — the cycle never evaluated the legs) increments a
-    consecutive counter persisted in the sleeve state; any HEALTHY cycle
-    (``skipped_reason is None`` — the planner evaluated both legs and decided
-    actions, economic HOLD/SKIP included) resets it. When the streak reaches
+    Skip-streak dead-man (the 2026-08-06→10 silent-outage guard): an
+    ERROR-class skip (``skipped_reason`` set and not in the frozen
+    ``_EXPECTED_SKIP_REASONS`` allowlist) increments a consecutive counter
+    persisted in the sleeve state; any HEALTHY cycle (``skipped_reason is
+    None`` — the planner evaluated both legs and decided actions, economic
+    HOLD/SKIP included) resets it; an EXPECTED skip (market-closure class —
+    CME weekend/daily pause) holds the counter unchanged, so weekends never
+    false-trip. When the streak reaches
     ``config.deadman_error_skip_threshold`` the report flags
     ``deadman_tripped`` and the greppable ``BASIS_HARVEST_DEADMAN`` one-liner is
     logged; the CLI then exits 2 (house convention: 2 = detected, 1 = broken)
@@ -713,20 +769,23 @@ async def run_once(
     # the starvation tripwire fires regardless, and the ledger is always persisted
     # (last_success only advanced on a successful cycle above).
     if not dry_run:
-        # Skip-streak dead-man: ERROR skips (skipped_reason set) accrue in the
-        # durable sleeve state; a HEALTHY cycle resets. At the threshold the
-        # one-liner below is the greppable journal marker and the CLI exits 2.
-        # Keeps firing on every error cycle past the threshold (like starvation).
-        if report["skipped_reason"] is None:
+        # Skip-streak dead-man: ERROR-class skips accrue in the durable sleeve
+        # state; a HEALTHY cycle resets; an EXPECTED skip (market closure —
+        # _EXPECTED_SKIP_REASONS) HOLDS the streak unchanged. At the threshold
+        # the one-liner below is the greppable journal marker and the CLI exits
+        # 2. Keeps firing on every error cycle past the threshold (like
+        # starvation).
+        skipped = report["skipped_reason"]
+        if skipped is None:
             ledger.error_skip_streak = 0
-        else:
+        elif _is_error_skip(skipped):
             ledger.error_skip_streak += 1
             if ledger.error_skip_streak >= cfg.deadman_error_skip_threshold:
                 report["deadman_tripped"] = True
                 logger.error(
                     "BASIS_HARVEST_DEADMAN streak=%d reason=%s",
                     ledger.error_skip_streak,
-                    report["skipped_reason"],
+                    skipped,
                 )
         report["error_skip_streak"] = ledger.error_skip_streak
         _starvation_tripwire(ledger, now, notif)

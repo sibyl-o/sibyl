@@ -186,7 +186,9 @@ class BasisLedger:
         ledger.round_trips = [RoundTrip(**rt) for rt in extras.get("round_trips", [])]
         ledger.last_mark = dict(extras.get("last_mark", {}))
         ledger.last_success_iso = extras.get("last_success_iso")
-        ledger.error_skip_streak = extras.get("error_skip_streak", 0)
+        # ``or 0`` coerces a stored null (legacy/hand-edited row) — a None here
+        # would TypeError on the += in the orchestrator (exit 1, not 2).
+        ledger.error_skip_streak = int(extras.get("error_skip_streak") or 0)
         ledger.fills_applied = extras.get("fills_applied", 0)
         ledger.start_time_iso = extras.get("start_time_iso")
         return ledger
