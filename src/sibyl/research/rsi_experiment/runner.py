@@ -234,24 +234,32 @@ class TrendVerdict:
 
     ``significant`` is the pre-registered PROMOTION direction (A-favoring:
     ``sign_flip_p`` one-sided counts patterns reaching the observed mean from
-    above, so small p ⇔ large positive A−F effect). The ``*_mirror`` fields
-    are the same one-sided tests on the NEGATED series — the F-favoring
-    firing — so null-suite counters can count the two directions as distinct
-    one-sided events (#1782 item 10 / amendment A5)."""
+    above, so small p ⇔ large positive A−F effect). ``p_f_dominance`` is the
+    F-FAVORING one-sided sign-flip over the SAME per-pair A−F delta series
+    (i.e. the paired deltas negated). That is the only well-formed mirror:
+    the Fisher randomization licence flips which member of a pair is labelled
+    adaptive, which negates the paired DELTA — it does not negate an arm's
+    own slope, so a "mirror" built from negated arm-A slopes is not a
+    paired-series statistic (#1792 panel, OpenAI). Because the two dominance
+    p-values both count the observed assignment, ``p_dominance +
+    p_f_dominance ≥ 1``: with alpha < 0.5 a replicate can never fire both
+    directions — the counters are mutually exclusive by construction."""
 
     p_dominance: float
     p_a_rises: float
     per_pair_delta: list[float]
-    p_dominance_mirror: float = 1.0
-    p_a_rises_mirror: float = 1.0
+    #: F-favoring one-sided sign-flip over the SAME per-pair A−F deltas
+    p_f_dominance: float = 1.0
 
     def significant(self, *, alpha: float) -> bool:
         """The PROMOTION decision: A-favoring IUT firing at ``alpha``."""
         return self.p_dominance <= alpha and self.p_a_rises <= alpha
 
     def significant_mirror(self, *, alpha: float) -> bool:
-        """The mirrored (F-favoring) one-sided IUT firing at ``alpha``."""
-        return self.p_dominance_mirror <= alpha and self.p_a_rises_mirror <= alpha
+        """The F-favoring one-sided firing over the paired delta series at
+        ``alpha`` (single leg — see the class docstring for why the a-rises
+        leg has no paired-series mirror)."""
+        return self.p_f_dominance <= alpha
 
 
 def trend_statistic(pairs: list[PairState]) -> TrendVerdict:
@@ -274,6 +282,5 @@ def trend_statistic(pairs: list[PairState]) -> TrendVerdict:
         p_dominance=sign_flip_p(deltas),
         p_a_rises=sign_flip_p(a_slopes),
         per_pair_delta=deltas,
-        p_dominance_mirror=sign_flip_p([-d for d in deltas]),
-        p_a_rises_mirror=sign_flip_p([-s for s in a_slopes]),
+        p_f_dominance=sign_flip_p([-d for d in deltas]),
     )

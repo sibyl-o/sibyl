@@ -18,10 +18,13 @@ import pickle
 import sys
 
 from sibyl.research.rsi_experiment.canary import CANARY_H, CANARY_K
-from sibyl.research.rsi_experiment.nulls import file_sha256, run_world_suite
+from sibyl.research.rsi_experiment.nulls import (
+    DEFAULT_GEOMETRY_PATH,
+    file_sha256,
+    run_world_suite,
+)
 from sibyl.research.rsi_experiment.state import ExperimentConfig
-
-GEOMETRY_PATH = "/tmp/rsi_geometry.npz"
+from sibyl.research.rsi_experiment.worlds import GATE_NULL_WORLD
 
 
 def main() -> None:
@@ -33,13 +36,13 @@ def main() -> None:
     reps_total = int(sys.argv[3]) if len(sys.argv) > 3 else 200
     base, extra = divmod(reps_total, nshards)
     reps = base + (1 if shard < extra else 0)  # no silent remainder drop
-    batch, geom = load_geometry(GEOMETRY_PATH)
-    geometry_sha = file_sha256(GEOMETRY_PATH)  # provenance stamp (#1782 F12)
+    batch, geom = load_geometry(DEFAULT_GEOMETRY_PATH)
+    geometry_sha = file_sha256(DEFAULT_GEOMETRY_PATH)  # provenance stamp (#1782 F12)
     cfg = ExperimentConfig()  # slots_per_block=20 — the canary's own config
     res = run_world_suite(
         batch,
         geom,
-        "incumbent_generated",
+        GATE_NULL_WORLD,
         config=cfg,
         n_replicates=reps,
         k_pairs=CANARY_K,  # matched: 8 (preflight: floor 2^-8=0.0039 <= 0.024)
@@ -53,7 +56,10 @@ def main() -> None:
         f"decision_false_promo={res.false_promotions} "
         f"gate_pass_reps={res.replicates_with_gate_pass} mirror_rej={res.rule_rejections}"
     )
-    print(f"  verdict at shard scale: {detail}")
+    # ADVISORY ONLY (#1792 panel): the 4/200-scaled bars floor to small
+    # integers at shard n, so a healthy null false-FAILs here at a material
+    # rate — the BINDING verdict is the pooled one at the design n.
+    print(f"  verdict at shard scale (ADVISORY — pooled verdict is binding): {detail}")
     if res.artifact is not None:
         res.artifact.shard_index = shard
         res.artifact.n_shards = nshards

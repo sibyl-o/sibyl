@@ -26,6 +26,7 @@ import sys
 from sibyl.research.rsi_experiment.canary import CANARY_H, CANARY_K, run_canary
 from sibyl.research.rsi_experiment.generators import LlmDensityGenerator
 from sibyl.research.rsi_experiment.nulls import (
+    DEFAULT_GEOMETRY_PATH,
     INVARIANCE_REP_SEED,
     NullCalibrationArtifact,
     cp_lower_bound,
@@ -33,8 +34,7 @@ from sibyl.research.rsi_experiment.nulls import (
     file_sha256,
 )
 from sibyl.research.rsi_experiment.state import ExperimentConfig
-
-GEOMETRY_PATH = "/tmp/rsi_geometry.npz"
+from sibyl.research.rsi_experiment.worlds import GATE_NULL_WORLD
 
 
 def pool_artifacts(
@@ -62,7 +62,7 @@ def pool_artifacts(
             a: NullCalibrationArtifact = pickle.load(f)
         if a.config_hash != cfg.config_hash():
             raise RuntimeError(f"{path}: config hash mismatch — not a matched-config artifact")
-        if a.world != "incumbent_generated":
+        if a.world != GATE_NULL_WORLD:
             raise RuntimeError(f"{path}: wrong world {a.world}")
         if a.k_pairs != expected_k or a.h_blocks != expected_h:
             raise RuntimeError(
@@ -71,6 +71,12 @@ def pool_artifacts(
             )
         if a.shard_index is None or a.n_shards is None:
             raise RuntimeError(f"{path}: unsharded artifact — shard_index/n_shards missing")
+        # bounds-check per artifact (#1792 panel, OpenAI): a surplus or
+        # negative shard_index must not survive to the set-equality check
+        if not 0 <= a.shard_index < a.n_shards:
+            raise RuntimeError(
+                f"{path}: shard_index {a.shard_index} out of range 0..{a.n_shards - 1}"
+            )
         if n_shards is None:
             n_shards = a.n_shards
         elif a.n_shards != n_shards:
@@ -78,6 +84,28 @@ def pool_artifacts(
         if a.shard_index in seen_shards:
             raise RuntimeError(f"{path}: duplicate shard {a.shard_index}")
         seen_shards.add(a.shard_index)
+        # per-replicate series must align with the replicate count (#1792
+        # panel, OpenAI MEDIUM): a truncated series silently distorts both
+        # the starvation floor and the crit-1 max-count distribution
+        if len(a.gated_per_replicate) != a.n_replicates:
+            raise RuntimeError(
+                f"{path}: {len(a.gated_per_replicate)} gated_per_replicate entries "
+                f"for {a.n_replicates} replicates"
+            )
+        if len(a.max_armblock_pass_counts) != a.n_replicates:
+            raise RuntimeError(
+                f"{path}: {len(a.max_armblock_pass_counts)} max_armblock_pass_counts "
+                f"for {a.n_replicates} replicates"
+            )
+        # the #1782 counters are REQUIRED (#1792 GLM): a default-0 fallback
+        # would let one stale shard silently drag the pooled prevalence LB
+        # down — same refusal style as geometry_sha256. 0 is a valid VALUE;
+        # only a missing FIELD refuses. NB: int-defaulted dataclass fields
+        # exist as CLASS attributes, so getattr on a pre-#1782 pickle returns
+        # 0, not a sentinel — the instance __dict__ is the honest witness.
+        for counter in ("slot_level_passes", "replicates_with_gate_pass", "inv_symmetric_passes"):
+            if counter not in a.__dict__:
+                raise RuntimeError(f"{path}: artifact carries no {counter} — re-run the shard")
         # geometry provenance (#1782 F12): getattr, not attribute access, so a
         # pre-#1782 pickle refuses with THIS message instead of AttributeError
         geo = getattr(a, "geometry_sha256", None)
@@ -130,17 +158,22 @@ def pool_artifacts(
         pooled.expected_slots += a.expected_slots
         pooled.gated_per_replicate.extend(a.gated_per_replicate)
         pooled.machinery_seeds.extend(seeds)
-        pooled.inv_symmetric_passes += getattr(a, "inv_symmetric_passes", 0)
-        pooled.replicates_with_gate_pass += getattr(a, "replicates_with_gate_pass", 0)
-        pooled.slot_level_passes += getattr(a, "slot_level_passes", 0)
+        pooled.inv_symmetric_passes += a.inv_symmetric_passes
+        pooled.replicates_with_gate_pass += a.replicates_with_gate_pass
+        pooled.slot_level_passes += a.slot_level_passes
     if pooled is None:
         raise RuntimeError("no artifacts found")
-    assert n_shards is not None and pooled.geometry_sha256 is not None
-    # complete contiguous shard set 0..n_shards-1 (#1782 F4): a pool missing a
-    # crashed shard is a different distribution than the one pre-registered
-    missing = set(range(n_shards)) - seen_shards
-    if missing:
-        raise RuntimeError(f"incomplete shard set: missing {sorted(missing)} of 0..{n_shards - 1}")
+    if n_shards is None or pooled.geometry_sha256 is None:  # unreachable; -O-safe (#1792)
+        raise RuntimeError("pooling invariant violated: n_shards/geometry unset after loop")
+    # complete shard set EXACTLY 0..n_shards-1 (#1782 F4 / #1792 panel): a
+    # pool missing a crashed shard is a different distribution than the one
+    # pre-registered, and a surplus index means the set was never coherent
+    if seen_shards != set(range(n_shards)):
+        missing = sorted(set(range(n_shards)) - seen_shards)
+        surplus = sorted(seen_shards - set(range(n_shards)))
+        raise RuntimeError(
+            f"incoherent shard set for n_shards={n_shards}: missing {missing}, surplus {surplus}"
+        )
     if pooled.n_replicates != expected_total_reps:
         raise RuntimeError(
             f"pooled n_replicates {pooled.n_replicates} != expected {expected_total_reps} — "
@@ -179,16 +212,16 @@ def main() -> None:
 
 
 def _run(paths: list[str], load_geometry) -> None:
-    batch, geom = load_geometry(GEOMETRY_PATH)
+    batch, geom = load_geometry(DEFAULT_GEOMETRY_PATH)
     cfg = ExperimentConfig()
     artifact = pool_artifacts(paths, cfg)
     # #1782 F12: the canary must run on the SAME geometry bytes the null
     # shards calibrated on — re-hash the file at canary time and refuse drift.
-    actual_sha = file_sha256(GEOMETRY_PATH)
+    actual_sha = file_sha256(DEFAULT_GEOMETRY_PATH)
     if artifact.geometry_sha256 != actual_sha:
         raise RuntimeError(
             f"geometry hash mismatch: null artifacts were calibrated on "
-            f"{artifact.geometry_sha256}, but {GEOMETRY_PATH} now hashes to {actual_sha} — "
+            f"{artifact.geometry_sha256}, but {DEFAULT_GEOMETRY_PATH} now hashes to {actual_sha} — "
             "the geometry changed since calibration; re-run the null shards"
         )
 

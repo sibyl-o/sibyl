@@ -342,7 +342,7 @@ class TestNullSuitePreflight:
             max_armblock_pass_counts=[0.0] * 200,
             pooled_per_event_deltas=[],  # nothing ever gated
         )
-        ok, detail = r.verdict(is_gate_null=True)
+        ok, detail = r.verdict(is_gate_null=True, config=ExperimentConfig())
         assert ok is False
         assert "VACUOUS" in detail
 
@@ -721,10 +721,20 @@ class TestDecisionLevelVerdict:
         (150 passes over 18,000 gated evaluations = 0.83%, comfortably inside
         the item-11 prevalence bound — a calibrated rate, not a defect.)"""
         r = _healthy_result(200, replicates_with_gate_pass=150, slot_passes=150)
-        ok, detail = r.verdict(is_gate_null=True)
+        ok, detail = r.verdict(is_gate_null=True, config=ExperimentConfig())
         assert ok is True
         assert "REPORTED" in detail
         assert "150" in detail
+
+    def test_gate_null_verdict_requires_an_explicit_config(self) -> None:
+        """#1792 panel: a silently-defaulted ExperimentConfig() would judge a
+        run against knobs it was not frozen with. Non-gate-null verdicts keep
+        the default (diagnostic worlds carry no gating knobs)."""
+        r = _healthy_result(10)
+        with pytest.raises(ValueError, match="require"):
+            r.verdict(is_gate_null=True)
+        ok, _ = r.verdict(is_gate_null=False)  # still allowed
+        assert ok is True
 
     def test_diffuse_prevalence_defect_fails_the_verdict(self) -> None:
         """Item 11: crit-1 bounds pass CONCENTRATION; a defect scattering one
@@ -733,7 +743,10 @@ class TestDecisionLevelVerdict:
         target (5%) must FAIL the suite even with zero decision firings."""
         # 1,200 / 18,000 gated = 6.67%; CP95 lower bound ≈ 6.4% > 5%
         r = _healthy_result(200, replicates_with_gate_pass=200, slot_passes=1200)
-        ok, detail = r.verdict(is_gate_null=True)
+        # single-source pin (#1792 GLM): the numerator is the ARTIFACT's
+        # slot_level_passes — a divergent result-side counter must not matter
+        r.promotion_count_reported = 0
+        ok, detail = r.verdict(is_gate_null=True, config=ExperimentConfig())
         assert ok is False
         assert "prevalence" in detail
         # the target is the CONFIG's hash-covered knob: loosening it flips
@@ -741,28 +754,49 @@ class TestDecisionLevelVerdict:
         ok, _ = r.verdict(is_gate_null=True, config=loose)
         assert ok is True
 
-    def test_cp_lower_bound_edges(self) -> None:
+    def test_cp_lower_bound_edges_and_refusals(self) -> None:
+        """#1792 panel: invalid CP inputs RAISE — a silent 0.0 would make a
+        corrupted artifact trivially pass the prevalence bound."""
         assert nulls_mod.cp_lower_bound(0, 10_000) == 0.0
-        assert nulls_mod.cp_lower_bound(5, 0) == 0.0
         lb = nulls_mod.cp_lower_bound(600, 10_000)
         assert 0.05 < lb < 0.06  # 6% observed, LB above the 5% target
+        for k, n in ((-1, 10), (5, 0), (11, 10)):
+            with pytest.raises(ValueError, match="Clopper-Pearson"):
+                nulls_mod.cp_lower_bound(k, n)
 
     def test_decision_firings_over_the_scaled_ceiling_fail(self) -> None:
-        ok, _ = _healthy_result(200, false_promotions=5).verdict(is_gate_null=True)
+        cfg = ExperimentConfig()
+        ok, _ = _healthy_result(200, false_promotions=5).verdict(is_gate_null=True, config=cfg)
         assert ok is False
-        ok, _ = _healthy_result(200, false_promotions=4).verdict(is_gate_null=True)
+        ok, _ = _healthy_result(200, false_promotions=4).verdict(is_gate_null=True, config=cfg)
         assert ok is True
         # the ceiling scales with n_replicates by integer floor: 4*50//200 == 1
-        ok, _ = _healthy_result(50, false_promotions=2).verdict(is_gate_null=True)
+        ok, _ = _healthy_result(50, false_promotions=2).verdict(is_gate_null=True, config=cfg)
         assert ok is False
-        ok, _ = _healthy_result(50, false_promotions=1).verdict(is_gate_null=True)
+        ok, _ = _healthy_result(50, false_promotions=1).verdict(is_gate_null=True, config=cfg)
         assert ok is True
+
+    def test_rejection_ceiling_scales_and_zero_bar_edge(self) -> None:
+        """#1792 panel (Grok): the F-favoring rejections ceiling scales
+        exactly like the promotions ceiling. 9b edge: n=49 floors both bars
+        to 0 — a zero bar passes on zero firings and fails on one."""
+        cfg = ExperimentConfig()
+        ok, _ = _healthy_result(50, rule_rejections=2).verdict(is_gate_null=True, config=cfg)
+        assert ok is False
+        ok, _ = _healthy_result(50, rule_rejections=1).verdict(is_gate_null=True, config=cfg)
+        assert ok is True
+        ok, _ = _healthy_result(49).verdict(is_gate_null=True, config=cfg)
+        assert ok is True  # zero bar, zero firings
+        ok, _ = _healthy_result(49, false_promotions=1).verdict(is_gate_null=True, config=cfg)
+        assert ok is False
+        ok, _ = _healthy_result(49, rule_rejections=1).verdict(is_gate_null=True, config=cfg)
+        assert ok is False
 
     def test_verdict_reads_starvation_floors_from_config(self) -> None:
         """F6: the floors are the CONFIG's hash-covered knobs, not literals.
         The same result flips verdict when the config floor moves."""
         r = _healthy_result(10, gated_frac=0.20)
-        ok, detail = r.verdict(is_gate_null=True)  # default pooled floor 25%
+        ok, detail = r.verdict(is_gate_null=True, config=ExperimentConfig())
         assert ok is False and "STARVED" in detail
         loose = ExperimentConfig(min_gated_fraction_pooled=0.15, min_gated_fraction_replicate=0.05)
         ok, _ = r.verdict(is_gate_null=True, config=loose)
@@ -1006,6 +1040,41 @@ class TestPoolArtifacts:
                 expected_total_reps=5,
             )
 
+    def test_refuses_out_of_range_shard_index(self, canary_script, tmp_path) -> None:
+        """#1792 panel (OpenAI): surplus or negative shard indices must not
+        survive to the set-equality check."""
+        cfg = ExperimentConfig()
+        with pytest.raises(RuntimeError, match="out of range"):
+            canary_script.pool_artifacts(
+                _dump(tmp_path / "hi", [_shard_artifact(cfg, 5, 2)]), cfg, expected_total_reps=5
+            )
+        with pytest.raises(RuntimeError, match="out of range"):
+            canary_script.pool_artifacts(
+                _dump(tmp_path / "lo", [_shard_artifact(cfg, -1, 2)]), cfg, expected_total_reps=5
+            )
+
+    def test_refuses_missing_counters_and_misaligned_series(self, canary_script, tmp_path) -> None:
+        """#1792 panel (GLM/OpenAI): a pre-#1782 artifact lacking the new
+        counters must refuse — int-defaulted dataclass fields resolve via the
+        CLASS attribute, so the check must witness the instance __dict__ —
+        and per-replicate series must align with n_replicates."""
+        cfg = ExperimentConfig()
+        stale = _shard_artifact(cfg, 0, 1)
+        del stale.__dict__["slot_level_passes"]  # simulate a pre-#1782 pickle
+        assert stale.slot_level_passes == 0  # the class default would lie silently
+        with pytest.raises(RuntimeError, match="no slot_level_passes"):
+            canary_script.pool_artifacts(_dump(tmp_path / "s", [stale]), cfg, expected_total_reps=5)
+        short = _shard_artifact(cfg, 0, 1)
+        short.gated_per_replicate = short.gated_per_replicate[:-1]
+        with pytest.raises(RuntimeError, match="gated_per_replicate"):
+            canary_script.pool_artifacts(_dump(tmp_path / "g", [short]), cfg, expected_total_reps=5)
+        shortm = _shard_artifact(cfg, 0, 1)
+        shortm.max_armblock_pass_counts = shortm.max_armblock_pass_counts[:-1]
+        with pytest.raises(RuntimeError, match="max_armblock_pass_counts"):
+            canary_script.pool_artifacts(
+                _dump(tmp_path / "x", [shortm]), cfg, expected_total_reps=5
+            )
+
     def test_file_sha256_matches_hashlib(self, tmp_path) -> None:
         import hashlib
 
@@ -1015,10 +1084,103 @@ class TestPoolArtifacts:
 
 
 class TestScriptImportGuards:
-    def test_canary_drivers_are_importable_without_firing(self) -> None:
-        """F17: importing the shard/canary drivers must DEFINE main, never run
-        it — a bare module-scope main() in rsi_run_canary would launch 640
-        claude-CLI calls on import."""
-        for name in ("rsi_canary_null_shard", "rsi_run_canary"):
+    def test_rsi_scripts_are_importable_without_firing(self, tmp_path, monkeypatch) -> None:
+        """F17 + #1792 9c: importing any RSI script must DEFINE main, never
+        run it — a bare module-scope main() in rsi_run_canary would launch
+        640 claude-CLI calls on import. rsi_c1_calibration needs the v18
+        params seam to import (a module-scope data dependency that predates
+        this repair)."""
+        params = tmp_path / "v18"
+        params.mkdir()
+        (params / "params.json").write_text('{"assets": {"BTC": {"nu": 4.0, "c": 1.0}}}')
+        monkeypatch.setenv("SIBYL_CRYPTO_V18_PARAMS_DIR", str(params))
+        for name in (
+            "rsi_canary_null_shard",
+            "rsi_run_canary",
+            "rsi_build_geometry",
+            "rsi_c1_calibration",
+        ):
             mod = _load_script(name)
             assert callable(mod.main)
+
+
+# ---------------- #1792 9a/9d: directional counters, end to end --------------
+
+
+class _AbstainGenerator:
+    """Never proposes — every slot is an ITT non-pass."""
+
+    taxonomy = "abstain"
+
+    def propose(self, seed: int, feedback: list[str]) -> Proposal | None:  # noqa: ARG002
+        return None
+
+
+class _RisingGenerator:
+    """Abstains through block 0 (counted via its OWN call count — arm-blind,
+    feedback-free), then proposes gate-beating shifted challengers: pass
+    fraction 0 → positive, i.e. a rising trajectory."""
+
+    taxonomy = "rising"
+
+    def __init__(self, geom: FittedGeometry, first_block_slots: int) -> None:
+        self._inner = _ShiftedGenerator(geom)
+        self.first = first_block_slots
+        self.calls = 0
+
+    def propose(self, seed: int, feedback: list[str]) -> Proposal | None:
+        self.calls += 1
+        if self.calls <= self.first:
+            return None
+        return self._inner.propose(seed, feedback)
+
+
+class TestDirectionalCountersEndToEnd:
+    @pytest.mark.parametrize("winning_arm", [Arm.ADAPTIVE, Arm.FROZEN])
+    def test_each_direction_fires_only_its_own_counter(self, monkeypatch, winning_arm) -> None:
+        """#1792 9a: the full wiring run_block → trend_statistic → counters,
+        through run_world_suite with the REAL _replicate (so this also
+        exercises the real 64-bit seed mixing — 9d). A rising ADAPTIVE arm
+        fires ONLY false_promotions; a rising FROZEN arm fires ONLY
+        rule_rejections; never both (p_dominance + p_f_dominance ≥ 1).
+        The invariance replicate keeps its stock symmetric generators —
+        the wrapper only redirects exchangeable (shared_stream=False) runs."""
+        batch, geom = _make_batch(n_events=60, n_days=6)
+        cfg = ExperimentConfig(b_boot=100, slots_per_block=1)
+        monkeypatch.setitem(
+            nulls_mod.WORLDS,
+            "shifted_e2e",
+            lambda b, *, seed: _shifted_world(b, geom, seed=seed, shift=0.4),
+        )
+        real_run_block = nulls_mod.run_block
+
+        def wrapper(pair, block_no, gate, config, *, shared_stream=False):
+            already = isinstance(
+                pair.generator(Arm.ADAPTIVE), (_RisingGenerator, _AbstainGenerator)
+            )
+            if not shared_stream and not already:
+                rising = _RisingGenerator(geom, config.slots_per_block)
+                dead = _AbstainGenerator()
+                phys: list = [None, None]
+                a_idx = pair.adaptive_physical
+                if winning_arm is Arm.ADAPTIVE:
+                    phys[a_idx], phys[1 - a_idx] = rising, dead
+                else:
+                    phys[a_idx], phys[1 - a_idx] = dead, rising
+                pair.gen_physical = (phys[0], phys[1])
+            return real_run_block(pair, block_no, gate, config, shared_stream=shared_stream)
+
+        monkeypatch.setattr(nulls_mod, "run_block", wrapper)
+        result = run_world_suite(
+            batch,
+            geom,
+            "shifted_e2e",
+            config=cfg,
+            k_pairs=9,
+            h_blocks=2,
+            n_replicates=1,
+            base_seed=5,
+        )
+        expected = (1, 0) if winning_arm is Arm.ADAPTIVE else (0, 1)
+        assert (result.false_promotions, result.rule_rejections) == expected
+        assert not (result.false_promotions and result.rule_rejections)  # mutually exclusive

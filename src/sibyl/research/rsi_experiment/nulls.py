@@ -11,10 +11,14 @@ derivation described the decision-level object):
   incumbent-generated   DECISION-LEVEL false promotions ≤ 4/200-scaled
                         exchangeable (replicates where the A-favoring IUT
                         fired at the final OBF boundary; CP one-sided 95%
-                        upper 0.0452 < 0.05); mirror-direction rejections
-                        ≤ 4/200; mean A−F slope 95% CI ∋ 0. Replicates
-                        containing ≥1 slot-level gate pass are REPORTED as a
-                        diagnostic (`replicates_with_gate_pass`), never gated.
+                        upper 0.0452 < 0.05); F-favoring rejections (the
+                        paired-deltas mirror) ≤ the SAME 4/200-scaled
+                        ceiling; mean A−F slope 95% CI ∋ 0; pooled slot-level
+                        pass PREVALENCE: one-sided 95% lower CP bound of
+                        passes/gated ≤ the config's per-evaluation design
+                        target. Replicates containing ≥1 slot-level gate pass
+                        are REPORTED as a diagnostic
+                        (`replicates_with_gate_pass`), never gated.
   shuffled-labels       trend rules only; promotion COUNT reported (a
                         promotion here can be legitimate — marginal-hugging).
   truth-noise-market    diagnostics; trend rules.
@@ -60,6 +64,11 @@ __all__ = [
 #: the machinery-seed uniqueness rule (#1782 item 12c)
 INVARIANCE_REP_SEED = 999_983
 
+#: the ONE geometry-artifact path the shard drivers and the canary share
+#: (#1792 panel: single-sourced so the hash-verified file and the loaded
+#: file can never silently be two different paths)
+DEFAULT_GEOMETRY_PATH = "/tmp/rsi_geometry.npz"
+
 
 def machinery_seed(*, base_seed: int, world: str, rep_index: int) -> int:
     """Machinery-stream seed for one EXCHANGEABLE replicate (#1782 RC1 /
@@ -98,8 +107,14 @@ def file_sha256(path: str) -> str:
 
 def cp_lower_bound(k: int, n: int, *, alpha: float = 0.05) -> float:
     """One-sided (1 − alpha) LOWER Clopper-Pearson bound for ``k`` successes
-    in ``n`` trials — Beta(alpha; k, n − k + 1); 0.0 when k == 0."""
-    if n <= 0 or k <= 0:
+    in ``n`` trials — Beta(alpha; k, n − k + 1); 0.0 when k == 0.
+
+    Invalid inputs RAISE (#1792 panel): silently returning 0.0 for k < 0,
+    k > n, or positive counts with no trials would make a corrupted artifact
+    trivially pass the prevalence bound."""
+    if k < 0 or k > n or (n <= 0 and k > 0):
+        raise ValueError(f"invalid Clopper-Pearson inputs: k={k}, n={n}")
+    if k == 0:
         return 0.0
     from scipy.stats import beta as _beta
 
@@ -187,7 +202,11 @@ class WorldSuiteResult:
     #: significant at the final OBF boundary. The ≤ 4/200-scaled ceiling
     #: binds HERE; slot-level passes can no longer fail a suite.
     false_promotions: int = 0
-    #: replicates where the MIRROR-direction (F-favoring) one-sided IUT fired
+    #: replicates where the F-FAVORING one-sided sign-flip over the SAME
+    #: per-pair A−F delta series fired (`TrendVerdict.significant_mirror` —
+    #: the paired-deltas mirror, NOT negated arm slopes; #1792 panel).
+    #: Mutually exclusive with false_promotions by construction
+    #: (p_dominance + p_f_dominance ≥ 1, alpha < 0.5).
     rule_rejections: int = 0
     #: DIAGNOSTIC, reported never gated: replicates containing ≥1 slot-level
     #: gate PASS (the quantity the old slot-level ceiling bound to)
@@ -199,6 +218,13 @@ class WorldSuiteResult:
     def verdict(
         self, *, is_gate_null: bool, config: ExperimentConfig | None = None
     ) -> tuple[bool, str]:
+        # Gate-null verdicts REQUIRE the run's own config (#1792 panel): a
+        # silently-defaulted ExperimentConfig() would apply default floors and
+        # a default prevalence target to a run frozen with different knobs.
+        if is_gate_null and config is None:
+            raise ValueError(
+                "gate-null verdicts require the run's ExperimentConfig — pass config= explicitly"
+            )
         cfg = config or ExperimentConfig()
         # VACUITY GUARD (suite run 1, 2026-08-09): a suite in which no slot
         # ever reached the gate produces a pristine 0-everything verdict while
@@ -225,15 +251,16 @@ class WorldSuiteResult:
         # passed constant bias).
         ci_ok = lo <= 0.0 <= hi
         parts = [f"slope CI ∋ 0: {ci_ok}"]
-        rej_ok = self.rule_rejections <= 4
+        # BOTH directional ceilings scale identically: ≤ 4/200, integer floor
+        # (#1792 panel, Grok: a literal 4 is wrong at any n ≠ 200)
+        allowed = (4 * self.n_replicates) // 200
+        rej_ok = self.rule_rejections <= allowed
         ok = ci_ok and rej_ok
         parts.append(
-            f"mirror-rule rejections {self.rule_rejections}/{self.n_replicates} ≤ 4: {rej_ok}"
+            f"F-favoring rejections {self.rule_rejections}/{self.n_replicates} "
+            f"≤ {allowed}: {rej_ok}"
         )
         if is_gate_null:
-            # the ≤ 4/200 ceiling, scaled to this suite's replicate count by
-            # integer floor — no float-dust inequality (house lesson)
-            allowed = (4 * self.n_replicates) // 200
             fp_ok = self.false_promotions <= allowed
             ok = ok and fp_ok
             parts.append(
@@ -246,7 +273,9 @@ class WorldSuiteResult:
             # per-gated-evaluation pass rate must be consistent with the
             # gate's pre-registered per-evaluation design target: fail when
             # the one-sided 95% LOWER Clopper-Pearson bound exceeds it.
-            k, n = self.promotion_count_reported, self.artifact.gated_slots
+            # Numerator is the ARTIFACT's slot_level_passes — the single
+            # source both this verdict and pooled artifacts carry (#1792 GLM).
+            k, n = self.artifact.slot_level_passes, self.artifact.gated_slots
             rate = k / n if n else 0.0
             lb = cp_lower_bound(k, n)
             prev_ok = lb <= cfg.gate_design_pass_rate
