@@ -13,6 +13,12 @@ Wants=network-online.target
 Type=simple
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# Run as sibyl (2026-08-13 de-rooting pass — see sibyl-equities-paper.service).
+# The materialized %i.toml is world-readable; tournament state under data/
+# is chowned sibyl in the same pass.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
 # Fail fast if the materialized config is missing — prevents a typo in
 # `systemctl enable sibyl-tournament@<foo>` from silently running the
 # wrong strategy.

@@ -11,6 +11,12 @@ Before=sibyl-dx-festina-writer.service
 Type=simple
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# Run as sibyl (2026-08-13 de-rooting pass — see sibyl-equities-paper.service).
+# /tmp/sibyl-dx is sibyl-owned (the user-scope dx daemons write it too), so
+# the mkdir and the spot_prices.json writes work unchanged.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
 ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/spot_prices_service.py --interval 300
 Restart=always

@@ -9,6 +9,10 @@ Wants=network-online.target
 Type=simple
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# Run as sibyl (2026-08-13 de-rooting pass — see sibyl-equities-paper.service).
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
 # Closes the gap audit 2026-05-01 caught: the live page showed
 # Econ MM 55d stale, with /api/trading sourcing
 # data/paper_mm_economics_state.json. The script existed

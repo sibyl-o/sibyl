@@ -9,6 +9,10 @@ Wants=network-online.target
 Type=simple
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# Run as sibyl (2026-08-13 de-rooting pass — see sibyl-equities-paper.service).
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl (postmortem 2026-05-13 #14)"; exit 1; }'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python \
     scripts/paper_vrp.py \
