@@ -609,6 +609,30 @@ class PositionLimitChecker:
             net_total += abs(costs["yes"] - costs["no"])
         return net_total
 
+    def _projected_net_exposure(self, positions: list[Position], signal: Signal) -> int:
+        """Net exposure of ``positions`` with ``signal`` folded in per-contract.
+
+        Mirrors :meth:`_net_exposure` but adds the prospective order to the
+        yes/no bucket of its own contract BEFORE netting. An order on the
+        opposite side of an existing position on the same contract (i.e. an
+        exit/close) therefore REDUCES projected exposure instead of inflating
+        it — a risk-reducing close must never be blocked as if it added fresh
+        exposure (blocking the exit of a losing position turns a drawdown into
+        a kill-switch trip; see trip #2300).
+        """
+        _SIDE_MAP = {"buy": "yes", "sell": "no"}
+        per_contract: dict[str, dict[str, int]] = {}
+        for pos in positions:
+            entry = per_contract.setdefault(pos.contract_id, {"yes": 0, "no": 0})
+            side_key = pos.side.value if hasattr(pos.side, "value") else str(pos.side)
+            side_key = _SIDE_MAP.get(side_key, side_key)
+            entry[side_key] += pos.avg_entry_cents * pos.quantity
+        sig_side = signal.side.value if hasattr(signal.side, "value") else str(signal.side)
+        sig_side = _SIDE_MAP.get(sig_side, sig_side)
+        entry = per_contract.setdefault(signal.contract_id, {"yes": 0, "no": 0})
+        entry[sig_side] += signal.price_cents * signal.quantity
+        return sum(abs(c["yes"] - c["no"]) for c in per_contract.values())
+
     def _check_total_exposure(self, signal: Signal, positions: list[Position]) -> LimitCheckResult:
         """Layer 2: Max total exposure across all positions.
 
@@ -674,8 +698,10 @@ class PositionLimitChecker:
         ]
         group_exposure = self._net_exposure(group_positions)
 
-        signal_cost = signal.price_cents * signal.quantity
-        total_group = group_exposure + signal_cost
+        # Fold the order into per-contract netting so a risk-REDUCING exit
+        # (opposite side of an existing same-contract position) is not blocked
+        # as if it added fresh exposure. See trip #2300.
+        total_group = self._projected_net_exposure(group_positions, signal)
 
         if total_group <= max_group_cents:
             return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)

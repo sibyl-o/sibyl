@@ -20,10 +20,12 @@ but adapted to the MLB schema and model contract:
 
 Per-fold training reuses ``MLBModelTrainer``. Seasons are calendar-year ints.
 
-Leakage caveat (shared with ``MLBModelTrainer``): pitching/batting supporting
-stats are season-cumulative, so within-test-season features see full-season
-aggregates. This matches the trainer's own behaviour and the production feature
-pipeline; treat the metrics as an optimistic estimate, consistent across folds.
+Point-in-time note (ADR-025): the season-cumulative pitching/batting extractors
+were removed for leakage, so ``pitching_df``/``batting_df`` are no longer read
+(``MLBFeatureExtractor`` ignores them with a ``DeprecationWarning``). The honest
+replacements are the strict-before rolling features computed from per-game
+boxscores, and ``games_df`` is sliced ``< game_date`` per fold — matching the
+trainer and the production scanner.
 """
 
 from __future__ import annotations
@@ -186,8 +188,6 @@ class MLBBacktester:
                 "AND away_score IS NOT NULL",
                 (history_min,),
             ),
-            ("pitching_df", "SELECT * FROM mlb_pitching_stats WHERE season = ANY(%s)", (seasons,)),
-            ("batting_df", "SELECT * FROM mlb_batting_stats WHERE season = ANY(%s)", (seasons,)),
             ("rosters_df", "SELECT * FROM mlb_rosters WHERE season = ANY(%s)", (seasons,)),
             ("standings_df", "SELECT * FROM mlb_standings WHERE season = ANY(%s)", (seasons,)),
         )
@@ -238,8 +238,6 @@ class MLBBacktester:
                 "away_team": away,
                 "game_date": game_date,
                 "games_df": sliced,
-                "pitching_df": supporting.get("pitching_df"),
-                "batting_df": supporting.get("batting_df"),
                 "rosters_df": supporting.get("rosters_df"),
                 "standings_df": supporting.get("standings_df"),
             }

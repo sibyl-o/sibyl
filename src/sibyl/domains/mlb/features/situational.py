@@ -255,6 +255,7 @@ class SituationalFeatureExtractor:
         if "as_of_date" in df.columns and game_date is not None:
             df["as_of_date"] = pd.to_datetime(df["as_of_date"]).dt.date
             df = df[df["as_of_date"] < game_date]
+            df = df.sort_values("as_of_date")
 
         if df.empty or "games_back" not in df.columns:
             return result

@@ -180,6 +180,40 @@ class TestCorrelationGroup:
         assert not result.approved
         assert result.layer == "correlation"
 
+    def test_risk_reducing_exit_not_blocked_at_group_cap(self):
+        """The trip-#2300 fix (rescued 2026-08-13 from the killswitch
+        investigator's stranded prod edit): an order on the OPPOSITE side of an
+        existing same-contract position is an exit — it reduces projected net
+        exposure and must never be blocked as fresh exposure. Blocking the
+        exit of a losing position turns a drawdown into a kill-switch trip."""
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            correlation_groups={"KC-WIN": "KC", "KC-SPREAD": "KC"},
+        )
+        # Group at its 10% cap entirely on KC-WIN YES.
+        existing = _position("KC-WIN", side=Side.YES, quantity=200, avg_entry_cents=50)
+        exit_sig = _signal(contract_id="KC-WIN", side=Side.NO, quantity=100, price_cents=50)
+        result = checker.check(exit_sig, [existing])
+        assert result.approved, result.reason
+
+    def test_same_side_add_still_blocked_at_group_cap(self):
+        """The projected-netting fix must not weaken the cap for same-side
+        adds: piling MORE onto the capped side still blocks at the
+        correlation layer. Group cap is split across two contracts so the
+        per-position layer cannot fire first and mask this check."""
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            correlation_groups={"KC-WIN": "KC", "KC-SPREAD": "KC"},
+        )
+        existing = [
+            _position("KC-SPREAD", side=Side.YES, quantity=150, avg_entry_cents=50),  # 7500¢
+            _position("KC-WIN", side=Side.YES, quantity=50, avg_entry_cents=50),  # 2500¢
+        ]
+        add_sig = _signal(contract_id="KC-WIN", side=Side.YES, quantity=10, price_cents=50)
+        result = checker.check(add_sig, existing)
+        assert not result.approved
+        assert result.layer == "correlation"
+
 
 # ============================================================
 # Cash reserve (Layer 4 in position_limits)

@@ -377,8 +377,6 @@ class MLBOpportunityScanner:
                 "AND away_score IS NOT NULL",
                 (history_min,),
             ),
-            ("pitching_df", "SELECT * FROM mlb_pitching_stats WHERE season = ANY(%s)", (seasons,)),
-            ("batting_df", "SELECT * FROM mlb_batting_stats WHERE season = ANY(%s)", (seasons,)),
             ("rosters_df", "SELECT * FROM mlb_rosters WHERE season = ANY(%s)", (seasons,)),
             ("standings_df", "SELECT * FROM mlb_standings WHERE season = ANY(%s)", (seasons,)),
         )
