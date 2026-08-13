@@ -1963,31 +1963,19 @@ def cohort_prediction_correlation(
 
     Fail-soft: a missing/unreadable file → ``mean_pairwise=None`` so the §5 gate
     holds (promote is the dangerous direction).
+
+    Reads through the ARCHIVE-AWARE :func:`~sibyl.trading.
+    validator_outcome_ledger.load_outcomes` (jsonl-rotation): the ADR-005 §5
+    diversity gate calls this with ``window_days=None`` — a full-history read —
+    and rotation must not silently shrink a gate's window to the live tail.
     """
     from datetime import timedelta
 
+    from sibyl.trading.validator_outcome_ledger import load_outcomes
+
     cutoff = (datetime.now(UTC) - timedelta(days=window_days)) if window_days is not None else None
-    rows: list[dict[str, Any]] = []
     try:
-        with open(outcomes_path) as fh:
-            for raw in fh:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if cutoff is not None:
-                    try:
-                        ts = datetime.fromisoformat(row.get("settled_at") or "")
-                        if ts.tzinfo is None:
-                            ts = ts.replace(tzinfo=UTC)
-                    except ValueError:
-                        continue
-                    if ts < cutoff:
-                        continue
-                rows.append(row)
+        rows: list[dict[str, Any]] = load_outcomes(outcomes_path, settled_since=cutoff)
     except OSError:
         return {
             "mean_pairwise": None,
@@ -2051,12 +2039,14 @@ def score_round_for_binary_challenger(
     tournament harness end-to-end testable today; per-challenger
     inference is the next horizon of work.
     """
-    import json as _json
     from datetime import UTC, datetime, timedelta
     from pathlib import Path as _Path
 
+    from sibyl.monitoring.jsonl_rotation import archive_segments
+    from sibyl.trading.validator_outcome_ledger import load_outcomes
+
     p = _Path(outcomes_path)
-    if not p.is_file():
+    if not p.is_file() and not archive_segments(p):
         return RoundResult(
             challenger_name=challenger_name,
             round_at=as_of,
@@ -2088,46 +2078,36 @@ def score_round_for_binary_challenger(
     legacy_rows_excluded = 0  # in-window rows lacking a numeric yes_prob (never guessed)
     contract_ids: set[str] = set()
     probs: list[float] = []  # D2-guard: retain preds to measure spread
-    with p.open() as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                row = _json.loads(line)
-            except _json.JSONDecodeError:
-                continue
-            if (row.get("domain") or "") != domain:
-                continue
-            if model_id_filter is not None and row.get("model_id") != model_id_filter:
-                continue
-            settled_at = row.get("settled_at") or ""
-            try:
-                settled_ts = datetime.fromisoformat(settled_at)
-                if settled_ts.tzinfo is None:
-                    settled_ts = settled_ts.replace(tzinfo=UTC)
-            except ValueError:
-                continue
-            if not (cutoff <= settled_ts <= as_of_ts):
-                continue
-            outcome = row.get("actual_outcome_yes")
-            if outcome is None:
-                continue
-            # ADR-021 #24 fail-closed read: score the calibrated P(YES), never
-            # the side-relative signal_predicted_prob. Legacy rows without a
-            # numeric yes_prob are EXCLUDED + counted — their probability
-            # convention cannot be proven, so guessing would fabricate skill.
-            prob = row.get("yes_prob")
-            if isinstance(prob, bool) or not isinstance(prob, int | float):
-                legacy_rows_excluded += 1
-                continue
-            err = float(prob) - (1.0 if bool(outcome) else 0.0)
-            sse += err * err
-            n += 1
-            probs.append(float(prob))
-            cid = row.get("contract_id") or ""
-            if cid:
-                contract_ids.add(cid)
+    # Archive-aware windowed read (jsonl-rotation): the domain + settled-at
+    # window filters are load_outcomes' own (identical fail-closed semantics —
+    # unparseable settled_at is excluded), and spanning the gzip archive
+    # segments means a scoring window wider than the live tail never shrinks.
+    for row in load_outcomes(
+        outcomes_path,
+        domain=domain,
+        settled_since=cutoff,
+        settled_until=as_of_ts,
+    ):
+        if model_id_filter is not None and row.get("model_id") != model_id_filter:
+            continue
+        outcome = row.get("actual_outcome_yes")
+        if outcome is None:
+            continue
+        # ADR-021 #24 fail-closed read: score the calibrated P(YES), never
+        # the side-relative signal_predicted_prob. Legacy rows without a
+        # numeric yes_prob are EXCLUDED + counted — their probability
+        # convention cannot be proven, so guessing would fabricate skill.
+        prob = row.get("yes_prob")
+        if isinstance(prob, bool) or not isinstance(prob, int | float):
+            legacy_rows_excluded += 1
+            continue
+        err = float(prob) - (1.0 if bool(outcome) else 0.0)
+        sse += err * err
+        n += 1
+        probs.append(float(prob))
+        cid = row.get("contract_id") or ""
+        if cid:
+            contract_ids.add(cid)
 
     # D2-guard: a hollow/saturated expert pins its predictions near a
     # constant, which Brier IC *rewards* (~0.75 at p=0.5). Measure the

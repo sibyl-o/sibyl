@@ -75,30 +75,57 @@ class FileExpectation:
 _EXPECTATIONS: tuple[FileExpectation, ...] = (
     FileExpectation(
         glob="validator_decisions.jsonl",
-        # The consumer's docstring sets the limit at 10^5 decisions. The
-        # 2026-07-31 census measured 496 bytes/row, so 10^5 rows is ~50 MB;
-        # rounded up to 64 MiB. Expressed in bytes because that is what stat()
-        # returns — converting the documented row limit once, here, is what
-        # makes the comparison automatic.
-        max_bytes=64 * _MIB,
-        consumer="ValidatorOutcomeRecorder rebuilds a full in-RAM contract_id index per settlement",
+        # The jsonl-rotation policy (monitoring/jsonl_rotation.py POLICIES)
+        # keeps a 14-day / 96 MiB live tail here, so the budget is the
+        # rotation cap + headroom: past 128 MiB the ROTATION has stopped
+        # running, which is exactly what this probe should say. The consumer
+        # itself changed after the incident — the recorder now streams a
+        # byte-prefiltered scan (and reads the gzip archives when the tail has
+        # no hits) instead of building an in-RAM index.
+        max_bytes=128 * _MIB,
+        consumer=(
+            "ValidatorOutcomeRecorder streams a byte-prefiltered scan per settlement; "
+            "sibyl-jsonl-rotate.timer keeps a 14d/96MiB tail"
+        ),
         note=(
-            "the 2026-07-31 13 GB incident: 2,337,252,888 bytes / 4,710,699 lines, "
-            "47x the 10^5-decision limit its own docstring set"
+            "the 2026-07-31 13 GB incident file: 2,337,252,888 bytes / 4,710,699 lines "
+            "(then 47x its consumer's budget); over-budget now means rotation is dead"
         ),
         # Measured, not assumed: 2,337,252,888 / 4,710,699 = 496.2.
         bytes_per_line=496,
     ),
     FileExpectation(
         glob="validator_outcomes.jsonl",
-        # Same 10^5-row budget: validator_outcome_ledger.load_outcome_rows and
-        # scoreboard_pairs both document a "~10^5-row ledger" assumption, and
-        # outcome rows embed the decision snapshot so they are no smaller.
-        max_bytes=64 * _MIB,
-        consumer="load_outcome_rows() materializes every row when called without filters",
+        # Rotation keeps a 45-day / 160 MiB tail (wider than every recurring
+        # reader's <=30d window, with margin); archives carry the rest for the
+        # archive-aware load_outcomes(). Budget = rotation cap + headroom:
+        # over 192 MiB the rotation has stopped running.
+        max_bytes=192 * _MIB,
+        consumer=(
+            "windowed readers (<=30d tournament/calibration/portal) stream the tail; "
+            "sibyl-jsonl-rotate.timer keeps a 45d/160MiB tail"
+        ),
         note=(
             "filtered reads (gate folds, OOS windows) stream and stay bounded; the "
-            "unfiltered CLI/tournament path does not"
+            "unfiltered CLI path replays archives + tail deliberately"
+        ),
+    ),
+    FileExpectation(
+        # Nested one level under data/: the Phase-C soak ledger.
+        glob="research/crypto_rv_soak_events.jsonl",
+        # The soak daemon appends ~2k skip-diagnostic rows per ~minute cycle;
+        # rotation archives all non-traded rows daily and pins the verdict-
+        # bearing traded rows live. Budget = one day of skip rows (~65 MB at
+        # the 2026-08 rate) + traded rows + headroom; past 128 MiB rotation
+        # has missed at least a day.
+        max_bytes=128 * _MIB,
+        consumer=(
+            "load_soak_events materializes every row for the daily paired-stats scorer; "
+            "sibyl-jsonl-rotate.timer archives skip rows daily, traded rows stay live"
+        ),
+        note=(
+            "grew to 1.29 GB unrotated by 2026-08; the STOP/GO verdict reads only "
+            "traded rows, so archiving skip diagnostics loses no evidence"
         ),
     ),
     FileExpectation(

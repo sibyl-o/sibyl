@@ -10,6 +10,14 @@ plus a settlement-lag view (decided contracts with no outcome yet — the early
 warning that the poller is missing Kalshi's ~2-3d window). It is read-only over
 the two JSONL ledgers + the tournament scorer; safe to call from a dashboard
 endpoint or a CLI.
+
+TAIL-SCOPED since the jsonl-rotation change: both ledgers keep bounded live
+tails (decisions 14d/96MiB, outcomes 45d/160MiB — ``sibyl-jsonl-rotate.timer``),
+so the ``total_*``/``distinct_*``/``pending_settlement`` counts describe the
+live tail, not all history. That is the honest funnel view anyway — the flow
+being measured is the last few weeks, and an all-history pending count would
+carry contracts nothing can ever clear. The IC window (30d) sits inside the
+outcomes tail.
 """
 
 from __future__ import annotations

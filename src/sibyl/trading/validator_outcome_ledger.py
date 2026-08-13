@@ -268,8 +268,22 @@ class ValidatorOutcomeRecorder:
 
         A line that fails to decode or parse is SKIPPED, not fatal — a torn
         write from a concurrent appender must not take down the settlement path.
+
+        ARCHIVE FALLBACK (jsonl-rotation): the decisions file keeps a bounded
+        live tail (14d / 96 MiB — ``jsonl_rotation.POLICIES``); older rows sit
+        in gzip segments under ``data/archive/validator_decisions/``. A
+        contract whose decisions predate the tail (long-dated books like
+        KXNFLMVP settle months after the decision) would otherwise settle with
+        no join, so when the LIVE scan finds nothing the archives are scanned
+        too (oldest first, same prefilter). The fallback fires only for
+        genuinely old contracts — the common case (fresh contract, hits in the
+        live tail) never touches an archive. Deliberate boundary: a contract
+        with decisions BOTH sides of the rotation cutoff joins only its live
+        rows (the settlement produced hits, so archives are skipped); that can
+        drop pre-cutoff duplicate rows of a still-deciding contract, never the
+        settlement itself.
         """
-        if not contract_id or not self._decisions_path.exists():
+        if not contract_id:
             return []
 
         self._warn_if_oversize()
@@ -278,20 +292,37 @@ class ValidatorOutcomeRecorder:
             return []
 
         hits: list[dict[str, Any]] = []
-        with self._decisions_path.open("rb") as fh:
-            for raw in fh:
-                # Byte prefilter: rejects ~every line without parsing it. This is
-                # what makes a full scan affordable at multi-GB file sizes.
-                if needle not in raw:
-                    continue
-                try:
-                    row = json.loads(raw)
-                except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-                    continue
-                # `needle in raw` also matches the id appearing in some other
-                # field, so re-check exactly.
-                if isinstance(row, dict) and row.get("contract_id") == contract_id:
-                    hits.append(row)
+        if self._decisions_path.exists():
+            with self._decisions_path.open("rb") as fh:
+                for raw in fh:
+                    # Byte prefilter: rejects ~every line without parsing it.
+                    # This is what makes a full scan affordable at large sizes.
+                    if needle not in raw:
+                        continue
+                    try:
+                        row = json.loads(raw)
+                    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+                        continue
+                    # `needle in raw` also matches the id appearing in some
+                    # other field, so re-check exactly.
+                    if isinstance(row, dict) and row.get("contract_id") == contract_id:
+                        hits.append(row)
+        if hits:
+            return hits
+
+        # Live tail had nothing — the decisions (if any) rotated out. Streamed
+        # gunzip scan, fail-soft per segment, off the common path.
+        from sibyl.monitoring.jsonl_rotation import iter_archive_lines
+
+        for raw in iter_archive_lines(self._decisions_path):
+            if needle not in raw:
+                continue
+            try:
+                row = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+                continue
+            if isinstance(row, dict) and row.get("contract_id") == contract_id:
+                hits.append(row)
         return hits
 
     def _warn_if_oversize(self) -> None:
@@ -403,38 +434,50 @@ def load_outcomes(
     bounded read (gate fold window, live-trial OOS window, dashboard panel) never
     materializes the full ~10^5-row ledger into memory.
 
+    ARCHIVE-AWARE since the jsonl-rotation change: the live file holds a
+    bounded tail (``sibyl-jsonl-rotate.timer``); rotated-out rows live in gzip
+    segments under ``data/archive/validator_outcomes/``. This reader spans
+    BOTH, so no caller's window silently shrank when rotation shipped — an
+    unfiltered call still sees the full history, and a ``settled_since`` call
+    skips whole segments proven older than the window (every row in a segment
+    predates the segment's rotation instant).
+
     Fail-closed on the time filter: a row whose ``settled_at`` is missing or
     unparseable cannot prove it is inside the requested window, so it is EXCLUDED
     whenever ``settled_since``/``settled_until`` is active (never fabricated into
     a measurement window).
     """
+    # Lazy import: keeps trading↔monitoring import edges out of module import time.
+    from sibyl.monitoring.jsonl_rotation import archive_segments, iter_history_lines
+
     p = Path(path)
-    if not p.exists():
-        return []
     since = settled_since if settled_since is None else _coerce_utc(settled_since)
     until = settled_until if settled_until is None else _coerce_utc(settled_until)
+    if not p.exists() and not archive_segments(p):
+        return []
     rows: list[dict[str, Any]] = []
-    with p.open() as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
+    for raw in iter_history_lines(p, since=since):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            logger.warning("Skipping malformed outcome row: %s", exc)
+            continue
+        if not isinstance(row, dict):
+            continue
+        if domain is not None and (row.get("domain") or "") != domain:
+            continue
+        if since is not None or until is not None:
+            settled_ts = _parse_ledger_ts(row.get("settled_at"))
+            if settled_ts is None:
+                continue  # cannot prove in-window → excluded (fail-closed)
+            if since is not None and settled_ts < since:
                 continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError as exc:
-                logger.warning("Skipping malformed outcome row: %s", exc)
+            if until is not None and settled_ts > until:
                 continue
-            if domain is not None and (row.get("domain") or "") != domain:
-                continue
-            if since is not None or until is not None:
-                settled_ts = _parse_ledger_ts(row.get("settled_at"))
-                if settled_ts is None:
-                    continue  # cannot prove in-window → excluded (fail-closed)
-                if since is not None and settled_ts < since:
-                    continue
-                if until is not None and settled_ts > until:
-                    continue
-            rows.append(row)
+        rows.append(row)
     return rows
 
 

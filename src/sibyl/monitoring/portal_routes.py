@@ -4813,15 +4813,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         from datetime import UTC, datetime, timedelta
 
-        try:
-            rows_raw = load_outcomes()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("validator_progress: load_outcomes failed: %s", exc)
-            return {"rows": [], "error": _safe_error(exc)}
-
         now = datetime.now(tz=UTC)
         cutoff_7d = now - timedelta(days=7)
         cutoff_30d = now - timedelta(days=30)
+
+        try:
+            # Bounded to the 30d window this endpoint aggregates (rows older
+            # than cutoff_30d never entered either bucket) — a request-path
+            # read must not replay the full ledger history, and with the
+            # jsonl-rotation archives in play an unfiltered read would.
+            rows_raw = load_outcomes(settled_since=cutoff_30d)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("validator_progress: load_outcomes failed: %s", exc)
+            return {"rows": [], "error": _safe_error(exc)}
 
         # Accumulators per model_id.
         agg: dict[str, dict[str, Any]] = {}
