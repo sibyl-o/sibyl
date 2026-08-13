@@ -231,13 +231,26 @@ async def evaluate_and_open_positions(
     # outage — never one arm retrying its way past the other's failure.
     touch_snaps: dict[str, _TouchSnap | str] = {}
 
-    def _log_skip(event_ticker: str, variant: _DensityVariant, asset: str, reason: str) -> None:
+    def _log_skip(
+        event_ticker: str,
+        variant: _DensityVariant,
+        asset: str,
+        reason: str,
+        *,
+        spread_cents: int | None = None,
+        net_edge_cents: int | None = None,
+    ) -> None:
         """One complete traded=False row + the n_logged bump. Panel-review fix
         (#5): fill-stage rejections (depth gate, crossed requote, sub-contract
         stake) were previously silent `continue`s, so the soak couldn't tell 'no
         edge' from 'wanted to trade but couldn't fill' — a key input for the
         live-trading GO decision. The increment lives HERE (re-review polish) so a
-        future skip caller can't log a row and forget to count it."""
+        future skip caller can't log a row and forget to count it.
+
+        ``spread_cents``/``net_edge_cents`` (2026-08-13) carry the decision's
+        measured quantities so the ledger can answer HOW CLOSE a gate came —
+        without them 3 weeks of all-skip soak couldn't distinguish a too-tight
+        book from a too-wide one, or a 5c edge miss from a 0.5c one."""
         nonlocal n_logged
         append_soak_event(
             ledger_path,
@@ -257,6 +270,8 @@ async def evaluate_and_open_positions(
                 settled_at=None,
                 outcome_yes=None,
                 event_pnl_cents=None,
+                spread_cents=spread_cents,
+                net_edge_cents=net_edge_cents,
             ),
         )
         n_logged += 1
@@ -442,7 +457,14 @@ async def evaluate_and_open_positions(
                     )
 
                 if not decision.should_trade:
-                    _log_skip(event_ticker, variant, asset, decision.reason)
+                    _log_skip(
+                        event_ticker,
+                        variant,
+                        asset,
+                        decision.reason,
+                        spread_cents=decision.spread_cents,
+                        net_edge_cents=decision.net_edge_cents,
+                    )
                     continue
 
                 assert decision.side is not None and decision.size_cents is not None
