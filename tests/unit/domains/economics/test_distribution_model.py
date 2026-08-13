@@ -228,3 +228,21 @@ class TestNaNGuard:
         assert 0.01 <= p <= 0.99
         assert not math.isnan(p)
         assert p != 0.5  # a real distribution prices away from the fallback
+
+    def test_nan_sigma_gets_floor_confidence_not_max(self, caplog):
+        # OpenAI (panel of #1790): min(0.85, nan) == 0.85 — a NaN sigma shipped
+        # MAXIMUM confidence alongside a price already rescued to 0.5.
+        model = DistributionModel()
+        model.set_estimate("CPI", 3.0, float("nan"))
+        with caplog.at_level("WARNING"):
+            conf = model.get_confidence("CPI")
+        assert conf == 0.15
+        assert "floor confidence" in caplog.text
+
+    def test_price_bracket_nan_is_loud(self, caplog):
+        model = DistributionModel()
+        model.set_estimate("CPI", float("nan"), 0.2)
+        with caplog.at_level("WARNING"):
+            p = model.price_bracket("CPI", 3.0, 3.5)
+        assert p == 0.5
+        assert "price_bracket" in caplog.text

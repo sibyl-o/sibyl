@@ -250,6 +250,18 @@ class DistributionModel:
         else:
             p = _normal_cdf(upper, dist.mu, dist.sigma) - _normal_cdf(lower, dist.mu, dist.sigma)
         if math.isnan(p):
+            # Pre-existing fallback, previously SILENT — same never-silent rule
+            # as price_above (panel review of #1790).
+            logger.warning(
+                "price_bracket(%s, %s, %s) is NaN (mu=%s sigma=%s type=%s) — "
+                "falling back to uninformative 0.5",
+                indicator,
+                lower,
+                upper,
+                dist.mu,
+                dist.sigma,
+                dist.dist_type,
+            )
             p = 0.5
         return max(0.01, min(0.99, p))
 
@@ -261,6 +273,20 @@ class DistributionModel:
             return 0.5
         # Confidence is inversely proportional to sigma / default_sigma
         ratio = dist.sigma / default_sigma
+        if not math.isfinite(ratio) or ratio <= 0:
+            # The min(0.85, nan) clamp bug price_above fixes exists here too
+            # (panel review of #1790, OpenAI): a NaN sigma flowed to MAXIMUM
+            # confidence 0.85 — so a price already rescued to 0.5 could ship
+            # with full conviction into sizing. Degenerate params get the
+            # FLOOR confidence, loudly.
+            logger.warning(
+                "get_confidence(%s): non-finite sigma ratio (sigma=%s, default=%s) — "
+                "returning floor confidence 0.15",
+                indicator,
+                dist.sigma,
+                default_sigma,
+            )
+            return 0.15
         # ratio < 1 → we have better info → higher confidence
         # ratio = 1 → default uncertainty → moderate confidence
         # ratio > 1 → extra uncertainty → lower confidence
