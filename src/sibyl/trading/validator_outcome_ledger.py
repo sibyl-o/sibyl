@@ -269,19 +269,23 @@ class ValidatorOutcomeRecorder:
         A line that fails to decode or parse is SKIPPED, not fatal — a torn
         write from a concurrent appender must not take down the settlement path.
 
-        ARCHIVE FALLBACK (jsonl-rotation): the decisions file keeps a bounded
+        ARCHIVE-AWARE (jsonl-rotation): the decisions file keeps a bounded
         live tail (14d / 96 MiB — ``jsonl_rotation.POLICIES``); older rows sit
-        in gzip segments under ``data/archive/validator_decisions/``. A
-        contract whose decisions predate the tail (long-dated books like
-        KXNFLMVP settle months after the decision) would otherwise settle with
-        no join, so when the LIVE scan finds nothing the archives are scanned
-        too (oldest first, same prefilter). The fallback fires only for
-        genuinely old contracts — the common case (fresh contract, hits in the
-        live tail) never touches an archive. Deliberate boundary: a contract
-        with decisions BOTH sides of the rotation cutoff joins only its live
-        rows (the settlement produced hits, so archives are skipped); that can
-        drop pre-cutoff duplicate rows of a still-deciding contract, never the
-        settlement itself.
+        in gzip segments under ``data/archive/validator_decisions/``. The join
+        scans BOTH — archives (oldest first) then the live tail — and returns
+        the UNION, so a long-dated contract whose decisions rotated out
+        entirely (KXNFLMVP settles months after the decision) still joins, and
+        a contract whose decisions STRADDLE the rotation cutoff joins all of
+        them, not just the live-side rows. The union is deliberately NOT
+        deduped: rotation's conservation invariant (crash recovery included)
+        guarantees every line is readable in exactly one place, and duplicate
+        identical rows WITHIN a file are a pre-existing contract this method
+        must preserve (each produces its own outcome row, as before rotation).
+
+        Cost, honestly: every settlement now streams the gzip archives too
+        (byte-prefiltered, so almost nothing is parsed). Settlement events are
+        a few dozen per day; the archives decompress at ~hundreds of MB/s.
+        This trades seconds per settlement for never dropping a join row.
         """
         if not contract_id:
             return []
@@ -291,36 +295,21 @@ class ValidatorOutcomeRecorder:
         if not needle:
             return []
 
+        from sibyl.monitoring.jsonl_rotation import iter_history_lines
+
         hits: list[dict[str, Any]] = []
-        if self._decisions_path.exists():
-            with self._decisions_path.open("rb") as fh:
-                for raw in fh:
-                    # Byte prefilter: rejects ~every line without parsing it.
-                    # This is what makes a full scan affordable at large sizes.
-                    if needle not in raw:
-                        continue
-                    try:
-                        row = json.loads(raw)
-                    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-                        continue
-                    # `needle in raw` also matches the id appearing in some
-                    # other field, so re-check exactly.
-                    if isinstance(row, dict) and row.get("contract_id") == contract_id:
-                        hits.append(row)
-        if hits:
-            return hits
-
-        # Live tail had nothing — the decisions (if any) rotated out. Streamed
-        # gunzip scan, fail-soft per segment, off the common path.
-        from sibyl.monitoring.jsonl_rotation import iter_archive_lines
-
-        for raw in iter_archive_lines(self._decisions_path):
+        # Archives (oldest first) then live: global chronological file order.
+        for raw in iter_history_lines(self._decisions_path):
+            # Byte prefilter: rejects ~every line without parsing it. This is
+            # what makes a full scan affordable at large sizes.
             if needle not in raw:
                 continue
             try:
                 row = json.loads(raw)
             except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
                 continue
+            # `needle in raw` also matches the id appearing in some other
+            # field, so re-check exactly.
             if isinstance(row, dict) and row.get("contract_id") == contract_id:
                 hits.append(row)
         return hits

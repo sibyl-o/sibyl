@@ -279,6 +279,165 @@ def test_race_window_loses_at_most_the_final_append(tmp_path):
     assert sorted(_read_lines(live) + _read_segment(seg)) == sorted(old + fresh)
 
 
+class SimulatedCrash(RuntimeError):
+    pass
+
+
+def _history(live) -> list[str]:
+    return [line.decode().rstrip("\n") for line in iter_history_lines(live)]
+
+
+def test_crash_between_pending_and_live_replace_converges(tmp_path):
+    """CRASH SAFETY window 2: segment verified (.pending), live NOT yet
+    replaced. Readers see each row once; the re-run must converge to
+    exactly-once with NO duplicate second segment (the old ordering's bug)."""
+    old = [_row(NOW - timedelta(days=30), i=i) for i in range(5)]
+    fresh = [_row(NOW - timedelta(hours=1), i=10 + i) for i in range(3)]
+    live = tmp_path / "data/test.jsonl"
+    _write_lines(live, old + fresh)
+    policy = _policy(tmp_path)
+
+    def crash():
+        raise SimulatedCrash
+
+    with pytest.raises(SimulatedCrash):
+        rotate_file(policy, root=tmp_path, now=NOW, _pre_replace_hook=crash)
+
+    # Crashed state: live untouched, pending invisible to readers → no dup, no loss.
+    assert _read_lines(live) == old + fresh
+    assert archive_segments(live) == []
+    assert _history(live) == old + fresh
+
+    # Re-run converges: recovery subtracts + finalizes; ONE segment, exact
+    # conservation, no duplicates.
+    result = rotate_file(policy, root=tmp_path, now=NOW)
+    assert result.recovered_pending == 1
+    assert result.recovered_rows_deduped == 5
+    (seg,) = archive_segments(live)
+    assert _read_lines(live) == fresh
+    assert sorted(_read_lines(live) + _read_segment(seg)) == sorted(old + fresh)
+    # And the re-run found nothing further to archive (idempotent).
+    assert result.reason == "nothing to archive"
+
+
+def test_crash_between_live_replace_and_finalize_converges(tmp_path):
+    """CRASH SAFETY window 3: live already the tail, segment still .pending.
+    The archived rows are temporarily invisible; the re-run must finalize the
+    pending without loss or duplication."""
+    old = [_row(NOW - timedelta(days=30), i=i) for i in range(5)]
+    fresh = [_row(NOW - timedelta(hours=1), i=10 + i) for i in range(3)]
+    live = tmp_path / "data/test.jsonl"
+    _write_lines(live, old + fresh)
+    policy = _policy(tmp_path)
+
+    def crash():
+        raise SimulatedCrash
+
+    with pytest.raises(SimulatedCrash):
+        rotate_file(policy, root=tmp_path, now=NOW, _pre_finalize_hook=crash)
+
+    # Crashed state: live is the tail; archived rows only in .pending
+    # (invisible until recovery — the documented at-most-one-timer-period gap).
+    assert _read_lines(live) == fresh
+    assert archive_segments(live) == []
+
+    result = rotate_file(policy, root=tmp_path, now=NOW)
+    assert result.recovered_pending == 1
+    assert result.recovered_rows_deduped == 0  # live had no copies to remove
+    (seg,) = archive_segments(live)
+    assert _read_lines(live) == fresh
+    assert _read_segment(seg) == old
+    assert sorted(_read_lines(live) + _read_segment(seg)) == sorted(old + fresh)
+
+
+def test_repeated_crash_and_rerun_never_duplicates(tmp_path):
+    """The consensus blocker, end to end: crash in window 2, then crash in
+    window 3 on the recovery-bearing rerun, then a clean run — history must
+    still be exactly-once."""
+    old = [_row(NOW - timedelta(days=30), i=i) for i in range(4)]
+    fresh = [_row(NOW - timedelta(hours=1), i=10 + i) for i in range(2)]
+    live = tmp_path / "data/test.jsonl"
+    _write_lines(live, old + fresh)
+    policy = _policy(tmp_path)
+
+    def crash():
+        raise SimulatedCrash
+
+    with pytest.raises(SimulatedCrash):
+        rotate_file(policy, root=tmp_path, now=NOW, _pre_replace_hook=crash)
+    # A late append lands while the first rotation sits crashed, so the rerun
+    # has NEW rows to archive and genuinely reaches window 3.
+    late_old = _row(NOW - timedelta(days=20), i=99)
+    with live.open("a") as fh:
+        fh.write(late_old + "\n")
+    # Recovery completes at the start of the next call (it runs first and is
+    # idempotent), then that call's own rotation crashes in window 3.
+    with pytest.raises(SimulatedCrash):
+        rotate_file(policy, root=tmp_path, now=NOW, _pre_finalize_hook=crash)
+    result = rotate_file(policy, root=tmp_path, now=NOW)
+    assert result.recovered_pending == 1  # the window-3 pending, finalized now
+
+    segments = archive_segments(live)
+    assert len(segments) == 2
+    all_lines = _read_lines(live) + [line for s in segments for line in _read_segment(s)]
+    assert sorted(all_lines) == sorted(old + fresh + [late_old])
+    assert _read_lines(live) == fresh
+
+
+def test_throwing_protect_predicate_fails_the_rotation(tmp_path):
+    """A broken protect predicate must fail closed (raw untouched), never
+    silently pin or archive rows whose protection status is unknown."""
+    rows = [json.dumps({"traded": True, "i": i}) for i in range(3)]
+    live = tmp_path / "data/test.jsonl"
+    _write_lines(live, rows)
+    before = live.read_bytes()
+
+    def broken(row):
+        raise ValueError("boom")
+
+    policy = _policy(tmp_path, keep_days=0.0, timestamp_keys=(), protect=broken)
+    with pytest.raises(ValueError):
+        rotate_file(policy, root=tmp_path, now=NOW)
+    assert live.read_bytes() == before
+    assert archive_segments(live) == []
+
+    results = jr.rotate_all(root=tmp_path, policies=(policy,), now=NOW)
+    assert results[0].reason.startswith("FAILED")
+    assert live.read_bytes() == before
+
+
+def test_rotation_preserves_live_mtime(tmp_path):
+    """mtime means "last append" (incident_digest's taker-liveness clock reads
+    it); a rotation is not an append and must not refresh it."""
+    import os as _os
+
+    old = [_row(NOW - timedelta(days=30), i=i) for i in range(3)]
+    fresh = [_row(NOW - timedelta(hours=1), i=10 + i) for i in range(2)]
+    live = tmp_path / "data/test.jsonl"
+    _write_lines(live, old + fresh)
+    stamp = (NOW - timedelta(hours=6)).timestamp()
+    _os.utime(live, (stamp, stamp))
+
+    result = rotate_file(_policy(tmp_path), root=tmp_path, now=NOW)
+
+    assert result.rotated
+    assert live.stat().st_mtime == pytest.approx(stamp, abs=1e-3)
+
+
+def test_iter_archive_lines_strict_raises_on_corrupt_segment(tmp_path):
+    live = tmp_path / "data/test.jsonl"
+    _write_lines(live, [_row(NOW - timedelta(days=30), i=1)])
+    rotate_file(_policy(tmp_path), root=tmp_path, now=NOW)
+    (seg,) = archive_segments(live)
+    seg.write_bytes(b"this is not gzip")
+
+    # Default: loud log, degraded-but-alive read (the settle path must not die).
+    assert list(jr.iter_archive_lines(live)) == []
+    # Strict: a caller that must not compute on partial history gets a raise.
+    with pytest.raises(jr.RotationError):
+        list(jr.iter_archive_lines(live, strict=True))
+
+
 def test_torn_final_line_is_quarantined_with_newline(tmp_path):
     keep = _row(NOW - timedelta(hours=1), i=1)
     live = tmp_path / "data/test.jsonl"
@@ -396,14 +555,56 @@ def test_iter_history_since_skips_provably_old_segments(tmp_path):
     rotate_file(policy, root=tmp_path, now=NOW - 10 * day)
     live.write_text("")
 
-    # since == the first segment's rotation instant → that segment is provably
-    # all-older (rows precede their rotation) and is skipped; the second stays.
-    got = [line.decode().rstrip("\n") for line in iter_history_lines(live, since=NOW - 30 * day)]
+    # A segment named T is skippable only once T + 1s <= since: segment names
+    # truncate to whole seconds, so rows can carry timestamps up to T+0.999s.
+    got = [
+        line.decode().rstrip("\n")
+        for line in iter_history_lines(live, since=NOW - 30 * day + timedelta(seconds=1))
+    ]
     assert got == batch2
+
+    # since == the segment's own rotation instant must SCAN it — a row
+    # timestamped exactly `since` may sit inside (exact-equality visibility).
+    got = [line.decode().rstrip("\n") for line in iter_history_lines(live, since=NOW - 30 * day)]
+    assert got == batch1 + batch2
 
     # A since BEFORE the first rotation instant keeps both.
     got = [line.decode().rstrip("\n") for line in iter_history_lines(live, since=NOW - 31 * day)]
     assert got == batch1 + batch2
+
+
+def test_boundary_row_at_exact_since_stays_visible(tmp_path):
+    """End-to-end pin of the off-by-one: a row settled exactly at `since`,
+    archived into a segment named that same second, must be returned by a
+    load_outcomes(settled_since=since) read."""
+    from sibyl.trading.validator_outcome_ledger import load_outcomes
+
+    live = tmp_path / "data/validator_outcomes.jsonl"
+    boundary = NOW - timedelta(days=30)
+    # Sub-second: appended 0.4s after the named second — truncation must not hide it.
+    subsecond = boundary + timedelta(microseconds=400_000)
+    _write_lines(
+        live,
+        [
+            json.dumps({"settled_at": boundary.isoformat(), "domain": "crypto", "i": 0}),
+            json.dumps({"settled_at": subsecond.isoformat(), "domain": "crypto", "i": 1}),
+        ],
+    )
+    # keep_days=0 forces both rows into the archive segment, which is named
+    # with the rotation instant truncated to the SAME second the rows carry.
+    policy = _policy(
+        tmp_path,
+        relpath="data/validator_outcomes.jsonl",
+        keep_days=0.0,
+        timestamp_keys=("settled_at",),
+    )
+    result = rotate_file(policy, root=tmp_path, now=boundary + timedelta(microseconds=500_000))
+    assert result.lines_archived == 2
+
+    rows = load_outcomes(live, settled_since=boundary)
+    assert [r["i"] for r in rows] == [0, 1]
+    rows = load_outcomes(live, settled_since=subsecond)
+    assert [r["i"] for r in rows] == [1]
 
 
 def test_iter_history_survives_missing_live_file(tmp_path):
@@ -453,7 +654,18 @@ def test_load_outcomes_spans_rotation(tmp_path):
     assert len(rows) == 6
 
 
-def test_decisions_join_falls_back_to_archives(tmp_path):
+def _decision_line(ts: datetime, contract_id: str, decision: str = "approve") -> str:
+    return json.dumps(
+        {
+            "timestamp": ts.isoformat(),
+            "contract_id": contract_id,
+            "decision": decision,
+            "signal": {"side": "yes"},
+        }
+    )
+
+
+def test_decisions_join_spans_archives_and_live(tmp_path):
     from sibyl.trading.validator_outcome_ledger import ValidatorOutcomeRecorder
 
     live = tmp_path / "data/validator_decisions.jsonl"
@@ -464,35 +676,56 @@ def test_decisions_join_falls_back_to_archives(tmp_path):
         timestamp_keys=("timestamp",),
     )
     day = timedelta(days=1)
-    long_dated = json.dumps(
-        {
-            "timestamp": (NOW - 90 * day).isoformat(),
-            "contract_id": "KXNFLMVP-26-JALLEN",
-            "decision": "approve",
-            "signal": {"side": "yes"},
-        }
-    )
-    _write_lines(live, [long_dated])
+    long_dated = _decision_line(NOW - 90 * day, "KXNFLMVP-26-JALLEN")
+    straddle_old = _decision_line(NOW - 60 * day, "KXNFLGAME-STRADDLE", decision="reduce")
+    _write_lines(live, [long_dated, straddle_old])
     rotate_file(policy, root=tmp_path, now=NOW)
-    fresh = json.dumps(
-        {
-            "timestamp": NOW.isoformat(),
-            "contract_id": "KXBTCD-FRESH",
-            "decision": "approve",
-            "signal": {"side": "yes"},
-        }
-    )
+    fresh = _decision_line(NOW, "KXBTCD-FRESH")
+    straddle_new = _decision_line(NOW - 1 * day, "KXNFLGAME-STRADDLE", decision="approve")
     with live.open("a") as fh:
-        fh.write(fresh + "\n")
+        fh.write(fresh + "\n" + straddle_new + "\n")
 
     recorder = ValidatorOutcomeRecorder(
         decisions_path=live,
         outcomes_path=tmp_path / "data/validator_outcomes.jsonl",
     )
-    # Live hit: archives never needed.
+    # Fresh contract: found in the live tail.
     assert [r["contract_id"] for r in recorder._decisions_for("KXBTCD-FRESH")] == ["KXBTCD-FRESH"]
-    # Rotated-out long-dated contract: found via the archive fallback.
+    # Rotated-out long-dated contract: found in the archives.
     hits = recorder._decisions_for("KXNFLMVP-26-JALLEN")
     assert [r["contract_id"] for r in hits] == ["KXNFLMVP-26-JALLEN"]
+    # STRADDLE: two DISTINCT decisions on opposite sides of the rotation
+    # cutoff — BOTH visible, archive row first (chronological file order).
+    hits = recorder._decisions_for("KXNFLGAME-STRADDLE")
+    assert [r["decision"] for r in hits] == ["reduce", "approve"]
     # Absent everywhere: still empty.
     assert recorder._decisions_for("KXNOPE-NOTHING") == []
+
+
+def test_decisions_join_preserves_within_file_duplicates(tmp_path):
+    """Pre-existing contract, preserved across the archive boundary: duplicate
+    identical rows WITHIN a file each join (each produces its own outcome row
+    — see test_validator_outcome_scan.py, which pins the same for the live
+    file). Exactly-once ACROSS the boundary is the rotation's conservation
+    invariant, pinned by the crash tests above — so the union needs no dedupe."""
+    from sibyl.trading.validator_outcome_ledger import ValidatorOutcomeRecorder
+
+    live = tmp_path / "data/validator_decisions.jsonl"
+    line = _decision_line(NOW - 60 * timedelta(days=1), "KXNFLMVP-26-DUP")
+    _write_lines(live, [line, line])  # two identical rows, both archived
+    rotate_file(
+        _policy(
+            tmp_path,
+            relpath="data/validator_decisions.jsonl",
+            keep_days=14.0,
+            timestamp_keys=("timestamp",),
+        ),
+        root=tmp_path,
+        now=NOW,
+    )
+
+    recorder = ValidatorOutcomeRecorder(
+        decisions_path=live,
+        outcomes_path=tmp_path / "data/validator_outcomes.jsonl",
+    )
+    assert len(recorder._decisions_for("KXNFLMVP-26-DUP")) == 2

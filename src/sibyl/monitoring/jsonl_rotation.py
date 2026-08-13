@@ -17,17 +17,47 @@ copy-then-``os.replace`` rotation safe: a writer that appends after the
 rotation's final read simply lands in the freshly replaced file on its next
 ``open("a")``. The rotation:
 
-1. streams the live file once, partitioning each line into KEEP (inside the
-   retention window, or protected by the policy's predicate) or ARCHIVE;
-2. streams the ARCHIVE lines into a gzip segment under
-   ``<live_dir>/archive/<stem>/<stem>.<UTC-ts>.jsonl.gz``;
-3. fsyncs the segment, RE-READS it, and verifies its line count equals the
+1. recovers any interrupted previous rotation (see CRASH SAFETY);
+2. streams the live file once, partitioning each line into KEEP (inside the
+   retention window, or protected by the policy's predicate) or ARCHIVE, and
+   streams the ARCHIVE lines into a gzip temp under
+   ``<live_dir>/archive/<stem>/``;
+3. fsyncs the temp, RE-READS it, and verifies its line count equals the
    archived count — any mismatch aborts with the raw file untouched
    (fail-closed: nothing is removed from the live file until a verified
    compressed copy is durable);
-4. writes the KEEP lines to a temp file, drains any lines concurrently
-   appended during steps 1-3 into it, and ``os.replace``s it over the live
-   file.
+4. renames the verified temp to ``<segment>.pending`` — from here on a
+   ``.pending`` file is BY CONSTRUCTION complete and verified;
+5. writes the KEEP lines to a temp file, drains concurrently appended lines
+   into it, and ``os.replace``s it over the live file (original mtime is
+   restored — mtime means "last append", and incident_digest's taker-liveness
+   clock reads it);
+6. renames ``.pending`` to the final ``<stem>.<UTC-ts>.jsonl.gz``, which is
+   the only name readers ever see.
+
+CRASH SAFETY (the no-loss AND no-duplicate argument, per crash window):
+
+* crash before step 4 — only a ``*.tmp`` exists; live untouched. Recovery
+  deletes stray tmps (unverifiable) and the rerun redoes everything.
+  No loss, no duplicate.
+* crash between steps 4 and 5 — ``.pending`` holds a verified copy of rows
+  that ALSO still sit in live. Readers see each row once (``.pending`` is
+  invisible to them). Recovery subtracts the pending segment's lines from
+  live (multiset, sha1-of-line counts), replaces live, then finalizes the
+  pending. No loss, no duplicate. (The old ordering — publish the segment
+  BEFORE replacing live — turned this window into permanent duplicate
+  history: the rerun re-archived the same rows into a second segment.)
+* crash between steps 5 and 6 — live is already the tail; the archived rows
+  exist only in ``.pending``, which is verified and durable. They are
+  invisible to readers until recovery finalizes the pending at the next run
+  (at most one timer period). Recovery's subtraction removes ~nothing and
+  finalizes. No loss, no duplicate.
+* byte-identical rows are the one caveat of the subtraction: recovery keeps
+  the multiset union correct but cannot tell two byte-equal copies apart, so
+  a crash can collapse duplicate copies that straddle the boundary. Decision
+  and outcome rows carry microsecond timestamps (byte-equal rows do not occur
+  in practice); soak skip rows can byte-collide but are diagnostics no
+  verdict reads.
 
 CONCURRENCY, HONESTLY. The drain loop re-reads the live file until its size is
 stable, so lines appended during the rotation survive. The residual race is
@@ -42,18 +72,67 @@ keep even that window mostly idle.
 TIMESTAMP INVARIANT (what makes archive segments skippable). Every row's
 timestamp field is stamped at or before the moment it is appended (decision
 ``timestamp`` = append time; outcome ``settled_at`` is always in the past when
-the settle path appends the row). Therefore a segment rotated at time ``T``
-contains only rows whose timestamps are ``<= T``, and a windowed reader with
-``since >= T`` may skip that segment entirely — :func:`iter_history_lines`
-relies on this.
+the settle path appends the row). A segment named with rotation instant ``T``
+(truncated to whole seconds) therefore holds only rows timestamped strictly
+before ``T + 1s``, so a windowed reader may skip it iff ``T + 1s <= since`` —
+rows timestamped exactly at ``since`` stay visible, and second-truncation can
+never hide a sub-second row. :func:`archive_segments` implements exactly this.
 
-CONSUMERS. Archive-aware readers (``load_outcomes``,
-``ValidatorOutcomeRecorder._decisions_for``) see the full history through
-:func:`iter_history_lines` / :func:`iter_archive_lines`; bounded-window
-readers (30d tournament/calibration windows, the 5d-bounded settlement
-pollers) read the live tail, which the per-file retention below keeps wider
-than every recurring window. Research scripts that want everything can
-``zcat data/archive/<stem>/*.gz | cat - <live>``.
+CONSUMER ROUTES (the per-reader audit — every known reader and how it copes):
+
+==========================================================  ==================
+Reader (window)                                             Route
+==========================================================  ==================
+``load_outcomes`` (ledger's canonical reader) and through   archive-aware
+it: ``binary_gate`` fold windows; ``scoreboard_pairs.       loader
+paired_comparison`` crypto (``settled_since`` = the
+trial's FROZEN ``registered_at`` — a pre-registered OOS
+window that must never degrade to the live tail, and does
+not: segments older than ``since`` are provably skippable,
+newer ones are read); portal ``validator_progress`` (30d);
+CLI summary (full history)
+``tournament.score_round_for_binary_challenger`` (30d)      archive-aware (via
+                                                            ``load_outcomes``)
+``tournament.cohort_prediction_correlation`` — the          archive-aware (via
+ADR-005 §5 diversity gate reads FULL history                ``load_outcomes``)
+``alpha_decay_watcher`` (30d recent + 60d baseline = 90d,   archive-aware (via
+wider than the 45d tail)                                    ``load_outcomes``)
+``ValidatorOutcomeRecorder._decisions_for`` (join; long-    archive-aware
+dated contracts, e.g. KXNFLMVP, decide months before        (live ∪ archives,
+settlement)                                                 line-deduped)
+``CryptoSettlementPoller._latest_decisions`` +              live-tail-only BY
+``settle_crypto_cohort_outcomes`` — candidates bounded to   DESIGN (5d << 14d
+5d settle age (Kalshi's ~2-3d result window + margin)       tail)
+``CryptoSettlementPoller._settled_pairs`` outcome dedup —   live-tail-only BY
+only guards the 5d-bounded candidates above                 DESIGN
+``rolling_calibration.build_rolling_calibrator`` (30d from  live-tail-only BY
+latest row) + ``refit_rolling_calibrators`` — 30d < 45d     DESIGN: a model
+tail; cap-binding is loudly flagged (``cap_evicted``)       idle >45d SHOULD
+                                                            refit to None,
+                                                            not to stale rows
+``flywheel_status`` funnel counts + 30d IC                  live-tail-only BY
+                                                            DESIGN (its
+                                                            docstring says so)
+portal last-1000-lines expert panel (newest rows only)      live-tail-only BY
+                                                            DESIGN
+``compute_paired_comparison`` (soak STOP/GO verdict)        live-only: traded
+                                                            rows are PINNED
+                                                            live by ``protect``
+``incident_digest`` taker-liveness clock                    mtime only
+                                                            (preserved across
+                                                            rotation)
+research scripts (diagnose/recalibrate/retrain/v17-watch)   live tail by
+— operator-run, not on any gate                             default; full
+                                                            history via
+                                                            ``zcat`` of
+                                                            archives
+==========================================================  ==================
+
+EXCLUDED FILES (not rotated here, on purpose):
+``data/settled_crypto_results.jsonl`` (M5 reconciler's authoritative replay
+cache), ``logs/trading/settlements.jsonl`` (already rotated nightly; the
+projector reads rotated siblings), ``data/options_trades.jsonl`` (sleeves
+replay the whole log; within its 32 MiB budget).
 """
 
 from __future__ import annotations
@@ -110,7 +189,10 @@ class RotationPolicy:
     ``protect`` — rows this predicate accepts NEVER leave the live file
     (e.g. soak ``traded`` rows: the STOP/GO paired stats need every one of
     them, and there are only ever a few thousand). Malformed lines cannot
-    prove protection and are archived.
+    prove protection and are archived. A predicate that RAISES fails the whole
+    rotation (raw file untouched) — silently pinning or archiving rows whose
+    protection status is unknown would corrupt the policy either way, and a
+    broken predicate is a bug that must surface, not a condition to paper over.
     """
 
     name: str
@@ -144,6 +226,12 @@ def _soak_protect(row: dict[str, Any]) -> bool:
 #   ValidatorOutcomeRecorder join for long-dated contracts (e.g. KXNFLMVP,
 #   decided months before settlement) — reads the archive segments through
 #   iter_archive_lines. 96 MiB cap ≈ 200k rows at the measured 496 B/row.
+#   CAP-BINDS REALITY: 14d is the design intent, but at the incident-era write
+#   rate (~4.7M rows over ~3 months ≈ 50k rows/day ≈ 25 MB/day) the 96 MiB cap
+#   binds at ~4 days — deliberately so. The cap is the doctor-clearing
+#   guarantee; every consumer that could need more than the cap-bound tail is
+#   archive-aware (the join) or 5d-bounded (the pollers), and cap_evicted
+#   warns loudly whenever the cap, not the window, decided the tail.
 #
 # validator_outcomes.jsonl — the widest RECURRING reader is
 #   alpha_decay_watcher's 30d-recent vs 60d-baseline split (archive-aware
@@ -159,8 +247,11 @@ def _soak_protect(row: dict[str, Any]) -> bool:
 # crypto_rv_soak_events.jsonl — verdict-bearing (traded) rows are protected
 #   live forever; skip diagnostics are archived on every rotation
 #   (keep_days=0; skip rows carry no timestamp field at all, so an age window
-#   could not apply anyway). incident_digest reads only the file's mtime
-#   (taker liveness), which appends keep fresh regardless of rotation.
+#   could not apply anyway), so the byte cap only ever engages against the
+#   protected traded rows — a few thousand rows by design, never near 96 MiB.
+#   The cap sits BELOW the doctor budget (128 MiB in probes/capacity.py) so a
+#   healthy rotated file can never draw a capacity finding. incident_digest
+#   reads only the file's mtime (taker liveness); rotation preserves it.
 POLICIES: tuple[RotationPolicy, ...] = (
     RotationPolicy(
         name="validator_decisions",
@@ -180,7 +271,7 @@ POLICIES: tuple[RotationPolicy, ...] = (
         name="crypto_rv_soak_events",
         relpath="data/research/crypto_rv_soak_events.jsonl",
         keep_days=0.0,
-        max_live_bytes=192 * _MIB,
+        max_live_bytes=96 * _MIB,
         timestamp_keys=(),
         protect=_soak_protect,
     ),
@@ -202,6 +293,8 @@ class RotationResult:
     cap_evicted: int = 0  # kept-by-age lines archived because max_live_bytes bound
     segment_path: str | None = None
     segment_bytes: int | None = None
+    recovered_pending: int = 0  # interrupted-rotation segments finalized at start
+    recovered_rows_deduped: int = 0  # live rows removed because a pending held them
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -216,6 +309,8 @@ class RotationResult:
             "cap_evicted": self.cap_evicted,
             "segment_path": self.segment_path,
             "segment_bytes": self.segment_bytes,
+            "recovered_pending": self.recovered_pending,
+            "recovered_rows_deduped": self.recovered_rows_deduped,
         }
 
 
@@ -245,11 +340,20 @@ def segment_timestamp(segment: Path) -> datetime | None:
 
 
 def archive_segments(live_path: Path, *, since: datetime | None = None) -> list[Path]:
-    """The file's archive segments, oldest first.
+    """The file's archive segments, oldest first (``.pending``/``.tmp`` excluded).
 
-    ``since`` skips segments rotated at or before it — sound because every row
-    in a segment was appended (and therefore timestamped) no later than the
-    segment's rotation instant (module docstring, "TIMESTAMP INVARIANT").
+    ``since`` skips a segment iff ``segment_ts + 1s <= since``. Two boundary
+    cases make the ``+ 1s`` load-bearing (both were off-by-one bugs before):
+
+    * exact equality — a row timestamped exactly ``since`` may sit in a
+      segment NAMED ``since`` (rows precede their rotation instant, and the
+      row filter downstream keeps ``ts == since``), so that segment must be
+      scanned, not skipped;
+    * second truncation — segment names truncate the rotation instant to
+      whole seconds, so a segment named ``T`` can hold rows appended up to
+      ``T + 0.999…s``; only ``T + 1s <= since`` proves every row predates
+      ``since``.
+
     Segments whose name carries no parsable timestamp are always included:
     they cannot prove they are skippable.
     """
@@ -260,34 +364,57 @@ def archive_segments(live_path: Path, *, since: datetime | None = None) -> list[
     for seg in sorted(adir.glob(f"{adir.name}.*.jsonl.gz")):
         if since is not None:
             ts = segment_timestamp(seg)
-            if ts is not None and ts <= since:
+            if ts is not None and ts + timedelta(seconds=1) <= since:
                 continue
         out.append(seg)
     return out
 
 
-def iter_archive_lines(live_path: Path, *, since: datetime | None = None) -> Iterator[bytes]:
+def iter_archive_lines(
+    live_path: Path,
+    *,
+    since: datetime | None = None,
+    strict: bool = False,
+) -> Iterator[bytes]:
     """Raw lines from the archive segments (oldest first), then nothing else.
 
-    Fail-soft per segment: a corrupt/unreadable segment is logged and skipped
-    rather than killing the caller (these run on settle paths and gates).
+    An unreadable segment means the caller is seeing PARTIAL HISTORY. Default
+    behavior is log-at-ERROR and continue — these iterators run on settle
+    paths and inside gates where raising would trade a measurement gap for an
+    outage — but the log is loud and names the blind spot. ``strict=True``
+    raises :class:`RotationError` instead, for callers that must not compute
+    on a silently truncated history.
     """
     for seg in archive_segments(live_path, since=since):
         try:
             with gzip.open(seg, "rb") as fh:
                 yield from fh
-        except OSError:
-            logger.warning("jsonl_rotation: unreadable archive segment %s (skipped)", seg)
+        except OSError as exc:
+            if strict:
+                raise RotationError(f"unreadable archive segment {seg}: {exc}") from exc
+            logger.error(
+                "jsonl_rotation: PARTIAL HISTORY — archive segment %s is unreadable "
+                "(%s); every row in it is invisible to this read",
+                seg,
+                exc,
+            )
 
 
-def iter_history_lines(live_path: Path, *, since: datetime | None = None) -> Iterator[bytes]:
+def iter_history_lines(
+    live_path: Path,
+    *,
+    since: datetime | None = None,
+    strict: bool = False,
+) -> Iterator[bytes]:
     """Raw lines across archives (oldest first) then the live file.
 
     The full-history view a formerly full-file consumer reads to keep its
     window intact after rotation. Missing live file yields archives only;
-    missing both yields nothing.
+    missing both yields nothing. ``strict`` is forwarded to
+    :func:`iter_archive_lines` (raise on unreadable segments instead of the
+    default loud-log-and-continue).
     """
-    yield from iter_archive_lines(live_path, since=since)
+    yield from iter_archive_lines(live_path, since=since, strict=strict)
     if live_path.is_file():
         with live_path.open("rb") as fh:
             yield from fh
@@ -363,6 +490,94 @@ def _count_gzip_lines(path: Path) -> int:
     return n
 
 
+def _line_digest(raw: bytes) -> bytes:
+    """Identity of one raw line for the recovery multiset (sha1 of the bytes)."""
+    import hashlib
+
+    return hashlib.sha1(raw).digest()
+
+
+def _restore_mtime(path: Path, stat: os.stat_result) -> None:
+    """Best-effort: put the pre-replace (atime, mtime) back on the new inode.
+
+    mtime on these files means "time of last append" — incident_digest's
+    taker-liveness clock reads it — and a rotation is not an append, so the
+    replace must not refresh it.
+    """
+    try:
+        os.utime(path, (stat.st_atime, stat.st_mtime))
+    except OSError:  # pragma: no cover - a failed utime must not fail a rotation
+        logger.warning("jsonl_rotation: could not restore mtime on %s", path)
+
+
+def _recover_interrupted(live: Path, archive_dir: Path, result: RotationResult) -> None:
+    """Converge any interrupted previous rotation (module docstring, CRASH SAFETY).
+
+    ``*.jsonl.gz.tmp`` files are unverifiable partial writes — deleted (their
+    rows are still in the live file). A ``*.jsonl.gz.pending`` file is BY
+    CONSTRUCTION a verified, fsynced segment whose live-replace and/or
+    finalize never happened: subtract its lines from live (multiset — a crash
+    BEFORE the live-replace leaves them duplicated there; a crash AFTER
+    removes nothing), then finalize it under the name readers see. Either
+    crash window converges to exactly-once history.
+    """
+    if not archive_dir.is_dir():
+        return
+    stem = archive_dir.name
+    for stray in sorted(archive_dir.glob(f"{stem}.*.jsonl.gz.tmp")):
+        logger.warning("jsonl_rotation: deleting unverified temp %s", stray)
+        stray.unlink(missing_ok=True)
+
+    for pending in sorted(archive_dir.glob(f"{stem}.*.jsonl.gz.pending")):
+        counts: dict[bytes, int] = {}
+        pending_lines = 0
+        with gzip.open(pending, "rb") as fh:
+            for raw in fh:
+                digest = _line_digest(raw)
+                counts[digest] = counts.get(digest, 0) + 1
+                pending_lines += 1
+
+        removed = 0
+        if live.is_file() and pending_lines:
+            live_stat = live.stat()
+            tmp = live.with_name(live.name + ".recover-tmp")
+            try:
+                with tmp.open("wb") as out, live.open("rb") as fh:
+                    for raw in fh:
+                        if raw.endswith(b"\n"):
+                            digest = _line_digest(raw)
+                            if counts.get(digest, 0) > 0:
+                                counts[digest] -= 1
+                                removed += 1
+                                continue
+                        out.write(raw)  # torn tail passes through verbatim
+                    out.flush()
+                    os.fsync(out.fileno())
+                if removed:
+                    os.replace(tmp, live)
+                    _fsync_dir(live.parent)
+                    _restore_mtime(live, live_stat)
+            finally:
+                tmp.unlink(missing_ok=True)
+
+        final = pending.with_name(pending.name[: -len(".pending")])
+        if final.exists():  # a completed twin from a re-run collision
+            final = _next_segment_path(
+                archive_dir, stem, datetime.now(UTC)
+            )  # pragma: no cover - requires a same-name crash+rerun collision
+        os.replace(pending, final)
+        _fsync_dir(archive_dir)
+        result.recovered_pending += 1
+        result.recovered_rows_deduped += removed
+        logger.warning(
+            "jsonl_rotation: recovered interrupted rotation — finalized %s "
+            "(%d rows, %d duplicate rows removed from live)",
+            final,
+            pending_lines,
+            removed,
+        )
+
+
 def rotate_file(
     policy: RotationPolicy,
     *,
@@ -370,17 +585,26 @@ def rotate_file(
     now: datetime | None = None,
     dry_run: bool = False,
     _pre_replace_hook: Callable[[], None] | None = None,
+    _pre_finalize_hook: Callable[[], None] | None = None,
 ) -> RotationResult:
-    """Rotate one file per its policy. Fail-closed: any error before the final
-    ``os.replace`` leaves the live file byte-identical to what a crash would.
+    """Rotate one file per its policy. Fail-closed: any error before the live
+    ``os.replace`` leaves the live file byte-identical, and any crash AFTER it
+    is converged by :func:`_recover_interrupted` on the next run (the pending
+    segment is already verified and durable by then). See CRASH SAFETY in the
+    module docstring for the window-by-window argument.
 
-    ``_pre_replace_hook`` is a test seam: it runs after the drain loop's final
-    read and before ``os.replace``, i.e. inside the documented at-most-lose-N
-    race window, so the race can be exercised deterministically.
+    ``_pre_replace_hook`` runs after the drain loop's final read and before
+    the live ``os.replace`` (the documented at-most-lose-N race window);
+    ``_pre_finalize_hook`` runs after the live replace and before the pending
+    segment is finalized (the crash window recovery must converge). Both are
+    test seams.
     """
     now = now or datetime.now(UTC)
     live = root / policy.relpath
     result = RotationResult(name=policy.name, path=str(live), rotated=False, reason="")
+
+    if not dry_run:
+        _recover_interrupted(live, default_archive_dir(live), result)
 
     if not live.is_file():
         result.reason = "missing"
@@ -494,10 +718,15 @@ def rotate_file(
                 f"{policy.name}: segment verification failed "
                 f"({recount} lines re-read != {archived} written)"
             )
-        os.replace(tmp_segment, segment)
+        # Verified temp → .pending (atomic, same dir). From here the archived
+        # rows are durable under a name recovery treats as authoritative — and
+        # that readers cannot see yet. Publishing happens ONLY after the live
+        # replace: publishing first turned a crash between the two steps into
+        # permanent duplicate history (the rerun re-archived the same rows
+        # into a second segment). See CRASH SAFETY in the module docstring.
+        pending = segment.with_name(segment.name + ".pending")
+        os.replace(tmp_segment, pending)
         _fsync_dir(archive_dir)
-        result.segment_path = str(segment)
-        result.segment_bytes = segment.stat().st_size
 
         # Build the new live file: kept tail + everything appended since the
         # partition read, drained until the file stops growing.
@@ -527,14 +756,29 @@ def rotate_file(
             out.flush()
             os.fsync(out.fileno())
 
+        # Captured BEFORE the replace: mtime means "last append", and the
+        # incident digest's taker-liveness clock reads it off this file.
+        live_stat = live.stat()
         if _pre_replace_hook is not None:
             _pre_replace_hook()
         os.replace(tmp_live, live)
         _fsync_dir(live.parent)
+        _restore_mtime(live, live_stat)
+
+        # Publish: only now does the segment become visible to readers.
+        if _pre_finalize_hook is not None:
+            _pre_finalize_hook()
+        os.replace(pending, segment)
+        _fsync_dir(archive_dir)
+        result.segment_path = str(segment)
+        result.segment_bytes = segment.stat().st_size
         result.rotated = True
         result.reason = "rotated"
         return result
     finally:
+        # A .pending file is authoritative once created (verified + fsynced)
+        # and MUST survive a crash for recovery to converge — only the
+        # unverified temps are cleaned up here.
         tmp_segment.unlink(missing_ok=True)
         tmp_live.unlink(missing_ok=True)
 
@@ -556,10 +800,12 @@ def _classify(raw: bytes, policy: RotationPolicy, cutoff: datetime) -> tuple[boo
     if not isinstance(row, dict):
         return (False, False)
     if policy.protect is not None:
-        try:
-            if policy.protect(row):
-                return (True, True)
-        except Exception:  # noqa: BLE001 - a broken predicate must not lose data
+        # A raising predicate PROPAGATES and fails the rotation (raw file
+        # untouched, rotate_all reports FAILED). Silently pinning the row
+        # would grow the live file without bound behind a broken predicate;
+        # silently archiving it could strip protection from verdict evidence.
+        # Either silent choice corrupts the policy — a bug must surface.
+        if policy.protect(row):
             return (True, True)
     ts = _parse_row_ts(row, policy.timestamp_keys)
     if ts is None:
