@@ -335,8 +335,6 @@ class MLBOpportunityScanner:
             "away_team": extras["away_team"],
             "game_date": game_date,
             "games_df": sliced,
-            "pitching_df": supporting.get("pitching_df"),
-            "batting_df": supporting.get("batting_df"),
             "statcast_df": supporting.get("statcast_df"),
             "rosters_df": supporting.get("rosters_df"),
             "standings_df": supporting.get("standings_df"),

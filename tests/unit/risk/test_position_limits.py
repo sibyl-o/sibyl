@@ -214,6 +214,88 @@ class TestCorrelationGroup:
         assert not result.approved
         assert result.layer == "correlation"
 
+    def test_oversized_cheap_flip_cannot_fabricate_headroom(self):
+        """Panel of #1794 (the live defect this rewrite replaces): under
+        cost-basis netting, YES 50@99 + a prospective NO 500@10 'netted' to
+        |4950−5000| = 50¢ — while the true worst-case loss (YES settles: only
+        50 of the 500 NO contracts are matched) is 4,950¢. Matched-quantity
+        accounting must price the unmatched remainder in full and block at a
+        cap the fabricated 50¢ would have sailed under."""
+        checker = PositionLimitChecker(
+            bankroll_cents=40_000,  # 10% cap = 4000¢ < the true 4950¢
+            correlation_groups={"KC-WIN": "KC"},
+        )
+        existing = [_position("KC-WIN", side=Side.YES, quantity=50, avg_entry_cents=99)]
+        flip = _signal(contract_id="KC-WIN", side=Side.NO, quantity=500, price_cents=10)
+        # The arithmetic pin: the projected model must report the TRUE
+        # worst-case loss (4950¢ = 9950 total cost − 100¢×50 matched pairs),
+        # not the cost-basis fabrication (|4950−5000| = 50¢).
+        assert checker._projected_net_exposure(existing, flip) == 4950
+        # And end-to-end the full 500-lot must never be approved as-is —
+        # whichever layer intervenes, the surviving quantity's projected
+        # exposure must sit within the 4000¢ group cap.
+        result = checker.check(flip, existing)
+        if result.approved:
+            assert result.signal.quantity < 500
+            surviving = _signal(
+                contract_id="KC-WIN",
+                side=Side.NO,
+                quantity=result.signal.quantity,
+                price_cents=10,
+            )
+            assert checker._projected_net_exposure(existing, surviving) <= 4_000
+
+    def test_exit_below_entry_prices_only_the_locked_loss(self):
+        """Kimi's case: hold YES 100@70, exit via NO 100@40 — cost-basis
+        netting left |7000−4000| = 3000¢ of phantom exposure and could block
+        the exit of a collapsed position. Matched-quantity accounting prices
+        the fully-matched book at its locked loss (1000¢) only."""
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,  # cap 10000¢
+            correlation_groups={"KC-WIN": "KC", "KC-SPREAD": "KC"},
+        )
+        existing = [
+            _position("KC-WIN", side=Side.YES, quantity=100, avg_entry_cents=70),  # 7000¢
+            _position("KC-SPREAD", side=Side.YES, quantity=55, avg_entry_cents=50),  # 2750¢
+        ]
+        # Group sits at 9750¢ of 10000¢; the exit's 4000¢ under cost-basis
+        # phantom math would blow the cap — matched math takes the KC-WIN
+        # book to its 1000¢ locked loss and the exit clears.
+        exit_sig = _signal(contract_id="KC-WIN", side=Side.NO, quantity=100, price_cents=40)
+        result = checker.check(exit_sig, existing)
+        assert result.approved, result.reason
+
+    def test_matched_churn_does_not_grow_exposure(self):
+        """Alternating 'exits' must not smuggle exposure: fully matched pairs
+        bought at a combined 100¢ carry zero worst-case loss, so churning
+        YES/NO pairs leaves projected exposure flat."""
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            correlation_groups={"KC-WIN": "KC"},
+        )
+        churn = []
+        for _ in range(5):
+            churn.append(_position("KC-WIN", side=Side.YES, quantity=10, avg_entry_cents=50))
+            churn.append(_position("KC-WIN", side=Side.NO, quantity=10, avg_entry_cents=50))
+        assert checker._projected_net_exposure(churn, None) == 0
+        sig = _signal(contract_id="KC-WIN", side=Side.YES, quantity=10, price_cents=50)
+        assert checker.check(sig, churn).approved
+
+    def test_non_binary_sides_never_net(self):
+        """Fail-closed for equities-style sides: BUY/SELL are order actions,
+        not contract sides — they must add gross, never net against anything
+        (the panel's _SIDE_MAP finding: mapping sell→no let an equities exit
+        inflate or deflate a binary book it has nothing to do with)."""
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            correlation_groups={"AAPL": "TECH"},
+        )
+        existing = [_position("AAPL", side=Side.BUY, quantity=100, avg_entry_cents=50)]  # 5000¢
+        sell = _signal(contract_id="AAPL", side=Side.SELL, quantity=100, price_cents=60)  # 6000¢
+        # Gross accounting: 5000 + 6000 = 11000¢ — nothing nets. The old
+        # _SIDE_MAP would have read this as |5000−6000| = 1000¢.
+        assert checker._projected_net_exposure(existing, sell) == 11_000
+
 
 # ============================================================
 # Cash reserve (Layer 4 in position_limits)

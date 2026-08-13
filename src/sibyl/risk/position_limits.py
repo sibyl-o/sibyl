@@ -609,29 +609,69 @@ class PositionLimitChecker:
             net_total += abs(costs["yes"] - costs["no"])
         return net_total
 
-    def _projected_net_exposure(self, positions: list[Position], signal: Signal) -> int:
-        """Net exposure of ``positions`` with ``signal`` folded in per-contract.
+    @staticmethod
+    def _binary_side_key(side: object) -> str | None:
+        """``"yes"``/``"no"`` for binary-contract sides; ``None`` otherwise.
 
-        Mirrors :meth:`_net_exposure` but adds the prospective order to the
-        yes/no bucket of its own contract BEFORE netting. An order on the
-        opposite side of an existing position on the same contract (i.e. an
-        exit/close) therefore REDUCES projected exposure instead of inflating
-        it — a risk-reducing close must never be blocked as if it added fresh
-        exposure (blocking the exit of a losing position turns a drawdown into
-        a kill-switch trip; see trip #2300).
+        Deliberately does NOT map equities-style buy/sell onto yes/no
+        (panel review of #1794: an order ACTION is not a contract SIDE — a
+        SELL closing a NO position mapped to the no-bucket would inflate,
+        and a BUY-of-NO mapped to yes would net against YES and UNDER-count).
+        Anything that is not literally a yes/no side falls back to gross
+        accounting — over-counting is the only safe direction here.
         """
-        _SIDE_MAP = {"buy": "yes", "sell": "no"}
-        per_contract: dict[str, dict[str, int]] = {}
+        raw = side.value if hasattr(side, "value") else str(side)
+        raw = str(raw).lower()
+        return raw if raw in ("yes", "no") else None
+
+    def _projected_net_exposure(self, positions: list[Position], signal: Signal | None) -> int:
+        """Worst-case-loss exposure of ``positions`` (+ ``signal`` if given).
+
+        Per contract, a two-sided binary book's true worst-case loss is
+        ``max(0, total_cost − 100¢ × min(qty_yes, qty_no))``: the worst
+        settlement pays out only the SMALLER side, and matched pairs settle
+        at exactly 100¢ regardless of outcome. This replaces the cost-basis
+        ``|yes_cost − no_cost|`` netting (panel review of #1794), which both
+        UNDER-counted (an oversized cheap "exit" netted away real one-sided
+        risk: YES 50@99 + NO 500@10 read as 50¢ where the true worst loss is
+        4,950¢) and OVER-counted the fix's own motivating case (an exit below
+        entry price left phantom exposure equal to the price gap × quantity —
+        with matched-quantity accounting it prices only the locked loss).
+
+        An order on the opposite side of an existing same-contract position
+        (an exit/close) therefore reduces projected exposure toward its
+        locked P&L instead of adding fresh exposure — blocking the exit of a
+        losing position turns a drawdown into a kill-switch trip (trip
+        #2300) — while a same-side add and an OVERSIZED flip both price their
+        unmatched remainder in full. Non-binary sides never net (gross,
+        fail-closed).
+        """
+        cost: dict[str, dict[str, int]] = {}
+        qty: dict[str, dict[str, int]] = {}
+        gross_unmatched = 0
+
+        def _fold(contract_id: str, side: object, price_cents: int, quantity: int) -> None:
+            nonlocal gross_unmatched
+            key = self._binary_side_key(side)
+            if key is None:
+                gross_unmatched += price_cents * quantity
+                return
+            c = cost.setdefault(contract_id, {"yes": 0, "no": 0})
+            q = qty.setdefault(contract_id, {"yes": 0, "no": 0})
+            c[key] += price_cents * quantity
+            q[key] += quantity
+
         for pos in positions:
-            entry = per_contract.setdefault(pos.contract_id, {"yes": 0, "no": 0})
-            side_key = pos.side.value if hasattr(pos.side, "value") else str(pos.side)
-            side_key = _SIDE_MAP.get(side_key, side_key)
-            entry[side_key] += pos.avg_entry_cents * pos.quantity
-        sig_side = signal.side.value if hasattr(signal.side, "value") else str(signal.side)
-        sig_side = _SIDE_MAP.get(sig_side, sig_side)
-        entry = per_contract.setdefault(signal.contract_id, {"yes": 0, "no": 0})
-        entry[sig_side] += signal.price_cents * signal.quantity
-        return sum(abs(c["yes"] - c["no"]) for c in per_contract.values())
+            _fold(pos.contract_id, pos.side, pos.avg_entry_cents, pos.quantity)
+        if signal is not None:
+            _fold(signal.contract_id, signal.side, signal.price_cents, signal.quantity)
+
+        total = gross_unmatched
+        for contract_id, c in cost.items():
+            q = qty[contract_id]
+            pairs = min(q["yes"], q["no"])
+            total += max(0, c["yes"] + c["no"] - 100 * pairs)
+        return total
 
     def _check_total_exposure(self, signal: Signal, positions: list[Position]) -> LimitCheckResult:
         """Layer 2: Max total exposure across all positions.
@@ -692,21 +732,24 @@ class PositionLimitChecker:
 
         max_group_cents = int(self.bankroll_cents * self.config.max_correlation_pct)
 
-        # Sum net exposure in same group (net YES vs NO per contract)
         group_positions = [
             pos for pos in positions if self._resolve_group(pos.contract_id) == group
         ]
-        group_exposure = self._net_exposure(group_positions)
 
-        # Fold the order into per-contract netting so a risk-REDUCING exit
-        # (opposite side of an existing same-contract position) is not blocked
-        # as if it added fresh exposure. See trip #2300.
+        # Fold the order into per-contract matched-quantity netting so a
+        # risk-REDUCING exit (opposite side of an existing same-contract
+        # position) is not blocked as if it added fresh exposure. See trip
+        # #2300 + the panel review of #1794 (worst-case-loss accounting).
         total_group = self._projected_net_exposure(group_positions, signal)
 
         if total_group <= max_group_cents:
             return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
-        available = max(0, max_group_cents - group_exposure)
+        # Clip headroom from the SAME projected model as the gate above
+        # (panel: deriving it from the legacy cost-basis figure let an
+        # over-cap group clip a partial exit to zero — reproducing #2300).
+        projected_existing = self._projected_net_exposure(group_positions, None)
+        available = max(0, max_group_cents - projected_existing)
         max_qty = available // signal.price_cents if signal.price_cents > 0 else 0
 
         if max_qty <= 0:
