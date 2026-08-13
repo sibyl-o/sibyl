@@ -16,6 +16,9 @@ class TestLoadConfig:
         assert cfg.dd_stop_entries_pct == 7.0
         assert cfg.dd_flatten_pct == 10.0
         assert cfg.sleeve_equity_usd == 100_000.0
+        assert cfg.brr_max_age_s == 129_600.0  # RR-type (BRR): once-daily print
+        assert cfg.rti_max_age_s == 3600.0  # RTI-type (ETHUSD_RTI): real-time tick
+        assert cfg.deadman_error_skip_threshold == 3
         assert set(cfg.contracts) == {"MBT", "MET"}
         assert cfg.contracts["MBT"].contract_size_coin == 0.1
         assert cfg.contracts["MBT"].slippage_cents_per_contract == 50

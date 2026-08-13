@@ -100,6 +100,22 @@ _ROOT_TO_ASSET: dict[str, str] = {"MBT": "BTC", "MET": "ETH"}
 #: whose cfbenchmarks page path is /data/indices/ETHUSD_RTI.
 _ROOT_TO_BRR_INDEX: dict[str, str] = {"MBT": "BRR", "MET": "ETHUSD_RTI"}
 
+#: CF Benchmarks RTI-type index ids carry this suffix (e.g. ETHUSD_RTI).
+_RTI_SUFFIX: str = "_RTI"
+
+
+def _brr_max_age_s(index_id: str, config: BasisHarvestConfig) -> float:
+    """Per-index staleness budget for ``validate_brr`` (fail-closed unchanged).
+
+    RR-type indices (BRR) print once daily at 4 pm London, so the pre-registered
+    36 h ``brr_max_age_s`` budget is appropriate there. RTI-type indices
+    (ETHUSD_RTI) tick roughly every second — 36 h of staleness on a real-time
+    index is meaningless — so ``*_RTI`` ids get the tighter ``rti_max_age_s``
+    budget (default 1 h, still generous for the embedded ``__NEXT_DATA__``
+    page-cache lag). Stale → skip with reason, exactly as before.
+    """
+    return config.rti_max_age_s if index_id.endswith(_RTI_SUFFIX) else config.brr_max_age_s
+
 
 class _SkipCycle(Exception):
     """Internal control-flow signal: a hard input is missing/stale → skip the cycle.
@@ -289,13 +305,16 @@ async def _build_market_snapshot(
         if sigma is not None:
             sigma_daily_by_root[root] = sigma
 
-        # BRR reference rate — validated before use (never trade blind).
-        brr = await fetch_brr(index_id=_ROOT_TO_BRR_INDEX[root], http_get=http_get)
+        # BRR reference rate — validated before use (never trade blind). The
+        # staleness budget is per-index: RR-type keeps brr_max_age_s, RTI-type
+        # (real-time tick) gets the tighter rti_max_age_s.
+        index_id = _ROOT_TO_BRR_INDEX[root]
+        brr = await fetch_brr(index_id=index_id, http_get=http_get)
         reason = validate_brr(
             brr,
             spot_price_cents=spot_mid,
             now=now,
-            max_age_s=config.brr_max_age_s,
+            max_age_s=_brr_max_age_s(index_id, config),
             sanity_band=0.02,
         )
         if reason is not None:
@@ -520,10 +539,21 @@ async def run_once(
     * ``settle_seconds`` — IBKR delayed-feed settle window (0 in tests).
 
     Report: ``{quotes_fetched, orders_planned, fills_applied, actions,
-    skipped_reason, halted, mtm_point_written, series_point_written}``.
+    skipped_reason, halted, mtm_point_written, series_point_written,
+    orphaned_roots, error_skip_streak, deadman_tripped}``.
 
     A cycle is successful when inputs are gathered and the plan is executed; the
     daily mark is optional — a mark-refused cycle still advances ``last_success``.
+
+    Skip-streak dead-man (the 2026-08-06→10 silent-outage guard): an ERROR skip
+    (``skipped_reason`` set — the cycle never evaluated the legs) increments a
+    consecutive counter persisted in the sleeve state; any HEALTHY cycle
+    (``skipped_reason is None`` — the planner evaluated both legs and decided
+    actions, economic HOLD/SKIP included) resets it. When the streak reaches
+    ``config.deadman_error_skip_threshold`` the report flags
+    ``deadman_tripped`` and the greppable ``BASIS_HARVEST_DEADMAN`` one-liner is
+    logged; the CLI then exits 2 (house convention: 2 = detected, 1 = broken)
+    so the failed oneshot becomes the alert channel.
     """
     now = now if now is not None else datetime.now(UTC)
     cfg = config if config is not None else load_basis_config()
@@ -540,6 +570,8 @@ async def run_once(
         "mtm_point_written": False,
         "series_point_written": False,
         "orphaned_roots": [],
+        "error_skip_streak": 0,
+        "deadman_tripped": False,
     }
 
     # 0. Halt gate — before ANY I/O (no quote fetch, no ledger read).
@@ -681,6 +713,22 @@ async def run_once(
     # the starvation tripwire fires regardless, and the ledger is always persisted
     # (last_success only advanced on a successful cycle above).
     if not dry_run:
+        # Skip-streak dead-man: ERROR skips (skipped_reason set) accrue in the
+        # durable sleeve state; a HEALTHY cycle resets. At the threshold the
+        # one-liner below is the greppable journal marker and the CLI exits 2.
+        # Keeps firing on every error cycle past the threshold (like starvation).
+        if report["skipped_reason"] is None:
+            ledger.error_skip_streak = 0
+        else:
+            ledger.error_skip_streak += 1
+            if ledger.error_skip_streak >= cfg.deadman_error_skip_threshold:
+                report["deadman_tripped"] = True
+                logger.error(
+                    "BASIS_HARVEST_DEADMAN streak=%d reason=%s",
+                    ledger.error_skip_streak,
+                    report["skipped_reason"],
+                )
+        report["error_skip_streak"] = ledger.error_skip_streak
         _starvation_tripwire(ledger, now, notif)
         # save persists applied fills even on later failures;
         # last_success only advances on gathered+planned success.

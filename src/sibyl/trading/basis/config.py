@@ -41,10 +41,14 @@ class BasisHarvestConfig:
     roll_days_before_ltd: int = 2
     futures_quote_max_age_s: float = 1500.0  # delayed feed: 15 min + margin
     kraken_match_tolerance_s: float = 120.0
-    brr_max_age_s: float = 36.0 * 3600.0
+    brr_max_age_s: float = 36.0 * 3600.0  # RR-type indices (BRR): once-daily 4pm-London print
+    rti_max_age_s: float = 3600.0  # RTI-type (ETHUSD_RTI): real-time tick; 1h covers cache lag
     dtb3_max_age_days: int = 7
     sleeve_equity_usd: float = 100_000.0
     min_open_interest: int = 0  # 0 = OI floor disabled when feed lacks OI
+    # Skip-streak dead-man (2026-08-06→10 silent-outage guard): consecutive
+    # ERROR-skip cycles (skipped_reason set) before the CLI exits 2.
+    deadman_error_skip_threshold: int = 3
     contracts: dict[str, ContractSpec] = field(default_factory=dict)
 
 

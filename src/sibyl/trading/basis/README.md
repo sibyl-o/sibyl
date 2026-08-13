@@ -16,7 +16,7 @@ measurement rails from day one, with a pre-registered evidence bar and no operat
 | `fills.py` | Paper fill engine: `fill_pair()` converts a `BasisOrder` into a `PairedFill` with per-component integer-cent `LedgerLine` records (futures_fill, spot_fill, futures_fee, spot_fee, slippage_futures, slippage_spot). Adverse-side fills throughout; futures marked-not-paid (VM carries P&L); shadow leg-risk series. |
 | `ibkr_data.py` | IBKR delayed-quote adapter: `fetch_quotes()` connects to the IBKR paper gateway, forces `reqMarketDataType(3)` (Phase-0 finding: real-time mode returns NaN + Error 354), enumerates MBT/MET expiries, and returns `RawFuturesQuote` records. NaN bid/ask dropped; NaN close kept (orchestrator fails closed on MTM). OI `None` when feed lacks tick-86 data. |
 | `ledger.py` | Isolated paper sleeve: `BasisLedger` owns cash, `MarginState`, open positions, NAV history, and settled round-trip log — all in a dedicated `paper_trading_state` row keyed `state_id="basis_harvest"`. `apply_fill()`, `mark_to_market()` (fail-closed on any missing settlement mark), and VM sweep + interest accrual. `RoundTrip` carries the capture-ratio record. |
-| `orchestrator.py` | Fail-closed cycle runner: `run_once()` wires all components into one hourly cycle (halt gate → gather → plan → execute → DD flatten/halt → measure → starvation tripwire). Pushes `persist_strategy_series_point` as `basis_harvest_paper_book:sim` daily. |
+| `orchestrator.py` | Fail-closed cycle runner: `run_once()` wires all components into one hourly cycle (halt gate → gather → plan → execute → DD flatten/halt → measure → starvation tripwire → skip-streak dead-man). Pushes `persist_strategy_series_point` as `basis_harvest_paper_book:sim` daily. Per-index BRR staleness budget (`_brr_max_age_s`: RR 36 h, `*_RTI` 1 h); consecutive ERROR-skip counter persisted in the ledger → CLI exit 2 at `deadman_error_skip_threshold` (journal marker `BASIS_HARVEST_DEADMAN`). |
 | `coinbase_series.py` | Measurement-only Coinbase CFTC perp-style funding series. Polls the public keyless endpoint, filters to CFTC-regulated CDE products (BIP-/EIP- suffixed), appends append-only `FundingRow` records to `data/coinbase_funding/YYYY-MM-DD.jsonl`. No execution path exists. |
 
 ## Architecture / Data-Flow
@@ -36,7 +36,7 @@ Kraken LOB capture parquet         ← read_latest_book() — zero new network
   │  book accepted within kraken_match_tolerance_s + 900s of (quote_ts − 15 min)
   │
   ▼
-brr.fetch_brr() + validate_brr()   ← stale (>36 h) or insane (>2 % vs spot) → skip cycle
+brr.fetch_brr() + validate_brr()   ← stale (BRR >36 h; ETHUSD_RTI >1 h) or insane (>2 % vs spot) → skip cycle
   │
   ▼
 MacroFetcher → FRED DTB3           ← max age 7 d; missing → skip cycle
@@ -79,6 +79,13 @@ Starvation tripwire:
   no successful cycle for 24 h → warning webhook; open positions HOLD (never auto-flatten)
   (an orphaned expired position also withholds "success" so starvation escalates)
 
+Skip-streak dead-man (2026-08-06→10 silent-outage guard):
+  ERROR skip (skipped_reason set — cycle never evaluated) → durable consecutive counter
+  healthy cycle (skipped_reason None, economic HOLD/SKIP included) → counter resets
+  ≥ deadman_error_skip_threshold (3) → journal "BASIS_HARVEST_DEADMAN streak=N reason=…"
+  + CLI exit 2 (house convention: 2 = detected, 1 = broken; the failed oneshot IS the
+  alert — the unit-liveness incident pipeline picks it up; no SuccessExitStatus=)
+
 Coinbase measurement leg (separate timer):
   sibyl-coinbase-funding.timer → coinbase_series.poll_and_append()
   → data/coinbase_funding/YYYY-MM-DD.jsonl (append-only; gaps stay gaps)
@@ -103,8 +110,10 @@ All thresholds below are **locked at spec approval (2026-07-03)**. Changing a va
 | Roll window | 2 calendar days before last-trade date | The near contract must be rolled or closed inside this window |
 | Futures quote max age | 25 min (1 500 s) | Delayed CME feed; orchestrator drops quotes older than this vs `now` (all-stale → `stale_futures_quotes` skip) |
 | Kraken match tolerance | ± 120 s | Book accepted within `kraken_match_tolerance_s + 900s` of (quote_ts − 15 min) |
-| BRR max age | 36 h | Older BRR publications block entry via `validate_brr()` |
+| BRR max age | 36 h (RR-type) | Once-daily 4 pm-London print (BRR); older publications block entry via `validate_brr()` |
+| RTI max age | 1 h (3 600 s; guard amendment 2026-08) | `*_RTI` indices (ETHUSD_RTI) tick in real time — 36 h staleness is meaningless there; 1 h still covers `__NEXT_DATA__` page-cache lag |
 | DTB3 max age | 7 d | Older T-bill values fail the cycle (skip, no fills) |
+| Dead-man threshold | 3 consecutive error-skip cycles (guard amendment 2026-08) | `skipped_reason` set increments a durable counter (healthy cycles reset); at the threshold the CLI exits 2 → the failed oneshot alerts via the unit-liveness pipeline |
 
 ## Evidence Bar
 

@@ -133,6 +133,9 @@ class BasisLedger:
         self.roll_cost_series: list[dict[str, Any]] = []
         self.round_trips: list[RoundTrip] = []
         self.last_success_iso: str | None = None
+        # Consecutive ERROR-skip cycles (skipped_reason set — the cycle never
+        # evaluated). Dead-man input: reset by any healthy cycle (orchestrator).
+        self.error_skip_streak: int = 0
         self.fills_applied: int = 0
         self.start_time_iso: str | None = None
 
@@ -183,6 +186,7 @@ class BasisLedger:
         ledger.round_trips = [RoundTrip(**rt) for rt in extras.get("round_trips", [])]
         ledger.last_mark = dict(extras.get("last_mark", {}))
         ledger.last_success_iso = extras.get("last_success_iso")
+        ledger.error_skip_streak = extras.get("error_skip_streak", 0)
         ledger.fills_applied = extras.get("fills_applied", 0)
         ledger.start_time_iso = extras.get("start_time_iso")
         return ledger
@@ -215,6 +219,7 @@ class BasisLedger:
             "round_trips": [dataclasses.asdict(rt) for rt in self.round_trips],
             "last_mark": dict(self.last_mark),
             "last_success_iso": self.last_success_iso,
+            "error_skip_streak": self.error_skip_streak,
             "fills_applied": self.fills_applied,
             "start_time_iso": self.start_time_iso,
         }

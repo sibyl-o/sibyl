@@ -402,11 +402,19 @@ def basis_harvest_run_once(
 
     Fail-closed: any missing input (IBKR gateway, Kraken book, BRR, DTB3,
     fee config) yields a skipped cycle, never a fabricated fill.
+
+    Exit codes (house convention: 2 = detected, 1 = broken): exits 2 AFTER
+    completing the cycle when the skip-streak dead-man trips — the streak of
+    consecutive ERROR-skip cycles reaches deadman_error_skip_threshold — so
+    the failed oneshot is the alert the unit-liveness pipeline picks up
+    (journal marker: BASIS_HARVEST_DEADMAN).
     """
     from sibyl.trading.basis.orchestrator import run_once_sync
 
     report = run_once_sync(dry_run=dry_run)
     typer.echo(report)
+    if report.get("deadman_tripped"):
+        raise typer.Exit(2)
 
 
 @app.command()

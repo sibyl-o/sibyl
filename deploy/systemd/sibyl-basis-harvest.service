@@ -2,6 +2,12 @@
 # US-legal CME cash-and-carry PAPER sleeve; delayed CME data via IBKR paper gateway;
 # fail-closed on any missing input; no order ever reaches a broker;
 # measurement via model_performance_series basis_harvest_paper_book:sim.
+#
+# Exit-status contract (house convention: exit 2 = detected, 1 = broken):
+# exit 2 = the skip-streak dead-man tripped — >= deadman_error_skip_threshold
+# consecutive ERROR-skip cycles (journal marker "BASIS_HARVEST_DEADMAN").
+# Deliberately NO SuccessExitStatus= — the failed oneshot IS the alert channel
+# (the unit-liveness incident pipeline picks it up).
 Description=Sibyl Track C — CME cash-and-carry basis harvest orchestrator (paper sleeve)
 After=network-online.target
 Wants=network-online.target

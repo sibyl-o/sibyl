@@ -55,3 +55,28 @@ class TestBasisHarvestCli:
         # typer.echo(dict) renders as str(dict); check key presence
         assert "quotes_fetched" in result.output
         assert "fills_applied" in result.output
+
+    def test_deadman_tripped_exits_2(self, runner, app, monkeypatch):
+        """Exit-2 contract (house convention: 2 = detected, 1 = broken): the
+        skip-streak dead-man exits 2 AFTER completing the cycle — the report is
+        still echoed before the non-zero exit."""
+        canned: dict[str, Any] = {
+            "quotes_fetched": 0,
+            "orders_planned": 0,
+            "fills_applied": 0,
+            "actions": [],
+            "skipped_reason": "quote_fetch_error: boom",
+            "halted": False,
+            "mtm_point_written": False,
+            "series_point_written": False,
+            "error_skip_streak": 3,
+            "deadman_tripped": True,
+        }
+
+        import sibyl.trading.basis.orchestrator as _mod
+
+        monkeypatch.setattr(_mod, "run_once_sync", lambda **kw: canned)
+
+        result = runner.invoke(app, ["basis-harvest"])
+        assert result.exit_code == 2, result.output
+        assert "error_skip_streak" in result.output  # cycle completed + echoed first

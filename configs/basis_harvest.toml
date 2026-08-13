@@ -13,10 +13,12 @@ dd_flatten_pct = 10.0
 roll_days_before_ltd = 2
 futures_quote_max_age_s = 1500.0
 kraken_match_tolerance_s = 120.0
-brr_max_age_s = 129600.0
+brr_max_age_s = 129600.0                # RR-type (BRR): once-daily 4pm-London print -> 36h
+rti_max_age_s = 3600.0                  # RTI-type (ETHUSD_RTI): real-time tick; 1h covers page-cache lag
 dtb3_max_age_days = 7
 sleeve_equity_usd = 100000.0
 min_open_interest = 0
+deadman_error_skip_threshold = 3        # consecutive error-skip cycles before the CLI exits 2 (dead-man)
 
 [basis_harvest.contracts.MBT]
 kraken_symbol = "XBTUSD"
