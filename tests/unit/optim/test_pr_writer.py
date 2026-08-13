@@ -2,8 +2,14 @@
 
 Mirrors the kill_switch_investigator test's real-git / fake-gh pattern: local
 git ops run for real against a throwaway repo so we exercise genuine
-branch/apply/commit/restore mechanics; ``git push`` and ``gh`` are stubbed
+worktree/apply/commit/cleanup mechanics; ``git push`` and ``gh`` are stubbed
 (the repo has no remote, and we don't want to hit GitHub).
+
+The worktree-isolation tests guard the gmk stranding class: the source
+checkout (on gmk, the prod /home/sibyl/sibyl checkout whose pre-commit guard
+forbids main-checkout commits) must never be branched, dirtied, or committed
+in — all mutation happens in a throwaway worktree that is removed on every
+path.
 """
 
 from __future__ import annotations
@@ -93,6 +99,39 @@ def _branch_exists(repo: Path, branch: str) -> bool:
         ["git", "branch", "--list", branch], cwd=repo, capture_output=True, text=True, check=True
     ).stdout
     return bool(out.strip())
+
+
+def _current_branch(repo: Path) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def _status_porcelain(repo: Path) -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _worktree_count(repo: Path) -> int:
+    out = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return sum(1 for ln in out.splitlines() if ln.startswith("worktree "))
+
+
+def _show(repo: Path, ref: str, path: str) -> str:
+    return subprocess.run(
+        ["git", "show", f"{ref}:{path}"], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout
 
 
 # ── helpers ────────────────────────────────────────────────────────────
@@ -249,6 +288,192 @@ def test_gh_unavailable_filenotfound(tmp_repo):
     )
     assert result.error == "gh_unavailable"
     assert result.pr_url is None
+
+
+def test_worktree_removed_and_no_scratch_residue_on_apply_failure(tmp_path, tmp_repo):
+    """A failed apply must not leak a registered worktree or a wt-* dir."""
+    scratch = tmp_path / "scratch"  # deliberately OUTSIDE the repo tree
+    bad_diff = (
+        "diff --git a/DOES_NOT_EXIST.md b/DOES_NOT_EXIST.md\n"
+        "--- a/DOES_NOT_EXIST.md\n"
+        "+++ b/DOES_NOT_EXIST.md\n"
+        "@@ -1 +1 @@\n"
+        "-old\n"
+        "+new\n"
+    )
+    runner, _ = _make_runner(tmp_repo)
+    result = draft_pr_from_diff(
+        repo_dir=tmp_repo,
+        diff=bad_diff,
+        branch="claude/optimize-bad2",
+        commit_message="m",
+        pr_title="t",
+        pr_body="b",
+        subprocess_runner=runner,
+        scratch_dir=scratch,
+    )
+    assert result.error == "apply"
+    assert _worktree_count(tmp_repo) == 1  # only the main checkout remains
+    assert not list(scratch.glob("wt-*")), "throwaway worktree dir must be removed"
+    assert _status_porcelain(tmp_repo) == ""  # source tree untouched
+
+
+def test_timeout_during_commit_cleans_up_worktree(tmp_repo):
+    """Panel finding A: a TimeoutExpired (or OSError) mid-flow must not
+    escape draft_pr_from_diff, and must not skip cleanup — a leaked
+    registered worktree would hold the branch and poison future runs."""
+    base_runner, _ = _make_runner(tmp_repo)
+
+    def runner(cmd, **kwargs):
+        argv = list(cmd)
+        if argv[:2] == ["git", "commit"]:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return base_runner(cmd, **kwargs)
+
+    result = draft_pr_from_diff(
+        repo_dir=tmp_repo,
+        diff=_clean_diff(tmp_repo),
+        branch="claude/wt-timeout",
+        commit_message="m",
+        pr_title="t",
+        pr_body="b",
+        subprocess_runner=runner,
+        scratch_dir=tmp_repo / ".scratch",
+    )
+    assert result.pr_url is None
+    assert result.error == "commit"
+    assert _worktree_count(tmp_repo) == 1, "worktree must be cleaned up even on timeout"
+    assert not _branch_exists(tmp_repo, "claude/wt-timeout"), (
+        "unpushed branch created this run must be deleted"
+    )
+    assert _status_porcelain(tmp_repo) == ""
+
+
+def test_branch_collision_gets_unique_suffix_and_never_rewinds(tmp_repo):
+    """Panel finding C: a leaked local branch from a prior attempt must not
+    be force-reset (-B would rewind a previously pushed PR head; the
+    subsequent non-ff push would then silently drop those fixes). Instead a
+    unique per-attempt suffix is used and the leaked branch is untouched."""
+    # Leak a branch at the CURRENT commit, then advance main so the leaked
+    # branch points at an older commit — a -B would visibly move it.
+    subprocess.run(["git", "branch", "claude/collide"], cwd=tmp_repo, check=True)
+    leaked_head = subprocess.run(
+        ["git", "rev-parse", "claude/collide"],
+        cwd=tmp_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    (tmp_repo / "OTHER.md").write_text("second commit\n")
+    subprocess.run(["git", "add", "OTHER.md"], cwd=tmp_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "advance main"], cwd=tmp_repo, check=True)
+
+    runner, calls = _make_runner(tmp_repo)
+    result = draft_pr_from_diff(
+        repo_dir=tmp_repo,
+        diff=_clean_diff(tmp_repo),
+        branch="claude/collide",
+        commit_message="m",
+        pr_title="t",
+        pr_body="b",
+        subprocess_runner=runner,
+        scratch_dir=tmp_repo / ".scratch",
+    )
+    assert result.pr_url == "https://example/pr/7"
+    assert result.branch != "claude/collide"
+    assert result.branch.startswith("claude/collide-"), (
+        "collision must yield a per-attempt suffixed branch"
+    )
+    # The leaked branch is exactly where it was.
+    now_head = subprocess.run(
+        ["git", "rev-parse", "claude/collide"],
+        cwd=tmp_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert now_head == leaked_head, "pre-existing branch must never be rewound"
+    # The suffixed branch carries the commit, and gh was pointed at it.
+    assert _branch_exists(tmp_repo, result.branch)
+    gh_create = [c for c in calls if c[:3] == ["gh", "pr", "create"]]
+    assert len(gh_create) == 1
+    head_idx = gh_create[0].index("--head")
+    assert gh_create[0][head_idx + 1] == result.branch
+    assert _worktree_count(tmp_repo) == 1
+
+
+# ── worktree isolation: the source checkout is never mutated ───────────
+
+
+def test_source_checkout_never_mutated_on_success(tmp_repo):
+    """The gmk stranding class: all branch/apply/commit work must happen in a
+    throwaway worktree. The source repo must stay on its original branch (the
+    old implementation left it detached via `git checkout <sha>`), stay clean,
+    and end with no registered worktree left behind."""
+    runner, _ = _make_runner(tmp_repo)
+    result = draft_pr_from_diff(
+        repo_dir=tmp_repo,
+        diff=_clean_diff(tmp_repo),
+        branch="claude/wt-success",
+        commit_message="m",
+        pr_title="t",
+        pr_body="b",
+        subprocess_runner=runner,
+        scratch_dir=tmp_repo / ".scratch",
+    )
+    assert result.pr_url == "https://example/pr/7"
+    assert _current_branch(tmp_repo) == "main", "source repo must never switch branch"
+    assert _status_porcelain(tmp_repo) == "", "source repo must end clean"
+    assert _worktree_count(tmp_repo) == 1, "throwaway worktree must be removed"
+    # The commit landed on the branch and contains the patched content.
+    assert _show(tmp_repo, "claude/wt-success", "TARGET.md") == "alpha\nBETA\ngamma\n"
+
+
+def test_dirty_source_tree_untouched_and_not_committed(tmp_repo):
+    """A dirty source checkout (the gmk prod-drift scenario) must (a) not
+    break the apply — the worktree is pristine at HEAD — (b) keep its dirt
+    exactly as-is (never reverted, never absorbed), and (c) leak none of that
+    dirt into the branch commit."""
+    diff = _clean_diff(tmp_repo)  # built against clean HEAD
+
+    # Dirty the source AFTER building the diff: modify the very file the
+    # patch touches, plus an untracked stray. The old in-place flow would
+    # have conflicted on TARGET.md and/or committed junk via `git add -A`.
+    (tmp_repo / "TARGET.md").write_text("alpha\nbeta\ngamma\nLOCAL-DRIFT\n")
+    (tmp_repo / "junk.txt").write_text("stray uncommitted file\n")
+
+    runner, _ = _make_runner(tmp_repo)
+    result = draft_pr_from_diff(
+        repo_dir=tmp_repo,
+        diff=diff,
+        branch="claude/wt-dirty",
+        commit_message="m",
+        pr_title="t",
+        pr_body="b",
+        subprocess_runner=runner,
+        scratch_dir=tmp_repo / ".scratch",
+    )
+    assert result.pr_url == "https://example/pr/7"
+    assert result.error is None
+
+    # (b) source dirt preserved verbatim — not committed, not checked out over.
+    assert (tmp_repo / "TARGET.md").read_text() == "alpha\nbeta\ngamma\nLOCAL-DRIFT\n"
+    assert (tmp_repo / "junk.txt").read_text() == "stray uncommitted file\n"
+    assert _current_branch(tmp_repo) == "main"
+
+    # (c) the branch commit holds the patch applied to HEAD — no drift, no junk.
+    assert _show(tmp_repo, "claude/wt-dirty", "TARGET.md") == "alpha\nBETA\ngamma\n"
+    tree = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", "claude/wt-dirty"],
+        cwd=tmp_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "junk.txt" not in tree
+
+    # No worktree left registered.
+    assert _worktree_count(tmp_repo) == 1
 
 
 def test_no_url_when_gh_stdout_blank(tmp_repo):
