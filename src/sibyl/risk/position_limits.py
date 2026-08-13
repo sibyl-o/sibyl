@@ -579,35 +579,17 @@ class PositionLimitChecker:
         )
 
     def _net_exposure(self, positions: list[Position]) -> int:
-        """Compute net exposure across all positions.
+        """Net exposure of a position set — delegates to the ONE projection
+        model (:meth:`_projected_net_exposure` with no signal).
 
-        Nets YES vs NO on the same contract before summing:
-        - YES position costs avg_entry_cents per contract
-        - NO position on the same contract partially hedges YES
-        - Net exposure = sum of per-contract net cost basis
-
-        In binary markets YES+NO always pays 100¢, so opposing
-        positions on the same contract cancel their risk.
+        The former cost-basis body (``|yes_cost − no_cost|`` per contract,
+        with a buy→yes/sell→no side map) carried the exact defect class the
+        #1794 panel blocked at the correlation layer, live at every other
+        caller (total exposure, sector, bracket-event, cash reserve): an
+        oversized cheap opposite-side book "netted" real one-sided risk away.
+        One formula, every layer — matched-quantity worst-case loss.
         """
-        # Aggregate per-contract: {contract_id: {yes_cost, no_cost}}
-        # Map BUY→yes (long) and SELL→no (short) so equities/crypto
-        # positions are counted correctly alongside prediction-market positions.
-        _SIDE_MAP = {"buy": "yes", "sell": "no"}
-        per_contract: dict[str, dict[str, int]] = {}
-        for pos in positions:
-            entry = per_contract.setdefault(pos.contract_id, {"yes": 0, "no": 0})
-            side_key = pos.side.value if hasattr(pos.side, "value") else str(pos.side)
-            side_key = _SIDE_MAP.get(side_key, side_key)
-            entry[side_key] += pos.avg_entry_cents * pos.quantity
-
-        # Per-contract net exposure: max(yes_cost - no_cost, 0) or vice versa
-        # If you hold YES@60¢ x50 ($30) and NO@40¢ x50 ($20) on same contract,
-        # the guaranteed payout is min(50,50)*100¢ = $50, costing $30+$20=$50.
-        # Net exposure = $0 (fully hedged). Partial hedge: net the smaller side.
-        net_total = 0
-        for costs in per_contract.values():
-            net_total += abs(costs["yes"] - costs["no"])
-        return net_total
+        return self._projected_net_exposure(positions, None)
 
     @staticmethod
     def _binary_side_key(side: object) -> str | None:
@@ -652,6 +634,13 @@ class PositionLimitChecker:
 
         def _fold(contract_id: str, side: object, price_cents: int, quantity: int) -> None:
             nonlocal gross_unmatched
+            if quantity <= 0:
+                return
+            if not (0 <= price_cents <= 100):
+                # Malformed price on a binary row: never let it net (a
+                # negative price would UNDER-count) — gross at magnitude.
+                gross_unmatched += abs(price_cents) * quantity
+                return
             key = self._binary_side_key(side)
             if key is None:
                 gross_unmatched += price_cents * quantity
@@ -673,6 +662,44 @@ class PositionLimitChecker:
             total += max(0, c["yes"] + c["no"] - 100 * pairs)
         return total
 
+    def _clip_quantity_to_projection(
+        self, positions: list[Position], signal: Signal, *, limit: int
+    ) -> int:
+        """Largest quantity ≤ ``signal.quantity`` whose projected exposure
+        stays ≤ ``limit``.
+
+        The projection is V-shaped in an opposite-side order's quantity
+        (falls while matching the held side, rises once the flip oversizes)
+        and monotone rising for a same-side add — in both cases with
+        f(0) = the existing exposure ≤ ``limit`` (callers pass
+        ``max(cap, existing)``), the allowed set is a prefix [0, q*] and the
+        boolean ``f(q) ≤ limit`` is monotone — bisect for the boundary.
+        """
+        if signal.quantity <= 0 or signal.price_cents <= 0:
+            return 0
+
+        def fits(q: int) -> bool:
+            probe = Signal(
+                contract_id=signal.contract_id,
+                side=signal.side,
+                quantity=q,
+                price_cents=signal.price_cents,
+                edge_cents=signal.edge_cents,
+                model_prob=signal.model_prob,
+                confidence=signal.confidence,
+                strategy=signal.strategy,
+            )
+            return self._projected_net_exposure(positions, probe) <= limit
+
+        lo, hi = 0, signal.quantity  # fits(0) holds by construction
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if fits(mid):
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
     def _check_total_exposure(self, signal: Signal, positions: list[Position]) -> LimitCheckResult:
         """Layer 2: Max total exposure across all positions.
 
@@ -682,17 +709,18 @@ class PositionLimitChecker:
         """
         max_exposure_cents = int(self.bankroll_cents * self.config.max_exposure_pct)
 
-        # Sum current net exposure
-        current_exposure = self._net_exposure(positions)
-        signal_cost = signal.price_cents * signal.quantity
-        total_exposure = current_exposure + signal_cost
+        # One projection model everywhere (panel of #1794): fold the order
+        # into matched-quantity worst-case-loss accounting; a risk-non-
+        # increasing order always passes; clips invert the projection.
+        total_exposure = self._projected_net_exposure(positions, signal)
+        current_exposure = self._projected_net_exposure(positions, None)
 
-        if total_exposure <= max_exposure_cents:
+        if total_exposure <= max_exposure_cents or total_exposure <= current_exposure:
             return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
-        # Try to reduce
-        available = max(0, max_exposure_cents - current_exposure)
-        max_qty = available // signal.price_cents if signal.price_cents > 0 else 0
+        max_qty = self._clip_quantity_to_projection(
+            positions, signal, limit=max(max_exposure_cents, current_exposure)
+        )
 
         if max_qty <= 0:
             return LimitCheckResult(
@@ -741,16 +769,22 @@ class PositionLimitChecker:
         # position) is not blocked as if it added fresh exposure. See trip
         # #2300 + the panel review of #1794 (worst-case-loss accounting).
         total_group = self._projected_net_exposure(group_positions, signal)
+        projected_existing = self._projected_net_exposure(group_positions, None)
 
-        if total_group <= max_group_cents:
+        # A risk-non-increasing order ALWAYS passes — even when the book
+        # already sits over cap (panel round 2: blocking a strictly
+        # risk-reducing order never reduces risk, it only traps positions;
+        # an over-cap book must be allowed to unwind).
+        if total_group <= max_group_cents or total_group <= projected_existing:
             return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
-        # Clip headroom from the SAME projected model as the gate above
-        # (panel: deriving it from the legacy cost-basis figure let an
-        # over-cap group clip a partial exit to zero — reproducing #2300).
-        projected_existing = self._projected_net_exposure(group_positions, None)
-        available = max(0, max_group_cents - projected_existing)
-        max_qty = available // signal.price_cents if signal.price_cents > 0 else 0
+        # Risk-increasing and over cap: clip by inverting the projection —
+        # exposure is V-shaped in opposite-side quantity, so headroom//price
+        # is NOT its inverse (round 2: that clipped partial exits of over-cap
+        # books to zero, reproducing #2300).
+        max_qty = self._clip_quantity_to_projection(
+            group_positions, signal, limit=max(max_group_cents, projected_existing)
+        )
 
         if max_qty <= 0:
             return LimitCheckResult(

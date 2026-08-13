@@ -281,6 +281,48 @@ class TestCorrelationGroup:
         sig = _signal(contract_id="KC-WIN", side=Side.YES, quantity=10, price_cents=50)
         assert checker.check(sig, churn).approved
 
+    def test_over_cap_book_partial_exit_approved(self):
+        """Panel round 2 (Kimi CRITICAAL-class): with the book ALREADY over
+        cap, the old headroom//price clip returned 0 and blocked every
+        partial risk-reducing exit — reproducing trip #2300. A risk-non-
+        increasing order must always pass."""
+        checker = PositionLimitChecker(
+            bankroll_cents=40_000,  # 10% cap = 4000¢; book below sits at 4950¢
+            correlation_groups={"KC-WIN": "KC"},
+        )
+        existing = [_position("KC-WIN", side=Side.YES, quantity=50, avg_entry_cents=99)]
+        partial_exit = _signal(contract_id="KC-WIN", side=Side.NO, quantity=20, price_cents=10)
+        # Projection falls 4950 → 4950+200−2000 = 3150: strictly risk-reducing.
+        assert checker._projected_net_exposure(existing, partial_exit) == 3150
+        result = checker.check(partial_exit, existing)
+        assert result.approved, result.reason
+
+    def test_layer2_total_exposure_uses_matched_netting(self):
+        """Panel round 2 (Kimi CRITICAL): the cost-basis fabrication survived
+        at Layer 2. The oversized-flip book must project its true worst-case
+        loss through _net_exposure/_check_total_exposure as well."""
+        checker = PositionLimitChecker(bankroll_cents=40_000)
+        existing = [_position("KC-WIN", side=Side.YES, quantity=50, avg_entry_cents=99)]
+        # Old cost-basis: |4950 − 5000| = 50. Matched: 4950.
+        assert (
+            checker._net_exposure(
+                existing + [_position("KC-WIN", side=Side.NO, quantity=500, avg_entry_cents=10)]
+            )
+            == 4950
+        )
+
+    def test_clip_inverts_the_projection(self):
+        """The clip must solve projection(q) ≤ limit, not divide headroom by
+        price: same-side add over cap clips to the exact boundary quantity."""
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,  # cap 10000¢
+            correlation_groups={"KC-WIN": "KC"},
+        )
+        existing = [_position("KC-WIN", side=Side.YES, quantity=150, avg_entry_cents=50)]  # 7500¢
+        add = _signal(contract_id="KC-WIN", side=Side.YES, quantity=100, price_cents=50)
+        qty = checker._clip_quantity_to_projection(existing, add, limit=10_000)
+        assert qty == 50  # 7500 + 50×50 = 10000 exactly; 51 would breach
+
     def test_non_binary_sides_never_net(self):
         """Fail-closed for equities-style sides: BUY/SELL are order actions,
         not contract sides — they must add gross, never net against anything
@@ -392,9 +434,11 @@ class TestNetExposure:
             _position("C-1", side=Side.YES, quantity=50, avg_entry_cents=60),
             _position("C-1", side=Side.NO, quantity=50, avg_entry_cents=40),
         ]
-        # YES cost = 50*60 = 3000¢, NO cost = 50*40 = 2000¢
-        # Net = |3000 - 2000| = 1000¢ (not 5000¢ gross)
-        assert checker._net_exposure(positions) == 1000
+        # Matched-quantity worst-case loss (panel of #1794): 50 matched pairs
+        # bought at a combined 100¢/pair settle at exactly their cost — the
+        # book is truly riskless, and the title of this test finally holds
+        # (the old cost-basis |3000−2000| = 1000¢ contradicted it).
+        assert checker._net_exposure(positions) == 0
 
     def test_same_side_adds_up(self):
         """Multiple YES positions on same contract sum normally."""
@@ -424,9 +468,11 @@ class TestNetExposure:
             _position("C-1", side=Side.YES, quantity=100, avg_entry_cents=60),
             _position("C-1", side=Side.NO, quantity=30, avg_entry_cents=40),
         ]
-        # YES cost = 6000, NO cost = 1200
-        # Net = |6000 - 1200| = 4800¢ (not gross 7200¢)
-        assert checker._net_exposure(positions) == 4800
+        # Matched-quantity worst-case loss: total cost 7200¢ − 100¢×30 matched
+        # pairs = 4200¢ (settle-NO loses 7200−3000=4200; settle-YES loses
+        # 7200−10000 < 0 → profit). The old cost-basis |6000−1200| = 4800¢
+        # over-counted the hedge's residual risk by 600¢.
+        assert checker._net_exposure(positions) == 4200
 
     def test_hedged_book_doesnt_block_new_signal(self):
         """Balanced book should NOT trigger exposure limits."""
@@ -471,16 +517,17 @@ class TestNetExposure:
         # SELL → no, cost = 100*50 = 5000¢
         assert checker._net_exposure(positions) == 5000
 
-    def test_buy_sell_hedge_nets_out(self):
-        """BUY + SELL on same contract partially hedges."""
+    def test_buy_sell_positions_add_gross(self):
+        """BUY/SELL are order ACTIONS, not binary contract sides — they never
+        net (panel of #1794: the old sell→no mapping let an equities exit
+        deflate — or inflate — a netting model that only makes sense for
+        yes/no settlement). Gross, fail-closed."""
         checker = PositionLimitChecker(bankroll_cents=100_000)
         positions = [
             _position("AAPL", side=Side.BUY, quantity=100, avg_entry_cents=60),
             _position("AAPL", side=Side.SELL, quantity=50, avg_entry_cents=40),
         ]
-        # BUY(yes) = 100*60 = 6000¢, SELL(no) = 50*40 = 2000¢
-        # Net = |6000 - 2000| = 4000¢
-        assert checker._net_exposure(positions) == 4000
+        assert checker._net_exposure(positions) == 8000
 
     def test_mixed_yes_buy_on_different_contracts(self):
         """YES and BUY positions on different contracts both count."""
