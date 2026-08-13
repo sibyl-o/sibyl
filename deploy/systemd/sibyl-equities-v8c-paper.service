@@ -1,0 +1,49 @@
+[Unit]
+Description=Sibyl equities v8c paper trader (residualized alpha, Alpaca)
+StartLimitBurst=5
+StartLimitIntervalSec=300
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Run as sibyl (2026-08-13 de-rooting pass): this unit was gmk-only and ran
+# as root — its atomic state rewrites kept flipping data/equities_v8c/
+# ownership back to root within minutes of any chown (2026-08-10 incident,
+# ownership-sweep #1779). Registered in repo here so drift cannot silently
+# reintroduce the root run; supersedes the interim gmk drop-in.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
+    --paper \
+    --config /etc/sibyl/paper_equities_v8c.toml \
+    --domain equities \
+    --yes
+WatchdogSec=60
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=always
+RestartSec=10
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=2G
+CPUWeight=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+# ProtectHome=yes silently breaks this unit because the venv lives under
+# /home/sibyl. The equivalent mitigation is ReadOnlyPaths on /home/sibyl
+# with explicit ReadWritePaths for logs/data/models. See also the comment
+# in sibyl-festina-run.service for the same trap.
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /home/sibyl/sibyl/models
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-equities-v8c
+
+[Install]
+WantedBy=multi-user.target

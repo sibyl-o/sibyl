@@ -13,6 +13,13 @@ Type=notify
 NotifyAccess=main
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# Run as sibyl (2026-08-13 de-rooting pass): as root this trader wrote
+# root-owned state under data/ that the ownership sweep flagged and the
+# 2026-08-10 v8c incident showed chown alone cannot fix (the daemon
+# rewrites atomically as its euid).
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
     --paper \
     --config /etc/sibyl/paper-equities-alpaca.toml \
