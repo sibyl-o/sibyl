@@ -8,12 +8,19 @@ across the arm partition, and ITT denominators that quietly shrink.
 
 from __future__ import annotations
 
+import importlib.util
+import pathlib
+import pickle
 import random
+import types
 
 import numpy as np
 import pytest
 
-from sibyl.research.rsi_experiment.canary import derive_threshold
+from sibyl.research.rsi_experiment import generators as generators_mod
+from sibyl.research.rsi_experiment import nulls as nulls_mod
+from sibyl.research.rsi_experiment import state as state_mod
+from sibyl.research.rsi_experiment.canary import CANARY_H, CANARY_K, derive_threshold
 from sibyl.research.rsi_experiment.gate import EventBatch, FrozenGate, VerdictClass
 from sibyl.research.rsi_experiment.generators import (
     FittedGeometry,
@@ -21,16 +28,36 @@ from sibyl.research.rsi_experiment.generators import (
     NullJitterGenerator,
     Proposal,
 )
-from sibyl.research.rsi_experiment.nulls import NullCalibrationArtifact
+from sibyl.research.rsi_experiment.nulls import (
+    HarnessBug,
+    NullCalibrationArtifact,
+    WorldSuiteResult,
+    run_world_suite,
+)
 from sibyl.research.rsi_experiment.runner import PairState, run_block, trend_statistic
 from sibyl.research.rsi_experiment.state import (
     Arm,
+    BlockResult,
     ExperimentConfig,
     ProposalSlot,
     SlotRecord,
     SlotStatus,
 )
 from sibyl.research.rsi_experiment.worlds import incumbent_generated, shuffled_labels
+
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[4] / "scripts"
+
+
+def _load_script(name: str):
+    """Spec-load a scripts/ module. This is ALSO the F17 regression: a script
+    with a bare module-scope ``main()`` would fire on load (the canary driver
+    would attempt 640 claude-CLI calls) instead of merely defining it."""
+    spec = importlib.util.spec_from_file_location(f"{name}_under_test", _SCRIPTS_DIR / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 # ---------------- fixtures: a small synthetic geometry -----------------------
 
@@ -415,3 +442,583 @@ class TestTrendAndCanary:
         assert _attains_signflip_max([0.3] * 7 + [0.0]) is True
         assert _attains_signflip_max([0.3] * 7 + [-0.2]) is False
         assert _attains_signflip_max([]) is False
+
+
+# ---------------- #1782 RC2: shared_stream shares the WHOLE stream -----------
+
+
+def _shifted_world(batch: EventBatch, geom: FittedGeometry, *, seed: int, shift: float):
+    """Outcomes drawn from a SHIFTED truth: the incumbent is genuinely wrong,
+    so a shift challenger earns strictly positive leg LBs — the regime where
+    the gate's bootstrap stream is load-bearing."""
+    rng = random.Random(seed)
+    realized = []
+    for i in range(batch.n):
+        x = geom.mus[i] + (shift + rng.gauss(0.0, 1.0)) * geom.sigmas[i]
+        interior = geom.hi_edges[i][:-1]  # finite interior edges
+        realized.append(int(np.searchsorted(interior, x)))
+    return EventBatch(batch.ladders, realized, batch.days)
+
+
+class _ShiftedGenerator:
+    """Deterministic-in-seed shift challenger (distinct across slots, identical
+    across arms under a shared seed) that BEATS a shifted-truth incumbent."""
+
+    taxonomy = "shifted"
+
+    def __init__(self, geom: FittedGeometry) -> None:
+        self.geom = geom
+
+    def propose(self, seed: int, feedback: list[str]) -> Proposal | None:  # noqa: ARG002
+        from sibyl.research.rsi_experiment.generators import _t_family_ladder
+
+        shift = 0.30 + 0.10 * ((seed % 997) / 997.0)  # keeps the tail-floor ratio > 0.25
+        ladders = [
+            _t_family_ladder(
+                self.geom, i, nu=40.0, scale_mult=1.0, shift=shift * self.geom.sigmas[i]
+            )
+            for i in range(len(self.geom.mus))
+        ]
+        return Proposal(ladders, self.taxonomy)
+
+
+class TestSharedStreamInvariance:
+    def test_shared_stream_shares_the_gate_bootstrap_stream(self) -> None:
+        """THE RC2 discriminator: with a positive-lb challenger, min_leg_lb is
+        a continuous bootstrap statistic — bit-identical between arms ONLY if
+        the gate seed derives from the arm-normalized slot. The old
+        arm-specific gate seed produces differing lb values (and boundary
+        verdict flips: the shard-3/8 HarnessBug)."""
+        batch, geom = _make_batch(n_events=60, n_days=6)
+        cfg = ExperimentConfig(b_boot=100, slots_per_block=3)
+        positive = 0
+        for wseed in range(4):
+            world = _shifted_world(batch, geom, seed=wseed, shift=0.4)
+            gate = FrozenGate(world, cfg)
+            pair = PairState.create(wseed, _ShiftedGenerator(geom), _ShiftedGenerator(geom), cfg)
+            res = run_block(pair, 0, gate, cfg, shared_stream=True)
+            assert res[Arm.ADAPTIVE].pass_fraction == res[Arm.FROZEN].pass_fraction
+            for ra, rf in zip(res[Arm.ADAPTIVE].records, res[Arm.FROZEN].records, strict=True):
+                assert ra.status is rf.status
+                assert ra.min_leg_lb == rf.min_leg_lb  # exact: same bootstrap stream
+                if ra.min_leg_lb is not None and ra.min_leg_lb > 0:
+                    positive += 1
+        # the discriminating case (positive continuous lb) must actually occur,
+        # or the equality assertions are vacuously satisfied by 0.0 == 0.0
+        assert positive > 0
+
+    def test_shared_stream_shares_proposal_and_gate_streams_across_arms(self) -> None:
+        """RC2 regression (the shard-3/8 crash): under shared_stream=True the
+        arms must share the proposal stream AND the gate-bootstrap stream, so
+        identical proposals cannot flip at the min_lb > 0 boundary under
+        different resample draws. Across many synthetic worlds: per-slot
+        statuses, verdict classes, and min_leg_lb bit-identical between arms,
+        and arm pass fractions equal. The old arm-specific gate seed reddens
+        this on min_leg_lb almost surely."""
+        batch, geom = _make_batch(n_events=24, n_days=3)
+        cfg = ExperimentConfig(b_boot=100, slots_per_block=4)
+        gated_total = 0
+        for wseed in range(6):
+            world = incumbent_generated(batch, seed=wseed)
+            gate = FrozenGate(world, cfg)
+            pair = PairState.create(
+                wseed, NullJitterGenerator(geom), NullJitterGenerator(geom), cfg
+            )
+            res = run_block(pair, 0, gate, cfg, shared_stream=True)
+            a, f = res[Arm.ADAPTIVE], res[Arm.FROZEN]
+            assert a.pass_fraction == f.pass_fraction
+            for ra, rf in zip(a.records, f.records, strict=True):
+                assert ra.status is rf.status
+                assert ra.verdict_class == rf.verdict_class
+                assert ra.min_leg_lb == rf.min_leg_lb  # exact: same bootstrap stream
+                if ra.min_leg_lb is not None:
+                    gated_total += 1
+        # the assertion set must not be vacuously satisfied by an all-starved run
+        assert gated_total > 0
+
+    def test_non_shared_stream_keeps_arm_specific_gate_seeds(self) -> None:
+        """The RC2 fix must not touch the real experiment loop: with
+        shared_stream=False, seed_slot IS the arm-specific slot, so the two
+        arms' proposal and gate seeds differ (the pre-reg's independence)."""
+        cfg = ExperimentConfig()
+        a_slot = ProposalSlot(0, Arm.ADAPTIVE, 0, 0)
+        f_slot = ProposalSlot(0, Arm.FROZEN, 0, 0)
+        assert cfg.slot_seed(a_slot, purpose="gate") != cfg.slot_seed(f_slot, purpose="gate")
+        assert cfg.slot_seed(a_slot, purpose="proposal") != cfg.slot_seed(
+            f_slot, purpose="proposal"
+        )
+
+
+# ---------------- #1782 RC1 + F14 + item 10: null-suite machinery ------------
+
+
+def _fake_pairs(k_pairs: int, h_blocks: int) -> list[PairState]:
+    """Minimal valid pair states (all-FAIL records) so run_world_suite's
+    bookkeeping runs without the expensive real machinery."""
+    pairs = []
+    for pid in range(k_pairs):
+        pair = PairState(pid, (object(), object()), 0)  # type: ignore[arg-type]
+        for block in range(h_blocks):
+            for arm in (Arm.ADAPTIVE, Arm.FROZEN):
+                br = BlockResult(pid, arm, block)
+                rec = SlotRecord(ProposalSlot(pid, arm, block, 0))
+                rec.finalize(SlotStatus.FAIL)
+                br.records.append(rec)
+                pair.blocks.append(br)
+        pairs.append(pair)
+    return pairs
+
+
+class TestNullSuiteSeedPolicy:
+    def test_machinery_streams_are_drawn_per_shard_not_rep_plus_one(self, monkeypatch) -> None:
+        """RC1 / item 12d regression: two suites with different base_seed
+        must use DISJOINT exchangeable machinery streams (the old
+        rep_seed=rep+1 replayed the same ~n streams on every shard), each
+        stream unique within a run and RECORDED on the artifact — while the
+        invariance replicate's machinery seed stays the CONSTANT 999_983 on
+        both shards (deliberate: same machinery, different world; exempt from
+        the uniqueness rule and absent from the recorded list)."""
+        batch, geom = _make_batch(n_events=10, n_days=2)
+
+        def _collect(base_seed: int) -> tuple[list[int], list[int]]:
+            seen: list[int] = []
+
+            def spy(b, g, config, *, rep_seed, k_pairs, h_blocks, shared_stream):  # noqa: ARG001
+                seen.append(rep_seed)
+                return _fake_pairs(k_pairs, h_blocks), 0
+
+            monkeypatch.setattr(nulls_mod, "_replicate", spy)
+            result = run_world_suite(
+                batch,
+                geom,
+                "incumbent_generated",
+                k_pairs=9,
+                h_blocks=1,
+                n_replicates=6,
+                base_seed=base_seed,
+            )
+            assert result.artifact is not None
+            return seen, result.artifact.machinery_seeds
+
+        shard_a, rec_a = _collect(0)
+        shard_b, rec_b = _collect(7_000_000)
+        assert shard_a[0] == shard_b[0] == nulls_mod.INVARIANCE_REP_SEED  # cross-shard identity
+        assert len(set(shard_a[1:])) == 6  # unique within a run
+        assert set(shard_a[1:]).isdisjoint(shard_b[1:])  # never reused across shards
+        assert shard_a[1:] != list(range(1, 7))  # the old rep+1 pattern is gone
+        # the artifact records exactly the exchangeable streams that ran,
+        # derived by the NAMED function over (base_seed, world, rep_index)
+        assert rec_a == shard_a[1:] and rec_b == shard_b[1:]
+        assert rec_a == [
+            nulls_mod.machinery_seed(base_seed=0, world="incumbent_generated", rep_index=i)
+            for i in range(6)
+        ]
+        assert nulls_mod.INVARIANCE_REP_SEED not in rec_a  # the carve-out is not recorded
+
+    def test_invariance_check_halts_on_malformed_arm_series(self, monkeypatch) -> None:
+        """F14: a length-mismatched A/F series must HALT (the old bare zip()
+        silently compared the common prefix)."""
+        batch, geom = _make_batch(n_events=10, n_days=2)
+
+        def spy(b, g, config, *, rep_seed, k_pairs, h_blocks, shared_stream):  # noqa: ARG001
+            pairs = _fake_pairs(k_pairs, h_blocks)
+            if shared_stream:  # drop F's blocks from one pair: unequal series
+                pairs[0].blocks = [blk for blk in pairs[0].blocks if blk.arm is Arm.ADAPTIVE]
+            return pairs, 0
+
+        monkeypatch.setattr(nulls_mod, "_replicate", spy)
+        with pytest.raises(HarnessBug, match="malformed arm series"):
+            run_world_suite(
+                batch, geom, "incumbent_generated", k_pairs=9, h_blocks=1, n_replicates=1
+            )
+
+    def test_invariance_check_halts_on_non_finite_pass_fraction(self, monkeypatch) -> None:
+        """F14: abs(nan - x) > 0 is False — NaN sailed through the delta
+        check. Finiteness is now asserted before comparison."""
+        batch, geom = _make_batch(n_events=10, n_days=2)
+
+        class _NanBlock(BlockResult):
+            @property
+            def pass_fraction(self) -> float:
+                return float("nan")
+
+        def spy(b, g, config, *, rep_seed, k_pairs, h_blocks, shared_stream):  # noqa: ARG001
+            pairs = _fake_pairs(k_pairs, h_blocks)
+            if shared_stream:
+                old = pairs[0].blocks[0]
+                nan_block = _NanBlock(old.pair_id, old.arm, old.block, old.records)
+                pairs[0].blocks[0] = nan_block
+            return pairs, 0
+
+        monkeypatch.setattr(nulls_mod, "_replicate", spy)
+        with pytest.raises(HarnessBug, match="malformed arm series"):
+            run_world_suite(
+                batch, geom, "incumbent_generated", k_pairs=9, h_blocks=1, n_replicates=1
+            )
+
+    def test_suite_records_diagnostics_on_the_artifact(self, monkeypatch) -> None:
+        """F14 + item 10: inv_symmetric_passes and replicates_with_gate_pass
+        are RECORDED on the artifact (not print-only), and slot-level passes
+        land in the diagnostic, never in decision-level false_promotions."""
+        batch, geom = _make_batch(n_events=10, n_days=2)
+
+        def spy(b, g, config, *, rep_seed, k_pairs, h_blocks, shared_stream):  # noqa: ARG001
+            return _fake_pairs(k_pairs, h_blocks), (3 if shared_stream else 1)
+
+        monkeypatch.setattr(nulls_mod, "_replicate", spy)
+        result = run_world_suite(
+            batch, geom, "incumbent_generated", k_pairs=9, h_blocks=1, n_replicates=4
+        )
+        assert result.replicates_with_gate_pass == 4  # every exchangeable rep had a pass
+        assert result.false_promotions == 0  # but the DECISION never fired
+        assert result.artifact is not None
+        assert result.artifact.inv_symmetric_passes == 3
+        assert result.artifact.replicates_with_gate_pass == 4
+        assert result.artifact.slot_level_passes == 4  # prevalence numerator (item 11)
+        assert len(result.artifact.machinery_seeds) == 4  # provenance (item 12b)
+
+
+# ---------------- #1782 item 10 / A5: decision-level verdict -----------------
+
+
+def _healthy_result(
+    n: int,
+    *,
+    false_promotions: int = 0,
+    rule_rejections: int = 0,
+    replicates_with_gate_pass: int = 0,
+    slot_passes: int = 0,
+    gated_frac: float = 0.9,
+) -> WorldSuiteResult:
+    r = WorldSuiteResult(world="incumbent_generated", n_replicates=n)
+    r.false_promotions = false_promotions
+    r.rule_rejections = rule_rejections
+    r.replicates_with_gate_pass = replicates_with_gate_pass
+    r.promotion_count_reported = slot_passes
+    r.slope_deltas = [0.0] * n
+    per_rep_expected = 100  # roughly canary-order gated exposure per replicate
+    r.artifact = NullCalibrationArtifact(
+        config_hash="x",
+        world="incumbent_generated",
+        n_replicates=n,
+        k_pairs=8,
+        h_blocks=2,
+        max_armblock_pass_counts=[0.0] * n,
+        pooled_per_event_deltas=[0.0, 0.1],
+        gated_slots=int(per_rep_expected * gated_frac) * n,
+        expected_slots=per_rep_expected * n,
+        gated_per_replicate=[int(per_rep_expected * gated_frac)] * n,
+        slot_level_passes=slot_passes,
+    )
+    return r
+
+
+class TestDecisionLevelVerdict:
+    def test_slot_level_passes_alone_cannot_fail_the_suite(self) -> None:
+        """Item 10: many replicates containing gate passes but ZERO decision
+        firings PASS the gate-null verdict — the old slot-level ceiling was
+        structurally unsatisfiable at the gate's own calibrated pass rate.
+        (150 passes over 18,000 gated evaluations = 0.83%, comfortably inside
+        the item-11 prevalence bound — a calibrated rate, not a defect.)"""
+        r = _healthy_result(200, replicates_with_gate_pass=150, slot_passes=150)
+        ok, detail = r.verdict(is_gate_null=True)
+        assert ok is True
+        assert "REPORTED" in detail
+        assert "150" in detail
+
+    def test_diffuse_prevalence_defect_fails_the_verdict(self) -> None:
+        """Item 11: crit-1 bounds pass CONCENTRATION; a defect scattering one
+        false pass per arm-block sails under it. The pooled per-gated-
+        evaluation rate's one-sided 95% lower CP bound above the design
+        target (5%) must FAIL the suite even with zero decision firings."""
+        # 1,200 / 18,000 gated = 6.67%; CP95 lower bound ≈ 6.4% > 5%
+        r = _healthy_result(200, replicates_with_gate_pass=200, slot_passes=1200)
+        ok, detail = r.verdict(is_gate_null=True)
+        assert ok is False
+        assert "prevalence" in detail
+        # the target is the CONFIG's hash-covered knob: loosening it flips
+        loose = ExperimentConfig(gate_design_pass_rate=0.10)
+        ok, _ = r.verdict(is_gate_null=True, config=loose)
+        assert ok is True
+
+    def test_cp_lower_bound_edges(self) -> None:
+        assert nulls_mod.cp_lower_bound(0, 10_000) == 0.0
+        assert nulls_mod.cp_lower_bound(5, 0) == 0.0
+        lb = nulls_mod.cp_lower_bound(600, 10_000)
+        assert 0.05 < lb < 0.06  # 6% observed, LB above the 5% target
+
+    def test_decision_firings_over_the_scaled_ceiling_fail(self) -> None:
+        ok, _ = _healthy_result(200, false_promotions=5).verdict(is_gate_null=True)
+        assert ok is False
+        ok, _ = _healthy_result(200, false_promotions=4).verdict(is_gate_null=True)
+        assert ok is True
+        # the ceiling scales with n_replicates by integer floor: 4*50//200 == 1
+        ok, _ = _healthy_result(50, false_promotions=2).verdict(is_gate_null=True)
+        assert ok is False
+        ok, _ = _healthy_result(50, false_promotions=1).verdict(is_gate_null=True)
+        assert ok is True
+
+    def test_verdict_reads_starvation_floors_from_config(self) -> None:
+        """F6: the floors are the CONFIG's hash-covered knobs, not literals.
+        The same result flips verdict when the config floor moves."""
+        r = _healthy_result(10, gated_frac=0.20)
+        ok, detail = r.verdict(is_gate_null=True)  # default pooled floor 25%
+        assert ok is False and "STARVED" in detail
+        loose = ExperimentConfig(min_gated_fraction_pooled=0.15, min_gated_fraction_replicate=0.05)
+        ok, _ = r.verdict(is_gate_null=True, config=loose)
+        assert ok is True
+        tight = ExperimentConfig(min_gated_fraction_pooled=0.15, min_gated_fraction_replicate=0.5)
+        ok, detail = r.verdict(is_gate_null=True, config=tight)
+        assert ok is False and "per-replicate" in detail
+
+
+# ---------------- #1782 F3: single-sourced A3-4 bounds -----------------------
+
+
+class TestProposalBoundsSingleSource:
+    def test_bounds_are_one_object_and_config_derives_from_it(self) -> None:
+        assert generators_mod.A34_BOUNDS is state_mod.A34_BOUNDS
+        flat = tuple(
+            v for name in ("nu", "scale_mult", "shift_sd") for v in state_mod.A34_BOUNDS[name]
+        )
+        assert ExperimentConfig().proposal_bounds == flat
+
+    def test_proposal_bounds_stay_hash_covered(self) -> None:
+        base = ExperimentConfig()
+        widened = (base.proposal_bounds[0], 60.0) + base.proposal_bounds[2:]
+        assert ExperimentConfig(proposal_bounds=widened).config_hash() != base.config_hash()
+
+    def test_starvation_floors_are_hash_covered(self) -> None:
+        base = ExperimentConfig().config_hash()
+        assert ExperimentConfig(min_gated_fraction_pooled=0.30).config_hash() != base
+        assert ExperimentConfig(min_gated_fraction_replicate=0.20).config_hash() != base
+        assert ExperimentConfig(gate_design_pass_rate=0.04).config_hash() != base
+
+
+# ---------------- #1782 F10 + F18: null generator draw contracts -------------
+
+
+class TestNullJitterDraws:
+    def test_one_parameter_set_per_proposal(self) -> None:
+        """F18: the (nu, cm, shift_sd) triple is drawn ONCE per proposal — on
+        a geometry of IDENTICAL events every ladder must be identical; a
+        per-event draw regression makes them differ."""
+        n = 12
+        edges = np.linspace(-2.5 * 0.005, 2.5 * 0.005, 7) + 11.0
+        lo = np.concatenate([[-np.inf], edges])
+        hi = np.concatenate([edges, [np.inf]])
+        geom = FittedGeometry([11.0] * n, [0.005] * n, [lo] * n, [hi] * n)
+        prop = NullJitterGenerator(geom).propose(123, [])
+        assert prop is not None
+        first = prop.ladders[0]
+        for lad in prop.ladders[1:]:
+            assert np.array_equal(lad, first)
+        prop2 = NullJitterGenerator(geom).propose(124, [])
+        assert prop2 is not None
+        assert not np.array_equal(prop2.ladders[0], first)  # the draw is real
+
+    def test_rejection_sampling_is_capped_not_infinite(self, monkeypatch) -> None:
+        """F10: a mis-frozen prior/box combination raises HarnessBug after the
+        iteration cap instead of spinning forever."""
+
+        class _StuckRandom:
+            def __init__(self, seed) -> None:  # noqa: ARG002
+                pass
+
+            def uniform(self, a, b) -> float:  # noqa: ARG002
+                return a
+
+            def gauss(self, mu, sigma) -> float:  # noqa: ARG002
+                return 50.0  # exp(50) — never inside the scale_mult box
+
+        monkeypatch.setattr(generators_mod, "random", types.SimpleNamespace(Random=_StuckRandom))
+        batch, geom = _make_batch(n_events=5, n_days=1)
+        with pytest.raises(HarnessBug, match="scale_mult"):
+            NullJitterGenerator(geom).propose(1, [])
+
+
+# ---------------- #1782 F4/F5/F6/F12/F17: pooling + script guards ------------
+
+
+def _shard_artifact(
+    cfg: ExperimentConfig,
+    shard: int,
+    n_shards: int,
+    *,
+    reps: int = 5,
+    k: int = CANARY_K,
+    h: int = CANARY_H,
+    geo: str | None = "a" * 64,
+    gated_frac: float = 0.9,
+    starve_one: bool = False,
+) -> NullCalibrationArtifact:
+    slots_per_rep = k * 2 * h * cfg.slots_per_block
+    gated = [int(slots_per_rep * gated_frac)] * reps
+    if starve_one:
+        gated[0] = 0
+    return NullCalibrationArtifact(
+        config_hash=cfg.config_hash(),
+        world="incumbent_generated",
+        n_replicates=reps,
+        k_pairs=k,
+        h_blocks=h,
+        max_armblock_pass_counts=[0.0] * reps,
+        pooled_per_event_deltas=[0.0, 0.1],
+        gated_slots=sum(gated),
+        expected_slots=slots_per_rep * reps,
+        gated_per_replicate=gated,
+        shard_index=shard,
+        n_shards=n_shards,
+        inv_symmetric_passes=1,
+        replicates_with_gate_pass=2,
+        geometry_sha256=geo,
+        slot_level_passes=2,
+        machinery_seeds=[
+            nulls_mod.machinery_seed(
+                base_seed=1000 * shard, world="incumbent_generated", rep_index=i
+            )
+            for i in range(reps)
+        ],
+    )
+
+
+def _dump(tmp_path, arts) -> list[str]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for i, a in enumerate(arts):
+        p = tmp_path / f"shard_{i}.pkl"
+        with open(p, "wb") as f:
+            pickle.dump(a, f)
+        paths.append(str(p))
+    return paths
+
+
+class TestPoolArtifacts:
+    @pytest.fixture(scope="class")
+    def canary_script(self):
+        return _load_script("rsi_run_canary")
+
+    def test_happy_path_pools_and_carries_provenance(self, canary_script, tmp_path) -> None:
+        cfg = ExperimentConfig()
+        paths = _dump(tmp_path, [_shard_artifact(cfg, 0, 2), _shard_artifact(cfg, 1, 2)])
+        pooled = canary_script.pool_artifacts(paths, cfg, expected_total_reps=10)
+        assert pooled.n_replicates == 10
+        assert pooled.geometry_sha256 == "a" * 64
+        assert pooled.inv_symmetric_passes == 2
+        assert pooled.replicates_with_gate_pass == 4
+        assert len(pooled.gated_per_replicate) == 10
+        assert len(set(pooled.machinery_seeds)) == 10  # provenance carried, disjoint
+        assert pooled.slot_level_passes == 4
+        assert pooled.gated_pass_rate is not None and pooled.gated_pass_rate_lb95 is not None
+
+    def test_refuses_machinery_seed_overlap_between_shards(self, canary_script, tmp_path) -> None:
+        """Item 12b: shards sharing ANY exchangeable machinery stream are the
+        RC1 defect resurfacing — hard refusal, and the invariance constant
+        may never appear among exchangeable seeds."""
+        cfg = ExperimentConfig()
+        a0 = _shard_artifact(cfg, 0, 2)
+        a1 = _shard_artifact(cfg, 1, 2)
+        a1.machinery_seeds = list(a0.machinery_seeds)  # the old rep+1 failure mode
+        with pytest.raises(RuntimeError, match="machinery-seed overlap"):
+            canary_script.pool_artifacts(
+                _dump(tmp_path / "o", [a0, a1]), cfg, expected_total_reps=10
+            )
+        legacy = _shard_artifact(cfg, 0, 1)
+        legacy.machinery_seeds = []
+        with pytest.raises(RuntimeError, match="no machinery_seeds"):
+            canary_script.pool_artifacts(
+                _dump(tmp_path / "l", [legacy]), cfg, expected_total_reps=5
+            )
+        leaked = _shard_artifact(cfg, 0, 1)
+        leaked.machinery_seeds[2] = nulls_mod.INVARIANCE_REP_SEED
+        with pytest.raises(RuntimeError, match="invariance machinery seed"):
+            canary_script.pool_artifacts(
+                _dump(tmp_path / "i", [leaked]), cfg, expected_total_reps=5
+            )
+
+    def test_refuses_mismatched_canary_configuration(self, canary_script, tmp_path) -> None:
+        """F4: k_pairs/h_blocks must be the canary's matched configuration."""
+        cfg = ExperimentConfig()
+        paths = _dump(tmp_path, [_shard_artifact(cfg, 0, 1, k=CANARY_K - 1)])
+        with pytest.raises(RuntimeError, match="matched"):
+            canary_script.pool_artifacts(paths, cfg, expected_total_reps=5)
+
+    def test_refuses_incomplete_shard_set(self, canary_script, tmp_path) -> None:
+        cfg = ExperimentConfig()
+        paths = _dump(tmp_path, [_shard_artifact(cfg, 0, 3), _shard_artifact(cfg, 2, 3)])
+        with pytest.raises(RuntimeError, match="missing"):
+            canary_script.pool_artifacts(paths, cfg, expected_total_reps=10)
+
+    def test_refuses_inconsistent_n_shards(self, canary_script, tmp_path) -> None:
+        cfg = ExperimentConfig()
+        paths = _dump(tmp_path, [_shard_artifact(cfg, 0, 2), _shard_artifact(cfg, 1, 3)])
+        with pytest.raises(RuntimeError, match="inconsistent n_shards"):
+            canary_script.pool_artifacts(paths, cfg, expected_total_reps=10)
+
+    def test_refuses_duplicate_and_unsharded_artifacts(self, canary_script, tmp_path) -> None:
+        cfg = ExperimentConfig()
+        dup = _dump(tmp_path / "d", [_shard_artifact(cfg, 0, 2), _shard_artifact(cfg, 0, 2)])
+        with pytest.raises(RuntimeError, match="duplicate shard"):
+            canary_script.pool_artifacts(dup, cfg, expected_total_reps=10)
+        unsharded = _shard_artifact(cfg, 0, 1)
+        unsharded.shard_index = None
+        with pytest.raises(RuntimeError, match="unsharded"):
+            canary_script.pool_artifacts(
+                _dump(tmp_path / "u", [unsharded]), cfg, expected_total_reps=5
+            )
+
+    def test_refuses_wrong_replicate_total(self, canary_script, tmp_path) -> None:
+        """F4: a partial pool (a crashed shard's reps missing) must refuse."""
+        cfg = ExperimentConfig()
+        paths = _dump(tmp_path, [_shard_artifact(cfg, 0, 2), _shard_artifact(cfg, 1, 2)])
+        with pytest.raises(RuntimeError, match="n_replicates"):
+            canary_script.pool_artifacts(paths, cfg, expected_total_reps=12)
+
+    def test_refuses_starved_replicates_at_pool_time(self, canary_script, tmp_path) -> None:
+        """F5: the per-replicate exposure floor is enforced at pool time with
+        the same shared predicate as the suite verdict (F13)."""
+        cfg = ExperimentConfig()
+        paths = _dump(tmp_path, [_shard_artifact(cfg, 0, 1, starve_one=True)])
+        with pytest.raises(RuntimeError, match="STARVED"):
+            canary_script.pool_artifacts(paths, cfg, expected_total_reps=5)
+
+    def test_pool_reads_pooled_floor_from_config(self, canary_script, tmp_path) -> None:
+        """F6: the pooled floor is the config's knob, not a 0.25 literal."""
+        cfg = ExperimentConfig(min_gated_fraction_pooled=0.95)
+        paths = _dump(tmp_path, [_shard_artifact(cfg, 0, 1, gated_frac=0.9)])
+        with pytest.raises(RuntimeError, match="STARVED"):
+            canary_script.pool_artifacts(paths, cfg, expected_total_reps=5)
+
+    def test_refuses_mixed_or_missing_geometry_hashes(self, canary_script, tmp_path) -> None:
+        """F12: shards calibrated on different geometry bytes cannot pool, and
+        a pre-#1782 artifact with no hash refuses with a clear message."""
+        cfg = ExperimentConfig()
+        mixed = _dump(
+            tmp_path / "m",
+            [_shard_artifact(cfg, 0, 2, geo="a" * 64), _shard_artifact(cfg, 1, 2, geo="b" * 64)],
+        )
+        with pytest.raises(RuntimeError, match="geometry hash"):
+            canary_script.pool_artifacts(mixed, cfg, expected_total_reps=10)
+        with pytest.raises(RuntimeError, match="no geometry_sha256"):
+            canary_script.pool_artifacts(
+                _dump(tmp_path / "n", [_shard_artifact(cfg, 0, 1, geo=None)]),
+                cfg,
+                expected_total_reps=5,
+            )
+
+    def test_file_sha256_matches_hashlib(self, tmp_path) -> None:
+        import hashlib
+
+        p = tmp_path / "geom.npz"
+        p.write_bytes(b"not really an npz")
+        assert nulls_mod.file_sha256(str(p)) == hashlib.sha256(b"not really an npz").hexdigest()
+
+
+class TestScriptImportGuards:
+    def test_canary_drivers_are_importable_without_firing(self) -> None:
+        """F17: importing the shard/canary drivers must DEFINE main, never run
+        it — a bare module-scope main() in rsi_run_canary would launch 640
+        claude-CLI calls on import."""
+        for name in ("rsi_canary_null_shard", "rsi_run_canary"):
+            mod = _load_script(name)
+            assert callable(mod.main)

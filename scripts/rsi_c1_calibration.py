@@ -411,4 +411,5 @@ def main():
     print(f"  18-MONTH RULE: {verdict}{tag}")
 
 
-main()
+if __name__ == "__main__":
+    main()

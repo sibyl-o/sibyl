@@ -25,18 +25,25 @@ import numpy as np
 from sibyl.db import SibylDatabase
 
 
-def main() -> None:
-    out = sys.argv[1] if len(sys.argv) > 1 else "data/rsi_geometry.npz"
-    # reuse the measured fit machinery from the C1 instrument
+def _load_c1_module():
+    """Import the C1 instrument as a real module (#1782 F15) — no more
+    exec-string-surgery. Its ``main()`` is behind a ``__main__`` guard, so a
+    spec-load runs only the definitions."""
+    import importlib.util
     import pathlib
 
     c1_path = pathlib.Path(__file__).resolve().parent / "rsi_c1_calibration.py"
-    src = c1_path.read_text().replace("\nmain()\n", "\n")
-    import types
+    spec = importlib.util.spec_from_file_location("rsi_c1_calibration", c1_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-    mod = types.ModuleType("c1base")
-    mod.__file__ = str(c1_path)
-    exec(compile(src, "c1base", "exec"), mod.__dict__)  # noqa: S102 — our own file
+
+def main() -> None:
+    out = sys.argv[1] if len(sys.argv) > 1 else "data/rsi_geometry.npz"
+    # reuse the measured fit machinery from the C1 instrument
+    mod = _load_c1_module()
 
     db = SibylDatabase.from_env()
     rows = db.fetch_all_dicts(

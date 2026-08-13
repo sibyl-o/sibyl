@@ -110,9 +110,13 @@ def run_block(
 ) -> dict[Arm, BlockResult]:
     """Run one block for one pair: both arms, same event window, ITT slots.
 
-    ``shared_stream=True`` is the invariance replicate: both arms' generators
-    receive IDENTICAL proposal seeds per slot index; the downstream
-    zero-delta assertion is the enforcement that nothing else differed.
+    ``shared_stream=True`` is the invariance replicate: both arms share the
+    ENTIRE per-slot stochastic stream — identical proposal seeds AND an
+    identical gate-bootstrap seed per slot index (#1782 RC2: an arm-specific
+    gate stream let identical proposals flip at the ``min_lb > 0`` boundary
+    under different B=2,000 resample draws — the shard-3/8 crash). The
+    downstream zero-delta assertion is the enforcement that nothing else
+    differed.
     """
     for arm in (Arm.ADAPTIVE, Arm.FROZEN):
         if (arm, block_no) in pair.completed:
@@ -134,8 +138,18 @@ def run_block(
             seed_slot = (
                 ProposalSlot(pair.pair_id, Arm.ADAPTIVE, block_no, s) if shared_stream else slot
             )
+            # EVERY stochastic stream consumed inside the slot pipeline must
+            # derive from seed_slot — currently the proposal stream and the
+            # gate-bootstrap stream, which are the only seeded consumers in
+            # this loop. Under shared_stream the arms then share ALL of it
+            # (#1782 RC2: an arm-specific gate stream let identical proposals
+            # flip at the min_lb > 0 boundary — the shard-3/8 crash). If you
+            # add a new seeded consumer to this loop, derive its seed from
+            # seed_slot too, or the invariance replicate's zero-delta contract
+            # breaks the same way. shared_stream=False (every real replicate)
+            # leaves seed_slot == slot — unchanged.
             proposal_seed = config.slot_seed(seed_slot, purpose="proposal")
-            gate_seed = config.slot_seed(slot, purpose="gate")  # separate BLAKE2b domain
+            gate_seed = config.slot_seed(seed_slot, purpose="gate")  # separate BLAKE2b domain
             try:
                 proposal = pair.generator(arm).propose(proposal_seed, list(pair.feedback(arm)))
                 if proposal is None:
@@ -216,14 +230,28 @@ def _ols_slope(y: list[float]) -> float:
 
 @dataclass(frozen=True)
 class TrendVerdict:
-    """The IUT at one look: dominance AND a-rises, both sign-flip exact."""
+    """The IUT at one look: dominance AND a-rises, both sign-flip exact.
+
+    ``significant`` is the pre-registered PROMOTION direction (A-favoring:
+    ``sign_flip_p`` one-sided counts patterns reaching the observed mean from
+    above, so small p ⇔ large positive A−F effect). The ``*_mirror`` fields
+    are the same one-sided tests on the NEGATED series — the F-favoring
+    firing — so null-suite counters can count the two directions as distinct
+    one-sided events (#1782 item 10 / amendment A5)."""
 
     p_dominance: float
     p_a_rises: float
     per_pair_delta: list[float]
+    p_dominance_mirror: float = 1.0
+    p_a_rises_mirror: float = 1.0
 
     def significant(self, *, alpha: float) -> bool:
+        """The PROMOTION decision: A-favoring IUT firing at ``alpha``."""
         return self.p_dominance <= alpha and self.p_a_rises <= alpha
+
+    def significant_mirror(self, *, alpha: float) -> bool:
+        """The mirrored (F-favoring) one-sided IUT firing at ``alpha``."""
+        return self.p_dominance_mirror <= alpha and self.p_a_rises_mirror <= alpha
 
 
 def trend_statistic(pairs: list[PairState]) -> TrendVerdict:
@@ -246,4 +274,6 @@ def trend_statistic(pairs: list[PairState]) -> TrendVerdict:
         p_dominance=sign_flip_p(deltas),
         p_a_rises=sign_flip_p(a_slopes),
         per_pair_delta=deltas,
+        p_dominance_mirror=sign_flip_p([-d for d in deltas]),
+        p_a_rises_mirror=sign_flip_p([-s for s in a_slopes]),
     )
