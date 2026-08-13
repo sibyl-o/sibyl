@@ -191,3 +191,58 @@ class TestIndicatorDistribution:
     def test_positive_sigma_preserved(self):
         dist = IndicatorDistribution("CPI", mu=3.0, sigma=0.2)
         assert dist.sigma == 0.2
+
+
+class TestNaNGuard:
+    """The 2026-08 prod-rescued guard: degenerate params must price 0.5, not 0.99.
+
+    Without the guard, min(0.99, nan) evaluates to 0.99 (Python's min keeps the
+    first operand when the NaN comparison is False), so garbage parameters
+    produced a maximally-CONFIDENT price. Rescued from a gmk-local hotfix.
+    """
+
+    def test_nan_mu_prices_uninformative_not_confident(self, caplog):
+        model = DistributionModel()
+        model.set_estimate("CPI", float("nan"), 0.2)
+        with caplog.at_level("WARNING"):
+            p = model.price_above("CPI", 3.5)
+        assert p == 0.5
+        assert "falling back to uninformative 0.5" in caplog.text
+
+    def test_nan_mu_price_below_symmetric(self):
+        model = DistributionModel()
+        model.set_estimate("CPI", float("nan"), 0.2)
+        assert model.price_below("CPI", 3.5) == 0.5
+
+    def test_poisson_nan_mu_guarded(self):
+        model = DistributionModel()
+        model.set_estimate("RATE_CUTS", float("nan"), 1.0)
+        model.get_distribution("RATE_CUTS").dist_type = "poisson"
+        p = model.price_above("RATE_CUTS", 2)
+        assert p == 0.5
+
+    def test_healthy_params_unchanged(self):
+        model = DistributionModel()
+        model.set_estimate("CPI", 3.0, 0.2)
+        p = model.price_above("CPI", 3.5)
+        assert 0.01 <= p <= 0.99
+        assert not math.isnan(p)
+        assert p != 0.5  # a real distribution prices away from the fallback
+
+    def test_nan_sigma_gets_floor_confidence_not_max(self, caplog):
+        # OpenAI (panel of #1790): min(0.85, nan) == 0.85 — a NaN sigma shipped
+        # MAXIMUM confidence alongside a price already rescued to 0.5.
+        model = DistributionModel()
+        model.set_estimate("CPI", 3.0, float("nan"))
+        with caplog.at_level("WARNING"):
+            conf = model.get_confidence("CPI")
+        assert conf == 0.15
+        assert "floor confidence" in caplog.text
+
+    def test_price_bracket_nan_is_loud(self, caplog):
+        model = DistributionModel()
+        model.set_estimate("CPI", float("nan"), 0.2)
+        with caplog.at_level("WARNING"):
+            p = model.price_bracket("CPI", 3.0, 3.5)
+        assert p == 0.5
+        assert "price_bracket" in caplog.text

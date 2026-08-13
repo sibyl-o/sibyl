@@ -45,6 +45,7 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import math
 from datetime import UTC, datetime
 from typing import Any
@@ -63,6 +64,8 @@ from sibyl.domains.crypto.features.options_features import (
 from sibyl.domains.crypto.features.social import extract_social_features
 from sibyl.domains.crypto.features.utils import ensure_ts as _ensure_ts
 from sibyl.domains.crypto.features.volatility import extract_volatility_features
+
+logger = logging.getLogger(__name__)
 
 _BARS_PER_DAY = {"1h": 24, "4h": 6, "1d": 1}
 
@@ -2198,6 +2201,11 @@ class CryptoFeatureExtractor:
         except Exception:
             # Fail-soft: a surface/geometry pathology must never block the
             # rest of feature extraction.
+            logger.warning(
+                "Implied bracket-prior features failed; omitting "
+                "implied_bracket_prob/implied_ladder_entropy",
+                exc_info=True,
+            )
             return out
 
         # Implied-vs-market gap only where a REAL Kalshi quote exists.

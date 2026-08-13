@@ -20,8 +20,11 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -206,12 +209,33 @@ class DistributionModel:
         dist = self._get_or_default(indicator)
         if dist.dist_type == "poisson":
             # P(X > k) = 1 - P(X ≤ k)
-            return max(0.01, min(0.99, 1.0 - _poisson_cdf(int(threshold), dist.mu)))
-        return max(0.01, min(0.99, 1.0 - _normal_cdf(threshold, dist.mu, dist.sigma)))
+            p = 1.0 - _poisson_cdf(int(threshold), dist.mu)
+        else:
+            p = 1.0 - _normal_cdf(threshold, dist.mu, dist.sigma)
+        if math.isnan(p):
+            # Degenerate parameters (e.g. sigma<=0) make the CDF NaN. Without
+            # this guard the clamp chain min(0.99, nan) returned 0.99 — a
+            # maximally-CONFIDENT price from garbage. 0.5 is the honest
+            # uninformative fallback, and it must never be silent (the 50¢-
+            # placeholder lesson): log the degenerate params loudly.
+            logger.warning(
+                "price_above(%s, %s) is NaN (mu=%s sigma=%s type=%s) — "
+                "falling back to uninformative 0.5",
+                indicator,
+                threshold,
+                dist.mu,
+                dist.sigma,
+                dist.dist_type,
+            )
+            p = 0.5
+        return max(0.01, min(0.99, p))
 
     def price_below(self, indicator: str, threshold: float) -> float:
         """P(X ≤ threshold) for the indicator's distribution."""
-        return max(0.01, min(0.99, 1.0 - self.price_above(indicator, threshold)))
+        p = 1.0 - self.price_above(indicator, threshold)
+        if math.isnan(p):
+            p = 0.5
+        return max(0.01, min(0.99, p))
 
     def price_bracket(
         self,
@@ -226,6 +250,18 @@ class DistributionModel:
         else:
             p = _normal_cdf(upper, dist.mu, dist.sigma) - _normal_cdf(lower, dist.mu, dist.sigma)
         if math.isnan(p):
+            # Pre-existing fallback, previously SILENT — same never-silent rule
+            # as price_above (panel review of #1790).
+            logger.warning(
+                "price_bracket(%s, %s, %s) is NaN (mu=%s sigma=%s type=%s) — "
+                "falling back to uninformative 0.5",
+                indicator,
+                lower,
+                upper,
+                dist.mu,
+                dist.sigma,
+                dist.dist_type,
+            )
             p = 0.5
         return max(0.01, min(0.99, p))
 
@@ -237,6 +273,20 @@ class DistributionModel:
             return 0.5
         # Confidence is inversely proportional to sigma / default_sigma
         ratio = dist.sigma / default_sigma
+        if not math.isfinite(ratio) or ratio <= 0:
+            # The min(0.85, nan) clamp bug price_above fixes exists here too
+            # (panel review of #1790, OpenAI): a NaN sigma flowed to MAXIMUM
+            # confidence 0.85 — so a price already rescued to 0.5 could ship
+            # with full conviction into sizing. Degenerate params get the
+            # FLOOR confidence, loudly.
+            logger.warning(
+                "get_confidence(%s): non-finite sigma ratio (sigma=%s, default=%s) — "
+                "returning floor confidence 0.15",
+                indicator,
+                dist.sigma,
+                default_sigma,
+            )
+            return 0.15
         # ratio < 1 → we have better info → higher confidence
         # ratio = 1 → default uncertainty → moderate confidence
         # ratio > 1 → extra uncertainty → lower confidence
