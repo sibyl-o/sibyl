@@ -1,0 +1,17 @@
+# deploy/systemd-user/sibyl-jsonl-rotate.timer
+[Unit]
+Description=Daily JSONL ledger rotation (04:20 UTC quiet hours)
+Documentation=file:/home/sibyl/sibyl/src/sibyl/monitoring/jsonl_rotation.py
+
+[Timer]
+# 04:20 UTC — the same overnight-US quiet window as sibyl-audit-rotate
+# (04:00), offset so the two oneshots never overlap. Crypto writers run 24/7,
+# but the copy-replace race window shrinks with traffic, and 04:20 UTC is the
+# thinnest slot the fleet has.
+OnCalendar=*-*-* 04:20:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-jsonl-rotate.service
+
+[Install]
+WantedBy=timers.target

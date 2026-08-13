@@ -73,7 +73,7 @@ def _rank_correlation(xs: list[float], ys: list[float]) -> float | None:
     denom_y = sum((yr - my) ** 2 for yr in y_ranks)
     if denom_x <= 0 or denom_y <= 0:
         return None
-    return num / (denom_x * denom_y) ** 0.5
+    return float(num / (denom_x * denom_y) ** 0.5)
 
 
 def _ranks(values: list[float]) -> list[float]:
@@ -92,20 +92,19 @@ def _ranks(values: list[float]) -> list[float]:
     return ranks
 
 
-def load_outcomes(path: Path) -> list[dict[str, Any]]:
-    """Read all rows from validator_outcomes.jsonl. Empty list on missing file."""
-    if not path.is_file():
-        return []
-    rows: list[dict[str, Any]] = []
-    with path.open() as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+def load_outcomes(path: Path, *, settled_since: datetime | None = None) -> list[dict[str, Any]]:
+    """Rows from validator_outcomes.jsonl. Empty list on missing file.
+
+    Delegates to the ledger's ARCHIVE-AWARE loader (jsonl-rotation): the live
+    file keeps a ~45-day tail, and this watcher's window is 30d-recent vs
+    60d-baseline = 90 days — wider than the tail, so it must span the gzip
+    archive segments or the baseline would silently thin out. ``settled_since``
+    bounds the read to the window that :func:`split_by_domain_window` will
+    keep anyway (older rows were always dropped as noise).
+    """
+    from sibyl.trading.validator_outcome_ledger import load_outcomes as _load_outcomes
+
+    rows: list[dict[str, Any]] = _load_outcomes(path, settled_since=settled_since)
     return rows
 
 
@@ -255,6 +254,7 @@ def publish_decay(verdict: dict[str, Any]) -> int | None:
         "n_observations": int(verdict["recent_n"]),
         "origin": "alpha_decay_watcher",
     }
+    ticket_id: int | None
     try:
         ticket_id = subscriber.handle("alpha_decay", payload)
     except Exception:  # noqa: BLE001 — never break the cron caller
@@ -329,12 +329,15 @@ def main() -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    rows = load_outcomes(Path(args.outcomes_path))
+    now = datetime.now(UTC)
+    # The read is bounded to exactly the rows the window split below can use:
+    # recent (window_days) + baseline (baseline_days) behind it.
+    baseline_horizon = now - timedelta(days=args.window_days + args.baseline_days)
+    rows = load_outcomes(Path(args.outcomes_path), settled_since=baseline_horizon)
     if not rows:
         print(f"[alpha-decay] no rows in {args.outcomes_path}; nothing to do")
         return 0
 
-    now = datetime.now(UTC)
     buckets_by_domain = split_by_domain_window(
         rows,
         now=now,

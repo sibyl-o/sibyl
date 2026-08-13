@@ -1,0 +1,29 @@
+# deploy/systemd-user/sibyl-jsonl-rotate.service
+[Unit]
+Description=Rotate the append-only JSONL ledgers (validator decisions/outcomes, crypto RV soak) per src/sibyl/monitoring/jsonl_rotation.py
+Documentation=file:/home/sibyl/sibyl/src/sibyl/monitoring/jsonl_rotation.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# Safe to run while writers are live: every writer of these files is
+# open-per-append (no persistent handles), the archive segment is gzipped,
+# fsynced and line-count-verified BEFORE the live file is replaced, and a
+# drain loop preserves rows appended mid-rotation. Residual race: at most the
+# rows appended between the drain loop's final read and os.replace (documented
+# in the module docstring) — hence the quiet-hours timer.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/rotate_jsonl.py
+# First run rewrites multi-GB files; later runs are seconds.
+TimeoutStartSec=1800
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/data
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-jsonl-rotate
+
+[Install]
+WantedBy=default.target
