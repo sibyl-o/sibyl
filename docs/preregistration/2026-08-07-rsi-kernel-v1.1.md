@@ -1750,14 +1750,16 @@ quantities only.** Under an independence approximation across a replicate's
 any-pass ceiling requires a per-evaluation pass rate ≤ 1−0.95^(1/571) ≈
 0.009%. The gate's own frozen calibration measured ~1%-class per-evaluation
 rates across the C3 null families — ~110–115× above that requirement — and
-the per-evaluation DESIGN target is 5%, ~570× above it. At the gate's own
+the per-evaluation DESIGN target is 5%, ~557× above it. At the gate's own
 measured behavior, the any-pass probability per replicate is ≈ 99.5%, so
 the slot-level ceiling would fail an instrument performing exactly to its
-frozen spec with near-certainty. Observed dependence runs the safe
-direction for this argument: positive world-clustering LOWERS any-pass
-probability at fixed marginal rate (night 2's descriptive any-pass fraction
-was ~13% at a ~0.06% per-evaluation rate, vs ~29% under independence), and
-no plausible dependence structure closes a two-order-of-magnitude gap. The
+frozen spec with near-certainty. Dependence runs the safe direction for
+this argument: positive world-clustering LOWERS any-pass probability at
+fixed marginal rate, and no plausible dependence structure closes a
+two-order-of-magnitude gap. (Night 2's descriptive fractions illustrate
+the direction — ~13% observed vs ~29% under independence — but the
+selection argument stands entirely on the frozen quantities and survives
+deleting this parenthetical; R2 ratification note.) The
 criterion space also collapses by elimination: a slot-level ceiling
 re-derived at canary scale to be satisfiable would be vacuous (~100%
 allowance), and demanding a 0.009%-per-evaluation gate contradicts the
@@ -1770,8 +1772,12 @@ the only one for which a 5%-per-replicate target is coherent.
 suites: `false_promotions` counts replicates in which the full promotion
 decision fires; the ceiling applies to that count via the general rule —
 at realized n exchangeable replicates, FAIL if the count exceeds the
-largest k whose one-sided 95% Clopper-Pearson upper bound is < 5% (k=4 at
-n=200) — applied to the incumbent-generated world only, per world, exactly
+largest k whose one-sided 95% Clopper-Pearson upper bound is < 5% — a
+pre-chosen count threshold, evaluated and committed at sweep time: k=4 at
+n=200, and k=4 holds uniformly over the accepted band n ∈ [190, 200]
+(verified at R2), so realized-n variation cannot shift the criterion;
+below n=190 the run is void before any criterion is read (A5-5.4) —
+applied to the incumbent-generated world only, per world, exactly
 as A3-3 scoped it. Operating characteristic, disclosed: if the true
 decision-level rate sits at the top of the measured 0.3–1.3% band, a
 HEALTHY instrument fails this ceiling with probability up to ≈ 12%
@@ -1786,12 +1792,19 @@ configuration, threshold re-derived on the clean pool, failability
 precondition unchanged. (ii) Prevalence, NEW frozen criterion: the pooled
 per-gated-evaluation pass rate's one-sided 95% Clopper-Pearson LOWER bound
 must lie below the 5% per-evaluation design target; exceeding it FAILS the
-suite. Satisfiable (measured behavior sits orders below) and failable (a
-diffuse defect at several times calibration fires it at pool scale) — and
-it closes the counterexample the panel constructed (one scattered false
-pass per replicate: any-pass 100%, max-count 1, invisible to crit-1,
-caught by prevalence). The absolute per-evaluation anchor remains C3's
-frozen calibration.
+suite. Satisfiable (measured behavior sits orders below; robust to
+arbitrary within-replicate clustering — between-replicate averaging bounds
+the SE) and failable (a true rate ≥ ~5.5% fires even at the exposure
+floor). Scope, stated honestly (R2 — four legs caught the draft's
+over-claim here): prevalence catches diffuse defects at SPEC-VIOLATING
+rates; the panel's one-scattered-pass-per-replicate construction
+(~0.175% per evaluation) sits far BELOW the design target and is
+within-spec instrument behavior — no spec-anchored test can indict it,
+and it is backstopped by the decision-level ceiling, which is the only
+criterion that should fire on sub-spec noise assembling into decisions.
+Division of labor: concentration → crit-1; spec-violating prevalence →
+this criterion; decision assembly → the ceiling. The absolute
+per-evaluation anchor remains C3's frozen calibration.
 
 **The counterfactual, recorded.** If the slot-level reading is held to be
 what §A3-3 froze, then the frozen criterion was exceeded on night 2, this
@@ -1840,15 +1853,27 @@ burning a run. Frozen, standing:
 2. **Pre-run-3 sweep.** Before the fresh null run launches, every live
    failable criterion — the decision-level ceiling, the prevalence
    criterion, the rejections rule, the slope-CI rule, the starvation
-   floors, crit-1's failability precondition, crit-2, crit-3 — is swept
-   under rule 1 and the sweep is committed alongside the run's config hash.
+   floors, crit-1's failability precondition, crit-2, crit-3 — **and the
+   run-3 acceptance conditions of rule 4** (R2, Kimi: acceptance bands are
+   failable criteria too, and shipping them unswept would mint the sixth
+   member of this class) — is swept under rule 1 and the sweep is
+   committed alongside the run's config hash.
 3. **No further post-data re-binding of any failable criterion. Full
-   stop.** A criterion found defective after data exists voids the run; the
-   repair is prospective; the run repeats.
-4. **Run-3 acceptance, frozen now:** ≥190 of 200 replicates completed;
-   pooled gated exposure within [25%, 98%]; per-replicate floor per A3-3;
-   machinery-seed provenance clean (A5-2); anything outside those bands
-   voids the run before any criterion is read.
+   stop.** A5-3 is the grandfathered terminal instance; a criterion found
+   defective after data exists henceforth voids the run; the repair is
+   prospective; the run repeats.
+4. **Run-3 acceptance, frozen now, swept under rule 2 before launch:**
+   ≥190 of 200 replicates completed — noting night 2's own 167/200 came
+   from a now-repaired deterministic crash class (A5-1), so the sweep must
+   attach the completion model showing residual per-replicate failure is
+   rare enough that a HEALTHY run clears 190 with high probability, or
+   widen the band before launch; pooled gated exposure within [25%, 98%]
+   (floor = A3-3's starvation floor carried through; cap because a
+   near-100%-gated run would mean the eligibility layer stopped doing its
+   job — both bounds get their rule-1 arithmetic at sweep time); the
+   per-replicate floor per A3-3; machinery-seed provenance clean (A5-2).
+   Anything outside those bands voids the run before any criterion is
+   read.
 
 **A5 status: repairs implemented (#1782's list, one PR — including the
 decision-level counter re-bind, the prevalence criterion, and the seed
