@@ -5,7 +5,7 @@ criteria. HALTS the experiment on any failure (pre-registered consequence).
 Usage (gmk, after the canary-matched null artifacts exist):
 
     set -a; source /etc/sibyl/env; set +a
-    .venv/bin/python scripts/rsi_run_canary.py /tmp/rsi_canary_null_*.artifact.pkl
+    .venv/bin/python scripts/rsi_run_canary.py data/research/rsi_run3/rsi_canary_null_*.artifact.pkl
 
 Pools the shard artifacts (validating every config hash, the geometry
 sha256, the matched K/H configuration, and the contiguous complete shard
@@ -203,7 +203,9 @@ def main() -> None:
     sys.path.insert(0, "scripts")
     from rsi_build_geometry import load_geometry
 
-    paths = sys.argv[1:] or sorted(glob.glob("/tmp/rsi_canary_null_*.artifact.pkl"))
+    paths = sys.argv[1:] or sorted(
+        glob.glob("data/research/rsi_run3/rsi_canary_null_*.artifact.pkl")
+    )
     try:
         _run(paths, load_geometry)
     except RuntimeError as exc:

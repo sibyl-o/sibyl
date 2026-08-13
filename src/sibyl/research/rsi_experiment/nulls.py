@@ -67,7 +67,10 @@ INVARIANCE_REP_SEED = 999_983
 #: the ONE geometry-artifact path the shard drivers and the canary share
 #: (#1792 panel: single-sourced so the hash-verified file and the loaded
 #: file can never silently be two different paths)
-DEFAULT_GEOMETRY_PATH = "/tmp/rsi_geometry.npz"
+# DURABLE, not /tmp: gmk's /tmp is tmpfs and night 2's entire artifact set
+# (plus ~21h of compute) lived one reboot from oblivion (A5-2). Paths are not
+# config-hash-covered, so this changes no frozen quantity.
+DEFAULT_GEOMETRY_PATH = "data/research/rsi_run3/rsi_geometry.npz"
 
 
 def machinery_seed(*, base_seed: int, world: str, rep_index: int) -> int:

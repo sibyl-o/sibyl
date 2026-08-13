@@ -9,13 +9,14 @@ config-hash mismatch. The pipeline suite calibrates the machinery at its own
 replicate scale; THIS run calibrates the canary's decision quantities.
 
 Usage (gmk):  .venv/bin/python scripts/rsi_canary_null_shard.py <shard> <nshards> [reps_total]
-Requires /tmp/rsi_geometry.npz (scripts/rsi_build_geometry.py).
+Requires the geometry at nulls.DEFAULT_GEOMETRY_PATH (scripts/rsi_build_geometry.py).
 """
 
 from __future__ import annotations
 
 import pickle
 import sys
+from pathlib import Path
 
 from sibyl.research.rsi_experiment.canary import CANARY_H, CANARY_K
 from sibyl.research.rsi_experiment.nulls import (
@@ -25,6 +26,9 @@ from sibyl.research.rsi_experiment.nulls import (
 )
 from sibyl.research.rsi_experiment.state import ExperimentConfig
 from sibyl.research.rsi_experiment.worlds import GATE_NULL_WORLD
+
+#: Durable artifact home (A5-2): night 2 lived on tmpfs one reboot from loss.
+ARTIFACT_DIR = Path("data/research/rsi_run3")
 
 
 def main() -> None:
@@ -64,7 +68,8 @@ def main() -> None:
         res.artifact.shard_index = shard
         res.artifact.n_shards = nshards
         res.artifact.geometry_sha256 = geometry_sha
-    with open(f"/tmp/rsi_canary_null_{shard}.artifact.pkl", "wb") as f:
+    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+    with open(ARTIFACT_DIR / f"rsi_canary_null_{shard}.artifact.pkl", "wb") as f:
         pickle.dump(res.artifact, f)
     print("artifact saved", flush=True)
 
