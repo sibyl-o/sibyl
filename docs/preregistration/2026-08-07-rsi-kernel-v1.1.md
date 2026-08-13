@@ -1641,3 +1641,152 @@ information" ought to mean, and the block-1 F-arm audit adjusts n_min if the
 realized noise exceeds C1's scale. Reproduction: `scripts/rsi_c3_freeze_gate.py`.
 
 **A4 status: measurement-complete. FROZEN AT MERGE.**
+
+### A5 — 2026-08-13, the night-2 null adjudication: two harness defects repaired, and the false-promotion criterion re-bound to the object its own derivation describes
+
+**Provenance, and the honesty problem this amendment carries on its face.**
+The canary-matched pipeline-null run of 2026-08-09/10 ("night 2": 12 shards
+× ~17 replicates at the canary's 2 arms × K=8 × H=2 × 20 slots, per crit-1's
+matched-configuration requirement) was adjudicated on 2026-08-10 (issue
+#1782, with deterministic reproductions). **This amendment is filed AFTER
+that data was seen.** The §9 header's standard — filed before the amended
+parameter's data — does not hold for A5-3, and no wording below pretends
+otherwise. What was seen, exactly:
+
+| observed on night 2 | value |
+|---|---|
+| completed exchangeable replicates (10/12 shards) | 167 |
+| replicates containing ≥1 slot-level gate pass | **21 (12.57%)** |
+| full-decision-rule firings (IUT trend at the OBF boundary) | **0** |
+| max arm-block pass-count distribution | {0:146, 1:6, 2:4, 3:6, 4:3, 6:2} → crit-1 95th pct = 3 |
+| shards HALTed by the invariance check | 2 of 12 (shards 3, 8) |
+| gated exposure | 89.2% (neither starved nor vacuous) |
+
+Each sub-amendment below states what class of change it is, because the
+classes carry different burdens: A5-1 and A5-2 are CHECK-SIDE repairs of
+harness plumbing (the same class as A4's zero-promotions relaxation — the
+machinery asserted properties it was never wired to guarantee); A5-3
+re-binds a pre-registered criterion after seeing data that fails one reading
+of it, which is the most dangerous thing a pre-registration can do, and so
+it records both readings, the arithmetic that adjudicates between them, and
+the counterfactual verdict in full.
+
+### A5-1 — "One shared stream" means proposal AND gate streams (check-side)
+
+A3-3's premise — "if the two arms consumed one shared stream, per-pair
+deltas would be exactly zero" — is only true if the gate's bootstrap stream
+is part of the shared stream. The implementation shared the proposal seed
+across arms but derived `gate_seed` from the arm-specific slot key
+(`p6-A-b1-s7` vs `p6-F-b1-s7`), so the invariance replicate evaluated
+identical proposals under different B=2,000 bootstrap resamples. A proposal
+whose min-leg LB sits within Monte-Carlo error of the strict `> 0` boundary
+then passes or fails on bootstrap luck alone — the reproduced flips sit at
+LB = 1.5e-6 to 7.2e-6 bits vs an exact 0.0 (the `max(0,·)` resample floor).
+Because the invariance replicate's machinery seed is constant by design
+(cross-shard identity is the point), the only shard-dependent input is the
+world draw; 2 of 12 world draws landed a boundary flip. **The suite
+accidentally measured its own check's false-HALT rate: ~17% per run.**
+
+Repair, frozen: under `shared_stream=True` the gate seed derives from the
+arm-normalized slot, so the zero-delta assertion becomes true by
+construction. The strict exact-zero delta check is RETAINED — bit-identical
+arithmetic within one process is the correct contract, and softening it was
+considered and rejected (it would have masked precisely this defect). The
+exchangeable replicates never run shared-stream and are untouched by both
+the defect and the repair.
+
+### A5-2 — Seed policy: machinery streams are globally unique across shards (check-side)
+
+Night 2 sharded the 200 replicates across 12 processes, but `rep_seed`
+derived from the within-shard replicate index alone — every shard reused
+machinery streams 1..17 while only world seeds differed. The docstring's
+"seeds are derived, never reused across replicates or worlds" was true of
+the single-run design and silently false of the sharded one. Consequence,
+stated plainly: **the night-2 pool's 167 replicates are valid individually
+but are not 167 independent machinery draws, and the pool is
+calibration-invalid for crit-1's threshold derivation on this ground alone —
+independent of everything else in A5.** Repair, frozen: replicate machinery
+seeds derive from the same shard-scoped chain as world seeds, so no two
+shards can share a stream; the pooling step refuses artifacts whose
+provenance could overlap. A fresh matched-configuration run at the full 200
+replicates is required and scheduled after the repairs merge; the night-2
+artifacts are retained as the historical record
+(`data/research/rsi_tmp_backup_20260810/` on gmk) and enter no derivation.
+
+### A5-3 — The ≤4/200 false-promotion ceiling binds the DECISION-level count; slot-level pass counts become a reported diagnostic
+
+**The two readings.** A3-3's decision rule — false promotions in ≤4/200
+exchangeable replicates, CP one-sided 95% UB 0.0452 < the 5% target — never
+states which event a "false promotion" is. The implementation counted a
+replicate as a false promotion if ANY of its ~580 gated arm-slots passed the
+gate. Under that reading night 2 FAILED decisively: 21/167, and
+P(≥21 | n=167, p=0.02) ≈ 3.2e-11 — no completion of the missing 33
+replicates changes it. Under the decision-level reading — the full
+pre-registered IUT-at-OBF promotion decision firing — night 2 shows 0/167
+and PASSES with room.
+
+**The arithmetic that adjudicates between them, from frozen quantities
+only.** The gate's own per-evaluation null false-pass rate is separately
+pre-registered and measured: ~1/100-class across the C3 null families
+(design target ≤5% per evaluation, A4-1). At the canary configuration a
+replicate makes ~580 gated evaluations. For a 5%-PER-REPLICATE any-pass
+ceiling to be satisfiable, the per-evaluation rate would have to be
+≤ ~0.009% — 100× below the gate's own frozen calibration target and ~25×
+below its measured behavior on this world (~0.06% per gated slot, world-
+clustered). **The slot-level reading makes the criterion structurally
+unsatisfiable by a healthy instrument — the fourth member of the
+criterion-fires-when-nothing-is-wrong class this document has now produced
+(A2's p-floor, the R2-Kimi raw-boundary indexing, A4's zero-promotions
+clause, and this), and the first discovered only after burning a run.** The
+decision-level reading is also the one the rule's own derivation describes:
+the neighboring bullet's "expected null count 0.6–2.6" is full-rule Type I
+arithmetic, and a per-replicate 5% target is coherent for a decision that
+fires at most once per replicate.
+
+**Re-binding, frozen.** `false_promotions` counts replicates in which the
+full promotion decision fires; the ≤4/200-scaled ceiling applies to that
+count (symmetric with the rejections bullet, which is unchanged).
+Replicates-containing-≥1-gate-pass is renamed to what it is — a REPORTED
+diagnostic — and carries no ceiling: its ceiling IS crit-1, which derives
+the 95th-percentile threshold of the max arm-block pass count from the
+matched-configuration null distribution and refuses a threshold at the
+attainable ceiling. Nothing about slot-level pass behavior escapes control;
+it is controlled by the criterion that was designed for it, at the
+configuration it occurs in, instead of by a rule whose arithmetic belongs
+to a different object.
+
+**The counterfactual, recorded for the reader who rejects this re-binding.**
+If the slot-level reading is held to be what §A3-3 froze, then night 2
+adjudicated the suite FAILED at p ≈ 3e-11, this amendment is a post-hoc
+rescue, and the pre-registered consequence is that the gate/criterion must
+be redesigned before any experiment runs. We record that we do not hold
+this reading — for the arithmetic above, not because of what it would
+conclude — and that the decision was made by the operator on 2026-08-13
+with the night-2 numbers on the table. Either way the practical path is
+identical: repairs, a fresh 200-replicate matched run, crit-1 re-derived on
+the clean pool, and the canary's three failable criteria standing between
+that pool and block 1.
+
+### A5-4 — The pipeline-null prior is per-proposal on the A3-4 box (owning a change #1771 made without an amendment)
+
+Suite run 1 (2026-08-09) was vacuous because the C1 per-event jitter prior
+guaranteed thin-tail events in every proposal and the tail-floor envelope
+rejected 100% of 43,200 slots. The repair — one (ν, scale, shift) draw per
+PROPOSAL, ν log-uniform on the full A3-4 box (2.1, 50), scale/shift
+rejection-sampled into the box — shipped in the #1771 arc and is here
+recorded as the amendment it should have been: it is a support and density
+change to the null measure, not a truncation. Rationale, frozen: the null
+must live in the proposal space the gate actually faces (one global
+parameter tuple per proposal, the LLM generator's own bounds object), and
+rejection sampling rather than clipping because clipping piles atoms on the
+boundary. The per-event variant remains the C1 σ_p measurement instrument —
+a different job. The bounds object is single-sourced in code so the null's
+box and the LLM's box cannot drift apart again.
+
+**A5 status: repairs implemented (#1782's list, one PR), this text frozen
+at merge. Sequence to block 1, unchanged in structure: repaired harness →
+fresh 200-replicate matched-configuration null (all three worlds' rules at
+the decision level, diagnostics reported) → crit-1/crit-3 derivation →
+canary (640 real-LLM proposals, three failable criteria, HALT on any
+failure) → block 1 no earlier than the frozen 2026-08-19 look. The Aug-19
+quarantine is untouched.**
