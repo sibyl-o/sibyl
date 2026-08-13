@@ -46,7 +46,8 @@ MAILTO=""
 # AUDIT ticket, weeknights. Field value deliberately unchanged.
 0 2 * * 1-5  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/07-research-audit.sh
 
-# 23:00 ET (03:00 UTC, EDT) — drain one HYPOTHESIS ticket, Tue/Thu
+# 03:00 LOCAL Tue/Thu (America/New_York; see timezone note at bottom) —
+# drain one HYPOTHESIS ticket
 0 3 * * 2,4  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/08-research-hypothesis.sh
 
 # 10:00 ET Sat (14:00 UTC, EDT) — drain TOURNAMENT_RUN tickets + write leaderboard
@@ -58,9 +59,11 @@ MAILTO=""
 # 02:00 LOCAL Mon (America/New_York; see timezone note at bottom) — drop one
 # AUDIT ticket per Sibyl module/domain
 0 2 * * 1  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/10-research-producer.sh produce-audit
-# 06:00 ET Mon (10:00 UTC, EDT) — drop ≤5 HYPOTHESIS tickets from recent arxiv-fin
+# 10:00 LOCAL Mon (America/New_York; see timezone note at bottom) — drop ≤5
+# HYPOTHESIS tickets from recent arxiv-fin
 0 10 * * 1  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/10-research-producer.sh produce-hypothesis
-# 08:00 ET Sat (12:00 UTC, EDT) — drop one TOURNAMENT_RUN per active challenger
+# 12:00 LOCAL Sat (America/New_York; see timezone note at bottom) — drop one
+# TOURNAMENT_RUN per active challenger
 0 12 * * 6  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/10-research-producer.sh produce-tournament
 
 # Digest (zero LLM cost) — daily Telegram summary of last 24h research-loop activity.
@@ -143,10 +146,11 @@ MAILTO=""
 # Timezone notes (corrected 2026-08):
 # gmk's cron evaluates schedule fields in the machine's LOCAL timezone
 # (America/New_York), NOT UTC — the old note here claiming "all times are
-# in UTC" was wrong, and the per-line "(HH:MM UTC, EDT)" annotations above
-# describe the original intent, not observed behavior (verified for the
-# 07-research-audit line, which fires 02:00 ET; assume the same local-time
-# reading for every line until individually re-verified). The field VALUES
+# in UTC" was wrong. The research-loop lines (07/08/10) above have been
+# re-annotated in LOCAL time (verified for 07, which fires 02:00 ET); the
+# remaining per-line "(HH:MM UTC, EDT)" annotations are legacy and describe
+# the original intent, not observed behavior — assume the same local-time
+# reading for them until individually re-verified. The field VALUES
 # are deliberately left as-is — retuning the actual run times is a separate
 # operator decision. DST shifts move these runs with local wall-clock time.
 # systemd timers (festina-{run,backfill,execute}) use the Timezone=

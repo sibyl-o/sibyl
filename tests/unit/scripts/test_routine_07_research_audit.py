@@ -85,7 +85,7 @@ def test_no_in_place_branching_of_the_main_checkout() -> None:
     text = _text()
     assert not re.search(r"git checkout -[bB]\b", text), (
         "routine 07 must not branch the main checkout in place — "
-        "use `git worktree add -B <branch> <path> <base>`"
+        "use `git worktree add -b <branch> <path> <base>`"
     )
     assert not re.search(r"git (checkout|switch) .*main", text), (
         "routine 07 must never check the main checkout back out — the old "
@@ -99,14 +99,29 @@ def test_no_in_place_branching_of_the_main_checkout() -> None:
 
 def test_worktree_add_from_origin_main() -> None:
     text = _text()
-    assert re.search(r"git worktree add -B \"\$BRANCH\" \"\$WORKTREE\" \"\$BASE\"", text), (
-        "routine 07 must create its throwaway worktree via git worktree add"
+    assert re.search(r"git worktree add -b \"\$BRANCH\" \"\$WORKTREE\" \"\$BASE\"", text), (
+        "routine 07 must create its throwaway worktree via `git worktree add -b`"
+    )
+    # -B would force-reset an existing branch — with a leaked prior attempt
+    # that silently rewinds a pushed PR head; the unique per-attempt branch
+    # name plus -b makes that unrepresentable. (Match the command form only;
+    # a comment may legitimately mention -B when explaining why it's banned.)
+    assert not re.search(r"git worktree add -B", text), (
+        "must use -b (never -B: rewinds a pushed PR head)"
     )
     # Base is origin/main with a local-main offline fallback.
     assert "BASE=origin/main" in text
     assert re.search(r"^\s*BASE=main\s*$", text, re.M), (
         "must fall back to local main when the fetch fails"
     )
+
+
+def test_branch_name_is_per_attempt_unique() -> None:
+    """A same-day retry must mint a FRESH branch (date+time suffix) — reusing
+    yesterday's date-only name was the collision that -B papered over."""
+    assert re.search(
+        r'BRANCH="research-audit/ticket-\$TICKET_ID-\$\(date -u \+%Y%m%d-%H%M%S\)"', _text()
+    ), "BRANCH must carry a per-attempt (date+time) suffix"
 
 
 def test_worktree_root_is_not_tmpfs() -> None:
@@ -122,10 +137,16 @@ def test_claude_invocations_run_inside_the_worktree() -> None:
     edits files (or ignores the read-only audit instruction) scribbles on a
     throwaway tree, never the prod checkout."""
     text = _text()
-    invoke_lines = [ln for ln in text.splitlines() if '"$PYBIN" scripts/claude_invoke.py' in ln]
+    invoke_lines = [
+        ln
+        for ln in text.splitlines()
+        if '"$PYBIN" scripts/claude_invoke.py' in ln and "--circuit-state" not in ln
+    ]
     assert len(invoke_lines) >= 2, "expected the audit + fix-apply claude invocations"
     for ln in invoke_lines:
         assert 'cd "$WORKTREE"' in ln, f"claude_invoke must run with cwd=worktree: {ln!r}"
+    # (--circuit-state is exempt: read-only, no LLM call, and it must read the
+    # REAL stats file from the main checkout before any worktree exists.)
     assert "uv run python scripts/claude_invoke.py" not in text, (
         "the old main-checkout-cwd invocation pattern must be gone"
     )
@@ -137,8 +158,10 @@ def test_git_mutations_target_the_worktree() -> None:
         assert re.search(rf'git -C "\$WORKTREE" {verb}\b', text), (
             f'`git {verb}` must run against the worktree (git -C "$WORKTREE")'
         )
-    # `gh pr create` runs FROM the worktree (repo convention).
+    # `gh pr create` runs FROM the worktree (repo convention), with an
+    # explicit --head so the PR head can never be inferred from a wrong cwd.
     assert re.search(r'cd "\$WORKTREE" && gh pr create', text)
+    assert '--head "$BRANCH"' in text, "gh pr create must pass an explicit --head"
 
 
 def test_worktree_removed_on_success_and_in_exit_trap() -> None:
@@ -162,11 +185,14 @@ def test_worktree_removed_on_success_and_in_exit_trap() -> None:
 # ── The fix: a wedged ticket is failed, not left claimed forever ───────────
 
 
+def _cleanup_body() -> str:
+    m = re.search(r"_cleanup\(\) \{(.*?)^\}", _text(), re.S | re.M)
+    assert m, "expected a _cleanup() EXIT trap function"
+    return m.group(1)
+
+
 def test_exit_trap_fails_unresolved_ticket() -> None:
-    text = _text()
-    cleanup_body = re.search(r"_cleanup\(\) \{(.*?)^\}", text, re.S | re.M)
-    assert cleanup_body, "expected a _cleanup() EXIT trap function"
-    body = cleanup_body.group(1)
+    body = _cleanup_body()
     assert "research queue fail" in body, (
         "the EXIT trap must fail a claimed-but-unresolved ticket so it can't "
         "sit claimed and retry-loop silently for weeks"
@@ -175,15 +201,98 @@ def test_exit_trap_fails_unresolved_ticket() -> None:
     assert "TICKET_RESOLVED" in body, "trap must not double-resolve a completed/failed ticket"
 
 
-def test_inline_failure_paths_still_fail_the_ticket() -> None:
-    """The pre-existing claude-failure branches must keep failing the ticket."""
+def test_trap_is_hardened() -> None:
+    """Panel finding D: the trap must not be killable mid-cleanup, must work
+    from any cwd, and must also run on SIGTERM/SIGHUP."""
+    body = _cleanup_body()
+    # First real statement after the rc capture disables errexit.
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    assert lines[0].startswith("local rc=$?"), "trap must capture $? first"
+    assert lines[1].startswith("set +e"), "trap must `set +e` immediately after capturing rc"
+    # The queue-fail runs in a subshell that cds to the project dir, so it
+    # works even after _remove_worktree's `cd /` fallback.
+    assert re.search(r'\(cd "\$MAIN_CHECKOUT" && uv run sibyl research queue fail', body)
+    # SIGTERM/SIGHUP are converted into exits so the EXIT trap fires.
     text = _text()
-    inline_fails = [ln for ln in text.splitlines() if "research queue fail" in ln]
-    assert len(inline_fails) >= 3, (
-        "expected inline `research queue fail` on claude-invoke failure, "
-        "invalid-JSON output, and worktree-add failure (plus the trap backstop)"
+    assert re.search(r"^trap 'exit 143' TERM$", text, re.M), "SIGTERM must trigger cleanup"
+    assert re.search(r"^trap 'exit 129' HUP$", text, re.M), "SIGHUP must trigger cleanup"
+
+
+def test_inline_failure_paths_still_fail_the_ticket() -> None:
+    """The pre-existing claude-failure branches must keep failing the ticket —
+    and (panel finding B) may set TICKET_RESOLVED only when the queue fail
+    actually CONFIRMED, else the trap backstop would be skipped after a PG
+    blip and the ticket left claimed forever."""
+    text = _text()
+    guarded_fails = re.findall(r"^\s*if uv run sibyl research queue fail ", text, re.M)
+    assert len(guarded_fails) >= 3, (
+        "expected if-guarded inline `research queue fail` on claude-invoke "
+        "failure, invalid-JSON output, and worktree-add failure"
     )
+    # No fire-and-forget inline fails: outside the trap, `queue fail` must
+    # never be `|| true`'d (that pattern set the flag on an unconfirmed fail).
+    outside_trap = text.replace(_cleanup_body(), "")
+    offenders = [
+        ln for ln in outside_trap.splitlines() if "research queue fail" in ln and "|| true" in ln
+    ]
+    assert not offenders, f"inline queue fail must be if-guarded, not || true'd: {offenders}"
     assert "research queue complete" in text, "success path must still complete the ticket"
+
+
+def test_complete_failure_treated_as_resolved_with_warning() -> None:
+    """`queue complete` can exit non-zero AFTER committing server-side; the
+    trap must not then `fail --retry` a completed ticket. The script treats a
+    failed complete as resolved-with-warning (reclaim_stale backstops a true
+    miss)."""
+    text = _text()
+    m = re.search(
+        r'^if \(cd "\$MAIN_CHECKOUT" && uv run sibyl research queue complete ', text, re.M
+    )
+    assert m, "queue complete must be if-guarded (set -e would kill the script mid-resolution)"
+    flag = re.search(r"^TICKET_RESOLVED=1$", text, re.M)
+    assert flag, "TICKET_RESOLVED=1 must be set unconditionally after the complete attempt"
+    assert flag.start() > m.start(), "the resolved flag must follow the complete attempt"
+
+
+def test_circuit_breaker_checked_before_claiming() -> None:
+    """Panel: an open claude breaker must exit 0 WITHOUT claiming, so a
+    transient outage can't burn a ticket's budget-capped retry allowance."""
+    text = _text()
+    breaker_idx = text.index("--circuit-state")
+    claim_idx = text.index("research queue claim")
+    assert breaker_idx < claim_idx, "breaker check must run before the ticket claim"
+    assert "exiting without claiming" in text
+
+
+def test_worktree_root_is_absolutized_before_use() -> None:
+    """A relative RESEARCH_AUDIT_WORKTREE_ROOT override must never resolve
+    (and get rm -rf'd) inside the main checkout after `cd "$MAIN_CHECKOUT"`."""
+    text = _text()
+    resolve = re.search(r'^WORKTREE_ROOT="\$\(cd "\$WORKTREE_ROOT" && pwd\)"$', text, re.M)
+    assert resolve, "WORKTREE_ROOT must be resolved to an absolute path"
+    # Compare against the actual top-level `cd` COMMAND (column 0), not a
+    # comment that merely mentions it.
+    cd_cmd = re.search(r'^cd "\$MAIN_CHECKOUT"$', text, re.M)
+    assert cd_cmd, "script must still cd into the main checkout for queue ops"
+    assert resolve.start() < cd_cmd.start(), "absolutization must happen before any cd"
+
+
+def test_claude_invoke_stats_write_is_symlink_safe() -> None:
+    """The routine symlinks the worktree's data/llm_provider_stats.json to the
+    shared main-checkout file. That only works because claude_invoke writes
+    via Path.write_text (opens the path → follows the symlink). A refactor to
+    tmp+os.replace would atomically swap the symlink for a plain file inside
+    the throwaway worktree and silently blind the shared circuit breaker —
+    this tripwire catches that before it ships."""
+    invoke_src = (REPO_ROOT / "scripts" / "claude_invoke.py").read_text()
+    assert "_PROVIDER_STATS_PATH.write_text(" in invoke_src, (
+        "expected the symlink-following write_text pattern for provider stats"
+    )
+    assert "os.replace" not in invoke_src and ".rename(" not in invoke_src, (
+        "claude_invoke must not switch to tmp+rename/replace for provider stats "
+        "without also fixing 07-research-audit.sh's stats symlink (it would be "
+        "silently replaced by a plain file in the throwaway worktree)"
+    )
 
 
 # ── The bonus bug: honest LOCAL-time schedule comments ─────────────────────

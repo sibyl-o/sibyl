@@ -318,6 +318,90 @@ def test_worktree_removed_and_no_scratch_residue_on_apply_failure(tmp_path, tmp_
     assert _status_porcelain(tmp_repo) == ""  # source tree untouched
 
 
+def test_timeout_during_commit_cleans_up_worktree(tmp_repo):
+    """Panel finding A: a TimeoutExpired (or OSError) mid-flow must not
+    escape draft_pr_from_diff, and must not skip cleanup — a leaked
+    registered worktree would hold the branch and poison future runs."""
+    base_runner, _ = _make_runner(tmp_repo)
+
+    def runner(cmd, **kwargs):
+        argv = list(cmd)
+        if argv[:2] == ["git", "commit"]:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return base_runner(cmd, **kwargs)
+
+    result = draft_pr_from_diff(
+        repo_dir=tmp_repo,
+        diff=_clean_diff(tmp_repo),
+        branch="claude/wt-timeout",
+        commit_message="m",
+        pr_title="t",
+        pr_body="b",
+        subprocess_runner=runner,
+        scratch_dir=tmp_repo / ".scratch",
+    )
+    assert result.pr_url is None
+    assert result.error == "commit"
+    assert _worktree_count(tmp_repo) == 1, "worktree must be cleaned up even on timeout"
+    assert not _branch_exists(tmp_repo, "claude/wt-timeout"), (
+        "unpushed branch created this run must be deleted"
+    )
+    assert _status_porcelain(tmp_repo) == ""
+
+
+def test_branch_collision_gets_unique_suffix_and_never_rewinds(tmp_repo):
+    """Panel finding C: a leaked local branch from a prior attempt must not
+    be force-reset (-B would rewind a previously pushed PR head; the
+    subsequent non-ff push would then silently drop those fixes). Instead a
+    unique per-attempt suffix is used and the leaked branch is untouched."""
+    # Leak a branch at the CURRENT commit, then advance main so the leaked
+    # branch points at an older commit — a -B would visibly move it.
+    subprocess.run(["git", "branch", "claude/collide"], cwd=tmp_repo, check=True)
+    leaked_head = subprocess.run(
+        ["git", "rev-parse", "claude/collide"],
+        cwd=tmp_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    (tmp_repo / "OTHER.md").write_text("second commit\n")
+    subprocess.run(["git", "add", "OTHER.md"], cwd=tmp_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "advance main"], cwd=tmp_repo, check=True)
+
+    runner, calls = _make_runner(tmp_repo)
+    result = draft_pr_from_diff(
+        repo_dir=tmp_repo,
+        diff=_clean_diff(tmp_repo),
+        branch="claude/collide",
+        commit_message="m",
+        pr_title="t",
+        pr_body="b",
+        subprocess_runner=runner,
+        scratch_dir=tmp_repo / ".scratch",
+    )
+    assert result.pr_url == "https://example/pr/7"
+    assert result.branch != "claude/collide"
+    assert result.branch.startswith("claude/collide-"), (
+        "collision must yield a per-attempt suffixed branch"
+    )
+    # The leaked branch is exactly where it was.
+    now_head = subprocess.run(
+        ["git", "rev-parse", "claude/collide"],
+        cwd=tmp_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert now_head == leaked_head, "pre-existing branch must never be rewound"
+    # The suffixed branch carries the commit, and gh was pointed at it.
+    assert _branch_exists(tmp_repo, result.branch)
+    gh_create = [c for c in calls if c[:3] == ["gh", "pr", "create"]]
+    assert len(gh_create) == 1
+    head_idx = gh_create[0].index("--head")
+    assert gh_create[0][head_idx + 1] == result.branch
+    assert _worktree_count(tmp_repo) == 1
+
+
 # ── worktree isolation: the source checkout is never mutated ───────────
 
 
