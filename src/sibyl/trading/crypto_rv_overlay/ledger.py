@@ -41,6 +41,12 @@ class SoakEvent:
     settled_at: str | None  # ISO 8601, None until settled
     outcome_yes: bool | None  # None until settled
     event_pnl_cents: float | None  # None until settled (float to allow NaN sanitization)
+    # Skip instrumentation (2026-08-13): the soak's first ~3 weeks produced
+    # zero legs and the ledger could not say HOW CLOSE any gate came — 48% of
+    # skips were spread_out_of_band with no spread recorded. Both default None
+    # so pre-instrumentation rows keep loading.
+    spread_cents: int | None = None
+    net_edge_cents: int | None = None
 
 
 def _json_safe(value: Any) -> Any:

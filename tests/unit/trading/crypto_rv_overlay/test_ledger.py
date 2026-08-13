@@ -87,3 +87,55 @@ class TestLoadSoakEvents:
             f.write("not json\n")
         loaded = load_soak_events(path)
         assert len(loaded) == 1
+
+
+class TestSkipInstrumentationFields:
+    def test_new_fields_round_trip(self, tmp_path):
+        path = tmp_path / "soak.jsonl"
+        append_soak_event(
+            path,
+            _event(
+                traded=False,
+                skip_reason="spread_out_of_band",
+                spread_cents=12,
+                net_edge_cents=None,
+                side=None,
+                entry_price_cents=None,
+                n_contracts=None,
+                fee_cents=None,
+                opened_at=None,
+                settled_at=None,
+                outcome_yes=None,
+                event_pnl_cents=None,
+            ),
+        )
+        rows = load_soak_events(path)
+        assert rows[0].spread_cents == 12
+        assert rows[0].net_edge_cents is None
+
+    def test_pre_instrumentation_rows_still_load(self, tmp_path):
+        # Rows written before 2026-08-13 lack the two fields entirely.
+        import json as _json
+
+        path = tmp_path / "soak.jsonl"
+        legacy = {
+            "event_ticker": "KXBTC-1EVT",
+            "density_variant": "v18",
+            "cycle_id": "c1",
+            "traded": False,
+            "side": None,
+            "entry_price_cents": None,
+            "n_contracts": None,
+            "fee_cents": None,
+            "picked_off": False,
+            "as_halted": False,
+            "skip_reason": "edge_below_threshold",
+            "opened_at": None,
+            "settled_at": None,
+            "outcome_yes": None,
+            "event_pnl_cents": None,
+        }
+        path.write_text(_json.dumps(legacy) + "\n", encoding="utf-8")
+        rows = load_soak_events(path)
+        assert rows[0].spread_cents is None
+        assert rows[0].net_edge_cents is None

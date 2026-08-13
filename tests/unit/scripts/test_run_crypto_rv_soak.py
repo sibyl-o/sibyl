@@ -663,6 +663,37 @@ def _empty_client():
     return client
 
 
+class TestSkipInstrumentationWiring:
+    """Panel of #1791: the decision→ledger pass-through is the part a dropped
+    kwarg silently breaks — pin it end-to-end through the REAL cycle."""
+
+    @pytest.mark.asyncio
+    async def test_spread_skip_row_carries_the_spread(self, tmp_path):
+        import json
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        market = _between_market(bid=20, ask=60)  # spread 40, outside [2,8]
+
+        await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [market]},
+            asset_of_event={"KXBTC-260722EVT": "BTC"},
+            tte_of_event={"KXBTC-260722EVT": 1.0 / 365},
+            asset_contexts={"BTC": MagicMock(spot=64_500.0, vol=0.30, log_return=0.001)},
+            v18_density=None,
+            state=state,
+            ledger_path=ledger_path,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+        )
+        rows = [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
+        assert rows, "expected skip rows"
+        for r in rows:
+            assert r["skip_reason"] == "spread_out_of_band"
+            assert r["spread_cents"] == 40
+            assert r["net_edge_cents"] is None  # never reached the edge rule
+
+
 class TestSoakSpotWiring:
     """``CryptoPriceService(CryptoDataStore())`` — no fetcher, no interval —
     loaded ONE daily bar at startup and replayed it for the daemon's whole

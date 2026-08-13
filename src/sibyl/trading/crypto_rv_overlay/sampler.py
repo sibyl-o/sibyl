@@ -196,16 +196,24 @@ def evaluate_bracket(
 
     bid_cents = int(market["yes_bid"])
     ask_cents = int(market["yes_ask"])
+    spread_cents = ask_cents - bid_cents
 
-    # Rule 2: spread band.
+    # Rule 2: spread band. spread_cents rides every decision from here down —
+    # 48% of soak skips were spread_out_of_band and the ledger couldn't say
+    # whether the book was too TIGHT (<2c) or too WIDE (>8c), which is the
+    # decisive fact for any future band recalibration (a pre-reg amendment).
     if not spread_band_ok(bid_cents, ask_cents):
-        return TakerDecision(should_trade=False, side=None, reason="spread_out_of_band")
+        return TakerDecision(
+            should_trade=False, side=None, reason="spread_out_of_band", spread_cents=spread_cents
+        )
 
     # Rule 3: staleness.
     cadence = cadence_of(ticker)
     quote_age = float(market.get("quote_age_seconds", 0.0))
     if not staleness_ok(quote_age, cadence):
-        return TakerDecision(should_trade=False, side=None, reason="stale_quote")
+        return TakerDecision(
+            should_trade=False, side=None, reason="stale_quote", spread_cents=spread_cents
+        )
 
     # Model probability for THIS density variant, THIS bracket.
     p_above = density_source_for(asset, spot=spot, vol=vol, tte=tte, v18=v18)
@@ -221,10 +229,14 @@ def evaluate_bracket(
     # Rule 1: confidence-asymmetry (the critical gate).
     side = confidence_asymmetry_side(model_prob_cents, market_prob_cents)
     if side is None:
-        return TakerDecision(should_trade=False, side=None, reason="not_more_confident_than_market")
+        return TakerDecision(
+            should_trade=False,
+            side=None,
+            reason="not_more_confident_than_market",
+            spread_cents=spread_cents,
+        )
 
     entry_price_cents = ask_cents if side == "yes" else (100 - bid_cents)
-    spread_cents = ask_cents - bid_cents
     # Rule 5 works in CENTS PER CONTRACT (its 6c floor is a per-contract rent
     # cushion) and the order quantity does not exist yet — Kelly sizes off the
     # net edge computed below. So the fee is deliberately the ONE-contract
@@ -241,7 +253,11 @@ def evaluate_bracket(
     # Rule 5: edge threshold with rent cushion.
     if not edge_threshold_ok(net_edge, spread_cents):
         return TakerDecision(
-            should_trade=False, side=side, reason="edge_below_threshold", net_edge_cents=net_edge
+            should_trade=False,
+            side=side,
+            reason="edge_below_threshold",
+            net_edge_cents=net_edge,
+            spread_cents=spread_cents,
         )
 
     # Rule 7 (size half).
@@ -255,7 +271,11 @@ def evaluate_bracket(
     )
     if size_cents <= 0:
         return TakerDecision(
-            should_trade=False, side=side, reason=ZERO_SIZE_REASON, net_edge_cents=net_edge
+            should_trade=False,
+            side=side,
+            reason=ZERO_SIZE_REASON,
+            net_edge_cents=net_edge,
+            spread_cents=spread_cents,
         )
 
     return TakerDecision(
@@ -264,4 +284,5 @@ def evaluate_bracket(
         reason="all_rules_passed",
         net_edge_cents=net_edge,
         size_cents=size_cents,
+        spread_cents=spread_cents,
     )

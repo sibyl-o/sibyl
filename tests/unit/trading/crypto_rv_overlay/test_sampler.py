@@ -423,3 +423,50 @@ class TestZeroSizeReasonPin:
         from sibyl.trading.crypto_rv_overlay.sampler import ZERO_SIZE_REASON
 
         assert ZERO_SIZE_REASON == "zero_size_after_bounds"
+
+
+class TestSkipInstrumentation:
+    """2026-08-13: skip decisions carry the measured quantities (spread, net
+    edge) so the soak ledger can answer HOW CLOSE a gate came — three weeks of
+    all-skip soak could not distinguish a too-tight book from a too-wide one."""
+
+    def _decide(self, market):
+        state = SamplerState(bankroll_cents=10_000)
+        return evaluate_bracket(
+            market,
+            spot=64_500.0,
+            vol=0.60,
+            tte=1.0 / 365,
+            v18=None,
+            density_variant="lognormal",
+            state=state,
+            now=_NOW,
+            now_monotonic=0.0,
+        )
+
+    def test_wide_spread_skip_carries_the_spread(self):
+        decision = self._decide(_between_market(bid=20, ask=60))
+        assert decision.reason == "spread_out_of_band"
+        assert decision.spread_cents == 40
+
+    def test_tight_spread_skip_carries_the_spread(self):
+        decision = self._decide(_between_market(bid=50, ask=51))
+        assert decision.reason == "spread_out_of_band"
+        assert decision.spread_cents == 1
+
+    def test_structural_skips_carry_no_spread(self):
+        # Decisions made before the book is read (tail bracket) stay None.
+        market = {
+            "ticker": "KXBTC-260722-T70000",
+            "event_ticker": "KXBTC-260722",
+            "strike_type": "greater",
+            "yes_bid": 40,
+            "yes_ask": 44,
+            "quote_age_seconds": 0.5,
+            "floor_strike": 70_000,
+            "cap_strike": None,
+            "visible_depth_contracts": 50,
+        }
+        decision = self._decide(market)
+        assert decision.reason == "bracket_type_not_between"
+        assert decision.spread_cents is None

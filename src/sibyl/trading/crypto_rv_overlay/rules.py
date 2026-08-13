@@ -25,6 +25,11 @@ class TakerDecision:
     reason: str
     net_edge_cents: int | None = None
     size_cents: int | None = None
+    #: bid-ask spread at decision time — populated once the book is read, so
+    #: the soak ledger can distinguish too-tight (<2c, deliberate pickoff
+    #: avoidance) from too-wide (>8c, illiquid) spread_out_of_band skips.
+    #: Instrumentation only; no gate reads it.
+    spread_cents: int | None = None
 
 
 def cadence_of(ticker: str) -> Cadence:
