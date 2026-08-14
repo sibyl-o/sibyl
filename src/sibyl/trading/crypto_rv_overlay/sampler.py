@@ -257,17 +257,27 @@ def evaluate_bracket(
         # whether ANY divergence exists in the population the 2c floor
         # excludes — the missing fact for the band decision. Same helper as
         # the live path, so the recorded edge cannot drift from the traded
-        # one. No gate reads it.
-        _, skip_net_edge, _ = _side_and_net_edge(
-            market,
-            bid_cents=bid_cents,
-            ask_cents=ask_cents,
-            spot=spot,
-            vol=vol,
-            tte=tte,
-            v18=v18,
-            asset=asset,
-        )
+        # one. No gate reads it. Two guards (panel of #1803):
+        # - conditioned on the SAME staleness predicate Rule 3 applies — a
+        #   live trade never computes an edge on a stale quote, and
+        #   model(fresh spot) vs a stale mid manufactures spurious divergence;
+        # - fail-soft — this population never reached the density math before,
+        #   so a degenerate bracket degrades to None, never breaks the row.
+        skip_net_edge: int | None = None
+        if staleness_ok(float(market.get("quote_age_seconds", 0.0)), cadence_of(ticker)):
+            try:
+                _, skip_net_edge, _ = _side_and_net_edge(
+                    market,
+                    bid_cents=bid_cents,
+                    ask_cents=ask_cents,
+                    spot=spot,
+                    vol=vol,
+                    tte=tte,
+                    v18=v18,
+                    asset=asset,
+                )
+            except Exception:  # noqa: BLE001 — diagnostic only, never gates
+                skip_net_edge = None
         return TakerDecision(
             should_trade=False,
             side=None,

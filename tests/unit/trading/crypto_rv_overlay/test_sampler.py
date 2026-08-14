@@ -487,6 +487,50 @@ class TestSkipInstrumentation:
         # ceil(0.07*0.51*0.49*100)=2, net = 99 - 51 - 2.
         assert decision.net_edge_cents == 46
         assert decision.should_trade is False
+        # The diagnostic must NOT leak into the decision's directional fields —
+        # side stays None on skip rows (consumers key on side/should_trade).
+        assert decision.side is None
+
+    def test_spread_skip_no_side_arithmetic(self, monkeypatch):
+        """Pin the NO-side entry arithmetic on the diagnostic path: model 1c
+        below a 50c mid → side 'no', entry = 100 − bid 50 = 50, fee 2c,
+        net = (100 − 1) − 50 − 2 = 47."""
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "band_probability_single", lambda **kw: 0.01)
+        decision = self._decide(_between_market(bid=50, ask=51))
+        assert decision.reason == "spread_out_of_band"
+        assert decision.net_edge_cents == 47
+        assert decision.side is None
+
+    def test_stale_spread_skip_records_no_edge(self, monkeypatch):
+        """Panel of #1803 (7/7 legs): Rule 2 fires before Rule 3, so without
+        this guard the diagnostic would record 'divergence' computed against a
+        quote the live system would REJECT as stale — model(fresh spot) vs a
+        stale mid manufactures exactly the spurious edge the band decision
+        must not see. The diagnostic applies the same staleness predicate
+        Rule 3 does."""
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "band_probability_single", lambda **kw: 0.99)
+        market = _between_market(bid=50, ask=51)
+        market["quote_age_seconds"] = 5.0  # > the 1.5s hourly Rule-3 limit
+        decision = self._decide(market)
+        assert decision.reason == "spread_out_of_band"  # reason unchanged
+        assert decision.net_edge_cents is None
+
+    def test_malformed_bracket_still_writes_the_skip_row(self, monkeypatch):
+        """Panel of #1803: the density math now runs on a population it never
+        saw before (the 94% of rows Rule 2 used to short-circuit), including
+        degenerate inputs. A NaN model probability must degrade to
+        net_edge_cents=None on the skip row — never raise out of the
+        instrumentation and kill the cycle."""
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "band_probability_single", lambda **kw: float("nan"))
+        decision = self._decide(_between_market(bid=50, ask=51))
+        assert decision.reason == "spread_out_of_band"
+        assert decision.net_edge_cents is None
 
     def test_spread_skip_without_divergence_leaves_edge_none(self, monkeypatch):
         """No would-be side (model not more extreme than market) ⇒ no edge to
