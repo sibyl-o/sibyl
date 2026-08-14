@@ -289,3 +289,85 @@ class TestRelevanceGateSeesUnitFilesAndOcaml:
         self._git_with_diff(stub_bin, root, "docs/SESSION_LOG.md")
         r = _run(root, stub_bin, "--since", "OLDSHA")
         assert "no daemon-relevant code changed" in r.stdout
+
+
+class TestTransientUnitsAreNotDeployTargets:
+    """2026-08-14: the post-merge hook restarted ``sibyl-rsi-run3.service`` — a
+    TRANSIENT systemd-run unit hosting a ~23h × 12-core null-suite compute run
+    — as a "stale daemon", relaunching the experiment from scratch. A transient
+    unit has no installed definition to converge onto and no stale-code
+    contract; "restart" simply re-runs its command from zero. The shared lister
+    must never surface one as a deploy target (which also keeps the
+    deploy-postcondition verifier consistent, since both call the same
+    function)."""
+
+    _TRANSIENT_STUB = r"""
+STUB_LOG="${STUB_LOG:-/dev/null}"
+want_units=0; user_scope=0; prop=""; unit=""
+for a in "$@"; do
+  case "$a" in
+    --user) user_scope=1 ;;
+    list-units) want_units=1 ;;
+    show-environment) exit 0 ;;
+    daemon-reload) echo "RELOADED" >> "$STUB_LOG"; exit 0 ;;
+    restart) shift; echo "RESTARTED $*" >> "$STUB_LOG"; exit 0 ;;
+    --version) exit 0 ;;
+    Type|MainPID|ExecStart|KillSignal|Transient) prop="$a" ;;
+    *.service) unit="$a" ;;
+  esac
+done
+if [ "$want_units" = "1" ]; then
+  if [ "$user_scope" = "1" ]; then
+    echo "sibyl-paper-mlb.service loaded active running x"
+    echo "sibyl-rsi-run3.service loaded active running x"
+  fi
+  exit 0
+fi
+case "$prop" in
+  Type) echo simple ;;
+  Transient)
+    if [ -n "${TRANS_FAIL_UNIT:-}" ] && [ "$unit" = "$TRANS_FAIL_UNIT" ]; then exit 1; fi
+    if [ "$unit" = "sibyl-rsi-run3.service" ]; then echo yes; else echo no; fi ;;
+  MainPID) echo 4242 ;;
+  ExecStart) echo "{ path=/x/py ; argv[]=/x/py -m sibyl ; ignore_errors=no }" ;;
+  KillSignal) echo SIGTERM ;;
+esac
+exit 0
+"""
+
+    def test_a_transient_unit_is_not_restarted(self, root, stub_bin, tmp_path):
+        _stub(stub_bin, "systemctl", self._TRANSIENT_STUB)
+        log = tmp_path / "stub.log"
+        r = _run(root, stub_bin, "--all", extra_env={"STUB_LOG": str(log)})
+        recorded = log.read_text() if log.exists() else ""
+        assert "sibyl-paper-mlb.service" in recorded, (
+            "the persistent daemon must still be restarted"
+        )
+        assert "sibyl-rsi-run3" not in recorded, (
+            "a TRANSIENT systemd-run unit was swept as a stale daemon — "
+            "this relaunches (and thereby destroys) a long compute run"
+        )
+        assert r.returncode == 0
+
+    def test_an_unreadable_transient_property_fails_toward_skipping(self, root, stub_bin, tmp_path):
+        """Panel of #1808 (6/7 legs, confirmed): the first draft failed OPEN on
+        an unreadable Transient property — but for an actually-transient unit
+        that direction IS the incident (restart → destroyed compute), while a
+        persistent unit wrongly skipped merely stays stale for one sweep. A
+        failed property query must skip the unit, loudly, and not fail the
+        sweep for the units that did answer."""
+        _stub(stub_bin, "systemctl", self._TRANSIENT_STUB)
+        log = tmp_path / "stub.log"
+        r = _run(
+            root,
+            stub_bin,
+            "--all",
+            extra_env={"STUB_LOG": str(log), "TRANS_FAIL_UNIT": "sibyl-rsi-run3.service"},
+        )
+        recorded = log.read_text() if log.exists() else ""
+        assert "sibyl-paper-mlb.service" in recorded
+        assert "sibyl-rsi-run3" not in recorded, (
+            "an unreadable Transient property must fail toward NOT restarting"
+        )
+        assert "cannot read Transient" in r.stdout + r.stderr
+        assert r.returncode == 0
