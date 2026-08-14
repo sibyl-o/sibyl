@@ -179,3 +179,56 @@ def test_default_output_dir_is_durable_not_tmpfs():
     StartLimitBurst when boot was slow. The materialized configs must live on
     a durable path; only run-scratch belongs under /tmp."""
     assert str(tournament_runner.DEFAULT_OUTPUT_DIR) == "/var/lib/sibyl/tournament"
+
+
+def test_materialize_prunes_variants_removed_from_the_spec(tmp_path):
+    """Panel of #1804 (Kimi): on tmpfs, reboot was the de facto pruner — a
+    variant deleted from tournament.toml never re-materialized, so its @ unit
+    failed ExecStartPre and stopped. On the durable path a stale TOML persists
+    and an enabled-but-retired variant would keep trading across reboots.
+    Materialize owns the output dir: it must remove *.toml not in the spec."""
+    toml = tmp_path / "tournament.toml"
+    toml.write_text(
+        """
+[[variants.crypto]]
+name = "keeper"
+model_id = "crypto_v16b"
+"""
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "retired_variant.toml").write_text("# stale\n")
+    (out / "not_a_config.txt").write_text("untouched\n")
+
+    result = runner.invoke(
+        tournament_runner.app,
+        ["materialize", "--output-dir", str(out), "--config", str(toml)],
+    )
+    assert result.exit_code == 0, result.output
+    assert (out / "keeper.toml").exists()
+    assert not (out / "retired_variant.toml").exists()
+    assert (out / "not_a_config.txt").exists()  # only *.toml is ours to prune
+
+
+def test_deploy_files_agree_on_the_durable_path():
+    """The durable path lives in FOUR independently-maintained files; drift in
+    any one either revives the tmpfs race or breaks the sibyl-user write
+    (panel of #1804). String-pin them all to the Python constant."""
+    durable = str(tournament_runner.DEFAULT_OUTPUT_DIR)
+    repo = Path(__file__).resolve().parents[3]
+
+    template = (repo / "deploy/systemd/sibyl-tournament@.service").read_text()
+    assert f"{durable}/%i.toml" in template
+    assert "/tmp/sibyl-tournament/%i.toml" not in template
+
+    tmpfiles = (repo / "deploy/tmpfiles.d/sibyl.conf").read_text()
+    durable_lines = [ln for ln in tmpfiles.splitlines() if ln.startswith("d ") and durable in ln]
+    assert durable_lines, "tmpfiles must pre-create the durable dir (sibyl-owned)"
+    assert all(
+        "sibyl sibyl -" in ln.replace("  ", " ") or ln.rstrip().endswith("-")
+        for ln in durable_lines
+    )
+
+    zombie = (repo / "scripts/zombie_check.sh").read_text()
+    assert f'"{durable}/"' in zombie
+    assert '"/tmp/sibyl-tournament/"' not in zombie

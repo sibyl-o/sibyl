@@ -210,6 +210,17 @@ def materialize(
         out_path = output_dir / f"{variant['name']}.toml"
         _atomic_write(out_path, _emit_toml(merged))
         typer.echo(f"  -> {out_path}")
+
+    # Prune *.toml not in the current spec. On tmpfs, reboot was the de facto
+    # pruner (a deleted variant never re-materialized, so its @ unit failed
+    # ExecStartPre and stopped); on the durable path a stale TOML would keep an
+    # enabled-but-retired variant trading across reboots. Materialize owns this
+    # directory — only .toml files are ours to remove.
+    current = {f"{variant['name']}.toml" for _, variant in pairs}
+    for stale in sorted(output_dir.glob("*.toml")):
+        if stale.name not in current:
+            stale.unlink()
+            typer.echo(f"  pruned stale {stale}")
     typer.echo(f"materialized {len(pairs)} variant(s) to {output_dir}")
 
 

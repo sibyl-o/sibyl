@@ -6,12 +6,15 @@ After=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Run as sibyl (2026-08-14, matching the #1788 de-rooting pass) — the
-# output dir /var/lib/sibyl/tournament is sibyl-owned via
-# deploy/tmpfiles.d/sibyl.conf.
+# Run as sibyl (2026-08-14, matching the #1788 de-rooting pass).
 User=sibyl
 Group=sibyl
 Environment=HOME=/home/sibyl
+# systemd creates /var/lib/sibyl/tournament sibyl-owned before ExecStart, so
+# the unit works even on a host where the tmpfiles conf (which also declares
+# the dir) was never installed — the script itself cannot mkdir /var/lib/sibyl
+# as an unprivileged user.
+StateDirectory=sibyl/tournament
 # Writes /var/lib/sibyl/tournament/<variant>.toml for each row in
 # configs/tournament.toml — a DURABLE path (2026-08-14; the old
 # /tmp/sibyl-tournament was tmpfs and vanished on reboot). Safe to
