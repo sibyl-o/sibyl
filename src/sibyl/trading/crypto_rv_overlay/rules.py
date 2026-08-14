@@ -23,6 +23,10 @@ class TakerDecision:
     should_trade: bool
     side: Side | None
     reason: str
+    #: Fee-netted model-vs-market edge. Present on any row where the density
+    #: math ran — INCLUDING spread_out_of_band skip rows (diagnostic, 2026-08-14)
+    #: — so its presence does NOT mean the row reached Rule 5 or traded. Key on
+    #: ``should_trade`` / ``reason`` / ``side``, never on this field's presence.
     net_edge_cents: int | None = None
     size_cents: int | None = None
     #: bid-ask spread at decision time — populated once the book is read, so

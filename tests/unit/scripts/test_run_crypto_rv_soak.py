@@ -691,7 +691,12 @@ class TestSkipInstrumentationWiring:
         for r in rows:
             assert r["skip_reason"] == "spread_out_of_band"
             assert r["spread_cents"] == 40
-            assert r["net_edge_cents"] is None  # never reached the edge rule
+            # 2026-08-14: spread skips now ALSO carry the would-be fee-netted
+            # edge (computed by the same helper as the live path) — the band
+            # decision needs the divergence distribution of the books the
+            # spread band excludes. A would-be side exists for this market, so
+            # the edge must be recorded, not None.
+            assert isinstance(r["net_edge_cents"], int)
 
 
 class TestSoakSpotWiring:
