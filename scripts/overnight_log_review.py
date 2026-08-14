@@ -198,6 +198,27 @@ def _review_chunks(
                 "aborted": True,
                 "aborted_reason": reason,
             }
+        elif not (r.raw or "").strip():
+            # No parsed result AND no text to interpret: the LLM call itself
+            # raised (backend down/timeout — sibyl.llm.local_client.OllamaError)
+            # or returned an empty completion, so this unit was NOT reviewed.
+            # It must NEVER fall through to the score-0 "parse error" branch
+            # below — a backend outage would then hide a real anomaly behind an
+            # all-clear, and because a call error carries no 'aborted' flag until
+            # the circuit breaker trips, a small/flapping fleet would exit 0
+            # (silent green) with every failed unit scored clean. Route it into
+            # the SAME not-reviewed machinery as a time-budget/circuit-breaker
+            # abort: score None (never alertable), flagged aborted so it is
+            # counted honestly in the run summary and drives the CLI's exit-2.
+            # (OPS_TICKET #2817)
+            row = {
+                "service": svc,
+                "anomaly_score": None,
+                "summary": f"not reviewed: {r.error or 'LLM returned empty output'}",
+                "action_recommended": "re-run review; LLM call returned no usable output",
+                "aborted": True,
+                "aborted_reason": "llm_error",
+            }
         else:
             row = {
                 "service": svc,
