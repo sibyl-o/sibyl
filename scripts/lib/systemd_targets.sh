@@ -18,9 +18,14 @@
 # So: the restart loop and the postcondition check must call the SAME function.
 # Source this; do not re-implement.
 
-# List running, PERSISTENT (non-oneshot) sibyl-*.service units for one scope.
-# Oneshot units re-exec on their own (timer-driven) and hold no stale code in
-# memory, so they are skipped — only long-running daemons can go stale.
+# List running, PERSISTENT (non-oneshot, non-transient) sibyl-*.service units
+# for one scope. Oneshot units re-exec on their own (timer-driven) and hold no
+# stale code in memory, so they are skipped — only long-running daemons can go
+# stale. TRANSIENT units (systemd-run) are skipped too: they have no installed
+# definition to converge onto, and "restart" re-runs their command from
+# scratch — on 2026-08-14 the post-merge hook swept sibyl-rsi-run3.service (a
+# transient unit hosting the run-3 null suite) as a stale daemon and destroyed
+# ~23 h × 12 cores of compute by relaunching it from rep 0.
 #   $@ = systemctl scope args: `--user` for user scope, nothing for system.
 # Exit: 0 = asked successfully (output may legitimately be EMPTY), 2 = COULD NOT ASK.
 #
@@ -37,7 +42,7 @@
 # indistinguishable in the other direction too.
 sibyl_list_persistent_units() {
     local -a scope=("$@")
-    local u typ raw rc
+    local u typ trans raw rc
     local -a out=()
 
     # `rc=0; ... || rc=$?` rather than a bare `rc=$?` on the next line. Both read
@@ -63,6 +68,11 @@ sibyl_list_persistent_units() {
         [ -n "$u" ] || continue
         typ="$(systemctl "${scope[@]}" show "$u" -p Type --value 2>/dev/null || true)"
         [ "$typ" = "oneshot" ] && continue
+        # Only the literal "yes" skips — an unreadable Transient property keeps
+        # the unit in scope (fail toward converging real daemons; the cost of a
+        # wrong answer there is a stale daemon, not a destroyed experiment).
+        trans="$(systemctl "${scope[@]}" show "$u" -p Transient --value 2>/dev/null || true)"
+        [ "$trans" = "yes" ] && continue
         out+=("$u")
     done < <(
         printf '%s\n' "$raw" |
