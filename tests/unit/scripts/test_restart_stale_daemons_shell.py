@@ -325,7 +325,9 @@ if [ "$want_units" = "1" ]; then
 fi
 case "$prop" in
   Type) echo simple ;;
-  Transient) if [ "$unit" = "sibyl-rsi-run3.service" ]; then echo yes; else echo no; fi ;;
+  Transient)
+    if [ -n "${TRANS_FAIL_UNIT:-}" ] && [ "$unit" = "$TRANS_FAIL_UNIT" ]; then exit 1; fi
+    if [ "$unit" = "sibyl-rsi-run3.service" ]; then echo yes; else echo no; fi ;;
   MainPID) echo 4242 ;;
   ExecStart) echo "{ path=/x/py ; argv[]=/x/py -m sibyl ; ignore_errors=no }" ;;
   KillSignal) echo SIGTERM ;;
@@ -345,4 +347,29 @@ exit 0
             "a TRANSIENT systemd-run unit was swept as a stale daemon — "
             "this relaunches (and thereby destroys) a long compute run"
         )
+        assert r.returncode == 0
+
+    def test_an_unreadable_transient_property_fails_toward_skipping(
+        self, root, stub_bin, tmp_path
+    ):
+        """Panel of #1808 (6/7 legs, confirmed): the first draft failed OPEN on
+        an unreadable Transient property — but for an actually-transient unit
+        that direction IS the incident (restart → destroyed compute), while a
+        persistent unit wrongly skipped merely stays stale for one sweep. A
+        failed property query must skip the unit, loudly, and not fail the
+        sweep for the units that did answer."""
+        _stub(stub_bin, "systemctl", self._TRANSIENT_STUB)
+        log = tmp_path / "stub.log"
+        r = _run(
+            root,
+            stub_bin,
+            "--all",
+            extra_env={"STUB_LOG": str(log), "TRANS_FAIL_UNIT": "sibyl-rsi-run3.service"},
+        )
+        recorded = log.read_text() if log.exists() else ""
+        assert "sibyl-paper-mlb.service" in recorded
+        assert "sibyl-rsi-run3" not in recorded, (
+            "an unreadable Transient property must fail toward NOT restarting"
+        )
+        assert "cannot read Transient" in r.stdout + r.stderr
         assert r.returncode == 0

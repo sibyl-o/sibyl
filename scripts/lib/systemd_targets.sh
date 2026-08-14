@@ -68,11 +68,22 @@ sibyl_list_persistent_units() {
         [ -n "$u" ] || continue
         typ="$(systemctl "${scope[@]}" show "$u" -p Type --value 2>/dev/null || true)"
         [ "$typ" = "oneshot" ] && continue
-        # Only the literal "yes" skips — an unreadable Transient property keeps
-        # the unit in scope (fail toward converging real daemons; the cost of a
-        # wrong answer there is a stale daemon, not a destroyed experiment).
-        trans="$(systemctl "${scope[@]}" show "$u" -p Transient --value 2>/dev/null || true)"
-        [ "$trans" = "yes" ] && continue
+        # An UNREADABLE property fails toward SKIPPING (panel of #1808 — the
+        # first draft failed open, and its comment argued the wrong asymmetry):
+        # a persistent unit wrongly skipped stays stale for ONE sweep and
+        # converges on the next; a transient unit wrongly kept in scope gets
+        # restarted and loses its compute — the incident itself. Loud on
+        # stderr either way, so a systemd too old to answer produces 40 warn
+        # lines per sweep, never a silent no-op.
+        if trans="$(systemctl "${scope[@]}" show "$u" -p Transient --value 2>/dev/null)"; then
+            if [ "$trans" = "yes" ]; then
+                echo "systemd_targets: skipping transient $u (no installed definition — restart would re-run it from scratch)" >&2
+                continue
+            fi
+        else
+            echo "systemd_targets: cannot read Transient for $u — skipping it this sweep (fail toward NOT restarting)" >&2
+            continue
+        fi
         out+=("$u")
     done < <(
         printf '%s\n' "$raw" |
