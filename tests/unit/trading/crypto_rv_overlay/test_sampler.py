@@ -470,3 +470,31 @@ class TestSkipInstrumentation:
         decision = self._decide(market)
         assert decision.reason == "bracket_type_not_between"
         assert decision.spread_cents is None
+
+    def test_spread_skip_carries_the_would_be_net_edge(self, monkeypatch):
+        """2026-08-14: 94% of soak skips are spread_out_of_band and 99.7% of
+        those are 1c-spread books — Rule 2 short-circuited BEFORE the density
+        math, so the ledger cannot say whether ANY divergence exists in the
+        population the 2c floor excludes. The skip row must now carry the same
+        fee-netted edge the live path would compute (no gate reads it)."""
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "band_probability_single", lambda **kw: 0.99)
+        decision = self._decide(_between_market(bid=50, ask=51))
+        assert decision.reason == "spread_out_of_band"
+        assert decision.spread_cents == 1
+        # Identical to the live path's math: entry=ask 51, one-contract fee
+        # ceil(0.07*0.51*0.49*100)=2, net = 99 - 51 - 2.
+        assert decision.net_edge_cents == 46
+        assert decision.should_trade is False
+
+    def test_spread_skip_without_divergence_leaves_edge_none(self, monkeypatch):
+        """No would-be side (model not more extreme than market) ⇒ no edge to
+        record — None, not 0, so the analysis can tell 'no direction' from
+        'zero edge'."""
+        import sibyl.trading.crypto_rv_overlay.sampler as sampler_mod
+
+        monkeypatch.setattr(sampler_mod, "band_probability_single", lambda **kw: 0.50)
+        decision = self._decide(_between_market(bid=50, ask=51))
+        assert decision.reason == "spread_out_of_band"
+        assert decision.net_edge_cents is None

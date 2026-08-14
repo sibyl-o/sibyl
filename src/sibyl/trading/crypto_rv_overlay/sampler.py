@@ -18,6 +18,7 @@ from sibyl.trading.crypto_rv_overlay.as_state import AsStateTracker, CooldownTra
 from sibyl.trading.crypto_rv_overlay.fills import PendingFill
 from sibyl.trading.crypto_rv_overlay.open_leg_store import load_from, save_to
 from sibyl.trading.crypto_rv_overlay.rules import (
+    Side,
     TakerDecision,
     bounded_size_cents,
     bracket_type_ok,
@@ -158,6 +159,54 @@ class SamplerState:
         return list(self._pending_fills.items())
 
 
+def _side_and_net_edge(
+    market: dict[str, Any],
+    *,
+    bid_cents: int,
+    ask_cents: int,
+    spot: float,
+    vol: float,
+    tte: float,
+    v18: dict[str, V18Density] | None,
+    asset: str,
+) -> tuple[Side | None, int | None, int | None]:
+    """(side, net_edge_cents, entry_price_cents) for one bracket + variant.
+
+    The ONE place the would-be direction and fee-netted edge are computed —
+    shared by the live Rule-1/5 path and the Rule-2 skip instrumentation, so a
+    recorded skip edge can never drift from the edge a trade would have used.
+    ``side is None`` (model not more extreme than the market) ⇒ both other
+    values are None.
+
+    Fee note: Rule 5 works in CENTS PER CONTRACT (its 6c floor is a
+    per-contract rent cushion) and the order quantity does not exist yet —
+    Kelly sizes off this net edge. So the fee is deliberately the ONE-contract
+    ceiling, not the order aggregate. That is the conservative direction: a
+    per-contract ceiling over-, never under-, counts vs ceiling the aggregate
+    (100 contracts at 7c is 46c, not 100c), and an over-counted fee can only
+    make the gate refuse a trade, never wave one through. The ACTUAL fee
+    booked on a fill is the aggregate — see run_crypto_rv_soak.py's Phase A.
+    """
+    p_above = density_source_for(asset, spot=spot, vol=vol, tte=tte, v18=v18)
+    model_prob = band_probability_single(
+        strike_type=market["strike_type"],
+        floor=market.get("floor_strike"),
+        cap=market.get("cap_strike"),
+        p_above=p_above,
+    )
+    model_prob_cents = round(model_prob * 100)
+    market_prob_cents = round((bid_cents + ask_cents) / 2)
+    side = confidence_asymmetry_side(model_prob_cents, market_prob_cents)
+    if side is None:
+        return None, None, None
+    entry_price_cents = ask_cents if side == "yes" else (100 - bid_cents)
+    est_fee = _kalshi_fee_cents(entry_price_cents, n_contracts=1)
+    net_edge = net_edge_cents_after_fees(
+        model_prob_cents, entry_price_cents=entry_price_cents, side=side, fee_cents=est_fee
+    )
+    return side, net_edge, entry_price_cents
+
+
 def evaluate_bracket(
     market: dict[str, Any],
     *,
@@ -203,8 +252,28 @@ def evaluate_bracket(
     # whether the book was too TIGHT (<2c) or too WIDE (>8c), which is the
     # decisive fact for any future band recalibration (a pre-reg amendment).
     if not spread_band_ok(bid_cents, ask_cents):
+        # Instrumentation only: 94% of soak skips land here, almost all on
+        # 1c-spread books, and without the would-be edge the ledger cannot say
+        # whether ANY divergence exists in the population the 2c floor
+        # excludes — the missing fact for the band decision. Same helper as
+        # the live path, so the recorded edge cannot drift from the traded
+        # one. No gate reads it.
+        _, skip_net_edge, _ = _side_and_net_edge(
+            market,
+            bid_cents=bid_cents,
+            ask_cents=ask_cents,
+            spot=spot,
+            vol=vol,
+            tte=tte,
+            v18=v18,
+            asset=asset,
+        )
         return TakerDecision(
-            should_trade=False, side=None, reason="spread_out_of_band", spread_cents=spread_cents
+            should_trade=False,
+            side=None,
+            reason="spread_out_of_band",
+            net_edge_cents=skip_net_edge,
+            spread_cents=spread_cents,
         )
 
     # Rule 3: staleness.
@@ -215,19 +284,17 @@ def evaluate_bracket(
             should_trade=False, side=None, reason="stale_quote", spread_cents=spread_cents
         )
 
-    # Model probability for THIS density variant, THIS bracket.
-    p_above = density_source_for(asset, spot=spot, vol=vol, tte=tte, v18=v18)
-    model_prob = band_probability_single(
-        strike_type=strike_type,
-        floor=market.get("floor_strike"),
-        cap=market.get("cap_strike"),
-        p_above=p_above,
+    # Rule 1: confidence-asymmetry (the critical gate) + the fee-netted edge.
+    side, net_edge, entry_price_cents = _side_and_net_edge(
+        market,
+        bid_cents=bid_cents,
+        ask_cents=ask_cents,
+        spot=spot,
+        vol=vol,
+        tte=tte,
+        v18=v18,
+        asset=asset,
     )
-    model_prob_cents = round(model_prob * 100)
-    market_prob_cents = round((bid_cents + ask_cents) / 2)
-
-    # Rule 1: confidence-asymmetry (the critical gate).
-    side = confidence_asymmetry_side(model_prob_cents, market_prob_cents)
     if side is None:
         return TakerDecision(
             should_trade=False,
@@ -235,20 +302,7 @@ def evaluate_bracket(
             reason="not_more_confident_than_market",
             spread_cents=spread_cents,
         )
-
-    entry_price_cents = ask_cents if side == "yes" else (100 - bid_cents)
-    # Rule 5 works in CENTS PER CONTRACT (its 6c floor is a per-contract rent
-    # cushion) and the order quantity does not exist yet — Kelly sizes off the
-    # net edge computed below. So the fee is deliberately the ONE-contract
-    # ceiling, not the order aggregate. That is the conservative direction: a
-    # per-contract ceiling over-, never under-, counts vs ceiling the aggregate
-    # (100 contracts at 7c is 46c, not 100c), and an over-counted fee can only
-    # make the gate refuse a trade, never wave one through. The ACTUAL fee
-    # booked on a fill is the aggregate — see run_crypto_rv_soak.py's Phase A.
-    est_fee = _kalshi_fee_cents(entry_price_cents, n_contracts=1)
-    net_edge = net_edge_cents_after_fees(
-        model_prob_cents, entry_price_cents=entry_price_cents, side=side, fee_cents=est_fee
-    )
+    assert net_edge is not None and entry_price_cents is not None  # side ⇒ both
 
     # Rule 5: edge threshold with rent cushion.
     if not edge_threshold_ok(net_edge, spread_cents):
