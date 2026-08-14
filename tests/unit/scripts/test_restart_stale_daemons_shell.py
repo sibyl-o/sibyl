@@ -349,9 +349,7 @@ exit 0
         )
         assert r.returncode == 0
 
-    def test_an_unreadable_transient_property_fails_toward_skipping(
-        self, root, stub_bin, tmp_path
-    ):
+    def test_an_unreadable_transient_property_fails_toward_skipping(self, root, stub_bin, tmp_path):
         """Panel of #1808 (6/7 legs, confirmed): the first draft failed OPEN on
         an unreadable Transient property — but for an actually-transient unit
         that direction IS the incident (restart → destroyed compute), while a
