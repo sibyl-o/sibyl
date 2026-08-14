@@ -275,7 +275,13 @@ async def _build_market_snapshot(
     capture_dir: Path,
     http_get: Callable[[str], Awaitable[str]] | None,
     now: datetime,
-) -> tuple[list[BasisQuote], dict[str, int | None], dict[str, int | None], dict[str, float]]:
+) -> tuple[
+    list[BasisQuote],
+    dict[str, int | None],
+    dict[str, int | None],
+    dict[str, float],
+    dict[str, dict[str, Any]],
+]:
     """Assemble planner-ready quotes + per-root BRR/reference-mid + sigma (fail-closed).
 
     ``ref_spot_mid_by_root`` (2026-08-14 amendment, #1805): the Kraken mid
@@ -319,6 +325,7 @@ async def _build_market_snapshot(
     brr_by_root: dict[str, int | None] = {}
     ref_spot_mid_by_root: dict[str, int | None] = {}
     sigma_daily_by_root: dict[str, float] = {}
+    brr_tracking_by_root: dict[str, dict[str, Any]] = {}
 
     for root in sorted(raw_by_root):
         if root not in config.contracts:
@@ -391,6 +398,13 @@ async def _build_market_snapshot(
         # silently reinstate the drift-since-print measurement being abolished.
         if is_rti:
             ref_spot_mid_by_root[root] = spot_mid
+            brr_tracking_by_root[root] = {
+                "measurable": True,
+                "dev_bps": abs(spot_mid - brr.value_cents) / brr.value_cents * 10_000.0,
+                # RTI is real-time: the reference and the quote-matched book are
+                # the same instant by construction; no separate print offset.
+                "book_offset_s": 0.0,
+            }
         else:
             print_book = read_book_at(
                 capture_dir,
@@ -412,6 +426,7 @@ async def _build_market_snapshot(
                     root,
                 )
                 ref_spot_mid_by_root[root] = None
+                brr_tracking_by_root[root] = {"measurable": False}
             else:
                 ref_mid = (print_book.best_bid_cents + print_book.best_ask_cents) // 2
                 ref_spot_mid_by_root[root] = ref_mid
@@ -421,15 +436,14 @@ async def _build_market_snapshot(
                 # calibration data for any future window-tightening amendment,
                 # and BRR is a ~1h TWAP ending at the print, so residual
                 # deviations are the measurement working, not dislocations.
-                logger.info(
-                    "basis_harvest: %s tracking ref — print=%d ref_mid=%d dev=%.1fbps "
-                    "book_offset=%.1fs",
-                    root,
-                    brr.value_cents,
-                    ref_mid,
-                    abs(ref_mid - brr.value_cents) / brr.value_cents * 10_000.0,
-                    (print_book.timestamp - brr.as_of).total_seconds(),
-                )
+                # Carried in the cycle REPORT (which reaches journald) — the
+                # oneshot's log level suppresses INFO, so a log line alone
+                # never landed in the record.
+                brr_tracking_by_root[root] = {
+                    "measurable": True,
+                    "dev_bps": abs(ref_mid - brr.value_cents) / brr.value_cents * 10_000.0,
+                    "book_offset_s": (print_book.timestamp - brr.as_of).total_seconds(),
+                }
 
         for rq in rqs:
             basis_quotes.append(
@@ -451,7 +465,13 @@ async def _build_market_snapshot(
     if not basis_quotes:
         raise _SkipCycle("no_fresh_spot_book")
 
-    return basis_quotes, brr_by_root, ref_spot_mid_by_root, sigma_daily_by_root
+    return (
+        basis_quotes,
+        brr_by_root,
+        ref_spot_mid_by_root,
+        sigma_daily_by_root,
+        brr_tracking_by_root,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -718,9 +738,15 @@ async def run_once(
             brr_by_root,
             ref_spot_mid_by_root,
             sigma_daily_by_root,
+            brr_tracking,
         ) = await _build_market_snapshot(
             raw_quotes, cfg, capture_dir=cap, http_get=http_get, now=now
         )
+        # Amendment #1805 calibration record: per-root measured deviation and
+        # the realized |book−print| offset, in the journald-visible report (the
+        # oneshot's log level suppresses INFO, so a log line alone never
+        # reached the record).
+        report["brr_tracking"] = brr_tracking
 
         # 2. Plan (pure). observed_dd = CURRENT drawdown from peak (recoverable
         #    7/10 tiers), NOT the monotone max_dd — reads the ledger's live NAV series.

@@ -1573,6 +1573,17 @@ class TestContemporaneousTrackingGate:
         report = self._run(tmp_path, datetime.now(UTC), print_books=True, live_mid_usd=61005.00)
         assert report["skipped_reason"] is None
         assert report["actions"][0]["action"] == "open"
+        # The gate's measurement inputs are journaled via the cycle REPORT (the
+        # amendment's calibration-data promise): the logger.info line is
+        # suppressed by the oneshot's log level, and the report dict is what
+        # actually reaches journald. Fixture: print-time book 59990/60000
+        # around the 59995.00 print, written AT the print ts → dev exactly 0;
+        # offset sub-ms only because the BRR payload encodes as_of at ms
+        # resolution while the book keeps microseconds.
+        tracking = report["brr_tracking"]["MBT"]
+        assert tracking["measurable"] is True
+        assert tracking["dev_bps"] == 0.0
+        assert abs(tracking["book_offset_s"]) < 0.001
 
     def test_no_book_coverage_at_print_time_is_per_root_unmeasurable(self, tmp_path: Path) -> None:
         """Books only at real_now (the fixture shape every pre-amendment test
@@ -1583,6 +1594,7 @@ class TestContemporaneousTrackingGate:
         assert report["skipped_reason"] is None  # cycle NOT skipped
         assert report["actions"][0]["action"] == "skip"
         assert report["actions"][0]["reason"] == "brr_tracking_unmeasurable"
+        assert report["brr_tracking"]["MBT"] == {"measurable": False}
 
     def test_rti_root_never_reads_the_print_time_book(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
