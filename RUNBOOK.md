@@ -68,7 +68,7 @@ systemctl --user status sibyl-paper-equities          # equities v7 (Festina) pa
 systemctl --user status sibyl-paper-{mlb,nhl,nfl,economics,weather,futures}
 systemctl --user status sibyl-ibkr-connectivity       # IBKR health probe (60s)
 systemctl --user status ibgateway                     # IB Gateway 10.45 + IBC 3.23.0
-systemctl --user status sibyl-spot-prices             # Alpaca quotes → IPC for OCaml DX
+systemctl status sibyl-spot-prices-service            # Alpaca quotes → IPC for OCaml DX (system scope)
 ```
 
 All paper trader services have `Restart=on-failure` with `RestartSec=5`. The

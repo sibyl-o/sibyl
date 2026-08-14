@@ -8,7 +8,7 @@ target, atomic-writes the keyed-by-city payload to
 Universe: `configs/weather_cities.txt` if present, else the fifteen Kalshi
 weather cities mirrored from `nws_fetcher.CITY_STATIONS`. Matches the
 `scripts/spot_prices_service.py` IPC-writer shape so the systemd unit can
-be a near-copy of `sibyl-spot-prices.service`.
+be a near-copy of `sibyl-spot-prices-service.service` (system scope).
 
 Usage:
     .venv/bin/python scripts/multi_model_ensemble_service.py             # loop, 1h tick
