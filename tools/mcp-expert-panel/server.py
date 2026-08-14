@@ -11,7 +11,7 @@ operator decision 2026-08-06 after a 4-round scored adjudication) — they stay 
 roster for convergence/dissent signal, priced accordingly:
     Gemini    gemini-3.1-pro-preview      thinkingLevel=high   (max for 3.x; also the default)
     OpenAI    gpt-5.6-sol (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
-    Grok      grok-4.5                    reasoning_effort=high (the /chat/completions ceiling)
+    Grok      grok-4.6                    reasoning_effort=high (the /chat/completions ceiling)
     DeepSeek  deepseek-v4-pro             CAPPED low  (fabrication risk under uncertainty)
     GLM       glm-5.2                     reasoning_effort=max + thinking enabled
     Kimi      kimi-k3                     forced full thinking  (no dial to raise)
@@ -115,7 +115,7 @@ GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 OPENAI_DEFAULT = "gpt-5.6-sol"
 OPENAI_CODE_DEFAULT = "gpt-5.6-sol"
 
-GROK_DEFAULT = "grok-4.5"  # flagship (frontier as of 2026-07-22; was grok-4.3)
+GROK_DEFAULT = "grok-4.6"  # flagship (frontier as of 2026-08-14; was grok-4.5)
 GROK_API_BASE = "https://api.x.ai/v1"
 
 DEEPSEEK_DEFAULT = "deepseek-v4-pro"  # deepseek-v4-flash is cheaper
@@ -628,7 +628,9 @@ _DEEPSEEK_EFFORT = {
 # on a supported model silently degrades the leg — the #1431 regression: defaults bumped to
 # grok-4.5 while the gate still said 4.3-only, running every panel Grok leg at LOW effort).
 # Extend this tuple only after a live probe confirms the param doesn't 400.
-_GROK_REASONING_MODELS = ("grok-4.3", "grok-4.5")
+_GROK_REASONING_MODELS = ("grok-4.3", "grok-4.5", "grok-4.6")
+# grok-4.6 live-probed 2026-08-14: reasoning_effort=high accepted, 124
+# reasoning tokens on a trivial prompt — the param is honored, not ignored.
 
 
 def _grok_extra(model: str, effort: str) -> dict | None:
@@ -832,7 +834,7 @@ async def ask_openai(
 async def ask_grok(
     prompt: str, system: str = "", model: str = GROK_DEFAULT, max_tokens: int = DEFAULT_MAX_TOKENS
 ) -> str:
-    """Ask xAI Grok (PAID; default grok-4.5 flagship at reasoning_effort=high)."""
+    """Ask xAI Grok (PAID; default grok-4.6 flagship at reasoning_effort=high)."""
     return await _grok_respond(system, prompt, model, max_tokens)
 
 
