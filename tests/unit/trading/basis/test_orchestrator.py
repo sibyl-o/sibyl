@@ -1583,3 +1583,108 @@ class TestContemporaneousTrackingGate:
         assert report["skipped_reason"] is None  # cycle NOT skipped
         assert report["actions"][0]["action"] == "skip"
         assert report["actions"][0]["reason"] == "brr_tracking_unmeasurable"
+
+    def test_rti_root_never_reads_the_print_time_book(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """RTI exemption pin (panel of #1806): MET's reference is real-time, so
+        its ref mid is the quote-matched LIVE book and read_book_at must not
+        run for it — one boolean slip on is_rti would silently reinstate the
+        abolished measurement for MBT, so the routing is pinned from both
+        sides: MET never calls it, MBT does."""
+        calls: list[str] = []
+        real_read_book_at = orchestrator.read_book_at
+
+        def _spy(capture_dir, symbol, **kw):
+            calls.append(symbol)
+            return real_read_book_at(capture_dir, symbol, **kw)
+
+        monkeypatch.setattr(orchestrator, "read_book_at", _spy)
+
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(
+            cap,
+            "XBTUSD",
+            real_now,
+            bid_usd=59990.00,
+            ask_usd=60000.00,
+            also_at=[real_now - timedelta(hours=1)],
+        )
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        _write_book(cap, "ETHUSD", real_now, bid_usd=2999.00, ask_usd=3001.00)
+        mbt_expiry = _yyyymmdd(real_now + timedelta(days=90))
+        met_expiry = _yyyymmdd(real_now + timedelta(days=91))
+        fake_ib = _make_ib(
+            {
+                "MBT": [(mbt_expiry, 63000.0, 63010.0, 62950.0)],
+                "MET": [(met_expiry, 3150.0, 3151.0, 3149.0)],
+            }
+        )
+        brr_get = _brr_http_get(59995.00, real_now - timedelta(hours=1))
+        rti_get = _rti_http_get(3000.00, real_now - timedelta(minutes=5))
+
+        async def _get(url: str) -> str:
+            return await (rti_get(url) if "ETHUSD_RTI" in url else brr_get(url))
+
+        report = orchestrator.run_once_sync(
+            config=DUAL_CONFIG,
+            ib=fake_ib,
+            http_get=_get,
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=_seed_state_db(),
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["skipped_reason"] is None
+        assert calls == ["XBTUSD"]  # RR root only — MET's ref is the live book
+
+    def test_mixed_measurability_skips_only_the_unmeasurable_root(self, tmp_path: Path) -> None:
+        """One root unmeasurable + one healthy (panel of #1806): MBT (1h-old
+        print, no print-time book) skips per-root while MET still OPENs and
+        the cycle completes — a future refactor promoting the per-root skip
+        back to a whole-cycle abort must redden this."""
+        real_now = datetime.now(UTC)
+        cap = tmp_path / "lob"
+        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)  # NO print book
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        _write_book(cap, "ETHUSD", real_now, bid_usd=2999.00, ask_usd=3001.00)
+        _write_trades(
+            cap, "ETHUSD", real_now, hourly_prices=[3000.0, 3015.0, 3005.0, 3020.0, 3010.0]
+        )
+        mbt_expiry = _yyyymmdd(real_now + timedelta(days=90))
+        met_expiry = _yyyymmdd(real_now + timedelta(days=91))
+        fake_ib = _make_ib(
+            {
+                "MBT": [(mbt_expiry, 63000.0, 63010.0, 62950.0)],
+                "MET": [(met_expiry, 3150.0, 3151.0, 3149.0)],
+            }
+        )
+        brr_get = _brr_http_get(59995.00, real_now - timedelta(hours=1))
+        rti_get = _rti_http_get(3000.00, real_now - timedelta(minutes=5))
+
+        async def _get(url: str) -> str:
+            return await (rti_get(url) if "ETHUSD_RTI" in url else brr_get(url))
+
+        report = orchestrator.run_once_sync(
+            config=DUAL_CONFIG,
+            ib=fake_ib,
+            http_get=_get,
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=_seed_state_db(),
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["skipped_reason"] is None
+        actions = {a["root"]: a for a in report["actions"]}
+        assert actions["MBT"]["action"] == "skip"
+        assert actions["MBT"]["reason"] == "brr_tracking_unmeasurable"
+        assert actions["MET"]["action"] == "open"

@@ -373,6 +373,59 @@ class TestRoll:
         assert o.action is BasisAction.CLOSE
         assert "dd_flatten" in o.reason
 
+    def test_roll_blocked_by_tracking_gate_closes_with_the_preregistered_reason(self) -> None:
+        """Panel of #1806, held-root disposition pin: a tracking-gate failure in
+        the roll window CLOSEs as roll_window_no_qualifying_expiry — the SAME
+        outcome and label as pre-amendment, where the per-quote filter silently
+        emptied the candidate list. A roll must never open a replacement leg
+        past a failing gate."""
+        near = _q("MBT", 1, futures_bid=6_150_000, futures_ask=6_160_000)
+        far = _q("MBT", 60, futures_bid=6_400_000, futures_ask=6_401_000)
+        o = _one(
+            _plan(
+                [near, far],
+                positions={"MBT": _pos("MBT", 1)},
+                brr={"MBT": 6_000_000},
+                ref={"MBT": 6_200_000},  # 333 bps ≫ 20 bps gate
+            )
+        )
+        assert o.action is BasisAction.CLOSE
+        assert "roll_window_no_qualifying_expiry" in o.reason
+        assert o.roll_to_expiry is None  # no replacement leg, ever
+
+    def test_roll_with_unmeasurable_tracking_closes_not_rolls(self) -> None:
+        """Unmeasurable ref on a held root in the roll window maps onto the
+        SAME pre-registered disposition (the near must be dealt with
+        regardless): CLOSE, no replacement leg."""
+        near = _q("MBT", 1, futures_bid=6_150_000, futures_ask=6_160_000)
+        far = _q("MBT", 60, futures_bid=6_400_000, futures_ask=6_401_000)
+        o = _one(
+            _plan(
+                [near, far],
+                positions={"MBT": _pos("MBT", 1)},
+                ref={"MBT": None},
+            )
+        )
+        assert o.action is BasisAction.CLOSE
+        assert "roll_window_no_qualifying_expiry" in o.reason
+        assert o.roll_to_expiry is None
+
+    def test_held_root_outside_roll_window_ignores_the_tracking_gate(self) -> None:
+        """The tracking gate is an ENTRY gate: a held position outside the roll
+        window HOLDs on its carry math even when the gate would fail — exits
+        are never blocked by (or triggered by) the gate."""
+        q = _q("MBT", 30, futures_bid=6_400_000, futures_ask=6_401_000)
+        o = _one(
+            _plan(
+                [q],
+                positions={"MBT": _pos("MBT", 30)},
+                brr={"MBT": 6_000_000},
+                ref={"MBT": 6_200_000},  # gate would fail — irrelevant to HOLD
+            )
+        )
+        assert o.action is BasisAction.HOLD
+        assert "carry_ok" in o.reason
+
 
 # ---------------------------------------------------------------------------
 # Multi-root / integration

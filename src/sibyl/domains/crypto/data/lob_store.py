@@ -184,13 +184,31 @@ def read_book_at(
     tracking-gate amendment (#1805): the deviation must be measured against
     the book at the reference print's OWN timestamp, never the live book.
     Ties on distance break toward the earlier snapshot (deterministic).
+
+    ``at`` must be timezone-aware (a naive datetime would shift the window by
+    the host's UTC offset). ``tolerance_s`` must be < 12 h — the per-day file
+    iteration below covers the window via ``_candidate_files(at + tolerance)``
+    (that day + the prior day), an invariant that silently breaks for wider
+    windows (panel of #1806). Bounds are computed in INTEGER nanoseconds
+    (float epoch math quantizes to ~256 ns at 2026 epochs — immaterial at
+    120 s, but boundary inclusivity should be exact, matching the parquet's
+    int64 ``ts_ns`` and the integer-cents house ethos).
     """
-    lo_ns = int((at.timestamp() - tolerance_s) * 1e9)
-    hi_ns = int((at.timestamp() + tolerance_s) * 1e9)
-    at_ns = int(at.timestamp() * 1e9)
+    if at.tzinfo is None:
+        raise ValueError("read_book_at requires a timezone-aware 'at'")
+    if not 0 <= tolerance_s < 43_200:
+        raise ValueError(f"tolerance_s must be in [0, 43200), got {tolerance_s}")
+    at_utc = at.astimezone(UTC)
+    delta = at_utc - datetime(1970, 1, 1, tzinfo=UTC)
+    at_ns = (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000
+    tol_ns = round(tolerance_s * 1e9)
+    lo_ns = at_ns - tol_ns
+    hi_ns = at_ns + tol_ns
     best_ts_ns = -1
     best_table: Any = None
-    for path in _candidate_files(capture_dir, symbol, "book", at + timedelta(seconds=tolerance_s)):
+    for path in _candidate_files(
+        capture_dir, symbol, "book", at_utc + timedelta(seconds=tolerance_s)
+    ):
         if not path.exists():
             continue
         table = _read_filtered(path, lo_ns, snapshots_only=True)

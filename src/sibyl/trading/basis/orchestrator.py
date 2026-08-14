@@ -396,7 +396,7 @@ async def _build_market_snapshot(
                 capture_dir,
                 symbol,
                 at=brr.as_of,
-                tolerance_s=config.kraken_match_tolerance_s,
+                tolerance_s=config.brr_print_match_tolerance_s,
             )
             if (
                 print_book is None
@@ -406,16 +406,30 @@ async def _build_market_snapshot(
                 logger.warning(
                     "basis_harvest: no Kraken book within %.0fs of %s print time %s — "
                     "tracking unmeasurable for %s (fail-closed per root)",
-                    config.kraken_match_tolerance_s,
+                    config.brr_print_match_tolerance_s,
                     index_id,
                     brr.as_of.isoformat(),
                     root,
                 )
                 ref_spot_mid_by_root[root] = None
             else:
-                ref_spot_mid_by_root[root] = (
-                    print_book.best_bid_cents + print_book.best_ask_cents
-                ) // 2
+                ref_mid = (print_book.best_bid_cents + print_book.best_ask_cents) // 2
+                ref_spot_mid_by_root[root] = ref_mid
+                # Journal the measurement inputs on EVERY cycle (pass or fail —
+                # observability is part of pre-registration discipline, panel of
+                # #1806): the realized |book−print| offset distribution is the
+                # calibration data for any future window-tightening amendment,
+                # and BRR is a ~1h TWAP ending at the print, so residual
+                # deviations are the measurement working, not dislocations.
+                logger.info(
+                    "basis_harvest: %s tracking ref — print=%d ref_mid=%d dev=%.1fbps "
+                    "book_offset=%.1fs",
+                    root,
+                    brr.value_cents,
+                    ref_mid,
+                    abs(ref_mid - brr.value_cents) / brr.value_cents * 10_000.0,
+                    (print_book.timestamp - brr.as_of).total_seconds(),
+                )
 
         for rq in rqs:
             basis_quotes.append(

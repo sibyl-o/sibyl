@@ -297,3 +297,53 @@ class TestReadBookAt:
 
     def test_no_coverage_returns_none(self, tmp_path: Path) -> None:
         assert read_book_at(tmp_path, "XBTUSD", at=NOW, tolerance_s=120.0) is None
+
+    def test_boundary_is_inclusive_to_the_exact_nanosecond(self, tmp_path: Path) -> None:
+        """Integer-ns bounds (panel of #1806): a snapshot at exactly ±tolerance
+        is IN; one microsecond past is OUT. Float epoch math (~256 ns
+        quantization at 2026 epochs) could not promise this."""
+        at = NOW
+        at_edge = at - timedelta(seconds=120)
+        self._write_snapshots(tmp_path, "XBTUSD", [(at_edge, 60000.0)])
+        assert read_book_at(tmp_path, "XBTUSD", at=at, tolerance_s=120.0) is not None
+
+        beyond = at - timedelta(seconds=120, microseconds=1)
+        self._write_snapshots(tmp_path, "ETHUSD", [(beyond, 3000.0)])
+        assert read_book_at(tmp_path, "ETHUSD", at=at, tolerance_s=120.0) is None
+
+    def test_only_earlier_books_outside_tolerance_returns_none(self, tmp_path: Path) -> None:
+        # Mirror of the later-books pin: coverage that ENDED before the window.
+        at = NOW
+        self._write_snapshots(tmp_path, "XBTUSD", [(at - timedelta(minutes=10), 60000.0)])
+        assert read_book_at(tmp_path, "XBTUSD", at=at, tolerance_s=120.0) is None
+
+    def test_window_crossing_midnight_finds_the_prior_day_snapshot(self, tmp_path: Path) -> None:
+        """`at` just after UTC midnight, nearest snapshot just before it — the
+        per-day file iteration (day of at+tolerance + its prior day) must span
+        the date boundary in both directions."""
+        at = datetime(2026, 7, 3, 0, 0, 30, tzinfo=UTC)
+        before_midnight = datetime(2026, 7, 2, 23, 59, 30, tzinfo=UTC)
+        self._write_snapshots(tmp_path, "XBTUSD", [(before_midnight, 60000.0)])
+        book = read_book_at(tmp_path, "XBTUSD", at=at, tolerance_s=120.0)
+        assert book is not None
+        assert book.best_bid_cents == int((60000.0 - 5.0) * 100)
+
+    def test_window_crossing_midnight_forward_finds_the_next_day_snapshot(
+        self, tmp_path: Path
+    ) -> None:
+        at = datetime(2026, 7, 2, 23, 59, 30, tzinfo=UTC)
+        after_midnight = datetime(2026, 7, 3, 0, 0, 30, tzinfo=UTC)
+        self._write_snapshots(tmp_path, "XBTUSD", [(after_midnight, 60000.0)])
+        book = read_book_at(tmp_path, "XBTUSD", at=at, tolerance_s=120.0)
+        assert book is not None
+        assert book.best_bid_cents == int((60000.0 - 5.0) * 100)
+
+    def test_naive_at_is_rejected(self, tmp_path: Path) -> None:
+        # A naive datetime would shift the window by the host's UTC offset.
+        with pytest.raises(ValueError, match="timezone-aware"):
+            read_book_at(tmp_path, "XBTUSD", at=NOW.replace(tzinfo=None), tolerance_s=120.0)
+
+    def test_absurd_tolerance_is_rejected(self, tmp_path: Path) -> None:
+        # The two-day file iteration silently under-covers wider windows.
+        with pytest.raises(ValueError, match="tolerance_s"):
+            read_book_at(tmp_path, "XBTUSD", at=NOW, tolerance_s=86_400.0)
