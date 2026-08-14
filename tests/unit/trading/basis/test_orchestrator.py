@@ -1531,16 +1531,28 @@ class TestContemporaneousTrackingGate:
     timestamp — never the live book (the pre-amendment measurement, which
     scored drift-since-print and failed 65/77 live cycles)."""
 
-    def _run(self, tmp_path: Path, real_now: datetime, *, print_books: bool, live_mid_usd: float):
+    def _run(
+        self,
+        tmp_path: Path,
+        real_now: datetime,
+        *,
+        print_books: bool,
+        live_mid_usd: float,
+        print_usd: float = 59995.00,
+        print_book: tuple[float, float] = (59990.00, 60000.00),
+        print_book_offset_s: float = 0.0,
+    ):
         cap = tmp_path / "lob"
         print_ts = real_now - timedelta(hours=1)
         half = 5.0
         kwargs: dict = {}
         if print_books:
-            # Book AT the print time tracks the print exactly (59990/60000
-            # around the 59995 print); the LIVE book sits wherever the
-            # scenario puts it.
-            kwargs = {"also_at": [print_ts], "also_prices": [(59990.00, 60000.00)]}
+            # Book NEAR the print time (offset per scenario); the LIVE book
+            # sits wherever the scenario puts it.
+            kwargs = {
+                "also_at": [print_ts + timedelta(seconds=print_book_offset_s)],
+                "also_prices": [print_book],
+            }
         _write_book(
             cap,
             "XBTUSD",
@@ -1557,7 +1569,7 @@ class TestContemporaneousTrackingGate:
         return orchestrator.run_once_sync(
             config=CONFIG,
             ib=fake_ib,
-            http_get=_brr_http_get(59995.00, print_ts),
+            http_get=_brr_http_get(print_usd, print_ts),
             dtb3_bps=435.0,
             capture_dir=cap,
             state_db=_seed_state_db(),
@@ -1570,20 +1582,28 @@ class TestContemporaneousTrackingGate:
         """Live mid 61005 vs the 1h-old 59995 print ≈ 168 bps — the OLD gate
         skipped every such cycle. With the print-time book tracking the print
         (dev ≈ 0.8 bps), the gate passes and the root OPENs."""
-        report = self._run(tmp_path, datetime.now(UTC), print_books=True, live_mid_usd=61005.00)
+        report = self._run(
+            tmp_path,
+            datetime.now(UTC),
+            print_books=True,
+            live_mid_usd=61005.00,
+            # NON-ZERO calibration pins (panel of #1809 — zero-valued fixtures
+            # validate serialization, not operand selection or arithmetic):
+            # print 60000.00, print-time book 60025/60035 → ref_mid 60030.00 →
+            # dev = 3000/6_000_000 × 1e4 = exactly 5.0 bps (passes the 20 bps
+            # gate); book written 30 s after the print → offset ≈ +30 s (sub-ms
+            # slack only because the BRR payload encodes as_of at ms
+            # resolution while the book keeps microseconds).
+            print_usd=60000.00,
+            print_book=(60025.00, 60035.00),
+            print_book_offset_s=30.0,
+        )
         assert report["skipped_reason"] is None
         assert report["actions"][0]["action"] == "open"
-        # The gate's measurement inputs are journaled via the cycle REPORT (the
-        # amendment's calibration-data promise): the logger.info line is
-        # suppressed by the oneshot's log level, and the report dict is what
-        # actually reaches journald. Fixture: print-time book 59990/60000
-        # around the 59995.00 print, written AT the print ts → dev exactly 0;
-        # offset sub-ms only because the BRR payload encodes as_of at ms
-        # resolution while the book keeps microseconds.
         tracking = report["brr_tracking"]["MBT"]
         assert tracking["measurable"] is True
-        assert tracking["dev_bps"] == 0.0
-        assert abs(tracking["book_offset_s"]) < 0.001
+        assert tracking["dev_bps"] == 5.0
+        assert abs(tracking["book_offset_s"] - 30.0) < 0.001
 
     def test_no_book_coverage_at_print_time_is_per_root_unmeasurable(self, tmp_path: Path) -> None:
         """Books only at real_now (the fixture shape every pre-amendment test
@@ -1666,7 +1686,9 @@ class TestContemporaneousTrackingGate:
         _write_trades(
             cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
         )
-        _write_book(cap, "ETHUSD", real_now, bid_usd=2999.00, ask_usd=3001.00)
+        # ETH book mid 3003.00 vs the 3000.00 RTI → RTI-branch dev = exactly
+        # 10.0 bps (the non-zero RTI arithmetic pin, panel of #1809).
+        _write_book(cap, "ETHUSD", real_now, bid_usd=3002.00, ask_usd=3004.00)
         _write_trades(
             cap, "ETHUSD", real_now, hourly_prices=[3000.0, 3015.0, 3005.0, 3020.0, 3010.0]
         )
@@ -1699,4 +1721,13 @@ class TestContemporaneousTrackingGate:
         actions = {a["root"]: a for a in report["actions"]}
         assert actions["MBT"]["action"] == "skip"
         assert actions["MBT"]["reason"] == "brr_tracking_unmeasurable"
+        assert report["brr_tracking"]["MBT"] == {"measurable": False}
         assert actions["MET"]["action"] == "open"
+        # RTI-branch pin: dev from the live quote-matched book vs the
+        # real-time index (mid 3003.00 vs 3000.00 → 10.0 bps exactly), offset
+        # 0 by construction (same-instant comparison).
+        assert report["brr_tracking"]["MET"] == {
+            "measurable": True,
+            "dev_bps": 10.0,
+            "book_offset_s": 0.0,
+        }

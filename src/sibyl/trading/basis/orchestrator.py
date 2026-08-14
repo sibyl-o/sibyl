@@ -133,6 +133,13 @@ def _is_error_skip(reason: str) -> bool:
     return reason not in _EXPECTED_SKIP_REASONS
 
 
+def _tracking_dev_bps(mid_cents: int, brr_cents: int) -> float:
+    """|mid − print| in bps of the print — ONE formula for both index types,
+    so the journaled calibration number can never drift from what the RTI and
+    RR branches each measure (panel of #1809)."""
+    return abs(mid_cents - brr_cents) / brr_cents * 10_000.0
+
+
 def _brr_max_age_s(index_id: str, config: BasisHarvestConfig) -> float:
     """Per-index HARD staleness budget for ``validate_brr`` (fail-closed).
 
@@ -400,7 +407,7 @@ async def _build_market_snapshot(
             ref_spot_mid_by_root[root] = spot_mid
             brr_tracking_by_root[root] = {
                 "measurable": True,
-                "dev_bps": abs(spot_mid - brr.value_cents) / brr.value_cents * 10_000.0,
+                "dev_bps": _tracking_dev_bps(spot_mid, brr.value_cents),
                 # RTI is real-time: the reference and the quote-matched book are
                 # the same instant by construction; no separate print offset.
                 "book_offset_s": 0.0,
@@ -441,7 +448,7 @@ async def _build_market_snapshot(
                 # never landed in the record.
                 brr_tracking_by_root[root] = {
                     "measurable": True,
-                    "dev_bps": abs(ref_mid - brr.value_cents) / brr.value_cents * 10_000.0,
+                    "dev_bps": _tracking_dev_bps(ref_mid, brr.value_cents),
                     "book_offset_s": (print_book.timestamp - brr.as_of).total_seconds(),
                 }
 
@@ -705,6 +712,12 @@ async def run_once(
         "orphaned_roots": [],
         "error_skip_streak": 0,
         "deadman_tripped": False,
+        # Amendment #1805 calibration record — populated after the snapshot
+        # builds; {} on cycles that skip on a missing hard input BEFORE the
+        # tracking measurement exists (the key is always present so report
+        # shape stays uniform). Note a tracking-GATE trip is a planner skip,
+        # not a cycle skip — the tripping dev_bps IS recorded.
+        "brr_tracking": {},
     }
 
     # 0. Halt gate — before ANY I/O (no quote fetch, no ledger read).
