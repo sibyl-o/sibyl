@@ -50,9 +50,12 @@ Mirrors the `funding_harvest.py` pure-planner pattern (dataclasses in, orders ou
   The planner selects the expiry maximizing net annualized carry (longer holds amortize
   the ~0.52% spot round-trip; monthly cadence burns the edge — panel arithmetic).
 - **Entry rule (pre-registered):** net annualized carry ≥ T-bill (FRED `DTB3`) + **150 bps**.
-- **BRR tracking-error gate:** no entry while |Kraken mid − last published EOD BRR| > **20 bps**
-  of BRR (Kraken runs rich vs BRR; entering on a phantom Kraken-specific dislocation is
-  the corruption mode the panel flagged). BRR EOD is public (no license for daily values).
+- **BRR tracking-error gate:** no entry while the Kraken-vs-reference deviation exceeds
+  **20 bps** of BRR (Kraken runs rich vs BRR; entering on a phantom Kraken-specific
+  dislocation is the corruption mode the panel flagged). BRR EOD is public (no license for
+  daily values). *Measurement amended 2026-08-14 (see Amendments): the deviation is
+  |Kraken mid **at the print's own timestamp** − print| for RR-type indices — the original
+  live-mid-vs-stale-print form measured drift-since-print, not dislocation.*
 - **Exit rules:** basis inversion (gross < 0), net carry-to-exit below T-bill (accounting
   for the cost of crossing spreads to unwind), margin-utilization breach (§3.4), or
   drawdown tier (§3.6). All exits priced adverse-side with full costs.
@@ -69,6 +72,9 @@ Hourly systemd timer (`sibyl-basis-harvest.timer` → oneshot service). Each cyc
 2. **Fail-closed on any missing input** — no quote, no BRR, no T-bill, no fee schedule,
    no margin schedule ⇒ no fills, no MTM point, cycle recorded as `skipped(reason)`.
    Staleness: both IBKR quotes and Kraken book rejected beyond **60 s**.
+   *Carve-out (amended 2026-08-14, see Amendments): missing HISTORICAL book coverage at
+   a BRR print's timestamp is not a live-cycle input failure — it fails only that root
+   closed (`brr_tracking_unmeasurable`, no orders for the root); the cycle proceeds.*
 3. Plan (3.1) → paper fills (3.3) → ledger write → MTM + measurement point (3.5/3.6).
 
 A cycle is **successful** iff inputs were fresh and the ledger/MTM write committed.
@@ -191,6 +197,44 @@ Coinbase execution; options overlays on the basis position; cross-exchange spot 
 selection.
 
 ## Amendments
+
+**2026-08-14 (operator-approved, #1805 — evidence window not yet accruing; zero trades to
+date so no realized measurement is affected):** the MBT BRR tracking gate's MEASUREMENT is
+amended; its threshold (20 bps) and intent ("no entry on a phantom Kraken-specific
+dislocation vs the settlement reference") are unchanged. As pre-registered, the gate
+compared the LIVE Kraken mid to the last published EOD BRR — a once-daily 4pm-London print
+up to ~27 h stale — so it measured |market drift since the print|, not venue dislocation:
+over the sleeve's entire healthy life it failed 65/77 cycles (deviations 22.0–145.1 bps,
+median 56.6, zero observations ≤ 20 bps), and the measure is anti-correlated with the
+harvest regime (rich-basis regimes are high-vol regimes where |drift| ≤ 0.2 % over up to
+27 h is nearly impossible), so it would deadlock MBT exactly when the carry gate finally
+passed. Amended measurement: the deviation is computed CONTEMPORANEOUSLY — the BRR print
+vs the captured Kraken book NEAREST the print's own timestamp within
+±`brr_print_match_tolerance_s` (**120 s**, a dedicated knob so a retune of live quote
+matching can never silently redefine this window; `lob_store.read_book_at` — the plain
+`read_latest_book` bounds only the lower side and would silently return the live book).
+The ±120 s window is a REGISTERED accepted risk: BTC can move ≥ 20 bps inside it, but the
+capture polls ~15 s so the realized offset is normally one poll interval; the per-cycle
+journal line records the realized |book−print| offset and deviation, and any tightening
+is a future amendment made on that measured distribution. MET is unaffected in substance:
+its ETHUSD_RTI reference is real-time (freshness enforced upstream by the two-tier
+`rti_stale` budget), so its existing live-mid comparison is already contemporaneous and
+is retained. No book coverage at the print's timestamp ⇒ `brr_tracking_unmeasurable`,
+fail-closed for that root only — this is the §3.2 carve-out: a historical-coverage gap is
+not a live-input failure, the cycle proceeds, and no order is emitted for the root.
+Scope notes recorded for hygiene: (1) the gate check moves from per-quote to per-root —
+behavior-equivalent by construction, because every quote of a root carries the SAME
+orchestrator-matched spot book, so the per-quote filter was always root-uniform; skip
+reasons are unchanged (a gate-blocked roll still closes as
+`roll_window_no_qualifying_expiry`, exactly as pre-amendment, and the new unmeasurable
+state maps onto the same pre-registered roll-window disposition — the near contract must
+be dealt with regardless). (2) `validate_brr`'s 2 % sanity band deliberately still uses
+the LIVE mid — it is a coarse live-integrity check against unit errors, not the tracking
+gate, and changing it would be a separate amendment. The rejected alternative —
+re-anchoring MBT to the real-time BRTI — was declined because it silently changes the
+gate's reference away from the settlement index. The carry gate is deliberately NOT
+amended: its never-trade record to date is the pre-registered null answering honestly
+(the trade under-earns T-bills at executable costs in the current regime).
 
 **2026-07-04 (pre-deployment, window not yet accruing):** DD sampling amended
 observed-hourly → observed-daily — hourly NAV marks would corrupt the daily interest

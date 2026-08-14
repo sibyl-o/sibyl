@@ -35,6 +35,8 @@ Two passes, mirroring ``plan_funding_orders``:
    when ``days_to_expiry >= 3``.
 2. **Unheld roots** → OPEN / SKIP. Gate order (test-visible):
    ``dd_stop_entries`` → BRR presence → sigma presence → BRR tracking
+   (root-level contemporaneous reference mid vs the print — 2026-08-14
+   amendment #1805; unmeasurable ⇒ ``brr_tracking_unmeasurable``, fail-closed)
    → OI floor → ``degenerate_quote`` → carry threshold → sizing.
 """
 
@@ -232,17 +234,29 @@ def _spot_mid(quote: BasisQuote) -> int:
     return (quote.spot_bid_cents + quote.spot_ask_cents) // 2
 
 
-def _brr_dev_bps(quote: BasisQuote, brr_cents: int) -> float:
-    """Spot-mid vs BRR deviation in bps (for reporting only)."""
+def _brr_dev_bps(ref_mid_cents: int, brr_cents: int) -> float:
+    """Reference-mid vs BRR deviation in bps (for reporting only).
+
+    2026-08-14 amendment (#1805): ``ref_mid_cents`` is the Kraken mid measured
+    CONTEMPORANEOUSLY with the reference-rate observation (the book at the
+    BRR print's own timestamp for RR-type indices; the quote-matched book for
+    real-time RTI-type) — supplied by the orchestrator, NOT the live quote
+    spot. The old live-mid-vs-stale-print comparison measured drift since a
+    ≤27h-old print, failed 65/77 live cycles with a 22 bps floor, and was
+    anti-correlated with the harvest regime.
+    """
     if brr_cents <= 0:
         return float("inf")
-    return abs(_spot_mid(quote) - brr_cents) / brr_cents * 10_000.0
+    return abs(ref_mid_cents - brr_cents) / brr_cents * 10_000.0
 
 
-def _brr_gate_ok(quote: BasisQuote, brr_cents: int, config: BasisHarvestConfig) -> bool:
-    """Reject when ``|mid - brr| * 10_000 > brr_gate_bps * brr`` (integer, boundary exact)."""
-    mid = _spot_mid(quote)
-    return abs(mid - brr_cents) * 10_000 <= config.brr_gate_bps * brr_cents
+def _brr_gate_ok(ref_mid_cents: int, brr_cents: int, config: BasisHarvestConfig) -> bool:
+    """Reject when ``|ref_mid - brr| * 10_000 > brr_gate_bps * brr`` (integer, boundary exact).
+
+    Threshold unchanged by the 2026-08-14 amendment — only the MEASUREMENT
+    moved to the contemporaneous reference mid (see ``_brr_dev_bps``).
+    """
+    return abs(ref_mid_cents - brr_cents) * 10_000 <= config.brr_gate_bps * brr_cents
 
 
 def _oi_gate_ok(quote: BasisQuote, config: BasisHarvestConfig) -> bool:
@@ -300,6 +314,7 @@ def _best_roll_target(
     tbill_bps: float,
     sigma_daily: float,
     brr_cents: int,
+    ref_mid_cents: int | None,
     observed_dd_pct: float,
 ) -> date | None:
     """Best strictly-later expiry passing the FULL entry rule, or None.
@@ -311,14 +326,16 @@ def _best_roll_target(
     """
     if observed_dd_pct >= config.dd_stop_entries_pct:
         return None
+    # BRR tracking is root-level under the 2026-08-14 amendment (one reference
+    # deviation per root, not per quote); unmeasurable ⇒ fail-closed, no roll.
+    if ref_mid_cents is None or not _brr_gate_ok(ref_mid_cents, brr_cents, config):
+        return None
     threshold = tbill_bps + config.entry_buffer_bps
     candidates: list[tuple[float, date]] = []
     for q in root_quotes:
         if q.expiry <= pos.expiry:  # must roll strictly forward
             continue
         if (q.expiry - as_of).days <= 0:
-            continue
-        if not _brr_gate_ok(q, brr_cents, config):
             continue
         if not _oi_gate_ok(q, config):
             continue
@@ -340,6 +357,7 @@ def _plan_held_root(
     *,
     tbill_bps: float,
     brr_cents: int | None,
+    ref_mid_cents: int | None,
     sigma_daily: float | None,
     observed_dd_pct: float,
     stressed_headroom_cents: int,
@@ -385,6 +403,7 @@ def _plan_held_root(
             tbill_bps=tbill_bps,
             sigma_daily=sigma_daily,
             brr_cents=brr_cents,
+            ref_mid_cents=ref_mid_cents,
             observed_dd_pct=observed_dd_pct,
         )
         if roll_to is None:
@@ -437,6 +456,7 @@ def _plan_unheld_root(
     *,
     tbill_bps: float,
     brr_cents: int | None,
+    ref_mid_cents: int | None,
     sigma_daily: float | None,
     sleeve_cash_cents: int,
     observed_dd_pct: float,
@@ -467,10 +487,16 @@ def _plan_unheld_root(
     if sigma_daily is None:
         return skip("no_sigma_data")
 
-    # Gate 3: BRR tracking (per-candidate — each quote carries its own spot).
-    brr_ok = [q for q in candidates if _brr_gate_ok(q, brr_cents, config)]
-    if not brr_ok:
-        return skip(f"brr_tracking_gate={_brr_dev_bps(candidates[0], brr_cents):.1f}bps")
+    # Gate 3: BRR tracking — root-level under the 2026-08-14 amendment: the
+    # deviation is the CONTEMPORANEOUS reference mid vs the print (one number
+    # per root), not each quote's live spot vs a stale print. Unmeasurable
+    # (no book coverage at the print's timestamp) fails closed with its own
+    # reason so the journal can tell "dislocated" from "couldn't measure".
+    if ref_mid_cents is None:
+        return skip("brr_tracking_unmeasurable")
+    if not _brr_gate_ok(ref_mid_cents, brr_cents, config):
+        return skip(f"brr_tracking_gate={_brr_dev_bps(ref_mid_cents, brr_cents):.1f}bps")
+    brr_ok = candidates
 
     # Gate 4: open-interest floor.
     oi_ok = [q for q in brr_ok if _oi_gate_ok(q, config)]
@@ -539,6 +565,7 @@ def plan_basis_orders(
     *,
     tbill_bps: float,
     brr_by_root: dict[str, int | None],  # validated BRR cents; None = gate closed
+    ref_spot_mid_by_root: dict[str, int | None],  # contemporaneous ref mid; None = unmeasurable
     sigma_daily_by_root: dict[str, float],
     sleeve_cash_cents: int,
     observed_dd_pct: float,
@@ -549,6 +576,13 @@ def plan_basis_orders(
 
     See the module docstring for pass structure and gate precedence. No I/O, no
     clock — everything time-dependent flows through ``as_of``.
+
+    ``ref_spot_mid_by_root`` (2026-08-14 amendment, #1805) is the Kraken mid
+    measured CONTEMPORANEOUSLY with the root's reference-rate observation —
+    the book at the BRR print's own timestamp for RR-type indices, the
+    quote-matched book for real-time RTI-type. The BRR tracking gate compares
+    THIS mid to the print (threshold unchanged at ``brr_gate_bps``); ``None``
+    means the deviation could not be measured and fails closed per root.
 
     ``stressed_headroom_cents`` is the sleeve-aggregate usable-cash-minus-stressed-IM
     figure (``margin.stressed_headroom_cents``, computed by the orchestrator). When
@@ -582,6 +616,7 @@ def plan_basis_orders(
                 config,
                 tbill_bps=tbill_bps,
                 brr_cents=brr_by_root.get(root),
+                ref_mid_cents=ref_spot_mid_by_root.get(root),
                 sigma_daily=sigma_daily_by_root.get(root),
                 observed_dd_pct=observed_dd_pct,
                 stressed_headroom_cents=stressed_headroom_cents,
@@ -603,6 +638,7 @@ def plan_basis_orders(
             config,
             tbill_bps=tbill_bps,
             brr_cents=brr_by_root.get(root),
+            ref_mid_cents=ref_spot_mid_by_root.get(root),
             sigma_daily=sigma_daily_by_root.get(root),
             sleeve_cash_cents=remaining_cash_cents,
             observed_dd_pct=observed_dd_pct,

@@ -41,6 +41,10 @@ class BasisHarvestConfig:
     roll_days_before_ltd: int = 2
     futures_quote_max_age_s: float = 1500.0  # delayed feed: 15 min + margin
     kraken_match_tolerance_s: float = 120.0
+    # Amendment #1805: the print-time tracking-gate window gets its OWN knob —
+    # sharing kraken_match_tolerance_s would let a future retune of LIVE quote
+    # matching silently redefine the pre-registered gate MEASUREMENT window.
+    brr_print_match_tolerance_s: float = 120.0
     brr_max_age_s: float = 36.0 * 3600.0  # RR-type indices (BRR): once-daily 4pm-London print
     # RTI-type (ETHUSD_RTI) two-tier staleness. The __NEXT_DATA__ page-cache
     # lag is UNMEASURED, so the 1h soft budget is PROVISIONAL (revisit after a

@@ -13,6 +13,7 @@ dd_flatten_pct = 10.0
 roll_days_before_ltd = 2
 futures_quote_max_age_s = 1500.0
 kraken_match_tolerance_s = 120.0
+brr_print_match_tolerance_s = 120.0     # amendment #1805: print-time tracking-gate window (own knob, never retuned via live matching)
 brr_max_age_s = 129600.0                # RR-type (BRR): once-daily 4pm-London print -> 36h
 rti_max_age_s = 3600.0                  # RTI soft budget: WARN only (provisional until cache lag is measured)
 rti_max_age_hard_s = 10800.0            # RTI hard budget: SKIP cycle (rti_stale) past 3h
