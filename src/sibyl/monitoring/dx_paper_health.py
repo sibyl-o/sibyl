@@ -27,6 +27,11 @@ class DxPaperSnapshot:
     cycle_count: int
     total_orders: int
     equity_cents: int | None
+    # Administrative kill-latch (checkpoint kill_switch_state): a latched engine
+    # still cycles but CANNOT place orders, so cycles-without-orders is the
+    # operator's chosen posture there, not degenerate output (#1724).
+    killed: bool = False
+    kill_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -55,10 +60,20 @@ def snapshot_from_checkpoint(checkpoint: Mapping[str, object]) -> DxPaperSnapsho
     equity = None
     if isinstance(eq, (int, float)):
         equity = int(eq)
+    ks = checkpoint.get("kill_switch_state")
+    killed = False
+    kill_reason: str | None = None
+    if isinstance(ks, Mapping):
+        killed = ks.get("killed") is True
+        reason = ks.get("reason")
+        if isinstance(reason, str) and reason:
+            kill_reason = reason
     return DxPaperSnapshot(
         cycle_count=_int("cycle_count"),
         total_orders=_int("total_orders"),
         equity_cents=equity,
+        killed=killed,
+        kill_reason=kill_reason,
     )
 
 

@@ -1697,6 +1697,7 @@ def dx_paper_health(
         prior_cycle: int | None = None
         prior_orders: int | None = None
         prior_idle = 0
+        prior_paged_at: str | None = None
         if sp.is_file():
             try:
                 d = json.loads(sp.read_text())
@@ -1705,9 +1706,13 @@ def dx_paper_health(
                 if d.get("total_orders") is not None:
                     prior_orders = int(d["total_orders"])
                 prior_idle = int(d.get("consecutive_idle", 0))
+                lp = d.get("last_paged_at")
+                if isinstance(lp, str):
+                    prior_paged_at = lp
             except Exception:  # noqa: BLE001 — corrupt sidecar ⇒ treat as bootstrap
                 prior_cycle = prior_orders = None
                 prior_idle = 0
+                prior_paged_at = None
 
         health = assess_dx_paper(
             snap,
@@ -1725,6 +1730,9 @@ def dx_paper_health(
         console.print(f"dx-paper-health: {health.reason}", markup=False)
 
         # Advance the baseline (counters + idle streak) — always, so the streak persists.
+        # Carry last_paged_at through the rewrite: dropping it here defeated the 6h
+        # re-page cooldown on every run (#1724 — 164 pages in 181h vs a designed ~31;
+        # _dx_paper_should_page reads THIS file right after this write).
         sp.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "cycle_count": snap.cycle_count,
@@ -1732,6 +1740,8 @@ def dx_paper_health(
             "consecutive_idle": health.consecutive_idle,
             "updated_at": datetime.now(UTC).isoformat(),
         }
+        if prior_paged_at is not None:
+            payload["last_paged_at"] = prior_paged_at
         tmp = sp.with_suffix(sp.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, indent=2))
         tmp.replace(sp)
@@ -1804,15 +1814,36 @@ def _dx_paper_stamp(state_path: Path, *, paged: bool) -> None:
 
 
 def _post_dx_paper_alert(health, snap, *, stale: bool, age_min: float) -> None:
-    """Post the dx-paper degenerate-output alert (best-effort, never raises)."""
+    """Post the dx-paper health alert (best-effort, never raises).
+
+    Three signatures, one sender:
+    - STALE checkpoint → critical (engine not cycling — real even when latched).
+    - Kill-latched + cycling → WARNING "kill-latched" (#1724): the latch is an
+      operator-chosen posture recorded in the checkpoint's kill_switch_state;
+      cycles-without-orders is then expected, not degenerate. Self-healing on
+      arms-up — clearing the latch flips killed=false and the critical
+      degenerate signature below resumes unchanged.
+    - Degenerate (cycling, unlatched, no orders) → critical.
+    """
     try:
         from sibyl.monitoring.webhooks import EVENT_SYSTEM, WebhookNotifier
 
-        msg = (
-            f"dx-paper checkpoint STALE ({age_min:.0f}min old) — engine not cycling"
-            if stale
-            else f"dx-paper degenerate output: {health.reason}"
-        )
+        if stale:
+            msg = f"dx-paper checkpoint STALE ({age_min:.0f}min old) — engine not cycling"
+            severity = "critical"
+        elif snap.killed:
+            msg = (
+                f"dx-paper kill-latched: {snap.kill_reason or 'unknown reason'} — "
+                "engine cycling, orders impossible until the latch clears"
+            )
+            severity = "warning"
+        else:
+            msg = f"dx-paper degenerate output: {health.reason}"
+            # A dead/degenerate dx engine is the same class as
+            # paper_daemon_down (registered critical): the strategy is silently
+            # not running, and dx-paper feeds the sleeve-NAV decision data.
+            # Was warning with no stated rationale (sweep, 2026-07-30).
+            severity = "critical"
         WebhookNotifier.from_env().notify_sync(
             EVENT_SYSTEM,
             msg,
@@ -1821,12 +1852,9 @@ def _post_dx_paper_alert(health, snap, *, stale: bool, age_min: float) -> None:
                 "total_orders": snap.total_orders,
                 "consecutive_idle": health.consecutive_idle,
                 "stale": stale,
+                "killed": snap.killed,
             },
-            # A dead/degenerate dx engine is the same class as
-            # paper_daemon_down (registered critical): the strategy is silently
-            # not running, and dx-paper feeds the sleeve-NAV decision data.
-            # Was warning with no stated rationale (sweep, 2026-07-30).
-            severity="critical",
+            severity=severity,
         )
     except Exception as exc:  # noqa: BLE001 — never let the alert path wedge the monitor
         console.print(f"dx-paper-health: webhook notify failed ({exc})", markup=False)
