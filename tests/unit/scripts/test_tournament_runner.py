@@ -170,3 +170,12 @@ model_id = "equities_v7"
     assert result.exit_code != 0
     assert result.exception is not None
     assert "Duplicate" in str(result.exception) or "shared_name" in str(result.exception)
+
+
+def test_default_output_dir_is_durable_not_tmpfs():
+    """2026-08-14: /tmp is tmpfs on gmk — a reboot wiped the materialized
+    variant TOMLs and the @ units raced the boot-time re-materialize timer
+    (After= does not wait for a TIMER-activated unit), permanently failing on
+    StartLimitBurst when boot was slow. The materialized configs must live on
+    a durable path; only run-scratch belongs under /tmp."""
+    assert str(tournament_runner.DEFAULT_OUTPUT_DIR) == "/var/lib/sibyl/tournament"

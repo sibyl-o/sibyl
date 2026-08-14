@@ -27,12 +27,12 @@ CANONICAL_VENV="/home/sibyl/sibyl/.venv/bin/sibyl"
 # Allowed config locations:
 #   /etc/sibyl/*.toml          — production trader configs
 #   configs/*.toml             — repo-relative configs
-#   /tmp/sibyl-tournament/*.toml — A/B tournament variants materialized
+#   /var/lib/sibyl/tournament/*.toml — A/B tournament variants materialized
 #                                  by sibyl-tournament-materialize.service
 CANONICAL_CONFIG_PREFIXES=(
   "/etc/sibyl/"
   "configs/"
-  "/tmp/sibyl-tournament/"
+  "/var/lib/sibyl/tournament/"
 )
 CANONICAL_INSTALL_ROOT="/home/sibyl/sibyl"  # no trailing slash for prefix-match
 

@@ -6,10 +6,17 @@ After=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Writes /tmp/sibyl-tournament/<variant>.toml for each row in
-# configs/tournament.toml. Safe to re-run — atomic writes overwrite
-# the per-variant TOMLs in place, and the downstream @ units pick up
-# changes on next restart.
+# Run as sibyl (2026-08-14, matching the #1788 de-rooting pass) — the
+# output dir /var/lib/sibyl/tournament is sibyl-owned via
+# deploy/tmpfiles.d/sibyl.conf.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
+# Writes /var/lib/sibyl/tournament/<variant>.toml for each row in
+# configs/tournament.toml — a DURABLE path (2026-08-14; the old
+# /tmp/sibyl-tournament was tmpfs and vanished on reboot). Safe to
+# re-run — atomic writes overwrite the per-variant TOMLs in place, and
+# the downstream @ units pick up changes on next restart.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/tournament_runner.py materialize
 TimeoutStartSec=120
 MemoryMax=256M

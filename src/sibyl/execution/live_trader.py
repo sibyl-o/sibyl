@@ -569,7 +569,7 @@ class LiveTraderConfig:
     heartbeat_path: str = ""
     heartbeat_alert_path: str = "data/alerts.jsonl"
     # Tournament harness (configs/tournament.toml → tournament_runner.py →
-    # /tmp/sibyl-tournament/<variant>.toml [tournament] block). When
+    # /var/lib/sibyl/tournament/<variant>.toml [tournament] block). When
     # ``tournament_variant`` is non-empty the trader publishes one
     # TradeRecommendation per executed signal so the leaderboard +
     # autopilot canary can attribute fills to this variant. Empty means
