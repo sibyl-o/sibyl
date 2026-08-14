@@ -3,11 +3,20 @@ Description=Sibyl paper-trading A/B tournament variant (%i)
 StartLimitBurst=5
 StartLimitIntervalSec=300
 After=network-online.target sibyl-tournament-materialize.service
-Wants=network-online.target
+# Wants= (not Requires=) pulls materialize into the SAME transaction so the
+# After= ordering above actually binds — bare After= does not wait for a unit
+# that is only ever timer-activated, which was half the boot race. Wants, not
+# Requires: a materialize failure must not block traders off stale-but-valid
+# durable configs.
+Wants=network-online.target sibyl-tournament-materialize.service
 # %i is the variant name (e.g. crypto_baseline). The materialize
-# service must have written /tmp/sibyl-tournament/%i.toml before this
-# unit starts — that's enforced by After= above, since materialize
-# runs on boot.
+# service writes /var/lib/sibyl/tournament/%i.toml — a DURABLE path
+# (2026-08-14; /tmp is tmpfs, so the old /tmp/sibyl-tournament configs
+# vanished on reboot and this unit raced the boot-time materialize
+# timer — After= does not wait for a timer-activated unit, so slow
+# boots burned through StartLimitBurst and latched the fleet failed).
+# The configs now survive reboot; materialize refreshes them on boot
+# + weekly.
 
 [Service]
 Type=simple
@@ -22,8 +31,8 @@ Environment=HOME=/home/sibyl
 # Fail fast if the materialized config is missing — prevents a typo in
 # `systemctl enable sibyl-tournament@<foo>` from silently running the
 # wrong strategy.
-ExecStartPre=/usr/bin/test -f /tmp/sibyl-tournament/%i.toml
-ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config /tmp/sibyl-tournament/%i.toml
+ExecStartPre=/usr/bin/test -f /var/lib/sibyl/tournament/%i.toml
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config /var/lib/sibyl/tournament/%i.toml
 Restart=always
 RestartSec=30
 MemoryMax=1G

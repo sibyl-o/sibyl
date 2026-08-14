@@ -1,9 +1,12 @@
 """Materialize per-variant TOML configs from ``configs/tournament.toml``.
 
 For each ``[[variants.<domain>]]`` row in the source config, this writes
-a fully-resolved TOML to ``--output-dir`` (default ``/tmp/sibyl-tournament``).
-That output TOML is what each ``sibyl-tournament@<variant>.service`` unit
-points at via ``sibyl run --paper --config /tmp/sibyl-tournament/<variant>.toml``.
+a fully-resolved TOML to ``--output-dir`` (default ``/var/lib/sibyl/tournament``
+— DURABLE, deliberately not /tmp: gmk's /tmp is tmpfs, and a reboot used to
+wipe the materialized configs while the @ units raced the boot-time
+re-materialize timer). That output TOML is what each
+``sibyl-tournament@<variant>.service`` unit points at via
+``sibyl run --paper --config /var/lib/sibyl/tournament/<variant>.toml``.
 
 We do NOT mutate the canonical ``configs/paper_<domain>.toml`` files —
 the materialized variant TOML overlays the base by re-emitting the merged
@@ -40,7 +43,7 @@ app = typer.Typer(help="Paper-trading A/B tournament runner.")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TOURNAMENT_TOML = REPO_ROOT / "configs" / "tournament.toml"
-DEFAULT_OUTPUT_DIR = Path("/tmp/sibyl-tournament")
+DEFAULT_OUTPUT_DIR = Path("/var/lib/sibyl/tournament")
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -89,9 +92,7 @@ def _validate_variants(pairs: list[tuple[str, dict[str, Any]]]) -> None:
         if not name:
             raise ValueError(f"Variant in domain={domain!r} is missing 'name'")
         if not NAME_RE.match(name):
-            raise ValueError(
-                f"Variant name {name!r} not shell-safe — must match [A-Za-z0-9_-]+"
-            )
+            raise ValueError(f"Variant name {name!r} not shell-safe — must match [A-Za-z0-9_-]+")
         if "/" in name or ".." in name:
             raise ValueError(f"Variant name {name!r} contains forbidden path chars")
         if name in seen:
@@ -157,9 +158,7 @@ def _emit_toml(cfg: dict[str, Any]) -> str:
         return f'"{v!s}"'
 
     def emit_table(prefix: str, table: dict[str, Any]) -> None:
-        scalar_keys = [
-            (k, v) for k, v in table.items() if not isinstance(v, dict)
-        ]
+        scalar_keys = [(k, v) for k, v in table.items() if not isinstance(v, dict)]
         nested_keys = [(k, v) for k, v in table.items() if isinstance(v, dict)]
         if prefix and (scalar_keys or not nested_keys):
             lines.append(f"[{prefix}]")
@@ -211,6 +210,17 @@ def materialize(
         out_path = output_dir / f"{variant['name']}.toml"
         _atomic_write(out_path, _emit_toml(merged))
         typer.echo(f"  -> {out_path}")
+
+    # Prune *.toml not in the current spec. On tmpfs, reboot was the de facto
+    # pruner (a deleted variant never re-materialized, so its @ unit failed
+    # ExecStartPre and stopped); on the durable path a stale TOML would keep an
+    # enabled-but-retired variant trading across reboots. Materialize owns this
+    # directory — only .toml files are ours to remove.
+    current = {f"{variant['name']}.toml" for _, variant in pairs}
+    for stale in sorted(output_dir.glob("*.toml")):
+        if stale.name not in current:
+            stale.unlink()
+            typer.echo(f"  pruned stale {stale}")
     typer.echo(f"materialized {len(pairs)} variant(s) to {output_dir}")
 
 
