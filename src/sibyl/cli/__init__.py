@@ -1698,6 +1698,7 @@ def dx_paper_health(
         prior_orders: int | None = None
         prior_idle = 0
         prior_paged_at: str | None = None
+        prior_paged_severity: str | None = None
         if sp.is_file():
             try:
                 d = json.loads(sp.read_text())
@@ -1709,10 +1710,14 @@ def dx_paper_health(
                 lp = d.get("last_paged_at")
                 if isinstance(lp, str):
                     prior_paged_at = lp
+                ls = d.get("last_paged_severity")
+                if isinstance(ls, str):
+                    prior_paged_severity = ls
             except Exception:  # noqa: BLE001 — corrupt sidecar ⇒ treat as bootstrap
                 prior_cycle = prior_orders = None
                 prior_idle = 0
                 prior_paged_at = None
+                prior_paged_severity = None
 
         health = assess_dx_paper(
             snap,
@@ -1742,17 +1747,25 @@ def dx_paper_health(
         }
         if prior_paged_at is not None:
             payload["last_paged_at"] = prior_paged_at
+        if prior_paged_severity is not None:
+            payload["last_paged_severity"] = prior_paged_severity
         tmp = sp.with_suffix(sp.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, indent=2))
         tmp.replace(sp)
 
         unhealthy = health.degenerate or stale
         if unhealthy and alert:
-            if _dx_paper_should_page(sp):
-                _post_dx_paper_alert(health, snap, stale=stale, age_min=age_min)
+            # Severity decided HERE (one place) and passed everywhere: the
+            # cooldown must be severity-aware — an ESCALATION (critical after a
+            # warning page, e.g. arms-up while still degenerate) pages
+            # immediately instead of waiting out the warning's 6h stamp
+            # (panel of #1802). De-escalation still waits.
+            severity = "warning" if (snap.killed and not stale) else "critical"
+            if _dx_paper_should_page(sp, severity=severity):
+                _post_dx_paper_alert(health, snap, stale=stale, age_min=age_min, severity=severity)
                 # Stamp AFTER the send so a crash mid-alert re-pages rather
                 # than silently starting a 6h cooldown on an undelivered page.
-                _dx_paper_stamp(sp, paged=True)
+                _dx_paper_stamp(sp, paged=True, severity=severity)
         elif not unhealthy:
             # Recovered: clear the stamp so the NEXT fault pages immediately
             # (transition-based, not cooldown-suppressed).
@@ -1770,8 +1783,14 @@ def dx_paper_health(
 _DX_PAPER_REALERT_SECONDS = int(os.environ.get("SIBYL_DX_PAPER_REALERT_S", "21600"))  # 6h
 
 
-def _dx_paper_should_page(state_path: Path) -> bool:
-    """True on transition-to-unhealthy or once per re-alert window.
+def _dx_paper_should_page(state_path: Path, *, severity: str | None = None) -> bool:
+    """True on transition-to-unhealthy, on ESCALATION, or once per re-alert window.
+
+    Escalation: a critical alert following a non-critical stamp pages
+    immediately — the cooldown must not let a kill-latched WARNING stamp
+    suppress the first critical degenerate page after arms-up (panel of
+    #1802). A missing/legacy stamp severity counts as non-critical, which
+    fails toward one duplicate page, never toward suppression.
 
     Fail-OPEN: any state read/write problem pages. A cooldown that swallows an
     alert because its own bookkeeping broke is worse than a duplicate page.
@@ -1784,13 +1803,15 @@ def _dx_paper_should_page(state_path: Path) -> bool:
         last = raw.get("last_paged_at")
         if not last:
             return True  # first detection since the last healthy write
+        if severity == "critical" and raw.get("last_paged_severity") != "critical":
+            return True  # escalation bypasses the cooldown
         elapsed = (datetime.now(UTC) - datetime.fromisoformat(last)).total_seconds()
         return elapsed >= _DX_PAPER_REALERT_SECONDS
     except Exception:  # noqa: BLE001 — SAFETY: never suppress on a state error
         return True
 
 
-def _dx_paper_stamp(state_path: Path, *, paged: bool) -> None:
+def _dx_paper_stamp(state_path: Path, *, paged: bool, severity: str | None = None) -> None:
     """Record/clear the last-paged marker in the existing health snapshot.
 
     Fail-soft: a stamp failure must never wedge the monitor. Worst case the
@@ -1804,8 +1825,11 @@ def _dx_paper_stamp(state_path: Path, *, paged: bool) -> None:
             from datetime import UTC, datetime
 
             raw["last_paged_at"] = datetime.now(UTC).isoformat()
+            if severity is not None:
+                raw["last_paged_severity"] = severity
         else:
             raw.pop("last_paged_at", None)
+            raw.pop("last_paged_severity", None)
         tmp = state_path.with_suffix(state_path.suffix + ".tmp")
         tmp.write_text(json.dumps(raw, indent=2))
         tmp.replace(state_path)
@@ -1813,37 +1837,34 @@ def _dx_paper_stamp(state_path: Path, *, paged: bool) -> None:
         pass
 
 
-def _post_dx_paper_alert(health, snap, *, stale: bool, age_min: float) -> None:
+def _post_dx_paper_alert(health, snap, *, stale: bool, age_min: float, severity: str) -> None:
     """Post the dx-paper health alert (best-effort, never raises).
 
-    Three signatures, one sender:
+    Three signatures, one sender; ``severity`` is decided by the caller (the
+    one place that also feeds the severity-aware cooldown):
     - STALE checkpoint → critical (engine not cycling — real even when latched).
     - Kill-latched + cycling → WARNING "kill-latched" (#1724): the latch is an
       operator-chosen posture recorded in the checkpoint's kill_switch_state;
       cycles-without-orders is then expected, not degenerate. Self-healing on
       arms-up — clearing the latch flips killed=false and the critical
-      degenerate signature below resumes unchanged.
-    - Degenerate (cycling, unlatched, no orders) → critical.
+      degenerate signature below resumes immediately (escalation bypasses the
+      warning's cooldown stamp).
+    - Degenerate (cycling, unlatched, no orders) → critical: same class as
+      paper_daemon_down (registered critical) — the strategy is silently not
+      running, and dx-paper feeds the sleeve-NAV decision data.
     """
     try:
         from sibyl.monitoring.webhooks import EVENT_SYSTEM, WebhookNotifier
 
         if stale:
             msg = f"dx-paper checkpoint STALE ({age_min:.0f}min old) — engine not cycling"
-            severity = "critical"
         elif snap.killed:
             msg = (
                 f"dx-paper kill-latched: {snap.kill_reason or 'unknown reason'} — "
                 "engine cycling, orders impossible until the latch clears"
             )
-            severity = "warning"
         else:
             msg = f"dx-paper degenerate output: {health.reason}"
-            # A dead/degenerate dx engine is the same class as
-            # paper_daemon_down (registered critical): the strategy is silently
-            # not running, and dx-paper feeds the sleeve-NAV decision data.
-            # Was warning with no stated rationale (sweep, 2026-07-30).
-            severity = "critical"
         WebhookNotifier.from_env().notify_sync(
             EVENT_SYSTEM,
             msg,
@@ -1853,6 +1874,7 @@ def _post_dx_paper_alert(health, snap, *, stale: bool, age_min: float) -> None:
                 "consecutive_idle": health.consecutive_idle,
                 "stale": stale,
                 "killed": snap.killed,
+                "kill_reason": snap.kill_reason,
             },
             severity=severity,
         )

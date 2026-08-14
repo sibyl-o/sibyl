@@ -233,18 +233,7 @@ class TestDxPaperHealthCommand:
         assert "degenerate" not in sent[0]["msg"]
 
     def test_unlatched_degenerate_still_pages_critical(self, tmp_path, monkeypatch):
-        from sibyl.monitoring import webhooks as wh_mod
-
-        sent = []
-
-        class _Recorder:
-            def notify_sync(self, event_type, msg, details=None, severity=None, **kw):
-                sent.append({"msg": msg, "severity": severity})
-
-        monkeypatch.setattr(
-            wh_mod.WebhookNotifier, "from_env", classmethod(lambda cls: _Recorder())
-        )
-
+        sent = self._record_webhooks(monkeypatch)
         self._write_json(
             tmp_path / "seen.json",
             {"cycle_count": 10, "total_orders": 0, "consecutive_idle": 1},
@@ -253,3 +242,110 @@ class TestDxPaperHealthCommand:
         assert len(sent) == 1
         assert sent[0]["severity"] == "critical"
         assert "degenerate" in sent[0]["msg"]
+
+    @staticmethod
+    def _record_webhooks(monkeypatch):
+        from sibyl.monitoring import webhooks as wh_mod
+
+        sent = []
+
+        class _Recorder:
+            def notify_sync(self, event_type, msg, details=None, severity=None, **kw):
+                sent.append({"msg": msg, "severity": severity, "details": details})
+
+        monkeypatch.setattr(
+            wh_mod.WebhookNotifier, "from_env", classmethod(lambda cls: _Recorder())
+        )
+        return sent
+
+    def test_latch_clear_escalation_bypasses_the_warning_cooldown(self, tmp_path, monkeypatch):
+        """Panel of #1802 (confirmed): the cooldown was severity-blind, so the
+        warning paged while latched would suppress the first CRITICAL degenerate
+        page for up to 6h after arms-up — exactly the transition that must page
+        immediately. Escalation (critical after non-critical) bypasses the
+        cooldown; de-escalation still waits."""
+        sent = self._record_webhooks(monkeypatch)
+        self._write_json(
+            tmp_path / "seen.json",
+            {"cycle_count": 10, "total_orders": 0, "consecutive_idle": 1},
+        )
+        latched = {
+            "cycle_count": 20,
+            "total_orders": 0,
+            "kill_switch_state": {"killed": True, "reason": "pre-flight"},
+        }
+        self._run(tmp_path, latched)
+        assert [s["severity"] for s in sent] == ["warning"]
+
+        # Latch cleared, engine still selling nothing: critical must page NOW,
+        # not after the warning's 6h stamp expires.
+        self._run(tmp_path, {"cycle_count": 30, "total_orders": 0})
+        assert [s["severity"] for s in sent] == ["warning", "critical"]
+        assert "degenerate" in sent[1]["msg"]
+
+    def test_stale_checkpoint_wins_over_kill_latch(self, tmp_path, monkeypatch):
+        """A latched engine that stops cycling is a REAL fault — the latch must
+        not downgrade the STALE alert (branch-order invariant, 4 panel legs)."""
+        import os
+        import time
+
+        sent = self._record_webhooks(monkeypatch)
+        self._write_json(
+            tmp_path / "seen.json",
+            {"cycle_count": 10, "total_orders": 0, "consecutive_idle": 1},
+        )
+        cp = tmp_path / "checkpoint.json"
+        self._write_json(
+            cp,
+            {
+                "cycle_count": 10,
+                "total_orders": 0,
+                "kill_switch_state": {"killed": True, "reason": "pre-flight"},
+            },
+        )
+        old = time.time() - 30 * 60  # 30min > the 15min max_age
+        os.utime(cp, (old, old))
+
+        from sibyl.cli import dx_paper_health
+
+        dx_paper_health(
+            checkpoint=str(cp),
+            seen_path=str(tmp_path / "seen.json"),
+            window=2,
+            max_age_min=15.0,
+            alert=True,
+        )
+        assert len(sent) == 1
+        assert sent[0]["severity"] == "critical"
+        assert "STALE" in sent[0]["msg"]
+
+    def test_recovery_resets_cooldown_end_to_end(self, tmp_path, monkeypatch):
+        """Page → healthy run clears the stamp → the NEXT fault's page is a
+        fresh transition, not cooldown-suppressed (the carry and the recovery
+        clear must compose)."""
+        sent = self._record_webhooks(monkeypatch)
+        self._write_json(
+            tmp_path / "seen.json",
+            {"cycle_count": 10, "total_orders": 0, "consecutive_idle": 1},
+        )
+        self._run(tmp_path, {"cycle_count": 20, "total_orders": 0})  # page 1
+        self._run(tmp_path, {"cycle_count": 30, "total_orders": 5})  # healthy: clears
+        self._run(tmp_path, {"cycle_count": 40, "total_orders": 5})  # idle 1/2
+        self._run(tmp_path, {"cycle_count": 50, "total_orders": 5})  # idle 2/2 -> page 2
+        assert [s["severity"] for s in sent] == ["critical", "critical"]
+
+    def test_kill_reason_lands_in_structured_details(self, tmp_path, monkeypatch):
+        sent = self._record_webhooks(monkeypatch)
+        self._write_json(
+            tmp_path / "seen.json",
+            {"cycle_count": 10, "total_orders": 0, "consecutive_idle": 1},
+        )
+        self._run(
+            tmp_path,
+            {
+                "cycle_count": 20,
+                "total_orders": 0,
+                "kill_switch_state": {"killed": True, "reason": "pre-flight: 2 unaccounted"},
+            },
+        )
+        assert sent[0]["details"]["kill_reason"] == "pre-flight: 2 unaccounted"
