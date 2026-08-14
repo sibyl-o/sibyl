@@ -54,6 +54,7 @@ from sibyl.domains.crypto.data.bar_aggregators import Trade
 from sibyl.domains.crypto.data.lob_store import (
     CAPTURE_SYMBOLS,
     DEFAULT_CAPTURE_DIR,
+    read_book_at,
     read_latest_book,
     read_recent_trades,
 )
@@ -274,8 +275,17 @@ async def _build_market_snapshot(
     capture_dir: Path,
     http_get: Callable[[str], Awaitable[str]] | None,
     now: datetime,
-) -> tuple[list[BasisQuote], dict[str, int | None], dict[str, float]]:
-    """Assemble planner-ready quotes + per-root BRR + per-root sigma (fail-closed).
+) -> tuple[list[BasisQuote], dict[str, int | None], dict[str, int | None], dict[str, float]]:
+    """Assemble planner-ready quotes + per-root BRR/reference-mid + sigma (fail-closed).
+
+    ``ref_spot_mid_by_root`` (2026-08-14 amendment, #1805): the Kraken mid
+    measured CONTEMPORANEOUSLY with the root's reference-rate observation —
+    for RR-type indices (MBT/BRR) the book at the PRINT's own timestamp
+    (``brr.as_of``); for real-time RTI-type (MET) the quote-matched book
+    already in hand (the RTI value is current, so that comparison is already
+    contemporaneous). ``None`` = no book coverage at the print time — the
+    planner fails that root closed (``brr_tracking_unmeasurable``), never the
+    whole cycle: it is a historical-coverage gap, not a live-input failure.
 
     Per root (that has futures quotes and is a configured contract): read the
     timestamp-matched Kraken book (``quote_ts − 15 min``), compute realized-vol
@@ -307,6 +317,7 @@ async def _build_market_snapshot(
 
     basis_quotes: list[BasisQuote] = []
     brr_by_root: dict[str, int | None] = {}
+    ref_spot_mid_by_root: dict[str, int | None] = {}
     sigma_daily_by_root: dict[str, float] = {}
 
     for root in sorted(raw_by_root):
@@ -374,6 +385,38 @@ async def _build_market_snapshot(
                 )
         brr_by_root[root] = brr.value_cents
 
+        # Contemporaneous reference mid for the tracking gate (amendment #1805).
+        # NOTE: read_book_at, not read_latest_book — the latter bounds only the
+        # LOWER side, so with now=print-time it would return the LIVE book and
+        # silently reinstate the drift-since-print measurement being abolished.
+        if is_rti:
+            ref_spot_mid_by_root[root] = spot_mid
+        else:
+            print_book = read_book_at(
+                capture_dir,
+                symbol,
+                at=brr.as_of,
+                tolerance_s=config.kraken_match_tolerance_s,
+            )
+            if (
+                print_book is None
+                or print_book.best_bid_cents is None
+                or print_book.best_ask_cents is None
+            ):
+                logger.warning(
+                    "basis_harvest: no Kraken book within %.0fs of %s print time %s — "
+                    "tracking unmeasurable for %s (fail-closed per root)",
+                    config.kraken_match_tolerance_s,
+                    index_id,
+                    brr.as_of.isoformat(),
+                    root,
+                )
+                ref_spot_mid_by_root[root] = None
+            else:
+                ref_spot_mid_by_root[root] = (
+                    print_book.best_bid_cents + print_book.best_ask_cents
+                ) // 2
+
         for rq in rqs:
             basis_quotes.append(
                 BasisQuote(
@@ -394,7 +437,7 @@ async def _build_market_snapshot(
     if not basis_quotes:
         raise _SkipCycle("no_fresh_spot_book")
 
-    return basis_quotes, brr_by_root, sigma_daily_by_root
+    return basis_quotes, brr_by_root, ref_spot_mid_by_root, sigma_daily_by_root
 
 
 # ---------------------------------------------------------------------------
@@ -654,8 +697,14 @@ async def run_once(
         # 1b. DTB3 (global hard input).
         tbill_bps = await _resolve_tbill_bps(cfg, dtb3_bps=dtb3_bps, now=now)
 
-        # 1c. Per-root spot book + sigma + BRR → planner-ready quotes.
-        basis_quotes, brr_by_root, sigma_daily_by_root = await _build_market_snapshot(
+        # 1c. Per-root spot book + sigma + BRR + contemporaneous reference mid
+        #     (amendment #1805) → planner-ready quotes.
+        (
+            basis_quotes,
+            brr_by_root,
+            ref_spot_mid_by_root,
+            sigma_daily_by_root,
+        ) = await _build_market_snapshot(
             raw_quotes, cfg, capture_dir=cap, http_get=http_get, now=now
         )
 
@@ -673,6 +722,7 @@ async def run_once(
             cfg,
             tbill_bps=tbill_bps,
             brr_by_root=brr_by_root,
+            ref_spot_mid_by_root=ref_spot_mid_by_root,
             sigma_daily_by_root=sigma_daily_by_root,
             sleeve_cash_cents=ledger.margin.cash_cents,
             observed_dd_pct=observed_dd_pct,

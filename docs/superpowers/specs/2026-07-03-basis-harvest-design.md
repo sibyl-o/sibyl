@@ -50,9 +50,12 @@ Mirrors the `funding_harvest.py` pure-planner pattern (dataclasses in, orders ou
   The planner selects the expiry maximizing net annualized carry (longer holds amortize
   the ~0.52% spot round-trip; monthly cadence burns the edge — panel arithmetic).
 - **Entry rule (pre-registered):** net annualized carry ≥ T-bill (FRED `DTB3`) + **150 bps**.
-- **BRR tracking-error gate:** no entry while |Kraken mid − last published EOD BRR| > **20 bps**
-  of BRR (Kraken runs rich vs BRR; entering on a phantom Kraken-specific dislocation is
-  the corruption mode the panel flagged). BRR EOD is public (no license for daily values).
+- **BRR tracking-error gate:** no entry while the Kraken-vs-reference deviation exceeds
+  **20 bps** of BRR (Kraken runs rich vs BRR; entering on a phantom Kraken-specific
+  dislocation is the corruption mode the panel flagged). BRR EOD is public (no license for
+  daily values). *Measurement amended 2026-08-14 (see Amendments): the deviation is
+  |Kraken mid **at the print's own timestamp** − print| for RR-type indices — the original
+  live-mid-vs-stale-print form measured drift-since-print, not dislocation.*
 - **Exit rules:** basis inversion (gross < 0), net carry-to-exit below T-bill (accounting
   for the cost of crossing spreads to unwind), margin-utilization breach (§3.4), or
   drawdown tier (§3.6). All exits priced adverse-side with full costs.
@@ -191,6 +194,29 @@ Coinbase execution; options overlays on the basis position; cross-exchange spot 
 selection.
 
 ## Amendments
+
+**2026-08-14 (operator-approved, #1805 — evidence window not yet accruing; zero trades to
+date so no realized measurement is affected):** the MBT BRR tracking gate's MEASUREMENT is
+amended; its threshold (20 bps) and intent ("no entry on a phantom Kraken-specific
+dislocation vs the settlement reference") are unchanged. As pre-registered, the gate
+compared the LIVE Kraken mid to the last published EOD BRR — a once-daily 4pm-London print
+up to ~27 h stale — so it measured |market drift since the print|, not venue dislocation:
+over the sleeve's entire healthy life it failed 65/77 cycles (deviations 22.0–145.1 bps,
+median 56.6, zero observations ≤ 20 bps), and the measure is anti-correlated with the
+harvest regime (rich-basis regimes are high-vol regimes where |drift| ≤ 0.2 % over up to
+27 h is nearly impossible), so it would deadlock MBT exactly when the carry gate finally
+passed. Amended measurement: the deviation is computed CONTEMPORANEOUSLY — the BRR print
+vs the captured Kraken book at the print's own timestamp (`lob_store.read_book_at`,
+±`kraken_match_tolerance_s`; the plain `read_latest_book` bounds only the lower side and
+would silently return the live book). MET is unaffected in substance: its ETHUSD_RTI
+reference is real-time, so its existing live-mid comparison is already contemporaneous and
+is retained. No book coverage at the print's timestamp ⇒ `brr_tracking_unmeasurable`,
+fail-closed for that root only (a historical-coverage gap is not a live-input failure —
+the cycle proceeds). The rejected alternative — re-anchoring MBT to the real-time BRTI —
+was declined because it silently changes the gate's reference away from the settlement
+index. The carry gate is deliberately NOT amended: its never-trade record to date is the
+pre-registered null answering honestly (the trade under-earns T-bills at executable
+costs in the current regime).
 
 **2026-07-04 (pre-deployment, window not yet accruing):** DD sampling amended
 observed-hourly → observed-daily — hourly NAV marks would corrupt the daily interest

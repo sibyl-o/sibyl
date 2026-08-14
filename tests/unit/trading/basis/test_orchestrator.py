@@ -269,23 +269,59 @@ def _ns(dt: datetime) -> int:
     return int(dt.timestamp() * 1e9)
 
 
-def _write_book(cap: Path, symbol: str, ts: datetime, *, bid_usd: float, ask_usd: float) -> None:
-    rows = {
-        "ts_ns": [_ns(ts)] * 4,
-        "symbol": [symbol] * 4,
-        "side": ["bid", "bid", "ask", "ask"],
-        "price": [bid_usd, bid_usd - 1.0, ask_usd, ask_usd + 1.0],
-        "size": [1.5, 2.0, 0.75, 3.25],
-        "seq": [1, 2, 3, 4],
-        "update_type": ["snapshot"] * 4,
+def _write_book(
+    cap: Path,
+    symbol: str,
+    ts: datetime,
+    *,
+    bid_usd: float,
+    ask_usd: float,
+    also_at: list[datetime] | None = None,
+    also_prices: list[tuple[float, float]] | None = None,
+) -> None:
+    """One snapshot at ``ts`` (+ optional extra snapshots at ``also_at``).
+
+    ``also_at`` (amendment #1805): RR-type BRR fixtures need a book AT the
+    print's own timestamp for the contemporaneous tracking-gate read; extra
+    stamps reuse ``ts``'s prices unless ``also_prices`` overrides per stamp.
+    """
+    stamps: list[tuple[datetime, float, float]] = [(ts, bid_usd, ask_usd)]
+    for i, extra in enumerate(also_at or []):
+        b, a = (also_prices or [])[i] if also_prices else (bid_usd, ask_usd)
+        stamps.append((extra, b, a))
+    rows: dict[str, list] = {
+        "ts_ns": [],
+        "symbol": [],
+        "side": [],
+        "price": [],
+        "size": [],
+        "seq": [],
+        "update_type": [],
     }
+    seq = 0
+    for st, b, a in stamps:
+        for side, price, size in (
+            ("bid", b, 1.5),
+            ("bid", b - 1.0, 2.0),
+            ("ask", a, 0.75),
+            ("ask", a + 1.0, 3.25),
+        ):
+            seq += 1
+            rows["ts_ns"].append(_ns(st))
+            rows["symbol"].append(symbol)
+            rows["side"].append(side)
+            rows["price"].append(price)
+            rows["size"].append(size)
+            rows["seq"].append(seq)
+            rows["update_type"].append("snapshot")
     cap.mkdir(parents=True, exist_ok=True)
     table = pa.table(rows)
-    pq.write_table(table, cap / f"{symbol}_{ts.strftime('%Y-%m-%d')}_book.parquet")
-    # Belt-and-braces: also write the prior UTC date so a test running near midnight
-    # still finds the book after quote_ts−15min date-rolls to the previous day.
-    prior = ts - timedelta(days=1)
-    pq.write_table(table, cap / f"{symbol}_{prior.strftime('%Y-%m-%d')}_book.parquet")
+    # Write every date any stamp touches + the prior date (a test running near
+    # midnight still finds the book after quote_ts−15min date-rolls back).
+    dates = {st.strftime("%Y-%m-%d") for st, _, _ in stamps}
+    dates |= {(st - timedelta(days=1)).strftime("%Y-%m-%d") for st, _, _ in stamps}
+    for d in sorted(dates):
+        pq.write_table(table, cap / f"{symbol}_{d}_book.parquet")
 
 
 def _write_trades(cap: Path, symbol: str, end_ts: datetime, *, hourly_prices: list[float]) -> None:
@@ -419,7 +455,14 @@ class TestHappyCycle:
     def test_open_fills_and_persists(self, tmp_path: Path) -> None:
         real_now = datetime.now(UTC)
         cap = tmp_path / "lob"
-        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_book(
+            cap,
+            "XBTUSD",
+            real_now,
+            bid_usd=59990.00,
+            ask_usd=60000.00,
+            also_at=[real_now - timedelta(hours=1)],  # book AT the print time (#1805)
+        )
         _write_trades(
             cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
         )
@@ -1383,7 +1426,14 @@ class TestPerIndexStaleness:
         passes for MBT — the RR-type leg keeps the pre-registered budget."""
         real_now = datetime.now(UTC)
         cap = tmp_path / "lob"
-        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_book(
+            cap,
+            "XBTUSD",
+            real_now,
+            bid_usd=59990.00,
+            ask_usd=60000.00,
+            also_at=[real_now - timedelta(hours=5)],  # book AT the print time (#1805)
+        )
         _write_trades(
             cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
         )
@@ -1417,7 +1467,14 @@ class TestPerIndexStaleness:
         self, tmp_path: Path, real_now: datetime, *, rti_age: timedelta
     ) -> dict[str, Any]:
         cap = tmp_path / "lob"
-        _write_book(cap, "XBTUSD", real_now, bid_usd=59990.00, ask_usd=60000.00)
+        _write_book(
+            cap,
+            "XBTUSD",
+            real_now,
+            bid_usd=59990.00,
+            ask_usd=60000.00,
+            also_at=[real_now - timedelta(hours=1)],  # book AT the print time (#1805)
+        )
         _write_trades(
             cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
         )
@@ -1462,3 +1519,67 @@ class TestPerIndexStaleness:
         report = self._dual_cycle(tmp_path, datetime.now(UTC), rti_age=timedelta(hours=4))
         assert report["skipped_reason"] == "rti_stale"
         assert report["fills_applied"] == 0
+
+
+# =====================================================================
+# BRR tracking gate — contemporaneous measurement (amendment #1805)
+# =====================================================================
+
+
+class TestContemporaneousTrackingGate:
+    """The gate compares the BRR print to the Kraken book at the PRINT's own
+    timestamp — never the live book (the pre-amendment measurement, which
+    scored drift-since-print and failed 65/77 live cycles)."""
+
+    def _run(self, tmp_path: Path, real_now: datetime, *, print_books: bool, live_mid_usd: float):
+        cap = tmp_path / "lob"
+        print_ts = real_now - timedelta(hours=1)
+        half = 5.0
+        kwargs: dict = {}
+        if print_books:
+            # Book AT the print time tracks the print exactly (59990/60000
+            # around the 59995 print); the LIVE book sits wherever the
+            # scenario puts it.
+            kwargs = {"also_at": [print_ts], "also_prices": [(59990.00, 60000.00)]}
+        _write_book(
+            cap,
+            "XBTUSD",
+            real_now,
+            bid_usd=live_mid_usd - half,
+            ask_usd=live_mid_usd + half,
+            **kwargs,
+        )
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 64000.0, 64010.0, 63950.0)]})
+        return orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(59995.00, print_ts),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=_seed_state_db(),
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+
+    def test_live_book_far_from_print_no_longer_trips_the_gate(self, tmp_path: Path) -> None:
+        """Live mid 61005 vs the 1h-old 59995 print ≈ 168 bps — the OLD gate
+        skipped every such cycle. With the print-time book tracking the print
+        (dev ≈ 0.8 bps), the gate passes and the root OPENs."""
+        report = self._run(tmp_path, datetime.now(UTC), print_books=True, live_mid_usd=61005.00)
+        assert report["skipped_reason"] is None
+        assert report["actions"][0]["action"] == "open"
+
+    def test_no_book_coverage_at_print_time_is_per_root_unmeasurable(self, tmp_path: Path) -> None:
+        """Books only at real_now (the fixture shape every pre-amendment test
+        had): the deviation cannot be measured — the root fails closed with
+        its OWN reason, and the CYCLE still completes (historical-coverage
+        gap, not a live-input failure)."""
+        report = self._run(tmp_path, datetime.now(UTC), print_books=False, live_mid_usd=59995.00)
+        assert report["skipped_reason"] is None  # cycle NOT skipped
+        assert report["actions"][0]["action"] == "skip"
+        assert report["actions"][0]["reason"] == "brr_tracking_unmeasurable"

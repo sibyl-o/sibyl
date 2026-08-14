@@ -131,12 +131,16 @@ def read_latest_book(
             best_table = table
     if best_table is None or best_ts_ns < 0:
         return None
+    return _book_from_table(best_table, best_ts_ns, symbol)
 
+
+def _book_from_table(table: Any, ts_ns: int, symbol: str) -> OrderBook | None:
+    """Assemble the ``ts_ns`` snapshot's rows from ``table`` into an OrderBook."""
     bids: list[OrderBookLevel] = []
     asks: list[OrderBookLevel] = []
-    rows = best_table.to_pylist()
+    rows = table.to_pylist()
     for row in rows:
-        if row["ts_ns"] != best_ts_ns:
+        if row["ts_ns"] != ts_ns:
             continue
         size = float(row["size"])
         if size <= 0:  # size=0 = removed level (delta semantics); never in a book
@@ -160,8 +164,48 @@ def read_latest_book(
         contract_id=f"CEX-LOB-{symbol}",
         yes_bids=bids,
         yes_asks=asks,
-        timestamp=datetime.fromtimestamp(best_ts_ns / 1e9, tz=UTC),
+        timestamp=datetime.fromtimestamp(ts_ns / 1e9, tz=UTC),
     )
+
+
+def read_book_at(
+    capture_dir: Path,
+    symbol: str,
+    *,
+    at: datetime,
+    tolerance_s: float,
+) -> OrderBook | None:
+    """Snapshot NEAREST ``at`` within ``±tolerance_s``, or None.
+
+    The contemporaneous complement to :func:`read_latest_book`, which bounds
+    only the LOWER side (newest snapshot with ``ts >= now − max_age``) — with
+    ``now`` set to a historical reference timestamp that silently returns a
+    book from arbitrarily far AFTER it. Built for the basis-harvest BRR
+    tracking-gate amendment (#1805): the deviation must be measured against
+    the book at the reference print's OWN timestamp, never the live book.
+    Ties on distance break toward the earlier snapshot (deterministic).
+    """
+    lo_ns = int((at.timestamp() - tolerance_s) * 1e9)
+    hi_ns = int((at.timestamp() + tolerance_s) * 1e9)
+    at_ns = int(at.timestamp() * 1e9)
+    best_ts_ns = -1
+    best_table: Any = None
+    for path in _candidate_files(capture_dir, symbol, "book", at + timedelta(seconds=tolerance_s)):
+        if not path.exists():
+            continue
+        table = _read_filtered(path, lo_ns, snapshots_only=True)
+        if table is None or table.num_rows == 0:
+            continue
+        in_window = [t for t in set(table.column("ts_ns").to_pylist()) if t <= hi_ns]
+        if not in_window:
+            continue
+        cand = min(in_window, key=lambda t: (abs(t - at_ns), t))
+        if best_ts_ns < 0 or (abs(cand - at_ns), cand) < (abs(best_ts_ns - at_ns), best_ts_ns):
+            best_ts_ns = cand
+            best_table = table
+    if best_table is None or best_ts_ns < 0:
+        return None
+    return _book_from_table(best_table, best_ts_ns, symbol)
 
 
 def read_recent_trades(

@@ -76,6 +76,7 @@ def _plan(
     positions: dict[str, BasisPosition] | None = None,
     *,
     brr: dict[str, int | None] | None = None,
+    ref: dict[str, int | None] | None = None,
     sigma: dict[str, float] | None = None,
     tbill_bps: float = TBILL,
     sleeve_cash: int = 10_000_000,
@@ -89,12 +90,17 @@ def _plan(
         brr = {r: BRR for r in roots}
     if sigma is None:
         sigma = {r: SIGMA for r in roots}
+    if ref is None:
+        # Default: reference mid == BRR print (zero contemporaneous deviation,
+        # tracking gate passes) — the 2026-08-14 amendment's happy path.
+        ref = dict(brr)
     return plan_basis_orders(
         quotes,
         positions,
         CONFIG,
         tbill_bps=tbill_bps,
         brr_by_root=brr,
+        ref_spot_mid_by_root=ref,
         sigma_daily_by_root=sigma,
         sleeve_cash_cents=sleeve_cash,
         observed_dd_pct=dd,
@@ -130,51 +136,77 @@ class TestEntry:
         assert "carry_below_buffer" in o.reason
 
     def test_refuses_on_brr_gap(self) -> None:
-        # spot mid 6.20M vs BRR 6.00M ≈ 333 bps ≫ 20 bps gate.
+        # 2026-08-14 amendment: the gate measures the CONTEMPORANEOUS reference
+        # mid (Kraken book at the print's own timestamp) vs the print — not the
+        # live quote spot. ref 6.20M vs BRR 6.00M ≈ 333 bps ≫ 20 bps gate.
         o = _one(
             _plan(
                 [_q("MBT", 30, futures_bid=6_400_000, futures_ask=6_401_000)],
                 brr={"MBT": 6_000_000},
+                ref={"MBT": 6_200_000},
             )
         )
         assert o.action is BasisAction.SKIP
         assert "brr_tracking_gate" in o.reason
 
     def test_brr_gate_boundary_exact(self) -> None:
-        # gate: reject when |mid-brr|*10_000 > 20*brr. threshold Δ = 12_400.
+        # gate: reject when |ref_mid-brr|*10_000 > 20*brr. threshold Δ = 12_400.
         at = _one(
             _plan(
-                [
-                    _q(
-                        "MBT",
-                        30,
-                        futures_bid=6_600_000,
-                        futures_ask=6_601_000,
-                        spot_bid=6_212_400,
-                        spot_ask=6_212_400,
-                    )
-                ],
+                [_q("MBT", 30, futures_bid=6_600_000, futures_ask=6_601_000)],
                 brr={"MBT": 6_200_000},
+                ref={"MBT": 6_212_400},
             )
         )
         assert at.action is BasisAction.OPEN  # Δ == threshold → passes (not >)
         over = _one(
             _plan(
+                [_q("MBT", 30, futures_bid=6_600_000, futures_ask=6_601_000)],
+                brr={"MBT": 6_200_000},
+                ref={"MBT": 6_212_402},
+            )
+        )
+        assert over.action is BasisAction.SKIP
+        assert "brr_tracking_gate" in over.reason
+
+    def test_tracking_gate_ignores_the_quote_spot(self) -> None:
+        """2026-08-14 amendment (#1805): the OLD gate compared the LIVE quote
+        mid to a ≤27h-stale EOD print — measuring drift-since-print, not the
+        Kraken-vs-BRR dislocation the spec names (65/77 live cycles failed,
+        floor 22 bps, and the measure is anti-correlated with the harvest
+        regime). A quote spot far from the print must NOT trip the gate when
+        the print-time reference mid tracked the print."""
+        o = _one(
+            _plan(
+                # spot mid 6.30M vs BRR 6.20M ≈ 161 bps — the OLD gate skipped.
                 [
                     _q(
                         "MBT",
                         30,
                         futures_bid=6_600_000,
                         futures_ask=6_601_000,
-                        spot_bid=6_212_402,
-                        spot_ask=6_212_402,
+                        spot_bid=6_300_000,
+                        spot_ask=6_300_000,
                     )
                 ],
                 brr={"MBT": 6_200_000},
+                ref={"MBT": 6_200_000},  # zero deviation AT the print time
             )
         )
-        assert over.action is BasisAction.SKIP
-        assert "brr_tracking_gate" in over.reason
+        assert not o.reason.startswith("brr_tracking")
+
+    def test_tracking_unmeasurable_fails_closed(self) -> None:
+        """No Kraken book coverage at the print's timestamp ⇒ the deviation is
+        unmeasurable ⇒ fail-closed with a DISTINCT reason (never trade blind,
+        never silently pass)."""
+        o = _one(
+            _plan(
+                [_q("MBT", 30, futures_bid=6_400_000, futures_ask=6_401_000)],
+                ref={"MBT": None},
+            )
+        )
+        assert o.action is BasisAction.SKIP
+        assert o.reason == "brr_tracking_unmeasurable"
 
     def test_refuses_on_missing_brr(self) -> None:
         o = _one(
@@ -568,6 +600,7 @@ class TestOIFloor:
                 cfg,
                 tbill_bps=TBILL,
                 brr_by_root={"MBT": BRR},
+                ref_spot_mid_by_root={"MBT": BRR},
                 sigma_daily_by_root={"MBT": SIGMA},
                 sleeve_cash_cents=10_000_000,
                 observed_dd_pct=0.0,
@@ -589,6 +622,7 @@ class TestOIFloor:
                 cfg,
                 tbill_bps=TBILL,
                 brr_by_root={"MBT": BRR},
+                ref_spot_mid_by_root={"MBT": BRR},
                 sigma_daily_by_root={"MBT": SIGMA},
                 sleeve_cash_cents=10_000_000,
                 observed_dd_pct=0.0,
