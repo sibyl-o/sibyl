@@ -14,7 +14,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-pytestmark = pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript not on PATH")
+pytestmark = [
+    pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript not on PATH"),
+    # These tests run REAL R sleeve fits via subprocess with internal timeouts
+    # of 120-300s; the 60s pytest-timeout ceiling sat BELOW them, so on a
+    # contended runner (e.g. cores shared with an RSI null run) a legitimate
+    # MSGARCH fit blew the pytest ceiling before its own subprocess limit —
+    # the only red on three consecutive main-tip runs (2026-08-14/15). The
+    # pytest ceiling must dominate the largest internal allowance.
+    pytest.mark.timeout(360),
+]
 
 R_DIR = Path(__file__).resolve().parents[3] / "r_strategies"
 
