@@ -16,8 +16,21 @@ ExecStart=/home/sibyl/sibyl/scripts/dashboard_audit_runner.sh
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-dashboard-audit
-# Audit run is ~30s for 10 pages + Playwright browser startup. 5min cap
-# is very generous; if we ever hit it something's stuck and the kill
-# is appropriate.
-TimeoutStartSec=300
+# Deploy-day worst case, from the audit script's own budgets (#1825):
+#   23 portal pages × ~20s/page observed capture cost          ≈ 460s
+# + one mid-sweep dashboard-restart recovery poll
+#   (RESTART_RETRY_WAIT_S in dashboard_visual_audit.py)         = 150s
+# + uv/Playwright startup, incl. the post-version-bump
+#   chromium download the runner performs (2026-06-02 class)    ≈ 180s
+#   ------------------------------------------------------------ ≈ 790s
+# 1200s ≈ 1.5× that, and still well under the hourly timer cadence.
+# The previous 300s was sized "~30s for 10 pages" (2026-05) and predated
+# both the 23-page portal and the recovery poll: a deploy landing mid-run
+# pushed the poll past 300s and systemd SIGTERM'd the oneshot mid-recovery
+# ("start operation timed out", status=15/TERM, result 'timeout'),
+# latching the unit failed on every deploy day. A mid-audit dashboard
+# restart is an EXPECTED deploy-day event the script already survives —
+# the timeout exists only to kill a genuinely stuck run. Consistency test:
+# tests/unit/scripts/test_dashboard_visual_audit.py (unit-timeout section).
+TimeoutStartSec=1200
 Nice=10

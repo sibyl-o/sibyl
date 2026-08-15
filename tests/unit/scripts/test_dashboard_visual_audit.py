@@ -538,3 +538,89 @@ def test_settle_failure_plus_networkidle_failure_is_error(visual_audit_module) -
         ],
     )
     assert r.severity() == "error"
+
+
+# ─── Oneshot unit start-timeout vs the script's own budgets (#1825) ─────────
+#
+# 2026-08-15 journal: a post-merge deploy restarted the dashboard mid-sweep.
+# The audit script behaved exactly as designed — detected the refused socket
+# and entered its recovery poll (RESTART_RETRY_WAIT_S, 150s, resuming the page
+# loop the moment the socket returns) — but the poll pushed the ONESHOT unit
+# past its TimeoutStartSec=300, so systemd SIGTERM'd the run mid-poll ("start
+# operation timed out", status=15/TERM, "Failed with result 'timeout'") and
+# the unit latched failed on every deploy day. The 300s was sized "~30s for
+# 10 pages" in 2026-05; the portal is 23 pages now and the recovery poll
+# didn't exist then. Script-side behavior needed NO change; these tests keep
+# the unit's budget derived from the script's own numbers so page growth or a
+# poll-budget raise red-bars here before it latches the unit on gmk again.
+
+_AUDIT_UNIT = _REPO_ROOT / "deploy" / "systemd-user" / "sibyl-dashboard-audit-hourly.service"
+
+# Observed per-page capture cost on gmk: ~15-20s (goto + settle + networkidle
+# + full-page screenshot); budget the top of the range. The script's per-page
+# HARD ceiling (every timeout firing: goto 15s + portal-wait 5s + initial-route
+# 5s + settle 6s + networkidle 6s + artifacts) is ~40s+/page — but a run shaped
+# like that IS stuck, and killing it is what the timeout is for, so the floor
+# uses the observed budget, not the pathological one.
+_PER_PAGE_BUDGET_S = 20
+# uv startup + `uv run playwright install chromium`: a fast no-op normally, but
+# after a playwright version bump it downloads a fresh browser build — a real
+# deploy-day event (2026-06-02), so it belongs in the same worst case as the
+# restart poll.
+_STARTUP_BUDGET_S = 180
+
+
+def _unit_timeout_start_sec() -> int:
+    """TimeoutStartSec= from the unit file. Fails loudly when absent: for
+    Type=oneshot systemd defaults the start timeout to INFINITY, so silently
+    deleting the key would remove the stuck-run kill entirely."""
+    for raw in _AUDIT_UNIT.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("TimeoutStartSec="):
+            return int(line.split("=", 1)[1])
+    raise AssertionError(
+        f"TimeoutStartSec not set in {_AUDIT_UNIT} — Type=oneshot would default "
+        "to infinity, losing the stuck-run kill"
+    )
+
+
+def test_audit_unit_is_a_oneshot() -> None:
+    """The arithmetic below is about a oneshot's START timeout — pin the type
+    so a Type change forces this whole section to be revisited."""
+    lines = {raw.strip() for raw in _AUDIT_UNIT.read_text(encoding="utf-8").splitlines()}
+    assert "Type=oneshot" in lines, f"{_AUDIT_UNIT} is no longer Type=oneshot"
+
+
+def test_unit_timeout_covers_deploy_day_worst_case(visual_audit_module) -> None:
+    """TimeoutStartSec must cover a full sweep PLUS one mid-sweep dashboard
+    restart recovery poll PLUS a post-bump browser download.
+
+    Derived from the script's own numbers (page registry size and
+    RESTART_RETRY_WAIT_S), not hardcoded — adding portal pages or raising the
+    poll budget moves the floor, so the unit can't silently fall behind the
+    script again (#1825: 23 pages × ~20s + 150s poll already exceeded the old
+    300s cap on its own).
+    """
+    mod = visual_audit_module
+    n_pages = len(list(_PAGES_DIR.glob("*.html")))
+    assert n_pages >= 10, f"page glob broke? found {n_pages}"
+    floor = n_pages * _PER_PAGE_BUDGET_S + mod.RESTART_RETRY_WAIT_S + _STARTUP_BUDGET_S
+    timeout = _unit_timeout_start_sec()
+    assert timeout >= floor, (
+        f"TimeoutStartSec={timeout} in {_AUDIT_UNIT.name} is below the deploy-day "
+        f"worst case {floor}s ({n_pages} pages × {_PER_PAGE_BUDGET_S}s + "
+        f"{mod.RESTART_RETRY_WAIT_S}s recovery poll + {_STARTUP_BUDGET_S}s startup) "
+        "— systemd would SIGTERM a healthy deploy-day audit again (#1825)"
+    )
+
+
+def test_unit_timeout_is_pinned_and_below_the_hourly_cadence() -> None:
+    """Pin the exact value (drift must be deliberate — update the unit AND this
+    pin together) and keep it under the hourly timer cadence so one run can
+    never overlap the next trigger window."""
+    timeout = _unit_timeout_start_sec()
+    assert timeout == 1200, (
+        f"TimeoutStartSec changed to {timeout} — if deliberate, update this pin "
+        "and re-check the arithmetic comment in the unit file"
+    )
+    assert timeout < 3600, "start timeout must stay below the hourly timer cadence"
