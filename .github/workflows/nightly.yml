@@ -38,6 +38,12 @@ jobs:
         with:
           extras: --extra dev --extra dashboard
           cache-suffix: dev-dashboard
+          # #1734 panel round: a bare (healing) `uv sync` rewrites the
+          # on-disk uv.lock on drift, and on a shared self-hosted runner
+          # that healed copy can be what pip-audit's --frozen export later
+          # reads. Nightly runs on main, which config-validate keeps
+          # drift-free, so --locked cannot flake here.
+          sync-flags: --locked
       # COR-4 / refuted-PERF-5 follow-up: serial-marked tests run in their
       # own -n 0 pass (xdist would contaminate their process-level state),
       # mirroring ci.yml. The first pass excludes them.
@@ -80,6 +86,9 @@ jobs:
         with:
           extras: --extra dev --extra dashboard
           cache-suffix: dev-dashboard
+          # #1734 panel round: same as full-suite — never heal the lock
+          # another nightly job's --frozen export may read.
+          sync-flags: --locked
       - name: pytest --cov (advisory)
         run: |
           uv run pytest tests/ -q -n 4 -m 'not integration and not serial' \
