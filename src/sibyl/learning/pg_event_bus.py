@@ -28,7 +28,12 @@ Production guarantees (locked by tests in ``test_pg_event_bus.py``):
 * **Reconnect-on-failure**: a failed ``_persist_event`` flips
   ``_pg_available`` to False and spawns a daemon reconnect thread
   that retries every 30s until ``_try_connect()`` succeeds.
-  ``stop()`` flips ``_stop_requested`` so the daemon exits cleanly.
+  ``stop()`` is TERMINAL and idempotent: it sets ``_stop_event`` (the
+  backoff is ``Event.wait(30)``, not ``time.sleep(30)``, so the daemon
+  wakes immediately — no ≤30s zombie window, #1815) and then briefly
+  joins the daemon, so a returned ``stop()`` means a quiesced bus. A
+  reconnect that races ``stop()`` and wins the connect rolls itself
+  back instead of resurrecting the bus.
 * **Stale tolerance**: cross-domain cache entries default to a 300s
   freshness window in ``get_cached_signal``; consumers that need a
   tighter window pass ``max_age_seconds`` explicitly.
@@ -90,7 +95,7 @@ class PgEventBus:
         self._reader_conn: Any = None  # Dedicated connection for listener thread reads
         self._listener: _PgListener | None = None
         self._reconnect_thread: threading.Thread | None = None
-        self._stop_requested = False
+        self._stop_event = threading.Event()
 
         # Cross-domain signal cache: {(event_type, domain): (timestamp, payload)}
         self._cross_domain_cache: dict[tuple[str, str | None], tuple[float, dict]] = {}
@@ -370,8 +375,22 @@ class PgEventBus:
         self._replay_recent()
 
     def stop(self) -> None:
-        """Stop listener thread and close connections."""
-        self._stop_requested = True
+        """Stop listener + reconnect threads and close connections.
+
+        Terminal and idempotent. Joins the reconnect daemon (it wakes from
+        ``Event.wait`` instantly) so callers get a quiesced bus — except
+        when called FROM that daemon (the connect-vs-stop rollback path),
+        which would be a self-join.
+        """
+        self._stop_event.set()
+        thread = self._reconnect_thread
+        if thread is not None:
+            if thread is not threading.current_thread():
+                thread.join(timeout=2.0)
+                if not thread.is_alive():
+                    self._reconnect_thread = None
+            else:
+                self._reconnect_thread = None
         if self._listener is not None:
             self._listener.stop()
             self._listener = None
@@ -554,15 +573,38 @@ class PgEventBus:
 
     def _schedule_reconnect(self) -> None:
         """Background thread that attempts to reconnect every 30 seconds."""
+        if self._stop_event.is_set():
+            # stop() is terminal — never spawn even a short-lived thread on
+            # a dead bus (a persist failure racing stop() can land here).
+            return
         if self._reconnect_thread is not None and self._reconnect_thread.is_alive():
             return
 
         def _attempt() -> None:
-            while not self._stop_requested:
-                time.sleep(30)
+            # Event.wait(30) doubles as the backoff AND the stop signal:
+            # it returns True the instant stop() sets the event (thread
+            # exits immediately) and False on a 30s timeout (retry). The
+            # old `time.sleep(30)` slept first and checked second, so a
+            # stopped bus zombied ≤30s and a leaked one logged into
+            # pytest's closed streams forever (#1815).
+            while not self._stop_event.wait(30.0):
                 if self._try_connect():
+                    if self._stop_event.is_set():
+                        # stop() raced the connect and the connect won:
+                        # _try_connect just installed fresh connections on
+                        # a stopped bus. Re-run stop() (idempotent, self-
+                        # join-guarded) to close them — never declare
+                        # "reconnected" after shutdown. Full serialization
+                        # of stop() vs a MID-FLIGHT connect is deliberately
+                        # not attempted here (follow-up issue).
+                        self.stop()
+                        return
                     logger.info("PgEventBus: reconnected")
                     return
+
+        # NOTE: the thread name below is load-bearing — tests/conftest.py's
+        # autouse leak guard identifies leaked reconnect threads by exactly
+        # this string.
 
         self._reconnect_thread = threading.Thread(
             target=_attempt,

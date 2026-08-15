@@ -1,6 +1,6 @@
 # Model Registry
 
-Local model artifacts for Sibyl's prediction models — **55 directories on disk** (54 model-version dirs incl. the `crypto_staged`/`nfl_staged` staging dirs, + the `put_write_backtest/` results dir. (`crypto_v18_nucbox/` was archived to `models/_archive/` on 2026-06-04 and is no longer on disk here; v18 remains flag-gated OFF pending the RV-overlay soak.)) across 7 domains. The registry catalog is **PostgreSQL-backed (ADR-011 cutover)**; `registry.json` is gitignored and is *not* the source of truth — regenerate it on demand with `sibyl model export-json`. PG retains `deprecated` entries even after their artifact directories are archived, so the registry's entry count is larger than the on-disk dir count.
+Local model artifacts for Sibyl's prediction models — **53 directories on disk** (52 model-version dirs + the `put_write_backtest/` results dir. (`crypto_v18_nucbox/` was archived to `models/_archive/` on 2026-06-04 and is no longer on disk here; v18 remains flag-gated OFF pending the RV-overlay soak.)) across 7 domains. The registry catalog is **PostgreSQL-backed (ADR-011 cutover)**; `registry.json` is gitignored and is *not* the source of truth — regenerate it on demand with `sibyl model export-json`. PG retains `deprecated` entries even after their artifact directories are archived, so the registry's entry count is larger than the on-disk dir count.
 
 **Retention policy:** see [`CLEANUP_POLICY.md`](CLEANUP_POLICY.md) for the per-status taxonomy and the `_archive/` convention (`_archive/` is gitignored per-box cold storage as of 2026-06-04).
 
@@ -11,16 +11,16 @@ Local model artifacts for Sibyl's prediction models — **55 directories on disk
 | Domain | Model | Key metric | Secondary | Features | Validation |
 |--------|-------|-----------|-----------|:--------:|------------|
 | Crypto | **crypto_v16b** | Acc **84.49%** | AUC 0.934 · Brier 0.110 · PBO 0.863 | 53 (of 104) | 2026 (n_val 4,780) |
-| Equities | **equities_v7** | Rank IC **0.139** | IR 1.056 · Hit 89.9% · 252d LambdaRank | 97 (of 497) | 148 walk-fwd periods |
+| Equities | **equities_v7** | Rank IC **0.0474** | IR 1.331 · 252d LambdaRank (ADR-028 2026-08-04 rebaseline; retired 0.139/1.056/hit-0.899 preserved in `metadata.json` `invalidated_metrics_pre_2026_08_04`; challenger gate bar **0.0563 / IR 1.88** — deliberately harder than the artifact number) | 97 (of 497) | 50 periods × ~431 names (n_test=21,530) |
 | NFL | **nfl_lf4_20260711** ⚠️ | Win acc **63.60%** | AUC 0.678 · Brier 0.225 · spread/total MAE 10.24/11.40 | 88 | 2025 (n_val 272) |
-| MLB | **mlb_v2** ⚠️ | Win acc **56.12%** | AUC 0.564 · spread/total MAE 3.53/3.52 | 80 | 2025 |
-| NHL | **nhl_v1** | Win acc **59.85%** | AUC 0.630 · spread/total MAE 2.14/1.91 (+ NHLFuturesModel) | 54 (of 89) | 2025 (n_val 1,319) |
+| MLB | — *(no production model)* | — | `mlb_20260712` REVOKED 2026-08-08 after FAILING its pre-registered ADR-025 look-1 verdict at n=100/100 (Δ+0.0139 excess vs market, bar +0.01, AND Brier 0.2592 > the 0.25 ceiling — both legs); PG `deprecated`; `get_production("mlb")` → None; `/etc/sibyl/paper-mlb.toml` pinned to the artifact path (#1765 audit restores `@production` on successor promotion) | — | — |
+| NHL | **nhl_honest_20260711** ⚠️ | — *(gmk-only artifact)* | ADR-025 §4 honest rebaseline, registered at **version 0** (a real identity); metrics not in this checkout; + NHLFuturesModel ships inside the plugin, not a separate registry entry | — | — |
 | Weather | **weather_v2** | Acc **92.99%** | AUC 0.967 · Brier 0.066 (bias-corrected GFS-Ensemble) | 34 (of 58) | val_fraction 0.2 |
 | Economics | **economics_bayesian_v3** | Rhat **1.003** | ESS 2,317 · 0 divergences · 6,000 draws | 15 (+ per-indicator CPI/GDP/PAYROLLS) | MCMC |
 
-> ⚠️ **MLB production discrepancy:** `CLAUDE.md` (stats line) names **mlb_v2** as production — it is the best XGBoost variant (highest win acc/AUC, lowest MAE). `CLEANUP_POLICY.md` still names **mlb_v1**. Reconcile against gmk's live PG registry (`sibyl model list`) before trusting either; this README follows CLAUDE.md.
+> ⚠️ **MLB has NO production model since 2026-08-08:** `mlb_20260712` (gmk-only, never in this checkout) was revoked on its failed pre-registered ADR-025 look-1 verdict (post-mortem #1764). The `mlb_v1`/`mlb_v2`/`mlb_v3` dirs committed here are historical challengers — none of them production.
 >
-> ⚠️ **NFL production model (`nfl_lf4_20260711`) lives on gmk only** — not checked into this repo. The most recent NFL artifacts actually committed here (`models/nfl_v3`, `models/nfl_v4`) are both `deprecated` in the live PG registry, promoted out by `nfl_lf4_20260711` on 2026-07-11 (ADR-024's "LF-v4" leakage-rebaselined replacement). Trust `SELECT * FROM model_registry WHERE domain='nfl'` on gmk, not this checkout's `models/` listing, for current NFL status.
+> ⚠️ **The NFL (`nfl_lf4_20260711`) and NHL (`nhl_honest_20260711`) production models live on gmk only** — not checked into this repo. The most recent NFL artifacts actually committed here (`models/nfl_v3`, `models/nfl_v4`) are both `deprecated` in the live PG registry, promoted out by `nfl_lf4_20260711` on 2026-07-11 (ADR-024's "LF-v4" leakage-rebaselined replacement); likewise `nhl_v1`/`nhl_v2` here are superseded by `nhl_honest_20260711` (ADR-025 §4 honest rebaseline, registered at version 0). Trust `SELECT * FROM model_registry WHERE domain IN ('nfl','nhl')` on gmk, not this checkout's `models/` listing, for current status.
 
 ### Shadow & Candidates (Equities)
 
@@ -28,7 +28,7 @@ The autonomous learning loop (ADR-005) auto-promotes experimental → candidate 
 
 | Model | Status | IC | IR | Notes |
 |-------|--------|:--:|:--:|-------|
-| **equities_v8_use_meta_features** | shadow_production | 0.158 | 1.221 | Meta-features variant, PBO 0.0; soaking vs v7. **Artifacts live on gmk** (not in this checkout). The earlier `v8c` residualized variant was **demoted**. |
+| **equities_v8_use_meta_features** | shadow_production | 0.158 | 1.221 | Meta-features variant, PBO 0.0; soaking vs v7. **Artifacts live on gmk** (not in this checkout). The earlier `v8c` residualized variant was **demoted**. ⚠️ IC 0.158 was measured on the pre-ADR-028 per-ticker-phase basis (same defect as v7's retired 0.139) — NOT comparable to v7's rebaselined 0.0474; must be re-scored on shared-calendar cross-sections before any promotion read. (Same applies to the two v9 candidate rows below — their auto-promotion is pre-ADR-028 evidence only.) |
 | equities_v9_20260428 | candidate | 0.151 | 0.878 | Auto-promoted on IC-ratio ≥ 1.05 vs v7. Awaiting full 6-metric gate. |
 | equities_v9_20260510_fmpfix | candidate | 0.207 | 1.44 | Post-FMP-fix (542-feature panel → 78); reports hit-rate 0.987 — **treat as experimental** until the gate validates the suspiciously high hit-rate. |
 
@@ -84,12 +84,14 @@ graph LR
   v1 (126d rank, neg IC) ─ v3/v4 (binary outperformance, near-chance)
                             │
   v5a ─ v5b ─ v6 ─ v7  ◀── 252d LambdaRank line: this is where the edge lives
-   │     (IC 0.139, FROZEN PRODUCTION)
+   │     (rebaselined IC 0.0474, FROZEN PRODUCTION — ADR-028)
    ├─ v7a_short / v7_5d / v7_63d   (short horizons: no edge)
    ├─ v8 / v8b / v8c / v8d         (alpha-lever ablations — stacked levers DEGRADE)
    ├─ v8h                          (v7 + 5 DL experts, ADR-005; no metrics yet)
    └─ v9_20260428 / v9_…_fmpfix    (candidates, auto-promoted on IC-ratio ≥ 1.05)
 ```
+
+> ⚠️ **ADR-028 (2026-08-04):** every equities IC/IR/Hit below was measured on the per-ticker-phase basis and is INVALIDATED for comparison — provenance only. v7's corrected shared-calendar numbers: IC 0.0474 / IR 1.331; promotion gate bar 0.0563 / IR 1.88.
 
 | Version | Target | Feat | IC | IR | Hit | Status | Notes |
 |---------|--------|:----:|:---:|:---:|:---:|--------|-------|
@@ -97,7 +99,7 @@ graph LR
 | v3 | outperf_30d | 131 | — (AUC 0.467) | — | — | exp | binary classifier, near-chance |
 | v4 | outperf_90d | 63 | — (AUC 0.494) | — | — | exp | binary classifier, near-chance |
 | v5a | rank_252d | 102 | 0.110 | 0.847 | 0.872 | exp | first 252d LambdaRank |
-| v5b | rank_252d | 97 | 0.139 | 1.056 | 0.899 | exp | first to reach canonical IC=0.139 |
+| v5b | rank_252d | 97 | 0.139 | 1.056 | 0.899 | exp | first to reach the (since-retired) 0.139 |
 | v6 | rank_252d | 97 | 0.139 | 1.056 | 0.899 | exp | re-train on 496-panel, identical metrics |
 | **v7** | rank_252d | **97** | **0.139** | **1.056** | **0.899** | **PROD** | **FROZEN** canonical (497-panel → 97 Boruta) |
 | v7a_short | rank_21d | 24 | 0.053 | 0.300 | 0.587 | exp | 21d horizon, modest |
@@ -113,7 +115,7 @@ graph LR
 | v9_…_fmpfix | rank_252d | 78 | 0.207 | 1.44 | 0.987 | **candidate** | post-FMP-fix, 542-panel → 78; hit 0.987 suspicious |
 | v8_levers_2026-05-02 | (forensic) | — | 0.109 | 0.804 | 0.831 | auto_reject | 3-lever forensic stub; `gate_reason: IC-ratio 0.787 < 0.95`. See `docs/audits/equities_v8_levers_forensic.md` |
 
-> **Key insight (updated):** the **252d cross-sectional rank** horizon is where the equity edge lives (IC 0.139, IR 1.056). Short horizons (5d/21d/63d) and binary outperformance targets remain near-random — the EMH only "wins everywhere" for the pre-v5 short-horizon/binary formulations. The v7 feature importance is **flat** (no feature > 3%) and dominated by fundamental quality + Gu-Kelly-Xiu (`gkx_*`) features, confirming the gkx-alpha serving bug is fixed.
+> **Key insight (updated):** the **252d cross-sectional rank** horizon is where the equity edge lives (rebaselined IC 0.0474, IR 1.331 — ADR-028; the challenger promotion bar is 0.0563 / IR 1.88, deliberately harder than the deployed artifact's own number). Short horizons (5d/21d/63d) and binary outperformance targets remain near-random — the EMH only "wins everywhere" for the pre-v5 short-horizon/binary formulations. The v7 feature importance is **flat** (no feature > 3%) and dominated by fundamental quality + Gu-Kelly-Xiu (`gkx_*`) features, confirming the gkx-alpha serving bug is fixed.
 >
 > **Alpha-lever finding:** `residualize_target` + `rank_normalize` + `use_meta_features` stacked together **degrade** vs v7 (v8: IC −0.001). Keep defaults `False`; ablate one lever at a time. The full grid is in `equities_v8_ablation.json` (v8b–v8g).
 
@@ -121,8 +123,8 @@ graph LR
 
 ```
 NFL:   v3 (dep, 418 ft) ── v4 (dep, 92 ft, pruned) ── lf4_20260711 (PROD, 88 ft, gmk-only, promoted 2026-07-11)
-MLB:   v1 (53 ft) ── v2 (PROD per CLAUDE.md, 80 ft, best) ── v3 (exp, 79 ft, 4-season, regressed)
-NHL:   v1 (PROD, 54 ft) ── v2 (exp, 54 ft, + 2026 season)
+MLB:   v1 (53 ft) ── v2 (80 ft, best local) ── v3 (exp, 79 ft, regressed) ── 20260712 (gmk-only, REVOKED 2026-08-08 — no current production)
+NHL:   v1 (dep, 54 ft) ── v2 (exp, 54 ft, + 2026 season) ── honest_20260711 (PROD, gmk-only, version 0)
 Weather: v2 (PROD, 34 ft)
 Economics: bayesian_v1 (dep) ── bayesian_v2 (dep) ── bayesian_v3 (PROD)
 ```
@@ -133,9 +135,9 @@ Economics: bayesian_v1 (dep) ── bayesian_v2 (dep) ── bayesian_v3 (PROD)
 | nfl_v4 | 92 | Win acc 62.50% / AUC 0.677 | Brier 0.225 · 326 ft pruned; promoted 2026-06-21, later superseded | dep |
 | **nfl_lf4_20260711** | 88 | Win acc 63.60% / AUC 0.678 | Brier 0.225 · spread/total MAE 10.24/11.40 · trained 2021–2025 (ADR-024 LF-v4 rebaseline); **gmk-only, not in this checkout** | **PROD** |
 | mlb_v1 | 53 | Win acc 53.09% / AUC 0.532 | spread/total MAE 3.58/3.57 · trained 2023–2025 | exp ⚠️ |
-| **mlb_v2** | 80 | Win acc 56.12% / AUC 0.564 | spread/total MAE 3.53/3.52 · best variant | **PROD** ⚠️ |
+| mlb_v2 | 80 | Win acc 56.12% / AUC 0.564 | spread/total MAE 3.53/3.52 · best local variant | dep |
 | mlb_v3 | 79 | Win acc 51.24% / AUC 0.523 | 4-season train (2022–2025); regressed | exp |
-| **nhl_v1** | 54 | Win acc 59.85% / AUC 0.630 | spread/total MAE 2.14/1.91 · + NHLFuturesModel | **PROD** |
+| nhl_v1 | 54 | Win acc 59.85% / AUC 0.630 | spread/total MAE 2.14/1.91 · + NHLFuturesModel | dep |
 | nhl_v2 | 54 | Win acc 57.05% / AUC 0.616 | + 2026 season; lower win acc, higher Brier | exp |
 | **weather_v2** | 34 | Acc 92.99% / AUC 0.967 | Brier 0.066 · bias-corrected GFS-Ensemble + XGBoost | **PROD** |
 | economics_bayesian_v1 | 17 | Rhat 1.003 / ESS 1,438 | point-estimate 2-regime HMM, 4,000 draws | dep |

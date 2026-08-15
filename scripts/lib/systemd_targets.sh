@@ -18,9 +18,14 @@
 # So: the restart loop and the postcondition check must call the SAME function.
 # Source this; do not re-implement.
 
-# List running, PERSISTENT (non-oneshot) sibyl-*.service units for one scope.
-# Oneshot units re-exec on their own (timer-driven) and hold no stale code in
-# memory, so they are skipped — only long-running daemons can go stale.
+# List running, PERSISTENT (non-oneshot, non-transient) sibyl-*.service units
+# for one scope. Oneshot units re-exec on their own (timer-driven) and hold no
+# stale code in memory, so they are skipped — only long-running daemons can go
+# stale. TRANSIENT units (systemd-run) are skipped too: they have no installed
+# definition to converge onto, and "restart" re-runs their command from
+# scratch — on 2026-08-14 the post-merge hook swept sibyl-rsi-run3.service (a
+# transient unit hosting the run-3 null suite) as a stale daemon and destroyed
+# ~23 h × 12 cores of compute by relaunching it from rep 0.
 #   $@ = systemctl scope args: `--user` for user scope, nothing for system.
 # Exit: 0 = asked successfully (output may legitimately be EMPTY), 2 = COULD NOT ASK.
 #
@@ -37,7 +42,7 @@
 # indistinguishable in the other direction too.
 sibyl_list_persistent_units() {
     local -a scope=("$@")
-    local u typ raw rc
+    local u typ trans raw rc
     local -a out=()
 
     # `rc=0; ... || rc=$?` rather than a bare `rc=$?` on the next line. Both read
@@ -63,6 +68,22 @@ sibyl_list_persistent_units() {
         [ -n "$u" ] || continue
         typ="$(systemctl "${scope[@]}" show "$u" -p Type --value 2>/dev/null || true)"
         [ "$typ" = "oneshot" ] && continue
+        # An UNREADABLE property fails toward SKIPPING (panel of #1808 — the
+        # first draft failed open, and its comment argued the wrong asymmetry):
+        # a persistent unit wrongly skipped stays stale for ONE sweep and
+        # converges on the next; a transient unit wrongly kept in scope gets
+        # restarted and loses its compute — the incident itself. Loud on
+        # stderr either way, so a systemd too old to answer produces 40 warn
+        # lines per sweep, never a silent no-op.
+        if trans="$(systemctl "${scope[@]}" show "$u" -p Transient --value 2>/dev/null)"; then
+            if [ "$trans" = "yes" ]; then
+                echo "systemd_targets: skipping transient $u (no installed definition — restart would re-run it from scratch)" >&2
+                continue
+            fi
+        else
+            echo "systemd_targets: cannot read Transient for $u — skipping it this sweep (fail toward NOT restarting)" >&2
+            continue
+        fi
         out+=("$u")
     done < <(
         printf '%s\n' "$raw" |

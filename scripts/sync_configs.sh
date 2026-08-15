@@ -29,4 +29,7 @@ for f in "$SIBYL_DIR"/deploy/systemd/sibyl-*.service "$SIBYL_DIR"/deploy/systemd
 done
 
 systemctl --user daemon-reload
-echo "=== Done. Run 'systemctl --user restart sibyl-*' to apply. ==="
+# NOT a bare `systemctl --user restart sibyl-*` — that glob matches TRANSIENT
+# systemd-run units too (research runs), and restarting one re-runs it from
+# scratch (#1808). The sweep script filters them via the shared lister.
+echo "=== Done. Run 'scripts/restart_stale_daemons.sh --all' to apply. ==="

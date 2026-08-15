@@ -420,6 +420,9 @@ class TestPgPersistence:
         result = bus._persist_event("settlement", "settlement", "crypto", {})
         assert result is None
         assert bus._pg_available is False
+        # The failed persist spawned the reconnect daemon — stop it so it
+        # doesn't outlive the test (#1815 leak guard names offenders).
+        bus.stop()
 
     def test_publish_kill_switch_writes_to_sibyl_events(self):
         """Closes audit R-P0-1 / postmortem P1 §7 at the bus layer.
@@ -584,6 +587,9 @@ class TestReconnectAndOrdering:
 
         sub.on_settlement.assert_called_once()
         assert bus._pg_available is False
+        # The failed persist spawned the reconnect daemon — stop it so it
+        # doesn't outlive the test (#1815 leak guard names offenders).
+        bus.stop()
 
     def test_persist_failure_schedules_reconnect_thread(self):
         bus, _, cursor = self._bus_with_mock_conn()
@@ -599,8 +605,9 @@ class TestReconnectAndOrdering:
         # on stop(). Verify it was started.
         assert bus._reconnect_thread is not None
         assert bus._reconnect_thread.is_alive()
-        # Cleanup so the daemon doesn't outlive the test.
-        bus._stop_requested = True
+        # Cleanup through the real API so the daemon doesn't outlive the
+        # test (a bare flag-poke left a ≤30s zombie pre-#1815).
+        bus.stop()
 
     def test_local_subscribers_receive_in_publish_order(self):
         # The in-memory bus is sequential, so ordering within one
@@ -645,7 +652,7 @@ class TestReconnectAndOrdering:
 
         assert sentinel == ["C001", "C002", "C003", "C004", "C005"]
         assert bus._pg_available is False
-        bus._stop_requested = True
+        bus.stop()
 
     def test_replay_orders_by_id_ascending(self):
         # Cross-process ordering guarantee: PgEventBus.replay_since reads
@@ -672,18 +679,94 @@ class TestReconnectAndOrdering:
         sql = cursor.execute.call_args[0][0]
         assert "ORDER BY id ASC" in sql
 
-    def test_stop_halts_reconnect_loop(self):
-        # _schedule_reconnect's worker spins on `not self._stop_requested`;
-        # stop() must flip that flag so the daemon thread exits cleanly.
+    def test_stop_halts_reconnect_loop_promptly(self):
+        # stop() must make the reconnect daemon exit PROMPTLY, not after its
+        # current 30s backoff expires. The pre-#1815 loop slept FIRST and
+        # checked the stop flag SECOND, so a stopped bus zombied for up to
+        # 30s — and a leaked one retried forever, spraying `--- Logging
+        # error ---` blocks into pytest's closed streams. Asserting the
+        # thread is actually dead (not just that a flag flipped) is the
+        # point: the flag was set and never promptly consumed.
         bus, _, cursor = self._bus_with_mock_conn()
         import psycopg2
 
         cursor.execute.side_effect = psycopg2.OperationalError("down")
         bus._persist_event("settlement", "settlement", "crypto", {"x": 1})
-        assert bus._reconnect_thread is not None
+        thread = bus._reconnect_thread
+        assert thread is not None
+        assert thread.is_alive()
 
         bus.stop()
-        assert bus._stop_requested is True
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
+        # stop() itself joins the (immediately-woken) daemon, so a returned
+        # stop() means a quiesced bus — the production caller gets the same
+        # guarantee this test previously had to construct by hand.
+        assert bus._reconnect_thread is None
+
+    def test_schedule_reconnect_after_stop_spawns_nothing(self):
+        # stop() is terminal: a persist failure that races stop() and calls
+        # _schedule_reconnect afterwards must not spawn even a short-lived
+        # thread on the dead bus — "stopped" is checked at the spawn site,
+        # not left to the new thread's first wait().
+        bus, _, _ = self._bus_with_mock_conn()
+        bus.stop()
+
+        bus._schedule_reconnect()
+
+        assert bus._reconnect_thread is None
+
+    def test_reconnect_success_racing_stop_is_rolled_back(self, caplog):
+        # stop() landing between the backoff timeout and _try_connect()'s
+        # success must NOT resurrect the bus: no "reconnected" declaration,
+        # no _pg_available=True, and the connection the racing connect just
+        # installed gets closed. (The cheap end of the connect-vs-stop race;
+        # full stop-vs-mid-connect serialization is a follow-up.)
+        bus, _, _ = self._bus_with_mock_conn()
+
+        class _StopLandsDuringConnect:
+            """Event double: the first backoff times out (False), and stop()
+            'lands' while the subsequent _try_connect() is executing, so
+            is_set() reads True from then on."""
+
+            def __init__(self):
+                self.wait_calls = 0
+
+            def wait(self, timeout=None):
+                self.wait_calls += 1
+                return self.wait_calls > 1
+
+            def is_set(self):
+                return self.wait_calls >= 1
+
+            def set(self):
+                pass
+
+        bus._stop_event = _StopLandsDuringConnect()
+        sentinel_conn = MagicMock()
+
+        def _connect_installs_then_succeeds():
+            bus._publisher_conn = sentinel_conn
+            bus._pg_available = True
+            return True
+
+        bus._try_connect = _connect_installs_then_succeeds
+
+        bus._reconnect_thread = None
+        bus._schedule_reconnect()
+        # The rollback's stop() clears bus._reconnect_thread from INSIDE the
+        # daemon, so reading it here races that cleanup — poll the terminal
+        # observable (the installed connection getting closed) instead.
+        import time as _time
+
+        deadline = _time.monotonic() + 2.0
+        while _time.monotonic() < deadline and not sentinel_conn.close.called:
+            _time.sleep(0.01)
+
+        assert bus._pg_available is False
+        sentinel_conn.close.assert_called_once()
+        assert "reconnected" not in caplog.text
+        assert bus._reconnect_thread is None
 
 
 # ── Notify handler ──────────────────────────────────────────────────

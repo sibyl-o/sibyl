@@ -26,6 +26,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from sibyl.llm.local_client import LLMBackendError as _LLMBackendError
+
 logger = logging.getLogger(__name__)
 
 # Default overnight model. Routed by OllamaClient.resolve_model() to
@@ -303,6 +305,21 @@ def run_batch(
                 temperature=temperature,
                 system=system,
             )
+        except _LLMBackendError as exc:
+            # Expected backend failure (down, timeout, model missing). The
+            # error message is self-describing; skip the full traceback to
+            # avoid polluting the journal with httpx internals that the
+            # incident-digest misreads as an "Unhandled exception"
+            # (OPS_TICKET #2829).
+            elapsed = now() - started
+            consecutive_failures += 1
+            logger.error("LLM backend error for item %d/%d: %s", idx, total, exc)
+            results.append(
+                BatchResult(
+                    item=item, raw="", parsed=None, error=f"llm_call: {exc}", elapsed_s=elapsed
+                )
+            )
+            continue
         except Exception as exc:
             elapsed = now() - started
             consecutive_failures += 1

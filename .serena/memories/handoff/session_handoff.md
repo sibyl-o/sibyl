@@ -1,8 +1,16 @@
-# Current session handoff — as of 2026-08-08
+# Current session handoff — as of 2026-08-14
 
 Rolling pointer. Full detail for the latest session:
-`mem:handoff/session_2026-08-06_08_incident_backlog_mlb_verdict`.
-Prior: `mem:handoff/session_2026-08-05_ledger_identity_quotedgrid_edge_vs_market`.
+`mem:handoff/session_2026-08-14_rsi-run3-sweep_basis-amendment`.
+Prior: `mem:handoff/session_2026-08-06_08_incident_backlog_mlb_verdict`.
+
+## 2026-08-14 delta (headline)
+8 PRs merged+deployed (#1801-#1804, #1806, #1808, #1809, #1813); basis BRR tracking-gate
+amendment live (MBT passes the gate first time; honest carry null); hook incident
+(transient RSI unit restarted by post-merge hook — fixed #1808) + gmk hard crash 17:05;
+null-run relaunch #3 ETA ~13:00-16:00 Aug 15; gmk headless auth fixed durably
+(setup-token OAuth in /etc/sibyl/env). Open: #1815 PgEventBus leak, A5 amendment call
+after the null run lands.
 
 ## Where things stand
 

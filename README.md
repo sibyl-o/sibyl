@@ -583,8 +583,8 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 249 files (130 lib + 119 test, ~25K + ~26K LOC) |
-| Unit tests | ~29.6K Python collected + ~1380 OCaml |
-| Integration tests | 817 |
+| Unit tests | ~30.2K Python collected + ~1380 OCaml |
+| Integration tests | 818 |
 | Alembic migrations | 62 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
@@ -643,8 +643,8 @@ sibyl config show · sibyl db status · sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (~29.6K)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~29.6K + 817)
+uv run pytest tests/ -q                         # Unit tests (~30.2K)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~30.2K + 818)
 uv run ruff check src/ tests/                    # Lint (must also pass `ruff format --check`)
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
 cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1380)

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from sibyl.llm.batch_jobs import BatchResult, run_batch
+from sibyl.llm.local_client import OllamaError
 
 
 @dataclass
@@ -124,6 +126,61 @@ def test_run_batch_llm_exception_captured() -> None:
     assert len(results) == 1
     assert results[0].parsed is None
     assert results[0].error and "ollama-down" in results[0].error
+
+
+def test_run_batch_llm_backend_error_logs_error_not_exception(caplog: Any) -> None:
+    # OPS_TICKET #2829: LLMBackendError (e.g. OllamaError) must be logged at
+    # ERROR level WITHOUT a traceback so the incident digest does not mislabel
+    # it "Unhandled exception: sibyl.llm.local_client.OllamaError".
+    class _OllamaDownProxy:
+        def create(self, **_kw: Any) -> Any:
+            raise OllamaError("Ollama connection refused at http://localhost:11434")
+
+    class _OllamaDownClient:
+        messages = _OllamaDownProxy()
+
+    with caplog.at_level(logging.ERROR, logger="sibyl.llm.batch_jobs.llm_batch_runner"):
+        results = run_batch(
+            items=[{"x": 1}],
+            prompt_template="x={x}",
+            client=_OllamaDownClient(),
+        )
+
+    assert len(results) == 1
+    assert results[0].parsed is None
+    assert results[0].error and "Ollama connection refused" in results[0].error
+    # The log record must exist at ERROR level…
+    backend_records = [r for r in caplog.records if "backend error" in r.message]
+    assert backend_records, "expected 'LLM backend error' log record"
+    # …but must NOT carry an exception traceback (exc_info=None means no traceback).
+    assert all(r.exc_info is None for r in backend_records), (
+        "LLMBackendError must NOT be logged with exc_info (traceback noise "
+        "in journal causes misleading incident-digest label)"
+    )
+
+
+def test_run_batch_unexpected_exception_still_logs_traceback(caplog: Any) -> None:
+    # Unexpected errors (not LLMBackendError) must still produce a full traceback
+    # in the journal so engineers can diagnose code bugs.
+    class _BugProxy:
+        def create(self, **_kw: Any) -> Any:
+            raise AttributeError("unexpected bug in client")
+
+    class _BugClient:
+        messages = _BugProxy()
+
+    with caplog.at_level(logging.ERROR, logger="sibyl.llm.batch_jobs.llm_batch_runner"):
+        results = run_batch(
+            items=[{"x": 1}],
+            prompt_template="x={x}",
+            client=_BugClient(),
+        )
+
+    assert results[0].parsed is None
+    assert results[0].error and "unexpected bug" in results[0].error
+    # logger.exception stores exc_info on the record.
+    exc_records = [r for r in caplog.records if r.exc_info is not None]
+    assert exc_records, "unexpected exceptions must be logged with traceback"
 
 
 def test_run_batch_coerces_schema_types() -> None:

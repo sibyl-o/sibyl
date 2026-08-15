@@ -13,6 +13,8 @@ Override SIBYL_TEST_MODE with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 
 import os
 import sys
+import threading
+import time
 
 import pytest
 
@@ -186,6 +188,48 @@ def _neutralize_operational_flags(request, monkeypatch):
     """
     for var in _OPERATIONAL_FLAG_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _fail_on_leaked_reconnect_threads(request):
+    """Name the test that leaks a live PgEventBus reconnect thread (#1815).
+
+    A leaked ``pg-event-reconnect`` daemon retries the (absent) CI database
+    every 30s for the remainder of the ~20-minute suite, and once pytest
+    closes the leaker's captured streams each retry sprays a
+    ``--- Logging error --- ... I/O operation on closed file`` block — noise
+    that surfaces 40 minutes from its cause, attached to the wrong test.
+    Baseline-diff (threads live BEFORE the test are excluded) so blame lands
+    on the test that SPAWNED the thread, not on whichever test is running
+    when an older leak finally logs.
+
+    Known blind spot: a bus constructed by a module/session-scoped fixture
+    spawns its thread BEFORE this function-scoped baseline, so it lands in
+    ``before`` and escapes blame — keep PgEventBus construction
+    function-scoped. The ``pg-event-reconnect`` name is load-bearing: it
+    must match the thread name in ``pg_event_bus._schedule_reconnect``.
+    """
+
+    def _live() -> set[threading.Thread]:
+        return {t for t in threading.enumerate() if t.name == "pg-event-reconnect" and t.is_alive()}
+
+    before = _live()
+    yield
+    leaked = _live() - before
+    if not leaked:
+        return
+    # Grace period: a correctly stop()ed thread may still be mid-exit.
+    deadline = time.monotonic() + 1.0
+    for t in leaked:
+        t.join(max(0.0, deadline - time.monotonic()))
+    leaked = {t for t in leaked if t.is_alive()}
+    if leaked:
+        pytest.fail(
+            f"{request.node.nodeid} leaked {len(leaked)} live PgEventBus "
+            "reconnect thread(s) ('pg-event-reconnect') — the bus was never "
+            "stop()ed. Call bus.stop() in the test (or fixture teardown); "
+            "see issue #1815."
+        )
 
 
 def pytest_collection_modifyitems(config, items):

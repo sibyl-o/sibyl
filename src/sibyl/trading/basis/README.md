@@ -12,7 +12,7 @@ measurement rails from day one, with a pre-registered evidence bar and no operat
 | `math.py` | Pure basis/carry arithmetic: `annualized_basis_bps()` (calendar-365, matching the funding-harvest APY convention) and `net_carry_bps()` (amortized round-trip costs + financing drag). No I/O; no floats for money. |
 | `brr.py` | CF Benchmarks Bitcoin Reference Rate (BRR / ETHUSD_RTI) fetcher and validator. `fetch_brr()` scrapes the `__NEXT_DATA__` JSON block from cfbenchmarks.com (no API key). `validate_brr()` is the fail-closed guard: a stale or insane BRR blocks entries and never falls back to spot price. |
 | `margin.py` | Collateral-blindness margin model: `im_fraction()` (vol-scaled IM = max(floor, k·σ_daily·√5)), `apply_vm_sweep()` (daily cash debit/credit), `stressed_headroom_cents()` (usable cash minus 2× stressed IM, respecting transfer-lag locks). All integer cents, RHAFZ rounding. |
-| `planner.py` | Pure cash-and-carry planner: given a market snapshot, emits one `BasisOrder` per root (OPEN/HOLD/CLOSE/ROLL/SKIP). Two-pass: held roots first (dd_flatten → margin_utilization_breach → no_quote_data → brr_gate_closed → no_sigma_data → roll window → basis_inverted → carry_below_tbill → HOLD), then unheld roots (dd_stop_entries → BRR → sigma → BRR-tracking → OI → degenerate_quote → carry threshold → sizing). Zero I/O; `as_of` injected. |
+| `planner.py` | Pure cash-and-carry planner: given a market snapshot, emits one `BasisOrder` per root (OPEN/HOLD/CLOSE/ROLL/SKIP). Two-pass: held roots first (dd_flatten → margin_utilization_breach → no_quote_data → brr_gate_closed → no_sigma_data → roll window → basis_inverted → carry_below_tbill → HOLD), then unheld roots (dd_stop_entries → BRR → sigma → BRR-tracking (per-root contemporaneous print-time; unmeasurable ⇒ root closed `brr_tracking_unmeasurable`) → OI → degenerate_quote → carry threshold → sizing). Zero I/O; `as_of` injected. |
 | `fills.py` | Paper fill engine: `fill_pair()` converts a `BasisOrder` into a `PairedFill` with per-component integer-cent `LedgerLine` records (futures_fill, spot_fill, futures_fee, spot_fee, slippage_futures, slippage_spot). Adverse-side fills throughout; futures marked-not-paid (VM carries P&L); shadow leg-risk series. |
 | `ibkr_data.py` | IBKR delayed-quote adapter: `fetch_quotes()` connects to the IBKR paper gateway, forces `reqMarketDataType(3)` (Phase-0 finding: real-time mode returns NaN + Error 354), enumerates MBT/MET expiries, and returns `RawFuturesQuote` records. NaN bid/ask dropped; NaN close kept (orchestrator fails closed on MTM). OI `None` when feed lacks tick-86 data. |
 | `ledger.py` | Isolated paper sleeve: `BasisLedger` owns cash, `MarginState`, open positions, NAV history, and settled round-trip log — all in a dedicated `paper_trading_state` row keyed `state_id="basis_harvest"`. `apply_fill()`, `mark_to_market()` (fail-closed on any missing settlement mark), and VM sweep + interest accrual. `RoundTrip` carries the capture-ratio record. |
@@ -101,7 +101,8 @@ All thresholds below are **locked at spec approval (2026-07-03)**. Changing a va
 | Parameter | Value | Meaning |
 |-----------|-------|---------|
 | Entry buffer | 150 bps over DTB3 | Minimum net annualized carry to open a position |
-| BRR tracking gate | 20 bps | Max `|Kraken mid − BRR|` as a fraction of BRR before blocking entry |
+| BRR tracking gate | 20 bps (measurement amended 2026-08-14, #1805/#1806) | RR-type indices (MBT/BRR): deviation = \|Kraken mid **at the print's own timestamp** − print\| / BRR — book matched via `lob_store.read_book_at` within ±`brr_print_match_tolerance_s`; the original live-mid-vs-stale-print form measured drift-since-print, not dislocation (failed 65/77 healthy cycles; measured deviations 22.0–145.1 bps, median 56.6 — zero observations ≤ 20 bps). MET/ETHUSD_RTI keeps the live-mid comparison (real-time reference — already contemporaneous). No book coverage at the print ⇒ `brr_tracking_unmeasurable`: that root fails closed, the cycle proceeds |
+| BRR print match tolerance | ± 120 s (`brr_print_match_tolerance_s`) | Dedicated knob (NOT `kraken_match_tolerance_s`) so a live-quote-matching retune can never silently redefine the gate's measurement window; ±120 s is a REGISTERED accepted risk (capture polls ~15 s; realized \|book−print\| offset + deviation recorded per cycle) |
 | Kraken taker fee | 26 bps | Spot round-trip = 2 × 26 = 52 bps (taker assumed) |
 | Futures slippage | ≥ 1 tick/side (MBT 50 ¢/ct, MET 3 ¢/ct) | Pre-registered floor; verified against live CME spec |
 | Initial margin | max(25 %, 4 · σ_daily · √5) | Vol-scaled; k=4.0, floor=0.25 per `BasisHarvestConfig` |
@@ -175,13 +176,24 @@ flagged in the run report's `orphaned_roots`, pages a **critical** webhook, and 
 than the frozen NAV going unnoticed. (Force-settle-at-BRR on expiry is deferred; see the
 spec Amendments.)
 
-## Amendments & deferrals (final review, 2026-07-04)
+## Amendments & deferrals
 
-- **DD sampling observed-hourly → observed-DAILY** (pre-registration amendment): hourly NAV
-  marks would corrupt the daily interest day-count and the delayed CME feed makes intra-day
-  marks noisy; the hourly timer is for input freshness + starvation detection, not sampling.
+- **DD sampling observed-hourly → observed-DAILY** (pre-registration amendment, final review
+  2026-07-04): hourly NAV marks would corrupt the daily interest day-count and the delayed
+  CME feed makes intra-day marks noisy; the hourly timer is for input freshness + starvation
+  detection, not sampling.
 - **Margin-breach exit = full flatten** (conservative superset of the spec's §3.4 partial
   unwind).
+- **BRR tracking gate measurement amended 2026-08-14 (#1805, PRs #1806/#1809; threshold +
+  intent unchanged; zero trades to date so no realized measurement affected):** RR-type
+  comparison moved to contemporaneous print-time measurement (see Pre-registered Parameters).
+  Gate check moved per-quote → per-root (behavior-equivalent; skip reasons unchanged — a
+  gate-blocked roll still closes `roll_window_no_qualifying_expiry`). Missing historical book
+  coverage at the print is the §3.2 carve-out: per-root `brr_tracking_unmeasurable`, NOT a
+  live-cycle input failure — the cycle proceeds. `validate_brr`'s 2 % sanity band deliberately
+  still uses the LIVE mid. Per-root diagnostics (realized \|book−print\| offset + deviation)
+  ride the cycle report — `report["brr_tracking"]`, key always present — because INFO log
+  lines never reach journald (#1809).
 - **Deferred (honest gaps):** depth penalty beyond top-of-book; shadow leg-risk series wiring
   (`shadow_spot_next_cents` is never passed → the field stays 0); `brr_tracking_cost` expiry
   settlement (positions force-exit at the roll window instead of cash-settling to BRR at
