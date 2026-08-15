@@ -538,3 +538,200 @@ def test_settle_failure_plus_networkidle_failure_is_error(visual_audit_module) -
         ],
     )
     assert r.severity() == "error"
+
+
+# ─── Oneshot unit start-timeout vs the script's own budgets (#1825) ─────────
+#
+# 2026-08-15 journal: a post-merge deploy restarted the dashboard mid-sweep.
+# The audit script behaved exactly as designed — detected the refused socket
+# and entered its recovery poll (RESTART_RETRY_WAIT_S, 150s, resuming the page
+# loop the moment the socket returns) — but the poll pushed the ONESHOT unit
+# past its TimeoutStartSec=300, so systemd SIGTERM'd the run mid-poll ("start
+# operation timed out", status=15/TERM, "Failed with result 'timeout'") and
+# the unit latched failed on every deploy day. The 300s was sized "~30s for
+# 10 pages" in 2026-05; the portal is 23 pages now and the recovery poll
+# didn't exist then. Script-side behavior needed NO change; these tests keep
+# the unit's budget derived from the script's own numbers so page growth or a
+# poll-budget raise red-bars here before it latches the unit on gmk again.
+
+_AUDIT_UNIT = _REPO_ROOT / "deploy" / "systemd-user" / "sibyl-dashboard-audit-hourly.service"
+
+# Observed per-page capture cost on gmk: ~15-20s (goto + settle + networkidle
+# + full-page screenshot); budget the top of the range. The script's per-page
+# HARD ceiling (every timeout firing: goto 15s + portal-wait 5s + initial-route
+# 5s + settle 6s + networkidle 6s + artifacts) is ~40s+/page — but a run shaped
+# like that IS stuck, and killing it is what the timeout is for, so the floor
+# uses the observed budget, not the pathological one.
+_PER_PAGE_BUDGET_S = 20
+# uv startup + `uv run playwright install chromium`: a fast no-op normally, but
+# after a playwright version bump it downloads a fresh browser build — a real
+# deploy-day event (2026-06-02), so it belongs in the same worst case as the
+# restart poll.
+_STARTUP_BUDGET_S = 180
+
+
+# Bare seconds, optionally 's'-suffixed (systemd: `1200` == `1200s`). Other
+# valid systemd spans (20min, 1h, infinity) are deliberately NOT implemented —
+# the parser fails loudly and the unit file keeps plain seconds, so the floor
+# arithmetic below always compares like units.
+_TIMEOUT_SPAN_RE = re.compile(r"^(\d+)s?$")
+
+
+def _unit_timeout_start_sec(unit_path: Path = _AUDIT_UNIT) -> int:
+    """``TimeoutStartSec=`` from the unit's ``[Service]`` section, in seconds.
+
+    SECTION-AWARE (#1825 panel round): systemd only honors this key under
+    [Service] — the same key under [Unit]/[Install] is silently ignored, and
+    for Type=oneshot the start timeout then defaults to INFINITY. So a
+    wrong-section key means the stuck-run kill does not exist and must FAIL
+    here, exactly like a missing key. Last key wins (systemd assignment
+    semantics); ``1200s`` is tolerated; other span forms fail with a
+    rewrite-as-seconds message.
+    """
+    section: str | None = None
+    found: int | None = None
+    for raw in unit_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            continue
+        if section != "Service" or not line.startswith("TimeoutStartSec="):
+            continue
+        value = line.split("=", 1)[1].strip()
+        m = _TIMEOUT_SPAN_RE.match(value)
+        if m is None:
+            raise AssertionError(
+                f"TimeoutStartSec={value!r} in {unit_path} is not a bare-seconds "
+                "value (optionally 's'-suffixed) — rewrite 20min/1h/infinity "
+                "style spans as plain seconds so this parser and the floor "
+                "arithmetic below can read them"
+            )
+        found = int(m.group(1))  # keep scanning: last key wins
+    if found is None:
+        raise AssertionError(
+            f"TimeoutStartSec not set under [Service] in {unit_path} — a key in "
+            "any other section is systemd-IGNORED, and Type=oneshot then "
+            "defaults the start timeout to infinity, losing the stuck-run kill"
+        )
+    return found
+
+
+# ─── Parser self-tests (#1825 panel round) ───────────────────────────────────
+#
+# systemd only honors TimeoutStartSec= under [Service]; the same key under
+# [Unit]/[Install] is silently ignored, and for Type=oneshot the start timeout
+# then defaults to INFINITY — i.e. a wrong-section key means NO stuck-run kill
+# at all. A section-blind parser would read the phantom value and let the
+# floor tests pass while the real unit runs unbounded, so the parser itself is
+# pinned to systemd's semantics here.
+
+
+def test_unit_parser_rejects_key_outside_service_section(tmp_path: Path) -> None:
+    """TimeoutStartSec under [Unit] is systemd-IGNORED (oneshot start timeout
+    defaults to infinity) — the parser must FAIL, not report the phantom value."""
+    unit = tmp_path / "wrong-section.service"
+    unit.write_text(
+        "[Unit]\nDescription=x\nTimeoutStartSec=1200\n\n[Service]\nType=oneshot\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match=r"not set under \[Service\]"):
+        _unit_timeout_start_sec(unit)
+
+
+def test_unit_parser_accepts_trailing_s_suffix(tmp_path: Path) -> None:
+    """``1200s`` is the same systemd value as ``1200`` — tolerated."""
+    unit = tmp_path / "suffixed.service"
+    unit.write_text("[Service]\nTimeoutStartSec=1200s\n", encoding="utf-8")
+    assert _unit_timeout_start_sec(unit) == 1200
+
+
+def test_unit_parser_fails_clearly_on_other_span_forms(tmp_path: Path) -> None:
+    """``20min``/``1h``/``infinity`` are valid systemd spans this parser
+    deliberately does not implement — they must fail with a rewrite-as-seconds
+    message, never be mis-parsed or die with a bare ValueError."""
+    for span in ("20min", "1h", "infinity"):
+        unit = tmp_path / f"span-{span}.service"
+        unit.write_text(f"[Service]\nTimeoutStartSec={span}\n", encoding="utf-8")
+        with pytest.raises(AssertionError, match="bare-seconds"):
+            _unit_timeout_start_sec(unit)
+
+
+def test_unit_parser_last_key_wins(tmp_path: Path) -> None:
+    """systemd assignment semantics: a repeated key's LAST value is effective."""
+    unit = tmp_path / "repeated.service"
+    unit.write_text("[Service]\nTimeoutStartSec=300\nTimeoutStartSec=1200\n", encoding="utf-8")
+    assert _unit_timeout_start_sec(unit) == 1200
+
+
+def test_audit_unit_is_a_oneshot() -> None:
+    """The arithmetic below is about a oneshot's START timeout — pin the type
+    so a Type change forces this whole section to be revisited."""
+    lines = {raw.strip() for raw in _AUDIT_UNIT.read_text(encoding="utf-8").splitlines()}
+    assert "Type=oneshot" in lines, f"{_AUDIT_UNIT} is no longer Type=oneshot"
+
+
+# Red-before-latch margin (#1825 panel round): the floor test asserts
+# timeout >= floor + this margin, so the test goes red a comfortable 300s
+# BEFORE portal growth actually reaches the latch threshold — by construction
+# the unit test fails first, the gmk unit never latches first.
+_RED_BEFORE_LATCH_MARGIN_S = 300
+
+
+def test_unit_timeout_covers_deploy_day_worst_case(visual_audit_module) -> None:
+    """TimeoutStartSec must cover a full sweep PLUS one mid-sweep dashboard
+    restart recovery poll PLUS a post-bump browser download, with margin.
+
+    Derived from the script's own numbers — the page count comes from the SAME
+    collection the audit iterates (``DEFAULT_PAGES``), and the poll budget from
+    ``RESTART_RETRY_WAIT_S`` — not hardcoded, so adding portal pages or raising
+    the poll budget moves the floor and the unit can't silently fall behind the
+    script again (#1825: 23 pages × ~20s + 150s poll already exceeded the old
+    300s cap on its own). The +300s margin (``_RED_BEFORE_LATCH_MARGIN_S``)
+    makes this test redden comfortably before the latch threshold —
+    red-before-latch is by construction, not luck.
+    """
+    mod = visual_audit_module
+    # The audit script iterates DEFAULT_PAGES — size the floor off that exact
+    # collection, never an independent re-glob that could silently diverge.
+    n_pages = len(mod.DEFAULT_PAGES)
+    assert n_pages >= 10, f"DEFAULT_PAGES suspiciously small — derivation broke? found {n_pages}"
+    # Parity guard: DEFAULT_PAGES is itself filesystem-derived, but it carries
+    # a hardcoded 12-page fallback for a moved layout. If that fallback (or any
+    # future derivation change) disagrees with the shipped page fragments, the
+    # floor here would be sized for the wrong sweep — fail instead.
+    fs_pages = len(list(_PAGES_DIR.glob("*.html")))
+    assert n_pages == fs_pages, (
+        f"DEFAULT_PAGES ({n_pages}) diverged from pages/*.html ({fs_pages}) — "
+        "the floor below would be sized for a sweep the script won't run"
+    )
+    floor = n_pages * _PER_PAGE_BUDGET_S + mod.RESTART_RETRY_WAIT_S + _STARTUP_BUDGET_S
+    timeout = _unit_timeout_start_sec()
+    assert timeout >= floor + _RED_BEFORE_LATCH_MARGIN_S, (
+        f"TimeoutStartSec={timeout} in {_AUDIT_UNIT.name} is within "
+        f"{_RED_BEFORE_LATCH_MARGIN_S}s of the deploy-day worst case {floor}s "
+        f"({n_pages} pages × {_PER_PAGE_BUDGET_S}s + {mod.RESTART_RETRY_WAIT_S}s "
+        f"recovery poll + {_STARTUP_BUDGET_S}s startup) — raise the unit's "
+        "timeout now, before systemd SIGTERMs a healthy deploy-day audit "
+        "again (#1825)"
+    )
+
+
+def test_unit_timeout_is_pinned_and_below_the_hourly_cadence() -> None:
+    """Pin the exact value (drift must be deliberate — update the unit AND this
+    pin together) and keep it under the hourly timer cadence. systemd SKIPS a
+    timer trigger that fires while the unit is still active — triggers are
+    dropped, never overlapped — so a start timeout allowed to exceed one
+    cadence would let a single stuck run silently swallow the next hourly
+    audit(s). The <3600 pin prevents skipped audits, not overlap."""
+    timeout = _unit_timeout_start_sec()
+    assert timeout == 1200, (
+        f"TimeoutStartSec changed to {timeout} — if deliberate, update this pin "
+        "and re-check the arithmetic comment in the unit file"
+    )
+    assert timeout < 3600, (
+        "start timeout must stay below the hourly timer cadence — a run that "
+        "outlives one cadence makes systemd DROP the next trigger (a skipped "
+        "hourly audit; systemd never overlaps a oneshot with itself)"
+    )
