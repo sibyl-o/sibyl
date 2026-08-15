@@ -14,6 +14,7 @@ Requires the geometry at nulls.DEFAULT_GEOMETRY_PATH (scripts/rsi_build_geometry
 
 from __future__ import annotations
 
+import os
 import pickle
 import sys
 from pathlib import Path
@@ -29,6 +30,35 @@ from sibyl.research.rsi_experiment.worlds import GATE_NULL_WORLD
 
 #: Durable artifact home (A5-2): night 2 lived on tmpfs one reboot from loss.
 ARTIFACT_DIR = Path("data/research/rsi_run3")
+
+
+def resolve_out_dir() -> Path:
+    """Output directory for this shard's pickles.
+
+    ``RSI_RUN3_OUT_DIR`` overrides for the replay-for-persistence protocol
+    (2026-08-15): a replay writes to its own directory so attempt-3 files are
+    never overwritten. The GEOMETRY path is deliberately NOT overridden —
+    a replay must run on the original run's geometry bytes.
+    """
+    override = os.environ.get("RSI_RUN3_OUT_DIR")
+    return Path(override) if override else ARTIFACT_DIR
+
+
+def persist_outputs(res, *, shard: int, nshards: int, geometry_sha: str, out_dir: Path) -> None:
+    """Persist BOTH shard outputs: the canary artifact (unchanged contract)
+    and the full ``WorldSuiteResult`` — the pooled slope-CI's input, which
+    pre-protocol drivers let die with the process (2026-08-15 protocol §2).
+    The artifact is stamped before either pickle so the result's embedded
+    artifact and the standalone artifact are the same object state."""
+    if res.artifact is not None:
+        res.artifact.shard_index = shard
+        res.artifact.n_shards = nshards
+        res.artifact.geometry_sha256 = geometry_sha
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with open(out_dir / f"rsi_canary_null_{shard}.artifact.pkl", "wb") as f:
+        pickle.dump(res.artifact, f)
+    with open(out_dir / f"rsi_canary_null_{shard}.result.pkl", "wb") as f:
+        pickle.dump(res, f)
 
 
 def main() -> None:
@@ -64,13 +94,9 @@ def main() -> None:
     # integers at shard n, so a healthy null false-FAILs here at a material
     # rate — the BINDING verdict is the pooled one at the design n.
     print(f"  verdict at shard scale (ADVISORY — pooled verdict is binding): {detail}")
-    if res.artifact is not None:
-        res.artifact.shard_index = shard
-        res.artifact.n_shards = nshards
-        res.artifact.geometry_sha256 = geometry_sha
-    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
-    with open(ARTIFACT_DIR / f"rsi_canary_null_{shard}.artifact.pkl", "wb") as f:
-        pickle.dump(res.artifact, f)
+    persist_outputs(
+        res, shard=shard, nshards=nshards, geometry_sha=geometry_sha, out_dir=resolve_out_dir()
+    )
     print("artifact saved", flush=True)
 
 
