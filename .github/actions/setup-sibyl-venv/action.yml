@@ -21,6 +21,11 @@ description: >
 
   Inputs:
     extras       — the `--extra X --extra Y` string passed to `uv sync`.
+    sync-flags   — extra flags for `uv sync` (e.g. `--locked`). Default
+                   empty keeps the healing sync for jobs that just need a
+                   venv; a job that GATES on uv.lock must pass `--locked`
+                   so its own setup can't silently re-lock the drift it
+                   exists to catch (#1734).
     cache-suffix — VESTIGIAL (kept so existing callers don't break). No
                    longer used now that the GitHub `.venv` cache is gone;
                    remove from callers on next touch.
@@ -33,6 +38,13 @@ inputs:
     description: 'uv sync extras, e.g. "--extra dev --extra dashboard"'
     required: false
     default: '--extra dev'
+  sync-flags:
+    description: >-
+      Extra flags passed to `uv sync`, e.g. "--locked" (refuse — rather than
+      silently heal — a uv.lock that is stale vs pyproject; #1734). Default
+      empty: the plain healing sync.
+    required: false
+    default: ''
   cache-suffix:
     description: 'VESTIGIAL — unused since the GitHub .venv cache was removed (PERF-1).'
     required: false
@@ -59,4 +71,4 @@ runs:
       # Unconditional: there's no GitHub .venv cache to short-circuit on.
       # `git clean` wipes .venv each job, so uv sync rebuilds it by
       # hardlinking from the warm per-runner UV_CACHE_DIR (~seconds).
-      run: uv sync ${{ inputs.extras }}
+      run: uv sync ${{ inputs.sync-flags }} ${{ inputs.extras }}

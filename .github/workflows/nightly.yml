@@ -125,7 +125,10 @@ jobs:
           # >=3.13 errored the whole audit, which `|| true` + a 0-count then
           # silently read as "no vulnerabilities" (false-green; CI audit
           # 2026-06-04).
-          uv export --format requirements-txt --no-hashes --no-emit-project > /tmp/sibyl-reqs.txt
+          # --frozen (#1734): audit the SHIPPED uv.lock as-is — a bare
+          # `uv export` re-locks when pyproject drifted and would audit the
+          # runner's fresh resolution, not the pins production installs.
+          uv export --frozen --format requirements-txt --no-hashes --no-emit-project > /tmp/sibyl-reqs.txt
           uv tool run pip-audit -r /tmp/sibyl-reqs.txt --format json > pip-audit.json || true
           # Guard the false-green: an audit ERROR yields no/invalid JSON, and a
           # naive count would read 0. Require a valid dependencies array first.
