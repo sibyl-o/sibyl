@@ -286,6 +286,8 @@ Items with explicit `depends_on` / `blocks` relationships. Arrows point from dep
 
 ### Full Research Item Graph
 
+*Frozen historical snapshot (193-item-era registry, retained for lineage) — current counts live in File Architecture above (408 items / 22 categories).*
+
 All 193 items grouped by category, with dependency edges and status coloring. Green = implemented, orange = proposed.
 
 ```mermaid
@@ -505,6 +507,8 @@ graph TB
 
 ### Pipeline Flow
 
+*Frozen historical snapshot (193-item-era registry, retained for lineage) — current counts live in File Architecture above (408 items / 22 categories).*
+
 How the 16 research categories connect through the production trading pipeline:
 
 ```mermaid
@@ -572,6 +576,8 @@ graph LR
 ```
 
 ### Category Distribution
+
+*Frozen historical snapshot (193-item-era registry, retained for lineage) — current counts live in File Architecture above (408 items / 22 categories).*
 
 ```mermaid
 pie title Research Items by Category
@@ -691,6 +697,8 @@ gantt
 ```
 
 ### Domain Coverage Graph
+
+*Frozen historical snapshot (193-item-era registry, retained for lineage) — current counts live in File Architecture above (408 items / 22 categories).*
 
 Which domains each category primarily serves:
 
@@ -898,6 +906,8 @@ Which research items apply to which prediction domains:
 
 ## Implementation Timeline
 
+*Frozen historical snapshot (193-item-era registry, retained for lineage) — current counts live in File Architecture above (408 items / 22 categories).*
+
 When each item was implemented, grouped by development session:
 
 ```
@@ -987,6 +997,8 @@ When each item was implemented, grouped by development session:
 ```
 
 ## Category Summaries
+
+*Frozen historical snapshot (193-item-era registry, retained for lineage) — current counts live in File Architecture above (408 items / 22 categories).*
 
 ### Feature Engineering (17 items, 13 implemented / 4 proposed)
 
