@@ -27,7 +27,9 @@ Production guarantees (locked by tests in ``test_pg_event_bus.py``):
   determined by transaction commit order, not application call order).
 * **Reconnect-on-failure**: a failed ``_persist_event`` flips
   ``_pg_available`` to False and spawns a daemon reconnect thread
-  that retries every 30s until ``_try_connect()`` succeeds.
+  that retries every 30s until ``_try_connect()`` succeeds — but only
+  when the failing connection is still the published one (a superseded
+  connection's late failure must not clobber a fresh reconnect).
   ``stop()`` is TERMINAL and idempotent: it sets ``_stop_event`` (the
   backoff is ``Event.wait(30)``, not ``time.sleep(30)``, so the daemon
   wakes immediately — no ≤30s zombie window, #1815) and then briefly
@@ -103,8 +105,11 @@ class PgEventBus:
         self._reconnect_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         # Serializes connection publication (_try_connect phase 2), teardown
-        # (stop()) and reconnect spawning (_schedule_reconnect). NEVER held
-        # across blocking I/O — psycopg2.connect runs outside it (#1823).
+        # snapshotting (stop()) and reconnect spawning (_schedule_reconnect).
+        # NEVER held across blocking I/O — psycopg2.connect, every
+        # conn.close() and listener.stop() all run outside it (#1823 +
+        # panel round: stop() snapshots-and-nulls under the lock, then
+        # tears down the locals after release).
         self._lifecycle_lock = threading.Lock()
 
         # Cross-domain signal cache: {(event_type, domain): (timestamp, payload)}
@@ -155,17 +160,32 @@ class PgEventBus:
         # _stop_event BEFORE taking this lock, so a publisher acquiring
         # the lock after stop() began always observes the event and
         # refuses; one that published before stop()'s teardown got the
-        # lock has its connection closed by that teardown (same lock).
+        # lock has its connection snapshotted by that teardown (same
+        # lock) and closed after it releases. A connection this publish
+        # DISPLACES (a reconnect landing while a half-dead conn is still
+        # installed) is swapped out under the lock and closed after
+        # release — never silently leaked (#1823 panel round). The log
+        # call sits outside the locked section too: nothing in it needs
+        # the lock, and logging handlers can block.
+        published = False
+        displaced: Any = None
         with self._lifecycle_lock:
             if not self._stop_event.is_set():
-                self._publisher_conn = conn
+                displaced, self._publisher_conn = self._publisher_conn, conn
                 # Cache the resolved password so listener/reader connections
                 # opened later in start() use the same credential.
                 if not self._password:
                     self._password = password
                 self._pg_available = True
-                logger.info("PgEventBus: connected to PG")
-                return True
+                published = True
+        if published:
+            if displaced is not None:
+                try:
+                    displaced.close()
+                except Exception:
+                    pass
+            logger.info("PgEventBus: connected to PG")
+            return True
         # stop() won the race mid-connect: the bus is dead — close the
         # fresh connection (outside the lock; close touches the socket).
         try:
@@ -432,15 +452,30 @@ class PgEventBus:
         ``_try_connect`` re-checks the event under that same lock before
         publishing. A mid-flight connect therefore has exactly two
         outcomes: (a) it took the lock first, while the event was still
-        clear — its published connection is closed by the locked teardown
-        below; or (b) it takes the lock after the event is set — it
-        refuses to publish and closes its local connection itself. No
-        interleave lets a connection survive ``stop()``, and no torn
-        close-then-reassign exists, because publish and teardown are each
-        atomic under the lock. The daemon join deliberately happens
-        OUTSIDE the lock: the daemon's own ``_try_connect`` must be able
-        to take the lock to observe the stop and roll back — joining
-        while holding it would deadlock.
+        clear — its published connection is snapshotted-and-nulled by the
+        locked teardown below and closed once the lock is released; or
+        (b) it takes the lock after the event is set — it refuses to
+        publish and closes its local connection itself. No interleave
+        lets a connection survive ``stop()``, and no torn
+        close-then-reassign exists, because publish and the
+        snapshot-and-null are each atomic under the lock. The daemon join
+        deliberately happens OUTSIDE the lock: the daemon's own
+        ``_try_connect`` must be able to take the lock to observe the
+        stop and roll back — with ``join(timeout=2.0)`` holding it would
+        not be a true deadlock, but it WOULD be a guaranteed 2s stall
+        that times out the join and skips the rollback.
+
+        Blocking teardown runs OUTSIDE the lock too (#1823 panel round):
+        under the lock this method only snapshots the listener/connections
+        into locals and nulls the fields; ``listener.stop()`` and the
+        ``close()`` calls — all potentially-blocking socket I/O — happen
+        after release. The re-entry hazard is real: ``_PgListener.run``
+        invokes ``_on_notify`` on its own thread, ``_on_notify`` publishes
+        into the local bus whose subscribers run synchronously and may
+        publish derived events, and a failed ``_persist_event`` there
+        reaches ``_schedule_reconnect``, which takes this lock — holding
+        it across a stalled close would stall that entire path for the
+        close's duration.
         """
         self._stop_event.set()
         # Snapshot the daemon under the lock so a spawn racing this stop()
@@ -456,22 +491,20 @@ class PgEventBus:
                 thread is threading.current_thread() or not thread.is_alive()
             ):
                 self._reconnect_thread = None
-            if self._listener is not None:
-                self._listener.stop()
-                self._listener = None
-            if self._reader_conn is not None:
-                try:
-                    self._reader_conn.close()
-                except Exception:
-                    pass
-                self._reader_conn = None
-            if self._publisher_conn is not None:
-                try:
-                    self._publisher_conn.close()
-                except Exception:
-                    pass
-                self._publisher_conn = None
+            # Snapshot-and-null ONLY — every blocking call happens after
+            # the lock is released (see docstring, #1823 panel round).
+            listener, self._listener = self._listener, None
+            reader, self._reader_conn = self._reader_conn, None
+            publisher, self._publisher_conn = self._publisher_conn, None
             self._pg_available = False
+        if listener is not None:
+            listener.stop()
+        for conn in (reader, publisher):
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     # ── Properties ────────────────────────────────────────────────
 
@@ -551,13 +584,23 @@ class PgEventBus:
         domain: str | None,
         payload: dict,
     ) -> int | None:
-        """INSERT into sibyl_events. Returns event id, or None if PG unavailable."""
+        """INSERT into sibyl_events. Returns event id, or None if PG unavailable.
+
+        The degrade path carries connection IDENTITY (#1823 panel round):
+        the conn used for the failed execute is captured up front, and
+        ``_pg_available`` flips False under ``_lifecycle_lock`` only if
+        that conn is STILL the published one — a stale conn's late failure
+        must not clobber the True a fresh reconnect just published (nor
+        spawn a reconnect for a conn that is no longer current). The
+        success hot path stays completely lock-free.
+        """
         if not self._pg_available:
             return None
+        conn = self._publisher_conn
         try:
             import psycopg2.extras
 
-            with self._publisher_conn.cursor() as cur:
+            with conn.cursor() as cur:
                 cur.execute(
                     "INSERT INTO sibyl_events (channel, event_type, domain, payload, producer_id) "
                     "VALUES (%s, %s, %s, %s, %s) RETURNING id",
@@ -566,9 +609,20 @@ class PgEventBus:
                 row = cur.fetchone()
                 return row[0] if row else None
         except Exception:
-            logger.warning("PgEventBus: persist failed, degrading to in-memory")
-            self._pg_available = False
-            self._schedule_reconnect()
+            with self._lifecycle_lock:
+                is_current = self._publisher_conn is conn
+                if is_current:
+                    self._pg_available = False
+            if is_current:
+                logger.warning("PgEventBus: persist failed, degrading to in-memory")
+                # Outside the lock — _schedule_reconnect takes it itself
+                # (non-reentrant Lock).
+                self._schedule_reconnect()
+            else:
+                logger.warning(
+                    "PgEventBus: persist failed on a superseded connection; "
+                    "current connection unaffected"
+                )
             return None
 
     def _start_listener(self, loop: Any = None) -> None:

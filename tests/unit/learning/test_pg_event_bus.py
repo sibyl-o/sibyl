@@ -902,6 +902,142 @@ class TestLifecycleLockSerialization:
             monkeypatch.undo()
             bus.stop()
 
+    def test_stop_teardown_runs_outside_lifecycle_lock(self):
+        # #1823 panel BLOCKER — stop() must NOT hold _lifecycle_lock across
+        # blocking teardown (listener.stop() + conn.close()). The re-entry
+        # hazard is real: _PgListener.run calls _on_notify on its own thread,
+        # _on_notify -> _local_bus.publish runs subscribers synchronously,
+        # a subscriber's derived publish that fails persist reaches
+        # _schedule_reconnect, which takes _lifecycle_lock. If stop() holds
+        # the lock across a stalled close, that whole notify path stalls
+        # behind it. The listener double here needs the lock from inside
+        # its stop() — exactly what a teardown-concurrent notify path needs.
+        bus = PgEventBus(enable_pg=False)
+        acquired: list[bool] = []
+
+        class _LockNeedingListener:
+            def stop(self_inner):
+                got = bus._lifecycle_lock.acquire(timeout=1.0)
+                acquired.append(got)
+                if got:
+                    bus._lifecycle_lock.release()
+
+        bus._listener = _LockNeedingListener()  # type: ignore[assignment]
+        bus.stop()
+
+        assert acquired == [True], (
+            "listener teardown ran while stop() still held _lifecycle_lock "
+            "— the notify->persist-fail->_schedule_reconnect path would stall"
+        )
+        assert bus._listener is None
+
+    def test_schedule_reconnect_not_blocked_by_stalled_close(self):
+        # The pinned observable form of the same BLOCKER: while stop() is
+        # stalled inside a blocking publisher-conn close(), a concurrent
+        # _schedule_reconnect (a persist failure racing the teardown) must
+        # complete within a tight bound instead of queueing behind the
+        # teardown on _lifecycle_lock.
+        bus = PgEventBus(enable_pg=False)
+        close_entered = threading.Event()
+        release_close = threading.Event()
+
+        class _BlockingCloseConn:
+            def close(self_inner):
+                close_entered.set()
+                release_close.wait(timeout=5.0)
+
+        bus._publisher_conn = _BlockingCloseConn()
+        bus._pg_available = True
+
+        stopper = threading.Thread(target=bus.stop)
+        stopper.start()
+        try:
+            assert close_entered.wait(timeout=5.0), "stop() never reached close()"
+
+            done = threading.Event()
+
+            def _racer():
+                bus._schedule_reconnect()
+                done.set()
+
+            racer = threading.Thread(target=_racer, daemon=True)
+            racer.start()
+            assert done.wait(timeout=1.0), (
+                "_schedule_reconnect stalled behind stop()'s blocking teardown"
+            )
+            # Stopped bus: the locked stopped-check refused the spawn.
+            assert bus._reconnect_thread is None
+        finally:
+            release_close.set()
+            stopper.join(timeout=5.0)
+            assert not stopper.is_alive()
+            bus.stop()
+
+    def test_stale_conn_persist_failure_does_not_clobber_fresh_conn(self):
+        # #1823 panel (4-leg majority) — the degrade path gains connection
+        # identity. A persist that captured old conn A and fails AFTER the
+        # reconnect daemon published fresh conn B + _pg_available=True must
+        # NOT clobber the fresh True (and must not spawn a reconnect for a
+        # conn that is no longer current).
+        bus = PgEventBus(enable_pg=False)
+        import psycopg2
+
+        conn_b = MagicMock()  # the fresh conn a reconnect just published
+
+        conn_a = MagicMock()  # the stale conn this persist captured
+        cursor_a = MagicMock()
+        conn_a.cursor.return_value.__enter__ = lambda s: cursor_a
+        conn_a.cursor.return_value.__exit__ = MagicMock(return_value=False)
+
+        def _reconnect_lands_then_a_fails(*args, **kwargs):
+            # Interleave: the daemon's phase-2 publish lands between A's
+            # capture and A's failure.
+            bus._publisher_conn = conn_b
+            bus._pg_available = True
+            raise psycopg2.OperationalError("stale socket")
+
+        cursor_a.execute.side_effect = _reconnect_lands_then_a_fails
+
+        bus._publisher_conn = conn_a
+        bus._pg_available = True
+
+        assert bus._persist_event("settlement", "settlement", "crypto", {"x": 1}) is None
+        assert bus._pg_available is True, "stale conn's failure clobbered the fresh reconnect"
+        assert bus._publisher_conn is conn_b
+        assert bus._reconnect_thread is None
+
+        # ...while a failure on the CURRENT conn (B) still degrades.
+        cursor_b = MagicMock()
+        conn_b.cursor.return_value.__enter__ = lambda s: cursor_b
+        conn_b.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        cursor_b.execute.side_effect = psycopg2.OperationalError("down")
+
+        assert bus._persist_event("settlement", "settlement", "crypto", {"x": 2}) is None
+        assert bus._pg_available is False
+        bus.stop()
+
+    def test_try_connect_closes_displaced_publisher_conn(self, monkeypatch):
+        # #1823 panel (OpenAI HIGH) — phase-2 publish over an EXISTING
+        # publisher conn must swap-and-close the displaced one, not leak it.
+        # (Reachable when a reconnect succeeds while a previous — possibly
+        # half-dead — connection is still installed.)
+        bus = PgEventBus(dsn="host=test", password="pw", enable_pg=False)
+        old_conn = MagicMock()
+        bus._publisher_conn = old_conn
+        bus._pg_available = True
+
+        fresh = MagicMock()
+        import psycopg2
+
+        monkeypatch.setattr(psycopg2, "connect", lambda dsn, *, password: fresh)
+
+        assert bus._try_connect() is True
+        assert bus._publisher_conn is fresh
+        old_conn.close.assert_called_once()
+        assert bus.pg_available is True
+        bus.stop()
+        fresh.close.assert_called_once()
+
 
 # ── Notify handler ──────────────────────────────────────────────────
 
