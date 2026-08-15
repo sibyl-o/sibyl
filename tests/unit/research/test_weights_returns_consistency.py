@@ -247,6 +247,7 @@ def test_tail_damped_vol_target_weights_reconcile(tmp_path):
     assert flat_checked > 0, "Pre-floor (avail < GARCH_WINDOW_FLOOR) dates should be flat"
 
 
+@pytest.mark.timeout(300)  # MS-GARCH fitting on 900-bar panel exceeds the 60s default
 def test_msgarch_regime_weights_reconcile(tmp_path):
     """msgarch_regime.R (wave-2 P1 T8) — 2-regime MS-GARCH (MSGARCH) low-vol-
     regime-probability x momentum timing on the rstrat_scaled_ew_book
