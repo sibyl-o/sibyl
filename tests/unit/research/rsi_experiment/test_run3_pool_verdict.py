@@ -172,9 +172,9 @@ class TestPooledVerdict:
         assert "DECISION-level false promotions 0/10" in report.detail
 
     def test_decision_ceiling_fails_pooled_verdict(self, tool, tmp_path):
-        # ceiling scales as (4 * n) // 200 → 0 at n=10, so one shard carrying
-        # 1 firing... would pass at k=... use enough firings to exceed at any
-        # scale: 5 firings in 10 reps exceeds every k ≤ 4-of-200 scaling.
+        # The ceiling scales as (4 * n) // 200 = 0 at this n=10 test scale, so
+        # ANY pooled firing count above zero must fail the verdict; 5 firings
+        # also exceeds the k=4 ceiling at every accepted design n.
         cfg = ExperimentConfig()
         _write_shard_files(
             tmp_path,
@@ -285,3 +285,187 @@ class TestStdoutCrossCheck:
             "CANARY-NULL SHARD 0: reps=5 decision_false_promo=1 gate_pass_reps=1 mirror_rej=2\n"
         )
         tool.crosscheck_stdout_counters(tmp_path / "replay", out)  # no raise
+
+
+# ─────────────────── panel-hardening round (#1826 review) ────────────────────
+
+
+class TestFailClosedBoundaries:
+    @pytest.fixture(scope="class")
+    def tool(self):
+        return _load_script("rsi_pool_verdict")
+
+    def _shard_with_gated(self, cfg, shard, n_shards, gated_list):
+        res = _result(cfg, shard, n_shards, reps=len(gated_list))
+        res.artifact.gated_per_replicate = list(gated_list)
+        res.artifact.gated_slots = sum(gated_list)
+        return res
+
+    def test_exposure_exactly_at_cap_proceeds(self, tool, tmp_path):
+        # A5-5.4 froze a CLOSED band [25%, 98%]: exactly 98.0% gated is INSIDE
+        # the band and must proceed to the criteria (the sweep's '≥98%' prose
+        # is the looser restatement; the kernel doc's band is the frozen one).
+        cfg = ExperimentConfig()
+        per = [628, 628, 628, 628, 624]  # sums 3136 = 0.98 × (5 × 640)
+        _write_shard_files(
+            tmp_path,
+            [
+                self._shard_with_gated(cfg, 0, 2, per),
+                self._shard_with_gated(cfg, 1, 2, per),
+            ],
+        )
+        report = tool.pooled_verdict(tmp_path, cfg, expected_total_reps=10)
+        assert report.ok is True  # 6272/6400 == 0.98 exactly → inside the band
+
+    def test_exposure_one_slot_above_cap_voids(self, tool, tmp_path):
+        cfg = ExperimentConfig()
+        per_hi = [629, 628, 628, 628, 624]  # 3137 → pooled 6273/6400 > 0.98
+        per = [628, 628, 628, 628, 624]
+        _write_shard_files(
+            tmp_path,
+            [
+                self._shard_with_gated(cfg, 0, 2, per_hi),
+                self._shard_with_gated(cfg, 1, 2, per),
+            ],
+        )
+        with pytest.raises(RuntimeError, match="VOID"):
+            tool.pooled_verdict(tmp_path, cfg, expected_total_reps=10)
+
+    def test_zero_expected_slots_refuses_not_passes(self, tool):
+        # a degenerate pooled artifact must not sail under the cap as 0.0
+        art = _artifact(ExperimentConfig(), 0, 1)
+        art.expected_slots = 0
+        with pytest.raises(RuntimeError, match="expected_slots"):
+            tool.assert_exposure_within_band(art)
+
+    def test_duplicate_shard_alias_refused(self, tool, tmp_path):
+        # 'rsi_canary_null_03' and 'rsi_canary_null_3' both parse to shard 3 —
+        # a silent double-count of one shard's counters and slopes. Refuse.
+        cfg = ExperimentConfig()
+        res = _result(cfg, 3, 12)
+        _write_shard_files(tmp_path, [res])
+        import shutil as _sh
+
+        _sh.copy(
+            tmp_path / "rsi_canary_null_3.artifact.pkl",
+            tmp_path / "rsi_canary_null_03.artifact.pkl",
+        )
+        with pytest.raises(RuntimeError, match="duplicate|collision|unrecognized"):
+            tool.pooled_verdict(tmp_path, cfg, expected_total_reps=5)
+
+    def test_result_slope_series_must_match_replicate_count(self, tool, tmp_path):
+        # a result carrying 5 replicates but 4 slopes would silently hand the
+        # pooled slope CI the wrong sample — refuse per shard.
+        cfg = ExperimentConfig()
+        r0, r1 = _result(cfg, 0, 2), _result(cfg, 1, 2)
+        r0.slope_deltas = r0.slope_deltas[:-1]
+        _write_shard_files(tmp_path, [r0, r1])
+        with pytest.raises(RuntimeError, match="shard 0.*slope"):
+            tool.pooled_verdict(tmp_path, cfg, expected_total_reps=10)
+
+
+class TestStdoutCrossCheckHardening:
+    @pytest.fixture(scope="class")
+    def tool(self):
+        return _load_script("rsi_pool_verdict")
+
+    def test_two_summary_lines_refused(self, tool, tmp_path):
+        # crash-rerun lane can append a second summary — first-match-wins would
+        # silently check the aborted one; exactly one line is required.
+        cfg = ExperimentConfig()
+        _write_shard_files(tmp_path / "replay", [_result(cfg, 0, 1)])
+        out = tmp_path / "attempt3"
+        out.mkdir()
+        line = "CANARY-NULL SHARD 0: reps=5 decision_false_promo=0 gate_pass_reps=1 mirror_rej=0\n"
+        (out / "shard_0.out").write_text(line + line)
+        with pytest.raises(RuntimeError, match="exactly one"):
+            tool.crosscheck_stdout_counters(tmp_path / "replay", out)
+
+    def test_shard_id_inside_file_must_match_filename(self, tool, tmp_path):
+        cfg = ExperimentConfig()
+        _write_shard_files(tmp_path / "replay", [_result(cfg, 0, 1)])
+        out = tmp_path / "attempt3"
+        out.mkdir()
+        (out / "shard_0.out").write_text(
+            "CANARY-NULL SHARD 7: reps=5 decision_false_promo=0 gate_pass_reps=1 mirror_rej=0\n"
+        )
+        with pytest.raises(RuntimeError, match="shard 0.*says shard 7|shard id"):
+            tool.crosscheck_stdout_counters(tmp_path / "replay", out)
+
+    def test_zero_result_pickles_is_not_verified(self, tool, tmp_path):
+        (tmp_path / "replay").mkdir()
+        (tmp_path / "attempt3").mkdir()
+        with pytest.raises(RuntimeError, match="no result pickles"):
+            tool.crosscheck_stdout_counters(tmp_path / "replay", tmp_path / "attempt3")
+
+
+class TestIdentityAndCliHardening:
+    @pytest.fixture(scope="class")
+    def tool(self):
+        return _load_script("rsi_pool_verdict")
+
+    def test_empty_dirs_do_not_verify(self, tool, tmp_path):
+        (tmp_path / "replay").mkdir()
+        (tmp_path / "attempt3").mkdir()
+        with pytest.raises(RuntimeError, match="no artifacts"):
+            tool.verify_replay_identity(tmp_path / "replay", tmp_path / "attempt3")
+
+    def test_main_requires_verify_against(self, tool, monkeypatch, tmp_path, capsys):
+        # the binding path must be fail-closed BY CONSTRUCTION: without the
+        # attempt-3 dir the identity + stdout steps cannot run, so main() must
+        # refuse to PARSE (argparse 'required'), not merely stumble later on an
+        # empty directory — the stderr assertion pins the refusal mechanism.
+        monkeypatch.setattr("sys.argv", ["rsi_pool_verdict.py", str(tmp_path)])
+        with pytest.raises(SystemExit) as exc:
+            tool.main()
+        assert exc.value.code == 2
+        assert "required" in capsys.readouterr().err
+
+    def test_unexpected_exception_exits_2_not_traceback(self, tool, monkeypatch, tmp_path):
+        # exit-code contract: 0 = PASS, 2 = FAIL/VOID/refusal. A corrupt pickle
+        # must land in 2 (scripted adjudication), not a raw traceback exit 1.
+        cfg = ExperimentConfig()
+        replay = tmp_path / "replay"
+        attempt = tmp_path / "attempt3"
+        _write_shard_files(replay, [_result(cfg, 0, 1)])
+        _write_shard_files(attempt, [_result(cfg, 0, 1)])
+        (attempt / "shard_0.out").write_text(
+            "CANARY-NULL SHARD 0: reps=5 decision_false_promo=0 gate_pass_reps=1 mirror_rej=0\n"
+        )
+        (replay / "rsi_canary_null_0.result.pkl").write_bytes(b"not a pickle")
+        monkeypatch.setattr(
+            "sys.argv",
+            ["rsi_pool_verdict.py", str(replay), "--verify-against", str(attempt)],
+        )
+        with pytest.raises(SystemExit) as exc:
+            tool.main()
+        assert exc.value.code == 2
+
+
+class TestShardDriverHardening:
+    @pytest.fixture(scope="class")
+    def shard_script(self):
+        return _load_script("rsi_canary_null_shard")
+
+    def test_persist_refuses_none_artifact(self, shard_script, tmp_path):
+        cfg = ExperimentConfig()
+        res = _result(cfg, 0, 1)
+        res.artifact = None
+        with pytest.raises(RuntimeError, match="no artifact"):
+            shard_script.persist_outputs(
+                res, shard=0, nshards=1, geometry_sha="c" * 64, out_dir=tmp_path
+            )
+
+    def test_empty_out_dir_env_is_unset(self, shard_script, monkeypatch):
+        # Path("") is cwd — an empty env var must mean 'default', not 'here'
+        monkeypatch.setenv("RSI_RUN3_OUT_DIR", "")
+        assert shard_script.resolve_out_dir() == shard_script.ARTIFACT_DIR
+
+    def test_geometry_expectation_mismatch_refuses(self, shard_script, monkeypatch):
+        monkeypatch.setenv("RSI_RUN3_EXPECT_GEOMETRY_SHA", "d" * 64)
+        with pytest.raises(RuntimeError, match="geometry.*mismatch|mismatch.*geometry"):
+            shard_script.assert_expected_geometry("e" * 64)
+        monkeypatch.setenv("RSI_RUN3_EXPECT_GEOMETRY_SHA", "e" * 64)
+        shard_script.assert_expected_geometry("e" * 64)  # no raise
+        monkeypatch.delenv("RSI_RUN3_EXPECT_GEOMETRY_SHA")
+        shard_script.assert_expected_geometry("f" * 64)  # unset → no expectation

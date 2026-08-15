@@ -38,14 +38,17 @@ harness persistence.
 4. IDENTITY CHECK, hard-fail: every replay artifact must equal the
    corresponding attempt-3 artifact **field-for-field, floats exact** (the
    determinism the design claims is bit-level; anything less is a
-   DIVERGENCE). A divergence on any shard voids the replay, indicts the
+   DIVERGENCE; comparison is value-exact `!=`, so a NaN field always
+   diverges — deliberately, since NaN in these fields is itself a defect). A divergence on any shard voids the replay, indicts the
    determinism premise the crash-rerun lane also relies on, and forces a
    fresh fully-persisting run — that outcome would itself be a material
    finding.
 5. On identity: the replay's `slope_deltas` ARE attempt 3's, and the
    binding pooled verdict is computed by `scripts/rsi_pool_verdict.py`:
    `pool_artifacts` provenance (unchanged), then the A5-5.4 acceptance
-   bands — including the 98% cap, coded here, read BEFORE any criterion
+   bands — including the exposure cap, coded here as the kernel doc froze
+   it (a CLOSED band [25%, 98%]: exactly 98.0% is inside, VOID fires
+   strictly above), read BEFORE any criterion
    per A5-5.4 — then `WorldSuiteResult.verdict(is_gate_null=True,
    config=…)` on the pooled result (ceiling k=4, mirror ceiling, slope CI,
    prevalence). The stdout counters from attempt 3 are cross-checked

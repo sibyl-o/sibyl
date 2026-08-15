@@ -49,18 +49,43 @@ _SUMMARY_RE = re.compile(
 
 
 def parse_shard_summary(text: str) -> dict[str, int]:
-    """Parse the durable per-shard stdout summary line into its counters."""
-    m = _SUMMARY_RE.search(text)
-    if m is None:
-        raise RuntimeError("no CANARY-NULL SHARD summary line found")
-    return {k: int(v) for k, v in m.groupdict().items()}
+    """Parse the durable per-shard stdout summary line into its counters.
+
+    Exactly ONE summary line is required (#1826 panel, 7/7 legs): the
+    crash-rerun lane can append a second summary to a shard's ``.out``, and a
+    first-match-wins parse would silently check the aborted one."""
+    matches = list(_SUMMARY_RE.finditer(text))
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"expected exactly one CANARY-NULL SHARD summary line, found {len(matches)}"
+        )
+    return {k: int(v) for k, v in matches[0].groupdict().items()}
+
+
+_FILENAME_RE = re.compile(r"rsi_canary_null_(\d+)\.(artifact|result)\.pkl")
 
 
 def _shard_index_of(path: Path) -> int:
-    m = re.search(r"rsi_canary_null_(\d+)\.", path.name)
+    # fullmatch (#1826 panel): 'rsi_canary_null_0.extra.artifact.pkl' must be
+    # unrecognized, not silently parsed as shard 0
+    m = _FILENAME_RE.fullmatch(path.name)
     if m is None:
         raise RuntimeError(f"{path}: unrecognized shard filename")
     return int(m.group(1))
+
+
+def _shard_map(paths, what: str) -> dict[int, Path]:
+    """{shard: path}, refusing index collisions (#1826 panel, Kimi H2:
+    'rsi_canary_null_03' and 'rsi_canary_null_3' both parse to shard 3 —
+    a dict comprehension would silently shadow one while a naive loop
+    double-counts)."""
+    out: dict[int, Path] = {}
+    for p in paths:
+        s = _shard_index_of(p)
+        if s in out:
+            raise RuntimeError(f"duplicate {what} files for shard {s}: {out[s].name}, {p.name}")
+        out[s] = p
+    return out
 
 
 def _load(path: Path):
@@ -82,8 +107,12 @@ def verify_replay_identity(replay_dir: Path, attempt_dir: Path) -> None:
     attempt-3 artifact field-for-field; shard sets must match exactly.
     Any divergence voids the replay and indicts the determinism premise."""
     pat = "rsi_canary_null_*.artifact.pkl"
-    replay = {_shard_index_of(p): p for p in sorted(Path(replay_dir).glob(pat))}
-    attempt = {_shard_index_of(p): p for p in sorted(Path(attempt_dir).glob(pat))}
+    replay = _shard_map(sorted(Path(replay_dir).glob(pat)), "artifact")
+    attempt = _shard_map(sorted(Path(attempt_dir).glob(pat)), "artifact")
+    if not replay:
+        # an empty comparison must never print VERIFIED (#1826 panel): a
+        # typo'd path would otherwise "verify" zero shards
+        raise RuntimeError(f"no artifacts found in {replay_dir} — nothing to verify")
     if set(replay) != set(attempt):
         lopsided = sorted(set(replay).symmetric_difference(attempt))
         names = ", ".join(f"shard {s}" for s in lopsided)
@@ -105,12 +134,24 @@ def verify_replay_identity(replay_dir: Path, attempt_dir: Path) -> None:
 def crosscheck_stdout_counters(replay_dir: Path, attempt_out_dir: Path) -> None:
     """Protocol §5: attempt 3's durable stdout counters must equal the
     replay's persisted result counters — part of the identity argument."""
-    for rp in sorted(Path(replay_dir).glob("rsi_canary_null_*.result.pkl")):
-        s = _shard_index_of(rp)
+    result_paths = _shard_map(
+        sorted(Path(replay_dir).glob("rsi_canary_null_*.result.pkl")), "result"
+    )
+    if not result_paths:
+        raise RuntimeError(f"no result pickles in {replay_dir} — nothing to cross-check")
+    for s, rp in sorted(result_paths.items()):
         out = Path(attempt_out_dir) / f"shard_{s}.out"
         if not out.exists():
             raise RuntimeError(f"shard {s}: no attempt-3 stdout at {out}")
         parsed = parse_shard_summary(out.read_text())
+        if parsed["shard"] != s:
+            # shard_0.out carrying a shard-7 summary with matching counters
+            # must not pass (#1826 panel, OpenAI): the summary's own shard id
+            # is part of the identity being checked
+            raise RuntimeError(
+                f"DIVERGED: shard {s} stdout file says shard {parsed['shard']} — "
+                "shard id inside the summary must match the filename"
+            )
         res: WorldSuiteResult = _load(rp)
         expected = {
             "reps": res.n_replicates,
@@ -147,26 +188,20 @@ def pooled_verdict(
     ``verdict(is_gate_null=True)``.
     """
     dirpath = Path(dirpath)
-    art_paths = sorted(str(p) for p in dirpath.glob("rsi_canary_null_*.artifact.pkl"))
+    art_map = _shard_map(sorted(dirpath.glob("rsi_canary_null_*.artifact.pkl")), "artifact")
+    art_paths = [str(art_map[s]) for s in sorted(art_map)]
     pooled_art = pool_artifacts(art_paths, cfg, expected_total_reps=expected_total_reps)
 
-    # A5-5.4 band, read before any criterion: a ≥98%-gated run means the
-    # eligibility layer stopped rejecting anything — VOID, not FAIL.
-    frac = pooled_art.gated_slots / pooled_art.expected_slots if pooled_art.expected_slots else 0.0
-    if frac > EXPOSURE_CAP:
-        raise RuntimeError(
-            f"VOID (A5-5.4): pooled gated exposure {frac:.1%} exceeds the 98% cap — "
-            "eligibility bypass; no criterion is read"
-        )
-
+    # Per-shard result/artifact pairing is PROVENANCE, so it runs before the
+    # band read (#1826 panel, GLM: a generation-mismatched pair must not hide
+    # behind an exposure VOID).
     pooled = WorldSuiteResult(world=pooled_art.world, n_replicates=0)
-    for ap in art_paths:
-        s = _shard_index_of(Path(ap))
+    for s in sorted(art_map):
         rp = dirpath / f"rsi_canary_null_{s}.result.pkl"
         if not rp.exists():
             raise RuntimeError(f"shard {s}: artifact present but no result pickle at {rp}")
         res: WorldSuiteResult = _load(rp)
-        standalone: NullCalibrationArtifact = _load(Path(ap))
+        standalone: NullCalibrationArtifact = _load(art_map[s])
         if res.artifact is None:
             raise RuntimeError(f"shard {s}: result pickle carries no artifact")
         bad = _artifact_mismatches(res.artifact, standalone)
@@ -175,15 +210,71 @@ def pooled_verdict(
                 f"shard {s}: result/artifact mismatch on field(s) {bad} — the two pickles "
                 "must travel as one generation; re-run the shard"
             )
+        # result-side series/count tie-outs (#1826 panel, OpenAI/Kimi): a
+        # result carrying N replicates but N-1 slopes would hand the pooled
+        # slope CI the wrong sample while every other check passes
+        if len(res.slope_deltas) != res.n_replicates:
+            raise RuntimeError(
+                f"shard {s}: {len(res.slope_deltas)} slope deltas for "
+                f"{res.n_replicates} replicates — re-run the shard"
+            )
+        if res.n_replicates != standalone.n_replicates:
+            raise RuntimeError(
+                f"shard {s}: result reps {res.n_replicates} != artifact reps "
+                f"{standalone.n_replicates}"
+            )
         pooled.n_replicates += res.n_replicates
         pooled.false_promotions += res.false_promotions
         pooled.rule_rejections += res.rule_rejections
         pooled.replicates_with_gate_pass += res.replicates_with_gate_pass
         pooled.promotion_count_reported += res.promotion_count_reported
         pooled.slope_deltas.extend(res.slope_deltas)
+
+    # post-pool invariants tying the result sums back to the pooled artifact
+    if pooled.n_replicates != pooled_art.n_replicates:
+        raise RuntimeError(
+            f"pooled result reps {pooled.n_replicates} != pooled artifact reps "
+            f"{pooled_art.n_replicates}"
+        )
+    if len(pooled.slope_deltas) != pooled.n_replicates:
+        raise RuntimeError(
+            f"pooled slope series {len(pooled.slope_deltas)} != {pooled.n_replicates} replicates"
+        )
+
+    # A5-5.4 band, read before any criterion (after provenance, before verdict)
+    assert_exposure_within_band(pooled_art)
+
     pooled.artifact = pooled_art
     ok, detail = pooled.verdict(is_gate_null=True, config=cfg)
     return PooledReport(ok=ok, detail=detail, result=pooled)
+
+
+def assert_exposure_within_band(artifact: NullCalibrationArtifact) -> None:
+    """A5-5.4 exposure band, upper end. The kernel doc froze a CLOSED band —
+    'pooled gated exposure within [25%, 98%]' — so exactly 98.0% is INSIDE
+    and the VOID fires strictly above (the sweep §9 prose '≥98% indicates a
+    bypass' is the looser restatement; the band text governs). The floor half
+    is enforced by ``exposure_floor_failure`` inside ``pool_artifacts``.
+    A non-positive ``expected_slots`` refuses rather than passing as 0.0
+    (#1826 panel: fail-open on a degenerate input)."""
+    if artifact.expected_slots <= 0:
+        raise RuntimeError(
+            f"degenerate pooled artifact: expected_slots={artifact.expected_slots} — "
+            "cannot evaluate the exposure band"
+        )
+    frac = artifact.gated_slots / artifact.expected_slots
+    if frac > EXPOSURE_CAP:
+        raise RuntimeError(
+            f"VOID (A5-5.4): pooled gated exposure {frac:.4%} is outside the closed "
+            f"[25%, 98%] band (strictly above the 98% cap) — eligibility bypass; "
+            "no criterion is read"
+        )
+
+
+#: the run-3 design total. Deliberately NOT operator-configurable on the CLI
+#: (#1826 panel, OpenAI H5): a binding verdict at any other n is not the
+#: pre-registered object. Tests parameterize via pooled_verdict()'s kwarg.
+RUN3_EXPECTED_REPS = 200
 
 
 def main() -> None:
@@ -192,20 +283,21 @@ def main() -> None:
     ap.add_argument(
         "--verify-against",
         type=Path,
-        default=None,
-        help="attempt-3 artifact dir; also read for shard_*.out counter cross-check",
+        required=True,
+        help="attempt-3 artifact dir (also read for shard_*.out counter cross-check). "
+        "REQUIRED: the frozen order's steps 1-2 are not skippable — a binding "
+        "verdict without the identity check is unreachable by construction "
+        "(#1826 panel, 6/7 legs).",
     )
-    ap.add_argument("--expected-total-reps", type=int, default=200)
     args = ap.parse_args()
     try:
-        if args.verify_against is not None:
-            verify_replay_identity(args.replay_dir, args.verify_against)
-            crosscheck_stdout_counters(args.replay_dir, args.verify_against)
+        verify_replay_identity(args.replay_dir, args.verify_against)
+        crosscheck_stdout_counters(args.replay_dir, args.verify_against)
         report = pooled_verdict(
-            args.replay_dir, ExperimentConfig(), expected_total_reps=args.expected_total_reps
+            args.replay_dir, ExperimentConfig(), expected_total_reps=RUN3_EXPECTED_REPS
         )
-    except RuntimeError as exc:
-        print(f"HALT-CLASS REFUSAL: {exc}")
+    except Exception as exc:  # noqa: BLE001 — exit-code contract: anything unclean is a 2
+        print(f"HALT-CLASS REFUSAL: {type(exc).__name__}: {exc}")
         sys.exit(2)
     print("BINDING POOLED VERDICT (run 3, design n):")
     print(f"  {report.detail}")
