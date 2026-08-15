@@ -20,7 +20,7 @@ import urllib.request
 # Configured defaults — keep in sync with server.py's *_DEFAULT constants.
 # (provider, key_env, models_url, auth_style, flagship_regex, configured_default)
 _PROVIDERS = [
-    ("grok", "GROK_API_KEY", "https://api.x.ai/v1/models", "bearer", r"^grok-\d", "grok-4.5"),
+    ("grok", "GROK_API_KEY", "https://api.x.ai/v1/models", "bearer", r"^grok-\d", "grok-4.6"),
     # openai: intentionally absent — the leg runs on the codex CLI subscription
     # (gpt-5.6-sol); freshness is governed by ~/.codex/config.toml, not an API listing.
     ("deepseek", "DEEPSEEK_API_KEY", "https://api.deepseek.com/models", "bearer", r"^deepseek", "deepseek-v4-pro"),
