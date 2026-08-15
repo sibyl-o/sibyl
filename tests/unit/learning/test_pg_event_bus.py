@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
@@ -767,6 +768,139 @@ class TestReconnectAndOrdering:
         sentinel_conn.close.assert_called_once()
         assert "reconnected" not in caplog.text
         assert bus._reconnect_thread is None
+
+
+# ── Lifecycle-lock serialization (#1823) ────────────────────────────
+
+
+class TestLifecycleLockSerialization:
+    """#1823 — stop() must serialize against a MID-FLIGHT _try_connect via
+    two-phase publication under a lifecycle lock, and _schedule_reconnect's
+    stopped-check + alive-check + spawn must be atomic (no double-spawn).
+    """
+
+    def test_stop_during_blocked_connect_closes_and_never_publishes(self, monkeypatch):
+        # stop() lands while _try_connect is still inside the blocking
+        # psycopg2.connect. The connection that connect eventually returns
+        # must be CLOSED and never published — pre-#1823 the post-connect
+        # assignments raced stop()'s closes, so the fresh connection was
+        # installed on the dead bus (leaked) and _pg_available flipped
+        # back to True after stop() had set it False.
+        bus = PgEventBus(dsn="host=test", password="pw", enable_pg=False)
+
+        connect_entered = threading.Event()
+        release_connect = threading.Event()
+        conn_mock = MagicMock()
+
+        def blocking_connect(dsn, *, password):
+            connect_entered.set()
+            assert release_connect.wait(timeout=5.0), "test orchestration stalled"
+            return conn_mock
+
+        import psycopg2
+
+        monkeypatch.setattr(psycopg2, "connect", blocking_connect)
+
+        result: list[bool] = []
+        connector = threading.Thread(target=lambda: result.append(bus._try_connect()))
+        connector.start()
+        try:
+            assert connect_entered.wait(timeout=5.0)
+            bus.stop()  # lands while the connect is still blocked
+            release_connect.set()
+            connector.join(timeout=5.0)
+            assert not connector.is_alive()
+
+            assert result == [False]
+            conn_mock.close.assert_called_once()
+            assert bus._publisher_conn is None
+            assert bus.pg_available is False
+        finally:
+            release_connect.set()
+            connector.join(timeout=5.0)
+            bus.stop()
+
+    def test_try_connect_on_already_stopped_bus_never_dials(self, monkeypatch):
+        # stop() is terminal: a _try_connect that starts AFTER stop() must
+        # refuse before even opening a socket — connecting on a dead bus
+        # just manufactures a connection for the teardown race to leak.
+        bus = PgEventBus(dsn="host=test", password="pw", enable_pg=False)
+        bus.stop()
+
+        dialed: list[int] = []
+
+        def counting_connect(dsn, *, password):
+            dialed.append(1)
+            return MagicMock()
+
+        import psycopg2
+
+        monkeypatch.setattr(psycopg2, "connect", counting_connect)
+
+        assert bus._try_connect() is False
+        assert dialed == []
+        assert bus._publisher_conn is None
+        assert bus.pg_available is False
+
+    def test_concurrent_schedule_reconnect_spawns_exactly_one_thread(self, monkeypatch):
+        # Two persist failures racing into _schedule_reconnect must spawn
+        # ONE daemon, not two. Pre-#1823 TOCTOU: both racers pass the
+        # alive-check before either assigns _reconnect_thread. The fake
+        # Thread class barriers inside __init__ — which sits exactly in
+        # that check→assign window — so on unfixed code both racers
+        # deterministically meet there (2 constructions), while under the
+        # lifecycle lock only one racer can ever reach the constructor
+        # (the other blocks on the lock, then sees the live thread).
+        bus = PgEventBus(enable_pg=False)
+
+        real_thread = threading.Thread  # racers must be REAL threads
+        window_barrier = threading.Barrier(2, timeout=0.2)
+        constructed: list[object] = []
+
+        class FakeThread:
+            def __init__(self, *, target=None, daemon=None, name=None):
+                constructed.append(self)
+                self.name = name
+                self._started = False
+                try:
+                    # Meet the other racer inside the TOCTOU window. On
+                    # fixed code the other racer is lock-blocked and never
+                    # arrives — the 0.2s timeout breaks the barrier and
+                    # this (sole) constructor proceeds.
+                    window_barrier.wait()
+                except threading.BrokenBarrierError:
+                    pass
+
+            def start(self):
+                self._started = True
+
+            def is_alive(self):
+                return self._started
+
+            def join(self, timeout=None):
+                pass
+
+        ready = threading.Barrier(2, timeout=5.0)
+
+        def racer():
+            ready.wait()
+            bus._schedule_reconnect()
+
+        racer_1 = real_thread(target=racer)
+        racer_2 = real_thread(target=racer)
+        monkeypatch.setattr(threading, "Thread", FakeThread)
+        try:
+            racer_1.start()
+            racer_2.start()
+            racer_1.join(timeout=5.0)
+            racer_2.join(timeout=5.0)
+            assert not racer_1.is_alive() and not racer_2.is_alive()
+
+            assert len(constructed) == 1
+            assert sum(1 for th in constructed if th._started) == 1  # type: ignore[attr-defined]
+        finally:
+            monkeypatch.undo()
+            bus.stop()
 
 
 # ── Notify handler ──────────────────────────────────────────────────

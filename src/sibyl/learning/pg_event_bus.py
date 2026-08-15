@@ -33,7 +33,13 @@ Production guarantees (locked by tests in ``test_pg_event_bus.py``):
   wakes immediately — no ≤30s zombie window, #1815) and then briefly
   joins the daemon, so a returned ``stop()`` means a quiesced bus. A
   reconnect that races ``stop()`` and wins the connect rolls itself
-  back instead of resurrecting the bus.
+  back instead of resurrecting the bus. The MID-FLIGHT interleave is
+  serialized too (#1823): ``_try_connect`` connects into locals and
+  publishes under ``_lifecycle_lock`` only while ``_stop_event`` is
+  clear (a stopped bus closes the fresh connection instead), and
+  ``_schedule_reconnect``'s stopped-check + alive-check + spawn are
+  atomic under the same lock, so racing persist failures cannot
+  double-spawn the daemon.
 * **Stale tolerance**: cross-domain cache entries default to a 300s
   freshness window in ``get_cached_signal``; consumers that need a
   tighter window pass ``max_age_seconds`` explicitly.
@@ -96,6 +102,10 @@ class PgEventBus:
         self._listener: _PgListener | None = None
         self._reconnect_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        # Serializes connection publication (_try_connect phase 2), teardown
+        # (stop()) and reconnect spawning (_schedule_reconnect). NEVER held
+        # across blocking I/O — psycopg2.connect runs outside it (#1823).
+        self._lifecycle_lock = threading.Lock()
 
         # Cross-domain signal cache: {(event_type, domain): (timestamp, payload)}
         self._cross_domain_cache: dict[tuple[str, str | None], tuple[float, dict]] = {}
@@ -104,6 +114,19 @@ class PgEventBus:
             self._try_connect()
 
     def _try_connect(self) -> bool:
+        """Connect to PG and publish the connection — two-phase (#1823).
+
+        Phase 1 connects into LOCALS (never under ``_lifecycle_lock`` —
+        ``psycopg2.connect`` blocks up to its connect_timeout and holding
+        the lock here would stall ``stop()`` for that long). Phase 2
+        publishes to ``_publisher_conn``/``_pg_available`` under the lock,
+        only if ``_stop_event`` is still clear; if ``stop()`` landed
+        mid-connect, the fresh connection is closed and never published.
+        """
+        # stop() is terminal — don't even open a socket on a dead bus.
+        if self._stop_event.is_set():
+            return False
+        conn: Any = None
         try:
             import psycopg2
 
@@ -116,19 +139,41 @@ class PgEventBus:
             # delivery — the ``except Exception`` below swallowed the
             # auth error.
             password = self._password or self._env_password()
-            self._publisher_conn = psycopg2.connect(dsn, password=password)
-            self._publisher_conn.autocommit = True
-            # Cache the resolved password so listener/reader connections
-            # opened later in start() use the same credential.
-            if not self._password:
-                self._password = password
-            self._pg_available = True
-            logger.info("PgEventBus: connected to PG")
-            return True
+            conn = psycopg2.connect(dsn, password=password)
+            conn.autocommit = True
         except Exception as exc:
             logger.warning("PgEventBus: PG unavailable, running in-memory only: %s", exc)
-            self._pg_available = False
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            with self._lifecycle_lock:
+                self._pg_available = False
             return False
+        # Phase 2 — publish under the lifecycle lock. stop() sets
+        # _stop_event BEFORE taking this lock, so a publisher acquiring
+        # the lock after stop() began always observes the event and
+        # refuses; one that published before stop()'s teardown got the
+        # lock has its connection closed by that teardown (same lock).
+        with self._lifecycle_lock:
+            if not self._stop_event.is_set():
+                self._publisher_conn = conn
+                # Cache the resolved password so listener/reader connections
+                # opened later in start() use the same credential.
+                if not self._password:
+                    self._password = password
+                self._pg_available = True
+                logger.info("PgEventBus: connected to PG")
+                return True
+        # stop() won the race mid-connect: the bus is dead — close the
+        # fresh connection (outside the lock; close touches the socket).
+        try:
+            conn.close()
+        except Exception:
+            pass
+        logger.info("PgEventBus: connect finished after stop(); connection discarded")
+        return False
 
     @staticmethod
     def _default_dsn() -> str:
@@ -381,32 +426,52 @@ class PgEventBus:
         ``Event.wait`` instantly) so callers get a quiesced bus — except
         when called FROM that daemon (the connect-vs-stop rollback path),
         which would be a self-join.
+
+        Lock-ordering invariant (#1823): ``_stop_event.set()`` happens
+        strictly BEFORE this method takes ``_lifecycle_lock``, and
+        ``_try_connect`` re-checks the event under that same lock before
+        publishing. A mid-flight connect therefore has exactly two
+        outcomes: (a) it took the lock first, while the event was still
+        clear — its published connection is closed by the locked teardown
+        below; or (b) it takes the lock after the event is set — it
+        refuses to publish and closes its local connection itself. No
+        interleave lets a connection survive ``stop()``, and no torn
+        close-then-reassign exists, because publish and teardown are each
+        atomic under the lock. The daemon join deliberately happens
+        OUTSIDE the lock: the daemon's own ``_try_connect`` must be able
+        to take the lock to observe the stop and roll back — joining
+        while holding it would deadlock.
         """
         self._stop_event.set()
-        thread = self._reconnect_thread
-        if thread is not None:
-            if thread is not threading.current_thread():
-                thread.join(timeout=2.0)
-                if not thread.is_alive():
-                    self._reconnect_thread = None
-            else:
+        # Snapshot the daemon under the lock so a spawn racing this stop()
+        # is either observed here (and joined below) or refused inside
+        # _schedule_reconnect's locked stopped-check.
+        with self._lifecycle_lock:
+            thread = self._reconnect_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        with self._lifecycle_lock:
+            thread = self._reconnect_thread
+            if thread is not None and (
+                thread is threading.current_thread() or not thread.is_alive()
+            ):
                 self._reconnect_thread = None
-        if self._listener is not None:
-            self._listener.stop()
-            self._listener = None
-        if self._reader_conn is not None:
-            try:
-                self._reader_conn.close()
-            except Exception:
-                pass
-            self._reader_conn = None
-        if self._publisher_conn is not None:
-            try:
-                self._publisher_conn.close()
-            except Exception:
-                pass
-            self._publisher_conn = None
-        self._pg_available = False
+            if self._listener is not None:
+                self._listener.stop()
+                self._listener = None
+            if self._reader_conn is not None:
+                try:
+                    self._reader_conn.close()
+                except Exception:
+                    pass
+                self._reader_conn = None
+            if self._publisher_conn is not None:
+                try:
+                    self._publisher_conn.close()
+                except Exception:
+                    pass
+                self._publisher_conn = None
+            self._pg_available = False
 
     # ── Properties ────────────────────────────────────────────────
 
@@ -572,13 +637,13 @@ class PgEventBus:
             logger.warning("PgEventBus: notify handler error", exc_info=True)
 
     def _schedule_reconnect(self) -> None:
-        """Background thread that attempts to reconnect every 30 seconds."""
-        if self._stop_event.is_set():
-            # stop() is terminal — never spawn even a short-lived thread on
-            # a dead bus (a persist failure racing stop() can land here).
-            return
-        if self._reconnect_thread is not None and self._reconnect_thread.is_alive():
-            return
+        """Spawn the 30s-backoff reconnect daemon (single-flight).
+
+        The stopped-check, alive-check, thread assignment and start all
+        run under ``_lifecycle_lock`` — two persist failures racing each
+        other (or racing ``stop()``) can no longer double-spawn the
+        daemon (#1823 TOCTOU).
+        """
 
         def _attempt() -> None:
             # Event.wait(30) doubles as the backoff AND the stop signal:
@@ -590,28 +655,36 @@ class PgEventBus:
             while not self._stop_event.wait(30.0):
                 if self._try_connect():
                     if self._stop_event.is_set():
-                        # stop() raced the connect and the connect won:
-                        # _try_connect just installed fresh connections on
-                        # a stopped bus. Re-run stop() (idempotent, self-
-                        # join-guarded) to close them — never declare
-                        # "reconnected" after shutdown. Full serialization
-                        # of stop() vs a MID-FLIGHT connect is deliberately
-                        # not attempted here (follow-up issue).
+                        # stop() landed AFTER _try_connect's locked publish
+                        # (the event was still clear at the publish point).
+                        # Re-run stop() (idempotent, self-join-guarded) to
+                        # close what was just installed — never declare
+                        # "reconnected" after shutdown. The mid-flight
+                        # interleave itself is serialized inside
+                        # _try_connect via _lifecycle_lock (#1823).
                         self.stop()
                         return
                     logger.info("PgEventBus: reconnected")
                     return
 
-        # NOTE: the thread name below is load-bearing — tests/conftest.py's
-        # autouse leak guard identifies leaked reconnect threads by exactly
-        # this string.
+        with self._lifecycle_lock:
+            if self._stop_event.is_set():
+                # stop() is terminal — never spawn even a short-lived thread
+                # on a dead bus (a persist failure racing stop() lands here).
+                return
+            if self._reconnect_thread is not None and self._reconnect_thread.is_alive():
+                return
 
-        self._reconnect_thread = threading.Thread(
-            target=_attempt,
-            daemon=True,
-            name="pg-event-reconnect",
-        )
-        self._reconnect_thread.start()
+            # NOTE: the thread name below is load-bearing — tests/conftest.py's
+            # autouse leak guard identifies leaked reconnect threads by exactly
+            # this string.
+
+            self._reconnect_thread = threading.Thread(
+                target=_attempt,
+                daemon=True,
+                name="pg-event-reconnect",
+            )
+            self._reconnect_thread.start()
 
 
 class _PgListener(threading.Thread):
