@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from sibyl.llm.local_client import OllamaClient, OllamaError
+from sibyl.llm.local_client import LLMBackendError, OllamaClient, OllamaError
 
 
 def _fake_response(
@@ -131,6 +131,19 @@ class TestOllamaClientHappyPath:
             )
 
         assert fake.last_json["messages"][0]["content"] == "part one\npart two"
+
+
+class TestLLMBackendErrorHierarchy:
+    def test_ollama_error_is_llm_backend_error(self):
+        # run_batch catches LLMBackendError to suppress traceback noise for
+        # expected backend failures (OPS_TICKET #2829).
+        exc = OllamaError("Ollama connection refused at http://localhost:11434")
+        assert isinstance(exc, LLMBackendError)
+        assert isinstance(exc, RuntimeError)
+
+    def test_llm_backend_error_is_runtime_error(self):
+        exc = LLMBackendError("backend down")
+        assert isinstance(exc, RuntimeError)
 
 
 class TestOllamaErrorPaths:
