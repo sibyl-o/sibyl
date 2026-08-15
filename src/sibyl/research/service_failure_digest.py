@@ -238,14 +238,16 @@ _CAUSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "Out of memory — raise MemoryMax= or shrink the workload",
     ),
     (
-        # OllamaError surfaces in the journal when the local Ollama backend
-        # is unreachable or returns an error (down, read-timeout, model not
-        # pulled). httpx.ReadTimeout does NOT match the generic Error/Exception
-        # pattern below, so without this entry the digest falls through to the
-        # generic traceback label "Unhandled exception: sibyl.llm.local_client
-        # .OllamaError" — misleading (it IS caught by run_batch) and not
-        # actionable. OPS_TICKET #2829.
-        re.compile(r"(?:sibyl\.llm\.local_client\.)?OllamaError:"),
+        # Ollama-backend failures surface in the journal in TWO formats: the
+        # legacy traceback tail ("sibyl.llm.local_client.OllamaError: ...",
+        # still emitted by call sites outside run_batch) and the concise line
+        # run_batch's own logger.error now emits ("LLM backend error for item
+        # i/n: Ollama read timeout ..."), which contains NO exception class
+        # name — the #1826-era panel caught that matching only "OllamaError:"
+        # would cover exactly the format this PR stops producing.
+        # httpx.ReadTimeout does NOT match the generic Error/Exception pattern
+        # below. OPS_TICKET #2829.
+        re.compile(r"(?:sibyl\.llm\.local_client\.)?OllamaError:|LLM backend error for item"),
         "Ollama backend error — check `systemctl status ollama` on gmk; "
         "if down, restart with `systemctl restart ollama`; "
         "if the model is missing, run `ollama pull llama3.1:8b`",

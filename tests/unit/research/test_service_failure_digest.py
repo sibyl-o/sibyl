@@ -141,6 +141,20 @@ class TestExtractCauseHint:
         assert "systemctl" in hint
         assert "Unhandled exception" not in hint
 
+    def test_concise_backend_error_line_matches_too(self) -> None:
+        # The #1826-era panel caught that run_batch's own logger.error line —
+        # "LLM backend error for item i/n: <message>" — carries NO exception
+        # class name, so a pattern matching only 'OllamaError:' would cover
+        # exactly the traceback format this same change stops producing.
+        # This is the line the journal actually shows going forward.
+        lines = [
+            "2026-08-15 01:41:10 ERROR LLM backend error for item 9/82: "
+            "Ollama read timeout after 300.0s: timed out",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "Ollama" in hint
+        assert "systemctl" in hint
+
     def test_ollama_error_bare_class_name_also_matches(self) -> None:
         # Match the short form that may appear in some logging contexts.
         lines = ["OllamaError: Ollama connection refused at http://localhost:11434"]
