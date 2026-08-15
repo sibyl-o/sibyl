@@ -130,6 +130,10 @@ bullets). To append correctly:
    (`### <Title> — <YYYY-MM-DD> (PR #NNN)` or `## Session <date> — <title>`), with a short
    prose summary + a `New artifacts:` list when files were added. **Record `#PR` numbers**
    (this project tracks by PR), not just commit hashes. Keep it tight but complete.
+4. **WORKLOG.md (repo root)**: append/update the CURRENT ISO week's section per its
+   format contract (areas/shipped/decisions/incidents/state), and cross-link TODOS.md —
+   items checked off this week get `→ WORKLOG <week_start>` there and a
+   `(closes TODOS <CODE>)` citation here. Never rewrite past weeks.
 
 ---
 

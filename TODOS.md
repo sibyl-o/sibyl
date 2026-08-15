@@ -2,6 +2,10 @@
 
 Operator-visible todo list. Update by checking off items as they ship, not by deleting (preserves the audit trail). Add new items with a date and a link to where they came from.
 
+**WORKLOG.md cross-link:** when checking an item off, append `→ WORKLOG <week_start>` (the Monday of the week it shipped, e.g. `→ WORKLOG 2026-08-10`) so the closed item points into the weekly narrative; the matching WORKLOG `shipped` bullet cites this item's code as `(closes TODOS <CODE>)`. Both directions are plain-grep anchors — no tooling required to follow them.
+
+**Autodev coupling (the ONLY one):** `scripts/todos_to_dispatch.py` (run by `auto_dev_supervisor.sh`) enqueues an item into the dispatch queue **only** when its bullet carries a trailing `(auto-dev)` tag — explicit opt-in per item, nothing is auto-selected. Zero open items carry the tag as of 2026-08-15; the June-2026 eval batch (AD-1..20) was the last use. The rough edges from that era were in the surrounding loop, since fixed: draft-PR rot (→ `dispatch sweep-drafts`, the OPS #2146→#2160 class) and automerge squashing the first green commit (#1756 lesson). WORKLOG.md has no feeder and cannot trigger autodev.
+
 ---
 
 ## Open — Session 2026-06-14 (pre-GA pristine sweep → post-cut follow-ups)
