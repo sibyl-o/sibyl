@@ -131,9 +131,13 @@ bullets). To append correctly:
    prose summary + a `New artifacts:` list when files were added. **Record `#PR` numbers**
    (this project tracks by PR), not just commit hashes. Keep it tight but complete.
 4. **WORKLOG.md (repo root)**: append/update the CURRENT ISO week's section per its
-   format contract (areas/shipped/decisions/incidents/state), and cross-link TODOS.md —
-   items checked off this week get `→ WORKLOG <week_start>` there and a
-   `(closes TODOS <CODE>)` citation here. Never rewrite past weeks.
+   format contract (areas/shipped/decisions/incidents/state), and cross-link TODOS.md.
+   Find newly checked items via `git diff` of TODOS.md since the last /sync commit; each
+   gets `→ WORKLOG <week_start>` there (the ISO Monday, YYYY-MM-DD, of the week the work
+   SHIPPED — the PR merge date, not today) and a `(closes TODOS <CODE>)` citation in the
+   matching WORKLOG week's `shipped` bullet (`decisions` for obsolete/wontfix closes) —
+   backfilling a past week's citation is an allowed additive fix. Never reorganize or
+   regenerate past weeks.
 
 ---
 
