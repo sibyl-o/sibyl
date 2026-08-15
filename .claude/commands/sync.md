@@ -41,6 +41,10 @@ echo "=== Deploy units ===" && find deploy -name '*.service' -o -name '*.timer' 
   `uv run sibyl model list` (reads the active `SIBYL_REGISTRY_BACKEND`).
 - Counts drift fast — treat them as a **snapshot**. Only rewrite a stat in a doc if it moved
   materially; don't churn CLAUDE.md every sync over a ±1 file delta.
+- **Generated stat lines** — CLAUDE.md's deploy/ module-map row + `~N Python src …` bullet,
+  README's Stats-table Python/R/OCaml/migrations/Systemd rows + Deployment prose — are owned
+  by `scripts/sync_stats.py`: run `just stats` to detect drift, `just stats-fix` to repair;
+  never hand-edit those lines. Test-count lines are NOT generated and are hand-maintained.
 
 ---
 
@@ -171,6 +175,9 @@ Directory-level `src/sibyl/*/README.md`: spot-check only directories modified th
 **Path-scoped `CLAUDE.md` files** (#1560 introduced the pattern — currently just
 `src/sibyl/monitoring/CLAUDE.md`, auto-loaded when working under that directory): spot-check
 these the same way as directory READMEs whenever the owning directory changed this session.
+Also spot-check the `add-domain-plugin` skill (`skills/add-domain-plugin/SKILL.md`) whenever
+domain-plugin structure, `cli/factory.py` registration, or the required-files list changed
+this session — it is the third #1560 lazy-loaded CLAUDE.md target.
 
 **`r_strategies/README.md`'s sleeve-roster tables are GENERATED, not hand-checked.** Run `just rstrat-roster` (`scripts/sync_rstrat_roster.py --check`) — it reports drift between `roster.toml`'s `edge`/`pkg` fields and the theme-grouped tables between the `<!-- BEGIN/END GENERATED ROSTER -->` markers. Fix with `just rstrat-roster-fix`. A new sleeve without `edge`/`pkg` set in `roster.toml` renders as `*(undocumented)*` — treat that as a finding, not a style choice.
 
@@ -178,9 +185,10 @@ these the same way as directory READMEs whenever the owning directory changed th
 
 ## Layer 9: Serena project.yml
 
-Read `.serena/project.yml` and verify: `languages` (python/ocaml/r/bash/toml/yaml present;
-SQL/Stan have no LSP so can't be added), `initial_prompt` (stats/model versions/exchange list
-match Layer 1), `ignored_paths`, and `ignored_memory_patterns: ["_archive/.*"]`. Update only
+Read `.serena/project.yml` and verify: `language_servers` (the real key name — there is no
+`languages` key; python/ocaml/r/bash/toml/yaml present; SQL/Stan have no LSP so can't be
+added), `language_backend`, `initial_prompt` (stats/model versions/exchange list match
+Layer 1), `ignored_paths`, and `ignored_memory_patterns: ["_archive/.*"]`. Update only
 what's stale.
 
 ---

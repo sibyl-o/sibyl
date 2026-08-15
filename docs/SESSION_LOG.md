@@ -3289,3 +3289,92 @@ New artifacts: `src/sibyl/auditing/checks/models.py::{evaluate_paper_registry_wi
 check_paper_configs_follow_registry}`, `tests/unit/auditing/test_paper_registry_wiring.py`,
 `tests/unit/scripts/test_alert_script_exit_codes.py`,
 `scripts/verify_offsite_archive.sh` (#1714).
+
+## Session 2026-08-14 — Eight PRs while the null suite runs: the basis gate amendment, the transient-unit incident, and a crash that validated a fix (PRs #1801, #1802, #1803, #1804, #1806, #1808, #1809, #1813; issues #1805, #1815)
+
+*(Bridge: the 2026-08-10→13 sessions — RSI run-3 preparation and the 14-PR deploy day —
+are chronicled in `docs/rsi/` and the 2026-08-13 deploy memory; headline PRs #1776, #1782,
+#1789, #1791, #1795 landed there and gmk was brought clean to `3dd059a5`.)*
+
+The day's frame: the RSI A5-5.2 run-3 null suite occupies twelve gmk cores for ~30 hours,
+so the operator picked four side-streams to fill the wait. All four shipped, and the day
+ended with two incidents — one that caused a fix, and one that validated another
+shipped hours earlier.
+
+**#1801 — the spot-prices double-fire was checked into the repo, not drifted onto gmk.**
+The user-scope `sibyl-spot-prices` twin retired; both scopes had been committed since PRs
+#167/#179, so `audit_unit_drift.py`'s "gmk drift" framing was looking in the wrong place.
+
+**#1802 — a kill-latch is a posture, not a failure (#1724).** `DxPaperSnapshot` gained
+`killed`/`kill_reason` from the checkpoint's `kill_switch_state`, so a latched engine that
+cycles without ordering pages as a *warning* with the latch named, not as engine-dead. The
+same PR repaired the never-working 6h re-page cooldown — panel review caught that a warning
+stamp would have suppressed the first *critical* after a latch clear, so the cooldown became
+severity-aware (`last_paged_severity` + an escalation bypass).
+
+**#1803 — the RV soak's skip rows now carry the evidence the band decision needs.**
+`spread_out_of_band` skips record `spread_cents` + a diagnostic `net_edge_cents`, computed
+by the same shared helper as the trade path and only when the same staleness predicate
+passes (panel caught the stale-quote contamination in the first draft). Day-one data: 586
+one-cent-book rows, net-edge p50/p90 = 0¢, max 28¢, 45/586 positive — early lean toward a
+signal-side null for the ~Aug-20 band decision rather than a spread-band artifact.
+
+**#1804 — tournament configs move off tmpfs because `After=` never binds to a
+timer-activated unit.** The materialize service is timer-driven, so a reboot raced the five
+`sibyl-tournament@` instances against an empty `/tmp`; configs now live in
+`/var/lib/sibyl/tournament` (StateDirectory + tmpfiles.d), with stale-variant pruning.
+
+**#1805 → #1806/#1809 — the first operator-approved amendment to a pre-registered spec.**
+The basis-harvest BRR tracking gate had failed 65/77 healthy cycles at a median 56.6 bps —
+because it measured the *live* Kraken mid against a *stale end-of-day print*, i.e.
+drift-since-print, not dislocation. The amendment re-bases RR-type roots (MBT/BRR) on the
+book at the print's own timestamp via a new bounded `lob_store.read_book_at(at=,
+tolerance_s=)` — the unbounded `read_latest_book(now=print_time)` had silently returned the
+live book and every test passed, caught only by noticing the fixture's lone book sat an
+hour *after* the print. Missing coverage at the print fails that root closed
+(`brr_tracking_unmeasurable`), never the cycle; the ±120s window is its own knob
+(`brr_print_match_tolerance_s`) so a live-quote-matching retune can never silently redefine
+the pre-registered measurement; per-root deviation + book-offset diagnostics ride the cycle
+report (#1809) because INFO lines never reach journald. First amended live cycles: MBT
+passed the tracking gate for the first time in the sleeve's life, and 8/8 healthy cycles
+skipped as `carry_below_buffer` — an honest carry null, with the gate no longer the
+confound. Spec amendments journaled in
+`docs/superpowers/specs/2026-07-03-basis-harvest-design.md`.
+
+**#1808 — the hook incident, and the fail direction that matters.** Deploying #1804 pulled
+on gmk; the post-merge hook ran `restart_stale_daemons.sh`; the sweep's shared lister
+included the *transient* `sibyl-rsi-run3.service` and "restarted" it — which for a
+systemd-run unit means re-running the command from scratch. ~23 hours × 12 cores of
+null-suite compute destroyed by a docs deploy. Containment was `chmod -x` on the hook; the
+fix teaches `sibyl_list_persistent_units` (the one lister both checker and actuator share)
+to skip `Transient=yes` units, and — panel-flipped — an *unreadable* Transient property now
+skips loudly too: a wrongly-skipped daemon converges next sweep, a wrongly-restarted
+transient loses its compute. The hook was re-armed only after deploy + preflight, and the
+#1813 pull that evening became the live validation: hook fired, sweep declined, twelve
+shards untouched.
+
+**17:05 — gmk hard-crashed (power-style, 13-day uptime), and the day audited itself.** The
+crash killed null-run attempt 2 (9.5h lost — attributed to the crash, not the hook, by
+timeline),
+but #1804's durable-path fix passed its first real reboot: all five tournament instances up
+from `/var/lib`, where the pre-fix behavior was all-latched-failed. Attempt 3 launched
+17:30:34, ETA ~13:00–16:00 Aug 15; with the hook fixed, a deploy can no longer kill
+it — only a reboot-class event can.
+
+**#1813 — Grok leg to grok-4.6, and a rule confirmed twice.** Live-probed before the bump
+(the #1431 lesson: extend `_GROK_REASONING_MODELS` or the default silently drops to LOW
+effort), and GLM 5.3 — announced the same day — is *not* in z.ai's served catalog, so the
+GLM leg stays on 5.2: never bump a panel default to an announced-but-unserved model ID.
+
+Also durable today: gmk's headless-`claude` 401 class ended — `claude
+setup-token` minted a year-long OAuth token into `/etc/sibyl/env` (re-mint ~2027-08),
+replacing the rotating credentials-file refresh race. Issue #1815 filed with the fix design
+for the CI-only PgEventBus noise: a daemon-thread reconnect loop sleeps 30s *before*
+checking its stop flag and logs into pytest's closed streams; fix is `Event.wait(30)` + a
+conftest leak guard.
+
+New artifacts: `src/sibyl/domains/crypto/data/lob_store.py::read_book_at`,
+`src/sibyl/trading/basis/planner.py::_brr_gate_ok`, orchestrator `report["brr_tracking"]`,
+`scripts/lib/systemd_targets.sh` transient skip, `monitoring/dx_paper_health.py`
+kill-latch fields, RV `sampler._side_and_net_edge`, `deploy/systemd/sibyl-tournament*`
+durable paths, expert-panel `grok-4.6` default.

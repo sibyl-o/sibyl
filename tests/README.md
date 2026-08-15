@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 1742 `.py` files under `tests/` (1648 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1763 `.py` files under `tests/` (1665 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
 ```
- 29,600 Unit Tests      ████████████████████████████████████████  97%
-    817 Integration     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
+ 30,220 Unit Tests      ████████████████████████████████████████  97%
+    818 Integration     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
   ─────────────────────────────────────────────────────────────────
- 30,417 Total Tests     1648 `test_*.py` (1742 .py total) — collected, CI green
+ 31,038 Total Tests     1665 `test_*.py` (1763 .py total) — collected, CI green
 ```
 
 > These counts are NOT covered by `just stats` — `scripts/sync_stats.py` syncs only
@@ -41,7 +41,7 @@ the module table, which is recursive).
   │                                   MCP contract · deribit/options/v17-cohort · schema ·
   │                                   temporal safety · risk cascade · deployment configs
   │
-  └── unit/                        1585 files — self-contained, no external deps
+  └── unit/                        1602 files — self-contained, no external deps
       ├── scripts/            168     Script-level guards, audits, sync/roster tooling
       ├── monitoring/         169     PnL, alerts, calibration, portal routes, incidents, scoreboard
       │   └── opportunities/    9
@@ -207,8 +207,8 @@ in `integration/_fakes.py`. The factory functions require no external services.
 | domains/economics | 30 | ~570 |
 | Other (scripts, research, cli, exchanges, autopilot, optim, positions, doctor, etc.) | 540 | ~8370 |
 
-> Basis: `test_*.py` files under `tests/unit/` only — 1585 files, 28,721 raw `def test_`
-> (integration tests, conftest and fixture modules sit outside the table; the 29,600
+> Basis: `test_*.py` files under `tests/unit/` only — 1602 files, 29,304 raw `def test_`
+> (integration tests, conftest and fixture modules sit outside the table; the 30,220
 > *collected* unit count is higher because it expands `@pytest.mark.parametrize`).
 > File counts are **recursive** per module. Named rows are exact; Other is the computed
 > residual, so the rows sum to the unit total by construction.
