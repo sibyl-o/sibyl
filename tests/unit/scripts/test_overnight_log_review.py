@@ -59,6 +59,27 @@ class _FakeClient:
         self.messages = _FakeMessagesProxy(scripted=scripted)
 
 
+class _BoomClient:
+    """Client whose every ``messages.create`` raises — simulates Ollama down.
+
+    Mirrors what ``OllamaClient`` does when the backend is unreachable
+    (``sibyl.llm.local_client.OllamaError``), the failure mode behind
+    OPS_TICKET #2817.
+    """
+
+    def __init__(self, exc: Exception | None = None) -> None:
+        from sibyl.llm.local_client import OllamaError
+
+        self._exc = exc or OllamaError("Ollama connection refused at http://localhost:11434")
+        outer = self
+
+        class _Proxy:
+            def create(self, **_kw: Any) -> Any:
+                raise outer._exc
+
+        self.messages = _Proxy()
+
+
 def _sample_journal() -> str:
     return (
         "2026-04-24T05:00:01+00:00 gmk sibyl-alpha[101]: startup ok\n"
@@ -167,6 +188,75 @@ def test_review_chunks_time_budget_marks_unreviewed_units(log_review_mod) -> Non
         # None, not 0: a score-only reader must not count an un-reviewed unit
         # as reviewed-and-clean (panel review of #1776).
         assert row["anomaly_score"] is None
+
+
+def test_review_chunks_backend_error_marks_unreviewed_not_clean(log_review_mod) -> None:
+    # A backend outage (OllamaError on every call) fails each LLM call BEFORE the
+    # circuit breaker trips (<= its threshold of units). Those units must NOT be
+    # rendered as clean score-0 "parse error" reviews — a real anomaly would hide
+    # behind an all-clear. They must land in the not-reviewed machinery instead.
+    chunks = {"sibyl-alpha": "log a", "sibyl-beta": "log b"}
+    rows = log_review_mod._review_chunks(chunks, model="m", client=_BoomClient())
+    assert len(rows) == 2
+    for row in rows:
+        # None, not 0: an un-reviewed unit must never count as reviewed-and-clean.
+        assert row["anomaly_score"] is None
+        assert row["aborted"] is True
+        assert row["aborted_reason"] == "llm_error"
+        assert not row.get("parse_error")
+        assert "not reviewed" in row["summary"]
+
+
+def test_run_log_review_backend_down_writes_aborted_and_drives_exit2(
+    log_review_mod, tmp_path
+) -> None:
+    # End-to-end: a total backend outage must produce an honest partial report
+    # (every service row flagged aborted, run_summary units_reviewed=0), must NOT
+    # fire the anomaly webhook off un-reviewed units, and must drive the CLI's
+    # exit-2 via _count_aborted_rows — never a silent green all-clear (OPS #2817).
+    webhook_calls: list[dict] = []
+    with patch.object(
+        log_review_mod, "_post_webhook", lambda u, p: webhook_calls.append({"u": u, "p": p}) or True
+    ):
+        out = log_review_mod.run_log_review(
+            since="24 hours ago",
+            output_dir=tmp_path,
+            webhook_url="https://example.test/hook",
+            alert_threshold=70,
+            journalctl_impl=lambda *a, **kw: _sample_journal(),
+            client=_BoomClient(),
+        )
+    rows = [json.loads(line) for line in out.read_text().splitlines() if line]
+    service_rows = [r for r in rows if r.get("type") != "run_summary"]
+    assert service_rows
+    assert all(r.get("aborted") for r in service_rows)
+    assert all(r.get("aborted_reason") == "llm_error" for r in service_rows)
+    assert all(r.get("anomaly_score") is None for r in service_rows)
+    # No false alert off an un-reviewed (score None) unit.
+    assert webhook_calls == []
+    # Run-level completeness signal: nothing was actually reviewed.
+    summaries = [r for r in rows if r.get("type") == "run_summary"]
+    assert len(summaries) == 1
+    assert summaries[0]["units_reviewed"] == 0
+    assert summaries[0]["units_aborted"] == len(service_rows)
+    assert summaries[0]["aborted_reasons"] == ["llm_error"]
+    # The exit-2 driver counts every backend-failed unit — the run is NOT green.
+    assert log_review_mod._count_aborted_rows(out) == len(service_rows)
+
+
+def test_review_chunks_genuine_parse_failure_still_scores_zero(log_review_mod) -> None:
+    # Regression guard: the backend-error branch must NOT swallow a genuine parse
+    # failure. When the model DID respond (non-empty text) but not with JSON, the
+    # unit WAS reviewed — keep the existing score-0 parse_error label, not the
+    # not-reviewed (None) treatment.
+    chunks = {"sibyl-gamma": "log g"}
+    client = _FakeClient({"sibyl-gamma": "I cannot answer in JSON, sorry."})
+    rows = log_review_mod._review_chunks(chunks, model="m", client=client)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["anomaly_score"] == 0
+    assert row.get("parse_error") is True
+    assert not row.get("aborted")
 
 
 def test_run_log_review_time_budget_writes_partial_and_no_false_alert(
