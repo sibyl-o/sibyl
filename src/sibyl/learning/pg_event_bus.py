@@ -28,7 +28,9 @@ Production guarantees (locked by tests in ``test_pg_event_bus.py``):
 * **Reconnect-on-failure**: a failed ``_persist_event`` flips
   ``_pg_available`` to False and spawns a daemon reconnect thread
   that retries every 30s until ``_try_connect()`` succeeds.
-  ``stop()`` flips ``_stop_requested`` so the daemon exits cleanly.
+  ``stop()`` sets ``_stop_event`` so the daemon exits IMMEDIATELY —
+  the backoff is ``Event.wait(30)``, not ``time.sleep(30)``, so there
+  is no ≤30s zombie window after stop() (#1815).
 * **Stale tolerance**: cross-domain cache entries default to a 300s
   freshness window in ``get_cached_signal``; consumers that need a
   tighter window pass ``max_age_seconds`` explicitly.
@@ -90,7 +92,7 @@ class PgEventBus:
         self._reader_conn: Any = None  # Dedicated connection for listener thread reads
         self._listener: _PgListener | None = None
         self._reconnect_thread: threading.Thread | None = None
-        self._stop_requested = False
+        self._stop_event = threading.Event()
 
         # Cross-domain signal cache: {(event_type, domain): (timestamp, payload)}
         self._cross_domain_cache: dict[tuple[str, str | None], tuple[float, dict]] = {}
@@ -371,7 +373,7 @@ class PgEventBus:
 
     def stop(self) -> None:
         """Stop listener thread and close connections."""
-        self._stop_requested = True
+        self._stop_event.set()
         if self._listener is not None:
             self._listener.stop()
             self._listener = None
@@ -558,8 +560,13 @@ class PgEventBus:
             return
 
         def _attempt() -> None:
-            while not self._stop_requested:
-                time.sleep(30)
+            # Event.wait(30) doubles as the backoff AND the stop signal:
+            # it returns True the instant stop() sets the event (thread
+            # exits immediately) and False on a 30s timeout (retry). The
+            # old `time.sleep(30)` slept first and checked second, so a
+            # stopped bus zombied ≤30s and a leaked one logged into
+            # pytest's closed streams forever (#1815).
+            while not self._stop_event.wait(30.0):
                 if self._try_connect():
                     logger.info("PgEventBus: reconnected")
                     return

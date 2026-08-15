@@ -420,6 +420,9 @@ class TestPgPersistence:
         result = bus._persist_event("settlement", "settlement", "crypto", {})
         assert result is None
         assert bus._pg_available is False
+        # The failed persist spawned the reconnect daemon — stop it so it
+        # doesn't outlive the test (#1815 leak guard names offenders).
+        bus.stop()
 
     def test_publish_kill_switch_writes_to_sibyl_events(self):
         """Closes audit R-P0-1 / postmortem P1 §7 at the bus layer.
@@ -584,6 +587,9 @@ class TestReconnectAndOrdering:
 
         sub.on_settlement.assert_called_once()
         assert bus._pg_available is False
+        # The failed persist spawned the reconnect daemon — stop it so it
+        # doesn't outlive the test (#1815 leak guard names offenders).
+        bus.stop()
 
     def test_persist_failure_schedules_reconnect_thread(self):
         bus, _, cursor = self._bus_with_mock_conn()
@@ -599,8 +605,9 @@ class TestReconnectAndOrdering:
         # on stop(). Verify it was started.
         assert bus._reconnect_thread is not None
         assert bus._reconnect_thread.is_alive()
-        # Cleanup so the daemon doesn't outlive the test.
-        bus._stop_requested = True
+        # Cleanup through the real API so the daemon doesn't outlive the
+        # test (a bare flag-poke left a ≤30s zombie pre-#1815).
+        bus.stop()
 
     def test_local_subscribers_receive_in_publish_order(self):
         # The in-memory bus is sequential, so ordering within one
@@ -645,7 +652,7 @@ class TestReconnectAndOrdering:
 
         assert sentinel == ["C001", "C002", "C003", "C004", "C005"]
         assert bus._pg_available is False
-        bus._stop_requested = True
+        bus.stop()
 
     def test_replay_orders_by_id_ascending(self):
         # Cross-process ordering guarantee: PgEventBus.replay_since reads
@@ -672,18 +679,26 @@ class TestReconnectAndOrdering:
         sql = cursor.execute.call_args[0][0]
         assert "ORDER BY id ASC" in sql
 
-    def test_stop_halts_reconnect_loop(self):
-        # _schedule_reconnect's worker spins on `not self._stop_requested`;
-        # stop() must flip that flag so the daemon thread exits cleanly.
+    def test_stop_halts_reconnect_loop_promptly(self):
+        # stop() must make the reconnect daemon exit PROMPTLY, not after its
+        # current 30s backoff expires. The pre-#1815 loop slept FIRST and
+        # checked the stop flag SECOND, so a stopped bus zombied for up to
+        # 30s — and a leaked one retried forever, spraying `--- Logging
+        # error ---` blocks into pytest's closed streams. Asserting the
+        # thread is actually dead (not just that a flag flipped) is the
+        # point: the flag was set and never promptly consumed.
         bus, _, cursor = self._bus_with_mock_conn()
         import psycopg2
 
         cursor.execute.side_effect = psycopg2.OperationalError("down")
         bus._persist_event("settlement", "settlement", "crypto", {"x": 1})
-        assert bus._reconnect_thread is not None
+        thread = bus._reconnect_thread
+        assert thread is not None
+        assert thread.is_alive()
 
         bus.stop()
-        assert bus._stop_requested is True
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
 
 
 # ── Notify handler ──────────────────────────────────────────────────
