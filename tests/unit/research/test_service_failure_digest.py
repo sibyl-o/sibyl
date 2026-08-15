@@ -118,6 +118,36 @@ class TestExtractCauseHint:
         hint = extract_cause_hint(lines)
         assert "ValueError" in hint
 
+    def test_ollama_error_beats_generic_traceback(self) -> None:
+        # OPS_TICKET #2829: when Ollama times out, the chained traceback logged
+        # by run_batch contains httpx.ReadTimeout (doesn't end in Error/Exception
+        # so the generic pattern skips it) then OllamaError — without a specific
+        # entry the digest would label it "Unhandled exception: OllamaError",
+        # which is misleading (it IS caught) and not actionable.
+        lines = [
+            "Traceback (most recent call last):",
+            "  File '.../httpx/_client.py', line 942, in _send_handling_auth",
+            "httpx.ReadTimeout: timed out",
+            "",
+            "The above exception was the direct cause of the following exception:",
+            "",
+            "Traceback (most recent call last):",
+            "  File '.../llm_batch_runner.py', line 300, in run_batch",
+            "  File '.../local_client.py', line 246, in _invoke",
+            "sibyl.llm.local_client.OllamaError: Ollama read timeout after 300.0s: timed out",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "Ollama" in hint
+        assert "systemctl" in hint
+        assert "Unhandled exception" not in hint
+
+    def test_ollama_error_bare_class_name_also_matches(self) -> None:
+        # Match the short form that may appear in some logging contexts.
+        lines = ["OllamaError: Ollama connection refused at http://localhost:11434"]
+        hint = extract_cause_hint(lines)
+        assert "Ollama" in hint
+        assert "systemctl" in hint
+
     def test_first_match_wins(self) -> None:
         # ModuleNotFoundError pattern comes first; status code shouldn't override.
         lines = [

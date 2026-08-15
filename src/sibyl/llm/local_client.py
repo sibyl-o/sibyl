@@ -37,7 +37,16 @@ import httpx
 logger = logging.getLogger(__name__)
 
 
-class OllamaError(RuntimeError):
+class LLMBackendError(RuntimeError):
+    """Base class for expected LLM backend failures (down, timeout, model missing).
+
+    Callers that want to distinguish "the backend is broken" from "unexpected
+    code bug" can catch ``LLMBackendError`` specifically. The message is always
+    human-readable and descriptive enough without a traceback.
+    """
+
+
+class OllamaError(LLMBackendError):
     """Raised when the Ollama server is unreachable or returns an error.
 
     The root cause (original httpx exception, HTTP status, or error body
