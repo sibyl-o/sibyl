@@ -16,6 +16,24 @@
   Weeks before 2026-03-30 predate the PR workflow — refs are commit hashes.
   Maintenance: append/update the CURRENT week's section at each /sync; do not rewrite
   history sections (fix factual errors in place, note the fix in the commit message).
+  TODOS.md cross-link (bidirectional, greppable):
+    - anchor week = the ISO week the work SHIPPED (PR merge date), never the /sync date.
+      <week_start> is that week's Monday, YYYY-MM-DD, exactly as it appears in the week
+      heading here.
+    - a bullet that closes a TODOS.md item cites its code inline as `(closes TODOS <CODE>)`
+      — <CODE> is the item's exact id (e.g. GA-FU-2), no angle brackets. Work-closes go in
+      `shipped`; decision-closes (obsolete/wontfix/superseded) go in `decisions`. One
+      parenthetical per code, repeatable in one bullet:
+      `(closes TODOS GA-FU-2) (closes TODOS 866-FU-3)`.
+    - the matching pointer in TODOS.md: the checked-off item gains `→ WORKLOG <week_start>`.
+    - at /sync, find newly checked items via `git diff` of TODOS.md since the last /sync
+      commit (checkmarks are undated — do not try to infer check-off time from the file).
+      An item checked off late is backfilled into the week it SHIPPED: adding a missing
+      `(closes TODOS …)` citation to a past week is an allowed additive fix, like the
+      factual-fix rule above — never reorganize or regenerate a past week.
+  WORKLOG has NO automation feeder — nothing enqueues work from this file. (TODOS.md feeds
+  the dispatch queue ONLY via explicit `(auto-dev)` tags on OPEN `- [ ]` items; see
+  TODOS.md's header.)
 -->
 
 Purpose: a solo operator's cross-area timeline (infra ⇄ ops ⇄ models ⇄ math), built to
