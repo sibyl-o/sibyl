@@ -202,6 +202,12 @@ def _fail_on_leaked_reconnect_threads(request):
     Baseline-diff (threads live BEFORE the test are excluded) so blame lands
     on the test that SPAWNED the thread, not on whichever test is running
     when an older leak finally logs.
+
+    Known blind spot: a bus constructed by a module/session-scoped fixture
+    spawns its thread BEFORE this function-scoped baseline, so it lands in
+    ``before`` and escapes blame — keep PgEventBus construction
+    function-scoped. The ``pg-event-reconnect`` name is load-bearing: it
+    must match the thread name in ``pg_event_bus._schedule_reconnect``.
     """
 
     def _live() -> set[threading.Thread]:
