@@ -30,11 +30,28 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PreflightFailure:
+    """Structured pre-flight verdict: the backend is UNAMBIGUOUSLY unusable.
+
+    Returned by :meth:`OllamaClient.check_available` only for the two
+    conclusive failure modes — connection refused/unreachable
+    (``backend_down``) or the model confirmed absent from the server's tag
+    list (``model_missing``). Everything else (timeouts, 5xx, unparseable
+    JSON) is INCONCLUSIVE: a slow-but-alive backend must not abort a batch,
+    so those paths log a warning and return ``None`` instead. Consumers
+    branch on ``reason`` — never on message substrings.
+    """
+
+    reason: Literal["backend_down", "model_missing"]
+    message: str
 
 
 class LLMBackendError(RuntimeError):
@@ -219,6 +236,106 @@ class OllamaClient:
                 content = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
             out.append({"role": role, "content": content})
         return out
+
+    def check_available(self, model: str | None = None) -> PreflightFailure | None:
+        """Check Ollama server reachability and optional model availability.
+
+        Returns ``None`` to proceed, or a :class:`PreflightFailure` for the
+        ONLY two conclusive failure modes:
+
+        - ``backend_down`` — connection refused/unreachable (nothing is
+          listening; every subsequent call is guaranteed to fail), or
+        - ``model_missing`` — the resolved tag is confirmed absent from the
+          server's ``/api/tags`` list.
+
+        Everything else is INCONCLUSIVE and returns ``None`` with a warning:
+        read/connect/pool timeouts (a slow-but-alive Ollama is the current
+        production scenario — ``ReadTimeout`` subclasses ``httpx.HTTPError``
+        and must NOT be classified as down), HTTP 5xx from ``/api/tags`` (the
+        server is alive — it spoke HTTP), and unparseable or odd-shaped JSON.
+        Slowness is owned by the caller's circuit breaker and time budget,
+        not by this pre-flight. Never raises — structurally: every fallible
+        step runs inside a guard.
+
+        Parameters
+        ----------
+        model:
+            Claude-style or Ollama-style model name.  If provided, the tag is
+            resolved via :func:`resolve_model` and verified against the
+            server's ``/api/tags`` model list.  Pass ``None`` to test
+            reachability only.
+        """
+        tags_url = f"{self._base_url}/api/tags"
+        # Short read timeout: /api/tags returns a tiny JSON payload immediately.
+        # Use the same connect timeout as normal calls. Deliberately NOT reusing
+        # the main client's transport config — this is a localhost daemon probe.
+        check_timeout = httpx.Timeout(connect=self._timeout.connect, read=5.0, write=5.0, pool=5.0)
+        try:
+            with httpx.Client(timeout=check_timeout) as http:
+                resp = http.get(tags_url)
+        except httpx.ConnectError:
+            # Nothing listening — the one unambiguous "down" signal.
+            return PreflightFailure(
+                reason="backend_down",
+                message=f"Ollama not reachable at {self._base_url} (connection refused)",
+            )
+        except httpx.TimeoutException as exc:
+            # Connect/read/write/pool timeout — slow or loaded, not proven down
+            # (starved accept queues stall the TCP handshake on an alive box).
+            logger.warning(
+                "ollama pre-flight: timeout probing %s (%s: %s) — inconclusive, proceeding",
+                tags_url,
+                type(exc).__name__,
+                exc,
+            )
+            return None
+        except Exception as exc:  # noqa: BLE001 — pre-flight never raises, structurally
+            # Any other transport/protocol weirdness: inconclusive, never raise.
+            logger.warning(
+                "ollama pre-flight: error probing %s (%s: %s) — inconclusive, proceeding",
+                tags_url,
+                type(exc).__name__,
+                exc,
+            )
+            return None
+
+        if resp.status_code != 200:
+            # The server answered HTTP — it is alive, whatever the status says.
+            logger.warning(
+                "ollama pre-flight: /api/tags returned HTTP %d — server alive, proceeding",
+                resp.status_code,
+            )
+            return None
+
+        if model is None:
+            return None
+
+        try:
+            # resolve_model inside the guard: a raise anywhere in this method
+            # must degrade to "inconclusive", never crash the caller.
+            resolved = resolve_model(model)
+            data = resp.json()
+            available = {m.get("name", "") for m in data.get("models", [])}
+            # Ollama names include the tag suffix (e.g. "llama3.1:8b"); also
+            # accept a bare name matching "name:latest".
+            if resolved not in available and f"{resolved}:latest" not in available:
+                return PreflightFailure(
+                    reason="model_missing",
+                    message=(
+                        f"model '{resolved}' not available in Ollama (run: ollama pull {resolved})"
+                    ),
+                )
+        except Exception as exc:  # noqa: BLE001 — pre-flight never raises, structurally
+            # Null/list/str bodies raise AttributeError on .get; non-dict model
+            # entries likewise. Server is at least reachable — inconclusive.
+            logger.warning(
+                "ollama pre-flight: could not verify model list (%s: %s) — proceeding",
+                type(exc).__name__,
+                exc,
+            )
+            return None
+
+        return None
 
     def _invoke(
         self,

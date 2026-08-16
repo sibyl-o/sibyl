@@ -5,9 +5,12 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from typing import Any
+from unittest.mock import MagicMock, patch
+
+import httpx
 
 from sibyl.llm.batch_jobs import BatchResult, run_batch
-from sibyl.llm.local_client import OllamaError
+from sibyl.llm.local_client import OllamaClient, OllamaError, PreflightFailure
 
 
 @dataclass
@@ -395,3 +398,209 @@ def test_run_batch_time_budget_generous_processes_all() -> None:
     )
     assert client.calls == 5
     assert not any(r.extra.get("aborted") for r in results)
+
+
+# ---------------------------------------------------------------------------
+# Pre-flight check (OPS_TICKET #2844)
+# ---------------------------------------------------------------------------
+
+
+class _PreflightFailClient:
+    """Client whose check_available returns a PreflightFailure — no LLM calls made."""
+
+    def __init__(self, failure: PreflightFailure) -> None:
+        self._failure = failure
+
+        class _Proxy:
+            def create(self, **_kw: Any) -> Any:
+                raise AssertionError("messages.create must not be called after preflight failure")
+
+        self.messages = _Proxy()
+
+    def check_available(self, model: Any = None) -> PreflightFailure:
+        return self._failure
+
+
+class _PreflightOkClient:
+    """Client whose check_available returns None (OK), then answers normally."""
+
+    def __init__(self, responses: list[str]) -> None:
+        self._inner = _FakeClient(responses)
+        self.messages = self._inner.messages
+
+    def check_available(self, model: Any = None) -> None:
+        return None
+
+
+def test_run_batch_preflight_backend_down_aborts_all_items() -> None:
+    # A backend-down pre-flight failure must abort every item immediately without
+    # attempting any LLM call (OPS_TICKET #2844: no 5 × connect_timeout overhead).
+    client = _PreflightFailClient(
+        PreflightFailure(
+            reason="backend_down",
+            message="Ollama not reachable at http://localhost:11434 (connection refused)",
+        )
+    )
+    items = [{"x": i} for i in range(5)]
+    results = run_batch(items=items, prompt_template="x={x}", client=client)
+    assert len(results) == 5
+    assert all(r.extra.get("aborted") for r in results)
+    assert all(r.extra.get("aborted_reason") == "backend_down" for r in results)
+    assert all("preflight" in (r.error or "") for r in results)
+    assert all(r.parsed is None for r in results)
+
+
+def test_run_batch_preflight_model_missing_uses_model_missing_reason() -> None:
+    # A confirmed-absent model must use the model_missing reason so the
+    # run-level summary distinguishes it from a full server outage. The reason
+    # travels STRUCTURED — the consumer must not substring-match the message.
+    client = _PreflightFailClient(
+        PreflightFailure(
+            reason="model_missing",
+            message="model 'llama3.1:8b' not in Ollama tag list (run: ollama pull llama3.1:8b)",
+        )
+    )
+    items = [{"x": 1}]
+    results = run_batch(items=items, prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert results[0].extra.get("aborted_reason") == "model_missing"
+    assert results[0].extra.get("aborted") is True
+    assert "not in Ollama tag list" in (results[0].error or "")
+
+
+def test_run_batch_preflight_ok_continues_normally() -> None:
+    # A pre-flight that returns None must not interfere with normal batch execution.
+    client = _PreflightOkClient(['{"ok": 1}', '{"ok": 2}'])
+    items = [{"x": 1}, {"x": 2}]
+    results = run_batch(items=items, prompt_template="x={x}", client=client)
+    assert len(results) == 2
+    assert not any(r.extra.get("aborted") for r in results)
+    assert all(r.parsed is not None for r in results)
+
+
+def test_run_batch_preflight_absent_client_still_works() -> None:
+    # Clients without check_available (e.g. Claude CLI) skip the pre-flight silently.
+    client = _FakeClient(['{"ok": 1}'])
+    assert not hasattr(client, "check_available")
+    results = run_batch(items=[{"x": 1}], prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert results[0].parsed == {"ok": 1}
+
+
+def test_run_batch_preflight_that_raises_proceeds() -> None:
+    # A pre-flight raising anything (wrong signature, weird client) must never
+    # crash the batch — the call itself is guarded in run_batch.
+    class _RaisingPreflightClient(_FakeClient):
+        def check_available(self) -> None:  # no model kwarg → TypeError when called
+            raise AssertionError("unreachable — signature mismatch raises first")
+
+    client = _RaisingPreflightClient(['{"ok": 1}'])
+    results = run_batch(items=[{"x": 1}], prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert results[0].parsed == {"ok": 1}
+    assert not results[0].extra.get("aborted")
+
+
+def test_run_batch_preflight_raising_runtime_error_proceeds() -> None:
+    class _BoomPreflightClient(_FakeClient):
+        def check_available(self, model: Any = None) -> None:
+            raise RuntimeError("preflight exploded")
+
+    client = _BoomPreflightClient(['{"ok": 1}'])
+    results = run_batch(items=[{"x": 1}], prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert results[0].parsed == {"ok": 1}
+    assert not results[0].extra.get("aborted")
+
+
+def test_run_batch_preflight_non_callable_attribute_skipped() -> None:
+    # A non-callable check_available attribute must be skipped, not invoked.
+    client = _FakeClient(['{"ok": 1}'])
+    client.check_available = "yes"  # type: ignore[attr-defined]
+    results = run_batch(items=[{"x": 1}], prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert results[0].parsed == {"ok": 1}
+
+
+def test_run_batch_preflight_unstructured_truthy_result_proceeds() -> None:
+    # An auto-speccing MagicMock client answers check_available with a truthy
+    # MagicMock; a legacy client might answer with a bare string. Neither is a
+    # structured verdict — both are INCONCLUSIVE and the batch must proceed
+    # (the old truthiness + substring consumer would mass-abort here).
+    class _LegacyStringPreflightClient(_FakeClient):
+        def check_available(self, model: Any = None) -> str:
+            return "Ollama not reachable at http://localhost:11434 (connection refused)"
+
+    client = _LegacyStringPreflightClient(['{"ok": 1}'])
+    results = run_batch(items=[{"x": 1}], prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert results[0].parsed == {"ok": 1}
+    assert not results[0].extra.get("aborted")
+
+    mock_client = MagicMock()
+    mock_client.messages.create.return_value = _FakeResponse(
+        content=[_FakeTextBlock(text='{"ok": 2}')]
+    )
+    results = run_batch(items=[{"x": 2}], prompt_template="x={x}", client=mock_client)
+    assert len(results) == 1
+    assert results[0].parsed == {"ok": 2}
+    assert not results[0].extra.get("aborted")
+
+
+class _PreflightAwareHttpClient:
+    """httpx.Client stand-in serving BOTH the /api/tags GET and /api/chat POST."""
+
+    def __init__(self, *, get_exc: Exception | None = None, get_response: Any = None) -> None:
+        self._get_exc = get_exc
+        self._get_response = get_response
+
+    def __enter__(self) -> _PreflightAwareHttpClient:
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        return None
+
+    def get(self, url: str, **_kw: Any) -> Any:
+        if self._get_exc is not None:
+            raise self._get_exc
+        return self._get_response
+
+    def post(self, url: str, **_kw: Any) -> Any:
+        resp = MagicMock(spec=httpx.Response)
+        resp.status_code = 200
+        resp.json.return_value = {
+            "model": "llama3.1:8b",
+            "message": {"role": "assistant", "content": '{"ok": 1}'},
+            "done": True,
+            "prompt_eval_count": 1,
+            "eval_count": 1,
+        }
+        return resp
+
+
+def test_run_batch_ollama_read_timeout_preflight_proceeds_end_to_end() -> None:
+    # ReadTimeout subclasses httpx.HTTPError: the old pre-flight classified it
+    # as backend_down and aborted the WHOLE batch. A slow-but-alive Ollama is
+    # the current production scenario — the batch must proceed (no abort rows).
+    fake_http = _PreflightAwareHttpClient(get_exc=httpx.ReadTimeout("slow tags endpoint"))
+    with patch("sibyl.llm.local_client.httpx.Client", return_value=fake_http):
+        client = OllamaClient(base_url="http://localhost:11434")
+        results = run_batch(items=[{"x": 1}], prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert not results[0].extra.get("aborted")
+    assert results[0].parsed == {"ok": 1}
+
+
+def test_run_batch_ollama_tags_http_500_preflight_proceeds_end_to_end() -> None:
+    # A 5xx from /api/tags means the server is ALIVE (it spoke HTTP) — the
+    # DeepSeek leg's case. Proceed; the breaker owns any real failures.
+    tags_resp = MagicMock(spec=httpx.Response)
+    tags_resp.status_code = 500
+    tags_resp.text = "internal server error"
+    fake_http = _PreflightAwareHttpClient(get_response=tags_resp)
+    with patch("sibyl.llm.local_client.httpx.Client", return_value=fake_http):
+        client = OllamaClient(base_url="http://localhost:11434")
+        results = run_batch(items=[{"x": 1}], prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert not results[0].extra.get("aborted")
+    assert results[0].parsed == {"ok": 1}
