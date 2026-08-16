@@ -12,7 +12,12 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from sibyl.llm.local_client import LLMBackendError, OllamaClient, OllamaError
+from sibyl.llm.local_client import (
+    LLMBackendError,
+    OllamaClient,
+    OllamaError,
+    PreflightFailure,
+)
 
 
 def _fake_response(
@@ -320,7 +325,16 @@ class _FakeGetClient:
 
 
 class TestCheckAvailable:
-    """OllamaClient.check_available — pre-flight reachability and model check."""
+    """OllamaClient.check_available — pre-flight reachability and model check.
+
+    Contract (#1851 panel round): the pre-flight may report a failure ONLY on
+    unambiguous down (connection refused/unreachable → ``backend_down``) or a
+    confirmed absent model (``model_missing``). Everything else — read/connect
+    timeouts (slow-but-alive Ollama IS the production scenario), HTTP 5xx from
+    /api/tags, unparseable or odd-shaped JSON — is INCONCLUSIVE: warn and
+    return ``None`` so the batch proceeds and the circuit breaker / time
+    budget own slowness. And it must structurally never raise.
+    """
 
     def test_server_reachable_no_model_check_returns_none(self):
         fake_resp = _fake_response(200, {"models": [{"name": "llama3.1:8b"}]})
@@ -346,47 +360,68 @@ class TestCheckAvailable:
             result = OllamaClient().check_available(model="claude-haiku-4-5-20251001")
         assert result is None
 
-    def test_server_down_connect_error_returns_error_string(self):
+    # -- conclusive failures → structured PreflightFailure ------------------
+
+    def test_server_down_connect_error_returns_backend_down(self):
         fake = _FakeGetClient(exc=httpx.ConnectError("connection refused"))
         with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
             result = OllamaClient().check_available()
-        assert result is not None
-        assert "not reachable" in result
-
-    def test_connect_timeout_returns_error_string(self):
-        fake = _FakeGetClient(exc=httpx.ConnectTimeout("timeout"))
-        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
-            result = OllamaClient().check_available()
-        assert result is not None
-        assert "timeout" in result.lower()
-
-    def test_non_200_response_returns_error_string(self):
-        fake_resp = _fake_response(500, text_body="internal server error")
-        fake = _FakeGetClient(response=fake_resp)
-        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
-            result = OllamaClient().check_available()
-        assert result is not None
-        assert "500" in result
+        assert isinstance(result, PreflightFailure)
+        assert result.reason == "backend_down"
+        assert "not reachable" in result.message
 
     def test_model_missing_names_resolved_tag_and_pull_command(self):
-        # The error string must name the Ollama tag (not the Claude model name)
+        # The message must name the Ollama tag (not the Claude model name)
         # and include the pull command so the incident digest surfaces it.
         fake_resp = _fake_response(200, {"models": [{"name": "qwen2.5-coder:32b"}]})
         fake = _FakeGetClient(response=fake_resp)
         with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
             result = OllamaClient().check_available(model="claude-haiku-4-5-20251001")
-        assert result is not None
-        assert "llama3.1:8b" in result
-        assert "ollama pull llama3.1:8b" in result
+        assert isinstance(result, PreflightFailure)
+        assert result.reason == "model_missing"
+        assert "llama3.1:8b" in result.message
+        assert "ollama pull llama3.1:8b" in result.message
 
     def test_model_missing_with_direct_ollama_tag(self):
         fake_resp = _fake_response(200, {"models": [{"name": "llama3.1:8b"}]})
         fake = _FakeGetClient(response=fake_resp)
         with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
             result = OllamaClient().check_available(model="llama3.3:70b-instruct-q4_K_M")
-        assert result is not None
-        assert "llama3.3:70b-instruct-q4_K_M" in result
-        assert "not available" in result
+        assert isinstance(result, PreflightFailure)
+        assert result.reason == "model_missing"
+        assert "llama3.3:70b-instruct-q4_K_M" in result.message
+
+    # -- inconclusive → None (warn, proceed) --------------------------------
+
+    def test_read_timeout_is_inconclusive_returns_none(self):
+        # ReadTimeout subclasses httpx.HTTPError and was being classified as
+        # backend_down. A slow-but-alive Ollama is THE production scenario —
+        # the breaker/time-budget own slowness, not the pre-flight.
+        fake = _FakeGetClient(exc=httpx.ReadTimeout("read timed out"))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            result = OllamaClient().check_available(model="claude-haiku-4-5-20251001")
+        assert result is None
+
+    def test_connect_timeout_is_inconclusive_returns_none(self):
+        # Starved accept queues on a loaded box — alive, not down.
+        fake = _FakeGetClient(exc=httpx.ConnectTimeout("timeout"))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            result = OllamaClient().check_available()
+        assert result is None
+
+    def test_pool_timeout_is_inconclusive_returns_none(self):
+        fake = _FakeGetClient(exc=httpx.PoolTimeout("pool exhausted"))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            result = OllamaClient().check_available()
+        assert result is None
+
+    def test_http_5xx_is_inconclusive_returns_none(self):
+        # /api/tags answering 500 means the server is ALIVE (it spoke HTTP).
+        fake_resp = _fake_response(500, text_body="internal server error")
+        fake = _FakeGetClient(response=fake_resp)
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            result = OllamaClient().check_available()
+        assert result is None
 
     def test_unparseable_model_list_skips_check(self):
         # If /api/tags responds 200 but with non-JSON, server is at least up —
@@ -399,3 +434,43 @@ class TestCheckAvailable:
         with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
             result = OllamaClient().check_available(model="claude-haiku-4-5-20251001")
         assert result is None  # server up, model check skipped — not an error
+
+    # -- never raises, structurally -----------------------------------------
+
+    @pytest.mark.parametrize(
+        "body",
+        [None, [], "weird", {"models": None}, {"models": ["llama3.1:8b", 42]}],
+        ids=["null-body", "list-body", "str-body", "null-models", "non-dict-entries"],
+    )
+    def test_odd_shaped_json_bodies_return_none_without_raising(self, body):
+        # ``data.get`` / ``m.get`` on non-dict bodies raises AttributeError,
+        # which the old (ValueError, KeyError, TypeError) net did not catch.
+        fake_resp = MagicMock(spec=httpx.Response)
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = body
+        fake_resp.text = "odd"
+        fake = _FakeGetClient(response=fake_resp)
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            result = OllamaClient().check_available(model="claude-haiku-4-5-20251001")
+        assert result is None
+
+    def test_resolve_model_raising_returns_none_without_raising(self):
+        # resolve_model used to run OUTSIDE any try guard — a raise there
+        # escaped a method documented as "never raises".
+        fake_resp = _fake_response(200, {"models": [{"name": "llama3.1:8b"}]})
+        fake = _FakeGetClient(response=fake_resp)
+        with (
+            patch("sibyl.llm.local_client.httpx.Client", return_value=fake),
+            patch(
+                "sibyl.llm.local_client.resolve_model",
+                side_effect=RuntimeError("resolver exploded"),
+            ),
+        ):
+            result = OllamaClient().check_available(model="claude-haiku-4-5-20251001")
+        assert result is None
+
+    def test_generic_httpx_error_is_inconclusive_returns_none(self):
+        fake = _FakeGetClient(exc=httpx.HTTPError("protocol weirdness"))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            result = OllamaClient().check_available()
+        assert result is None

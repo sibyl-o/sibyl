@@ -232,24 +232,48 @@ def run_batch(
     # backend aborts the whole batch immediately.  Without this the circuit
     # breaker needs 5 × connect_timeout before tripping, and the log message
     # ("LLM backend error for item N/N") doesn't distinguish "server is down"
-    # from "model not pulled".  The resolved reason (backend_down / model_missing)
-    # surfaces in the run-level summary for actionable triage (OPS_TICKET #2844).
-    if hasattr(client, "check_available"):
-        preflight_error: str | None = client.check_available(model=model)
-        if preflight_error:
-            logger.error("run_batch: Ollama pre-flight failed — %s", preflight_error)
-            abort_reason = "model_missing" if "not available" in preflight_error else "backend_down"
-            abort_msg = f"preflight: {preflight_error}"
+    # from "model not pulled" (OPS_TICKET #2844).
+    #
+    # #1851 panel round: the batch aborts ONLY on a STRUCTURED conclusive
+    # verdict — a result whose ``reason`` is ``backend_down`` (connection
+    # refused) or ``model_missing`` (confirmed absent tag). Anything else —
+    # ``None``, a legacy string, an auto-speccing mock's truthy return, or the
+    # pre-flight call itself raising (wrong signature, weird client) — is
+    # inconclusive: warn and proceed; the circuit breaker + time budget own
+    # slowness. No substring matching on messages, ever.
+    check = getattr(client, "check_available", None)
+    if callable(check):
+        preflight: Any = None
+        try:
+            preflight = check(model=model)
+        except Exception as exc:  # noqa: BLE001 — a raising pre-flight must never crash the batch
+            logger.warning(
+                "run_batch: pre-flight check itself raised (%s: %s) — proceeding",
+                type(exc).__name__,
+                exc,
+            )
+            preflight = None
+        reason = getattr(preflight, "reason", None)
+        if reason in ("backend_down", "model_missing"):
+            message = getattr(preflight, "message", str(preflight))
+            logger.error("run_batch: Ollama pre-flight failed (%s) — %s", reason, message)
+            abort_msg = f"preflight: {message}"
             return [
                 BatchResult(
                     item=item,
                     raw="",
                     parsed=None,
                     error=abort_msg,
-                    extra={"aborted": True, "aborted_reason": abort_reason},
+                    extra={"aborted": True, "aborted_reason": reason},
                 )
                 for item in items_list
             ]
+        if preflight is not None:
+            logger.warning(
+                "run_batch: pre-flight returned an unstructured result (%r) — "
+                "inconclusive, proceeding",
+                preflight,
+            )
 
     consecutive_failures = 0
     batch_started = now()
