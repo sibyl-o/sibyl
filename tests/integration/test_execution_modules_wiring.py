@@ -143,8 +143,19 @@ class TestExecutionModulesConfig:
 class TestExecutionModulesWiring:
     """Verify factory wires all execution modules into LiveTrader."""
 
-    def test_all_modules_attached_to_trader(self, execution_config: SibylConfig) -> None:
-        """create_live_trader attaches all enabled execution modules."""
+    def test_all_modules_attached_to_trader(
+        self,
+        execution_config: SibylConfig,
+        close_factory_scoreboard_workers: None,  # (#1830) drains the scoreboard-worker
+    ) -> None:
+        """create_live_trader attaches all enabled execution modules.
+
+        The three ``create_live_trader`` tests in this class request the
+        shared close fixture (tests/conftest.py) EXPLICITLY — not via an
+        integration-wide autouse shim, which would defeat the leak guard's
+        forcing function — so the ``ScoreboardSubscriber(defer=True)`` worker
+        the trader gives no handle to is close()d at teardown.
+        """
         from sibyl.cli.factory import create_live_trader
 
         with patch(
@@ -182,7 +193,10 @@ class TestExecutionModulesWiring:
         # ExecutionML (empty model_path → not loaded)
         assert trader._execution_alpha.execution_ml is None
 
-    def test_modules_not_attached_when_disabled(self) -> None:
+    def test_modules_not_attached_when_disabled(
+        self,
+        close_factory_scoreboard_workers: None,  # (#1830) drains the scoreboard-worker
+    ) -> None:
         """With default config, no execution modules are attached."""
         from sibyl.cli.factory import create_live_trader
 
@@ -208,7 +222,11 @@ class TestExecutionModulesWiring:
         assert trader._execution_alpha.maker_taker_optimizer is None
         assert trader._execution_alpha.execution_ml is None
 
-    def test_hawkes_intensity_after_update(self, execution_config: SibylConfig) -> None:
+    def test_hawkes_intensity_after_update(
+        self,
+        execution_config: SibylConfig,
+        close_factory_scoreboard_workers: None,  # (#1830) drains the scoreboard-worker
+    ) -> None:
         """HawkesEstimator returns nonzero intensity after fill events."""
         import time
 

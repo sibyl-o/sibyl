@@ -11,6 +11,7 @@ setdefault.
 Override SIBYL_TEST_MODE with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 """
 
+import logging
 import os
 import sys
 import threading
@@ -190,28 +191,43 @@ def _neutralize_operational_flags(request, monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+# Named worker-thread prefixes the leak guard blames on the spawning test.
+# Any NEW named worker thread must join this list at birth (#1830) — an
+# unlisted name accumulates silently across the ~20-minute suite instead.
+#   pg-event-reconnect — PgEventBus._schedule_reconnect (#1815)
+#   scoreboard-worker  — monitoring.scoreboard.ScoreboardSubscriber (#1830)
+_LEAK_GUARDED_THREAD_PREFIXES = ("pg-event-reconnect", "scoreboard-worker")
+
+
 @pytest.fixture(autouse=True)
 def _fail_on_leaked_reconnect_threads(request):
-    """Name the test that leaks a live PgEventBus reconnect thread (#1815).
+    """Name the test that leaks a live named worker thread (#1815, #1830).
 
     A leaked ``pg-event-reconnect`` daemon retries the (absent) CI database
     every 30s for the remainder of the ~20-minute suite, and once pytest
     closes the leaker's captured streams each retry sprays a
     ``--- Logging error --- ... I/O operation on closed file`` block — noise
     that surfaces 40 minutes from its cause, attached to the wrong test.
-    Baseline-diff (threads live BEFORE the test are excluded) so blame lands
-    on the test that SPAWNED the thread, not on whichever test is running
-    when an older leak finally logs.
+    A leaked ``scoreboard-worker`` polls its queue 2×/sec forever, and ~50 of
+    them (the 2026-08-15 red run) bury every pytest-timeout thread dump in
+    scheduler noise. Baseline-diff (threads live BEFORE the test are excluded)
+    so blame lands on the test that SPAWNED the thread, not on whichever test
+    is running when an older leak finally logs.
 
-    Known blind spot: a bus constructed by a module/session-scoped fixture
+    Known blind spot: a worker constructed by a module/session-scoped fixture
     spawns its thread BEFORE this function-scoped baseline, so it lands in
-    ``before`` and escapes blame — keep PgEventBus construction
-    function-scoped. The ``pg-event-reconnect`` name is load-bearing: it
-    must match the thread name in ``pg_event_bus._schedule_reconnect``.
+    ``before`` and escapes blame — keep construction function-scoped. The
+    prefixes in ``_LEAK_GUARDED_THREAD_PREFIXES`` are load-bearing: each must
+    match the thread name at its spawn site, and any NEW named worker thread
+    must be added to that tuple at birth or its leaks go unblamed.
     """
 
     def _live() -> set[threading.Thread]:
-        return {t for t in threading.enumerate() if t.name == "pg-event-reconnect" and t.is_alive()}
+        return {
+            t
+            for t in threading.enumerate()
+            if t.name.startswith(_LEAK_GUARDED_THREAD_PREFIXES) and t.is_alive()
+        }
 
     before = _live()
     yield
@@ -224,12 +240,74 @@ def _fail_on_leaked_reconnect_threads(request):
         t.join(max(0.0, deadline - time.monotonic()))
     leaked = {t for t in leaked if t.is_alive()}
     if leaked:
+        names = sorted({t.name for t in leaked})
         pytest.fail(
-            f"{request.node.nodeid} leaked {len(leaked)} live PgEventBus "
-            "reconnect thread(s) ('pg-event-reconnect') — the bus was never "
-            "stop()ed. Call bus.stop() in the test (or fixture teardown); "
-            "see issue #1815."
+            f"{request.node.nodeid} leaked {len(leaked)} live worker "
+            f"thread(s) {names} — the owner was never stopped. Call the "
+            "owning object's stop()/close() in the test (or fixture "
+            "teardown); see issues #1815 / #1830."
         )
+
+
+@pytest.fixture
+def close_factory_scoreboard_workers(monkeypatch):
+    """Track ScoreboardSubscribers born inside the factory; close() them at teardown.
+
+    ``create_live_trader`` wires a ``ScoreboardSubscriber(defer=True)`` via
+    ``create_settlement_subscribers``, spawning a ``scoreboard-worker`` thread —
+    but it returns only the trader, so a test has NO public handle to the
+    subscriber it must close and ``_fail_on_leaked_reconnect_threads`` blames
+    it (#1830). This wraps the factory seam the worker is born in (a pure
+    pass-through) and calls the public ``close()`` at teardown. Not autouse
+    here: package conftests whose tests build traders through the factory
+    (tests/unit/cli, tests/unit/execution) enable it via an autouse shim, so
+    the guard keeps naming leaks everywhere else. Integration tests that call
+    the real factory (test_config_wiring, test_execution_modules_wiring)
+    request this fixture EXPLICITLY by name — deliberately not an
+    integration-wide autouse shim, so the guard's forcing function (every new
+    leak site must be named and drained) survives in that tree too.
+    """
+    import sibyl.cli.factory as factory_mod
+    from sibyl.monitoring.scoreboard import ScoreboardSubscriber
+
+    real = factory_mod.create_settlement_subscribers
+    born: list[ScoreboardSubscriber] = []
+
+    def _tracking(*args, **kwargs):
+        bus, subs = real(*args, **kwargs)
+        scoreboards = [s for s in subs if isinstance(s, ScoreboardSubscriber)]
+        # Extend BEFORE the invariant check so teardown still closes the
+        # workers of a failing call — a reddened test must not also leak.
+        born.extend(scoreboards)
+        # Invariant (#1830 panel round): the factory wires exactly ONE
+        # scoreboard per bus. A silent double-wire would double-score every
+        # settlement while this fixture dutifully closed both workers, and a
+        # lost wire (the factory's fail-soft except swallowing construction)
+        # would silently stop measurement — both must redden, and this
+        # wrapper is the only place with a handle on the per-call count.
+        if len(scoreboards) != 1:
+            pytest.fail(
+                f"create_settlement_subscribers wired {len(scoreboards)} "
+                "ScoreboardSubscriber(s) — expected exactly 1 (silent "
+                "double-wire, or a lost wire swallowed by the factory's "
+                "fail-soft except)"
+            )
+        return bus, subs
+
+    monkeypatch.setattr(factory_mod, "create_settlement_subscribers", _tracking)
+    yield
+    for sub in born:
+        # Per-subscriber try/except: one raising close() must not strand the
+        # rest un-closed — the guard would then blame this test for EVERY
+        # worker, misattributing a close() failure as N leaks. The failure is
+        # logged here; the genuinely-unclosed worker still reddens via the
+        # guard, with blame on the right test.
+        try:
+            sub.close(timeout=2.0)
+        except Exception:  # noqa: BLE001 — teardown must reach every subscriber
+            logging.getLogger(__name__).warning(
+                "close_factory_scoreboard_workers: close() failed for %r", sub, exc_info=True
+            )
 
 
 def pytest_collection_modifyitems(config, items):

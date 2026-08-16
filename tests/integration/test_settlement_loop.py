@@ -274,26 +274,37 @@ class TestFullSubscriberWiring:
             alert_manager=None,
         )
 
-        # Expect: PerModelTracker + BayesianRefitTrigger(crypto)
-        # + EloRefitTrigger(nfl) + CalibrationDriftDetector
-        # + PersistentCalibrationSubscriber + SignalCorrelationMonitor
-        # + CalibrationDriftAutoRefitSubscriber
-        # AnomalyToTicketSubscriber may also wire when ResearchQueue (PG)
-        # is available — base is 7 in unit-test env, 8 with PG.
-        # ADR-021 PR-2 adds two ALWAYS-ON measurement subscribers
-        # (AlphaEventLedger + ScoreboardSubscriber; both fail-soft, both
-        # constructed lazily so they wire regardless of PG) → +2 → (9, 10).
-        assert bus.subscriber_count in (9, 10)
-        assert len(subscribers) in (9, 10)
+        try:
+            # Expect: PerModelTracker + BayesianRefitTrigger(crypto)
+            # + EloRefitTrigger(nfl) + CalibrationDriftDetector
+            # + PersistentCalibrationSubscriber + SignalCorrelationMonitor
+            # + CalibrationDriftAutoRefitSubscriber
+            # AnomalyToTicketSubscriber may also wire when ResearchQueue (PG)
+            # is available — base is 7 in unit-test env, 8 with PG.
+            # ADR-021 PR-2 adds two ALWAYS-ON measurement subscribers
+            # (AlphaEventLedger + ScoreboardSubscriber; both fail-soft, both
+            # constructed lazily so they wire regardless of PG) → +2 → (9, 10).
+            assert bus.subscriber_count in (9, 10)
+            assert len(subscribers) in (9, 10)
 
-        # Publish an event — should reach all without error
-        event = make_settlement_event(domain="crypto")
-        bus.publish(event)
+            # Publish an event — should reach all without error
+            event = make_settlement_event(domain="crypto")
+            bus.publish(event)
 
-        # Verify the tracker actually got it
-        tracker = next(s for s in subscribers if isinstance(s, PerModelTracker))
-        assert tracker.get_metrics("crypto") is not None
-        assert tracker.get_metrics("crypto").n_predictions == 1
+            # Verify the tracker actually got it
+            tracker = next(s for s in subscribers if isinstance(s, PerModelTracker))
+            assert tracker.get_metrics("crypto") is not None
+            assert tracker.get_metrics("crypto").n_predictions == 1
+        finally:
+            # The factory's ScoreboardSubscriber(defer=True) spawns a
+            # scoreboard-worker thread; close() (drain-then-stop, the public
+            # API) so the test doesn't leak it — the conftest guard (#1830)
+            # blames the spawning test.
+            from sibyl.monitoring.scoreboard import ScoreboardSubscriber
+
+            for sub in subscribers:
+                if isinstance(sub, ScoreboardSubscriber):
+                    sub.close(timeout=5.0)
 
 
 # ---------------------------------------------------------------------
