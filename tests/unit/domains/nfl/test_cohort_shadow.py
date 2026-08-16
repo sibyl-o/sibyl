@@ -11,6 +11,23 @@ from sibyl.domains.nfl.cohort_shadow import (
     NFLCohortShadowRunner,
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_alpha_ledger_io() -> Any:
+    """Block _mirror_to_alpha_ledger from touching PG in unit tests.
+
+    record_contract calls _mirror_to_alpha_ledger after a successful
+    _write_decision, which lazily creates AlphaEventLedger and writes a
+    row. The ambient-pool write guard raises AmbientDbWriteUnderTest in
+    unit-test context. Patch at the class level so all tests in this
+    module stay focused on signal-stitching and stats behaviour.
+    """
+    with patch(
+        "sibyl.domains.shared.cohort_runner.TabularCohortShadowRunner._mirror_to_alpha_ledger"
+    ):
+        yield
+
+
 # ─────────────────────────────────────────────────────────────────────
 # Fake predictor — duck-types TabularSingleExpertPredictor
 # ─────────────────────────────────────────────────────────────────────
