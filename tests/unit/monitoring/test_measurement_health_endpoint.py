@@ -7,6 +7,7 @@ report against an in-memory fake ledger/series — no real DB needed.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -176,7 +177,23 @@ def _series_row() -> dict[str, Any]:
     }
 
 
+def _seed_sleeve(project_root: Path, strategy: str, points: list[tuple[str, int]]) -> None:
+    sleeves = project_root / "data" / "sleeves"
+    sleeves.mkdir(parents=True, exist_ok=True)
+    (sleeves / f"history_{strategy}.jsonl").write_text(
+        "".join(json.dumps({"date": d, "nav_cents": nav}) + "\n" for d, nav in points)
+    )
+
+
 def test_endpoint_returns_report(project_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The route calls ``measurement_health()`` with NO arguments, so the liveness
+    # section only reaches production if the report resolves its own data dir.
+    # A live producer here is what makes this endpoint's "pass" honest.
+    _seed_sleeve(
+        project_root,
+        "csp_ladder",
+        [("2026-01-05", 1_000_000), (datetime.now(UTC).date().isoformat(), 1_000_500)],
+    )
     ledger = [
         {
             "domain": "nfl",
@@ -217,6 +234,45 @@ def test_endpoint_returns_report(project_root: Path, monkeypatch: pytest.MonkeyP
     assert next(c for c in s["checks"] if c["name"] == "cost_accounting")["status"] == "pass"
     assert s["n_executed_settled"] == 50
     assert s["n_costed"] == 50
+    assert [p["producer"] for p in body["producer_liveness"]] == ["csp_ladder"]
+    assert body["producer_liveness"][0]["status"] == "pass"
+
+
+def test_endpoint_surfaces_a_dead_producer(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Green must attest liveness, not just accrual: the SAME healthy ledger that
+    reads ``pass`` above turns amber the moment a producer stops producing."""
+    _seed_sleeve(project_root, "butterfly", [("2026-01-05", 1_000_000)])
+    ledger = [
+        {
+            "domain": "nfl",
+            "contract_id": f"C{i}",
+            "model_id": "nfl_v3",
+            "model_version": 3,
+            "settled_at": _NOW,
+            "event_ticker": None,
+            "is_backtest": False,
+            "gross_pnl_cents": 100,
+            "cost_cents": 2,
+            "realized_pnl_cents": 98,
+            "settle_reason": None,
+            "record_only": False,
+        }
+        for i in range(50)
+    ]
+    monkeypatch.setattr(
+        "sibyl.monitoring.measurement_health._get_db",
+        lambda: _FakeDb([_series_row()], ledger),
+    )
+    client = _make_client(project_root, monkeypatch)
+    body = client.get("/api/portal/measurement-health").json()
+    assert body["status"] == "warn"
+    live = body["producer_liveness"][0]
+    assert live["producer"] == "butterfly"
+    assert live["status"] == "warn"
+    assert live["nav_delta_cents"] == 0
+    assert live["orders_in_window"] == 0
 
 
 def test_endpoint_fail_soft_when_db_unavailable(

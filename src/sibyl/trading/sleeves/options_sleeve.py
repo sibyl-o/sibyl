@@ -51,6 +51,14 @@ Booked entry-price fields are untouched; the NAV series (and every PSR/DSR
 downstream) is therefore net of cost. Idempotent by construction: the debit
 rides the same cumulative per-request_id increment as the notional.
 
+Expiry settlement (RCA carry-forward #2, docs/audits/2026-08-01-control1n-rca-
+and-m2-ruling.md): an expired leg CASH-settles at intrinsic and is retired from
+the sleeve, so a held contract can never wedge the NAV series past its expiry.
+Intrinsic is derived from the underlying's close on the contract's OWN expiry
+date (never today's spot — that would re-price a settled contract forever), and
+an unavailable close WITHHOLDS rather than settling to $0. No transaction cost
+is debited: expiry crosses no spread. See ``mark_sleeve``.
+
 Sole writer of checkpoints: scripts/write_options_sleeve_returns.py (oneshot).
 """
 
@@ -114,6 +122,36 @@ def _occ_expiry(symbol: str) -> date | None:
         return date(2000 + int(yymmdd[:2]), int(yymmdd[2:4]), int(yymmdd[4:6]))
     except ValueError:
         return None
+
+
+def _occ_underlying(symbol: str) -> str | None:
+    """OCC root, or None if not an OCC symbol.
+
+    An adjusted root (post-split ``AAPL1``) is returned RAW, never remapped to
+    the equity ticker — an unmappable root must surface as an unavailable
+    settlement price (the sleeve withholds), never as a guess that would settle
+    against the wrong underlying.
+    """
+    m = _OCC_RE.match(symbol or "")
+    return m.group(1) if m else None
+
+
+def _intrinsic_cents(symbol: str, underlying_cents: int) -> int | None:
+    """Settled value of ONE expired contract, integer cents. None if not OCC.
+
+    OCC strikes are 8 digits of MILLS ($0.001), so the comparison runs in tenths
+    of a cent: ``10 × S − K`` is exact, and ×100 (the contract multiplier) //10
+    is exact again — an intrinsic NEVER rounds, which is what makes a settled
+    leg reproducible from (symbol, settlement price) alone. Reading the strike
+    as cents instead of mills would be a silent 10× error.
+    """
+    m = _OCC_RE.match(symbol or "")
+    if m is None:
+        return None
+    strike_mills = int(m.group(4))
+    tenths = underlying_cents * 10
+    diff = tenths - strike_mills if m.group(3) == "C" else strike_mills - tenths
+    return max(0, diff) * _leg_multiplier(symbol) // 10
 
 
 def _entry_mid_cents(entry: dict) -> int | None:
@@ -409,7 +447,13 @@ def _quote_mid_cents(snap, multiplier: int) -> int | None:
     return cents if cents > 0 else None
 
 
-async def mark_sleeve(state: SleeveState, snapshot_fn, *, as_of: str | None = None) -> int:
+async def mark_sleeve(
+    state: SleeveState,
+    snapshot_fn,
+    *,
+    as_of: str | None = None,
+    settlement_price_cents_fn=None,
+) -> int:
     """Mark every open position (live mid → saved mark → raise); return NAV cents.
 
     Equity legs (non-OCC symbols) mark per-share (×1) via the same snapshot_fn
@@ -418,27 +462,101 @@ async def mark_sleeve(state: SleeveState, snapshot_fn, *, as_of: str | None = No
     point, never a fabricated one — ADR-021).
 
     ``as_of`` (the run date, ISO ``YYYY-MM-DD``) is optional so existing
-    direct-call sites/tests keep working unchanged; when given, an OPEN
-    position in an option symbol whose OCC expiry is strictly before ``as_of``
-    raises loudly BEFORE quoting — intrinsic settlement is not implemented, so
-    an expired leg must never silently flatline at its last live/saved mark.
+    direct-call sites/tests keep working unchanged; when given, an OPEN option
+    position whose OCC expiry is strictly before ``as_of`` SETTLES to cash at
+    intrinsic (below) instead of being marked. ``as_of=None`` disables the
+    whole expiry path, settlement included.
 
-    Marks are resolved into a scratch dict and assigned to ``state.marks``
-    only after every symbol resolves — a raise (unmarkable or expired) leaves
-    ``state.marks`` completely untouched, never partially updated.
+    ``settlement_price_cents_fn`` is the injected price port:
+    ``await settlement_price_cents_fn(root: str, expiry: date) -> int | None``,
+    returning the underlying's CLOSE on the contract's OWN expiry date in
+    integer cents PER SHARE (not today's spot — an intrinsic that moved daily
+    would re-price a settled contract forever). It is looked up once per
+    (root, expiry) and reused across legs, so two legs of one underlying can
+    never settle at two different prices. Unwired, or a price that is None or
+    non-positive, raises — an unfetchable price must never become a $0
+    settlement, which would fabricate a total loss on a possibly deep-ITM leg
+    (same non-positive-is-unavailable policy as ``_quote_mid_cents`` and
+    festina/sleeve_nav._close_cents).
+
+    Settlement CASH-settles and RETIRES the contract: cash += signed qty ×
+    intrinsic (a short's intrinsic is a liability), position and mark dropped.
+    NAV STEPS by ``qty × (intrinsic − prior mark)`` — it is NOT continuous: the
+    last mark was an estimate and settlement replaces it with the realized
+    value. For a short leg that step is downward and can cross zero, the very
+    condition returns are undefined on, so it must not be described away.
+    Settlement is idempotent because the position is gone rather than because of
+    a flag, and the sleeve can never wedge on that symbol again even if the
+    price source later breaks. No
+    transaction cost is debited — expiry crosses no spread. Assignment/exercise
+    is modelled as cash settlement: options_trades.jsonl records orders, never
+    assignments, so a delivered share leg could never enter the sleeve and
+    would re-wedge it daily. That convention is a degree of freedom and must be
+    named in the successor campaign's pre-registration, not only here.
+
+    Marks, settled cash and retired positions are all staged and applied only
+    after every symbol resolves — a raise anywhere leaves ``state`` completely
+    untouched, never half-settled.
     """
     symbols = sorted(state.positions)
-    snaps = await snapshot_fn(symbols) if symbols else {}
     as_of_date = date.fromisoformat(as_of) if as_of is not None else None
+    # Expired symbols are never quoted. ``AlpacaClient.get_options_snapshot``
+    # issues ONE batched request, so a single delisted contract can 4xx the whole
+    # call — which would withhold the sleeve one hop before the settlement path
+    # built to un-wedge it ever ran.
+    quotable = [
+        s
+        for s in symbols
+        if as_of_date is None or not ((e := _occ_expiry(s)) is not None and e < as_of_date)
+    ]
+    snaps = await snapshot_fn(quotable) if quotable else {}
     new_marks = dict(state.marks)
+    settled_cash = 0
+    settled: list[str] = []
+    settle_px: dict[tuple[str, date], int] = {}
     for sym in symbols:
         if as_of_date is not None:
             expiry = _occ_expiry(sym)
             if expiry is not None and expiry < as_of_date:
-                raise SleeveMarkUnavailable(
-                    f"{sym} EXPIRED {expiry.isoformat()} — intrinsic settlement not "
-                    "implemented; sleeve withheld"
-                )
+                if settlement_price_cents_fn is None:
+                    raise SleeveMarkUnavailable(
+                        f"{sym} EXPIRED {expiry.isoformat()} — no settlement price "
+                        "source wired; sleeve withheld"
+                    )
+                # A non-OCC symbol never reaches here (its expiry is None), so
+                # the root is always parseable; "" would fail closed at the port.
+                root = _occ_underlying(sym) or ""
+                key = (root, expiry)
+                if key not in settle_px:
+                    px = await settlement_price_cents_fn(root, expiry)
+                    # Type FIRST, before any coercion: int(240.70) is 240, which
+                    # clears a >0 guard and is then read as 240 CENTS — a 24.76x
+                    # intrinsic overstatement that drives NAV negative, i.e. the
+                    # exact condition that froze control_1n. Dollars-as-float is
+                    # the natural shape of an equity close, so this port must
+                    # reject rather than coerce. bool is an int; exclude it.
+                    if px is not None and (not isinstance(px, int) or isinstance(px, bool)):
+                        raise SleeveMarkUnavailable(
+                            f"{sym} EXPIRED {expiry.isoformat()} — {root} settlement "
+                            f"price is non-integer ({px!r}); integer CENTS required, "
+                            "sleeve withheld"
+                        )
+                    if px is None or px <= 0:
+                        raise SleeveMarkUnavailable(
+                            f"{sym} EXPIRED {expiry.isoformat()} — {root} settlement "
+                            "price unavailable; sleeve withheld"
+                        )
+                    settle_px[key] = px
+                intrinsic = _intrinsic_cents(sym, settle_px[key])
+                if intrinsic is None:
+                    raise SleeveMarkUnavailable(
+                        f"{sym} EXPIRED {expiry.isoformat()} — unparseable OCC strike; "
+                        "sleeve withheld"
+                    )
+                settled_cash += state.positions[sym] * intrinsic
+                settled.append(sym)
+                new_marks.pop(sym, None)
+                continue
         mark: int | None = None
         snap = snaps.get(sym)
         if snap is not None:
@@ -452,6 +570,9 @@ async def mark_sleeve(state: SleeveState, snapshot_fn, *, as_of: str | None = No
             raise SleeveMarkUnavailable(sym)
         new_marks[sym] = mark
     state.marks = new_marks
+    for sym in settled:
+        state.positions.pop(sym, None)
+    state.cash_cents += settled_cash
     return nav_cents(state)
 
 

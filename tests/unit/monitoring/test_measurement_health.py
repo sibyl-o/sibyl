@@ -10,9 +10,13 @@ predictions → FAIL, the real #1133 score-time-dedup regression guard).
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from sibyl.monitoring.measurement_health import (
     MIN_OBSERVATIONS_TRUSTWORTHY,
@@ -31,6 +35,35 @@ _NOW = datetime.now(UTC)
 #: Sentinel distinguishing "caller omitted the money column" (use the fixture
 #: default) from an explicit ``None`` (model the un-costed production state).
 _UNSET: Any = object()
+
+
+@pytest.fixture(autouse=True)
+def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Pin the producer-liveness section to an EMPTY tmp data dir.
+
+    ``measurement_health`` resolves its sleeve-history directory from
+    ``$SIBYL_DATA_DIR`` → repo root, so without this a report's liveness verdict
+    would depend on whether the checkout running the suite happens to carry live
+    sleeves — green on a laptop, warn on gmk. Tests that mean to exercise
+    liveness seed this directory themselves.
+    """
+    d = tmp_path / "data"
+    d.mkdir()
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(d))
+    return d
+
+
+def _seed_live_producer(data_dir: Path, strategy: str = "csp_ladder") -> None:
+    """A sleeve whose mark MOVED inside the window — a producer still producing."""
+    today = datetime.now(UTC).date().isoformat()
+    sleeves = data_dir / "sleeves"
+    sleeves.mkdir(parents=True, exist_ok=True)
+    (sleeves / f"history_{strategy}.jsonl").write_text(
+        json.dumps({"date": "2026-01-05", "nav_cents": 1_000_000})
+        + "\n"
+        + json.dumps({"date": today, "nav_cents": 1_000_500})
+        + "\n"
+    )
 
 
 # ── In-memory fake DB modelling the ledger + series + the three reads ────────
@@ -496,7 +529,11 @@ def test_stale_open_rate_floored_for_tiny_denominator() -> None:
 # ── DB-backed report ─────────────────────────────────────────────────────────
 
 
-def test_report_healthy_series_overall_pass() -> None:
+def test_report_healthy_series_overall_pass(isolated_data_dir: Path) -> None:
+    # An honest green attests BOTH halves: rows accrued AND the producer that
+    # writes them is still producing. Without the live sleeve this report is
+    # INFO — a liveness section that was never evaluated cannot read pass.
+    _seed_live_producer(isolated_data_dir)
     series = [
         _series_row(
             model_id="nfl_v3",
@@ -537,6 +574,7 @@ def test_report_healthy_series_overall_pass() -> None:
     assert next(c for c in s.checks if c.name == "cost_accounting").status == "pass"
     assert s.n_executed_settled == 50
     assert s.n_costed == 50
+    assert [p.status for p in report.producer_liveness] == ["pass"]
 
 
 def _cost_report(**row_over: Any) -> MeasurementHealthReport:
