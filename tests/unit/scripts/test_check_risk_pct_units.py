@@ -152,6 +152,45 @@ def test_nan_is_rejected_not_silently_clean(tmp_path: Path) -> None:
     assert _run(tmp_path).returncode == 2
 
 
+def test_a_quoted_number_keeps_the_operators_text_in_the_message(tmp_path: Path) -> None:
+    """Rendering it as `nan` made a TYPE error indistinguishable from a genuine
+    NaN and stripped the one detail that says what to edit."""
+    _write(tmp_path, "x.toml", '[risk]\nmax_position_pct = "8.0"\n')
+    r = _run(tmp_path)
+    assert r.returncode == 2
+    assert "'8.0'" in r.stdout, r.stdout
+    assert "nan" not in r.stdout, r.stdout
+
+
+def test_zero_auto_is_allowed_for_python_but_NOT_for_the_ocaml_tree(tmp_path: Path) -> None:
+    """The sentinel is a property of the CONSUMER, not of the key.
+
+    Python's `schema.py:69` documents `max_position_pct = 0` as "auto"; OCaml's
+    `position_limits.ml:70` just multiplies equity by it, so a 0 there is a ZERO
+    cap that blocks every order. Same literal, opposite meaning.
+
+    Driven through `check_dir` directly because the discriminator is the flag,
+    not the CLI surface — asserting on an exit code here would pass whichever
+    way the flag was wired.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("crpu", SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["crpu"] = mod
+    spec.loader.exec_module(mod)
+
+    _write(tmp_path, "x.toml", "[risk]\nmax_position_pct = 0.0\n")
+
+    allowed, _ = mod.check_dir(tmp_path, allow_zero_auto=True)
+    assert allowed == [], f"python tree should accept the auto sentinel: {allowed}"
+
+    blocked, _ = mod.check_dir(tmp_path, allow_zero_auto=False)
+    assert blocked, "ocaml tree must NOT accept 0.0 — there is no auto sentinel there"
+    assert "must be > 0" in blocked[0]
+
+
 def test_a_quoted_number_is_rejected(tmp_path: Path) -> None:
     """A quoted "8.0" is not a float to any TOML reader, so the consumer gets a
     default or a parse error rather than the cap the author intended -- and the
