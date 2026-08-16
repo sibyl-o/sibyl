@@ -153,6 +153,27 @@ class TestCreateSettlementSubscribers:
         finally:
             reset_subscriber()
 
+    def test_lessons_writeback_subscriber_wired(self):
+        """CON-OP-4: the settlement → lessons write-back must be ON the bus.
+
+        The subscriber shipped in PR #367 but the one-line ``bus.subscribe(...)``
+        never landed, so the cross-side ``lessons`` table got zero settlement
+        outcomes. Default-on like its neighbors (no env gate): construction is
+        cheap (LessonsStore resolves lazily on first event) and on_settlement
+        is fail-soft, per the module's own design docstring.
+        """
+        from sibyl.learning.lessons_settlement_writeback import (
+            LessonsWritebackSubscriber,
+        )
+
+        bus, subs = create_settlement_subscribers(["nfl"])
+        writebacks = [s for s in subs if isinstance(s, LessonsWritebackSubscriber)]
+        assert len(writebacks) == 1
+        # On the bus, not merely constructed: the returned subscribers list
+        # mirrors bus.subscribe calls 1:1 in this factory (guarded elsewhere by
+        # test_subscriber_count_matches), so membership in both proves the wire.
+        assert bus.subscriber_count == len(subs)
+
     def test_anomaly_subscriber_absent_silently_when_queue_unavailable(self):
         """When no subscriber is pre-registered AND ResearchQueue() fails (no DB),
         the wire is skipped without raising — the rest of the bus still works."""

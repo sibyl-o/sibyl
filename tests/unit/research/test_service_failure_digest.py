@@ -760,11 +760,15 @@ class TestSynthesizeCauseHint:
         assert hint
         assert "sibyl-foo.service" in hint
 
-    def test_nonempty_journal_no_match_stays_blank(self) -> None:
-        # Journal had content but nothing recognizable, and the unit is
-        # loaded+enabled → leave cause blank so the operator reads the tail.
-        # (Preserves the prior behaviour; we only enrich the empty-journal case.)
-        props = {"ActiveState": "failed", "UnitFileState": "enabled", "LoadState": "loaded"}
+    def test_nonempty_journal_no_match_nonfailed_stays_blank(self) -> None:
+        # Journal had content but nothing recognizable, the unit is
+        # loaded+enabled and NOT in a failed state → leave cause blank so the
+        # operator reads the tail. (This blank-contract used to cover
+        # ActiveState=failed too — that was the #1564 observability inversion:
+        # a failed unit with a success-looking tail got a blank hint, letting
+        # the tail certify the failure as success. Failed units now always get
+        # a Result-derived verdict; see TestIssue1564ObservabilityInversion.)
+        props = {"ActiveState": "inactive", "UnitFileState": "enabled", "LoadState": "loaded"}
         tail = ["Service started normally.", "Some unstructured chatter."]
         hint = synthesize_cause_hint(props=props, journal_tail=tail, unit="sibyl-foo.service")
         assert hint == ""
@@ -1241,7 +1245,7 @@ class TestGatherFailuresEnrichment:
             },
         )
         # Empty journal — exactly the #1713 payload (`journal_tail: []`).
-        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50, invocation_id="": [])
 
         failures = mod.gather_failures()
         assert len(failures) == 1
@@ -1282,7 +1286,7 @@ class TestGatherFailuresEnrichment:
                 "LoadState": "loaded",
             },
         )
-        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50, invocation_id="": [])
 
         assert mod.gather_failures() == []
 
@@ -1315,7 +1319,7 @@ class TestGatherFailuresEnrichment:
                 "LoadState": "not-found",
             },
         )
-        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50, invocation_id="": [])
 
         with caplog.at_level(logging.WARNING):
             failures = mod.gather_failures()
@@ -1350,7 +1354,7 @@ class TestGatherFailuresEnrichment:
                 "ExecMainStatus": "0",
             },
         )
-        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50, invocation_id="": [])
 
         failures = mod.gather_failures()
         assert len(failures) == 1
@@ -1391,7 +1395,7 @@ class TestGatherFailuresEnrichment:
                 "InactiveExitTimestampMonotonic": "0",
             },
         )
-        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50, invocation_id="": [])
 
         assert mod.gather_failures() == []
 
@@ -1424,6 +1428,164 @@ class TestGatherFailuresEnrichment:
                 "InactiveExitTimestampMonotonic": str(int(60 * 1_000_000)),
             },
         )
-        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50, invocation_id="": [])
 
         assert mod.gather_failures() == []
+
+
+class TestIssue1564ObservabilityInversion:
+    """#1564: the digest must never certify a FAILED run as successful.
+
+    Observed 2026-07-27 (borg quota deadlock, evidence preserved in PR #1546):
+    the ticket's ``journal_tail`` carried the 2026-07-25 run's success lines
+    ("backup complete", "Deactivated successfully", "Finished…") while the live
+    unit state was the 2026-07-27 05:31 ``borg create failed (exit 2)`` run.
+    Two defects compound:
+
+    1. ``_journalctl_tail`` tailed the unit's WHOLE journal (``-u <unit> -n N``
+       spans invocations), so a stale window from the previous run could be
+       attached as "evidence" for the current failure.
+    2. ``synthesize_cause_hint`` returned "" for a failed unit whose non-empty
+       tail matched no failure pattern — the success-looking tail spoke
+       unchallenged, inverting the failure signal into a success certificate.
+
+    The verdict must derive from unit result state (Result / ActiveState /
+    ExecMainStatus), never from journal text; the tail is context, not verdict.
+    """
+
+    # The exact tail shape from the issue: the PRIOR run's success lines.
+    _STALE_SUCCESS_TAIL = [
+        "Sibyl backup complete",
+        "sibyl-borg-backup-offsite.service: Deactivated successfully.",
+        "Finished Sibyl borg backup (offsite).",
+    ]
+
+    _INVOCATION_ID = "0123456789abcdef0123456789abcdef"
+
+    def test_failed_unit_with_success_looking_tail_gets_state_verdict(self) -> None:
+        # The pure-logic half of the inversion: state says FAILED (exit 2),
+        # tail reads as success → the hint must carry the state-derived failure
+        # verdict and warn against reading the tail as success, not stay blank.
+        props = {
+            "ActiveState": "failed",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "2",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=self._STALE_SUCCESS_TAIL,
+            unit="sibyl-borg-backup-offsite.service",
+        )
+        assert hint, "failed unit's hint must never be blank — the tail would certify success"
+        assert "status 2" in hint
+        assert "success" in hint.lower()  # the do-NOT-read-the-tail-as-success warning
+
+    def test_failed_unit_nonexitcode_result_with_unmatched_tail_gets_verdict(self) -> None:
+        # Same inversion, non-exit-code failure class: Result survives where
+        # the journal lies, so the hint must name it.
+        props = {
+            "ActiveState": "failed",
+            "UnitFileState": "enabled",
+            "LoadState": "loaded",
+            "Result": "oom-kill",
+            "ExecMainStatus": "",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=self._STALE_SUCCESS_TAIL,
+            unit="sibyl-foo.service",
+        )
+        assert hint
+        assert "MemoryMax" in hint  # the oom-kill diagnosis from _RESULT_HINTS
+
+    # ── end-to-end: gather_failures against faked systemctl/journalctl ──
+
+    def _fake_run(self, calls: list[list[str]], journal_lines: list[str]):
+        """subprocess.run stand-in honoring systemctl show's --property list.
+
+        Honoring ``--property=`` matters: if the implementation forgets to
+        REQUEST InvocationID from systemctl show, the fake must not hand it
+        back anyway — that would let the scoping test pass while production
+        gets no InvocationID at all.
+        """
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "Result": "exit-code",
+            "ExecMainStatus": "2",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "InvocationID": self._INVOCATION_ID,
+            "ExecMainExitTimestamp": "Mon 2026-07-27 05:31:00 EDT",
+            "InactiveEnterTimestamp": "Mon 2026-07-27 05:31:05 EDT",
+            "InactiveExitTimestampMonotonic": "12345678",
+        }
+
+        class _Result:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        def fake_run(argv, **kwargs):  # noqa: ANN001, ANN003
+            calls.append(list(argv))
+            r = _Result()
+            if argv[0] == "systemctl" and argv[1] == "list-units":
+                r.stdout = (
+                    "sibyl-borg-backup-offsite.service loaded failed failed "
+                    "Sibyl borg backup (offsite)\n"
+                )
+            elif argv[0] == "systemctl" and argv[1] == "show":
+                requested = ""
+                for a in argv:
+                    if a.startswith("--property="):
+                        requested = a[len("--property=") :]
+                keys = requested.split(",") if requested else list(props)
+                r.stdout = "\n".join(f"{k}={props[k]}" for k in keys if k in props)
+            elif argv[0] == "journalctl":
+                r.stdout = "\n".join(journal_lines)
+            return r
+
+        return fake_run
+
+    def test_journal_tail_scoped_to_current_invocation(self, monkeypatch) -> None:
+        # #1564 scope item 1: the tail must be filtered to the failing run's
+        # own invocation (InvocationID from systemctl show), not a bare
+        # ``-u <unit> -n N`` window that spans invocations.
+        import sibyl.research.service_failure_digest as mod
+
+        calls: list[list[str]] = []
+        monkeypatch.setattr(mod.shutil, "which", lambda b: f"/usr/bin/{b}")
+        monkeypatch.setattr(
+            mod.subprocess,
+            "run",
+            self._fake_run(calls, ["The storage quota (10.00 GB) has been exceeded"]),
+        )
+        failures = mod.gather_failures()
+        assert len(failures) == 1
+        journalctl_calls = [c for c in calls if c and c[0] == "journalctl"]
+        assert journalctl_calls, "journalctl must be consulted for the tail"
+        flat = " ".join(journalctl_calls[0])
+        assert f"_SYSTEMD_INVOCATION_ID={self._INVOCATION_ID}" in flat
+        assert f"INVOCATION_ID={self._INVOCATION_ID}" in flat
+
+    def test_borg_example_end_to_end_failure_not_certified_as_success(self, monkeypatch) -> None:
+        # The issue's exact borg shape, end to end: even if the captured tail
+        # STILL reads as success (pathological journald), the emitted failure's
+        # cause_hint must carry the state-derived verdict — the payload can
+        # never present a failed run as a healthy one.
+        import sibyl.research.service_failure_digest as mod
+
+        calls: list[list[str]] = []
+        monkeypatch.setattr(mod.shutil, "which", lambda b: f"/usr/bin/{b}")
+        monkeypatch.setattr(mod.subprocess, "run", self._fake_run(calls, self._STALE_SUCCESS_TAIL))
+        failures = mod.gather_failures()
+        assert len(failures) == 1
+        f = failures[0]
+        assert f.active_state == "failed"
+        assert f.result == "exit-code"
+        assert f.exec_main_status == "2"
+        assert f.cause_hint, "blank cause_hint + success-looking tail = the #1564 inversion"
+        assert "status 2" in f.cause_hint

@@ -365,7 +365,7 @@ def _systemctl_show(unit: str) -> dict[str, str]:
                 "systemctl",
                 "show",
                 unit,
-                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,InactiveExitTimestampMonotonic,ExecMainExitTimestamp,InactiveEnterTimestamp,UnitFileState,LoadState",
+                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,InactiveExitTimestampMonotonic,ExecMainExitTimestamp,InactiveEnterTimestamp,UnitFileState,LoadState,InvocationID",
                 "--no-pager",
             ],
             capture_output=True,
@@ -384,21 +384,51 @@ def _systemctl_show(unit: str) -> dict[str, str]:
     return props
 
 
-def _journalctl_tail(unit: str, *, n: int = DEFAULT_JOURNAL_TAIL) -> list[str]:
-    """Return last ``n`` journal lines for ``unit`` (oldest → newest)."""
+def _journalctl_tail(
+    unit: str, *, n: int = DEFAULT_JOURNAL_TAIL, invocation_id: str = ""
+) -> list[str]:
+    """Return last ``n`` journal lines for ``unit`` (oldest → newest).
+
+    When ``invocation_id`` is given (the systemd ``InvocationID`` of the unit's
+    most recent run, retained in unit state after it deactivates), the read is
+    scoped to THAT invocation: ``_SYSTEMD_INVOCATION_ID=`` matches the unit's
+    own output, ``+ INVOCATION_ID=`` ORs in PID 1's lifecycle messages about the
+    same run. A bare ``-u <unit> -n N`` tail spans invocations, so it can hand
+    back the PREVIOUS run's lines — the digest then attaches "backup complete /
+    Finished…" evidence to a *failed* unit and certifies the failure as success
+    (issue #1564: the borg quota deadlock ran ~10 days behind exactly that stale
+    window). An empty invocation-scoped tail is honest — the Result-derived
+    hint covers it (OPS #1743) — so there is deliberately NO fallback to the
+    unscoped tail when the scoped read comes back empty.
+    """
     if not _have("journalctl"):
         return []
+    if invocation_id:
+        argv = [
+            "journalctl",
+            f"_SYSTEMD_INVOCATION_ID={invocation_id}",
+            "+",
+            f"INVOCATION_ID={invocation_id}",
+            "-n",
+            str(int(n)),
+            "--no-pager",
+            "--output=cat",
+        ]
+    else:
+        # No InvocationID reported (older systemd / property unavailable):
+        # the un-scoped tail is the only read available.
+        argv = [
+            "journalctl",
+            "-u",
+            unit,
+            "-n",
+            str(int(n)),
+            "--no-pager",
+            "--output=cat",
+        ]
     try:
         out = subprocess.run(
-            [
-                "journalctl",
-                "-u",
-                unit,
-                "-n",
-                str(int(n)),
-                "--no-pager",
-                "--output=cat",
-            ],
+            argv,
             capture_output=True,
             text=True,
             timeout=10,
@@ -496,8 +526,14 @@ def synthesize_cause_hint(
     malformed unit file) keep the fix-the-file guidance.
 
     Returns ``""`` only when the journal *has* content but matched no known
-    pattern and the unit is otherwise loaded+enabled — there the operator
-    should read the attached journal tail directly.
+    pattern, the unit is otherwise loaded+enabled, AND its state is not
+    ``failed`` — there the operator should read the attached journal tail
+    directly. A ``failed`` unit never gets a blank hint: its non-empty,
+    pattern-less tail may be a stale window that reads as a *successful* run
+    (issue #1564 — the borg quota deadlock's digest tail carried the previous
+    run's "backup complete / Finished…" lines), so the verdict is synthesized
+    from the unit's ``Result`` / ``ExecMainStatus`` state, which cannot lie the
+    way log text can.
     """
     journal_hint = extract_cause_hint(journal_tail)
     if journal_hint:
@@ -636,6 +672,33 @@ def synthesize_cause_hint(
         )
     if not journal_tail:
         return f"No journal lines captured — inspect `systemctl status {unit}` directly."
+    if active_state == "failed":
+        # The tail is non-empty (empty handled above) but matched no failure
+        # pattern — it may even read as a SUCCESSFUL run, e.g. when a stale
+        # window spanning invocations carried the previous run's "backup
+        # complete / Finished…" lines (issue #1564, the borg quota deadlock
+        # that ran ~10 days behind exactly that inversion). The verdict must
+        # come from the unit's result state, never from journal text: a blank
+        # hint here would let the lying tail certify the failure as success.
+        result = (props.get("Result") or "").strip().lower()
+        exec_status = (props.get("ExecMainStatus") or "").strip()
+        caveat = (
+            "the captured journal tail has no recognizable failure line — do not "
+            "read the tail as success; trust the unit state"
+        )
+        if result == "exit-code":
+            status = f" (status {exec_status})" if exec_status and exec_status != "0" else ""
+            base = f"Unit's ExecStart exited non-zero{status}; {caveat}."
+            # Same known-recurrence pre-triage as the aged-out-journal branch.
+            note = _KNOWN_RECURRING_ONESHOTS.get(unit)
+            return f"{base} {note}" if note else base
+        diagnosis = _RESULT_HINTS.get(result)
+        if diagnosis:
+            return f"Unit failed — {diagnosis}; {caveat}."
+        return (
+            f"Unit is in a failed state but {caveat}. Read the failure class with "
+            f"`systemctl show {unit} -p Result -p ExecMainStatus`."
+        )
     return ""
 
 
@@ -763,7 +826,13 @@ def gather_failures(
             continue
         if not is_failure(props):
             continue
-        tail = _journalctl_tail(unit, n=journal_tail_n)
+        # Scope the tail to the failing run's own invocation so a previous
+        # run's success lines can't be attached as "evidence" (#1564).
+        tail = _journalctl_tail(
+            unit,
+            n=journal_tail_n,
+            invocation_id=(props.get("InvocationID") or "").strip(),
+        )
         failures.append(
             ServiceFailure(
                 unit=unit,

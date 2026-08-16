@@ -356,6 +356,21 @@ def create_settlement_subscribers(
     except Exception:
         logger.debug("CalibrationDriftAutoRefitSubscriber not wired", exc_info=True)
 
+    # Settlement → lessons store write-back (CON-OP-4). Built in PR #367 but
+    # the one-line wire never landed, so the cross-side ``lessons`` table got
+    # zero settlement outcomes. Default-on like its neighbors (no env gate):
+    # construction is cheap (LessonsStore resolves lazily on first event),
+    # on_settlement is fail-soft, and the threshold knob is the module's own
+    # SIBYL_LESSONS_THRESHOLD_CENTS (default 500 = $5).
+    try:
+        from sibyl.learning.lessons_settlement_writeback import LessonsWritebackSubscriber
+
+        lessons_writeback = LessonsWritebackSubscriber()
+        bus.subscribe(lessons_writeback)
+        subscribers.append(lessons_writeback)
+    except Exception:
+        logger.debug("LessonsWritebackSubscriber not wired", exc_info=True)
+
     logger.info(
         "Settlement bus created with %d subscribers for domains: %s",
         bus.subscriber_count,
