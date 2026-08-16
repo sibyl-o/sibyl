@@ -39,8 +39,17 @@ class TestMLBCohortRunner:
         runner = MLBCohortShadowRunner(predictors=[p])
         assert runner.domain == "mlb"
         captured: list[Any] = []
-        with patch.object(
-            runner, "_write_decision", side_effect=lambda s: captured.append(s) or True
+        # Patch both _write_decision (decisions JSONL) and _mirror_to_alpha_ledger
+        # (alpha_event_ledger INSERT).  When SIBYL_REGISTRY_BACKEND=pg is set in
+        # the environment the constructor resolves a real version from PG, which
+        # enables the ledger mirror path — and AmbientDbWriteUnderTest blocks the
+        # INSERT.  Mirror is measurement plumbing; these tests verify cohort
+        # routing/tagging, not ledger writes.
+        with (
+            patch.object(
+                runner, "_write_decision", side_effect=lambda s: captured.append(s) or True
+            ),
+            patch.object(runner, "_mirror_to_alpha_ledger", return_value=None),
         ):
             runner.record_contract(
                 contract_id="KXMLBGAME-X",
@@ -54,7 +63,10 @@ class TestMLBCohortRunner:
         p1 = _FakeTabularPredictor(model_id="mlb_v1", architecture="xgb", prob=0.6)
         p2 = _FakeTabularPredictor(model_id="mlb_bayesian_v1", architecture="bayesian", prob=0.55)
         runner = MLBCohortShadowRunner(predictors=[p1, p2])
-        with patch.object(runner, "_write_decision", return_value=True):
+        with (
+            patch.object(runner, "_write_decision", return_value=True),
+            patch.object(runner, "_mirror_to_alpha_ledger", return_value=None),
+        ):
             results = runner.record_contract(
                 contract_id="KXMLBGAME-X",
                 features={"mlb_v1": {"a": 1.0}, "mlb_bayesian_v1": {"a": 1.0}},

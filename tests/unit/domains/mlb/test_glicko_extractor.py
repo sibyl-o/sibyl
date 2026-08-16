@@ -426,3 +426,55 @@ class TestGlicko2FeatureExtractor:
         features = ext.extract(game, games_df)
         # NYY won 7 straight at home → strongly favored
         assert features["glicko_win_prob"] > 0.7
+
+    # -----------------------------------------------------------------------
+    # Cache key: date-only (correctness hygiene shipped with OPS #2845 —
+    # not the timeout's root cause; MLB seasons don't overlap in date, so
+    # the old (season, date) key almost never missed in practice)
+    # -----------------------------------------------------------------------
+
+    def test_cross_season_same_prior_date_shares_cache(self):
+        """Games from different seasons whose histories end on the same date
+        must share one cache entry (date-only key), not create two separate
+        entries.  Under the old (season, date) key this cross-season boundary
+        case — a new-season game whose history still ends on the previous
+        season's final date — forced two full Glicko replays instead of one.
+        (A rare boundary case, since MLB seasons don't overlap in date.)"""
+        shared_prior_game = {
+            "game_id": 1,
+            "season": 2025,
+            "game_date": date(2025, 9, 1),
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "home_score": 5,
+            "away_score": 3,
+            "status": "Final",
+        }
+        games_df = pd.DataFrame([shared_prior_game])
+
+        # game_A is in season 2025 played on 2025-09-05 → history ends 2025-09-01
+        game_a = {
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "season": 2025,
+            "game_date": date(2025, 9, 5),
+        }
+        # game_B is in season 2026 played on 2026-04-01 → same games_df
+        # so history also ends 2025-09-01
+        game_b = {
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "season": 2026,
+            "game_date": date(2026, 4, 1),
+        }
+
+        ext = Glicko2FeatureExtractor()
+        fa = ext.extract(game_a, games_df)
+        fb = ext.extract(game_b, games_df)
+
+        # Both see the same prior game → same Glicko state → same ratings
+        assert fa["home_glicko_rating"] == pytest.approx(fb["home_glicko_rating"])
+        assert fa["away_glicko_rating"] == pytest.approx(fb["away_glicko_rating"])
+
+        # Only ONE cache entry (date-only key), not two (season-date key)
+        assert len(ext._cache) == 1
