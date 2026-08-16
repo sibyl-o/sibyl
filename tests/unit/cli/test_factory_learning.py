@@ -174,6 +174,35 @@ class TestCreateSettlementSubscribers:
         # test_subscriber_count_matches), so membership in both proves the wire.
         assert bus.subscriber_count == len(subs)
 
+    def test_lessons_writeback_wiring_failure_logs_warning(self, monkeypatch, caplog):
+        """A failed lessons-writeback wire must log at WARNING, not debug.
+
+        This subscriber's history is months of silent absence (built in PR
+        #367, never wired until CON-OP-4) — a debug-level "not wired" line is
+        exactly how that stays invisible. #1843 panel round, 6/6 legs.
+        """
+        import logging
+
+        import sibyl.learning.lessons_settlement_writeback as wb_mod
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("constructor exploded")
+
+        monkeypatch.setattr(wb_mod, "LessonsWritebackSubscriber", _boom)
+
+        with caplog.at_level(logging.WARNING):
+            bus, subs = create_settlement_subscribers(["nfl"])
+
+        # Fail-soft wiring is preserved: the bus still comes up without it.
+        assert bus is not None
+        warnings = [
+            r
+            for r in caplog.records
+            if r.levelno >= logging.WARNING
+            and "LessonsWritebackSubscriber not wired" in r.getMessage()
+        ]
+        assert warnings, "wiring failure must surface at WARNING or above"
+
     def test_anomaly_subscriber_absent_silently_when_queue_unavailable(self):
         """When no subscriber is pre-registered AND ResearchQueue() fails (no DB),
         the wire is skipped without raising — the rest of the bus still works."""

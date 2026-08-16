@@ -359,9 +359,18 @@ def create_settlement_subscribers(
     # Settlement → lessons store write-back (CON-OP-4). Built in PR #367 but
     # the one-line wire never landed, so the cross-side ``lessons`` table got
     # zero settlement outcomes. Default-on like its neighbors (no env gate):
-    # construction is cheap (LessonsStore resolves lazily on first event),
-    # on_settlement is fail-soft, and the threshold knob is the module's own
-    # SIBYL_LESSONS_THRESHOLD_CENTS (default 500 = $5).
+    # construction is cheap (LessonsStore resolves lazily on first event) and
+    # the threshold knob is the module's own SIBYL_LESSONS_THRESHOLD_CENTS
+    # (default 500 = $5). Event-time fail-soft boundary (verified, #1843 panel
+    # round): ``on_settlement`` catches internally — including the lazy
+    # LessonsStore resolution on the first event after a PG outage — so a
+    # store failure never raises into the bus. ``SettlementBus.publish`` would
+    # additionally isolate a per-subscriber exception (try/except + retry
+    # queue, settlement_bus.py), but the subscriber's own wrap is the
+    # operative boundary: it also keeps a dead store from churning the bus
+    # retry queue on every publish. Proven by
+    # tests/unit/learning/test_lessons_settlement_writeback.py::
+    # test_lazy_store_outage_is_fail_soft_on_a_real_bus.
     try:
         from sibyl.learning.lessons_settlement_writeback import LessonsWritebackSubscriber
 
@@ -369,7 +378,10 @@ def create_settlement_subscribers(
         bus.subscribe(lessons_writeback)
         subscribers.append(lessons_writeback)
     except Exception:
-        logger.debug("LessonsWritebackSubscriber not wired", exc_info=True)
+        # WARNING, not debug: this exact wire was silently absent for months
+        # (built #367, first wired by CON-OP-4) — a broken lessons write-back
+        # must be loud enough to notice.
+        logger.warning("LessonsWritebackSubscriber not wired", exc_info=True)
 
     logger.info(
         "Settlement bus created with %d subscribers for domains: %s",
