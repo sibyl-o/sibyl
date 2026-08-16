@@ -25,9 +25,9 @@ initial_balance_cents = 1000000   # $10k Phase-4 micro base (== sleeve CAPITAL_B
 max_abs_delta = 0.50
 max_abs_gamma = 6.0
 max_abs_vega = 80.0
-max_concentration = 10.0
+max_concentration = 0.10
 max_daily_loss_pct = 0.03
 max_drawdown_pct = 0.10
 max_consecutive_errors = 10
-max_position_pct = 8.0
-max_exposure_pct = 40.0
+max_position_pct = 0.08
+max_exposure_pct = 0.40
