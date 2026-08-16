@@ -45,3 +45,13 @@ def _clear_leaked_state_at_session_start():
 def _clear_leaked_state_after_each_test():
     yield
     _LEAKED_STATE.unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
+def _close_factory_scoreboard_workers(close_factory_scoreboard_workers):
+    """#1830: tests here build traders via ``create_live_trader``, whose
+    ``ScoreboardSubscriber(defer=True)`` spawns a ``scoreboard-worker`` thread
+    the returned trader gives no public handle to close. This shim enables the
+    shared ``close_factory_scoreboard_workers`` fixture (tests/conftest.py) so
+    the worker is ``close()``d at teardown instead of being blamed as a leak."""
+    yield

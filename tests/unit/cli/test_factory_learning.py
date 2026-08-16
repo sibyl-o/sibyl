@@ -4,93 +4,120 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from sibyl.cli.factory import create_settlement_subscribers
+from sibyl.monitoring.scoreboard import ScoreboardSubscriber
+
+
+@pytest.fixture
+def make_subscribers():
+    """``create_settlement_subscribers`` + teardown for the worker it spawns.
+
+    The factory wires a ``ScoreboardSubscriber(defer=True)``, which starts a
+    ``scoreboard-worker`` thread; the conftest leak guard (#1830) blames any
+    test that leaves one alive. Route construction through this fixture so
+    every bus's scoreboard is ``close()``d — the public API — at teardown,
+    even when the test body fails.
+    """
+    created: list[list] = []
+
+    def _make(*args, **kwargs):
+        bus, subs = create_settlement_subscribers(*args, **kwargs)
+        created.append(subs)
+        return bus, subs
+
+    yield _make
+    for subs in created:
+        for sub in subs:
+            if isinstance(sub, ScoreboardSubscriber):
+                sub.close(timeout=2.0)
 
 
 class TestCreateSettlementSubscribers:
     """Test create_settlement_subscribers factory function."""
 
-    def test_returns_bus_and_subscribers(self):
-        bus, subs = create_settlement_subscribers(["nfl"])
+    def test_returns_bus_and_subscribers(self, make_subscribers):
+        bus, subs = make_subscribers(["nfl"])
         assert bus is not None
         assert len(subs) > 0
 
-    def test_always_includes_tracker(self):
+    def test_always_includes_tracker(self, make_subscribers):
         from sibyl.learning.model_tracker import PerModelTracker
 
-        bus, subs = create_settlement_subscribers(["nfl"])
+        bus, subs = make_subscribers(["nfl"])
         trackers = [s for s in subs if isinstance(s, PerModelTracker)]
         assert len(trackers) == 1
 
-    def test_always_includes_drift_detector(self):
+    def test_always_includes_drift_detector(self, make_subscribers):
         from sibyl.learning.drift_detector import CalibrationDriftDetector
 
-        bus, subs = create_settlement_subscribers(["nfl"])
+        bus, subs = make_subscribers(["nfl"])
         detectors = [s for s in subs if isinstance(s, CalibrationDriftDetector)]
         assert len(detectors) == 1
 
-    def test_nfl_domain_gets_elo_trigger(self):
+    def test_nfl_domain_gets_elo_trigger(self, make_subscribers):
         from sibyl.learning.elo_refit_trigger import EloRefitTrigger
 
-        bus, subs = create_settlement_subscribers(["nfl"])
+        bus, subs = make_subscribers(["nfl"])
         triggers = [s for s in subs if isinstance(s, EloRefitTrigger)]
         assert len(triggers) == 1
         assert triggers[0].domain == "nfl"
 
-    def test_nhl_domain_gets_elo_trigger(self):
+    def test_nhl_domain_gets_elo_trigger(self, make_subscribers):
         from sibyl.learning.elo_refit_trigger import EloRefitTrigger
 
-        bus, subs = create_settlement_subscribers(["nhl"])
+        bus, subs = make_subscribers(["nhl"])
         triggers = [s for s in subs if isinstance(s, EloRefitTrigger)]
         assert len(triggers) == 1
         assert triggers[0].domain == "nhl"
 
-    def test_mlb_domain_gets_elo_trigger(self):
+    def test_mlb_domain_gets_elo_trigger(self, make_subscribers):
         from sibyl.learning.elo_refit_trigger import EloRefitTrigger
 
-        bus, subs = create_settlement_subscribers(["mlb"])
+        bus, subs = make_subscribers(["mlb"])
         triggers = [s for s in subs if isinstance(s, EloRefitTrigger)]
         assert len(triggers) == 1
         assert triggers[0].domain == "mlb"
 
-    def test_crypto_domain_gets_bayesian_trigger(self):
+    def test_crypto_domain_gets_bayesian_trigger(self, make_subscribers):
         from sibyl.learning.refit_trigger import BayesianRefitTrigger
 
-        bus, subs = create_settlement_subscribers(["crypto"])
+        bus, subs = make_subscribers(["crypto"])
         triggers = [s for s in subs if isinstance(s, BayesianRefitTrigger)]
         assert len(triggers) == 1
         assert triggers[0].domain == "crypto"
 
-    def test_economics_domain_gets_economics_trigger(self):
+    def test_economics_domain_gets_economics_trigger(self, make_subscribers):
         from sibyl.learning.economics_refit_trigger import EconomicsRefitTrigger
 
-        bus, subs = create_settlement_subscribers(["economics"])
+        bus, subs = make_subscribers(["economics"])
         triggers = [s for s in subs if isinstance(s, EconomicsRefitTrigger)]
         assert len(triggers) == 1
 
-    def test_multi_domain(self):
+    def test_multi_domain(self, make_subscribers):
         from sibyl.learning.elo_refit_trigger import EloRefitTrigger
         from sibyl.learning.refit_trigger import BayesianRefitTrigger
 
-        bus, subs = create_settlement_subscribers(["nfl", "crypto", "mlb"])
+        bus, subs = make_subscribers(["nfl", "crypto", "mlb"])
         elo_triggers = [s for s in subs if isinstance(s, EloRefitTrigger)]
         # Use exact type check: EloRefitTrigger is a subclass of BayesianRefitTrigger
         bayesian_only_triggers = [s for s in subs if type(s) is BayesianRefitTrigger]
         assert len(elo_triggers) == 2  # nfl + mlb
         assert len(bayesian_only_triggers) == 1  # crypto
 
-    def test_subscriber_count_matches(self):
-        bus, subs = create_settlement_subscribers(["nfl", "crypto"])
+    def test_subscriber_count_matches(self, make_subscribers):
+        bus, subs = make_subscribers(["nfl", "crypto"])
         # nfl: tracker + elo_trigger + bayesian_trigger(crypto) + cal_detector = 4
         assert bus.subscriber_count == len(subs)
 
-    def test_measurement_channel_wired(self):
+    def test_measurement_channel_wired(self, make_subscribers):
         # ADR-021 #52-weather: the scoreboard MUST be on the measurement channel
         # (forecast-only outcomes trigger its recompute). Guards the prod-bug class where
         # PgEventBus lacks subscribe_measurement → the factory call raises → the channel is
         # silently unwired and the CRPS soak gets no data. The ledger is NOT on this
         # channel — it is back-filled directly by mark_settled_forecasts.
-        bus, _ = create_settlement_subscribers(["weather"])
+        bus, _ = make_subscribers(["weather"])
         local = getattr(bus, "_local_bus", bus)
         measurement = local._measurement_subscribers
         assert len(measurement) >= 1
@@ -98,11 +125,11 @@ class TestCreateSettlementSubscribers:
         assert "ScoreboardSubscriber" in names
         assert "AlphaEventLedger" not in names  # direct back-fill, not via the channel
 
-    def test_persistence_path_set_on_bus(self):
+    def test_persistence_path_set_on_bus(self, make_subscribers):
         """May 2 audit P1.7: settlement bus retry queue must persist across
         restarts. Factory passes a per-domain-set path so the wrapped
         SettlementBus writes pending events to disk after each publish."""
-        bus, _ = create_settlement_subscribers(["nfl"])
+        bus, _ = make_subscribers(["nfl"])
         # Whether bus is a PgEventBus (wrapping a SettlementBus) or a plain
         # SettlementBus, the persistence_path is set on the local bus.
         local = getattr(bus, "_local_bus", bus)
@@ -111,24 +138,24 @@ class TestCreateSettlementSubscribers:
         # Domain key reflects the domain set
         assert "nfl" in str(local._persistence_path)
 
-    def test_persistence_path_differs_per_domain_set(self):
+    def test_persistence_path_differs_per_domain_set(self, make_subscribers):
         """Different domain combinations get different persistence files
         so multi-trader processes don't race on the same JSONL."""
-        bus_a, _ = create_settlement_subscribers(["nfl"])
-        bus_b, _ = create_settlement_subscribers(["mlb"])
+        bus_a, _ = make_subscribers(["nfl"])
+        bus_b, _ = make_subscribers(["mlb"])
         a = getattr(bus_a, "_local_bus", bus_a)
         b = getattr(bus_b, "_local_bus", bus_b)
         assert a._persistence_path != b._persistence_path
 
-    def test_alert_manager_passed_to_tracker(self):
+    def test_alert_manager_passed_to_tracker(self, make_subscribers):
         alert_mgr = MagicMock()
-        bus, subs = create_settlement_subscribers(["nfl"], alert_manager=alert_mgr)
+        bus, subs = make_subscribers(["nfl"], alert_manager=alert_mgr)
         from sibyl.learning.model_tracker import PerModelTracker
 
         trackers = [s for s in subs if isinstance(s, PerModelTracker)]
         assert trackers[0]._alert_manager is alert_mgr
 
-    def test_anomaly_to_ticket_subscriber_wired_when_preregistered(self):
+    def test_anomaly_to_ticket_subscriber_wired_when_preregistered(self, make_subscribers):
         """If a subscriber is pre-registered via set_subscriber, factory reuses it.
 
         Avoids needing a live ResearchQueue (PG) in unit tests — the factory's
@@ -146,14 +173,14 @@ class TestCreateSettlementSubscribers:
             pre_sub = AnomalyToTicketSubscriber(queue=mock_queue)
             set_subscriber(pre_sub)
 
-            bus, subs = create_settlement_subscribers(["nfl"])
+            bus, subs = make_subscribers(["nfl"])
 
             # The pre-registered subscriber should be in the bus's subscriber list
             assert pre_sub in subs
         finally:
             reset_subscriber()
 
-    def test_anomaly_subscriber_absent_silently_when_queue_unavailable(self):
+    def test_anomaly_subscriber_absent_silently_when_queue_unavailable(self, make_subscribers):
         """When no subscriber is pre-registered AND ResearchQueue() fails (no DB),
         the wire is skipped without raising — the rest of the bus still works."""
         from sibyl.learning.anomaly_to_ticket import (
@@ -166,7 +193,7 @@ class TestCreateSettlementSubscribers:
             # In CI without PG, ResearchQueue() raises and the try/except swallows.
             # If PG IS available, an AnomalyToTicketSubscriber gets created; either
             # way, factory must not raise.
-            bus, subs = create_settlement_subscribers(["nfl"])
+            bus, subs = make_subscribers(["nfl"])
             anomaly_subs = [s for s in subs if isinstance(s, AnomalyToTicketSubscriber)]
             # Zero or one — both are valid depending on PG availability
             assert len(anomaly_subs) <= 1
