@@ -45,8 +45,13 @@ class Glicko2FeatureExtractor:
             home_advantage=_MLB_HOME_ADVANTAGE,
         )
         self._games_processed: set[int] = set()
-        # Snapshot cache: (season, max_game_date) -> (Glicko2System copy, processed set copy)
-        self._cache: dict[tuple[int, date], tuple[Glicko2System, set[int]]] = {}
+        # Snapshot cache: max_game_date -> (Glicko2System copy, processed set copy).
+        # The key is date-only (not season): Glicko-2 accumulates across seasons so
+        # the system state at a given date is the same regardless of which game's
+        # season we're currently extracting for.  Including season in the key was a
+        # latent bug that multiplied cache misses by the number of seasons (~5×) and
+        # forced full Glicko replays that should have been cache hits (OPS #2845).
+        self._cache: dict[date, tuple[Glicko2System, set[int]]] = {}
         self._cache_lock = threading.Lock()
 
     def extract(
@@ -74,7 +79,6 @@ class Glicko2FeatureExtractor:
 
         home_team = game.get("home_team")
         away_team = game.get("away_team")
-        season = game.get("season")
         game_date = game.get("game_date")
 
         if not home_team or not away_team or game_date is None:
@@ -108,7 +112,7 @@ class Glicko2FeatureExtractor:
 
         # --- Determine cache key ---
         max_prior_date = df["game_date"].iloc[-1]
-        cache_key = (int(season) if season is not None else 0, max_prior_date)
+        cache_key = max_prior_date
 
         # --- Restore from cache or build fresh ---
         with self._cache_lock:

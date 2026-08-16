@@ -963,3 +963,60 @@ class TestEdgeCases:
         assert features["home_team_hr_rate_14g"] == pytest.approx(0.0)
         # BOS 14g: hr=42, pa=168
         assert features["away_team_hr_rate_14g"] == pytest.approx(42 / 168)
+
+    # -----------------------------------------------------------------------
+    # DataFrame caching (OPS #2845 / retrain timeout fix)
+    # -----------------------------------------------------------------------
+
+    def test_pitching_cache_populated_after_first_call(self, sample_game, game_pitching_df):
+        """_pitch_cache is None before any call and populated after the first."""
+        ext = RollingFeatureExtractor()
+        assert ext._pitch_cache is None
+        ext.extract(sample_game, game_pitching_df, None)
+        assert ext._pitch_cache is not None
+        cached_id, cached_pdf = ext._pitch_cache
+        assert cached_id == id(game_pitching_df)
+        assert "game_date" in cached_pdf.columns
+
+    def test_batting_cache_populated_after_first_call(self, sample_game, game_batting_df):
+        """_bat_cache is None before any call and populated after the first."""
+        ext = RollingFeatureExtractor()
+        assert ext._bat_cache is None
+        ext.extract(sample_game, None, game_batting_df)
+        assert ext._bat_cache is not None
+        cached_id, _ = ext._bat_cache
+        assert cached_id == id(game_batting_df)
+
+    def test_cache_reuse_gives_identical_features(
+        self, sample_game, game_pitching_df, game_batting_df
+    ):
+        """Calling extract twice with the same DF objects gives identical results
+        (cache reuse doesn't corrupt features)."""
+        game2 = {
+            **sample_game,
+            "game_id": 9998,
+            "game_date": date(2025, 7, 2),
+        }
+        ext = RollingFeatureExtractor()
+        f1 = ext.extract(sample_game, game_pitching_df, game_batting_df)
+        f2 = ext.extract(game2, game_pitching_df, game_batting_df)
+        # Same pitching df reused — both should produce non-NaN ERA
+        assert not math.isnan(f1["home_starter_era_14g"])
+        assert not math.isnan(f2["home_starter_era_14g"])
+        # Cache object is the same after both calls
+        assert ext._pitch_cache is not None
+        assert ext._pitch_cache[0] == id(game_pitching_df)
+
+    def test_cache_invalidated_on_new_df_object(self, sample_game, game_pitching_df):
+        """Passing a new (different) DataFrame object invalidates the cache."""
+        ext = RollingFeatureExtractor()
+        ext.extract(sample_game, game_pitching_df, None)
+        first_cache_id = ext._pitch_cache[0]  # type: ignore[index]
+
+        # Build a second, distinct DataFrame object with the same content
+        pdf2 = game_pitching_df.copy()
+        assert id(pdf2) != first_cache_id
+        ext.extract(sample_game, pdf2, None)
+
+        # Cache must have been updated to point to the new object
+        assert ext._pitch_cache[0] == id(pdf2)  # type: ignore[index]

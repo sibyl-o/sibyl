@@ -55,6 +55,34 @@ class RollingFeatureExtractor:
             hr, rbi, bb, so, pa.
     """
 
+    def __init__(self) -> None:
+        # The trainer passes the SAME game_pitching_df / game_batting_df object
+        # for every game in a thread (thread_local.extractor, one instance per
+        # thread).  Copying and converting the full DF on every call is O(n_games
+        # × n_pitching_rows) total — the dominant wall-time cost for large
+        # training sets (OPS #2845 / 2h timeout).  Cache by id() so the expensive
+        # copy+to_datetime runs exactly once per thread.
+        self._pitch_cache: tuple[int, pd.DataFrame] | None = None
+        self._bat_cache: tuple[int, pd.DataFrame] | None = None
+
+    def _get_pdf(self, game_pitching_df: pd.DataFrame) -> pd.DataFrame:
+        """Return a pre-processed (date-converted) copy, cached by object id."""
+        pid = id(game_pitching_df)
+        if self._pitch_cache is None or self._pitch_cache[0] != pid:
+            pdf = game_pitching_df.copy()
+            pdf["game_date"] = pd.to_datetime(pdf["game_date"]).dt.date
+            self._pitch_cache = (pid, pdf)
+        return self._pitch_cache[1]
+
+    def _get_bdf(self, game_batting_df: pd.DataFrame) -> pd.DataFrame:
+        """Return a pre-processed (date-converted) copy, cached by object id."""
+        bid = id(game_batting_df)
+        if self._bat_cache is None or self._bat_cache[0] != bid:
+            bdf = game_batting_df.copy()
+            bdf["game_date"] = pd.to_datetime(bdf["game_date"]).dt.date
+            self._bat_cache = (bid, bdf)
+        return self._bat_cache[1]
+
     def extract(
         self,
         game: dict,
@@ -81,8 +109,7 @@ class RollingFeatureExtractor:
 
         # --- Starter rolling features ---
         if game_pitching_df is not None and not game_pitching_df.empty:
-            pdf = game_pitching_df.copy()
-            pdf["game_date"] = pd.to_datetime(pdf["game_date"]).dt.date
+            pdf = self._get_pdf(game_pitching_df)
 
             for prefix, sid in [("home", home_sid), ("away", away_sid)]:
                 era_14 = self._starter_rolling_era(sid, game_date, pdf, 14)
@@ -107,8 +134,7 @@ class RollingFeatureExtractor:
 
         # --- Team batting rolling features ---
         if game_batting_df is not None and not game_batting_df.empty:
-            bdf = game_batting_df.copy()
-            bdf["game_date"] = pd.to_datetime(bdf["game_date"]).dt.date
+            bdf = self._get_bdf(game_batting_df)
 
             for prefix, team in [("home", home_team), ("away", away_team)]:
                 ops_14 = self._team_batting_rolling_ops(team, game_date, bdf, 14)

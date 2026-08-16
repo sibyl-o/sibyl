@@ -30,11 +30,13 @@ WorkingDirectory=/home/sibyl/sibyl
 # features × 5-seed ensemble.
 ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh mlb
 
-# Feature extraction over ~10.7k games × ~151 features is the wall-time floor:
-# the 30-min default killed the job mid-extraction (Step 3/6) with memory fine
-# (1.2G/4G peak), Result=timeout, status=143/SIGTERM — a false unit failure that
-# ticketed the digest. 2h gives generous headroom (the heavier equities retrain
-# sibling allows 3h); MemoryMax stays the binding safety cap.
+# Feature extraction over ~11.5k games × ~151 features is the wall-time floor.
+# History: 30 min killed Step 3/6 (OPS #1790 class); raised to 2 h. Aug-2026
+# retrains hit 2 h again (OPS #2845): RollingFeatureExtractor was copying
+# and date-converting the full pitching/batting DFs (~150k rows) for every
+# game (O(n_games × n_df_rows)); Glicko2's cache key included season so
+# games from different seasons with the same prior-date missed each other
+# (~5× extra replays). Both fixed — 2 h still provides safety headroom.
 TimeoutStartSec=7200
 MemoryMax=4G
 Nice=10
