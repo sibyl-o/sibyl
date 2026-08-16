@@ -60,8 +60,19 @@ class TestPaperCryptoConfig:
         assert paper_config.trader.mode == "paper"
         assert paper_config.trader.poll_interval_seconds == 30.0
 
-    def test_paper_crypto_creates_trader(self, paper_config: SibylConfig) -> None:
-        """Full wiring: config → create_live_trader() → LiveTrader object."""
+    def test_paper_crypto_creates_trader(
+        self,
+        paper_config: SibylConfig,
+        close_factory_scoreboard_workers: None,  # (#1830) drains the scoreboard-worker
+    ) -> None:
+        """Full wiring: config → create_live_trader() → LiveTrader object.
+
+        ``create_live_trader`` wires a ``ScoreboardSubscriber(defer=True)``
+        whose worker thread the returned trader gives no handle to close —
+        the shared fixture (tests/conftest.py) is requested EXPLICITLY here
+        (not via an integration-wide autouse shim, which would defeat the
+        leak guard's forcing function).
+        """
         from sibyl.cli.factory import create_live_trader
 
         # Patch CryptoDataFetcher at its definition module (it's imported

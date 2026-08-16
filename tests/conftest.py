@@ -11,6 +11,7 @@ setdefault.
 Override SIBYL_TEST_MODE with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 """
 
+import logging
 import os
 import sys
 import threading
@@ -260,7 +261,11 @@ def close_factory_scoreboard_workers(monkeypatch):
     pass-through) and calls the public ``close()`` at teardown. Not autouse
     here: package conftests whose tests build traders through the factory
     (tests/unit/cli, tests/unit/execution) enable it via an autouse shim, so
-    the guard keeps naming leaks everywhere else.
+    the guard keeps naming leaks everywhere else. Integration tests that call
+    the real factory (test_config_wiring, test_execution_modules_wiring)
+    request this fixture EXPLICITLY by name — deliberately not an
+    integration-wide autouse shim, so the guard's forcing function (every new
+    leak site must be named and drained) survives in that tree too.
     """
     import sibyl.cli.factory as factory_mod
     from sibyl.monitoring.scoreboard import ScoreboardSubscriber
@@ -270,13 +275,39 @@ def close_factory_scoreboard_workers(monkeypatch):
 
     def _tracking(*args, **kwargs):
         bus, subs = real(*args, **kwargs)
-        born.extend(s for s in subs if isinstance(s, ScoreboardSubscriber))
+        scoreboards = [s for s in subs if isinstance(s, ScoreboardSubscriber)]
+        # Extend BEFORE the invariant check so teardown still closes the
+        # workers of a failing call — a reddened test must not also leak.
+        born.extend(scoreboards)
+        # Invariant (#1830 panel round): the factory wires exactly ONE
+        # scoreboard per bus. A silent double-wire would double-score every
+        # settlement while this fixture dutifully closed both workers, and a
+        # lost wire (the factory's fail-soft except swallowing construction)
+        # would silently stop measurement — both must redden, and this
+        # wrapper is the only place with a handle on the per-call count.
+        if len(scoreboards) != 1:
+            pytest.fail(
+                f"create_settlement_subscribers wired {len(scoreboards)} "
+                "ScoreboardSubscriber(s) — expected exactly 1 (silent "
+                "double-wire, or a lost wire swallowed by the factory's "
+                "fail-soft except)"
+            )
         return bus, subs
 
     monkeypatch.setattr(factory_mod, "create_settlement_subscribers", _tracking)
     yield
     for sub in born:
-        sub.close(timeout=2.0)
+        # Per-subscriber try/except: one raising close() must not strand the
+        # rest un-closed — the guard would then blame this test for EVERY
+        # worker, misattributing a close() failure as N leaks. The failure is
+        # logged here; the genuinely-unclosed worker still reddens via the
+        # guard, with blame on the right test.
+        try:
+            sub.close(timeout=2.0)
+        except Exception:  # noqa: BLE001 — teardown must reach every subscriber
+            logging.getLogger(__name__).warning(
+                "close_factory_scoreboard_workers: close() failed for %r", sub, exc_info=True
+            )
 
 
 def pytest_collection_modifyitems(config, items):

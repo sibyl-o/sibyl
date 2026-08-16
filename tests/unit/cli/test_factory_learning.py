@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -19,19 +20,52 @@ def make_subscribers():
     test that leaves one alive. Route construction through this fixture so
     every bus's scoreboard is ``close()``d — the public API — at teardown,
     even when the test body fails.
+
+    NOTE: ``_make`` calls the IMPORT-TIME function object bound by this
+    module's top-level ``from sibyl.cli.factory import
+    create_settlement_subscribers`` — deliberately bypassing the seam the
+    package conftest's autouse shim monkeypatches
+    (``sibyl.cli.factory.create_settlement_subscribers``, a module
+    attribute). The shim therefore never tracks these subscribers, and this
+    fixture is their SOLE closer. Refactoring the call to the module
+    attribute (``factory_mod.create_settlement_subscribers(...)``) would
+    route it through the shim's tracker too and double-close every
+    subscriber. ``ScoreboardSubscriber.close()`` IS idempotent — "Safe to
+    call twice" per its docstring, verified by reading it (``drain()``
+    no-ops on an empty queue, re-``set()`` of the stop Event is a no-op,
+    ``join()`` is skipped once the worker is dead) and pinned by
+    ``test_close_is_idempotent`` — so a double-close would be harmless, but
+    keep the bypass anyway: single ownership keeps leak-guard blame crisp.
     """
     created: list[list] = []
 
     def _make(*args, **kwargs):
         bus, subs = create_settlement_subscribers(*args, **kwargs)
         created.append(subs)
+        # Same invariant as the shared recorder fixture (tests/conftest.py):
+        # exactly ONE scoreboard per bus — a silent double-wire (double-scored
+        # settlements) or a lost wire (factory fail-soft except) must redden.
+        n = sum(1 for s in subs if isinstance(s, ScoreboardSubscriber))
+        if n != 1:
+            pytest.fail(
+                f"create_settlement_subscribers wired {n} ScoreboardSubscriber(s)"
+                " — expected exactly 1 (silent double-wire or lost wire)"
+            )
         return bus, subs
 
     yield _make
     for subs in created:
         for sub in subs:
             if isinstance(sub, ScoreboardSubscriber):
-                sub.close(timeout=2.0)
+                # Per-subscriber try/except: one raising close() must not
+                # strand the rest un-closed (the guard would misblame this
+                # test for every stranded worker, not just the broken one).
+                try:
+                    sub.close(timeout=2.0)
+                except Exception:  # noqa: BLE001 — teardown must reach every subscriber
+                    logging.getLogger(__name__).warning(
+                        "make_subscribers: close() failed for %r", sub, exc_info=True
+                    )
 
 
 class TestCreateSettlementSubscribers:

@@ -112,6 +112,32 @@ def test_close_is_idempotent(cfg):
     sub.close(timeout=2.0)  # must not raise
 
 
+def test_worker_thread_name_matches_a_leak_guarded_prefix(cfg):
+    """Rename-drift self-test (#1830 panel round).
+
+    The root conftest's leak guard identifies leaked workers by THREAD-NAME
+    prefix (``_LEAK_GUARDED_THREAD_PREFIXES``). A rename at the spawn site
+    (``ScoreboardSubscriber.__init__``) fails no behavior test — the guard
+    just goes silently blind and leaks accumulate unblamed again. Pin the
+    spawn-site name to the guard's own tuple so a rename on either side
+    reddens HERE.
+    """
+    # tests/conftest.py imports as top-level ``conftest`` (tests/ has no
+    # __init__.py; pytest's prepend import mode puts tests/ on sys.path).
+    from conftest import _LEAK_GUARDED_THREAD_PREFIXES
+
+    sub = ScoreboardSubscriber(db=None, config=cfg, defer=True)
+    try:
+        assert sub._worker is not None
+        assert sub._worker.name.startswith(_LEAK_GUARDED_THREAD_PREFIXES), (
+            f"scoreboard worker thread {sub._worker.name!r} matches no guarded "
+            f"prefix in {_LEAK_GUARDED_THREAD_PREFIXES!r} — the #1830 leak "
+            "guard is blind to it"
+        )
+    finally:
+        sub.close(timeout=2.0)
+
+
 def test_factory_opts_production_into_deferred_mode():
     """The claim is only true if production actually sets it."""
     from pathlib import Path
