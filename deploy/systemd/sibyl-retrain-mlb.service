@@ -43,9 +43,23 @@ ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh mlb
 # object; Glicko2's snapshot cache key dropped its redundant season
 # component (MLB seasons don't overlap in date, so season-in-key almost
 # never produced an extra miss).
-TimeoutStartSec=7200
+# 2026-08-16: the ceiling was NOT the root cause and raising it alone would not
+# have helped. Measured on the 08-16 timeout: the job consumed 1h46m CPU across
+# its 2h wall — 88% of ONE core — while 12 RSI null shards ran at the SAME
+# Nice=10. At equal priority, one job against twelve on twelve cores gets about
+# one core's worth, and XGBoost (no n_jobs set, so it wants every core) never
+# reached its parallel fits before the ceiling fired.
+#
+# So the fix is PRIORITY, not partitioning and not a bigger number. This retrain
+# accrues the ADR-026 M4 candidates — it is release-gating, and the research
+# suite it was losing to is not. Nice=0 lets it win those cycles; the null run
+# is work-conserving and gives up only what this actually uses.
+#
+# The ceiling still moves to 4h as a seatbelt: 2h had no headroom for a
+# contended box, and a job that dies at its ceiling produces nothing at all.
+TimeoutStartSec=14400
 MemoryMax=4G
-Nice=10
+Nice=0
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
