@@ -965,7 +965,11 @@ class TestEdgeCases:
         assert features["away_team_hr_rate_14g"] == pytest.approx(42 / 168)
 
     # -----------------------------------------------------------------------
-    # DataFrame caching (OPS #2845 / retrain timeout fix)
+    # DataFrame caching (headroom hardening shipped with OPS #2845).
+    # Contract: the cache stores the SOURCE DataFrame reference and serves
+    # only on `df is cached_src` — never on a bare id() match, which is a
+    # use-after-free hazard (source GC'd, CPython recycles the id for a new
+    # DataFrame, stale derived copy silently served).
     # -----------------------------------------------------------------------
 
     def test_pitching_cache_populated_after_first_call(self, sample_game, game_pitching_df):
@@ -974,8 +978,9 @@ class TestEdgeCases:
         assert ext._pitch_cache is None
         ext.extract(sample_game, game_pitching_df, None)
         assert ext._pitch_cache is not None
-        cached_id, cached_pdf = ext._pitch_cache
-        assert cached_id == id(game_pitching_df)
+        cached_src, cached_pdf = ext._pitch_cache
+        assert cached_src is game_pitching_df
+        assert cached_pdf is not game_pitching_df
         assert "game_date" in cached_pdf.columns
 
     def test_batting_cache_populated_after_first_call(self, sample_game, game_batting_df):
@@ -984,8 +989,9 @@ class TestEdgeCases:
         assert ext._bat_cache is None
         ext.extract(sample_game, None, game_batting_df)
         assert ext._bat_cache is not None
-        cached_id, _ = ext._bat_cache
-        assert cached_id == id(game_batting_df)
+        cached_src, cached_bdf = ext._bat_cache
+        assert cached_src is game_batting_df
+        assert cached_bdf is not game_batting_df
 
     def test_cache_reuse_gives_identical_features(
         self, sample_game, game_pitching_df, game_batting_df
@@ -1003,20 +1009,121 @@ class TestEdgeCases:
         # Same pitching df reused — both should produce non-NaN ERA
         assert not math.isnan(f1["home_starter_era_14g"])
         assert not math.isnan(f2["home_starter_era_14g"])
-        # Cache object is the same after both calls
+        # Cache still pins the same source object after both calls
         assert ext._pitch_cache is not None
-        assert ext._pitch_cache[0] == id(game_pitching_df)
+        assert ext._pitch_cache[0] is game_pitching_df
 
     def test_cache_invalidated_on_new_df_object(self, sample_game, game_pitching_df):
         """Passing a new (different) DataFrame object invalidates the cache."""
         ext = RollingFeatureExtractor()
         ext.extract(sample_game, game_pitching_df, None)
-        first_cache_id = ext._pitch_cache[0]  # type: ignore[index]
+        assert ext._pitch_cache is not None
 
         # Build a second, distinct DataFrame object with the same content
         pdf2 = game_pitching_df.copy()
-        assert id(pdf2) != first_cache_id
+        assert pdf2 is not game_pitching_df
         ext.extract(sample_game, pdf2, None)
 
         # Cache must have been updated to point to the new object
-        assert ext._pitch_cache[0] == id(pdf2)  # type: ignore[index]
+        assert ext._pitch_cache[0] is pdf2  # type: ignore[index]
+        assert ext._pitch_cache[0] is not game_pitching_df  # type: ignore[index]
+
+    def test_spoofed_id_never_serves_stale_cache(self, sample_game):
+        """A DIFFERENT DataFrame object must never be served the cached copy,
+        even when the cache's recorded key matches its id() — the exact
+        recycled-id hazard: source DF GC'd, CPython hands its id to a new
+        DataFrame, and an id()-keyed cache silently serves stale features."""
+        ext = RollingFeatureExtractor()
+        df_good = pd.DataFrame(
+            [
+                _make_pitching_row(
+                    game_id=1,
+                    season=2025,
+                    game_date=date(2025, 6, 28),
+                    player_id=123,
+                    team="NYY",
+                    is_starter=True,
+                    ip=6.0,
+                    earned_runs=0,  # ERA 0.0 if (wrongly) served for df_new
+                ),
+            ]
+        )
+        ext.extract(sample_game, df_good, None)
+        assert ext._pitch_cache is not None
+        stale_derived = ext._pitch_cache[1]
+
+        df_new = pd.DataFrame(
+            [
+                _make_pitching_row(
+                    game_id=2,
+                    season=2025,
+                    game_date=date(2025, 6, 28),
+                    player_id=123,
+                    team="NYY",
+                    is_starter=True,
+                    ip=6.0,
+                    earned_runs=12,  # ERA 18.0 — must be what df_new yields
+                ),
+            ]
+        )
+        # Spoof the id path: poison the cache so its key "matches" df_new the
+        # way a recycled id would.  An identity-checked cache must reject this.
+        ext._pitch_cache = (id(df_new), stale_derived)  # type: ignore[assignment]
+
+        features = ext.extract(sample_game, df_new, None)
+        assert features["home_starter_era_14g"] == pytest.approx(18.0)
+        # And the cache must now pin df_new itself, not its id.
+        assert ext._pitch_cache[0] is df_new
+
+    def test_cache_holds_strong_ref_to_source(self, sample_game):
+        """The cache must hold a strong reference to the source DataFrame so
+        its id() can never be recycled while the cache entry is alive."""
+        import gc
+        import weakref
+
+        ext = RollingFeatureExtractor()
+        df = pd.DataFrame(
+            [
+                _make_pitching_row(
+                    game_id=1,
+                    season=2025,
+                    game_date=date(2025, 6, 28),
+                    player_id=123,
+                    team="NYY",
+                    is_starter=True,
+                ),
+            ]
+        )
+        ref = weakref.ref(df)
+        ext.extract(sample_game, df, None)
+        del df
+        gc.collect()
+        # Cache pins the source: still alive, and it IS the cached entry.
+        assert ref() is not None
+        assert ext._pitch_cache is not None
+        assert ext._pitch_cache[0] is ref()
+
+    def test_batting_cache_holds_strong_ref_to_source(self, sample_game):
+        """Same strong-ref pin for the batting-side cache."""
+        import gc
+        import weakref
+
+        ext = RollingFeatureExtractor()
+        df = pd.DataFrame(
+            [
+                _make_batting_row(
+                    game_id=1,
+                    season=2025,
+                    game_date=date(2025, 6, 28),
+                    player_id=10,
+                    team="NYY",
+                ),
+            ]
+        )
+        ref = weakref.ref(df)
+        ext.extract(sample_game, None, df)
+        del df
+        gc.collect()
+        assert ref() is not None
+        assert ext._bat_cache is not None
+        assert ext._bat_cache[0] is ref()

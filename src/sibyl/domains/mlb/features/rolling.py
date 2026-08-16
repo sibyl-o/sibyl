@@ -56,31 +56,40 @@ class RollingFeatureExtractor:
     """
 
     def __init__(self) -> None:
-        # The trainer passes the SAME game_pitching_df / game_batting_df object
-        # for every game in a thread (thread_local.extractor, one instance per
-        # thread).  Copying and converting the full DF on every call is O(n_games
-        # × n_pitching_rows) total — the dominant wall-time cost for large
-        # training sets (OPS #2845 / 2h timeout).  Cache by id() so the expensive
-        # copy+to_datetime runs exactly once per thread.
-        self._pitch_cache: tuple[int, pd.DataFrame] | None = None
-        self._bat_cache: tuple[int, pd.DataFrame] | None = None
+        # HEADROOM HARDENING, not the OPS #2845 root cause (the 2026-08-16
+        # retrain timeout was transient host contention — see
+        # deploy/systemd/sibyl-retrain-mlb.service).  The hardening itself is
+        # real: the trainer passes the SAME game_pitching_df / game_batting_df
+        # object for every game in a thread (thread_local.extractor, one
+        # instance per thread), and copying + date-converting the full
+        # ~150k-row DF on every call is O(n_games × n_df_rows) total.  Cache
+        # the derived copy per source object so copy+to_datetime runs once
+        # per thread.
+        #
+        # The cache stores the SOURCE DataFrame reference — (src, derived) —
+        # and serves only on `df is cached_src`.  Keying on a bare id()
+        # without holding a reference is a use-after-free hazard in a
+        # long-lived caller: the source DF can be GC'd and CPython recycles
+        # its id for a new DataFrame, silently serving a stale derived copy.
+        # Holding the strong ref also guarantees the id can never be recycled
+        # while the entry is alive.
+        self._pitch_cache: tuple[pd.DataFrame, pd.DataFrame] | None = None
+        self._bat_cache: tuple[pd.DataFrame, pd.DataFrame] | None = None
 
     def _get_pdf(self, game_pitching_df: pd.DataFrame) -> pd.DataFrame:
-        """Return a pre-processed (date-converted) copy, cached by object id."""
-        pid = id(game_pitching_df)
-        if self._pitch_cache is None or self._pitch_cache[0] != pid:
+        """Return a pre-processed (date-converted) copy, cached by source identity."""
+        if self._pitch_cache is None or self._pitch_cache[0] is not game_pitching_df:
             pdf = game_pitching_df.copy()
             pdf["game_date"] = pd.to_datetime(pdf["game_date"]).dt.date
-            self._pitch_cache = (pid, pdf)
+            self._pitch_cache = (game_pitching_df, pdf)
         return self._pitch_cache[1]
 
     def _get_bdf(self, game_batting_df: pd.DataFrame) -> pd.DataFrame:
-        """Return a pre-processed (date-converted) copy, cached by object id."""
-        bid = id(game_batting_df)
-        if self._bat_cache is None or self._bat_cache[0] != bid:
+        """Return a pre-processed (date-converted) copy, cached by source identity."""
+        if self._bat_cache is None or self._bat_cache[0] is not game_batting_df:
             bdf = game_batting_df.copy()
             bdf["game_date"] = pd.to_datetime(bdf["game_date"]).dt.date
-            self._bat_cache = (bid, bdf)
+            self._bat_cache = (game_batting_df, bdf)
         return self._bat_cache[1]
 
     def extract(

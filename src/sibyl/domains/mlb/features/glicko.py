@@ -31,9 +31,9 @@ class Glicko2FeatureExtractor:
 
     Maintains an internal ``Glicko2System`` that is incrementally updated
     as games are processed.  A set of already-processed game IDs avoids
-    replaying results, and a snapshot cache keyed on (season, max_game_date)
-    allows efficient extraction during training batches where many games
-    share overlapping histories.
+    replaying results, and a snapshot cache keyed on the max prior game
+    date allows efficient extraction during training batches where many
+    games share overlapping histories.
     """
 
     def __init__(self) -> None:
@@ -48,9 +48,13 @@ class Glicko2FeatureExtractor:
         # Snapshot cache: max_game_date -> (Glicko2System copy, processed set copy).
         # The key is date-only (not season): Glicko-2 accumulates across seasons so
         # the system state at a given date is the same regardless of which game's
-        # season we're currently extracting for.  Including season in the key was a
-        # latent bug that multiplied cache misses by the number of seasons (~5×) and
-        # forced full Glicko replays that should have been cache hits (OPS #2845).
+        # season we're currently extracting for.  Dropping season from the key is
+        # correctness hygiene, not a perf rescue — MLB seasons don't overlap in
+        # date, so the old (season, date) key almost never produced an extra miss
+        # (only cross-season boundary cases, e.g. a new-season game whose history
+        # still ends on the previous season's final date).  It was NOT the cause
+        # of the 2026-08-16 retrain timeout (OPS #2845), which was transient host
+        # contention; see deploy/systemd/sibyl-retrain-mlb.service.
         self._cache: dict[date, tuple[Glicko2System, set[int]]] = {}
         self._cache_lock = threading.Lock()
 

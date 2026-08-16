@@ -31,12 +31,18 @@ WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh mlb
 
 # Feature extraction over ~11.5k games × ~151 features is the wall-time floor.
-# History: 30 min killed Step 3/6 (OPS #1790 class); raised to 2 h. Aug-2026
-# retrains hit 2 h again (OPS #2845): RollingFeatureExtractor was copying
-# and date-converting the full pitching/batting DFs (~150k rows) for every
-# game (O(n_games × n_df_rows)); Glicko2's cache key included season so
-# games from different seasons with the same prior-date missed each other
-# (~5× extra replays). Both fixed — 2 h still provides safety headroom.
+# History: 30 min killed Step 3/6 (OPS #1790 class); raised to 2 h. The
+# 2026-08-16 timeout (OPS #2845) was NOT a feature-extraction regression —
+# that code had been unchanged across weeks of in-budget runs. The box was
+# concurrently running the RSI run-3 null suite, which roughly halved
+# retrain throughput: transient host contention, not a code root cause.
+# The 2 h ceiling is correctly sized for an uncontended box. Headroom
+# hardening shipped alongside the incident (real, but not the cause):
+# RollingFeatureExtractor's per-game copy+date-convert of the ~150k-row
+# pitching/batting DFs was O(n_games × n_df_rows), now cached per source
+# object; Glicko2's snapshot cache key dropped its redundant season
+# component (MLB seasons don't overlap in date, so season-in-key almost
+# never produced an extra miss).
 TimeoutStartSec=7200
 MemoryMax=4G
 Nice=10

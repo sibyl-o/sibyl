@@ -428,15 +428,18 @@ class TestGlicko2FeatureExtractor:
         assert features["glicko_win_prob"] > 0.7
 
     # -----------------------------------------------------------------------
-    # Cache key: date-only (OPS #2845 / retrain timeout fix)
+    # Cache key: date-only (correctness hygiene shipped with OPS #2845 —
+    # not the timeout's root cause; MLB seasons don't overlap in date, so
+    # the old (season, date) key almost never missed in practice)
     # -----------------------------------------------------------------------
 
     def test_cross_season_same_prior_date_shares_cache(self):
         """Games from different seasons whose histories end on the same date
         must share one cache entry (date-only key), not create two separate
-        entries.  Pre-fix the key was (season, date) so season-2025 and
-        season-2026 games on the same prior-date forced two full Glicko
-        replays instead of one."""
+        entries.  Under the old (season, date) key this cross-season boundary
+        case — a new-season game whose history still ends on the previous
+        season's final date — forced two full Glicko replays instead of one.
+        (A rare boundary case, since MLB seasons don't overlap in date.)"""
         shared_prior_game = {
             "game_id": 1,
             "season": 2025,
