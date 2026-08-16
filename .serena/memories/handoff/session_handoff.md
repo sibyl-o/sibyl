@@ -1,8 +1,9 @@
-# Current session handoff — as of 2026-08-14
+# Current session handoff — as of 2026-08-16
 
 Rolling pointer. Full detail for the latest session:
-`mem:handoff/session_2026-08-14_rsi-run3-sweep_basis-amendment`.
-Prior: `mem:handoff/session_2026-08-06_08_incident_backlog_mlb_verdict`.
+`mem:handoff/session_2026-08-15_16_waitwork_waves_and_roadmap` (carries the
+RSI/v1.1/v1.2 roadmap answer).
+Prior: `mem:handoff/session_2026-08-14_rsi-run3-sweep_basis-amendment`.
 
 ## 2026-08-14 delta (headline)
 8 PRs merged+deployed (#1801-#1804, #1806, #1808, #1809, #1813); basis BRR tracking-gate

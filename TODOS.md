@@ -8,6 +8,19 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-08-16 (RSI endgame + release roadmap)
+
+Provenance: post-reconciliation planning pass (WORKLOG 2026-08-10 week; ROADMAP Status 2026-08-16). RSI run-3 still computing; these sequence the path to block 1 and the v1.1 gates.
+
+- [ ] **RSI-1 (P0) — Replay launch on run-3 completion.** `bash scripts/rsi_run3_replay.sh` on gmk (preconditions self-check: 12 artifacts + 12 .out + geometry sha). Hold ALL heavy CI while it runs (~30-35h uncontended). Then `rsi_pool_verdict.py replay/ --verify-against .` = the binding verdict. (2026-08-15 replay protocol)
+- [ ] **RSI-2 (P0) — 2026-08-19 decision look.** Run the pre-registered protocol (`docs/preregistration/2026-08-19-decision-protocol.md` + amendments): Family-A TERMINATION ruling (Path R standing default), Gate1 BH-p/Gate2 DSR reads for surviving families. Then draft the #1618 post-look ADR. Operator-present work.
+- [ ] **RSI-3 (P1) — Canary after a PASS verdict** (640 real-LLM proposals, 3 failable criteria, HALT on any; `scripts/rsi_run_canary.py`). Block 1 no earlier than 08-19.
+- [ ] **REL-1 (P1) — Re-run contention-killed weeklies post-null-run:** sibyl-retrain-{dl-experts,mlb,nfl} + sibyl-weekly-pm-letter (all died to run-3 CPU monopoly, result=timeout/backend-starve; nothing wrong with the code). MLB's run feeds M4 candidate accrual — do it first.
+- [ ] **REL-2 (P1) — M2 lever: Path-R dx sizing fix + #6→#7→#47 ownership chain + arms-restart decision.** The single biggest v1.1 accelerant (successor campaign can't accrue until this lands). (docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md)
+- [ ] **REL-3 (P2) — Operator: +1242c equities_252d reseed decision** — adjustment row vs stay-red-honest (#1844 diagnosis; `reseed_events` machinery).
+- [ ] **REL-4 (P2) — Trader-owns-its-resources pair:** #1842 (LiveTrader.stop() cascades subscriber close) + #1845 (paper-ledger durable outbox) — one arc, shared design. Then #1834 (start()/stop() lifecycle lock completion).
+- [ ] **REL-5 (P3) — #1545 residuals** (dx-paper fail-closed reads / assigned-shares hole) — recurring off-hours rescue cost.
+
 ## Open — Session 2026-06-14 (pre-GA pristine sweep → post-cut follow-ups)
 
 Provenance: night-before-v1.0.0 pristine sweep. All Sibyl unit failures cleared (digest would-ticket=0); #938 fixed the retrain-equities prod→main push (exit-128) + the MLB retrain timeout; #934 train + straddle-disable applied. These three are **deliberately deferred to AFTER the GA cut** (none gates C5) and are **needs_human** (money-path / prod-git-surface), NOT `(auto-dev)`.

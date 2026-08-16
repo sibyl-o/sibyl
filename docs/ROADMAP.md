@@ -5,6 +5,55 @@
 > Release mechanics: `docs/RELEASE.md`. Gate docs: `docs/adr/006-v1.0-ga-readiness.md`
 > (v1.0, met) and `docs/adr/019-v2-ga-readiness.md` (v2, forthcoming).
 >
+> **Status (2026-08-16):** in-tree `1.0.1-dev`; only `v1.0.0` tagged. The week's
+> full narrative: `WORKLOG.md` (2026-08-10 week) + `docs/SESSION_LOG.md`.
+>
+> **RSI (A5-5.2 → block 1), the active research pipeline:** run-3's fresh
+> 200-replicate canary-matched null has been computing since 08-14 17:30
+> (~42h at this writing — the completion model underestimated K=8 per-replicate
+> cost and the weekend's CI traffic taxed its cores; shards are ~85%+
+> CPU-bound and healthy, hook-protected through six deploys). Frozen sequence
+> on completion (`docs/preregistration/2026-08-15-run3-replay-persistence.md`):
+> read-only capture → REPLAY (~30-35h, keep CI quiet) → field-exact identity
+> check → binding pooled verdict (`scripts/rsi_pool_verdict.py`: decision
+> ceiling k=4, mirror ceiling, slope CI, prevalence, A5-5.4 bands) →
+> crit-1/crit-3 derivation → canary (640 real-LLM proposals, 3 failable
+> criteria, HALT on any) → **block 1 no earlier than the frozen 2026-08-19
+> look** — which the calendar now happens to align with (verdict ~08-18/19,
+> canary 08-19, block 1 from ~08-20 if everything passes). Failure branches:
+> replay divergence voids the replay (fresh persisting run, +~35h); verdict
+> FAIL → amendment/redesign; canary HALT → pre-registered stop.
+>
+> **v1.1 distance — measurement-bound, not code-bound.** M1 ✓ MET+closed
+> (mlb_20260712 look-1, the system's first completed pre-registered verdict).
+> M5 SKIP, M6 WARN (mechanical CHANGELOG/tag work at cut time). The two FAILs:
+> 🔴 **M2** stays structurally unreachable until the Path-R chain lands —
+> dx sizing-producer fix + the #6→#7→#47 ownership chain + an arms-restart
+> decision, then a successor campaign re-accrues the 30-row floor (≈1-2 wks
+> eng + ≥30 observation days ⇒ **M2 green ~late September at the earliest**;
+> the 08-19 look yields a Family-A TERMINATION ruling, per the standing Path-R
+> default). 🟡 **M4** (merit auto-promotion validated end-to-end) is
+> accrual-bound: MLB is in season and its weekly retrain (headroom-hardened
+> #1852) mints ADR-025 §4 candidates — a forward-gate pass at n=100 settled
+> events is ~2-3 weeks of slate away ⇒ **M4 plausibly early-mid September**
+> (NHL is offseason until October; NFL preseason). Net: **realistic v1.1 cut
+> ≈ late September 2026**, dominated by M2's successor-campaign soak.
+>
+> **v1.2 (= §5 gate diversity-enforced, V2 on the v2.0 ladder):** moderate
+> mechanism work (diversity enforcement on the ADR-005 §5 gate; the ≥5-diverse
+> -DL-experts threshold family) but its validation rides the same measurement
+> rails behind v1.1 ⇒ **~October 2026** if v1.1 cuts late September.
+>
+> **This week's queue (2026-08-16 →):** (1) null-run completion → replay
+> launch, CI held quiet; (2) 2026-08-19: run the pre-registered decision
+> protocol — Family-A termination ruling + Gate1/Gate2 reads for the other
+> families, then the #1618 post-look ADR; (3) re-run the contention-killed
+> weeklies (DL/MLB/NFL retrains — MLB feeds M4 — and the PM letter);
+> (4) operator: the +1242c equities_252d reseed decision (#1844 diagnosis);
+> (5) engineering queue: #1842+#1845 (trader-owns-its-resources pair), #1834,
+> #1545; (6) the M2 lever: Path-R dx sizing fix + ownership chain — the
+> single biggest v1.1 accelerant.
+>
 > **Status (2026-08-01):** in-tree `1.0.1-dev`; only `v1.0.0` is tagged. v1.1's
 > measurement build-out shipped (ADR-021/ADR-023, #1115/#1118/#1122/#1199–#1226,
 > Aug-19 protocol locked #1240 + amended #1583/#1597/#1601). 🔴 **M2 is
