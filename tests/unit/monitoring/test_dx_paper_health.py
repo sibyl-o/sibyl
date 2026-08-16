@@ -408,6 +408,33 @@ class TestDxPaperHealthCommand:
         self._run(tmp_path, {"cycle_count": 50, "total_orders": 5})  # idle 2/2 -> page 2
         assert [s["severity"] for s in sent] == ["critical", "critical"]
 
+    def test_a_restart_does_not_clear_the_page_cooldown(self, tmp_path, monkeypatch):
+        """UNMEASURABLE is not RECOVERY.
+
+        `assess_dx_paper` sets restarted=True when the counters go backwards, so
+        the interval measures nothing — no evidence the engine recovered, none
+        that it faulted. The CLI's `elif not unhealthy` arm read that as
+        recovery and cleared the 6h stamp, so a still-degenerate engine paged
+        AGAIN inside its own cooldown window. The flag was computed and nothing
+        consumed it.
+
+        Control (no restart) pages once; with a restart interposed it paged twice.
+        """
+        sent = self._record_webhooks(monkeypatch)
+        self._write_json(
+            tmp_path / "seen.json",
+            {"cycle_count": 240, "total_orders": 0, "consecutive_idle": 2},
+        )
+        self._run(tmp_path, {"cycle_count": 246, "total_orders": 0})  # degenerate -> pages
+        assert [s["severity"] for s in sent] == ["critical"]
+
+        self._run(tmp_path, {"cycle_count": 29, "total_orders": 0})  # RESTART: unmeasurable
+        self._run(tmp_path, {"cycle_count": 35, "total_orders": 0})  # degenerate again
+
+        assert len(sent) == 1, (
+            f"restart cleared the cooldown — {len(sent)} pages inside the 6h window"
+        )
+
     def test_restart_does_not_erase_progress_toward_the_alarm(self, tmp_path, monkeypatch):
         """#1864's worse half: the restart run wrote consecutive_idle=0 to the
         sidecar, so every deploy rewound the streak — on a multi-deploy day a
