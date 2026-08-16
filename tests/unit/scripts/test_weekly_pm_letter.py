@@ -190,3 +190,35 @@ def test_run_weekly_letter_empty_llm_response_still_writes(pm_letter_mod, tmp_pa
     )
     body = out.read_text()
     assert "LLM returned empty response" in body
+
+
+def test_run_weekly_letter_llm_backend_error_writes_raw_digest(pm_letter_mod, tmp_path) -> None:
+    from sibyl.llm.local_client import OllamaError
+
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (paper / "paper_mlb_state.json").write_text(
+        json.dumps({"realized_pnl_cents": 500, "trade_count": 2, "pnl_history": []})
+    )
+
+    class _ErrorClient:
+        class messages:
+            @staticmethod
+            def create(**_kwargs: Any) -> None:
+                raise OllamaError("Ollama connection refused at http://localhost:11434")
+
+    out = pm_letter_mod.run_weekly_letter(
+        paper_dir=paper,
+        reports_dir=reports,
+        output_dir=tmp_path / "out",
+        client=_ErrorClient(),
+        now=now,
+    )
+    assert out.exists()
+    body = out.read_text()
+    assert "LLM unavailable" in body
+    assert "Supporting digest" in body
+    assert "mlb" in body  # digest data present even without LLM prose

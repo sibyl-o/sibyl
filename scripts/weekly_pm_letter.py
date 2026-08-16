@@ -232,12 +232,30 @@ def run_weekly_letter(
 
         client = get_llm_client()
 
-    resp = client.messages.create(
-        model=model,
-        max_tokens=2048,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
-    )
+    from sibyl.llm.local_client import LLMBackendError
+
+    try:
+        resp = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
+    except LLMBackendError as exc:
+        # Ollama down / model missing / timeout — expected transient failure.
+        # Write a raw-digest stub so the operator still gets the weekly data
+        # without the LLM prose, and exit 0 so the oneshot doesn't page.
+        logger.warning("LLM backend unavailable (%s); writing raw-digest stub", exc)
+        out_path.write_text(
+            "# Sibyl Weekly PM Letter\n\n"
+            f"*Week ending {date_tag}*\n\n"
+            "(LLM unavailable — prose letter skipped. Raw digest below.)\n\n"
+            "---\n\n"
+            "## Supporting digest\n\n"
+            f"```json\n{digest_text}\n```\n",
+            encoding="utf-8",
+        )
+        return out_path
     try:
         body = resp.content[0].text if resp.content else ""
     except (AttributeError, IndexError):
