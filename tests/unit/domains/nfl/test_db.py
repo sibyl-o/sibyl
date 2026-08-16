@@ -285,25 +285,44 @@ class TestNFLDatabase:
         mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
-    @patch("sibyl.domains.nfl.db.pd")
-    def test_fetch_dataframe(self, mock_pd: MagicMock, mock_pool_class: MagicMock) -> None:
-        """Test fetch_dataframe method."""
+    def test_fetch_dataframe(self, mock_pool_class: MagicMock) -> None:
+        """fetch_dataframe uses a cursor (not pd.read_sql_query) to avoid
+        the pandas 2.0+ hang when passed a raw psycopg2 connection."""
         mock_pool = MagicMock()
         mock_conn = MagicMock()
-        mock_df = MagicMock()
-        mock_pd.read_sql_query.return_value = mock_df
+        mock_cursor = MagicMock()
+        mock_cursor.description = [("id",), ("name",)]
+        mock_cursor.fetchall.return_value = [(1, "alpha"), (2, "beta")]
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
         mock_pool.getconn.return_value = mock_conn
         mock_pool_class.return_value = mock_pool
 
         db = NFLDatabase()
         result = db.fetch_dataframe("SELECT * FROM test", ("param",))
 
-        assert result == mock_df
-        mock_pd.read_sql_query.assert_called_once_with(
-            "SELECT * FROM test",
-            mock_conn,
-            params=("param",),
-        )
+        assert list(result.columns) == ["id", "name"]
+        assert list(result["id"]) == [1, 2]
+        assert list(result["name"]) == ["alpha", "beta"]
+        mock_cursor.execute.assert_called_once_with("SELECT * FROM test", ("param",))
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
+
+    @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_fetch_dataframe_empty_result(self, mock_pool_class: MagicMock) -> None:
+        """fetch_dataframe returns an empty DataFrame when the query returns no rows."""
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.description = None
+        mock_cursor.fetchall.return_value = []
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+        mock_pool.getconn.return_value = mock_conn
+        mock_pool_class.return_value = mock_pool
+
+        db = NFLDatabase()
+        result = db.fetch_dataframe("SELECT * FROM empty_table")
+
+        assert result.empty
+        assert list(result.columns) == []
         mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
