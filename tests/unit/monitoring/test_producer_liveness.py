@@ -63,6 +63,17 @@ def _seed_trades(data_dir: Path, entries: list[dict[str, Any]]) -> Path:
     return p
 
 
+def _traded_then_flat(nav: int) -> list[tuple[str, int]]:
+    """A history with PRIOR MOVEMENT that then goes flat across the window.
+
+    This is the genuine dead-producer shape. A history that is CONSTANT across
+    its whole lifetime is a different state — seeded but never traded — and is
+    deliberately ``info``, so a fixture without prior movement cannot express
+    "this producer died".
+    """
+    return [("2026-07-01", nav - 50_000), ("2026-07-02", nav)]
+
+
 def _trade(strategy: str, ts_date: str, status: str = "filled") -> dict[str, Any]:
     return {
         "timestamp": f"{ts_date}T15:04:05+00:00",
@@ -113,9 +124,18 @@ def test_minus_business_days_skips_weekends_including_from_a_monday_anchor() -> 
 
 
 def test_flat_nav_and_no_orders_is_flagged_dead() -> None:
+    """A producer that WAS moving and has gone flat with no orders — the RCA case.
+
+    The fixture carries pre-window MOVEMENT on purpose. A history that is constant
+    across its whole lifetime is a different state (never started; see
+    ``test_a_producer_that_never_moved_since_inception_is_idle_not_dead``), and on
+    2026-08-16 that was 8 of the 11 live arms — a fixture without prior movement
+    cannot tell the two apart.
+    """
     r = evaluate_producer_liveness(
         producer="butterfly",
-        nav_points=[(d, 1_000_000) for d in [_WINDOW_START.isoformat(), *_IN_WINDOW]],
+        nav_points=[("2026-07-01", 950_000), ("2026-07-02", 1_000_000)]
+        + [(d, 1_000_000) for d in [_WINDOW_START.isoformat(), *_IN_WINDOW]],
         orders_in_window=0,
         window_start=_WINDOW_START,
         window_end=_WINDOW_END,
@@ -125,6 +145,45 @@ def test_flat_nav_and_no_orders_is_flagged_dead() -> None:
     assert r.orders_in_window == 0
     assert r.nav_points_in_window == 5
     assert "0" in r.note and "order" in r.note
+
+
+def test_a_producer_that_never_moved_since_inception_is_idle_not_dead() -> None:
+    """Seeded but never traded is a deployment state, not a producer death.
+
+    Measured on gmk 2026-08-16, the first live run of this check: 8 of 11 arms sat
+    at EXACTLY ``CAPITAL_BASE_CENTS`` with a lifetime NAV range of 0 and 29 rows
+    still appending daily — their writer is demonstrably alive; the strategy simply
+    never started. Flagging them ``warn`` makes 8 of 11 rows false alarms, and an
+    instrument that cries wolf across the fleet gets muted — at which point a REAL
+    death (butterfly, which moved 3,579,250c before wedging) no longer moves the
+    headline either. "Never produced anything" is nothing to attest: ``info``.
+    """
+    r = evaluate_producer_liveness(
+        producer="iron_condor",
+        nav_points=[(d, 1_000_000) for d in ["2026-07-20", _WINDOW_START.isoformat(), *_IN_WINDOW]],
+        orders_in_window=0,
+        window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
+    )
+    assert r.status == "info", f"a never-started arm was flagged {r.status!r}"
+    assert "never" in r.note.lower()
+
+
+def test_a_dead_WRITER_still_warns_even_if_it_never_moved() -> None:
+    """The idle carve-out must not swallow a stopped writer.
+
+    No row since ``window_start`` means the unit/timer itself may be dead, which is
+    actionable regardless of whether the strategy ever traded.
+    """
+    r = evaluate_producer_liveness(
+        producer="iron_condor",
+        nav_points=[("2026-07-20", 1_000_000), ("2026-07-21", 1_000_000)],
+        orders_in_window=0,
+        window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
+    )
+    assert r.status == "warn"
+    assert "no NAV point" in r.note
 
 
 def test_flat_nav_but_orders_placed_is_alive() -> None:
@@ -221,7 +280,8 @@ def test_dead_producer_is_never_a_fail() -> None:
     cases = [
         evaluate_producer_liveness(
             producer="p",
-            nav_points=[(d, 5) for d in [_WINDOW_START.isoformat(), *_IN_WINDOW]],
+            nav_points=_traded_then_flat(5)
+            + [(d, 5) for d in [_WINDOW_START.isoformat(), *_IN_WINDOW]],
             orders_in_window=0,
             window_start=_WINDOW_START,
             window_end=_WINDOW_END,
@@ -328,7 +388,9 @@ def test_collect_counts_orders_per_strategy_not_globally(tmp_path: Path) -> None
     data = tmp_path / "data"
     sleeves = data / "sleeves"
     _seed_history(sleeves, "alpha", [(d, 1_000_000) for d in [*_IN_WINDOW]])
-    _seed_history(sleeves, "beta", [(d, 2_000_000) for d in [*_IN_WINDOW]])
+    _seed_history(
+        sleeves, "beta", _traded_then_flat(2_000_000) + [(d, 2_000_000) for d in [*_IN_WINDOW]]
+    )
     _seed_trades(data, [_trade("alpha", "2026-08-12")])
 
     rows = {r.producer: r for r in collect_producer_liveness(data, now=_NOW)}
@@ -340,7 +402,11 @@ def test_collect_counts_orders_per_strategy_not_globally(tmp_path: Path) -> None
 
 def test_collect_ignores_orders_outside_the_window(tmp_path: Path) -> None:
     data = tmp_path / "data"
-    _seed_history(data / "sleeves", "alpha", [(d, 1_000_000) for d in [*_IN_WINDOW]])
+    _seed_history(
+        data / "sleeves",
+        "alpha",
+        _traded_then_flat(1_000_000) + [(d, 1_000_000) for d in [*_IN_WINDOW]],
+    )
     _seed_trades(data, [_trade("alpha", "2026-07-30")])
 
     (row,) = collect_producer_liveness(data, now=_NOW)
@@ -360,7 +426,8 @@ def test_the_nav_and_order_windows_share_one_boundary(tmp_path: Path) -> None:
     _seed_history(
         data / "sleeves",
         "alpha",
-        [(_WINDOW_START.isoformat(), 1_000_000), *[(d, 1_000_000) for d in _IN_WINDOW]],
+        _traded_then_flat(1_000_000)
+        + [(_WINDOW_START.isoformat(), 1_000_000), *[(d, 1_000_000) for d in _IN_WINDOW]],
     )
     _seed_trades(data, [_trade("alpha", _WINDOW_START.isoformat())])
 

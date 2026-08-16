@@ -1314,6 +1314,21 @@ def evaluate_producer_liveness(
                 f"may be dead (unit/timer), not just the strategy; last point {last_nav_date}. "
                 "FLAG only: a reboot mimics producer death, so the §8 ruling stays human"
             )
+        elif len({nav for _, nav in parsed}) == 1:
+            # NEVER moved, across its ENTIRE history — seeded but never traded.
+            # That is a deployment state, not a producer death: rows are still
+            # appending, so the writer is demonstrably alive. Measured on the
+            # first live run (gmk, 2026-08-16): 8 of 11 arms sat at exactly the
+            # capital base with a lifetime range of 0. Calling those dead makes
+            # 8 of 11 rows false alarms, and a fleet-wide false alarm gets muted
+            # — after which a REAL death stops moving the headline too. Checked
+            # AFTER the no-row case above, so a stopped writer still warns.
+            status = "info"
+            note = (
+                f"never moved since inception — {measured}; all {len(parsed)} point(s) are "
+                f"{parsed[0][1]} cents, so this arm was seeded but has never traded. Liveness "
+                "NOT attested: there is nothing yet to attest"
+            )
         else:
             note = (
                 f"marking but DEAD — {measured}; the series keeps accruing 0.0 returns while "
