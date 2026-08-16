@@ -226,6 +226,31 @@ def run_batch(
     results: list[BatchResult] = []
     items_list = list(items)
     total = len(items_list)
+
+    # Pre-flight: if the client supports it, check Ollama reachability and
+    # model availability in one short round-trip so a dead or misconfigured
+    # backend aborts the whole batch immediately.  Without this the circuit
+    # breaker needs 5 × connect_timeout before tripping, and the log message
+    # ("LLM backend error for item N/N") doesn't distinguish "server is down"
+    # from "model not pulled".  The resolved reason (backend_down / model_missing)
+    # surfaces in the run-level summary for actionable triage (OPS_TICKET #2844).
+    if hasattr(client, "check_available"):
+        preflight_error: str | None = client.check_available(model=model)
+        if preflight_error:
+            logger.error("run_batch: Ollama pre-flight failed — %s", preflight_error)
+            abort_reason = "model_missing" if "not available" in preflight_error else "backend_down"
+            abort_msg = f"preflight: {preflight_error}"
+            return [
+                BatchResult(
+                    item=item,
+                    raw="",
+                    parsed=None,
+                    error=abort_msg,
+                    extra={"aborted": True, "aborted_reason": abort_reason},
+                )
+                for item in items_list
+            ]
+
     consecutive_failures = 0
     batch_started = now()
     for idx, item in enumerate(items_list, start=1):

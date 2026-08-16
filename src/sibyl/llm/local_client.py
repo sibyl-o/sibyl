@@ -220,6 +220,55 @@ class OllamaClient:
             out.append({"role": role, "content": content})
         return out
 
+    def check_available(self, model: str | None = None) -> str | None:
+        """Check Ollama server reachability and optional model availability.
+
+        Returns ``None`` if everything is OK, or a human-readable error string
+        on failure.  Never raises — intended as a pre-flight check before a
+        batch run.
+
+        Parameters
+        ----------
+        model:
+            Claude-style or Ollama-style model name.  If provided, the tag is
+            resolved via :func:`resolve_model` and verified against the
+            server's ``/api/tags`` model list.  Pass ``None`` to test
+            reachability only.
+        """
+        tags_url = f"{self._base_url}/api/tags"
+        # Short read timeout: /api/tags returns a tiny JSON payload immediately.
+        # Use the same connect timeout as normal calls.
+        check_timeout = httpx.Timeout(connect=self._timeout.connect, read=5.0, write=5.0, pool=5.0)
+        try:
+            with httpx.Client(timeout=check_timeout) as http:
+                resp = http.get(tags_url)
+        except httpx.ConnectError:
+            return f"Ollama not reachable at {self._base_url} (connection refused)"
+        except httpx.ConnectTimeout:
+            return f"Ollama connect timeout at {self._base_url}"
+        except httpx.HTTPError as exc:
+            return f"Ollama HTTP error during pre-flight check: {exc}"
+
+        if resp.status_code != 200:
+            return f"Ollama /api/tags returned HTTP {resp.status_code}"
+
+        if model is None:
+            return None
+
+        resolved = resolve_model(model)
+        try:
+            data = resp.json()
+            available = {m.get("name", "") for m in data.get("models", [])}
+            # Ollama names include the tag suffix (e.g. "llama3.1:8b"); also
+            # accept a bare name matching "name:latest".
+            if resolved not in available and f"{resolved}:latest" not in available:
+                return f"model '{resolved}' not available in Ollama (run: ollama pull {resolved})"
+        except (ValueError, KeyError, TypeError):
+            # Cannot parse the model list — server is at least reachable.
+            pass
+
+        return None
+
     def _invoke(
         self,
         *,

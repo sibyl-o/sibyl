@@ -395,3 +395,82 @@ def test_run_batch_time_budget_generous_processes_all() -> None:
     )
     assert client.calls == 5
     assert not any(r.extra.get("aborted") for r in results)
+
+
+# ---------------------------------------------------------------------------
+# Pre-flight check (OPS_TICKET #2844)
+# ---------------------------------------------------------------------------
+
+
+class _PrefightFailClient:
+    """Client whose check_available returns an error — no LLM calls made."""
+
+    def __init__(self, error: str) -> None:
+        self._error = error
+
+        class _Proxy:
+            def create(self, **_kw: Any) -> Any:
+                raise AssertionError("messages.create must not be called after preflight failure")
+
+        self.messages = _Proxy()
+
+    def check_available(self, model: Any = None) -> str:
+        return self._error
+
+
+class _PrefightOkClient:
+    """Client whose check_available returns None (OK), then answers normally."""
+
+    def __init__(self, responses: list[str]) -> None:
+        self._inner = _FakeClient(responses)
+        self.messages = self._inner.messages
+
+    def check_available(self, model: Any = None) -> None:
+        return None
+
+
+def test_run_batch_preflight_backend_down_aborts_all_items() -> None:
+    # A backend-down pre-flight failure must abort every item immediately without
+    # attempting any LLM call (OPS_TICKET #2844: no 5 × connect_timeout overhead).
+    client = _PrefightFailClient(
+        "Ollama not reachable at http://localhost:11434 (connection refused)"
+    )
+    items = [{"x": i} for i in range(5)]
+    results = run_batch(items=items, prompt_template="x={x}", client=client)
+    assert len(results) == 5
+    assert all(r.extra.get("aborted") for r in results)
+    assert all(r.extra.get("aborted_reason") == "backend_down" for r in results)
+    assert all("preflight" in (r.error or "") for r in results)
+    assert all(r.parsed is None for r in results)
+
+
+def test_run_batch_preflight_model_missing_uses_model_missing_reason() -> None:
+    # A "model not available" pre-flight error must use the model_missing reason so
+    # the run-level summary distinguishes it from a full server outage.
+    client = _PrefightFailClient(
+        "model 'llama3.1:8b' not available in Ollama (run: ollama pull llama3.1:8b)"
+    )
+    items = [{"x": 1}]
+    results = run_batch(items=items, prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert results[0].extra.get("aborted_reason") == "model_missing"
+    assert results[0].extra.get("aborted") is True
+
+
+def test_run_batch_preflight_ok_continues_normally() -> None:
+    # A pre-flight that returns None must not interfere with normal batch execution.
+    client = _PrefightOkClient(['{"ok": 1}', '{"ok": 2}'])
+    items = [{"x": 1}, {"x": 2}]
+    results = run_batch(items=items, prompt_template="x={x}", client=client)
+    assert len(results) == 2
+    assert not any(r.extra.get("aborted") for r in results)
+    assert all(r.parsed is not None for r in results)
+
+
+def test_run_batch_preflight_absent_client_still_works() -> None:
+    # Clients without check_available (e.g. Claude CLI) skip the pre-flight silently.
+    client = _FakeClient(['{"ok": 1}'])
+    assert not hasattr(client, "check_available")
+    results = run_batch(items=[{"x": 1}], prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert results[0].parsed == {"ok": 1}
