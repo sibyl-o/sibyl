@@ -37,6 +37,15 @@ modes we have hit in production and found ONLY by hand-running SQL:
 * **Maturity**: a folding/low-``n`` series is not yet trustworthy (honest "not
   enough data yet", not a defect).
 * **Staleness**: a series that stopped advancing (settlement stream starved).
+* **Dead producer** (2026-08-01 control_1n RCA, carry-forwards #3/#4): every
+  check above counts rows that ARRIVED; none asks whether the thing writing them
+  is still alive. A sleeve whose NAV is frozen keeps emitting ``0.0`` returns
+  forever — ``freshness`` passes (``computed_at`` is current), ``maturity``
+  passes as ``n`` grows — so an accrual-only panel reads green on a corpse.
+  ``producer_liveness`` attests the OTHER half: zero mark-delta AND zero orders
+  over ``DEAD_PRODUCER_WINDOW_BDAYS``. It FLAGS (``warn``) and never acts — a
+  reboot mimics producer death and §8 termination is irreversible, so the ruling
+  stays human (panel amendment 2026-08-01).
 
 This module makes all of those LOUDLY OBSERVABLE via DB-derived invariant
 checks + counters, WITHOUT ever touching the ledger/series or a trade/risk path.
@@ -60,8 +69,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -194,6 +204,32 @@ STALE_OPEN_FAIL_FRACTION = 0.05  # 5% of the domain's settled predictions
 # (a single stale row must stay WARN). Below the floor, only the absolute count
 # (> STALE_OPEN_FAIL_COUNT) can escalate to FAIL.
 MIN_SETTLED_FOR_RATE = 20
+
+# Producer-liveness window (BUSINESS DAYS). The options-sleeve producer appends
+# exactly one NAV point per business day (``scripts/write_options_sleeve_returns
+# .py``), so the window has to survive one legitimately missed run — a market
+# holiday butted against a weekend, or the boot-window DNS failure of 2026-08-01
+# — while still catching death inside a single trading week, i.e. before it burns
+# more than ~1/6 of a 30-observation-day accrual clock unnoticed.
+#
+# MUST equal ``incident_digest._DEAD_PRODUCER_BDAYS``: the 9am digest and this
+# panel judge the SAME producers on the same signal, and two hand-maintained
+# windows for one signal is precisely the drift class ``aged_open_predicate``
+# was consolidated to kill. Pinned by test rather than by import —
+# ``incident_digest`` pulls ``sibyl.db`` at module scope, and a DB import must
+# not become a dependency of a health module.
+DEAD_PRODUCER_WINDOW_BDAYS = 5
+
+# Sleeve NAV histories + the per-strategy options trade log, relative to the data
+# dir. These are the ONLY two artifacts the liveness check reads, and it reads
+# them without writing: nothing under ``data/sleeves/`` may be repaired,
+# back-filled or rotated by a measurement instrument.
+_SLEEVES_SUBDIR = "sleeves"
+_OPTIONS_TRADE_LOG_NAME = "options_trades.jsonl"
+
+# Repo root resolution mirrors ``scoreboard.py``/``ops_dashboard`` (parents[3]),
+# so the default data dir is the same ``<repo>/data`` the rest of the fleet uses.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # Status severity ordering — the overall status is the WORST per-series status.
 _STATUS_ORDER = {"pass": 0, "info": 1, "warn": 2, "fail": 3}
@@ -403,15 +439,57 @@ class BracketCoherence:
 
 
 @dataclass(frozen=True)
+class ProducerLiveness:
+    """Is the thing that WRITES a measurement series still alive? (RCA #3/#4.)
+
+    Every other invariant in this module reads rows that arrived. A producer can
+    die while its series keeps accruing: a frozen NAV still yields a ``0.0``
+    return for every business-day pair, so ``n`` climbs, ``computed_at`` stays
+    current, and an accrual-only panel attests a corpse.
+
+    "Dead" needs BOTH signals the RCA names — zero mark-delta AND zero orders in
+    the window — so a sleeve that is legitimately flat but still trading, or
+    holding a position it does not re-trade, is never called dead.
+
+    ``status`` is ``pass`` | ``info`` | ``warn`` and is NEVER ``fail``: a reboot
+    mimics producer death and §8 termination is irreversible, so this is a flag a
+    human reads, not a verdict that acts. Every raw value the verdict was derived
+    from is carried alongside it.
+    """
+
+    producer: str
+    nav_points_in_window: int
+    nav_delta_cents: int | None  # None = no parseable history, NOT "flat"
+    orders_in_window: int | None  # None = trade log unreadable, NOT "no orders"
+    last_nav_date: str | None
+    window_start: str
+    status: str  # pass | info | warn (never fail)
+    note: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "producer": self.producer,
+            "nav_points_in_window": self.nav_points_in_window,
+            "nav_delta_cents": self.nav_delta_cents,
+            "orders_in_window": self.orders_in_window,
+            "last_nav_date": self.last_nav_date,
+            "window_start": self.window_start,
+            "status": self.status,
+            "note": self.note,
+        }
+
+
+@dataclass(frozen=True)
 class MeasurementHealthReport:
     """Top-level observe-only measurement-health report."""
 
-    status: str  # worst of all series + unscored-domain + coverage + coherence checks
+    status: str  # worst of all series + unscored + coverage + coherence + liveness
     generated_at: str
     series: list[SeriesHealth] = field(default_factory=list)
     unscored_ledger_domains: list[UnscoredDomain] = field(default_factory=list)
     coverage: list[DomainCoverage] = field(default_factory=list)
     bracket_coherence: list[BracketCoherence] = field(default_factory=list)
+    producer_liveness: list[ProducerLiveness] = field(default_factory=list)
     degraded: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -423,6 +501,7 @@ class MeasurementHealthReport:
             "unscored_ledger_domains": [u.to_dict() for u in self.unscored_ledger_domains],
             "coverage": [c.to_dict() for c in self.coverage],
             "bracket_coherence": [b.to_dict() for b in self.bracket_coherence],
+            "producer_liveness": [p.to_dict() for p in self.producer_liveness],
             "degraded": self.degraded,
             "errors": list(self.errors),
         }
@@ -1122,6 +1201,117 @@ def evaluate_series_invariants(
     return checks, reemission_ratio
 
 
+def _minus_business_days(d: date, n: int) -> date:
+    """The date ``n`` business days before ``d`` (weekends skipped).
+
+    Deliberately duplicated from ``incident_digest`` rather than imported: that
+    module pulls ``sibyl.db`` at import time. The drift risk here is the WINDOW,
+    not the arithmetic, and the window is pinned by test.
+    """
+    while n > 0:
+        d -= timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
+def evaluate_producer_liveness(
+    *,
+    producer: str,
+    nav_points: list[tuple[str, int]],
+    orders_in_window: int | None,
+    window_start: date,
+) -> ProducerLiveness:
+    """Judge one producer's liveness from its NAV history + its order count.
+
+    ``nav_points`` is ``(ISO date, nav_cents)``; unparseable entries are dropped
+    (fail-soft). Order of judgement is fail-closed first — a producer is only
+    condemned when BOTH signals are measured AND both are zero:
+
+    1. no parseable NAV history ⇒ ``info``. Zero rows is a writer/schema defect,
+       not evidence of a flat mark; defaulting the delta to 0 here would
+       fabricate a death.
+    2. mark MOVED ⇒ ``pass``. A non-zero delta requires an in-window point that
+       differs from the pre-window baseline, so it is positive proof the writer
+       ran and the position marked — sufficient on its own.
+    3. mark flat + order count unmeasurable ⇒ ``info``. Half the evidence can
+       neither condemn a producer nor clear it.
+    4. mark flat + zero orders ⇒ ``warn`` (the FLAG).
+    """
+    parsed: list[tuple[date, int]] = []
+    for raw_date, raw_nav in nav_points:
+        try:
+            parsed.append((date.fromisoformat(str(raw_date)), int(raw_nav)))
+        except (TypeError, ValueError):
+            continue
+    parsed.sort()
+    ws = window_start.isoformat()
+
+    if not parsed:
+        return ProducerLiveness(
+            producer=producer,
+            nav_points_in_window=0,
+            nav_delta_cents=None,
+            orders_in_window=orders_in_window,
+            last_nav_date=None,
+            window_start=ws,
+            status="info",
+            note=(
+                "no parseable NAV history — liveness NOT evaluated (a writer/schema "
+                "defect is not evidence of a flat mark)"
+            ),
+        )
+
+    # Baseline = the last PRE-window point, so a single in-window point that DID
+    # move against its predecessor is not misread as flat (an off-by-one here
+    # would flag a producer that just moved).
+    window_navs = [nav for d, nav in parsed if d > window_start]
+    baseline = [nav for d, nav in parsed if d <= window_start][-1:]
+    values = baseline + window_navs
+    nav_delta_cents = max(values) - min(values)
+    last_nav_date = parsed[-1][0].isoformat()
+    measured = (
+        f"{len(window_navs)} NAV point(s) since {ws}, {nav_delta_cents} cents mark-delta, "
+        f"{orders_in_window if orders_in_window is not None else 'unmeasurable'} order(s)"
+    )
+
+    if nav_delta_cents != 0:
+        status, note = "pass", f"producing — {measured}"
+    elif orders_in_window is None:
+        status, note = (
+            "info",
+            f"mark flat and the order count is UNMEASURABLE (trade log unreadable) — {measured}; "
+            "half the evidence can neither condemn nor clear this producer",
+        )
+    elif orders_in_window == 0:
+        status = "warn"
+        if not window_navs:
+            note = (
+                f"no NAV point appended since {ws} and 0 order(s) in that window — the WRITER "
+                f"may be dead (unit/timer), not just the strategy; last point {last_nav_date}. "
+                "FLAG only: a reboot mimics producer death, so the §8 ruling stays human"
+            )
+        else:
+            note = (
+                f"marking but DEAD — {measured}; the series keeps accruing 0.0 returns while "
+                "nothing moves and nothing trades. FLAG only: a reboot mimics producer death, "
+                "so the §8 ruling stays human"
+            )
+    else:
+        status, note = "pass", f"trading — {measured}"
+
+    return ProducerLiveness(
+        producer=producer,
+        nav_points_in_window=len(window_navs),
+        nav_delta_cents=nav_delta_cents,
+        orders_in_window=orders_in_window,
+        last_nav_date=last_nav_date,
+        window_start=ws,
+        status=status,
+        note=note,
+    )
+
+
 # ── Cross-process signal-settle skip counters (checkpoint sidecar read) ─────
 
 
@@ -1176,6 +1366,137 @@ def collect_signal_settle_skips(project_root: Path) -> dict[str, Any]:
     return {"books": books, "by_reason": by_reason, "total": total}
 
 
+# ── Producer liveness (sleeve NAV history + trade log read) ─────────────────
+
+
+def _default_data_dir() -> Path:
+    """``$SIBYL_DATA_DIR`` → ``<repo>/data``, the precedence the rest of
+    ``monitoring/`` uses (``alert_manager``, ``recommendations``, ``llm_tools``).
+
+    Resolved lazily on every call so an env change after import is honoured.
+    """
+    env = os.environ.get("SIBYL_DATA_DIR", "").strip()
+    return Path(env) if env else _REPO_ROOT / "data"
+
+
+def _orders_in_window_by_strategy(trade_log: Path, window_start: date) -> dict[str, int] | None:
+    """Per-STRATEGY order counts after ``window_start``; ``None`` if unreadable.
+
+    Per-strategy, not per-file: the digest's clock derives one fleet-wide
+    boolean from this file's mtime, under which a single arm still trading makes
+    every OTHER arm unflaggable no matter how long it has been dead. Every entry
+    counts regardless of ``status`` — an order that ERRORED still proves the
+    producer tried to trade, which is the liveness question.
+
+    A missing log is a definitive zero (nothing was ever written); an
+    unreadable one is ``None`` (unknown), because a read failure must not be
+    laundered into evidence of silence.
+    """
+    if not trade_log.exists():
+        return {}
+    counts: dict[str, int] = {}
+    try:
+        with trade_log.open() as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                strategy = row.get("strategy")
+                try:
+                    stamped = datetime.fromisoformat(str(row.get("timestamp"))).date()
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(strategy, str) or stamped <= window_start:
+                    continue
+                counts[strategy] = counts.get(strategy, 0) + 1
+    except (OSError, UnicodeDecodeError):
+        return None
+    return counts
+
+
+def _nav_points(history: Path) -> list[tuple[str, int]]:
+    """``(date, nav_cents)`` rows from one sleeve history; corrupt lines dropped."""
+    points: list[tuple[str, int]] = []
+    try:
+        text = history.read_text()
+    except (OSError, UnicodeDecodeError):
+        return points
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+            points.append((str(row["date"]), int(row["nav_cents"])))
+        except (ValueError, TypeError, KeyError):
+            continue
+    return points
+
+
+def collect_producer_liveness(
+    data_dir: Path, *, now: datetime | None = None
+) -> list[ProducerLiveness]:
+    """Liveness for every options-sleeve producer under ``<data_dir>/sleeves``.
+
+    READ-ONLY and fail-soft: an unreadable history degrades that one producer,
+    never the report, and nothing under ``data/sleeves/`` is written, repaired or
+    rotated here.
+
+    Always returns at least one row. "No producers found" is an UN-RUN check, not
+    a pass — returning ``[]`` would let the panel go green while attesting a
+    liveness it never measured, which is the defect this check exists to close.
+    """
+    as_of = now or datetime.now(UTC)
+    window_start = _minus_business_days(as_of.date(), DEAD_PRODUCER_WINDOW_BDAYS)
+    sleeves_dir = Path(data_dir) / _SLEEVES_SUBDIR
+    try:
+        histories = sorted(sleeves_dir.glob("history_*.jsonl"))
+    except OSError:
+        histories = []
+
+    if not histories:
+        missing = not sleeves_dir.is_dir()
+        return [
+            ProducerLiveness(
+                producer="(none)",
+                nav_points_in_window=0,
+                nav_delta_cents=None,
+                orders_in_window=None,
+                last_nav_date=None,
+                window_start=window_start.isoformat(),
+                status="info",
+                note=(
+                    f"no history_*.jsonl under {sleeves_dir} "
+                    f"({'directory absent' if missing else 'directory empty'}) — this report "
+                    "does NOT attest producer liveness"
+                ),
+            )
+        ]
+
+    orders = _orders_in_window_by_strategy(Path(data_dir) / _OPTIONS_TRADE_LOG_NAME, window_start)
+    out: list[ProducerLiveness] = []
+    for h in histories:
+        producer = h.stem.removeprefix("history_")
+        out.append(
+            evaluate_producer_liveness(
+                producer=producer,
+                nav_points=_nav_points(h),
+                # This producer's OWN orders. Under a fleet-wide order signal a
+                # single arm still trading would make every other arm unflaggable
+                # for as long as it kept trading.
+                orders_in_window=None if orders is None else orders.get(producer, 0),
+                window_start=window_start,
+            )
+        )
+    return out
+
+
 # ── DB-backed report (fail-soft I/O wrapper) ────────────────────────────────
 
 
@@ -1190,22 +1511,64 @@ def _get_db() -> _DbLike | None:
         return None
 
 
-def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
+def measurement_health(
+    db: _DbLike | None = None, *, project_root: Path | None = None
+) -> MeasurementHealthReport:
     """Build the observe-only measurement-health report. Fail-soft: a missing DB
     or any query error degrades to a partial report with an ``errors`` note and
-    ``degraded=True`` — this function NEVER raises and NEVER mutates anything."""
+    ``degraded=True`` — this function NEVER raises and NEVER mutates anything.
+
+    ``project_root`` overrides where the producer-liveness section looks for
+    ``data/sleeves``; the DEFAULT (``$SIBYL_DATA_DIR`` → ``<repo>/data``) is what
+    makes that section actually RUN, since the production caller passes no
+    arguments. A liveness check reachable only via a kwarg nobody passes is the
+    RCA #4 defect rebuilt one refactor later.
+    """
     now = datetime.now(UTC)
     generated_at = now.isoformat()
     errors: list[str] = []
 
+    # Filesystem-derived and therefore INDEPENDENT of PG — computed before the
+    # DB gate so a database outage cannot blind the liveness attestation.
+    data_dir = Path(project_root) / "data" if project_root is not None else _default_data_dir()
+    liveness: list[ProducerLiveness] = []
+    try:
+        liveness = collect_producer_liveness(data_dir, now=now)
+    except Exception as exc:  # noqa: BLE001 — degrade, never raise
+        logger.warning("measurement_health: producer-liveness read failed: %s", exc)
+        errors.append(f"producer-liveness read failed: {exc}")
+        # An empty list contributes NO status to ``_worst``, so a raise here would
+        # let the headline read pass while attesting a liveness never evaluated —
+        # the collector's own "no producers found is not a pass" invariant, which
+        # it enforces internally, has to survive its own failure too. ``errors``
+        # and ``degraded`` carry the truth but the headline is what gets read.
+        unread_window = _minus_business_days(now.date(), DEAD_PRODUCER_WINDOW_BDAYS)
+        liveness = [
+            ProducerLiveness(
+                producer="(unreadable)",
+                nav_points_in_window=0,
+                nav_delta_cents=None,
+                orders_in_window=None,
+                last_nav_date=None,
+                window_start=unread_window.isoformat(),
+                status="info",
+                note=(
+                    f"producer-liveness read FAILED ({exc}) — this report does NOT "
+                    "attest producer liveness"
+                ),
+            )
+        ]
+
     if db is None:
         db = _get_db()
     if db is None:
+        errors.append("database unavailable — no measurement-health report")
         return MeasurementHealthReport(
-            status="info",
+            status=_worst(["info", *(p.status for p in liveness)]),
             generated_at=generated_at,
+            producer_liveness=liveness,
             degraded=True,
-            errors=["database unavailable — no measurement-health report"],
+            errors=errors,
         )
 
     # 1. Latest series point per (model, version, domain).
@@ -1481,6 +1844,12 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
         errors.append(f"bracket-coherence read failed: {exc}")
     statuses.extend(c.status for c in coherence)
 
+    # Liveness folds into the OVERALL status — the whole point of RCA #4 is that
+    # "green" must attest that the producers are still producing, not merely that
+    # rows kept arriving. A section reported beside the status (the
+    # ``signal_settle_skips`` shape) would leave the panel green on a corpse.
+    statuses.extend(p.status for p in liveness)
+
     overall = _worst(statuses) if statuses else ("info" if errors else "pass")
     return MeasurementHealthReport(
         status=overall,
@@ -1489,6 +1858,7 @@ def measurement_health(db: _DbLike | None = None) -> MeasurementHealthReport:
         unscored_ledger_domains=unscored,
         coverage=coverage,
         bracket_coherence=coherence,
+        producer_liveness=liveness,
         degraded=bool(errors),
         errors=errors,
     )
