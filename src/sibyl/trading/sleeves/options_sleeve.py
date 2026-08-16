@@ -452,7 +452,7 @@ async def mark_sleeve(
     snapshot_fn,
     *,
     as_of: str | None = None,
-    settlement_price_fn=None,
+    settlement_price_cents_fn=None,
 ) -> int:
     """Mark every open position (live mid → saved mark → raise); return NAV cents.
 
@@ -467,8 +467,8 @@ async def mark_sleeve(
     intrinsic (below) instead of being marked. ``as_of=None`` disables the
     whole expiry path, settlement included.
 
-    ``settlement_price_fn`` is the injected price port:
-    ``await settlement_price_fn(root: str, expiry: date) -> int | None``,
+    ``settlement_price_cents_fn`` is the injected price port:
+    ``await settlement_price_cents_fn(root: str, expiry: date) -> int | None``,
     returning the underlying's CLOSE on the contract's OWN expiry date in
     integer cents PER SHARE (not today's spot — an intrinsic that moved daily
     would re-price a settled contract forever). It is looked up once per
@@ -481,9 +481,13 @@ async def mark_sleeve(
 
     Settlement CASH-settles and RETIRES the contract: cash += signed qty ×
     intrinsic (a short's intrinsic is a liability), position and mark dropped.
-    NAV is continuous across it by construction, it is idempotent because the
-    position is gone rather than because of a flag, and the sleeve can never
-    wedge on that symbol again even if the price source later breaks. No
+    NAV STEPS by ``qty × (intrinsic − prior mark)`` — it is NOT continuous: the
+    last mark was an estimate and settlement replaces it with the realized
+    value. For a short leg that step is downward and can cross zero, the very
+    condition returns are undefined on, so it must not be described away.
+    Settlement is idempotent because the position is gone rather than because of
+    a flag, and the sleeve can never wedge on that symbol again even if the
+    price source later breaks. No
     transaction cost is debited — expiry crosses no spread. Assignment/exercise
     is modelled as cash settlement: options_trades.jsonl records orders, never
     assignments, so a delivered share leg could never enter the sleeve and
@@ -495,8 +499,17 @@ async def mark_sleeve(
     untouched, never half-settled.
     """
     symbols = sorted(state.positions)
-    snaps = await snapshot_fn(symbols) if symbols else {}
     as_of_date = date.fromisoformat(as_of) if as_of is not None else None
+    # Expired symbols are never quoted. ``AlpacaClient.get_options_snapshot``
+    # issues ONE batched request, so a single delisted contract can 4xx the whole
+    # call — which would withhold the sleeve one hop before the settlement path
+    # built to un-wedge it ever ran.
+    quotable = [
+        s
+        for s in symbols
+        if as_of_date is None or not ((e := _occ_expiry(s)) is not None and e < as_of_date)
+    ]
+    snaps = await snapshot_fn(quotable) if quotable else {}
     new_marks = dict(state.marks)
     settled_cash = 0
     settled: list[str] = []
@@ -505,7 +518,7 @@ async def mark_sleeve(
         if as_of_date is not None:
             expiry = _occ_expiry(sym)
             if expiry is not None and expiry < as_of_date:
-                if settlement_price_fn is None:
+                if settlement_price_cents_fn is None:
                     raise SleeveMarkUnavailable(
                         f"{sym} EXPIRED {expiry.isoformat()} — no settlement price "
                         "source wired; sleeve withheld"
@@ -515,7 +528,7 @@ async def mark_sleeve(
                 root = _occ_underlying(sym) or ""
                 key = (root, expiry)
                 if key not in settle_px:
-                    px = await settlement_price_fn(root, expiry)
+                    px = await settlement_price_cents_fn(root, expiry)
                     # Type FIRST, before any coercion: int(240.70) is 240, which
                     # clears a >0 guard and is then read as 240 CENTS — a 24.76x
                     # intrinsic overstatement that drives NAV negative, i.e. the

@@ -31,8 +31,10 @@ class _Snap:
     last_price: float
 
 
-def _snap_fn(quotes):
+def _snap_fn(quotes, asked=None):
     async def fn(symbols):
+        if asked is not None:
+            asked.append(list(symbols))
         return {s: quotes[s] for s in symbols if s in quotes}
 
     return fn
@@ -49,6 +51,25 @@ def _settle_fn(prices, calls=None):
     return fn
 
 
+def test_an_expired_symbol_is_never_sent_to_the_quote_port():
+    """``get_options_snapshot`` batches ALL symbols into one request, so a single
+    delisted contract can 4xx the whole call — withholding the sleeve one hop
+    before the settlement path built to un-wedge it ever runs."""
+    live = "ZZZZ271231C00100000"
+    s = SleeveState(strategy="butterfly", cash_cents=0, positions={AAPL_C310: 1, live: 1})
+    s.marks[live] = 4_242
+    asked: list = []
+    asyncio.run(
+        mark_sleeve(
+            s,
+            _snap_fn({}, asked),
+            as_of="2026-08-01",
+            settlement_price_cents_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 31_500}),
+        )
+    )
+    assert asked == [[live]], f"expired symbol was quoted: {asked}"
+
+
 def test_expired_long_call_settles_to_intrinsic_cash_and_leaves_the_sleeve():
     # $315 settle vs $310 strike -> $5.00/share -> 50_000¢ per contract, ×2 long.
     s = SleeveState(strategy="gamma_scalp", cash_cents=0, positions={AAPL_C310: 2})
@@ -58,7 +79,7 @@ def test_expired_long_call_settles_to_intrinsic_cash_and_leaves_the_sleeve():
             s,
             _snap_fn({}),
             as_of="2026-08-01",
-            settlement_price_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 31_500}),
+            settlement_price_cents_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 31_500}),
         )
     )
     # Exact cash pin also proves NO transaction cost is debited — expiry crosses
@@ -77,7 +98,7 @@ def test_expired_short_put_intrinsic_is_a_liability():
             s,
             _snap_fn({}),
             as_of="2026-08-01",
-            settlement_price_fn=_settle_fn({("ABBV", date(2026, 7, 31)): 24_000}),
+            settlement_price_cents_fn=_settle_fn({("ABBV", date(2026, 7, 31)): 24_000}),
         )
     )
     # Exact pin, not a bare inequality: a flipped sign yields +300_000 / 1_300_000.
@@ -95,7 +116,7 @@ def test_expired_otm_leg_settles_to_zero_and_leaves_the_sleeve():
             s,
             _snap_fn({}),
             as_of="2026-08-01",
-            settlement_price_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 29_000}),
+            settlement_price_cents_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 29_000}),
         )
     )
     assert s.cash_cents == 12_345  # unchanged, NOT zeroed
@@ -116,7 +137,7 @@ def test_settlement_price_unavailable_withholds_and_never_settles_to_zero(px):
                 s,
                 _snap_fn({}),
                 as_of="2026-08-01",
-                settlement_price_fn=_settle_fn({("AAPL", date(2026, 7, 31)): px}),
+                settlement_price_cents_fn=_settle_fn({("AAPL", date(2026, 7, 31)): px}),
             )
         )
     assert s.cash_cents == 7_000
@@ -140,8 +161,12 @@ def test_marking_twice_does_not_double_count_settlement():
     s = SleeveState(strategy="gamma_scalp", cash_cents=0, positions={AAPL_C310: 2})
     calls: list = []
     fn = _settle_fn({("AAPL", date(2026, 7, 31)): 31_500}, calls)
-    nav1 = asyncio.run(mark_sleeve(s, _snap_fn({}), as_of="2026-08-01", settlement_price_fn=fn))
-    nav2 = asyncio.run(mark_sleeve(s, _snap_fn({}), as_of="2026-08-04", settlement_price_fn=fn))
+    nav1 = asyncio.run(
+        mark_sleeve(s, _snap_fn({}), as_of="2026-08-01", settlement_price_cents_fn=fn)
+    )
+    nav2 = asyncio.run(
+        mark_sleeve(s, _snap_fn({}), as_of="2026-08-04", settlement_price_cents_fn=fn)
+    )
     assert nav1 == nav2 == 1_100_000
     assert s.cash_cents == 100_000
     # Exactly ONE lookup total: the second run has no expired position left to
@@ -170,7 +195,7 @@ def test_settlement_is_atomic_with_an_unmarkable_live_leg():
                 s,
                 _snap_fn({}),  # ZZZZ has no quote and no saved mark
                 as_of="2026-08-01",
-                settlement_price_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 31_500}),
+                settlement_price_cents_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 31_500}),
             )
         )
     assert s.cash_cents == 7_000
@@ -190,7 +215,7 @@ def test_nav_is_continuous_across_settlement():
             s,
             _snap_fn({}),
             as_of="2026-08-03",
-            settlement_price_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 31_500}),
+            settlement_price_cents_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 31_500}),
         )
     )
     assert nav_on_expiry == 1_100_000
@@ -207,7 +232,7 @@ def test_expiry_equal_to_as_of_marks_normally_and_never_calls_settlement():
             s,
             _snap_fn({AAPL_C310: _Snap(4.90, 5.10, 5.00)}),
             as_of="2026-07-31",
-            settlement_price_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 31_500}, calls),
+            settlement_price_cents_fn=_settle_fn({("AAPL", date(2026, 7, 31)): 31_500}, calls),
         )
     )
     assert s.positions == {AAPL_C310: 2}
@@ -227,7 +252,7 @@ def test_two_legs_of_one_underlying_share_one_settlement_lookup():
             s,
             _snap_fn({}),
             as_of="2026-08-01",
-            settlement_price_fn=_settle_fn({("ABBV", date(2026, 7, 31)): 24_000}, calls),
+            settlement_price_cents_fn=_settle_fn({("ABBV", date(2026, 7, 31)): 24_000}, calls),
         )
     )
     # +1 × 100_000 (P250 ITM by $10) − 1 × 200_000 (P260 ITM by $20)
@@ -248,7 +273,7 @@ def test_two_distinct_roots_sharing_one_expiry_settle_at_their_OWN_closes():
             s,
             _snap_fn({}),
             as_of="2026-08-01",
-            settlement_price_fn=_settle_fn(
+            settlement_price_cents_fn=_settle_fn(
                 {
                     ("AAPL", date(2026, 7, 31)): 31_500,  # $5 ITM  -> 50_000¢
                     ("ABBV", date(2026, 7, 31)): 24_000,  # $10 ITM -> 100_000¢
@@ -279,7 +304,7 @@ def test_two_expiries_of_one_root_settle_at_their_OWN_closes():
             s,
             _snap_fn({}),
             as_of="2026-10-01",
-            settlement_price_fn=_settle_fn(
+            settlement_price_cents_fn=_settle_fn(
                 {
                     ("AAPL", date(2026, 7, 31)): 31_500,  # $5 ITM  -> 50_000¢
                     ("AAPL", date(2026, 9, 30)): 32_000,  # $10 ITM -> 100_000¢
@@ -311,7 +336,7 @@ def test_a_float_settlement_price_is_REJECTED_not_silently_truncated():
                 s,
                 _snap_fn({}),
                 as_of="2026-08-01",
-                settlement_price_fn=_settle_fn({("ABBV", date(2026, 7, 31)): 240.70}),
+                settlement_price_cents_fn=_settle_fn({("ABBV", date(2026, 7, 31)): 240.70}),
             )
         )
 
@@ -325,7 +350,7 @@ def test_a_bool_settlement_price_is_REJECTED():
                 s,
                 _snap_fn({}),
                 as_of="2026-08-01",
-                settlement_price_fn=_settle_fn({("ABBV", date(2026, 7, 31)): True}),
+                settlement_price_cents_fn=_settle_fn({("ABBV", date(2026, 7, 31)): True}),
             )
         )
 
@@ -339,7 +364,7 @@ def test_strike_is_parsed_as_mills_not_cents():
             s,
             _snap_fn({}),
             as_of="2026-08-01",
-            settlement_price_fn=_settle_fn({("F", date(2026, 7, 31)): 300}),
+            settlement_price_cents_fn=_settle_fn({("F", date(2026, 7, 31)): 300}),
         )
     )
     assert s.cash_cents == 4_950

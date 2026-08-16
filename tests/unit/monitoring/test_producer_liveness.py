@@ -33,6 +33,9 @@ from sibyl.monitoring.measurement_health import (
 # in-window business days are Mon 08-10 … Fri 08-14 (the weekend is skipped).
 _NOW = datetime(2026, 8, 14, 12, 0, tzinfo=UTC)
 _WINDOW_START = date(2026, 8, 7)
+# Window END = the run date. Required (never defaulted): an unbounded window lets
+# one future-dated row read as vigorous life on a producer that has not moved.
+_WINDOW_END = _NOW.date()
 _IN_WINDOW = ["2026-08-10", "2026-08-11", "2026-08-12", "2026-08-13", "2026-08-14"]
 
 
@@ -115,6 +118,7 @@ def test_flat_nav_and_no_orders_is_flagged_dead() -> None:
         nav_points=[(d, 1_000_000) for d in [_WINDOW_START.isoformat(), *_IN_WINDOW]],
         orders_in_window=0,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert r.status == "warn"
     assert r.nav_delta_cents == 0
@@ -130,6 +134,7 @@ def test_flat_nav_but_orders_placed_is_alive() -> None:
         nav_points=[(d, 1_000_000) for d in [_WINDOW_START.isoformat(), *_IN_WINDOW]],
         orders_in_window=3,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert r.status == "pass"
     assert r.nav_delta_cents == 0
@@ -144,6 +149,7 @@ def test_moving_nav_without_orders_is_alive() -> None:
         nav_points=[(_WINDOW_START.isoformat(), 1_000_000), ("2026-08-12", 1_000_001)],
         orders_in_window=0,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert r.status == "pass"
     assert r.nav_delta_cents == 1
@@ -156,12 +162,14 @@ def test_writer_stopped_is_flagged_and_distinguishable_from_flat() -> None:
         nav_points=[("2026-08-05", 1_000_000), ("2026-08-06", 1_000_000)],
         orders_in_window=0,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     flat = evaluate_producer_liveness(
         producer="butterfly",
         nav_points=[(d, 1_000_000) for d in [_WINDOW_START.isoformat(), *_IN_WINDOW]],
         orders_in_window=0,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert stopped.status == "warn"
     assert stopped.nav_points_in_window == 0
@@ -176,6 +184,7 @@ def test_no_parseable_history_is_info_never_pass() -> None:
         nav_points=[],
         orders_in_window=0,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert r.status == "info"
     assert r.nav_delta_cents is None
@@ -189,6 +198,7 @@ def test_unmeasurable_orders_is_info_never_warn_or_pass() -> None:
         nav_points=[(d, 1_000_000) for d in [_WINDOW_START.isoformat(), *_IN_WINDOW]],
         orders_in_window=None,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert r.status == "info"
     assert r.status not in {"pass", "warn"}
@@ -200,6 +210,7 @@ def test_unmeasurable_orders_is_info_never_warn_or_pass() -> None:
         nav_points=[(_WINDOW_START.isoformat(), 1_000_000), ("2026-08-12", 999_999)],
         orders_in_window=None,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert alive.status == "pass"
 
@@ -213,18 +224,21 @@ def test_dead_producer_is_never_a_fail() -> None:
             nav_points=[(d, 5) for d in [_WINDOW_START.isoformat(), *_IN_WINDOW]],
             orders_in_window=0,
             window_start=_WINDOW_START,
+            window_end=_WINDOW_END,
         ),
         evaluate_producer_liveness(
             producer="p",
             nav_points=[("2026-08-05", 5)],
             orders_in_window=0,
             window_start=_WINDOW_START,
+            window_end=_WINDOW_END,
         ),
         evaluate_producer_liveness(
             producer="p",
             nav_points=[],
             orders_in_window=None,
             window_start=_WINDOW_START,
+            window_end=_WINDOW_END,
         ),
     ]
     assert [c.status for c in cases] == ["warn", "warn", "info"]
@@ -239,6 +253,7 @@ def test_pre_window_baseline_counts_toward_mark_delta() -> None:
         nav_points=[("2026-08-04", 100), ("2026-08-12", 250)],
         orders_in_window=0,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert r.nav_delta_cents == 150
     assert r.status == "pass"
@@ -250,6 +265,7 @@ def test_nav_delta_is_integer_cents() -> None:
         nav_points=[("2026-08-04", 1_000_000), ("2026-08-12", 1_000_007)],
         orders_in_window=0,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert type(r.nav_delta_cents) is int
     assert r.nav_delta_cents == 7
@@ -272,6 +288,7 @@ def test_a_round_tripping_nav_is_a_MOVING_mark_not_a_flat_one() -> None:
         ],
         orders_in_window=0,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     assert r.nav_delta_cents == 50_000
     assert r.status == "pass"
@@ -293,6 +310,7 @@ def test_out_of_order_nav_lines_are_sorted_before_the_window_is_cut() -> None:
         ],
         orders_in_window=0,
         window_start=_WINDOW_START,
+        window_end=_WINDOW_END,
     )
     # Unsorted, the baseline would be the 08-06 point (900_000), fabricating a
     # 100_000c "move" on a flat sleeve, and last_nav_date would read 2026-08-06.
@@ -622,4 +640,85 @@ def test_collector_failure_is_info_not_silence_at_the_REPORT_layer(tmp_path, mon
     assert report.producer_liveness, "a collector failure must still emit a row"
     assert report.status != "pass", (
         f"un-run liveness check reported {report.status!r} -- an un-run check is never a pass"
+    )
+
+
+def test_a_future_dated_nav_row_cannot_resurrect_a_DEAD_producer(tmp_path):
+    """The window has no upper bound, so one bad row flips warn -> pass.
+
+    A corpse is flagged by a ZERO mark-delta. A single ``2099-01-01`` row -- a
+    clock skew, a bad backfill, a fat-fingered append -- manufactures an enormous
+    delta and reads as vigorous life. False-green is the one direction this check
+    must never fail in, so a row from the future is unmeasurable, not evidence.
+    """
+    from sibyl.monitoring import measurement_health as mh
+
+    sleeves = tmp_path / "data" / "sleeves"
+    _seed_history(
+        sleeves,
+        "corpse",
+        [(d, 100_000) for d in _IN_WINDOW] + [("2099-01-01", 999_099_999)],
+    )
+
+    rows = mh.collect_producer_liveness(sleeves.parent, now=_NOW)
+
+    assert [r.producer for r in rows] == ["corpse"]
+    assert rows[0].status != "pass", (
+        f"a future-dated row lifted a flat, order-less producer to {rows[0].status!r}"
+    )
+
+
+def test_a_future_dated_ORDER_does_not_count_as_in_window_activity(tmp_path):
+    """Same open-ended-window defect on the orders leg."""
+    from sibyl.monitoring import measurement_health as mh
+
+    sleeves = tmp_path / "data" / "sleeves"
+    _seed_history(sleeves, "corpse", [(d, 100_000) for d in _IN_WINDOW])
+    _seed_trades(
+        sleeves.parent,
+        [{"timestamp": "2099-01-01T12:00:00+00:00", "strategy": "corpse", "status": "filled"}],
+    )
+
+    rows = mh.collect_producer_liveness(sleeves.parent, now=_NOW)
+
+    assert rows[0].orders_in_window != 1, (
+        "an order dated 2099 was counted as activity inside a 5-business-day window"
+    )
+
+
+class _BrokenDb:
+    """REACHABLE but broken: every read raises, so each section's own try/except
+    records an error and yields nothing. Distinct from ``db=None`` (unreachable),
+    which returns early on its own path."""
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        raise RuntimeError("relation does not exist")
+
+
+def test_a_broken_db_never_reads_green_even_when_every_producer_is_HEALTHY(tmp_path):
+    """Errors must floor the headline, and liveness must not be able to lift it.
+
+    Before liveness existed, a reachable-but-broken DB left ``statuses`` empty, so
+    the ``("info" if errors else "pass")`` fallback floored the report at ``info``.
+    Folding liveness in unconditionally makes ``statuses`` non-empty, so a healthy
+    producer's ``pass`` becomes ``_worst([...])`` and the errors stop being
+    consulted at all -- a green headline over a wholly unread report.
+    """
+    from sibyl.monitoring import measurement_health as mh
+
+    sleeves = tmp_path / "data" / "sleeves"
+    _seed_history(sleeves, "alpha", [(d, 100_000 + i) for i, d in enumerate(_IN_WINDOW)])
+
+    report = mh.measurement_health(db=_BrokenDb(), project_root=tmp_path)
+
+    assert report.errors, "the broken reads must be recorded"
+    assert report.degraded is True
+    assert [p.status for p in report.producer_liveness] == ["pass"], (
+        "fixture must be a HEALTHY producer, else warn masks the floor"
+    )
+    assert report.status == "info", (
+        f"headline {report.status!r} over {len(report.errors)} failed reads -- "
+        "an un-run check is never a pass"
     )

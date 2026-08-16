@@ -1221,6 +1221,7 @@ def evaluate_producer_liveness(
     nav_points: list[tuple[str, int]],
     orders_in_window: int | None,
     window_start: date,
+    window_end: date,
 ) -> ProducerLiveness:
     """Judge one producer's liveness from its NAV history + its order count.
 
@@ -1246,6 +1247,28 @@ def evaluate_producer_liveness(
             continue
     parsed.sort()
     ws = window_start.isoformat()
+
+    # A history dated past ``window_end`` is not a series liveness can be read
+    # from: one such row manufactures a huge mark-delta and reads as vigorous
+    # life on a producer that has not moved. Dropping the rows silently would
+    # then flag it — also a claim the data cannot support — so an impossible
+    # date makes the producer UNMEASURABLE rather than dead or alive.
+    future = [d for d, _ in parsed if d > window_end]
+    if future:
+        return ProducerLiveness(
+            producer=producer,
+            nav_points_in_window=0,
+            nav_delta_cents=None,
+            orders_in_window=orders_in_window,
+            last_nav_date=parsed[-1][0].isoformat(),
+            window_start=ws,
+            status="info",
+            note=(
+                f"{len(future)} NAV point(s) dated after {window_end.isoformat()} "
+                f"(latest {future[-1].isoformat()}) — liveness NOT evaluated; a history "
+                "with impossible dates can attest neither life nor death"
+            ),
+        )
 
     if not parsed:
         return ProducerLiveness(
@@ -1379,7 +1402,9 @@ def _default_data_dir() -> Path:
     return Path(env) if env else _REPO_ROOT / "data"
 
 
-def _orders_in_window_by_strategy(trade_log: Path, window_start: date) -> dict[str, int] | None:
+def _orders_in_window_by_strategy(
+    trade_log: Path, window_start: date, window_end: date
+) -> dict[str, int] | None:
     """Per-STRATEGY order counts after ``window_start``; ``None`` if unreadable.
 
     Per-strategy, not per-file: the digest's clock derives one fleet-wide
@@ -1412,7 +1437,10 @@ def _orders_in_window_by_strategy(trade_log: Path, window_start: date) -> dict[s
                     stamped = datetime.fromisoformat(str(row.get("timestamp"))).date()
                 except (TypeError, ValueError):
                     continue
-                if not isinstance(strategy, str) or stamped <= window_start:
+                # Bounded at BOTH ends. An open-ended window lets one future-dated
+                # row (clock skew, bad backfill) count as in-window activity and
+                # clear a producer that has not traded in months.
+                if not isinstance(strategy, str) or not (window_start < stamped <= window_end):
                     continue
                 counts[strategy] = counts.get(strategy, 0) + 1
     except (OSError, UnicodeDecodeError):
@@ -1479,7 +1507,9 @@ def collect_producer_liveness(
             )
         ]
 
-    orders = _orders_in_window_by_strategy(Path(data_dir) / _OPTIONS_TRADE_LOG_NAME, window_start)
+    orders = _orders_in_window_by_strategy(
+        Path(data_dir) / _OPTIONS_TRADE_LOG_NAME, window_start, as_of.date()
+    )
     out: list[ProducerLiveness] = []
     for h in histories:
         producer = h.stem.removeprefix("history_")
@@ -1492,6 +1522,7 @@ def collect_producer_liveness(
                 # for as long as it kept trading.
                 orders_in_window=None if orders is None else orders.get(producer, 0),
                 window_start=window_start,
+                window_end=as_of.date(),
             )
         )
     return out
@@ -1850,7 +1881,17 @@ def measurement_health(
     # ``signal_settle_skips`` shape) would leave the panel green on a corpse.
     statuses.extend(p.status for p in liveness)
 
-    overall = _worst(statuses) if statuses else ("info" if errors else "pass")
+    # A failed READ floors the headline explicitly. This used to be implicit: with
+    # every section's query individually try/except'd, a reachable-but-BROKEN DB
+    # left ``statuses`` empty and fell through to the ternary below. Liveness is
+    # filesystem-derived and always contributes a row, so ``statuses`` is now never
+    # empty — without this, one healthy producer's ``pass`` would win ``_worst``
+    # and report green over a wholly unread report. ``info``, not ``fail``: a read
+    # that did not run is unknown, not a detected defect.
+    if errors:
+        statuses.append("info")
+
+    overall = _worst(statuses) if statuses else "pass"
     return MeasurementHealthReport(
         status=overall,
         generated_at=generated_at,
