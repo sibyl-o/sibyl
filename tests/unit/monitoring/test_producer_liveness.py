@@ -71,7 +71,11 @@ def _traded_then_flat(nav: int) -> list[tuple[str, int]]:
     deliberately ``info``, so a fixture without prior movement cannot express
     "this producer died".
     """
-    return [("2026-07-01", nav - 50_000), ("2026-07-02", nav)]
+    # A RELATIVE step, not a fixed 50_000c: the absolute form made
+    # _traded_then_flat(5) produce a NAV of -49_995 cents, an impossible sleeve
+    # state used as a fixture for ordinary behaviour. Nothing asserted on it, so
+    # nothing failed — which is exactly how a nonsense fixture survives.
+    return [("2026-07-01", max(1, nav // 2)), ("2026-07-02", nav)]
 
 
 def _trade(strategy: str, ts_date: str, status: str = "filled") -> dict[str, Any]:

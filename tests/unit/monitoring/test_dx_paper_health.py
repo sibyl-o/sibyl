@@ -85,6 +85,80 @@ class TestAssess:
         assert h.consecutive_idle == 0
 
 
+class TestCounterReset:
+    """A restart resets cycle_count/total_orders, so the cross-check delta spans
+    two engine lifetimes and measures nothing. Measured on gmk 2026-08-16: cycles
+    242 -> 29 (a deploy's stale-daemon sweep) reported `ok: +-213 cycles, +0
+    orders` while the checkpoint held 29 cycles / 0 orders / 0 positions — the
+    exact degenerate state this monitor exists to catch (#1864)."""
+
+    def test_counter_reset_is_not_reported_healthy(self):
+        h = assess_dx_paper(_snap(29, 0), prior_cycle=242, prior_orders=0, prior_idle=1, window=2)
+        assert not h.reason.startswith("ok")
+        assert h.restarted is True
+
+    def test_restart_does_not_alarm_on_its_own(self):
+        # A restart is normal (deploys happen); the verdict is "cannot measure",
+        # not "faulty" — a restart-triggered page would be pure noise.
+        h = assess_dx_paper(_snap(29, 0), prior_cycle=242, prior_orders=2, prior_idle=1, window=2)
+        assert (h.restarted, h.degenerate) == (True, False)
+
+    def test_restart_holds_the_idle_streak(self):
+        # Neither reset (a bounce is not evidence the engine started producing)
+        # nor incremented (an unmeasurable interval is not evidence of idleness).
+        h = assess_dx_paper(_snap(29, 0), prior_cycle=242, prior_orders=0, prior_idle=1, window=2)
+        assert h.consecutive_idle == 1
+
+    def test_orders_going_backwards_is_also_a_restart(self):
+        # cycle_count can overshoot its prior value between hourly checks; a
+        # backwards total_orders is the same proof of a fresh lifetime.
+        h = assess_dx_paper(_snap(300, 1), prior_cycle=242, prior_orders=9, prior_idle=0, window=2)
+        assert h.restarted is True
+        assert h.degenerate is False
+
+    def test_degenerate_survives_a_bounce(self):
+        # prior_idle=1 held through the restart above, so the first measurable
+        # idle check after it trips the window=2 alarm.
+        h = assess_dx_paper(_snap(35, 0), prior_cycle=29, prior_orders=0, prior_idle=1, window=2)
+        assert h.degenerate is True
+        assert h.restarted is False
+
+    def test_a_backwards_delta_produces_the_RESTART_reason_not_an_ok_reason(self):
+        """What actually fixed the "+-213" symptom: the restart branch.
+
+        Renamed from test_negative_delta_never_renders_as_plus_minus, which
+        claimed to pin the `:+d` formatting but could not: the restart branch
+        returns before those f-strings, so a negative delta never reaches them
+        and reverting `:+d` to a hardcoded "+" leaves the whole suite green
+        (verified by mutation — 31/31 passed, plus a 172,800-point grid over
+        the inputs showing zero observable difference).
+
+        So this asserts the REACHABLE property instead: the observable symptom
+        is gone because the verdict changed, not because the format string did.
+        """
+        h = assess_dx_paper(_snap(29, 0), prior_cycle=242, prior_orders=0, prior_idle=0, window=2)
+        assert h.restarted is True
+        assert not h.reason.startswith("ok")
+        assert "counters reset" in h.reason
+        assert "+-" not in h.reason
+
+    def test_normal_idle_sequence_still_alarms_at_the_window(self):
+        # The restart branch must not disable the original alarm: two ordinary
+        # cycles-but-no-orders checks in a row still reach degenerate.
+        streak, cycles, h = 0, 14, None
+        for _ in range(2):
+            h = assess_dx_paper(
+                _snap(cycles + 6, 0),
+                prior_cycle=cycles,
+                prior_orders=0,
+                prior_idle=streak,
+                window=2,
+            )
+            cycles, streak = cycles + 6, h.consecutive_idle
+        assert h.degenerate is True
+        assert h.consecutive_idle == 2
+
+
 class TestDxPaperPageCooldown:
     """dx-paper health runs HOURLY and a dead engine is a STICKY fault, so a
     critical (dedup-bypassing) alert every tick would page ~24x/day for one
@@ -333,6 +407,20 @@ class TestDxPaperHealthCommand:
         self._run(tmp_path, {"cycle_count": 40, "total_orders": 5})  # idle 1/2
         self._run(tmp_path, {"cycle_count": 50, "total_orders": 5})  # idle 2/2 -> page 2
         assert [s["severity"] for s in sent] == ["critical", "critical"]
+
+    def test_restart_does_not_erase_progress_toward_the_alarm(self, tmp_path, monkeypatch):
+        """#1864's worse half: the restart run wrote consecutive_idle=0 to the
+        sidecar, so every deploy rewound the streak — on a multi-deploy day a
+        genuinely degenerate engine could never accumulate `window` checks."""
+        sent = self._record_webhooks(monkeypatch)
+        self._write_json(
+            tmp_path / "seen.json",
+            {"cycle_count": 240, "total_orders": 0, "consecutive_idle": 1},
+        )
+        self._run(tmp_path, {"cycle_count": 29, "total_orders": 0})  # restarted: no claim, no page
+        assert sent == []
+        self._run(tmp_path, {"cycle_count": 35, "total_orders": 0})  # first measurable idle after
+        assert [s["severity"] for s in sent] == ["critical"]
 
     def test_kill_reason_lands_in_structured_details(self, tmp_path, monkeypatch):
         sent = self._record_webhooks(monkeypatch)

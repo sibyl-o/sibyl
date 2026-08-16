@@ -33,15 +33,16 @@
 #   scripts/safe-merge.sh 678 --force     # override the gate (records why)
 set -euo pipefail
 
-command -v gh >/dev/null 2>&1 || { echo "safe-merge: 'gh' CLI not found" >&2; exit 127; }
 command -v jq >/dev/null 2>&1 || { echo "safe-merge: 'jq' not found" >&2; exit 127; }
 
 FORCE=0
+GATE_ONLY=0
 PR=""
 PASSTHROUGH=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --force) FORCE=1; shift ;;
+    --gate-only) GATE_ONLY=1; shift ;;
     --) shift; PASSTHROUGH=("$@"); break ;;
     -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "safe-merge: unknown flag '$1' (put gh args after '--')" >&2; exit 2 ;;
@@ -50,44 +51,73 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$GATE_ONLY" -eq 0 ]]; then
+  command -v gh >/dev/null 2>&1 || { echo "safe-merge: 'gh' CLI not found" >&2; exit 127; }
+fi
+
 # Default merge method when the caller passes no gh args.
 if [[ ${#PASSTHROUGH[@]} -eq 0 ]]; then PASSTHROUGH=(--squash); fi
-
-# Resolve the PR number from the current branch if not given.
-if [[ -z "$PR" ]]; then
-  PR=$(gh pr view --json number --jq '.number' 2>/dev/null) || {
-    echo "safe-merge: no PR number given and none found for the current branch" >&2
-    exit 2
-  }
-fi
 
 # Advisory allowlist: known-flaky checks that warn but never block.
 # 'integration' is the postgres-service-container readiness flake (issue #751).
 ADVISORY_DEFAULT="integration"
 ADVISORY="${ADVISORY_DEFAULT}${SIBYL_SAFE_MERGE_ADVISORY:+,$SIBYL_SAFE_MERGE_ADVISORY}"
 
-echo "safe-merge: inspecting checks for PR #$PR ..."
+if [[ "$GATE_ONLY" -eq 1 ]]; then
+  # Test seam (tests/unit/scripts/test_safe_merge_rollup.py): read the rollup on
+  # stdin and run the real gate without touching gh or merging. The tests drive
+  # the SHIPPED jq below — a Python twin of it would stay green while this broke.
+  PR="${PR:-<stdin>}"
+  ROLLUP_JSON=$(cat)
+else
+  # Resolve the PR number from the current branch if not given.
+  if [[ -z "$PR" ]]; then
+    PR=$(gh pr view --json number --jq '.number' 2>/dev/null) || {
+      echo "safe-merge: no PR number given and none found for the current branch" >&2
+      exit 2
+    }
+  fi
+  echo "safe-merge: inspecting checks for PR #$PR ..."
+  ROLLUP_JSON=$(gh pr view "$PR" --json statusCheckRollup --jq '.statusCheckRollup')
+fi
 
 # Normalise the heterogeneous statusCheckRollup (CheckRun + StatusContext) into
-# "<verdict>\t<name>" lines where verdict ∈ pass | fail | pending.
-ROLLUP_JSON=$(gh pr view "$PR" --json statusCheckRollup --jq '.statusCheckRollup')
+# "<verdict>\t<name>" lines where verdict ∈ pass | fail | cancelled | pending.
+#
+# The rollup can hold SEVERAL entries per check name: a force-push during review
+# makes the workflow's own `cancel-in-progress` concurrency group kill the
+# in-flight run, and its COMPLETED/CANCELLED row stays in the rollup next to the
+# re-run's SUCCESS row. Only the LATEST entry describes the branch's current
+# state, so group by name and keep it — without this the superseded row blocked
+# the merge FOREVER (terminal state ⇒ waiting never clears it), and the only
+# printed way out was --force, which drops the gate entirely (#1865, PR #1861).
+# `ts` sorts on the run's START, the one ordering key that is monotone in
+# re-runs; completedAt would rank a long earlier run above a newer short one.
+# StatusContext entries carry `createdAt` and NO startedAt/completedAt.
 NORMALISED=$(printf '%s' "$ROLLUP_JSON" | jq -r '
-  .[] |
-  if .__typename == "CheckRun" then
-    {name: .name,
-     verdict: (if .status != "COMPLETED" then "pending"
-               elif (.conclusion // "" | ascii_upcase) as $c
-                    | ($c == "SUCCESS" or $c == "NEUTRAL" or $c == "SKIPPED")
-               then "pass" else "fail" end)}
-  else
-    {name: (.context // .name // "status"),
-     verdict: ((.state // "" | ascii_upcase) as $s
-               | if $s == "SUCCESS" then "pass"
-                 elif ($s == "PENDING" or $s == "EXPECTED") then "pending"
-                 else "fail" end)}
-  end
+  [ .[] |
+    if .__typename == "CheckRun" then
+      (.conclusion // "" | ascii_upcase) as $c
+      | {name: .name,
+         ts: (.startedAt // .completedAt // ""),
+         verdict: (if .status != "COMPLETED" then "pending"
+                   elif ($c == "SUCCESS" or $c == "NEUTRAL" or $c == "SKIPPED") then "pass"
+                   elif $c == "CANCELLED" then "cancelled"
+                   else "fail" end)}
+    else
+      (.state // "" | ascii_upcase) as $s
+      | {name: (.context // .name // "status"),
+         ts: (.createdAt // .startedAt // ""),
+         verdict: (if $s == "SUCCESS" then "pass"
+                   elif ($s == "PENDING" or $s == "EXPECTED") then "pending"
+                   else "fail" end)}
+    end
+  ]
+  | group_by(.name) | map(sort_by(.ts) | last) | .[]
   | "\(.verdict)\t\(.name)"
 ')
+
+if [[ "$GATE_ONLY" -eq 1 ]]; then printf '%s\n' "$NORMALISED"; fi
 
 if [[ -z "$NORMALISED" ]]; then
   echo "safe-merge: no checks reported for PR #$PR" >&2
@@ -103,7 +133,15 @@ while IFS=$'\t' read -r verdict name; do
   [[ -z "${verdict:-}" ]] && continue
   case "$verdict" in
     pass) ;;
-    fail|pending)
+    # EVERYTHING that is not exactly "pass" blocks, including a verdict word
+    # this script has never heard of. 'cancelled' (a LATEST cancelled run — no
+    # evidence the tests are broken, but none that they passed either) is
+    # reported under its own word rather than as "fail", because calling it
+    # "fail" is what made #1861 slow to diagnose; but it is NOT enumerated
+    # here. Enumerating the known words alongside `*` makes the catch-all
+    # unreachable and therefore untestable, so a future verdict dropped from
+    # the list would silently un-gate a merge with the suite still green.
+    *)
       if [[ -n "$ADV_RE" ]] && echo "$name" | grep -qiE "$ADV_RE"; then
         advisory_red+=("$verdict  $name")
       else
@@ -130,6 +168,8 @@ if [[ ${#blocking[@]} -gt 0 ]]; then
 else
   echo "safe-merge: all required checks green ✓"
 fi
+
+if [[ "$GATE_ONLY" -eq 1 ]]; then exit 0; fi
 
 echo "safe-merge: gh pr merge $PR ${PASSTHROUGH[*]}"
 exec gh pr merge "$PR" "${PASSTHROUGH[@]}"
