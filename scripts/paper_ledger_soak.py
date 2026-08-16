@@ -9,6 +9,13 @@ un-instrumented mutation site that MUST be found before any cutover (ADR-013
 phase 5). On drift it fires a ``WebhookNotifier`` alert and exits non-zero, so
 it can run as a systemd timer / CI guard.
 
+Exit vocabulary (the repo-wide detector convention): **0** = clean, **2** = a
+DETECTED condition (fold drift, or a ``--require-all`` gate failure), **1** =
+broken instrument only (an unhandled crash — Python's natural traceback exit).
+A detection is not a failure of the soak; exiting 1 on drift made the
+sibyl-paper-ledger-soak unit's ExecMainStatus indistinguishable from a crash
+(the 2026-08-15 misread of issue #1799).
+
 This NEVER switches authority — the live tracker remains canonical; the soak
 only compares. It is a no-op unless the shadow producer has been writing the
 log (``SIBYL_PAPER_LEDGER_SHADOW=1`` on the trader): with no events for a
@@ -554,7 +561,10 @@ def main(argv: list[str] | None = None) -> int:
     if drifted:
         if not args.no_webhook:
             _fire_webhook(drifted)
-        return 1
+        # DETECTION exits 2, never 1: exit 1 is reserved for a broken
+        # instrument (an unhandled crash), so ExecMainStatus alone tells ops
+        # "the soak found drift" from "the soak itself is broken".
+        return 2
     return 0
 
 

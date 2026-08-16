@@ -112,13 +112,16 @@ def test_realized_survives_ledger_roundtrip(tmp_path, monkeypatch):
 
 
 def test_adjustment_idempotency_key_is_date_granular(tmp_path, monkeypatch):
-    """#41 regression: two overlapping same-day cycle invocations (µs-apart
+    """#41 regression: two overlapping SAME-CYCLE invocations (µs-apart
     ``occurred``, the concurrent-process signature from the forensic) must
     produce the SAME idempotency key so ``ON CONFLICT DO NOTHING`` dedups —
     while a different DAY must NOT collide (no over-dedup of a later close).
 
     Pre-fix the key embedded the µs ``occurred`` → unique per invocation → a
-    restart-overlap double-wrote each close (the +3326c equities_252d drift)."""
+    restart-overlap double-wrote each close (the +3326c equities_252d drift).
+    Post-#1799 the key carries the persisted ``cycle_seq`` as discriminator;
+    two staggered processes replaying ONE cycle loaded the same seq, so the
+    dedup contract here is unchanged."""
     monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
     captured = _capture(monkeypatch)
     s = _strat(tmp_path, 252)
@@ -129,10 +132,50 @@ def test_adjustment_idempotency_key_is_date_granular(tmp_path, monkeypatch):
     s._emit_realized("V", 2336, t2)
     assert len(captured) == 2
     assert captured[0].idempotency_key == captured[1].idempotency_key, (
-        "same-day µs-apart emissions must share a key so ON CONFLICT dedups"
+        "same-cycle µs-apart emissions must share a key so ON CONFLICT dedups"
     )
-    assert captured[0].idempotency_key == "adjustment|V|2026-06-27|"
+    assert captured[0].idempotency_key == "adjustment|V|2026-06-27|0"
 
     # A genuinely different day must NOT collide with the prior close.
     s._emit_realized("V", 500, datetime(2026, 6, 28, 9, 0, tzinfo=UTC))
     assert captured[2].idempotency_key != captured[0].idempotency_key
+
+
+def test_distinct_same_day_cycles_get_distinct_keys(tmp_path, monkeypatch):
+    """Issue #1799 regression (equities_252d −1242c, 2026-08-13): a ticker CAN
+    legitimately realize twice on ONE date — aged 252d exit at the 08:56 cycle,
+    same-cycle re-buy, then a second exit at the 11:33 cycle after the deploy
+    changed the target. With a date-only key the second event collided with the
+    first and ``ON CONFLICT DO NOTHING`` silently DROPPED it: the checkpoint
+    accumulated both realizations, the fold held only the first, and the soak
+    pinned red at exactly the dropped sum. Distinct cycles on one date must
+    therefore produce DISTINCT keys."""
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+    captured = _capture(monkeypatch)
+    s = _strat(tmp_path, 252)
+
+    # Cycle N: the aged lot exits (JBHT −133 of 2026-08-13 08:56).
+    s._ledger.cycle_seq += 1
+    s._emit_realized("JBHT", -133, datetime(2026, 8, 13, 8, 56, 4, tzinfo=UTC))
+    # Cycle N+1, SAME date: the re-bought lot exits again (11:33, new target).
+    s._ledger.cycle_seq += 1
+    s._emit_realized("JBHT", 620, datetime(2026, 8, 13, 11, 33, 25, tzinfo=UTC))
+
+    assert len(captured) == 2
+    assert captured[0].idempotency_key != captured[1].idempotency_key, (
+        "a second same-day realization is a DISTINCT event — a shared key "
+        "makes ON CONFLICT DO NOTHING silently drop it (the #1799 drift)"
+    )
+
+
+def test_cycle_seq_survives_ledger_roundtrip(tmp_path, monkeypatch):
+    """The cycle ordinal must PERSIST: a restart that reset it to 0 would mint
+    keys colliding with rows already written under the same (date, seq) —
+    re-introducing the silent drop after every deploy."""
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+    _capture(monkeypatch)
+    s = _strat(tmp_path, 90)
+    s._ledger.cycle_seq = 7
+    s._save_ledger()
+    s2 = _strat(tmp_path, 90)
+    assert s2._ledger.cycle_seq == 7

@@ -73,6 +73,13 @@ class _Ledger:
     # _emit_realized / _write_residual_snapshot. Σ(emitted adjustments) is kept
     # exactly equal to this field, so fold_realized_matches reconciles to 0.
     realized_cents: int = 0
+    # Persisted per-book cycle ordinal (#1799): the idempotency discriminator
+    # for shadow 'adjustment' events. Incremented once per rebalance cycle and
+    # saved with the ledger, so a same-day SECOND realization of one ticker
+    # (aged exit → re-buy → later-cycle exit) mints a distinct key, while two
+    # staggered processes replaying ONE cycle (both loaded the same seq — the
+    # #41 double-fire) still collide and dedup. See _emit_realized.
+    cycle_seq: int = 0
 
 
 class EquitiesValueRebalanceStrategy(TradingStrategy):
@@ -109,6 +116,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     holdings=dict(raw.get("holdings", {})),
                     nav_history=list(raw.get("nav_history", [])),
                     realized_cents=int(raw.get("realized_cents", 0)),
+                    cycle_seq=int(raw.get("cycle_seq", 0)),
                 )
             except (json.JSONDecodeError, OSError, ValueError):
                 logger.warning("equities_value: unreadable ledger %s — starting fresh", path)
@@ -127,6 +135,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     "holdings": self._ledger.holdings,
                     "nav_history": self._ledger.nav_history[-512:],  # bound growth
                     "realized_cents": self._ledger.realized_cents,
+                    "cycle_seq": self._ledger.cycle_seq,
                     "max_holding_days": self._ev.max_holding_days,
                     "model_dir": self._ev.model_dir,
                 },
@@ -170,17 +179,33 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         realized P&L. Shadow-only (gated on SIBYL_PAPER_LEDGER_SHADOW=1) and
         fail-soft — the shadow leg must never break the rebalance.
 
-        Idempotency keys on (ticker, cycle DATE) — NOT the microsecond
-        ``occurred`` wall-clock. This book rebalances daily and a ticker closes
-        at most once per cycle, so the date is the stable per-close identity. The
-        ``occurred`` timestamp is still recorded on the event; only the dedup key
-        is date-granular. Keying on the µs ``occurred`` (the prior bug, #41) gave
-        a UNIQUE key per cycle *invocation*, so two processes running the same
-        daily cycle concurrently across a staggered restart wrote each close
-        twice with distinct keys — ``ON CONFLICT (…, idempotency_key) DO NOTHING``
-        never collided → permanent duplicate adjustment rows (+3326c drift in the
-        equities_252d book). Date-granularity makes a re-fired or overlapping
-        same-day cycle collide and dedup as intended."""
+        Idempotency keys on (ticker, cycle DATE, persisted ``cycle_seq``) — NOT
+        the microsecond ``occurred`` wall-clock. The key has to thread between
+        two opposite failure modes, both observed live on the equities_252d
+        book:
+
+        - **µs-granular (the #41 bug, +3326c drift):** a unique key per cycle
+          *invocation* meant two processes running the SAME cycle concurrently
+          across a staggered restart wrote each close twice —
+          ``ON CONFLICT (…, idempotency_key) DO NOTHING`` never collided →
+          permanent duplicate rows.
+        - **date-granular (the #1799 bug, −1242c drift, 2026-08-13):** "a
+          ticker closes at most once per day" is FALSE — an aged lot exits, is
+          re-bought the same cycle (still in target), and exits AGAIN when a
+          later same-day cycle's target changes (deploys restart the daemon and
+          each start runs a cycle). The second, genuinely DISTINCT realization
+          collided with the first and was silently dropped: the checkpoint
+          accumulated both, the fold held one, and the ledger soak pinned red
+          at exactly the dropped sum.
+
+        The persisted per-book ``cycle_seq`` discriminator resolves both: two
+        staggered processes replaying ONE cycle loaded the same seq from disk →
+        same key → dedup (#41 preserved); a later same-day cycle loads/bumps a
+        new seq → distinct key → the second realization lands (#1799 fixed). A
+        crash between append and save replays with the same seq → dedups, and
+        the checkpoint mutation was lost with the process → both stores stay
+        consistent. The ``occurred`` timestamp is still recorded on the event;
+        only the dedup key is (date, seq)-granular."""
         import os
 
         if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
@@ -199,10 +224,15 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     price_cents=0,
                     realized_pnl_cents=realized_cents,
                     occurred_at=occurred,
-                    # Date-granular dedup key (#41): stable across the µs-apart
-                    # `occurred` of two overlapping same-day cycle invocations.
+                    # (date, cycle_seq) dedup key: stable across the µs-apart
+                    # `occurred` of two overlapping invocations of ONE cycle
+                    # (#41), distinct across two same-day cycles that each
+                    # realize the same ticker (#1799).
                     idempotency_key=idempotency_key(
-                        "adjustment", ticker, occurred.date().isoformat()
+                        "adjustment",
+                        ticker,
+                        occurred.date().isoformat(),
+                        discriminator=str(self._ledger.cycle_seq),
                     ),
                 )
             )
@@ -308,6 +338,11 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
 
         occurred = datetime.now(UTC)  # one cycle timestamp → idempotency key per close
         today = occurred.date()
+        # Advance the persisted cycle ordinal BEFORE any close so this cycle's
+        # emissions carry their own idempotency discriminator (#1799). Two
+        # staggered processes replaying this same cycle both loaded the same
+        # persisted seq → same keys → dedup (#41 preserved).
+        self._ledger.cycle_seq += 1
 
         target = ValuePortfolioBuilder(
             ValuePortfolioConfig(

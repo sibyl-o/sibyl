@@ -13,6 +13,9 @@ ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD
 # and alerts on drift. No-op (skipped) for any domain whose log is empty, so
 # this is safe to enable before SIBYL_PAPER_LEDGER_SHADOW=1 is set on the
 # traders — it simply reports "skipped" until events accumulate.
+# Exit vocabulary: 0 = clean, 2 = drift DETECTED (the fold found a mismatch —
+# the instrument worked), 1 = broken instrument (the script itself crashed).
+# ExecMainStatus=2 therefore means "read the drift report", not "fix the soak".
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/paper_ledger_soak.py --tolerance 5
 
 # No [Install]: this oneshot is driven solely by sibyl-paper-ledger-soak.timer,

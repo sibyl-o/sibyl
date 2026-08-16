@@ -195,3 +195,58 @@ async def test_buy_records_cost_inclusive_basis_realized_is_cash_true(tmp_path, 
         f"realized {strat._ledger.realized_cents} != net cash delta {expected} "
         "(buy-side cost not netted into realized)"
     )
+
+
+async def test_same_day_reexit_reaches_ledger_with_distinct_keys(tmp_path, monkeypatch):
+    """Issue #1799 end-to-end regression (equities_252d −1242c, 2026-08-13):
+
+    cycle 1 — an aged holding still in the target is force-exited (realizes)
+    and re-bought fresh in the same cycle; cycle 2 — same date, the target
+    changed (deploy), the fresh lot exits again (realizes a SECOND time).
+
+    Both realizations must reach the shadow ledger with DISTINCT idempotency
+    keys. Pre-fix the date-only key made the second append collide and
+    ``ON CONFLICT DO NOTHING`` silently dropped it: checkpoint accumulated both,
+    the fold held one, and the soak pinned red at the dropped sum forever."""
+    import sibyl.learning.paper_ledger as pl
+
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+    captured: list = []
+    monkeypatch.setattr(pl, "append_event", lambda ev, **kw: bool(captured.append(ev)) or True)
+
+    cfg = _cfg(tmp_path, top_n=1, max_holding_days=30)
+    strat = EquitiesValueRebalanceStrategy(cfg)
+    aged = (datetime.now(UTC).date() - timedelta(days=40)).isoformat()
+    strat._ledger.holdings["AAPL"] = {"shares": 10.0, "entry_price": 50.0, "entry_date": aged}
+    strat._ledger.cash = 5_000.0
+
+    # Cycle 1: AAPL aged → force-exit (realizes) but still top-ranked → re-buy.
+    _patch_scores(
+        monkeypatch, scores={"AAPL": 1.0}, sectors={"AAPL": "Tech"}, closes={"AAPL": 60.0}
+    )
+    await strat.generate_cycle_signals()
+    assert "AAPL" in strat._ledger.holdings  # re-bought fresh
+    assert strat._ledger.holdings["AAPL"]["entry_date"] == datetime.now(UTC).date().isoformat()
+
+    # Cycle 2 (same date): target changed → the fresh AAPL lot exits again.
+    _patch_scores(
+        monkeypatch,
+        scores={"MSFT": 1.0},
+        sectors={"MSFT": "Health"},
+        closes={"AAPL": 61.0, "MSFT": 100.0},
+    )
+    await strat.generate_cycle_signals()
+    assert "AAPL" not in strat._ledger.holdings
+
+    aapl_events = [e for e in captured if e.contract_id == "AAPL"]
+    assert len(aapl_events) == 2, "both same-day realizations must be emitted"
+    keys = {e.idempotency_key for e in aapl_events}
+    assert len(keys) == 2, (
+        "same-day re-exit must carry a DISTINCT key — a shared key is silently "
+        "dropped by ON CONFLICT DO NOTHING (the #1799 −1242c drift)"
+    )
+
+    # The cycle ordinal advanced and PERSISTED (keys stay unique post-restart).
+    assert strat._ledger.cycle_seq == 2
+    reloaded = EquitiesValueRebalanceStrategy(cfg)
+    assert reloaded._ledger.cycle_seq == 2

@@ -471,7 +471,13 @@ def test_phase4_no_broker_leg_for_non_broker_book(tmp_path: Path):
     assert "broker_leg" not in crypto
 
 
-def test_main_returns_nonzero_on_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_main_returns_2_on_drift_detection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Exit vocabulary (2026-08-15, issue #1799 follow-up): a DETECTED drift
+    exits 2, never 1. Exit 1 is reserved for a broken instrument (an unhandled
+    crash — Python's natural exit code for a traceback), so ops can tell "the
+    soak found a mismatch" from "the soak itself is broken" off ExecMainStatus
+    alone. Pre-fix the drift path returned 1 and the sibyl-paper-ledger-soak
+    unit's failure was misread as a crash."""
     data = tmp_path / "data"
     live = PnLTracker(initial_equity_cents=100_000)
     live.record_fill("X", Side.YES, 60, 10)
@@ -486,7 +492,7 @@ def test_main_returns_nonzero_on_drift(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(soak, "run_soak", lambda *a, **k: orig_run(data, tolerance_cents=5, db=db))
 
     rc = soak.main(["--json", "--no-webhook"])
-    assert rc == 1
+    assert rc == 2, "a detection must exit 2; 1 means the instrument itself broke"
 
 
 def test_main_returns_zero_when_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -524,8 +530,8 @@ def test_require_all_treats_skipped_as_failure(tmp_path: Path, monkeypatch: pyte
     )
     # Normal soak: skipped is fine → rc 0.
     assert soak.main(["--json", "--no-webhook"]) == 0
-    # Cutover gate: skipped is a failure → rc 1.
-    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
+    # Cutover gate: skipped is a DETECTED gate failure → rc 2 (1 = crash only).
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 2
 
 
 def test_require_all_passes_when_all_books_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -616,8 +622,8 @@ def test_require_all_custom_exclude_unblocks(tmp_path: Path, monkeypatch: pytest
             data, tolerance_cents=5, db=db, include_copy_book=False, exclude=k.get("exclude")
         ),
     )
-    # Without exclude: crypto skipped → cutover gate fails.
-    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
+    # Without exclude: crypto skipped → cutover gate fails (detection → rc 2).
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 2
     # With --exclude crypto: its empty log is no longer a failure → passes.
     assert soak.main(["--json", "--no-webhook", "--require-all", "--exclude", "crypto"]) == 0
 
@@ -776,9 +782,10 @@ def test_corrupt_checkpoint_still_fails_require_all(
     crypto = next(r for r in results if r["domain"] == "crypto")
     assert crypto.get("foreign_schema") is None  # NOT silently classified foreign
     assert "skipped" in crypto and "missing keys" in crypto["skipped"]
-    # Default soak tolerates it (rc 0) but the cutover gate must still fail (rc 1).
+    # Default soak tolerates it (rc 0) but the cutover gate must still fail
+    # (rc 2 — a detected gate failure, not a crash).
     assert soak.main(["--json", "--no-webhook"]) == 0
-    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 2
 
 
 def test_corrupt_checkpoint_with_realized_cents_typo_not_foreign(
@@ -819,7 +826,7 @@ def test_corrupt_checkpoint_with_realized_cents_typo_not_foreign(
     assert crypto.get("foreign_schema") is None  # corruption NOT hidden as foreign
     assert "skipped" in crypto and "missing keys" in crypto["skipped"]
     assert soak.main(["--json", "--no-webhook"]) == 0
-    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 2
 
 
 # ───── residual-book routing by event content (vrp −105c fix, 2026-07-12) ─────
