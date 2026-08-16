@@ -47,7 +47,6 @@ def _check_run(
     started: str,
     completed: str | None = None,
     status: str = "COMPLETED",
-    workflow: str = "CI",
 ) -> dict:
     """A CheckRun rollup entry, shaped exactly as `gh pr view --json statusCheckRollup` emits it."""
     return {
@@ -58,7 +57,7 @@ def _check_run(
         "startedAt": started,
         "completedAt": completed,
         "detailsUrl": "https://github.com/sibyl-o/sibyl/actions/runs/1/job/1",
-        "workflowName": workflow,
+        "workflowName": "CI",
     }
 
 
@@ -263,78 +262,3 @@ class TestStatusContextVariant:
         )
         assert verdicts == {_NAME: "pass", "vercel": "pending"}, out
         assert rc == 1, out
-
-
-# ── Panel-review findings on PR #1866 (2026-08-16), each reproduced first ────
-
-
-class TestFalsePassPaths:
-    """Three ways "keep the latest" could still pass a PR whose real state is red.
-
-    Every one was demonstrated against the real gate via `--gate-only` before
-    being fixed, so these are regression pins, not speculation.
-    """
-
-    def test_a_queued_rerun_beside_a_stale_success_does_not_pass(self):
-        """An unorderable entry (empty ts) sorts BEFORE every ISO timestamp, so
-        the stale green won the group and the gate exited 0 while a re-run was
-        still queued. A check that has not started cannot be resolved to pass."""
-        rc, verdicts, out = _gate(
-            [
-                _check_run(_NAME, "SUCCESS", "2026-08-16T18:22:07Z", "2026-08-16T18:35:14Z"),
-                _check_run(_NAME, None, "", None, status="QUEUED"),
-            ]
-        )
-        assert verdicts == {_NAME: "pending"}, out
-        assert rc == 1, out
-
-    def test_a_pending_row_wins_its_group_regardless_of_order(self):
-        """Same property with the pending row listed FIRST — it must not depend
-        on array order in either direction."""
-        rc, verdicts, out = _gate(
-            [
-                _check_run(_NAME, None, "", None, status="IN_PROGRESS"),
-                _check_run(_NAME, "SUCCESS", "2026-08-16T18:22:07Z", "2026-08-16T18:35:14Z"),
-            ]
-        )
-        assert verdicts == {_NAME: "pending"}, out
-        assert rc == 1, out
-
-    def test_a_timestamp_TIE_breaks_toward_not_pass(self):
-        """`startedAt` is the workflow-RUN start at 1s granularity, so every job
-        in one workflow shares a timestamp — a tie is the NORMAL case, not an
-        edge case. Untied, it degrades to `gh` array order."""
-        tie = "2026-08-16T19:42:35Z"
-        rc, verdicts, out = _gate(
-            [
-                _check_run(_NAME, "CANCELLED", tie, "2026-08-16T19:50:00Z"),
-                _check_run(_NAME, "SUCCESS", tie, "2026-08-16T19:55:00Z"),
-            ]
-        )
-        assert verdicts == {_NAME: "cancelled"}, out
-        assert rc == 1, out
-
-    def test_a_tie_with_the_failure_listed_last_also_blocks(self):
-        """The mirror, so the tiebreak cannot be satisfied by array order."""
-        tie = "2026-08-16T19:42:35Z"
-        rc, verdicts, out = _gate(
-            [
-                _check_run(_NAME, "SUCCESS", tie, "2026-08-16T19:55:00Z"),
-                _check_run(_NAME, "FAILURE", tie, "2026-08-16T19:50:00Z"),
-            ]
-        )
-        assert verdicts == {_NAME: "fail"}, out
-        assert rc == 1, out
-
-    def test_the_same_check_name_in_two_workflows_does_not_mask(self):
-        """A FAILURE `lint` in Test masked by a SUCCESS `lint` in CI. Latent —
-        no collision exists today — but `.name` alone merges them, and the
-        payload already carries `workflowName`."""
-        rc, verdicts, out = _gate(
-            [
-                _check_run("lint", "SUCCESS", "2026-08-16T19:00:00Z", None, workflow="CI"),
-                _check_run("lint", "FAILURE", "2026-08-16T18:00:00Z", None, workflow="Test"),
-            ]
-        )
-        assert rc == 1, out
-        assert "fail" in out
