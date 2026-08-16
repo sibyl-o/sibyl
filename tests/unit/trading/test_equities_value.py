@@ -204,15 +204,17 @@ async def test_same_day_reexit_reaches_ledger_with_distinct_keys(tmp_path, monke
     and re-bought fresh in the same cycle; cycle 2 — same date, the target
     changed (deploy), the fresh lot exits again (realizes a SECOND time).
 
-    Both realizations must reach the shadow ledger with DISTINCT idempotency
-    keys. Pre-fix the date-only key made the second append collide and
-    ``ON CONFLICT DO NOTHING`` silently dropped it: checkpoint accumulated both,
-    the fold held one, and the soak pinned red at the dropped sum forever."""
+    Both realizations must LAND in the shadow ledger. The fake is the
+    ON-CONFLICT store (panel round): pre-fix, the date-only key made the second
+    append a DUPLICATE and this test fails with 1 stored row and a realized sum
+    missing the second exit — the exact silent drop, not merely a key
+    inequality. Money invariant asserted: row count AND Σ(realized)."""
     import sibyl.learning.paper_ledger as pl
+    from unit.trading.test_equities_value_emitters import _ConflictStore
 
     monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
-    captured: list = []
-    monkeypatch.setattr(pl, "append_event", lambda ev, **kw: bool(captured.append(ev)) or True)
+    store = _ConflictStore()
+    monkeypatch.setattr(pl, "append_event", store.append)
 
     cfg = _cfg(tmp_path, top_n=1, max_holding_days=30)
     strat = EquitiesValueRebalanceStrategy(cfg)
@@ -238,15 +240,77 @@ async def test_same_day_reexit_reaches_ledger_with_distinct_keys(tmp_path, monke
     await strat.generate_cycle_signals()
     assert "AAPL" not in strat._ledger.holdings
 
-    aapl_events = [e for e in captured if e.contract_id == "AAPL"]
-    assert len(aapl_events) == 2, "both same-day realizations must be emitted"
-    keys = {e.idempotency_key for e in aapl_events}
-    assert len(keys) == 2, (
-        "same-day re-exit must carry a DISTINCT key — a shared key is silently "
-        "dropped by ON CONFLICT DO NOTHING (the #1799 −1242c drift)"
+    aapl_rows = [e for e in store.rows() if e.contract_id == "AAPL"]
+    assert len(aapl_rows) == 2, (
+        "both same-day realizations must be STORED — pre-fix this fails with "
+        "1 row: the second collided and ON CONFLICT DO NOTHING dropped it "
+        "(the #1799 −1242c drift)"
     )
+    # THE MONEY INVARIANT: the fold of what PG kept equals the checkpoint.
+    assert store.realized_sum() == strat._ledger.realized_cents
 
     # The cycle ordinal advanced and PERSISTED (keys stay unique post-restart).
     assert strat._ledger.cycle_seq == 2
     reloaded = EquitiesValueRebalanceStrategy(cfg)
     assert reloaded._ledger.cycle_seq == 2
+
+
+async def test_crash_between_emit_and_save_replays_to_equality(tmp_path, monkeypatch):
+    """GLM's 5-step crash-window recipe (panel round):
+
+    1. cycle 1 buys AAPL (no realizations) and saves — baseline checkpoint.
+    2. cycle 2 (new target) exits AAPL — the adjustment is APPENDED to PG —
+       then the process CRASHES before ``_save_ledger``.
+    3. the checkpoint still holds cycle 1's state: cycle_seq and realized
+       rolled back atomically with holdings (same file, same save — the
+       adjudicated design).
+    4. restart: a fresh instance reloads the checkpoint and replays the same
+       cycle-2 target at the same prices.
+    5. the replay loads the same persisted seq → bumps to the SAME seq the
+       crashed cycle used → same key → PG dedups. After the replayed save,
+       row count and Σ(realized) equal the no-crash outcome EXACTLY."""
+    import sibyl.learning.paper_ledger as pl
+    from unit.trading.test_equities_value_emitters import _ConflictStore
+
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+    store = _ConflictStore()
+    monkeypatch.setattr(pl, "append_event", store.append)
+
+    cfg = _cfg(tmp_path, top_n=1, max_holding_days=250)
+    s1 = EquitiesValueRebalanceStrategy(cfg)
+
+    # Step 1: cycle 1 — buy only, persists {seq=1, realized=0, AAPL held}.
+    _patch_scores(
+        monkeypatch, scores={"AAPL": 1.0}, sectors={"AAPL": "Tech"}, closes={"AAPL": 100.0}
+    )
+    await s1.generate_cycle_signals()
+    assert store.rows() == []  # no realizations yet
+
+    # Step 2: cycle 2 — AAPL exits (emit) then crash BEFORE the save.
+    _patch_scores(
+        monkeypatch,
+        scores={"MSFT": 1.0},
+        sectors={"MSFT": "Health"},
+        closes={"AAPL": 110.0, "MSFT": 100.0},
+    )
+
+    def _die() -> None:
+        raise RuntimeError("simulated SIGKILL between append_event and _save_ledger")
+
+    monkeypatch.setattr(s1, "_save_ledger", _die)
+    with pytest.raises(RuntimeError):
+        await s1.generate_cycle_signals()
+    assert len(store.rows()) == 1  # the adjustment reached PG before the crash
+
+    # Step 3+4: restart from the checkpoint (cycle 1's state) and replay.
+    s2 = EquitiesValueRebalanceStrategy(cfg)
+    assert s2._ledger.cycle_seq == 1  # the crashed cycle's bump died with it
+    assert s2._ledger.realized_cents == 0
+    assert "AAPL" in s2._ledger.holdings
+    await s2.generate_cycle_signals()
+
+    # Step 5: replay-equality — the replayed emission deduped against the
+    # crashed one; PG rows and the checkpoint agree exactly.
+    assert len(store.rows()) == 1, "replay must DEDUP (same seq → same key), not double-book"
+    assert store.realized_sum() == s2._ledger.realized_cents
+    assert s2._ledger.cycle_seq == 2  # the replayed cycle owns the seq now

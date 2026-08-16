@@ -34,6 +34,7 @@ Design:
 
 from __future__ import annotations
 
+import enum
 import logging
 import os
 import sys
@@ -48,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "domain_from_checkpoint_path",
+    "AppendOutcome",
     "LedgerEvent",
     "idempotency_key",
     "append_event",
@@ -209,11 +211,42 @@ def _forbid_ambient_db_under_test(db: object | None) -> None:
         )
 
 
-def append_event(event: LedgerEvent, *, db: object | None = None) -> bool:
-    """Append one event to the log, idempotently. Returns True if a row was
-    inserted, False if it already existed or PG is unavailable.
+class AppendOutcome(enum.Enum):
+    """Tri-state result of :func:`append_event` (#1799 panel round, fix 6).
 
-    Fail-soft: any DB error logs at debug and returns False — the shadow
+    The old ``bool`` return conflated two opposite conditions under ``False``:
+
+    * **DUPLICATE** — the row already existed and ``ON CONFLICT DO NOTHING``
+      no-op'd. That is the idempotency contract WORKING (crash replays,
+      staggered-process double-fires) and needs no attention.
+    * **ERROR** — the write FAILED (PG down, SQL error). The event may be
+      permanently missing from the log; a producer that cannot see this cannot
+      warn, and the loss surfaces days later as the soak's fold<checkpoint
+      mismatch with no breadcrumb pointing at the moment it happened.
+
+    Truthiness is preserved for existing callers: ``INSERTED`` is truthy,
+    ``DUPLICATE``/``ERROR`` are falsy — so ``if append_event(ev):``
+    insert-counting (e.g. ``paper_ledger_seed``) behaves exactly as before.
+    """
+
+    INSERTED = "inserted"
+    DUPLICATE = "duplicate"
+    ERROR = "error"
+
+    def __bool__(self) -> bool:
+        return self is AppendOutcome.INSERTED
+
+
+def append_event(event: LedgerEvent, *, db: object | None = None) -> AppendOutcome:
+    """Append one event to the log, idempotently.
+
+    Returns :class:`AppendOutcome`: ``INSERTED`` (a row was written),
+    ``DUPLICATE`` (the ``(domain, account, idempotency_key)`` row already
+    existed — the dedup contract working), or ``ERROR`` (the write failed —
+    the event may be LOST; callers on the money path should log the key).
+    Truthiness matches the old ``bool`` return (only ``INSERTED`` is truthy).
+
+    Fail-soft: any DB error logs at debug and returns ``ERROR`` — the shadow
     producer must never break the trading path.
 
     Under pytest, an omitted ``db=`` raises :class:`AmbientDbWriteUnderTest`
@@ -254,10 +287,12 @@ def append_event(event: LedgerEvent, *, db: object | None = None) -> bool:
                     event.idempotency_key,
                 ),
             )
-            return bool(cur.rowcount and cur.rowcount > 0)
+            if cur.rowcount and cur.rowcount > 0:
+                return AppendOutcome.INSERTED
+            return AppendOutcome.DUPLICATE
     except Exception:
         logger.debug("paper_ledger append failed (shadow, fail-soft)", exc_info=True)
-        return False
+        return AppendOutcome.ERROR
 
 
 #: The `reseed_reason` the AUTOMATIC boot healer stamps. Shared so the producer and

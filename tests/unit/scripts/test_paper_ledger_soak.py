@@ -998,3 +998,33 @@ class TestLedgerDriftGraduation:
         from sibyl.monitoring.webhooks import EVENT_LEDGER_DRIFT, severity_for
 
         assert severity_for(EVENT_LEDGER_DRIFT) == "critical"
+
+
+# ── Exit vocabulary hardening (#1799 panel round, fix 5) ─────────────────────
+
+
+def test_usage_error_exits_64_not_2():
+    """argparse's stock usage-error exit code is 2 — which this script's
+    vocabulary reserves for DETECTION. A typo'd flag in the unit's ExecStart
+    must not read as "drift detected" to any ExecMainStatus consumer; usage
+    errors are remapped to 64 (BSD EX_USAGE)."""
+    with pytest.raises(SystemExit) as ei:
+        soak.main(["--definitely-not-a-flag"])
+    assert ei.value.code == 64, (
+        f"usage error exited {ei.value.code}; must be 64 — 0 is clean, "
+        "2 is detection, 1 is a crash, none of which a bad flag is"
+    )
+
+
+def test_crash_propagates_for_exit_1(monkeypatch: pytest.MonkeyPatch):
+    """1 = broken instrument, and it must stay Python's NATURAL traceback exit:
+    main() may not swallow a crash into a return code (that would forge a
+    detection or a clean pass). The exception propagates; the interpreter's
+    exit 1 is the crash signal."""
+
+    def _boom(*a, **k):
+        raise RuntimeError("instrument broke")
+
+    monkeypatch.setattr(soak, "run_soak", _boom)
+    with pytest.raises(RuntimeError, match="instrument broke"):
+        soak.main(["--json", "--no-webhook"])

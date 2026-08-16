@@ -24,17 +24,95 @@ distinct experiments.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import logging
 import math
+import os
+import sys
+import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
 logger = logging.getLogger(__name__)
+
+#: The JSON keys _save_ledger owns. Anything else found in the state file is
+#: preserved verbatim across rewrites (forward-compat: a newer build's field or
+#: an operator annotation must not be silently destroyed by this build's save).
+_LEDGER_KNOWN_KEYS = frozenset(
+    {
+        "cash",
+        "holdings",
+        "nav_history",
+        "realized_cents",
+        "cycle_seq",
+        "max_holding_days",
+        "model_dir",
+    }
+)
+
+
+def _max_seq_from_adjustment_keys(keys: Iterable[str]) -> int:
+    """Highest ``cycle_seq`` recoverable from NEW-shape adjustment keys.
+
+    The new shape (#1799 panel round) is ``adjustment|<ticker>|<seq>`` —
+    exactly 3 segments with an integer third. Legacy rows are 4-segment
+    (``adjustment|<ticker>|<ISO-date>|<disc>``) and parse to nothing here;
+    their keyspace is disjoint from the new shape (3 pipes vs 2), so they can
+    neither collide with new keys nor contribute a bogus floor. Returns 0 when
+    nothing parses (no new-shape history ⇒ no floor to enforce).
+    """
+    best = 0
+    for key in keys:
+        parts = key.split("|")
+        if len(parts) != 3 or parts[0] != "adjustment":
+            continue
+        try:
+            best = max(best, int(parts[2]))
+        except ValueError:
+            continue
+    return best
+
+
+def _pg_adjustment_seq_floor(
+    domain: str, *, account: str = "paper", db: object | None = None
+) -> int | None:
+    """The 6/6 restore hole (Kimi's fix, #1799 panel round): max ``cycle_seq``
+    already minted into PG by this ``(domain, account)`` book's new-shape
+    adjustment keys. ``_load_ledger`` resumes from ``max(persisted, floor)`` so
+    a checkpoint restored from backup (or deleted outright) cannot re-mint
+    seqs whose keys already exist — the silent-DROP direction of a rollback.
+
+    ``None`` = PG unavailable / query failed (fail-soft: the caller keeps the
+    persisted seq). Under pytest with no injected ``db`` this refuses the
+    ambient pool and returns ``None`` — same rationale as
+    ``paper_ledger.AmbientDbWriteUnderTest`` but fail-soft, since this is a
+    read and a raise here would put a diagnostic on the boot path.
+    """
+    if db is None and os.environ.get("PYTEST_CURRENT_TEST") and "pytest" in sys.modules:
+        return None
+    try:
+        if db is None:
+            from sibyl.db import get_db
+
+            db = get_db()
+        with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+            cur.execute(
+                "SELECT idempotency_key FROM paper_ledger_events "
+                "WHERE domain = %s AND account = %s AND event_type = 'adjustment'",
+                (domain, account),
+            )
+            rows = cur.fetchall() or []
+        return _max_seq_from_adjustment_keys(str(r[0]) for r in rows)
+    except Exception:  # noqa: BLE001 — a boot-time diagnostic must not brick the book
+        logger.debug("equities_value: PG seq-floor probe failed (fail-soft)", exc_info=True)
+        return None
 
 
 @dataclass
@@ -74,11 +152,13 @@ class _Ledger:
     # exactly equal to this field, so fold_realized_matches reconciles to 0.
     realized_cents: int = 0
     # Persisted per-book cycle ordinal (#1799): the idempotency discriminator
-    # for shadow 'adjustment' events. Incremented once per rebalance cycle and
-    # saved with the ledger, so a same-day SECOND realization of one ticker
-    # (aged exit → re-buy → later-cycle exit) mints a distinct key, while two
-    # staggered processes replaying ONE cycle (both loaded the same seq — the
-    # #41 double-fire) still collide and dedup. See _emit_realized.
+    # for shadow 'adjustment' events — monotonic FOREVER per book (never resets
+    # daily; the key carries no date). Incremented once per rebalance cycle and
+    # saved with the ledger (rollback of the seq is atomic with rollback of the
+    # holdings — same file, same save), so a same-day SECOND realization of one
+    # ticker (aged exit → re-buy → later-cycle exit) mints a distinct key,
+    # while replays of ONE cycle (crash replay, staggered processes — the #41
+    # double-fire) load the same persisted seq and dedup. See _emit_realized.
     cycle_seq: int = 0
 
 
@@ -107,42 +187,118 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
     # ------------------------------------------------------------------ #
 
     def _load_ledger(self) -> _Ledger:
+        """Load the persisted book, or a fresh one when no file exists.
+
+        Two hardening layers (#1799 panel round):
+
+        * **Fail-closed on corruption** (fix 3): a file that EXISTS but cannot
+          be parsed does NOT silently become a fresh book — a fresh book means
+          ``cycle_seq=0``, and re-minting seq 0.. over rows already in PG turns
+          every subsequent realization into a silently-dropped DUPLICATE (the
+          colliding-key fountain). We log CRITICAL, mark the book corrupt, and
+          ``generate_cycle_signals`` refuses every cycle until an operator
+          repairs/moves the file. ``TypeError`` is in the tuple deliberately:
+          ``"cycle_seq": null`` → ``int(None)`` raises it (DeepSeek).
+        * **PG seq floor** (fix 2, the 6/6 restore hole): a checkpoint restored
+          from backup carries an OLD seq; resuming from it re-mints keys that
+          already exist and the silent-DROP direction returns. The floor is the
+          max seq recoverable from this book's PG adjustment keys; we resume
+          from ``max(persisted, floor)``. When persisted < floor we WARN — a
+          restore happened and its ledger↔checkpoint divergence needs the (not
+          yet written) restore-reconciliation runbook: the floor only guards
+          the SEQ, not the content of the events replayed under it.
+
+        Unknown JSON keys are preserved for the next ``_save_ledger``.
+        """
+        self._ledger_corrupt = False
+        self._ledger_extra: dict[str, Any] = {}
         path = self._ev.state_path
+        ledger: _Ledger | None = None
         if path and Path(path).is_file():
             try:
                 raw = json.loads(Path(path).read_text())
-                return _Ledger(
+                if not isinstance(raw, dict):
+                    raise ValueError(f"ledger root is {type(raw).__name__}, expected object")
+                ledger = _Ledger(
                     cash=float(raw.get("cash", self._ev.bankroll_dollars)),
                     holdings=dict(raw.get("holdings", {})),
                     nav_history=list(raw.get("nav_history", [])),
                     realized_cents=int(raw.get("realized_cents", 0)),
                     cycle_seq=int(raw.get("cycle_seq", 0)),
                 )
-            except (json.JSONDecodeError, OSError, ValueError):
-                logger.warning("equities_value: unreadable ledger %s — starting fresh", path)
-        return _Ledger(cash=self._ev.bankroll_dollars)
+                self._ledger_extra = {k: v for k, v in raw.items() if k not in _LEDGER_KNOWN_KEYS}
+            except (json.JSONDecodeError, OSError, ValueError, TypeError):
+                logger.critical(
+                    "equities_value: ledger %s exists but is UNREADABLE — refusing to "
+                    "trade this book (fail-closed). Starting fresh would reset cycle_seq "
+                    "to 0 and mint idempotency keys colliding with rows already in PG "
+                    "(silent drop). Repair or move the file, then restart.",
+                    path,
+                    exc_info=True,
+                )
+                self._ledger_corrupt = True
+                return _Ledger(cash=self._ev.bankroll_dollars)
+        if ledger is None:
+            ledger = _Ledger(cash=self._ev.bankroll_dollars)
+        floor = _pg_adjustment_seq_floor(self._ledger_domain)
+        if floor is None:
+            logger.debug(
+                "equities_value(%s): PG seq floor unavailable — keeping persisted "
+                "cycle_seq %d (fail-soft)",
+                self._ledger_domain,
+                ledger.cycle_seq,
+            )
+        elif floor > ledger.cycle_seq:
+            logger.warning(
+                "equities_value(%s): persisted cycle_seq %d < PG floor %d — the state "
+                "file is OLDER than the ledger (restored from backup, or deleted and "
+                "recreated). Resuming from the floor so no key is re-minted (silent-"
+                "drop guard). The events between the two seqs need operator review: "
+                "this is the restore-reconciliation runbook gap — the floor guards the "
+                "seq, not the content replayed under it.",
+                self._ledger_domain,
+                ledger.cycle_seq,
+                floor,
+            )
+            ledger.cycle_seq = floor
+        return ledger
 
     def _save_ledger(self) -> None:
         path = self._ev.state_path
         if not path:
             return
-        tmp = Path(f"{path}.tmp")
-        tmp.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(
-            json.dumps(
-                {
-                    "cash": self._ledger.cash,
-                    "holdings": self._ledger.holdings,
-                    "nav_history": self._ledger.nav_history[-512:],  # bound growth
-                    "realized_cents": self._ledger.realized_cents,
-                    "cycle_seq": self._ledger.cycle_seq,
-                    "max_holding_days": self._ev.max_holding_days,
-                    "model_dir": self._ev.model_dir,
-                },
-                indent=2,
-            )
+        if self._ledger_corrupt:
+            # Never overwrite a corrupt-but-present checkpoint: the unreadable
+            # file is both the evidence and the only local copy of the seq.
+            logger.critical("equities_value: refusing to overwrite corrupt ledger %s", path)
+            return
+        payload = {
+            # Unknown keys first so the known keys below always win on clash.
+            **self._ledger_extra,
+            "cash": self._ledger.cash,
+            "holdings": self._ledger.holdings,
+            "nav_history": self._ledger.nav_history[-512:],  # bound growth
+            "realized_cents": self._ledger.realized_cents,
+            "cycle_seq": self._ledger.cycle_seq,
+            "max_holding_days": self._ev.max_holding_days,
+            "model_dir": self._ev.model_dir,
+        }
+        parent = Path(path).parent
+        parent.mkdir(parents=True, exist_ok=True)
+        # UNIQUE temp name per save (mkstemp), then atomic os.replace. A fixed
+        # shared "<path>.tmp" is a race: two writers interleave and one renames
+        # the other's half-written file into place (OpenAI, #1799 panel round).
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(parent), prefix=f"{Path(path).name}.", suffix=".tmp"
         )
-        tmp.replace(path)  # atomic
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(json.dumps(payload, indent=2))
+            os.replace(tmp_name, path)  # atomic
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
 
     # ------------------------------------------------------------------ #
     #  ADR-013 shadow ledger: residual 'adjustment' producer             #
@@ -179,41 +335,60 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         realized P&L. Shadow-only (gated on SIBYL_PAPER_LEDGER_SHADOW=1) and
         fail-soft — the shadow leg must never break the rebalance.
 
-        Idempotency keys on (ticker, cycle DATE, persisted ``cycle_seq``) — NOT
-        the microsecond ``occurred`` wall-clock. The key has to thread between
-        two opposite failure modes, both observed live on the equities_252d
-        book:
+        Idempotency key: ``adjustment|<ticker>|<cycle_seq>`` — the persisted
+        per-book cycle ordinal and NOTHING wall-clock. ``cycle_seq`` is
+        monotonic forever per book (it never resets daily), so a date segment
+        is redundant — and dropping it kills the UTC-midnight hazard outright:
+        a crash-replay that crossed midnight used to change the date segment,
+        mint a fresh key, and double-book the realization. The ``occurred``
+        timestamp is still recorded on the event; it is just not part of the
+        dedup identity. Key-history boundary: legacy deployed rows were keyed
+        ``adjustment|<ticker>|<ISO-date>|<disc>`` (4 segments / 3 pipes; the
+        interim date+seq variant of this shape was never released). The new
+        3-segment shape can never equal a 4-segment key, so the keyspaces are
+        disjoint — no migration, no legacy collision.
 
-        - **µs-granular (the #41 bug, +3326c drift):** a unique key per cycle
-          *invocation* meant two processes running the SAME cycle concurrently
-          across a staggered restart wrote each close twice —
-          ``ON CONFLICT (…, idempotency_key) DO NOTHING`` never collided →
-          permanent duplicate rows.
-        - **date-granular (the #1799 bug, −1242c drift, 2026-08-13):** "a
-          ticker closes at most once per day" is FALSE — an aged lot exits, is
-          re-bought the same cycle (still in target), and exits AGAIN when a
-          later same-day cycle's target changes (deploys restart the daemon and
-          each start runs a cycle). The second, genuinely DISTINCT realization
-          collided with the first and was silently dropped: the checkpoint
-          accumulated both, the fold held one, and the ledger soak pinned red
-          at exactly the dropped sum.
+        Failure windows → invariant → detection (the honest map; there is NO
+        blanket "both stores stay consistent" guarantee):
 
-        The persisted per-book ``cycle_seq`` discriminator resolves both: two
-        staggered processes replaying ONE cycle loaded the same seq from disk →
-        same key → dedup (#41 preserved); a later same-day cycle loads/bumps a
-        new seq → distinct key → the second realization lands (#1799 fixed). A
-        crash between append and save replays with the same seq → dedups, and
-        the checkpoint mutation was lost with the process → both stores stay
-        consistent. The ``occurred`` timestamp is still recorded on the event;
-        only the dedup key is (date, seq)-granular."""
-        import os
+        ==============================  ==============================  ====================
+        Window                          Invariant that holds            Covered by
+        ==============================  ==============================  ====================
+        Crash between append and        Replay re-mints the SAME key    ON CONFLICT dedup
+        _save_ledger                    (the seq bump died with the     (PG)
+                                        process; seq rollback is
+                                        atomic with holdings rollback
+                                        — same file, same save)
+        Two processes overlap one       Second process cannot enter     cycle flock (skip +
+        cycle (#41)                     the cycle at all; if it ever    WARN); ON CONFLICT
+                                        did, the same loaded seq →      dedup as the second
+                                        same keys                       layer
+        Checkpoint restored from        cycle_seq resumes at            _load_ledger PG seq
+        backup (seq rolled back)        max(persisted, PG floor) → no   floor + WARNING
+                                        key re-mint → the silent-DROP
+                                        direction is impossible
+        Restore + DIVERGENT replay      NOT prevented — the floor       DETECTED by the
+        (different realizations         guards the seq, not the         soak: fold >
+        re-emitted under fresh seqs)    content; the duplicate          checkpoint
+                                        direction stays theoretically   (realized_delta > 0)
+                                        reachable
+        Append ERRORS (PG down          Event may be missing from the   WARNING here (with
+        mid-cycle)                      log; the checkpoint keeps it    the key) + the
+                                                                        soak's fold <
+                                                                        checkpoint
+        ==============================  ==============================  ====================
 
+        Exactly-once across a restorable checkpoint plus an append-only PG log
+        would need a durable outbox (stage the event in the SAME file/write as
+        the checkpoint, drain to PG, mark drained) — out of scope for this PR;
+        a follow-up issue will be filed by the controller."""
         if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
             return
         try:
-            from sibyl.learning.paper_ledger import LedgerEvent, append_event, idempotency_key
+            from sibyl.learning.paper_ledger import AppendOutcome, LedgerEvent, append_event
 
-            append_event(
+            key = f"adjustment|{ticker}|{self._ledger.cycle_seq}"
+            outcome = append_event(
                 LedgerEvent(
                     domain=self._ledger_domain,
                     account="paper",
@@ -224,18 +399,27 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     price_cents=0,
                     realized_pnl_cents=realized_cents,
                     occurred_at=occurred,
-                    # (date, cycle_seq) dedup key: stable across the µs-apart
-                    # `occurred` of two overlapping invocations of ONE cycle
-                    # (#41), distinct across two same-day cycles that each
-                    # realize the same ticker (#1799).
-                    idempotency_key=idempotency_key(
-                        "adjustment",
-                        ticker,
-                        occurred.date().isoformat(),
-                        discriminator=str(self._ledger.cycle_seq),
-                    ),
+                    idempotency_key=key,
                 )
             )
+            if outcome is AppendOutcome.ERROR:
+                # A NON-conflict failure: the event may be LOST from the log
+                # (PG down / SQL error). Warn WITH the key so the gap is
+                # attributable the moment it opens, instead of surfacing days
+                # later as an anonymous fold<checkpoint soak mismatch.
+                logger.warning(
+                    "equities_value: shadow adjustment append FAILED (non-conflict) "
+                    "for key %s (realized=%dc) — event may be missing from PG; "
+                    "expect the soak's fold<checkpoint mismatch until reconciled",
+                    key,
+                    realized_cents,
+                )
+            elif outcome is AppendOutcome.DUPLICATE:
+                # The dedup contract working (crash replay / staggered process).
+                logger.debug(
+                    "equities_value: shadow adjustment deduped (key %s already in log)",
+                    key,
+                )
         except Exception:  # pragma: no cover — shadow path must never break trading
             logger.debug("equities_value: shadow adjustment append failed", exc_info=True)
 
@@ -310,7 +494,77 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
     #  The once-per-cycle rebalance                                      #
     # ------------------------------------------------------------------ #
 
+    def _try_cycle_lock(self) -> tuple[IO[str] | None, bool]:
+        """Exclusive non-blocking flock guarding the cycle (Kimi M1, #1799
+        panel round). Returns ``(handle, acquired)``.
+
+        The lock lives on a SIDECAR ``<state_path>.lock`` file, not the ledger
+        itself: ``_save_ledger`` replaces the ledger's inode (os.replace), so a
+        flock taken on the ledger would silently stop excluding anyone who
+        opens the file after the first save. The sidecar is never replaced.
+        Held for the whole cycle, so the two-process overlap class (#41's root
+        cause — two daemons replaying one cycle across a staggered restart) is
+        excluded structurally, not just deduped after the fact. Books with no
+        ``state_path`` are in-memory/test-only and skip locking.
+        """
+        path = self._ev.state_path
+        if not path:
+            return None, True
+        lock_path = Path(f"{path}.lock")
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(lock_path, "a")
+        except OSError:
+            logger.warning(
+                "equities_value(%dd): cannot open cycle lock %s — skipping cycle",
+                self._ev.max_holding_days,
+                lock_path,
+                exc_info=True,
+            )
+            return None, False
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.close()
+            return None, False
+        return fh, True
+
     async def generate_cycle_signals(self, positions=None, equity_cents=None):  # type: ignore[override]
+        """Run one rebalance cycle, guarded fail-closed (#1799 panel round):
+
+        * a book whose checkpoint exists but failed to parse REFUSES the cycle
+          (see ``_load_ledger`` — trading it would mint colliding keys);
+        * a second process contending for the same book skips the cycle with a
+          WARNING instead of racing the read-modify-write (``_try_cycle_lock``).
+        """
+        if self._ledger_corrupt:
+            logger.critical(
+                "equities_value(%dd): REFUSING cycle — ledger %s is unreadable "
+                "(fail-closed; repair or move the file and restart; trading a "
+                "fresh book over it would mint colliding idempotency keys)",
+                self._ev.max_holding_days,
+                self._ev.state_path,
+            )
+            return []
+        lock_fh, acquired = self._try_cycle_lock()
+        if not acquired:
+            logger.warning(
+                "equities_value(%dd): another process holds the cycle lock on "
+                "%s.lock — SKIPPING this cycle (two-process overlap, the #41 "
+                "double-fire class, excluded structurally)",
+                self._ev.max_holding_days,
+                self._ev.state_path,
+            )
+            return []
+        try:
+            return await self._run_cycle()
+        finally:
+            if lock_fh is not None:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                lock_fh.close()
+
+    async def _run_cycle(self):
         from sibyl.domains.equities.value_portfolio import (
             ValuePortfolioBuilder,
             ValuePortfolioConfig,
@@ -336,12 +590,12 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
             )
             return []
 
-        occurred = datetime.now(UTC)  # one cycle timestamp → idempotency key per close
+        occurred = datetime.now(UTC)  # recorded on events; NOT part of the dedup key
         today = occurred.date()
         # Advance the persisted cycle ordinal BEFORE any close so this cycle's
-        # emissions carry their own idempotency discriminator (#1799). Two
-        # staggered processes replaying this same cycle both loaded the same
-        # persisted seq → same keys → dedup (#41 preserved).
+        # emissions carry their own idempotency discriminator (#1799). A crash
+        # replay (or a staggered process, if it ever got past the flock) reloads
+        # the same persisted seq → same keys → dedup (#41 preserved).
         self._ledger.cycle_seq += 1
 
         target = ValuePortfolioBuilder(
