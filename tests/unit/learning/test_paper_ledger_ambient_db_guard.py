@@ -23,6 +23,7 @@ import pytest
 
 from sibyl.learning.paper_ledger import (
     AmbientDbWriteUnderTest,
+    AppendOutcome,
     LedgerEvent,
     append_event,
     idempotency_key,
@@ -110,7 +111,7 @@ def test_explicit_db_is_allowed():
         def transaction(self):
             return _Conn()
 
-    assert append_event(_event(), db=_Db()) is True
+    assert append_event(_event(), db=_Db()) is AppendOutcome.INSERTED
 
 
 def test_fail_soft_still_swallows_db_errors_with_explicit_db():
@@ -120,7 +121,7 @@ def test_fail_soft_still_swallows_db_errors_with_explicit_db():
         def transaction(self):
             raise RuntimeError("PG down")
 
-    assert append_event(_event(), db=_Boom()) is False
+    assert append_event(_event(), db=_Boom()) is AppendOutcome.ERROR
 
 
 def test_guard_is_inert_on_the_ambient_path_without_pytest(monkeypatch):
@@ -142,7 +143,7 @@ def test_guard_is_inert_on_the_ambient_path_without_pytest(monkeypatch):
 
     monkeypatch.setattr(db_mod, "get_db", _boom_get_db, raising=False)
 
-    assert append_event(_event()) is False
+    assert append_event(_event()) is AppendOutcome.ERROR
 
 
 def test_env_var_alone_does_not_arm_the_guard(monkeypatch):
@@ -163,7 +164,7 @@ def test_env_var_alone_does_not_arm_the_guard(monkeypatch):
 
     monkeypatch.setattr(db_mod, "get_db", _boom_get_db, raising=False)
 
-    assert append_event(_event()) is False
+    assert append_event(_event()) is AppendOutcome.ERROR
 
 
 @pytest.mark.integration

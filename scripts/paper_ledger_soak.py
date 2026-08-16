@@ -9,6 +9,15 @@ un-instrumented mutation site that MUST be found before any cutover (ADR-013
 phase 5). On drift it fires a ``WebhookNotifier`` alert and exits non-zero, so
 it can run as a systemd timer / CI guard.
 
+Exit vocabulary (the repo-wide detector convention): **0** = clean, **2** = a
+DETECTED condition (fold drift, or a ``--require-all`` gate failure), **1** =
+broken instrument only (an unhandled crash — Python's natural traceback exit),
+**64** = usage error (EX_USAGE; argparse's stock usage exit is 2, which would
+forge a "detection" out of a typo'd flag — remapped, #1799 panel round).
+A detection is not a failure of the soak; exiting 1 on drift made the
+sibyl-paper-ledger-soak unit's ExecMainStatus indistinguishable from a crash
+(the 2026-08-15 misread of issue #1799).
+
 This NEVER switches authority — the live tracker remains canonical; the soak
 only compares. It is a no-op unless the shadow producer has been writing the
 log (``SIBYL_PAPER_LEDGER_SHADOW=1`` on the trader): with no events for a
@@ -30,7 +39,10 @@ import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from typing import NoReturn
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -450,8 +462,19 @@ def _fire_webhook(drifted: list[dict[str, Any]]) -> None:
         logger.warning("ledger-soak webhook dispatch failed: %s", exc)
 
 
+class _UsageExits64Parser(argparse.ArgumentParser):
+    """argparse exits 2 on usage errors, but 2 means DETECTION in this script's
+    exit vocabulary — a typo'd flag in the unit's ExecStart would read as
+    "drift detected" to every ExecMainStatus consumer. Usage errors exit 64
+    (BSD EX_USAGE), which carries no detector meaning."""
+
+    def error(self, message: str) -> NoReturn:  # type: ignore[override]
+        self.print_usage(sys.stderr)
+        self.exit(64, f"{self.prog}: error: {message}\n")
+
+
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p = _UsageExits64Parser(description=__doc__.split("\n")[0])
     p.add_argument("--tolerance", type=int, default=5, help="Max |residual| cents per book.")
     p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
     p.add_argument("--no-webhook", action="store_true", help="Skip webhook on drift.")
@@ -554,7 +577,10 @@ def main(argv: list[str] | None = None) -> int:
     if drifted:
         if not args.no_webhook:
             _fire_webhook(drifted)
-        return 1
+        # DETECTION exits 2, never 1: exit 1 is reserved for a broken
+        # instrument (an unhandled crash), so ExecMainStatus alone tells ops
+        # "the soak found drift" from "the soak itself is broken".
+        return 2
     return 0
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
@@ -767,6 +768,275 @@ class TestReconnectAndOrdering:
         sentinel_conn.close.assert_called_once()
         assert "reconnected" not in caplog.text
         assert bus._reconnect_thread is None
+
+
+# ── Lifecycle-lock serialization (#1823) ────────────────────────────
+
+
+class TestLifecycleLockSerialization:
+    """#1823 — stop() must serialize against a MID-FLIGHT _try_connect via
+    two-phase publication under a lifecycle lock, and _schedule_reconnect's
+    stopped-check + alive-check + spawn must be atomic (no double-spawn).
+    """
+
+    def test_stop_during_blocked_connect_closes_and_never_publishes(self, monkeypatch):
+        # stop() lands while _try_connect is still inside the blocking
+        # psycopg2.connect. The connection that connect eventually returns
+        # must be CLOSED and never published — pre-#1823 the post-connect
+        # assignments raced stop()'s closes, so the fresh connection was
+        # installed on the dead bus (leaked) and _pg_available flipped
+        # back to True after stop() had set it False.
+        bus = PgEventBus(dsn="host=test", password="pw", enable_pg=False)
+
+        connect_entered = threading.Event()
+        release_connect = threading.Event()
+        conn_mock = MagicMock()
+
+        def blocking_connect(dsn, *, password):
+            connect_entered.set()
+            assert release_connect.wait(timeout=5.0), "test orchestration stalled"
+            return conn_mock
+
+        import psycopg2
+
+        monkeypatch.setattr(psycopg2, "connect", blocking_connect)
+
+        result: list[bool] = []
+        connector = threading.Thread(target=lambda: result.append(bus._try_connect()))
+        connector.start()
+        try:
+            assert connect_entered.wait(timeout=5.0)
+            bus.stop()  # lands while the connect is still blocked
+            release_connect.set()
+            connector.join(timeout=5.0)
+            assert not connector.is_alive()
+
+            assert result == [False]
+            conn_mock.close.assert_called_once()
+            assert bus._publisher_conn is None
+            assert bus.pg_available is False
+        finally:
+            release_connect.set()
+            connector.join(timeout=5.0)
+            bus.stop()
+
+    def test_try_connect_on_already_stopped_bus_never_dials(self, monkeypatch):
+        # stop() is terminal: a _try_connect that starts AFTER stop() must
+        # refuse before even opening a socket — connecting on a dead bus
+        # just manufactures a connection for the teardown race to leak.
+        bus = PgEventBus(dsn="host=test", password="pw", enable_pg=False)
+        bus.stop()
+
+        dialed: list[int] = []
+
+        def counting_connect(dsn, *, password):
+            dialed.append(1)
+            return MagicMock()
+
+        import psycopg2
+
+        monkeypatch.setattr(psycopg2, "connect", counting_connect)
+
+        assert bus._try_connect() is False
+        assert dialed == []
+        assert bus._publisher_conn is None
+        assert bus.pg_available is False
+
+    def test_concurrent_schedule_reconnect_spawns_exactly_one_thread(self, monkeypatch):
+        # Two persist failures racing into _schedule_reconnect must spawn
+        # ONE daemon, not two. Pre-#1823 TOCTOU: both racers pass the
+        # alive-check before either assigns _reconnect_thread. The fake
+        # Thread class barriers inside __init__ — which sits exactly in
+        # that check→assign window — so on unfixed code both racers
+        # deterministically meet there (2 constructions), while under the
+        # lifecycle lock only one racer can ever reach the constructor
+        # (the other blocks on the lock, then sees the live thread).
+        bus = PgEventBus(enable_pg=False)
+
+        real_thread = threading.Thread  # racers must be REAL threads
+        window_barrier = threading.Barrier(2, timeout=0.2)
+        constructed: list[object] = []
+
+        class FakeThread:
+            def __init__(self, *, target=None, daemon=None, name=None):
+                constructed.append(self)
+                self.name = name
+                self._started = False
+                try:
+                    # Meet the other racer inside the TOCTOU window. On
+                    # fixed code the other racer is lock-blocked and never
+                    # arrives — the 0.2s timeout breaks the barrier and
+                    # this (sole) constructor proceeds.
+                    window_barrier.wait()
+                except threading.BrokenBarrierError:
+                    pass
+
+            def start(self):
+                self._started = True
+
+            def is_alive(self):
+                return self._started
+
+            def join(self, timeout=None):
+                pass
+
+        ready = threading.Barrier(2, timeout=5.0)
+
+        def racer():
+            ready.wait()
+            bus._schedule_reconnect()
+
+        racer_1 = real_thread(target=racer)
+        racer_2 = real_thread(target=racer)
+        monkeypatch.setattr(threading, "Thread", FakeThread)
+        try:
+            racer_1.start()
+            racer_2.start()
+            racer_1.join(timeout=5.0)
+            racer_2.join(timeout=5.0)
+            assert not racer_1.is_alive() and not racer_2.is_alive()
+
+            assert len(constructed) == 1
+            assert sum(1 for th in constructed if th._started) == 1  # type: ignore[attr-defined]
+        finally:
+            monkeypatch.undo()
+            bus.stop()
+
+    def test_stop_teardown_runs_outside_lifecycle_lock(self):
+        # #1823 panel BLOCKER — stop() must NOT hold _lifecycle_lock across
+        # blocking teardown (listener.stop() + conn.close()). The re-entry
+        # hazard is real: _PgListener.run calls _on_notify on its own thread,
+        # _on_notify -> _local_bus.publish runs subscribers synchronously,
+        # a subscriber's derived publish that fails persist reaches
+        # _schedule_reconnect, which takes _lifecycle_lock. If stop() holds
+        # the lock across a stalled close, that whole notify path stalls
+        # behind it. The listener double here needs the lock from inside
+        # its stop() — exactly what a teardown-concurrent notify path needs.
+        bus = PgEventBus(enable_pg=False)
+        acquired: list[bool] = []
+
+        class _LockNeedingListener:
+            def stop(self_inner):
+                got = bus._lifecycle_lock.acquire(timeout=1.0)
+                acquired.append(got)
+                if got:
+                    bus._lifecycle_lock.release()
+
+        bus._listener = _LockNeedingListener()  # type: ignore[assignment]
+        bus.stop()
+
+        assert acquired == [True], (
+            "listener teardown ran while stop() still held _lifecycle_lock "
+            "— the notify->persist-fail->_schedule_reconnect path would stall"
+        )
+        assert bus._listener is None
+
+    def test_schedule_reconnect_not_blocked_by_stalled_close(self):
+        # The pinned observable form of the same BLOCKER: while stop() is
+        # stalled inside a blocking publisher-conn close(), a concurrent
+        # _schedule_reconnect (a persist failure racing the teardown) must
+        # complete within a tight bound instead of queueing behind the
+        # teardown on _lifecycle_lock.
+        bus = PgEventBus(enable_pg=False)
+        close_entered = threading.Event()
+        release_close = threading.Event()
+
+        class _BlockingCloseConn:
+            def close(self_inner):
+                close_entered.set()
+                release_close.wait(timeout=5.0)
+
+        bus._publisher_conn = _BlockingCloseConn()
+        bus._pg_available = True
+
+        stopper = threading.Thread(target=bus.stop)
+        stopper.start()
+        try:
+            assert close_entered.wait(timeout=5.0), "stop() never reached close()"
+
+            done = threading.Event()
+
+            def _racer():
+                bus._schedule_reconnect()
+                done.set()
+
+            racer = threading.Thread(target=_racer, daemon=True)
+            racer.start()
+            assert done.wait(timeout=1.0), (
+                "_schedule_reconnect stalled behind stop()'s blocking teardown"
+            )
+            # Stopped bus: the locked stopped-check refused the spawn.
+            assert bus._reconnect_thread is None
+        finally:
+            release_close.set()
+            stopper.join(timeout=5.0)
+            assert not stopper.is_alive()
+            bus.stop()
+
+    def test_stale_conn_persist_failure_does_not_clobber_fresh_conn(self):
+        # #1823 panel (4-leg majority) — the degrade path gains connection
+        # identity. A persist that captured old conn A and fails AFTER the
+        # reconnect daemon published fresh conn B + _pg_available=True must
+        # NOT clobber the fresh True (and must not spawn a reconnect for a
+        # conn that is no longer current).
+        bus = PgEventBus(enable_pg=False)
+        import psycopg2
+
+        conn_b = MagicMock()  # the fresh conn a reconnect just published
+
+        conn_a = MagicMock()  # the stale conn this persist captured
+        cursor_a = MagicMock()
+        conn_a.cursor.return_value.__enter__ = lambda s: cursor_a
+        conn_a.cursor.return_value.__exit__ = MagicMock(return_value=False)
+
+        def _reconnect_lands_then_a_fails(*args, **kwargs):
+            # Interleave: the daemon's phase-2 publish lands between A's
+            # capture and A's failure.
+            bus._publisher_conn = conn_b
+            bus._pg_available = True
+            raise psycopg2.OperationalError("stale socket")
+
+        cursor_a.execute.side_effect = _reconnect_lands_then_a_fails
+
+        bus._publisher_conn = conn_a
+        bus._pg_available = True
+
+        assert bus._persist_event("settlement", "settlement", "crypto", {"x": 1}) is None
+        assert bus._pg_available is True, "stale conn's failure clobbered the fresh reconnect"
+        assert bus._publisher_conn is conn_b
+        assert bus._reconnect_thread is None
+
+        # ...while a failure on the CURRENT conn (B) still degrades.
+        cursor_b = MagicMock()
+        conn_b.cursor.return_value.__enter__ = lambda s: cursor_b
+        conn_b.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        cursor_b.execute.side_effect = psycopg2.OperationalError("down")
+
+        assert bus._persist_event("settlement", "settlement", "crypto", {"x": 2}) is None
+        assert bus._pg_available is False
+        bus.stop()
+
+    def test_try_connect_closes_displaced_publisher_conn(self, monkeypatch):
+        # #1823 panel (OpenAI HIGH) — phase-2 publish over an EXISTING
+        # publisher conn must swap-and-close the displaced one, not leak it.
+        # (Reachable when a reconnect succeeds while a previous — possibly
+        # half-dead — connection is still installed.)
+        bus = PgEventBus(dsn="host=test", password="pw", enable_pg=False)
+        old_conn = MagicMock()
+        bus._publisher_conn = old_conn
+        bus._pg_available = True
+
+        fresh = MagicMock()
+        import psycopg2
+
+        monkeypatch.setattr(psycopg2, "connect", lambda dsn, *, password: fresh)
+
+        assert bus._try_connect() is True
+        assert bus._publisher_conn is fresh
+        old_conn.close.assert_called_once()
+        assert bus.pg_available is True
+        bus.stop()
+        fresh.close.assert_called_once()
 
 
 # ── Notify handler ──────────────────────────────────────────────────
