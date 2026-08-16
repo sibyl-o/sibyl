@@ -97,12 +97,15 @@ def _walk(node: object, path: tuple[str, ...] = ()) -> list[tuple[str, str, floa
             is_number = isinstance(value, int | float) and not isinstance(value, bool)
             if key in FRACTION_KEYS and _in_risk_section(path):
                 if is_number:
-                    found.append((".".join(path) or "<root>", key, float(value)))
+                    found.append((".".join(path) or "<root>", key, float(value), None))
                 else:
                     # A quoted "8.0" is not a float to any TOML reader, so the
                     # consumer gets a default or a parse error at runtime rather
-                    # than the cap the author intended. Surface it here.
-                    found.append((".".join(path) or "<root>", key, _NOT_A_NUMBER))
+                    # than the cap the author intended. Surface it here, keeping
+                    # the ORIGINAL text: rendering it as "nan" would make a type
+                    # error indistinguishable from a genuine NaN and strip the
+                    # one detail that tells the operator what to edit.
+                    found.append((".".join(path) or "<root>", key, _NOT_A_NUMBER, repr(value)))
             elif isinstance(value, dict | list):
                 found.extend(_walk(value, (*path, key)))
     elif isinstance(node, list):
@@ -136,12 +139,18 @@ def check_dir(config_dir: Path, *, allow_zero_auto: bool = True) -> tuple[list[s
             # gate by being broken.
             errors.append(f"{path.name}: unparseable ({exc})")
             continue
-        for section, key, value in _walk(data):
-            if not math.isfinite(value):
+        for section, key, value, raw in _walk(data):
+            if raw is not None:
+                violations.append(
+                    f"{path.name} [{section}] {key} = {raw} -- not a number; "
+                    "a quoted value is a string to every TOML reader, so the "
+                    "consumer silently falls back to its default"
+                )
+            elif not math.isfinite(value):
                 # NaN fails BOTH comparisons below (nan > 1.0 and nan <= 0.0 are
                 # each False), so without this it would sail through as clean.
                 violations.append(f"{path.name} [{section}] {key} = {value} -- not a finite number")
-            elif value == 0.0 and key in ZERO_IS_AUTO:
+            elif value == 0.0 and key in ZERO_IS_AUTO and allow_zero_auto:
                 continue
             elif value > 1.0:
                 violations.append(
@@ -188,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"config dir not found: {d}", file=sys.stderr)
                 return 1
             continue  # a default dir may legitimately not exist in every checkout
-        v, e = check_dir(d)
+        v, e = check_dir(d, allow_zero_auto=(d.name != "configs" or d.parent.name != "ocaml"))
         violations.extend(v)
         errors.extend(e)
         scanned += 1
