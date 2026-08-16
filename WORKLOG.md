@@ -74,7 +74,7 @@ mid-June" or "when did the equities rebaseline happen".
 - Basis-harvest producer dead since Aug 6 (CF Benchmarks changed the RTI page's __NEXT_DATA__ shape, #1780) — a scraping producer needs shape-drift detection, not just liveness
 
 - Run-3 attempt 3 far outran its completion model (~42h+ vs ~21h modeled; K=8 per-replicate cost underestimated + weekend CI stole cores); collateral: weekly DL/MLB/NFL retrains hit their own runtime ceilings (result=timeout — ceilings correctly sized for an uncontended box), overnight LLM review honestly INCOMPLETE (exit 2, the #1810 fix validating live). Lesson: a 12-core research run and the weekly cadence cannot share the box; hold heavy timers during multi-day compute
-**state:** Zero open PRs; 18+5 PRs merged and deployed across 08-15/16 (gmk a2dc8b75); RSI run-3 null suite still computing (~42h, healthy, hook-protected) with the replay/verdict tooling staged; v1.1 gates M1 MET / M2 blocked on Path-R / M4 accruing via MLB; frozen 2026-08-19 decision look is 3 days out.
+**state:** Zero open PRs; 18 PRs merged and deployed across 08-15/16 (gmk a2dc8b75); RSI run-3 null suite still computing (~42h, healthy, hook-protected) with the replay/verdict tooling staged; v1.1 gates M1 MET / M2 blocked on Path-R / M4 accruing via MLB; frozen 2026-08-19 decision look is 3 days out.
 
 ## 2026-08-03 → 2026-08-09
 

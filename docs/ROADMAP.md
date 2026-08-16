@@ -39,20 +39,29 @@
 > (NHL is offseason until October; NFL preseason). Net: **realistic v1.1 cut
 > ≈ late September 2026**, dominated by M2's successor-campaign soak.
 >
-> **v1.2 (= §5 gate diversity-enforced, V2 on the v2.0 ladder):** moderate
-> mechanism work (diversity enforcement on the ADR-005 §5 gate; the ≥5-diverse
-> -DL-experts threshold family) but its validation rides the same measurement
-> rails behind v1.1 ⇒ **~October 2026** if v1.1 cuts late September.
+> **v1.2 — no engineering distance left; it is queued behind v1.1's cut.**
+> Correcting an earlier read in this block: the v1.2 rung **already SHIPPED
+> 2026-06-17** (see its section below) — `evaluate_adr005_preconditions`
+> enforces cohort decorrelation (mean pairwise Spearman < 0.95) fail-closed
+> across all 3 §5 consumers, and serving/seeding are satisfied. The live v17
+> cohort measuring **0.987** is the gate *working*, not v1.2 work outstanding;
+> decorrelating that cohort is a **v1.4** alpha prerequisite (reframed
+> 2026-07-12 as a signal-viability problem). Because the v1.x minors are an
+> ordered dependency ladder, a v1.2 **tag** needs only v1.1 to cut first plus
+> the mechanical release steps ⇒ **shortly after v1.1**, i.e. early October
+> 2026 if v1.1 cuts late September. Do not re-plan v1.2 mechanism work.
 >
-> **This week's queue (2026-08-16 →):** (1) null-run completion → replay
-> launch, CI held quiet; (2) 2026-08-19: run the pre-registered decision
-> protocol — Family-A termination ruling + Gate1/Gate2 reads for the other
-> families, then the #1618 post-look ADR; (3) re-run the contention-killed
-> weeklies (DL/MLB/NFL retrains — MLB feeds M4 — and the PM letter);
-> (4) operator: the +1242c equities_252d reseed decision (#1844 diagnosis);
-> (5) engineering queue: #1842+#1845 (trader-owns-its-resources pair), #1834,
-> #1545; (6) the M2 lever: Path-R dx sizing fix + ownership chain — the
-> single biggest v1.1 accelerant.
+> **This week's queue (2026-08-16 →), expanded in `TODOS.md` as RSI-1..3 /
+> REL-1..5:** (1) null-run completion → replay launch, CI held quiet [RSI-1];
+> (2) 2026-08-19: run the pre-registered decision protocol — Family-A
+> termination ruling + Gate1/Gate2 reads for the other families, then the
+> #1618 post-look ADR [RSI-2]; (3) the canary (640 real-LLM proposals) once
+> the verdict clears [RSI-3]; (4) re-run the contention-killed weeklies
+> (DL/MLB/NFL retrains — MLB feeds M4 — and the PM letter) [REL-1]; (5) the
+> M2 lever: Path-R dx sizing fix + ownership chain — the single biggest v1.1
+> accelerant [REL-2]; (6) operator: the +1242c equities_252d reseed decision
+> (#1844 diagnosis) [REL-3]; (7) engineering queue: #1842+#1845
+> (trader-owns-its-resources pair) then #1834 [REL-4], and #1545 [REL-5].
 >
 > **Status (2026-08-01):** in-tree `1.0.1-dev`; only `v1.0.0` is tagged. v1.1's
 > measurement build-out shipped (ADR-021/ADR-023, #1115/#1118/#1122/#1199–#1226,
