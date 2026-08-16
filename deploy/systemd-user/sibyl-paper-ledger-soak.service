@@ -13,6 +13,16 @@ ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD
 # and alerts on drift. No-op (skipped) for any domain whose log is empty, so
 # this is safe to enable before SIBYL_PAPER_LEDGER_SHADOW=1 is set on the
 # traders — it simply reports "skipped" until events accumulate.
+# Exit vocabulary: 0 = clean, 2 = drift DETECTED (the fold found a mismatch —
+# the instrument worked), 1 = broken instrument (the script itself crashed),
+# 64 = usage error (a bad flag on the ExecStart line — fix this unit).
+# ExecMainStatus=2 therefore means "read the drift report", not "fix the soak".
+# DELIBERATE (#1799 panel round): NO SuccessExitStatus=2. A detection must land
+# this unit in `systemctl --failed` so the unit-liveness sweeper pages it —
+# detection visibility beats a green unit. Exit-code consumers audited
+# 2026-08-15: ledger_soak_lookback.sh branches only on -eq 0 (any non-zero =
+# "not ready"); no OnFailure= attaches here; unit_liveness_sweeper reads
+# `systemctl --failed` (pages critical on 2 — intended); no CI consumer.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/paper_ledger_soak.py --tolerance 5
 
 # No [Install]: this oneshot is driven solely by sibyl-paper-ledger-soak.timer,

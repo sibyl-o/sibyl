@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from sibyl.learning.paper_ledger import (
+    AppendOutcome,
     LedgerEvent,
     append_event,
     fold_matches_tracker,
@@ -293,9 +294,9 @@ def test_fold_realized_matches_equities_book():
 def test_append_is_idempotent():
     db = _FakeDB()
     ev = LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "dup-key")
-    assert append_event(ev, db=db) is True
-    # Same idempotency_key → no-op.
-    assert append_event(ev, db=db) is False
+    assert append_event(ev, db=db) is AppendOutcome.INSERTED
+    # Same idempotency_key → no-op (the dedup contract working, NOT an error).
+    assert append_event(ev, db=db) is AppendOutcome.DUPLICATE
     assert len(load_events("crypto", db=db)) == 1
 
 
@@ -374,7 +375,7 @@ def test_seed_is_idempotent():
         append_event(ev, db=db)
     # Re-running the backfill is a no-op (seed-scoped idempotency keys).
     for ev in seed:
-        assert append_event(ev, db=db) is False
+        assert append_event(ev, db=db) is AppendOutcome.DUPLICATE
     assert len(load_events("crypto", db=db)) == len(seed)
 
 
@@ -433,7 +434,7 @@ def test_seed_with_realized_is_idempotent():
     for ev in seed:
         append_event(ev, db=db)
     for ev in seed:  # baseline adjustment included — all no-ops
-        assert append_event(ev, db=db) is False
+        assert append_event(ev, db=db) is AppendOutcome.DUPLICATE
     assert len(load_events("crypto", db=db)) == len(seed)
 
 
@@ -481,7 +482,7 @@ def test_genesis_marker_is_idempotent():
     for ev in marker:
         append_event(ev, db=db)
     for ev in marker:
-        assert append_event(ev, db=db) is False
+        assert append_event(ev, db=db) is AppendOutcome.DUPLICATE
     assert len(load_events("mlb", db=db)) == 1
 
 
@@ -509,7 +510,7 @@ def test_append_fail_soft_on_db_error():
 
     assert (
         append_event(LedgerEvent("crypto", "fill", "X", "yes", 1, 50, TS, "k"), db=_BrokenDB())
-        is False
+        is AppendOutcome.ERROR
     )
     assert load_events("crypto", db=_BrokenDB()) == []
 
@@ -654,3 +655,33 @@ class TestReconcileRealizedCheckpoint:
 
         monkeypatch.setattr(pl, "load_events", _boom)
         assert pl.reconcile_realized_checkpoint("vrp", 42) == 42
+
+
+# ── AppendOutcome tri-state (#1799 panel round, fix 6) ───────────────────────
+
+
+def test_append_outcome_distinguishes_insert_duplicate_error():
+    """The old ``bool`` return conflated "already there" (the dedup contract
+    WORKING) with "the write failed" (the event may be LOST) — a caller could
+    not warn on the loss direction. The tri-state enum separates them while
+    keeping truthiness (INSERTED truthy, both others falsy) so existing
+    ``if append_event(...)`` insert-counting callers are unchanged."""
+    from sibyl.learning.paper_ledger import AppendOutcome
+
+    db = _FakeDB()
+    ev = LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "tri-key")
+    first = append_event(ev, db=db)
+    second = append_event(ev, db=db)
+    assert first is AppendOutcome.INSERTED
+    assert second is AppendOutcome.DUPLICATE
+
+    class _Boom:
+        def transaction(self):
+            raise RuntimeError("PG down")
+
+    assert append_event(ev, db=_Boom()) is AppendOutcome.ERROR
+
+    # bool-compat: seed scripts count inserts via truthiness.
+    assert bool(first) is True
+    assert bool(second) is False
+    assert bool(AppendOutcome.ERROR) is False
