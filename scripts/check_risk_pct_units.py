@@ -85,20 +85,27 @@ def _in_risk_section(path: tuple[str, ...]) -> bool:
     return any(part == "risk" for part in path)
 
 
-def _walk(node: object, path: tuple[str, ...] = ()) -> list[tuple[str, str, float]]:
-    """Yield (dotted_section, key, value) for every FRACTION_KEYS hit."""
-    found: list[tuple[str, str, float]] = []
+def _walk(node: object, path: tuple[str, ...] = ()) -> list[tuple[str, str, float, str | None]]:
+    """Yield (dotted_section, key, value, raw_text) for every FRACTION_KEYS hit.
+
+    ``raw_text`` is None for a genuine number and the ``repr`` of whatever was
+    written otherwise, so the message can name it.
+    """
+    found: list[tuple[str, str, float, str | None]] = []
     if isinstance(node, dict):
         for key, value in node.items():
             is_number = isinstance(value, int | float) and not isinstance(value, bool)
             if key in FRACTION_KEYS and _in_risk_section(path):
                 if is_number:
-                    found.append((".".join(path) or "<root>", key, float(value)))
+                    found.append((".".join(path) or "<root>", key, float(value), None))
                 else:
                     # A quoted "8.0" is not a float to any TOML reader, so the
                     # consumer gets a default or a parse error at runtime rather
-                    # than the cap the author intended. Surface it here.
-                    found.append((".".join(path) or "<root>", key, _NOT_A_NUMBER))
+                    # than the cap the author intended. Surface it here, keeping
+                    # the ORIGINAL text: rendering it as "nan" would make a type
+                    # error indistinguishable from a genuine NaN and strip the
+                    # one detail that tells the operator what to edit.
+                    found.append((".".join(path) or "<root>", key, _NOT_A_NUMBER, repr(value)))
             elif isinstance(value, dict | list):
                 found.extend(_walk(value, (*path, key)))
     elif isinstance(node, list):
@@ -107,8 +114,21 @@ def _walk(node: object, path: tuple[str, ...] = ()) -> list[tuple[str, str, floa
     return found
 
 
-def check_dir(config_dir: Path) -> tuple[list[str], list[str]]:
-    """Return (violations, errors) for every ``*.toml`` under ``config_dir``."""
+def check_dir(config_dir: Path, *, allow_zero_auto: bool = True) -> tuple[list[str], list[str]]:
+    """Return (violations, errors) for every ``*.toml`` under ``config_dir``.
+
+    ``allow_zero_auto`` gates the ``ZERO_IS_AUTO`` carve-out, because the
+    sentinel is a property of the CONSUMER, not of the key. Python's
+    `config/schema.py:69` documents ``0 = auto``; OCaml's
+    `position_limits.ml:70` just multiplies equity by it, so a 0 there is a
+    ZERO cap, not an auto one. False for the OCaml-native tree.
+
+    Residual gap, stated rather than hidden: `configs/paper_alpaca_*.toml` are
+    ALSO OCaml-consumed (their units pass them to `main.exe paper-alpaca`) yet
+    live in the Python-default tree, so a hypothetical explicit ``0.0`` there
+    would be allowed. No config writes one today; closing it properly needs a
+    per-file consumer map, which is a bigger change than this lint warrants.
+    """
     violations: list[str] = []
     errors: list[str] = []
     for path in sorted(config_dir.glob("*.toml")):
@@ -119,12 +139,18 @@ def check_dir(config_dir: Path) -> tuple[list[str], list[str]]:
             # gate by being broken.
             errors.append(f"{path.name}: unparseable ({exc})")
             continue
-        for section, key, value in _walk(data):
-            if not math.isfinite(value):
+        for section, key, value, raw in _walk(data):
+            if raw is not None:
+                violations.append(
+                    f"{path.name} [{section}] {key} = {raw} -- not a number; "
+                    "a quoted value is a string to every TOML reader, so the "
+                    "consumer silently falls back to its default"
+                )
+            elif not math.isfinite(value):
                 # NaN fails BOTH comparisons below (nan > 1.0 and nan <= 0.0 are
                 # each False), so without this it would sail through as clean.
                 violations.append(f"{path.name} [{section}] {key} = {value} -- not a finite number")
-            elif value == 0.0 and key in ZERO_IS_AUTO:
+            elif value == 0.0 and key in ZERO_IS_AUTO and allow_zero_auto:
                 continue
             elif value > 1.0:
                 violations.append(
@@ -171,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"config dir not found: {d}", file=sys.stderr)
                 return 1
             continue  # a default dir may legitimately not exist in every checkout
-        v, e = check_dir(d)
+        v, e = check_dir(d, allow_zero_auto=(d.name != "configs" or d.parent.name != "ocaml"))
         violations.extend(v)
         errors.extend(e)
         scanned += 1

@@ -1766,9 +1766,18 @@ def dx_paper_health(
                 # Stamp AFTER the send so a crash mid-alert re-pages rather
                 # than silently starting a 6h cooldown on an undelivered page.
                 _dx_paper_stamp(sp, paged=True, severity=severity)
-        elif not unhealthy:
+        elif not unhealthy and not health.restarted:
             # Recovered: clear the stamp so the NEXT fault pages immediately
             # (transition-based, not cooldown-suppressed).
+            #
+            # A RESTART is explicitly not a recovery. `assess_dx_paper` returns
+            # restarted=True when the counters went backwards, meaning the
+            # interval is UNMEASURABLE — no evidence the engine recovered, and
+            # none that it faulted. Clearing the 6h stamp on it treats "we could
+            # not measure" as "it got better", which re-pages a still-degenerate
+            # engine inside the cooldown window (measured: 1 page becomes 2 with
+            # a restart interposed). The flag existed but nothing read it — a
+            # value computed is not a value used.
             _dx_paper_stamp(sp, paged=False)
     except Exception as exc:  # noqa: BLE001 — fail-open monitor; never wedge the timer
         console.print(f"dx-paper-health: skipped ({exc})", markup=False)
