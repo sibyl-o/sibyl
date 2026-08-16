@@ -3378,3 +3378,69 @@ New artifacts: `src/sibyl/domains/crypto/data/lob_store.py::read_book_at`,
 `scripts/lib/systemd_targets.sh` transient skip, `monitoring/dx_paper_health.py`
 kill-latch fields, RV `sampler._side_and_net_edge`, `deploy/systemd/sibyl-tournament*`
 durable paths, expert-panel `grok-4.6` default.
+
+## Session 2026-08-15/16 — The wait-work waves: five adjudicated fix arcs, a planning-surface reconciliation, and the null run that ate the weekend (PRs #1831, #1832, #1833, #1835, #1840, #1843, #1844, #1851, #1852; #1853 closed; issues #1842, #1845 filed)
+
+While run-3's null suite computed (launched 08-14 17:30; still going 42h later —
+the completion model undershot K=8 per-replicate cost badly, and every CI suite
+the weekend ran taxed its cores), the wait filled with five operator-selected
+fix arcs, each TDD-first and panel-adjudicated with accept/reject traces on the
+PRs:
+
+**#1830→#1840** widened the conftest thread-leak guard to a prefix list and
+drained 48+2 named leakers — including, satisfyingly, two tests from the
+just-merged #1843 that the guard caught mid-merge-conflict-resolution (the
+import-bypass trap its own panel had documented). **#1825→#1831** fixed the
+dashboard-audit deploy-day latch (a 2026-05 TimeoutStartSec sized for 10 pages
+meeting a 23-page portal + a 150s recovery poll) with a derived-floor test and a
+section-aware unit parser. **#1734→#1833** made the uv lock gate actually able
+to fail (--locked setup, check-first ordering, --frozen exports) with an
+11-mutation guard suite. **#1823→#1832** gave PgEventBus its lifecycle lock —
+two-phase connection publication, teardown I/O outside the lock after a 6/7-leg
+panel blocker (the notify→persist-fail→schedule re-entry chain is real).
+**CON-OP-4 + #1564→#1843** finally wired LessonsWritebackSubscriber (built
+#367, never subscribed) and killed the digest journal-tail inversion with
+invocation-scoped reads — no fallback to the unscoped tail, failed units always
+get a Result-derived verdict.
+
+**#1799's diagnosis (→#1844)** was the week's best hard-state work: the soak
+never crashed — it detected real drift and exited 1 where the vocabulary says
+2 (the third "a detection is not a failure" instance). The drift: two
+same-day second-realizations silently dropped by a (ticker,date) idempotency
+key via ON CONFLICT DO NOTHING, net +1242c missing from the events ledger
+(checkpoints canonical, no money misstated). The fix — a persisted per-book
+cycle_seq whose panel round (7 legs, high effort, a genuine design schism)
+affirmed the counter design over data-state keys, dropped the date from the
+key entirely (killing a UTC-midnight duplicate CRITICAL), added a PG
+seq-floor, atomic unique-temp saves, a sidecar-flock (os.replace swaps the
+ledger inode — the agent's own catch), and an exit-64 remap for argparse's
+colliding usage-error code. The reseed decision (+1242c) remains the
+operator's. Durable-outbox endgame filed as #1845, subscriber-ownership as
+#1842.
+
+**The planning surface got reconciled end-to-end (#1835 + #1829's convention
+exercised):** a 2-agent evidence pass classified all 64 open TODOS items — 37
+had already shipped, 15 were obsolete, 12 real — and 13 stale issues closed
+with per-issue verification. WORKLOG.md itself shipped (#1828, 27 weeks
+reconstructed from repo birth) with the bidirectional TODOS convention
+(#1829).
+
+**Overnight dispatch triage (08-16):** the bot loop filed three PRs off the
+weekend's contention casualties. #1851 kept — its Ollama preflight genuinely
+extends the honest-failure design, after a panel round fixed the
+ReadTimeout-aborts-slow-but-alive violation 6/7 legs caught. #1852 kept — real
+MLB retrain headroom (the per-game full-DF copy was O(n_games × 150k rows)) but
+its false root-cause narrative corrected in every file. #1853 closed — a
+fabricated "pandas hangs" mechanism whose replacement silently changed PG
+numeric aggregates to object-dtype Decimals on the NFL feature path.
+
+Collateral of the null run's CPU monopoly, all self-healing or queued for
+re-run: weekly DL/MLB/NFL retrains dead on their own runtime ceilings, the
+Saturday PM letter, and the overnight review — which failed HONESTLY
+(reviewed=0 aborted=87, exit 2), validating #1810 live on its first night.
+
+New artifacts: `scripts/rsi_pool_verdict.py` hardening round,
+`WORKLOG.md`, the WORKLOG-TODOS cross-link convention, `PreflightFailure` +
+`check_available`, `cycle_seq` ledger keys + `AppendOutcome`,
+`LessonsWritebackSubscriber` wiring, invocation-scoped `_journalctl_tail`,
+the prefix-list thread-leak guard.

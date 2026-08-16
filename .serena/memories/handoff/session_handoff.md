@@ -1,10 +1,24 @@
-# Current session handoff — as of 2026-08-14
+# Current session handoff — as of 2026-08-16
 
 Rolling pointer. Full detail for the latest session:
-`mem:handoff/session_2026-08-14_rsi-run3-sweep_basis-amendment`.
-Prior: `mem:handoff/session_2026-08-06_08_incident_backlog_mlb_verdict`.
+`mem:handoff/session_2026-08-15_16_waitwork_waves_and_roadmap` (carries the
+RSI/v1.1/v1.2 roadmap answer).
+Prior: `mem:handoff/session_2026-08-14_rsi-run3-sweep_basis-amendment`.
 
-## 2026-08-14 delta (headline)
+## 2026-08-15/16 delta (headline — CURRENT)
+18 PRs merged+deployed (gmk a2dc8b75). Five wait-work fix arcs: thread-leak guard
+widened (#1840), dashboard-audit deploy-day latch (#1831), uv lock gate made
+able-to-fail (#1833), PgEventBus lifecycle lock (#1832), LessonsWritebackSubscriber
+wired + digest journal-tail inversion (#1843). #1799 diagnosed → #1844 (cycle_seq
+ledger key; the +1242c reseed is an OPEN operator decision). Planning surfaces
+reconciled (#1835: 52 TODOS closures, ~20 issues closed; WORKLOG.md shipped #1828 +
+crosslink convention #1829). Overnight dispatch triage: #1851/#1852 kept, #1853 closed
+(fabricated root cause). RSI run-3 null at ~42h and still computing — it monopolized
+12 cores and killed the weekly retrains/PM letter (queued for re-run, MLB first).
+ROADMAP answer: v1.1 ≈ late Sept (M2 = long pole), v1.2 rung ALREADY SHIPPED 2026-06-17
+so only its tag queues behind v1.1.
+
+## 2026-08-14 delta (prior)
 8 PRs merged+deployed (#1801-#1804, #1806, #1808, #1809, #1813); basis BRR tracking-gate
 amendment live (MBT passes the gate first time; honest carry null); hook incident
 (transient RSI unit restarted by post-merge hook — fixed #1808) + gmk hard crash 17:05;
@@ -38,10 +52,16 @@ an unset `HOME` under systemd's root context for its entire life. Exit vocabular
 0 = clean, 2 = detected, 1 = broken — and `set -eEuo` (not `-euo`) is load-bearing.
 
 ## Open / next
-- **#1734** — `uv lock --check` runs AFTER `setup-sibyl-venv`, whose bare `uv sync` heals
-  the lock first, so the gate **cannot fail**. Reproduced empirically; fix not written
-  (`uv sync --locked`, or move the check before checkout).
-- **#1724** dx-paper stale latch — deferred to the M2/§8 decision in the other session.
+- **RSI-1** — on null-run completion: launch `scripts/rsi_run3_replay.sh` (~30-35h) and
+  keep heavy CI off gmk; then the binding pooled verdict. **RSI-2** — the frozen
+  2026-08-19 decision look (operator-present) + #1618 post-look ADR.
+- **REL-1** — re-run the contention-killed weeklies, **MLB retrain first** (it accrues M4).
+- **REL-3 (operator)** — the +1242c equities_252d reseed decision from #1844.
+- **REL-2** — the M2 lever: Path-R dx sizing fix + the #6→#7→#47 ownership chain.
+- ~~#1734~~ SHIPPED as #1833 (lock gate can now fail: `--locked` setup, check-first
+  ordering, 11-mutation guard suite). ~~#1815~~ SHIPPED as #1822 + #1832.
+- **#1724** dx-paper stale latch — partially addressed by #1802 (kill-latch signature +
+  repaired 6h re-page cooldown); the rest defers to the M2/§8 decision.
 - Delete the dormant twin `/etc/sibyl/paper_mlb.toml` (#1623 class — twin configs with
   opposite semantics where only ExecStart identifies the live one).
 - `sibyl-daily-digest` needs `ssh gmk && claude /login` (known 401).
