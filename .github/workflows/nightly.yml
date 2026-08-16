@@ -38,6 +38,12 @@ jobs:
         with:
           extras: --extra dev --extra dashboard
           cache-suffix: dev-dashboard
+          # #1734 panel round: a bare (healing) `uv sync` rewrites the
+          # on-disk uv.lock on drift, and on a shared self-hosted runner
+          # that healed copy can be what pip-audit's --frozen export later
+          # reads. Nightly runs on main, which config-validate keeps
+          # drift-free, so --locked cannot flake here.
+          sync-flags: --locked
       # COR-4 / refuted-PERF-5 follow-up: serial-marked tests run in their
       # own -n 0 pass (xdist would contaminate their process-level state),
       # mirroring ci.yml. The first pass excludes them.
@@ -80,6 +86,9 @@ jobs:
         with:
           extras: --extra dev --extra dashboard
           cache-suffix: dev-dashboard
+          # #1734 panel round: same as full-suite — never heal the lock
+          # another nightly job's --frozen export may read.
+          sync-flags: --locked
       - name: pytest --cov (advisory)
         run: |
           uv run pytest tests/ -q -n 4 -m 'not integration and not serial' \
@@ -125,7 +134,10 @@ jobs:
           # >=3.13 errored the whole audit, which `|| true` + a 0-count then
           # silently read as "no vulnerabilities" (false-green; CI audit
           # 2026-06-04).
-          uv export --format requirements-txt --no-hashes --no-emit-project > /tmp/sibyl-reqs.txt
+          # --frozen (#1734): audit the SHIPPED uv.lock as-is — a bare
+          # `uv export` re-locks when pyproject drifted and would audit the
+          # runner's fresh resolution, not the pins production installs.
+          uv export --frozen --format requirements-txt --no-hashes --no-emit-project > /tmp/sibyl-reqs.txt
           uv tool run pip-audit -r /tmp/sibyl-reqs.txt --format json > pip-audit.json || true
           # Guard the false-green: an audit ERROR yields no/invalid JSON, and a
           # naive count would read 0. Require a valid dependencies array first.

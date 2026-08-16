@@ -239,17 +239,30 @@ jobs:
         with:
           extras: --extra dev
           cache-suffix: dev
+          # #1734: this job IS the lock gate, so its own setup must not heal
+          # the drift it exists to catch — a bare `uv sync` re-locks a stale
+          # uv.lock in the checkout, and every later step then reads the
+          # healed copy (the gate could never go red; drift first broke on
+          # gmk's deploy pull). --locked refuses instead of healing. Other
+          # jobs keep the default healing sync — they build venvs, they make
+          # no claim about the lock.
+          sync-flags: --locked
 
+      - name: uv.lock ↔ pyproject consistency
+        # A pyproject dep edit without `uv lock` leaves the lock stale —
+        # `deploy/post-receive` runs `uv sync --frozen`, silently keeping the
+        # OLD version. Fail the PR on any drift so the lock and manifest
+        # always land on main together. (dependabot uses the lock-aware `uv`
+        # ecosystem, so its own PRs stay green here.)
+        #
+        # ORDER MATTERS (#1734): this step previously ran AFTER a bare
+        # `uv sync` and a bare `uv run`, both of which re-lock on drift, so
+        # it was vacuous. It must precede every step that can mutate the
+        # lock (setup above uses --locked, so it cannot). Pinned by
+        # tests/unit/ci/test_uv_lock_gate_order.py.
+        run: uv lock --check
       - name: Validate configs
         run: uv run sibyl config validate --strict
-      - name: uv.lock ↔ pyproject consistency
-        # A pyproject dep edit without `uv lock` leaves the lock stale. CI
-        # builds the venv with bare `uv sync` (re-resolves), so green tests
-        # mask the drift — and `deploy/post-receive` runs `uv sync --frozen`,
-        # silently keeping the OLD version. Fail the PR on any drift so the
-        # lock and manifest always land on main together. (dependabot uses the
-        # lock-aware `uv` ecosystem, so its own PRs stay green here.)
-        run: uv lock --check
       - name: Check deploy.conf ↔ pyproject prod extras
         run: bash scripts/check-deploy-extras.sh
       - name: pip-audit — base deps (BLOCKING)
@@ -268,7 +281,10 @@ jobs:
           # --no-emit-project: audit the DEPENDENCIES, not the sibyl package
           # itself. pip-audit resolves the reqs in an ephemeral py3.11 env;
           # including sibyl (requires-python >=3.13) errors out the whole audit.
-          uv export --format requirements-txt --no-hashes --no-emit-project > /tmp/sibyl-reqs.txt
+          # --frozen (#1734): export exactly the SHIPPED uv.lock — a bare
+          # `uv export` re-locks on drift and would audit the runner's fresh
+          # resolution instead of the pins we deploy.
+          uv export --frozen --format requirements-txt --no-hashes --no-emit-project > /tmp/sibyl-reqs.txt
           ignores=$(grep -vE '^\s*(#|$)' .github/pip-audit-ignore.txt 2>/dev/null \
             | awk '{print "--ignore-vuln", $1}' | tr '\n' ' ')
           echo "ignoring: ${ignores:-(none)}"
@@ -294,7 +310,8 @@ jobs:
         continue-on-error: true
         run: |
           set -uo pipefail
-          uv export --extra prod --format requirements-txt --no-hashes \
+          # --frozen (#1734): audit the shipped lock, never a re-resolution.
+          uv export --frozen --extra prod --format requirements-txt --no-hashes \
             --no-emit-project > /tmp/sibyl-prod-reqs.txt
           ignores=$(grep -vE '^\s*(#|$)' .github/pip-audit-ignore.txt 2>/dev/null \
             | awk '{print "--ignore-vuln", $1}' | tr '\n' ' ')
