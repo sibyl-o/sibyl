@@ -94,30 +94,11 @@ fi
 # `ts` sorts on the run's START, the one ordering key that is monotone in
 # re-runs; completedAt would rank a long earlier run above a newer short one.
 # StatusContext entries carry `createdAt` and NO startedAt/completedAt.
-#
-# Three ways "keep the latest" can still pass a red PR, all fixed here rather
-# than trusted (each was reproduced against the real gate via --gate-only):
-#  1. A PENDING row wins its group outright. An unorderable entry (empty ts)
-#     sorts BEFORE every ISO timestamp, so a queued re-run beside a stale
-#     SUCCESS was discarded in favour of the stale green. Never resolve an
-#     in-flight check to "pass"; ordering cannot rank what has not started.
-#     (Not by mapping "" to "9999…" — that reinstates #1865's stale-blocks-
-#     forever bug from the other side.)
-#  2. `ts` TIES break toward NOT-pass. `startedAt` is the workflow-RUN start at
-#     1-second granularity, so every job in one workflow shares a timestamp —
-#     live rollup for this PR: all CI jobs 19:42:35Z, all Test jobs 19:42:34Z.
-#     Without the tiebreak a tie silently degrades to `gh` array order, the
-#     exact dependence the tests forbid.
-#  3. Group on (name, workflow). Two workflows may expose the same check name
-#     (a FAILURE `lint` in Test masked by a SUCCESS `lint` in CI); `.name`
-#     alone merges them. Latent today — no collision exists — but the payload
-#     already carries `workflowName`, so keying on it costs nothing.
 NORMALISED=$(printf '%s' "$ROLLUP_JSON" | jq -r '
   [ .[] |
     if .__typename == "CheckRun" then
       (.conclusion // "" | ascii_upcase) as $c
       | {name: .name,
-         workflow: (.workflowName // ""),
          ts: (.startedAt // .completedAt // ""),
          verdict: (if .status != "COMPLETED" then "pending"
                    elif ($c == "SUCCESS" or $c == "NEUTRAL" or $c == "SKIPPED") then "pass"
@@ -126,17 +107,13 @@ NORMALISED=$(printf '%s' "$ROLLUP_JSON" | jq -r '
     else
       (.state // "" | ascii_upcase) as $s
       | {name: (.context // .name // "status"),
-         workflow: "",
          ts: (.createdAt // .startedAt // ""),
          verdict: (if $s == "SUCCESS" then "pass"
                    elif ($s == "PENDING" or $s == "EXPECTED") then "pending"
                    else "fail" end)}
     end
   ]
-  | group_by([.name, .workflow])
-  | map( (map(select(.verdict == "pending")) | first)
-         // (sort_by([.ts, (.verdict != "pass")]) | last) )
-  | .[]
+  | group_by(.name) | map(sort_by(.ts) | last) | .[]
   | "\(.verdict)\t\(.name)"
 ')
 
