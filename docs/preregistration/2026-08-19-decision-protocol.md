@@ -397,3 +397,70 @@ keystone review (five named risks all confirmed against source), and a 5-leg
 `panel_review` of the keystone diff; the implementing PR carries the record.
 (e) **No historical rewrite** — only post-cutover partitions gain rows; no
 persisted look table or accrued series row is altered.
+
+### 2026-08-16 — Family-A successor campaign (Wave 3b), forward-only
+
+Family A as constituted 2026-07-09 is **non-evaluable by its own construction**
+and cannot become evaluable. `control_1n` is a date-INTERSECTION across all
+eleven members (`scripts/write_options_sleeve_returns.py::compute_control_1n`);
+`ocaml_butterfly`'s NAV crossed zero on 2026-07-16 and
+`returns_writer.write_returns_jsonl` correctly refuses to divide by a
+non-positive base, so the member emits nothing and the intersection has been
+frozen at **6 rows** against §4's 30-row floor ever since. Root cause is a
+measurement-base vs sizing mismatch (the dx engine sized against the shared
+~$100k account, not the $10k manifest base) compounded by risk limits that
+never bound (`max_position_pct = 8.0` read as 800% of equity; #1859, fixed by
+#1863). Evidence: `docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`.
+
+This amendment does **not** rule on the 2026-08-19 look, which proceeds under
+the frozen protocol and is expected to read CONTINUATION / C-d (§5) — every
+non-kill-path sleeve is non-evaluable, which §5 states explicitly blocks the
+FALSIFIED branch. It **adds** a successor campaign that accrues in parallel, so
+the 30-observation-day clock is not held hostage to a look whose verdict cannot
+change Family A's evaluability.
+
+**Successor design — the two defects that voided Wave 3, both closed:**
+
+1. **Isolated measurement base.** Each successor sleeve sizes against a base
+   that its own exposure cannot exceed, so NAV cannot go non-positive and the
+   return series cannot become undefined. A sleeve whose NAV would cross zero
+   is withheld and flagged, never silently frozen.
+2. **A control that one dead member cannot freeze.** The successor control is
+   computed over the members evaluable ON EACH DATE, with the per-date member
+   count recorded alongside it, rather than over the intersection of all
+   members. A dead member removes itself from later dates instead of removing
+   every date from everyone. The Wave-3 intersection semantics are NOT
+   retroactively changed — they were correct for what they measured, and
+   nothing in Wave 3's accrued series is touched.
+
+Additionally, the producer-liveness attestation (#1858/#1861) and the
+restart-aware degenerate-output check (#1864) are preconditions of the
+successor's launch: Wave 3 froze for fifteen days without any control
+reporting it, and a campaign that cannot detect its own producer dying is not
+one whose accrual can be trusted.
+
+(a) **Effective** on the implementing PR's merge date, **forward-only**. The
+successor's clock starts at its first recorded observation date; no
+back-dating, no pre-accrual, no import of Wave-3 rows.
+(b) **Scope** a NEW family (Wave 3b) with its own membership, its own
+`control` construction as above, and its own accrual clock. Wave 3's family,
+members, m = 11, gates, thresholds, look dates and accrued series are
+**unchanged**.
+(c) **Modifies** nothing in §§1–8 for Wave 3. §7's family-membership freeze
+binds Wave 3's family and is not relaxed here; this creates a separate family
+rather than adding to or removing from the frozen one. Wave 3b's own first look
+date, family membership and evaluability floor are pre-registered by a
+subsequent §9 amendment BEFORE its first observation — this entry authorizes
+the campaign's construction, not its verdicts.
+(d) **Panel review** to be recorded by the implementing PR (7-leg
+`panel_review` per standing practice). The design above follows a 7-leg
+`panel_consult` (2026-08-16) that unanimously ranked starting the successor
+clock above every other available work, and a protocol re-reading that
+corrected the record: the "§8 termination path" assumed by
+`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md:58` and by
+`docs/ROADMAP.md` **does not exist** — §8 provides only fix-forward and a
+§9-moved look date, and §5 defines exactly three outcome branches, none of
+them termination.
+(e) **No historical rewrite.** No Wave-3 series row, persisted look table,
+manifest row or booking convention is altered by this amendment. Wave 3
+continues to accrue and to be looked at on its frozen dates.

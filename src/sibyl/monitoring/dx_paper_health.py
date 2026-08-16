@@ -42,6 +42,10 @@ class DxPaperHealth:
     bootstrap: bool
     degenerate: bool
     reason: str
+    # The engine restarted between checks, so the two counter deltas above span
+    # two lifetimes and measure nothing. A third state: neither healthy nor
+    # degenerate — UNMEASURABLE (#1864).
+    restarted: bool = False
 
 
 def snapshot_from_checkpoint(checkpoint: Mapping[str, object]) -> DxPaperSnapshot:
@@ -91,12 +95,38 @@ def assess_dx_paper(
     for ``window`` consecutive checks (a single quiet check is not yet a fault — a
     CSP seller can legitimately have nothing to do for one interval). Bootstrap (no
     prior baseline) never alarms; the caller writes the baseline and moves on.
+    ``restarted`` is the third state: the counters went backwards, so this interval
+    is unmeasurable and no health claim is made either way.
     """
     if prior_cycle is None or prior_orders is None:
         return DxPaperHealth(0, 0, 0, True, False, "bootstrap (baseline written, no alert)")
 
     cyc_adv = current.cycle_count - prior_cycle
     ord_adv = current.total_orders - prior_orders
+    if cyc_adv < 0 or ord_adv < 0:
+        # Both counters are monotone within one engine lifetime, so a backwards
+        # step proves a restart (a deploy's stale-daemon sweep) — the delta spans
+        # two lifetimes and measures nothing, which is UNMEASURABLE, not healthy.
+        # Measured on gmk 2026-08-16: cycles 242 -> 29 reported "ok: +-213 cycles,
+        # +0 orders" against a checkpoint holding 0 orders and 0 positions (#1864).
+        # Only a BACKWARDS counter is detectable evidence: a restart whose new
+        # cycle_count overshoots the prior one is indistinguishable from continuity
+        # here, and the caller's checkpoint-freshness check is the other net.
+        #
+        # The idle streak is HELD, not scored. Zeroing it (the old `else 0`) let
+        # every deploy erase progress toward the alarm, so on a multi-deploy day a
+        # degenerate engine could never accumulate ``window`` checks — a bounce is
+        # not evidence the engine started producing. Incrementing would be the
+        # mirror-image error: manufacturing a fault from an interval we just
+        # declared unmeasurable. An engine degenerate before AND after a bounce
+        # therefore alarms on the first measurable idle check after it.
+        reason = (
+            f"UNMEASURABLE: engine restarted (cycles {prior_cycle}->{current.cycle_count}, "
+            f"orders {prior_orders}->{current.total_orders}) — counters reset, no health "
+            f"claim; idle streak held at {prior_idle}"
+        )
+        return DxPaperHealth(cyc_adv, ord_adv, prior_idle, False, False, reason, restarted=True)
+
     # "idle" = the engine progressed (ran cycles) but submitted no new orders. If
     # cycles did NOT advance either, the engine is stuck/dead — the CLI's checkpoint
     # freshness check owns that case; here we focus on alive-but-no-output.
@@ -105,10 +135,16 @@ def assess_dx_paper(
     degenerate = consecutive >= window
 
     if not idle_now:
-        reason = f"ok: +{cyc_adv} cycles, +{ord_adv} orders since last check"
+        # Signed formatting is DEFENCE-IN-DEPTH, not the #1864 fix. The restart
+        # branch above returns first, so both deltas are >= 0 here and `:+d` is
+        # byte-identical to a hardcoded "+" today — no test can distinguish
+        # them. It earns its place only if a future edit lets a negative delta
+        # reach this line, which is exactly how "+-213 cycles" was rendered
+        # before the restart branch existed.
+        reason = f"ok: {cyc_adv:+d} cycles, {ord_adv:+d} orders since last check"
     elif degenerate:
         reason = (
-            f"DEGENERATE: +{cyc_adv} cycles but 0 new orders for {consecutive} "
+            f"DEGENERATE: {cyc_adv:+d} cycles but 0 new orders for {consecutive} "
             f"consecutive checks — dx-paper is selling nothing"
         )
     else:

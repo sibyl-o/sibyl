@@ -29,9 +29,21 @@ Exit codes follow the project vocabulary: 0 clean, 2 detected, 1 broken.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import tomllib
 from pathlib import Path
+
+# Keys where 0.0 is a documented SENTINEL, not a disabled cap. `config/schema.py:69`
+# spells it out: "max_position_pct: float = 0.0  # (0 = auto: exposure/num_contracts)".
+# Rejecting it would false-red the schema's own default, and a lint that flags a
+# legal value is one an operator learns to ignore.
+ZERO_IS_AUTO: frozenset[str] = frozenset({"max_position_pct"})
+
+# Sentinel for "the key was present but not a number at all" (e.g. a quoted
+# "8.0"). NaN is the natural carrier: it is already the value that fails every
+# ordering comparison, and the finite-check below reports it.
+_NOT_A_NUMBER = float("nan")
 
 # Keys whose value is a FRACTION of equity/bankroll in (0, 1]. Each is grounded
 # in a default that is itself a fraction -- add a key here only after checking
@@ -42,15 +54,15 @@ FRACTION_KEYS: frozenset[str] = frozenset(
         "max_position_pct",  # position_limits.ml default 0.15
         "max_exposure_pct",  # schema.ml default 0.50
         "max_concentration",  # greeks_risk.ml default 0.30
+        "max_underlying_pct",  # position_limits.ml:17 default 0.30, used at :163
+        "min_margin_reserve_pct",  # position_limits.ml:18 default 0.30, used at :221
         # Python risk path (config/schema.py)
         "max_total_exposure_pct",  # 0.50
         "max_daily_loss_pct",  # 0.10
         "max_drawdown_pct",  # 0.20
         "max_rolling_realized_loss_pct",  # 0.07
         "max_correlation_pct",  # 0.10
-        "max_sector_pct",  # 0.25
         "drawdown_target_pct",  # 0.05
-        "alert_on_drawdown_pct",  # 0.10
         "margin_warning_utilization_pct",  # 0.50
         "margin_soft_block_utilization_pct",  # 0.70
         "margin_kill_switch_utilization_pct",  # 0.85
@@ -73,14 +85,27 @@ def _in_risk_section(path: tuple[str, ...]) -> bool:
     return any(part == "risk" for part in path)
 
 
-def _walk(node: object, path: tuple[str, ...] = ()) -> list[tuple[str, str, float]]:
-    """Yield (dotted_section, key, value) for every FRACTION_KEYS hit."""
-    found: list[tuple[str, str, float]] = []
+def _walk(node: object, path: tuple[str, ...] = ()) -> list[tuple[str, str, float, str | None]]:
+    """Yield (dotted_section, key, value, raw_text) for every FRACTION_KEYS hit.
+
+    ``raw_text`` is None for a genuine number and the ``repr`` of whatever was
+    written otherwise, so the message can name it.
+    """
+    found: list[tuple[str, str, float, str | None]] = []
     if isinstance(node, dict):
         for key, value in node.items():
             is_number = isinstance(value, int | float) and not isinstance(value, bool)
-            if key in FRACTION_KEYS and is_number and _in_risk_section(path):
-                found.append((".".join(path) or "<root>", key, float(value)))
+            if key in FRACTION_KEYS and _in_risk_section(path):
+                if is_number:
+                    found.append((".".join(path) or "<root>", key, float(value), None))
+                else:
+                    # A quoted "8.0" is not a float to any TOML reader, so the
+                    # consumer gets a default or a parse error at runtime rather
+                    # than the cap the author intended. Surface it here, keeping
+                    # the ORIGINAL text: rendering it as "nan" would make a type
+                    # error indistinguishable from a genuine NaN and strip the
+                    # one detail that tells the operator what to edit.
+                    found.append((".".join(path) or "<root>", key, _NOT_A_NUMBER, repr(value)))
             elif isinstance(value, dict | list):
                 found.extend(_walk(value, (*path, key)))
     elif isinstance(node, list):
@@ -89,8 +114,21 @@ def _walk(node: object, path: tuple[str, ...] = ()) -> list[tuple[str, str, floa
     return found
 
 
-def check_dir(config_dir: Path) -> tuple[list[str], list[str]]:
-    """Return (violations, errors) for every ``*.toml`` under ``config_dir``."""
+def check_dir(config_dir: Path, *, allow_zero_auto: bool = True) -> tuple[list[str], list[str]]:
+    """Return (violations, errors) for every ``*.toml`` under ``config_dir``.
+
+    ``allow_zero_auto`` gates the ``ZERO_IS_AUTO`` carve-out, because the
+    sentinel is a property of the CONSUMER, not of the key. Python's
+    `config/schema.py:69` documents ``0 = auto``; OCaml's
+    `position_limits.ml:70` just multiplies equity by it, so a 0 there is a
+    ZERO cap, not an auto one. False for the OCaml-native tree.
+
+    Residual gap, stated rather than hidden: `configs/paper_alpaca_*.toml` are
+    ALSO OCaml-consumed (their units pass them to `main.exe paper-alpaca`) yet
+    live in the Python-default tree, so a hypothetical explicit ``0.0`` there
+    would be allowed. No config writes one today; closing it properly needs a
+    per-file consumer map, which is a bigger change than this lint warrants.
+    """
     violations: list[str] = []
     errors: list[str] = []
     for path in sorted(config_dir.glob("*.toml")):
@@ -101,8 +139,20 @@ def check_dir(config_dir: Path) -> tuple[list[str], list[str]]:
             # gate by being broken.
             errors.append(f"{path.name}: unparseable ({exc})")
             continue
-        for section, key, value in _walk(data):
-            if value > 1.0:
+        for section, key, value, raw in _walk(data):
+            if raw is not None:
+                violations.append(
+                    f"{path.name} [{section}] {key} = {raw} -- not a number; "
+                    "a quoted value is a string to every TOML reader, so the "
+                    "consumer silently falls back to its default"
+                )
+            elif not math.isfinite(value):
+                # NaN fails BOTH comparisons below (nan > 1.0 and nan <= 0.0 are
+                # each False), so without this it would sail through as clean.
+                violations.append(f"{path.name} [{section}] {key} = {value} -- not a finite number")
+            elif value == 0.0 and key in ZERO_IS_AUTO and allow_zero_auto:
+                continue
+            elif value > 1.0:
                 violations.append(
                     f"{path.name} [{section}] {key} = {value} "
                     f"-- reads as {value * 100:.0f}% of equity; "
@@ -117,38 +167,60 @@ def check_dir(config_dir: Path) -> tuple[list[str], list[str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    repo = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--config-dir",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "configs",
-        help="Directory of *.toml configs to check (default: <repo>/configs)",
+        action="append",
+        dest="config_dirs",
+        help=(
+            "Directory of *.toml configs to check; repeatable. "
+            "Default: <repo>/configs AND <repo>/ocaml/configs"
+        ),
     )
     args = parser.parse_args(argv)
 
-    if not args.config_dir.is_dir():
-        print(f"config dir not found: {args.config_dir}", file=sys.stderr)
-        return 1
+    # BOTH default dirs matter: ocaml/configs holds 10 tracked TOMLs, 4 of them
+    # carrying these same [risk] keys, and they are wired into live units
+    # (deploy/systemd/sibyl-dx-deribit-paper.service reads
+    # ocaml/configs/paper_vol_arb.toml). Scanning only configs/ left the whole
+    # OCaml-native tree unguarded — the exact half where #1859 originated.
+    dirs = args.config_dirs or [repo / "configs", repo / "ocaml" / "configs"]
 
-    violations, errors = check_dir(args.config_dir)
+    violations: list[str] = []
+    errors: list[str] = []
+    scanned = 0
+    for d in dirs:
+        if not d.is_dir():
+            if args.config_dirs:  # explicit -> a missing dir is the caller's error
+                print(f"config dir not found: {d}", file=sys.stderr)
+                return 1
+            continue  # a default dir may legitimately not exist in every checkout
+        v, e = check_dir(d, allow_zero_auto=(d.name != "configs" or d.parent.name != "ocaml"))
+        violations.extend(v)
+        errors.extend(e)
+        scanned += 1
+
+    if scanned == 0:
+        print(f"no config directory found among: {[str(d) for d in dirs]}", file=sys.stderr)
+        return 1
 
     for err in errors:
         print(f"ERROR  {err}")
     for bad in violations:
         print(f"FAIL   {bad}")
 
+    where = ", ".join(str(d) for d in dirs if d.is_dir())
     if violations or errors:
-        print(
-            f"\n{len(violations)} unit violation(s), {len(errors)} unreadable file(s) "
-            f"in {args.config_dir}",
-        )
+        print(f"\n{len(violations)} unit violation(s), {len(errors)} unreadable file(s) in {where}")
         print(
             "Risk fractions are in (0, 1]: 8.0 means 800% of equity, not 8%. "
             "See #1859 and scripts/check_risk_pct_units.py's docstring."
         )
         return 2
 
-    print(f"risk pct units OK ({args.config_dir})")
+    print(f"risk pct units OK ({where})")
     return 0
 
 

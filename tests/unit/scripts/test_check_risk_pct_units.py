@@ -119,3 +119,98 @@ def test_a_malformed_toml_is_reported_not_skipped(tmp_path: Path) -> None:
     r = _run(tmp_path)
     assert r.returncode != 0
     assert "bad.toml" in r.stdout + r.stderr
+
+
+# ── Panel-review findings, 2026-08-16 (#1861/#1863 round) ────────────────────
+
+
+def test_the_ocaml_config_tree_is_also_clean() -> None:
+    """`ocaml/configs/` holds 10 tracked TOMLs, 4 carrying these same [risk]
+    keys, and they are wired into live units (`sibyl-dx-deribit-paper.service`
+    reads `ocaml/configs/paper_vol_arb.toml`). Scanning only `configs/` left
+    the entire OCaml-native tree unguarded."""
+    repo = Path(__file__).resolve().parents[3]
+    r = _run(repo / "ocaml" / "configs")
+    assert r.returncode == 0, f"ocaml/configs has a unit defect:\n{r.stdout}{r.stderr}"
+
+
+@pytest.mark.parametrize("key", ["max_underlying_pct", "min_margin_reserve_pct"])
+def test_the_other_ocaml_fraction_keys_are_covered(tmp_path: Path, key: str) -> None:
+    """Both are real `[risk]` fractions -- declared `schema.ml:29-30` (defaults
+    0.30/0.30), parsed bare at `config.ml:232-240`, multiplied by equity at
+    `position_limits.ml:163`/`:221`. Missing from the allowlist, a config could
+    ship `30.0` (3000% of equity) undetected."""
+    _write(tmp_path, "x.toml", f"[risk]\n{key} = 30.0\n")
+    r = _run(tmp_path)
+    assert r.returncode == 2, f"{key} = 30.0 was not flagged:\n{r.stdout}"
+
+
+def test_nan_is_rejected_not_silently_clean(tmp_path: Path) -> None:
+    """NaN fails BOTH ordering comparisons (`nan > 1.0` and `nan <= 0.0` are
+    each False), so without an explicit finite check it sails through as clean."""
+    _write(tmp_path, "x.toml", "[risk]\nmax_position_pct = nan\n")
+    assert _run(tmp_path).returncode == 2
+
+
+def test_a_quoted_number_keeps_the_operators_text_in_the_message(tmp_path: Path) -> None:
+    """Rendering it as `nan` made a TYPE error indistinguishable from a genuine
+    NaN and stripped the one detail that says what to edit."""
+    _write(tmp_path, "x.toml", '[risk]\nmax_position_pct = "8.0"\n')
+    r = _run(tmp_path)
+    assert r.returncode == 2
+    assert "'8.0'" in r.stdout, r.stdout
+    assert "nan" not in r.stdout, r.stdout
+
+
+def test_zero_auto_is_allowed_for_python_but_NOT_for_the_ocaml_tree(tmp_path: Path) -> None:
+    """The sentinel is a property of the CONSUMER, not of the key.
+
+    Python's `schema.py:69` documents `max_position_pct = 0` as "auto"; OCaml's
+    `position_limits.ml:70` just multiplies equity by it, so a 0 there is a ZERO
+    cap that blocks every order. Same literal, opposite meaning.
+
+    Driven through `check_dir` directly because the discriminator is the flag,
+    not the CLI surface — asserting on an exit code here would pass whichever
+    way the flag was wired.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("crpu", SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["crpu"] = mod
+    spec.loader.exec_module(mod)
+
+    _write(tmp_path, "x.toml", "[risk]\nmax_position_pct = 0.0\n")
+
+    allowed, _ = mod.check_dir(tmp_path, allow_zero_auto=True)
+    assert allowed == [], f"python tree should accept the auto sentinel: {allowed}"
+
+    blocked, _ = mod.check_dir(tmp_path, allow_zero_auto=False)
+    assert blocked, "ocaml tree must NOT accept 0.0 — there is no auto sentinel there"
+    assert "must be > 0" in blocked[0]
+
+
+def test_a_quoted_number_is_rejected(tmp_path: Path) -> None:
+    """A quoted "8.0" is not a float to any TOML reader, so the consumer gets a
+    default or a parse error rather than the cap the author intended -- and the
+    numeric check would never see it."""
+    _write(tmp_path, "x.toml", '[risk]\nmax_position_pct = "8.0"\n')
+    assert _run(tmp_path).returncode == 2
+
+
+def test_zero_is_LEGAL_for_max_position_pct(tmp_path: Path) -> None:
+    """FALSE RED the panel caught: `config/schema.py:69` documents
+    `max_position_pct: float = 0.0  # (0 = auto: exposure/num_contracts)`.
+    0.0 is a documented SENTINEL, not a disabled cap -- flagging it would
+    false-red the schema's own default, and a lint that flags a legal value is
+    one an operator learns to ignore."""
+    _write(tmp_path, "x.toml", "[risk]\nmax_position_pct = 0.0\n")
+    r = _run(tmp_path)
+    assert r.returncode == 0, f"the documented auto-sentinel was flagged:\n{r.stdout}"
+
+
+def test_zero_is_still_rejected_for_other_keys(tmp_path: Path) -> None:
+    """The sentinel carve-out is per-key; elsewhere 0 disables a cap silently."""
+    _write(tmp_path, "x.toml", "[risk]\nmax_exposure_pct = 0.0\n")
+    assert _run(tmp_path).returncode == 2

@@ -1324,10 +1324,20 @@ def evaluate_producer_liveness(
             # — after which a REAL death stops moving the headline too. Checked
             # AFTER the no-row case above, so a stopped writer still warns.
             status = "info"
+            # Deliberately hedged: "no movement is RECORDED", not "never traded".
+            # `_nav_points` drops unparseable rows, and if a dropped row held the
+            # only movement this reads as never-started on a genuinely dead arm.
+            # Worse, the evidence does not survive to be re-checked —
+            # `returns_writer.append_nav_point` rewrites the whole file from the
+            # rows it could parse, so the corrupt line is gone after the next
+            # daily write. The verdict (info, un-attested) is right either way;
+            # only the claim needed narrowing.
             note = (
-                f"never moved since inception — {measured}; all {len(parsed)} point(s) are "
-                f"{parsed[0][1]} cents, so this arm was seeded but has never traded. Liveness "
-                "NOT attested: there is nothing yet to attest"
+                f"no movement RECORDED since inception — {measured}; all {len(parsed)} parsed "
+                f"point(s) are {parsed[0][1]} cents, consistent with an arm seeded but never "
+                "traded. Liveness NOT attested: there is nothing yet to attest (note that "
+                "unparseable rows are dropped, so absence of movement in the file is not "
+                "proof of absence of trading)"
             )
         else:
             note = (
