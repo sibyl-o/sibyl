@@ -296,6 +296,18 @@ class ServiceFailure:
     # already-resolved ticket for the same instance (OPS #1954, see
     # ``resolved_recurring_instances``). "" when systemctl didn't report it.
     last_failure_at: str = ""
+    # Journal-capture provenance (#1843 panel round, Kimi M4): the systemd
+    # InvocationID the ``journal_tail`` was scoped to, plus a ``journal_scope``
+    # marker so a ticket reader doesn't re-run a bare ``journalctl -u <unit>``
+    # and re-enter the stale-lines confusion the scoping fixed (#1564).
+    # ``"invocation"`` = the attached tail (even an empty one) covers exactly
+    # the failing run; ``"unscoped-legacy"`` = no InvocationID was available,
+    # so no invocation-scoped read exists — the tail is deliberately empty (no
+    # unscoped fallback) and ``result`` carries the failure class. The default
+    # is the conservative legacy marker: a payload built outside the
+    # invocation-scoped gather must not claim invocation scoping.
+    invocation_id: str = ""
+    journal_scope: str = "unscoped-legacy"
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -308,6 +320,8 @@ class ServiceFailure:
             "result": self.result,
             "exec_main_status": self.exec_main_status,
             "last_failure_at": self.last_failure_at,
+            "invocation_id": self.invocation_id,
+            "journal_scope": self.journal_scope,
             "journal_tail": self.journal_tail,
             "cause_hint": self.cause_hint,
         }
@@ -365,7 +379,7 @@ def _systemctl_show(unit: str) -> dict[str, str]:
                 "systemctl",
                 "show",
                 unit,
-                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,InactiveExitTimestampMonotonic,ExecMainExitTimestamp,InactiveEnterTimestamp,UnitFileState,LoadState",
+                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,InactiveExitTimestampMonotonic,ExecMainExitTimestamp,InactiveEnterTimestamp,UnitFileState,LoadState,InvocationID",
                 "--no-pager",
             ],
             capture_output=True,
@@ -384,21 +398,67 @@ def _systemctl_show(unit: str) -> dict[str, str]:
     return props
 
 
-def _journalctl_tail(unit: str, *, n: int = DEFAULT_JOURNAL_TAIL) -> list[str]:
-    """Return last ``n`` journal lines for ``unit`` (oldest → newest)."""
+def _journalctl_tail(
+    unit: str, *, n: int = DEFAULT_JOURNAL_TAIL, invocation_id: str = ""
+) -> list[str]:
+    """Return last ``n`` journal lines for ``unit`` (oldest → newest).
+
+    When ``invocation_id`` is given (the systemd ``InvocationID`` of the unit's
+    most recent run, retained in unit state after it deactivates), the read is
+    scoped to THAT invocation: ``_SYSTEMD_INVOCATION_ID=`` matches the unit's
+    own output, ``+ INVOCATION_ID=`` ORs in PID 1's lifecycle messages about the
+    same run. A bare ``-u <unit> -n N`` tail spans invocations, so it can hand
+    back the PREVIOUS run's lines — the digest then attaches "backup complete /
+    Finished…" evidence to a *failed* unit and certifies the failure as success
+    (issue #1564: the borg quota deadlock ran ~10 days behind exactly that stale
+    window). An empty invocation-scoped tail is honest — the Result-derived
+    hint covers it (OPS #1743) — so there is deliberately NO fallback to the
+    unscoped tail when the scoped read comes back empty, and the SAME rule
+    applies when no ``invocation_id`` is available at all (#1843 panel round,
+    adjudicated STRICT): return an empty tail + a WARNING naming the
+    degradation, never the unscoped read.
+
+    Scoping trade, deliberate and documented: kernel OOM-killer lines were
+    NEVER in the bare ``-u <unit>`` tail either — kernel-transport records
+    carry no ``_SYSTEMD_UNIT`` tag, so ``-u``'s primary match missed them all
+    along. The real loss under invocation scoping is ``OBJECT_SYSTEMD_UNIT``-
+    tagged records *about* the unit written by other services (systemd-coredump
+    / systemd-oomd entries, which ``-u`` does fold in but which carry neither
+    invocation match). Accepted: the unit's ``Result`` (``oom-kill`` /
+    ``core-dump``) survives in runtime state and carries the failure class into
+    the verdict (see ``synthesize_cause_hint``).
+    """
     if not _have("journalctl"):
         return []
+    if not invocation_id:
+        # No InvocationID reported (property blank / systemctl didn't answer).
+        # Deliberately NOT falling back to the unscoped ``-u <unit>`` read:
+        # that window spans invocations, and attaching a previous run's lines
+        # as "evidence" is exactly the #1564 inversion. An empty tail is
+        # honest; the Result/ExecMainStatus-derived verdict carries the
+        # diagnosis (see ``synthesize_cause_hint``).
+        logger.warning(
+            "journal tail for %s DEGRADED to empty: systemd reported no "
+            "InvocationID, and the unscoped `journalctl -u` read is not used "
+            "as a fallback (it spans invocations and can attach a previous "
+            "run's lines as evidence, #1564); diagnosis falls to the "
+            "Result/ExecMainStatus-derived verdict",
+            unit,
+        )
+        return []
+    argv = [
+        "journalctl",
+        f"_SYSTEMD_INVOCATION_ID={invocation_id}",
+        "+",
+        f"INVOCATION_ID={invocation_id}",
+        "-n",
+        str(int(n)),
+        "--no-pager",
+        "--output=cat",
+    ]
     try:
         out = subprocess.run(
-            [
-                "journalctl",
-                "-u",
-                unit,
-                "-n",
-                str(int(n)),
-                "--no-pager",
-                "--output=cat",
-            ],
+            argv,
             capture_output=True,
             text=True,
             timeout=10,
@@ -496,8 +556,19 @@ def synthesize_cause_hint(
     malformed unit file) keep the fix-the-file guidance.
 
     Returns ``""`` only when the journal *has* content but matched no known
-    pattern and the unit is otherwise loaded+enabled — there the operator
-    should read the attached journal tail directly.
+    pattern, the unit is otherwise loaded+enabled, AND its state carries no
+    failure class — there the operator should read the attached journal tail
+    directly. A ``failed`` unit never gets a blank hint: its non-empty,
+    pattern-less tail may be a stale window that reads as a *successful* run
+    (issue #1564 — the borg quota deadlock's digest tail carried the previous
+    run's "backup complete / Finished…" lines), so the verdict is synthesized
+    from the unit's ``Result`` / ``ExecMainStatus`` state, which cannot lie the
+    way log text can. The same verdict path covers every OTHER state
+    ``is_failure`` classifies as failing when the unit's ``Result`` names a
+    failure class (#1843 panel round): an enabled-inactive non-oneshot or an
+    inactive oneshot with ``Result=oom-kill``/``exit-code``/… gets the
+    Result-derived verdict too — not the "never started" guess (a lie for a
+    unit that ran and died) and never a blank.
     """
     journal_hint = extract_cause_hint(journal_tail)
     if journal_hint:
@@ -506,6 +577,15 @@ def synthesize_cause_hint(
     load_state = (props.get("LoadState") or "").strip().lower()
     unit_file_state = (props.get("UnitFileState") or "").strip().lower()
     active_state = (props.get("ActiveState") or "").strip().lower()
+    result = (props.get("Result") or "").strip().lower()
+    exec_status = (props.get("ExecMainStatus") or "").strip()
+    # A non-success Result marks a failure CLASS on states beyond
+    # ``ActiveState=failed`` — ``is_failure`` also classifies as failing an
+    # enabled-inactive non-oneshot and an inactive oneshot with a non-success
+    # Result. Those must reach the same Result-derived verdict below instead
+    # of the never-started guess or the blank fall-through.
+    result_failed = bool(result) and result != "success"
+    result_verdict_due = active_state == "failed" or (active_state == "inactive" and result_failed)
 
     if load_state == "masked":
         return f"Unit is masked — `sudo systemctl unmask {unit}`, then enable it if it should run"
@@ -564,7 +644,7 @@ def synthesize_cause_hint(
             f"sibling timer (`systemctl is-enabled {timer}`), not the service; a "
             f"manual/dependency-pulled oneshot has no timer and inactive is correct."
         )
-    if not journal_tail and active_state == "inactive":
+    if not journal_tail and active_state == "inactive" and not result_failed:
         if unit_file_state.startswith("enabled"):
             # Enabled (the operator opted it in) but never started — the
             # half-completed ``systemctl enable`` *without* ``--now`` state, or
@@ -601,24 +681,25 @@ def synthesize_cause_hint(
             f"(UnitFileState={unit_file_state or 'unknown'}). Verify it's enabled "
             f"(`systemctl is-enabled {unit}`) and that its ExecStart binary exists."
         )
-    if not journal_tail and active_state == "failed":
-        # The unit ran and FAILED, but its journal has aged/rotated out (journald
-        # is size- and time-capped; a oneshot holds ``failed`` until its next run
-        # or a ``reset-failed``, so a weekly/monthly timer oneshot ticketed days
-        # after the bad run routinely reaches here with an empty tail —
-        # OPS_TICKET #1743: ``sibyl-train.service``, the weekly NFL retrain). The
-        # journal text is gone, but the last run's systemd ``Result`` /
-        # ``ExecMainStatus`` survive in unit runtime state and name the failure
-        # class, so build the hint from those instead of punting to the generic
-        # "inspect systemctl status" fallback below.
-        result = (props.get("Result") or "").strip().lower()
-        exec_status = (props.get("ExecMainStatus") or "").strip()
+    if not journal_tail and result_verdict_due:
+        # The unit ran and FAILED, but the invocation-scoped tail captured no
+        # lines (journald is size- and time-capped, so a oneshot ticketed days
+        # after the bad run routinely arrives with the journal aged out —
+        # OPS_TICKET #1743: ``sibyl-train.service``, the weekly NFL retrain —
+        # or no InvocationID was available so no scoped read was possible at
+        # all). The journal text is gone, but the last run's systemd ``Result``
+        # / ``ExecMainStatus`` survive in unit runtime state and name the
+        # failure class, so build the hint from those instead of punting to the
+        # generic "inspect systemctl status" fallback below. Per the #1843
+        # panel merge: the verdict is COMBINED with an explicit no-lines note,
+        # so the hint is both actionable and honest about the missing tail.
+        empty_note = "no journal lines captured in this invocation"
         rerun = f"re-run it to capture fresh logs (`sudo systemctl start {unit}`)"
         if result == "exit-code":
             status = f" (status {exec_status})" if exec_status and exec_status != "0" else ""
             base = (
-                f"Unit's ExecStart exited non-zero{status} but its journal has aged out, "
-                f"so the traceback is gone — {rerun}."
+                f"Unit's ExecStart exited non-zero{status} — {empty_note} "
+                f"(the journal may have aged out), so the traceback is gone; {rerun}."
             )
             # A chronically re-ticketing oneshot (holds ``failed`` between runs)
             # gets its known-recurrence context appended so the ticket is
@@ -628,14 +709,48 @@ def synthesize_cause_hint(
             return f"{base} {note}" if note else base
         diagnosis = _RESULT_HINTS.get(result)
         if diagnosis:
-            return f"Unit failed — {diagnosis}; its journal has aged out, so {rerun}."
+            return f"Unit failed (Result={result}) — {diagnosis}; {empty_note}, so {rerun}."
         return (
-            f"Unit is in a failed state but its journal has aged out (no lines captured). "
-            f"Read the failure class with `systemctl show {unit} -p Result -p ExecMainStatus`, "
-            f"then {rerun}."
+            f"Unit is in a failed state but {empty_note}. Read the failure class with "
+            f"`systemctl show {unit} -p Result -p ExecMainStatus`, then {rerun}."
         )
     if not journal_tail:
         return f"No journal lines captured — inspect `systemctl status {unit}` directly."
+    if result_verdict_due:
+        # The tail is non-empty (empty handled above) but matched no failure
+        # pattern — it may even read as a SUCCESSFUL run, e.g. when a stale
+        # window spanning invocations carried the previous run's "backup
+        # complete / Finished…" lines (issue #1564, the borg quota deadlock
+        # that ran ~10 days behind exactly that inversion). The verdict must
+        # come from the unit's result state, never from journal text: a blank
+        # hint here would let the lying tail certify the failure as success.
+        # Widened past ``ActiveState=failed`` (#1843): an is_failure-positive
+        # inactive unit whose Result names a failure class gets the same
+        # verdict.
+        caveat = (
+            "the captured journal tail has no recognizable failure line — do not "
+            "read the tail as success; trust the unit state"
+        )
+        if result == "exit-code":
+            status = f" (status {exec_status})" if exec_status and exec_status != "0" else ""
+            base = f"Unit's ExecStart exited non-zero{status}; {caveat}."
+            # Same known-recurrence pre-triage as the empty-tail branch.
+            note = _KNOWN_RECURRING_ONESHOTS.get(unit)
+            return f"{base} {note}" if note else base
+        diagnosis = _RESULT_HINTS.get(result)
+        if diagnosis:
+            return f"Unit failed (Result={result}) — {diagnosis}; {caveat}."
+        return (
+            f"Unit is in a failed state but {caveat}. Read the failure class with "
+            f"`systemctl show {unit} -p Result -p ExecMainStatus`."
+        )
+    # Production-reachable (is_failure-positive) blank: only a unit whose
+    # Result is success/unreported gets here with a non-empty pattern-less
+    # tail — an enabled-inactive non-oneshot (e.g. a cleanly-stopped daemon)
+    # or the degraded old-systemd oneshot path (Result unreported, stale age).
+    # No failure class exists to synthesize from, so the tail IS the best
+    # evidence — leave the hint blank and let the operator read it. Every
+    # Result-classified failure state returns a verdict above (#1843).
     return ""
 
 
@@ -763,7 +878,13 @@ def gather_failures(
             continue
         if not is_failure(props):
             continue
-        tail = _journalctl_tail(unit, n=journal_tail_n)
+        # Scope the tail to the failing run's own invocation so a previous
+        # run's success lines can't be attached as "evidence" (#1564). No
+        # InvocationID → deliberately NO unscoped fallback (empty tail; see
+        # ``_journalctl_tail``), and the payload's ``journal_scope`` marker
+        # tells the ticket reader which capture they are looking at.
+        invocation_id = (props.get("InvocationID") or "").strip()
+        tail = _journalctl_tail(unit, n=journal_tail_n, invocation_id=invocation_id)
         failures.append(
             ServiceFailure(
                 unit=unit,
@@ -777,6 +898,8 @@ def gather_failures(
                 result=props.get("Result", ""),
                 exec_main_status=props.get("ExecMainStatus", ""),
                 last_failure_at=last_failure_at(props),
+                invocation_id=invocation_id,
+                journal_scope="invocation" if invocation_id else "unscoped-legacy",
             )
         )
     return failures

@@ -203,3 +203,67 @@ def test_protocol_compatibility():
     # Duck-type check matching what SettlementBus does
     assert hasattr(sub, "on_settlement")
     assert callable(sub.on_settlement)
+
+
+def test_lazy_store_outage_is_fail_soft_on_a_real_bus(monkeypatch):
+    """Event-time fail-soft, proven not asserted (#1843 panel round, 6/6 legs).
+
+    The first-event-after-PG-outage case: the subscriber is wired with NO
+    store, so the FIRST qualifying settlement triggers the lazy
+    ``LessonsStore()`` resolution inside ``on_settlement`` — and PG is down,
+    so construction raises. The contract under test:
+
+    * ``bus.publish`` must not raise (trader thread untouched);
+    * a later subscriber on the same bus still receives the event;
+    * exactly ONE writeback attempt is made (one lazy resolution, no retries);
+    * the operative fail-soft boundary is the SUBSCRIBER's internal wrap
+      (``on_settlement`` catches everything, incl. ``_get_store``): the bus's
+      own per-subscriber isolation (``SettlementBus.publish`` try/except +
+      retry queue) never sees an exception, so the PG outage does not churn
+      the bus retry queue.
+    """
+    from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
+
+    attempts: list[str] = []
+
+    class _BoomStore:
+        def __init__(self) -> None:
+            attempts.append("init")
+            raise RuntimeError("PG down")
+
+    # Break the LAZY resolution path — the class the subscriber imports at
+    # first-event time, not a pre-injected store.
+    monkeypatch.setattr("sibyl.learning.lessons.LessonsStore", _BoomStore)
+
+    bus = SettlementBus()
+    writeback = LessonsWritebackSubscriber()  # no store: lazy resolution
+    received: list[object] = []
+
+    class _LaterSubscriber:
+        def on_settlement(self, event) -> None:  # noqa: ANN001
+            received.append(event)
+
+    bus.subscribe(writeback)  # writeback FIRST, so a raise would hit before...
+    bus.subscribe(_LaterSubscriber())  # ...this later subscriber
+
+    event = SettlementEvent(
+        contract_id="KXNFLGAME-25SEP07-KC",
+        predicted_prob=0.65,
+        outcome=False,
+        realized_pnl_cents=-1500,  # qualifying loss (over the $5 threshold)
+        side="YES",
+        domain="nfl",
+        settled_at=datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
+    )
+    bus.publish(event)  # must not raise
+
+    assert received == [event], "a later subscriber must still receive the event"
+    assert attempts == ["init"], "exactly one writeback (lazy resolution) attempt"
+    assert writeback.stats["errors"] == 1
+    assert writeback.stats["writes"] == 0
+    # The subscriber's internal wrap is the real boundary: the bus saw no
+    # exception, so no delivery failure was counted and nothing was enqueued
+    # for retry (a naked subscriber would have entered the retry queue and
+    # re-attempted the dead store on every subsequent publish).
+    assert bus._total_failures == 0
+    assert len(bus._retry_queue) == 0
