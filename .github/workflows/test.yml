@@ -59,6 +59,11 @@ jobs:
       - name: Observability write/read pair lint
         run: uv run python scripts/check_observability_pairs.py
 
+      # #1859: risk fractions are (0, 1]. 14 configs shipped whole percents, so
+      # position/exposure caps were 800%-7000% and never bound.
+      - name: Risk percent-vs-fraction unit lint
+        run: uv run python scripts/check_risk_pct_units.py
+
       - name: Test-time API drift lint
         run: uv run python scripts/check_test_api_drift.py
 

@@ -140,6 +140,7 @@ pre-push: check
     uv run sibyl config validate --strict
     uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
     uv run python scripts/check_observability_pairs.py
+    uv run python scripts/check_risk_pct_units.py
     uv run python scripts/check_test_api_drift.py
     uv run python scripts/check_innerhtml_escapes.py
     uv run python scripts/check_panes_against_routes.py
