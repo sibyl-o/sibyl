@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -1191,3 +1192,68 @@ def test_exit_code_matrix():
         exit_code_from_summary({"degraded": [], "points_written": 3, "max_scored_n_obs": 31}) == 0
     )
     assert exit_code_from_summary({"points_written": 0}) == 0  # missing keys fail-safe
+
+
+# ── Settlement price port (#1858 wiring; RCA carry-forward #2) ───────────────
+
+
+class _FakeStore:
+    """Stands in for the equities PIT parquet store."""
+
+    def __init__(self, rows: dict[str, list[tuple[str, float]]]):
+        self._rows = rows
+
+    def load_prices(self, ticker, start=None, end=None):
+        import pandas as pd
+
+        data = self._rows.get(ticker.upper())
+        if data is None:
+            raise FileNotFoundError(ticker)
+        df = pd.DataFrame(data, columns=["date", "close"])
+        df["date"] = pd.to_datetime(df["date"])
+        if start is not None:
+            df = df[df["date"] >= pd.Timestamp(start)]
+        if end is not None:
+            df = df[df["date"] <= pd.Timestamp(end)]
+        return df
+
+
+def _port(rows):
+    from write_options_sleeve_returns import _settlement_price_port
+
+    return _settlement_price_port(_FakeStore(rows))
+
+
+def test_settlement_port_returns_the_close_on_the_expiry_date_in_cents():
+    fn = _port({"AAPL": [("2026-07-30", 300.00), ("2026-07-31", 315.00)]})
+    assert asyncio.run(fn("AAPL", date(2026, 7, 31))) == 31_500
+
+
+def test_settlement_port_returns_an_INT_not_a_float():
+    """`mark_sleeve` rejects a non-int outright: dollars-as-float truncates to a
+    24x intrinsic overstatement and drives NAV negative — the control_1n
+    condition. The port must convert, not pass through."""
+    fn = _port({"AAPL": [("2026-07-31", 315.07)]})
+    px = asyncio.run(fn("AAPL", date(2026, 7, 31)))
+    assert isinstance(px, int) and not isinstance(px, bool)
+    assert px == 31_507
+
+
+def test_settlement_port_never_substitutes_a_NEARBY_day():
+    """The intrinsic must come from the contract's OWN expiry date. Silently
+    settling against the previous close is a wrong number with no error — worse
+    than withholding, which is recoverable."""
+    fn = _port({"AAPL": [("2026-07-30", 300.00), ("2026-08-03", 320.00)]})
+    assert asyncio.run(fn("AAPL", date(2026, 7, 31))) is None
+
+
+def test_settlement_port_is_None_for_an_unknown_root():
+    fn = _port({"AAPL": [("2026-07-31", 315.00)]})
+    assert asyncio.run(fn("NOPE", date(2026, 7, 31))) is None
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan")])
+def test_settlement_port_treats_a_bad_close_as_unavailable(bad):
+    """Never a $0 settlement: that books a total loss on a possibly deep-ITM leg."""
+    fn = _port({"AAPL": [("2026-07-31", bad)]})
+    assert asyncio.run(fn("AAPL", date(2026, 7, 31))) is None
