@@ -323,6 +323,8 @@ async def run_session(
 
     # --- submit ------------------------------------------------------------
     client_order_id = f"{arm}-{session_date}"
+    payload: dict = {}
+    status = ""
 
     # Convert BEFORE the submit try, so a malformed plan is not reported as a
     # broker failure. Panel finding (kimi): evaluating `as_option_legs(...)` as
@@ -351,29 +353,61 @@ async def run_session(
             order_id=client_order_id,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("%s: order submission FAILED", arm, exc_info=True)
-        return _failed(f"submit raised {type(exc).__name__}: {exc}")
+        # A SUBMIT THAT RAISES IS NOT PROOF THE ORDER WAS NEVER PLACED.
+        #
+        # `AlpacaClient._request` retries the identical body on TimeoutException
+        # up to MAX_RETRIES=3, and POST /v2/orders is not idempotent. A read
+        # timeout means the request may have been DELIVERED and only the
+        # response lost — the broker then rejects the retry with
+        # "client_order_id must be unique" (measured live 2026-08-17), and that
+        # rejection is what surfaces here. Returning `_failed` on it strands a
+        # live filled position with no trade-log entry, no ledger booking and no
+        # NAV impact, permanently: `_already_produced` gates on a GREEN row and
+        # the client id is stable, so every same-day retry rejects too.
+        #
+        # This is the identical hole `_recover_by_client_id` was written to
+        # close on the POLL path; it was simply never wired one line earlier.
+        # Found by the fake-vs-real audit, because every hand-written fake in
+        # this repo raises BEFORE recording the order, so a submit exception
+        # really did mean nothing was placed — and the suite could only confirm
+        # that belief.
+        logger.warning("%s: order submission raised — checking by client id", arm, exc_info=True)
+        recovered = await _recover_by_client_id(broker, client_order_id, arm=arm)
+        if recovered is None:
+            return _failed(f"submit raised {type(exc).__name__}: {exc}")
+        logger.warning(
+            "%s: submit raised (%s) but the broker HAS the order — recovering",
+            arm,
+            type(exc).__name__,
+        )
+        payload = recovered
+        status = str(payload.get("status") or "").lower()
+        poll_id = str(payload.get("id") or "") or client_order_id
+        order = None
 
     # The BROKER's id. Polling the client id 404s — the two-ID bug the first
     # live smoke trade exposed by reporting "not found" on a FILLED order.
-    poll_id = str(getattr(order, "exchange_order_id", "") or "") or str(
-        getattr(order, "order_id", "") or ""
-    )
+    # `order is None` means the submit path already recovered a terminal payload
+    # by client id, so there is nothing left to poll.
+    if order is not None:
+        poll_id = str(getattr(order, "exchange_order_id", "") or "") or str(
+            getattr(order, "order_id", "") or ""
+        )
 
-    # --- poll to terminal --------------------------------------------------
-    payload: dict = {}
-    status = ""
-    for _ in range(max_polls):
-        if poll_interval_s:
-            await asyncio.sleep(poll_interval_s)
-        try:
-            payload = await broker.get_order_raw(poll_id)
-        except Exception as exc:  # noqa: BLE001 — one bad poll is not the verdict
-            logger.warning("%s: poll failed (%s)", arm, exc)
-            continue
-        status = str(payload.get("status") or "").lower()
-        if status == _TERMINAL_OK or status in _TERMINAL_BAD:
-            break
+        # --- poll to terminal ----------------------------------------------
+        payload = {}
+        status = ""
+        for _ in range(max_polls):
+            if poll_interval_s:
+                await asyncio.sleep(poll_interval_s)
+            try:
+                payload = await broker.get_order_raw(poll_id)
+            except Exception as exc:  # noqa: BLE001 — one bad poll is not the verdict
+                logger.warning("%s: poll failed (%s)", arm, exc)
+                continue
+            status = str(payload.get("status") or "").lower()
+            if status == _TERMINAL_OK or status in _TERMINAL_BAD:
+                break
 
     if status != _TERMINAL_OK:
         # RECOVERY, before concluding anything. Measured against the live API
