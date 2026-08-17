@@ -106,7 +106,10 @@ defined-risk multi-leg position in the system's history, opened and closed:
 account equity 9430621c ($94,306.21)   SPY spot $775.23
 SELL SPY260911P00752000 (752) / BUY SPY260911P00747000 (747)   expiry 2026-09-11
   short bid/ask 3.10/3.19   long bid/ask 2.65/2.67
-net credit 34c, max loss 49966c  ->  max-loss assertion PASSED (< 100000c cap)
+net credit 34c/share, max loss 46600c  ->  assertion PASSED (< 100000c cap)
+  [the run PRINTED 49966c: it subtracted a PER-SHARE credit from a
+   PER-CONTRACT width. Conservative, so the gate's verdict stands, but the
+   figure was wrong -- corrected here and in rules/put_credit_spread.py]
 SUBMITTED exchange=47c1cee1-afe8-4e3f-b0ea-384cb1cbe4ec   poll 0: FILLED
 CLOSE    exchange=1b4b7aa1-4062-482b-99ee-c7fff6342e1f   poll 0: FILLED
 remaining legs: NONE — account flat.  Round-trip cost $5.10.

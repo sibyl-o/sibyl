@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""One arm, one session, one process — the ADR-023 Phase-4 producer, rebuilt.
+
+Replaces the `sibyl-strat@` template design, which was one systemd instance per
+arm and was never started even once: 9 of 11 arms had no process for 40 days
+while the measurement timers ran happily against them.
+
+Deliberately ONE arm per invocation. The plan's step 4 adds arms as modules
+inside this process, not as new systemd instances — a fleet of dormant
+instances is exactly what produced the phantom evidence, and a single process
+that either trades or records why it did not is auditable in a way a fleet of
+`active` units is not.
+
+EXIT CODES (the project's vocabulary):
+  0  the session was GREEN — a fill, or a coded decline
+  2  the session ran and was NOT green (detected: rejected, timed out, crashed)
+  1  the runner itself is broken (bad config, no credentials, unusable clock)
+  64 argparse usage error
+
+2 is deliberately distinct from 1. A producer that ran and could not trade is a
+measurement worth having; a producer that could not run is an outage. Collapsing
+them is how "the service is active" came to mean nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from sibyl.exchanges.alpaca.auth import AlpacaAuth  # noqa: E402
+from sibyl.exchanges.alpaca.client import AlpacaClient  # noqa: E402
+from sibyl.trading.sleeves.rules.put_credit_spread import (  # noqa: E402
+    NoUsableQuote,
+    PutCreditSpreadRule,
+)
+from sibyl.trading.sleeves.session_runner import run_session  # noqa: E402
+
+logger = logging.getLogger("sleeve_producer")
+
+DEFAULT_SESSIONS_DIR = Path("data/sleeves")
+DEFAULT_TRADE_LOG = Path("data/options_trades.jsonl")
+
+
+class AlpacaMarket:
+    """Adapts the Alpaca client to the rule's market port.
+
+    Thin on purpose: the rule is the part with judgement in it and is unit
+    tested against a fake, so this layer only reshapes. Anything it cannot read
+    raises ``NoUsableQuote``, which the runner records as the coded decline
+    ``quote_unavailable`` rather than as a strategy decision.
+    """
+
+    def __init__(self, client: AlpacaClient) -> None:
+        self.client = client
+
+    async def spot_cents(self, underlying: str) -> int:
+        md = await self.client.get_market_data(underlying)
+        return int(md.last_price_cents)
+
+    async def put_chain(self, underlying: str, *, dte_min: int, dte_max: int) -> list[dict]:
+        from datetime import timedelta
+
+        today = datetime.now(UTC).date()
+        contracts = await self.client.get_options_chain(
+            underlying,
+            expiration_date_gte=(today + timedelta(days=dte_min)).isoformat(),
+            expiration_date_lte=(today + timedelta(days=dte_max)).isoformat(),
+            option_type="put",
+            limit=500,
+        )
+        if not contracts:
+            raise NoUsableQuote(f"empty put chain for {underlying}")
+        # NEAREST expiry only. Mixing expiries would let the rule build a
+        # calendar spread while believing it built a vertical.
+        by_exp: dict[str, list] = {}
+        for c in contracts:
+            by_exp.setdefault(str(c.expiration_date), []).append(c)
+        nearest = sorted(by_exp)[0]
+        return [
+            {
+                "symbol": str(c.symbol),
+                "strike_price": float(c.strike_price),
+                "expiration_date": nearest,
+            }
+            for c in by_exp[nearest]
+        ]
+
+    async def quotes(self, symbols: list[str]) -> dict[str, Any]:
+        return await self.client.get_options_snapshot(list(symbols))
+
+
+class _BrokerAdapter:
+    """Gives the runner the raw nested order it needs for PER-LEG fill prices.
+
+    The submit response carries no per-leg prices; they only appear on a nested
+    re-fetch, and the sleeve ledger cannot book a spread without them.
+    """
+
+    def __init__(self, client: AlpacaClient) -> None:
+        self.client = client
+
+    async def place_multileg_options_order(self, **kw: Any) -> Any:
+        return await self.client.place_multileg_options_order(**kw)
+
+    async def get_order_raw(self, order_id: str) -> dict:
+        return await self.client._request(
+            "GET", f"/v2/orders/{order_id}", params={"nested": "true"}
+        )
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--arm", default="spy_put_credit_spread", help="the ONE arm to run")
+    p.add_argument("--underlying", default="SPY")
+    p.add_argument("--sleeve-base-cents", type=int, default=1_000_000)
+    p.add_argument("--sessions-dir", type=Path, default=DEFAULT_SESSIONS_DIR)
+    p.add_argument("--trade-log", type=Path, default=DEFAULT_TRADE_LOG)
+    p.add_argument("--max-polls", type=int, default=30)
+    p.add_argument("--poll-interval-s", type=float, default=2.0)
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="evaluate the rule and print the plan; place NO order and record NO session",
+    )
+    return p.parse_args(argv)
+
+
+async def _main(args: argparse.Namespace) -> int:
+    client = AlpacaClient(AlpacaAuth.from_env())
+    try:
+        rule = PutCreditSpreadRule(market=AlpacaMarket(client), underlying=args.underlying)
+
+        if args.dry_run:
+            # Deliberately does NOT record a session: a dry run is not an
+            # observation, and writing one would inflate the streak that gates
+            # registration.
+            plan = await rule(
+                arm=args.arm,
+                now=datetime.now(UTC),
+                sleeve_base_cents=args.sleeve_base_cents,
+            )
+            print(f"DRY RUN plan: {plan}")
+            return 0 if plan is not None else 2
+
+        outcome = await run_session(
+            arm=args.arm,
+            rule=rule,
+            broker=_BrokerAdapter(client),
+            now=datetime.now(UTC),
+            sessions_path=args.sessions_dir / f"sessions_{args.arm}.jsonl",
+            trade_log_path=args.trade_log,
+            sleeve_base_cents=args.sleeve_base_cents,
+            max_polls=args.max_polls,
+            poll_interval_s=args.poll_interval_s,
+            no_quote_exceptions=(NoUsableQuote,),
+        )
+        print(outcome.explain)
+        return 0 if outcome.green else 2
+    finally:
+        await client.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    args = _parse_args(argv)
+    try:
+        return asyncio.run(_main(args))
+    except Exception:
+        # Exit 1 = the RUNNER is broken (credentials, clock, config), which is
+        # an outage. A session that ran and failed to trade exits 2 from
+        # `_main` and never reaches here.
+        logger.exception("producer could not run")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
