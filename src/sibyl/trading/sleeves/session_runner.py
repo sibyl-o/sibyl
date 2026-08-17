@@ -254,7 +254,48 @@ async def run_session(
             status = str(payload.get("status") or "").lower()
             poll_id = str(payload.get("id") or "") or poll_id
 
-    if status != _TERMINAL_OK:
+    # --- record whatever ACTUALLY moved, green or not ----------------------
+    # The ledger records REALITY; the gate separately refuses to COUNT it.
+    #
+    # This used to return on a non-fill BEFORE appending, which meant a
+    # PARTIALLY filled package — short leg filled, long leg not — left a real
+    # NAKED SHORT position at the broker that the trade log never learned
+    # about, so the sleeve NAV simply omitted it. A session reading red is
+    # recoverable; an untracked live position with undefined risk is not.
+    legs = multileg_trade_log_legs(payload)
+    leg_fills = [int(leg.get("filled_qty") or 0) for leg in legs]
+    any_filled = any(q > 0 for q in leg_fills)
+    all_filled = bool(leg_fills) and all(q > 0 for q in leg_fills)
+    partial = any_filled and not all_filled
+
+    if any_filled:
+        append_trade_log_entry(
+            trade_log_path,
+            request_id=client_order_id,
+            strategy=arm,
+            underlying=plan.underlying,
+            legs=legs,
+            # "partial" so the ledger and any reader can tell the difference.
+            status="filled" if all_filled else "partial",
+            # The PACKAGE price belongs on the entry; the per-leg prices the
+            # sleeve ledger actually books from are on the legs above.
+            fill_price_cents=abs(plan.net_price_cents),
+            filled_quantity=plan.qty,
+            order_id=poll_id,
+        )
+
+    if partial:
+        # NOT green, and deliberately not carrying `plan.max_loss_cents`: that
+        # number describes a hedge that does not exist. A spread whose long leg
+        # never filled is a naked short with undefined risk, and it must never
+        # be the fill that unlocks a 30-day measurement window.
+        return _failed(
+            f"order {poll_id} PARTIALLY filled ({sum(1 for q in leg_fills if q > 0)}"
+            f"/{len(leg_fills)} legs): the position is NOT the defined-risk structure "
+            "that was assessed — recorded in the trade log, refused by the gate"
+        )
+
+    if status != _TERMINAL_OK or not all_filled:
         # A rejection is not the producer DECLINING — it is the producer unable
         # to execute. Coding either this or a timeout as `no_trade` would
         # launder an execution fault into a green session. Recovery answers
@@ -263,22 +304,7 @@ async def run_session(
             f"order {poll_id} did not fill: terminal status {status or 'none (poll timeout)'}"
         )
 
-    # --- record the fill ---------------------------------------------------
-    legs = multileg_trade_log_legs(payload)
-    filled_qty = max((leg.get("filled_qty", 0) for leg in legs), default=0)
-    append_trade_log_entry(
-        trade_log_path,
-        request_id=client_order_id,
-        strategy=arm,
-        underlying=plan.underlying,
-        legs=legs,
-        status="filled",
-        # The PACKAGE price belongs on the entry; the per-leg prices the sleeve
-        # ledger actually books from are on the legs above.
-        fill_price_cents=abs(plan.net_price_cents),
-        filled_quantity=plan.qty,
-        order_id=poll_id,
-    )
+    filled_qty = max(leg_fills, default=0)
 
     return _record(
         SessionOutcome(
