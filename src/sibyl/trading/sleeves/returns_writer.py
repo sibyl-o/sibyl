@@ -94,7 +94,7 @@ def append_nav_point(
             "and phantom rows are worse than missing ones because they look like data."
         )
     history_path.parent.mkdir(parents=True, exist_ok=True)
-    rows: dict[str, dict] = {}
+    rows: dict[str, dict[str, Any]] = {}
     if history_path.exists():
         for i, line in enumerate(_read_history_lines(history_path), 1):
             # Panel finding (kimi, unprompted) — the highest-blast-radius one in
@@ -113,14 +113,15 @@ def append_nav_point(
                     "options sleeve: unusable history line %d in %s — skipped", i, history_path
                 )
                 continue
-            row = {"date": str(r["date"]), "nav_cents": int(r["nav_cents"])}
+            row_date = str(r["date"])
+            row: dict[str, Any] = {"date": row_date, "nav_cents": int(r["nav_cents"])}
             # Legacy rows carry no provenance and are NOT retro-attested here:
             # re-writing them with today's attestation would launder exactly the
             # evidence this field exists to expose.
             prior = str(r.get("attested_by") or "").strip()
             if prior:
                 row["attested_by"] = prior
-            rows[row["date"]] = row
+            rows[row_date] = row
     rows[date_iso] = {
         "date": date_iso,
         "nav_cents": int(nav_cents),
