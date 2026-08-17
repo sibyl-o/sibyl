@@ -114,6 +114,16 @@ class _BrokerAdapter:
             "GET", f"/v2/orders/{order_id}", params={"nested": "true"}
         )
 
+    async def get_order_by_client_id(self, client_order_id: str) -> dict:
+        """Recovery path. Alpaca rejects a re-used client_order_id, so a
+        filled-but-unpolled order would otherwise be orphaned: not green, no
+        trade-log entry, and a live position the sleeve NAV omits."""
+        return await self.client._request(
+            "GET",
+            "/v2/orders:by_client_order_id",
+            params={"client_order_id": client_order_id, "nested": "true"},
+        )
+
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
