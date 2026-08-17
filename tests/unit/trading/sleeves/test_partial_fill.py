@@ -48,7 +48,9 @@ class PartialBroker:
 
     async def place_multileg_options_order(self, *, legs, qty, net_price_cents, side, order_id=""):
         return Order(
-            contract_id="+".join(sorted(leg["symbol"] for leg in legs)),
+            # OptionLeg objects, not dicts — session zero found the runner was
+            # passing plan dicts straight to a client that wants wire types.
+            contract_id="+".join(sorted(leg.symbol for leg in legs)),
             order_id=order_id or "cid-1",
             side=side,
             price_cents=abs(net_price_cents),

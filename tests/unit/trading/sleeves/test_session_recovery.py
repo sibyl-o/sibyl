@@ -89,7 +89,9 @@ class RealisticBroker:
         oid = f"srv-{self.placed}"
         self.by_client[order_id] = oid  # the broker HAS it, and it fills
         return Order(
-            contract_id="+".join(sorted(leg["symbol"] for leg in legs)),
+            # OptionLeg objects, not dicts — session zero found the runner was
+            # passing plan dicts straight to a client that wants wire types.
+            contract_id="+".join(sorted(leg.symbol for leg in legs)),
             order_id=order_id,
             side=side,
             price_cents=abs(net_price_cents),

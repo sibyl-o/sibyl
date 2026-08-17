@@ -30,13 +30,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from sibyl.exchanges.alpaca.client import _price_string_to_cents, multileg_trade_log_legs
+from sibyl.exchanges.alpaca.client import (
+    OptionLeg,
+    _price_string_to_cents,
+    multileg_trade_log_legs,
+)
 from sibyl.execution.options_trade_log import append_trade_log_entry
 from sibyl.markets.base import Side
 from sibyl.trading.sleeves.producer import (
@@ -57,6 +61,50 @@ DEFAULT_SLEEVE_BASE_CENTS = 1_000_000  # $10,000
 # Nothing here may resolve to success by default.
 _TERMINAL_OK = "filled"
 _TERMINAL_BAD = frozenset({"canceled", "cancelled", "rejected", "expired", "done_for_day"})
+
+
+_SIDES = {"buy": Side.BUY, "sell": Side.SELL}
+
+
+def as_option_legs(legs: Iterable[Any]) -> list[OptionLeg]:
+    """Plan dicts -> the wire's ``OptionLeg``. The conversion session zero needed.
+
+    FOUND LIVE 2026-08-17, the first time this ran against the real broker:
+    ``AttributeError: 'dict' object has no attribute 'ratio_qty'``. A
+    ``TradePlan`` carries dicts — serializable, loggable, and what a rule
+    naturally produces — while ``place_multileg_options_order`` takes
+    ``OptionLeg``. The legs were passed straight through, so the producer could
+    never have placed a single order. Every unit test passed because their fake
+    brokers accept dicts.
+
+    The conversion lives at the WIRE BOUNDARY on purpose: a plan should stay
+    serializable so it can be logged and replayed, and ``OptionLeg`` is an
+    Alpaca type. Idempotent, so a caller that already built wire types is not
+    punished.
+
+    An unrecognised side is REFUSED rather than guessed — guessing is how a
+    spread silently becomes a naked position.
+    """
+    out: list[OptionLeg] = []
+    for leg in legs or ():
+        if isinstance(leg, OptionLeg):
+            out.append(leg)
+            continue
+        raw = leg.get("side") if isinstance(leg, dict) else None
+        side = _SIDES.get(str(raw or "").strip().lower())
+        if side is None:
+            raise ValueError(
+                f"unrecognised leg side {raw!r} — refusing to guess, because guessing "
+                "is how a spread silently becomes a naked position"
+            )
+        out.append(
+            OptionLeg(
+                symbol=str(leg.get("symbol") or ""),
+                side=side,
+                ratio_qty=max(1, int(leg.get("ratio_qty") or 1)),
+            )
+        )
+    return out
 
 
 @dataclass(frozen=True)
@@ -233,7 +281,8 @@ async def run_session(
     client_order_id = f"{arm}-{session_date}"
     try:
         order = await broker.place_multileg_options_order(
-            legs=list(plan.legs),
+            # Wire types, not plan dicts — see as_option_legs.
+            legs=as_option_legs(plan.legs),
             qty=plan.qty,
             net_price_cents=plan.net_price_cents,
             side=plan.side,
