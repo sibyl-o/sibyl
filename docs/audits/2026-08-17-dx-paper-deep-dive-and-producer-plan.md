@@ -249,6 +249,55 @@ prerequisite for campaign registration** — never again commit a 30-day window
 to an arm that has not traded. Then register Wave-3b with that single member
 and start its clock.
 
+#### Step 3 status, 2026-08-17: the spine works; the FLOOR may be unreachable
+
+The producer ran unattended on gmk, end to end, and recorded a correct session:
+
+```
+spy_put_credit_spread: credit 59c below the 60c floor — declining
+session spy_put_credit_spread 2026-08-17: GREEN (no_trade/no_signal)
+exit 0
+{"session_date":"2026-08-17","arm":"spy_put_credit_spread","status":"no_trade",
+ "reason":"no_signal","filled_qty":0,"max_loss_cents":0,"green":true}
+```
+
+**But look at the number.** Three live evaluations, one afternoon:
+
+| time (ET) | credit offered | floor | result |
+|---|---|---|---|
+| ~13:20 | 43c | 60c | declined |
+| ~15:03 | 48c | 60c | declined |
+| ~16:15 | **59c** | 60c | declined by ONE CENT |
+
+Registration requires **≥1 verified fill**. If the market keeps offering 55–59c
+on a $5-wide SPY put vertical at 3% OTM / 25–50 DTE, the arm accrues five green
+`no_signal` sessions and **still cannot register** — a perfect liveness streak
+with no trading record, which is precisely the state `evaluate_registration`
+exists to refuse. The gate would be working correctly and the campaign would
+still be stuck.
+
+The 2026-08-17 panel anticipated the mechanism. Asked whether the rule starves
+the campaign of fills, three legs blamed strike selection; kimi disagreed and
+named the real lever:
+
+> *"the real starvation lever is `MIN_CREDIT_CENTS`/OTM fraction, not strike
+> selection."*
+
+Today's data supports kimi.
+
+**NOT CHANGED, and that is deliberate.** `MIN_CREDIT_CENTS = 60` is a
+pre-registration parameter. Lowering it because it was just watched to miss by a
+cent is exactly the p-hacking the frozen-protocol discipline exists to prevent —
+the same move as lowering it to manufacture a session-zero fill, which was
+declined earlier for the same reason. Three observations from one afternoon is
+also thin: 60c may clear on a higher-vol day, and ~7.3:1 risk/reward at the
+floor is already generous rather than tight.
+
+It is an OPERATOR decision for §9 amendment #2, which must be written before
+registration regardless. Deciding it there — citing these three observations,
+before more data exists to fit to — is honest. Deciding it in three days after
+watching five near-misses would not be.
+
 ### Step 4 — add arms in-process, one at a time
 Each new arm is a module inside the same process with its own ledger, not a new
 systemd instance. Each passes the spine before it accrues.
