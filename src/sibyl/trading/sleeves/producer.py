@@ -421,7 +421,22 @@ def _business_days_between(earlier: date, later: date) -> int:
     return n
 
 
-def green_session_streak(outcomes: Iterable[SessionOutcome]) -> int:
+def _not_future(iso: str, cutoff: date) -> bool:
+    """Is this session date on or before ``cutoff``? Unparseable stays (the
+    streak loop refuses it on its own terms, which keeps that logic in one
+    place)."""
+    try:
+        return date.fromisoformat(iso) <= cutoff
+    except ValueError:
+        return True
+
+
+def green_session_streak(
+    outcomes: Iterable[SessionOutcome],
+    *,
+    arm: str | None = None,
+    as_of: str | None = None,
+) -> int:
     """Consecutive green SESSIONS ending at the most recent one.
 
     Three deliberate choices, each closing a way to fake five:
@@ -439,9 +454,29 @@ def green_session_streak(outcomes: Iterable[SessionOutcome]) -> int:
       a five-session gate, while a producer that failed, was fixed, and then
       filled still had a green session.
     """
+    # PANEL FINDING (openai, glm): the function neither took an arm nor
+    # partitioned by one, so five consecutive dates contributed by five
+    # DIFFERENT arms produced a streak of 5 — and the gate registers ONE arm.
+    # Same-date rows from different arms also collided in the dedup dict, so
+    # whichever was read last silently decided both arms' history.
     by_date: dict[str, SessionOutcome] = {}
     for o in outcomes or ():
+        if arm is not None and o.arm != arm:
+            continue
         by_date[o.session_date] = o  # last write wins within a session
+
+    # PANEL FINDING (7/7): `date.fromisoformat` accepts any calendar date and
+    # nothing checked it against today, so five FUTURE-dated green rows on
+    # consecutive business days cleared the gate with sessions that have not
+    # happened. A future row is DISREGARDED rather than fatal — clock skew must
+    # not destroy legitimate evidence either.
+    cutoff: date | None = None
+    if as_of is not None:
+        try:
+            cutoff = date.fromisoformat(as_of)
+        except ValueError as exc:
+            raise ValueError(f"as_of must be an ISO date, got {as_of!r}") from exc
+        by_date = {d: o for d, o in by_date.items() if _not_future(d, cutoff)}
     streak = 0
     prev: date | None = None
     for iso in sorted(by_date, reverse=True):
