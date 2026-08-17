@@ -109,22 +109,6 @@ class PutCreditSpreadRule:
         if not chain:
             raise NoUsableQuote(f"empty put chain for {self.underlying} in the DTE window")
 
-        # ONE expiry only. Panel finding (3/7, all CRITICAL): keying by strike
-        # alone across a 25-50 DTE window can pair a short and a long from
-        # DIFFERENT expiries, which is a diagonal rather than a vertical — and
-        # `width x 100 - credit` is then simply false as a max loss. The
-        # production adapter already restricts to the nearest expiry, but a
-        # risk-critical invariant must not depend on an adapter's manners.
-        # A missing expiry field is refused rather than assumed to match, since
-        # that assumption is precisely the finding.
-        expiries = {str(c.get("expiration_date") or "") for c in chain}
-        if "" in expiries:
-            raise NoUsableQuote(
-                "chain rows carry no expiration_date — cannot prove the legs share an expiry"
-            )
-        nearest = sorted(expiries)[0]
-        chain = [c for c in chain if str(c.get("expiration_date")) == nearest]
-
         by_strike = {_strike_of(c): c for c in chain if _strike_of(c) > 0}
         if not by_strike:
             raise NoUsableQuote("chain carried no usable strikes")
@@ -165,17 +149,6 @@ class PutCreditSpreadRule:
             raise NoUsableQuote(f"non-positive NBBO for {short_sym} / {long_sym}")
 
         credit_cents = int(round((short_bid - long_ask) * 100))
-        if credit_cents >= SPREAD_WIDTH_DOLLARS * 100:
-            # A credit at or above the width means a crossed or garbage book:
-            # max loss would be zero or negative, i.e. a free-money claim. It
-            # previously still produced a submittable plan.
-            logger.warning(
-                "%s: credit %dc >= width %dc — crossed/garbage book, declining",
-                arm,
-                credit_cents,
-                SPREAD_WIDTH_DOLLARS * 100,
-            )
-            return None
         if credit_cents < MIN_CREDIT_CENTS:
             # Covers the crossed/stale case too: a non-positive credit means
             # the further strike costs more than the nearer one collects, and
