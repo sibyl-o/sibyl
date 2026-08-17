@@ -22,6 +22,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sibyl.markets.base import Side
+
 logger = logging.getLogger(__name__)
 
 # Balance reconciliation tolerance. The internal checkpoint is a point-in-time
@@ -103,7 +105,19 @@ class DailyReconciler:
         # 2. Query exchange state
         try:
             exchange_positions = await self._client.get_positions()  # type: ignore[attr-defined]
-            report.exchange_positions = {p.contract_id: p.quantity for p in exchange_positions}
+            # SIGNED, to match the internal side. Audit finding R1's second
+            # call site: `get_positions()` returns MAGNITUDE + side (public/
+            # schemas.py: "Whole-share short positions ... are returned with
+            # Side.SELL"), while internal state is signed by convention
+            # (options_sleeve.py:184 "symbol -> signed qty",
+            # option_intent_ports.py:62). Taking `.quantity` alone compared a
+            # signed internal -50 against an unsigned exchange +50 and reported
+            # a 100-unit mismatch that did not exist — or, on a genuinely
+            # drifted short, masked one.
+            report.exchange_positions = {
+                p.contract_id: (-p.quantity if p.side is Side.SELL else p.quantity)
+                for p in exchange_positions
+            }
             report.exchange_balance_cents = await self._client.get_balance_cents()  # type: ignore[attr-defined]
             report.exchange_reachable = True
         except Exception as exc:
@@ -181,7 +195,13 @@ class DailyReconciler:
                     qty = int(float(raw_qty))
                 except (TypeError, ValueError):
                     qty = 0
-                if qty > 0:
+                # `!= 0`, not `> 0`. Audit finding R1, third instance and the
+                # other half of this file's short-blindness: `> 0` DROPPED every
+                # short from the internal side, so a correctly-tracked short was
+                # invisible here while the exchange reported it — a phantom
+                # drift on a book that matched. Zero is still excluded, which is
+                # the evident intent: a closed position is not a position.
+                if qty != 0:
                     positions[cid] = qty
 
             # Internal total equity for the balance comparison. Resolve in

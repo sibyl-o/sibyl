@@ -117,3 +117,27 @@ def test_mixed_book_keeps_each_sign() -> None:
         ]
     )
     assert got == {"AAPL": 50, "MSFT": -30, "NVDA": 10}
+
+
+def test_the_RECONCILER_also_signs_its_exchange_positions() -> None:
+    """The SECOND call site, found by grepping for the same pattern rather than
+    trusting that the audit had named them all.
+
+    `reconciliation_report.py` compared exchange positions against the INTERNAL
+    checkpoint, which is signed by convention (`options_sleeve.py:184` "symbol
+    -> signed qty"; `option_intent_ports.py:62`). Taking `.quantity` alone
+    compared a signed internal -50 against an unsigned exchange +50 and reported
+    a 100-unit mismatch that did not exist — or, on a genuinely drifted short,
+    masked a real one. Either way the drift report was lying.
+    """
+    import inspect
+
+    from sibyl.monitoring import reconciliation_report
+    from sibyl.monitoring.reconciliation_report import Side as _ReconSide  # noqa: F401
+
+    src = inspect.getsource(reconciliation_report)
+    assert "p.contract_id: p.quantity for p in exchange_positions" not in src, (
+        "the unsigned comprehension is back — a short would read as a long "
+        "against a signed internal checkpoint"
+    )
+    assert "-p.quantity if p.side is Side.SELL" in src
