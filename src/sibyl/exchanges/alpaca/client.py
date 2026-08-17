@@ -26,6 +26,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 import httpx
 
@@ -189,6 +191,20 @@ class _TokenBucket:
 # ---------------------------------------------------------------------------
 # AlpacaClient
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class OptionLeg:
+    """One leg of a multi-leg options package.
+
+    ``ratio_qty`` is the leg's share of the package, not a contract count: a
+    1x2 ratio spread and a butterfly both depend on unequal ratios, and
+    flattening them to 1 silently changes the position's risk.
+    """
+
+    symbol: str
+    side: Side
+    ratio_qty: int = 1
 
 
 class AlpacaClient(MarketClient):
@@ -961,6 +977,102 @@ class AlpacaClient(MarketClient):
             price_cents=limit_price_cents,
             quantity=qty,
             status=_map_status(alpaca_order.status),
+            exchange_order_id=alpaca_order.order_id,
+        )
+
+    async def place_multileg_options_order(
+        self,
+        *,
+        legs: Sequence[OptionLeg],
+        qty: int,
+        limit_price_cents: int,
+        side: Side,
+        order_id: str = "",
+    ) -> Order:
+        """Place a defined-risk multi-leg options package (Alpaca ``mleg``).
+
+        WHY THIS EXISTS. Until 2026-08-17 ``order_class`` was hardcoded to
+        ``"simple"`` and ``mleg`` appeared nowhere in the codebase, so the
+        system could not submit a multi-leg options order at all. Nine of the
+        eleven ADR-023 Phase-4 campaign arms name multi-leg structures, so they
+        were unsubmittable BY CONSTRUCTION — a perfectly orchestrated fleet
+        would still have produced nothing from them. The tenth, ``butterfly``,
+        placed 52 single-leg orders (51 buys to 1 sell, re-buying the same
+        contract hours apart) and decayed to zero in 8 days holding naked long
+        premium it believed was a defined-risk structure.
+
+        It also matters for sizing: on a $10k sleeve at the 10% cap, a vertical
+        spread fits comfortably while the single-leg alternatives do not — a
+        short option has undefined risk, a long option is a premium-decay bet.
+
+        Args:
+            legs: 2-4 legs; each carries its own symbol, side and ratio.
+            qty: Number of PACKAGES (each leg trades ``qty * ratio_qty``).
+            limit_price_cents: NET debit/credit for one package, in cents.
+            side: The package's net direction, for the returned ``Order``.
+            order_id: Optional client order ID.
+
+        Raises:
+            ValueError: on a package the broker would reject anyway, refused
+                locally so the error names the real problem.
+        """
+        if not 2 <= len(legs) <= 4:
+            raise ValueError(
+                f"a multi-leg package needs 2 to 4 legs, got {len(legs)}. A single leg "
+                "belongs on place_options_order (it carries that path's sizing and "
+                "logging); more than 4 exceeds Alpaca's mleg ceiling."
+            )
+        if qty <= 0:
+            raise ValueError(f"qty must be positive, got {qty}")
+        for leg in legs:
+            if leg.ratio_qty <= 0:
+                raise ValueError(
+                    f"leg {leg.symbol} has ratio_qty={leg.ratio_qty}; a non-positive ratio "
+                    "silently drops that leg's risk from the package while the caller "
+                    "still believes the position is hedged"
+                )
+        symbols = [leg.symbol for leg in legs]
+        if len(set(symbols)) != len(symbols):
+            raise ValueError(
+                f"duplicate leg symbols in the package: {symbols}. Inside one package this "
+                "is either a typo or a net position the caller has not reasoned about."
+            )
+
+        body: dict = {
+            # NO top-level "symbol" — Alpaca rejects one on an mleg order; the
+            # legs own the symbols. Copying the single-leg body is the obvious
+            # wrong first guess, so it is pinned by a test.
+            "order_class": "mleg",
+            "type": "limit",
+            "time_in_force": "day",
+            "limit_price": str(limit_price_cents / 100.0),
+            "qty": str(qty),
+            "legs": [
+                {
+                    "symbol": leg.symbol,
+                    "ratio_qty": str(leg.ratio_qty),
+                    "side": _side_to_alpaca(leg.side),
+                }
+                for leg in legs
+            ],
+        }
+        if order_id:
+            body["client_order_id"] = order_id
+
+        data = await self._request("POST", "/v2/orders", json_body=body)
+        alpaca_order = AlpacaOrder.from_api(data)
+
+        return Order(
+            # A package has no single contract; the joined symbols identify it
+            # without pretending one leg is the position.
+            contract_id="+".join(symbols),
+            order_id=order_id or alpaca_order.client_order_id,
+            side=side,
+            price_cents=limit_price_cents,
+            quantity=qty,
+            status=_map_status(alpaca_order.status),
+            # Distinct from the client id above. Polling the client id 404s —
+            # the two-ID bug the 2026-08-17 live smoke trade exposed.
             exchange_order_id=alpaca_order.order_id,
         )
 
