@@ -183,78 +183,6 @@ def admitted_strategies(trade_log_entries: Any) -> set[str]:
     return admitted
 
 
-def producer_attestations(trade_log_entries: Any) -> dict[str, str]:
-    """Per-strategy provenance for the NAV rows it will write.
-
-    ``append_nav_point`` requires an ``attested_by`` string; this decides what
-    the production caller puts in it. A constant marker would satisfy the type
-    and re-open exactly the hole the field exists to close, so the string
-    carries the two facts a reader needs to judge a row without leaving the
-    file: *did this producer ever work* (``orders=N``) and *did it work
-    recently* (``last=<date>``). An admitted-but-long-stale arm is otherwise
-    indistinguishable from a healthy one — admission survives going quiet by
-    design, which is right for the campaign and blind on its own.
-
-    The date is the MAX over the arm's orders, not the last line seen: the
-    trade log is append-only but not guaranteed sorted (concurrent writers,
-    replayed archives), and reading position as recency would mis-date a
-    producer in either direction.
-
-    Degradation is visible rather than silent — an unparseable timestamp yields
-    ``last=unknown`` instead of dropping the field, because a row missing the
-    detail reads as a normal row.
-    """
-    counts: dict[str, int] = {}
-    latest: dict[str, str] = {}
-    for entry in trade_log_entries or ():
-        if not isinstance(entry, dict):
-            continue
-        strategy = entry.get("strategy")
-        if not isinstance(strategy, str) or not strategy:
-            continue
-        counts[strategy] = counts.get(strategy, 0) + 1
-        ts = entry.get("timestamp")
-        if not isinstance(ts, str) or len(ts) < 10:
-            continue
-        day = ts[:10]
-        try:
-            date.fromisoformat(day)
-        except ValueError:
-            continue
-        if day > latest.get(strategy, ""):
-            latest[strategy] = day
-    return {s: f"orders={n};last={latest.get(s) or 'unknown'}" for s, n in sorted(counts.items())}
-
-
-@dataclass(frozen=True)
-class RosterJoin:
-    """Campaign membership joined against who is actually producing.
-
-    The admission gate is one-directional: it asks "is this roster member
-    producing?" and never the converse. The converse is the dangerous one — an
-    undeclared arm's returns join ``control_1n`` silently, and ``control_1n`` is
-    the yardstick every other arm is measured against, so contaminating it
-    biases the whole campaign rather than one series.
-    """
-
-    declared_but_silent: list[str]
-    producing_but_undeclared: list[str]
-
-    @property
-    def clean(self) -> bool:
-        return not self.declared_but_silent and not self.producing_but_undeclared
-
-
-def roster_liveness_join(*, roster: Iterable[str], admitted: Iterable[str]) -> RosterJoin:
-    """Both asymmetries between the declared campaign and the live producers."""
-    declared = set(roster or ())
-    live = set(admitted or ())
-    return RosterJoin(
-        declared_but_silent=sorted(declared - live),
-        producing_but_undeclared=sorted(live - declared),
-    )
-
-
 def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
     """Equal-weight mean of per-date returns across the family, SHARED dates only.
 
@@ -536,7 +464,6 @@ async def run_once(
     entries = list(load_trade_log(trade_log))
     states = ledger.replay(entries)
     admitted = admitted_strategies(entries)
-    attestations = producer_attestations(entries)
     logger.info(
         "sleeve booking: %d legs at NBBO mid, %d at limit/fill (W2-A)",
         ledger.legs_mid_booked,
