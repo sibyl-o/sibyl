@@ -120,6 +120,9 @@ class SmokeResult:
     limit_price_cents: int = 0
     max_loss_cents: int = 0
     terminal_status: str = ""
+    # The BROKER's id, distinct from the client id in ``order_id``. Polling the
+    # wrong one 404s — see the note in ``smoke_trade``.
+    exchange_order_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -131,6 +134,7 @@ class SmokeResult:
             "limit_price_cents": self.limit_price_cents,
             "max_loss_cents": self.max_loss_cents,
             "terminal_status": self.terminal_status,
+            "exchange_order_id": self.exchange_order_id,
         }
 
 
@@ -209,9 +213,23 @@ async def smoke_trade(
         logger.warning("smoke trade: submission failed for %s: %s", symbol, exc)
         return replace(base, reason=f"submission failed: {exc}")
 
-    order_id = getattr(order, "order_id", "") or getattr(order, "exchange_order_id", "")
+    # An Alpaca order has TWO ids and they are not interchangeable:
+    # `order_id` here is the CLIENT id (what we sent, or one Alpaca minted for
+    # us) and `exchange_order_id` is the broker's own. `/v2/orders/{id}` accepts
+    # ONLY the broker's. Polling the client id returns 404, which a live run on
+    # 2026-08-17 proved: the order FILLED while this function reported
+    # "poll failed: Not found: /v2/orders/9cac5dc5-...". Every unit test passed,
+    # because the fake broker returned one id for both fields — a fake that does
+    # not model the real API's shape cannot catch a bug about that shape.
+    client_order_id = str(getattr(order, "order_id", "") or "")
+    poll_id = str(getattr(order, "exchange_order_id", "") or "") or client_order_id
     status = str(getattr(order, "status", "") or "")
-    base = replace(base, order_id=order_id, terminal_status=status)
+    base = replace(
+        base,
+        order_id=client_order_id,
+        exchange_order_id=str(getattr(order, "exchange_order_id", "") or ""),
+        terminal_status=status,
+    )
 
     import asyncio as _asyncio
 
@@ -224,7 +242,7 @@ async def smoke_trade(
         if poll_interval_s:
             await _asyncio.sleep(poll_interval_s)
         try:
-            order = await broker.get_order(order_id)
+            order = await broker.get_order(poll_id)
         except Exception as exc:  # noqa: BLE001
             return replace(base, reason=f"poll failed: {exc}", terminal_status=status)
         status = str(getattr(order, "status", "") or "")
