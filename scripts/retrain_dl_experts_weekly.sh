@@ -104,6 +104,24 @@ MAX_SAMPLES="${SIBYL_DL_COHORT_MAX_SAMPLES:-40000}"
 SAMPLEGEN_TIMEOUT="${SIBYL_DL_COHORT_SAMPLEGEN_TIMEOUT:-3600}"
 ARCH_TIMEOUT="${SIBYL_DL_COHORT_ARCH_TIMEOUT:-5400}"
 
+# Input-bar limit for the --samples-only cache-warm step (OPS #2877).
+#
+# Without this cap, generate_samples iterates every bar in the dataset,
+# growing O(N_bars) as ingest accumulates data: 54K bars → ~3h on CPU, which
+# (plus 5 arch trainings at ~36 min each) pushes the weekly run past the
+# 6h TimeoutStartSec. As the dataset kept growing, sample generation alone
+# started exceeding the timeout, and the service was SIGTERM'd mid-warm.
+#
+# Sizing: we need enough labeled rows to cover MAX_SAMPLES (40000) after the
+# per-arch --max-samples trim, accounting for NaN-dropna attrition (~30%):
+#   rows_per_bar = n_assets × n_strikes × n_expiries = 2 × 3 × 3 = 18
+#   bars_for_40k = 40000 / 18 ≈ 2222
+#   + 90 warmup + 30% buffer → ~3000 bars minimum
+# 6000 gives 2× headroom (for sparser/future data) and ~13 min on CPU,
+# comfortably inside the 6h budget. Raise via the env var only alongside a
+# data-quality investigation (sparse panel → fewer usable rows per bar).
+MAX_INPUT_BARS="${SIBYL_DL_COHORT_MAX_INPUT_BARS:-6000}"
+
 # Sample-frame cache on REAL disk. NOT under /tmp: gmk's /tmp is tmpfs, whose
 # pages are charged to this unit's memory cgroup and would eat into MemoryMax.
 # /var/tmp is a normal on-disk filesystem on Debian. Generated once, shared by
@@ -132,9 +150,10 @@ TIMED_OUT=()
 # Step 1 — generate the labeled sample frame ONCE into the cache. --samples-only
 # exits before training (and before the --max-samples trim, so the cache holds
 # the full frame; each arch trims on load). If this fails, no arch can train.
-echo "[dl-retrain] warming sample cache: $CACHE" | tee -a "$LOG"
+echo "[dl-retrain] warming sample cache: $CACHE (max_input_bars=$MAX_INPUT_BARS)" | tee -a "$LOG"
 if timeout -k 120 "$SAMPLEGEN_TIMEOUT" nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
-        --samples-only --samples-cache "$CACHE" --json \
+        --samples-only --samples-cache "$CACHE" \
+        --max-input-bars "$MAX_INPUT_BARS" --json \
         >> "$LOG" 2>&1; then
     # Step 2 — train each arch in its OWN process (memory released on exit).
     # A single arch failing is logged and does NOT abort the loop: dropping the

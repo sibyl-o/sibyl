@@ -135,11 +135,14 @@ def _run(
     *,
     extra_env: dict[str, str] | None = None,
     omit_max_samples: bool = False,
+    omit_max_input_bars: bool = False,
 ) -> tuple[subprocess.CompletedProcess, list[str], str]:
     """Run the weekly script hermetically; return (result, calls, log_text).
 
     ``omit_max_samples`` drops the ``SIBYL_DL_COHORT_MAX_SAMPLES`` seam so the
     script's built-in default is exercised (used by the 12G-cap sizing test).
+    ``omit_max_input_bars`` drops ``SIBYL_DL_COHORT_MAX_INPUT_BARS`` so the
+    built-in default for that seam is exercised (OPS #2877 timeout fix).
     """
     stub = _make_stub_py(tmp_path)
     logdir = tmp_path / "logs"
@@ -160,10 +163,13 @@ def _run(
         # keep tests hermetic even if a future stub change introduces a sleep.
         "SIBYL_DL_COHORT_SAMPLEGEN_TIMEOUT": "600",
         "SIBYL_DL_COHORT_ARCH_TIMEOUT": "600",
+        "SIBYL_DL_COHORT_MAX_INPUT_BARS": "9999",
         "FAKE_PY_CALLS": str(calls),
     }
     if omit_max_samples:
         del env["SIBYL_DL_COHORT_MAX_SAMPLES"]
+    if omit_max_input_bars:
+        del env["SIBYL_DL_COHORT_MAX_INPUT_BARS"]
     if extra_env:
         env.update(extra_env)
     result = subprocess.run(
@@ -343,3 +349,58 @@ class TestLogging:
     def test_warm_failure_logged_as_fatal(self, tmp_path: Path):
         _, _, log_text = _run(tmp_path, extra_env={"FAKE_PY_WARM_RC": "1"})
         assert "FATAL" in log_text and "sample-cache warm failed" in log_text
+
+
+class TestMaxInputBars:
+    """OPS #2877: --max-input-bars bounds sample-gen time as the dataset grows.
+
+    The --samples-only warm step grew past 6h as crypto ingest accumulated
+    54K+ bars.  The fix adds SIBYL_DL_COHORT_MAX_INPUT_BARS (default 6000),
+    forwarded to the warm step as --max-input-bars, so generate_samples only
+    processes recent bars instead of the full history.
+    """
+
+    def test_max_input_bars_forwarded_to_warm_step(self, tmp_path: Path):
+        """--max-input-bars must appear in the --samples-only invocation."""
+        _, called, _ = _run(tmp_path)
+        (warm,) = [c for c in called if "--samples-only" in c]
+        assert "--max-input-bars 9999" in warm, (
+            f"--max-input-bars not forwarded to warm step: {warm}"
+        )
+
+    def test_max_input_bars_not_forwarded_to_per_arch_steps(self, tmp_path: Path):
+        """Per-arch calls read the cached frame and skip generate_samples entirely,
+        so --max-input-bars would have no effect there and should stay out of the
+        per-arch argv to avoid confusion."""
+        _, called, _ = _run(tmp_path)
+        for line in [c for c in called if "--arch " in c]:
+            assert "--max-input-bars" not in line, (
+                f"--max-input-bars leaked into per-arch call: {line}"
+            )
+
+    def test_default_max_input_bars_sized_to_bound_sample_gen_time(self, tmp_path: Path):
+        """Default (env unset) must bound sample-gen time within the 6h timeout.
+
+        OPS #2877: with no bar limit, generate_samples is O(N_bars) and drifts
+        past TimeoutStartSec as the dataset grows (54K bars → ~3h on CPU, plus
+        5 arch trainings → total >6h). 6000 bars → ~13 min, giving ample
+        budget. The default must be >= 3000 (enough rows for MAX_SAMPLES after
+        NaN-dropna) and <= 10000 (still bounded well under 6h).
+        """
+        _, called, _ = _run(tmp_path, omit_max_input_bars=True)
+        (warm,) = [c for c in called if "--samples-only" in c]
+        assert "--max-input-bars" in warm, (
+            f"--max-input-bars missing from warm step when env unset: {warm}"
+        )
+        toks = warm.split()
+        idx = toks.index("--max-input-bars")
+        default_val = int(toks[idx + 1])
+        assert default_val >= 3000, (
+            f"default --max-input-bars={default_val} too small: need >= 3000 bars "
+            "to produce MAX_SAMPLES=40000 rows (40000 / (2×3×3 combos) + 90 warmup "
+            "+ 30% NaN-dropna buffer)"
+        )
+        assert default_val <= 10000, (
+            f"default --max-input-bars={default_val} too large: > 10000 bars re-opens "
+            "the OPS #2877 timeout risk (54K bars → ~3h; limit must stay << 54K)"
+        )

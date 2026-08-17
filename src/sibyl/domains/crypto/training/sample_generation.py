@@ -30,6 +30,7 @@ def generate_samples(
     include_fear_greed: bool = False,
     mev_cache: Any = None,
     llm_signal_lookup: Any = None,
+    max_bars: int | None = None,
 ) -> pd.DataFrame:
     """Generate labeled training samples from price data.
 
@@ -140,7 +141,27 @@ def generate_samples(
                 if not odf.empty:
                     onchain_data[metric] = odf
 
-        start_idx = 90
+        # OPS #2877: limit sample generation to the most-recent `max_bars`
+        # labeled bars when set. The feature extractor needs a warmup window
+        # (90 bars) before the first labeled point, so the effective range is
+        # [max(0, n - max_bars), n).  Without this cap, processing grows O(N)
+        # as the dataset accumulates — 54K bars → ~3h on CPU, causing the
+        # weekly service to exceed its 6h TimeoutStartSec.
+        if max_bars is not None:
+            start_idx = max(90, n - max_bars)
+            if start_idx > 90:
+                logger.info(
+                    "%s: max_bars=%d; sample gen limited to bars [%d, %d) "
+                    "(%d bars; full history=%d bars)",
+                    asset,
+                    max_bars,
+                    start_idx,
+                    n,
+                    n - start_idx,
+                    n,
+                )
+        else:
+            start_idx = 90
 
         if query_engine is not None:
             # DuckDB fast path: pre-compute all labels via SQL LEAD()

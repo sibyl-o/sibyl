@@ -79,6 +79,7 @@ def _build_samples(
     strike_pcts: list[float],
     expiry_days: list[int],
     min_availability_pct: float = 50.0,
+    max_bars: int | None = None,
 ) -> tuple[Any, list[str]]:
     """Build the labeled samples DataFrame + feature column list.
 
@@ -104,6 +105,7 @@ def _build_samples(
         assets=assets,
         strike_pcts=strike_pcts,
         expiry_days=expiry_days,
+        max_bars=max_bars,
     )
     if samples.empty:
         raise RuntimeError(
@@ -393,6 +395,22 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--max-input-bars",
+        type=int,
+        default=None,
+        help=(
+            "Limit sample generation to the most recent N bars per asset. "
+            "Only applies to fresh generation (cache miss / --samples-only). "
+            "Sets start_idx = max(90, n_bars - N) so the feature-extraction "
+            "loop covers at most N labeled bars instead of the full history. "
+            "Use to bound sample-gen time as the dataset grows: "
+            "54K bars → ~3h on CPU; 6000 bars → ~13 min (OPS #2877). "
+            "Default: no limit (process all bars). "
+            "The weekly retrain service uses SIBYL_DL_COHORT_MAX_INPUT_BARS "
+            "(default 6000) to stay within its 6h TimeoutStartSec."
+        ),
+    )
+    p.add_argument(
         "--samples-only",
         action="store_true",
         help=(
@@ -469,6 +487,7 @@ def main(argv: list[str] | None = None) -> int:
                 strike_pcts=strike_pcts,
                 expiry_days=expiry_days,
                 min_availability_pct=args.min_availability_pct,
+                max_bars=args.max_input_bars,
             )
             if cache_path is not None:
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
