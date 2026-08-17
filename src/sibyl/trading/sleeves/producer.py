@@ -41,9 +41,10 @@ import json
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -402,6 +403,12 @@ def _business_days_between(earlier: date, later: date) -> int:
     so a holiday reads as a gap and breaks a streak. That errs toward demanding
     more evidence, which is the correct direction for a gate that authorizes
     committing a 30-day measurement window.
+
+    The day-stepping loop is O(days) but BOUNDED: ``date.fromisoformat`` cannot
+    produce a year past 9999, so the worst case a corrupt log can force is
+    2026→9999, measured at 0.28s. Slow, not a hang — left simple on purpose,
+    since an arithmetic rewrite would trade an auditable loop for a formula
+    that has to be re-proved.
     """
     if later <= earlier:
         return 0
@@ -449,3 +456,38 @@ def green_session_streak(outcomes: Iterable[SessionOutcome]) -> int:
         streak += 1
         prev = day
     return streak
+
+
+# The exchange whose calendar day defines a session. UTC is WRONG here: UTC
+# midnight falls at 19:00/20:00 ET, inside the US trading day's after-hours
+# window, so two runs ten minutes apart one evening would land on two different
+# UTC dates and `green_session_streak` would count one market session twice.
+MARKET_TZ = ZoneInfo("America/New_York")
+
+
+class MarketSessionError(ValueError):
+    """An instant that cannot be placed on a market session."""
+
+
+def market_session_date(when: datetime) -> str:
+    """The US market session date for an instant, as ``YYYY-MM-DD``.
+
+    Derived from US/Eastern, never from UTC — see ``MARKET_TZ``. The offset
+    follows DST rather than being a fixed -4, because a hardcoded offset is
+    wrong for roughly half the year.
+
+    A NAIVE datetime is refused rather than assumed into a zone: guessing is
+    exactly how the boundary bug gets back in, and the guess would be silent.
+
+    This is the CALENDAR session date, not a trading-hours check. Whether the
+    market was open is a separate question the producer answers with a
+    ``market_closed`` no-trade reason; conflating the two would make a
+    legitimately-closed-day observation unrecordable.
+    """
+    if when.tzinfo is None or when.tzinfo.utcoffset(when) is None:
+        raise MarketSessionError(
+            f"refusing to derive a session date from the naive datetime {when!r}: "
+            "a naive instant cannot be placed on a market session, and assuming a "
+            "timezone is how the UTC-midnight boundary bug returns silently."
+        )
+    return when.astimezone(MARKET_TZ).date().isoformat()
