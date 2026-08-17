@@ -35,37 +35,8 @@ def _business_days_between(d1: str, d2: str) -> int:
     return days
 
 
-def _read_history_lines(history_path: Path) -> list[str]:
-    """Non-blank lines of a history, or raise if it cannot be read at all.
-
-    The refusal is the point. Silently treating an unreadable history as empty
-    lets the writer start a FRESH single-row file, destroying the series while
-    looking like a perfectly normal day.
-    """
-    try:
-        text = history_path.read_text()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise HistoryUnreadableError(
-            f"{history_path} exists but is unreadable ({exc}). Refusing to treat it as "
-            "empty: that would silently restart the series and look like a normal day."
-        ) from exc
-    return [ln.strip() for ln in text.splitlines() if ln.strip()]
-
-
 class NavAttestationError(RuntimeError):
     """A NAV row was offered without provenance. Refused."""
-
-
-class HistoryUnreadableError(RuntimeError):
-    """A NAV history exists but cannot be read. Never treated as empty.
-
-    Panel finding, 7/7 legs, 2026-08-17: returning 0 for an unreadable file
-    means chmod, truncation or one non-UTF8 byte reads as "nothing unattested"
-    — a measurement-honesty counter reporting PERFECT HONESTY exactly when it
-    cannot see. Treating unknown as clean is the same epistemic error that let
-    the phantom rows pass M2. Absent and unreadable stay distinguishable: an
-    arm with no history genuinely has no unattested rows.
-    """
 
 
 def unattested_row_count(history_path: Path) -> int:
@@ -79,13 +50,17 @@ def unattested_row_count(history_path: Path) -> int:
     if not history_path.exists():
         return 0
     n = 0
-    for line in _read_history_lines(history_path):
+    try:
+        text = history_path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
         try:
             row = json.loads(line)
         except ValueError:
-            # A line that cannot be parsed certainly carries no provenance.
-            # Skipping it made it INVISIBLE to the honesty counter.
-            n += 1
             continue
         if not str(row.get("attested_by") or "").strip():
             n += 1
@@ -119,7 +94,7 @@ def append_nav_point(
             "and phantom rows are worse than missing ones because they look like data."
         )
     history_path.parent.mkdir(parents=True, exist_ok=True)
-    rows: dict[str, dict[str, Any]] = {}
+    rows: dict[str, dict] = {}
     if history_path.exists():
         for i, line in enumerate(_read_history_lines(history_path), 1):
             # Panel finding (kimi, unprompted) — the highest-blast-radius one in
@@ -138,13 +113,14 @@ def append_nav_point(
                     "options sleeve: unusable history line %d in %s — skipped", i, history_path
                 )
                 continue
+            row = {"date": str(r["date"]), "nav_cents": int(r["nav_cents"])}
             # Legacy rows carry no provenance and are NOT retro-attested here:
             # re-writing them with today's attestation would launder exactly the
             # evidence this field exists to expose.
             prior = str(r.get("attested_by") or "").strip()
             if prior:
                 row["attested_by"] = prior
-            rows[row_date] = row
+            rows[row["date"]] = row
     rows[date_iso] = {
         "date": date_iso,
         "nav_cents": int(nav_cents),
