@@ -170,6 +170,48 @@ jobs:
               fi
           fi
 
+      - name: Un-wedge orphaned opam repo dirs
+        # 2026-08-17: gmk-nucbox-5 failed EVERY ocaml job for hours with
+        #   [ERROR] Invalid repository name,
+        #           /home/sibyl/.ocaml-home-gmk-nucbox-5/.opam/repo/default exists
+        # setup-ocaml's own sequence causes it. Its "Removing opam
+        # repositories" phase emptied repo/repos-config but left repo/default/
+        # on disk; the very next step,
+        #   opam repository --all-switches --set-default add default <url>
+        # then refuses because the DIRECTORY exists while opam's config no
+        # longer knows the repo. The job dies there, so the state is never
+        # repaired — SELF-PERPETUATING, and the runner fails every subsequent
+        # job. Worse, a runner that fails in ~2s frees up immediately and
+        # grabs the next job, so ONE wedged runner takes far more than its 1/7
+        # share of the queue and looks like a fleet-wide outage. (It is not:
+        # six peers were healthy throughout, which is why the failures looked
+        # intermittent.)
+        #
+        # An orphan is defined narrowly: repos-config lists NO repositories at
+        # all, yet repo/<name>/ directories exist. When repos-config is intact
+        # this is a no-op — deleting a LIVE repo dir would cause the very
+        # outage it is meant to prevent.
+        run: |
+          set -u
+          repo_dir="${OPAMROOT:-$HOME/.opam}/repo"
+          cfg="$repo_dir/repos-config"
+          if [ ! -f "$cfg" ]; then
+              echo "no repos-config at $cfg — nothing to un-wedge"
+              exit 0
+          fi
+          if grep -q '^repositories:' "$cfg"; then
+              echo "repos-config lists repositories — healthy, no action"
+              exit 0
+          fi
+          echo "WEDGE DETECTED: repos-config has no repositories entry"
+          for d in "$repo_dir"/*/; do
+              [ -d "$d" ] || continue
+              echo "  removing orphaned repo dir: $d"
+              rm -rf "$d"
+          done
+          rm -f "$repo_dir"/state-*.cache
+          echo "un-wedged; opam will recreate the repo on add"
+
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@15d660006c1d3110d77c34b7faa3bddefe8b82f0 # v3
         with:
