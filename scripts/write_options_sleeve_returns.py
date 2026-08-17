@@ -143,6 +143,41 @@ def _by_stem(verdicts: list[dict], kill_rows: dict[str, ManifestRow]) -> dict[st
     return {sleeve_stem(kill_rows[v["strategy"]]): v for v in verdicts}
 
 
+def admitted_strategies(trade_log_entries: Any) -> set[str]:
+    """Strategies that have EVER placed an order — the accrual precondition.
+
+    For 40 days this writer appended a flat NAV row every business day for 11
+    arms, 9 of which had never placed a single order (`sibyl-strat@` was
+    disabled with zero instances ever started). Those rows were the seeded
+    capital base restated 29 times, and they counted toward M2's ">=30 rows"
+    exactly as if they were evidence. A phantom's rows are worse than no rows,
+    because they look like data.
+
+    Admission asks only *did this thing ever attempt to produce*:
+
+    * an arm that traded and later went quiet stays admitted — its silence is a
+      real observation about a real producer, which is what the campaign
+      exists to measure;
+    * an arm that has never traded is unmeasured, not measured-as-flat;
+    * ANY order status counts, including rejected. An order that errored still
+      proves the producer tried, and narrowing to `filled` would reclassify a
+      producer failing every submission — the likeliest real dead-ish state —
+      as a phantom.
+
+    Keyed on the trade log rather than process liveness on purpose: a process
+    can be up and produce nothing, which is exactly what `sibyl-dx-paper` did
+    for 390 cycles while reporting healthy.
+    """
+    admitted: set[str] = set()
+    for entry in trade_log_entries or ():
+        if not isinstance(entry, dict):
+            continue
+        strategy = entry.get("strategy")
+        if isinstance(strategy, str) and strategy:
+            admitted.add(strategy)
+    return admitted
+
+
 def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
     """Equal-weight mean of per-date returns across the family, SHARED dates only.
 
@@ -421,15 +456,25 @@ async def run_once(
 ) -> dict[str, Any]:
     """One full pass; returns a summary dict (tested directly, ports injected)."""
     ledger = OptionsSleeveLedger(load_states(sleeves_dir))
-    states = ledger.replay(load_trade_log(trade_log))
+    entries = list(load_trade_log(trade_log))
+    states = ledger.replay(entries)
+    admitted = admitted_strategies(entries)
     logger.info(
         "sleeve booking: %d legs at NBBO mid, %d at limit/fill (W2-A)",
         ledger.legs_mid_booked,
         ledger.legs_limit_booked,
     )
-    # Phase-4 pre-registration: every ACTIVE manifest arm is a live hypothesis
-    # from day one — an untraded arm still accrues a (flat) NAV series, and the
-    # PSR family below covers the PRE-REGISTERED family, not just traded arms.
+    # Phase-4 pre-registration seeds every ACTIVE manifest arm so the PSR family
+    # covers the pre-registered family rather than just the traded arms.
+    #
+    # POLICY REVERSED 2026-08-17. This block used to end "an untraded arm still
+    # accrues a (flat) NAV series" — and that is precisely what produced 40 days
+    # of phantom evidence: 9 of 11 arms accrued 29 rows each, every row the
+    # seeded capital base restated, while `sibyl-strat@` sat disabled with zero
+    # instances ever started. M2 counted those rows toward its ">=30" floor.
+    # Seeding still happens (an arm must exist to be admitted the day it trades)
+    # but the admission gate below refuses to ACCRUE for an arm that has never
+    # produced anything.
     for name in pre_registered or []:
         if name in (CONTROL_MODEL_ID, BENCHMARK_MODEL_ID):
             continue  # yardsticks are never sleeves
@@ -437,12 +482,31 @@ async def run_once(
     tournament = StrategyTournament(
         domain="options", state_path=state_path, max_active=_board_cap(family_size)
     )
+    if admitted:
+        logger.info("sleeve admission: %d strategies have ever traded", len(admitted))
+    else:
+        logger.warning(
+            "sleeve admission: NO strategy has ever traded — no sleeve will accrue today"
+        )
     processed: list[str] = []
     withheld: list[str] = []
     degraded: list[str] = []
     scored: list[tuple[str, str]] = []  # (strategy, returns_path)
+    unadmitted: list[str] = []
     for strategy in sorted(states):
         state = states[strategy]
+        # ADMISSION GATE. A sleeve whose producer has never placed an order has
+        # not been measured flat — it has not been measured at all, and its row
+        # would be the seeded capital base restated. Nine of eleven arms
+        # accrued 29 such rows each while `sibyl-strat@` sat disabled with zero
+        # instances ever started, and M2 counted them toward its ">=30 rows".
+        #
+        # No mark, no NAV point, no score. The checkpoint is still saved so
+        # replay stays intact and the arm can start accruing the day it trades.
+        if strategy not in admitted:
+            unadmitted.append(strategy)
+            save_state(state, sleeves_dir)
+            continue
         try:
             nav = await mark_sleeve(
                 state,
