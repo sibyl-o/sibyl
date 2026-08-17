@@ -326,13 +326,33 @@ class OptionsSleeveLedger:
                     continue
                 # Booking price hierarchy (W2-A): single-leg with a usable NBBO
                 # quote -> the mid; single-leg without -> actual fill price;
-                # multi-leg -> per-leg limit price (documented legacy bias).
+                # multi-leg -> per-leg FILL price, falling back to the per-leg
+                # limit.
+                #
+                # The per-leg fill tier was added 2026-08-17 and is what makes
+                # multi-leg arms measurable at all. An Alpaca `mleg` order
+                # carries only a NET package price — its legs have
+                # symbol/ratio_qty/side and no price — so pricing from
+                # `limit_price_cents` alone gave 0, tripped the invalid-price
+                # guard below, and SKIPPED every spread entry. No spread arm
+                # could accrue a single NAV row.
+                #
+                # The broker reports something strictly better, verified live:
+                # per-leg `filled_avg_price` (3.14 / 2.62 on the 2026-08-17
+                # 752/747 spread). Those are the prices the position was
+                # actually established at, so booking them also removes the
+                # "documented legacy bias" of pricing a fill at its limit.
+                # A limit remains the fallback for legacy rows, never a
+                # preference, and a leg with neither is still invalid rather
+                # than free.
                 if mid_cents is not None:
                     price_cents = mid_cents
                 elif single_leg:
                     price_cents = int(e.get("fill_price_cents") or 0)
                 else:
-                    price_cents = int(leg.get("limit_price_cents") or 0)
+                    price_cents = int(leg.get("fill_price_cents") or 0) or int(
+                        leg.get("limit_price_cents") or 0
+                    )
                 if price_cents <= 0:
                     invalid_symbol = symbol
                     break
