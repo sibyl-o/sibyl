@@ -1,0 +1,196 @@
+# dx-paper deep dive — why it never worked, and the plan (2026-08-17)
+
+Non-normative. Written under the D10 rule: every claim below cites the command
+or file that established it, measured on gmk 2026-08-17.
+
+---
+
+## 0. The finding, in one sentence
+
+**The measurement half was enabled and the production half never was.** For 40
+days the system marked, scored, PSR/DSR'd and release-gated an 11-arm family in
+which 9 members never had a process, and the 2 that did destroyed their NAV in
+8 days with risk limits that never bound.
+
+---
+
+## 1. Evidence
+
+### 1.1 The complete trading history of the system
+
+`data/options_trades.jsonl` — 163 lines, file mtime **2026-07-17**:
+
+| strategy | trades | window | days |
+|---|---|---|---|
+| `gamma_scalp` | 111 | 2026-07-08 .. 2026-07-16 | 8 |
+| `butterfly` | 52 | 2026-07-08 .. 2026-07-17 | 8 |
+| **every other arm** | **0** | — | — |
+
+All 163 `status=filled`. **Nothing has traded since 2026-07-17.**
+
+### 1.2 The two arms that traded both blew up
+
+Sleeve NAV histories (`data/sleeves/history_*.jsonl`), base = 1,000,000c:
+
+| arm | rows | lifetime NAV range | min NAV |
+|---|---|---|---|
+| `butterfly` | 18 | 3,579,250c | **−2,310,750c** |
+| `gamma_scalp` | 18 | 6,706,650c | **−2,840,950c** |
+
+Kill-executed by the operator 2026-07-17 under the campaign's own criteria.
+Root causes established separately: the engine sized against the shared ~$97.8k
+broker equity rather than the $10k sleeve base, and the risk limits never bound
+at all — `max_position_pct = 8.0` parsed as a FRACTION meaning 800% of equity
+(#1859, fixed by #1863). Effective per-position ceiling: **$978k on a $97.8k
+account**.
+
+### 1.3 Nine arms never had an engine
+
+8 arms: **29 rows each, lifetime NAV range exactly 0**, pinned at 1,000,000c.
+They accrue a flat row every business day and have never moved.
+`vrp_harvest_paper`: 29 rows, range 129c.
+
+### 1.4 The orchestration was never started
+
+ADR-023 Phase-4's design is one systemd instance per arm. Measured:
+
+```
+sibyl-strat@.service          disabled   <- ZERO instances ever started
+                                            (0 loaded units; 0 journal mentions across July)
+sibyl-strat-returns.timer     enabled    <- running
+sibyl-options-sleeves.timer   enabled    <- running
+```
+
+### 1.5 The one engine that runs is latched
+
+`sibyl-dx-paper.service` is active, reads `configs/paper_alpaca_delta_hedge.toml`:
+
+```
+killed:       true
+reason:       "pre-flight: 2 unaccounted startup positions"
+total_orders: 0
+cycle_count:  390
+```
+
+Open as #1848. Note the reason is **unresolvable by design** on a shared
+account: every arm's positions are "unaccounted" to every other arm.
+
+### 1.6 Prior art — the same shape, twice
+
+The Phase-4 runbook records that the predecessor units
+(`sibyl-dx-paper-{iron-condor,vol-arb,earnings-straddle}`) were "previously
+NEUTERED by a multi-line instruments parse bug (traded a bogus `[`
+instrument)". They were disabled during the seed wave and replaced by a
+template that was then never started. **Replacing units with more units did not
+produce a trade.**
+
+---
+
+## 2. Panel verdict (7 legs, high effort, 2026-08-17)
+
+**Unanimous on the root cause:** this is a DESIGN failure, not a language or
+engine failure. There is no point in the system where reality is compared to
+intent. Every seam — config→engine, engine→broker, broker→accounting,
+orchestration→measurement — trusts its input. Four ordinary bugs each passed
+silently through an unvalidated boundary.
+
+Kimi put it best: *"you don't have a code-quality problem; you have a silence
+problem. The parts that failed loudly were handled in 8 days — the kill
+criteria work. The parts that failed silently ran for a month."*
+
+**On the architecture — 6 of 7 say the per-arm/shared-account split IS the
+problem.** One broker account cannot host N independently-sizing processes:
+there is one equity number, so "sleeve independence" is a fiction unless it is
+a ledger inside the producer. It generated BOTH catastrophic modes — the sizing
+blowup and the unresolvable reconciliation latch. Also: measurement had
+*concrete* units (someone ran `enable`) while production had a *template*
+requiring an instantiation step nobody ran. A single concrete unit cannot be
+"mostly enabled".
+
+**On rewrite — 5 of 7 say replace the producer** (Python, where the measurement
+layer already lives). Kimi dissents usefully: build the verification spine
+FIRST, because *"a rewrite without it just produces a new,
+differently-unverified system"*. Mistral alone says just start the 11 services —
+rejected: that is precisely what blew up two sleeves in 8 days.
+
+**Unanimous: do NOT pre-register Wave-3b now.**
+
+---
+
+## 3. The plan
+
+Sequenced so that each step is verifiable before the next. Kimi and the rewrite
+camp agree on the ORDER; they differ only on whether the OCaml engine is
+retired afterwards, which this plan defers until evidence decides it.
+
+### Step 0 — void the current campaign, in writing
+The 40 accrued days are dead for gating. Record it as an ADR-023 addendum. Do
+not pre-register Wave-3b membership. *(Nothing to build.)*
+
+### Step 1 — the verification spine (required under EVERY scenario)
+- **Smoke trade at startup.** A producer's first action is one minimal paper
+  order, polled to fill, confirmed present in BOTH the broker's order history
+  and `options_trades.jsonl`. Any step fails ⇒ exit non-zero, sleeve NOT marked
+  healthy. This alone would have caught every failure above on day one: the
+  never-started arms (no smoke trade), the percent bug (an 800%-sized order),
+  the `[` parse bug (unresolvable instrument), the latch (non-zero exit).
+- **Attested rows.** The returns writer refuses to write a NAV row without a
+  fresh producer heartbeat. A flat NAV with a live producer attesting "no
+  position, no orders" is valid; **pinned-at-seed with no producer is rejected
+  at write time**. The phantom rows looked real because there was no provenance
+  field to be absent — add one.
+- **Roster↔liveness join.** Campaign membership must equal running producers.
+  Nearly free, and it flags 9 of 11 arms instantly.
+- **Promote the two existing monitors from dashboards to GATES.** The
+  producer-liveness and degenerate-output checks built 2026-08-15/17 already
+  diagnose this correctly. Zero mark-delta AND zero orders over the window must
+  make an arm **ineligible**, not merely flagged.
+
+### Step 2 — one producer, one arm, one fill
+One process, one systemd unit, one config, ONE arm. Sleeve capital hard-coded
+at $10,000; **broker equity may only reduce permissible size, never increase
+it**. A defined-risk structure with a computable max loss, asserted against the
+sleeve base *in the order path* before submit — because config parsing will be
+wrong again someday. Success is not "the service is active": success is **a
+fill in `options_trades.jsonl` and a NAV ≠ 1,000,000c in the same session**.
+
+### Step 3 — five green sessions, then ONE member
+The arm must produce a fill or an explicit coded `no_trade` reason on 5
+consecutive sessions with the spine green. **First trade becomes a
+prerequisite for campaign registration** — never again commit a 30-day window
+to an arm that has not traded. Then register Wave-3b with that single member
+and start its clock.
+
+### Step 4 — add arms in-process, one at a time
+Each new arm is a module inside the same process with its own ledger, not a new
+systemd instance. Each passes the spine before it accrues.
+
+### Step 5 — decide the engine's fate on evidence
+If making the OCaml engine multi-arm + heartbeat-emitting is a bigger lift than
+writing the arm in Python, retire it. That decision is cheap once the spine
+exists, and expensive to guess at now.
+
+---
+
+## 4. A gate-definition problem this exposed
+
+**M2 as written is weak.** ADR-026 requires "≥30 daily net-of-cost return
+rows". A dormant arm accrues 30 flat rows perfectly well — the criterion is
+satisfiable by an arm that has never traded, which is exactly the state 8 arms
+are in today. The protocol's §4 evaluability separately requires nonzero
+variance, so such a campaign would satisfy the release gate and still be
+non-evaluable at the look.
+
+Proposed (panel-endorsed) redefinition: **≥30 ATTESTED rows AND ≥1 verified
+order in the window, per arm.** Changing a gate deserves scrutiny — this is a
+tightening that closes a hole, made BEFORE the evidence it would judge exists,
+which is the honest time to do it.
+
+---
+
+## 5. What this means for 8/19
+
+Nothing, and that is the point. M1 (the decision-look artifact) is on track and
+unaffected. **M2 was never going to be met by 8/19** — it needs 30 observation
+days from a producer that has placed zero orders in a month. The look date is
+not an accrual date.
