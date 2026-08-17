@@ -35,7 +35,10 @@ SPREAD = [
 ]
 
 
-def _plan(max_loss_cents: int = 49_966) -> TradePlan:
+# (500c/share width - 52c/share credit) x 100 = 44_800c, the REAL worst case
+# of the 2026-08-17 live spread. The 49_966 originally recorded subtracted a
+# per-share credit from a per-contract width.
+def _plan(max_loss_cents: int = 44_800) -> TradePlan:
     return TradePlan(
         legs=SPREAD,
         qty=1,
@@ -130,7 +133,7 @@ def test_a_filled_session_records_the_evidence(tmp_path: Path) -> None:
     assert out.status == "filled"
     assert out.green
     assert out.filled_qty == 1
-    assert out.max_loss_cents == 49_966
+    assert out.max_loss_cents == 44_800
     assert out.exchange_order_id == "srv-77", "the BROKER id, which is what reconciles"
     assert out.session_date == "2026-08-17"
 
