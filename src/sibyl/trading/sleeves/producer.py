@@ -37,8 +37,12 @@ All money is integer cents (`.claude/rules/positions-ledger.md`).
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
 from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
@@ -253,3 +257,195 @@ async def smoke_trade(
         reason=f"timed out after {max_polls} polls still in '{status}' — not a fill",
         terminal_status=status.lower(),
     )
+
+
+# ---------------------------------------------------------------------------
+# SESSIONS — the five-green-sessions gate (plan step 3)
+# ---------------------------------------------------------------------------
+
+# A no-trade outcome is only an OBSERVATION if the producer can say WHY. If any
+# string counted, "ok" would count and the gate would be decorative — so the
+# vocabulary is closed and pre-declared. It deliberately includes the
+# unflattering codes: those are the ones a real producer actually hits, and a
+# vocabulary that only admits flattering outcomes teaches the producer to lie.
+NO_TRADE_REASONS = frozenset(
+    {
+        "no_signal",  # the rule evaluated and declined — the honest common case
+        "risk_blocked",  # a gate refused it (sizing, max-loss, kill switch)
+        "quote_unavailable",  # no usable NBBO to price against
+        "market_closed",  # ran outside RTH
+        "insufficient_capital",  # sleeve base cannot fund the smallest structure
+        "position_limit",  # the arm already holds its permitted exposure
+    }
+)
+
+# Consecutive sessions an arm must produce before it may be REGISTERED as a
+# campaign member. Five is the plan's number; the point is that it is checked
+# against sessions, not runs, and BEFORE a 30-day window is committed to an arm.
+REQUIRED_GREEN_SESSIONS = 5
+
+
+@dataclass(frozen=True)
+class SessionOutcome:
+    """What one producer session actually did. A fill, or a coded refusal.
+
+    ``status`` and ``reason`` are separate fields on purpose: borrowing a
+    legitimate no-trade code must not launder a crash into a green session.
+    """
+
+    session_date: str
+    arm: str
+    status: str  # "filled" | "no_trade" | "failed"
+    reason: str
+    symbol: str = ""
+    exchange_order_id: str = ""
+    filled_qty: int = 0
+    max_loss_cents: int = 0
+
+    @property
+    def green(self) -> bool:
+        """Did this session PRODUCE?
+
+        A fill counts only if contracts actually moved — "filled, 0 contracts"
+        is "the service is active" wearing better clothes, and that phrase is
+        exactly what 40 days of phantom evidence was built on.
+        """
+        if self.status == "filled":
+            return self.filled_qty > 0
+        if self.status == "no_trade":
+            return self.reason in NO_TRADE_REASONS
+        return False
+
+    @property
+    def explain(self) -> str:
+        """Why this session is or is not green, in the row itself."""
+        if self.green:
+            return f"{self.arm} {self.session_date}: GREEN ({self.status}/{self.reason})"
+        if self.status == "no_trade" and self.reason not in NO_TRADE_REASONS:
+            return (
+                f"{self.arm} {self.session_date}: NOT green — no_trade reason "
+                f"{self.reason!r} is not one of the declared codes "
+                f"({', '.join(sorted(NO_TRADE_REASONS))})"
+            )
+        if self.status == "filled":
+            return (
+                f"{self.arm} {self.session_date}: NOT green — filled with "
+                f"{self.filled_qty} contracts"
+            )
+        return f"{self.arm} {self.session_date}: NOT green — status {self.status!r}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session_date": self.session_date,
+            "arm": self.arm,
+            "status": self.status,
+            "reason": self.reason,
+            "symbol": self.symbol,
+            "exchange_order_id": self.exchange_order_id,
+            "filled_qty": self.filled_qty,
+            "max_loss_cents": self.max_loss_cents,
+            # Derived, but written down: a reader must be able to see the
+            # verdict WITH the values it came from, without re-deriving it.
+            "green": self.green,
+        }
+
+
+def append_session(path: Path, outcome: SessionOutcome) -> None:
+    """Append one session to the durable log. APPEND-ONLY, deliberately.
+
+    The evidence a gate reads must not be rewritable by the thing it judges, so
+    a re-run adds a row rather than replacing one. ``green_session_streak``
+    resolves same-session duplicates on read (last write wins), which keeps the
+    fix-and-retry case honest without letting the log be edited.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as fh:
+        fh.write(json.dumps(outcome.to_dict()) + "\n")
+
+
+def load_sessions(path: Path) -> list[SessionOutcome]:
+    """Read the session log, skipping corrupt lines rather than dying on them."""
+    if not path.exists():
+        return []
+    out: list[SessionOutcome] = []
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return []
+    for i, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+            out.append(
+                SessionOutcome(
+                    session_date=str(row["session_date"]),
+                    arm=str(row["arm"]),
+                    status=str(row["status"]),
+                    reason=str(row.get("reason") or ""),
+                    symbol=str(row.get("symbol") or ""),
+                    exchange_order_id=str(row.get("exchange_order_id") or ""),
+                    filled_qty=int(row.get("filled_qty") or 0),
+                    max_loss_cents=int(row.get("max_loss_cents") or 0),
+                )
+            )
+        except (ValueError, KeyError, TypeError):
+            logger.warning("producer sessions: corrupt line %d in %s — skipped", i, path)
+    return out
+
+
+def _business_days_between(earlier: date, later: date) -> int:
+    """Weekdays strictly after ``earlier`` up to and including ``later``.
+
+    Fri→Mon is 1. Deliberately calendar-only: market holidays are NOT modelled,
+    so a holiday reads as a gap and breaks a streak. That errs toward demanding
+    more evidence, which is the correct direction for a gate that authorizes
+    committing a 30-day measurement window.
+    """
+    if later <= earlier:
+        return 0
+    n = 0
+    cur = earlier
+    while cur < later:
+        cur = date.fromordinal(cur.toordinal() + 1)
+        if cur.weekday() < 5:
+            n += 1
+    return n
+
+
+def green_session_streak(outcomes: Iterable[SessionOutcome]) -> int:
+    """Consecutive green SESSIONS ending at the most recent one.
+
+    Three deliberate choices, each closing a way to fake five:
+
+    * counted from the END, not the best run anywhere in history — a gate must
+      read the CURRENT state, and ten green sessions followed by a failure means
+      the arm is broken now;
+    * a SKIPPED session breaks the streak. Counting log entries instead of
+      sessions would let five runs spread over a month with silent gaps satisfy
+      "five consecutive sessions", and a session the producer never ran is
+      missing, not green. Adjacency is business-day adjacency, so a weekend is
+      not a gap (the same argument the returns writer makes about NAV rows);
+    * duplicate rows for one session collapse to the LAST one — a retry inside
+      a session is one observation, so five reruns in an afternoon cannot clear
+      a five-session gate, while a producer that failed, was fixed, and then
+      filled still had a green session.
+    """
+    by_date: dict[str, SessionOutcome] = {}
+    for o in outcomes or ():
+        by_date[o.session_date] = o  # last write wins within a session
+    streak = 0
+    prev: date | None = None
+    for iso in sorted(by_date, reverse=True):
+        try:
+            day = date.fromisoformat(iso)
+        except ValueError:
+            break
+        if prev is not None and _business_days_between(day, prev) != 1:
+            break  # a session the producer never ran is missing, not green
+        if not by_date[iso].green:
+            break
+        streak += 1
+        prev = day
+    return streak
