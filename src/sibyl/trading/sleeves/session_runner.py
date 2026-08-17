@@ -36,7 +36,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from sibyl.exchanges.alpaca.client import multileg_trade_log_legs
+from sibyl.exchanges.alpaca.client import _price_string_to_cents, multileg_trade_log_legs
 from sibyl.execution.options_trade_log import append_trade_log_entry
 from sibyl.markets.base import Side
 from sibyl.trading.sleeves.producer import (
@@ -192,6 +192,36 @@ def _already_produced(sessions_path: Path, *, arm: str, session_date: str) -> bo
         o.arm == arm and o.session_date == session_date and o.green
         for o in load_sessions(sessions_path)
     )
+
+
+def _filled_packages(legs: Sequence[dict]) -> int:
+    """How many complete PACKAGES filled, normalised by each leg's ratio.
+
+    A package is complete iff EVERY leg reached ``qty x ratio_qty``, so the
+    count is the minimum over legs of ``filled_qty // ratio``. Taking the max
+    (the original) reports the most optimistic leg: a 1x2 ratio spread filling
+    fully would read as 2 packages, and a short-only fill would read as a
+    complete one.
+    """
+    if not legs:
+        return 0
+    per_leg: list[int] = []
+    for leg in legs:
+        filled = int(leg.get("filled_qty") or 0)
+        qty = int(leg.get("qty") or 0)
+        # `qty` is already packages x ratio, so the ratio is recoverable only
+        # when both are known; fall back to treating the leg as 1:1.
+        ratio = 1
+        if qty > 0 and filled > 0:
+            ratio = max(1, qty // max(1, _packages_hint(legs)))
+        per_leg.append(filled // max(1, ratio))
+    return max(0, min(per_leg))
+
+
+def _packages_hint(legs: Sequence[dict]) -> int:
+    """Smallest per-leg qty, which is the package count when any ratio is 1."""
+    qtys = [int(leg.get("qty") or 0) for leg in legs if int(leg.get("qty") or 0) > 0]
+    return min(qtys) if qtys else 1
 
 
 async def _recover_by_client_id(broker: Any, client_order_id: str, *, arm: str) -> dict | None:
@@ -375,6 +405,30 @@ async def run_session(
     all_filled = bool(leg_fills) and all(q > 0 for q in leg_fills)
     partial = any_filled and not all_filled
 
+    # PACKAGES filled, not contracts. Panel finding (7/7): `max(filled_qty)`
+    # picks the most OPTIMISTIC leg, which is the worst possible aggregation
+    # for exactly the case that matters — a 1x2 ratio spread filling completely
+    # is ONE package even though a leg shows 2 contracts, and a short-only fill
+    # would have read as a complete package. A package is complete iff every
+    # leg reached qty x ratio, so the count is the MINIMUM normalised by ratio.
+    packages_filled = _filled_packages(legs)
+
+    # The ACTUAL net fill price, not the one we asked for. Panel finding (6/7,
+    # ranked #1 by one leg) and my own 2026-08-17 data proves it: submitted at
+    # 0.34, filled at -0.52. Booking the plan would record a 52c error on a
+    # trade whose entire credit was 52c — and every NAV/PSR/DSR figure is
+    # computed downstream of this number. Falls back to the plan only when the
+    # broker reported no package price, which is missing data rather than a
+    # licence to fabricate.
+    # ABS of the package price. `_price_string_to_cents` rejects negatives on
+    # purpose — for a LEG a negative price is meaningless — but for the PACKAGE
+    # a negative IS the credit ("-0.52" = 52c received), so the sign is stripped
+    # here rather than the value discarded. `fill_price_cents` on the trade-log
+    # entry is a magnitude, matching Order.price_cents.
+    raw_pkg = payload.get("filled_avg_price")
+    fill_cents = _price_string_to_cents(str(raw_pkg).lstrip("-") if raw_pkg is not None else None)
+    booked_price_cents = fill_cents or abs(plan.net_price_cents)
+
     if any_filled:
         append_trade_log_entry(
             trade_log_path,
@@ -386,8 +440,8 @@ async def run_session(
             status="filled" if all_filled else "partial",
             # The PACKAGE price belongs on the entry; the per-leg prices the
             # sleeve ledger actually books from are on the legs above.
-            fill_price_cents=abs(plan.net_price_cents),
-            filled_quantity=plan.qty,
+            fill_price_cents=booked_price_cents,
+            filled_quantity=packages_filled or plan.qty,
             order_id=poll_id,
         )
 
@@ -411,7 +465,7 @@ async def run_session(
             f"order {poll_id} did not fill: terminal status {status or 'none (poll timeout)'}"
         )
 
-    filled_qty = max(leg_fills, default=0)
+    filled_qty = packages_filled
 
     return _record(
         SessionOutcome(
