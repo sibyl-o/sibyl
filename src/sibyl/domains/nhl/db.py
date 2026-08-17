@@ -35,6 +35,10 @@ _TRANSIENT_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError)
 _MAX_RETRIES = 3
 _BACKOFF_DELAYS = (0.5, 1.0, 2.0)
 
+# Bound individual queries so a slow/locked DB query can't hold a thread
+# indefinitely and trigger the systemd TimeoutStartSec SIGTERM (OPS #2878).
+_STATEMENT_TIMEOUT_MS = 120_000
+
 _SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 
 
@@ -98,6 +102,7 @@ class NHLDatabase:
                         4,
                         self.dsn,
                         password=self._password,
+                        options=f"-c statement_timeout={_STATEMENT_TIMEOUT_MS}",
                     )
                     logger.debug(
                         "NHL connection pool created: %s:%d/%s",
@@ -142,13 +147,20 @@ class NHLDatabase:
 
         Retries up to 3 times on transient connection errors with
         exponential backoff (0.5s, 1s, 2s).
+
+        Uses a psycopg2 cursor directly instead of pd.read_sql_query to avoid
+        the pandas 2.x DBAPI2 deprecation warning.  The statement_timeout set
+        on the pool connection bounds each query against indefinite hangs.
         """
         for attempt in range(_MAX_RETRIES):
             conn = self._fresh_connection()
             try:
-                result = pd.read_sql_query(query, conn, params=params)
+                with conn.cursor() as cur:
+                    cur.execute(query, params)
+                    cols = [desc[0] for desc in cur.description] if cur.description else []
+                    rows = cur.fetchall()
                 self._return_connection(conn)
-                return result
+                return pd.DataFrame(rows, columns=cols)
             except _TRANSIENT_ERRORS as exc:
                 self._return_connection(conn, close=True)
                 if attempt < _MAX_RETRIES - 1:

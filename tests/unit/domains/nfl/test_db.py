@@ -24,6 +24,7 @@ class TestNFLDatabaseConfig:
         assert config.password == ""
         assert config.min_connections == 1
         assert config.max_connections == 10
+        assert config.statement_timeout_ms == 120_000
 
     def test_from_dict(self) -> None:
         """Test creating config from dictionary."""
@@ -285,25 +286,25 @@ class TestNFLDatabase:
         mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
-    @patch("sibyl.domains.nfl.db.pd")
-    def test_fetch_dataframe(self, mock_pd: MagicMock, mock_pool_class: MagicMock) -> None:
-        """Test fetch_dataframe method."""
+    def test_fetch_dataframe(self, mock_pool_class: MagicMock) -> None:
+        """Test fetch_dataframe uses cursor (not pd.read_sql_query) and returns correct DataFrame."""
         mock_pool = MagicMock()
         mock_conn = MagicMock()
-        mock_df = MagicMock()
-        mock_pd.read_sql_query.return_value = mock_df
+        mock_cursor = MagicMock()
+        mock_cursor.description = [("game_id",), ("season",)]
+        mock_cursor.fetchall.return_value = [("g1", 2025), ("g2", 2025)]
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+        mock_conn.cursor.return_value.__exit__.return_value = False
         mock_pool.getconn.return_value = mock_conn
         mock_pool_class.return_value = mock_pool
 
         db = NFLDatabase()
-        result = db.fetch_dataframe("SELECT * FROM test", ("param",))
+        result = db.fetch_dataframe("SELECT game_id, season FROM games", ("param",))
 
-        assert result == mock_df
-        mock_pd.read_sql_query.assert_called_once_with(
-            "SELECT * FROM test",
-            mock_conn,
-            params=("param",),
-        )
+        assert list(result.columns) == ["game_id", "season"]
+        assert len(result) == 2
+        assert result["game_id"].tolist() == ["g1", "g2"]
+        mock_cursor.execute.assert_called_once_with("SELECT game_id, season FROM games", ("param",))
         mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
@@ -326,7 +327,7 @@ class TestNFLDatabase:
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_pool_created_with_correct_params(self, mock_pool_class: MagicMock) -> None:
-        """Test that pool is created with DSN and password passed separately."""
+        """Test that pool is created with DSN, password, and statement_timeout option."""
         config = NFLDatabaseConfig(
             host="testhost",
             port=5432,
@@ -345,6 +346,7 @@ class TestNFLDatabase:
             20,
             expected_dsn,
             password="testpass",
+            options=f"-c statement_timeout={config.statement_timeout_ms}",
         )
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")

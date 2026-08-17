@@ -63,6 +63,11 @@ class NFLDatabaseConfig:
     password: str = ""
     min_connections: int = 1
     max_connections: int = 10
+    # Bound individual queries so a slow/locked DB query can't hold a thread
+    # for the full 30-minute systemd TimeoutStartSec (OPS #2878).  120 s is
+    # generous for any real retrain query; raise if a legitimate query ever
+    # exceeds it.  Units: milliseconds (PostgreSQL statement_timeout).
+    statement_timeout_ms: int = 120_000
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> NFLDatabaseConfig:
@@ -112,6 +117,7 @@ class NFLDatabase:
                         self.config.max_connections,
                         self.dsn,
                         password=self.config.password,
+                        options=f"-c statement_timeout={self.config.statement_timeout_ms}",
                     )
         return self._pool
 
@@ -210,13 +216,23 @@ class NFLDatabase:
         query: str,
         params: tuple[Any, ...] | None = None,
     ) -> Any:
-        """Execute query and return pandas DataFrame."""
+        """Execute query and return pandas DataFrame.
+
+        Uses a psycopg2 cursor directly instead of pd.read_sql_query so we
+        avoid the pandas DBAPI2 deprecation warning (pandas 2.x only supports
+        SQLAlchemy connectables).  The statement_timeout set on the pool
+        connection bounds each query and prevents the thread from blocking for
+        the full systemd TimeoutStartSec when the DB is slow or locked.
+        """
         for attempt in range(_MAX_RETRIES):
             conn = self._fresh_connection()
             try:
-                result = pd.read_sql_query(query, conn, params=params)
+                with conn.cursor() as cur:
+                    cur.execute(query, params)
+                    cols = [desc[0] for desc in cur.description] if cur.description else []
+                    rows = cur.fetchall()
                 self._return_connection(conn)
-                return result
+                return pd.DataFrame(rows, columns=cols)
             except _TRANSIENT_ERRORS as exc:
                 self._return_connection(conn, close=True)
                 if attempt < _MAX_RETRIES - 1:

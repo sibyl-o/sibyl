@@ -6,7 +6,6 @@ All tests mock out the connection pool — no real DB connection is made.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -115,20 +114,30 @@ class TestSchemaFile:
 class TestFetchDataframe:
     """Tests for fetch_dataframe using a mocked connection pool."""
 
+    def _make_cursor_mock(
+        self, mock_conn: MagicMock, cols: list[str], rows: list[tuple]
+    ) -> MagicMock:
+        """Wire a mock connection so conn.cursor().__enter__ returns a cursor with data."""
+        mock_cursor = MagicMock()
+        mock_cursor.description = [(c,) for c in cols]
+        mock_cursor.fetchall.return_value = rows
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+        mock_conn.cursor.return_value.__exit__.return_value = False
+        return mock_cursor
+
     def test_fetch_dataframe_returns_dataframe(self) -> None:
         db = MLBDatabase()
         mock_pool = MagicMock()
         mock_conn = MagicMock()
         mock_pool.getconn.return_value = mock_conn
         db._pool = mock_pool
+        self._make_cursor_mock(mock_conn, ["season", "home_team"], [(2025, "NYY")])
 
-        expected_df = pd.DataFrame({"season": [2025], "home_team": ["NYY"]})
-        with patch("sibyl.domains.mlb.db.pd.read_sql_query", return_value=expected_df) as mock_read:
-            result = db.fetch_dataframe("SELECT * FROM mlb_games WHERE season = %s", (2025,))
+        result = db.fetch_dataframe("SELECT * FROM mlb_games WHERE season = %s", (2025,))
 
         assert isinstance(result, pd.DataFrame)
         assert list(result.columns) == ["season", "home_team"]
-        mock_read.assert_called_once()
+        assert len(result) == 1
         mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     def test_fetch_dataframe_passes_params(self) -> None:
@@ -137,14 +146,11 @@ class TestFetchDataframe:
         mock_conn = MagicMock()
         mock_pool.getconn.return_value = mock_conn
         db._pool = mock_pool
+        mock_cursor = self._make_cursor_mock(mock_conn, ["c"], [])
 
-        patch_target = "sibyl.domains.mlb.db.pd.read_sql_query"
-        with patch(patch_target, return_value=pd.DataFrame()) as mock_read:
-            db.fetch_dataframe("SELECT 1 WHERE season = %s", (2024,))
+        db.fetch_dataframe("SELECT 1 WHERE season = %s", (2024,))
 
-        call_kwargs = mock_read.call_args
-        assert call_kwargs is not None
-        assert (2024,) in call_kwargs.args or call_kwargs.kwargs.get("params") == (2024,)
+        mock_cursor.execute.assert_called_once_with("SELECT 1 WHERE season = %s", (2024,))
 
     def test_fetch_dataframe_no_params(self) -> None:
         db = MLBDatabase()
@@ -152,12 +158,12 @@ class TestFetchDataframe:
         mock_conn = MagicMock()
         mock_pool.getconn.return_value = mock_conn
         db._pool = mock_pool
+        mock_cursor = self._make_cursor_mock(mock_conn, [], [])
+        mock_cursor.description = None
 
-        patch_target = "sibyl.domains.mlb.db.pd.read_sql_query"
-        with patch(patch_target, return_value=pd.DataFrame()) as mock_read:
-            db.fetch_dataframe("SELECT 1")
+        db.fetch_dataframe("SELECT 1")
 
-        mock_read.assert_called_once()
+        mock_cursor.execute.assert_called_once_with("SELECT 1", None)
 
 
 class TestExecute:
@@ -342,18 +348,17 @@ class TestRetryOnTransientError:
         mock_pool.getconn.side_effect = [mock_conn_bad, mock_conn_good]
         db._pool = mock_pool
 
-        expected_df = pd.DataFrame({"a": [1]})
-        call_count = 0
+        # Bad connection: cursor() raises OperationalError
+        mock_conn_bad.cursor.side_effect = psycopg2.OperationalError("conn gone")
 
-        def _fake_read_sql(query: str, conn: Any, params: Any = None) -> pd.DataFrame:
-            nonlocal call_count
-            call_count += 1
-            if conn is mock_conn_bad:
-                raise psycopg2.OperationalError("conn gone")
-            return expected_df
+        # Good connection: cursor returns valid data
+        mock_cursor_good = MagicMock()
+        mock_cursor_good.description = [("a",)]
+        mock_cursor_good.fetchall.return_value = [(1,)]
+        mock_conn_good.cursor.return_value.__enter__.return_value = mock_cursor_good
+        mock_conn_good.cursor.return_value.__exit__.return_value = False
 
-        with patch("sibyl.domains.mlb.db.pd.read_sql_query", side_effect=_fake_read_sql):
-            result = db.fetch_dataframe("SELECT 1")
+        result = db.fetch_dataframe("SELECT 1")
 
         assert list(result.columns) == ["a"]
         mock_sleep.assert_called_once_with(0.5)
