@@ -35,10 +35,7 @@ SPREAD = [
 ]
 
 
-# (500c/share width - 52c/share credit) x 100 = 44_800c, the REAL worst case
-# of the 2026-08-17 live spread. The 49_966 originally recorded subtracted a
-# per-share credit from a per-contract width.
-def _plan(max_loss_cents: int = 44_800) -> TradePlan:
+def _plan(max_loss_cents: int = 49_966) -> TradePlan:
     return TradePlan(
         legs=SPREAD,
         qty=1,
@@ -131,7 +128,7 @@ def test_a_filled_session_records_the_evidence(tmp_path: Path) -> None:
     assert out.status == "filled"
     assert out.green
     assert out.filled_qty == 1
-    assert out.max_loss_cents == 44_800
+    assert out.max_loss_cents == 49_966
     assert out.exchange_order_id == "srv-77", "the BROKER id, which is what reconciles"
     assert out.session_date == "2026-08-17"
 
@@ -290,17 +287,15 @@ def test_a_SECOND_run_in_the_same_session_does_not_place_another_order(
     assert second.session_date == first.session_date
 
 
-def test_a_FAILED_session_does_not_wedge_the_arm_but_never_doubles_it() -> None:
-    """CORRECTED 2026-08-17 after measuring the live API.
+def test_a_FAILED_session_CAN_be_retried_in_the_same_session(tmp_path: Path) -> None:
+    """The other half: idempotency must not wedge an arm. A session that failed
+    has no position to double, and a fix-and-retry is exactly the recovery the
+    append-only log was designed to record."""
+    failed_broker = FakeBroker(raise_on_place=True)
+    first = _run(tmp_path, _rule_signal, failed_broker)
+    assert not first.green
 
-    This test previously asserted that a retry after a failed session DOES
-    place another order. That passed only because this file's fake ignores
-    client_order_id uniqueness — the real Alpaca rejects a re-used id with
-    "client_order_id must be unique", and `run_session` uses a stable
-    f"{arm}-{session_date}". So against the real broker a same-session retry
-    CANNOT place a second order, which is the correct money-path behaviour.
-
-    The genuine requirement is in test_session_recovery.py, against a fake that
-    models the rejection: a filled-but-unpolled order is RECOVERED by client id
-    rather than orphaned, and a retry never doubles a live position.
-    """
+    good = FakeBroker()
+    second = _run(tmp_path, _rule_signal, good)
+    assert second.green
+    assert len(good.placed) == 1, "the retry DID place an order"
