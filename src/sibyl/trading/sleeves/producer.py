@@ -285,6 +285,12 @@ NO_TRADE_REASONS = frozenset(
 # against sessions, not runs, and BEFORE a 30-day window is committed to an arm.
 REQUIRED_GREEN_SESSIONS = 5
 
+# How far behind ``as_of`` the arm's most recent session may be before its
+# evidence is stale. One business day, because the gate runs in the morning
+# BEFORE that day's session — so "ran yesterday" is normal operation while
+# "ran five weeks ago" is a producer that has stopped.
+MAX_SESSION_LAG_BDAYS = 1
+
 
 @dataclass(frozen=True)
 class SessionOutcome:
@@ -526,3 +532,151 @@ def market_session_date(when: datetime) -> str:
             "timezone is how the UTC-midnight boundary bug returns silently."
         )
     return when.astimezone(MARKET_TZ).date().isoformat()
+
+
+# ---------------------------------------------------------------------------
+# REGISTRATION — a liveness streak is not a trading record
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RegistrationVerdict:
+    """May this arm be registered as a campaign member, and on what evidence.
+
+    Ships the values it was derived from (the ``doctor/probe.py`` convention),
+    so a reader can disagree with the verdict without re-running it.
+    """
+
+    arm: str
+    as_of: str
+    green_streak: int
+    verified_fills: int
+    required_streak: int
+    may_register: bool
+    reason: str
+
+
+def _is_verified_fill(o: SessionOutcome, *, sleeve_base_cents: int) -> bool:
+    """Does this session record a fill that can be BELIEVED?
+
+    A ``filled`` row is a claim until it carries the two things that make it
+    checkable:
+
+    * an EXCHANGE order id — without it there is nothing to reconcile against,
+      and anything could write ``status=filled, filled_qty=1`` into the log;
+    * a positive max loss WITHIN the sleeve cap. Zero means nobody computed the
+      worst case, and an uncomputed max loss cannot be checked against the cap
+      at all. A fill that BREACHED the cap is evidence of a sizing failure, not
+      of a working producer, and must never be the thing that unlocks a
+      measurement window.
+    """
+    if o.status != "filled" or o.filled_qty <= 0:
+        return False
+    if not o.exchange_order_id.strip():
+        return False
+    cap = max_order_notional_cents(
+        sleeve_base_cents=sleeve_base_cents, broker_equity_cents=sleeve_base_cents
+    )
+    return 0 < o.max_loss_cents <= cap
+
+
+def evaluate_registration(
+    outcomes: Iterable[SessionOutcome],
+    *,
+    arm: str,
+    as_of: str,
+    sleeve_base_cents: int = 1_000_000,
+) -> RegistrationVerdict:
+    """Two independent questions, both of which must pass.
+
+    The plan's step 3 requires BOTH a five-session streak and a first trade:
+    *"never again commit a 30-day window to an arm that has not traded."* But a
+    coded ``no_trade`` day is legitimately green — an arm that evaluated its
+    rule and declined has produced a real observation — so five quiet days gave
+    a perfect streak from an arm that had never placed an order. That is
+    exactly the state 9 of 11 arms were in for 40 days.
+
+    The two are kept SEPARATE rather than folded into one definition of
+    "green", deliberately. Making a quiet day non-green would discard a real
+    observation and would pressure a producer into trading for the sake of the
+    gate — which is how you get 51 buys of the same contract. So: liveness is
+    measured by the streak, capability by the trading record, and registration
+    needs both.
+
+    A fill ANYWHERE in the arm's history counts toward the trading record, not
+    only inside the streak window: an arm that traded in July, went quiet, and
+    has now produced five clean sessions genuinely has demonstrated it can
+    trade. Recency is the streak's job.
+
+    STALENESS is checked here rather than inside ``green_session_streak``,
+    which stays a pure count. The streak is measured from the arm's OWN last
+    session, so five green sessions ending five weeks ago still return 5 —
+    correct as a measurement, wrong as a gate. Registration commits a 30-day
+    window STARTING NOW, so the evidence has to be about a producer running
+    now, not one that was. One business day of lag is normal operation (the
+    gate runs in the morning, before that day's session).
+    """
+    rows = [o for o in outcomes or () if o.arm == arm]
+    streak = green_session_streak(rows, arm=arm, as_of=as_of)
+
+    cutoff = date.fromisoformat(as_of)
+    dated = [o.session_date for o in rows if _not_future(o.session_date, cutoff)]
+    last_session = max(dated) if dated else ""
+    lag = _business_days_between(date.fromisoformat(last_session), cutoff) if last_session else None
+    stale = lag is not None and lag > MAX_SESSION_LAG_BDAYS
+    fills = [
+        o
+        for o in rows
+        if _not_future(o.session_date, cutoff)
+        and _is_verified_fill(o, sleeve_base_cents=sleeve_base_cents)
+    ]
+    claimed = [o for o in rows if o.status == "filled" and o.filled_qty > 0]
+
+    if stale:
+        reason = (
+            f"{arm}'s evidence is STALE: its most recent session is {last_session}, {lag} "
+            f"business days before {as_of} (max {MAX_SESSION_LAG_BDAYS}). A streak is measured "
+            "from the arm's own last session, so a producer that stopped weeks ago still "
+            "reports a perfect one — and registration commits a window starting NOW"
+        )
+    elif streak < REQUIRED_GREEN_SESSIONS and not fills:
+        reason = (
+            f"{arm} has a {streak}-session streak (needs {REQUIRED_GREEN_SESSIONS}) and has "
+            "never placed a verified order"
+        )
+    elif streak < REQUIRED_GREEN_SESSIONS:
+        reason = (
+            f"{arm} has {len(fills)} verified fill(s) but only a {streak}-session streak "
+            f"(needs {REQUIRED_GREEN_SESSIONS} consecutive)"
+        )
+    elif not fills and not claimed:
+        reason = (
+            f"{arm} has a clean {streak}-session streak but has NEVER PLACED AN ORDER — a "
+            "liveness streak is not a trading record, and committing a 30-day measurement "
+            "window to an untraded arm is the mistake this gate exists to prevent"
+        )
+    elif not fills:
+        cap = max_order_notional_cents(
+            sleeve_base_cents=sleeve_base_cents, broker_equity_cents=sleeve_base_cents
+        )
+        reason = (
+            f"{arm} has a clean {streak}-session streak and {len(claimed)} claimed fill(s), but "
+            f"no VERIFIED fill: each must carry an exchange order id and a max loss in "
+            f"(0, {cap}c]. A fill with no broker evidence is a claim; one over the cap is a "
+            "sizing failure"
+        )
+    else:
+        reason = (
+            f"{arm} may register: {streak} consecutive green sessions and {len(fills)} "
+            f"verified fill(s) as of {as_of}"
+        )
+
+    return RegistrationVerdict(
+        arm=arm,
+        as_of=as_of,
+        green_streak=streak,
+        verified_fills=len(fills),
+        required_streak=REQUIRED_GREEN_SESSIONS,
+        may_register=(streak >= REQUIRED_GREEN_SESSIONS and bool(fills) and not stale),
+        reason=reason,
+    )
