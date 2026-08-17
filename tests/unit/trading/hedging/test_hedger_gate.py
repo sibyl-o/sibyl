@@ -154,7 +154,10 @@ def test_default_settlement_fn_is_fail_closed() -> None:
     assert decision.reason == "insufficient_settlement_signal"
 
 
-def test_count_dl_experts_reads_tags(tmp_path) -> None:
+def test_count_dl_experts_reads_tags(tmp_path, monkeypatch) -> None:
+    # Force JSON backend so SIBYL_REGISTRY_BACKEND=pg in the environment
+    # does not route to the live PG registry and ignore the file path.
+    monkeypatch.delenv("SIBYL_REGISTRY_BACKEND", raising=False)
     registry = {
         "a": {"tags": ["dl_expert", "crypto"]},
         "b": {"tags": ["baseline"]},
@@ -165,7 +168,8 @@ def test_count_dl_experts_reads_tags(tmp_path) -> None:
     assert count_dl_experts(path) == 2
 
 
-def test_count_dl_experts_missing_file_is_zero(tmp_path) -> None:
+def test_count_dl_experts_missing_file_is_zero(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("SIBYL_REGISTRY_BACKEND", raising=False)
     assert count_dl_experts(tmp_path / "nope.json") == 0
 
 

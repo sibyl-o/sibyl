@@ -30,8 +30,13 @@ from sibyl.models.registry import ModelRegistry
 
 @pytest.fixture
 def registry(tmp_path: Path) -> ModelRegistry:
-    """Empty JSON-backed registry under tmp_path."""
-    return ModelRegistry(path=tmp_path / "registry.json")
+    """Empty JSON-backed registry under tmp_path.
+
+    Force backend="json" so SIBYL_REGISTRY_BACKEND=pg in the environment
+    does not route to the live PG registry (which would short-circuit the
+    train_and_register idempotency check and return real production entries).
+    """
+    return ModelRegistry(path=tmp_path / "registry.json", backend="json")
 
 
 @pytest.fixture

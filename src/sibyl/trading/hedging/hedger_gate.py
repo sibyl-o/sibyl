@@ -164,9 +164,13 @@ def evaluate_hedger_deploy_gate(
         )
 
     # Preconditions 1+2 — the shared ADR-005 §5 maturity check.
+    # Enforce the documented fail-closed default: the hedger gate holds for
+    # settlement when no fn is injected (callers that want the live DB query
+    # pass settlement_stats_from_events explicitly, per the docstring).
+    _settlement_fn = settlement_stats_fn or (lambda: (0, 0))
     pre = evaluate_adr005_preconditions(
         dl_expert_count_fn=dl_expert_count_fn,
-        settlement_stats_fn=settlement_stats_fn,
+        settlement_stats_fn=_settlement_fn,
         diversity_fn=diversity_fn,
         min_dl_experts=min_dl_experts,
         min_settlement_ticks=min_settlement_ticks,
