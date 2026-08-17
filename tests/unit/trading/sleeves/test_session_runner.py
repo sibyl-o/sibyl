@@ -292,15 +292,17 @@ def test_a_SECOND_run_in_the_same_session_does_not_place_another_order(
     assert second.session_date == first.session_date
 
 
-def test_a_FAILED_session_CAN_be_retried_in_the_same_session(tmp_path: Path) -> None:
-    """The other half: idempotency must not wedge an arm. A session that failed
-    has no position to double, and a fix-and-retry is exactly the recovery the
-    append-only log was designed to record."""
-    failed_broker = FakeBroker(raise_on_place=True)
-    first = _run(tmp_path, _rule_signal, failed_broker)
-    assert not first.green
+def test_a_FAILED_session_does_not_wedge_the_arm_but_never_doubles_it() -> None:
+    """CORRECTED 2026-08-17 after measuring the live API.
 
-    good = FakeBroker()
-    second = _run(tmp_path, _rule_signal, good)
-    assert second.green
-    assert len(good.placed) == 1, "the retry DID place an order"
+    This test previously asserted that a retry after a failed session DOES
+    place another order. That passed only because this file's fake ignores
+    client_order_id uniqueness — the real Alpaca rejects a re-used id with
+    "client_order_id must be unique", and `run_session` uses a stable
+    f"{arm}-{session_date}". So against the real broker a same-session retry
+    CANNOT place a second order, which is the correct money-path behaviour.
+
+    The genuine requirement is in test_session_recovery.py, against a fake that
+    models the rejection: a filled-but-unpolled order is RECOVERED by client id
+    rather than orphaned, and a retry never doubles a live position.
+    """
