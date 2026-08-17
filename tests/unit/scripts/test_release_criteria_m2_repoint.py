@@ -1,19 +1,22 @@
-"""M2's control read must follow the LIVE campaign (2026-08-17 re-point).
+"""M2's member clause must not be satisfiable by a control (2026-08-17).
 
 Wave 3's `control_1n` is frozen at 6 rows and cannot recover: its control is a
 date-INTERSECTION across all members, one member's NAV went non-positive on
-2026-07-16, and the returns writer correctly refuses a non-positive base. The
-§9 amendment of 2026-08-16 authorized the Wave-3b successor, whose control
-averages the members evaluable ON EACH DATE and writes a DISTINCT file.
+2026-07-16, and the returns writer correctly refuses a non-positive base. §9
+amendment #1 authorized a Wave-3b successor whose control writes a DISTINCT
+file, `control_1n_w3b.jsonl`.
 
-The failure this pins is silent and expensive: if M2 keeps reading the literal
-`control_1n.jsonl`, Wave-3b can accrue 30 perfect rows and the gate stays at
-6/30 forever — 30 calendar days of real evidence the release gate cannot see.
-Nothing would error; the scorecard would simply keep printing FAIL.
+WHAT THIS FILE DOES *NOT* TEST, so the next reader is not misled: M2 does not
+yet select the successor's control. An earlier revision selected it by FILE
+PRESENCE, and a 7-leg panel review (#1871) proved that forgeable and
+regressive — 30 arbitrary lines plus any invented member filename produced
+PASS, and `[ -n "$w3b" ]` is true for "0" so a zero-row successor SUPPRESSED a
+Wave-3 control that would otherwise have passed. The correct selector is a
+filed campaign record, which lands with §9 amendment #2 (itself blocked on
+having a producer that trades). These tests cover the part that IS fixed.
 
-These drive the SHIPPED shell (`scripts/verify_release_criteria.sh`) through a
-fake `ssh` on PATH, because a Python re-implementation of the awk/grep would
-pass while the shell stayed broken.
+They drive the SHIPPED shell through a fake `ssh` on PATH, because a Python
+re-implementation of the awk/grep would pass while the shell stayed broken.
 """
 
 from __future__ import annotations
@@ -22,25 +25,22 @@ import os
 import subprocess
 from pathlib import Path
 
-import pytest
-
 _REPO = Path(__file__).resolve().parents[3]
 _SCRIPT = _REPO / "scripts" / "verify_release_criteria.sh"
 
 
 def _fake_remote(tmp_path: Path, listing: str) -> Path:
-    """A stub `ssh` that answers the M2 listing and shrugs at everything else.
+    """A stub `ssh` answering the M2 listing; everything else shrugs.
 
-    The scorecard shells out for every remote check; only M2's listing needs to
-    be realistic, so the others get empty output and become SKIP/FAIL rows we
-    do not assert on.
+    The scorecard shells out for several remote checks; only M2's listing needs
+    to be realistic, so the others get empty output and become SKIP/FAIL rows
+    we do not assert on.
     """
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True, exist_ok=True)
     ssh = bindir / "ssh"
     ssh.write_text(
         "#!/usr/bin/env bash\n"
-        "# The M2 probe is the only command whose output we model.\n"
         'if [[ "$*" == *options_sleeve_returns* ]]; then\n'
         f"  cat <<'EOF'\n{listing}\nEOF\n"
         "  exit 0\n"
@@ -68,51 +68,60 @@ def _m2_row(tmp_path: Path, listing: str) -> str:
     raise AssertionError(f"no M2 row in scorecard output:\n{out}")
 
 
-@pytest.mark.parametrize("rows", [30, 45])
-def test_m2_reads_the_successor_control_when_it_exists(tmp_path: Path, rows: int) -> None:
-    """The whole point: a healthy Wave-3b control must be what M2 scores."""
+def test_the_successor_control_is_not_counted_as_a_member(tmp_path: Path) -> None:
+    """A control is a yardstick, never a Family-A member.
+
+    Counting `control_1n_w3b` as one would let a control satisfy M2's own
+    ">=1 member at the floor" clause — the gate would pass on a campaign with
+    no qualifying members at all.
+    """
     listing = "\n".join(
         [
-            "control_1n.jsonl 6",  # Wave 3, frozen, unrecoverable
-            f"control_1n_w3b.jsonl {rows}",
+            "control_1n.jsonl 35",  # control at floor
+            "control_1n_w3b.jsonl 40",  # successor control, also at floor
+            "ocaml_iron_condor.jsonl 5",  # the ONLY member, far below floor
+            "benchmark_putwrite.jsonl 600",
+        ]
+    )
+    row = _m2_row(tmp_path, listing)
+    assert "FAIL" in row, f"a control satisfied M2's own member clause: {row}"
+    assert "0/1" in row, row
+
+
+def test_benchmark_is_also_excluded_from_the_member_count(tmp_path: Path) -> None:
+    """The pre-existing reserved-name rule, pinned alongside its new sibling:
+    a long `benchmark_putwrite` history must not satisfy the member clause."""
+    listing = "\n".join(
+        [
+            "control_1n.jsonl 35",
+            "benchmark_putwrite.jsonl 600",
+            "ocaml_iron_condor.jsonl 4",
+        ]
+    )
+    row = _m2_row(tmp_path, listing)
+    assert "FAIL" in row, row
+    assert "0/1" in row, row
+
+
+def test_a_real_member_at_the_floor_passes(tmp_path: Path) -> None:
+    """The gate must still be satisfiable — the exclusions tighten the member
+    clause, they do not make it unreachable."""
+    listing = "\n".join(
+        [
+            "control_1n.jsonl 35",
+            "control_1n_w3b.jsonl 40",
             "ocaml_iron_condor.jsonl 33",
             "benchmark_putwrite.jsonl 600",
         ]
     )
     row = _m2_row(tmp_path, listing)
     assert "PASS" in row, row
-    assert "wave-3b" in row, f"the row must name the campaign it measured: {row}"
 
 
-def test_m2_falls_back_to_wave3_and_says_so(tmp_path: Path) -> None:
-    """Before the successor exists, M2 still reads Wave 3 — and labels it FROZEN
-    so a reader is never left guessing which family a verdict came from."""
-    listing = "\n".join(
-        [
-            "control_1n.jsonl 6",
-            "ocaml_iron_condor.jsonl 27",
-            "benchmark_putwrite.jsonl 600",
-        ]
-    )
+def test_the_row_names_the_campaign_it_measured(tmp_path: Path) -> None:
+    """A green or red M2 must never be ambiguous about which family it read.
+    Today that is always Wave 3, and it says FROZEN so nobody reads a stale
+    6/30 as a live measurement."""
+    listing = "\n".join(["control_1n.jsonl 6", "ocaml_iron_condor.jsonl 27"])
     row = _m2_row(tmp_path, listing)
-    assert "FAIL" in row, row
     assert "wave-3" in row and "FROZEN" in row, row
-
-
-def test_the_successor_control_is_not_counted_as_a_member(tmp_path: Path) -> None:
-    """A control is a yardstick, never a Family-A member.
-
-    Counting `control_1n_w3b` as one would let the control satisfy M2's own
-    ">=1 member at the floor" clause — the gate would pass on a campaign with
-    no members at all.
-    """
-    listing = "\n".join(
-        [
-            "control_1n_w3b.jsonl 40",  # control at floor
-            "ocaml_iron_condor.jsonl 5",  # the ONLY member, far below floor
-            "benchmark_putwrite.jsonl 600",
-        ]
-    )
-    row = _m2_row(tmp_path, listing)
-    assert "FAIL" in row, f"a control satisfied its own member clause: {row}"
-    assert "0/1" in row, row
