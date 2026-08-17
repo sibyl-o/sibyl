@@ -231,6 +231,20 @@ def run_weekly_letter(
         from sibyl.llm.factory import get_llm_client
 
         client = get_llm_client()
+        # Ollama preflight: if the backend is conclusively unusable (down or
+        # model missing) fall back to Claude CLI so the letter still runs.
+        from sibyl.llm.local_client import OllamaClient
+
+        if isinstance(client, OllamaClient):
+            _failure = client.check_available(model)
+            if _failure is not None:
+                logger.warning(
+                    "ollama unavailable (%s) — falling back to claude_cli",
+                    _failure.message,
+                )
+                from sibyl.claude_cli import Anthropic
+
+                client = Anthropic()
 
     resp = client.messages.create(
         model=model,

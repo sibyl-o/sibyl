@@ -171,6 +171,48 @@ def test_run_weekly_letter_full_digest(pm_letter_mod, tmp_path) -> None:
     assert len(client.messages.calls) == 1
 
 
+def test_run_weekly_letter_ollama_preflight_failure_falls_back_to_cli(
+    pm_letter_mod, tmp_path, monkeypatch
+) -> None:
+    """Conclusive Ollama preflight failure causes fallback to Claude CLI."""
+    import sibyl.claude_cli as claude_cli_mod
+    import sibyl.llm.factory as factory_mod
+    from sibyl.llm.local_client import OllamaClient, PreflightFailure
+
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (paper / "paper_nhl_state.json").write_text(
+        json.dumps({"realized_pnl_cents": 100, "trade_count": 1, "pnl_history": []})
+    )
+
+    # get_llm_client() returns an OllamaClient whose preflight reports down.
+    ollama_client = OllamaClient(base_url="http://localhost:19999")
+    monkeypatch.setattr(
+        ollama_client,
+        "check_available",
+        lambda model: PreflightFailure(reason="backend_down", message="connection refused"),
+    )
+    monkeypatch.setattr(factory_mod, "get_llm_client", lambda **kw: ollama_client)
+
+    # The CLI fallback returns a working client.
+    cli_client = _FakeClient(response="PM letter from CLI fallback.")
+    monkeypatch.setattr(claude_cli_mod, "Anthropic", lambda **kw: cli_client)
+
+    out = pm_letter_mod.run_weekly_letter(
+        paper_dir=paper,
+        reports_dir=reports,
+        output_dir=tmp_path / "out",
+        days=7,
+        now=now,
+    )
+    body = out.read_text()
+    assert "PM letter from CLI fallback." in body
+    assert len(cli_client.messages.calls) == 1
+
+
 def test_run_weekly_letter_empty_llm_response_still_writes(pm_letter_mod, tmp_path) -> None:
     now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
     paper = tmp_path / "paper"
