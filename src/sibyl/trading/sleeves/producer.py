@@ -291,6 +291,14 @@ REQUIRED_GREEN_SESSIONS = 5
 # "ran five weeks ago" is a producer that has stopped.
 MAX_SESSION_LAG_BDAYS = 1
 
+# How many of the required green sessions may be `quote_unavailable`. Panel
+# finding (6/7): market data breaks on Tuesday, the producer appends
+# `quote_unavailable` Wed-Fri, and the gate sees five green days while the
+# thing has been dead for 80% of the window. A streak of "I could not read the
+# market" is not evidence that a producer WORKS — but one bad data day must not
+# disqualify a working one either, so the bar is a cap rather than a ban.
+MAX_QUOTE_UNAVAILABLE_IN_STREAK = 2
+
 
 @dataclass(frozen=True)
 class SessionOutcome:
@@ -632,7 +640,22 @@ def evaluate_registration(
     ]
     claimed = [o for o in rows if o.status == "filled" and o.filled_qty > 0]
 
-    if stale:
+    # Only the sessions inside the counted window matter here.
+    in_window = sorted(
+        (o for o in rows if _not_future(o.session_date, cutoff)),
+        key=lambda o: o.session_date,
+    )[-REQUIRED_GREEN_SESSIONS:]
+    blind = [o for o in in_window if o.reason == "quote_unavailable"]
+    too_blind = streak >= REQUIRED_GREEN_SESSIONS and len(blind) > MAX_QUOTE_UNAVAILABLE_IN_STREAK
+
+    if too_blind:
+        reason = (
+            f"{arm}'s {streak}-session streak contains {len(blind)} quote_unavailable "
+            f"sessions (max {MAX_QUOTE_UNAVAILABLE_IN_STREAK}). A streak of 'I could not "
+            "read the market' is not evidence that a producer works — it is consistent "
+            "with the producer being dead and its data feed broken"
+        )
+    elif stale:
         reason = (
             f"{arm}'s evidence is STALE: its most recent session is {last_session}, {lag} "
             f"business days before {as_of} (max {MAX_SESSION_LAG_BDAYS}). A streak is measured "
@@ -677,6 +700,8 @@ def evaluate_registration(
         green_streak=streak,
         verified_fills=len(fills),
         required_streak=REQUIRED_GREEN_SESSIONS,
-        may_register=(streak >= REQUIRED_GREEN_SESSIONS and bool(fills) and not stale),
+        may_register=(
+            streak >= REQUIRED_GREEN_SESSIONS and bool(fills) and not stale and not too_blind
+        ),
         reason=reason,
     )
