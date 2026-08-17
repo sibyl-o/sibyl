@@ -28,6 +28,8 @@ import logging
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
 
 import httpx
 
@@ -1200,3 +1202,75 @@ class AlpacaClient(MarketClient):
     def base_url(self) -> str:
         """Trading API base URL."""
         return self._auth.base_url
+
+
+def _price_string_to_cents(raw: Any) -> int:
+    """A decimal price STRING in dollars -> integer cents. Never via float.
+
+    ``float("3.14") * 100`` is ``313.99999999999994``, which truncates to 313 —
+    a one-cent error per leg per fill, silently biased DOWNWARD, on the input
+    to every NAV and PSR number downstream. Decimal parses the string exactly.
+
+    Rounds half-up rather than truncating (Alpaca can report sub-cent option
+    prices); truncation always loses value in the same direction. Anything
+    unparseable or non-positive becomes 0, which is the sleeve ledger's own
+    "invalid, skip this entry" signal — raising here would take down the order
+    path over a logging concern. A single leg cannot legitimately be negative;
+    the NET package price can be (that is how a credit is expressed), so a
+    negative in a LEG field means the net was written there by mistake.
+    """
+    if raw is None:
+        return 0
+    try:
+        d = Decimal(str(raw))
+    except (InvalidOperation, ValueError, TypeError):
+        return 0
+    if not d.is_finite() or d <= 0:
+        return 0
+    return int((d * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def multileg_trade_log_legs(order_payload: Any) -> list[dict]:
+    """Alpaca ``mleg`` order (``?nested=true``) -> trade-log leg dicts.
+
+    THE WIRE THIS CONNECTS. ``options_sleeve`` books a multi-leg entry from
+    per-leg ``fill_price_cents`` and ``append_trade_log_entry`` writes whatever
+    leg dicts it is handed — but nothing produced those dicts from a broker
+    response, so a spread order logged legs with no price and the ledger
+    skipped the entry. The multi-leg capability was inert for measurement
+    without this.
+
+    Every leg is kept, including an unfilled one: the ledger's own guard skips
+    a priceless leg, and dropping it here would make a PARTIAL fill look
+    complete. ``qty`` is per-leg contracts (packages x ratio), not packages.
+    """
+    legs = (order_payload or {}).get("legs") or []
+    packages = 0
+    try:
+        packages = int(Decimal(str((order_payload or {}).get("qty") or 1)))
+    except (InvalidOperation, ValueError, TypeError):
+        packages = 1
+    packages = max(1, packages)
+
+    out: list[dict] = []
+    for leg in legs:
+        if not isinstance(leg, dict):
+            continue
+        try:
+            ratio = max(1, int(Decimal(str(leg.get("ratio_qty") or 1))))
+        except (InvalidOperation, ValueError, TypeError):
+            ratio = 1
+        try:
+            filled = max(0, int(Decimal(str(leg.get("filled_qty") or 0))))
+        except (InvalidOperation, ValueError, TypeError):
+            filled = 0
+        out.append(
+            {
+                "symbol": str(leg.get("symbol") or ""),
+                "side": str(leg.get("side") or "").lower(),
+                "qty": packages * ratio,
+                "filled_qty": filled,
+                "fill_price_cents": _price_string_to_cents(leg.get("filled_avg_price")),
+            }
+        )
+    return out
