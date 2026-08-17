@@ -10,7 +10,30 @@ Prior: `mem:handoff/session_2026-08-15_16_waitwork_waves_and_roadmap` (the
 RSI/v1.1/v1.2 roadmap answer), then
 `mem:handoff/session_2026-08-14_rsi-run3-sweep_basis-amendment`.
 
-## 2026-08-17 delta (headline — CURRENT)
+## 2026-08-17 PM delta (headline — CURRENT)
+
+**The producer works, and it is proven.** `smoke_trade` filled a real order on
+the Alpaca paper account — the first options fill since 2026-07-17. Detail:
+`mem:systems/producer_rebuild_and_e2e_proof`.
+
+**Why the rebuild:** dx-paper never worked. 163 fills EVER, all in one 8-day
+window from 2 arms (both of which then blew up to −$23k/−$28k against a $10k
+base); the other 9 arms have never placed an order; `sibyl-strat@` is disabled
+with zero instances ever started while the measurement timers run. The
+measurement half was enabled and the production half never was.
+
+**Both v1.1 gates are blocked on PRODUCTION, not calendar.** M2: a producer
+that has never traded. M4: `check_mlb_live_secondary` reports 0/100 with ZERO
+settled rows — MLB's ledger stopped 2026-08-08 when the model was revoked, the
+paper book emits the starved 0.5/conf-0 stub, and the quality gate correctly
+blocks every contract. The promotion gate is also correctly HOLDING (today's
+candidate is Δacc −0.0327 against a +0.0100 bar). Neither gate has a defensible
+date until its blocker moves.
+
+**Session tasks 8-12** carry the remaining sequence. Standing operator rule:
+nothing registers until the whole system is verified E2E with panel review.
+
+## 2026-08-17 AM delta (prior)
 
 **v1.1 is down to M2 + M4, and both clocks are moving.** M4: the MLB retrain
 had been dying on its 2h ceiling — root cause was PRIORITY, not the ceiling (it

@@ -1,0 +1,26 @@
+[Unit]
+Description=Sleeve producer — one session per trading day
+
+[Timer]
+# 15:00 UTC = 11:00 ET, mid-morning: after the opening auction has settled (so
+# NBBO spreads are real rather than the 09:30 chaos) and long before the close.
+# One firing per trading day, because a SESSION is the unit the five-green-
+# sessions gate counts — a second firing the same day is idempotent at the
+# runner (it refuses to place another order once the session is green) but
+# there is no reason to make it work for its living.
+OnCalendar=Mon..Fri 15:00 UTC
+
+# Persistent=FALSE, deliberately, and this is the important line.
+#
+# A missed session is a REAL observation: the box was down, so the producer did
+# not run, and `green_session_streak` correctly breaks on the gap. Catching up
+# after a reboot would manufacture a session that never happened at its own
+# market time and paper over exactly the downtime the gate is measuring. Every
+# other sibyl timer sets Persistent=true because it is reconstructing state;
+# this one is GENERATING evidence, and evidence cannot be back-filled.
+Persistent=false
+
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

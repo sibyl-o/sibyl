@@ -1,0 +1,374 @@
+"""One arm, one session: rule -> order -> poll -> per-leg fills -> log -> outcome.
+
+The last piece of the producer rebuild
+(``docs/audits/2026-08-17-dx-paper-deep-dive-and-producer-plan.md`` step 3).
+Everything it orchestrates already exists and is independently verified; this
+runs once per session and either produces a fill or records exactly why it did
+not.
+
+THE INVARIANT: **every** path out of ``run_session`` records a
+``SessionOutcome``. `sibyl-dx-paper` cycled 390 times placing zero orders while
+reporting healthy, and a session that ends without a row is that failure
+exactly — a missing row is indistinguishable from a producer that never ran. So
+there is no early ``return`` here that skips the write, and no exception type
+that escapes without one.
+
+WHAT IS AND IS NOT GREEN. A fill is green. A CODED decline is green — an arm
+that evaluated its rule and refused has produced a real observation, and that
+includes an order correctly refused by the sleeve cap. A crash, a broker
+rejection, or an order that never reaches a terminal state is NOT green:
+reporting any of those as a coded decline would let a permanently broken arm
+accrue a perfect liveness streak, which is precisely what
+``evaluate_registration`` exists to catch.
+
+The strategy RULE is an injected port on purpose. What the arm trades is a
+pre-registration decision frozen by a §9 amendment; the orchestration around it
+is not, and must be testable without a market.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from sibyl.exchanges.alpaca.client import _price_string_to_cents, multileg_trade_log_legs
+from sibyl.execution.options_trade_log import append_trade_log_entry
+from sibyl.markets.base import Side
+from sibyl.trading.sleeves.producer import (
+    SessionOutcome,
+    SleeveSizingError,
+    append_session,
+    assert_max_loss_within_sleeve,
+    load_sessions,
+    market_session_date,
+)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_SLEEVE_BASE_CENTS = 1_000_000  # $10,000
+
+# Broker states that end the poll. `filled` is the ONLY producing one; the rest
+# are terminal failures, and a state that never resolves is also a failure.
+# Nothing here may resolve to success by default.
+_TERMINAL_OK = "filled"
+_TERMINAL_BAD = frozenset({"canceled", "cancelled", "rejected", "expired", "done_for_day"})
+
+
+@dataclass(frozen=True)
+class TradePlan:
+    """What the rule decided to trade, with its worst case already computed.
+
+    ``max_loss_cents`` is the caller's own number rather than something derived
+    here: only the rule knows the structure's payoff, and a max loss the order
+    path cannot check is a max loss nobody checked.
+    """
+
+    legs: Sequence[dict]
+    qty: int
+    net_price_cents: int
+    side: Side
+    max_loss_cents: int
+    underlying: str = ""
+    metadata: dict = field(default_factory=dict)
+
+
+class _Broker(Protocol):
+    async def place_multileg_options_order(
+        self,
+        *,
+        legs: Any,
+        qty: int,
+        net_price_cents: int,
+        side: Side,
+        order_id: str = "",
+    ) -> Any: ...
+
+    async def get_order_raw(self, order_id: str) -> dict: ...
+
+
+def _already_produced(sessions_path: Path, *, arm: str, session_date: str) -> bool:
+    """Has this arm ALREADY produced a green session today?
+
+    Idempotency on the money path: a timer that double-fires, or an operator
+    re-run, must not double the position. Deliberately keyed on GREEN, not on
+    "any row" — a session that failed has no position to double, and a
+    fix-and-retry is exactly the recovery the append-only log records. Wedging
+    a broken arm until tomorrow would be the wrong trade.
+    """
+    return any(
+        o.arm == arm and o.session_date == session_date and o.green
+        for o in load_sessions(sessions_path)
+    )
+
+
+def _filled_packages(legs: Sequence[dict]) -> int:
+    """How many complete PACKAGES filled, normalised by each leg's ratio.
+
+    A package is complete iff EVERY leg reached ``qty x ratio_qty``, so the
+    count is the minimum over legs of ``filled_qty // ratio``. Taking the max
+    (the original) reports the most optimistic leg: a 1x2 ratio spread filling
+    fully would read as 2 packages, and a short-only fill would read as a
+    complete one.
+    """
+    if not legs:
+        return 0
+    per_leg: list[int] = []
+    for leg in legs:
+        filled = int(leg.get("filled_qty") or 0)
+        qty = int(leg.get("qty") or 0)
+        # `qty` is already packages x ratio, so the ratio is recoverable only
+        # when both are known; fall back to treating the leg as 1:1.
+        ratio = 1
+        if qty > 0 and filled > 0:
+            ratio = max(1, qty // max(1, _packages_hint(legs)))
+        per_leg.append(filled // max(1, ratio))
+    return max(0, min(per_leg))
+
+
+def _packages_hint(legs: Sequence[dict]) -> int:
+    """Smallest per-leg qty, which is the package count when any ratio is 1."""
+    qtys = [int(leg.get("qty") or 0) for leg in legs if int(leg.get("qty") or 0) > 0]
+    return min(qtys) if qtys else 1
+
+
+async def _recover_by_client_id(broker: Any, client_order_id: str, *, arm: str) -> dict | None:
+    """Ask the broker what became of the order, by the id WE control.
+
+    Optional on the port: a broker adapter without ``get_order_by_client_id``
+    degrades to the previous behaviour rather than crashing. Returns the raw
+    order payload, or None if the broker has no record of it — which is the
+    genuinely-unplaced case and must stay a failure.
+    """
+    fn = getattr(broker, "get_order_by_client_id", None)
+    if fn is None:
+        return None
+    try:
+        payload = await fn(client_order_id)
+    except Exception as exc:  # noqa: BLE001 — recovery is best-effort by nature
+        logger.warning("%s: recovery by client id %s failed (%s)", arm, client_order_id, exc)
+        return None
+    if not isinstance(payload, dict):
+        return None
+    logger.info(
+        "%s: recovered order %s by client id — broker says %s",
+        arm,
+        payload.get("id"),
+        payload.get("status"),
+    )
+    return payload
+
+
+async def run_session(
+    *,
+    arm: str,
+    rule: Any,
+    broker: _Broker,
+    now: datetime,
+    sessions_path: Path,
+    trade_log_path: Path,
+    sleeve_base_cents: int = DEFAULT_SLEEVE_BASE_CENTS,
+    max_polls: int = 30,
+    poll_interval_s: float = 2.0,
+    no_quote_exceptions: tuple[type[BaseException], ...] = (),
+) -> SessionOutcome:
+    """Run one session for one arm and record what happened.
+
+    Returns the recorded ``SessionOutcome``; also appends it to
+    ``sessions_path``. Never raises for an operational failure — a failure IS
+    an outcome and has to be written down. It DOES raise on a naive ``now``,
+    because a session that cannot be dated cannot be recorded correctly, and
+    guessing the timezone is how the UTC-midnight double-count returns.
+    """
+    session_date = market_session_date(now)  # raises on naive — see the docstring
+
+    def _record(outcome: SessionOutcome) -> SessionOutcome:
+        append_session(sessions_path, outcome)
+        logger.info("session %s", outcome.explain)
+        return outcome
+
+    def _no_trade(reason: str) -> SessionOutcome:
+        return _record(
+            SessionOutcome(session_date=session_date, arm=arm, status="no_trade", reason=reason)
+        )
+
+    def _failed(reason: str) -> SessionOutcome:
+        return _record(
+            SessionOutcome(session_date=session_date, arm=arm, status="failed", reason=reason)
+        )
+
+    if _already_produced(sessions_path, arm=arm, session_date=session_date):
+        logger.info("%s already produced a green session on %s — skipping", arm, session_date)
+        return _no_trade("position_limit")
+
+    # --- decide ------------------------------------------------------------
+    try:
+        plan = await rule(arm=arm, now=now, sleeve_base_cents=sleeve_base_cents)
+    except no_quote_exceptions as exc:  # caller-declared "no usable market"
+        logger.info("%s: no usable quote (%s)", arm, exc)
+        return _no_trade("quote_unavailable")
+    except Exception as exc:  # noqa: BLE001 — a crash is an outcome, not a decline
+        logger.warning("%s: rule FAILED", arm, exc_info=True)
+        return _failed(f"rule raised {type(exc).__name__}: {exc}")
+
+    if plan is None:
+        return _no_trade("no_signal")
+
+    # --- refuse ------------------------------------------------------------
+    # The last line before the broker, deliberately redundant with whatever the
+    # rule believes: config was the only guard in 2026-07 and config was wrong.
+    try:
+        assert_max_loss_within_sleeve(
+            max_loss_cents=plan.max_loss_cents, sleeve_base_cents=sleeve_base_cents
+        )
+    except SleeveSizingError as exc:
+        logger.warning("%s: plan REFUSED by the sleeve cap — %s", arm, exc)
+        return _no_trade("risk_blocked")
+
+    # --- submit ------------------------------------------------------------
+    client_order_id = f"{arm}-{session_date}"
+    try:
+        order = await broker.place_multileg_options_order(
+            legs=list(plan.legs),
+            qty=plan.qty,
+            net_price_cents=plan.net_price_cents,
+            side=plan.side,
+            order_id=client_order_id,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s: order submission FAILED", arm, exc_info=True)
+        return _failed(f"submit raised {type(exc).__name__}: {exc}")
+
+    # The BROKER's id. Polling the client id 404s — the two-ID bug the first
+    # live smoke trade exposed by reporting "not found" on a FILLED order.
+    poll_id = str(getattr(order, "exchange_order_id", "") or "") or str(
+        getattr(order, "order_id", "") or ""
+    )
+
+    # --- poll to terminal --------------------------------------------------
+    payload: dict = {}
+    status = ""
+    for _ in range(max_polls):
+        if poll_interval_s:
+            await asyncio.sleep(poll_interval_s)
+        try:
+            payload = await broker.get_order_raw(poll_id)
+        except Exception as exc:  # noqa: BLE001 — one bad poll is not the verdict
+            logger.warning("%s: poll failed (%s)", arm, exc)
+            continue
+        status = str(payload.get("status") or "").lower()
+        if status == _TERMINAL_OK or status in _TERMINAL_BAD:
+            break
+
+    if status != _TERMINAL_OK:
+        # RECOVERY, before concluding anything. Measured against the live API
+        # 2026-08-17: Alpaca rejects a re-used client_order_id
+        # ("client_order_id must be unique"), and `client_order_id` here is a
+        # stable f"{arm}-{session_date}". That combination is what stops a
+        # same-session retry from doubling a live position — but it also means
+        # that if the order FILLED while polling failed, the retry is rejected
+        # and the session stays permanently not-green while a real position
+        # sits with no trade-log entry and no NAV impact. An untracked position
+        # is strictly worse than a missed session.
+        #
+        # So: never conclude "did not fill" without asking once more by the id
+        # WE control. The exchange id can be unknown (the submit response may
+        # have been lost); the client id cannot.
+        recovered = await _recover_by_client_id(broker, client_order_id, arm=arm)
+        if recovered is not None:
+            payload = recovered
+            status = str(payload.get("status") or "").lower()
+            poll_id = str(payload.get("id") or "") or poll_id
+
+    # --- record whatever ACTUALLY moved, green or not ----------------------
+    # The ledger records REALITY; the gate separately refuses to COUNT it.
+    #
+    # This used to return on a non-fill BEFORE appending, which meant a
+    # PARTIALLY filled package — short leg filled, long leg not — left a real
+    # NAKED SHORT position at the broker that the trade log never learned
+    # about, so the sleeve NAV simply omitted it. A session reading red is
+    # recoverable; an untracked live position with undefined risk is not.
+    legs = multileg_trade_log_legs(payload)
+    leg_fills = [int(leg.get("filled_qty") or 0) for leg in legs]
+    any_filled = any(q > 0 for q in leg_fills)
+    all_filled = bool(leg_fills) and all(q > 0 for q in leg_fills)
+    partial = any_filled and not all_filled
+
+    # PACKAGES filled, not contracts. Panel finding (7/7): `max(filled_qty)`
+    # picks the most OPTIMISTIC leg, which is the worst possible aggregation
+    # for exactly the case that matters — a 1x2 ratio spread filling completely
+    # is ONE package even though a leg shows 2 contracts, and a short-only fill
+    # would have read as a complete package. A package is complete iff every
+    # leg reached qty x ratio, so the count is the MINIMUM normalised by ratio.
+    packages_filled = _filled_packages(legs)
+
+    # The ACTUAL net fill price, not the one we asked for. Panel finding (6/7,
+    # ranked #1 by one leg) and my own 2026-08-17 data proves it: submitted at
+    # 0.34, filled at -0.52. Booking the plan would record a 52c error on a
+    # trade whose entire credit was 52c — and every NAV/PSR/DSR figure is
+    # computed downstream of this number. Falls back to the plan only when the
+    # broker reported no package price, which is missing data rather than a
+    # licence to fabricate.
+    # ABS of the package price. `_price_string_to_cents` rejects negatives on
+    # purpose — for a LEG a negative price is meaningless — but for the PACKAGE
+    # a negative IS the credit ("-0.52" = 52c received), so the sign is stripped
+    # here rather than the value discarded. `fill_price_cents` on the trade-log
+    # entry is a magnitude, matching Order.price_cents.
+    raw_pkg = payload.get("filled_avg_price")
+    fill_cents = _price_string_to_cents(str(raw_pkg).lstrip("-") if raw_pkg is not None else None)
+    booked_price_cents = fill_cents or abs(plan.net_price_cents)
+
+    if any_filled:
+        append_trade_log_entry(
+            trade_log_path,
+            request_id=client_order_id,
+            strategy=arm,
+            underlying=plan.underlying,
+            legs=legs,
+            # "partial" so the ledger and any reader can tell the difference.
+            status="filled" if all_filled else "partial",
+            # The PACKAGE price belongs on the entry; the per-leg prices the
+            # sleeve ledger actually books from are on the legs above.
+            fill_price_cents=booked_price_cents,
+            filled_quantity=packages_filled or plan.qty,
+            order_id=poll_id,
+        )
+
+    if partial:
+        # NOT green, and deliberately not carrying `plan.max_loss_cents`: that
+        # number describes a hedge that does not exist. A spread whose long leg
+        # never filled is a naked short with undefined risk, and it must never
+        # be the fill that unlocks a 30-day measurement window.
+        return _failed(
+            f"order {poll_id} PARTIALLY filled ({sum(1 for q in leg_fills if q > 0)}"
+            f"/{len(leg_fills)} legs): the position is NOT the defined-risk structure "
+            "that was assessed — recorded in the trade log, refused by the gate"
+        )
+
+    if status != _TERMINAL_OK or not all_filled:
+        # A rejection is not the producer DECLINING — it is the producer unable
+        # to execute. Coding either this or a timeout as `no_trade` would
+        # launder an execution fault into a green session. Recovery answers
+        # "what happened", never "please say it filled".
+        return _failed(
+            f"order {poll_id} did not fill: terminal status {status or 'none (poll timeout)'}"
+        )
+
+    filled_qty = packages_filled
+
+    return _record(
+        SessionOutcome(
+            session_date=session_date,
+            arm=arm,
+            status="filled",
+            reason="filled",
+            symbol="+".join(sorted(leg.get("symbol", "") for leg in legs)),
+            exchange_order_id=poll_id,
+            filled_qty=filled_qty,
+            max_loss_cents=plan.max_loss_cents,
+        )
+    )

@@ -306,6 +306,9 @@ def test_run_once_n_trials_is_full_ledger_family_size(tmp_path, monkeypatch):
 
 
 def test_family_size_floor_raises_but_never_lowers_n_trials(tmp_path, monkeypatch):
+    _seed_trade_log(
+        tmp_path / "options_trades.jsonl", ["dispersion"]
+    )  # admit: the gate requires a producer
     """The DOMAIN-scoped manifest family (11 = 10 OCaml arms + vrp_harvest_paper)
     can only RAISE the PSR deflation above the observed ledger count, never
     lower it — conservative direction."""
@@ -348,9 +351,21 @@ def test_family_size_floor_raises_but_never_lowers_n_trials(tmp_path, monkeypatc
     assert captured["n_trials"] == 2  # NEVER lowered below the observed ledger count
 
 
-def test_pre_registered_sleeves_accrue_before_first_trade(tmp_path):
-    """A manifest-active arm with NO trades still produces an isolated series
-    and joins the PSR family (n_trials covers pre-registered hypotheses)."""
+def test_pre_registered_sleeves_do_NOT_accrue_before_first_trade(tmp_path):
+    """POLICY REVERSAL, 2026-08-17. Replaces
+    ``test_pre_registered_sleeves_accrue_before_first_trade``, which asserted
+    the opposite and was the codified form of the bug.
+
+    The old policy — "a manifest-active arm with NO trades still produces an
+    isolated series" — is exactly what generated 40 days of phantom evidence:
+    9 of 11 arms accrued 29 rows each, every row the seeded capital base
+    restated, while `sibyl-strat@` sat disabled with ZERO instances ever
+    started. M2's ">=30 rows" counted them as if they were measurements.
+
+    An arm that has never traded is UNMEASURED, not measured-as-flat. It is
+    still seeded (so it can be admitted the day it trades) but it accrues
+    nothing: no mark, no NAV point, no returns file, no score.
+    """
 
     async def _no_quotes(symbols):
         return {}
@@ -367,12 +382,41 @@ def test_pre_registered_sleeves_accrue_before_first_trade(tmp_path):
             pre_registered=["dispersion", "butterfly"],
         )
     )
-    assert sorted(summary["sleeves_processed"]) == ["butterfly", "dispersion"]
-    # Day-one NAV point at the $10k base, per sleeve.
-    hist = (tmp_path / "sleeves" / "history_dispersion.jsonl").read_text().strip()
-    assert json.loads(hist) == {"date": "2026-07-07", "nav_cents": 1_000_000}
-    # Returns file exists (empty on day one: needs two NAV points).
-    assert (tmp_path / "returns" / "ocaml_dispersion.jsonl").exists()
+    assert summary["sleeves_processed"] == [], summary
+    assert not (tmp_path / "sleeves" / "history_dispersion.jsonl").exists()
+    assert not (tmp_path / "returns" / "ocaml_dispersion.jsonl").exists()
+    # The checkpoint IS still written, so replay survives and the arm starts
+    # accruing the day it actually trades.
+    assert (tmp_path / "sleeves").exists()
+
+
+def test_an_arm_accrues_from_the_moment_it_has_traded(tmp_path):
+    """The other half of the reversal: admission is a low bar, not a wall.
+
+    One order — of any status — is enough. The gate refuses phantoms, not
+    quiet-but-real producers.
+    """
+
+    async def _no_quotes(symbols):
+        return {}
+
+    _seed_trade_log(tmp_path / "options_trades.jsonl", ["dispersion"])
+    summary = asyncio.run(
+        run_once(
+            trade_log=tmp_path / "options_trades.jsonl",
+            sleeves_dir=tmp_path / "sleeves",
+            out_dir=tmp_path / "returns",
+            state_path=str(tmp_path / "state.json"),
+            as_of="2026-07-07",
+            snapshot_fn=_no_quotes,
+            db=None,
+            pre_registered=["dispersion", "butterfly"],
+        )
+    )
+    assert summary["sleeves_processed"] == ["dispersion"], summary
+    assert (tmp_path / "sleeves" / "history_dispersion.jsonl").exists()
+    # butterfly never traded -> still refused, in the same run.
+    assert not (tmp_path / "sleeves" / "history_butterfly.jsonl").exists()
 
 
 def test_pre_registered_none_preserves_old_behavior(tmp_path):
@@ -394,6 +438,9 @@ def test_pre_registered_none_preserves_old_behavior(tmp_path):
 
 
 def test_run_once_threads_global_dsr_into_persist(tmp_path, monkeypatch):
+    _seed_trade_log(
+        tmp_path / "options_trades.jsonl", ["dispersion"]
+    )  # admit: the gate requires a producer
     """run_once computes the GLOBAL-counter DSR per scored sleeve and forwards it
     to persist_sleeve_point (dsr=None fail-soft is global_deflated_sharpe's own
     contract, unit-tested in tests/unit/research/test_strategy_tournament.py)."""
@@ -427,6 +474,37 @@ def test_run_once_threads_global_dsr_into_persist(tmp_path, monkeypatch):
     asyncio.run(run_once(as_of="2026-07-02", **kwargs))
     asyncio.run(run_once(as_of="2026-07-03", **kwargs))
     assert captured.get("dsr") == 0.37
+
+
+def _seed_trade_log(path, strategies):
+    """Give an arm ONE filled order so the admission gate lets it accrue.
+
+    After 2026-08-17 a sleeve must have traded at least once before this writer
+    will mark it or score it — an arm that never produced anything is unmeasured,
+    not measured-as-flat. Tests that assert scoring behaviour therefore have to
+    supply a producer, exactly as production now must.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "timestamp": "2026-06-30T14:00:00Z",
+            "request_id": f"seed-{s}",
+            "strategy": s,
+            "underlying": "AAPL",
+            "status": "filled",
+            "legs": [
+                {
+                    "symbol": "AAPL260731C00310000",
+                    "side": "buy",
+                    "qty": 1,
+                    "filled_qty": 1,
+                    "price_cents": 100,
+                }
+            ],
+        }
+        for s in strategies
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
 def _write_series(path, dates_returns):
@@ -523,6 +601,10 @@ def test_run_once_persists_control_point_with_sim_suffix_and_no_trials(tmp_path)
 
 
 def test_pre_registered_injection_never_creates_a_control_sleeve(tmp_path):
+    _seed_trade_log(
+        tmp_path / "options_trades.jsonl", ["dispersion"]
+    )  # admit: the gate requires a producer
+
     async def _no_quotes(symbols):
         return {}
 
@@ -834,6 +916,9 @@ def _bday_strings(n, start="2026-03-02"):
 
 
 def test_run_once_writes_pbo_sidecar_above_floor(tmp_path):
+    _seed_trade_log(
+        tmp_path / "options_trades.jsonl", ["dispersion"]
+    )  # admit: the gate requires a producer
     dates = _bday_strings(40)
     _seed_sleeve_history(tmp_path / "sleeves", "dispersion", dates)
 
@@ -862,6 +947,9 @@ def test_run_once_writes_pbo_sidecar_above_floor(tmp_path):
 
 
 def test_run_once_pbo_below_floor_is_recorded_not_computed(tmp_path):
+    _seed_trade_log(
+        tmp_path / "options_trades.jsonl", ["dispersion"]
+    )  # admit: the gate requires a producer
     dates = _bday_strings(10)  # 9 returns < 30
     _seed_sleeve_history(tmp_path / "sleeves", "dispersion", dates)
 

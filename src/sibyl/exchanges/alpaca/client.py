@@ -26,6 +26,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
 
 import httpx
 
@@ -189,6 +193,20 @@ class _TokenBucket:
 # ---------------------------------------------------------------------------
 # AlpacaClient
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class OptionLeg:
+    """One leg of a multi-leg options package.
+
+    ``ratio_qty`` is the leg's share of the package, not a contract count: a
+    1x2 ratio spread and a butterfly both depend on unequal ratios, and
+    flattening them to 1 silently changes the position's risk.
+    """
+
+    symbol: str
+    side: Side
+    ratio_qty: int = 1
 
 
 class AlpacaClient(MarketClient):
@@ -964,6 +982,148 @@ class AlpacaClient(MarketClient):
             exchange_order_id=alpaca_order.order_id,
         )
 
+    async def place_multileg_options_order(
+        self,
+        *,
+        legs: Sequence[OptionLeg],
+        qty: int,
+        net_price_cents: int,
+        side: Side,
+        order_id: str = "",
+    ) -> Order:
+        """Place a defined-risk multi-leg options package (Alpaca ``mleg``).
+
+        WHY THIS EXISTS. Until 2026-08-17 ``order_class`` was hardcoded to
+        ``"simple"`` and ``mleg`` appeared nowhere in the codebase, so the
+        system could not submit a multi-leg options order at all. Nine of the
+        eleven ADR-023 Phase-4 campaign arms name multi-leg structures, so they
+        were unsubmittable BY CONSTRUCTION — a perfectly orchestrated fleet
+        would still have produced nothing from them. The tenth, ``butterfly``,
+        placed 52 single-leg orders (51 buys to 1 sell, re-buying the same
+        contract hours apart) and decayed to zero in 8 days holding naked long
+        premium it believed was a defined-risk structure.
+
+        It also matters for sizing: on a $10k sleeve at the 10% cap, a vertical
+        spread fits comfortably while the single-leg alternatives do not — a
+        short option has undefined risk, a long option is a premium-decay bet.
+
+        THE SIGN CONVENTION, settled by the broker's own fill record rather
+        than by argument. A live 752/747 put credit spread was submitted with a
+        POSITIVE ``0.34`` and came back ``filled_avg_price = -0.52`` (sold 752P
+        @3.14, bought 747P @2.62 = 0.52 credit received). **Negative is the net
+        credit.** The positive limit had therefore instructed "pay up to 34c"
+        rather than "receive at least 34c" — an 86c swing in the wrong
+        direction, and the reason it filled instantly on the first poll. Four
+        of seven review legs asserted this convention and one asserted the
+        opposite; only the fill record could decide it.
+
+        ``side`` is CROSS-CHECKED against that sign, which is what makes it
+        load-bearing. Previously it was caller-supplied, used only to label the
+        returned ``Order``, and validated against nothing — all seven review
+        legs flagged that a desync silently writes an inverted position record.
+        Selling a package means collecting a credit, so ``Side.SELL`` with a
+        positive net price is a contradiction, and it is precisely the
+        contradiction the live order contained.
+
+        Args:
+            legs: 2-4 legs; each carries its own symbol, side and ratio.
+            qty: Number of PACKAGES (each leg trades ``qty * ratio_qty``).
+            net_price_cents: SIGNED net package price in cents. NEGATIVE for a
+                credit received, POSITIVE for a debit paid. Zero is refused.
+            side: ``Side.SELL`` to sell the package (credit), ``Side.BUY`` to
+                buy it (debit). Must agree with the sign of ``net_price_cents``.
+            order_id: Optional client order ID.
+
+        Raises:
+            ValueError: on a package the broker would reject anyway, refused
+                locally so the error names the real problem.
+        """
+        if not 2 <= len(legs) <= 4:
+            raise ValueError(
+                f"a multi-leg package needs 2 to 4 legs, got {len(legs)}. A single leg "
+                "belongs on place_options_order (it carries that path's sizing and "
+                "logging); more than 4 exceeds Alpaca's mleg ceiling."
+            )
+        if qty <= 0:
+            raise ValueError(f"qty must be positive, got {qty}")
+        if net_price_cents == 0:
+            raise ValueError(
+                "net_price_cents must be non-zero: zero is neither a credit nor a debit, "
+                "so it cannot be cross-checked against `side`, and a free package is a "
+                "pricing bug rather than an order"
+            )
+        if side == Side.SELL and net_price_cents > 0:
+            raise ValueError(
+                f"selling a package collects a CREDIT, so net_price_cents must be negative, "
+                f"got +{net_price_cents}c. A positive price instructs the broker to PAY that "
+                "much — the exact inversion the 2026-08-17 live order contained."
+            )
+        if side == Side.BUY and net_price_cents < 0:
+            raise ValueError(
+                f"buying a package pays a DEBIT, so net_price_cents must be positive, "
+                f"got {net_price_cents}c (a credit)."
+            )
+        for leg in legs:
+            if leg.ratio_qty <= 0:
+                raise ValueError(
+                    f"leg {leg.symbol} has ratio_qty={leg.ratio_qty}; a non-positive ratio "
+                    "silently drops that leg's risk from the package while the caller "
+                    "still believes the position is hedged"
+                )
+        symbols = [leg.symbol for leg in legs]
+        if len(set(symbols)) != len(symbols):
+            raise ValueError(
+                f"duplicate leg symbols in the package: {symbols}. Inside one package this "
+                "is either a typo or a net position the caller has not reasoned about."
+            )
+
+        body: dict = {
+            # NO top-level "symbol" — Alpaca rejects one on an mleg order; the
+            # legs own the symbols. Copying the single-leg body is the obvious
+            # wrong first guess, so it is pinned by a test.
+            "order_class": "mleg",
+            "type": "limit",
+            "time_in_force": "day",
+            # Signed: negative == net credit, per the broker's fill record.
+            "limit_price": str(net_price_cents / 100.0),
+            "qty": str(qty),
+            "legs": [
+                {
+                    "symbol": leg.symbol,
+                    "ratio_qty": str(leg.ratio_qty),
+                    "side": _side_to_alpaca(leg.side),
+                }
+                for leg in legs
+            ],
+        }
+        if order_id:
+            body["client_order_id"] = order_id
+
+        data = await self._request("POST", "/v2/orders", json_body=body)
+        alpaca_order = AlpacaOrder.from_api(data)
+
+        return Order(
+            # A package has no single contract; the joined symbols identify it
+            # without pretending one leg is the position. SORTED, so [A,B] and
+            # [B,A] are the same package: joining in call order would fragment
+            # positions instead of netting them, and let two "different"
+            # contracts be simultaneously long and short the identical spread.
+            contract_id="+".join(sorted(symbols)),
+            order_id=order_id or alpaca_order.client_order_id,
+            side=side,
+            # MAGNITUDE here, direction in `side` — the same convention Order
+            # and Position use everywhere else (Order enforces price_cents >= 1).
+            # The SIGN is a wire-level detail of Alpaca's net package price and
+            # must not leak into the domain type, where it would read as a
+            # negative price rather than as a credit.
+            price_cents=abs(net_price_cents),
+            quantity=qty,
+            status=_map_status(alpaca_order.status),
+            # Distinct from the client id above. Polling the client id 404s —
+            # the two-ID bug the 2026-08-17 live smoke trade exposed.
+            exchange_order_id=alpaca_order.order_id,
+        )
+
     # -------------------------------------------------------------------
     # Batch operations
     # -------------------------------------------------------------------
@@ -1042,3 +1202,75 @@ class AlpacaClient(MarketClient):
     def base_url(self) -> str:
         """Trading API base URL."""
         return self._auth.base_url
+
+
+def _price_string_to_cents(raw: Any) -> int:
+    """A decimal price STRING in dollars -> integer cents. Never via float.
+
+    ``float("3.14") * 100`` is ``313.99999999999994``, which truncates to 313 —
+    a one-cent error per leg per fill, silently biased DOWNWARD, on the input
+    to every NAV and PSR number downstream. Decimal parses the string exactly.
+
+    Rounds half-up rather than truncating (Alpaca can report sub-cent option
+    prices); truncation always loses value in the same direction. Anything
+    unparseable or non-positive becomes 0, which is the sleeve ledger's own
+    "invalid, skip this entry" signal — raising here would take down the order
+    path over a logging concern. A single leg cannot legitimately be negative;
+    the NET package price can be (that is how a credit is expressed), so a
+    negative in a LEG field means the net was written there by mistake.
+    """
+    if raw is None:
+        return 0
+    try:
+        d = Decimal(str(raw))
+    except (InvalidOperation, ValueError, TypeError):
+        return 0
+    if not d.is_finite() or d <= 0:
+        return 0
+    return int((d * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def multileg_trade_log_legs(order_payload: Any) -> list[dict]:
+    """Alpaca ``mleg`` order (``?nested=true``) -> trade-log leg dicts.
+
+    THE WIRE THIS CONNECTS. ``options_sleeve`` books a multi-leg entry from
+    per-leg ``fill_price_cents`` and ``append_trade_log_entry`` writes whatever
+    leg dicts it is handed — but nothing produced those dicts from a broker
+    response, so a spread order logged legs with no price and the ledger
+    skipped the entry. The multi-leg capability was inert for measurement
+    without this.
+
+    Every leg is kept, including an unfilled one: the ledger's own guard skips
+    a priceless leg, and dropping it here would make a PARTIAL fill look
+    complete. ``qty`` is per-leg contracts (packages x ratio), not packages.
+    """
+    legs = (order_payload or {}).get("legs") or []
+    packages = 0
+    try:
+        packages = int(Decimal(str((order_payload or {}).get("qty") or 1)))
+    except (InvalidOperation, ValueError, TypeError):
+        packages = 1
+    packages = max(1, packages)
+
+    out: list[dict] = []
+    for leg in legs:
+        if not isinstance(leg, dict):
+            continue
+        try:
+            ratio = max(1, int(Decimal(str(leg.get("ratio_qty") or 1))))
+        except (InvalidOperation, ValueError, TypeError):
+            ratio = 1
+        try:
+            filled = max(0, int(Decimal(str(leg.get("filled_qty") or 0))))
+        except (InvalidOperation, ValueError, TypeError):
+            filled = 0
+        out.append(
+            {
+                "symbol": str(leg.get("symbol") or ""),
+                "side": str(leg.get("side") or "").lower(),
+                "qty": packages * ratio,
+                "filled_qty": filled,
+                "fill_price_cents": _price_string_to_cents(leg.get("filled_avg_price")),
+            }
+        )
+    return out

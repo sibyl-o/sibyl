@@ -18,7 +18,8 @@ import argparse
 import asyncio
 import json
 import logging
-from dataclasses import asdict
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,11 @@ from sibyl.trading.sleeves.options_sleeve import (
     mark_sleeve,
     save_state,
 )
-from sibyl.trading.sleeves.returns_writer import append_nav_point, write_returns_jsonl
+from sibyl.trading.sleeves.returns_writer import (
+    append_nav_point,
+    unattested_row_count,
+    write_returns_jsonl,
+)
 from sibyl.trading.sleeves.scoring import (
     MIN_OBSERVATIONS,
     WINDOW_DAYS,
@@ -141,6 +146,113 @@ def _by_stem(verdicts: list[dict], kill_rows: dict[str, ManifestRow]) -> dict[st
             "and dropping them would hide a kill from the decision look"
         )
     return {sleeve_stem(kill_rows[v["strategy"]]): v for v in verdicts}
+
+
+def admitted_strategies(trade_log_entries: Any) -> set[str]:
+    """Strategies that have EVER placed an order — the accrual precondition.
+
+    For 40 days this writer appended a flat NAV row every business day for 11
+    arms, 9 of which had never placed a single order (`sibyl-strat@` was
+    disabled with zero instances ever started). Those rows were the seeded
+    capital base restated 29 times, and they counted toward M2's ">=30 rows"
+    exactly as if they were evidence. A phantom's rows are worse than no rows,
+    because they look like data.
+
+    Admission asks only *did this thing ever attempt to produce*:
+
+    * an arm that traded and later went quiet stays admitted — its silence is a
+      real observation about a real producer, which is what the campaign
+      exists to measure;
+    * an arm that has never traded is unmeasured, not measured-as-flat;
+    * ANY order status counts, including rejected. An order that errored still
+      proves the producer tried, and narrowing to `filled` would reclassify a
+      producer failing every submission — the likeliest real dead-ish state —
+      as a phantom.
+
+    Keyed on the trade log rather than process liveness on purpose: a process
+    can be up and produce nothing, which is exactly what `sibyl-dx-paper` did
+    for 390 cycles while reporting healthy.
+    """
+    admitted: set[str] = set()
+    for entry in trade_log_entries or ():
+        if not isinstance(entry, dict):
+            continue
+        strategy = entry.get("strategy")
+        if isinstance(strategy, str) and strategy:
+            admitted.add(strategy)
+    return admitted
+
+
+def producer_attestations(trade_log_entries: Any) -> dict[str, str]:
+    """Per-strategy provenance for the NAV rows it will write.
+
+    ``append_nav_point`` requires an ``attested_by`` string; this decides what
+    the production caller puts in it. A constant marker would satisfy the type
+    and re-open exactly the hole the field exists to close, so the string
+    carries the two facts a reader needs to judge a row without leaving the
+    file: *did this producer ever work* (``orders=N``) and *did it work
+    recently* (``last=<date>``). An admitted-but-long-stale arm is otherwise
+    indistinguishable from a healthy one — admission survives going quiet by
+    design, which is right for the campaign and blind on its own.
+
+    The date is the MAX over the arm's orders, not the last line seen: the
+    trade log is append-only but not guaranteed sorted (concurrent writers,
+    replayed archives), and reading position as recency would mis-date a
+    producer in either direction.
+
+    Degradation is visible rather than silent — an unparseable timestamp yields
+    ``last=unknown`` instead of dropping the field, because a row missing the
+    detail reads as a normal row.
+    """
+    counts: dict[str, int] = {}
+    latest: dict[str, str] = {}
+    for entry in trade_log_entries or ():
+        if not isinstance(entry, dict):
+            continue
+        strategy = entry.get("strategy")
+        if not isinstance(strategy, str) or not strategy:
+            continue
+        counts[strategy] = counts.get(strategy, 0) + 1
+        ts = entry.get("timestamp")
+        if not isinstance(ts, str) or len(ts) < 10:
+            continue
+        day = ts[:10]
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            continue
+        if day > latest.get(strategy, ""):
+            latest[strategy] = day
+    return {s: f"orders={n};last={latest.get(s) or 'unknown'}" for s, n in sorted(counts.items())}
+
+
+@dataclass(frozen=True)
+class RosterJoin:
+    """Campaign membership joined against who is actually producing.
+
+    The admission gate is one-directional: it asks "is this roster member
+    producing?" and never the converse. The converse is the dangerous one — an
+    undeclared arm's returns join ``control_1n`` silently, and ``control_1n`` is
+    the yardstick every other arm is measured against, so contaminating it
+    biases the whole campaign rather than one series.
+    """
+
+    declared_but_silent: list[str]
+    producing_but_undeclared: list[str]
+
+    @property
+    def clean(self) -> bool:
+        return not self.declared_but_silent and not self.producing_but_undeclared
+
+
+def roster_liveness_join(*, roster: Iterable[str], admitted: Iterable[str]) -> RosterJoin:
+    """Both asymmetries between the declared campaign and the live producers."""
+    declared = set(roster or ())
+    live = set(admitted or ())
+    return RosterJoin(
+        declared_but_silent=sorted(declared - live),
+        producing_but_undeclared=sorted(live - declared),
+    )
 
 
 def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
@@ -416,19 +528,31 @@ async def run_once(
     family_size: int | None = None,
     data_root: Path = Path("data"),
     control_stems: list[str] | None = None,
+    w3b_stems: list[str] | None = None,
     kill_rows: dict[str, ManifestRow] | None = None,
 ) -> dict[str, Any]:
     """One full pass; returns a summary dict (tested directly, ports injected)."""
     ledger = OptionsSleeveLedger(load_states(sleeves_dir))
-    states = ledger.replay(load_trade_log(trade_log))
+    entries = list(load_trade_log(trade_log))
+    states = ledger.replay(entries)
+    admitted = admitted_strategies(entries)
+    attestations = producer_attestations(entries)
     logger.info(
         "sleeve booking: %d legs at NBBO mid, %d at limit/fill (W2-A)",
         ledger.legs_mid_booked,
         ledger.legs_limit_booked,
     )
-    # Phase-4 pre-registration: every ACTIVE manifest arm is a live hypothesis
-    # from day one — an untraded arm still accrues a (flat) NAV series, and the
-    # PSR family below covers the PRE-REGISTERED family, not just traded arms.
+    # Phase-4 pre-registration seeds every ACTIVE manifest arm so the PSR family
+    # covers the pre-registered family rather than just the traded arms.
+    #
+    # POLICY REVERSED 2026-08-17. This block used to end "an untraded arm still
+    # accrues a (flat) NAV series" — and that is precisely what produced 40 days
+    # of phantom evidence: 9 of 11 arms accrued 29 rows each, every row the
+    # seeded capital base restated, while `sibyl-strat@` sat disabled with zero
+    # instances ever started. M2 counted those rows toward its ">=30" floor.
+    # Seeding still happens (an arm must exist to be admitted the day it trades)
+    # but the admission gate below refuses to ACCRUE for an arm that has never
+    # produced anything.
     for name in pre_registered or []:
         if name in (CONTROL_MODEL_ID, BENCHMARK_MODEL_ID):
             continue  # yardsticks are never sleeves
@@ -436,12 +560,31 @@ async def run_once(
     tournament = StrategyTournament(
         domain="options", state_path=state_path, max_active=_board_cap(family_size)
     )
+    if admitted:
+        logger.info("sleeve admission: %d strategies have ever traded", len(admitted))
+    else:
+        logger.warning(
+            "sleeve admission: NO strategy has ever traded — no sleeve will accrue today"
+        )
     processed: list[str] = []
     withheld: list[str] = []
     degraded: list[str] = []
     scored: list[tuple[str, str]] = []  # (strategy, returns_path)
+    unadmitted: list[str] = []
     for strategy in sorted(states):
         state = states[strategy]
+        # ADMISSION GATE. A sleeve whose producer has never placed an order has
+        # not been measured flat — it has not been measured at all, and its row
+        # would be the seeded capital base restated. Nine of eleven arms
+        # accrued 29 such rows each while `sibyl-strat@` sat disabled with zero
+        # instances ever started, and M2 counted them toward its ">=30 rows".
+        #
+        # No mark, no NAV point, no score. The checkpoint is still saved so
+        # replay stays intact and the arm can start accruing the day it trades.
+        if strategy not in admitted:
+            unadmitted.append(strategy)
+            save_state(state, sleeves_dir)
+            continue
         try:
             nav = await mark_sleeve(
                 state,
@@ -461,12 +604,54 @@ async def run_once(
             continue
         save_state(state, sleeves_dir)
         hist = sleeves_dir / f"history_{strategy}.jsonl"
-        append_nav_point(hist, as_of, nav)
+        # Provenance is REQUIRED, and it names the real producer: how many
+        # orders this arm has ever placed and when it last placed one. Indexed,
+        # not `.get`-defaulted — `attestations` and `admitted` are derived from
+        # the same entries by the same filter, so a miss is an impossible state
+        # that should fail loudly rather than write a row vouched for by "".
+        append_nav_point(hist, as_of, nav, attested_by=attestations[strategy])
         rp = out_dir / f"ocaml_{strategy}.jsonl"
         n = write_returns_jsonl(hist, rp)
         processed.append(strategy)
         if n > 0:
             scored.append((strategy, str(rp)))
+    # ROSTER vs LIVENESS. The admission gate above is one-directional — it asks
+    # "is this roster member producing?" and never the converse. The converse is
+    # the dangerous one: an undeclared arm's returns join `control_1n`, the
+    # yardstick every other arm is measured against, so it biases the whole
+    # campaign rather than one series. Yardsticks are excluded on both sides for
+    # the same reason the seeding loop skips them — they are not hypotheses and
+    # can never be "producing".
+    roster = [n for n in (pre_registered or []) if n not in (CONTROL_MODEL_ID, BENCHMARK_MODEL_ID)]
+    join = roster_liveness_join(
+        roster=roster,
+        admitted={s for s in admitted if s not in (CONTROL_MODEL_ID, BENCHMARK_MODEL_ID)},
+    )
+    if join.declared_but_silent:
+        logger.warning(
+            "roster/liveness: %d declared arm(s) have NEVER produced — %s",
+            len(join.declared_but_silent),
+            ", ".join(join.declared_but_silent),
+        )
+    # How much of the history predates attestation. History is never rewritten,
+    # so the 29-row phantom series stay on disk exactly as written, and the only
+    # thing that stops them reading as evidence is the run saying out loud how
+    # many of them there are. Today's rows carry provenance and are not counted.
+    unattested_rows = sum(
+        unattested_row_count(sleeves_dir / f"history_{s}.jsonl") for s in sorted(states)
+    )
+    if unattested_rows:
+        logger.warning(
+            "sleeve history: %d NAV row(s) predate attestation and name no producer",
+            unattested_rows,
+        )
+    if join.producing_but_undeclared:
+        logger.warning(
+            "roster/liveness: %d UNDECLARED producer(s) — %s — their returns would join "
+            "control_1n without a manifest row",
+            len(join.producing_but_undeclared),
+            ", ".join(join.producing_but_undeclared),
+        )
     # The hypothesis family is EVERY sleeve in the ledger, not just the ones that
     # scored today — a mark failure/withhold must shrink the family, and thus the
     # multiple-testing penalty, for NOTHING (PSR integrity: today's marking
@@ -597,6 +782,49 @@ async def run_once(
             )
     except Exception:  # noqa: BLE001 — benchmark is observe-only, never the oneshot's exit
         logger.warning("control_1n: computation failed — control withheld today", exc_info=True)
+
+    # ── Wave-3b successor control (§9 amendment 2026-08-16) ────────────────────
+    # Computed ONLY for an explicitly declared membership. `w3b_stems=None` (the
+    # default) means no successor campaign is pre-registered yet, so nothing is
+    # written — a campaign must not begin accruing as a side effect of a code
+    # deploy; §9 requires its membership and first look date to be filed BEFORE
+    # the first observation.
+    #
+    # Wave 3's control above is untouched and keeps intersection semantics. The
+    # successor writes a DISTINCT file so the two series can never be conflated.
+    if w3b_stems:
+        try:
+            w3b_stems = [
+                s
+                for s in w3b_stems
+                if s not in (CONTROL_MODEL_ID, CONTROL_W3B_MODEL_ID, BENCHMARK_MODEL_ID)
+            ]
+            w3b_rows = compute_control_evaluable_per_date(out_dir, w3b_stems)
+            if w3b_rows and db is not None:
+                w3b_rets = [float(r["return"]) for r in w3b_rows]
+                persist_strategy_series_point(
+                    db,
+                    model_id=CONTROL_W3B_MODEL_ID,
+                    model_version=1,
+                    domain="options",
+                    metric_kind="psr",
+                    n_observations=len(w3b_rets),
+                    min_observations=MIN_OBSERVATIONS,
+                    window_anchor=datetime.fromisoformat(str(w3b_rows[-1]["date"])).replace(
+                        tzinfo=UTC
+                    ),
+                    window_days=WINDOW_DAYS,
+                    sim=True,
+                    psr=probabilistic_sharpe_ratio(w3b_rets, n_trials=1),
+                    dsr=None,  # a control is not a trial
+                    low_sample=len(w3b_rets) < MIN_OBSERVATIONS,
+                    data_root=data_root,
+                )
+        except Exception:  # noqa: BLE001 — observe-only, never the oneshot's exit
+            logger.warning(
+                "control_1n_w3b: computation failed — successor control withheld today",
+                exc_info=True,
+            )
 
     # ── Phase-5 W1-E: paired-vs-control artifact (observe-only, fail-soft) ──
     try:
@@ -777,6 +1005,13 @@ async def run_once(
     return {
         "sleeves_processed": processed,
         "sleeves_withheld": withheld,
+        # `unadmitted` was being collected into a list nothing ever read. A
+        # finding computed and then dropped is indistinguishable from a finding
+        # never made — which is how 9 phantom arms accrued for 40 days.
+        "sleeves_unadmitted": sorted(unadmitted),
+        "roster_declared_but_silent": join.declared_but_silent,
+        "roster_producing_but_undeclared": join.producing_but_undeclared,
+        "unattested_nav_rows": unattested_rows,
         "rounds_scored": len(scored),
         "points_written": points_written,
         "max_scored_n_obs": max((rr.n_observations for rr in rr_by_strategy.values()), default=0),
