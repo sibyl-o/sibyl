@@ -194,3 +194,69 @@ Nothing, and that is the point. M1 (the decision-look artifact) is on track and
 unaffected. **M2 was never going to be met by 8/19** — it needs 30 observation
 days from a producer that has placed zero orders in a month. The look date is
 not an accrual date.
+
+
+---
+
+## 6. The same disease in M4 (found while writing this, 2026-08-17)
+
+M4 was believed to be "accruing toward n=100, ~2-3 weeks away". **It is at
+zero and cannot accrue.** Measured:
+
+```
+$ scripts/check_mlb_live_secondary.py --baseline market --n-target 100 ...
+  candidate: mlb_20260809 v0 — 0 pre-game forecast GAMES (from 0 settled rows)
+  paired window: first 0/100 games with a usable market quote
+  VERDICT: INSUFFICIENT_N — only 0 paired settled events
+```
+
+The alpha ledger shows MLB's last row on **2026-08-08** — the exact day
+`mlb_20260712` was revoked after failing its look-1 verdict:
+
+| domain | rows | settled | last row |
+|---|---|---|---|
+| crypto | 1,608,751 | 1,600,390 | 2026-08-17 |
+| equities | 6,662 | **0** | 2026-08-11 |
+| nfl | 6,265 | **0** | 2026-07-08 |
+| economics | 4,259 | 820 | 2026-08-17 |
+| weather | 3,763 | 3,695 | 2026-08-17 |
+| **mlb** | 1,283 | 1,283 | **2026-08-08** |
+
+The mechanism, from `sibyl-paper-mlb`'s own journal (active, cycle 583,
+scanning real contracts):
+
+```
+Quality gate BLOCKED: confidence=0.0 not > floor 1e-06
+  (uninformed / starved / malformed prediction) (score=0.50)
+```
+
+`score=0.50, confidence=0.0` is the starved stub. The model was revoked, so
+`get_production("mlb")` returns None, the predictor emits the stub, the quality
+gate correctly blocks every contract, and nothing reaches the ledger. **The
+daemon is active and produces nothing measurable** — the same shape as
+dx-paper, in a different subsystem.
+
+And the promotion path that would restore a production model is not stuck; it
+is correctly refusing:
+
+```
+$ sibyl model auto-promote mlb --dry-run
+  candidate=mlb_20260817_080000  incumbent=mlb_20260809
+  Δacc -0.0327 (bar +0.0100)   ΔAUC -0.0198 (bar +0.0150)
+  promote=False  reason='held'
+```
+
+So **M4 is blocked on MODEL QUALITY, not on plumbing or calendar.** Today's
+candidate is materially worse than the incumbent on both gate metrics. This
+revises M4's estimate from "early-to-mid September" to **unknown** — it needs
+an MLB model that clears +0.01 accuracy and +0.015 AUC, and daily retrains are
+currently producing worse ones.
+
+Note what is working correctly here and should not be "fixed": the quality gate
+blocking a starved prediction, and the promotion gate holding a worse
+candidate. Both are doing exactly their job. The failure is upstream of them.
+
+**Consequence for v1.1:** M2 is blocked on a producer that has never traded,
+and M4 is blocked on a model that does not yet beat its incumbent. Neither is
+calendar-bound in the way the roadmap assumed, so neither has a defensible date
+until its blocker moves.
