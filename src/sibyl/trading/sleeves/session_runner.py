@@ -323,10 +323,28 @@ async def run_session(
 
     # --- submit ------------------------------------------------------------
     client_order_id = f"{arm}-{session_date}"
+
+    # Convert BEFORE the submit try, so a malformed plan is not reported as a
+    # broker failure. Panel finding (kimi): evaluating `as_option_legs(...)` as
+    # an argument put its ValueError inside the submit `except`, so the log said
+    # "order submission FAILED" and the outcome said "submit raised" for
+    # something that never reached the broker — misattribution that would send
+    # the next debugger at the network instead of the rule.
+    #
+    # It stays NON-GREEN, deliberately, against a 2-of-7 minority who wanted
+    # `risk_blocked`. A malformed plan is a producer BUG, not a risk refusal,
+    # and `risk_blocked` is green: a strategy emitting a bad side every day
+    # would record green sessions daily, complete the five-session streak, and
+    # register the arm having submitted zero orders ever.
+    try:
+        wire_legs = as_option_legs(plan.legs)
+    except (ValueError, TypeError) as exc:
+        logger.warning("%s: plan REFUSED before submit — %s", arm, exc)
+        return _failed(f"invalid plan, refused before submit: {exc}")
+
     try:
         order = await broker.place_multileg_options_order(
-            # Wire types, not plan dicts — see as_option_legs.
-            legs=as_option_legs(plan.legs),
+            legs=wire_legs,
             qty=plan.qty,
             net_price_cents=plan.net_price_cents,
             side=plan.side,
