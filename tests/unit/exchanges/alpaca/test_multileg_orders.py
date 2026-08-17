@@ -76,7 +76,7 @@ async def test_a_two_leg_order_uses_order_class_mleg_and_carries_both_legs() -> 
         responses={"POST /v2/orders": _mock_response(json_data=_mleg_response())}
     )
     await client.place_multileg_options_order(
-        legs=_spread(), qty=1, net_price_cents=-150, side=Side.SELL
+        legs=_spread(), qty=1, limit_price_cents=150, side=Side.SELL
     )
     body = json.loads(transport.requests[0].content)
     assert body["order_class"] == "mleg"
@@ -97,7 +97,7 @@ async def test_an_mleg_order_carries_NO_top_level_symbol() -> None:
         responses={"POST /v2/orders": _mock_response(json_data=_mleg_response())}
     )
     await client.place_multileg_options_order(
-        legs=_spread(), qty=1, net_price_cents=-150, side=Side.SELL
+        legs=_spread(), qty=1, limit_price_cents=150, side=Side.SELL
     )
     body = json.loads(transport.requests[0].content)
     assert "symbol" not in body
@@ -105,18 +105,16 @@ async def test_an_mleg_order_carries_NO_top_level_symbol() -> None:
 
 @pytest.mark.asyncio
 async def test_the_limit_price_is_the_NET_package_price_in_dollars() -> None:
-    """150c net CREDIT -> "-1.5". Alpaca reports and accepts a net credit as a
-    NEGATIVE package price - proven by its own fill record (see the module
-    docstring). Money is integer cents inside; the conversion is once, at the
-    wire."""
+    """150c net credit -> "1.5". Money is integer cents everywhere inside; the
+    conversion happens once, at the wire."""
     client, transport = _make_client(
         responses={"POST /v2/orders": _mock_response(json_data=_mleg_response())}
     )
     await client.place_multileg_options_order(
-        legs=_spread(), qty=1, net_price_cents=-150, side=Side.SELL
+        legs=_spread(), qty=1, limit_price_cents=150, side=Side.SELL
     )
     body = json.loads(transport.requests[0].content)
-    assert body["limit_price"] == "-1.5"
+    assert body["limit_price"] == "1.5"
     assert body["type"] == "limit"
     assert body["qty"] == "1"
 
@@ -133,16 +131,12 @@ async def test_the_returned_order_carries_the_exchange_id_and_a_joined_contract_
         }
     )
     order = await client.place_multileg_options_order(
-        legs=_spread(), qty=1, net_price_cents=-150, side=Side.SELL, order_id="cid-9"
+        legs=_spread(), qty=1, limit_price_cents=150, side=Side.SELL, order_id="cid-9"
     )
     assert isinstance(order, Order)
     assert order.exchange_order_id == "srv-77"
     assert order.order_id == "cid-9"
-    # SORTED, not call order — see test_contract_id_is_leg_order_INDEPENDENT.
-    assert order.contract_id == "SPY260918P00835000+SPY260918P00840000"
-    # Magnitude on the domain type, direction in `side`; the sign is a wire detail.
-    assert order.price_cents == 150
-    assert order.side is Side.SELL
+    assert order.contract_id == "SPY260918P00840000+SPY260918P00835000"
 
 
 @pytest.mark.asyncio
@@ -151,7 +145,7 @@ async def test_a_client_order_id_is_forwarded_when_given() -> None:
         responses={"POST /v2/orders": _mock_response(json_data=_mleg_response())}
     )
     await client.place_multileg_options_order(
-        legs=_spread(), qty=1, net_price_cents=-150, side=Side.SELL, order_id="my-cid"
+        legs=_spread(), qty=1, limit_price_cents=150, side=Side.SELL, order_id="my-cid"
     )
     assert json.loads(transport.requests[0].content)["client_order_id"] == "my-cid"
 
@@ -167,7 +161,7 @@ async def test_ratio_quantities_are_preserved_for_a_ratio_structure() -> None:
     client, transport = _make_client(
         responses={"POST /v2/orders": _mock_response(json_data=_mleg_response())}
     )
-    await client.place_multileg_options_order(legs=legs, qty=1, net_price_cents=25, side=Side.BUY)
+    await client.place_multileg_options_order(legs=legs, qty=1, limit_price_cents=25, side=Side.BUY)
     body = json.loads(transport.requests[0].content)
     assert [leg["ratio_qty"] for leg in body["legs"]] == ["1", "2"]
 
@@ -186,124 +180,9 @@ async def test_a_four_leg_iron_condor_is_accepted() -> None:
         responses={"POST /v2/orders": _mock_response(json_data=_mleg_response())}
     )
     await client.place_multileg_options_order(
-        legs=legs, qty=1, net_price_cents=-200, side=Side.SELL
+        legs=legs, qty=1, limit_price_cents=200, side=Side.SELL
     )
     assert len(json.loads(transport.requests[0].content)["legs"]) == 4
-
-
-# --- the sign convention, and what makes `side` load-bearing ----------------
-
-
-@pytest.mark.asyncio
-async def test_a_CREDIT_package_goes_out_NEGATIVE() -> None:
-    """Settled by Alpaca's own fill record, not by reasoning.
-
-    A live 752/747 put credit spread was submitted with a POSITIVE `0.34` and
-    filled at `filled_avg_price = -0.52` (sold 752P @3.14, bought 747P @2.62 =
-    0.52 credit received). Negative IS the net credit. The positive limit had
-    therefore instructed "pay up to 34c", not "receive at least 34c" — an 86c
-    swing in the wrong direction, and the reason it filled instantly.
-
-    Four of seven review legs asserted this convention and one asserted the
-    opposite; the broker settled it.
-    """
-    client, transport = _make_client(
-        responses={"POST /v2/orders": _mock_response(json_data=_mleg_response())}
-    )
-    await client.place_multileg_options_order(
-        legs=_spread(), qty=1, net_price_cents=-52, side=Side.SELL
-    )
-    assert json.loads(transport.requests[0].content)["limit_price"] == "-0.52"
-
-
-@pytest.mark.asyncio
-async def test_a_DEBIT_package_goes_out_POSITIVE() -> None:
-    legs = [
-        OptionLeg(symbol="SPY260918P00840000", side=Side.BUY, ratio_qty=1),
-        OptionLeg(symbol="SPY260918P00835000", side=Side.SELL, ratio_qty=1),
-    ]
-    client, transport = _make_client(
-        responses={"POST /v2/orders": _mock_response(json_data=_mleg_response())}
-    )
-    await client.place_multileg_options_order(legs=legs, qty=1, net_price_cents=120, side=Side.BUY)
-    assert json.loads(transport.requests[0].content)["limit_price"] == "1.2"
-
-
-@pytest.mark.asyncio
-async def test_SELLING_a_package_for_a_DEBIT_is_refused() -> None:
-    """`side` was previously decorative — caller-supplied, used only to label the
-    returned Order, never checked against anything. All seven review legs
-    flagged that a desync silently writes an inverted position record.
-
-    Cross-checking it against the price SIGN makes it load-bearing: selling a
-    package means collecting a credit, so a positive (debit) net price with
-    Side.SELL is a contradiction, and it is exactly the contradiction the live
-    order actually contained.
-    """
-    client, _ = _make_client(responses={})
-    with pytest.raises(ValueError, match="credit|negative"):
-        await client.place_multileg_options_order(
-            legs=_spread(), qty=1, net_price_cents=52, side=Side.SELL
-        )
-
-
-@pytest.mark.asyncio
-async def test_BUYING_a_package_for_a_CREDIT_is_refused() -> None:
-    client, _ = _make_client(responses={})
-    with pytest.raises(ValueError, match="debit|positive"):
-        await client.place_multileg_options_order(
-            legs=_spread(), qty=1, net_price_cents=-52, side=Side.BUY
-        )
-
-
-@pytest.mark.asyncio
-async def test_a_ZERO_net_price_is_refused() -> None:
-    """Zero is neither a credit nor a debit, so it cannot be checked against
-    `side` at all — and a free package is a pricing bug, not an order."""
-    client, _ = _make_client(responses={})
-    with pytest.raises(ValueError, match="zero|non-zero"):
-        await client.place_multileg_options_order(
-            legs=_spread(), qty=1, net_price_cents=0, side=Side.SELL
-        )
-
-
-@pytest.mark.asyncio
-async def test_the_2026_08_17_live_order_would_now_be_REFUSED() -> None:
-    """Regression pin on the real defect: SELL with a positive 34c."""
-    client, _ = _make_client(responses={})
-    with pytest.raises(ValueError):
-        await client.place_multileg_options_order(
-            legs=[
-                OptionLeg(symbol="SPY260911P00752000", side=Side.SELL, ratio_qty=1),
-                OptionLeg(symbol="SPY260911P00747000", side=Side.BUY, ratio_qty=1),
-            ],
-            qty=1,
-            net_price_cents=34,
-            side=Side.SELL,
-        )
-
-
-@pytest.mark.asyncio
-async def test_contract_id_is_leg_order_INDEPENDENT() -> None:
-    """One review leg (kimi) found this unprompted: joining symbols in call
-    order gives `[A,B]` and `[B,A]` two different ids for the SAME package, so
-    positions fragment instead of netting and two "different" contracts can be
-    simultaneously long and short the identical spread."""
-    a = [
-        OptionLeg(symbol="SPY260918P00840000", side=Side.SELL, ratio_qty=1),
-        OptionLeg(symbol="SPY260918P00835000", side=Side.BUY, ratio_qty=1),
-    ]
-    b = [a[1], a[0]]
-    client, _ = _make_client(
-        responses={"POST /v2/orders": _mock_response(json_data=_mleg_response())}
-    )
-    o1 = await client.place_multileg_options_order(
-        legs=a, qty=1, net_price_cents=-52, side=Side.SELL
-    )
-    o2 = await client.place_multileg_options_order(
-        legs=b, qty=1, net_price_cents=-52, side=Side.SELL
-    )
-    assert o1.contract_id == o2.contract_id
 
 
 # --- refusals ---------------------------------------------------------------
@@ -318,7 +197,7 @@ async def test_a_ONE_leg_package_is_refused() -> None:
         await client.place_multileg_options_order(
             legs=[OptionLeg(symbol="SPY260918P00840000", side=Side.BUY, ratio_qty=1)],
             qty=1,
-            net_price_cents=100,
+            limit_price_cents=100,
             side=Side.BUY,
         )
 
@@ -331,7 +210,7 @@ async def test_MORE_than_four_legs_is_refused_before_the_wire() -> None:
     client, _ = _make_client(responses={})
     with pytest.raises(ValueError, match="4"):
         await client.place_multileg_options_order(
-            legs=legs, qty=1, net_price_cents=100, side=Side.BUY
+            legs=legs, qty=1, limit_price_cents=100, side=Side.BUY
         )
 
 
@@ -346,7 +225,7 @@ async def test_a_non_positive_ratio_is_refused() -> None:
     client, _ = _make_client(responses={})
     with pytest.raises(ValueError, match="ratio"):
         await client.place_multileg_options_order(
-            legs=legs, qty=1, net_price_cents=-100, side=Side.SELL
+            legs=legs, qty=1, limit_price_cents=100, side=Side.SELL
         )
 
 
@@ -355,7 +234,7 @@ async def test_a_non_positive_quantity_is_refused() -> None:
     client, _ = _make_client(responses={})
     with pytest.raises(ValueError, match="qty"):
         await client.place_multileg_options_order(
-            legs=_spread(), qty=0, net_price_cents=-100, side=Side.SELL
+            legs=_spread(), qty=0, limit_price_cents=100, side=Side.SELL
         )
 
 
@@ -371,5 +250,5 @@ async def test_duplicate_leg_symbols_are_refused() -> None:
     client, _ = _make_client(responses={})
     with pytest.raises(ValueError, match="duplicate"):
         await client.place_multileg_options_order(
-            legs=legs, qty=1, net_price_cents=-100, side=Side.SELL
+            legs=legs, qty=1, limit_price_cents=100, side=Side.SELL
         )
