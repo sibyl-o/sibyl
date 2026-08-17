@@ -1,0 +1,43 @@
+[Unit]
+# ONE arm, ONE session, ONE process — the ADR-023 Phase-4 producer, rebuilt.
+#
+# Replaces `sibyl-strat@.service`, whose design was one systemd instance per
+# arm and which was never started even once: 9 of 11 arms had no process for 40
+# days while sibyl-options-sleeves.timer scored them anyway. Additional arms are
+# added as MODULES inside this process (plan step 4), never as new instances —
+# a fleet of dormant units is precisely what produced the phantom evidence.
+#
+# Deliberately NOT a template unit. There is no `@` here, and that is the fix.
+Description=Sibyl sleeve producer — one arm, one session (ADR-023 Phase-4 rebuild)
+Documentation=file:///home/sibyl/sibyl/docs/audits/2026-08-17-dx-paper-deep-dive-and-producer-plan.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_sleeve_producer.py --arm spy_put_credit_spread
+
+# Exit 2 is SUCCESS to systemd: the session ran and was not green (a rejection,
+# a timeout, a crash inside the rule). That is a real measurement and must not
+# be logged as a unit failure — only exit 1, the runner itself being unable to
+# run, is an outage. Collapsing the two is how "the service is active" came to
+# mean nothing.
+SuccessExitStatus=0 2
+
+# Comfortably over the 30-poll x 2s worst case plus chain/quote fetches, and
+# well under a session. A producer still polling after 5 minutes has a problem
+# the next session should re-attempt rather than one to wait out.
+TimeoutStartSec=300
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-sleeve-producer
+
+[Install]
+WantedBy=default.target
