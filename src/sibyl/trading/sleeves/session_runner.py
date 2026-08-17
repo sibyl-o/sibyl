@@ -106,6 +106,33 @@ def _already_produced(sessions_path: Path, *, arm: str, session_date: str) -> bo
     )
 
 
+async def _recover_by_client_id(broker: Any, client_order_id: str, *, arm: str) -> dict | None:
+    """Ask the broker what became of the order, by the id WE control.
+
+    Optional on the port: a broker adapter without ``get_order_by_client_id``
+    degrades to the previous behaviour rather than crashing. Returns the raw
+    order payload, or None if the broker has no record of it — which is the
+    genuinely-unplaced case and must stay a failure.
+    """
+    fn = getattr(broker, "get_order_by_client_id", None)
+    if fn is None:
+        return None
+    try:
+        payload = await fn(client_order_id)
+    except Exception as exc:  # noqa: BLE001 — recovery is best-effort by nature
+        logger.warning("%s: recovery by client id %s failed (%s)", arm, client_order_id, exc)
+        return None
+    if not isinstance(payload, dict):
+        return None
+    logger.info(
+        "%s: recovered order %s by client id — broker says %s",
+        arm,
+        payload.get("id"),
+        payload.get("status"),
+    )
+    return payload
+
+
 async def run_session(
     *,
     arm: str,
@@ -208,9 +235,30 @@ async def run_session(
             break
 
     if status != _TERMINAL_OK:
+        # RECOVERY, before concluding anything. Measured against the live API
+        # 2026-08-17: Alpaca rejects a re-used client_order_id
+        # ("client_order_id must be unique"), and `client_order_id` here is a
+        # stable f"{arm}-{session_date}". That combination is what stops a
+        # same-session retry from doubling a live position — but it also means
+        # that if the order FILLED while polling failed, the retry is rejected
+        # and the session stays permanently not-green while a real position
+        # sits with no trade-log entry and no NAV impact. An untracked position
+        # is strictly worse than a missed session.
+        #
+        # So: never conclude "did not fill" without asking once more by the id
+        # WE control. The exchange id can be unknown (the submit response may
+        # have been lost); the client id cannot.
+        recovered = await _recover_by_client_id(broker, client_order_id, arm=arm)
+        if recovered is not None:
+            payload = recovered
+            status = str(payload.get("status") or "").lower()
+            poll_id = str(payload.get("id") or "") or poll_id
+
+    if status != _TERMINAL_OK:
         # A rejection is not the producer DECLINING — it is the producer unable
         # to execute. Coding either this or a timeout as `no_trade` would
-        # launder an execution fault into a green session.
+        # launder an execution fault into a green session. Recovery answers
+        # "what happened", never "please say it filled".
         return _failed(
             f"order {poll_id} did not fill: terminal status {status or 'none (poll timeout)'}"
         )
