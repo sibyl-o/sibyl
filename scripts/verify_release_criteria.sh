@@ -546,15 +546,36 @@ check_m2() {
     # RESERVED names (sleeves/manifest.py) are comparators, never Family-A
     # members — excluding them means a long benchmark_putwrite history can't
     # satisfy the ">=1 member at floor" clause on its own.
-    ctl=$(printf '%s\n' "$listing" | awk '$1 == "control_1n.jsonl" {print $2}')
-    members=$(printf '%s\n' "$listing" \
-        | grep -Evc '^(control_1n|benchmark_putwrite)\.jsonl ')
-    ready=$(printf '%s\n' "$listing" \
-        | awk '$1 != "control_1n.jsonl" && $1 != "benchmark_putwrite.jsonl" && $2 >= 30' | grep -c .)
-    if [ "${ctl:-0}" -ge 30 ] && [ "$ready" -ge 1 ]; then
-        record M2 PASS "control_1n=$ctl rows; $ready/$members member series at the 30-row §4 floor"
+    # M2 measures the control the LIVE campaign scores against. Wave 3's
+    # control_1n is frozen at 6 rows and cannot recover (its date-INTERSECTION
+    # semantics froze when one member's NAV went non-positive, 2026-07-16), so
+    # the §9 amendment of 2026-08-16 authorized the Wave-3b successor, whose
+    # control writes a DISTINCT file. Reading only `control_1n.jsonl` would
+    # leave M2 pinned at 6/30 FOREVER while a healthy successor accrued beside
+    # it — 30 days of real evidence the gate could not see.
+    #
+    # So: prefer the successor when it exists, and NAME which campaign the row
+    # reports. A green M2 must never be ambiguous about which family produced
+    # it. Both control names are excluded from the member count — a control is
+    # a yardstick, never a Family-A member, and counting control_1n_w3b as one
+    # would let the control satisfy its own ">=1 member" clause.
+    local w3b campaign
+    w3b=$(printf '%s\n' "$listing" | awk '$1 == "control_1n_w3b.jsonl" {print $2}')
+    if [ -n "$w3b" ]; then
+        ctl="$w3b"; campaign="wave-3b (control_1n_w3b)"
     else
-        record M2 FAIL "accruing: control_1n=${ctl:-0}/30 rows; members at floor: $ready/$members (floor lifts ~2026-08-19)"
+        ctl=$(printf '%s\n' "$listing" | awk '$1 == "control_1n.jsonl" {print $2}')
+        campaign="wave-3 (control_1n, FROZEN)"
+    fi
+    members=$(printf '%s\n' "$listing" \
+        | grep -Evc '^(control_1n|control_1n_w3b|benchmark_putwrite)\.jsonl ')
+    ready=$(printf '%s\n' "$listing" \
+        | awk '$1 != "control_1n.jsonl" && $1 != "control_1n_w3b.jsonl" \
+               && $1 != "benchmark_putwrite.jsonl" && $2 >= 30' | grep -c .)
+    if [ "${ctl:-0}" -ge 30 ] && [ "$ready" -ge 1 ]; then
+        record M2 PASS "$campaign control=$ctl rows; $ready/$members member series at the 30-row §4 floor"
+    else
+        record M2 FAIL "accruing on $campaign: control=${ctl:-0}/30 rows; members at floor: $ready/$members"
     fi
 }
 

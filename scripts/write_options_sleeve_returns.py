@@ -416,6 +416,7 @@ async def run_once(
     family_size: int | None = None,
     data_root: Path = Path("data"),
     control_stems: list[str] | None = None,
+    w3b_stems: list[str] | None = None,
     kill_rows: dict[str, ManifestRow] | None = None,
 ) -> dict[str, Any]:
     """One full pass; returns a summary dict (tested directly, ports injected)."""
@@ -597,6 +598,49 @@ async def run_once(
             )
     except Exception:  # noqa: BLE001 — benchmark is observe-only, never the oneshot's exit
         logger.warning("control_1n: computation failed — control withheld today", exc_info=True)
+
+    # ── Wave-3b successor control (§9 amendment 2026-08-16) ────────────────────
+    # Computed ONLY for an explicitly declared membership. `w3b_stems=None` (the
+    # default) means no successor campaign is pre-registered yet, so nothing is
+    # written — a campaign must not begin accruing as a side effect of a code
+    # deploy; §9 requires its membership and first look date to be filed BEFORE
+    # the first observation.
+    #
+    # Wave 3's control above is untouched and keeps intersection semantics. The
+    # successor writes a DISTINCT file so the two series can never be conflated.
+    if w3b_stems:
+        try:
+            w3b_stems = [
+                s
+                for s in w3b_stems
+                if s not in (CONTROL_MODEL_ID, CONTROL_W3B_MODEL_ID, BENCHMARK_MODEL_ID)
+            ]
+            w3b_rows = compute_control_evaluable_per_date(out_dir, w3b_stems)
+            if w3b_rows and db is not None:
+                w3b_rets = [float(r["return"]) for r in w3b_rows]
+                persist_strategy_series_point(
+                    db,
+                    model_id=CONTROL_W3B_MODEL_ID,
+                    model_version=1,
+                    domain="options",
+                    metric_kind="psr",
+                    n_observations=len(w3b_rets),
+                    min_observations=MIN_OBSERVATIONS,
+                    window_anchor=datetime.fromisoformat(str(w3b_rows[-1]["date"])).replace(
+                        tzinfo=UTC
+                    ),
+                    window_days=WINDOW_DAYS,
+                    sim=True,
+                    psr=probabilistic_sharpe_ratio(w3b_rets, n_trials=1),
+                    dsr=None,  # a control is not a trial
+                    low_sample=len(w3b_rets) < MIN_OBSERVATIONS,
+                    data_root=data_root,
+                )
+        except Exception:  # noqa: BLE001 — observe-only, never the oneshot's exit
+            logger.warning(
+                "control_1n_w3b: computation failed — successor control withheld today",
+                exc_info=True,
+            )
 
     # ── Phase-5 W1-E: paired-vs-control artifact (observe-only, fail-soft) ──
     try:
