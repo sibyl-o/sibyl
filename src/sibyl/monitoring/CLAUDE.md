@@ -23,6 +23,27 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   helpers (original route → one-line caller).
   **A new portal route MUST be added to `docs/api/portal_openapi.yaml`** or the
   lint OpenAPI-drift + `check_panes_against_routes.py` gates go red.
+- **`DEAD_PRODUCER_WINDOW_BDAYS = 5`** (`measurement_health.py`) **must equal
+  `_DEAD_PRODUCER_BDAYS`** (`incident_digest.py`). The 9am digest's dead-producer
+  clock and the measurement-health liveness panel judge the SAME producers on the
+  SAME signal, so two hand-maintained windows for one signal is a drift bug. It is
+  pinned by TEST, not by import — `incident_digest` pulls `sibyl.db` at module
+  scope and a DB import must never become a dependency of a health module (which
+  is also why `_minus_business_days` is duplicated). Change one, change both.
+- **Producer liveness never returns `fail`, and never returns `[]`.** `warn` is the
+  strongest verdict, because a reboot mimics producer death — so a human rules.
+  (`measurement_health.py`'s docstrings also justify this by "§8 termination is
+  irreversible"; the 2026-08-17 retraction established that no such termination
+  path exists in the frozen protocol, so cite the reboot ambiguity, not §8 — and
+  do not re-propagate the phrase.) An empty list would let the panel go green
+  while attesting a liveness it never measured, so "no producers found" is an
+  `info` row instead — the same reason a raise inside `collect_producer_liveness`
+  is replaced with an explicit un-attested row rather than dropped.
+- **`assess_dx_paper` has three outcomes, not two.** `restarted=True` means
+  UNMEASURABLE (counters went backwards ⇒ the deltas span two engine lifetimes) —
+  it is NOT a pass and NOT a recovery, so the CLI's cooldown stamp must not be
+  cleared on it, and the idle streak is HELD across the bounce rather than zeroed
+  or incremented.
 - **`architect`→`synthesis` page rename** (#1062 slug + #1068 file): the page
   slug, nav (`g x`), and file are all `synthesis` (`pages/synthesis.html`); the
   dead `/api/architect/*` backend remains unused. Renaming a page slug means

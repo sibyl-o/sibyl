@@ -194,22 +194,22 @@ in `integration/_fakes.py`. The factory functions require no external services.
 
 | Module | Test Files | Approx. `def test_` |
 |--------|:----------:|:-----------------:|
-| monitoring | 178 | ~3410 |
-| trading | 166 | ~2970 |
-| domains/crypto | 140 | ~2700 |
+| monitoring | 182 | ~3590 |
+| trading | 167 | ~3060 |
+| domains/crypto | 140 | ~2710 |
 | domains/equities | 133 | ~2580 |
-| learning | 115 | ~2280 |
+| learning | 116 | ~2320 |
 | execution | 98 | ~2090 |
-| risk | 38 | ~900 |
-| domains/mlb | 41 | ~800 |
+| risk | 38 | ~910 |
+| domains/mlb | 41 | ~810 |
 | domains/nhl | 34 | ~750 |
-| domains/weather | 38 | ~660 |
+| domains/weather | 39 | ~660 |
 | domains/nfl | 34 | ~650 |
 | domains/economics | 30 | ~570 |
-| Other (scripts, research, cli, exchanges, autopilot, optim, positions, doctor, etc.) | 540 | ~8370 |
+| Other (scripts, research, cli, exchanges, autopilot, optim, positions, doctor, etc.) | 556 | ~8850 |
 
-> Basis: `test_*.py` files under `tests/unit/` only — 1602 files, 29,304 raw `def test_`
-> (integration tests, conftest and fixture modules sit outside the table; the 30,220
+> Basis: `test_*.py` files under `tests/unit/` only — 1608 files, 29,546 raw `def test_`
+> (integration tests, conftest and fixture modules sit outside the table; the 30,474
 > *collected* unit count is higher because it expands `@pytest.mark.parametrize`).
 > File counts are **recursive** per module. Named rows are exact; Other is the computed
 > residual, so the rows sum to the unit total by construction.

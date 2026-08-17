@@ -136,6 +136,39 @@ NFL game-level predictions using XGBoost v3. Fast 5s poll interval for testing. 
 ### paper_nfl_futures.toml
 NFL futures using Elo + Monte Carlo model. Slow-moving contracts (season-long). 1-hour prediction cache. Covers Super Bowl, AFC, and NFC championship markets.
 
+## Risk Fractions Are Fractions, Not Percents
+
+Every `[risk]` sizing cap — `max_position_pct`, `max_exposure_pct`,
+`max_concentration`, `max_underlying_pct`, `min_margin_reserve_pct`,
+`max_total_exposure_pct`, `max_daily_loss_pct`, `max_drawdown_pct`,
+`max_rolling_realized_loss_pct`, `max_correlation_pct`, `drawdown_target_pct`,
+and the four `margin_*_pct` knobs — is a **fraction in (0, 1]**, never a whole
+percent. Both consumers agree: `config/schema.py` defaults them as fractions
+(0.50 / 0.10 / 0.20) and the OCaml path parses with a bare `Float.of_string` and
+no `/100`, then multiplies equity by the value directly
+(`ocaml/lib/risk/position_limits.ml`, own default 0.15).
+
+14 OCaml-consumed configs (`paper_alpaca_*`, `paper_ibkr_dx`, `paper_kalshi_dx`)
+nonetheless shipped whole numbers — `max_position_pct = 8.0`,
+`max_exposure_pct = 40.0`, up to `70.0` — so the effective caps were 800%–7000%
+of equity and **the position and exposure limits never bound at any equity
+value** (on the shared ~$100k Alpaca paper account, `40.0` is a $4,000,000
+ceiling). Fixed in #1863; it was the missing half of the M2 root cause.
+
+What made it survive review is that the two conventions sit side by side inside
+one block: `paper_alpaca_butterfly.toml` wrote `max_position_pct = 8.0` two
+lines from `max_daily_loss_pct = 0.03`, which genuinely IS a fraction. So the
+guard is mechanical, not visual — `scripts/check_risk_pct_units.py` (in
+`just pre-push` and CI) fails closed on any `[risk]` fraction key outside
+(0, 1], on a quoted `"8.0"` (a string to every TOML reader, so the consumer
+silently falls back to its default), and on an unparseable file. It scans BOTH
+`configs/` and `ocaml/configs/`. **Not** every `*_pct` in the tree is a
+fraction — `min_options_divergence_pct` defaults to `8.0` and is a real
+percentage, and `strategy_manifest.toml`'s `[[strategy]]` rows use percent
+`max_drawdown_pct` (divided by 100 in `trading/sleeves/kill_criteria.py`) —
+which is why the lint is an allowlist scoped to `[risk]` sections rather than a
+name pattern.
+
 ## VPIN Gate
 
 The VPIN (Volume-Synchronized Probability of Informed Trading) gate (`enforce_vpin_gate`) can over-block in paper mode: paper clients only see the trader's own fills — no simulated market flow — so VPIN can read 1.000 imbalance (100% toxic), blocking all trades. Live config keeps `enforce_vpin_gate = true` since real market flow provides meaningful toxicity signals. Check each config's `[risk]` block (`grep enforce_vpin_gate configs/*.toml`) for the current setting.

@@ -111,7 +111,7 @@ Seven domains route through a shared plugin architecture. Each domain implements
        N-venue domain-aware routing with APY carry
 ```
 
-Plus **`TradierClient`** (Bearer-token, US equities + options, sandbox/live) — also a `MarketClient` subclass. **`BybitClient`** is a *standalone* client (not a `MarketClient` subclass) that feeds the crypto funding-harvest strategy from perp/LOB capture.
+Plus two further `MarketClient` subclasses not drawn above: **`TradierClient`** (Bearer-token, US equities + options, sandbox/live) and **`IronbeamClient`** (CME futures execution; fail-safe DEMO default). **`BybitClient`** is a *standalone* client (not a `MarketClient` subclass) that feeds the crypto funding-harvest strategy from perp/LOB capture.
 
 ### Strategy Layer
 
