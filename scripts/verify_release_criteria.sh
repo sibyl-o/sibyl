@@ -546,36 +546,49 @@ check_m2() {
     # RESERVED names (sleeves/manifest.py) are comparators, never Family-A
     # members — excluding them means a long benchmark_putwrite history can't
     # satisfy the ">=1 member at floor" clause on its own.
-    # M2 measures the control the LIVE campaign scores against. Wave 3's
-    # control_1n is frozen at 6 rows and cannot recover (its date-INTERSECTION
-    # semantics froze when one member's NAV went non-positive, 2026-07-16), so
-    # the §9 amendment of 2026-08-16 authorized the Wave-3b successor, whose
-    # control writes a DISTINCT file. Reading only `control_1n.jsonl` would
-    # leave M2 pinned at 6/30 FOREVER while a healthy successor accrued beside
-    # it — 30 days of real evidence the gate could not see.
+    # WHY THE SUCCESSOR IS NOT SELECTED HERE YET.
     #
-    # So: prefer the successor when it exists, and NAME which campaign the row
-    # reports. A green M2 must never be ambiguous about which family produced
-    # it. Both control names are excluded from the member count — a control is
-    # a yardstick, never a Family-A member, and counting control_1n_w3b as one
-    # would let the control satisfy its own ">=1 member" clause.
-    local w3b campaign
-    w3b=$(printf '%s\n' "$listing" | awk '$1 == "control_1n_w3b.jsonl" {print $2}')
-    if [ -n "$w3b" ]; then
-        ctl="$w3b"; campaign="wave-3b (control_1n_w3b)"
-    else
-        ctl=$(printf '%s\n' "$listing" | awk '$1 == "control_1n.jsonl" {print $2}')
-        campaign="wave-3 (control_1n, FROZEN)"
-    fi
+    # Wave 3's control_1n is frozen at 6 rows and cannot recover (its
+    # date-INTERSECTION semantics froze when one member's NAV went non-positive
+    # on 2026-07-16), so §9 amendment #1 (2026-08-16) authorized a Wave-3b
+    # successor whose control writes a DISTINCT file. M2 will eventually have to
+    # read that file, or it would sit at 6/30 forever while a healthy successor
+    # accrued beside it.
+    #
+    # An earlier revision of this check selected the successor by FILE
+    # PRESENCE. A 7-leg panel review (#1871) proved, by running this scorecard
+    # against a stubbed listing, that presence-selection is both forgeable and
+    # a regression:
+    #   * 30 arbitrary lines in control_1n_w3b.jsonl plus ANY invented member
+    #     filename produced M2 PASS — the member never had to be a real arm.
+    #   * `[ -n "$w3b" ]` is TRUE for the string "0" and the remote loop does
+    #     emit zero-count files, so a 0-row successor SUPPRESSED a Wave-3
+    #     control that would otherwise have passed — strictly worse than the
+    #     bug the re-point set out to fix.
+    #
+    # The correct selector is a FILED CAMPAIGN RECORD (frozen membership +
+    # first look date), which is what §9 amendment #2 creates — and that
+    # amendment is blocked on having a producer that trades at all (see
+    # docs/audits/2026-08-17-dx-paper-deep-dive-and-producer-plan.md: 9 of 11
+    # arms have never placed an order). Selecting a campaign that cannot yet
+    # exist buys nothing and carries a forgeable green, so the selector lands
+    # WITH the amendment, validated against the roster it freezes.
+    #
+    # What IS fixed here: control_1n_w3b is excluded from the member count. A
+    # control is a yardstick, never a Family-A member, and counting it as one
+    # would let the control satisfy M2's own ">=1 member" clause by itself.
+    # M2 reads Wave 3's control. The successor's control is deliberately NOT
+    # selected here yet — see the note below.
+    ctl=$(printf '%s\n' "$listing" | awk '$1 == "control_1n.jsonl" {print $2}')
     members=$(printf '%s\n' "$listing" \
         | grep -Evc '^(control_1n|control_1n_w3b|benchmark_putwrite)\.jsonl ')
     ready=$(printf '%s\n' "$listing" \
         | awk '$1 != "control_1n.jsonl" && $1 != "control_1n_w3b.jsonl" \
                && $1 != "benchmark_putwrite.jsonl" && $2 >= 30' | grep -c .)
     if [ "${ctl:-0}" -ge 30 ] && [ "$ready" -ge 1 ]; then
-        record M2 PASS "$campaign control=$ctl rows; $ready/$members member series at the 30-row §4 floor"
+        record M2 PASS "wave-3 control_1n=$ctl rows; $ready/$members member series at the 30-row floor"
     else
-        record M2 FAIL "accruing on $campaign: control=${ctl:-0}/30 rows; members at floor: $ready/$members"
+        record M2 FAIL "accruing on wave-3 (control_1n, FROZEN): control=${ctl:-0}/30 rows; members at floor: $ready/$members"
     fi
 }
 
