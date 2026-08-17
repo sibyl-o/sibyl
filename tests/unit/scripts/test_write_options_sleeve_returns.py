@@ -1257,3 +1257,87 @@ def test_settlement_port_treats_a_bad_close_as_unavailable(bad):
     """Never a $0 settlement: that books a total loss on a possibly deep-ITM leg."""
     fn = _port({"AAPL": [("2026-07-31", bad)]})
     assert asyncio.run(fn("AAPL", date(2026, 7, 31))) is None
+
+
+# ── Wave-3b successor control (§9 amendment 2026-08-16) ──────────────────────
+
+
+def _write_w3b_series(out_dir: Path, stem: str, rows: list[tuple[str, float]]) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / f"{stem}.jsonl").write_text(
+        "".join(json.dumps({"date": d, "return": r}) + "\n" for d, r in rows)
+    )
+
+
+def _control_evaluable(out_dir, stems):
+    from write_options_sleeve_returns import compute_control_evaluable_per_date
+
+    return compute_control_evaluable_per_date(out_dir, stems)
+
+
+def test_successor_control_is_NOT_frozen_by_one_dead_member(tmp_path):
+    """The Wave-3 defect, made impossible.
+
+    ``compute_control_1n`` intersects dates across ALL members, so butterfly
+    emitting nothing after 2026-07-16 froze the control at 6 rows for every
+    member -- 30 days of accrual lost campaign-wide to one arm. Here a dead
+    member removes itself from LATER dates instead of removing every date from
+    everyone.
+    """
+    alive = [("2026-08-01", 0.01), ("2026-08-02", 0.02), ("2026-08-03", 0.03)]
+    dead = [("2026-08-01", 0.05)]  # stops after day 1
+    _write_w3b_series(tmp_path, "a", alive)
+    _write_w3b_series(tmp_path, "b", alive)
+    _write_w3b_series(tmp_path, "c", dead)
+
+    rows = _control_evaluable(tmp_path, ["a", "b", "c"])
+
+    assert [r["date"] for r in rows] == ["2026-08-01", "2026-08-02", "2026-08-03"]
+    # Wave-3's intersection would have produced exactly one row here.
+    assert len(rows) == 3
+
+
+def test_successor_control_records_the_per_date_member_count(tmp_path):
+    """``n_strategies`` must vary with the date, so a shrinking family is VISIBLE
+    in the series rather than inferred later. A control whose membership silently
+    changed would be a different yardstick each day with no record of it."""
+    _write_w3b_series(tmp_path, "a", [("2026-08-01", 0.10), ("2026-08-02", 0.20)])
+    _write_w3b_series(tmp_path, "b", [("2026-08-01", 0.30)])
+
+    rows = _control_evaluable(tmp_path, ["a", "b"])
+
+    by_date = {r["date"]: r for r in rows}
+    assert by_date["2026-08-01"]["n_strategies"] == 2
+    assert by_date["2026-08-02"]["n_strategies"] == 1
+    # Equal-weight mean over the members present ON THAT DATE.
+    assert by_date["2026-08-01"]["return"] == 0.20
+    assert by_date["2026-08-02"]["return"] == 0.20
+
+
+def test_successor_control_is_empty_when_nothing_accrued(tmp_path):
+    assert _control_evaluable(tmp_path, ["nope"]) == []
+
+
+def test_successor_control_skips_corrupt_lines_without_dropping_the_date(tmp_path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "a.jsonl").write_text(
+        json.dumps({"date": "2026-08-01", "return": 0.10}) + "\nNOT JSON\n"
+    )
+    _write_w3b_series(tmp_path, "b", [("2026-08-01", 0.30)])
+    rows = _control_evaluable(tmp_path, ["a", "b"])
+    assert len(rows) == 1
+    assert rows[0]["n_strategies"] == 2
+
+
+def test_wave3_control_1n_is_untouched_by_the_successor(tmp_path):
+    """The frozen yardstick keeps INTERSECTION semantics. Changing it would be
+    redefining Wave 3's measure mid-campaign -- the one thing the protocol
+    forbids outright."""
+    from write_options_sleeve_returns import compute_control_1n
+
+    _write_w3b_series(tmp_path, "a", [("2026-08-01", 0.01), ("2026-08-02", 0.02)])
+    _write_w3b_series(tmp_path, "b", [("2026-08-01", 0.03)])
+
+    frozen = compute_control_1n(tmp_path, ["a", "b"])
+
+    assert [r["date"] for r in frozen] == ["2026-08-01"], "intersection semantics changed"

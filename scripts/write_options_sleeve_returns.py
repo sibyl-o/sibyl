@@ -62,6 +62,12 @@ DEFAULT_STATE_PATH = str(default_state_path("options"))
 # row, NEVER a tournament challenger — it is the yardstick, not a hypothesis.
 CONTROL_MODEL_ID = "control_1n"
 
+# Wave-3b's control (§9 amendment 2026-08-16). A DISTINCT name and file: the two
+# controls compute different things and must never be confused for one another
+# in a look table, a PSR series, or a paired comparison. Reserved exactly like
+# CONTROL_MODEL_ID — never a manifest row, never a trial, never a challenger.
+CONTROL_W3B_MODEL_ID = "control_1n_w3b"
+
 # Phase-5 W2-B/E: the put-write benchmark series (scripts/write_benchmark_putwrite.py).
 # Like control_1n it is a yardstick, never a hypothesis: RESERVED_NAMES blocks a
 # manifest row; never in strategy_trials/the tournament; excluded from the 1/N mean.
@@ -179,6 +185,70 @@ def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
     if not rows:
         return []
     out = out_dir / f"{CONTROL_MODEL_ID}.jsonl"
+    tmp = out.with_suffix(".jsonl.tmp")
+    tmp.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    tmp.replace(out)
+    return rows
+
+
+def compute_control_evaluable_per_date(out_dir: Path, series_stems: list[str]) -> list[dict]:
+    """Wave-3b control: equal-weight mean over members EVALUABLE ON EACH DATE.
+
+    The §9 amendment of 2026-08-16. ``compute_control_1n`` (Wave 3, frozen and
+    deliberately untouched) intersects dates across ALL members, which is a
+    defensible convention until one member dies: `ocaml_butterfly` stopped
+    emitting on 2026-07-16 and froze the control at 6 of 30 rows for the whole
+    family, campaign-wide, for a month. One arm's death removed every
+    subsequent date from every other arm.
+
+    Here the date set is the UNION and each date averages the members present
+    on it, so a dead member removes itself from later dates instead. The
+    per-date ``n_strategies`` is recorded alongside so a shrinking family is
+    VISIBLE in the series rather than inferred afterwards — a control whose
+    membership silently changed would be a different yardstick each day with
+    no record of which.
+
+    This is NOT a fix applied to Wave 3. Wave 3's intersection semantics were
+    correct for what they measured, its accrued series is untouched, and
+    redefining a live campaign's yardstick is the one thing the protocol
+    forbids outright. This function exists beside the frozen one, for a
+    separate family.
+    """
+    series: list[dict[str, float]] = []
+    for stem in series_stems:
+        p = out_dir / f"{stem}.jsonl"
+        if not p.exists():
+            continue
+        by_date: dict[str, float] = {}
+        for i, line in enumerate(p.read_text().splitlines(), 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+                by_date[str(r["date"])] = float(r["return"])
+            except (ValueError, KeyError, TypeError):
+                logger.warning("control (w3b): corrupt line %d in %s — skipped", i, p)
+        if by_date:
+            series.append(by_date)
+    if not series:
+        return []
+    all_dates = sorted(set().union(*(set(s) for s in series)))
+    rows: list[dict] = []
+    for d in all_dates:
+        present = [s[d] for s in series if d in s]
+        if not present:
+            continue
+        rows.append(
+            {
+                "date": d,
+                "return": round(sum(present) / len(present), 8),
+                "n_strategies": len(present),
+            }
+        )
+    if not rows:
+        return []
+    out = out_dir / f"{CONTROL_W3B_MODEL_ID}.jsonl"
     tmp = out.with_suffix(".jsonl.tmp")
     tmp.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     tmp.replace(out)
