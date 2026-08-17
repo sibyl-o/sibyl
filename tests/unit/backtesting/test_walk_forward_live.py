@@ -191,6 +191,38 @@ class TestLiveBacktestConfig:
         # Wall-clock budget is opt-in — off by default (historical behaviour).
         assert cfg.max_runtime_seconds is None
 
+    def test_quality_gate_nan_ratio_default_relaxed(self):
+        """OPS #2875: backtester must default to a relaxed NaN ratio (0.75).
+
+        LOB and options features are structurally absent from the historical
+        backtest context (no LOB corpus, no options chain), so a candidate
+        model that includes those features would have 30-50% NaN in every
+        prediction, making the quality gate block all signals and produce a
+        degenerate (zero-trade) result that leads to the retrain service
+        timing out.  The relaxed threshold (0.75, the pre-audit historical
+        default) keeps the gate meaningful while not penalising models for
+        live-data features that are inherently unavailable in backtesting.
+        """
+        cfg = LiveBacktestConfig()
+        assert cfg.quality_gate_max_nan_ratio == 0.75
+
+    def test_quality_gate_nan_ratio_wired_to_strategy(self):
+        """The relaxed NaN ratio from LiveBacktestConfig must reach the
+        DirectionalStrategy's PredictionQualityGate via DirectionalConfig."""
+        from sibyl.trading.directional import DirectionalStrategy
+
+        custom_ratio = 0.55
+        cfg = LiveBacktestConfig(quality_gate_max_nan_ratio=custom_ratio)
+        bt = WalkForwardLiveBacktester(cfg)
+        _, strategy, _, _, _, _ = bt._build_trading_stack(_FixedProbModel(0.60))
+
+        assert isinstance(strategy, DirectionalStrategy)
+        # Verify the gate was built with the config's ratio.
+        gate_cfg = strategy._quality_gate.config
+        assert gate_cfg.max_nan_ratio == custom_ratio, (
+            f"Expected quality gate max_nan_ratio={custom_ratio}, got {gate_cfg.max_nan_ratio}"
+        )
+
 
 class TestLiveBacktestResult:
     """Tests for result dataclass."""

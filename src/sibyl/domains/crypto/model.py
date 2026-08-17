@@ -1359,8 +1359,21 @@ class CryptoPredictionModel(PredictionModel):
                     len(self._feature_history) > 0 or context.get("_feature_sequence") is not None
                 )
 
-                # Run all experts via registry-driven loop
-                _expert_results: dict[str, float | None] = {"options": options_prob}
+                # Run all experts via registry-driven loop.
+                # Include the options expert in the tally ONLY when the context
+                # actually carried options input data (options_summaries or
+                # implied_vol).  When neither is present — e.g. in the
+                # walk-forward backtester, which supplies OHLCV only — the
+                # expert had no input at all; treating that absence as an
+                # "unexpected" failure inflates expert_failures_unexpected and
+                # trips the quality gate with expert_failures: 1/1 (100%).
+                _has_options_context = (
+                    context.get("options_summaries") is not None
+                    or context.get("implied_vol") is not None
+                )
+                _expert_results: dict[str, float | None] = {}
+                if options_prob is not None or _has_options_context:
+                    _expert_results["options"] = options_prob
                 for spec in _EXPERT_SPECS:
                     if spec.predict_mode is not None:
                         prob = self._run_expert(

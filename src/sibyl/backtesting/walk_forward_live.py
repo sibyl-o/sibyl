@@ -105,6 +105,15 @@ class LiveBacktestConfig:
     # SIGTERM the whole ``autopilot retrain --all`` sweep (OPS #2146).
     max_runtime_seconds: float | None = None
 
+    # NaN ratio ceiling for the prediction quality gate.  Production uses 0.30
+    # (data-pipeline alarm), but the backtester provides only OHLCV — LOB and
+    # options features are structurally absent (no historical corpus, no chain
+    # data) so models that include those features would have 30-50 % NaN in
+    # every backtest prediction, blocking every signal and producing a
+    # degenerate (zero-trade) result.  0.75 matches the pre-audit historical
+    # default and keeps the gate meaningful (still rejects >75 % NaN).
+    quality_gate_max_nan_ratio: float = 0.75
+
 
 # ---------------------------------------------------------------------------
 # Result
@@ -828,6 +837,7 @@ class WalkForwardLiveBacktester:
                 bankroll_cents=bankroll,
                 prediction_cache_seconds=0,  # No caching in backtest
                 max_contracts_per_signal=cfg.max_contracts_per_signal,
+                quality_gate_max_nan_ratio=cfg.quality_gate_max_nan_ratio,
             ),
             registry=registry,
         )

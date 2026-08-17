@@ -418,6 +418,14 @@ class DirectionalConfig(StrategyConfig):
     # Maximum prediction cache entries (H2: prevent unbounded growth)
     prediction_cache_max_entries: int = 500
 
+    # NaN-ratio ceiling passed to PredictionQualityGate.
+    # Production default (0.30) treats a high NaN count as a data-pipeline
+    # alarm.  The walk-forward backtester sets this to 0.75 because LOB and
+    # options features are structurally absent from the historical replay
+    # context (no LOB corpus, no options chain) — blocking on their absence
+    # would make every crypto backtest degenerate (zero valid predictions).
+    quality_gate_max_nan_ratio: float = 0.30
+
     # Sub-config groups
     kelly: KellyConfig = field(default_factory=KellyConfig)
     exits: ExitConfig = field(default_factory=ExitConfig)
@@ -603,9 +611,14 @@ class DirectionalStrategy(TradingStrategy):
         self._shadow_forecaster: Any = None
 
         # Prediction quality gate — pre-signal quality chokepoint
-        from sibyl.risk.prediction_quality_gate import PredictionQualityGate
+        from sibyl.risk.prediction_quality_gate import (
+            PredictionQualityConfig,
+            PredictionQualityGate,
+        )
 
-        self._quality_gate = PredictionQualityGate()
+        self._quality_gate = PredictionQualityGate(
+            PredictionQualityConfig(max_nan_ratio=cfg.quality_gate_max_nan_ratio)
+        )
 
         # Correlation-aware Kelly: tracks Kelly allocation per group per cycle
         self._group_kelly_used: dict[str, float] = {}
