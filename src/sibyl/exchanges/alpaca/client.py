@@ -28,8 +28,6 @@ import logging
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any
 
 import httpx
 
@@ -987,7 +985,7 @@ class AlpacaClient(MarketClient):
         *,
         legs: Sequence[OptionLeg],
         qty: int,
-        net_price_cents: int,
+        limit_price_cents: int,
         side: Side,
         order_id: str = "",
     ) -> Order:
@@ -1007,31 +1005,11 @@ class AlpacaClient(MarketClient):
         spread fits comfortably while the single-leg alternatives do not — a
         short option has undefined risk, a long option is a premium-decay bet.
 
-        THE SIGN CONVENTION, settled by the broker's own fill record rather
-        than by argument. A live 752/747 put credit spread was submitted with a
-        POSITIVE ``0.34`` and came back ``filled_avg_price = -0.52`` (sold 752P
-        @3.14, bought 747P @2.62 = 0.52 credit received). **Negative is the net
-        credit.** The positive limit had therefore instructed "pay up to 34c"
-        rather than "receive at least 34c" — an 86c swing in the wrong
-        direction, and the reason it filled instantly on the first poll. Four
-        of seven review legs asserted this convention and one asserted the
-        opposite; only the fill record could decide it.
-
-        ``side`` is CROSS-CHECKED against that sign, which is what makes it
-        load-bearing. Previously it was caller-supplied, used only to label the
-        returned ``Order``, and validated against nothing — all seven review
-        legs flagged that a desync silently writes an inverted position record.
-        Selling a package means collecting a credit, so ``Side.SELL`` with a
-        positive net price is a contradiction, and it is precisely the
-        contradiction the live order contained.
-
         Args:
             legs: 2-4 legs; each carries its own symbol, side and ratio.
             qty: Number of PACKAGES (each leg trades ``qty * ratio_qty``).
-            net_price_cents: SIGNED net package price in cents. NEGATIVE for a
-                credit received, POSITIVE for a debit paid. Zero is refused.
-            side: ``Side.SELL`` to sell the package (credit), ``Side.BUY`` to
-                buy it (debit). Must agree with the sign of ``net_price_cents``.
+            limit_price_cents: NET debit/credit for one package, in cents.
+            side: The package's net direction, for the returned ``Order``.
             order_id: Optional client order ID.
 
         Raises:
@@ -1046,23 +1024,6 @@ class AlpacaClient(MarketClient):
             )
         if qty <= 0:
             raise ValueError(f"qty must be positive, got {qty}")
-        if net_price_cents == 0:
-            raise ValueError(
-                "net_price_cents must be non-zero: zero is neither a credit nor a debit, "
-                "so it cannot be cross-checked against `side`, and a free package is a "
-                "pricing bug rather than an order"
-            )
-        if side == Side.SELL and net_price_cents > 0:
-            raise ValueError(
-                f"selling a package collects a CREDIT, so net_price_cents must be negative, "
-                f"got +{net_price_cents}c. A positive price instructs the broker to PAY that "
-                "much — the exact inversion the 2026-08-17 live order contained."
-            )
-        if side == Side.BUY and net_price_cents < 0:
-            raise ValueError(
-                f"buying a package pays a DEBIT, so net_price_cents must be positive, "
-                f"got {net_price_cents}c (a credit)."
-            )
         for leg in legs:
             if leg.ratio_qty <= 0:
                 raise ValueError(
@@ -1084,8 +1045,7 @@ class AlpacaClient(MarketClient):
             "order_class": "mleg",
             "type": "limit",
             "time_in_force": "day",
-            # Signed: negative == net credit, per the broker's fill record.
-            "limit_price": str(net_price_cents / 100.0),
+            "limit_price": str(limit_price_cents / 100.0),
             "qty": str(qty),
             "legs": [
                 {
@@ -1104,19 +1064,11 @@ class AlpacaClient(MarketClient):
 
         return Order(
             # A package has no single contract; the joined symbols identify it
-            # without pretending one leg is the position. SORTED, so [A,B] and
-            # [B,A] are the same package: joining in call order would fragment
-            # positions instead of netting them, and let two "different"
-            # contracts be simultaneously long and short the identical spread.
-            contract_id="+".join(sorted(symbols)),
+            # without pretending one leg is the position.
+            contract_id="+".join(symbols),
             order_id=order_id or alpaca_order.client_order_id,
             side=side,
-            # MAGNITUDE here, direction in `side` — the same convention Order
-            # and Position use everywhere else (Order enforces price_cents >= 1).
-            # The SIGN is a wire-level detail of Alpaca's net package price and
-            # must not leak into the domain type, where it would read as a
-            # negative price rather than as a credit.
-            price_cents=abs(net_price_cents),
+            price_cents=limit_price_cents,
             quantity=qty,
             status=_map_status(alpaca_order.status),
             # Distinct from the client id above. Polling the client id 404s —

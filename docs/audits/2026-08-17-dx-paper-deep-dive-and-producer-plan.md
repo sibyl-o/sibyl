@@ -50,6 +50,55 @@ account**.
 They accrue a flat row every business day and have never moved.
 `vrp_harvest_paper`: 29 rows, range 129c.
 
+### 1.3b The structures were unsubmittable (found 2026-08-17, after the panel)
+
+The deepest finding, and it arrived while building the producer: **the system
+could not place a multi-leg options order at all.** `order_class` was hardcoded
+to `"simple"` in `exchanges/alpaca/client.py`, and the string `mleg` appeared
+nowhere in ~1270 source modules.
+
+Every one of the 163 orders in the campaign's life was single-leg:
+
+```
+legs-per-order : {1: 163}
+orders per arm : {gamma_scalp: 111, butterfly: 52}
+```
+
+Nine of the eleven arms name multi-leg structures — butterfly, iron_condor,
+straddle, strangle, calendar, ratio_spread, collar, risk_reversal, dispersion.
+They were **unsubmittable by construction.** This is strictly deeper than §1.4:
+a fleet that had started perfectly, on time, with every instance healthy, would
+still have produced nothing from those nine.
+
+The tenth is worse than nothing. `butterfly`'s 52 orders were 51 buys to 1
+sell, all single-leg, no two sharing a timestamp, repeatedly re-buying the SAME
+contract hours apart:
+
+```
+2026-07-08T14:47:52  ABBV260731P00250000  buy  filled
+2026-07-08T23:00:19  ABBV260731P00250000  buy  filled
+2026-07-08T23:41:49  ABBV260731P00250000  buy  filled
+```
+
+It was never trading a butterfly. A butterfly's risk is defined and its cost is
+a small net debit; what this actually accumulated was **naked long premium**,
+which is a sufficient explanation for a NAV that decayed to zero in 8 days and
+got the arm killed. The kill criteria fired correctly on a position the
+strategy never intended to hold.
+
+This also sits directly on the path to registering ANY Wave-3b member. On a
+$10k sleeve at the 10% cap the max risk per position is $1,000. A defined-risk
+vertical spread fits comfortably (width × 100 − credit; a $5-wide spread risks
+≤ $500). The single-leg alternatives do not: a short option has undefined risk
+far beyond the sleeve, and a long option is a pure premium-decay bet — exactly
+what `butterfly` was doing by accident. **The only structures that both fit the
+sleeve and express a credible hypothesis are multi-leg.**
+
+Fixed 2026-08-17: `place_multileg_options_order` (Alpaca `mleg`, 2–4 legs,
+ratio-preserving, no top-level symbol, net package limit price), with local
+refusals for leg-count, non-positive ratio/qty, and duplicate symbols. 12 tests,
+8 mutations each verified to redden the test that names it.
+
 ### 1.4 The orchestration was never started
 
 ADR-023 Phase-4's design is one systemd instance per arm. Measured:
