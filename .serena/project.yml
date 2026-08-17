@@ -115,9 +115,20 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   [35 scoring + 2 null] + shared _common.R + 3 retired) feeds the `rstrat`
   PSR/DSR tournament weekly (sibyl-r-strategies.timer) — research/ paper-only, no
   capital routed (#1411/#1419/#1420/#1423/#1424/#1448/#1466). Fast-domain
-  flywheel COMPLETE (phases 0-5 + ADR-023, #1199..#1226): 12 pre-registered paper
-  sleeves accruing net-of-cost PnL vs control_1n/benchmark_putwrite; falsification
-  bar decidable ~2026-08-19. Self-improving flywheel + cross-side lessons store live
+  flywheel MACHINERY complete (phases 0-5 + ADR-023, #1199..#1226) — 12 pre-registered
+  paper sleeves measured net-of-cost vs control_1n/benchmark_putwrite — but ACCRUAL IS
+  STOPPED: control_1n froze at 2026-07-16 (butterfly NAV went negative against a
+  fictional 10k sleeve base; RCA docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md)
+  and the arms were stopped+disabled 2026-08-01, so M2 is structurally UNREACHABLE on
+  this campaign. NOTE (corrected 2026-08-17): there is NO section-8 termination path —
+  the frozen protocol contains the string 'terminat' zero times, its section 8 is
+  fix-forward plus a section-9-moved LOOK DATE, and its section 5 enumerates exactly
+  three branches (VALIDATED / FALSIFIED / CONTINUATION). The 2026-08-19 look still runs
+  and reads CONTINUATION sub-branch C-d (non-evaluable sleeves that were not kill-path
+  falsified explicitly block FALSIFIED). The successor campaign is authorized instead by
+  a section-9 amendment, forward-only, and does NOT wait on that look. See
+  docs/audits/2026-08-16-aug19-look-packet.md and TODOS RSI-2.
+  Self-improving flywheel + cross-side lessons store live
   as of 2026-04-26: PG-backed lessons table (migration 011), AnomalyToTicketSubscriber,
   tournament auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC)
   closes the loop end-to-end. Online-learning flywheel completed 2026-05-09 for paper-mode

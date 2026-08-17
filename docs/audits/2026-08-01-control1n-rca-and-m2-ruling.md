@@ -55,7 +55,13 @@ unreachable on this campaign**.
   yardstick mid-campaign.
 - **Consequence for the Aug-19 look:** every Family-A sleeve verdict is non-evaluable
   under the §4 floor and will remain so. The campaign is non-evaluable **by its own
-  pre-registered construction** — the §8 data-quality termination path is the honest
+  pre-registered construction** — ⚠️ **RETRACTED 2026-08-17:** this line originally
+  read "the §8 data-quality termination path is the honest disposition". No such path
+  exists. The frozen protocol contains the string `terminat` zero times; its §8 is
+  fix-forward plus a §9-moved LOOK DATE; its §5 enumerates exactly three branches
+  (VALIDATED / FALSIFIED / CONTINUATION), and the 2026-08-19 look reads CONTINUATION /
+  C-d. This sentence propagated into docs/ROADMAP.md, the M2 gate narrative and a
+  7-leg panel consult before anyone re-read the source. The honest
   disposition, and the only remaining Phase-2 question is the dx producer
   (rebuild vs subtract), not the campaign.
 - The `compute_control_1n` intersection semantics and `write_returns_jsonl`'s

@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 1763 `.py` files under `tests/` (1665 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1771 `.py` files under `tests/` (1671 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
 ```
- 30,220 Unit Tests      ████████████████████████████████████████  97%
+ 30,474 Unit Tests      ████████████████████████████████████████  97%
     818 Integration     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
   ─────────────────────────────────────────────────────────────────
- 31,038 Total Tests     1665 `test_*.py` (1763 .py total) — collected, CI green
+ 31,292 Total Tests     1671 `test_*.py` (1771 .py total) — collected, CI green
 ```
 
 > These counts are NOT covered by `just stats` — `scripts/sync_stats.py` syncs only
@@ -41,11 +41,11 @@ the module table, which is recursive).
   │                                   MCP contract · deribit/options/v17-cohort · schema ·
   │                                   temporal safety · risk cascade · deployment configs
   │
-  └── unit/                        1602 files — self-contained, no external deps
-      ├── scripts/            168     Script-level guards, audits, sync/roster tooling
-      ├── monitoring/         169     PnL, alerts, calibration, portal routes, incidents, scoreboard
+  └── unit/                        1608 files — self-contained, no external deps
+      ├── scripts/            172     Script-level guards, audits, sync/roster tooling
+      ├── monitoring/         173     PnL, alerts, calibration, portal routes, incidents, scoreboard
       │   └── opportunities/    9
-      ├── learning/           115     Calibration, drift, stacking, alpha ledger, playbooks
+      ├── learning/           116     Calibration, drift, stacking, alpha ledger, playbooks
       ├── domains/              2     (registry + routing health) + the 8 plugin dirs below
       │   ├── crypto/         121     Model, parser, features, cross-exchange, v18 density
       │   │   ├── data/        11     Fetchers (derivatives, IV, macro, fear & greed)
@@ -53,7 +53,7 @@ the module table, which is recursive).
       │   ├── equities/       120     Model, trainer, plugin, features, feature catalog
       │   │   ├── data/         5 · dl_experts/ 4 · festina/ 4
       │   ├── mlb/             41     Model, trainer, sub-extractors, DB, API
-      │   ├── weather/         38     Model, parser, fetcher, ladder cache, ForecastEx scanner
+      │   ├── weather/         39     Model, parser, fetcher, ladder cache, ForecastEx scanner
       │   ├── shared/          36     CPCV, Glicko-2, target permutation, TailGAN, Hawkes
       │   ├── nhl/             23     + features/ 11 (sub-extractors)
       │   ├── economics/       22     Model, parser, features, plugin, bayesian, backtest
@@ -61,19 +61,20 @@ the module table, which is recursive).
       │   └── futures/          1     Contract parser + stub model (ADR-003)
       ├── trading/             93     Strategies, Kelly, allocators, regime tactics
       │   ├── hedging/         18 · festina/ 17 · basis/ 11 · futures/ 11
-      │   ├── crypto_rv_overlay/ 9 · sleeves/ 7
+      │   ├── crypto_rv_overlay/ 9 · sleeves/ 8
       ├── execution/           85     Live trader, executor, arb, microprice, robustness
       │   └── csp_executor/    13
-      ├── research/            54     Registry, scout, tournament, digest
+      ├── research/            56     Registry, scout, tournament, digest
+      │   └── rsi_experiment/   2     RSI run-3 pooled verdict / null-shard replay
       ├── cli/                 47     Factory, CLI sub-modules, soak tests
       ├── risk/                38     6-layer risk hierarchy + Greeks/multi-leg limits
       ├── exchanges/           28     kalshi · polymarket · alpaca · kraken · ibkr ·
       │                               ironbeam · public · tradier · bybit
-      ├── autopilot/ 18 · optim/ 16 · positions/ 16 · markets/ 14 · ipc/ 12
-      ├── backtesting/ 11 · supervisor/ 11 · architect/ 10 · deploy/ 10 · dispatch/ 9
-      ├── config/ 8 · models/ 7 · chat_ops/ 7 · ingestion/ 6 · agents/ 4 · doctor/ 4
-      ├── llm/ 4 · security/ 4 · integrations/ 3 · pricing/ 3 · auditing/ 1 · compat/ 1
-      ├── orchestration/ 1 · push/ 1 · serving/ 1 · tracking/ 1
+      ├── autopilot/ 19 · optim/ 16 · positions/ 16 · markets/ 14 · ipc/ 12
+      ├── backtesting/ 11 · supervisor/ 11 · architect/ 10 · deploy/ 10 · dispatch/ 10
+      ├── config/ 8 · models/ 7 · chat_ops/ 7 · ingestion/ 6 · doctor/ 5 · agents/ 4
+      ├── llm/ 4 · security/ 4 · integrations/ 3 · pricing/ 3 · auditing/ 2 · ci/ 1
+      ├── compat/ 1 · orchestration/ 1 · push/ 1 · serving/ 1 · tracking/ 1
       └── test_*.py            21     Cache · db + db-write guard · build/version ·
                                       production audit · property-based · observability
 ```

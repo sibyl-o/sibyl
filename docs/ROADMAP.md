@@ -31,8 +31,10 @@
 > dx sizing-producer fix + the #6→#7→#47 ownership chain + an arms-restart
 > decision, then a successor campaign re-accrues the 30-row floor (≈1-2 wks
 > eng + ≥30 observation days ⇒ **M2 green ~late September at the earliest**;
-> the 08-19 look yields a Family-A TERMINATION ruling, per the standing Path-R
-> default). 🟡 **M4** (merit auto-promotion validated end-to-end) is
+> the 08-19 look yields **CONTINUATION / C-d**, NOT a termination — corrected
+> 2026-08-17: the frozen protocol has no termination branch at all, and the
+> successor is authorized by §9 amendment instead, which does not wait on the
+> look; see `docs/audits/2026-08-16-aug19-look-packet.md`). 🟡 **M4** (merit auto-promotion validated end-to-end) is
 > accrual-bound: MLB is in season and its weekly retrain (headroom-hardened
 > #1852) mints ADR-025 §4 candidates — a forward-gate pass at n=100 settled
 > events is ~2-3 weeks of slate away ⇒ **M4 plausibly early-mid September**
@@ -53,9 +55,9 @@
 >
 > **This week's queue (2026-08-16 →), expanded in `TODOS.md` as RSI-1..3 /
 > REL-1..5:** (1) null-run completion → replay launch, CI held quiet [RSI-1];
-> (2) 2026-08-19: run the pre-registered decision protocol — Family-A
-> termination ruling + Gate1/Gate2 reads for the other families, then the
-> #1618 post-look ADR [RSI-2]; (3) the canary (640 real-LLM proposals) once
+> (2) 2026-08-19: run the pre-registered decision protocol — the look reads
+> CONTINUATION / C-d, persist the full look table, then the #1618 post-look
+> ADR [RSI-2]; (3) the canary (640 real-LLM proposals) once
 > the verdict clears [RSI-3]; (4) re-run the contention-killed weeklies
 > (DL/MLB/NFL retrains — MLB feeds M4 — and the PM letter) [REL-1]; (5) the
 > M2 lever: Path-R dx sizing fix + ownership chain — the single biggest v1.1
@@ -73,10 +75,13 @@
 > non-evaluable under the pre-registered 30-row floor
 > (`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`, #1615, merged
 > 2026-08-01). A follow-up six-leg panel unanimously voided the earlier Path-M
-> default: **Path R (§8-terminate + fix the dx sizing producer) is now the
-> default disposition**; the ~Aug-8 conversation decides *how*, not *whether*.
-> The Aug-19 date itself is unchanged; what it now yields is a termination
-> ruling, not a CONTINUATION/VALIDATED verdict. #1593's deploy-postcondition
+> default: **Path R (fix the dx sizing producer, then run a successor
+> campaign) is now the default disposition** — ⚠️ the "§8-terminate" phrasing
+> this line originally carried is RETRACTED (2026-08-17): the frozen protocol
+> defines no termination path, so no ruling can execute one; the ~Aug-8 conversation decides *how*, not *whether*.
+> The Aug-19 date itself is unchanged; what it yields is **CONTINUATION /
+> C-d** (2026-08-17 correction — every non-kill-path sleeve is non-evaluable,
+> which §5 states blocks the FALSIFIED branch). #1593's deploy-postcondition
 > fix has since merged and deployed; #1617 (kill-eval silently empties past 10
 > active strategies) remains open as a near-term follow-up, not a gate on the
 > date.
@@ -234,8 +239,11 @@ body of v1.1.
   rows on 2026-07-16 (`ocaml_butterfly` NAV went and stayed negative — sizing
   vs. measurement-base mismatch). **The 30-observation PSR floor will not lift
   for Family-A this campaign** — see the 2026-08-01 RCA
-  (`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`, #1615); §8
-  data-quality termination is the pre-registered disposition, not "wait."
+  (`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md`, #1615). ⚠️ This
+  line originally read "§8 data-quality termination is the pre-registered
+  disposition" — RETRACTED 2026-08-17, the protocol defines no such branch. The
+  pre-registered disposition is CONTINUATION / C-d, and the way forward is a §9
+  amendment authorizing a successor campaign, which does not wait on the look.
 
 **Exit (revised — the July arc reframed it):** v1.1 exits when the flywheel's
 *measurement* is trustworthy — i.e. the pre-registered **2026-08-19** decision
