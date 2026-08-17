@@ -344,8 +344,7 @@ async def run_session(
 
     try:
         order = await broker.place_multileg_options_order(
-            # Wire types, not plan dicts — see as_option_legs.
-            legs=as_option_legs(plan.legs),
+            legs=wire_legs,
             qty=plan.qty,
             net_price_cents=plan.net_price_cents,
             side=plan.side,
