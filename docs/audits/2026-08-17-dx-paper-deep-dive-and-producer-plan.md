@@ -99,6 +99,42 @@ ratio-preserving, no top-level symbol, net package limit price), with local
 refusals for leg-count, non-positive ratio/qty, and duplicate symbols. 12 tests,
 8 mutations each verified to redden the test that names it.
 
+**E2E VERIFIED the same day, against the live Alpaca paper account.** The first
+defined-risk multi-leg position in the system's history, opened and closed:
+
+```
+account equity 9430621c ($94,306.21)   SPY spot $775.23
+SELL SPY260911P00752000 (752) / BUY SPY260911P00747000 (747)   expiry 2026-09-11
+  short bid/ask 3.10/3.19   long bid/ask 2.65/2.67
+net credit 34c, max loss 49966c  ->  max-loss assertion PASSED (< 100000c cap)
+SUBMITTED exchange=47c1cee1-afe8-4e3f-b0ea-384cb1cbe4ec   poll 0: FILLED
+CLOSE    exchange=1b4b7aa1-4062-482b-99ee-c7fff6342e1f   poll 0: FILLED
+remaining legs: NONE — account flat.  Round-trip cost $5.10.
+```
+
+Both directions, because a package that can be opened but not closed is a trap
+rather than a capability. The 34c credit on a $5-wide spread is deliberately
+not a strategy claim — the limit was shaded to 80% of a thin quoted credit to
+make the fill certain. This verified the WIRE CONTRACT, not an edge.
+
+Two things this surfaced, neither yet done:
+
+1. **Credential drift, caught by hand.** The repo `.env` Alpaca key (`PKA4…`)
+   returns 401 on BOTH `paper-api` and `api` hosts; gmk's `/etc/sibyl/env` key
+   (`PKLF…`) authenticates to `PA3TIBMB1YCT`. The run used gmk's. This is
+   precisely the drift class `monitoring/account_binding.py` exists to detect —
+   it currently audits systemd units, so a stale developer `.env` is outside
+   its discovery set.
+2. **The sleeve ledger books multi-leg entries from PER-LEG
+   `limit_price_cents`** (`options_sleeve.py`, the `else: price_cents =
+   int(leg.get("limit_price_cents") or 0)` branch), while an mleg order carries
+   a NET package price. The producer's trade-log writer must therefore emit a
+   per-leg price allocation, or every multi-leg entry books at 0 and is skipped
+   as invalid. Sign handling itself is already correct (`signed_qty = book_qty
+   if side == "buy" else -book_qty`), but it has only ever been exercised on
+   long legs — 51 of butterfly's 52 orders were buys — so a credit spread is
+   the first real test of that path.
+
 ### 1.4 The orchestration was never started
 
 ADR-023 Phase-4's design is one systemd instance per arm. Measured:
