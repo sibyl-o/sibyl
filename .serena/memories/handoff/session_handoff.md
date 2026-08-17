@@ -1,11 +1,35 @@
-# Current session handoff — as of 2026-08-16
+# Current session handoff — as of 2026-08-17
 
 Rolling pointer. Full detail for the latest session:
-`mem:handoff/session_2026-08-15_16_waitwork_waves_and_roadmap` (carries the
-RSI/v1.1/v1.2 roadmap answer).
-Prior: `mem:handoff/session_2026-08-14_rsi-run3-sweep_basis-amendment`.
+`mem:handoff/session_2026-08-16_17_v11_push_and_control_truthfulness` — READ
+THIS ONE FIRST. It carries (a) the correction that the "§8 termination path"
+does not exist in the frozen protocol, (b) M4 now accruing after the MLB
+retrain priority fix, (c) RSI run-3 attempt 3 complete with 0 false promotions,
+and (d) the five-controls-that-lied defect class.
+Prior: `mem:handoff/session_2026-08-15_16_waitwork_waves_and_roadmap` (the
+RSI/v1.1/v1.2 roadmap answer), then
+`mem:handoff/session_2026-08-14_rsi-run3-sweep_basis-amendment`.
 
-## 2026-08-15/16 delta (headline — CURRENT)
+## 2026-08-17 delta (headline — CURRENT)
+
+**v1.1 is down to M2 + M4, and both clocks are moving.** M4: the MLB retrain
+had been dying on its 2h ceiling — root cause was PRIORITY, not the ceiling (it
+got 88% of ONE core against 12 RSI shards at equal Nice=10). Nice=0 + 4h
+seatbelt → first clean run, `models/mlb_20260816`. M2: §9 amendment merged
+authorizing the Wave-3b successor forward-only; PR #1869 carries the settlement
+wiring + the per-date-evaluable successor control (a dead member no longer
+freezes the control, which is why Wave-3b can launch without #1860).
+
+**Do not plan around a "§8 termination".** It does not exist in the frozen
+protocol; 2026-08-19 reads CONTINUATION / C-d. See
+`docs/audits/2026-08-16-aug19-look-packet.md`.
+
+**RSI run-3 attempt 3 COMPLETE** (2026-08-17 ~01:13): 12/12 artifacts, 200
+reps, `decision_false_promo = 0` on every shard. Replay pending — its driver
+had a silent `set -e`/`pipefail` abort (find on a missing dir), fixed in #1869.
+RSI is NOT in M1-M6.
+
+## 2026-08-15/16 delta (prior)
 18 PRs merged+deployed (gmk a2dc8b75). Five wait-work fix arcs: thread-leak guard
 widened (#1840), dashboard-audit deploy-day latch (#1831), uv lock gate made
 able-to-fail (#1833), PgEventBus lifecycle lock (#1832), LessonsWritebackSubscriber

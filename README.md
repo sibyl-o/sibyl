@@ -111,7 +111,7 @@ Seven domains route through a shared plugin architecture. Each domain implements
        N-venue domain-aware routing with APY carry
 ```
 
-Plus **`TradierClient`** (Bearer-token, US equities + options, sandbox/live) — also a `MarketClient` subclass. **`BybitClient`** is a *standalone* client (not a `MarketClient` subclass) that feeds the crypto funding-harvest strategy from perp/LOB capture.
+Plus two further `MarketClient` subclasses not drawn above: **`TradierClient`** (Bearer-token, US equities + options, sandbox/live) and **`IronbeamClient`** (CME futures execution; fail-safe DEMO default). **`BybitClient`** is a *standalone* client (not a `MarketClient` subclass) that feeds the crypto funding-harvest strategy from perp/LOB capture.
 
 ### Strategy Layer
 
@@ -579,7 +579,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1270 files, ~432K LOC |
+| Python source | ~1270 files, ~434K LOC |
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 249 files (130 lib + 119 test, ~25K + ~26K LOC) |

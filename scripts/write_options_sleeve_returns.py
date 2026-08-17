@@ -19,7 +19,7 @@ import asyncio
 import json
 import logging
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +61,12 @@ DEFAULT_STATE_PATH = str(default_state_path("options"))
 # Phase-5 W1-D: the 1/N benchmark. NEVER a manifest row, NEVER a strategy_trials
 # row, NEVER a tournament challenger — it is the yardstick, not a hypothesis.
 CONTROL_MODEL_ID = "control_1n"
+
+# Wave-3b's control (§9 amendment 2026-08-16). A DISTINCT name and file: the two
+# controls compute different things and must never be confused for one another
+# in a look table, a PSR series, or a paired comparison. Reserved exactly like
+# CONTROL_MODEL_ID — never a manifest row, never a trial, never a challenger.
+CONTROL_W3B_MODEL_ID = "control_1n_w3b"
 
 # Phase-5 W2-B/E: the put-write benchmark series (scripts/write_benchmark_putwrite.py).
 # Like control_1n it is a yardstick, never a hypothesis: RESERVED_NAMES blocks a
@@ -179,6 +185,70 @@ def compute_control_1n(out_dir: Path, series_stems: list[str]) -> list[dict]:
     if not rows:
         return []
     out = out_dir / f"{CONTROL_MODEL_ID}.jsonl"
+    tmp = out.with_suffix(".jsonl.tmp")
+    tmp.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    tmp.replace(out)
+    return rows
+
+
+def compute_control_evaluable_per_date(out_dir: Path, series_stems: list[str]) -> list[dict]:
+    """Wave-3b control: equal-weight mean over members EVALUABLE ON EACH DATE.
+
+    The §9 amendment of 2026-08-16. ``compute_control_1n`` (Wave 3, frozen and
+    deliberately untouched) intersects dates across ALL members, which is a
+    defensible convention until one member dies: `ocaml_butterfly` stopped
+    emitting on 2026-07-16 and froze the control at 6 of 30 rows for the whole
+    family, campaign-wide, for a month. One arm's death removed every
+    subsequent date from every other arm.
+
+    Here the date set is the UNION and each date averages the members present
+    on it, so a dead member removes itself from later dates instead. The
+    per-date ``n_strategies`` is recorded alongside so a shrinking family is
+    VISIBLE in the series rather than inferred afterwards — a control whose
+    membership silently changed would be a different yardstick each day with
+    no record of which.
+
+    This is NOT a fix applied to Wave 3. Wave 3's intersection semantics were
+    correct for what they measured, its accrued series is untouched, and
+    redefining a live campaign's yardstick is the one thing the protocol
+    forbids outright. This function exists beside the frozen one, for a
+    separate family.
+    """
+    series: list[dict[str, float]] = []
+    for stem in series_stems:
+        p = out_dir / f"{stem}.jsonl"
+        if not p.exists():
+            continue
+        by_date: dict[str, float] = {}
+        for i, line in enumerate(p.read_text().splitlines(), 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+                by_date[str(r["date"])] = float(r["return"])
+            except (ValueError, KeyError, TypeError):
+                logger.warning("control (w3b): corrupt line %d in %s — skipped", i, p)
+        if by_date:
+            series.append(by_date)
+    if not series:
+        return []
+    all_dates = sorted(set().union(*(set(s) for s in series)))
+    rows: list[dict] = []
+    for d in all_dates:
+        present = [s[d] for s in series if d in s]
+        if not present:
+            continue
+        rows.append(
+            {
+                "date": d,
+                "return": round(sum(present) / len(present), 8),
+                "n_strategies": len(present),
+            }
+        )
+    if not rows:
+        return []
+    out = out_dir / f"{CONTROL_W3B_MODEL_ID}.jsonl"
     tmp = out.with_suffix(".jsonl.tmp")
     tmp.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     tmp.replace(out)
@@ -340,6 +410,7 @@ async def run_once(
     state_path: str,
     as_of: str,
     snapshot_fn,
+    settlement_price_cents_fn=None,
     db: Any,
     pre_registered: list[str] | None = None,
     family_size: int | None = None,
@@ -372,7 +443,12 @@ async def run_once(
     for strategy in sorted(states):
         state = states[strategy]
         try:
-            nav = await mark_sleeve(state, snapshot_fn, as_of=as_of)
+            nav = await mark_sleeve(
+                state,
+                snapshot_fn,
+                as_of=as_of,
+                settlement_price_cents_fn=settlement_price_cents_fn,
+            )
         except SleeveMarkUnavailable as exc:
             logger.warning("sleeve %s: unmarkable (%s) — point WITHHELD today", strategy, exc)
             save_state(state, sleeves_dir)  # replay survives; the POINT is withheld
@@ -713,6 +789,47 @@ async def run_once(
     }
 
 
+def _settlement_price_port(store: Any):
+    """Build ``(root, expiry) -> underlying close in integer CENTS/share | None``.
+
+    RCA carry-forward #2: an expired leg must settle deterministically instead
+    of wedging the sleeve forever. ``mark_sleeve`` needs the underlying's close
+    on the contract's OWN expiry date — never today's spot, which would re-price
+    a settled contract every day.
+
+    Every failure mode returns None, which makes the sleeve WITHHOLD that day.
+    Withholding is recoverable; a wrong settlement is written into an
+    append-only NAV history and flows straight into the PSR/DSR series.
+
+    Two rules that look like edge cases and are not:
+
+    * **The date must match EXACTLY.** No nearest-day fallback. An OCC expiry is
+      normally a trading day, but if that row is missing, settling against the
+      neighbouring close is a wrong number with no error attached — strictly
+      worse than withholding.
+    * **Integer cents, converted here.** ``mark_sleeve`` rejects a non-int
+      outright, because dollars-as-float truncates (``int(240.70) -> 240`` read
+      as CENTS) into a ~25x intrinsic overstatement that drives NAV negative —
+      the exact condition that froze ``control_1n``.
+    """
+
+    async def settlement_price_cents_fn(root: str, expiry: date) -> int | None:
+        try:
+            day = datetime(expiry.year, expiry.month, expiry.day)
+            df = store.load_prices(root, start=day, end=day)
+            if df is None or df.empty or "close" not in df.columns:
+                return None
+            close = float(df["close"].iloc[0])
+            if close != close:  # NaN
+                return None
+            cents = int(round(close * 100))
+            return cents if cents > 0 else None
+        except Exception:  # noqa: BLE001 — unavailable price, never a $0 settlement
+            return None
+
+    return settlement_price_cents_fn
+
+
 def _real_ports(no_db: bool, no_mark: bool):
     """Wire production snapshot_fn + db (import here: keep run_once test-pure).
 
@@ -738,6 +855,23 @@ def _real_ports(no_db: bool, no_mark: bool):
 
         client = AlpacaClient(auth=AlpacaAuth.from_env())  # options_proxy.py:108 pattern
         snapshot_fn = client.get_options_snapshot
+
+    # Settlement source: the equities PIT parquet store, which carries a dated
+    # `close` per ticker. Wired even under --no-mark: a saved-mark run still
+    # must not wedge on an expired leg, and the port is read-only.
+    #
+    # An unavailable store leaves the port None, which makes mark_sleeve raise
+    # its "no settlement price source wired" withhold on an expired leg —
+    # loudly, rather than settling against a guess.
+    settlement_fn = None
+    try:
+        from sibyl.domains.equities.data.store import EquityDataStore
+
+        settlement_fn = _settlement_price_port(EquityDataStore())
+    except Exception:  # noqa: BLE001 — no store, no settlement; the sleeve withholds
+        logger.warning(
+            "options sleeves: equities price store unavailable — expired legs will WITHHOLD"
+        )
     db = None
     if not no_db:
         try:
@@ -746,7 +880,7 @@ def _real_ports(no_db: bool, no_mark: bool):
             db = get_db()
         except Exception:  # noqa: BLE001 — scoreboard tap is fail-soft off the hot path
             logger.warning("options sleeves: DB unavailable — scoreboard points skipped")
-    return snapshot_fn, db
+    return snapshot_fn, settlement_fn, db
 
 
 def main() -> int:
@@ -796,7 +930,7 @@ def main() -> int:
             "strategy manifest unreadable — sleeve family falls back to traded sleeves",
             exc_info=True,
         )
-    snapshot_fn, db = _real_ports(args.no_db, args.no_mark)
+    snapshot_fn, settlement_fn, db = _real_ports(args.no_db, args.no_mark)
     summary = asyncio.run(
         run_once(
             trade_log=Path(args.trade_log),
@@ -805,6 +939,7 @@ def main() -> int:
             state_path=args.state_path,
             as_of=args.as_of,
             snapshot_fn=snapshot_fn,
+            settlement_price_cents_fn=settlement_fn,
             db=db,
             pre_registered=pre_registered,
             family_size=family,

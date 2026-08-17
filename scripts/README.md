@@ -144,6 +144,7 @@ Scripts for experimental analysis and model development:
 | `gh_cache_gc.sh` | Keep GitHub Actions cache under the 10GB per-repo limit by deleting redundant entries per (runner, flavor) group; dry-run by default, `--apply` to delete | CI cache GC / manual |
 | `ci_green_check.sh` | Shared CI-green gate: checks EACH gating workflow (`CI` + `Test`) for a commit and requires ALL green; exit 0/1/2 for green/red/unverifiable | deploy gate / manual `ci_green_check.sh <sha> [repo]` |
 | `check_smoke_paths.sh` | Lint: verify every pytest smoke-test path referenced by deploy scripts resolves to a real file/dir (reds the PR before a deploy bricks) | CI workflow-lint / pre-commit |
+| `check_risk_pct_units.py` | Fail-closed lint: `[risk]` fraction keys (`max_position_pct`, `max_exposure_pct`, `max_concentration`, …) must be in (0, 1]. Both risk paths treat them as FRACTIONS — OCaml's `config.ml` does a bare `Float.of_string` with no `/100` — yet 14 configs shipped whole percents (`8.0`, `40.0`, `70.0`), so the caps read as 800%-7000% and never bound at any equity value (#1859: `max_exposure_pct = 40.0` on the ~$100k Alpaca account is a $4M ceiling). Allowlist-scoped, not a `*_pct` name pattern, and `[risk]`-section-scoped (the same key is a genuine percent in `strategy_manifest.toml`); scans BOTH `configs/` and `ocaml/configs/`; flags quoted/non-finite/non-positive values too, and an unparseable file is an ERROR rather than a skip. Exit 0 clean / 2 detected / 1 broken | `just pre-push` + `.github/workflows/test.yml` |
 | `format_candidate_comment.py` | Render the candidate-backtest PR comment body from a verdicts JSON file (extracted from a workflow heredoc) | `.github/workflows/candidate-backtest.yml` |
 | `retire_legacy_guards.sh` | One-shot: retire the two legacy global session guards, leaving `_claude_git_pretool.sh` as the single enforcement layer | operator, post session-isolation merge |
 | `test-session-guards.sh` | Regression test for the sibyl session guards against a throwaway `/tmp` repo; run after editing any guard | manual / pre-commit |
@@ -155,7 +156,7 @@ Scripts for experimental analysis and model development:
 
 ### Session, sync & ops tooling (added 2026-07-22 `/sync` pass)
 
-Referenced elsewhere in `CLAUDE.md` but previously absent from this inventory (`scripts/` has grown to ~404 files, 393 of them at the top level; this closes the gap for the ones with standing cross-references, not a full re-inventory):
+Referenced elsewhere in `CLAUDE.md` but previously absent from this inventory (`scripts/` has grown to ~421 files, 410 of them at the top level; this closes the gap for the ones with standing cross-references, not a full re-inventory):
 
 | Script | Purpose | Used by |
 |--------|---------|---------|
@@ -194,6 +195,17 @@ The crypto-v18 analytic Student-t tail density (`src/sibyl/domains/crypto/densit
 | `retire_crypto_v17_cohort.py` | Retire the 5-member v17 DL cohort — strip `dl_expert` tags + deactivate tournament challengers (dry-run default, `--apply`) | one-time, Phase-B |
 | `run_crypto_rv_soak.py` | Phase-C shadow-proof soak daemon: score every live crypto scalar-bracket under v18 vs lognormal through the taker rule chain, conservative fills → settlement → append-only JSONL ledger; `--run` daemon, `--score` verdict | `sibyl-crypto-rv-soak.service` |
 | `crypto_rv_soak_score_alert.py` | Daily scorer + STOP/GO threshold alerter (#1443): scores the soak ledger, journals the verdict, and Telegram-alerts (freshness-alerter channel) only on a milestone cross (n=100/440/1000) or STOP/GO verdict flip (`last_decision` latch, no spam); silent otherwise, fail-soft | `sibyl-crypto-rv-soak-score.timer` (daily) |
+
+### RSI run-3 null suite (A5-5.2 sweep, #1826)
+
+The 12-shard × 200-rep null-calibration suite behind the A5-5.2 decision. Long-running (~23 h × 12 cores), so it is launched as a **transient** `systemd-run` unit — which is exactly why `scripts/lib/systemd_targets.sh` now skips transient units in the stale-daemon sweep (#1808 relaunched this suite from rep 0). Only the durable entry points are inventoried here; the per-check scripts (`rsi_c1_*.py`, `rsi_c2*.py`, `rsi_c3_freeze_gate.py`, `rsi_base_rate_check.py`, `rsi_build_geometry.py`) are experiment internals.
+
+| Script | Purpose | Used by |
+|--------|---------|---------|
+| `rsi_canary_null_shard.py` | One shard of the null suite: replays the canary decision path under the null and writes `rsi_canary_null_<s>.{pkl,artifact.pkl}` | launched per-shard by the two drivers below |
+| `rsi_run3_launch.sh` | Attempt-3 launch driver (#1796 hardening): `flock` single-instance, geometry ALWAYS rebuilt fresh + sha256'd (sweep §10 — a stale npz is REFUSED, never silently reused), pre-existing shard artifacts refuse the launch, exit 0 requires artifact count == `N_SHARDS`. Shard seeds derive from `(base_seed, world, rep)`, so a crashed shard reruns bit-identically instead of voiding the run | gmk, `systemd-run --user --unit=sibyl-rsi-run3` (needs loginctl lingering) |
+| `rsi_run3_replay.sh` | REPLAY-for-persistence driver (protocol §3, `docs/preregistration/2026-08-15-run3-replay-persistence.md`): re-runs all 12 shards bit-identically against attempt 3's OWN geometry — never rebuilds it — into a separate `replay/` dir so attempt-3 files stay read-only. `flock`-guarded; preconditions demand the exact shard index set {0..11} for BOTH artifacts and stdout summaries, not a count of 12. Its header documents a `set -e`/`pipefail` trap family that has now bitten twice: `var=$(ls … \| wc -l)` dies on an empty GLOB, and (#a1b1959, 2026-08-17) `find` on a MISSING directory exits 1 — the pre-existing-pickle scan ran before `mkdir -p`, so every first replay aborted with `status=1/FAILURE` and an empty journal | gmk, after attempt 3 completes clean |
+| `rsi_pool_verdict.py` | Adjudicates the pooled verdict across shards; `--verify-against <attempt-dir>` cross-checks a replay against the original run | `rsi_pool_verdict.py <dir> [--verify-against <dir>]` |
 
 ### Incident digest (P1c.1, #1550)
 

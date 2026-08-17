@@ -63,12 +63,23 @@ if [ "$rec" != "$cur" ]; then
   exit 1
 fi
 
-existing=$(find "$REPLAY_DIR" -maxdepth 1 -name 'rsi_canary_null_*.pkl' 2>/dev/null | wc -l)
+# mkdir BEFORE the pre-existing-pickle scan, not after. `find` on a MISSING
+# directory exits 1; `2>/dev/null` hides the message but `pipefail` still
+# propagates the status into the assignment, so `set -e` killed the driver here
+# — silently, because the only output was suppressed. The header warns about
+# the empty-GLOB form of this trap and the switch to `find` dodged that one;
+# the missing-DIRECTORY form was still live, and it aborted every replay launch
+# before the first shard started (2026-08-17).
+#
+# Creating the directory first cannot weaken the check: a freshly created
+# directory has no pickles in it, so the guard still only fires on a genuine
+# leftover from an earlier replay.
+mkdir -p "$REPLAY_DIR"
+existing=$(find "$REPLAY_DIR" -maxdepth 1 -name 'rsi_canary_null_*.pkl' | wc -l)
 if [ "$existing" -gt 0 ]; then
   echo "[replay] ABORT: $existing pre-existing pickle(s) in $REPLAY_DIR — move aside deliberately" >&2
   exit 1
 fi
-mkdir -p "$REPLAY_DIR"
 
 set -a
 if ! source /etc/sibyl/env; then

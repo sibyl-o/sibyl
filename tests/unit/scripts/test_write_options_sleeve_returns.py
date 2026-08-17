@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -1191,3 +1192,152 @@ def test_exit_code_matrix():
         exit_code_from_summary({"degraded": [], "points_written": 3, "max_scored_n_obs": 31}) == 0
     )
     assert exit_code_from_summary({"points_written": 0}) == 0  # missing keys fail-safe
+
+
+# ── Settlement price port (#1858 wiring; RCA carry-forward #2) ───────────────
+
+
+class _FakeStore:
+    """Stands in for the equities PIT parquet store."""
+
+    def __init__(self, rows: dict[str, list[tuple[str, float]]]):
+        self._rows = rows
+
+    def load_prices(self, ticker, start=None, end=None):
+        import pandas as pd
+
+        data = self._rows.get(ticker.upper())
+        if data is None:
+            raise FileNotFoundError(ticker)
+        df = pd.DataFrame(data, columns=["date", "close"])
+        df["date"] = pd.to_datetime(df["date"])
+        if start is not None:
+            df = df[df["date"] >= pd.Timestamp(start)]
+        if end is not None:
+            df = df[df["date"] <= pd.Timestamp(end)]
+        return df
+
+
+def _port(rows):
+    from write_options_sleeve_returns import _settlement_price_port
+
+    return _settlement_price_port(_FakeStore(rows))
+
+
+def test_settlement_port_returns_the_close_on_the_expiry_date_in_cents():
+    fn = _port({"AAPL": [("2026-07-30", 300.00), ("2026-07-31", 315.00)]})
+    assert asyncio.run(fn("AAPL", date(2026, 7, 31))) == 31_500
+
+
+def test_settlement_port_returns_an_INT_not_a_float():
+    """`mark_sleeve` rejects a non-int outright: dollars-as-float truncates to a
+    24x intrinsic overstatement and drives NAV negative — the control_1n
+    condition. The port must convert, not pass through."""
+    fn = _port({"AAPL": [("2026-07-31", 315.07)]})
+    px = asyncio.run(fn("AAPL", date(2026, 7, 31)))
+    assert isinstance(px, int) and not isinstance(px, bool)
+    assert px == 31_507
+
+
+def test_settlement_port_never_substitutes_a_NEARBY_day():
+    """The intrinsic must come from the contract's OWN expiry date. Silently
+    settling against the previous close is a wrong number with no error — worse
+    than withholding, which is recoverable."""
+    fn = _port({"AAPL": [("2026-07-30", 300.00), ("2026-08-03", 320.00)]})
+    assert asyncio.run(fn("AAPL", date(2026, 7, 31))) is None
+
+
+def test_settlement_port_is_None_for_an_unknown_root():
+    fn = _port({"AAPL": [("2026-07-31", 315.00)]})
+    assert asyncio.run(fn("NOPE", date(2026, 7, 31))) is None
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan")])
+def test_settlement_port_treats_a_bad_close_as_unavailable(bad):
+    """Never a $0 settlement: that books a total loss on a possibly deep-ITM leg."""
+    fn = _port({"AAPL": [("2026-07-31", bad)]})
+    assert asyncio.run(fn("AAPL", date(2026, 7, 31))) is None
+
+
+# ── Wave-3b successor control (§9 amendment 2026-08-16) ──────────────────────
+
+
+def _write_w3b_series(out_dir: Path, stem: str, rows: list[tuple[str, float]]) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / f"{stem}.jsonl").write_text(
+        "".join(json.dumps({"date": d, "return": r}) + "\n" for d, r in rows)
+    )
+
+
+def _control_evaluable(out_dir, stems):
+    from write_options_sleeve_returns import compute_control_evaluable_per_date
+
+    return compute_control_evaluable_per_date(out_dir, stems)
+
+
+def test_successor_control_is_NOT_frozen_by_one_dead_member(tmp_path):
+    """The Wave-3 defect, made impossible.
+
+    ``compute_control_1n`` intersects dates across ALL members, so butterfly
+    emitting nothing after 2026-07-16 froze the control at 6 rows for every
+    member -- 30 days of accrual lost campaign-wide to one arm. Here a dead
+    member removes itself from LATER dates instead of removing every date from
+    everyone.
+    """
+    alive = [("2026-08-01", 0.01), ("2026-08-02", 0.02), ("2026-08-03", 0.03)]
+    dead = [("2026-08-01", 0.05)]  # stops after day 1
+    _write_w3b_series(tmp_path, "a", alive)
+    _write_w3b_series(tmp_path, "b", alive)
+    _write_w3b_series(tmp_path, "c", dead)
+
+    rows = _control_evaluable(tmp_path, ["a", "b", "c"])
+
+    assert [r["date"] for r in rows] == ["2026-08-01", "2026-08-02", "2026-08-03"]
+    # Wave-3's intersection would have produced exactly one row here.
+    assert len(rows) == 3
+
+
+def test_successor_control_records_the_per_date_member_count(tmp_path):
+    """``n_strategies`` must vary with the date, so a shrinking family is VISIBLE
+    in the series rather than inferred later. A control whose membership silently
+    changed would be a different yardstick each day with no record of it."""
+    _write_w3b_series(tmp_path, "a", [("2026-08-01", 0.10), ("2026-08-02", 0.20)])
+    _write_w3b_series(tmp_path, "b", [("2026-08-01", 0.30)])
+
+    rows = _control_evaluable(tmp_path, ["a", "b"])
+
+    by_date = {r["date"]: r for r in rows}
+    assert by_date["2026-08-01"]["n_strategies"] == 2
+    assert by_date["2026-08-02"]["n_strategies"] == 1
+    # Equal-weight mean over the members present ON THAT DATE.
+    assert by_date["2026-08-01"]["return"] == 0.20
+    assert by_date["2026-08-02"]["return"] == 0.20
+
+
+def test_successor_control_is_empty_when_nothing_accrued(tmp_path):
+    assert _control_evaluable(tmp_path, ["nope"]) == []
+
+
+def test_successor_control_skips_corrupt_lines_without_dropping_the_date(tmp_path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "a.jsonl").write_text(
+        json.dumps({"date": "2026-08-01", "return": 0.10}) + "\nNOT JSON\n"
+    )
+    _write_w3b_series(tmp_path, "b", [("2026-08-01", 0.30)])
+    rows = _control_evaluable(tmp_path, ["a", "b"])
+    assert len(rows) == 1
+    assert rows[0]["n_strategies"] == 2
+
+
+def test_wave3_control_1n_is_untouched_by_the_successor(tmp_path):
+    """The frozen yardstick keeps INTERSECTION semantics. Changing it would be
+    redefining Wave 3's measure mid-campaign -- the one thing the protocol
+    forbids outright."""
+    from write_options_sleeve_returns import compute_control_1n
+
+    _write_w3b_series(tmp_path, "a", [("2026-08-01", 0.01), ("2026-08-02", 0.02)])
+    _write_w3b_series(tmp_path, "b", [("2026-08-01", 0.03)])
+
+    frozen = compute_control_1n(tmp_path, ["a", "b"])
+
+    assert [r["date"] for r in frozen] == ["2026-08-01"], "intersection semantics changed"

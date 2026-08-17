@@ -249,6 +249,26 @@ Both trader services include:
 - `ReadWritePaths` limited to `/opt/sibyl/shared/{logs,models,state}`
 - Restart on failure with backoff (`RestartSec=10`)
 
+### Batch-job CPU priority (`Nice=`) — a ceiling is not a priority
+
+Batch/oneshot units are niced (25 at `Nice=10`, 4 at `Nice=15`, 4 at `Nice=5`,
+and **1 at `Nice=0`**). The one exception is the gotcha:
+`sibyl-retrain-mlb.service` sits at `Nice=0` with `TimeoutStartSec=14400`.
+
+On 2026-08-16 that retrain hit its 2h `TimeoutStartSec` having consumed only
+1h46m CPU across the 2h wall — 88% of ONE core — because 12 RSI null shards were
+running at the SAME `Nice=10`. At equal priority, one job against twelve on
+twelve cores gets roughly one core's worth, and XGBoost (no `n_jobs` set, so it
+wants every core) never reached its parallel fits. Raising the ceiling alone
+would not have helped: the job was starved, not slow.
+
+The rule this encodes: **when a release-gating job shares a box with a research
+suite, fix the priority, not the timeout.** The MLB retrain accrues the ADR-026
+M4 candidates and is release-gating; the null suite is not, and is
+work-conserving — it gives back exactly what the retrain uses. `TimeoutStartSec`
+still moved 7200 → 14400, but as a seatbelt (a job that dies at its ceiling
+produces nothing at all), not as the fix.
+
 ### Shared quant-kernel activation (ADR-007 A2)
 
 `sibyl-dx-kernel.service` runs ONE warm OCaml engine and serves pricing /

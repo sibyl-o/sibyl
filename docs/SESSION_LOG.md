@@ -3444,3 +3444,110 @@ New artifacts: `scripts/rsi_pool_verdict.py` hardening round,
 `check_available`, `cycle_seq` ledger keys + `AppendOutcome`,
 `LessonsWritebackSubscriber` wiring, invocation-scoped `_journalctl_tail`,
 the prefix-list thread-leak guard.
+
+## Session 2026-08-16/17 — the v1.1 push, five controls that reported passes they could not support, and the §8 clause that does not exist (PRs #1856, #1858, #1861, #1863, #1866; open #1869; issues #1859, #1860, #1864, #1865)
+
+The session split cleanly in two, and the operator's mid-course correction —
+*"this all seems like tail chasing… what is required to knock out v1.1"* — is
+the part worth remembering. The first half chased a real and interesting defect
+class. The second half moved the release.
+
+**The headline is a correction to the plan of record.** Preparing what everyone
+called the "§8 termination packet" for the frozen 2026-08-19 look, the premise
+failed on first contact with the source. The string `terminat` appears NOWHERE
+in `docs/preregistration/2026-08-19-decision-protocol.md` or its three
+amendments. §8 is a *data-quality precondition* — fix-forward, never rewrite,
+and if a defect invalidates the accrued window the **LOOK DATE moves by §9
+amendment**. §5 enumerates exactly three outcome branches: VALIDATED,
+FALSIFIED, CONTINUATION. A look cannot emit a verdict the protocol does not
+define. The phrase originated at
+`docs/audits/2026-08-01-control1n-rca-and-m2-ruling.md:58` and propagated into
+`docs/ROADMAP.md`, the M2 narrative, and a 7-leg panel consult that ranked
+"prepare the §8 termination packet" as the week's top priority — seven legs
+reasoning correctly from a mis-citation, all concluding wrongly. Derived
+instead from the enumerated branches, 2026-08-19 reads **CONTINUATION /
+sub-branch C-d**: VALIDATED is impossible because a non-evaluable sleeve
+"cannot pass any gate", and FALSIFIED is explicitly blocked because
+non-evaluable sleeves that were not kill-path falsified force CONTINUATION —
+nine such sleeves exist, butterfly and gamma_scalp having been kill-executed
+2026-07-17. §5 even pre-declares it. The practical cost of the error was three
+days of waiting for a ruling that could never be made, while the successor
+campaign it supposedly gated could have been filed immediately. Full packet
+with per-claim citations: `docs/audits/2026-08-16-aug19-look-packet.md`.
+
+**M4 is accruing again, and the fix was priority rather than the obvious
+knob.** `sibyl-retrain-mlb` had been dying on its 2h `TimeoutStartSec`, and the
+unit file already carried a diagnosis blaming transient contention while
+concluding the ceiling was "correctly sized for an uncontended box". The
+measurement said otherwise: the job consumed **1h46m CPU across its 2h wall —
+88% of ONE core** — while twelve RSI null shards ran at the *same* `Nice=10`.
+At equal priority one job against twelve on twelve cores gets about one core's
+worth, and XGBoost (no `n_jobs`, so it wants every core) never reached its
+parallel fits. `Nice=0` plus a 4h seatbelt produced the first clean weekly run,
+`models/mlb_20260816`, exit 0.
+
+**M2's engineering is nearly done.** A §9 amendment (merged) authorizes the
+Wave-3b successor campaign forward-only, closing both defects that voided Wave
+3. PR #1869 carries the two code halves: the intrinsic-at-expiry settlement
+port finally *wired* into the sleeve writer (#1858 built and tested it but left
+it deliberately unwired, so expired legs had wedged their sleeves daily since
+07-31), and `compute_control_evaluable_per_date` — the successor control that
+takes the UNION of dates and averages the members present on each, so a dead
+member removes only itself. Wave 3's `compute_control_1n` intersection froze
+the control at 6 of 30 rows for the whole family for a month when one arm's NAV
+crossed zero; that function is frozen, untouched, and now test-guarded. The
+successor therefore survives the exact failure that voided its predecessor,
+which is why it can launch **without** the producer-side sizing fix (#1860).
+
+**RSI run-3 attempt 3 completed** at ~01:13 on 08-17 after ~56 hours: 12/12
+artifacts, unit success, replicates summing to exactly 200 (8×17 + 4×16),
+`mirror_rej = 0` everywhere, 31 gate-passes, and **`decision_false_promo = 0`
+on every shard**. The binding verdict still requires the replay, which
+`rsi_pool_verdict.py` refuses to produce without `--verify-against`. That
+replay then failed to launch — silently, with systemd reporting `status=1` and
+an EMPTY journal. `bash -x` located it: the pre-existing-pickle scan ran BEFORE
+`mkdir -p`, so `find` on a non-existent directory exited 1, `2>/dev/null`
+swallowed the message, `pipefail` propagated the status into the assignment,
+and `set -e` killed the driver with zero output. The script's own header
+documents this trap family and the `ls`→`find` switch was made to dodge the
+empty-GLOB form; the missing-DIRECTORY form survived it. Also established, at
+some cost: **RSI is not in M1-M6 and does not gate v1.1** — it had been
+protected at the expense of the MLB retrain that does.
+
+**The defect class that consumed the first half: controls reporting a pass they
+could not support.** Five instances, four of them found by RUNNING the control
+against live production data rather than trusting green tests. (1) The
+paper-ledger soak exited 1 "broken" when it had actually DETECTED real drift
+(#1799/#1844). (2) A reachable-but-broken DB produced a GREEN headline over
+five failed reads — a regression #1858 introduced, because folding liveness in
+made `statuses` never-empty so the errors stopped being consulted. (3) The new
+liveness check called 8 healthy DORMANT arms dead on its first live run; a
+fleet-wide false alarm gets muted, and then the two real deaths stop moving the
+headline either (#1861). (4) `dx-paper-health` reported `ok: +-213 cycles`
+across a restart *and* reset its alarm streak, so every deploy granted a free
+pass (#1864). (5) `safe-merge` blocked forever on a superseded CANCELLED run
+with `--force` — which disables ALL gating — as the printed remedy (#1865). A
+second panel round on the fixes then found three more false-pass paths in the
+merge gate itself, including a queued re-run beside a stale SUCCESS exiting 0,
+and `restarted` being computed while nothing consumed it (the CLI read
+UNMEASURABLE as RECOVERY and cleared the page cooldown).
+
+**Separately, dx risk limits had never bound.** `max_position_pct` /
+`max_exposure_pct` are fractions in both risk paths, but fourteen
+OCaml-consumed configs shipped whole-number percents — effective caps of
+800%-7000%, a $978k per-position ceiling on a $97.8k account. Verified
+end-to-end (bare `Float.of_string` parser, `position_limits.ml:70` multiplying
+equity directly, default 0.15). This is the missing half of the M2 root cause:
+the frozen sleeve's −$39,886 is ~1% of what the code actually permitted, so the
+RCA understated permitted exposure by three orders of magnitude. Fixed with a
+fail-closed lint (#1859 → #1863) whose own carve-outs are consumer-scoped —
+`0.0` is a documented "auto" sentinel in Python but a ZERO cap in OCaml.
+
+New artifacts: `docs/audits/2026-08-16-aug19-look-packet.md`,
+`scripts/check_risk_pct_units.py`, `tests/unit/scripts/test_safe_merge_rollup.py`,
+`tests/unit/monitoring/test_producer_liveness.py`,
+`tests/unit/trading/sleeves/test_options_sleeve_expiry_settlement.py`, the §9
+Wave-3b amendment in `docs/preregistration/2026-08-19-decision-protocol.md`,
+`ProducerLiveness` + `collect_producer_liveness` in `monitoring/measurement_health.py`,
+`compute_control_evaluable_per_date` + `_settlement_price_port` in
+`scripts/write_options_sleeve_returns.py`.

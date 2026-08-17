@@ -44,8 +44,10 @@ modes we have hit in production and found ONLY by hand-running SQL:
   passes as ``n`` grows — so an accrual-only panel reads green on a corpse.
   ``producer_liveness`` attests the OTHER half: zero mark-delta AND zero orders
   over ``DEAD_PRODUCER_WINDOW_BDAYS``. It FLAGS (``warn``) and never acts — a
-  reboot mimics producer death and §8 termination is irreversible, so the ruling
-  stays human (panel amendment 2026-08-01).
+  reboot mimics producer death and stopping a campaign is not reversible, so the
+  ruling stays human (panel amendment 2026-08-01). (This originally cited a "§8
+  termination"; retracted 2026-08-17 — the frozen protocol defines no such
+  branch. The reboot ambiguity is the real reason, and it stands on its own.)
 
 This module makes all of those LOUDLY OBSERVABLE via DB-derived invariant
 checks + counters, WITHOUT ever touching the ledger/series or a trade/risk path.
@@ -452,9 +454,10 @@ class ProducerLiveness:
     holding a position it does not re-trade, is never called dead.
 
     ``status`` is ``pass`` | ``info`` | ``warn`` and is NEVER ``fail``: a reboot
-    mimics producer death and §8 termination is irreversible, so this is a flag a
-    human reads, not a verdict that acts. Every raw value the verdict was derived
-    from is carried alongside it.
+    mimics producer death and stopping a campaign is not reversible, so this is a
+    flag a human reads, not a verdict that acts. (The "§8 termination" phrasing
+    this once cited was retracted 2026-08-17 — no such branch exists.) Every raw
+    value the verdict was derived from is carried alongside it.
     """
 
     producer: str
@@ -1312,7 +1315,7 @@ def evaluate_producer_liveness(
             note = (
                 f"no NAV point appended since {ws} and 0 order(s) in that window — the WRITER "
                 f"may be dead (unit/timer), not just the strategy; last point {last_nav_date}. "
-                "FLAG only: a reboot mimics producer death, so the §8 ruling stays human"
+                "FLAG only: a reboot mimics producer death, so the ruling stays human"
             )
         elif len({nav for _, nav in parsed}) == 1:
             # NEVER moved, across its ENTIRE history — seeded but never traded.
@@ -1343,7 +1346,7 @@ def evaluate_producer_liveness(
             note = (
                 f"marking but DEAD — {measured}; the series keeps accruing 0.0 returns while "
                 "nothing moves and nothing trades. FLAG only: a reboot mimics producer death, "
-                "so the §8 ruling stays human"
+                "so the ruling stays human"
             )
     else:
         status, note = "pass", f"trading — {measured}"
