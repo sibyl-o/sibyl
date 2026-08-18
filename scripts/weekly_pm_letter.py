@@ -232,18 +232,35 @@ def run_weekly_letter(
 
         client = get_llm_client()
 
-    resp = client.messages.create(
-        model=model,
-        max_tokens=2048,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
-    )
+    from sibyl.llm.local_client import LLMBackendError
+
     try:
-        body = resp.content[0].text if resp.content else ""
-    except (AttributeError, IndexError):
-        body = ""
-    if not body.strip():
-        body = "(LLM returned empty response — please inspect the digest below.)"
+        resp = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
+        try:
+            body = resp.content[0].text if resp.content else ""
+        except (AttributeError, IndexError):
+            body = ""
+        if not body.strip():
+            body = "(LLM returned empty response — please inspect the digest below.)"
+    except LLMBackendError as exc:
+        # Ollama down or model missing — write the digest without the narrative
+        # so the operator still gets the underlying data and the service exits 0.
+        logger.warning(
+            "LLM backend unavailable (%s: %s) — writing digest-only stub",
+            type(exc).__name__,
+            exc,
+        )
+        body = (
+            f"(LLM generation skipped — backend unavailable: {exc})\n\n"
+            "Please inspect the digest below or run:\n"
+            "  systemctl restart ollama  # if Ollama is down\n"
+            "  ollama pull llama3.1:8b   # if model is missing"
+        )
 
     md = (
         "# Sibyl Weekly PM Letter\n\n"

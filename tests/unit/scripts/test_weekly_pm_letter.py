@@ -171,6 +171,42 @@ def test_run_weekly_letter_full_digest(pm_letter_mod, tmp_path) -> None:
     assert len(client.messages.calls) == 1
 
 
+def test_run_weekly_letter_llm_backend_error_writes_degraded_stub(pm_letter_mod, tmp_path) -> None:
+    """When the LLM backend is unavailable (OPS #2896), the service exits 0 with a digest stub."""
+    from sibyl.llm.local_client import LLMBackendError
+
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (paper / "paper_crypto_state.json").write_text(
+        json.dumps({"realized_pnl_cents": 500, "trade_count": 2, "pnl_history": []})
+    )
+
+    class _FailingMessages:
+        def create(self, **_kwargs: Any) -> None:
+            raise LLMBackendError(
+                "Ollama not reachable at http://localhost:11434 (connection refused)"
+            )
+
+    class _FailingClient:
+        messages = _FailingMessages()
+
+    out = pm_letter_mod.run_weekly_letter(
+        paper_dir=paper,
+        reports_dir=reports,
+        output_dir=tmp_path / "out",
+        client=_FailingClient(),
+        now=now,
+    )
+    assert out.exists()
+    body = out.read_text()
+    assert "LLM generation skipped" in body
+    assert "Supporting digest" in body
+    assert "crypto" in body  # digest still embedded
+
+
 def test_run_weekly_letter_empty_llm_response_still_writes(pm_letter_mod, tmp_path) -> None:
     now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
     paper = tmp_path / "paper"
