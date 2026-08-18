@@ -253,7 +253,9 @@ def test_an_order_STILL_WORKING_after_the_poll_budget_is_UNKNOWN(tmp_path: Path)
     out = _run(tmp_path, _rule_signal, FakeBroker(terminal="new"), max_polls=3)
     assert out.status == "unknown"
     assert not out.green
-    assert "STILL WORKING" in out.reason
+    assert "no terminal state" in out.reason
+    assert "new" in out.reason, "the row must carry the last status the broker gave"
+    assert "did not fill" not in out.reason, "that is the claim this status cannot support"
 
 
 def test_EVERY_exit_path_writes_a_session_row(tmp_path: Path) -> None:

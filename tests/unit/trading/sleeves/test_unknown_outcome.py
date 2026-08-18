@@ -211,6 +211,123 @@ def test_UNKNOWN_can_never_satisfy_the_registration_gate() -> None:
     )
 
 
+# --- 2b. the hole the FIRST version of this fix left open --------------------
+#
+# Found by probing the fix rather than by reading it. The first version guarded
+# the unknown branch with `if status and status not in (...)`, so an EMPTY
+# status fell through to `failed`. Empty is not a benign default here — it is
+# what the poll loop leaves behind when every single poll RAISED, which is the
+# producer having learned nothing at all.
+#
+# And it is the WORST case, not a marginal one: in all of these the submit
+# SUCCEEDED. An order is definitely live. The old code then recorded "did not
+# fill" — a stronger false claim than any of the cases the fix was written for,
+# left open by the fix itself.
+
+
+class _SubmitOkThenBlind:
+    """Submit SUCCEEDS, then the network dies. Nothing is ever learned."""
+
+    class _Order:
+        exchange_order_id = "srv-9"
+        order_id = "srv-9"
+
+    def __init__(self, *, recover_exc: Exception) -> None:
+        self.recover_exc = recover_exc
+
+    async def place_multileg_options_order(self, **kw):
+        return self._Order()
+
+    async def get_order_raw(self, order_id: str) -> dict:
+        raise ConnectionError("network down mid-poll")
+
+    async def get_order_by_client_id(self, cid: str) -> dict:
+        raise self.recover_exc
+
+
+def test_a_LIVE_order_we_lost_contact_with_is_UNKNOWN(tmp_path: Path) -> None:
+    """The submit returned an order id. Then every poll raised and recovery was
+    unreachable. `failed` here asserts a flat book about an order we KNOW was
+    accepted — the strongest false claim the module can make."""
+    out = _run(tmp_path, _SubmitOkThenBlind(recover_exc=ConnectionError("down")))
+    assert out.status == "unknown", out.reason
+    assert not out.green
+
+
+def test_a_LIVE_order_with_NO_recovery_port_is_UNKNOWN(tmp_path: Path) -> None:
+    """Absence of the optional hook is absence of information, not evidence.
+
+    The port is genuinely absent here — declared as a class that never defines
+    the method. (`del` on the instance would not have removed it: the method
+    lives on the class, and `getattr(broker, ...)` would still have found it.
+    My first version of this test did exactly that and raised AttributeError
+    instead of testing anything.)
+    """
+
+    class LiveOrderNoRecoveryPort:
+        class _Order:
+            exchange_order_id = "srv-9"
+            order_id = "srv-9"
+
+        async def place_multileg_options_order(self, **kw):
+            return self._Order()
+
+        async def get_order_raw(self, order_id: str) -> dict:
+            raise ConnectionError("network down mid-poll")
+
+    broker = LiveOrderNoRecoveryPort()
+    assert not hasattr(broker, "get_order_by_client_id"), "the port must really be absent"
+    out = _run(tmp_path, broker)
+    assert out.status == "unknown", out.reason
+    assert not out.green
+
+
+def test_a_broker_answering_with_NO_status_field_is_UNKNOWN(tmp_path: Path) -> None:
+    """A malformed vendor response is missing data, not evidence of no fill."""
+
+    class NoStatus:
+        class _Order:
+            exchange_order_id = "srv-9"
+            order_id = "srv-9"
+
+        async def place_multileg_options_order(self, **kw):
+            return self._Order()
+
+        async def get_order_raw(self, order_id: str) -> dict:
+            return {"id": "srv-9", "legs": []}
+
+        async def get_order_by_client_id(self, cid: str) -> dict:
+            return {"id": "srv-9", "legs": []}
+
+    out = _run(tmp_path, NoStatus())
+    assert out.status == "unknown", out.reason
+    assert not out.green
+
+
+def test_the_UNKNOWN_reason_says_UNKNOWN_when_no_status_was_ever_seen(tmp_path: Path) -> None:
+    """A row a human has to act on must read as not-knowing, not as a status
+    literally named "" — the reason is the only thing the operator sees."""
+    out = _run(tmp_path, _SubmitOkThenBlind(recover_exc=ConnectionError("down")))
+    assert "srv-9" in out.reason, "must name the order to reconcile"
+    assert "did not fill" not in out.reason, (
+        "an unknown row must not contain the claim the status is unable to support"
+    )
+
+
+def test_a_TERMINAL_BAD_status_is_still_FAILED_not_swept_into_unknown(tmp_path: Path) -> None:
+    """Widening the branch must not swallow the cases where the broker DID
+    answer. rejected/canceled/expired are facts and stay `failed`."""
+    for bad in ("rejected", "canceled", "expired"):
+        d = tmp_path / bad
+        d.mkdir()
+        broker = Broker(
+            sequence=[{"id": "srv-1", "status": bad, "qty": "1", "legs": _legs("0", None)}]
+        )
+        out = _run(d, broker)
+        assert out.status == "failed", f"{bad} is a fact the broker stated: {out.reason}"
+        assert not out.green
+
+
 # --- 3. what did NOT change --------------------------------------------------
 
 

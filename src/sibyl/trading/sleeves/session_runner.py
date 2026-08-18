@@ -556,14 +556,29 @@ async def run_session(
             "that was assessed — recorded in the trade log, refused by the gate"
         )
 
-    if status and status not in (_TERMINAL_OK, *_TERMINAL_BAD):
-        # STILL WORKING after the poll budget. The order is live and will
-        # resolve after this process exits, so "did not fill" is a claim the
-        # producer cannot justify. `time_in_force` is `day`, so the exposure
-        # runs to the close and a human has to reconcile it.
+    if status not in (_TERMINAL_OK, *_TERMINAL_BAD):
+        # No TERMINAL answer. Two shapes, one epistemic state:
+        #
+        #   status set   — STILL WORKING after the poll budget. `time_in_force`
+        #                  is `day`, so it runs to the close after we exit.
+        #   status EMPTY — we never learned anything: every poll RAISED and
+        #                  recovery could not reach the broker either (or the
+        #                  broker answered without a `status` field).
+        #
+        # This branch first read `if status and ...`, which let the EMPTY case
+        # fall through to `failed`. That was the worst miss of the set, not a
+        # marginal one: by this point the submit has SUCCEEDED, so an order is
+        # live, and "did not fill" is a stronger false claim than any of the
+        # cases the `unknown` status was added for. Found by probing the fix,
+        # not by reading it — the guard looked like a harmless empty-check.
+        #
+        # A partial fill is handled ABOVE and stays `failed`: legs that filled
+        # are a fact. Terminal-bad statuses fall through to `failed` below for
+        # the same reason. Only genuine not-knowing reaches here.
         return _unknown(
-            f"order {poll_id} is STILL WORKING (status {status}) after {max_polls} polls — "
-            "it may fill after this process exits, and nothing here will record it"
+            f"order {poll_id} reached no terminal state after {max_polls} polls "
+            f"(broker last said {status or 'NOTHING — every poll and recovery failed'}) — "
+            "it may be live and may fill after this process exits, unrecorded"
         )
 
     if status != _TERMINAL_OK or not all_filled:
