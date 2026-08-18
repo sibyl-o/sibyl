@@ -54,15 +54,29 @@ class FakePublicClient:
         self.close_call_count = 0
 
     async def get_positions(self) -> list[Position]:
+        """Positions as the REAL clients return them: magnitude + side.
+
+        Audit finding R1 (2026-08-17). This previously hardcoded
+        ``side=Side.BUY`` and filtered ``if qty > 0``, which made a SHORT
+        structurally unrepresentable — so no test could construct the input
+        that broke `festina_cli`'s position map, and the bug lived until an
+        audit read the converters.
+
+        Both real converters put the sign in ``.side`` and take ``abs()`` of the
+        quantity (``public/schemas.py``, ``alpaca/client.py``), and Public's
+        docstring states outright that whole-share shorts come back as
+        ``Side.SELL``. The fake now does the same, so a negative seeded
+        quantity produces a real short.
+        """
         return [
             Position(
                 contract_id=ticker,
-                side=Side.BUY,
-                quantity=qty,
+                side=Side.BUY if qty > 0 else Side.SELL,
+                quantity=abs(qty),
                 avg_entry_cents=self._quotes.get(ticker, 10000),
             )
             for ticker, qty in self._positions.items()
-            if qty > 0
+            if abs(qty) > 0
         ]
 
     async def get_batch_quotes(self, symbols: list[str]) -> dict[str, MarketData]:

@@ -56,11 +56,21 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_SLEEVE_BASE_CENTS = 1_000_000  # $10,000
 
+# Marks an order whose handle came from RECOVERY rather than from a submit
+# response. It still gets polled; it simply has no `Order` object.
+_RECOVERED = "recovered"
+
 # Broker states that end the poll. `filled` is the ONLY producing one; the rest
 # are terminal failures, and a state that never resolves is also a failure.
 # Nothing here may resolve to success by default.
 _TERMINAL_OK = "filled"
 _TERMINAL_BAD = frozenset({"canceled", "cancelled", "rejected", "expired", "done_for_day"})
+
+# Recovery sentinels. NOT_FOUND is a FACT (the broker answered); UNREACHABLE
+# is the absence of one. `failed` is justified by the first and not by the
+# second — 7 of 7 review legs rejected collapsing them.
+NOT_FOUND = "not_found"
+UNREACHABLE = "unreachable"
 
 
 _SIDES = {"buy": Side.BUY, "sell": Side.SELL}
@@ -228,24 +238,52 @@ def _packages_hint(legs: Sequence[dict]) -> int:
     return min(qtys) if qtys else 1
 
 
-async def _recover_by_client_id(broker: Any, client_order_id: str, *, arm: str) -> dict | None:
+async def _recover_by_client_id(
+    broker: Any,
+    client_order_id: str,
+    *,
+    arm: str,
+    not_found_exceptions: tuple[type[BaseException], ...] = (),
+) -> dict | str:
     """Ask the broker what became of the order, by the id WE control.
 
-    Optional on the port: a broker adapter without ``get_order_by_client_id``
-    degrades to the previous behaviour rather than crashing. Returns the raw
-    order payload, or None if the broker has no record of it — which is the
-    genuinely-unplaced case and must stay a failure.
+    Returns the raw payload, or one of two SENTINELS. The distinction is the
+    point: it previously returned ``None`` for both "the broker answered, no
+    such order" and "I could not reach the broker", and the caller turned both
+    into ``failed``. Only the first justifies that word.
+
+    ``not_found_exceptions`` is declared by the CALLER because only the adapter
+    knows which of its vendor's errors mean absence — this repo's own history
+    is full of assumptions about vendors, and guessing here would be another.
+    Anything not declared is treated as unreachable, which is the conservative
+    epistemic direction: not-knowing is never downgraded to a fact.
+
+    It defaults to EMPTY, not to ``(LookupError,)``. That earlier default was a
+    trap panel review caught: ``KeyError`` and ``IndexError`` are ``LookupError``
+    subclasses, so an adapter's own parsing bug — a bare ``data["id"]`` against
+    an unexpected response shape — was read as the BROKER answering "no such
+    order" and recorded ``failed``. A bug in the code making the claim became
+    evidence for the claim. With an empty default the only way to assert a
+    confirmed absence is to name the vendor's exact exception type.
     """
     fn = getattr(broker, "get_order_by_client_id", None)
     if fn is None:
-        return None
+        return UNREACHABLE  # cannot ask is not the same as answered-no
     try:
         payload = await fn(client_order_id)
-    except Exception as exc:  # noqa: BLE001 — recovery is best-effort by nature
-        logger.warning("%s: recovery by client id %s failed (%s)", arm, client_order_id, exc)
-        return None
+    except not_found_exceptions as exc:
+        # The broker ANSWERED, and the answer was "no such order". That is a
+        # fact, and `failed` is justified by it.
+        logger.info("%s: broker has no record of %s (%s)", arm, client_order_id, exc)
+        return NOT_FOUND
+    except Exception as exc:  # noqa: BLE001 — could not ask
+        # NOT the same as "no such order". Collapsing the two is what made an
+        # unreachable broker indistinguishable from a confirmed absence, and
+        # `failed` then asserted something the producer could not justify.
+        logger.warning("%s: recovery by client id %s UNREACHABLE (%s)", arm, client_order_id, exc)
+        return UNREACHABLE
     if not isinstance(payload, dict):
-        return None
+        return UNREACHABLE
     logger.info(
         "%s: recovered order %s by client id — broker says %s",
         arm,
@@ -267,6 +305,7 @@ async def run_session(
     max_polls: int = 30,
     poll_interval_s: float = 2.0,
     no_quote_exceptions: tuple[type[BaseException], ...] = (),
+    not_found_exceptions: tuple[type[BaseException], ...] = (),
 ) -> SessionOutcome:
     """Run one session for one arm and record what happened.
 
@@ -286,6 +325,16 @@ async def run_session(
     def _no_trade(reason: str) -> SessionOutcome:
         return _record(
             SessionOutcome(session_date=session_date, arm=arm, status="no_trade", reason=reason)
+        )
+
+    def _unknown(reason: str) -> SessionOutcome:
+        """Record what the producer does NOT know, rather than asserting a flat
+        book. Non-green by construction (``green`` refuses any status outside
+        filled/no_trade), so the gate is unchanged and no streak is built on
+        not-knowing."""
+        logger.error("%s: UNKNOWN outcome — %s", arm, reason)
+        return _record(
+            SessionOutcome(session_date=session_date, arm=arm, status="unknown", reason=reason)
         )
 
     def _failed(reason: str) -> SessionOutcome:
@@ -323,6 +372,8 @@ async def run_session(
 
     # --- submit ------------------------------------------------------------
     client_order_id = f"{arm}-{session_date}"
+    payload: dict = {}
+    status = ""
 
     # Convert BEFORE the submit try, so a malformed plan is not reported as a
     # broker failure. Panel finding (kimi): evaluating `as_option_legs(...)` as
@@ -351,29 +402,101 @@ async def run_session(
             order_id=client_order_id,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("%s: order submission FAILED", arm, exc_info=True)
-        return _failed(f"submit raised {type(exc).__name__}: {exc}")
+        # A SUBMIT THAT RAISES IS NOT PROOF THE ORDER WAS NEVER PLACED.
+        #
+        # `AlpacaClient._request` retries the identical body on TimeoutException
+        # up to MAX_RETRIES=3, and POST /v2/orders is not idempotent. A read
+        # timeout means the request may have been DELIVERED and only the
+        # response lost — the broker then rejects the retry with
+        # "client_order_id must be unique" (measured live 2026-08-17), and that
+        # rejection is what surfaces here. Returning `_failed` on it strands a
+        # live filled position with no trade-log entry, no ledger booking and no
+        # NAV impact, permanently: `_already_produced` gates on a GREEN row and
+        # the client id is stable, so every same-day retry rejects too.
+        #
+        # This is the identical hole `_recover_by_client_id` was written to
+        # close on the POLL path; it was simply never wired one line earlier.
+        # Found by the fake-vs-real audit, because every hand-written fake in
+        # this repo raises BEFORE recording the order, so a submit exception
+        # really did mean nothing was placed — and the suite could only confirm
+        # that belief.
+        logger.warning("%s: order submission raised — checking by client id", arm, exc_info=True)
+        recovered = await _recover_by_client_id(
+            broker, client_order_id, arm=arm, not_found_exceptions=not_found_exceptions
+        )
+        if not isinstance(recovered, dict):
+            if recovered is NOT_FOUND:
+                # The broker answered: nothing was placed. `failed` is a fact.
+                return _failed(f"submit raised {type(exc).__name__}: {exc}")
+            # We do not know whether an order exists. Saying `failed` would
+            # assert a flat book we cannot see. (An `assert isinstance` would
+            # narrow this too, but it evaporates under `python -O` and the
+            # narrowing would go with it.)
+            return _unknown(
+                f"submit raised {type(exc).__name__} and the broker was UNREACHABLE for "
+                f"recovery of {client_order_id} — an order may be live and unrecorded"
+            )
+        logger.warning(
+            "%s: submit raised (%s) but the broker HAS the order — recovering",
+            arm,
+            type(exc).__name__,
+        )
+        payload = recovered
+        status = str(payload.get("status") or "").lower()
+        poll_id = str(payload.get("id") or "") or client_order_id
+        # A recovered order is POLLED like any other, not trusted as-is: a
+        # recovered `accepted`/`new`/`partially_filled` used to record `failed`
+        # with nothing written, so it could fill later untracked.
+        order = _RECOVERED
 
     # The BROKER's id. Polling the client id 404s — the two-ID bug the first
     # live smoke trade exposed by reporting "not found" on a FILLED order.
-    poll_id = str(getattr(order, "exchange_order_id", "") or "") or str(
-        getattr(order, "order_id", "") or ""
-    )
+    # `order is _RECOVERED` means the handle came from the recovery path, so
+    # there is no `Order` object to read an id from — but the order is polled
+    # exactly like any other, because a recovered non-terminal one is still
+    # working. (This comment previously said recovery meant "nothing left to
+    # poll", which was true of the code it was written for and false of this.)
+    if order is not _RECOVERED:
+        poll_id = str(getattr(order, "exchange_order_id", "") or "") or str(
+            getattr(order, "order_id", "") or ""
+        )
 
-    # --- poll to terminal --------------------------------------------------
-    payload: dict = {}
-    status = ""
-    for _ in range(max_polls):
-        if poll_interval_s:
-            await asyncio.sleep(poll_interval_s)
-        try:
-            payload = await broker.get_order_raw(poll_id)
-        except Exception as exc:  # noqa: BLE001 — one bad poll is not the verdict
-            logger.warning("%s: poll failed (%s)", arm, exc)
-            continue
-        status = str(payload.get("status") or "").lower()
-        if status == _TERMINAL_OK or status in _TERMINAL_BAD:
-            break
+        # --- poll to terminal ----------------------------------------------
+        payload = {}
+        status = ""
+    if status not in (_TERMINAL_OK, *_TERMINAL_BAD):
+        for _ in range(max_polls):
+            if poll_interval_s:
+                await asyncio.sleep(poll_interval_s)
+            try:
+                fetched = await broker.get_order_raw(poll_id)
+            except Exception as exc:  # noqa: BLE001 — one bad poll is not the verdict
+                logger.warning("%s: poll failed (%s)", arm, exc)
+                continue
+            if not isinstance(fetched, dict):
+                # `payload.get(...)` used to sit OUTSIDE this try, so a non-dict
+                # response threw AttributeError straight out of run_session: no
+                # session row, no trade-log entry, and a live order that nothing
+                # records — the worst outcome this module can produce, caused by
+                # the very code meant to prevent it.
+                #
+                # Concrete and reachable: an Order carrying neither
+                # `exchange_order_id` nor `order_id` leaves poll_id EMPTY, and
+                # `GET /v2/orders/` with no id is Alpaca's LIST endpoint, which
+                # answers with a JSON array. Treated as a failed poll and never
+                # as data — element 0 is somebody else's order, and harvesting a
+                # `filled` from it would manufacture a green session.
+                logger.warning(
+                    "%s: poll of %s returned %s, not an order object",
+                    arm,
+                    poll_id or "<empty id>",
+                    type(fetched).__name__,
+                )
+                continue
+            payload = fetched
+            status = str(payload.get("status") or "").lower()
+            if status == _TERMINAL_OK or status in _TERMINAL_BAD:
+                break
 
     if status != _TERMINAL_OK:
         # RECOVERY, before concluding anything. Measured against the live API
@@ -389,8 +512,10 @@ async def run_session(
         # So: never conclude "did not fill" without asking once more by the id
         # WE control. The exchange id can be unknown (the submit response may
         # have been lost); the client id cannot.
-        recovered = await _recover_by_client_id(broker, client_order_id, arm=arm)
-        if recovered is not None:
+        recovered = await _recover_by_client_id(
+            broker, client_order_id, arm=arm, not_found_exceptions=not_found_exceptions
+        )
+        if isinstance(recovered, dict):
             payload = recovered
             status = str(payload.get("status") or "").lower()
             poll_id = str(payload.get("id") or "") or poll_id
@@ -449,15 +574,76 @@ async def run_session(
             order_id=poll_id,
         )
 
+    if status not in (_TERMINAL_OK, *_TERMINAL_BAD):
+        # No TERMINAL answer. Two shapes, one epistemic state:
+        #
+        #   status set   — STILL WORKING after the poll budget. `time_in_force`
+        #                  is `day`, so it runs to the close after we exit.
+        #   status EMPTY — we never learned anything: every poll RAISED and
+        #                  recovery could not reach the broker either (or the
+        #                  broker answered without a `status` field).
+        #
+        # This branch first read `if status and ...`, which let the EMPTY case
+        # fall through to `failed`. That was the worst miss of the set, not a
+        # marginal one: by this point the submit has SUCCEEDED, so an order is
+        # live, and "did not fill" is a stronger false claim than any of the
+        # cases the `unknown` status was added for. Found by probing the fix,
+        # not by reading it — the guard looked like a harmless empty-check.
+        #
+        # A partial fill is NOT handled above any more — it is handled BELOW,
+        # after this branch, because a half-filled order that is still working
+        # is exactly the case that must not read as "did not fill".
+        last_said = status or "NOTHING — every poll and recovery failed"
+        so_far = ""
+        if any_filled:
+            # Name the legs already on the book. This row is a human's cue to
+            # reconcile, and "1/2 legs filled" is the difference between
+            # checking a position and checking whether one exists at all.
+            so_far = f", {sum(1 for q in leg_fills if q > 0)}/{len(leg_fills)} legs filled so far"
+        return _unknown(
+            f"order {poll_id} reached no terminal state after {max_polls} polls "
+            f"(broker last said {last_said}{so_far}) — it may be live and may fill "
+            "after this process exits, unrecorded"
+        )
+
+    # From here the broker has given a TERMINAL answer, so leg evidence can be
+    # read as fact rather than as a snapshot of something still moving.
+
     if partial:
         # NOT green, and deliberately not carrying `plan.max_loss_cents`: that
         # number describes a hedge that does not exist. A spread whose long leg
         # never filled is a naked short with undefined risk, and it must never
         # be the fill that unlocks a 30-day measurement window.
+        #
+        # This check used to run BEFORE the terminal test above, so a WORKING
+        # order with one leg filled recorded `failed` — "did not fill" about an
+        # order that was still live and whose second leg could fill before the
+        # close. Panel review, 4 of 7 legs. It is the same defect the `unknown`
+        # status was added for, one branch earlier, and I did not see it because
+        # I was reviewing my own diff instead of the function.
         return _failed(
             f"order {poll_id} PARTIALLY filled ({sum(1 for q in leg_fills if q > 0)}"
-            f"/{len(leg_fills)} legs): the position is NOT the defined-risk structure "
-            "that was assessed — recorded in the trade log, refused by the gate"
+            f"/{len(leg_fills)} legs, terminal status {status}): the position is NOT the "
+            "defined-risk structure that was assessed — recorded in the trade log, "
+            "refused by the gate"
+        )
+
+    if status == _TERMINAL_OK and not all_filled:
+        # The broker's own terminal answer is `filled`, but no leg evidence
+        # supports it — `legs` absent, or every leg reporting zero. The old code
+        # fell through and recorded the self-contradicting row
+        #
+        #     "did not fill: terminal status filled"
+        #
+        # Missing leg detail is missing EVIDENCE, not proof of no fill, and
+        # overriding the broker's answer with our failure to parse it inverts
+        # exactly the way that treating a lost submit response as proof of no
+        # order did. Per-leg prices only appear on a nested re-fetch at all, so
+        # a payload without them is an ordinary shape here, not an anomaly.
+        return _unknown(
+            f"order {poll_id} is TERMINAL {status} but carries no leg evidence "
+            f"({len(leg_fills)} legs readable) — the broker says it filled and this "
+            "process cannot confirm the shape of the position"
         )
 
     if status != _TERMINAL_OK or not all_filled:

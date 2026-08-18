@@ -10,12 +10,14 @@ coerces string/float values to int.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
+from sibyl.markets.base import Side
 from sibyl.monitoring.reconciliation_report import DailyReconciler
 
 
@@ -147,8 +149,19 @@ def test_equity_falls_back_to_cash_only(tmp_path: Path) -> None:
 
 @dataclass
 class _FakePos:
+    """Models what the REAL clients return: magnitude + side.
+
+    Audit finding R1, third instance. This carried only `contract_id` and
+    `quantity`, so a SHORT was unrepresentable and the reconciler's unsigned
+    comparison against a signed internal checkpoint could never be caught here.
+    Both real converters put the sign in `.side` and `abs()` the quantity
+    (`public/schemas.py`, `alpaca/client.py`), and Public's docstring says so
+    outright.
+    """
+
     contract_id: str
     quantity: int
+    side: Side = Side.BUY
 
 
 class _FakeClient:
@@ -253,3 +266,36 @@ async def test_balance_clean_false_on_equity_divergence(tmp_path: Path) -> None:
     report = await reconciler.run()
     assert report.balance_clean is False
     assert report.clean is False
+
+
+def test_a_SHORT_exchange_position_is_compared_SIGNED(tmp_path) -> None:
+    """Audit finding R1, SECOND call site — found by grepping for the pattern
+    rather than trusting the audit had named them all.
+
+    Internal checkpoints are SIGNED by convention (``options_sleeve.py:184``
+    "symbol -> signed qty"; ``option_intent_ports.py:62``). ``get_positions()``
+    returns MAGNITUDE + side. Taking ``.quantity`` alone compared a signed
+    internal -50 against an unsigned exchange +50 and reported a 100-unit
+    mismatch that did not exist — or, on a genuinely drifted short, masked a
+    real one. Either way the drift report was lying.
+    """
+    ckpt = tmp_path / "ckpt.json"
+    ckpt.write_text(
+        json.dumps({"positions": {"AAPL": {"quantity": -50}}, "equity_cents": 1_000_000})
+    )
+    client = _FakeClient(
+        [_FakePos(contract_id="AAPL", quantity=50, side=Side.SELL)],
+        balance_cents=1_000_000,
+    )
+    report = asyncio.run(
+        DailyReconciler(
+            client=client,
+            checkpoint_path=str(ckpt),
+            output_dir=str(tmp_path),
+            alert_path=str(tmp_path / "alerts.jsonl"),
+        ).run()
+    )
+    assert report.exchange_positions == {"AAPL": -50}, report.exchange_positions
+    assert not report.position_mismatches, (
+        f"a matching short must not read as drift: {report.position_mismatches}"
+    )

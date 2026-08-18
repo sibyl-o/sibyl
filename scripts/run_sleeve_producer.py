@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from sibyl.exchanges.alpaca.auth import AlpacaAuth  # noqa: E402
 from sibyl.exchanges.alpaca.client import AlpacaClient  # noqa: E402
+from sibyl.markets.base import ContractNotFoundError  # noqa: E402
 from sibyl.trading.sleeves.rules.put_credit_spread import (  # noqa: E402
     NoUsableQuote,
     PutCreditSpreadRule,
@@ -125,6 +126,16 @@ class _BrokerAdapter:
         )
 
 
+# Which of THIS vendor's exceptions mean "the broker answered: no such order".
+# `run_session` needs it to tell a confirmed absence (`failed`) from an
+# unreachable broker (`unknown`), and only this layer knows the answer. Alpaca's
+# 404 handler raises ContractNotFoundError, which is NOT a LookupError — so
+# run_session's stdlib default matches nothing here and this wiring is load-
+# bearing, not decorative. Round-tripped against a real 404 in
+# tests/unit/scripts/test_producer_not_found_wiring.py rather than asserted.
+NOT_FOUND_EXCEPTIONS: tuple[type[BaseException], ...] = (ContractNotFoundError,)
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--arm", default="spy_put_credit_spread", help="the ONE arm to run")
@@ -170,6 +181,7 @@ async def _main(args: argparse.Namespace) -> int:
             max_polls=args.max_polls,
             poll_interval_s=args.poll_interval_s,
             no_quote_exceptions=(NoUsableQuote,),
+            not_found_exceptions=NOT_FOUND_EXCEPTIONS,
         )
         print(outcome.explain)
         return 0 if outcome.green else 2

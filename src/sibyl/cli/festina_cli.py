@@ -62,6 +62,31 @@ festina_app = typer.Typer(
 )
 
 
+def _signed_position_map(positions: list) -> dict[str, int]:
+    """Positions -> {ticker: SIGNED quantity}. A short must stay negative.
+
+    Audit finding R1 (2026-08-17). The real clients return a short as MAGNITUDE
+    plus ``Side.SELL`` and say so explicitly — ``public/schemas.py``: *"Whole-
+    share short positions (negative quantities) are returned with Side.SELL"*;
+    ``alpaca/client.py`` does the same with ``abs(float(ap.qty))``. This call
+    site previously built ``{p.contract_id: p.quantity}`` and DISCARDED
+    ``p.side``, so a -50 short became +50 — a long of the same size.
+
+    ``plan_orders`` then treated it as a long count, and the reduce-only guard
+    (``sell_qty = min(-diff, current_q)``, commented "never sell more than
+    held") INVERTED: it sold to "reduce" a position that was already short,
+    doubling the exposure it exists to limit.
+
+    With the sign restored the arithmetic is simply right: target 0 on -50
+    gives ``diff = +50`` and BUYS to close, and a deepening trade yields a
+    non-positive ``sell_qty`` that reduce-only already skips — so the guard
+    keeps its meaning instead of reversing it.
+    """
+    from sibyl.markets.base import Side
+
+    return {p.contract_id: (-p.quantity if p.side is Side.SELL else p.quantity) for p in positions}
+
+
 @festina_app.command()
 def weights(
     autofit_observations: Path | None = typer.Option(
@@ -1930,7 +1955,7 @@ async def _execute_async(
             console.print(f"[red]Public.com query failed:[/] {exc}")
             raise typer.Exit(code=1) from exc
 
-        current_positions = {p.contract_id: p.quantity for p in positions}
+        current_positions = _signed_position_map(positions)
         prices_cents = {
             t: md.last_price_cents for t, md in quotes.items() if md.last_price_cents > 0
         }

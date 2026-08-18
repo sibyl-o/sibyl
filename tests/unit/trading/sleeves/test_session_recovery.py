@@ -136,7 +136,11 @@ def _run(tmp_path: Path, broker, **kw):
             trade_log_path=tmp_path / "options_trades.jsonl",
             poll_interval_s=0,
             max_polls=2,
-            **kw,
+            # This file's fakes signal "no such order" with LookupError, which
+            # used to be the default until panel review found the default also
+            # swallowed KeyError/IndexError — an adapter parsing bug read as the
+            # broker answering. Callers must now NAME the vendor's type.
+            **{"not_found_exceptions": (LookupError,), **kw},
         )
     )
 
@@ -212,9 +216,16 @@ def test_recovery_that_finds_a_NON_filled_order_stays_failed(tmp_path: Path) -> 
     assert len(load_sessions(tmp_path / "sessions.jsonl")) == 1
 
 
-def test_a_broker_without_the_recovery_method_still_works(tmp_path: Path) -> None:
-    """Back-compat: the recovery hook is optional, so an older broker adapter
-    degrades to the previous behaviour rather than crashing."""
+def test_a_broker_without_the_recovery_method_reports_UNKNOWN(tmp_path: Path) -> None:
+    """Back-compat: the recovery hook stays optional and an older adapter
+    degrades rather than crashing. But it degrades to `unknown`, not `failed`.
+
+    CORRECTED 2026-08-17. This asserted `failed`, and it is the sharpest
+    instance of why that was wrong: the submit SUCCEEDS here — the broker
+    returned `exchange_order_id="srv-9"` — and then every poll raises with no
+    way to ask again. `failed` means "did not fill" about an order we watched
+    the broker accept. Non-green either way, so no gate behaviour changes.
+    """
 
     class NoRecovery:
         def __init__(self):
@@ -236,5 +247,6 @@ def test_a_broker_without_the_recovery_method_still_works(tmp_path: Path) -> Non
             raise TimeoutError("blip")
 
     out = _run(tmp_path, NoRecovery())
-    assert out.status == "failed"
+    assert out.status == "unknown", out.reason
     assert not out.green
+    assert "did not fill" not in out.reason
