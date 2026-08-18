@@ -48,8 +48,11 @@ from sibyl.trading.sleeves.producer import (
     SleeveSizingError,
     append_session,
     assert_max_loss_within_sleeve,
+    has_unresolved_partial,
     load_sessions,
     market_session_date,
+    max_open_risk_cents,
+    open_risk_cents,
 )
 
 logger = logging.getLogger(__name__)
@@ -327,19 +330,38 @@ async def run_session(
             SessionOutcome(session_date=session_date, arm=arm, status="no_trade", reason=reason)
         )
 
-    def _unknown(reason: str) -> SessionOutcome:
+    def _unknown(reason: str, *, symbol: str = "", max_loss_cents: int = 0) -> SessionOutcome:
         """Record what the producer does NOT know, rather than asserting a flat
         book. Non-green by construction (``green`` refuses any status outside
         filled/no_trade), so the gate is unchanged and no streak is built on
-        not-knowing."""
+        not-knowing.
+
+        ``symbol``/``max_loss_cents`` carry what MAY be live — the structure's
+        legs and its computed worst case — so the aggregate risk cap can charge
+        the unknown against the budget. An unknown that costs nothing is a
+        maybe-live position priced as a flat one."""
         logger.error("%s: UNKNOWN outcome — %s", arm, reason)
         return _record(
-            SessionOutcome(session_date=session_date, arm=arm, status="unknown", reason=reason)
+            SessionOutcome(
+                session_date=session_date,
+                arm=arm,
+                status="unknown",
+                reason=reason,
+                symbol=symbol,
+                max_loss_cents=max_loss_cents,
+            )
         )
 
-    def _failed(reason: str) -> SessionOutcome:
+    def _failed(reason: str, *, symbol: str = "") -> SessionOutcome:
+        """``symbol`` is stamped ONLY on failures that leave RESIDUE — legs that
+        may be live (a partial fill). A non-empty symbol on a failed row is the
+        machine-readable marker `has_unresolved_partial` blocks new risk on, so
+        a plain rejection (flat book, broker answered) must stay unstamped or
+        every rejection would freeze the arm."""
         return _record(
-            SessionOutcome(session_date=session_date, arm=arm, status="failed", reason=reason)
+            SessionOutcome(
+                session_date=session_date, arm=arm, status="failed", reason=reason, symbol=symbol
+            )
         )
 
     if _already_produced(sessions_path, arm=arm, session_date=session_date):
@@ -370,8 +392,46 @@ async def run_session(
         logger.warning("%s: plan REFUSED by the sleeve cap — %s", arm, exc)
         return _no_trade("risk_blocked")
 
+    # An unresolved PARTIAL blocks everything. Its legs may include a naked
+    # short whose worst case exceeds any plan's max loss, so it cannot be
+    # priced into the aggregate sum below — the only honest gate is refusal
+    # until the residue's legs expire (panel round 2, 5 of 7 legs: the cap's
+    # one true unbounding path).
+    prior_sessions = load_sessions(sessions_path)
+    if has_unresolved_partial(prior_sessions, arm=arm, as_of=session_date):
+        logger.warning("%s: REFUSED — an unresolved PARTIAL fill's legs may still be live", arm)
+        return _no_trade("risk_blocked")
+
+    # The AGGREGATE cap. The check above bounds ONE order; nothing bounded the
+    # sum, and one position per day at 25-50 DTE accumulates — ~30 concurrent
+    # spreads is ~128% of the sleeve, every order individually legal (panel
+    # finding, 2 of 7 legs; the 2026-07 incident was this shape one level
+    # down). Open risk is read from the arm's OWN session rows because the
+    # broker account is shared across strategies. `unknown` rows count: a
+    # maybe-live position must cost budget, never be priced as flat.
+    open_risk = open_risk_cents(prior_sessions, arm=arm, as_of=session_date)
+    aggregate_cap = max_open_risk_cents(sleeve_base_cents=sleeve_base_cents)
+    if open_risk + plan.max_loss_cents > aggregate_cap:
+        logger.warning(
+            "%s: plan REFUSED by the AGGREGATE risk cap — open %sc + new %sc > cap %sc",
+            arm,
+            open_risk,
+            plan.max_loss_cents,
+            aggregate_cap,
+        )
+        return _no_trade("position_limit")
+
     # --- submit ------------------------------------------------------------
     client_order_id = f"{arm}-{session_date}"
+    # What an `unknown` row will report as maybe-live: the plan's legs and its
+    # computed worst case. From the PLAN, not the payload — the whole point of
+    # `unknown` is that no payload can be trusted to exist.
+    plan_symbol = "+".join(
+        sorted(
+            str(leg.get("symbol", "")) if isinstance(leg, dict) else getattr(leg, "symbol", "")
+            for leg in plan.legs
+        )
+    )
     payload: dict = {}
     status = ""
 
@@ -434,7 +494,9 @@ async def run_session(
             # narrowing would go with it.)
             return _unknown(
                 f"submit raised {type(exc).__name__} and the broker was UNREACHABLE for "
-                f"recovery of {client_order_id} — an order may be live and unrecorded"
+                f"recovery of {client_order_id} — an order may be live and unrecorded",
+                symbol=plan_symbol,
+                max_loss_cents=plan.max_loss_cents,
             )
         logger.warning(
             "%s: submit raised (%s) but the broker HAS the order — recovering",
@@ -603,7 +665,9 @@ async def run_session(
         return _unknown(
             f"order {poll_id} reached no terminal state after {max_polls} polls "
             f"(broker last said {last_said}{so_far}) — it may be live and may fill "
-            "after this process exits, unrecorded"
+            "after this process exits, unrecorded",
+            symbol=plan_symbol,
+            max_loss_cents=plan.max_loss_cents,
         )
 
     # From here the broker has given a TERMINAL answer, so leg evidence can be
@@ -625,7 +689,11 @@ async def run_session(
             f"order {poll_id} PARTIALLY filled ({sum(1 for q in leg_fills if q > 0)}"
             f"/{len(leg_fills)} legs, terminal status {status}): the position is NOT the "
             "defined-risk structure that was assessed — recorded in the trade log, "
-            "refused by the gate"
+            "refused by the gate",
+            # The residue marker. These legs may be live, and a naked short's
+            # worst case EXCEEDS the plan's max loss, so no number can bound it
+            # — the aggregate gate refuses ALL new risk until they expire.
+            symbol=plan_symbol,
         )
 
     if status == _TERMINAL_OK and not all_filled:
@@ -643,7 +711,9 @@ async def run_session(
         return _unknown(
             f"order {poll_id} is TERMINAL {status} but carries no leg evidence "
             f"({len(leg_fills)} legs readable) — the broker says it filled and this "
-            "process cannot confirm the shape of the position"
+            "process cannot confirm the shape of the position",
+            symbol=plan_symbol,
+            max_loss_cents=plan.max_loss_cents,
         )
 
     if status != _TERMINAL_OK or not all_filled:

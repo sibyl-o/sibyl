@@ -107,6 +107,123 @@ def assert_max_loss_within_sleeve(*, max_loss_cents: int, sleeve_base_cents: int
         )
 
 
+# The AGGREGATE complement to the per-order cap above. Panel finding
+# (2026-08-18, two legs independently, confirmed against source): every order
+# passed its 10%-of-sleeve check and nothing bounded their SUM — one position
+# per day at 25-50 DTE accumulates to ~30 concurrent spreads, ~128% of the
+# sleeve in defined risk, each individually legal. The 2026-07 incident
+# ($39,886 of exposure on a $10k sleeve) was the same shape: locally-legal
+# decisions, unbounded sum. Value frozen by §9 amendment #2.
+AGGREGATE_OPEN_RISK_CAP_PCT = 0.10
+
+
+def max_open_risk_cents(*, sleeve_base_cents: int) -> int:
+    """Largest summed worst case the arm's OPEN book may reach, integer cents."""
+    return int(sleeve_base_cents * AGGREGATE_OPEN_RISK_CAP_PCT)
+
+
+def _all_legs_expired(symbol: str, cutoff: date) -> bool:
+    """True ONLY when every leg is provably dead.
+
+    Every non-empty leg must parse AND have expired strictly before ``cutoff``.
+    The first version collected only the PARSEABLE expiries, so a row with one
+    expired-parseable leg and one corrupt leg aged out on the subset — quietly
+    releasing budget while a leg of unknown expiry might still be live (panel,
+    5 of 7 legs, round 2). Fail-closed means ALL legs, not the legible ones.
+    """
+    from sibyl.trading.sleeves.options_sleeve import _occ_expiry
+
+    legs = [s for s in symbol.split("+") if s]
+    if not legs:
+        return False  # no information is not evidence of death
+    parsed = [_occ_expiry(s) for s in legs]
+    if any(e is None for e in parsed):
+        return False  # an unparseable leg is a bug upstream, not a licence
+    return max(e for e in parsed if e is not None) < cutoff
+
+
+def _latest_per_session(outcomes: Iterable[SessionOutcome], *, arm: str) -> list[SessionOutcome]:
+    """Collapse to the LAST row per session date — a resolution supersedes.
+
+    ``_already_produced`` makes a second row per (arm, date) unreachable from
+    the runner today, but risk accounting must not depend on that invariant
+    staying true: the planned reconciler resolves an ``unknown`` by APPENDING a
+    superseding terminal row, because the log is append-only and history is
+    never edited. Two rows for one session are one position; the later row is
+    what became of it.
+    """
+    latest: dict[str, SessionOutcome] = {}
+    for o in outcomes:
+        if o.arm == arm:
+            latest[o.session_date] = o
+    return list(latest.values())
+
+
+def has_unresolved_partial(outcomes: Iterable[SessionOutcome], *, arm: str, as_of: str) -> bool:
+    """Is there a partial fill whose legs may still be live?
+
+    A partial records ``failed`` with max loss 0 — deliberately, because the
+    number would describe a hedge that does not exist — which made it INVISIBLE
+    to the aggregate cap: a possibly-naked short leg priced as a flat book, the
+    cap's one true unbounding path (panel, 5 of 7 legs). A naked short's worst
+    case EXCEEDS the plan's max loss, so no number can bound it; the only
+    honest gate is to refuse all new risk while the residue may be live.
+
+    The marker is a NON-EMPTY ``symbol`` on a ``failed`` row — the runner
+    stamps the legs onto exactly the failures that leave residue, and a plain
+    rejection (flat book, broker answered) stays unstamped so it never blocks.
+    Self-clearing at leg expiry, the same bound the cap uses, because no
+    human-resolution mechanism exists yet.
+    """
+    cutoff = date.fromisoformat(as_of)
+    return any(
+        o.status == "failed" and o.symbol and not _all_legs_expired(o.symbol, cutoff)
+        for o in _latest_per_session(outcomes, arm=arm)
+    )
+
+
+def open_risk_cents(outcomes: Iterable[SessionOutcome], *, arm: str, as_of: str) -> int:
+    """Sum of the arm's open positions' worst cases, from its OWN session rows.
+
+    The broker's positions endpoint is deliberately NOT the source: the paper
+    account is shared across strategies, and this cap must never charge one arm
+    for another's book. The session log is the arm's own account of what it did.
+
+    What counts as open:
+
+    * ``filled`` rows — a position until every leg expires;
+    * ``unknown`` rows — a MAYBE-live position. Not-knowing must cost budget,
+      never grant it: treating an unknown as flat is the phantom-flat lie with
+      a budget attached. It ages out at expiry exactly like a fill (with
+      ``time_in_force=day`` the true exposure is far shorter; expiry is the
+      bound we can prove from the row alone).
+
+    A row ages out only when EVERY leg is provably dead — all legs parse and
+    all expired strictly before ``as_of`` (the expiry day itself still counts,
+    matching the sleeve settlement convention). Any unparseable leg holds the
+    row open forever: we write these symbols ourselves, so unparseable means a
+    bug upstream, and unparseable risk is counted, not waved through. Rows are
+    first collapsed last-wins per session date, so a future superseding
+    resolution row replaces its predecessor instead of double-charging.
+
+    Partial fills are NOT modelled: a partial records ``failed`` with max loss
+    0 because the number would describe a hedge that does not exist. It is
+    non-green, breaks the streak, and demands a human — this function does not
+    pretend to price an undefined-risk position.
+    """
+    cutoff = date.fromisoformat(as_of)
+    total = 0
+    for o in _latest_per_session(outcomes, arm=arm):
+        if o.status not in ("filled", "unknown"):
+            continue
+        if o.max_loss_cents <= 0:
+            continue  # nothing computable to count (legacy rows carry 0)
+        if o.symbol and _all_legs_expired(o.symbol, cutoff):
+            continue  # every leg provably dead strictly before as_of
+        total += o.max_loss_cents
+    return total
+
+
 @dataclass(frozen=True)
 class SmokeResult:
     """What a producer's admission test actually did. Never a bare bool.
