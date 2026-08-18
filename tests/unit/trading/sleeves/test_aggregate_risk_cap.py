@@ -18,15 +18,19 @@ because a full book that refuses more risk is a producer doing its job.
 WHAT COUNTS AS OPEN is decided from the arm's own session rows, not from the
 broker's positions endpoint — the paper account is SHARED across strategies
 (AAPL/KLAC positions belong to other arms), and this cap must never charge one
-arm for another's book. A row ages out when every parseable leg expiry is
-strictly before the session date; a counted row whose symbol cannot be parsed
-stays open FOREVER (fail-closed: unparseable risk is risk, and the writer is
-ours, so an unparseable symbol is a bug upstream, not a licence).
+arm for another's book. A row ages out only when EVERY leg is provably dead
+(all parse, all expired strictly before the session date); any unparseable leg
+holds the row open forever (fail-closed: unparseable risk is risk, and the
+writer is ours, so an unparseable symbol is a bug upstream, not a licence).
+Rows collapse last-wins per session date, so a future superseding resolution
+row replaces its predecessor instead of double-charging.
 
-Partial fills are deliberately NOT modelled here: a partial records `failed`
-with max_loss 0 because the number would describe a hedge that does not exist.
-A partial is non-green, breaks the streak, and demands a human — this cap does
-not pretend to price an undefined-risk position.
+PARTIAL FILLS ARE NOT PRICED — THEY BLOCK. Round 1 excluded them ("demands a
+human") and the panel called that correctly: with no enforcement point, day
+N+1 read the book as flat and stacked new risk on top of a possibly-naked
+short leg whose worst case NO number derived from the plan can bound. The
+partial row now names its legs, and `has_unresolved_partial` refuses all new
+risk until every named leg expires.
 """
 
 from __future__ import annotations
@@ -241,6 +245,132 @@ def test_the_cap_refusal_writes_exactly_one_session_row(tmp_path: Path) -> None:
     _run(tmp_path, Broker())
     rows = load_sessions(tmp_path / "s.jsonl")
     assert len(rows) == 3  # 2 seeded + exactly 1 for this session
+
+
+# --- panel round 2 (2026-08-18): the seams around the cap ---------------------
+
+
+def test_a_row_with_one_UNPARSEABLE_leg_never_ages_out() -> None:
+    """5 of 7 legs, confirmed against source: the aging collected only the
+    PARSEABLE expiries, so a row with one expired-parseable leg and one
+    corrupt leg aged out on the subset — releasing budget while a leg of
+    unknown expiry may still be live. The docstring promised fail-closed;
+    the implementation kept it only for the all-unparseable case."""
+    mixed = "SPY260807P00700000+not-an-occ-symbol"  # parseable leg long expired
+    rows = [_row(symbol=mixed)]
+    assert open_risk_cents(rows, arm=ARM, as_of="2199-01-01") == 42_700, (
+        "a partially-parseable row must stay open forever, not age out on the subset"
+    )
+
+
+def test_two_rows_for_one_session_count_ONCE_last_wins() -> None:
+    """`_already_produced` makes a second row per (arm, date) unreachable
+    today, but the counter must not depend on that invariant staying true: a
+    future reconciler will resolve an `unknown` by APPENDING a superseding
+    terminal row (append-only log — history is never edited). Two rows for one
+    session are one position, and the later row is the resolution."""
+    rows = [
+        _row("unknown", day="2026-08-14"),
+        _row("filled", day="2026-08-14"),  # the same position, resolved
+    ]
+    assert open_risk_cents(rows, arm=ARM, as_of="2026-08-18") == 42_700
+
+
+def test_a_superseding_no_trade_row_RELEASES_the_unknowns_budget() -> None:
+    """The other half of last-wins: a reconciler that confirms the day order
+    died unfilled appends a no_trade row, and the unknown's charge is gone."""
+    rows = [
+        _row("unknown", day="2026-08-14"),
+        _row("no_trade", day="2026-08-14", max_loss=0),
+    ]
+    assert open_risk_cents(rows, arm=ARM, as_of="2026-08-18") == 0
+
+
+def test_a_PARTIAL_fill_blocks_all_new_risk_until_its_legs_expire(tmp_path: Path) -> None:
+    """The cap's one true unbounding path (5 of 7 legs): a partial records
+    `failed` with max_loss 0 — deliberately, because the number would describe
+    a hedge that does not exist — so the cap priced a possibly-NAKED short leg
+    as a flat book and kept trading on top of it. The worst case of a naked
+    short exceeds the plan's max loss, so no number can bound it; the only
+    honest gate is to refuse ALL new risk while a partial's legs may be live.
+
+    The partial row now carries its legs (symbol on a failed row MEANS
+    residual legs), and the gate declines `risk_blocked` until every leg is
+    expired — self-clearing, since no human-resolution mechanism exists yet.
+    """
+
+    class PartialBroker(Broker):
+        async def get_order_raw(self, oid):
+            return {
+                "id": "srv-1",
+                "status": "canceled",
+                "qty": "1",
+                "legs": [
+                    {
+                        "symbol": SPREAD[0]["symbol"],
+                        "side": "sell",
+                        "ratio_qty": "1",
+                        "filled_qty": "1",
+                        "filled_avg_price": "5.00",
+                    },
+                    {
+                        "symbol": SPREAD[1]["symbol"],
+                        "side": "buy",
+                        "ratio_qty": "1",
+                        "filled_qty": "0",
+                        "filled_avg_price": None,
+                    },
+                ],
+            }
+
+    out1 = _run(tmp_path, PartialBroker())
+    assert out1.status == "failed" and "PARTIALLY" in out1.reason
+    assert out1.symbol, "the partial row must NAME the legs that may be live"
+
+    # Next session: a full-size plan must be refused while the residue lives.
+    broker = Broker()
+    out2 = _run(tmp_path, broker, day=19)
+    assert broker.placed == [], "new risk on top of an unresolved partial"
+    assert out2.status == "no_trade" and out2.reason == "risk_blocked"
+    assert out2.green
+
+
+def test_an_EXPIRED_partial_releases_the_block(tmp_path: Path) -> None:
+    """The residue block self-clears at leg expiry — the same bound as the
+    cap. A partial from a long-dead expiry must not freeze the arm forever."""
+    _seed(
+        tmp_path,
+        SessionOutcome(
+            session_date="2026-08-01",
+            arm=ARM,
+            status="failed",
+            reason="order srv-9 PARTIALLY filled (1/2 legs)",
+            symbol=DEAD,  # both legs expired 2026-08-07
+        ),
+    )
+    broker = Broker()
+    out = _run(tmp_path, broker)
+    assert len(broker.placed) == 1
+    assert out.status == "filled", out.reason
+
+
+def test_a_PLAIN_rejection_does_not_block_the_next_session(tmp_path: Path) -> None:
+    """The control: `failed` without residual legs (symbol empty) is a broker
+    answer about a flat book — rejected/canceled-unfilled orders must not
+    trigger the residue block, or every rejection freezes the arm."""
+    _seed(
+        tmp_path,
+        SessionOutcome(
+            session_date="2026-08-17",
+            arm=ARM,
+            status="failed",
+            reason="order srv-9 did not fill: terminal status rejected",
+        ),
+    )
+    broker = Broker()
+    out = _run(tmp_path, broker)
+    assert len(broker.placed) == 1
+    assert out.status == "filled", out.reason
 
 
 def test_a_book_that_exactly_consumes_the_cap_is_allowed(tmp_path: Path) -> None:

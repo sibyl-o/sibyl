@@ -48,6 +48,7 @@ from sibyl.trading.sleeves.producer import (
     SleeveSizingError,
     append_session,
     assert_max_loss_within_sleeve,
+    has_unresolved_partial,
     load_sessions,
     market_session_date,
     max_open_risk_cents,
@@ -351,9 +352,16 @@ async def run_session(
             )
         )
 
-    def _failed(reason: str) -> SessionOutcome:
+    def _failed(reason: str, *, symbol: str = "") -> SessionOutcome:
+        """``symbol`` is stamped ONLY on failures that leave RESIDUE — legs that
+        may be live (a partial fill). A non-empty symbol on a failed row is the
+        machine-readable marker `has_unresolved_partial` blocks new risk on, so
+        a plain rejection (flat book, broker answered) must stay unstamped or
+        every rejection would freeze the arm."""
         return _record(
-            SessionOutcome(session_date=session_date, arm=arm, status="failed", reason=reason)
+            SessionOutcome(
+                session_date=session_date, arm=arm, status="failed", reason=reason, symbol=symbol
+            )
         )
 
     if _already_produced(sessions_path, arm=arm, session_date=session_date):
@@ -384,6 +392,16 @@ async def run_session(
         logger.warning("%s: plan REFUSED by the sleeve cap — %s", arm, exc)
         return _no_trade("risk_blocked")
 
+    # An unresolved PARTIAL blocks everything. Its legs may include a naked
+    # short whose worst case exceeds any plan's max loss, so it cannot be
+    # priced into the aggregate sum below — the only honest gate is refusal
+    # until the residue's legs expire (panel round 2, 5 of 7 legs: the cap's
+    # one true unbounding path).
+    prior_sessions = load_sessions(sessions_path)
+    if has_unresolved_partial(prior_sessions, arm=arm, as_of=session_date):
+        logger.warning("%s: REFUSED — an unresolved PARTIAL fill's legs may still be live", arm)
+        return _no_trade("risk_blocked")
+
     # The AGGREGATE cap. The check above bounds ONE order; nothing bounded the
     # sum, and one position per day at 25-50 DTE accumulates — ~30 concurrent
     # spreads is ~128% of the sleeve, every order individually legal (panel
@@ -391,7 +409,7 @@ async def run_session(
     # down). Open risk is read from the arm's OWN session rows because the
     # broker account is shared across strategies. `unknown` rows count: a
     # maybe-live position must cost budget, never be priced as flat.
-    open_risk = open_risk_cents(load_sessions(sessions_path), arm=arm, as_of=session_date)
+    open_risk = open_risk_cents(prior_sessions, arm=arm, as_of=session_date)
     aggregate_cap = max_open_risk_cents(sleeve_base_cents=sleeve_base_cents)
     if open_risk + plan.max_loss_cents > aggregate_cap:
         logger.warning(
@@ -671,7 +689,11 @@ async def run_session(
             f"order {poll_id} PARTIALLY filled ({sum(1 for q in leg_fills if q > 0)}"
             f"/{len(leg_fills)} legs, terminal status {status}): the position is NOT the "
             "defined-risk structure that was assessed — recorded in the trade log, "
-            "refused by the gate"
+            "refused by the gate",
+            # The residue marker. These legs may be live, and a naked short's
+            # worst case EXCEEDS the plan's max loss, so no number can bound it
+            # — the aggregate gate refuses ALL new risk until they expire.
+            symbol=plan_symbol,
         )
 
     if status == _TERMINAL_OK and not all_filled:
