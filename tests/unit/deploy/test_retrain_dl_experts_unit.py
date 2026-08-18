@@ -184,3 +184,45 @@ def test_oom_score_adjust_is_pinned() -> None:
         "victim (killed first, protecting PG + paper traders); 500 is the deliberate "
         "strength of that preference. Change it deliberately or not at all."
     )
+
+
+def test_timeout_is_pinned_with_headroom_over_per_phase_caps() -> None:
+    """TimeoutStartSec must be EXACTLY 36000 (10h).
+
+    OPS #2894 (2026-08-16): TimeoutStartSec=21600 (6h) equalled the documented
+    upper bound ('~5-6h'), leaving zero margin as crypto data accumulates weekly.
+    The shell driver now adds per-phase timeout guards; worst-case per-phase
+    budget is ~8.7h (1h sample-gen + 5 arches × (90 min + 2 min -k grace)).
+    TimeoutStartSec=36000 sits 1.3h above that: a true backstop that only fires
+    when a phase timeout failed to kill a wedged process or the bash loop hangs.
+
+    Pinned (not floored) because raising it is not free — a wedged unit blocks
+    the timer's next fire and delays the weekly gate count indefinitely.
+    """
+    timeout = _directive(_service(), "TimeoutStartSec")
+    assert timeout, "TimeoutStartSec must be set"
+    assert timeout[-1] == "36000", (
+        f"TimeoutStartSec={timeout[-1]!r} != the pinned '36000' — OPS #2894: "
+        "21600 (6h) = the documented upper bound, zero margin, timed out 2026-08-16. "
+        "The per-phase budget can reach 8.7h; 36000 (10h) is the deliberate backstop. "
+        "Change this in the same commit as the per-phase timeout seams in the shell driver."
+    )
+
+
+def test_script_uses_per_phase_timeout_seams() -> None:
+    """The shell driver must use SIBYL_DL_COHORT_{SAMPLEGEN,ARCH}_TIMEOUT seams.
+
+    OPS #2894: without inner timeout guards, a single hanging arch consumed the
+    full 6h systemd budget, SIGTERM'd the whole unit, and left later arches
+    untrained. The seams let ops override the caps in offline tests and document
+    the per-phase sizing formula alongside the env vars.
+    """
+    src = SCRIPT.read_text()
+    assert "SIBYL_DL_COHORT_SAMPLEGEN_TIMEOUT" in src, (
+        "retrain_dl_experts_weekly.sh must use SIBYL_DL_COHORT_SAMPLEGEN_TIMEOUT "
+        "for the sample-gen phase timeout (OPS #2894)"
+    )
+    assert "SIBYL_DL_COHORT_ARCH_TIMEOUT" in src, (
+        "retrain_dl_experts_weekly.sh must use SIBYL_DL_COHORT_ARCH_TIMEOUT "
+        "for the per-arch training phase timeout (OPS #2894)"
+    )
