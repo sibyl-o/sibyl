@@ -107,6 +107,64 @@ def assert_max_loss_within_sleeve(*, max_loss_cents: int, sleeve_base_cents: int
         )
 
 
+# The AGGREGATE complement to the per-order cap above. Panel finding
+# (2026-08-18, two legs independently, confirmed against source): every order
+# passed its 10%-of-sleeve check and nothing bounded their SUM — one position
+# per day at 25-50 DTE accumulates to ~30 concurrent spreads, ~128% of the
+# sleeve in defined risk, each individually legal. The 2026-07 incident
+# ($39,886 of exposure on a $10k sleeve) was the same shape: locally-legal
+# decisions, unbounded sum. Value frozen by §9 amendment #2.
+AGGREGATE_OPEN_RISK_CAP_PCT = 0.10
+
+
+def max_open_risk_cents(*, sleeve_base_cents: int) -> int:
+    """Largest summed worst case the arm's OPEN book may reach, integer cents."""
+    return int(sleeve_base_cents * AGGREGATE_OPEN_RISK_CAP_PCT)
+
+
+def open_risk_cents(outcomes: Iterable[SessionOutcome], *, arm: str, as_of: str) -> int:
+    """Sum of the arm's open positions' worst cases, from its OWN session rows.
+
+    The broker's positions endpoint is deliberately NOT the source: the paper
+    account is shared across strategies, and this cap must never charge one arm
+    for another's book. The session log is the arm's own account of what it did.
+
+    What counts as open:
+
+    * ``filled`` rows — a position until every leg expires;
+    * ``unknown`` rows — a MAYBE-live position. Not-knowing must cost budget,
+      never grant it: treating an unknown as flat is the phantom-flat lie with
+      a budget attached. It ages out at expiry exactly like a fill (with
+      ``time_in_force=day`` the true exposure is far shorter; expiry is the
+      bound we can prove from the row alone).
+
+    A row ages out when every PARSEABLE leg expiry is strictly before ``as_of``
+    — the expiry day itself still counts, matching the sleeve settlement
+    convention. A counted row whose symbol yields no parseable expiry stays
+    open forever: we write these symbols ourselves, so unparseable means a bug
+    upstream, and unparseable risk is counted, not waved through.
+
+    Partial fills are NOT modelled: a partial records ``failed`` with max loss
+    0 because the number would describe a hedge that does not exist. It is
+    non-green, breaks the streak, and demands a human — this function does not
+    pretend to price an undefined-risk position.
+    """
+    from sibyl.trading.sleeves.options_sleeve import _occ_expiry
+
+    cutoff = date.fromisoformat(as_of)
+    total = 0
+    for o in outcomes:
+        if o.arm != arm or o.status not in ("filled", "unknown"):
+            continue
+        if o.max_loss_cents <= 0:
+            continue  # nothing computable to count (legacy rows carry 0)
+        expiries = [e for s in o.symbol.split("+") if (e := _occ_expiry(s)) is not None]
+        if expiries and max(expiries) < cutoff:
+            continue  # every leg expired strictly before as_of
+        total += o.max_loss_cents
+    return total
+
+
 @dataclass(frozen=True)
 class SmokeResult:
     """What a producer's admission test actually did. Never a bare bool.
