@@ -218,9 +218,17 @@ def test_a_RULE_exception_is_a_failed_session_not_a_quiet_one(tmp_path: Path) ->
     assert broker.placed == []
 
 
-def test_a_BROKER_exception_is_a_failed_session(tmp_path: Path) -> None:
+def test_a_BROKER_exception_with_NO_recovery_port_is_UNKNOWN(tmp_path: Path) -> None:
+    """CORRECTED 2026-08-17. This asserted `failed`, which was a guess.
+
+    `FakeBroker` has no `get_order_by_client_id`, so the producer cannot ask
+    whether an order exists. Zero information is not evidence of a flat book,
+    and a 7-leg panel was unanimous that asserting `failed` there is a false
+    object-level claim. It is non-green either way, so the gate is unchanged.
+    """
     out = _run(tmp_path, _rule_signal, FakeBroker(raise_on_place=True))
-    assert out.status == "failed" and not out.green
+    assert out.status == "unknown"
+    assert not out.green
 
 
 def test_a_REJECTED_order_is_failed_not_a_coded_decline(tmp_path: Path) -> None:
@@ -233,10 +241,19 @@ def test_a_REJECTED_order_is_failed_not_a_coded_decline(tmp_path: Path) -> None:
     assert "rejected" in out.reason
 
 
-def test_an_order_that_never_reaches_a_terminal_state_is_failed(tmp_path: Path) -> None:
+def test_an_order_STILL_WORKING_after_the_poll_budget_is_UNKNOWN(tmp_path: Path) -> None:
+    """CORRECTED 2026-08-17, and this test WAS the defect.
+
+    It asserted that a still-working order is `failed` — "did not fill" — for
+    an order that is live and will resolve after the process exits. With
+    `time_in_force=day` the exposure runs to the close. Measured before the
+    fix: such a session recorded `failed` and wrote nothing to the trade log,
+    so a later fill went unrecorded.
+    """
     out = _run(tmp_path, _rule_signal, FakeBroker(terminal="new"), max_polls=3)
-    assert out.status == "failed" and not out.green
-    assert "timeout" in out.reason or "terminal" in out.reason
+    assert out.status == "unknown"
+    assert not out.green
+    assert "STILL WORKING" in out.reason
 
 
 def test_EVERY_exit_path_writes_a_session_row(tmp_path: Path) -> None:

@@ -56,11 +56,21 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_SLEEVE_BASE_CENTS = 1_000_000  # $10,000
 
+# Marks an order whose handle came from RECOVERY rather than from a submit
+# response. It still gets polled; it simply has no `Order` object.
+_RECOVERED = "recovered"
+
 # Broker states that end the poll. `filled` is the ONLY producing one; the rest
 # are terminal failures, and a state that never resolves is also a failure.
 # Nothing here may resolve to success by default.
 _TERMINAL_OK = "filled"
 _TERMINAL_BAD = frozenset({"canceled", "cancelled", "rejected", "expired", "done_for_day"})
+
+# Recovery sentinels. NOT_FOUND is a FACT (the broker answered); UNREACHABLE
+# is the absence of one. `failed` is justified by the first and not by the
+# second — 7 of 7 review legs rejected collapsing them.
+NOT_FOUND = "not_found"
+UNREACHABLE = "unreachable"
 
 
 _SIDES = {"buy": Side.BUY, "sell": Side.SELL}
@@ -228,24 +238,44 @@ def _packages_hint(legs: Sequence[dict]) -> int:
     return min(qtys) if qtys else 1
 
 
-async def _recover_by_client_id(broker: Any, client_order_id: str, *, arm: str) -> dict | None:
+async def _recover_by_client_id(
+    broker: Any,
+    client_order_id: str,
+    *,
+    arm: str,
+    not_found_exceptions: tuple[type[BaseException], ...] = (LookupError,),
+) -> dict | str:
     """Ask the broker what became of the order, by the id WE control.
 
-    Optional on the port: a broker adapter without ``get_order_by_client_id``
-    degrades to the previous behaviour rather than crashing. Returns the raw
-    order payload, or None if the broker has no record of it — which is the
-    genuinely-unplaced case and must stay a failure.
+    Returns the raw payload, or one of two SENTINELS. The distinction is the
+    point: it previously returned ``None`` for both "the broker answered, no
+    such order" and "I could not reach the broker", and the caller turned both
+    into ``failed``. Only the first justifies that word.
+
+    ``not_found_exceptions`` is declared by the CALLER because only the adapter
+    knows which of its vendor's errors mean absence — this repo's own history
+    is full of assumptions about vendors, and guessing here would be another.
+    Anything not declared is treated as unreachable, which is the conservative
+    epistemic direction: not-knowing is never downgraded to a fact.
     """
     fn = getattr(broker, "get_order_by_client_id", None)
     if fn is None:
-        return None
+        return UNREACHABLE  # cannot ask is not the same as answered-no
     try:
         payload = await fn(client_order_id)
-    except Exception as exc:  # noqa: BLE001 — recovery is best-effort by nature
-        logger.warning("%s: recovery by client id %s failed (%s)", arm, client_order_id, exc)
-        return None
+    except not_found_exceptions as exc:
+        # The broker ANSWERED, and the answer was "no such order". That is a
+        # fact, and `failed` is justified by it.
+        logger.info("%s: broker has no record of %s (%s)", arm, client_order_id, exc)
+        return NOT_FOUND
+    except Exception as exc:  # noqa: BLE001 — could not ask
+        # NOT the same as "no such order". Collapsing the two is what made an
+        # unreachable broker indistinguishable from a confirmed absence, and
+        # `failed` then asserted something the producer could not justify.
+        logger.warning("%s: recovery by client id %s UNREACHABLE (%s)", arm, client_order_id, exc)
+        return UNREACHABLE
     if not isinstance(payload, dict):
-        return None
+        return UNREACHABLE
     logger.info(
         "%s: recovered order %s by client id — broker says %s",
         arm,
@@ -267,6 +297,7 @@ async def run_session(
     max_polls: int = 30,
     poll_interval_s: float = 2.0,
     no_quote_exceptions: tuple[type[BaseException], ...] = (),
+    not_found_exceptions: tuple[type[BaseException], ...] = (LookupError,),
 ) -> SessionOutcome:
     """Run one session for one arm and record what happened.
 
@@ -286,6 +317,16 @@ async def run_session(
     def _no_trade(reason: str) -> SessionOutcome:
         return _record(
             SessionOutcome(session_date=session_date, arm=arm, status="no_trade", reason=reason)
+        )
+
+    def _unknown(reason: str) -> SessionOutcome:
+        """Record what the producer does NOT know, rather than asserting a flat
+        book. Non-green by construction (``green`` refuses any status outside
+        filled/no_trade), so the gate is unchanged and no streak is built on
+        not-knowing."""
+        logger.error("%s: UNKNOWN outcome — %s", arm, reason)
+        return _record(
+            SessionOutcome(session_date=session_date, arm=arm, status="unknown", reason=reason)
         )
 
     def _failed(reason: str) -> SessionOutcome:
@@ -372,9 +413,21 @@ async def run_session(
         # really did mean nothing was placed — and the suite could only confirm
         # that belief.
         logger.warning("%s: order submission raised — checking by client id", arm, exc_info=True)
-        recovered = await _recover_by_client_id(broker, client_order_id, arm=arm)
-        if recovered is None:
-            return _failed(f"submit raised {type(exc).__name__}: {exc}")
+        recovered = await _recover_by_client_id(
+            broker, client_order_id, arm=arm, not_found_exceptions=not_found_exceptions
+        )
+        if not isinstance(recovered, dict):
+            if recovered is NOT_FOUND:
+                # The broker answered: nothing was placed. `failed` is a fact.
+                return _failed(f"submit raised {type(exc).__name__}: {exc}")
+            # We do not know whether an order exists. Saying `failed` would
+            # assert a flat book we cannot see. (An `assert isinstance` would
+            # narrow this too, but it evaporates under `python -O` and the
+            # narrowing would go with it.)
+            return _unknown(
+                f"submit raised {type(exc).__name__} and the broker was UNREACHABLE for "
+                f"recovery of {client_order_id} — an order may be live and unrecorded"
+            )
         logger.warning(
             "%s: submit raised (%s) but the broker HAS the order — recovering",
             arm,
@@ -383,13 +436,19 @@ async def run_session(
         payload = recovered
         status = str(payload.get("status") or "").lower()
         poll_id = str(payload.get("id") or "") or client_order_id
-        order = None
+        # A recovered order is POLLED like any other, not trusted as-is: a
+        # recovered `accepted`/`new`/`partially_filled` used to record `failed`
+        # with nothing written, so it could fill later untracked.
+        order = _RECOVERED
 
     # The BROKER's id. Polling the client id 404s — the two-ID bug the first
     # live smoke trade exposed by reporting "not found" on a FILLED order.
-    # `order is None` means the submit path already recovered a terminal payload
-    # by client id, so there is nothing left to poll.
-    if order is not None:
+    # `order is _RECOVERED` means the handle came from the recovery path, so
+    # there is no `Order` object to read an id from — but the order is polled
+    # exactly like any other, because a recovered non-terminal one is still
+    # working. (This comment previously said recovery meant "nothing left to
+    # poll", which was true of the code it was written for and false of this.)
+    if order is not _RECOVERED:
         poll_id = str(getattr(order, "exchange_order_id", "") or "") or str(
             getattr(order, "order_id", "") or ""
         )
@@ -397,6 +456,7 @@ async def run_session(
         # --- poll to terminal ----------------------------------------------
         payload = {}
         status = ""
+    if status not in (_TERMINAL_OK, *_TERMINAL_BAD):
         for _ in range(max_polls):
             if poll_interval_s:
                 await asyncio.sleep(poll_interval_s)
@@ -423,8 +483,10 @@ async def run_session(
         # So: never conclude "did not fill" without asking once more by the id
         # WE control. The exchange id can be unknown (the submit response may
         # have been lost); the client id cannot.
-        recovered = await _recover_by_client_id(broker, client_order_id, arm=arm)
-        if recovered is not None:
+        recovered = await _recover_by_client_id(
+            broker, client_order_id, arm=arm, not_found_exceptions=not_found_exceptions
+        )
+        if isinstance(recovered, dict):
             payload = recovered
             status = str(payload.get("status") or "").lower()
             poll_id = str(payload.get("id") or "") or poll_id
@@ -492,6 +554,16 @@ async def run_session(
             f"order {poll_id} PARTIALLY filled ({sum(1 for q in leg_fills if q > 0)}"
             f"/{len(leg_fills)} legs): the position is NOT the defined-risk structure "
             "that was assessed — recorded in the trade log, refused by the gate"
+        )
+
+    if status and status not in (_TERMINAL_OK, *_TERMINAL_BAD):
+        # STILL WORKING after the poll budget. The order is live and will
+        # resolve after this process exits, so "did not fill" is a claim the
+        # producer cannot justify. `time_in_force` is `day`, so the exposure
+        # runs to the close and a human has to reconcile it.
+        return _unknown(
+            f"order {poll_id} is STILL WORKING (status {status}) after {max_polls} polls — "
+            "it may fill after this process exits, and nothing here will record it"
         )
 
     if status != _TERMINAL_OK or not all_filled:

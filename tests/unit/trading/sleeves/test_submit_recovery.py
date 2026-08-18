@@ -175,8 +175,14 @@ def test_a_recovered_order_that_was_REJECTED_stays_failed(tmp_path: Path) -> Non
     assert not out.green
 
 
-def test_a_broker_without_recovery_still_degrades_gracefully(tmp_path: Path) -> None:
-    """Back-compat: the hook stays optional."""
+def test_a_broker_without_recovery_reports_UNKNOWN_not_failed(tmp_path: Path) -> None:
+    """The hook stays optional, but its ABSENCE is not evidence of a flat book.
+
+    CORRECTED 2026-08-17: this asserted `failed`. A port that cannot ask the
+    broker anything has zero information, and `failed` asserted a fact it did
+    not have. Non-green either way, so the gate is unchanged — and it puts the
+    pressure where it belongs, on implementing the recovery hook.
+    """
 
     class NoRecovery:
         async def place_multileg_options_order(self, **kw):
@@ -186,7 +192,7 @@ def test_a_broker_without_recovery_still_degrades_gracefully(tmp_path: Path) -> 
             raise AssertionError("unreachable")
 
     out = _run(tmp_path, NoRecovery())
-    assert out.status == "failed"
+    assert out.status == "unknown"
     assert not out.green
 
 
