@@ -400,6 +400,13 @@ class DirectionalConfig(StrategyConfig):
     # None = no cost deduction (legacy behavior).
     cost_model: CostModel | None = None
 
+    # Optional quality-gate config override.  None = use production defaults
+    # (max_nan_ratio=0.30, max_expert_failure_ratio=0.50).  Pass a custom
+    # PredictionQualityConfig when the calling context intentionally omits
+    # data sources — e.g. the walk-forward backtest supplies only OHLCV, so
+    # options/LOB features are structurally NaN and should not block the gate.
+    quality_config: Any | None = None
+
     # Diagnostic mode: log every signal evaluation with full context
     # (model_prob, market_price, edge, side, cost deduction, gating reasons).
     # Enable for specific domains to diagnose prediction/execution issues.
@@ -605,7 +612,7 @@ class DirectionalStrategy(TradingStrategy):
         # Prediction quality gate — pre-signal quality chokepoint
         from sibyl.risk.prediction_quality_gate import PredictionQualityGate
 
-        self._quality_gate = PredictionQualityGate()
+        self._quality_gate = PredictionQualityGate(cfg.quality_config or None)
 
         # Correlation-aware Kelly: tracks Kelly allocation per group per cycle
         self._group_kelly_used: dict[str, float] = {}

@@ -822,12 +822,28 @@ class WalkForwardLiveBacktester:
         registry.register(plugin)
 
         # 3. Strategy (same as production DirectionalStrategy)
+        # Backtest quality gate: the PIT context only supplies OHLCV — options
+        # chain, implied vol, and LOB snapshots are absent by design.  That
+        # makes ~30-40 % of a full crypto model's features structurally NaN,
+        # and the options expert always returns None (no options_summaries /
+        # implied_vol in context).  Both are expected absences in a replay, not
+        # real quality failures, so we relax those two thresholds to no-op
+        # values (1.0 = never block) for the backtest stack only.  The
+        # confidence floor and should_trade checks remain active so the gate
+        # still filters starvation stubs and model hard-passes.
+        from sibyl.risk.prediction_quality_gate import PredictionQualityConfig
+
+        _bt_quality_cfg = PredictionQualityConfig(
+            max_nan_ratio=1.0,
+            max_expert_failure_ratio=1.0,
+        )
         strategy = DirectionalStrategy(
             config=DirectionalConfig(
                 min_edge_cents=cfg.min_edge_cents,
                 bankroll_cents=bankroll,
                 prediction_cache_seconds=0,  # No caching in backtest
                 max_contracts_per_signal=cfg.max_contracts_per_signal,
+                quality_config=_bt_quality_cfg,
             ),
             registry=registry,
         )

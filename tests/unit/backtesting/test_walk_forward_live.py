@@ -243,6 +243,22 @@ class TestBuildTradingStack:
         assert isinstance(pnl, PnLTracker)
         assert isinstance(bus, SettlementBus)
 
+    def test_backtest_quality_gate_relaxes_nan_and_expert_thresholds(self):
+        """OPS #2893: backtest uses permissive quality config so OHLCV-only
+        context does not block the gate on missing options/LOB features."""
+        from sibyl.risk.prediction_quality_gate import PredictionQualityConfig
+
+        config = LiveBacktestConfig(initial_capital_cents=5000)
+        bt = WalkForwardLiveBacktester(config)
+        model = _FixedProbModel(0.70)
+        _client, strategy, _risk, _exec, _pnl, _bus = bt._build_trading_stack(model)
+
+        gate_cfg: PredictionQualityConfig = strategy._quality_gate.config
+        # NaN gating and expert-failure gating are both disabled (= 1.0)
+        # for the backtest stack; the confidence floor remains active.
+        assert gate_cfg.max_nan_ratio == 1.0
+        assert gate_cfg.max_expert_failure_ratio == 1.0
+
     def test_initial_balance_matches_config(self):
         config = LiveBacktestConfig(initial_capital_cents=7777)
         bt = WalkForwardLiveBacktester(config)

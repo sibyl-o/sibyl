@@ -1115,3 +1115,64 @@ class TestStackerSafeFlag:
         assert result is not None
         assert "probability" in result
         assert "mamba_prob" not in result
+
+
+class TestOptionsExpertTracking:
+    """OPS #2893: options expert must not inflate unexpected-failure ratio.
+
+    When neither options_summaries nor implied_vol is supplied (backtest, cold
+    start), the options-implied expert is structurally absent — not a real
+    failure.  Including it as None in _expert_results made the quality gate
+    see 1/1 = 100 % unexpected failures and block every backtest prediction.
+    """
+
+    def test_no_options_ctx_excludes_options_from_expert_tracking(self, tmp_path):
+        """predict_full with no options context must not expose options in the
+        expert-failure counts used by the quality gate."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
+        }
+        # Set a live spot so the prediction proceeds past the spot-provenance guard.
+        model.set_spot_price("BTC", 97_000.0)
+
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+
+        # No options_summaries, no implied_vol → options ctx absent.
+        result = model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+
+        # expert_failures_unexpected should be 0: all DL experts are expected-absent
+        # (no artifacts), and the options expert is not tracked at all.
+        assert result.get("expert_failures_unexpected", 0) == 0
+
+    def test_options_ctx_present_tracks_options_expert(self, tmp_path):
+        """When implied_vol is supplied, options IS tracked (and may fail if the
+        spot-provenance guard fires — that is a real, unexpected failure)."""
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
+        }
+        # DO NOT set a live spot → _live_spot returns None → options computation
+        # returns None → "options" lands in _expert_results as None.
+
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+
+        # implied_vol present → options context is present → options tracked.
+        result = model.predict_full("KXBTC-test-T100000", meta, prices=prices, implied_vol=0.80)
+
+        # The options expert FAILED (no live spot), so unexpected_failures = 1.
+        assert result.get("expert_failures_unexpected", 0) == 1

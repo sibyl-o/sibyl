@@ -1360,7 +1360,20 @@ class CryptoPredictionModel(PredictionModel):
                 )
 
                 # Run all experts via registry-driven loop
-                _expert_results: dict[str, float | None] = {"options": options_prob}
+                # Only track "options" as an expert when options context was
+                # present in this call — if neither options_summaries nor
+                # implied_vol was supplied (e.g. backtest or cold-start),
+                # the absence is structural, not a failure.  Counting an
+                # always-absent expert as "unexpectedly failed" inflates the
+                # failure ratio to 1/1 = 100 % and blocks the quality gate
+                # even when the XGBoost + BS experts are healthy.
+                _options_ctx_present = (
+                    context.get("options_summaries") is not None
+                    or context.get("implied_vol") is not None
+                )
+                _expert_results: dict[str, float | None] = (
+                    {"options": options_prob} if _options_ctx_present else {}
+                )
                 for spec in _EXPERT_SPECS:
                     if spec.predict_mode is not None:
                         prob = self._run_expert(
