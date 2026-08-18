@@ -98,9 +98,20 @@ class TestNFLDatabase:
             password="testpass",
         )
         db = NFLDatabase(config)
-        expected = "host=testhost port=5432 dbname=testdb user=testuser connect_timeout=10"
+        expected = (
+            "host=testhost port=5432 dbname=testdb user=testuser"
+            " connect_timeout=10 options='-c statement_timeout=120000'"
+        )
         assert db.dsn == expected
         assert "password" not in db.dsn
+
+    def test_dsn_includes_statement_timeout(self) -> None:
+        """DSN must carry statement_timeout so stuck queries are cancelled server-side."""
+        db = NFLDatabase()
+        assert "statement_timeout=120000" in db.dsn, (
+            "statement_timeout must be in the DSN so PostgreSQL cancels hung queries "
+            "before systemd's TimeoutStartSec kills the entire training process"
+        )
 
     def test_default_config(self) -> None:
         """Test that NFLDatabase uses default config when none provided."""
@@ -339,7 +350,10 @@ class TestNFLDatabase:
         db = NFLDatabase(config)
         db._get_pool()
 
-        expected_dsn = "host=testhost port=5432 dbname=testdb user=testuser connect_timeout=10"
+        expected_dsn = (
+            "host=testhost port=5432 dbname=testdb user=testuser"
+            " connect_timeout=10 options='-c statement_timeout=120000'"
+        )
         mock_pool_class.assert_called_once_with(
             2,
             20,

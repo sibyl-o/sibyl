@@ -94,9 +94,17 @@ class NFLDatabase:
 
     @property
     def dsn(self) -> str:
-        """Return the libpq DSN string (excludes password for log safety)."""
+        """Return the libpq DSN string (excludes password for log safety).
+
+        statement_timeout=120000 (2 min) is set via options so PostgreSQL
+        cancels stuck queries server-side before systemd's TimeoutStartSec
+        kills the whole training process.
+        """
         c = self.config
-        return f"host={c.host} port={c.port} dbname={c.dbname} user={c.user} connect_timeout=10"
+        return (
+            f"host={c.host} port={c.port} dbname={c.dbname} user={c.user}"
+            f" connect_timeout=10 options='-c statement_timeout=120000'"
+        )
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
         """Return the connection pool, creating it if needed.
