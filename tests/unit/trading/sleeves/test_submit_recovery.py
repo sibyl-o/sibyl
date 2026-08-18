@@ -115,6 +115,12 @@ def _run(tmp_path: Path, broker):
             trade_log_path=tmp_path / "t.jsonl",
             poll_interval_s=0,
             max_polls=2,
+            # This file's fakes signal "no such order" with LookupError. That was
+            # once the default; panel review removed it, because KeyError and
+            # IndexError are LookupError subclasses and an adapter's own parsing
+            # bug was being read as the broker answering. Declared explicitly now
+            # — which is the point: a confirmed absence must be NAMED.
+            not_found_exceptions=(LookupError,),
         )
     )
 

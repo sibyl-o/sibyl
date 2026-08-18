@@ -182,7 +182,14 @@ def test_an_UNREACHABLE_broker_is_UNKNOWN_not_failed(tmp_path: Path) -> None:
 def test_a_broker_that_ANSWERS_no_such_order_is_still_FAILED(tmp_path: Path) -> None:
     """`failed` keeps its meaning: the broker answered, and the answer was no.
     Widening `unknown` to cover this would throw away a fact we actually have."""
-    out = _run(tmp_path, Broker(recover_exc=LookupError("404 no such order")))
+    # Declares LookupError EXPLICITLY. It used to be the default, until panel
+    # review showed the default swallowed KeyError/IndexError (both LookupError
+    # subclasses) and read an adapter parsing bug as the broker answering.
+    out = _run(
+        tmp_path,
+        Broker(recover_exc=LookupError("404 no such order")),
+        not_found_exceptions=(LookupError,),
+    )
     assert out.status == "failed"
     assert not out.green
 
@@ -332,7 +339,9 @@ def test_a_TERMINAL_BAD_status_is_still_FAILED_not_swept_into_unknown(tmp_path: 
 
 
 def test_a_genuinely_unplaced_order_still_writes_no_trade_log(tmp_path: Path) -> None:
-    out = _run(tmp_path, Broker(recover_exc=LookupError("404")))
+    out = _run(
+        tmp_path, Broker(recover_exc=LookupError("404")), not_found_exceptions=(LookupError,)
+    )
     assert out.status == "failed"
     assert not (tmp_path / "t.jsonl").exists() or not (tmp_path / "t.jsonl").read_text().strip()
 
@@ -360,5 +369,5 @@ def test_every_path_still_records_exactly_one_session_row(tmp_path: Path) -> Non
     for i, b in enumerate(cases):
         d = tmp_path / f"case{i}"
         d.mkdir()
-        _run(d, b)
+        _run(d, b, not_found_exceptions=(LookupError,))
         assert len(load_sessions(d / "s.jsonl")) == 1

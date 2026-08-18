@@ -136,7 +136,11 @@ def _run(tmp_path: Path, broker, **kw):
             trade_log_path=tmp_path / "options_trades.jsonl",
             poll_interval_s=0,
             max_polls=2,
-            **kw,
+            # This file's fakes signal "no such order" with LookupError, which
+            # used to be the default until panel review found the default also
+            # swallowed KeyError/IndexError — an adapter parsing bug read as the
+            # broker answering. Callers must now NAME the vendor's type.
+            **{"not_found_exceptions": (LookupError,), **kw},
         )
     )
 

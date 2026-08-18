@@ -243,7 +243,7 @@ async def _recover_by_client_id(
     client_order_id: str,
     *,
     arm: str,
-    not_found_exceptions: tuple[type[BaseException], ...] = (LookupError,),
+    not_found_exceptions: tuple[type[BaseException], ...] = (),
 ) -> dict | str:
     """Ask the broker what became of the order, by the id WE control.
 
@@ -257,6 +257,14 @@ async def _recover_by_client_id(
     is full of assumptions about vendors, and guessing here would be another.
     Anything not declared is treated as unreachable, which is the conservative
     epistemic direction: not-knowing is never downgraded to a fact.
+
+    It defaults to EMPTY, not to ``(LookupError,)``. That earlier default was a
+    trap panel review caught: ``KeyError`` and ``IndexError`` are ``LookupError``
+    subclasses, so an adapter's own parsing bug — a bare ``data["id"]`` against
+    an unexpected response shape — was read as the BROKER answering "no such
+    order" and recorded ``failed``. A bug in the code making the claim became
+    evidence for the claim. With an empty default the only way to assert a
+    confirmed absence is to name the vendor's exact exception type.
     """
     fn = getattr(broker, "get_order_by_client_id", None)
     if fn is None:
@@ -297,7 +305,7 @@ async def run_session(
     max_polls: int = 30,
     poll_interval_s: float = 2.0,
     no_quote_exceptions: tuple[type[BaseException], ...] = (),
-    not_found_exceptions: tuple[type[BaseException], ...] = (LookupError,),
+    not_found_exceptions: tuple[type[BaseException], ...] = (),
 ) -> SessionOutcome:
     """Run one session for one arm and record what happened.
 
@@ -461,10 +469,31 @@ async def run_session(
             if poll_interval_s:
                 await asyncio.sleep(poll_interval_s)
             try:
-                payload = await broker.get_order_raw(poll_id)
+                fetched = await broker.get_order_raw(poll_id)
             except Exception as exc:  # noqa: BLE001 — one bad poll is not the verdict
                 logger.warning("%s: poll failed (%s)", arm, exc)
                 continue
+            if not isinstance(fetched, dict):
+                # `payload.get(...)` used to sit OUTSIDE this try, so a non-dict
+                # response threw AttributeError straight out of run_session: no
+                # session row, no trade-log entry, and a live order that nothing
+                # records — the worst outcome this module can produce, caused by
+                # the very code meant to prevent it.
+                #
+                # Concrete and reachable: an Order carrying neither
+                # `exchange_order_id` nor `order_id` leaves poll_id EMPTY, and
+                # `GET /v2/orders/` with no id is Alpaca's LIST endpoint, which
+                # answers with a JSON array. Treated as a failed poll and never
+                # as data — element 0 is somebody else's order, and harvesting a
+                # `filled` from it would manufacture a green session.
+                logger.warning(
+                    "%s: poll of %s returned %s, not an order object",
+                    arm,
+                    poll_id or "<empty id>",
+                    type(fetched).__name__,
+                )
+                continue
+            payload = fetched
             status = str(payload.get("status") or "").lower()
             if status == _TERMINAL_OK or status in _TERMINAL_BAD:
                 break
@@ -545,17 +574,6 @@ async def run_session(
             order_id=poll_id,
         )
 
-    if partial:
-        # NOT green, and deliberately not carrying `plan.max_loss_cents`: that
-        # number describes a hedge that does not exist. A spread whose long leg
-        # never filled is a naked short with undefined risk, and it must never
-        # be the fill that unlocks a 30-day measurement window.
-        return _failed(
-            f"order {poll_id} PARTIALLY filled ({sum(1 for q in leg_fills if q > 0)}"
-            f"/{len(leg_fills)} legs): the position is NOT the defined-risk structure "
-            "that was assessed — recorded in the trade log, refused by the gate"
-        )
-
     if status not in (_TERMINAL_OK, *_TERMINAL_BAD):
         # No TERMINAL answer. Two shapes, one epistemic state:
         #
@@ -572,13 +590,60 @@ async def run_session(
         # cases the `unknown` status was added for. Found by probing the fix,
         # not by reading it — the guard looked like a harmless empty-check.
         #
-        # A partial fill is handled ABOVE and stays `failed`: legs that filled
-        # are a fact. Terminal-bad statuses fall through to `failed` below for
-        # the same reason. Only genuine not-knowing reaches here.
+        # A partial fill is NOT handled above any more — it is handled BELOW,
+        # after this branch, because a half-filled order that is still working
+        # is exactly the case that must not read as "did not fill".
+        last_said = status or "NOTHING — every poll and recovery failed"
+        so_far = ""
+        if any_filled:
+            # Name the legs already on the book. This row is a human's cue to
+            # reconcile, and "1/2 legs filled" is the difference between
+            # checking a position and checking whether one exists at all.
+            so_far = f", {sum(1 for q in leg_fills if q > 0)}/{len(leg_fills)} legs filled so far"
         return _unknown(
             f"order {poll_id} reached no terminal state after {max_polls} polls "
-            f"(broker last said {status or 'NOTHING — every poll and recovery failed'}) — "
-            "it may be live and may fill after this process exits, unrecorded"
+            f"(broker last said {last_said}{so_far}) — it may be live and may fill "
+            "after this process exits, unrecorded"
+        )
+
+    # From here the broker has given a TERMINAL answer, so leg evidence can be
+    # read as fact rather than as a snapshot of something still moving.
+
+    if partial:
+        # NOT green, and deliberately not carrying `plan.max_loss_cents`: that
+        # number describes a hedge that does not exist. A spread whose long leg
+        # never filled is a naked short with undefined risk, and it must never
+        # be the fill that unlocks a 30-day measurement window.
+        #
+        # This check used to run BEFORE the terminal test above, so a WORKING
+        # order with one leg filled recorded `failed` — "did not fill" about an
+        # order that was still live and whose second leg could fill before the
+        # close. Panel review, 4 of 7 legs. It is the same defect the `unknown`
+        # status was added for, one branch earlier, and I did not see it because
+        # I was reviewing my own diff instead of the function.
+        return _failed(
+            f"order {poll_id} PARTIALLY filled ({sum(1 for q in leg_fills if q > 0)}"
+            f"/{len(leg_fills)} legs, terminal status {status}): the position is NOT the "
+            "defined-risk structure that was assessed — recorded in the trade log, "
+            "refused by the gate"
+        )
+
+    if status == _TERMINAL_OK and not all_filled:
+        # The broker's own terminal answer is `filled`, but no leg evidence
+        # supports it — `legs` absent, or every leg reporting zero. The old code
+        # fell through and recorded the self-contradicting row
+        #
+        #     "did not fill: terminal status filled"
+        #
+        # Missing leg detail is missing EVIDENCE, not proof of no fill, and
+        # overriding the broker's answer with our failure to parse it inverts
+        # exactly the way that treating a lost submit response as proof of no
+        # order did. Per-leg prices only appear on a nested re-fetch at all, so
+        # a payload without them is an ordinary shape here, not an anomaly.
+        return _unknown(
+            f"order {poll_id} is TERMINAL {status} but carries no leg evidence "
+            f"({len(leg_fills)} legs readable) — the broker says it filled and this "
+            "process cannot confirm the shape of the position"
         )
 
     if status != _TERMINAL_OK or not all_filled:
