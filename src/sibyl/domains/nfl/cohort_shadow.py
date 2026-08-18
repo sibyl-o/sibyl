@@ -10,7 +10,7 @@ existing callers (daemon, seed script, tests).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sibyl.domains.shared.cohort_runner import (
     COHORT_DECISION_TAG,
@@ -52,11 +52,15 @@ class NFLCohortShadowRunner(TabularCohortShadowRunner):
         *,
         predictors: list[TabularSingleExpertPredictor],
         decisions_path: str | Path | None = None,
+        alpha_ledger: Any | None = None,
+        model_versions: dict[str, int] | None = None,
     ) -> None:
         super().__init__(
             domain="nfl",
             predictors=predictors,
             decisions_path=decisions_path,
+            alpha_ledger=alpha_ledger,
+            model_versions=model_versions,
         )
 
     def record_contract(

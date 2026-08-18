@@ -43,7 +43,7 @@ class TestDomainStamping:
 
     def test_domain_stamped_into_signal(self) -> None:
         p = _FakeTabularPredictor(model_id="mlb_v1", architecture="xgboost", prob=0.6)
-        runner = TabularCohortShadowRunner(domain="mlb", predictors=[p])
+        runner = TabularCohortShadowRunner(domain="mlb", predictors=[p], model_versions={})
 
         captured: list[Any] = []
         with patch.object(
@@ -63,8 +63,8 @@ class TestDomainStamping:
     def test_distinct_domain_per_runner(self) -> None:
         nfl_p = _FakeTabularPredictor(model_id="nfl_v3", architecture="xgb", prob=0.6)
         nhl_p = _FakeTabularPredictor(model_id="nhl_v1", architecture="xgb", prob=0.55)
-        nfl_runner = TabularCohortShadowRunner(domain="nfl", predictors=[nfl_p])
-        nhl_runner = TabularCohortShadowRunner(domain="nhl", predictors=[nhl_p])
+        nfl_runner = TabularCohortShadowRunner(domain="nfl", predictors=[nfl_p], model_versions={})
+        nhl_runner = TabularCohortShadowRunner(domain="nhl", predictors=[nhl_p], model_versions={})
 
         nfl_sigs: list[Any] = []
         nhl_sigs: list[Any] = []

@@ -78,7 +78,9 @@ class TestConstruction:
 
 class TestRecordContract:
     def _runner(self, predictors: list[Any]) -> NFLCohortShadowRunner:
-        return NFLCohortShadowRunner(predictors=predictors)
+        # model_versions={} skips the live registry lookup so the alpha-ledger
+        # mirror is a no-op in unit tests (no PG write attempted).
+        return NFLCohortShadowRunner(predictors=predictors, model_versions={})
 
     def test_records_one_row_per_predictor(self) -> None:
         p1 = _FakeTabularPredictor(model_id="nfl_v3", architecture="xgboost_binary", prob=0.6)
@@ -164,7 +166,7 @@ class TestRecordContract:
 class TestSignalStitching:
     def test_synthetic_signal_carries_model_id_in_metadata(self) -> None:
         p1 = _FakeTabularPredictor(model_id="nfl_v3", architecture="xgboost_binary", prob=0.62)
-        r = NFLCohortShadowRunner(predictors=[p1])
+        r = NFLCohortShadowRunner(predictors=[p1], model_versions={})
 
         captured: list[Any] = []
 
@@ -192,7 +194,7 @@ class TestSignalStitching:
         the prediction's metadata must win — tournament scoring depends
         on the correct model_id stamp."""
         p1 = _FakeTabularPredictor(model_id="nfl_v3", architecture="xgb", prob=0.5)
-        r = NFLCohortShadowRunner(predictors=[p1])
+        r = NFLCohortShadowRunner(predictors=[p1], model_versions={})
 
         captured: list[Any] = []
         with patch.object(r, "_write_decision", side_effect=lambda s: captured.append(s) or True):

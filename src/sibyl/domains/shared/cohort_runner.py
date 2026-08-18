@@ -229,17 +229,22 @@ class TabularCohortShadowRunner:
         # predictor's mirror is OFF for this process lifetime (skip honestly,
         # never fabricate an identity).
         self._model_versions: dict[str, int] = dict(model_versions or {})
-        for mid in index:
-            if mid in self._model_versions:
-                continue
-            try:
-                from sibyl.models.registry import ModelRegistry
+        # Skip the registry lookup when the caller supplied an explicit map
+        # (even an empty one) — the caller's map is the authoritative source.
+        # None means "resolve from registry"; {} means "skip lookup entirely"
+        # (the standard test injection to avoid a live PG query).
+        if model_versions is None:
+            for mid in index:
+                if mid in self._model_versions:
+                    continue
+                try:
+                    from sibyl.models.registry import ModelRegistry
 
-                entry = ModelRegistry().get(mid)
-                if entry is not None:
-                    self._model_versions[mid] = int(entry.version)
-            except Exception:  # noqa: BLE001
-                logger.debug("%s cohort: version resolution failed for %s", domain, mid)
+                    entry = ModelRegistry().get(mid)
+                    if entry is not None:
+                        self._model_versions[mid] = int(entry.version)
+                except Exception:  # noqa: BLE001
+                    logger.debug("%s cohort: version resolution failed for %s", domain, mid)
 
     @property
     def model_ids(self) -> tuple[str, ...]:
