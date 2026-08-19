@@ -364,6 +364,69 @@ class TestCapitalHonesty:
         assert first.realized_pnl == pytest.approx(prem_net * cfg.contract_multiplier * n)
         assert not first.assigned
 
+    def test_dd_events_are_dated_when_the_pnl_became_KNOWN(self):
+        """Panel round 2 (5 of 7 legs): events were stamped with the NOMINAL
+        expiry even when settlement landed on a later bar, so a weekend-gap
+        loss entered the DD window already aged and fell out early — and the
+        code's comment claimed settle-dating it did not do. Events are dated
+        at the settlement BAR: the day the number became knowable.
+
+        Construction: crash loss expires Sat 2024-02-17, settles Mon 02-19.
+        Probe Monday is 02-26 with dd_reset_days=8 (cutoff 02-18): dated at
+        settlement (02-19) the loss is IN the window and the gate must refuse;
+        dated at nominal expiry (02-17) it has already aged out and the gate
+        would wrongly re-arm."""
+        days = [date(2024, 1, 1) + timedelta(days=i) for i in range(90)]
+        # Remove Sat 02-17 and Sun 02-18 so settlement lands Mon 02-19.
+        days = [d for d in days if d not in (date(2024, 2, 17), date(2024, 2, 18))]
+        closes = [500.0 if d < date(2024, 2, 10) else 100.0 for d in days]
+        prices = pd.DataFrame({"date": days, "close": closes})
+        vix = pd.DataFrame({"date": days, "close": [16.0] * len(days)})
+
+        # Force the expiry onto Sat 02-17 by entering Mon 2024-01-15
+        # (third_friday_next_month(2024-01-15) = 2024-02-16, a Friday — so
+        # drop 02-16 too, pushing settlement past the weekend to 02-19).
+        days2 = [d for d in days if d != date(2024, 2, 16)]
+        closes2 = [500.0 if d < date(2024, 2, 10) else 100.0 for d in days2]
+        prices = pd.DataFrame({"date": days2, "close": closes2})
+        vix = pd.DataFrame({"date": days2, "close": [16.0] * len(days2)})
+
+        cfg = BacktestConfig(dd_reset_days=8)
+        result = simulate(prices, vix, config=cfg)
+        crash_losses = [t for t in result.trades if t.realized_pnl < 0]
+        assert crash_losses, "the crash loss must settle"
+        feb26 = [t for t in result.trades if t.entry_date == date(2024, 2, 26)]
+        assert feb26 == [], (
+            "2024-02-26 traded: the settled loss (known 02-19, 7 days prior, "
+            "inside the 8-day window) was dated at nominal expiry 02-16/17 and "
+            "aged out of the DD window early"
+        )
+
+    def test_a_settlement_gap_beyond_the_bound_REFUSES_loudly(self):
+        """Panel round 2 (OpenAI HIGH): the old engine's 10-day settlement scan
+        bounded how stale a settlement price could be; the rewrite silently
+        settled at ANY later bar. A vendor hole would quietly mark an expired
+        option weeks late in a frozen comparator. Restored as a REFUSAL —
+        loud, never a quiet stale mark."""
+        days = [date(2024, 1, 1) + timedelta(days=i) for i in range(46)]
+        # Hole: 12 days of missing bars starting the day before expiry (Feb 16).
+        days = [d for d in days if not (date(2024, 2, 15) <= d <= date(2024, 2, 27))]
+        more = [date(2024, 2, 28) + timedelta(days=i) for i in range(20)]
+        all_days = days + more
+        prices = pd.DataFrame({"date": all_days, "close": [500.0] * len(all_days)})
+        vix = pd.DataFrame({"date": all_days, "close": [16.0] * len(all_days)})
+        with pytest.raises(ValueError, match="settlement"):
+            simulate(prices, vix, config=BacktestConfig())
+
+    def test_dropped_unsettled_trades_are_COUNTED(self):
+        """No silent caps: the tail entries the data cannot settle are dropped
+        from `trades`, and the drop is REPORTED (panel: silent truncation reads
+        as coverage)."""
+        prices, vix = _crash_history(start=date(2024, 1, 1), n_days=20, crash_on=date(2099, 1, 1))
+        result = simulate(prices, vix, config=BacktestConfig())
+        assert result.trades == []
+        assert result.dropped_unsettled >= 1
+
     def test_an_unsettled_open_trade_is_not_in_the_result(self):
         """A trade whose expiry lies beyond the data must not appear: the
         realized-step NAV series can only step on settlements, and an

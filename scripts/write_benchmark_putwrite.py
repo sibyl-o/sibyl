@@ -77,10 +77,19 @@ def realized_step_returns(trades, trading_dates: list[date], *, bankroll_usd: fl
     cum = 0.0
     prev_nav = bankroll_usd
     for d in grid:
+        realized_here = False
         while pending and pending[0][0] <= d:
             cum += pending.pop(0)[1]
+            realized_here = True
         nav = bankroll_usd + cum
-        rows.append({"date": d.isoformat(), "return": round(nav / prev_nav - 1.0, 8)})
+        row: dict = {"date": d.isoformat(), "return": round(nav / prev_nav - 1.0, 8)}
+        if realized_here:
+            # Window edge for the Wave-3b expiry-to-expiry pairing. Stamped by
+            # the PRODUCER because inferring edges from `return != 0` would
+            # silently merge two windows whenever a settlement nets to zero —
+            # the consumer must never have to guess where a window ends.
+            row["realization"] = True
+        rows.append(row)
         prev_nav = nav
     return rows
 

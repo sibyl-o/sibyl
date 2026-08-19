@@ -117,9 +117,16 @@ class Trade:
 
 @dataclass
 class BacktestResult:
-    """Aggregate metrics + per-trade series."""
+    """Aggregate metrics + per-trade series.
+
+    ``dropped_unsettled`` counts tail entries the data could not settle —
+    dropped from ``trades`` (nothing honest to contribute to a realized-step
+    series) but never silently (a sweep comparing DTE configs would otherwise
+    read DTE-dependent truncation as strategy difference).
+    """
 
     trades: list[Trade] = field(default_factory=list)
+    dropped_unsettled: int = 0
 
     @property
     def n_trades(self) -> int:
@@ -296,6 +303,12 @@ def _is_monday(d: date) -> bool:
 # ── Simulation ──────────────────────────────────────────────────────
 
 
+# The bound the old engine's settlement scan enforced, kept as a REFUSAL:
+# a settlement price more than this many days after nominal expiry is a
+# data-integrity failure, never a quiet stale mark.
+_MAX_SETTLEMENT_GAP_DAYS = 10
+
+
 def simulate(
     prices: pd.DataFrame,
     vix: pd.DataFrame,
@@ -375,7 +388,19 @@ def simulate(
             if d < ot["expiry"]:
                 still_open.append(ot)
                 continue
+            if (d - ot["expiry"]).days > _MAX_SETTLEMENT_GAP_DAYS:
+                # The old engine's 10-day scan bounded how stale a settlement
+                # price could be; settling silently at ANY later bar would let
+                # a vendor data hole mark an expired option weeks late inside
+                # a frozen comparator (panel round 2). REFUSE loudly instead.
+                raise ValueError(
+                    f"settlement gap: no bar within {_MAX_SETTLEMENT_GAP_DAYS} days "
+                    f"after expiry {ot['expiry']} (first bar {d}) — data integrity, "
+                    "not a quiet stale mark"
+                )
             spot_at_expiry = float(row["close"])  # first bar at/after expiry
+            if spot_at_expiry != spot_at_expiry:  # NaN
+                raise ValueError(f"settlement price is NaN on {d} for expiry {ot['expiry']}")
             n = ot["n"]
             if spot_at_expiry >= ot["strike"]:
                 realized = ot["premium_total"]
@@ -402,7 +427,10 @@ def simulate(
             running_pnl += realized
             bankroll += realized  # NOW the money exists
             reserved -= ot["collateral"]
-            recent_pnl_events.append((ot["expiry"], realized))
+            # Dated at the settlement BAR: the day the number became
+            # knowable. Nominal-expiry dating let a weekend-gap loss enter the
+            # DD window already aged and fall out early (panel round 2, 5/7).
+            recent_pnl_events.append((d, realized))
         open_trades = still_open
 
         # Monthly DCA top-up.
@@ -469,6 +497,11 @@ def simulate(
             continue
 
         premium_total = premium_net * cfg.contract_multiplier * n
+        # FULL-strike reservation (CBOE PUT convention), premium NOT netted —
+        # deliberately COUPLED with premium-at-settlement crediting above: the
+        # premium is implicitly in escrow. Crediting premium at entry without
+        # re-deciding this reservation (or vice versa) frees the same dollars
+        # twice / locks them twice. Change both or neither (panel round 2).
         collateral = per_contract * n
         reserved += collateral
         open_trades.append(
@@ -485,11 +518,15 @@ def simulate(
             }
         )
 
-    # Trades still open when the data ends are DROPPED, not settled: the
-    # realized-step series can only step on settlements, and an unsettled
-    # trade has nothing honest to contribute. (The first engine `break`ed at
-    # the same boundary, so the output shape is unchanged.)
-    return BacktestResult(trades=trades)
+    # Trades still open when the data ends are DROPPED from `trades` — the
+    # realized-step series can only step on settlements — but COUNTED, because
+    # silent truncation reads as coverage. With this product's monotone expiry
+    # rule (third Friday next month) the doomed entries are a strict SUFFIX,
+    # so the settled set matches the first engine's `break` semantics exactly;
+    # that equivalence is a property of THIS expiry rule, not of the engine.
+    if reserved < -1e-6:
+        raise RuntimeError(f"collateral accounting went negative ({reserved}) — double release")
+    return BacktestResult(trades=trades, dropped_unsettled=len(open_trades))
 
 
 def load_yfinance_data(

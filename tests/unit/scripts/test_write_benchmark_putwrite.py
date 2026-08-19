@@ -88,6 +88,33 @@ def test_no_trades_no_rows():
     assert realized_step_returns([], _bdays(date(2026, 3, 2), 5), bankroll_usd=100_000.0) == []
 
 
+def test_realization_dates_are_FLAGGED_by_the_producer():
+    """Wave-3b's confirmatory unit is the expiry-to-expiry window (panel,
+    unanimous: daily pairing against a step series overstates n). Window edges
+    must come from the PRODUCER as flags, never inferred from `return != 0` —
+    a realization whose net P&L happens to round to zero is still a window
+    edge, and inferring edges from values would silently merge two windows."""
+    days = _bdays(date(2026, 3, 2), 40)
+    e1, e2 = days[10], days[30]
+    trades = [
+        _trade(days[0], e1, 1_000.0),
+        # Net-ZERO realization: two trades cancel exactly on e2.
+        _trade(days[12], e2, 750.0),
+        _trade(days[13], e2, -750.0),
+    ]
+    rows = realized_step_returns(trades, days, bankroll_usd=100_000.0)
+    flagged = [r["date"] for r in rows if r.get("realization")]
+    assert flagged == [e1.isoformat(), e2.isoformat()], (
+        "every settlement date is a window edge — including the net-zero one, "
+        "which value-inference would have erased"
+    )
+    # Non-realization rows must not carry the flag at all (row shape stays
+    # {date, return} for every consumer that predates the flag).
+    for r in rows:
+        if r["date"] not in flagged:
+            assert "realization" not in r
+
+
 def test_upsert_rows_is_idempotent_and_merges_by_date(tmp_path):
     out = tmp_path / "benchmark_putwrite.jsonl"
     upsert_rows(
@@ -109,7 +136,9 @@ def test_derive_benchmark_rows_end_to_end_synthetic():
     vix = pd.DataFrame({"date": prices["date"], "close": 20.0})
     rows = derive_benchmark_rows(prices, vix)
     assert rows, "flat-market synthetic must produce rows"
-    assert all(set(r) == {"date", "return"} for r in rows)
+    # {date, return} always; `realization: True` ONLY on window-edge rows.
+    assert all(set(r) in ({"date", "return"}, {"date", "return", "realization"}) for r in rows)
+    assert any(r.get("realization") for r in rows), "at least one window edge"
     assert any(r["return"] > 0 for r in rows)  # at least one realized win step
     dates = [r["date"] for r in rows]
     assert dates == sorted(dates)
