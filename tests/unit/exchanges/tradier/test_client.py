@@ -62,7 +62,21 @@ class MockTransport(httpx.AsyncBaseTransport):
         default_response: httpx.Response | None = None,
     ):
         self._responses = responses or {}
-        self._default = default_response or _mock_response()
+        # FAIL CLOSED (P1): unmatched routes answer 404, like real HTTP. The
+        # old fallback answered 200 + {} for ANY unregistered route, so a test
+        # calling the wrong endpoint passed on an empty success — a transport
+        # more forgiving than the vendor teaches tests to lie. An explicit
+        # default_response still overrides (a test may legitimately probe
+        # error handling on every route).
+        # `is not None`, not `or`: the stated contract is "an explicit
+        # default_response overrides", and `or` would silently discard any
+        # future falsy response double (httpx.Response is unconditionally
+        # truthy TODAY — verified — but the contract should not depend on it).
+        self._default = (
+            default_response
+            if default_response is not None
+            else _mock_response(404, {"message": "unmatched route (fail-closed test transport)"})
+        )
         self.requests: list[httpx.Request] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -637,3 +651,41 @@ class TestOptions:
         assert chain[0].greeks["delta"] == 0.5
         assert chain[0].strike == 110.0
         await client.close()
+
+
+def test_an_unmatched_route_fails_closed_like_real_http():
+    """P1 (panel-sequenced): the transport returned 200 + {{}} for ANY route no
+    test registered, so a test hitting an unexpected endpoint PASSED on an
+    empty success instead of failing — the opposite of real HTTP, where an
+    unknown path is a 404. A test transport that is more forgiving than the
+    vendor teaches tests to lie (the two-ID bug shipped through exactly this
+    kind of seam). Unmatched now means 404, and registering the route is the
+    test's explicit statement of what it expects to call.
+
+    Blast radius, measured before the flip: exactly ONE test in the repo
+    relied on the implicit 200 (a DELETE route, now registered explicitly).
+    """
+    import asyncio
+
+    transport = MockTransport()  # NO routes registered
+    request = httpx.Request("GET", "https://test.invalid/route/nobody/registered")
+    response = asyncio.run(transport.handle_async_request(request))
+    assert response.status_code == 404, (
+        f"an unmatched route answered {response.status_code} — the transport is "
+        "more forgiving than real HTTP, and a test calling the wrong endpoint would pass"
+    )
+    # The diagnostic body is what makes fail-closed DEBUGGABLE — pin it too.
+    assert "unmatched route" in response.text
+
+    # And the override contract, pinned rather than assumed: an explicit
+    # default still wins (418 everywhere), and a registered route beats it.
+    probe = MockTransport(
+        responses={"GET /registered": _mock_response(200, {"ok": True})},
+        default_response=_mock_response(418, {"teapot": True}),
+    )
+    hit = asyncio.run(probe.handle_async_request(httpx.Request("GET", "https://t.invalid/x")))
+    assert hit.status_code == 418
+    reg = asyncio.run(
+        probe.handle_async_request(httpx.Request("GET", "https://t.invalid/registered"))
+    )
+    assert reg.status_code == 200

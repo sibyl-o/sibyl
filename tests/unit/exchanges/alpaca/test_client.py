@@ -55,13 +55,50 @@ class MockTransport(httpx.AsyncBaseTransport):
         default_response: httpx.Response | None = None,
     ):
         self._responses = responses or {}
-        self._default = default_response or _mock_response()
+        # FAIL CLOSED (P1): unmatched routes answer 404, like real HTTP. The
+        # old fallback answered 200 + {} for ANY unregistered route, so a test
+        # calling the wrong endpoint passed on an empty success — a transport
+        # more forgiving than the vendor teaches tests to lie. An explicit
+        # default_response still overrides (a test may legitimately probe
+        # error handling on every route).
+        # `is not None`, not `or`: the stated contract is "an explicit
+        # default_response overrides", and `or` would silently discard any
+        # future falsy response double (httpx.Response is unconditionally
+        # truthy TODAY — verified — but the contract should not depend on it).
+        self._default = (
+            default_response
+            if default_response is not None
+            else _mock_response(404, {"message": "unmatched route (fail-closed test transport)"})
+        )
         self.requests: list[httpx.Request] = []
+        # Per-route FIFO progress (see handle_async_request) — index-based so
+        # the caller's registered lists are never mutated.
+        self._fifo_served: dict[str, int] = {}
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         key = f"{request.method} {request.url.path}"
-        return self._responses.get(key, self._default)
+        hit = self._responses.get(key, self._default)
+        if isinstance(hit, list):
+            # FIFO per route: a flow that hits one route TWICE with different
+            # true states (e.g. cancel's lookup-GET sees a LIVE order, the
+            # re-fetch-GET sees it canceled) can model the real timeline
+            # instead of serving an impossible one (panel: a fixture that
+            # reports "canceled" before the cancel was sent documents a lie).
+            # The last element stays sticky for further hits ([r] ≡ scalar r).
+            #
+            # Progress is tracked by INDEX, never by mutating the registered
+            # list (panel final-state check, 6 of 7 legs): pop(0) consumed the
+            # caller's own object, so a module-scoped fixture list would leak
+            # depletion across tests — and a copy at construction would miss
+            # the `transport._responses = {...}` assignment path tests use.
+            # An EMPTY list falls closed to the default, not IndexError.
+            if not hit:
+                return self._default  # type: ignore[return-value]
+            idx = self._fifo_served.get(key, 0)
+            self._fifo_served[key] = idx + 1
+            return hit[min(idx, len(hit) - 1)]
+        return hit
 
 
 def _mock_response(status_code: int = 200, json_data: dict | list | None = None) -> httpx.Response:
@@ -492,22 +529,76 @@ class TestPlaceOrder:
 class TestCancelOrder:
     """Order cancellation via Alpaca REST API."""
 
-    async def test_cancel_order_sends_delete(self):
-        """DELETE by_client_order_id followed by GET for updated state."""
+    async def test_cancel_by_broker_id_uses_the_canonical_delete(self):
+        """REWRITTEN when the transport went fail-closed (P1). The old test
+        registered `DELETE /v2/orders:by_client_order_id` — a route the client
+        never calls for cancels — and passed anyway, because the 200-default
+        answered the client's REAL first hop (`DELETE /v2/orders/{id}`) with a
+        free success. The test's route table described a flow that does not
+        exist; its `requests[0].method == "DELETE"` assertion held by luck.
+        The fail-closed transport exposed it within an hour of the flip."""
         client, transport = _make_client()
         cancelled_resp = dict(SAMPLE_ORDER_RESPONSE)
         cancelled_resp["status"] = "canceled"
         transport._responses = {
-            "DELETE /v2/orders:by_client_order_id": _mock_response(204),
+            "DELETE /v2/orders/alpaca-order-001": _mock_response(204),
             "GET /v2/orders:by_client_order_id": _mock_response(200, cancelled_resp),
         }
 
         result = await client.cancel_order("alpaca-order-001")
 
-        # Should have sent DELETE then GET via by_client_order_id
-        assert len(transport.requests) == 2
-        assert transport.requests[0].method == "DELETE"
-        assert transport.requests[1].method == "GET"
+        # Canonical DELETE by broker id, then the state re-fetch ("alpaca-
+        # order-001" is not UUID-shaped, so get_order uses by_client_order_id).
+        assert [r.method for r in transport.requests] == ["DELETE", "GET"]
+        assert transport.requests[0].url.path == "/v2/orders/alpaca-order-001"
+        assert result.status == OrderStatus.CANCELLED
+
+    async def test_cancel_by_CLIENT_id_walks_the_fallback_chain(self):
+        """The path the OLD test claimed to cover and never did: the canonical
+        DELETE 404s, the client translates via by_client_order_id, DELETEs the
+        broker id it learned, then re-fetches state. Four hops, each pinned by
+        path (and the GETs by their client_order_id param).
+
+        Panel-hardened twice: hop 1's 404 is REGISTERED, vendor-shaped (the
+        fail-closed default remains the backstop, but the trigger is a
+        fixture, and the 404->ContractNotFoundError mapping meets a realistic
+        body); and the two GETs to one route serve a HONEST TIMELINE via the
+        transport's FIFO — the lookup sees a LIVE order, only the re-fetch
+        sees it canceled. One body for both GETs depicted the broker
+        reporting "canceled" before the cancel was sent."""
+        client, transport = _make_client()
+        # A REALISTIC learned id: Alpaca broker ids are UUIDs, and get_order's
+        # UUID heuristic routes the final re-fetch by that shape. A non-UUID
+        # fixture id here silently drove the re-fetch down the
+        # by_client_order_id branch with a BROKER id in the client_order_id
+        # param — a flow the real API would 404 (panel, Kimi).
+        broker_uuid = "9f6b1a2c-3d4e-4f50-8a6b-7c8d9e0f1a2b"
+        live_resp = dict(SAMPLE_ORDER_RESPONSE)  # status "accepted" — still live
+        live_resp["id"] = broker_uuid
+        live_resp["client_order_id"] = "my-client-id"  # the lookup echoes OUR id
+        cancelled_resp = dict(live_resp)
+        cancelled_resp["status"] = "canceled"
+        transport._responses = {
+            "DELETE /v2/orders/my-client-id": _mock_response(
+                404, {"code": 40410000, "message": "order not found"}
+            ),
+            # hop 2: the pre-cancel lookup sees a LIVE order (honest timeline).
+            "GET /v2/orders:by_client_order_id": _mock_response(200, live_resp),
+            f"DELETE /v2/orders/{broker_uuid}": _mock_response(204),
+            # hop 4: the re-fetch goes by the learned UUID and sees it canceled.
+            f"GET /v2/orders/{broker_uuid}": _mock_response(200, cancelled_resp),
+        }
+
+        result = await client.cancel_order("my-client-id")
+
+        assert [r.method for r in transport.requests] == ["DELETE", "GET", "DELETE", "GET"]
+        assert [r.url.path for r in transport.requests] == [
+            "/v2/orders/my-client-id",
+            "/v2/orders:by_client_order_id",
+            f"/v2/orders/{broker_uuid}",  # the LEARNED id, not an echo of the input
+            f"/v2/orders/{broker_uuid}",
+        ]
+        assert transport.requests[1].url.params["client_order_id"] == "my-client-id"
         assert result.status == OrderStatus.CANCELLED
 
 
@@ -1046,3 +1137,41 @@ class TestClose:
         client, _ = _make_client()
         await client.close()
         await client.close()  # Should not raise
+
+
+def test_an_unmatched_route_fails_closed_like_real_http():
+    """P1 (panel-sequenced): the transport returned 200 + {{}} for ANY route no
+    test registered, so a test hitting an unexpected endpoint PASSED on an
+    empty success instead of failing — the opposite of real HTTP, where an
+    unknown path is a 404. A test transport that is more forgiving than the
+    vendor teaches tests to lie (the two-ID bug shipped through exactly this
+    kind of seam). Unmatched now means 404, and registering the route is the
+    test's explicit statement of what it expects to call.
+
+    Blast radius, measured before the flip: exactly ONE test in the repo
+    relied on the implicit 200 (a DELETE route, now registered explicitly).
+    """
+    import asyncio
+
+    transport = MockTransport()  # NO routes registered
+    request = httpx.Request("GET", "https://test.invalid/route/nobody/registered")
+    response = asyncio.run(transport.handle_async_request(request))
+    assert response.status_code == 404, (
+        f"an unmatched route answered {response.status_code} — the transport is "
+        "more forgiving than real HTTP, and a test calling the wrong endpoint would pass"
+    )
+    # The diagnostic body is what makes fail-closed DEBUGGABLE — pin it too.
+    assert "unmatched route" in response.text
+
+    # And the override contract, pinned rather than assumed: an explicit
+    # default still wins (418 everywhere), and a registered route beats it.
+    probe = MockTransport(
+        responses={"GET /registered": _mock_response(200, {"ok": True})},
+        default_response=_mock_response(418, {"teapot": True}),
+    )
+    hit = asyncio.run(probe.handle_async_request(httpx.Request("GET", "https://t.invalid/x")))
+    assert hit.status_code == 418
+    reg = asyncio.run(
+        probe.handle_async_request(httpx.Request("GET", "https://t.invalid/registered"))
+    )
+    assert reg.status_code == 200
