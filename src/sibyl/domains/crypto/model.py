@@ -1321,6 +1321,18 @@ class CryptoPredictionModel(PredictionModel):
                 bs_prob = None if bs_refused else bs_result["probability"]
 
                 # Add options-implied expert if chain data is available
+                # Determine upfront whether options chain data was provided —
+                # this is the same check _get_options_implied_full uses at its
+                # entry point (line 2224). When no chain data is present
+                # (backtest, no-IV context) the expert is "not applicable",
+                # not "failed"; seeding it as None would make it an unexpected
+                # failure (it is not in _unavailable_experts, which is populated
+                # from _EXPERT_SPECS — artifact-backed experts — at load time)
+                # and trip the expert-failure quality gate on every cycle.
+                _options_chain_in_context = (
+                    context.get("options_summaries") is not None
+                    or context.get("implied_vol") is not None
+                )
                 options_full = self._get_options_implied_full(
                     metadata,
                     context,
@@ -1359,8 +1371,14 @@ class CryptoPredictionModel(PredictionModel):
                     len(self._feature_history) > 0 or context.get("_feature_sequence") is not None
                 )
 
-                # Run all experts via registry-driven loop
-                _expert_results: dict[str, float | None] = {"options": options_prob}
+                # Run all experts via registry-driven loop.
+                # "options" is only included when chain data was present in
+                # context: no data → expert is not applicable (omit entirely);
+                # data present but calculation returned None → unexpected failure
+                # (include as None so it lands in _unexpected_failed below).
+                _expert_results: dict[str, float | None] = (
+                    {"options": options_prob} if _options_chain_in_context else {}
+                )
                 for spec in _EXPERT_SPECS:
                     if spec.predict_mode is not None:
                         prob = self._run_expert(

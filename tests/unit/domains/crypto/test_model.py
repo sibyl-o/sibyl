@@ -1006,3 +1006,36 @@ class TestSpotProvenanceRefusal:
         }
         result = m.predict_full("KXBTC-test", _btc_metadata(100_000))
         assert result["bs_prob"] is None
+
+    def test_options_expert_not_unexpected_failure_without_chain_data(self):
+        """Options expert must not count as an unexpected failure when no chain
+        data (options_summaries / implied_vol) was in context.
+
+        Regression: previously ``_expert_results`` was always seeded with
+        ``{"options": None}`` regardless of whether chain data was present.
+        Since "options" is never in ``_unavailable_experts`` (which only covers
+        artifact-backed _EXPERT_SPECS), it was always counted as an unexpected
+        failure in backtest / no-chain contexts — tripping the quality gate's
+        ``expert_failures: 1/1 (100% > 50%)`` check on every cycle
+        (OPS_TICKET #2907)."""
+        from sibyl.domains.crypto.model import _EXPERT_SPECS
+
+        m = self._bare()
+        m._xgb_model = MagicMock()
+        m._feature_names = ["f1"]
+        m._predict_ml = lambda meta, **ctx: {  # type: ignore[method-assign]
+            "probability": 0.65,
+            "confidence": 0.7,
+            "model_type": "crypto_ml",
+            "_features": {"f1": 1.0},
+        }
+        # Simulate the production state: DL experts have no artifacts so they are
+        # "expected unavailable" — only their subdirs differ from "options" (which is
+        # computed live, not artifact-backed, and therefore NEVER in _unavailable_experts).
+        m._unavailable_experts = {spec.subdir for spec in _EXPERT_SPECS if spec.subdir}
+
+        # No options_summaries, no implied_vol — simulates backtest / no-chain context
+        result = m.predict_full("KXBTC-test", _btc_metadata(100_000))
+        assert result.get("expert_failures_unexpected", 0) == 0, (
+            f"options counted as unexpected failure in no-chain context: {result}"
+        )
