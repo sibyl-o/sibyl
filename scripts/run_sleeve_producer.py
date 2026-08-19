@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from sibyl.exchanges.alpaca.auth import AlpacaAuth  # noqa: E402
 from sibyl.exchanges.alpaca.client import AlpacaClient  # noqa: E402
-from sibyl.markets.base import ContractNotFoundError  # noqa: E402
+from sibyl.markets.base import ContractNotFoundError, MarketError  # noqa: E402
 from sibyl.trading.sleeves.rules.put_credit_spread import (  # noqa: E402
     NoUsableQuote,
     PutCreditSpreadRule,
@@ -53,29 +53,43 @@ class AlpacaMarket:
     """Adapts the Alpaca client to the rule's market port.
 
     Thin on purpose: the rule is the part with judgement in it and is unit
-    tested against a fake, so this layer only reshapes. Anything it cannot read
+    tested against a fake, so this layer only reshapes. Anything it cannot READ
     raises ``NoUsableQuote``, which the runner records as the coded decline
     ``quote_unavailable`` rather than as a strategy decision.
+
+    That guarantee is IMPLEMENTED, not just stated (P2b — the docstring made
+    the claim while ``quotes()`` and ``spot_cents()`` propagated vendor errors
+    raw, so an Alpaca outage became a streak-breaking ``failed`` session
+    instead of the coded green decline): every read translates the client's
+    ``MarketError`` family into ``NoUsableQuote``. ONLY that family — a
+    TypeError in our own code must stay a loud failure, or the coded decline
+    becomes a rug for defects.
     """
 
     def __init__(self, client: AlpacaClient) -> None:
         self.client = client
 
     async def spot_cents(self, underlying: str) -> int:
-        md = await self.client.get_market_data(underlying)
+        try:
+            md = await self.client.get_market_data(underlying)
+        except MarketError as exc:
+            raise NoUsableQuote(f"spot read failed for {underlying}: {exc}") from exc
         return int(md.last_price_cents)
 
     async def put_chain(self, underlying: str, *, dte_min: int, dte_max: int) -> list[dict]:
         from datetime import timedelta
 
         today = datetime.now(UTC).date()
-        contracts = await self.client.get_options_chain(
-            underlying,
-            expiration_date_gte=(today + timedelta(days=dte_min)).isoformat(),
-            expiration_date_lte=(today + timedelta(days=dte_max)).isoformat(),
-            option_type="put",
-            limit=500,
-        )
+        try:
+            contracts = await self.client.get_options_chain(
+                underlying,
+                expiration_date_gte=(today + timedelta(days=dte_min)).isoformat(),
+                expiration_date_lte=(today + timedelta(days=dte_max)).isoformat(),
+                option_type="put",
+                limit=500,
+            )
+        except MarketError as exc:
+            raise NoUsableQuote(f"chain read failed for {underlying}: {exc}") from exc
         if not contracts:
             raise NoUsableQuote(f"empty put chain for {underlying}")
         # NEAREST expiry only. Mixing expiries would let the rule build a
@@ -94,7 +108,10 @@ class AlpacaMarket:
         ]
 
     async def quotes(self, symbols: list[str]) -> dict[str, Any]:
-        return await self.client.get_options_snapshot(list(symbols))
+        try:
+            return await self.client.get_options_snapshot(list(symbols))
+        except MarketError as exc:
+            raise NoUsableQuote(f"quote read failed for {len(symbols)} symbols: {exc}") from exc
 
 
 class _BrokerAdapter:
