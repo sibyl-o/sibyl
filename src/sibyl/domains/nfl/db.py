@@ -210,11 +210,20 @@ class NFLDatabase:
         query: str,
         params: tuple[Any, ...] | None = None,
     ) -> Any:
-        """Execute query and return pandas DataFrame."""
+        """Execute query and return pandas DataFrame.
+
+        Uses psycopg2 cursor directly (not pd.read_sql_query) to avoid the
+        pandas 2.x deprecation of raw DBAPI2 connections, which hangs
+        indefinitely on some queries and trips the retrain service timeout.
+        """
         for attempt in range(_MAX_RETRIES):
             conn = self._fresh_connection()
             try:
-                result = pd.read_sql_query(query, conn, params=params)
+                with conn.cursor() as cur:
+                    cur.execute(query, params)
+                    rows = cur.fetchall()
+                    cols = [desc[0] for desc in cur.description] if cur.description else []
+                result = pd.DataFrame(rows, columns=cols)
                 self._return_connection(conn)
                 return result
             except _TRANSIENT_ERRORS as exc:

@@ -285,25 +285,57 @@ class TestNFLDatabase:
         mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
-    @patch("sibyl.domains.nfl.db.pd")
-    def test_fetch_dataframe(self, mock_pd: MagicMock, mock_pool_class: MagicMock) -> None:
-        """Test fetch_dataframe method."""
+    def test_fetch_dataframe(self, mock_pool_class: MagicMock) -> None:
+        """Test fetch_dataframe uses cursor directly (not pd.read_sql_query).
+
+        pd.read_sql_query with a raw psycopg2 connection is deprecated in
+        pandas 2.x and hangs indefinitely on some queries (OPS #2910).
+        """
+        import pandas as pd
+
         mock_pool = MagicMock()
         mock_conn = MagicMock()
-        mock_df = MagicMock()
-        mock_pd.read_sql_query.return_value = mock_df
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = [(1, "foo"), (2, "bar")]
+        mock_cursor.description = [
+            ("id", None, None, None, None, None, None),
+            ("name", None, None, None, None, None, None),
+        ]
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
         mock_pool.getconn.return_value = mock_conn
         mock_pool_class.return_value = mock_pool
 
         db = NFLDatabase()
-        result = db.fetch_dataframe("SELECT * FROM test", ("param",))
+        result = db.fetch_dataframe("SELECT id, name FROM test", ("param",))
 
-        assert result == mock_df
-        mock_pd.read_sql_query.assert_called_once_with(
-            "SELECT * FROM test",
-            mock_conn,
-            params=("param",),
-        )
+        assert isinstance(result, pd.DataFrame)
+        assert list(result.columns) == ["id", "name"]
+        assert result.shape == (2, 2)
+        assert result.iloc[0]["id"] == 1
+        assert result.iloc[1]["name"] == "bar"
+        mock_cursor.execute.assert_called_once_with("SELECT id, name FROM test", ("param",))
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
+
+    @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_fetch_dataframe_empty_result(self, mock_pool_class: MagicMock) -> None:
+        """Test fetch_dataframe returns empty DataFrame when query returns no rows."""
+        import pandas as pd
+
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = []
+        mock_cursor.description = [("id", None, None, None, None, None, None)]
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+        mock_pool.getconn.return_value = mock_conn
+        mock_pool_class.return_value = mock_pool
+
+        db = NFLDatabase()
+        result = db.fetch_dataframe("SELECT id FROM test WHERE 1=0")
+
+        assert isinstance(result, pd.DataFrame)
+        assert list(result.columns) == ["id"]
+        assert len(result) == 0
         mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
