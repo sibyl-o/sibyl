@@ -240,11 +240,10 @@ member's first observation; a member gap inside a window excludes that window
 **Inference**: the exact one-sided sign-flip randomization test over the K
 window deltas — full enumeration, no RNG, identity assignment included (p is
 never 0), re-runs to the identical digit. **Evaluability floor: K ≥ 6
-complete post-cutover paired windows** (recommended; panel range 6–12 — at
-monthly realizations K=6 ≈ six months to first look, and the minimum
-attainable p at K=6 is 1/64 ≈ 0.016, so a 0.05-level verdict is attainable
-but only by a uniformly positive record; the operator may harden to 8 at
-filing). Below the floor NO p-value is produced. The M2-style "≥30 daily rows
+complete post-cutover paired windows** (FROZEN — operator 2026-08-19; panel
+range was 6–12. At monthly realizations K=6 ≈ six months to first look; the
+minimum attainable p at K=6 is 1/64 ≈ 0.016, so a 0.05-level verdict is
+attainable but only by a uniformly positive record). Below the floor NO p-value is produced. The M2-style "≥30 daily rows
 on the control" is explicitly NOT the Wave-3b gate: 30 daily rows against a
 step series is 0–2 real observations, and the 587-row v1 prehistory would
 have satisfied it on day one.
@@ -321,9 +320,8 @@ daily, or re-derive K.
 2. ~~Decision 1b — aggregate cap~~ **RESOLVED**: 10% of sleeve base
    (mechanism already live via PR #1891; the value is hereby frozen).
 3. ~~Decision 2 — family composition / control construction~~ **RESOLVED
-   (b)**: control = `benchmark_putwrite_v2`, window-paired, K floor
-   recommended 6 (operator may harden to 8 at filing — the one value still
-   open in §2.4). Requires PR #1896 merged (the frozen engine SHA) and the
+   (b)**: control = `benchmark_putwrite_v2`, window-paired, **K = 6 frozen**
+   (operator 2026-08-19). Requires PR #1896 merged (the frozen engine SHA) and the
    v2 series regenerated on gmk before filing.
 4. **Gate continuity, stated explicitly** (panel demand): the five-green-
    session streak accrued under `MIN_CREDIT_CENTS = 60` CARRIES OVER when
