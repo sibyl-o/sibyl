@@ -286,11 +286,20 @@ budget becomes the verified fill the registration gate requires); terminal
 unfilled → superseding `failed` (NEVER `no_trade` — the arm did not decline,
 it placed an order that died, and a green coded decline a day later would
 fabricate evidence); terminal partial → `failed` carrying the residue legs
-(blocks new risk); still-working / unreachable → the unknown stands; a day-old
-broker 404 → `failed` (index lag protects seconds-old lookups, not day-old
-ones); no row AND no order → nothing (a session that never happened is not
-fabricated); today is never touched. Every superseding row's reason begins
-`reconciler:` — provenance travels with the row.
+(blocks new risk); still-working / unreachable → the unknown stands; a broker
+404 NEVER auto-converts — positive broker evidence (filled) is durable, but
+negative evidence is contextual (paper accounts rotate old orders out; an
+env/auth drift 404s every lookup), and under last-wins a mistaken `failed`
+would permanently disable correction, so the unknown stands with a loud
+needs-adjudication warning and the held risk budget is the honest cost; no row
+AND no order → nothing (a session that never happened is not fabricated);
+today is never touched. When a recovered fill's prior row carries no worst
+case, the reconciler recomputes it mechanically from the broker payload for a
+credit vertical (strikes from the OCC symbols, credit from the package price);
+an uncomputable shape keeps 0 and the row's reason says "unverified max loss"
+— a silent 0 is indistinguishable from no fill in the verified-fill check.
+Every superseding row's reason begins `reconciler:` — provenance travels with
+the row.
 
 ### 2.6 Multiplicity, membership, falsification
 

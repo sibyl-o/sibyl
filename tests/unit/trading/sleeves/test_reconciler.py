@@ -212,14 +212,19 @@ def test_an_UNREACHABLE_broker_leaves_the_unknown_standing(tmp_path: Path) -> No
     assert rows[-1].status == "unknown"
 
 
-def test_a_NOT_FOUND_next_day_supersedes_to_failed(tmp_path: Path) -> None:
-    """The 404-index-lag caveat applies to lookups seconds after a lost submit;
-    a day later, a 404 is the broker's settled answer: no order ever existed."""
+def test_a_NOT_FOUND_leaves_the_unknown_STANDING(tmp_path: Path) -> None:
+    """Panel round 2 (7/7 in substance, OpenAI's framing): positive broker
+    evidence (filled) is durable; negative evidence (404) is CONTEXTUAL —
+    paper accounts rotate old orders out, an env/auth drift can 404 every
+    lookup, and last-wins means a mistaken `failed` permanently disables
+    correction. A 404 on an unknown therefore never auto-converts: the row
+    stands, loudly, for operator adjudication. The budget hold is the honest
+    cost of not fabricating a failure."""
     broker = Broker(payloads={})  # every lookup raises ContractNotFoundError
     appended = _run(tmp_path, broker, seed=[_unknown_row("2026-08-19")])
-    assert len(appended) == 1
-    assert appended[0].status == "failed"
-    assert "no record" in appended[0].reason
+    assert appended == []
+    rows = load_sessions(tmp_path / "s.jsonl")
+    assert rows[-1].status == "unknown", "a 404 must never last-wins a false failed"
 
 
 def test_a_SAME_DAY_unknown_is_left_alone(tmp_path: Path) -> None:
@@ -290,3 +295,136 @@ def test_resolved_dates_are_never_re_queried(tmp_path: Path) -> None:
     )
     assert f"{ARM}-2026-08-15" not in broker.asked
     assert f"{ARM}-2026-08-18" not in broker.asked
+
+
+# --- panel round 2 ---------------------------------------------------------------
+
+
+def test_a_crash_gap_fill_RECOMPUTES_max_loss_from_the_legs(tmp_path: Path) -> None:
+    """A fill discovered for a missing date used to carry max_loss 0 — green
+    for the streak yet not a verified fill (split panel), and a legacy-zero
+    unknown was a permanent silent trap (4 legs). For a defined-risk vertical
+    the worst case is MECHANICAL from the payload: strikes parse from the OCC
+    symbols, credit from the package price — (749-744)*100 - 71 = 42900. A
+    recomputed number makes the row a fully attested, verified fill."""
+    broker = Broker(payloads={f"{ARM}-2026-08-19": FILLED_PAYLOAD})
+    appended = _run(
+        tmp_path,
+        broker,
+        seed=[
+            SessionOutcome(
+                session_date="2026-08-18", arm=ARM, status="no_trade", reason="no_signal"
+            )
+        ],
+    )
+    fill = next(r for r in appended if r.status == "filled")
+    assert fill.max_loss_cents == 42_900, "recomputed from strikes + package credit"
+    from sibyl.trading.sleeves.producer import _is_verified_fill
+
+    assert _is_verified_fill(fill, sleeve_base_cents=1_000_000)
+
+
+def test_a_legacy_zero_unknown_supersedes_to_a_VERIFIED_fill(tmp_path: Path) -> None:
+    legacy = SessionOutcome(
+        session_date="2026-08-19",
+        arm=ARM,
+        status="unknown",
+        reason="legacy row, never stamped",
+    )
+    broker = Broker(payloads={f"{ARM}-2026-08-19": FILLED_PAYLOAD})
+    appended = _run(tmp_path, broker, seed=[legacy])
+    assert appended[0].max_loss_cents == 42_900
+
+
+def test_an_UNCOMPUTABLE_worst_case_is_marked_not_silently_zero(tmp_path: Path) -> None:
+    """Not a vertical (a single leg): no mechanical worst case exists. The row
+    is still the truth (filled), carries 0, and SAYS why — never a silent 0
+    that reads as "no fill" in the requirement check (GLM/Kimi)."""
+    single = {
+        "id": "srv-1",
+        "status": "filled",
+        "filled_qty": "1",
+        "filled_avg_price": "1.00",
+        "legs": [
+            {
+                "symbol": "SPY260918P00749000",
+                "side": "sell",
+                "ratio_qty": "1",
+                "filled_qty": "1",
+                "filled_avg_price": "1.00",
+            },
+        ],
+    }
+    broker = Broker(payloads={f"{ARM}-2026-08-19": single})
+    appended = _run(tmp_path, broker, seed=[_unknown_row("2026-08-19")])
+    row = appended[0]
+    assert row.status == "filled"
+    # prior row carried 42_900 -> inherited; force the uncomputable path with
+    # a legacy-zero prior instead:
+    (tmp_path / "s.jsonl").unlink()
+    (tmp_path / "t.jsonl").unlink()
+    legacy = SessionOutcome(session_date="2026-08-19", arm=ARM, status="unknown", reason="x")
+    broker2 = Broker(payloads={f"{ARM}-2026-08-19": single})
+    appended2 = _run(tmp_path, broker2, seed=[legacy])
+    assert appended2[0].max_loss_cents == 0
+    assert "unverified max loss" in appended2[0].reason
+
+
+def test_empty_not_found_exceptions_REFUSES(tmp_path: Path) -> None:
+    """The whole 404-vs-unreachable distinction rests on the caller naming the
+    vendor's type; an empty tuple silently reroutes every 404 into
+    "unreachable" forever (3 legs). Refuse loudly instead."""
+    import pytest
+
+    with pytest.raises(ValueError, match="not_found_exceptions"):
+        asyncio.run(
+            reconcile_sessions(
+                Broker(payloads={}),
+                arm=ARM,
+                sessions_path=tmp_path / "s.jsonl",
+                trade_log_path=tmp_path / "t.jsonl",
+                today=date(2026, 8, 20),
+                not_found_exceptions=(),
+            )
+        )
+
+
+def test_the_crash_gap_sweep_survives_a_long_weekend(tmp_path: Path) -> None:
+    """3 calendar days missed a Friday submit recovered on Tuesday-after-a-
+    holiday (Grok/OpenAI/Kimi): the sweep now covers 7 calendar days."""
+    broker = Broker(payloads={f"{ARM}-2026-08-14": FILLED_PAYLOAD})  # Friday
+    appended = _run(
+        tmp_path,
+        broker,
+        today="2026-08-20",  # the following Thursday
+        seed=[
+            SessionOutcome(
+                session_date="2026-08-13", arm=ARM, status="no_trade", reason="no_signal"
+            )
+        ],
+    )
+    assert any(r.session_date == "2026-08-14" and r.status == "filled" for r in appended)
+
+
+def test_the_trade_log_guard_matches_the_FIELD_not_a_substring(tmp_path: Path) -> None:
+    """A request_id echoed inside another entry's reason/metadata must not
+    suppress the real backfill (6 legs). The sibling entry's FIELD VALUE is
+    exactly the id — JSON encodes that with bare quotes, the one shape the
+    old quote-wrapped substring guard false-positives on (an embedded-quotes
+    reason gets backslash-escaped and would NOT pin the fix)."""
+    (tmp_path / "t.jsonl").write_text(
+        json.dumps(
+            {
+                "request_id": "some-other-order",
+                "note": f"related to {ARM}-2026-08-19 investigation",
+                "parent_request": f"{ARM}-2026-08-19",
+            }
+        )
+        + "\n"
+    )
+    broker = Broker(payloads={f"{ARM}-2026-08-19": FILLED_PAYLOAD})
+    _run(tmp_path, broker, seed=[_unknown_row("2026-08-19")])
+    entries = [json.loads(x) for x in (tmp_path / "t.jsonl").read_text().splitlines() if x.strip()]
+    assert any(e.get("request_id") == f"{ARM}-2026-08-19" for e in entries), (
+        "the guard false-positived on a substring and suppressed the backfill"
+    )

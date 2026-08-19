@@ -69,8 +69,11 @@ _TERMINAL_OK = "filled"
 _TERMINAL_BAD = frozenset({"canceled", "cancelled", "rejected", "expired", "done_for_day"})
 
 # How many calendar days before today are checked for MISSING rows (the
-# crash-gap sweep). Unknown rows are checked regardless of age.
-_MISSING_LOOKBACK_DAYS = 3
+# crash-gap sweep). Unknown rows are checked regardless of age. SEVEN, not
+# three (panel round 2): a Friday submit-then-crash recovered after a long
+# weekend plus a missed oneshot sat outside a 3-day window, and a fill outside
+# the window stayed priced as flat forever.
+_MISSING_LOOKBACK_DAYS = 7
 
 
 def _int_or_zero(v: Any) -> int:
@@ -111,9 +114,69 @@ def _dates_to_check(rows: list[SessionOutcome], *, arm: str, today: date) -> lis
 
 
 def _trade_log_has(path: Path, request_id: str) -> bool:
+    """FIELD equality, not substring: a request_id echoed inside another
+    entry's reason/metadata must not suppress the real backfill — the sleeve
+    NAV replays this log, and a suppressed entry is a dropped fill (panel
+    round 2, 6 legs)."""
+    import json as _json
+
     if not path.exists():
         return False
-    return f'"{request_id}"' in path.read_text()
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            if _json.loads(line).get("request_id") == request_id:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _occ_strike_dollars(symbol: str) -> float | None:
+    """OCC strike: the last 8 digits are strike*1000 (SPY260918P00749000 -> 749.0)."""
+    digits = symbol[-8:]
+    if len(digits) == 8 and digits.isdigit():
+        return int(digits) / 1000.0
+    return None
+
+
+def _vertical_max_loss_cents(payload: dict) -> int:
+    """Worst case recomputed from the PAYLOAD, for the one shape it is
+    mechanical: a credit vertical (exactly two legs, one sell one buy, same
+    type, parseable strikes, net credit). (K_hi - K_lo)*100*100*qty minus the
+    credit — for 749/744 at -0.71 x1: 50_000 - 7_100 = 42_900.
+
+    Anything else returns 0: a number nobody can derive must not be invented
+    (the row then SAYS its max loss is unverified rather than silently
+    carrying a 0 that reads as "no fill" in the requirement check).
+    """
+    from sibyl.exchanges.alpaca.client import _price_string_to_cents
+
+    legs = payload.get("legs") or []
+    if len(legs) != 2:
+        return 0
+    sides = sorted(str(leg.get("side", "")).lower() for leg in legs)
+    if sides != ["buy", "sell"]:
+        return 0
+    types = {str(leg.get("symbol", ""))[-9:-8] for leg in legs}
+    if len(types) != 1 or not types <= {"P", "C"}:
+        return 0
+    k0 = _occ_strike_dollars(str(legs[0].get("symbol", "")))
+    k1 = _occ_strike_dollars(str(legs[1].get("symbol", "")))
+    if k0 is None or k1 is None:
+        return 0
+    raw_pkg = payload.get("filled_avg_price")
+    if raw_pkg is None or not str(raw_pkg).startswith("-"):
+        return 0  # not a net credit; a debit vertical's worst case is the debit,
+        # but this arm only trades credit spreads — refuse to guess beyond that
+    credit = _price_string_to_cents(str(raw_pkg).lstrip("-"))
+    if not credit:
+        return 0
+    qty = _int_or_zero(payload.get("filled_qty")) or 1
+    width_cents_per_contract = int(round(abs(k0 - k1) * 100)) * 100
+    return (width_cents_per_contract - credit * 100) * qty
 
 
 async def reconcile_sessions(
@@ -131,6 +194,12 @@ async def reconcile_sessions(
         multileg_trade_log_legs,
     )
 
+    if not not_found_exceptions:
+        raise ValueError(
+            "not_found_exceptions is empty — every broker 404 would be read as "
+            "'unreachable' forever and no unknown could ever resolve; the caller "
+            "must NAME the vendor's not-found type"
+        )
     rows = load_sessions(sessions_path)
     appended: list[SessionOutcome] = []
 
@@ -144,18 +213,21 @@ async def reconcile_sessions(
                 # No row and no order: the runner never reached a submit.
                 # Writing anything would fabricate a session.
                 continue
-            row = SessionOutcome(
-                session_date=day,
-                arm=arm,
-                status="failed",
-                reason=(
-                    f"reconciler: broker has no record of {client_order_id} — a "
-                    "day-old 404 is a settled answer, not index lag"
-                ),
+            # A 404 NEVER auto-converts an unknown (panel round 2, 7/7 in
+            # substance): positive broker evidence (filled) is durable, but
+            # negative evidence is CONTEXTUAL — paper accounts rotate old
+            # orders out, and an env/auth drift 404s every lookup — and
+            # last-wins means a mistaken `failed` permanently disables
+            # correction. The unknown STANDS, loudly, for operator
+            # adjudication; the held budget is the honest cost.
+            logger.warning(
+                "%s %s: broker returned NOT FOUND for %s — NOT auto-converting "
+                "(rotation/env-drift can 404 a real fill); needs operator "
+                "adjudication, unknown stands",
+                arm,
+                day,
+                client_order_id,
             )
-            append_session(sessions_path, row)
-            appended.append(row)
-            logger.info("%s %s: unknown -> failed (no record)", arm, day)
             continue
         except Exception as exc:  # noqa: BLE001 — unreachable is not an answer
             logger.warning("%s %s: reconciler could not ask (%s) — unknown stands", arm, day, exc)
@@ -198,18 +270,32 @@ async def reconcile_sessions(
                 symbol=_joined_symbol(legs),
                 exchange_order_id=order_id,
                 filled_qty=_int_or_zero(payload.get("filled_qty")),
-                # The worst case from the prior row when one exists — the plan's
-                # own number; a first-row (crash gap) fill carries 0 and is
-                # deliberately NOT a verified fill until a human sizes it.
+                # The plan's own worst case when the prior row carries one;
+                # otherwise RECOMPUTED from the payload (mechanical for a
+                # credit vertical: strikes parse from the OCC symbols, credit
+                # from the package price). A silent 0 was a permanent trap —
+                # a real fill that could never satisfy the verified-fill
+                # requirement, indistinguishable from no fill (panel round 2).
                 max_loss_cents=next(
                     (
                         r.max_loss_cents
                         for r in rows
                         if r.arm == arm and r.session_date == day and r.max_loss_cents > 0
                     ),
-                    0,
+                    _vertical_max_loss_cents(payload),
                 ),
             )
+            if row.max_loss_cents <= 0:
+                row = SessionOutcome(
+                    session_date=row.session_date,
+                    arm=row.arm,
+                    status=row.status,
+                    reason=row.reason + " — unverified max loss (shape not mechanical)",
+                    symbol=row.symbol,
+                    exchange_order_id=row.exchange_order_id,
+                    filled_qty=row.filled_qty,
+                    max_loss_cents=0,
+                )
         elif any_filled:
             # Partial at terminal: residue legs stamped so the risk gate blocks.
             row = SessionOutcome(
