@@ -55,7 +55,15 @@ class MockTransport(httpx.AsyncBaseTransport):
         default_response: httpx.Response | None = None,
     ):
         self._responses = responses or {}
-        self._default = default_response or _mock_response()
+        # FAIL CLOSED (P1): unmatched routes answer 404, like real HTTP. The
+        # old fallback answered 200 + {} for ANY unregistered route, so a test
+        # calling the wrong endpoint passed on an empty success — a transport
+        # more forgiving than the vendor teaches tests to lie. An explicit
+        # default_response still overrides (a test may legitimately probe
+        # error handling on every route).
+        self._default = default_response or _mock_response(
+            404, {"message": "unmatched route (fail-closed test transport)"}
+        )
         self.requests: list[httpx.Request] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -492,22 +500,51 @@ class TestPlaceOrder:
 class TestCancelOrder:
     """Order cancellation via Alpaca REST API."""
 
-    async def test_cancel_order_sends_delete(self):
-        """DELETE by_client_order_id followed by GET for updated state."""
+    async def test_cancel_by_broker_id_uses_the_canonical_delete(self):
+        """REWRITTEN when the transport went fail-closed (P1). The old test
+        registered `DELETE /v2/orders:by_client_order_id` — a route the client
+        never calls for cancels — and passed anyway, because the 200-default
+        answered the client's REAL first hop (`DELETE /v2/orders/{id}`) with a
+        free success. The test's route table described a flow that does not
+        exist; its `requests[0].method == "DELETE"` assertion held by luck.
+        The fail-closed transport exposed it within an hour of the flip."""
         client, transport = _make_client()
         cancelled_resp = dict(SAMPLE_ORDER_RESPONSE)
         cancelled_resp["status"] = "canceled"
         transport._responses = {
-            "DELETE /v2/orders:by_client_order_id": _mock_response(204),
+            "DELETE /v2/orders/alpaca-order-001": _mock_response(204),
             "GET /v2/orders:by_client_order_id": _mock_response(200, cancelled_resp),
         }
 
         result = await client.cancel_order("alpaca-order-001")
 
-        # Should have sent DELETE then GET via by_client_order_id
-        assert len(transport.requests) == 2
-        assert transport.requests[0].method == "DELETE"
-        assert transport.requests[1].method == "GET"
+        # Canonical DELETE by broker id, then the state re-fetch ("alpaca-
+        # order-001" is not UUID-shaped, so get_order uses by_client_order_id).
+        assert [r.method for r in transport.requests] == ["DELETE", "GET"]
+        assert transport.requests[0].url.path == "/v2/orders/alpaca-order-001"
+        assert result.status == OrderStatus.CANCELLED
+
+    async def test_cancel_by_CLIENT_id_walks_the_fallback_chain(self):
+        """The path the OLD test claimed to cover and never did: the canonical
+        DELETE 404s (a real 404 now, courtesy of the fail-closed default), the
+        client translates via by_client_order_id, then DELETEs the broker id
+        it learned. Four hops, each registered explicitly."""
+        client, transport = _make_client()
+        cancelled_resp = dict(SAMPLE_ORDER_RESPONSE)
+        cancelled_resp["status"] = "canceled"
+        # SAMPLE_ORDER_RESPONSE carries id "alpaca-order-001".
+        transport._responses = {
+            # hop 1 intentionally unregistered: "my-client-id" is not a broker
+            # id, and the fail-closed transport supplies the honest 404.
+            "GET /v2/orders:by_client_order_id": _mock_response(200, cancelled_resp),
+            "DELETE /v2/orders/alpaca-order-001": _mock_response(204),
+        }
+
+        result = await client.cancel_order("my-client-id")
+
+        assert [r.method for r in transport.requests] == ["DELETE", "GET", "DELETE", "GET"]
+        assert transport.requests[0].url.path == "/v2/orders/my-client-id"  # 404s
+        assert transport.requests[2].url.path == "/v2/orders/alpaca-order-001"
         assert result.status == OrderStatus.CANCELLED
 
 
@@ -1046,3 +1083,26 @@ class TestClose:
         client, _ = _make_client()
         await client.close()
         await client.close()  # Should not raise
+
+
+def test_an_unmatched_route_fails_closed_like_real_http():
+    """P1 (panel-sequenced): the transport returned 200 + {{}} for ANY route no
+    test registered, so a test hitting an unexpected endpoint PASSED on an
+    empty success instead of failing — the opposite of real HTTP, where an
+    unknown path is a 404. A test transport that is more forgiving than the
+    vendor teaches tests to lie (the two-ID bug shipped through exactly this
+    kind of seam). Unmatched now means 404, and registering the route is the
+    test's explicit statement of what it expects to call.
+
+    Blast radius, measured before the flip: exactly ONE test in the repo
+    relied on the implicit 200 (a DELETE route, now registered explicitly).
+    """
+    import asyncio
+
+    transport = MockTransport()  # NO routes registered
+    request = httpx.Request("GET", "https://test.invalid/route/nobody/registered")
+    response = asyncio.run(transport.handle_async_request(request))
+    assert response.status_code == 404, (
+        f"an unmatched route answered {response.status_code} — the transport is "
+        "more forgiving than real HTTP, and a test calling the wrong endpoint would pass"
+    )

@@ -62,7 +62,15 @@ class MockTransport(httpx.AsyncBaseTransport):
         default_response: httpx.Response | None = None,
     ):
         self._responses = responses or {}
-        self._default = default_response or _mock_response()
+        # FAIL CLOSED (P1): unmatched routes answer 404, like real HTTP. The
+        # old fallback answered 200 + {} for ANY unregistered route, so a test
+        # calling the wrong endpoint passed on an empty success — a transport
+        # more forgiving than the vendor teaches tests to lie. An explicit
+        # default_response still overrides (a test may legitimately probe
+        # error handling on every route).
+        self._default = default_response or _mock_response(
+            404, {"message": "unmatched route (fail-closed test transport)"}
+        )
         self.requests: list[httpx.Request] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -637,3 +645,26 @@ class TestOptions:
         assert chain[0].greeks["delta"] == 0.5
         assert chain[0].strike == 110.0
         await client.close()
+
+
+def test_an_unmatched_route_fails_closed_like_real_http():
+    """P1 (panel-sequenced): the transport returned 200 + {{}} for ANY route no
+    test registered, so a test hitting an unexpected endpoint PASSED on an
+    empty success instead of failing — the opposite of real HTTP, where an
+    unknown path is a 404. A test transport that is more forgiving than the
+    vendor teaches tests to lie (the two-ID bug shipped through exactly this
+    kind of seam). Unmatched now means 404, and registering the route is the
+    test's explicit statement of what it expects to call.
+
+    Blast radius, measured before the flip: exactly ONE test in the repo
+    relied on the implicit 200 (a DELETE route, now registered explicitly).
+    """
+    import asyncio
+
+    transport = MockTransport()  # NO routes registered
+    request = httpx.Request("GET", "https://test.invalid/route/nobody/registered")
+    response = asyncio.run(transport.handle_async_request(request))
+    assert response.status_code == 404, (
+        f"an unmatched route answered {response.status_code} — the transport is "
+        "more forgiving than real HTTP, and a test calling the wrong endpoint would pass"
+    )
