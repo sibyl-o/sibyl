@@ -1697,6 +1697,9 @@ paths:
         shell as innerHTML on nav. Valid names live in PAGES dict:
         live, strategies, risk, models, markets, audit, chatops,
         synthesis, festina, alpha-health, settings.
+        Supports conditional GET via If-None-Match / ETag (W3-T1 CLIENT-04):
+        the ETag is stable within a process (CSP nonce + file mtime), so
+        repeat navigations in the same session return 304 without re-rendering.
       parameters:
         - in: path
           name: name
@@ -1704,6 +1707,14 @@ paths:
           schema:
             type: string
             enum: [live, strategies, risk, models, markets, audit, chatops, synthesis, festina, alpha-health, settings]
+        - in: header
+          name: if-none-match
+          required: false
+          schema:
+            type: string
+          description: >
+            ETag value from a prior response. When it matches the server's
+            current ETag the server returns 304 Not Modified with no body.
       responses:
         '200':
           description: Page fragment HTML
@@ -1711,6 +1722,8 @@ paths:
             text/html:
               schema:
                 type: string
+        '304':
+          description: Page fragment not modified (ETag matched; no body returned)
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
