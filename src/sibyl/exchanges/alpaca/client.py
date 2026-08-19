@@ -1142,7 +1142,16 @@ class AlpacaClient(MarketClient):
             # captured-shape contract test).
             data = await self._request("DELETE", "/v2/orders")
             results = data.get("results", []) if isinstance(data, dict) else data
-            cancelled = len(results) if isinstance(results, list) else 0
+            if not isinstance(results, list):
+                results = []
+            # SUCCESSES only (panel, 7/7): each 207 item carries its own
+            # per-order status, and len() counted a 500 as "cancelled" — the
+            # misreport that leaves a live order on the book while the caller
+            # believes the account is flat. A malformed item with no status
+            # counts as FAILURE, never success.
+            cancelled = sum(
+                1 for r in results if isinstance(r, dict) and 200 <= int(r.get("status") or 0) < 300
+            )
         else:
             # Filter by symbol: list open orders then cancel matching
             params: dict[str, str] = {"status": "open", "symbols": contract_id}

@@ -72,9 +72,13 @@ class TestCapturedMlegOrder:
     def test_leg_prices_convert_to_the_cents_the_ledger_books(self):
         body = _fixture("order_mleg_filled_nested")["body"]
         legs = multileg_trade_log_legs(body)
-        prices = sorted(leg["fill_price_cents"] for leg in legs)
-        # The real fill: bought 744P @ 4.01, sold 749P @ 4.72.
-        assert prices == [401, 472]
+        # Symbol -> price MAPPING, not sorted values: a regression swapping the
+        # two legs' prices would survive a sorted comparison (panel, OpenAI).
+        by_symbol = {leg["symbol"]: leg["fill_price_cents"] for leg in legs}
+        assert by_symbol == {
+            "SPY260918P00749000": 472,  # sold
+            "SPY260918P00744000": 401,  # bought
+        }
 
     def test_the_package_credit_converts_to_cents(self):
         body = _fixture("order_mleg_filled_nested")["body"]
@@ -114,14 +118,22 @@ class TestCapturedPositions:
         client, transport = _make_client()
         transport._responses = {"GET /v2/positions": _route("positions")}
         positions = await client.get_positions()
-        assert positions, "the captured book has 18 positions"
-        assert all(p.quantity >= 0 for p in positions)
         raw = _fixture("positions")["body"]
-        n_short_raw = sum(1 for r in raw if str(r.get("side", "")).lower() == "short")
-        n_short_parsed = sum(1 for p in positions if p.side == Side.SELL)
-        assert n_short_parsed == n_short_raw, (
-            "every wire-side 'short' must parse to Side.SELL — a dropped sign "
-            "is how the reconciler reported 100-unit phantom drift"
+        assert len(positions) == len(raw) == 18
+        # The wire sends shorts as NEGATIVE qty ("-1") AND side "short" — so
+        # magnitude-plus-side is a real conversion, not a formality. Absolute
+        # pins from the capture (panel: a self-referential count passes
+        # vacuously and follows fixture drift):
+        assert all(p.quantity >= 0 for p in positions)
+        shorts = {p.contract_id: p.quantity for p in positions if p.side == Side.SELL}
+        assert shorts == {
+            "AAPL260828P00325000": 1,
+            "AAPL260904P00320000": 2,
+            # the campaign's own short leg, live at capture time:
+            "SPY260918P00749000": 1,
+        }, (
+            "every wire-side 'short' must parse to Side.SELL with |qty| — a "
+            "dropped sign is how the reconciler reported 100-unit phantom drift"
         )
 
 
@@ -160,14 +172,41 @@ class TestBulkCancel207:
             )
         }
         cancelled = await client.cancel_all_orders()
-        assert cancelled == 3, "the 207 wrapper and its reader disagree on shape"
+        assert cancelled == 2, (
+            "cancelled means SUCCEEDED (status < 300): ord-3's 500 is an order "
+            "still on the book, and counting it is the misreport that leaves a "
+            "caller believing the account is flat"
+        )
+
+    async def test_bulk_cancel_reports_ZERO_when_every_item_failed(self):
+        client, transport = _make_client()
+        transport._responses = {
+            "DELETE /v2/orders": _mock_response(
+                207,
+                [{"id": "ord-1", "status": 500}, {"id": "ord-2"}],  # no status = failure
+            )
+        }
+        assert await client.cancel_all_orders() == 0
 
 
 # --- the adapter's NoUsableQuote guarantee ---------------------------------------
 
 
+class _NotFoundClient:
+    """Every read raises ContractNotFoundError — the vendor answering ABSENT."""
+
+    async def get_market_data(self, underlying):
+        raise ContractNotFoundError("Not found: /v2/stocks/SPY/trades/latest")
+
+    async def get_options_chain(self, *a, **kw):
+        raise ContractNotFoundError("Not found: /v2/options/contracts")
+
+    async def get_options_snapshot(self, symbols):
+        raise ContractNotFoundError("Not found: /v1beta1/options/snapshots")
+
+
 class _OutageClient:
-    """Every read raises the client's own error family — a vendor outage."""
+    """Every read raises a bare MarketError — auth/429/5xx territory."""
 
     async def get_market_data(self, underlying):
         raise MarketError("503 upstream")
@@ -180,31 +219,51 @@ class _OutageClient:
 
 
 class TestAdapterQuoteGuarantee:
-    """The docstring promised "anything it cannot read raises NoUsableQuote";
-    quotes()/spot_cents() didn't implement it, so a vendor outage became a
-    streak-breaking `failed` session instead of the coded green decline. The
-    guarantee is now real: MarketError -> NoUsableQuote on every read."""
+    """NARROW translation (panel, 7/7 legs): only ContractNotFoundError — the
+    vendor ANSWERING that the data is absent — becomes the coded green
+    NoUsableQuote. Every other MarketError (401/422/429/5xx) stays a
+    streak-breaking failure: a malformed symbol WE built that 404s/422s
+    forever must break the streak loudly, not decline green daily while the
+    campaign looks healthy. Green is the code path nobody audits (Kimi)."""
 
-    async def test_spot_outage_is_a_no_quote_not_a_crash(self):
+    async def test_a_confirmed_ABSENT_read_is_a_no_quote(self):
         from run_sleeve_producer import NoUsableQuote
 
-        market = AlpacaMarket(_OutageClient())
+        market = AlpacaMarket(_NotFoundClient())
         with pytest.raises(NoUsableQuote):
             await market.spot_cents("SPY")
-
-    async def test_chain_outage_is_a_no_quote(self):
-        from run_sleeve_producer import NoUsableQuote
-
-        market = AlpacaMarket(_OutageClient())
         with pytest.raises(NoUsableQuote):
             await market.put_chain("SPY", dte_min=25, dte_max=50)
-
-    async def test_quotes_outage_is_a_no_quote(self):
-        from run_sleeve_producer import NoUsableQuote
-
-        market = AlpacaMarket(_OutageClient())
         with pytest.raises(NoUsableQuote):
             await market.quotes(["SPY260918P00745000"])
+
+    async def test_a_vendor_OUTAGE_still_breaks_the_streak(self):
+        """A 503/401/429 is NOT the vendor answering "absent" — coding it
+        green would let an auth rot or a rate-limit spiral report a healthy
+        arm forever."""
+        market = AlpacaMarket(_OutageClient())
+        with pytest.raises(MarketError):
+            await market.spot_cents("SPY")
+        with pytest.raises(MarketError):
+            await market.put_chain("SPY", dte_min=25, dte_max=50)
+        with pytest.raises(MarketError):
+            await market.quotes(["SPY260918P00745000"])
+
+    async def test_a_priceless_but_valid_response_is_a_no_quote(self):
+        """int(None) crashed into a streak-breaking failed; a valid response
+        with no last trade is a no-quote condition (GLM)."""
+        from run_sleeve_producer import NoUsableQuote
+
+        class NoTrade:
+            async def get_market_data(self, underlying):
+                class MD:
+                    last_price_cents = None
+
+                return MD()
+
+        market = AlpacaMarket(NoTrade())
+        with pytest.raises(NoUsableQuote):
+            await market.spot_cents("SPY")
 
     async def test_a_NON_read_error_still_propagates(self):
         """The guarantee covers reads the vendor failed, not bugs in our code:

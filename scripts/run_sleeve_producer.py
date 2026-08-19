@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from sibyl.exchanges.alpaca.auth import AlpacaAuth  # noqa: E402
 from sibyl.exchanges.alpaca.client import AlpacaClient  # noqa: E402
-from sibyl.markets.base import ContractNotFoundError, MarketError  # noqa: E402
+from sibyl.markets.base import ContractNotFoundError  # noqa: E402
 from sibyl.trading.sleeves.rules.put_credit_spread import (  # noqa: E402
     NoUsableQuote,
     PutCreditSpreadRule,
@@ -57,13 +57,16 @@ class AlpacaMarket:
     raises ``NoUsableQuote``, which the runner records as the coded decline
     ``quote_unavailable`` rather than as a strategy decision.
 
-    That guarantee is IMPLEMENTED, not just stated (P2b — the docstring made
-    the claim while ``quotes()`` and ``spot_cents()`` propagated vendor errors
-    raw, so an Alpaca outage became a streak-breaking ``failed`` session
-    instead of the coded green decline): every read translates the client's
-    ``MarketError`` family into ``NoUsableQuote``. ONLY that family — a
-    TypeError in our own code must stay a loud failure, or the coded decline
-    becomes a rug for defects.
+    That guarantee is IMPLEMENTED, not just stated, and NARROWLY (P2b panel,
+    7 of 7 legs): only ``ContractNotFoundError`` — the vendor ANSWERING that
+    the data does not exist — becomes ``NoUsableQuote``. Every other
+    ``MarketError`` (401 auth, 422 a request WE built wrong, 429, 5xx) still
+    propagates into a streak-breaking ``failed``: a malformed OCC symbol that
+    404s/422s forever must break the streak loudly, not decline green daily
+    while the campaign looks healthy. This also gives ``ContractNotFoundError``
+    ONE meaning system-wide: "the vendor answered: absent" (matching its role
+    in the tri-state submit recovery). A TypeError in our own code likewise
+    stays loud — the coded decline must never become a rug for defects.
     """
 
     def __init__(self, client: AlpacaClient) -> None:
@@ -72,8 +75,14 @@ class AlpacaMarket:
     async def spot_cents(self, underlying: str) -> int:
         try:
             md = await self.client.get_market_data(underlying)
-        except MarketError as exc:
-            raise NoUsableQuote(f"spot read failed for {underlying}: {exc}") from exc
+        except ContractNotFoundError as exc:
+            logger.warning("spot 404 for %s — verify symbol encoding: %s", underlying, exc)
+            raise NoUsableQuote(f"no market data for {underlying}: {exc}") from exc
+        if md.last_price_cents is None:
+            # A valid response with no last trade is a no-quote condition
+            # (illiquid/pre-open), not a defect — int(None) would have crashed
+            # into a streak-breaking failed (panel, GLM).
+            raise NoUsableQuote(f"no last price for {underlying}")
         return int(md.last_price_cents)
 
     async def put_chain(self, underlying: str, *, dte_min: int, dte_max: int) -> list[dict]:
@@ -88,8 +97,9 @@ class AlpacaMarket:
                 option_type="put",
                 limit=500,
             )
-        except MarketError as exc:
-            raise NoUsableQuote(f"chain read failed for {underlying}: {exc}") from exc
+        except ContractNotFoundError as exc:
+            logger.warning("chain 404 for %s — verify symbol encoding: %s", underlying, exc)
+            raise NoUsableQuote(f"no chain for {underlying}: {exc}") from exc
         if not contracts:
             raise NoUsableQuote(f"empty put chain for {underlying}")
         # NEAREST expiry only. Mixing expiries would let the rule build a
@@ -110,8 +120,9 @@ class AlpacaMarket:
     async def quotes(self, symbols: list[str]) -> dict[str, Any]:
         try:
             return await self.client.get_options_snapshot(list(symbols))
-        except MarketError as exc:
-            raise NoUsableQuote(f"quote read failed for {len(symbols)} symbols: {exc}") from exc
+        except ContractNotFoundError as exc:
+            logger.warning("snapshot 404 (%d symbols) — verify encoding: %s", len(symbols), exc)
+            raise NoUsableQuote(f"no snapshot for {len(symbols)} symbols: {exc}") from exc
 
 
 class _BrokerAdapter:
