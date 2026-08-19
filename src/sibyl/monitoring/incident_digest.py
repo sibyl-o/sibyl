@@ -58,7 +58,7 @@ _M2_RETURNS_DIR = Path("data/research/options_sleeve_returns")
 _M2_CONTROL_STEM = "control_1n"
 # Yardsticks, never members (mirrors write_options_sleeve_returns.py's
 # CONTROL_MODEL_ID/BENCHMARK_MODEL_ID): excluded from the max-member count.
-_M2_RESERVED_STEMS = frozenset({"control_1n", "benchmark_putwrite"})
+_M2_RESERVED_STEMS = frozenset({"control_1n", "benchmark_putwrite", "benchmark_putwrite_v2"})
 _M4_SIDECAR_DIR = Path("data/research")
 # The adr025 watch timer's sidecar; watch_* basenames are gitignored so the
 # newest is discovered by glob. adr025_mlb_look1_latest.json is the artifact

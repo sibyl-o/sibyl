@@ -133,5 +133,26 @@ def test_main_missing_parquet_is_failsoft(tmp_path):
 def test_benchmark_model_id_matches_reserved_name():
     from sibyl.trading.sleeves.manifest import RESERVED_NAMES
 
-    assert BENCHMARK_MODEL_ID == "benchmark_putwrite"
+    assert BENCHMARK_MODEL_ID == "benchmark_putwrite_v2", (
+        "the v1 identity is INVALIDATED: its engine sized entries with expiry "
+        "P&L credited at entry, reserved no collateral for open trades, and "
+        "fed future-dated losses to the DD gate (panel audit 2026-08-19). A "
+        "repaired engine must not publish under the identity whose history it "
+        "contradicts — the 587 v1 rows stay frozen as history, never extended."
+    )
     assert BENCHMARK_MODEL_ID in RESERVED_NAMES
+
+
+def test_the_retired_v1_identity_stays_reserved():
+    """`benchmark_putwrite` (v1) must remain in RESERVED_NAMES even though
+    nothing writes it any more: the name now denotes a frozen, invalidated
+    history, and a strategy claiming it would inherit that record."""
+    from sibyl.trading.sleeves.manifest import RESERVED_NAMES
+
+    assert "benchmark_putwrite" in RESERVED_NAMES
+
+
+def test_the_default_out_path_carries_the_new_identity():
+    from write_benchmark_putwrite import DEFAULT_OUT
+
+    assert DEFAULT_OUT.endswith("benchmark_putwrite_v2.jsonl")
