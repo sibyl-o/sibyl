@@ -10,7 +10,12 @@ from unittest.mock import MagicMock, patch
 import httpx
 
 from sibyl.llm.batch_jobs import BatchResult, run_batch
-from sibyl.llm.local_client import OllamaClient, OllamaError, PreflightFailure
+from sibyl.llm.local_client import (
+    OllamaClient,
+    OllamaError,
+    OllamaReadTimeoutError,
+    PreflightFailure,
+)
 
 
 @dataclass
@@ -147,6 +152,7 @@ def test_run_batch_llm_backend_error_logs_error_not_exception(caplog: Any) -> No
             items=[{"x": 1}],
             prompt_template="x={x}",
             client=_OllamaDownClient(),
+            max_retries_on_timeout=0,  # connection errors are never retried anyway
         )
 
     assert len(results) == 1
@@ -398,6 +404,158 @@ def test_run_batch_time_budget_generous_processes_all() -> None:
     )
     assert client.calls == 5
     assert not any(r.extra.get("aborted") for r in results)
+
+
+# ---------------------------------------------------------------------------
+# Read-timeout retry (OPS_TICKET #2908)
+# ---------------------------------------------------------------------------
+
+
+class _TimeoutThenSuccessProxy:
+    """Raises OllamaReadTimeoutError on the first call, succeeds on the second."""
+
+    def __init__(self, success_text: str = '{"ok": 1}') -> None:
+        self.calls = 0
+        self._success_text = success_text
+
+    def create(self, **_kw: Any) -> _FakeResponse:
+        self.calls += 1
+        if self.calls == 1:
+            raise OllamaReadTimeoutError("Ollama read timeout after 300.0s: timed out")
+        return _FakeResponse(content=[_FakeTextBlock(text=self._success_text)])
+
+
+class _TimeoutThenSuccessClient:
+    def __init__(self, success_text: str = '{"ok": 1}') -> None:
+        self.messages = _TimeoutThenSuccessProxy(success_text)
+
+
+def test_run_batch_read_timeout_retried_once_succeeds() -> None:
+    # OPS_TICKET #2908: a single transient read timeout must not mark the item
+    # aborted — run_batch retries once and the item should succeed.
+    client = _TimeoutThenSuccessClient()
+    items = [{"x": 1}]
+    results = run_batch(items=items, prompt_template="x={x}", client=client)
+    assert len(results) == 1
+    assert client.messages.calls == 2, "expected exactly 2 LLM calls (first timeout, one retry)"
+    assert results[0].parsed == {"ok": 1}
+    assert not results[0].extra.get("aborted")
+    assert results[0].error is None
+
+
+def test_run_batch_read_timeout_retry_logs_warning(caplog: Any) -> None:
+    # The retry must be logged at WARNING so the journal shows what happened
+    # without triggering the incident digest's "LLM backend error" pattern.
+    client = _TimeoutThenSuccessClient()
+    with caplog.at_level(logging.WARNING, logger="sibyl.llm.batch_jobs.llm_batch_runner"):
+        run_batch(items=[{"x": 1}], prompt_template="x={x}", client=client)
+    warn_records = [r for r in caplog.records if "read timeout" in r.message.lower()]
+    assert warn_records, "expected a WARNING log about the read timeout retry"
+    # Must be WARNING level, not ERROR (ERROR triggers the incident digest).
+    assert all(r.levelno == logging.WARNING for r in warn_records)
+
+
+def test_run_batch_read_timeout_both_attempts_fail_marks_aborted() -> None:
+    # If the retry also times out, the item is aborted and the run exits 2.
+    class _AlwaysTimeoutProxy:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def create(self, **_kw: Any) -> Any:
+            self.calls += 1
+            raise OllamaReadTimeoutError("Ollama read timeout after 300.0s: timed out")
+
+    class _AlwaysTimeoutClient:
+        def __init__(self) -> None:
+            self.messages = _AlwaysTimeoutProxy()
+
+    client = _AlwaysTimeoutClient()
+    results = run_batch(
+        items=[{"x": 1}],
+        prompt_template="x={x}",
+        client=client,
+        max_retries_on_timeout=1,
+    )
+    assert len(results) == 1
+    assert client.messages.calls == 2, "should attempt original + 1 retry before aborting"
+    assert results[0].parsed is None
+    assert results[0].error and "read timeout" in results[0].error.lower()
+
+
+def test_run_batch_read_timeout_retry_disabled_aborts_immediately() -> None:
+    # max_retries_on_timeout=0 restores the pre-OPS#2908 behaviour: no retry.
+    client = _TimeoutThenSuccessClient()
+    results = run_batch(
+        items=[{"x": 1}],
+        prompt_template="x={x}",
+        client=client,
+        max_retries_on_timeout=0,
+    )
+    assert client.messages.calls == 1, "no retry when max_retries_on_timeout=0"
+    assert results[0].parsed is None
+    assert results[0].error and "timeout" in results[0].error.lower()
+
+
+def test_run_batch_connection_refused_not_retried() -> None:
+    # Connection errors must NOT be retried — the backend is clearly down.
+    class _ConnRefusedProxy:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def create(self, **_kw: Any) -> Any:
+            self.calls += 1
+            raise OllamaError("Ollama connection refused at http://localhost:11434")
+
+    class _ConnRefusedClient:
+        def __init__(self) -> None:
+            self.messages = _ConnRefusedProxy()
+
+    client = _ConnRefusedClient()
+    results = run_batch(
+        items=[{"x": 1}],
+        prompt_template="x={x}",
+        client=client,
+        max_retries_on_timeout=1,  # retry budget exists but should not apply
+    )
+    assert client.messages.calls == 1, "connection errors must not be retried"
+    assert results[0].parsed is None
+
+
+def test_run_batch_read_timeout_retry_does_not_increment_circuit_breaker_on_success() -> None:
+    # A retry that succeeds must reset consecutive_failures, not leave the
+    # circuit breaker primed (a timeout-then-success is not a "failure run").
+    # Verify: 5 items each timeout-then-success — none should be aborted.
+    items = [{"x": i} for i in range(5)]
+    clients = [_TimeoutThenSuccessClient() for _ in items]
+
+    class _PoolProxy:
+        def __init__(self) -> None:
+            self._inner: list[_TimeoutThenSuccessProxy] = [c.messages for c in clients]
+            self._item_idx = 0
+            self.calls: list[int] = []
+
+        def create(self, **kw: Any) -> _FakeResponse:
+            # Each item gets its own timeout-then-success proxy.
+            proxy = self._inner[min(self._item_idx, len(self._inner) - 1)]
+            result = proxy.create(**kw)
+            if proxy.calls == 2:
+                self._item_idx += 1
+            return result
+
+    class _PoolClient:
+        def __init__(self) -> None:
+            self.messages = _PoolProxy()
+
+    pool = _PoolClient()
+    results = run_batch(
+        items=items,
+        prompt_template="x={x}",
+        client=pool,
+        max_consecutive_failures=3,
+    )
+    assert len(results) == 5
+    assert not any(r.extra.get("aborted") for r in results)
+    assert all(r.parsed == {"ok": 1} for r in results)
 
 
 # ---------------------------------------------------------------------------

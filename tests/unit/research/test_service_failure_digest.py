@@ -124,6 +124,9 @@ class TestExtractCauseHint:
         # so the generic pattern skips it) then OllamaError — without a specific
         # entry the digest would label it "Unhandled exception: OllamaError",
         # which is misleading (it IS caught) and not actionable.
+        # OPS_TICKET #2908: the specific "Ollama read timeout after N" pattern now
+        # wins over the generic OllamaError pattern, giving a read-timeout-specific
+        # hint (not "restart Ollama").
         lines = [
             "Traceback (most recent call last):",
             "  File '.../httpx/_client.py', line 942, in _send_handling_auth",
@@ -138,7 +141,7 @@ class TestExtractCauseHint:
         ]
         hint = extract_cause_hint(lines)
         assert "Ollama" in hint
-        assert "systemctl" in hint
+        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint  # read-timeout-specific hint
         assert "Unhandled exception" not in hint
 
     def test_concise_backend_error_line_matches_too(self) -> None:
@@ -147,10 +150,20 @@ class TestExtractCauseHint:
         # class name, so a pattern matching only 'OllamaError:' would cover
         # exactly the traceback format this same change stops producing.
         # This is the line the journal actually shows going forward.
+        # OPS_TICKET #2908: read timeout lines now get the specific timeout hint.
         lines = [
             "2026-08-15 01:41:10 ERROR LLM backend error for item 9/82: "
             "Ollama read timeout after 300.0s: timed out",
         ]
+        hint = extract_cause_hint(lines)
+        assert "Ollama" in hint
+        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint  # actionable for timeouts
+        assert "systemctl" not in hint  # "restart Ollama" is wrong for a timeout
+
+    def test_ollama_connection_refused_still_gives_restart_hint(self) -> None:
+        # OPS_TICKET #2908: connection-refused errors are NOT read timeouts —
+        # they indicate Ollama is actually down and "restart" IS the right action.
+        lines = ["OllamaError: Ollama connection refused at http://localhost:11434"]
         hint = extract_cause_hint(lines)
         assert "Ollama" in hint
         assert "systemctl" in hint
@@ -189,6 +202,15 @@ class TestExtractCauseHint:
         assert "Ollama" in hint
         assert "systemctl" in hint
         assert "Exited with status" not in hint
+
+    def test_read_timeout_hint_wins_over_generic_ollama_hint(self) -> None:
+        # "Ollama read timeout after N" must match the timeout-specific pattern
+        # (placed before the generic OllamaError pattern) so the hint advises
+        # checking load / raising the timeout, not restarting Ollama.
+        lines = ["Ollama read timeout after 300.0s: timed out"]
+        hint = extract_cause_hint(lines)
+        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint
+        assert "systemctl" not in hint
 
     def test_first_match_wins(self) -> None:
         # ModuleNotFoundError pattern comes first; status code shouldn't override.
