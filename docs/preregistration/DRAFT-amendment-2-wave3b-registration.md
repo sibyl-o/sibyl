@@ -273,6 +273,25 @@ fixed per-contract costs, and kill-geometry differences survive
 normalization and are reported as limitations; a risk-normalized sensitivity
 (excess per unit max-loss) accompanies each look, descriptive only.
 
+### 2.6a The session reconciler (supersession of session rows)
+
+Before each session's gates, the reconciler
+(`sibyl/trading/sleeves/reconciler.py`, P3 of the panel-sequenced arc)
+resolves prior `unknown` rows — and recent dates with NO row — by querying the
+broker with the deterministic client id. It APPENDS superseding rows; history
+is never edited, and the risk counter and streak read rows last-wins per
+session date. Semantics, each pinned by test: all-legs filled → superseding
+`filled` (+ trade-log backfill; this is how a fill discovered after the poll
+budget becomes the verified fill the registration gate requires); terminal
+unfilled → superseding `failed` (NEVER `no_trade` — the arm did not decline,
+it placed an order that died, and a green coded decline a day later would
+fabricate evidence); terminal partial → `failed` carrying the residue legs
+(blocks new risk); still-working / unreachable → the unknown stands; a day-old
+broker 404 → `failed` (index lag protects seconds-old lookups, not day-old
+ones); no row AND no order → nothing (a session that never happened is not
+fabricated); today is never touched. Every superseding row's reason begins
+`reconciler:` — provenance travels with the row.
+
 ### 2.6 Multiplicity, membership, falsification
 
 Wave 3b opens with exactly one member (`spy_put_credit_spread`), so the
