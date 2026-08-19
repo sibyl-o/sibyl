@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from sibyl.exchanges.alpaca.auth import AlpacaAuth  # noqa: E402
 from sibyl.exchanges.alpaca.client import AlpacaClient  # noqa: E402
 from sibyl.markets.base import ContractNotFoundError  # noqa: E402
+from sibyl.trading.sleeves.reconciler import reconcile_sessions  # noqa: E402
 from sibyl.trading.sleeves.rules.put_credit_spread import (  # noqa: E402
     NoUsableQuote,
     PutCreditSpreadRule,
@@ -197,6 +198,25 @@ async def _main(args: argparse.Namespace) -> int:
             )
             print(f"DRY RUN plan: {plan}")
             return 0 if plan is not None else 2
+
+        # P3: resolve what prior sessions could not know, BEFORE the gates —
+        # a filled-but-unknown order becomes the verified fill; a died order
+        # becomes an honest failed; the risk budget reads the truth. Fail-soft:
+        # if the reconciler itself cannot run, the unknowns STAND, which is the
+        # conservative state (budget stays held).
+        try:
+            resolved = await reconcile_sessions(
+                _BrokerAdapter(client),
+                arm=args.arm,
+                sessions_path=args.sessions_dir / f"sessions_{args.arm}.jsonl",
+                trade_log_path=args.trade_log,
+                today=datetime.now(UTC).date(),
+                not_found_exceptions=NOT_FOUND_EXCEPTIONS,
+            )
+            for r in resolved:
+                print(f"reconciled: {r.explain}")
+        except Exception:  # noqa: BLE001 — unknowns standing is the safe state
+            logger.warning("reconciler failed — unresolved rows stand", exc_info=True)
 
         outcome = await run_session(
             arm=args.arm,
