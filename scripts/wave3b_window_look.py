@@ -71,6 +71,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    n_edges = sum(1 for r in benchmark_rows if r.get("realization") is True)
+    if n_edges < 2:
+        # A benchmark with <2 stamped realizations is a MALFORMED confirmatory
+        # series (the producer stamps edges over its full history), not a young
+        # campaign — writing a clean "0 windows < floor" artifact would record
+        # producer breakage as a legitimate empty sample (panel round 3).
+        logger.error(
+            "benchmark has %d realization edges (<2) — REFUSED, producer contract", n_edges
+        )
+        return 2
+
     pairing = pair_windows(member_rows, benchmark_rows)
     verdict = evaluate_window_gate(pairing, k_floor=args.k_floor)
 
@@ -93,6 +104,11 @@ def main(argv: list[str] | None = None) -> int:
         "excluded_windows": pairing.excluded_windows,
         "exclusion_reasons": pairing.exclusion_reasons,
         "daily_pairs_status": "descriptive only — no decision authority (amendment #2)",
+        "windows_status": (
+            "BINDING inputs to the verdict above"
+            if verdict.evaluable
+            else "NON-BINDING below the K floor — do not quote (panel round 3: quote-mining guard)"
+        ),
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(artifact, indent=2) + "\n")

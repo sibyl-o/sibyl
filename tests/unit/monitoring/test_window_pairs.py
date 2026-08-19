@@ -132,6 +132,79 @@ def test_a_window_that_OPENED_before_the_member_observed_is_prehistory(tmp_path=
     assert "first observation" in pairing.exclusion_reasons[0]
 
 
+# --- panel round 3: the garbage-in paths --------------------------------------
+
+
+def test_a_NaN_return_REFUSES_rather_than_scoring_p_zero() -> None:
+    """The panel's sharpest catch (2 legs, CRITICAL): NaN poisons `observed`,
+    every comparison with NaN is False, nothing counts — including the
+    identity — and the function returned p = 0.0: the strongest possible
+    verdict, manufactured from invalid data."""
+    rows_b = _bench({10: 0.02, 30: 0.01})
+    member = _member()
+    member[15]["return"] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        pair_windows(member, rows_b)
+
+
+def test_signflip_refuses_non_finite_deltas() -> None:
+    with pytest.raises(ValueError, match="finite"):
+        signflip_pvalue([0.01, float("nan")])
+    with pytest.raises(ValueError, match="finite"):
+        signflip_pvalue([float("inf"), 0.01])
+
+
+def test_a_return_at_or_below_minus_100pct_refuses() -> None:
+    """A wealth factor <= 0 is malformed producer output, not an observation
+    (the sleeve base is isolated precisely so NAV cannot cross zero)."""
+    member = _member()
+    member[12]["return"] = -1.0
+    with pytest.raises(ValueError, match="-1"):
+        pair_windows(member, _bench({10: 0.02, 30: 0.01}))
+
+
+def test_duplicate_dates_REFUSE_in_either_series() -> None:
+    """Silent last-wins collapsing + duplicated grid dates double-compounded
+    the same day into both legs (4 legs, HIGH). Refusal, not dedup: a
+    duplicate row is a producer bug upstream, and quietly picking one is
+    choosing evidence."""
+    dup_member = _member() + [{"date": DAYS[7].isoformat(), "return": 0.002}]
+    with pytest.raises(ValueError, match="duplicate"):
+        pair_windows(dup_member, _bench({10: 0.02, 30: 0.01}))
+    dup_bench = _bench({10: 0.02, 30: 0.01})
+    dup_bench.append({"date": DAYS[3].isoformat(), "return": 0.0})
+    with pytest.raises(ValueError, match="duplicate"):
+        pair_windows(_member(), dup_bench)
+
+
+def test_a_member_date_the_BENCHMARK_lacks_excludes_the_window() -> None:
+    """The asymmetric hole (6 of 7 legs): member gaps excluded loudly while a
+    BENCHMARK grid hole silently shrank the compounding — the member's return
+    on the orphan date vanished from the window with no exclusion counted.
+    Same-grid is an assumption; this makes it an enforced contract."""
+    bench = [r for r in _bench({10: 0.02, 30: 0.01, 50: 0.03}) if r["date"] != DAYS[20].isoformat()]
+    pairing = pair_windows(_member(), bench)
+    assert [(w.start, w.end) for w in pairing.windows] == [(DAYS[30], DAYS[50])]
+    assert pairing.excluded_windows == 1
+    assert "benchmark" in pairing.exclusion_reasons[0]
+
+
+def test_a_stringy_realization_flag_is_NOT_an_edge() -> None:
+    """`"realization": "false"` is truthy; truthiness would mint a window edge
+    from a serialization accident. Only the JSON literal true counts."""
+    bench = _bench({10: 0.02, 30: 0.01})
+    bench[20]["realization"] = "false"  # type: ignore[index]
+    pairing = pair_windows(_member(), bench)
+    assert len(pairing.windows) == 1  # still exactly (10, 30]
+
+
+def test_k_floor_below_one_refuses() -> None:
+    """`--k-floor 0` would make any single window 'evaluable' — the floor is
+    the protocol's number and zero is not a floor."""
+    with pytest.raises(ValueError, match="floor"):
+        evaluate_window_gate(_pairing_with(6), k_floor=0)
+
+
 # --- the exact sign-flip test -------------------------------------------------
 
 

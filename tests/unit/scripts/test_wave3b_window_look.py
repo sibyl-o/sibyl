@@ -88,6 +88,40 @@ def test_missing_series_is_a_REFUSAL_exit_2_no_artifact(tmp_path: Path) -> None:
     assert not out.exists(), "a refusal must not leave a look-shaped artifact behind"
 
 
+def test_a_benchmark_with_fewer_than_two_edges_is_a_REFUSAL(tmp_path: Path) -> None:
+    """A flagless benchmark is producer breakage, not a young campaign: a clean
+    "0 windows < floor" artifact would record breakage as an empty sample."""
+    member, bench = _series(tmp_path, n_edges=1)
+    out = tmp_path / "look.json"
+    rc = main(
+        ["--member", str(member), "--benchmark", str(bench), "--k-floor", "6", "--out", str(out)]
+    )
+    assert rc == 2
+    assert not out.exists()
+
+
+def test_below_floor_windows_are_tagged_do_not_quote(tmp_path: Path) -> None:
+    member, bench = _series(tmp_path, n_edges=3)
+    out = tmp_path / "look.json"
+    assert (
+        main(
+            [
+                "--member",
+                str(member),
+                "--benchmark",
+                str(bench),
+                "--k-floor",
+                "6",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    artifact = json.loads(out.read_text())
+    assert "NON-BINDING" in artifact["windows_status"]
+
+
 def test_k_floor_is_required() -> None:
     import pytest
 

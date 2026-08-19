@@ -38,6 +38,7 @@ DESCRIPTIVE diagnostics only — they carry no Wave-3b decision authority.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import date
 from itertools import product
@@ -92,18 +93,43 @@ class WindowGateVerdict:
     reason: str
 
 
-def _parse_rows(rows: list[dict]) -> dict[date, float]:
-    return {date.fromisoformat(str(r["date"])): float(r["return"]) for r in rows}
+def _parse_rows(rows: list[dict], *, series: str) -> dict[date, float]:
+    """Parse and REFUSE malformed producer output (panel round 3).
+
+    * a non-finite return poisons the sign-flip enumeration — every comparison
+      with NaN is False, nothing counts (including the identity), and the test
+      returned p = 0.0: the strongest possible verdict, manufactured;
+    * a return <= -1 is a wealth factor <= 0 — the sleeve base is isolated
+      precisely so NAV cannot cross zero, so this is producer breakage;
+    * duplicate dates double-compound the same day into both legs (and
+      duplicate edges would mint phantom zero-delta windows that push K over
+      the floor). Refusal, not dedup: quietly picking one row is choosing
+      evidence.
+    """
+    out: dict[date, float] = {}
+    for r in rows:
+        d = date.fromisoformat(str(r["date"]))
+        v = float(r["return"])
+        if not math.isfinite(v):
+            raise ValueError(f"{series} return on {d} is not finite ({v!r})")
+        if v <= -1.0:
+            raise ValueError(f"{series} return on {d} is <= -1 ({v!r}) — wealth factor <= 0")
+        if d in out:
+            raise ValueError(f"{series} has a duplicate row for {d}")
+        out[d] = v
+    return out
 
 
 def pair_windows(member_rows: list[dict], benchmark_rows: list[dict]) -> WindowPairing:
     """Pair member and benchmark over the benchmark's realization windows."""
-    member = _parse_rows(member_rows)
+    member = _parse_rows(member_rows, series="member")
+    bench = _parse_rows(benchmark_rows, series="benchmark")
+    # Only the JSON literal true is an edge — truthiness would mint a window
+    # edge from a serialization accident ("false" is a truthy string).
     edges = sorted(
-        date.fromisoformat(str(r["date"])) for r in benchmark_rows if r.get("realization")
+        date.fromisoformat(str(r["date"])) for r in benchmark_rows if r.get("realization") is True
     )
-    bench_dates = sorted(date.fromisoformat(str(r["date"])) for r in benchmark_rows)
-    bench = _parse_rows(benchmark_rows)
+    bench_dates = sorted(bench)
 
     member_first = min(member) if member else None
     windows: list[RealizationWindow] = []
@@ -125,8 +151,21 @@ def pair_windows(member_rows: list[dict], benchmark_rows: list[dict]) -> WindowP
             excluded += 1
             reasons.append(
                 f"({start}, {end}]: member has no row for {len(missing)} of "
-                f"{len(grid)} dates (first: {missing[0]}) — compounding over a "
-                "hole understates the member; the window is not evaluable"
+                f"{len(grid)} dates (first: {missing[0]}) — compounding across "
+                "the hole would fabricate the member return; not evaluable"
+            )
+            continue
+        # The SYMMETRIC hole (panel round 3, 6 of 7 legs): a member row on a
+        # date the BENCHMARK grid lacks would silently vanish from the
+        # compounding with no exclusion counted. Same-grid is a contract, not
+        # an assumption — enforce it per window.
+        orphans = [d for d in member if start < d <= end and d not in bench]
+        if orphans:
+            excluded += 1
+            reasons.append(
+                f"({start}, {end}]: benchmark grid lacks {len(orphans)} member "
+                f"date(s) (first: {orphans[0]}) — the member's return there "
+                "would silently vanish from the compounding; not evaluable"
             )
             continue
         m_ret = 1.0
@@ -147,14 +186,24 @@ def pair_windows(member_rows: list[dict], benchmark_rows: list[dict]) -> WindowP
 
 
 def signflip_pvalue(deltas: list[float]) -> float:
-    """Exact one-sided (greater) sign-flip randomization p-value.
+    """Exact one-sided (greater) SIGN-FLIP randomization p-value.
 
-    Under H0 (member adds nothing; deltas symmetric about zero) every sign
-    assignment is equally likely. p = the fraction of all 2^K assignments
-    whose mean is >= the observed mean — the identity assignment included, so
-    p is never 0 and never flatters. Deterministic: full enumeration, no RNG,
-    which a pre-registered verdict can be re-run to the exact same digit.
+    Deliberately not called a "Fisher randomization test" (panel round 3): no
+    randomized assignment mechanism exists here. Exactness rests on the
+    pre-registered SYMMETRY assumption — under H0 the window deltas are
+    symmetric about zero and exchangeable in sign, which non-overlapping
+    realization windows support and amendment #2 registers explicitly.
+
+    p = the fraction of all 2^K sign assignments whose sum is >= the observed
+    sum (equivalent to means; K is fixed), the identity included, so p is
+    never 0 and never flatters. `math.fsum` on BOTH sides — exactly rounded
+    and order-independent, so genuine ties bit-agree and no tolerance band is
+    needed (an epsilon is an unregistered tie rule). Deterministic: full
+    enumeration, no RNG; a verdict re-runs to the identical digit.
     """
+    for x in deltas:
+        if not math.isfinite(x):
+            raise ValueError(f"non-finite delta {x!r} — refuse, never a p-value")
     if not deltas:
         raise ValueError("no deltas — an empty sample has no p-value, not p=1")
     k = len(deltas)
@@ -163,10 +212,10 @@ def signflip_pvalue(deltas: list[float]) -> float:
             f"{k} windows exceeds the exact-enumeration bound ({_MAX_EXACT_K}); "
             "a pre-registered approximation is required, not a silent switch"
         )
-    observed = float(sum(deltas))
+    observed = math.fsum(deltas)
     at_least = 0
     for signs in product((1.0, -1.0), repeat=k):
-        if sum(s * d for s, d in zip(signs, deltas)) >= observed - 1e-15:
+        if math.fsum(s * d for s, d in zip(signs, deltas)) >= observed:
             at_least += 1
     return float(at_least) / float(2**k)
 
@@ -178,6 +227,10 @@ def evaluate_window_gate(pairing: WindowPairing, *, k_floor: int) -> WindowGateV
     M2-shaped trap. Below the pre-registered K the gate refuses to produce a
     p-value at all, because a number that exists gets quoted.
     """
+    if k_floor < 1:
+        raise ValueError(
+            f"k_floor={k_floor} — the floor is the protocol's number and 0 is not a floor"
+        )
     n = len(pairing.windows)
     if n < k_floor:
         return WindowGateVerdict(
