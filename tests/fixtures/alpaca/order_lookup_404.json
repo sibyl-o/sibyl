@@ -1,0 +1,18 @@
+{
+  "description": "CAPTURED Alpaca paper-API response \u2014 the broker ANSWERING 'no such order' \u2014 the body behind ContractNotFoundError, and the shape the tri-state recovery treats as a confirmed absence (vs unreachable). Recorded by scripts/capture_alpaca_fixtures.py; recapture with that script rather than hand-editing (a hand-edited fixture is a remembered body wearing a captured one's provenance).",
+  "captured_at": "2026-08-19T17:14:57.039173+00:00",
+  "endpoint": "/v2/orders:by_client_order_id",
+  "method": "GET",
+  "params": {
+    "client_order_id": "fixture-capture-no-such-order"
+  },
+  "status_code": 404,
+  "scrubbed": [
+    "account_id",
+    "account_number"
+  ],
+  "body": {
+    "code": 40410000,
+    "message": "order not found for fixture-capture-no-such-order"
+  }
+}
