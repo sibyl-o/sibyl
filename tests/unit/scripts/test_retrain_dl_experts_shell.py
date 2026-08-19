@@ -240,23 +240,22 @@ class TestPerArchIsolation:
         (warm,) = [c for c in called if "--samples-only" in c]
         assert "--max-samples" not in warm, warm
 
-    def test_default_max_samples_sized_for_12g_cap(self, tmp_path: Path):
-        """The production default (env unset) must fit the unit's 12G cap,
-        with headroom, for the BINDING arch (wavenet, lookback=60) — not
-        just the lighter archs.
+    def test_default_max_samples_is_40000(self, tmp_path: Path):
+        """The production default (env unset) must be 40000 — sized for training time.
 
-        OPS #2408: the default was 150000 — the driver help's sizing for a
-        30 GB MemoryMax cap — but the unit sets MemoryMax=12G, so the first
-        arch (tft, lookback=30) was OOM-killed. A flat `150000 * (12/30) =
-        60000` rescale (the first fix attempt) is NOT actually safe: using
-        the driver help's own documented formula (samples * lookback *
-        214 features * 4 bytes, multiplied 3-4x for torch buffers — the same
-        formula that explains the 2026-05-19 872k-sample/73GB incident),
-        wavenet at 60000 samples lands at 9.2-12.3 GB — at or over the 12G
-        cap, with ~zero headroom. 40000 gives wavenet 6.2-8.2 GB, real
-        headroom under the same worst-case multiplier. The default must
-        never regress to either the 30G-sized 150000 or the under-margined
-        60000.
+        OPS #2408: the original default was 150000 (the driver help's sizing for a
+        30 GB cap). When copied into the 12G unit it OOM-killed tft on 2026-07-26.
+        40000 was derived against wavenet (lookback=60, the binding arch): formula
+        from driver help (samples * lookback * 214 features * 4 bytes * 3-4x torch
+        buffers) gives wavenet 6.2-8.2 GB — safe under both the old 12G cap and the
+        current 24G cap (MemoryMax raised 2026-07-29).
+
+        OPS #2909 (2026-08-19): the unit's MemoryMax=24G now has real headroom at
+        40000, so the binding constraint is TRAINING TIME, not memory. Raising to
+        60000+ would slow per-arch training and risk the 9h TimeoutStartSec. Keep
+        40000 until the timeout budget is re-derived alongside any sample increase.
+        The default must never regress to the 30G-sized 150000 or the old 60000
+        that was unsafe under the 12G cap.
         """
         _, called, _ = _run(tmp_path, omit_max_samples=True)
         arch_calls = [c for c in called if "--arch " in c]

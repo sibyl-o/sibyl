@@ -166,6 +166,30 @@ def test_swap_is_pinned_to_the_incident_value() -> None:
     )
 
 
+def test_timeout_has_enough_headroom() -> None:
+    """TimeoutStartSec must provide real margin over the ~5-6h CPU training budget.
+
+    OPS #2909 (2026-08-19): the old 21600s (6h) limit matched the upper estimate
+    with zero margin. On 2026-08-16 the retrain was SIGTERM'd — the sample-gen
+    step grows as the crypto parquet accumulates, and any load variance eats into
+    the remaining arch-training budget. The fix (32400 = 9h) gives ~50% headroom.
+
+    This test enforces a FLOOR of 28800 (8h), not an exact value, because the
+    "right" timeout is "enough headroom" — if the estimate grows, the timeout
+    should grow with it, and any value >= 8h satisfies the contract. Raising the
+    timeout now requires also revising the in-script estimate comment; this test
+    prevents collapsing the margin back silently.
+    """
+    values = _directive(_service(), "TimeoutStartSec")
+    assert values, "TimeoutStartSec must remain set"
+    assert int(values[-1]) >= 28800, (
+        f"TimeoutStartSec={values[-1]!r} < 8h (28800s) — the ~5-6h CPU training budget "
+        "needs real margin. 21600 (6h) was the OPS #2909 timeout that SIGTERM'd the "
+        "2026-08-16 retrain. Raise the timeout (and re-derive the estimate comment in "
+        "retrain_dl_experts_weekly.sh) if the pipeline grows further; never shrink below 8h."
+    )
+
+
 def test_oom_score_adjust_is_pinned() -> None:
     """OOMScoreAdjust must be EXACTLY 500 — the retrain is the PREFERRED
     victim under a box-wide OOM (positive = MORE likely to be killed), so a

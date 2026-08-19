@@ -69,23 +69,23 @@ PY="${SIBYL_DL_COHORT_PY:-/home/sibyl/sibyl/.venv/bin/python}"
 ARCHES=(tft mamba itransformer kan wavenet)
 
 # Row cap applied AFTER generate_samples, per arch (see the driver's
-# --max-samples help). Sized for THIS unit's MemoryMax=12G cgroup cap,
-# against the BINDING arch (wavenet), not a flat rescale of the old constant.
+# --max-samples help). Sized for training-time headroom under the 6h→9h
+# TimeoutStartSec budget, against the BINDING arch (wavenet, lookback=60).
 #
 # OOM FIX (2026-07-26, OPS #2408): the default was 150000 — the driver help's
-# sizing for a 30 GB cap, copied in on 2026-06-01, NOT this unit's 12G
-# (MemoryMax=12G since 2026-04-23). The FIRST arch (tft) OOM-killed the unit
-# on 2026-07-26. A flat `150000 * (12/30) = 60000` rescale is NOT actually
-# safe: using the driver help's own documented formula (samples x lookback x
-# 214 features x 4 bytes, multiplied 3-4x for torch buffers — the same
-# formula the help text uses to explain the 2026-05-19 872k-sample/73GB
-# incident), the binding arch — wavenet, lookback=60, 2x tft's per-sample
-# sequence memory — lands at 9.2-12.3 GB at 60000 samples: at or over the 12G
-# cap, with ~zero headroom. 40000 gives wavenet 6.2-8.2 GB, real headroom
-# under the same worst-case multiplier (the lighter archs, lookback 24-30,
-# have far more room at 40000 and are not the constraint). Dial down further
-# (or via the env var) if a single arch ever presses the cap; raise it only
-# alongside the unit's MemoryMax, and re-derive against wavenet specifically.
+# sizing for a 30 GB cap, copied in on 2026-06-01, NOT this unit's 12G cap at
+# the time (now 24G since 2026-07-29, OPS #1493). 40000 was derived against
+# wavenet (lookback=60, 2x tft per-sample sequence memory): formula from the
+# driver help (samples x lookback x 214 features x 4 bytes x 3-4x torch
+# buffers) gives 6.2-8.2 GB at 40000 — well under both the old 12G and the
+# current 24G cap.
+#
+# TIMEOUT FIX (2026-08-19, OPS #2909): the binding constraint is no longer
+# memory but TRAINING TIME. The sample-gen step (--samples-only) grows as the
+# parquet accumulates; each per-arch train takes ~1h CPU. 40000 keeps the wall
+# clock inside the 9h TimeoutStartSec. DO NOT raise MAX_SAMPLES to exploit the
+# 24G headroom without also verifying the full run completes in < 7h and
+# revising the TimeoutStartSec comment above accordingly.
 MAX_SAMPLES="${SIBYL_DL_COHORT_MAX_SAMPLES:-40000}"
 
 # Sample-frame cache on REAL disk. NOT under /tmp: gmk's /tmp is tmpfs, whose
@@ -109,28 +109,37 @@ export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 NUMEXPR_NUM_THREADS=4 OPENBLAS_NUM_TH
 echo "[dl-retrain] starting $DATE (v17 cohort, CPU, per-arch isolated)" | tee -a "$LOG"
 
 RC=0
+RUN_START=$(date +%s)
 
 # Step 1 — generate the labeled sample frame ONCE into the cache. --samples-only
 # exits before training (and before the --max-samples trim, so the cache holds
 # the full frame; each arch trims on load). If this fails, no arch can train.
+# Elapsed time is logged on completion so future SIGTERM trips (OPS #2909) can
+# tell whether sample-gen or a specific arch consumed the budget.
+STEP_START=$(date +%s)
 echo "[dl-retrain] warming sample cache: $CACHE" | tee -a "$LOG"
 if nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
         --samples-only --samples-cache "$CACHE" --json \
         >> "$LOG" 2>&1; then
+    WARM_ELAPSED=$(( $(date +%s) - STEP_START ))
+    echo "[dl-retrain] sample-cache warm done in ${WARM_ELAPSED}s (total elapsed: $(( $(date +%s) - RUN_START ))s)" | tee -a "$LOG"
     # Step 2 — train each arch in its OWN process (memory released on exit).
     # A single arch failing is logged and does NOT abort the loop: dropping the
     # other 4 would under-count the gate. Any failure flips RC to 1 so the
     # Slack alert fires and the trip surfaces.
     for arch in "${ARCHES[@]}"; do
-        echo "[dl-retrain] training arch=$arch (isolated process)" | tee -a "$LOG"
+        ARCH_START=$(date +%s)
+        echo "[dl-retrain] training arch=$arch (isolated process, total elapsed: $(( $(date +%s) - RUN_START ))s)" | tee -a "$LOG"
         if nice -n 10 "$PY" scripts/train_crypto_v17_cohort.py \
                 --arch "$arch" --overwrite \
                 --samples-cache "$CACHE" --max-samples "$MAX_SAMPLES" --json \
                 >> "$LOG" 2>&1; then
-            echo "[dl-retrain] arch=$arch OK" | tee -a "$LOG"
+            ARCH_ELAPSED=$(( $(date +%s) - ARCH_START ))
+            echo "[dl-retrain] arch=$arch OK in ${ARCH_ELAPSED}s" | tee -a "$LOG"
         else
             arch_rc=$?
-            echo "[dl-retrain] arch=$arch FAILED rc=$arch_rc (continuing)" | tee -a "$LOG"
+            ARCH_ELAPSED=$(( $(date +%s) - ARCH_START ))
+            echo "[dl-retrain] arch=$arch FAILED rc=$arch_rc after ${ARCH_ELAPSED}s (continuing)" | tee -a "$LOG"
             RC=1
         fi
     done
