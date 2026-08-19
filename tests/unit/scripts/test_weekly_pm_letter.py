@@ -190,3 +190,114 @@ def test_run_weekly_letter_empty_llm_response_still_writes(pm_letter_mod, tmp_pa
     )
     body = out.read_text()
     assert "LLM returned empty response" in body
+
+
+# ---------------------------------------------------------------------------
+# Ollama fallback tests (OPS #2911)
+# ---------------------------------------------------------------------------
+
+
+def _paper_with_data(tmp_path: Path) -> tuple[Path, Path]:
+    """Return (paper_dir, reports_dir) with minimal data so no stub is written."""
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (paper / "paper_nfl_state.json").write_text(
+        json.dumps({"realized_pnl_cents": 500, "trade_count": 2, "pnl_history": []})
+    )
+    return paper, reports
+
+
+def test_ollama_preflight_failure_falls_back_to_cli(pm_letter_mod, tmp_path, monkeypatch) -> None:
+    """Pre-flight backend_down → fall back to Claude CLI, write the letter."""
+    from sibyl.llm.local_client import OllamaClient, PreflightFailure
+
+    ollama_calls: list[dict] = []
+
+    class _FakeOllamaDown(OllamaClient):
+        def __init__(self) -> None:
+            class _Proxy:
+                def create(self, **kwargs: Any) -> Any:
+                    ollama_calls.append(kwargs)
+                    raise AssertionError("should not be called — pre-flight must short-circuit")
+
+            self.messages = _Proxy()
+
+        def check_available(self, model: str | None = None) -> PreflightFailure:
+            return PreflightFailure(reason="backend_down", message="connection refused")
+
+    cli_calls: list[dict] = []
+
+    class _FakeCliMessages:
+        def create(self, **kwargs: Any) -> _FakeResponse:
+            cli_calls.append(kwargs)
+            return _FakeResponse(content=[_FakeTextBlock(text="CLI fallback letter.")])
+
+    class _FakeCli:
+        messages = _FakeCliMessages()
+
+    monkeypatch.setattr(pm_letter_mod, "_make_claude_cli_client", lambda: _FakeCli())
+
+    paper, reports = _paper_with_data(tmp_path)
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+
+    out = pm_letter_mod.run_weekly_letter(
+        paper_dir=paper,
+        reports_dir=reports,
+        output_dir=tmp_path / "out",
+        client=_FakeOllamaDown(),
+        now=now,
+    )
+
+    body = out.read_text()
+    assert "CLI fallback letter." in body
+    assert not ollama_calls, "Ollama inference must not be called when pre-flight fails"
+    assert cli_calls, "CLI fallback must have been called"
+
+
+def test_ollama_inference_error_falls_back_to_cli(pm_letter_mod, tmp_path, monkeypatch) -> None:
+    """Pre-flight passes (inconclusive) but inference raises OllamaError → fall back."""
+    from sibyl.llm.local_client import OllamaClient, OllamaError
+
+    ollama_calls: list[dict] = []
+
+    class _FakeOllamaInferenceFails(OllamaClient):
+        def __init__(self) -> None:
+            class _Proxy:
+                def create(self, **kwargs: Any) -> Any:
+                    ollama_calls.append(kwargs)
+                    raise OllamaError("read timeout after 300s")
+
+            self.messages = _Proxy()
+
+        def check_available(self, model: str | None = None) -> None:
+            return None  # pre-flight inconclusive — proceed
+
+    cli_calls: list[dict] = []
+
+    class _FakeCliMessages:
+        def create(self, **kwargs: Any) -> _FakeResponse:
+            cli_calls.append(kwargs)
+            return _FakeResponse(content=[_FakeTextBlock(text="CLI inference fallback.")])
+
+    class _FakeCli:
+        messages = _FakeCliMessages()
+
+    monkeypatch.setattr(pm_letter_mod, "_make_claude_cli_client", lambda: _FakeCli())
+
+    paper, reports = _paper_with_data(tmp_path)
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+
+    out = pm_letter_mod.run_weekly_letter(
+        paper_dir=paper,
+        reports_dir=reports,
+        output_dir=tmp_path / "out",
+        client=_FakeOllamaInferenceFails(),
+        now=now,
+    )
+
+    body = out.read_text()
+    assert "CLI inference fallback." in body
+    assert ollama_calls, "Ollama must have been attempted"
+    assert cli_calls, "CLI fallback must have been called"

@@ -181,6 +181,13 @@ def build_digest(
     }
 
 
+def _make_claude_cli_client() -> Any:
+    """Return a Claude CLI client used as an Ollama fallback."""
+    from sibyl.claude_cli import Anthropic
+
+    return Anthropic()
+
+
 def _post_webhook(url: str, text: str) -> bool:
     try:
         import httpx
@@ -232,12 +239,38 @@ def run_weekly_letter(
 
         client = get_llm_client()
 
-    resp = client.messages.create(
-        model=model,
-        max_tokens=2048,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
-    )
+    # Pre-flight: if Ollama is provably down or model is missing, fall back to
+    # Claude CLI before the long read-timeout burns TimeoutStartSec budget.
+    from sibyl.llm.local_client import OllamaClient, OllamaError
+
+    if isinstance(client, OllamaClient):
+        preflight = client.check_available(model=model)
+        if preflight is not None:
+            logger.warning(
+                "ollama pre-flight failed (%s: %s) — falling back to Claude CLI",
+                preflight.reason,
+                preflight.message,
+            )
+            client = _make_claude_cli_client()
+
+    try:
+        resp = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
+    except OllamaError as exc:
+        logger.warning(
+            "ollama inference failed: %s — falling back to Claude CLI", exc
+        )
+        client = _make_claude_cli_client()
+        resp = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
     try:
         body = resp.content[0].text if resp.content else ""
     except (AttributeError, IndexError):
