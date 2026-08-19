@@ -71,6 +71,9 @@ class MockTransport(httpx.AsyncBaseTransport):
             else _mock_response(404, {"message": "unmatched route (fail-closed test transport)"})
         )
         self.requests: list[httpx.Request] = []
+        # Per-route FIFO progress (see handle_async_request) — index-based so
+        # the caller's registered lists are never mutated.
+        self._fifo_served: dict[str, int] = {}
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -82,8 +85,19 @@ class MockTransport(httpx.AsyncBaseTransport):
             # re-fetch-GET sees it canceled) can model the real timeline
             # instead of serving an impossible one (panel: a fixture that
             # reports "canceled" before the cancel was sent documents a lie).
-            # The last element stays for any further hits.
-            return hit.pop(0) if len(hit) > 1 else hit[0]
+            # The last element stays sticky for further hits ([r] ≡ scalar r).
+            #
+            # Progress is tracked by INDEX, never by mutating the registered
+            # list (panel final-state check, 6 of 7 legs): pop(0) consumed the
+            # caller's own object, so a module-scoped fixture list would leak
+            # depletion across tests — and a copy at construction would miss
+            # the `transport._responses = {...}` assignment path tests use.
+            # An EMPTY list falls closed to the default, not IndexError.
+            if not hit:
+                return self._default  # type: ignore[return-value]
+            idx = self._fifo_served.get(key, 0)
+            self._fifo_served[key] = idx + 1
+            return hit[min(idx, len(hit) - 1)]
         return hit
 
 
@@ -561,6 +575,7 @@ class TestCancelOrder:
         broker_uuid = "9f6b1a2c-3d4e-4f50-8a6b-7c8d9e0f1a2b"
         live_resp = dict(SAMPLE_ORDER_RESPONSE)  # status "accepted" — still live
         live_resp["id"] = broker_uuid
+        live_resp["client_order_id"] = "my-client-id"  # the lookup echoes OUR id
         cancelled_resp = dict(live_resp)
         cancelled_resp["status"] = "canceled"
         transport._responses = {
