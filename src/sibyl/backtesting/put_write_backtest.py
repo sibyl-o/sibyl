@@ -117,9 +117,16 @@ class Trade:
 
 @dataclass
 class BacktestResult:
-    """Aggregate metrics + per-trade series."""
+    """Aggregate metrics + per-trade series.
+
+    ``dropped_unsettled`` counts tail entries the data could not settle —
+    dropped from ``trades`` (nothing honest to contribute to a realized-step
+    series) but never silently (a sweep comparing DTE configs would otherwise
+    read DTE-dependent truncation as strategy difference).
+    """
 
     trades: list[Trade] = field(default_factory=list)
+    dropped_unsettled: int = 0
 
     @property
     def n_trades(self) -> int:
@@ -296,6 +303,12 @@ def _is_monday(d: date) -> bool:
 # ── Simulation ──────────────────────────────────────────────────────
 
 
+# The bound the old engine's settlement scan enforced, kept as a REFUSAL:
+# a settlement price more than this many days after nominal expiry is a
+# data-integrity failure, never a quiet stale mark.
+_MAX_SETTLEMENT_GAP_DAYS = 10
+
+
 def simulate(
     prices: pd.DataFrame,
     vix: pd.DataFrame,
@@ -315,7 +328,6 @@ def simulate(
     prices = prices.copy()
     prices["date"] = pd.to_datetime(prices["date"]).dt.tz_localize(None)
     prices = prices.sort_values("date").reset_index(drop=True)
-    spot_by_date = dict(zip(prices["date"].dt.date, prices["close"]))
     iv_by_date = (
         dict(zip(prices["date"].dt.date, prices["iv_30d"])) if "iv_30d" in prices.columns else {}
     )
@@ -348,15 +360,79 @@ def simulate(
     # Track the rolling-window high-water mark for the DD kill: realized
     # cumulative-PnL peak within the last ``dd_reset_days``. When the
     # operator would reset manually, the window rolls forward.
-    recent_pnl_events: list[tuple[date, float]] = []  # (expiry_date, pnl)
+    recent_pnl_events: list[tuple[date, float]] = []  # (settle_date, pnl)
     # DCA accrual: add monthly_dca_usd to bankroll at the start of each
     # new calendar month.
     dca_last_month: int | None = None
 
+    # EVENT-DRIVEN: trades OPEN at entry (reserving collateral) and REALIZE at
+    # expiry. The engine's first version computed a trade's expiry P&L inside
+    # the entry iteration and credited it to the bankroll immediately, sized
+    # every Monday against the full bankroll with no memory of open trades'
+    # collateral, and stamped the DD window with future-dated losses at entry
+    # (panel audit, 2026-08-19, confirmed against source — three distinct ways
+    # for knowledge of the future to change a present decision). Every row the
+    # benchmark series published rode a capital path that could not have
+    # existed. Open state:
+    open_trades: list[dict] = []  # entry fields awaiting settlement
+    reserved = 0.0  # collateral committed to open trades, in dollars
+
     # Iterate day-by-day through the prices history. Entry only on Mondays
-    # that pass the regime gate.
+    # that pass the regime gate; settlement on the first bar at/after expiry.
     for idx, row in prices.iterrows():
         d = row["date"].date()
+
+        # --- settle FIRST: expiries at/before today become real ------------
+        still_open: list[dict] = []
+        for ot in open_trades:
+            if d < ot["expiry"]:
+                still_open.append(ot)
+                continue
+            if (d - ot["expiry"]).days > _MAX_SETTLEMENT_GAP_DAYS:
+                # The old engine's 10-day scan bounded how stale a settlement
+                # price could be; settling silently at ANY later bar would let
+                # a vendor data hole mark an expired option weeks late inside
+                # a frozen comparator (panel round 2). REFUSE loudly instead.
+                raise ValueError(
+                    f"settlement gap: no bar within {_MAX_SETTLEMENT_GAP_DAYS} days "
+                    f"after expiry {ot['expiry']} (first bar {d}) — data integrity, "
+                    "not a quiet stale mark"
+                )
+            spot_at_expiry = float(row["close"])  # first bar at/after expiry
+            if spot_at_expiry != spot_at_expiry:  # NaN
+                raise ValueError(f"settlement price is NaN on {d} for expiry {ot['expiry']}")
+            n = ot["n"]
+            if spot_at_expiry >= ot["strike"]:
+                realized = ot["premium_total"]
+                assigned = False
+            else:
+                loss = (ot["strike"] - spot_at_expiry) * cfg.contract_multiplier * n
+                realized = ot["premium_total"] - loss
+                assigned = True
+            trades.append(
+                Trade(
+                    entry_date=ot["entry"],
+                    expiry_date=ot["expiry"],
+                    spot_at_entry=ot["spot"],
+                    iv_at_entry=ot["sigma"],
+                    strike=ot["strike"],
+                    dte=ot["dte"],
+                    n_contracts=n,
+                    premium_received=ot["premium_total"],
+                    spot_at_expiry=spot_at_expiry,
+                    realized_pnl=realized,
+                    assigned=assigned,
+                )
+            )
+            running_pnl += realized
+            bankroll += realized  # NOW the money exists
+            reserved -= ot["collateral"]
+            # Dated at the settlement BAR: the day the number became
+            # knowable. Nominal-expiry dating let a weekend-gap loss enter the
+            # DD window already aged and fall out early (panel round 2, 5/7).
+            recent_pnl_events.append((d, realized))
+        open_trades = still_open
+
         # Monthly DCA top-up.
         if cfg.monthly_dca_usd > 0 and dca_last_month != d.month:
             if dca_last_month is not None:  # skip the first bar
@@ -409,63 +485,48 @@ def simulate(
         )
         if premium_net <= 0:
             continue
-        # Size: how many contracts fit in bankroll × max_bankroll_pct?
-        reserve_budget = bankroll * cfg.max_bankroll_pct
+        # Size from HEADROOM: max_bankroll_pct is the AGGREGATE cap on
+        # committed collateral, and open trades' collateral is already spoken
+        # for. The bankroll here contains only settled P&L — a trade opened
+        # last Monday has contributed nothing yet, because its P&L does not
+        # exist yet.
+        headroom = bankroll * cfg.max_bankroll_pct - reserved
         per_contract = strike * cfg.contract_multiplier
-        n = max(0, int(reserve_budget // per_contract))
+        n = max(0, int(headroom // per_contract))
         if n <= 0:
             continue
 
         premium_total = premium_net * cfg.contract_multiplier * n
-
-        # Find spot AT expiry. If the exact expiry date is a holiday, take
-        # the first price on-or-after expiry.
-        spot_at_expiry = _spot_on_or_after(spot_by_date, expiry)
-        if spot_at_expiry is None:
-            # No future data for this expiry — end of backtest.
-            break
-
-        # Settlement.
-        if spot_at_expiry >= strike:
-            realized = premium_total
-            assigned = False
-        else:
-            loss = (strike - spot_at_expiry) * cfg.contract_multiplier * n
-            realized = premium_total - loss
-            assigned = True
-
-        trades.append(
-            Trade(
-                entry_date=d,
-                expiry_date=expiry,
-                spot_at_entry=spot,
-                iv_at_entry=sigma,
-                strike=strike,
-                dte=dte,
-                n_contracts=n,
-                premium_received=premium_total,
-                spot_at_expiry=spot_at_expiry,
-                realized_pnl=realized,
-                assigned=assigned,
-            )
+        # FULL-strike reservation (CBOE PUT convention), premium NOT netted —
+        # deliberately COUPLED with premium-at-settlement crediting above: the
+        # premium is implicitly in escrow. Crediting premium at entry without
+        # re-deciding this reservation (or vice versa) frees the same dollars
+        # twice / locks them twice. Change both or neither (panel round 2).
+        collateral = per_contract * n
+        reserved += collateral
+        open_trades.append(
+            {
+                "entry": d,
+                "expiry": expiry,
+                "spot": spot,
+                "sigma": sigma,
+                "strike": strike,
+                "dte": dte,
+                "n": n,
+                "premium_total": premium_total,
+                "collateral": collateral,
+            }
         )
-        running_pnl += realized
-        bankroll += realized  # DCA-aware: bankroll already includes monthly topups.
-        recent_pnl_events.append((expiry, realized))
 
-    return BacktestResult(trades=trades)
-
-
-def _spot_on_or_after(spot_by_date: dict, d: date) -> float | None:
-    """Return the first available spot at or after `d`."""
-    cursor = d
-    for _ in range(10):  # limit lookahead to 10 days
-        if cursor in spot_by_date:
-            val = spot_by_date[cursor]
-            if val == val:  # not NaN
-                return float(val)
-        cursor = cursor + timedelta(days=1)
-    return None
+    # Trades still open when the data ends are DROPPED from `trades` — the
+    # realized-step series can only step on settlements — but COUNTED, because
+    # silent truncation reads as coverage. With this product's monotone expiry
+    # rule (third Friday next month) the doomed entries are a strict SUFFIX,
+    # so the settled set matches the first engine's `break` semantics exactly;
+    # that equivalence is a property of THIS expiry rule, not of the engine.
+    if reserved < -1e-6:
+        raise RuntimeError(f"collateral accounting went negative ({reserved}) — double release")
+    return BacktestResult(trades=trades, dropped_unsettled=len(open_trades))
 
 
 def load_yfinance_data(

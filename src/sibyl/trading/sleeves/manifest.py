@@ -34,7 +34,11 @@ VALID_DOMAINS = frozenset({"options", "futures", "commodity"})
 # control series. A manifest row with one of these names would silently collide
 # with that series' returns stem and let family_size count a yardstick as a
 # hypothesis (Task-4 review rider R1; W2-B).
-RESERVED_NAMES = frozenset({"control_1n", "benchmark_putwrite"})
+# `benchmark_putwrite` (v1) is RETIRED, not released: its engine had lookahead
+# (panel audit 2026-08-19) and its 587 rows are frozen history. The name stays
+# reserved so no strategy can ever claim — and thereby inherit — that record.
+# `benchmark_putwrite_v2` is the live series from the repaired engine.
+RESERVED_NAMES = frozenset({"control_1n", "benchmark_putwrite", "benchmark_putwrite_v2"})
 
 _REQUIRED_FIELDS = (
     "name",

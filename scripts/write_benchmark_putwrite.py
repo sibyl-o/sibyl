@@ -1,5 +1,20 @@
 #!/usr/bin/env python3
-"""Oneshot: SPY put-write benchmark -> options_sleeve_returns/benchmark_putwrite.jsonl.
+"""Oneshot: SPY put-write benchmark -> options_sleeve_returns/benchmark_putwrite_v2.jsonl.
+
+⚠️ IDENTITY: `benchmark_putwrite_v2`, NOT `benchmark_putwrite`. The v1 series
+(587 rows, retired 2026-08-19) was produced by an engine with three forms of
+lookahead — expiry P&L credited to the bankroll at ENTRY (future money sized
+the next overlapping trade), no collateral reservation across open trades
+(weekly 70% cohorts stacked to multiples of the bankroll), and future-dated
+loss events visible to the DD gate — found by panel audit of the Wave-3b
+Decision-2 review and confirmed against source. Every v1 row rode a capital
+path that could not have existed. The repaired, event-driven engine (settle
+first, size from unreserved headroom, realize at expiry) publishes under THIS
+name; the v1 file stays frozen on disk as history and is never extended,
+because a yardstick whose history silently changes identity is not a
+yardstick. Wave 3's Family-B look still points at v1 and will degrade to
+non-evaluable via its own min_obs fallback as the file goes stale — re-pointing
+it is a Wave-3 §9 decision, deliberately NOT made here.
 
 Phase-5 W2-B. The benchmark the vrp_harvest / vrp_harvest_paper manifest rows
 pre-registered ("put-write index proxy (Phase-5)"): the existing
@@ -40,10 +55,10 @@ from pathlib import Path
 
 logger = logging.getLogger("benchmark_putwrite")
 
-BENCHMARK_MODEL_ID = "benchmark_putwrite"
+BENCHMARK_MODEL_ID = "benchmark_putwrite_v2"
 DEFAULT_SPY_PARQUET = "data/equities/prices/SPY.parquet"
 DEFAULT_VIX_PARQUET = "data/equities/macro/VIXCLS.parquet"
-DEFAULT_OUT = "data/research/options_sleeve_returns/benchmark_putwrite.jsonl"
+DEFAULT_OUT = "data/research/options_sleeve_returns/benchmark_putwrite_v2.jsonl"
 
 
 def realized_step_returns(trades, trading_dates: list[date], *, bankroll_usd: float) -> list[dict]:
@@ -62,10 +77,19 @@ def realized_step_returns(trades, trading_dates: list[date], *, bankroll_usd: fl
     cum = 0.0
     prev_nav = bankroll_usd
     for d in grid:
+        realized_here = False
         while pending and pending[0][0] <= d:
             cum += pending.pop(0)[1]
+            realized_here = True
         nav = bankroll_usd + cum
-        rows.append({"date": d.isoformat(), "return": round(nav / prev_nav - 1.0, 8)})
+        row: dict = {"date": d.isoformat(), "return": round(nav / prev_nav - 1.0, 8)}
+        if realized_here:
+            # Window edge for the Wave-3b expiry-to-expiry pairing. Stamped by
+            # the PRODUCER because inferring edges from `return != 0` would
+            # silently merge two windows whenever a settlement nets to zero —
+            # the consumer must never have to guess where a window ends.
+            row["realization"] = True
+        rows.append(row)
         prev_nav = nav
     return rows
 

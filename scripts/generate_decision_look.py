@@ -67,6 +67,14 @@ DSR_GATE = 0.95  # §4 Gate 2
 
 # Family B — benchmarks (§3, m=3, INFORMATIONAL: reported in full, contribute to
 # learning, but can NEVER trigger VALIDATED). No BH, no gates, no verdict impact.
+# DELIBERATELY still the v1 name. The v1 series was invalidated 2026-08-19
+# (lookahead engine; see scripts/write_benchmark_putwrite.py) and is frozen on
+# disk — nothing extends it. This Wave-3 Family-B comparator is part of a
+# FROZEN campaign, so it is neither re-pointed to `benchmark_putwrite_v2` nor
+# silently fed repaired data under the old name: as the sleeves accrue dates
+# the shared-date intersection with the frozen file shrinks below MIN_OBS and
+# Family B degrades to non-evaluable, which the look's own note reports.
+# Re-pointing requires a Wave-3 §9 entry, not a code edit.
 PUTWRITE_BENCHMARK = "benchmark_putwrite"  # lives alongside the sleeves in returns_dir
 PUTWRITE_ARMS = ("ocaml_vrp_harvest", "vrp_harvest_paper")  # §3 B-1, B-2
 FUTURES_CHALLENGER = "futures_tsmom_mop"  # §3 B-3
