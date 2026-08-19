@@ -1134,9 +1134,24 @@ class AlpacaClient(MarketClient):
         Alpaca supports bulk cancel via DELETE /v2/orders.
         """
         if contract_id is None:
-            # Alpaca supports DELETE /v2/orders to cancel all
+            # Alpaca supports DELETE /v2/orders to cancel all. `_request`
+            # wraps the 207 Multi-Status LIST into {"results": [...]} — this
+            # reader used `len(data) if isinstance(data, list) else 0`, so the
+            # count was ALWAYS ZERO: every bulk cancel reported "nothing
+            # cancelled" while cancelling everything (P2b, pinned by a
+            # captured-shape contract test).
             data = await self._request("DELETE", "/v2/orders")
-            cancelled = len(data) if isinstance(data, list) else 0
+            results = data.get("results", []) if isinstance(data, dict) else data
+            if not isinstance(results, list):
+                results = []
+            # SUCCESSES only (panel, 7/7): each 207 item carries its own
+            # per-order status, and len() counted a 500 as "cancelled" — the
+            # misreport that leaves a live order on the book while the caller
+            # believes the account is flat. A malformed item with no status
+            # counts as FAILURE, never success.
+            cancelled = sum(
+                1 for r in results if isinstance(r, dict) and 200 <= int(r.get("status") or 0) < 300
+            )
         else:
             # Filter by symbol: list open orders then cancel matching
             params: dict[str, str] = {"status": "open", "symbols": contract_id}

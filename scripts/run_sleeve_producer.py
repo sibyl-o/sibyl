@@ -53,29 +53,53 @@ class AlpacaMarket:
     """Adapts the Alpaca client to the rule's market port.
 
     Thin on purpose: the rule is the part with judgement in it and is unit
-    tested against a fake, so this layer only reshapes. Anything it cannot read
+    tested against a fake, so this layer only reshapes. Anything it cannot READ
     raises ``NoUsableQuote``, which the runner records as the coded decline
     ``quote_unavailable`` rather than as a strategy decision.
+
+    That guarantee is IMPLEMENTED, not just stated, and NARROWLY (P2b panel,
+    7 of 7 legs): only ``ContractNotFoundError`` — the vendor ANSWERING that
+    the data does not exist — becomes ``NoUsableQuote``. Every other
+    ``MarketError`` (401 auth, 422 a request WE built wrong, 429, 5xx) still
+    propagates into a streak-breaking ``failed``: a malformed OCC symbol that
+    404s/422s forever must break the streak loudly, not decline green daily
+    while the campaign looks healthy. This also gives ``ContractNotFoundError``
+    ONE meaning system-wide: "the vendor answered: absent" (matching its role
+    in the tri-state submit recovery). A TypeError in our own code likewise
+    stays loud — the coded decline must never become a rug for defects.
     """
 
     def __init__(self, client: AlpacaClient) -> None:
         self.client = client
 
     async def spot_cents(self, underlying: str) -> int:
-        md = await self.client.get_market_data(underlying)
+        try:
+            md = await self.client.get_market_data(underlying)
+        except ContractNotFoundError as exc:
+            logger.warning("spot 404 for %s — verify symbol encoding: %s", underlying, exc)
+            raise NoUsableQuote(f"no market data for {underlying}: {exc}") from exc
+        if md.last_price_cents is None:
+            # A valid response with no last trade is a no-quote condition
+            # (illiquid/pre-open), not a defect — int(None) would have crashed
+            # into a streak-breaking failed (panel, GLM).
+            raise NoUsableQuote(f"no last price for {underlying}")
         return int(md.last_price_cents)
 
     async def put_chain(self, underlying: str, *, dte_min: int, dte_max: int) -> list[dict]:
         from datetime import timedelta
 
         today = datetime.now(UTC).date()
-        contracts = await self.client.get_options_chain(
-            underlying,
-            expiration_date_gte=(today + timedelta(days=dte_min)).isoformat(),
-            expiration_date_lte=(today + timedelta(days=dte_max)).isoformat(),
-            option_type="put",
-            limit=500,
-        )
+        try:
+            contracts = await self.client.get_options_chain(
+                underlying,
+                expiration_date_gte=(today + timedelta(days=dte_min)).isoformat(),
+                expiration_date_lte=(today + timedelta(days=dte_max)).isoformat(),
+                option_type="put",
+                limit=500,
+            )
+        except ContractNotFoundError as exc:
+            logger.warning("chain 404 for %s — verify symbol encoding: %s", underlying, exc)
+            raise NoUsableQuote(f"no chain for {underlying}: {exc}") from exc
         if not contracts:
             raise NoUsableQuote(f"empty put chain for {underlying}")
         # NEAREST expiry only. Mixing expiries would let the rule build a
@@ -94,7 +118,11 @@ class AlpacaMarket:
         ]
 
     async def quotes(self, symbols: list[str]) -> dict[str, Any]:
-        return await self.client.get_options_snapshot(list(symbols))
+        try:
+            return await self.client.get_options_snapshot(list(symbols))
+        except ContractNotFoundError as exc:
+            logger.warning("snapshot 404 (%d symbols) — verify encoding: %s", len(symbols), exc)
+            raise NoUsableQuote(f"no snapshot for {len(symbols)} symbols: {exc}") from exc
 
 
 class _BrokerAdapter:
