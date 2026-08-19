@@ -127,28 +127,168 @@ Properties that matter to the evidence:
 
 ---
 
-## ⚠️ DECISION 2 — a one-member family produces a vacuous verdict
+## DECISION 2 — control = external benchmark (RESOLVED (b), operator 2026-08-19; panel-hardened)
 
-Amendment #1 fixes the successor's control as the equal-weight mean of the
-members evaluable on each date. **With one member that control is identical to
-the member**, so member-minus-control excess is identically zero, variance is
-zero, and §4 evaluability fails — while M2's letter ("≥30 rows on the control
-and ≥1 member") *passes*.
+> **Resolution: Wave-3b's control is the external series `benchmark_putwrite_v2`,
+> not amendment #1's per-date member mean.** Chosen by the operator 2026-08-19
+> after a written pros/cons walkthrough; a 7-leg panel then attacked the
+> decision and every leg endorsed the DIRECTION while rejecting parts of the
+> original rationale and demanding the clauses below. What the panel killed is
+> recorded alongside what survived, because a frozen parameter should carry
+> its own history.
 
-That is the precise shape of failure this whole campaign was rebuilt to
-eliminate: a gate reporting a pass on evidence that cannot support one.
+### 2.1 Supersession (append-only-clean)
 
-Options, none recommended here:
+This amendment is the subsequent §9 entry authorized by amendment #1(c). It
+AFFIRMS amendment #1's authorization of Wave 3b as a new family with its own
+membership, accrual clock, first-look and evaluability floor. It SUPERSEDES,
+**for Wave 3b only**, amendment #1(b)'s words "its own `control` construction
+as above," insofar as they bind Wave 3b's control to the per-date
+evaluable-member mean of amendment #1 clause 2. Amendment #1's text is not
+altered; under §9's append-only rule this entry overrides it prospectively.
+Amendment #1's isolated-measurement-base and producer-liveness requirements
+remain binding. **Wave 3 is untouched**: family, members, m = 11, control
+construction (including intersection semantics), gates, thresholds, look
+dates and accrued series remain exactly as frozen.
 
-* **(a) Wait for a second producing arm** (plan step 4 adds arms in-process).
-  Registration waits; the clock does not start.
-* **(b) Register against a non-member yardstick** — e.g. `benchmark_putwrite`
-  rather than the members' own 1/N mean — so one member is coherent. This
-  changes what "excess" means and must be stated explicitly.
-* **(c) Register two members at once**, requiring both to clear the
-  five-session + verified-fill gate first.
+This supersession is an **estimand choice for a family that will start at
+N = 1** — not a correction of Wave 3, not a retroactive edit of amendment #1,
+and deliberately NOT called a "spec-bug fix" (panel: that framing was
+protocol-laundering; the honest sentence is that opening at N=1 with the
+edge-vs-market question makes #1's internal control unusable, and waiting for
+N≥3 was the rejected alternative).
 
-⚠️ **Operator decision**, because it determines what the campaign measures.
+Why the internal control cannot serve: at N=1 it equals the member and excess
+is identically zero (the paired statistic is not merely uninformative but
+non-computable); at N=2, excess_A ≡ −excess_B on every co-evaluable date; and
+at EVERY N the per-date excesses sum to zero, so the construction can only
+rank members — it can never measure value added over an outside alternative,
+which is the question this campaign registers. A future §9 entry MAY add the
+internal mean as a SECOND, comparative control once N ≥ 3; this amendment
+does not preclude that.
+
+### 2.2 Disclosure — what was observed before this choice
+
+Before this amendment was drafted the operator had observed: two producer
+sessions of the candidate member (2026-08-18 green `no_trade` at a 57c
+declined quote; 2026-08-19 pending at drafting time), zero verified fills,
+zero NAV return rows, the four calibration quotes named in Decision 1, and
+the existence and row-count of the v1 benchmark series. **No member-vs-
+benchmark return, delta, or statistic of any kind was computed before this
+choice.** The N=1/N=2 degeneracy argument is algebraic and does not depend on
+any of those observations, but the TIMING and the SELECTION of this
+particular comparator occurred after them. This amendment does not claim
+retroactive compliance with amendment #1's "before its first observation"
+sentence; instead, all member rows dated before this amendment's effective
+time are calibration/liveness records excluded from confirmatory inference.
+
+Alternatives considered and rejected: zero/cash control (answers only "beats
+doing nothing"); SPY total return (wrong risk family for a short-vol claim);
+waiting for N≥3 under the internal control (months without accrual, and the
+internal control remains ranking-only at every N); registering two members at
+once (a two-member internal control is exactly zero-sum).
+
+### 2.3 The control object, frozen by value
+
+`benchmark_putwrite_v2` — produced by `scripts/write_benchmark_putwrite.py`
+at the merge SHA of PR #1896, from the CAPITAL-HONEST engine (the v1 series'
+engine had three forms of lookahead — future P&L credited at entry, no
+collateral reservation across overlapping trades, future-dated DD events —
+found by this amendment's own panel review and confirmed against source; the
+587 v1 rows are retired, frozen on disk, never extended, and never pair).
+
+Configuration, frozen by value: 10-delta cash-secured SPY put-write; Monday
+entries; third-Friday-next-month expiry; VIX<30 at entry; VVIX absent ⇒
+permissive; 12%/90-day rolling DD kill (events dated at the settlement bar);
+$100,000 bankroll; aggregate committed collateral ≤ 70% of settled bankroll
+(full-strike reservation, premium not netted — coupled with
+premium-credited-at-settlement, a conservative pairing whose ~sub-contract-
+granularity sizing effect is a DISCLOSED limitation, direction: benchmark
+slightly weaker); 1.5% entry slippage; $0.65/contract; no DCA;
+realized-at-expiry step convention with producer-stamped `realization: true`
+window edges.
+
+**Freeze mechanics**: any change to the producer code, configuration, source
+data semantics, or any rewrite of a benchmark row already inside a paired
+window requires a new §9 entry and a NEW series name. The look artifact
+records the SHA-256 of the benchmark JSONL at every look. The producer is
+fail-soft (a missing parquet withholds the day); the CONSUMER is fail-closed:
+a missing benchmark row on any date inside a would-be window makes that
+window non-evaluable, counted and reasoned, never bridged — a fail-closed
+gate cannot sit on a fail-soft control without this clause.
+
+### 2.4 Analysis unit and evaluability — WINDOWS, not days
+
+The confirmatory unit is the complete benchmark-realization window
+(τ_{k−1}, τ_k]: both series compounded over the same benchmark-grid dates,
+the member's window return minus the benchmark's, one delta per window.
+Panel, unanimous: pairing daily marks against a step series counts every
+calendar day as an observation while the benchmark's information arrives
+~monthly — effective n inflated up to ~21×, and every variance-bearing
+statistic (t, PSR, DSR) is miscalibrated. **Daily paired series are
+descriptive only and carry no decision authority.** No PSR/DSR is ever
+computed on benchmark or excess returns; DSR remains on the member's own
+daily net-of-cost returns.
+
+Window rules (implemented in `sibyl/monitoring/window_pairs.py`, each pinned
+by a mutation-verified test): edges from producer flags only; the partial
+segments before the first and after the last realization are excluded; the
+benchmark prehistory never pairs, including windows that OPENED before the
+member's first observation; a member gap inside a window excludes that window
+(counted + reasoned, never imputed).
+
+**Inference**: the exact one-sided sign-flip randomization test over the K
+window deltas — full enumeration, no RNG, identity assignment included (p is
+never 0), re-runs to the identical digit. **Evaluability floor: K ≥ 6
+complete post-cutover paired windows** (recommended; panel range 6–12 — at
+monthly realizations K=6 ≈ six months to first look, and the minimum
+attainable p at K=6 is 1/64 ≈ 0.016, so a 0.05-level verdict is attainable
+but only by a uniformly positive record; the operator may harden to 8 at
+filing). Below the floor NO p-value is produced. The M2-style "≥30 daily rows
+on the control" is explicitly NOT the Wave-3b gate: 30 daily rows against a
+step series is 0–2 real observations, and the 587-row v1 prehistory would
+have satisfied it on day one.
+
+### 2.5 What excess means here, and what it cannot mean
+
+The registered question: *does the member sleeve earn a higher
+realization-window return than this specific filtered 10-delta put-write
+backtest?* It is NOT same-risk alpha, NOT "beats naive put-selling" in
+general, and NOT a family ranking. Excess mixes, inseparably: structure
+(defined-risk spread vs cash-secured), delta selection (15–20δ vs 10δ),
+capital utilization (≤10% aggregate defined risk vs ~70% notional
+reservation), paper-vs-backtest frictions (unsigned: paper fills are
+optimistic, the backtest charges modeled costs), and the benchmark's own
+VIX/DD overlay timing.
+
+**The overlay confound has a KNOWN SIGN and is stated here**: the benchmark
+abstains (returns 0) precisely in high-VIX and post-drawdown regimes — the
+richest expected-premium windows for short-vol — while the member trades
+through them. An always-on member therefore carries a structural
+positive-excess tilt vs the filtered benchmark. Every look reports the
+in-market / flat-from-filter / flat-from-kill date counts, and a
+benchmark-active-only split of the deltas is a pre-registered DESCRIPTIVE
+secondary (never in the BH family). Percent returns do not risk-match a
+$100k cash-secured book to a $10k defined-risk sleeve: contract granularity,
+fixed per-contract costs, and kill-geometry differences survive
+normalization and are reported as limitations; a risk-normalized sensitivity
+(excess per unit max-loss) accompanies each look, descriptive only.
+
+### 2.6 Multiplicity, membership, falsification
+
+Wave 3b opens with exactly one member (`spy_put_credit_spread`), so the
+family BH at q = 0.10 has m = 1 and equals the raw one-sided p. Later members
+join only by a further §9 entry filed before that member's first
+post-registration observation, are measured against the SAME frozen
+benchmark from their own cutover forward, and never recompute any earlier
+member's series or any persisted look. A look's BH m = the count of members
+meeting the evaluability floor at that look; non-evaluable members enter at
+p = 1.
+
+**Falsification, in one sentence**: a first look that meets the K floor and
+fails the sign-flip test at the BH-adjusted level is a registered MISS
+against this benchmark — it is not a reason to swap the benchmark, re-pair
+daily, or re-derive K.
 
 ---
 
@@ -180,13 +320,22 @@ Options, none recommended here:
    then.
 2. ~~Decision 1b — aggregate cap~~ **RESOLVED**: 10% of sleeve base
    (mechanism already live via PR #1891; the value is hereby frozen).
-3. ⚠️ Decision 2 — family composition / control construction. Still open,
-   still the operator's.
-4. The arm must reach **5 green sessions AND ≥1 verified fill**
+3. ~~Decision 2 — family composition / control construction~~ **RESOLVED
+   (b)**: control = `benchmark_putwrite_v2`, window-paired, K floor
+   recommended 6 (operator may harden to 8 at filing — the one value still
+   open in §2.4). Requires PR #1896 merged (the frozen engine SHA) and the
+   v2 series regenerated on gmk before filing.
+4. **Gate continuity, stated explicitly** (panel demand): the five-green-
+   session streak accrued under `MIN_CREDIT_CENTS = 60` CARRIES OVER when
+   `MIN_CREDIT_RATIO = 0.10` takes effect at filing — the sessions measure
+   producer liveness, not the floor, and with zero fills to date no recorded
+   evidence changes meaning. The verified-fill requirement is unaffected.
+5. The arm must reach **5 green sessions AND ≥1 verified fill**
    (`evaluate_registration` returns `may_register=True`). Not yet true: session
    1 of 5 recorded 2026-08-18 (green, no_trade/no_signal, 57c declined under
    the still-governing 60c floor).
-5. First look date, derived from the accrual clock once (4) is met.
-6. The evaluability floor for Wave-3b, which should NOT simply restate M2's
+6. First look date, derived from the accrual clock once (5) is met.
+7. ~~The evaluability floor~~ **RESOLVED by §2.4** (K ≥ 6 complete paired
+   windows) — deliberately NOT a restatement of M2's
    "≥30 rows" — that bar is satisfiable by an arm that never traded, as the
    M2 note in ADR-026 already records.
