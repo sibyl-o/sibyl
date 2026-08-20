@@ -307,16 +307,18 @@ with at least 3 identical-signature occurrences; any other concern waits
 for the pre-registered refusal floor to act. This is an instrument
 procedure, not a criterion.
 
-**Attempt 3 — 2026-08-20 11:14:48–12:26:22 EDT: COMPLETE, refusal-clean —
-the BINDING verdict is HALT.** Instrument sha `af20439a`, attempt stamped 3,
-geometry sha verified, amendment doc sha `7cb06120…` in provenance. The
-instrument performed exactly as this amendment required: **640/640 slots
-committed, ZERO instrument-terminal errors** (refusal floors passed with
-maximal margin), composition 323 duplicate / 207 abstained / 104 gate-FAIL
-/ 6 invalid_artifact — every slot a model-side ITT observation; verdict
-JSON persisted with full composition and provenance
-(`canary_run3_verdict.json`). The frozen criteria, computed by the frozen
-code path on the frozen null pool:
+**Attempt 3 — started 2026-08-20 11:14:48 EDT, verdict written 12:26:22
+EDT: COMPLETE, refusal-clean — the BINDING verdict is HALT.** Instrument
+sha `af20439a…`, attempt stamped 3, geometry sha `73e15603…` and amendment
+doc sha `7cb06120…` in the persisted provenance. The instrument performed
+as this amendment required: **640/640 slots committed, zero
+instrument-terminal errors** (the refusal predicate passed), composition
+323 duplicate / 207 abstained / 104 `fail` (gate-FAIL) / 6
+invalid_artifact — every committed slot terminal in a model-side ITT
+status (the 6 invalid_artifact are clean-exit model garbage per §4.3's
+mechanical edge, not instrument faults); verdict JSON persisted with full
+composition and provenance (`canary_run3_verdict.json`). The frozen
+criteria, computed by the frozen code path on the frozen null pool:
 
 ```
 crit1 max-passes 0 <= 3: True; crit2 not-extreme (attained-max=True, ties included): False;
@@ -325,16 +327,21 @@ PASSED: False  >>> HALT
 ```
 
 Under §3's finality clause this verdict **BINDS**: the experiment does not
-proceed to block 1, and no future amendment may void this run. What it
-says, honestly: the real-LLM generator's gated per-event log-score deltas
-are decisively unlike the jitter-null family the crit-1 threshold was
-calibrated on (KS at n=10,504 vs 11.5M), and the A−F trend statistic
-attained its sign-flip maximum (crit2's 1/256 false-flag floor makes that
-a real flag). crit1 itself passed — zero spurious gate passes in 640
-slots. The pre-registered consequence stands: **block 1 requires a
-criteria-lane amendment** (e.g., re-calibrating the null family against
-LLM-like proposals, or a redesign of the canary's comparability
-assumption) — an operator decision, outside this operational amendment's
-lane. The instrument-failure lane closes here: three attempts used, the
-cap is exhausted, and the instrument's own record shows it measured
-cleanly on the attempt that counted.
+proceed to block 1, and no future amendment may void this run. Stated in
+criterion language (the record binds outcomes, not effect-size
+conclusions): the gated per-event log-score deltas failed the
+pre-registered KS comparability criterion against the pooled jitter-null
+distribution (crit3, n_canary=10,504 vs n_null=11,513,899 — the same pool
+the crit-1 threshold derives from), and the A−F trend statistic attained
+its sign-flip maximum, ties included, triggering the pre-registered crit2
+flag at its 1/256 false-flag floor. crit1 itself passed — zero spurious
+gate passes in 640 slots. The pre-registered consequence stands: **this
+run does not proceed to block 1, period.** Any re-calibration of the null
+family against LLM-like proposals, or redesign of the canary's
+comparability assumption, is a separate, PROSPECTIVE criteria-lane
+protocol outside this operational amendment's lane — it cannot amend,
+re-run, supersede, or convert attempt 3's binding HALT, and it cannot
+reuse attempt 3's data under new criteria. The instrument-failure lane
+closes here: three attempts used, the cap is exhausted, and the
+instrument's own record shows it measured cleanly on the attempt that
+counted.
