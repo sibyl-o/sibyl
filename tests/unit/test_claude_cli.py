@@ -447,9 +447,11 @@ class TestErrorEdge:
         with pytest.raises(RuntimeError, match="empty"):
             _create(client)
 
-    def test_a_max_tokens_truncated_reply_raises(self, monkeypatch):
+    def test_a_max_tokens_truncated_reply_raises_under_strict_budget(self, monkeypatch):
         """output_tokens == max_tokens is a harness budget fault (the reply
-        was cut), not model output — ERROR, never INVALID_ARTIFACT."""
+        was cut), not model output — ERROR, never INVALID_ARTIFACT. STRICT
+        clients only: ~20 prose callers (digests, analysts) legitimately
+        write to their cap, so the raise is opt-in (panel round 2)."""
         env = (
             '{"type":"result","subtype":"success","is_error":false,'
             '"result":"{\\"nu\\": 5.0, \\"scale_mult\\":",'
@@ -457,6 +459,35 @@ class TestErrorEdge:
         )
         fake = _FakePopen(returncode=0, stdout=env)
         monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
-        client = ClaudeCliClient()
+        client = ClaudeCliClient(strict_budget=True)
         with pytest.raises(RuntimeError, match="max_tokens"):
             _create(client)
+
+    def test_a_cap_filled_prose_reply_still_returns_for_default_clients(self, monkeypatch):
+        """The blast-radius pin: an analyst digest that fills its budget gets
+        its (clipped) prose back, exactly as before this PR."""
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"a long summary that used every token",'
+            '"usage":{"input_tokens":100,"output_tokens":200}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        client = ClaudeCliClient()
+        reply = _create(client)
+        assert "summary" in reply.content[0].text
+
+    def test_the_default_clock_is_LOCAL_naive_time(self):
+        """The CLI prints reset times as LOCAL wall-clock ("resets at 3pm").
+        A UTC clock misreads that by the UTC offset — on an EDT host "3pm"
+        became 11am-local, already past, +1 day, capped sleep (2 legs). The
+        policy clock must live in the same frame as the CLI's prose."""
+        from sibyl.claude_cli import ThrottlePolicy
+
+        assert ThrottlePolicy().now_fn().tzinfo is None
+
+    def test_zero_attempts_is_refused_at_construction(self):
+        from sibyl.claude_cli import ThrottlePolicy
+
+        with pytest.raises(ValueError, match="max_attempts"):
+            ThrottlePolicy(max_attempts=0)

@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from scipy.stats import norm
@@ -25,6 +25,9 @@ from sibyl.research.rsi_experiment.gate import EventBatch
 #: they cannot drift (panel R2-harness, six legs). The literal itself lives in
 #: ``state`` (the import root — #1782 F3); this is a re-export.
 from sibyl.research.rsi_experiment.state import A34_BOUNDS, HarnessBug
+
+if TYPE_CHECKING:
+    from sibyl.claude_cli import ThrottlePolicy
 
 #: rejection-sampling ceiling (#1782 F10): a mis-frozen prior/box combination
 #: must raise a HarnessBug, never spin a silent infinite loop.
@@ -162,7 +165,7 @@ class LlmDensityGenerator:
         *,
         model: str = "claude-sonnet-5",
         feedback_window: int = 24,
-        throttle_policy: object | None = None,
+        throttle_policy: ThrottlePolicy | None = None,
     ) -> None:
         self.geom = geom
         self.model = model
@@ -193,7 +196,10 @@ class LlmDensityGenerator:
 
         import sibyl.claude_cli as _claude_cli  # CLI-backed drop-in: zero API cost
 
-        client = _claude_cli.Anthropic(throttle_policy=self.throttle_policy)
+        # strict_budget: a cap-filled reply is a truncated artifact, never
+        # parseable model output — it must become slot ERROR, not
+        # INVALID_ARTIFACT (amendment §4.3 mechanical edge).
+        client = _claude_cli.Anthropic(throttle_policy=self.throttle_policy, strict_budget=True)
         reply = client.messages.create(
             model=self.model,
             max_tokens=200,

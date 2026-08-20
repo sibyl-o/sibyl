@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import json
+import os
 import pickle
 import subprocess
 import sys
@@ -223,6 +225,7 @@ _AMENDMENT_PATH = Path("docs/preregistration/2026-08-20-run3-canary-instrument-a
 # reset (capped at the policy default), overloaded takes the backoff ladder,
 # and a slot only ERRORs after 5 attempts.
 _CANARY_THROTTLE = ThrottlePolicy(max_attempts=5)
+_CANARY_MODEL = "claude-sonnet-5"  # threaded into BOTH the generator and provenance
 
 
 def _best_effort_claude_version() -> str:
@@ -278,7 +281,47 @@ def main() -> None:
         sys.exit(2)
 
 
+def _refusal_latch() -> None:
+    """Amendment §5 re-attempt procedure: a relaunch over a refused attempt's
+    verdict JSON must not silently resume the poisoned ledger — that would
+    re-refuse in seconds, burn one of the 3 capped attempts, and OVERWRITE
+    the filed refusal record. Exit 3 (distinct from refusal's 2) until the
+    operator archives ledger+verdict to attempt-suffixed names and appends
+    the repair note to the amendment's attempt ledger."""
+    if not _VERDICT_PATH.exists():
+        return
+    try:
+        doc = json.loads(_VERDICT_PATH.read_text())
+    except (OSError, ValueError):
+        doc = {"refused": True}  # unreadable = treat as a standing refusal record
+    if doc.get("refused"):
+        print(
+            "PRIOR ATTEMPT'S REFUSAL RECORD PRESENT: archive "
+            f"{_VERDICT_PATH} and {_LEDGER_PATH} to attempt-suffixed names and "
+            "append the repair note to the amendment's attempt ledger before "
+            "relaunching (cap of 3; set SIBYL_RSI_CANARY_ATTEMPT to the new "
+            "attempt number)."
+        )
+        sys.exit(3)
+
+
+def _preflight_ledger_dir() -> None:
+    """Fail in 0 LLM calls, not 640: prove the ledger directory is writable
+    and readable before any slot runs (amendment §4.1 — an instrument that
+    cannot produce its record refuses up front)."""
+    probe = _LEDGER_PATH.parent / ".canary_ledger_probe"
+    try:
+        _LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        probe.write_text("probe")
+        assert probe.read_text() == "probe"
+        probe.unlink()
+    except (OSError, AssertionError) as exc:
+        raise InstrumentRefusal(f"ledger directory preflight failed: {exc}") from exc
+
+
 def _run(paths: list[str], load_geometry) -> None:
+    _refusal_latch()
+    _preflight_ledger_dir()
     batch, geom = load_geometry(DEFAULT_GEOMETRY_PATH)
     cfg = ExperimentConfig()
     artifact = pool_artifacts(paths, cfg)
@@ -296,15 +339,23 @@ def _run(paths: list[str], load_geometry) -> None:
         # one instance per PHYSICAL trajectory — never shared (harness R1)
         del pair_id, physical_index  # identity is positional; generators are stateless here
         return LlmDensityGenerator(
-            geom, feedback_window=cfg.feedback_window, throttle_policy=_CANARY_THROTTLE
+            geom,
+            model=_CANARY_MODEL,
+            feedback_window=cfg.feedback_window,
+            throttle_policy=_CANARY_THROTTLE,
         )
+
+    from sibyl.research.rsi_experiment.canary import REFUSAL_ERROR_FRACTION
 
     provenance = {
         "geometry_sha256": artifact.geometry_sha256,
         "amendment_doc_sha256": _best_effort_file_sha(_AMENDMENT_PATH),
         "instrument_git_sha": _best_effort_git_sha(),
         "claude_version": _best_effort_claude_version(),
-        "model": "claude-sonnet-5",
+        "model": _CANARY_MODEL,
+        "attempt": int(os.environ.get("SIBYL_RSI_CANARY_ATTEMPT", "1")),
+        "cli_timeout_s": float(os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT", "120")),
+        "refusal_error_fraction": REFUSAL_ERROR_FRACTION,
         "throttle_policy": {
             "max_attempts": _CANARY_THROTTLE.max_attempts,
             "reset_sleep_cap_s": _CANARY_THROTTLE.reset_sleep_cap_s,

@@ -371,6 +371,35 @@ class TestWiring:
         assert prov.get("geometry_sha256") == "gsha"
         assert "claude_version" in prov and "instrument_git_sha" in prov
         assert "throttle_policy" in prov and prov["throttle_policy"]["max_attempts"] >= 2
+        assert prov.get("attempt") == 1, "attempt number rides in provenance"
+        assert "cli_timeout_s" in prov and "refusal_error_fraction" in prov
+
+    def test_a_prior_refusal_record_latches_out_a_relaunch(self, tmp_path, monkeypatch) -> None:
+        """Amendment §5 re-attempt procedure: relaunching over a refused
+        attempt's verdict JSON must NOT silently resume the poisoned ledger
+        (which would re-refuse in seconds, burn an attempt, and OVERWRITE the
+        filed refusal record). Exit 3 until the operator archives (2 legs,
+        HIGH: the cap-of-3 mechanics were broken by default)."""
+        import importlib.util
+        import pathlib as _pl
+
+        scripts_dir = _pl.Path(__file__).resolve().parents[4] / "scripts"
+        spec = importlib.util.spec_from_file_location(
+            "rsi_run_canary_latch_test", scripts_dir / "rsi_run_canary.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        verdict = tmp_path / "verdict.json"
+        verdict.write_text(json.dumps({"refused": True, "refusal_reason": "starved"}))
+        monkeypatch.setattr(mod, "_VERDICT_PATH", verdict)
+        monkeypatch.setattr(mod, "_LEDGER_PATH", tmp_path / "slots.jsonl")
+        with pytest.raises(SystemExit) as exc:
+            mod._run(
+                ["dummy.pkl"], lambda path: (_ for _ in ()).throw(AssertionError("unreachable"))
+            )
+        assert exc.value.code == 3
 
 
 # ---------------- resume replays FEEDBACK, not just records -------------------
@@ -415,4 +444,120 @@ class TestResumeFeedbackReplay:
         assert "fp-committed" in pair.seen_fingerprints[Arm.ADAPTIVE], (
             "the committed fingerprint must re-enter dedup or a live slot "
             "could re-propose the same artifact without tripping DUPLICATE"
+        )
+
+
+# ---------------- panel round 2: the doc-code gaps ----------------------------
+
+
+class _AbstainGen:
+    """A politely-refusing model: every slot ABSTAINED, zero ERRORs."""
+
+    taxonomy = "abstain"
+
+    def propose(self, seed, feedback):  # noqa: ARG002
+        return None
+
+
+class TestPanelRound2:
+    def test_an_all_ABSTAIN_run_refuses_with_no_criteria_fields(self, tmp_path: Path) -> None:
+        """Amendment §4.2: n_canary=0 REFUSES (degenerate corner). Without
+        this, an all-abstain run has zero ERRORs — floors unmet — and falls
+        into crit3 with an empty delta array, manufacturing a criteria HALT
+        from zero measurements: the exact #1895 defect resurrected (4 legs,
+        one CRITICAL)."""
+        batch, _geom = _make_batch()
+        verdict_path = tmp_path / "verdict.json"
+        with pytest.raises(InstrumentRefusal, match="n_canary=0|zero scoreable"):
+            run_canary(
+                batch,
+                lambda pid, phys: _AbstainGen(),
+                artifact=_artifact(FAST),
+                config=FAST,
+                ledger=SlotLedger(tmp_path / "slots.jsonl"),
+                verdict_path=verdict_path,
+            )
+        v = json.loads(verdict_path.read_text())
+        assert v["refused"] is True
+        assert "passed" not in v and "ks_pvalue" not in v
+
+    def test_ledger_integrity_failure_refuses_before_a_clean_verdict(self, tmp_path: Path) -> None:
+        """Amendment §4.1: 'a run whose ledger is missing or unreadable
+        REFUSES by that fact alone.' The predicate is evaluated from the
+        PERSISTED ledger — an instrument that cannot produce its own
+        auditable record must not file a criteria verdict (2 legs, HIGH)."""
+
+        class _AmnesiacLedger(SlotLedger):
+            def append(self, record) -> None:  # writes... nowhere
+                pass
+
+        batch, geom = _make_batch()
+        verdict_path = tmp_path / "verdict.json"
+        with pytest.raises(InstrumentRefusal, match="ledger"):
+            run_canary(
+                batch,
+                _CountingNullFactory(geom),
+                artifact=_artifact(FAST),
+                config=FAST,
+                ledger=_AmnesiacLedger(tmp_path / "slots.jsonl"),
+                verdict_path=verdict_path,
+            )
+        v = json.loads(verdict_path.read_text())
+        assert v["refused"] is True and "passed" not in v
+
+    def test_refusal_fires_per_slot_not_per_block(self, tmp_path: Path) -> None:
+        """Amendment §4.2 'fires as soon as a floor is crossed': with a dead
+        transport the EARLIEST floor is the per-arm limb — int(64*0.05)=3,
+        crossed at the 4th same-arm ERROR — so exactly 4 ledger rows, not 40
+        slots later at the pair-block backstop (2 legs: worst-case detection
+        latency under retries was ~15h at block granularity)."""
+        batch, _geom = _make_batch()
+        ledger = SlotLedger(tmp_path / "slots.jsonl")
+        with pytest.raises(InstrumentRefusal, match="arm"):
+            run_canary(
+                batch,
+                lambda pid, phys: _ErrorGen(),
+                artifact=_artifact(FAST),
+                config=FAST,
+                ledger=ledger,
+            )
+        assert len(ledger.load()) == 4, "stopped at the crossing slot, not the block edge"
+
+    def test_resume_feedback_sequence_matches_uninterrupted_for_mixed_statuses(self) -> None:
+        """Panel: _verdict_from_record maps None -> INELIGIBLE; the live
+        paths feed INELIGIBLE for every non-PASS/FAIL status, so replay is
+        value-faithful — pinned here across a MIX of ABSTAINED and gate
+        verdicts rather than trusted (3 legs flagged the divergence risk)."""
+        from sibyl.research.rsi_experiment.gate import FrozenGate
+        from sibyl.research.rsi_experiment.runner import PairState, run_block
+        from sibyl.research.rsi_experiment.worlds import incumbent_generated
+
+        batch, geom = _make_batch(n_events=20, n_days=2)
+        world = incumbent_generated(batch, seed=1)
+        gate = FrozenGate(world, FAST)
+
+        class _Mixed:
+            """Abstains on even calls, proposes on odd — deterministic."""
+
+            taxonomy = "mixed"
+
+            def __init__(self) -> None:
+                self._inner = NullJitterGenerator(geom)
+                self.calls = 0
+
+            def propose(self, seed, feedback):  # noqa: ARG002
+                self.calls += 1
+                if self.calls % 2 == 0:
+                    return None
+                return self._inner.propose(seed, feedback)
+
+        live = PairState.create(0, _Mixed(), _Mixed(), FAST)
+        res = run_block(live, 0, gate, FAST)
+        committed = {r.slot.key: r for arm_res in res.values() for r in arm_res.records}
+
+        resumed = PairState.create(0, _Mixed(), _Mixed(), FAST)
+        run_block(resumed, 0, gate, FAST, resume_records=committed)
+        assert resumed.feedback_a == live.feedback_a, (
+            "a fully-resumed block must reconstruct the exact feedback "
+            "sequence an uninterrupted run produced"
         )

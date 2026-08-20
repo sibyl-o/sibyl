@@ -53,7 +53,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from sibyl.claude_classify import (
@@ -91,8 +91,17 @@ class ThrottlePolicy:
     # printed reset cannot hang the run.
     reset_sleep_cap_s: float = 21600.0
     sleep_fn: Callable[[float], None] = time.sleep
-    now_fn: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+    # LOCAL NAIVE time, deliberately: the CLI prints reset clauses as local
+    # wall-clock ("resets at 3pm"), and parse_reset_seconds does wall-clock
+    # arithmetic in whatever frame `now` is in. A UTC clock misreads "3pm"
+    # by the UTC offset — on an EDT host it became 11am-local, already past,
+    # +1 day, capped sleep (panel round 2).
+    now_fn: Callable[[], datetime] = field(default=datetime.now)
     jitter_fn: Callable[[], float] = field(default=lambda: random.uniform(0, 30))  # noqa: S311
+
+    def __post_init__(self) -> None:
+        if self.max_attempts < 1:
+            raise ValueError("ThrottlePolicy.max_attempts must be >= 1")
 
 
 @dataclass
@@ -153,11 +162,18 @@ class ClaudeCliClient:
         api_key: str | None = None,
         *,
         throttle_policy: ThrottlePolicy | None = None,
+        strict_budget: bool = False,
         **_kwargs: Any,
     ) -> None:
         self._binary = os.environ.get("SIBYL_CLAUDE_CLI_BIN", "claude")
         self._timeout = float(os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT", "120"))
         self._throttle_policy = throttle_policy
+        # strict_budget: a reply that consumed the full max_tokens budget
+        # RAISES (truncated = harness budget fault). OPT-IN because ~20 prose
+        # callers (digests, analysts) legitimately write to their cap and
+        # want the clipped text; structured-output callers (the RSI canary)
+        # must never parse a cut-off artifact as model output.
+        self._strict_budget = strict_budget
         self.messages = _MessagesProxy(self)
 
     # -- internal --------------------------------------------------------
@@ -345,7 +361,7 @@ class ClaudeCliClient:
 
         if not text.strip():
             raise RuntimeError("claude CLI returned an empty reply on a clean exit")
-        if max_tokens > 0 and usage.output_tokens >= max_tokens:
+        if self._strict_budget and max_tokens > 0 and usage.output_tokens >= max_tokens:
             raise RuntimeError(
                 f"claude CLI reply truncated at max_tokens={max_tokens} "
                 f"(output_tokens={usage.output_tokens}) — a harness budget fault, "

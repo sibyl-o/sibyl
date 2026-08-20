@@ -117,7 +117,11 @@ authorized replacement run receives a **new run index (run 3)**.
    run 3's must be readable from disk. **A run whose ledger is missing or
    unreadable REFUSES by that fact alone** — the predicate is evaluated
    from the persisted ledger, and an instrument that cannot produce its own
-   auditable record is an instrument failure by definition.
+   auditable record is an instrument failure by definition. Enforced at
+   three points: a preflight write/read probe before any LLM call; a
+   mid-run append failure converts to refusal; and before any non-refusal
+   verdict is filed, every slot row must load back from disk — else
+   refusal, never a criteria verdict.
 2. **Instrument-refusal precondition (pre-registered constants).** The
    canary REFUSES (exit 2, message `HALT-CLASS REFUSAL: instrument`,
    distinct from a criteria HALT, and no criteria verdict is filed) when
@@ -125,11 +129,18 @@ authorized replacement run receives a **new run index (run 3)**.
    **globally > 5% of 640 (> 32 slots), or within either arm > 16 of that
    arm's 320** (throttle windows cluster in time; a sequentially-executed
    arm can starve alone — the per-arm limb catches asymmetric starvation).
-   Refusal fires as soon as a floor is mathematically crossed, not only at
-   the end. ABSTAINED and INVALID_ARTIFACT never count toward refusal.
-   The n_canary=0 vacuous case (#1895's original defect) also refuses — it
-   is the degenerate corner of this rule. These constants are frozen by
-   this filing; they are not tunable after seeing run 3.
+   The predicate is evaluated **after every committed slot** (the ledger
+   append is the trigger), with a pair-block backstop — under retry pacing
+   a dead transport can take ~20 minutes per slot, so block-granularity
+   checking would mean hours of detection latency. ABSTAINED and
+   INVALID_ARTIFACT never count toward refusal. The n_canary=0 vacuous
+   case (#1895's original defect) also refuses, implemented as its own
+   check before any criterion is computed: **a run whose slots produced
+   zero scoreable per-event deltas refuses** — an all-abstaining or
+   all-garbage model gave the instrument nothing to measure, and crit3 on
+   an empty array would manufacture a criteria verdict from zero
+   measurements. These constants are frozen by this filing; they are not
+   tunable after seeing run 3.
 3. **Mechanical ERROR-edge classification (no discretion).** What counts as
    instrument-terminal is fixed mechanically at the transport edge, before
    the ITT label is assigned: CLI timeout, nonzero CLI exit, empty reply
@@ -166,6 +177,26 @@ Launched only after the §4 repairs merge and deploy. The persisted verdict
 JSON is the binding record; stdout remains advisory display. Run 3's ledger
 records this document's hash, the instrument git SHA, and
 `claude --version`.
+
+**Re-attempt procedure (the §3 cap's mechanics).** A relaunch while a
+refusal verdict JSON exists at the run-3 path REFUSES TO START (exit 3,
+distinct from a refusal's exit 2): silently resuming a refused attempt's
+ledger would replay its ERROR rows, re-refuse in seconds, burn one of the
+3 capped attempts, and overwrite the filed refusal record. The operator
+archives the ledger and verdict to attempt-suffixed names, appends the
+repair note to this document's attempt ledger, sets
+`SIBYL_RSI_CANARY_ATTEMPT` to the new attempt number (stamped into
+provenance), and relaunches fresh. A crash or sleep mid-attempt is NOT a
+new attempt — the same command resumes the same ledger under the same
+attempt number.
+
+**Operational wall-clock bound (not a criterion).** Under the throttling
+hypothesis a fully-paced run may legitimately sleep through many usage
+windows. Cumulative injected sleep is logged per call. If an attempt's
+wall-clock exceeds **7 days**, the attempt is stopped and a repair note
+filed under the §3 attempt cap — deciding this now, pre-run, so it never
+becomes a mid-run judgment call. This bounds operations only; it moves no
+criterion and reads no outcome.
 
 ## Attempt ledger (append-only)
 

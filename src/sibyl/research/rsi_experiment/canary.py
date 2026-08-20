@@ -31,6 +31,7 @@ import json
 import os
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from itertools import product
 from pathlib import Path
 
@@ -203,9 +204,10 @@ def run_canary(
 
     # #1895 instrument hardening: resume from the durable ledger (committed
     # slots replay, never re-draw), append each live slot as it terminates,
-    # and REFUSE the moment the ERROR floor is crossed — never at the end.
+    # and REFUSE the moment the ERROR floor is crossed — per committed SLOT,
+    # not at block edges (under retries a dead transport takes ~20 min/slot,
+    # so a 40-slot block granularity was hours of detection latency).
     resume = ledger.load() if ledger is not None else {}
-    on_slot = ledger.append if ledger is not None else None
     total_slots = CANARY_K * CANARY_H * 2 * cfg.slots_per_block
     per_arm_slots = total_slots // 2
 
@@ -216,28 +218,77 @@ def run_canary(
     def _all_records() -> list[SlotRecord]:
         return [r for p in pairs for b in p.blocks for r in b.records]
 
-    def _refuse_if_starved() -> None:
-        reason = evaluate_instrument_refusal(
-            _all_records(), total_slots=total_slots, per_arm_slots=per_arm_slots
-        )
-        if reason is not None:
-            if verdict_path is not None:
+    # The authoritative growing composition: resumed rows + each live slot as
+    # it commits. (_all_records() lags by the in-flight block, whose records
+    # only reach pair.blocks at block close.)
+    seen_records: list[SlotRecord] = list(resume.values())
+
+    def _refuse(reason: str) -> None:
+        if verdict_path is not None:
+            try:
                 _persist_verdict_json(
                     verdict_path,
                     refused=True,
                     refusal_reason=reason,
-                    records=_all_records(),
+                    records=seen_records if ledger is not None else _all_records(),
                     total_slots=total_slots,
                     provenance=provenance,
                 )
-            raise InstrumentRefusal(reason)
+            except OSError:
+                pass  # a refusal on a dying disk must still raise
+        raise InstrumentRefusal(reason)
+
+    def _refuse_if_starved(records: list[SlotRecord]) -> None:
+        reason = evaluate_instrument_refusal(
+            records, total_slots=total_slots, per_arm_slots=per_arm_slots
+        )
+        if reason is not None:
+            _refuse(reason)
+
+    on_slot = None
+    if ledger is not None:
+
+        def on_slot(rec: SlotRecord) -> None:
+            try:
+                ledger.append(rec)
+            except OSError as exc:
+                # Amendment §4.1: an instrument that cannot produce its own
+                # auditable record is an instrument failure by definition.
+                _refuse(f"ledger unwritable mid-run: {exc}")
+            seen_records.append(rec)
+            _refuse_if_starved(seen_records)
 
     armblock_passes: list[int] = []
     for block_no in range(CANARY_H):
         for pair in pairs:
             res = run_block(pair, block_no, gate, cfg, on_slot=on_slot, resume_records=resume)
             armblock_passes.extend(r.n_pass for r in res.values())
-            _refuse_if_starved()
+            # Backstop at block granularity (also covers ledger-less runs).
+            _refuse_if_starved(seen_records if ledger is not None else _all_records())
+
+    # Amendment §4.2 degenerate corner: an all-ABSTAIN / all-INVALID run has
+    # zero ERRORs — the floors never trip — yet produced NOTHING measurable.
+    # Without this, crit3 fires on an empty delta array and manufactures a
+    # criteria HALT from zero measurements: the original #1895 defect. The
+    # instrument could not measure; it must say so, not adjudicate.
+    n_scoreable = sum(len(r.per_event_deltas) for r in _all_records() if r.per_event_deltas)
+    if n_scoreable == 0:
+        _refuse(
+            "instrument produced zero scoreable deltas (n_canary=0) — nothing "
+            "to compare is an instrument refusal, not a criteria verdict"
+        )
+
+    # Amendment §4.1: the predicate — and the binding record — are evaluated
+    # from the PERSISTED ledger. Before any non-refusal verdict is filed,
+    # every slot must be readable back from disk.
+    if ledger is not None:
+        reloaded = ledger.load()
+        if len(reloaded) < total_slots:
+            _refuse(
+                f"ledger integrity: only {len(reloaded)} of {total_slots} slot "
+                "rows readable back from disk — an instrument that cannot "
+                "produce its own auditable record cannot file a verdict"
+            )
 
     max_passes = max(armblock_passes) if armblock_passes else 0
     crit1 = max_passes <= threshold
@@ -307,6 +358,7 @@ def _persist_verdict_json(
         "refused": refused,
         "composition": composition,
         "provenance": provenance or {},
+        "written_at": datetime.now(UTC).isoformat(),
     }
     if refused:
         doc["refusal_reason"] = refusal_reason
