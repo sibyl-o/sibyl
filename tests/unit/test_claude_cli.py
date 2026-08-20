@@ -491,3 +491,55 @@ class TestErrorEdge:
 
         with pytest.raises(ValueError, match="max_attempts"):
             ThrottlePolicy(max_attempts=0)
+
+
+class TestBareMode:
+    """Run-3 attempt-1 discovery: `claude --print` from a project directory is
+    an AGENTIC session — it loads the repo's CLAUDE.md (+ user memory + MCP)
+    as system context and the model can wander multiple tool-using turns
+    (observed: num_turns=4, 46s, and a flat refusal to answer). For the RSI
+    canary that is BOTH the starvation mechanism (wandering past the 120s
+    ceiling reads as a mute timeout) AND a market-blindness violation (the
+    trading system's context loaded into a pre-registered market-blind
+    generator). `bare=True` makes the call a true model query."""
+
+    def _capture(self, monkeypatch, **client_kw):
+        captured: dict = {}
+
+        class _Proc:
+            returncode = None
+            pid = 4242
+
+            def communicate(self, input=None, timeout=None):  # noqa: A002
+                self.returncode = 0
+                return '{"type":"result","result":"ABSTAIN","usage":{}}', ""
+
+        def _popen(cmd, **kw):
+            captured["cmd"] = cmd
+            captured["kw"] = kw
+            return _Proc()
+
+        monkeypatch.setattr("subprocess.Popen", _popen)
+        client = ClaudeCliClient(**client_kw)
+        _create(client)
+        return captured
+
+    def test_bare_mode_disables_tools_settings_and_mcp(self, monkeypatch):
+        cap = self._capture(monkeypatch, bare=True)
+        cmd = cap["cmd"]
+        assert "--tools" in cmd and cmd[cmd.index("--tools") + 1] == ""
+        assert "--setting-sources" in cmd and cmd[cmd.index("--setting-sources") + 1] == ""
+        assert "--strict-mcp-config" in cmd
+
+    def test_default_mode_is_unchanged(self, monkeypatch):
+        cap = self._capture(monkeypatch)
+        assert "--tools" not in cap["cmd"]
+        assert "--setting-sources" not in cap["cmd"]
+
+    def test_cwd_reaches_the_subprocess(self, monkeypatch, tmp_path):
+        cap = self._capture(monkeypatch, cwd=str(tmp_path))
+        assert cap["kw"].get("cwd") == str(tmp_path)
+
+    def test_default_cwd_is_inherited_not_forced(self, monkeypatch):
+        cap = self._capture(monkeypatch)
+        assert cap["kw"].get("cwd") is None

@@ -34,6 +34,18 @@ if TYPE_CHECKING:
 _MAX_REJECTION_ITERS = 10_000
 
 
+def _neutral_cwd():
+    """An empty, existing directory for the LLM generator's CLI subprocess —
+    NEVER the repo (whose CLAUDE.md is the trading system's context and whose
+    presence turns --print into an agentic session)."""
+    import tempfile
+    from pathlib import Path
+
+    d = Path(tempfile.gettempdir()) / "sibyl-rsi-neutral-cwd"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 @dataclass(frozen=True)
 class FittedGeometry:
     """Per-event lognormal inversion of the incumbent ladder: (mu, s) plus the
@@ -199,7 +211,18 @@ class LlmDensityGenerator:
         # strict_budget: a cap-filled reply is a truncated artifact, never
         # parseable model output — it must become slot ERROR, not
         # INVALID_ARTIFACT (amendment §4.3 mechanical edge).
-        client = _claude_cli.Anthropic(throttle_policy=self.throttle_policy, strict_budget=True)
+        # bare + neutral cwd (run-3 attempt-1 lesson): `claude --print` from
+        # the repo is an AGENTIC session that loads the trading system's
+        # CLAUDE.md into a pre-registered MARKET-BLIND generator (A1-12
+        # violation) and wanders tool-using turns past the timeout ceiling
+        # (the actual run-2 starvation mechanism). A bare call from an empty
+        # directory is a true model query.
+        client = _claude_cli.Anthropic(
+            throttle_policy=self.throttle_policy,
+            strict_budget=True,
+            bare=True,
+            cwd=str(_neutral_cwd()),
+        )
         reply = client.messages.create(
             model=self.model,
             max_tokens=200,

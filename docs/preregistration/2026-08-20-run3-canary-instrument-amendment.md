@@ -200,4 +200,29 @@ criterion and reads no outcome.
 
 ## Attempt ledger (append-only)
 
-*(empty at filing; one entry per execution attempt under §3's cap of 3)*
+*(one entry per execution attempt under §3's cap of 3)*
+
+**Attempt 1 — 2026-08-20 09:39–10:15 EDT, aborted by operator at ZERO
+committed slots.** Launched on instrument sha `34c90f89`. The new per-call
+pacing logs (this amendment's own observability) showed the first slot's
+calls dying as MUTE 120 s timeouts on the overload backoff ladder; no slot
+reached a terminal state, so the ledger and verdict files were never
+created — the run is a non-start for latch purposes and its composition is
+empty by construction. Live diagnosis on the host (single-call probes,
+declared non-experimental under §3): the calls were NOT throttled and NOT
+auth-broken — `claude --print` invoked from the repository directory is an
+**agentic session** that loads the trading system's project context
+(CLAUDE.md, user memory, MCP servers) and can take multiple tool-using
+turns before answering (observed: `num_turns=4`, 46 s, and a refusal to
+comply with the strict-JSON instruction). Two findings follow:
+(a) **starvation mechanism** — agentic wandering past the 120 s ceiling
+reads as a mute timeout, and this, not subscription throttling, is now the
+leading explanation for run 2's starvation as well; (b) **market-blindness
+defect** — loading the trading system's context into the pre-registered
+market-blind generator (§ A1-12 of the kernel) is an instrument
+contamination independent of speed. **Repair (attempt 2):** the generator's
+CLI calls become BARE model queries — tools disabled, setting sources
+disabled (no CLAUDE.md/user memory), strict MCP config (no servers), run
+from an empty neutral directory. A bare probe from the worst-case directory
+answers in 1.6 s, one turn, clean. No frozen criterion, floor, or pacing
+constant changes; the prompt is unchanged.

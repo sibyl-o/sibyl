@@ -320,6 +320,16 @@ class TestWiring:
         gen = LlmDensityGenerator(geom, throttle_policy=sentinel)
         assert gen.propose(1, []) is None  # ABSTAIN
         assert captured.get("throttle_policy") is sentinel
+        # Run-3 attempt-1 lesson: the call must be a BARE model query from a
+        # NEUTRAL directory — no repo CLAUDE.md, no user memory, no MCP, no
+        # tools (market-blindness + the agentic-wandering starvation).
+        assert captured.get("strict_budget") is True
+        assert captured.get("bare") is True
+        neutral = captured.get("cwd")
+        assert neutral and "sibyl/sibyl" not in str(neutral)
+        import pathlib as _pl
+
+        assert _pl.Path(neutral).is_dir(), "neutral cwd must exist before the call"
 
     def test_the_script_wires_ledger_verdict_and_provenance(self, tmp_path, monkeypatch) -> None:
         """rsi_run_canary._run must pass a SlotLedger, a verdict path, and a

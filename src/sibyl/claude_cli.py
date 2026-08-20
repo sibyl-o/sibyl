@@ -163,11 +163,22 @@ class ClaudeCliClient:
         *,
         throttle_policy: ThrottlePolicy | None = None,
         strict_budget: bool = False,
+        bare: bool = False,
+        cwd: str | None = None,
         **_kwargs: Any,
     ) -> None:
         self._binary = os.environ.get("SIBYL_CLAUDE_CLI_BIN", "claude")
         self._timeout = float(os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT", "120"))
         self._throttle_policy = throttle_policy
+        # bare: a TRUE model query — no tools, no settings/CLAUDE.md/user
+        # memory, no MCP servers. Without it, `claude --print` from a project
+        # directory is an AGENTIC session: it loads the repo's context and
+        # can wander multiple tool-using turns (RSI canary run 3 attempt 1:
+        # num_turns=4, 46s, a refusal to answer — read as mute timeouts at
+        # the 120s ceiling). cwd: where the subprocess runs — callers that
+        # must not inherit the parent's project directory pass a neutral one.
+        self._bare = bare
+        self._cwd = cwd
         # strict_budget: a reply that consumed the full max_tokens budget
         # RAISES (truncated = harness budget fault). OPT-IN because ~20 prose
         # callers (digests, analysts) legitimately write to their cap and
@@ -217,6 +228,10 @@ class ClaudeCliClient:
             "--permission-mode",
             "plan",
         ]
+        if self._bare:
+            # No tools (structurally single-turn), no settings/CLAUDE.md/user
+            # memory, no MCP — a bare model query.
+            cmd.extend(["--tools", "", "--setting-sources", "", "--strict-mcp-config"])
         # Pass caller's requested model through. The CLI honors this even
         # under a Max subscription; Haiku invocations are ~2-5× cheaper
         # on quota than Opus, which matters when the analyst digest fires
@@ -308,6 +323,7 @@ class ClaudeCliClient:
                 stderr=subprocess.PIPE,
                 text=True,
                 env=safe_env,
+                cwd=self._cwd,
                 start_new_session=True,
             )
         except FileNotFoundError as exc:
