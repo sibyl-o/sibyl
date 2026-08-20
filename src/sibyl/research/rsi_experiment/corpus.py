@@ -16,6 +16,7 @@ never a pairing relationship.
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
@@ -101,14 +102,31 @@ class CorpusRow:
                 )
             if d["stream"] not in STREAMS:
                 raise CorpusError(f"unknown stream {d['stream']!r}")
+            if d["arm"] not in ("A", "F"):
+                raise CorpusError(f"unknown arm {d['arm']!r}")
             status = str(d["status"])
-            SlotStatus(status)  # must be a real ITT status
+            if not SlotStatus(status).terminal:
+                raise CorpusError(f"non-terminal status {status!r} in a sealed corpus")
             params = d.get("params")
-            if status in PARAM_STATUSES and not params:
+            if status in PARAM_STATUSES:
+                if not params:
+                    raise CorpusError(
+                        f"gated/param-bearing status {status!r} without params "
+                        f"(stream={d['stream']} round={d['round']} pair={d['pair']})"
+                    )
+                for key in ("nu", "scale_mult", "shift_sd"):
+                    if key not in params:
+                        raise CorpusError(f"params missing {key!r} on status {status!r}")
+                    v = float(params[key])
+                    if not math.isfinite(v):
+                        raise CorpusError(f"non-finite params[{key!r}]={v!r}")
+            elif params:
                 raise CorpusError(
-                    f"gated/param-bearing status {status!r} without params "
-                    f"(stream={d['stream']} round={d['round']} pair={d['pair']})"
+                    f"params present on non-param status {status!r} — a proposal "
+                    "that was never generated cannot carry parameters"
                 )
+            if int(d["collection_index"]) < 0:
+                raise CorpusError(f"negative collection_index {d['collection_index']}")
             return cls(
                 stream=str(d["stream"]),
                 round_index=int(d["round"]),
@@ -197,12 +215,23 @@ class Corpus:
         self._by_key: dict[tuple, CorpusRow] = {}
         rounds: set[int] = set()
         for r in rows:
+            # no phantom rows: a coordinate outside the declared grid would be
+            # invisible to trajectory()/pool_units() but counted by every
+            # collection-basis statistic — refuse, never absorb
+            if not (0 <= r.pair_id < k_pairs):
+                raise CorpusError(f"pair_id {r.pair_id} outside [0, {k_pairs})")
+            if not (0 <= r.block < h_blocks):
+                raise CorpusError(f"block {r.block} outside [0, {h_blocks})")
+            if not (0 <= r.slot < slots_per_block):
+                raise CorpusError(f"slot {r.slot} outside [0, {slots_per_block})")
             key = (r.stream, r.round_index, r.pair_id, r.arm, r.block, r.slot)
             if key in self._by_key:
                 raise CorpusError(f"duplicate corpus row for {key}")
             self._by_key[key] = r
             rounds.add(r.round_index)
         self.rounds: tuple[int, ...] = tuple(sorted(rounds))
+        if not self.rounds:
+            raise CorpusError("empty corpus")
         if self.rounds != tuple(range(len(self.rounds))):
             raise CorpusError(f"rounds are not contiguous from 0: {self.rounds}")
         # completeness: every (stream, round, pair, arm, block, slot) present
@@ -217,6 +246,22 @@ class Corpus:
                                     missing += 1
         if missing:
             raise CorpusError(f"incomplete corpus: {missing} slot(s) missing")
+        expected = 2 * len(self.rounds) * k_pairs * 2 * h_blocks * slots_per_block
+        if len(self._by_key) != expected:
+            raise CorpusError(
+                f"corpus contains {len(self._by_key) - expected} row(s) outside the expected grid"
+            )
+        # one collection_index per trajectory — the §2.4(b) split axis is a
+        # property of the trajectory, not of individual rows
+        cidx: dict[tuple, int] = {}
+        for r in self._by_key.values():
+            tkey = (r.stream, r.round_index, r.pair_id, r.arm)
+            prior = cidx.setdefault(tkey, r.collection_index)
+            if prior != r.collection_index:
+                raise CorpusError(
+                    f"inconsistent collection_index within trajectory {tkey}: "
+                    f"{prior} vs {r.collection_index}"
+                )
         # ERROR-bearing units: excluded from the replicate pool (A6 — the
         # only permitted exclusion is logged machinery failure), counted
         self._error_units: set[Unit] = set()
@@ -232,7 +277,10 @@ class Corpus:
         with open(path, encoding="utf-8") as f:
             for lineno, line in enumerate(f, 1):
                 if not line.strip():
-                    continue
+                    raise CorpusError(
+                        f"blank line {lineno} — a sealed snapshot holds exactly "
+                        "one JSON object per line; re-seal from the ledger"
+                    )
                 try:
                     d = json.loads(line)
                 except json.JSONDecodeError as exc:
@@ -282,28 +330,40 @@ class Corpus:
         return [u for u in self.all_units() if u[0] in selected and u not in self._error_units]
 
     def trajectory_count(self, stream: str) -> int:
+        """POOL-basis per-stream trajectory count: each pool unit contributes
+        one trajectory to each stream. ERROR-bearing units are excluded — the
+        §2.4(a) floor must certify the population the replicates resample,
+        not a superset (PR #1928 review, OpenAI/GLM/Kimi convergent)."""
         del stream  # both streams are complete by construction
-        return self.n_rounds * self.k_pairs * 2
+        return len(self.pool_units())
 
     # ------------------------------------------------------------ counts
+    # ALL statistics are POOL-basis: rows of ERROR-bearing units are excluded
+    # so §2.4/§2.5 floors describe exactly the resampled population.
 
     def _rows(self, stream: str | None = None):
         for r in self._by_key.values():
+            if (r.round_index, r.pair_id, r.arm) in self._error_units:
+                continue
             if stream is None or r.stream == stream:
                 yield r
 
+    def _pool_row_count(self) -> int:
+        return sum(1 for _ in self._rows())
+
     def collection_passes(self, stream: str | None = None) -> int:
-        """COLLECTION-basis gate passes — the §2.5 viability object."""
+        """COLLECTION-basis gate passes over POOL units — the §2.5 viability
+        object."""
         return sum(1 for r in self._rows(stream) if r.status == SlotStatus.PASS.value)
 
     def gated_count(self, stream: str | None = None) -> int:
         return sum(1 for r in self._rows(stream) if r.status in GATED_STATUSES)
 
     def gated_fraction(self) -> float:
-        return self.gated_count() / max(1, len(self._by_key))
+        return self.gated_count() / max(1, self._pool_row_count())
 
     def unique_triples(self, *, decimals: int = 6) -> int:
-        return len({t for r in self._by_key.values() if (t := r.triple(decimals=decimals))})
+        return len({t for r in self._rows() if (t := r.triple(decimals=decimals))})
 
     def composition_rates(
         self,

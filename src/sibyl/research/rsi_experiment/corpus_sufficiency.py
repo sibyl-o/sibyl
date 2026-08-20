@@ -47,6 +47,8 @@ def check_volume(corpus: Corpus, constants: Mapping) -> CheckResult:
     problems: list[str] = []
     if corpus.n_rounds < int(constants["min_rounds"]):
         problems.append(f"rounds {corpus.n_rounds} < {constants['min_rounds']}")
+    if corpus.n_rounds > int(constants["max_rounds"]):
+        problems.append(f"rounds {corpus.n_rounds} > cap {constants['max_rounds']}")
     if (g := corpus.gated_count()) < int(constants["min_gated_total"]):
         problems.append(f"gated {g} < {constants['min_gated_total']}")
     for stream in ("f", "a_null"):
@@ -56,7 +58,9 @@ def check_volume(corpus: Corpus, constants: Mapping) -> CheckResult:
             problems.append(
                 f"trajectories[{stream}] {t} < {constants['min_trajectories_per_stream']}"
             )
-    decimals = int(constants.get("triple_round_decimals", 6))
+    # hard-index on the frozen, startup-asserted table — a missing key must
+    # fail fast, never default (PR #1928 review, Kimi)
+    decimals = int(constants["triple_round_decimals"])
     if (u := corpus.unique_triples(decimals=decimals)) < int(constants["min_unique_triples"]):
         problems.append(f"unique triples {u} < {constants['min_unique_triples']}")
     return CheckResult("volume", not problems, "; ".join(problems) or "floors met")
@@ -122,7 +126,19 @@ def check_concentration(pass_attribution: Counter | dict, constants: Mapping) ->
     which the §2.4 frozen order makes unreachable (viability gates first)."""
     total = sum(pass_attribution.values())
     if total == 0:
-        return CheckResult("concentration", True, "no replicate passes (vacuous)")
+        # vacuous truth is the LITERAL §2.4(e) reading (no triple contributes
+        # anything). Deliberately NOT a failure: an extendable fail here would
+        # be retry-until-viable in disguise — extension can no more
+        # manufacture replicate passes than it could manufacture §2.5
+        # viability. The loud detail + derive()'s structural note carry the
+        # signal instead (PR #1928 review adjudication).
+        return CheckResult(
+            "concentration",
+            True,
+            "ZERO replicate passes despite a viable corpus — collection-basis "
+            "pass events did not reproduce under fresh worlds/seeds; crit1 "
+            "will seal at threshold 0 (vacuously within cap)",
+        )
     cap = float(constants["concentration_cap"])
     worst_triple, worst = max(pass_attribution.items(), key=lambda kv: kv[1])
     share = worst / total

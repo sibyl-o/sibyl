@@ -209,11 +209,20 @@ def run_llm_null_replicates(
     base_seed: int,
     rounds: tuple[int, ...] | None = None,
     world: str = "incumbent_generated",
+    triple_decimals: int = 6,
 ) -> LlmNullReplicates:
     """The §2.2 replicate suite: ``n_replicates`` pseudo-canaries, each
     drawing ``k_pairs`` units with replacement (uniformly, restricted to
     ``rounds`` when given — the LOGO/LORO hook), replayed through the
     frozen machinery against a fresh incumbent world per replicate."""
+    # replay dimensions are SEALED to the corpus dimensions — a same-total
+    # reshape (2×20 → 4×10) would consume the trajectory while changing dedup
+    # windows, block seeds, and arm-block statistics (PR #1928 review, OpenAI)
+    if h_blocks != corpus.h_blocks or config.slots_per_block != corpus.slots_per_block:
+        raise ReplayIntegrityError(
+            f"replay dims ({h_blocks}×{config.slots_per_block}) != corpus dims "
+            f"({corpus.h_blocks}×{corpus.slots_per_block})"
+        )
     pool = corpus.pool_units(rounds=rounds)
     if not pool:
         raise ReplayIntegrityError("empty replicate pool — nothing to resample")
@@ -228,7 +237,7 @@ def run_llm_null_replicates(
             **{
                 **config.__dict__,
                 "master_seed": config.master_seed
-                ^ (rep_seed * 0x9E3779B97F4A7C15 & 0xFFFFFFFFFFFFFFFF),
+                ^ ((rep_seed * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF),
             }
         )
         gate = FrozenGate(wbatch, cfg)
@@ -247,19 +256,26 @@ def run_llm_null_replicates(
             for pair in pairs:
                 res = run_block(pair, block_no, gate, cfg)
                 for arm, block_result in res.items():
+                    if len(block_result.records) != cfg.slots_per_block:
+                        raise ReplayIntegrityError(
+                            f"sparse arm-block: {len(block_result.records)} records "
+                            f"vs {cfg.slots_per_block} slots"
+                        )
                     rep_max = max(rep_max, block_result.n_pass)
                     passes += block_result.n_pass
-                    for i, rec in enumerate(block_result.records):
+                    for rec in block_result.records:
                         if rec.per_event_deltas:
                             rep_deltas.extend(rec.per_event_deltas)
                         if rec.min_leg_lb is not None:
                             rep_gated += 1
                         if rec.status is SlotStatus.PASS:
-                            # slot order == recorded row order (every slot
-                            # consumes exactly one propose()) — attribute the
-                            # pass to its recorded parameter triple
-                            row = recorded[pair.pair_id][arm][block_no * cfg.slots_per_block + i]
-                            triple = row.triple()
+                            # index by the record's OWN (block, slot) — every
+                            # slot consumes exactly one propose(), so the
+                            # recorded row at that position holds the triple
+                            row = recorded[pair.pair_id][arm][
+                                rec.slot.block * cfg.slots_per_block + rec.slot.slot_index
+                            ]
+                            triple = row.triple(decimals=triple_decimals)
                             if triple is not None:
                                 result.pass_attribution[triple] += 1
         for pair, rows in zip(pairs, recorded, strict=True):

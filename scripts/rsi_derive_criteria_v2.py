@@ -93,6 +93,7 @@ def main() -> int:
     from sibyl.research.rsi_experiment.corpus import Corpus, CorpusError
     from sibyl.research.rsi_experiment.derivation import (
         TERMINAL_INVIABLE,
+        TERMINAL_UNSTABLE,
         derive,
     )
     from sibyl.research.rsi_experiment.state import ExperimentConfig
@@ -147,11 +148,22 @@ def main() -> int:
     if report.terminal_finding == TERMINAL_INVIABLE:
         print(f"TERMINAL: {TERMINAL_INVIABLE} — run 4 does not launch", file=sys.stderr)
         return 2
+    if report.terminal_finding == TERMINAL_UNSTABLE:
+        print(
+            f"TERMINAL: {TERMINAL_UNSTABLE} — sufficiency failed AT the "
+            "feasible-scale cap; no legal extension exists",
+            file=sys.stderr,
+        )
+        return 2
     if report.sealed_criteria is None:
         failed = [n for n, c in report.checks.items() if not c["ok"]]
         print(f"sufficiency failed: {failed} — extend per §2.1", file=sys.stderr)
         return 3
-    print("criteria SEALED; certificate issued — run-4 pre-registration may cite this report")
+    print(
+        "criteria SEALED; certificate issued — run-4 pre-registration may cite "
+        "this report (the certificate governs BLOCK 1 eligibility, §2.6; it "
+        "never blocks the run-4 canary itself)"
+    )
     return 0
 
 

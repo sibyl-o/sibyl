@@ -63,15 +63,26 @@ def _crit1_threshold(counts: list[float], config: ExperimentConfig) -> int:
     return int(_order_stat(counts, 0.95))
 
 
-def _plus_one_p(tail_count: int, r: int) -> float:
-    return (1 + tail_count) / (r + 1)
-
-
 @dataclass(frozen=True)
 class Crit2Calibration:
     """crit2 (§2.3): component statistics T_mean = |mean(δ)| and
     T_max = max|δ_i|/s_i over the replicate family, combined as the
-    bootstrap-calibrated max of the two plus-one rank-p's."""
+    calibrated MINIMUM of the two component rank-p's — equivalently the
+    calibrated maximum of the two component STATISTICS: the UNION
+    alternative (Tippett combiner), which flags an observation extreme in
+    EITHER the global-drift or the single-pair sense. (A6 §2.3 erratum,
+    recorded in §4: the phrase "max of the two rank-p's" was a
+    p-space/T-space transcription slip of the adjudicated "calibrated
+    maximum of two statistics" — an intersection test could never flag a
+    pure global-drift effect, defeating the two-component design.)
+    Multiplicity is handled natively by calibrating the min-p's own
+    replicate distribution.
+
+    Rank-p convention (conformal, self-inclusive): p_i = #{j: T_j ≥ T_i}
+    / (R + 1) — the self-count IS the plus-one, making a calibration
+    member's p exactly exchangeable with run-4's external scoring
+    p_obs = (1 + #{family ≥ T_obs}) / (R + 1). Unique max ⇒ 1/(R+1);
+    full tie ⇒ R/(R+1)."""
 
     s_vector: list[float]  # per-pair replicate SD, floored at s_min
     m_family: list[float]  # per-replicate combined statistic M_r
@@ -85,11 +96,12 @@ class Crit2Calibration:
         s = np.maximum(arr.std(axis=0, ddof=1) if r > 1 else np.zeros(arr.shape[1]), s_min)
         t_mean = np.abs(arr.mean(axis=1))
         t_max = np.abs(arr / s).max(axis=1)
-        # plus-one rank-p of each replicate's components within the family
-        # (ties toward the tail — conservative)
-        p_mean = np.array([_plus_one_p(int((t_mean >= t_mean[i]).sum()), r) for i in range(r)])
-        p_max = np.array([_plus_one_p(int((t_max >= t_max[i]).sum()), r) for i in range(r)])
-        m = np.minimum(p_mean, p_max)  # extreme ⇔ SMALL rank-p on either component
+        # conformal rank-p: self-inclusive ≥-count over (R+1) — no extra +1
+        # on top of self (PR #1928 review, Grok: double-counting shifted every
+        # p by 1/(R+1) and broke exchangeability with external scoring)
+        p_mean = np.array([int((t_mean >= t_mean[i]).sum()) / (r + 1) for i in range(r)])
+        p_max = np.array([int((t_max >= t_max[i]).sum()) / (r + 1) for i in range(r)])
+        m = np.minimum(p_mean, p_max)  # UNION: extreme ⇔ SMALL rank-p on either
         m_family = sorted(float(v) for v in m)
         # rejection region {M ≤ c}: the largest observed c with empirical
         # mass ≤ α; if even the minimum's mass exceeds α, no region exists.
@@ -115,7 +127,13 @@ class SealedCriteria:
     crit2_inert: bool
     crit2_s_vector: list[float]
     crit3_critical_distance: float
+    #: size of the pooled per-event delta pool run-4's KS will compare
+    #: AGAINST (the full family's deltas — the actual reference pool)
     crit3_reference_pool_size: int
+    #: number of LOGO pseudo-canary D statistics the critical value was
+    #: calibrated FROM (a different object than the reference pool —
+    #: PR #1928 review, DeepSeek's confusion made the distinction explicit)
+    crit3_calibration_d_count: int
     n_gate_floor_per_arm: int
 
 
@@ -208,6 +226,7 @@ class DerivationReport:
                 "crit2_s_vector": self.sealed_criteria.crit2_s_vector,
                 "crit3_critical_distance": self.sealed_criteria.crit3_critical_distance,
                 "crit3_reference_pool_size": self.sealed_criteria.crit3_reference_pool_size,
+                "crit3_calibration_d_count": self.sealed_criteria.crit3_calibration_d_count,
                 "n_gate_floor_per_arm": self.sealed_criteria.n_gate_floor_per_arm,
             },
             "certificate": None if self.certificate is None else self.certificate.as_dict(),
@@ -251,16 +270,23 @@ def derive(
     ok_f = _record(report, check_instrument_constancy(corpus))
     stage1_ok = ok_a and ok_b and ok_f
 
-    # ---- crit1 zero-pass uncertainty bounds — published on EVERY report
+    # ---- crit1 zero-pass uncertainty bounds — published on EVERY report,
+    # LITERALLY (g == 0 publishes explicit degenerate values; the rate bound
+    # is capped at 1.0 so sparse corpora never emit a "probability" > 1;
+    # n_g uses ceil — a conservative upper input, never banker's round)
     g = corpus.gated_count()
     total_canary_slots = k_pairs * 2 * h_blocks * config.slots_per_block
-    n_g = round(corpus.gated_fraction() * total_canary_slots)
     if g > 0:
-        rate_ub = 3.0 / g  # rule of three: one-sided 95% per-proposal bound
+        rate_ub = min(1.0, 3.0 / g)  # rule of three, capped
+        n_g = math.ceil(corpus.gated_fraction() * total_canary_slots)
         report.crit1_rate_upper_bound = rate_ub
         report.crit1_expected_canary_gated = n_g
         # the canary-LEVEL number — NOT the rate; orders of magnitude larger
         report.crit1_canary_flag_probability = 1.0 - (1.0 - rate_ub) ** n_g
+    else:
+        report.crit1_rate_upper_bound = 1.0
+        report.crit1_expected_canary_gated = 0
+        report.crit1_canary_flag_probability = 1.0
 
     # ---- frozen order, stage 2: §2.5 viability (NOT extendable)
     viability = evaluate_viability(corpus, constants)
@@ -280,13 +306,19 @@ def derive(
         return report
     if not stage1_ok:
         # extendable failures: the collector owns extension (§2.1); this
-        # function refuses sealing and names the failed checks.
+        # function refuses sealing and names the failed checks. AT the
+        # feasible-scale cap there is no legal extension left — the finding
+        # is TERMINAL (PR #1928 review, Kimi: the exit-code contract must
+        # not tell the operator "extend" when §2.1 forbids it).
         report.run4_launch = False
-        report.terminal_finding = None  # not terminal — extend and re-derive
+        report.terminal_finding = (
+            TERMINAL_UNSTABLE if corpus.n_rounds >= int(constants["max_rounds"]) else None
+        )
         return report
 
     # ---- full replicate family (R exact, §2.8)
     r_total = int(constants["n_replicates"])
+    decimals = int(constants["triple_round_decimals"])
     family = run_llm_null_replicates(
         corpus,
         batch,
@@ -296,6 +328,7 @@ def derive(
         k_pairs=k_pairs,
         h_blocks=h_blocks,
         base_seed=base_seed,
+        triple_decimals=decimals,
     )
 
     # ---- LOGO/LORO provisional quantities for (c)/(d)/(g)
@@ -329,17 +362,25 @@ def derive(
             rounds=(fold,),
         )
         fold_crit1.append(float(_crit1_threshold(loro.max_armblock_pass_counts, config)))
+        # ref guarded BEFORE any KS call (an empty reference must fail (d)
+        # as an extendable insufficiency, never crash as a structural error),
+        # and a fold seals only with EXACTLY n_pc distances — an empty
+        # pseudo-canary shortening the calibration family would condition
+        # the D distribution on nonemptiness (PR #1928 review, OpenAI/GLM)
         ref = np.asarray(loro.pooled_per_event_deltas, dtype=float)
-        d_stats = [
-            _ks_distance(np.asarray(d, dtype=float), ref)
-            for d in test.per_replicate_deltas
-            if len(d)
-        ]
-        if not d_stats or ref.size == 0:
+        if ref.size == 0:
             fold_crit3.append(float("nan"))
         else:
-            all_d_stats.extend(d_stats)
-            fold_crit3.append(_order_stat(d_stats, 1.0 - float(constants["alpha_crit3"])))
+            d_stats = [
+                _ks_distance(np.asarray(d, dtype=float), ref)
+                for d in test.per_replicate_deltas
+                if len(d)
+            ]
+            if len(d_stats) != n_pc:
+                fold_crit3.append(float("nan"))
+            else:
+                all_d_stats.extend(d_stats)
+                fold_crit3.append(_order_stat(d_stats, 1.0 - float(constants["alpha_crit3"])))
         cal = Crit2Calibration.calibrate(
             loro.slope_delta_vectors,
             s_min=float(constants["s_min"]),
@@ -364,7 +405,7 @@ def derive(
         ok_d = _record(report, CheckResult("crit3_stability", rr.ok, rr.detail))
     ok_e = _record(report, check_concentration(family.pass_attribution, constants))
     c2_vals = [v for v in fold_crit2 if v is not None]
-    if not c2_vals and all(v is None for v in fold_crit2):
+    if not c2_vals:
         ok_g = _record(
             report,
             CheckResult("crit2_stability", True, "all folds INERT — consistently degenerate"),
@@ -379,7 +420,10 @@ def derive(
         ok_g = _record(report, CheckResult("crit2_stability", rr2.ok, rr2.detail))
     if not (ok_c and ok_d and ok_e and ok_g):
         report.run4_launch = False
-        report.terminal_finding = None  # extendable — collector extends per §2.1
+        # extendable below the cap; TERMINAL at the feasible-scale ceiling
+        report.terminal_finding = (
+            TERMINAL_UNSTABLE if corpus.n_rounds >= int(constants["max_rounds"]) else None
+        )
         return report
 
     # ---- seal (criteria exist only past every check)
@@ -405,6 +449,7 @@ def derive(
         # (all pseudo-canary distances across folds), per §2.3
         crit3_critical_distance=_order_stat(all_d_stats, 1.0 - float(constants["alpha_crit3"])),
         crit3_reference_pool_size=int(pooled.size),
+        crit3_calibration_d_count=len(all_d_stats),
         n_gate_floor_per_arm=int(constants["n_gate_floor_per_arm"]),
     )
 
@@ -420,12 +465,21 @@ def derive(
         r_total=r_total,
         constants=constants,
     )
-    if report.viable and corpus.collection_passes() < 2 * int(
+    if sum(family.replicate_pass_counts) == 0:
+        report.structural_note = (
+            "ZERO replicate passes despite a viable corpus: collection-basis "
+            "pass events did not reproduce under fresh worlds/seeds. crit1 "
+            "seals at threshold 0 and §2.4(e) is vacuous — surfaced per the "
+            "PR #1928 adjudication, not buried."
+        )
+    elif report.viable and corpus.collection_passes() < 2 * int(
         constants["viability_floor_collection_passes"]
     ):
         report.structural_note = (
             "Near-floor pass count: pass-fraction slopes are measurable but "
             "weakly supported — surfaced per §2.5 before block 1."
         )
-    report.run4_launch = True
+    report.run4_launch = True  # A5 certificate governs BLOCK 1 (§2.6.4
+    # no-hostage rule) — an unsatisfiable or INERT certificate never blocks
+    # the run-4 canary itself
     return report

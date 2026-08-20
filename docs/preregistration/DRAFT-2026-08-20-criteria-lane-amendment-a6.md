@@ -202,14 +202,26 @@ snapshot sha256.
   distribution. Two pre-registered component statistics of the per-pair
   slope-delta vector δ (K=8): T_mean = |mean(δ)| (global drift) and
   T_max = max_i |δ_i| / s_i (studentized per-pair, with s_i the
-  replicate SD floored at s_min per §2.8). Each maps to a plus-one
-  empirical tail probability p = (1 + #{T* ≥ T_obs}) / (R + 1) over the
-  replicates (ties counted conservatively; two-sided via the absolute
-  statistics); the binding statistic is the bootstrap-calibrated MAX of
-  the two component rank-p's, calibrated against its own replicate
-  distribution so multiplicity is handled natively; flag level α_crit2
-  per §2.8. Mahalanobis distance is rejected (near-singular 8×8
-  covariance under sparse-pass nulls).
+  replicate SD floored at s_min per §2.8). Each maps to a conformal
+  empirical tail probability p = #{family T ≥ T} / (R + 1) — the
+  self-count IS the plus-one, so a calibration member's p is exactly
+  exchangeable with run-4's external scoring
+  p_obs = (1 + #{family ≥ T_obs}) / (R + 1); ties toward the tail,
+  two-sided via the absolute statistics. The binding statistic is the
+  calibrated MINIMUM of the two component rank-p's — equivalently the
+  calibrated maximum of the two component STATISTICS: the UNION
+  alternative (Tippett combiner), flagging an observation extreme in
+  EITHER the global-drift or the single-pair sense, with multiplicity
+  handled natively by calibrating the min-p's own replicate
+  distribution; flag level α_crit2 per §2.8. *(ERRATUM, recorded
+  2026-08-20 pre-collection, see §4: this sentence originally read
+  "bootstrap-calibrated MAX of the two component rank-p's" — a
+  p-space/T-space transcription slip of the adjudicated "calibrated
+  maximum of two statistics". An intersection reading could never flag
+  a pure global-drift effect, defeating the two-component design; the
+  frozen code implements the union, and a fixture where the two
+  constructions disagree is pinned by test.)* Mahalanobis distance is
+  rejected (near-singular 8×8 covariance under sparse-pass nulls).
   Degeneracy taxonomy (pre-registered, three statuses):
   1. **UNMEASURABLE** — the OBSERVED vector is all-zero, OR total run-4
      canary COLLECTION passes < 5: reported, NOT passed, NOT failed,
@@ -515,12 +527,23 @@ is a §2.7 deviation applicable only to a run-5 lineage.
 
 | Frozen file | sha256 |
 |---|---|
-| `scripts/rsi_derive_criteria_v2.py` | `c6bf00b14f1b732bb8b09b34eb4cd39bde3163ac63c3abb7920a3af1c517ba5a` |
+| `scripts/rsi_derive_criteria_v2.py` | `204a26bdecaa0e1c70e28de56297b8a606ce4149f39a195083bb4af86cec289b` |
 | `src/sibyl/research/rsi_experiment/a6_constants.py` | `b4416a596f815eaef97060e6d27af7237bf07dd0048f37406ade1ae517df9336` |
-| `src/sibyl/research/rsi_experiment/corpus.py` | `a9c24523cf323c38fb03091a3edb8b54b32ad5c137218e48c714cd09fe6c962b` |
-| `src/sibyl/research/rsi_experiment/llm_nulls.py` | `4988eca06ee1d5e40a8a8c66e67c08fc7f2b1c3a95c204f31f62d392ef936fc6` |
-| `src/sibyl/research/rsi_experiment/corpus_sufficiency.py` | `e4d556f4a448ae5cbdb3766e93ece9237f850d8b6068257a03414292979433fe` |
-| `src/sibyl/research/rsi_experiment/derivation.py` | `0184174f32e4b6c6a279ad47ca8f2dc0aac96ac3b40902de5b0f14f16231cc1a` |
+| `src/sibyl/research/rsi_experiment/corpus.py` | `b8582f0c81fed0afd140e1e50df2e31b836daaf5c4bbe24d1277a0c500e5a39a` |
+| `src/sibyl/research/rsi_experiment/llm_nulls.py` | `d0ac9ee47a1c8cdbf2c9b94947a544bb1c5a8a2ce2153278c885564af31b05cc` |
+| `src/sibyl/research/rsi_experiment/corpus_sufficiency.py` | `6c233e839dfcd04079c0c5007766652885b6b50c211d12678104f520db5c49f0` |
+| `src/sibyl/research/rsi_experiment/derivation.py` | `aafff0a0274e4978ebea19ea97b4bb0618d334752521c02fcf61b1d3aa157d65` |
+
+The hashes above supersede the PR #1928 first-commit values: a 7-leg
+panel review of the frozen code (adjudication attached to the PR) drove
+one statistical correction (the conformal rank-p self-count — Grok),
+one recorded ERRATUM (§2.3's crit2 combiner wording — the code's union
+construction is the adjudicated statistic), and a hardening pass
+(phantom-row/terminal-status/params-schema loader refusals, pool-basis
+corpus statistics, `max_rounds` enforcement, exact-N_pc LOGO folds,
+capped-and-total crit1 bounds, the TERMINAL-UNSTABLE-at-cap wiring,
+replay dimension sealing). All pre-collection; zero calibration calls
+have been made under ANY hash set.
 
 Base seed for every derived stochastic stream: `20260820` (the script's
 `DEFAULT_BASE_SEED`; recorded in every derivation report's provenance).

@@ -728,6 +728,188 @@ class TestA5Certificate:
         assert cert2.inert is False
 
 
+# ------------------------- round-4 review pins (PR #1928 panel adjudication)
+
+
+class TestCrit2Combiner:
+    """The union (Tippett) combiner and the conformal rank-p convention —
+    pinned after the round-4 min/max adjudication and Grok's plus-one
+    double-count finding."""
+
+    def test_conformal_rank_p_unique_max_and_full_tie(self):
+        from sibyl.research.rsi_experiment.derivation import Crit2Calibration
+
+        # R=9 families; replicate 0 has the unique max on BOTH components
+        vectors = [[5.0, 5.0]] + [[0.0, 0.0]] * 8
+        cal = Crit2Calibration.calibrate(vectors, s_min=0.025, alpha=0.5)
+        # unique max ⇒ p = 1/(R+1); M = min of the two components = 1/10
+        assert min(cal.m_family) == pytest.approx(1.0 / 10.0)
+        # full tie on the zero replicates ⇒ p = R/(R+1) = 9/10
+        assert max(cal.m_family) == pytest.approx(9.0 / 10.0)
+
+    def test_union_flags_a_mean_only_effect(self):
+        """A replicate extreme on T_mean but NOT on the studentized max must
+        still receive a small M (union) — the intersection reading of the
+        pre-erratum wording would miss it."""
+        from sibyl.research.rsi_experiment.derivation import Crit2Calibration
+
+        # replicate 0: uniform shift — the T_mean champion; replicate 1:
+        # zero-ish mean but a huge spike — the studentized T_max champion.
+        # Their component ranks disagree, so union and intersection produce
+        # genuinely different M multisets ([0.2,0.2,0.6,0.8] vs
+        # [0.4,0.4,0.8,0.8] at R=4).
+        vectors = [
+            [1.00, 1.00, 1.00, 1.00],
+            [8.00, -7.00, 8.00, -7.00],
+            [0.00, 0.00, 0.00, 0.00],
+            [0.01, -0.01, 0.01, -0.01],
+        ]
+        cal = Crit2Calibration.calibrate(vectors, s_min=0.025, alpha=0.5)
+        arr = np.asarray(vectors)
+        r = arr.shape[0]
+        s = np.maximum(arr.std(axis=0, ddof=1), 0.025)
+        t_mean = np.abs(arr.mean(axis=1))
+        t_max = np.abs(arr / s).max(axis=1)
+        p_mean = np.array([int((t_mean >= t_mean[i]).sum()) / (r + 1) for i in range(r)])
+        p_max = np.array([int((t_max >= t_max[i]).sum()) / (r + 1) for i in range(r)])
+        m_union = np.minimum(p_mean, p_max)
+        m_intersection = np.maximum(p_mean, p_max)
+        # the two constructions genuinely disagree on this fixture (the
+        # component ranks differ across replicates)…
+        assert sorted(float(v) for v in m_union) != sorted(float(v) for v in m_intersection)
+        # …and the calibration is the UNION family, not the intersection
+        assert sorted(float(v) for v in m_union) == cal.m_family
+        assert sorted(float(v) for v in m_intersection) != cal.m_family
+
+
+class TestLoaderStrictness:
+    """Round-4: no phantom rows, no non-terminal statuses, no schema drift."""
+
+    def _load(self, tmp_path, rows):
+        return Corpus.load(_write_corpus(tmp_path, rows), k_pairs=2, h_blocks=2, slots_per_block=4)
+
+    def test_phantom_arm_refused(self, tmp_path):
+        rows = _mini_corpus_rows()
+        rows.append(_row("f", 0, 0, "X", 0, 0, 0, SlotStatus.FAIL.value, _PARAM_GRID[0]))
+        with pytest.raises(CorpusError, match="arm"):
+            self._load(tmp_path, rows)
+
+    def test_out_of_range_pair_refused(self, tmp_path):
+        rows = _mini_corpus_rows()
+        rows.append(_row("f", 0, 7, "A", 0, 0, 0, SlotStatus.FAIL.value, _PARAM_GRID[0]))
+        with pytest.raises(CorpusError, match="pair_id"):
+            self._load(tmp_path, rows)
+
+    def test_pending_status_refused(self, tmp_path):
+        rows = _mini_corpus_rows()
+        rows[0]["status"] = SlotStatus.PENDING.value
+        rows[0]["params"] = None
+        with pytest.raises(CorpusError, match="non-terminal"):
+            self._load(tmp_path, rows)
+
+    def test_params_on_abstained_refused(self, tmp_path):
+        rows = _mini_corpus_rows(
+            statuses=lambda *k: SlotStatus.ABSTAINED.value if k[5] == 0 else SlotStatus.FAIL.value
+        )
+        for r in rows:
+            if r["status"] == SlotStatus.ABSTAINED.value:
+                r["params"] = _PARAM_GRID[0]
+                break
+        with pytest.raises(CorpusError, match="non-param"):
+            self._load(tmp_path, rows)
+
+    def test_missing_param_key_refused(self, tmp_path):
+        rows = _mini_corpus_rows()
+        rows[0]["params"] = {"nu": 3.0, "scale_mult": 1.0}  # shift_sd missing
+        with pytest.raises(CorpusError, match="shift_sd"):
+            self._load(tmp_path, rows)
+
+    def test_blank_line_refused(self, tmp_path):
+        p = tmp_path / "corpus.jsonl"
+        rows = _mini_corpus_rows()
+        with open(p, "w") as f:
+            f.write(json.dumps(rows[0]) + "\n\n")
+            for r in rows[1:]:
+                f.write(json.dumps(r) + "\n")
+        with pytest.raises(CorpusError, match="blank"):
+            Corpus.load(str(p), k_pairs=2, h_blocks=2, slots_per_block=4)
+
+    def test_inconsistent_collection_index_refused(self, tmp_path):
+        rows = _mini_corpus_rows()
+        rows[0]["collection_index"] = 9  # rest of its trajectory keeps 0
+        with pytest.raises(CorpusError, match="collection_index"):
+            self._load(tmp_path, rows)
+
+    def test_pool_basis_statistics_exclude_error_units(self, tmp_path):
+        def statuses(stream, rnd, pair, arm, block, slot):
+            if pair == 0 and arm == "A" and block == 0 and slot == 2:
+                return SlotStatus.ERROR.value
+            if stream == "f" and pair == 0 and arm == "A" and block == 0 and slot == 0:
+                return SlotStatus.PASS.value
+            return SlotStatus.FAIL.value
+
+        rows = _mini_corpus_rows(statuses=statuses)
+        c = self._load(tmp_path, rows)
+        # the (0,0,A) unit carries the ERROR (both streams hit slot 2) — its
+        # PASS row must NOT count toward viability, nor its rows toward gated
+        assert c.collection_passes() == 0
+        assert c.trajectory_count("f") == 3  # 4 units − 1 error unit
+        # pool rows: 3 units × 2 streams × 8 slots = 48, all FAIL ⇒ all gated
+        assert c.gated_count() == 48
+
+    def test_max_rounds_cap_enforced(self, tmp_path):
+        rows = _mini_corpus_rows(n_rounds=4)
+        c = self._load(tmp_path, rows)
+        capped = dict(TEST_CONSTANTS, min_rounds=1, max_rounds=3)
+        res = check_volume(c, capped)
+        assert not res.ok
+        assert "cap" in res.detail
+
+
+class TestRound4Derivation:
+    def test_sparse_corpus_bounds_are_capped_probabilities(self, tmp_path):
+        # nearly-all-abstained corpus: tiny gated count ⇒ 3/g > 1 must cap
+        def statuses(stream, rnd, pair, arm, block, slot):
+            if stream == "f" and pair == 0 and arm == "A" and block == 0 and slot == 0:
+                return SlotStatus.FAIL.value
+            return SlotStatus.ABSTAINED.value
+
+        rows = _mini_corpus_rows(statuses=statuses)
+        c = Corpus.load(_write_corpus(tmp_path, rows), k_pairs=2, h_blocks=2, slots_per_block=4)
+        batch, geom = _make_batch()
+        report = derive(c, batch, geom, FAST, TEST_CONSTANTS, k_pairs=2, h_blocks=2, base_seed=5)
+        assert report.terminal_finding is not None  # inviable
+        assert 0.0 <= report.crit1_rate_upper_bound <= 1.0
+        assert 0.0 <= report.crit1_canary_flag_probability <= 1.0
+
+    def test_unstable_terminal_at_the_feasible_cap(self, tmp_path):
+        c, _ = _viable_corpus(tmp_path, passes=6)
+        batch, geom = _make_batch()
+        at_cap = dict(TEST_CONSTANTS, max_rounds=3, min_gated_total=10_000)
+        from sibyl.research.rsi_experiment.derivation import TERMINAL_UNSTABLE
+
+        report = derive(c, batch, geom, FAST, at_cap, k_pairs=2, h_blocks=2, base_seed=5)
+        assert report.viable is True  # viability passed; volume failed AT cap
+        assert report.terminal_finding == TERMINAL_UNSTABLE
+
+    def test_extendable_below_the_cap_is_not_terminal(self, tmp_path):
+        c, _ = _viable_corpus(tmp_path, passes=6)
+        batch, geom = _make_batch()
+        below_cap = dict(TEST_CONSTANTS, max_rounds=6, min_gated_total=10_000)
+        report = derive(c, batch, geom, FAST, below_cap, k_pairs=2, h_blocks=2, base_seed=5)
+        assert report.terminal_finding is None
+        assert report.sealed_criteria is None
+
+    def test_replay_dims_sealed_to_corpus(self, tmp_path):
+        rows = _mini_corpus_rows()
+        batch, geom = _make_batch()
+        c = Corpus.load(_write_corpus(tmp_path, rows), k_pairs=2, h_blocks=2, slots_per_block=4)
+        with pytest.raises(ReplayIntegrityError, match="dims"):
+            run_llm_null_replicates(
+                c, batch, geom, FAST, n_replicates=1, k_pairs=2, h_blocks=1, base_seed=7
+            )
+
+
 # ------------------------------------------------------- corpus row round-trip
 
 
