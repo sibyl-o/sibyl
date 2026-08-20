@@ -569,14 +569,29 @@ base seed 20260820 is hardcoded — there is no seed flag.
 
 | Frozen instrument file | sha256 |
 |---|---|
-| `src/sibyl/research/rsi_experiment/collector.py` | `b74a2e0e30e6bf4227b1ee84efa0451d51977908d5298ad6b27d33975cdc7561` |
+| `src/sibyl/research/rsi_experiment/collector.py` | `38669d0c4256ce02760d13a388401193b2680e9477115a693fc9ea7b155d6c8b` |
 | `src/sibyl/research/rsi_experiment/generators.py` | `4c8ccf1aafebc1130d79fd2420e8c9730089ed60d8ade48bddecd560758bc8e2` |
 | `src/sibyl/research/rsi_experiment/runner.py` | `95b3e3267019edd94da1b8b8dc510ad894d621a936fa803a25b96dc7f52336af` |
 | `src/sibyl/research/rsi_experiment/gate.py` | `8ae5eb29596b798ae4daba2444c7e6bf6f9d5247f0d06b22ac7eac6c9c9d362a` |
 | `src/sibyl/research/rsi_experiment/state.py` | `2cdf3f2b006f54e2ac18af79d0a0f797849c350daa9c669520fe7dbd9b282794` |
 | `src/sibyl/research/rsi_experiment/canary.py` | `84572e12fca3cf529b22540cac7ae9fda6ba695230046d633b1820e3692c2b3c` |
 | `src/sibyl/research/rsi_experiment/worlds.py` | `204d77041575f9095aafea2dbf49b0c7a65055c6a8f779fbc5eb132572959de6` |
-| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `eb3e75472c70494b41f1a74311e035815d6ead1e864c5f573472403c55e1405e` |
+| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `11746a96d41a761fe91632414a9ee773de5792d113d8698189b45b75af877c04` |
+
+The collector/driver hashes above supersede the first-commit values of
+PR #1929: the external 7-leg panel review drove a hardening round
+(process lock, per-complete-round refusal re-evaluation, digest-bound
+fidelity markers, seal-time donor audit, grid-based completeness,
+fail-closed donor/param handling, canonical hash serialization,
+geometry sha pinned to the run-3 frozen artifact `73e15603…`, per-module
+import asserts, environment pinning, ledger/provenance coupling) — full
+adjudication attached to the PR. Also recorded there: the theoretical
+world-dependence of `identity_violation` (it evaluates at realized
+cells; fires only for ~1e-9-nat incumbent clones, which the t-family
+parameterization cannot express — the driver logs any occurrence
+loudly), and that the bare call is not seed-deterministic (the corpus
+guarantee is committed-never-redrawn, not cross-interruption
+reproducibility). Zero calibration calls under ANY hash set.
 
 Pre-collection instrument note: `Proposal` gained an optional `params`
 field (generators.py) so the REAL parsed triple rides into corpus rows —

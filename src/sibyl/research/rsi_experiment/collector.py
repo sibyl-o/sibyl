@@ -59,7 +59,6 @@ from sibyl.research.rsi_experiment.generators import (
     RsiGenerator,
 )
 from sibyl.research.rsi_experiment.llm_nulls import (
-    ReplayIntegrityError,
     assemble_pair,
     assert_replay_consistency,
 )
@@ -82,9 +81,21 @@ __all__ = [
 
 
 def collection_seed(master: int, *parts: object) -> int:
-    """BLAKE2b domain-separated 64-bit seed (§2.8 seed rule)."""
+    """BLAKE2b domain-separated 64-bit seed (§2.8 seed rule). Parts are
+    ints and colon-free short tokens, so the join is unambiguous."""
     payload = "a6-corpus:" + ":".join(str(p) for p in (master, *parts))
     return int.from_bytes(hashlib.blake2b(payload.encode(), digest_size=8).digest(), "big")
+
+
+def _canonical_json(obj: object) -> str:
+    """One canonical serialization for EVERY hash site (commit, resume
+    verification, donor audit) — separators pinned so an environment change
+    can never flip a hash (PR #1929 panel, Gemini/Grok)."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+def _payload_hash(obj: object) -> str:
+    return hashlib.blake2b(_canonical_json(obj).encode(), digest_size=16).hexdigest()
 
 
 def unit_map(cidx: int, *, k_pairs: int) -> tuple[int, str]:
@@ -118,8 +129,16 @@ def collection_schedule(*, n_units: int) -> list[tuple[str, int]]:
 
 def _fed_class(status: str, verdict_class: str | None) -> str:
     """`runner._feed` semantics: PASS/FAIL carry the gate verdict class;
-    every other terminal status fed `ineligible`."""
-    if status in (SlotStatus.PASS.value, SlotStatus.FAIL.value) and verdict_class:
+    every other terminal status fed `ineligible`. FAIL CLOSED on a gated
+    row without its class — a schema-valid corruption must never silently
+    substitute `ineligible` into a donor feedback stream (PR #1929 panel,
+    Kimi/Grok)."""
+    if status in (SlotStatus.PASS.value, SlotStatus.FAIL.value):
+        if not verdict_class:
+            raise InstrumentRefusal(
+                f"gated donor row (status={status!r}) carries no verdict_class — "
+                "refusing to fabricate feedback"
+            )
         return verdict_class
     return "ineligible"
 
@@ -276,6 +295,10 @@ def _collect_trajectory(
 
     pair, arm = unit_map(cidx, k_pairs=cc.k_pairs)
     seen_fingerprints: set[str] = set()
+    # #1895 discipline includes the RESUME entry: a floor already tripped by
+    # committed rows refuses BEFORE the first live call of this trajectory
+    if refusal_check is not None and (starved := refusal_check()):
+        raise InstrumentRefusal(starved)
     slot_no = -1
     for block in range(cc.h_blocks):
         for slot in range(cc.slots_per_block):
@@ -285,9 +308,7 @@ def _collect_trajectory(
             prior = committed.get(key)
             if prior is not None:
                 if feedback_lists is not None:
-                    want = hashlib.blake2b(
-                        json.dumps(feedback).encode(), digest_size=16
-                    ).hexdigest()
+                    want = _payload_hash(feedback)
                     if prior.get("fed_history_hash") != want:
                         raise InstrumentRefusal(
                             f"resumed slot {key}: recorded fed_history_hash does "
@@ -349,7 +370,6 @@ def _collect_trajectory(
                 params = None
                 detail_gate_seed = None
                 verdict_class = None
-            fed_payload = json.dumps(feedback)
             row = {
                 "schema_version": CORPUS_SCHEMA_VERSION,
                 "stream": stream,
@@ -369,9 +389,7 @@ def _collect_trajectory(
                 "cell_permutation": cell_permutations[block]
                 if (stream == "a_null" and cell_permutations)
                 else None,
-                "fed_history_hash": hashlib.blake2b(
-                    fed_payload.encode(), digest_size=16
-                ).hexdigest(),
+                "fed_history_hash": _payload_hash(feedback),
                 # payload_hash commits to the PROPOSAL content (the params
                 # triple replay rebuilds from) — a distinct quantity from the
                 # feedback-history hash; None when no proposal was recorded.
@@ -379,13 +397,7 @@ def _collect_trajectory(
                 # envelope; single-turn/truncation enforcement lives
                 # fail-closed inside claude_cli bare mode (violations become
                 # ERROR slots), so this is an audit-copy gap only.
-                "payload_hash": (
-                    hashlib.blake2b(
-                        json.dumps(params, sort_keys=True).encode(), digest_size=16
-                    ).hexdigest()
-                    if params
-                    else None
-                ),
+                "payload_hash": _payload_hash(params) if params else None,
                 "model_id": cc.model_id,
                 "instrument_sha": cc.instrument_sha,
                 "envelope": None,
@@ -410,7 +422,12 @@ def _params_from_proposal(proposal: Proposal) -> dict:
             "generator returned a Proposal without its parameter triple — "
             "the corpus cannot record what replay cannot rebuild"
         )
-    return {k: float(proposal.params[k]) for k in ("nu", "scale_mult", "shift_sd")}
+    try:
+        return {k: float(proposal.params[k]) for k in ("nu", "scale_mult", "shift_sd")}
+    except (KeyError, TypeError, ValueError) as exc:
+        # a malformed triple is a GENERATOR regression, never an ERROR-budget
+        # burn (PR #1929 panel, GLM/Grok)
+        raise InstrumentRefusal(f"generator returned a malformed parameter triple: {exc}") from exc
 
 
 def collect_round(
@@ -441,11 +458,21 @@ def collect_round(
         if stream == "a_null":
             donor_idx = DONOR_SHIFT(cidx, n_units)
             dpair, darm = unit_map(donor_idx, k_pairs=cc.k_pairs)
-            donor_rows = [
-                committed[_row_key("f", rnd, dpair, darm, b, s)]
+            donor_keys = [
+                _row_key("f", rnd, dpair, darm, b, s)
                 for b in range(cc.h_blocks)
                 for s in range(cc.slots_per_block)
             ]
+            missing = [k for k in donor_keys if k not in committed]
+            if missing:
+                # schedule causality guarantees donor completeness for a
+                # healthy ledger; a hole here means corruption — refuse,
+                # never crash (PR #1929 panel, 4 legs)
+                raise InstrumentRefusal(
+                    f"donor F{donor_idx} for A-null {cidx} incomplete: "
+                    f"{len(missing)} slot(s) missing from the committed ledger"
+                )
+            donor_rows = [committed[k] for k in donor_keys]
             classes = donor_fed_classes(donor_rows)
             cell_perms = []
             for b in range(cc.h_blocks):
@@ -523,24 +550,45 @@ def verify_round_fidelity(
             for block_no in range(cc.h_blocks):
                 run_block(pair, block_no, gate, config)
             assert_replay_consistency(pair, recorded)
-    except (ReplayIntegrityError, CorpusError) as exc:
+    except Exception as exc:  # noqa: BLE001 — ANY divergence is a refusal, never a crash class
         raise InstrumentRefusal(f"round {rnd} fidelity refused: {exc}") from exc
 
 
 # --------------------------------------------------------------- sealing
 
 
+def _round_keys(rnd: int, cc: CollectionConfig) -> set[str]:
+    return {
+        _row_key(stream, rnd, pair, arm, block, slot)
+        for stream in ("f", "a_null")
+        for pair in range(cc.k_pairs)
+        for arm in ("A", "F")
+        for block in range(cc.h_blocks)
+        for slot in range(cc.slots_per_block)
+    }
+
+
 def complete_round_count(rows: dict[str, dict], cc: CollectionConfig) -> int:
-    """Consecutive complete rounds from 0 (a round is complete iff every
-    grid slot of BOTH streams is committed)."""
-    per_round = 2 * (cc.k_pairs * 2) * cc.h_blocks * cc.slots_per_block
-    counts: dict[int, int] = {}
-    for d in rows.values():
-        counts[d["round"]] = counts.get(d["round"], 0) + 1
+    """Consecutive complete rounds from 0. GRID-based, not cardinality:
+    a round is complete iff its committed key set EQUALS the expected grid
+    (a phantom-plus-missing pair can never masquerade as complete; an
+    over-count refuses — PR #1929 panel, OpenAI/DeepSeek/GLM)."""
+    by_round: dict[int, set[str]] = {}
+    for key, d in rows.items():
+        by_round.setdefault(d["round"], set()).add(key)
     n = 0
-    while counts.get(n, 0) == per_round:
-        n += 1
-    return n
+    while True:
+        got = by_round.get(n, set())
+        want = _round_keys(n, cc)
+        if got == want:
+            n += 1
+            continue
+        if got - want:
+            raise InstrumentRefusal(
+                f"round {n}: {len(got - want)} row(s) outside the expected grid — "
+                "corrupted ledger; refusing"
+            )
+        return n
 
 
 def has_partial_round(rows: dict[str, dict], rnd: int) -> bool:
@@ -548,16 +596,89 @@ def has_partial_round(rows: dict[str, dict], rnd: int) -> bool:
     return any(d["round"] == rnd for d in rows.values())
 
 
-def seal_corpus(cc: CollectionConfig, seal_path: Path) -> tuple[int, str]:
+def round_digest(rows: dict[str, dict], rnd: int, cc: CollectionConfig) -> str:
+    """Canonical content digest of one round's committed rows (grid order)
+    — what a fidelity marker CERTIFIES, so a later last-wins replacement
+    or restored marker file cannot bypass the gate (PR #1929, OpenAI)."""
+    h = hashlib.blake2b(digest_size=16)
+    for stream in ("f", "a_null"):
+        for pair in range(cc.k_pairs):
+            for arm in ("A", "F"):
+                for block in range(cc.h_blocks):
+                    for slot in range(cc.slots_per_block):
+                        d = dict(rows[_row_key(stream, rnd, pair, arm, block, slot)])
+                        d.pop("ts", None)  # timestamps are not content
+                        h.update(_canonical_json(d).encode())
+    return h.hexdigest()
+
+
+def audit_donor_feedback(rows: dict[str, dict], cc: CollectionConfig, rnd: int) -> None:
+    """Seal-time donor audit (PR #1929, OpenAI): recompute every A-null
+    row's expected reveal from the committed donor rows + the seed-derived
+    permutations, and require the recorded fed_history_hash to match.
+    Wrong donor material, a corrupted class, or permutation drift refuses."""
+    import random as _random
+
+    n_units = cc.k_pairs * 2
+    for cidx in range(n_units):
+        pair, arm = unit_map(cidx, k_pairs=cc.k_pairs)
+        donor_idx = DONOR_SHIFT(cidx, n_units)
+        dpair, darm = unit_map(donor_idx, k_pairs=cc.k_pairs)
+        donor_rows = [
+            rows[_row_key("f", rnd, dpair, darm, b, s)]
+            for b in range(cc.h_blocks)
+            for s in range(cc.slots_per_block)
+        ]
+        classes = donor_fed_classes(donor_rows)
+        perms = []
+        for b in range(cc.h_blocks):
+            rng = _random.Random(collection_seed(cc.master_seed, "perm", rnd, cidx, b))
+            perm = list(range(cc.slots_per_block))
+            rng.shuffle(perm)
+            perms.append(perm)
+        lists = anull_feedback_lists(
+            classes, perms, h_blocks=cc.h_blocks, slots_per_block=cc.slots_per_block
+        )
+        slot_no = -1
+        for block in range(cc.h_blocks):
+            for slot in range(cc.slots_per_block):
+                slot_no += 1
+                d = rows[_row_key("a_null", rnd, pair, arm, block, slot)]
+                if d["fed_history_hash"] != _payload_hash(lists[slot_no]):
+                    raise InstrumentRefusal(
+                        f"donor audit: a_null r{rnd} unit {cidx} block {block} "
+                        f"slot {slot} fed_history_hash does not match the "
+                        "recomputed reveal — refusing to seal"
+                    )
+
+
+def seal_corpus(
+    cc: CollectionConfig,
+    seal_path: Path,
+    *,
+    verified: dict[int, str] | None = None,
+) -> tuple[int, str]:
     """Write the POST-HEAL sealed snapshot the frozen strict loader
-    consumes (the live ledger owns torn-tail healing; the frozen
-    `Corpus.load` deliberately refuses fragments and partial rounds —
-    corpus.py's own contract). The seal is the healed last-wins view
-    filtered to COMPLETE rounds only, one clean row per line in grid
-    order. Returns ``(complete_rounds, snapshot_sha256)``."""
+    consumes. The seal is the healed last-wins view filtered to COMPLETE
+    rounds only, in grid order. When ``verified`` (round → content digest
+    from the fidelity markers) is given — the driver always passes it —
+    every sealed round must be marker-verified AND its current content
+    digest must equal the certified one; the donor audit runs per round.
+    Returns ``(complete_rounds, snapshot_sha256)``."""
     ledger = CorpusLedger(cc.ledger_path)
     rows = ledger.load()
     n = complete_round_count(rows, cc)
+    if verified is not None:
+        for rnd in range(n):
+            if rnd not in verified:
+                raise InstrumentRefusal(
+                    f"round {rnd} is row-complete but not fidelity-verified — refusing to seal"
+                )
+            if verified[rnd] != round_digest(rows, rnd, cc):
+                raise InstrumentRefusal(
+                    f"round {rnd}: content changed since fidelity verification — refusing to seal"
+                )
+            audit_donor_feedback(rows, cc, rnd)
     seal_path = Path(seal_path)
     seal_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = seal_path.with_suffix(".tmp")
@@ -580,23 +701,27 @@ def seal_corpus(cc: CollectionConfig, seal_path: Path) -> tuple[int, str]:
     return n, h.hexdigest()
 
 
-def load_fidelity_markers(path: Path) -> set[int]:
-    """Rounds whose post-conditions (refusal floor + §2.2 fidelity) were
-    durably verified — round completion means VERIFIED, not row-complete."""
+def load_fidelity_markers(path: Path) -> dict[int, str]:
+    """round → certified content digest. A corrupt sidecar reads as empty
+    (re-verification is cheap and safe); legacy list-form markers are
+    ignored for the same reason."""
     p = Path(path)
     if not p.exists():
-        return set()
+        return {}
     try:
-        return {int(r) for r in json.loads(p.read_text())}
+        doc = json.loads(p.read_text())
+        if isinstance(doc, dict):
+            return {int(k): str(v) for k, v in doc.items()}
+        return {}
     except (ValueError, TypeError):
-        return set()
+        return {}
 
 
-def mark_fidelity_verified(path: Path, rnd: int) -> None:
+def mark_fidelity_verified(path: Path, rnd: int, digest: str) -> None:
     p = Path(path)
     marks = load_fidelity_markers(p)
-    marks.add(rnd)
+    marks[rnd] = digest
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(sorted(marks)) + "\n")
+    tmp.write_text(json.dumps({str(k): v for k, v in sorted(marks.items())}) + "\n")
     tmp.replace(p)

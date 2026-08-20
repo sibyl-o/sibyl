@@ -75,7 +75,7 @@ FROZEN_HASHES = {
 #: recorded in the §4 addendum alongside this driver's own hash
 INSTRUMENT_HASHES = {
     "src/sibyl/research/rsi_experiment/collector.py": (
-        "b74a2e0e30e6bf4227b1ee84efa0451d51977908d5298ad6b27d33975cdc7561"
+        "38669d0c4256ce02760d13a388401193b2680e9477115a693fc9ea7b155d6c8b"
     ),
     "src/sibyl/research/rsi_experiment/generators.py": (
         "4c8ccf1aafebc1130d79fd2420e8c9730089ed60d8ade48bddecd560758bc8e2"
@@ -101,6 +101,10 @@ MODEL = "claude-sonnet-5"  # the run-3 instrument's model, unchanged
 CANARY_K = 8
 CANARY_H = 2
 MASTER_SEED = 20260820  # §4 base seed — HARDCODED, not a flag
+
+#: the run-3 frozen geometry artifact's sha256 (recorded in the run-3
+#: verdict provenance) — the whole lineage calibrates on THESE bytes
+FROZEN_GEOMETRY_SHA256 = "73e15603f4c38ed219fe14c80e65f7303763a49e0bb49d219cdd5f790bced83f"
 
 
 def _sha256(path: Path) -> str:
@@ -157,7 +161,15 @@ def main() -> int:
         print(f"DIRTY TREE — refuse to collect:\n{dirty}", file=sys.stderr)
         return 1
 
+    import numpy as _np
+
+    import sibyl.claude_cli as _cli_mod
+    import sibyl.research.rsi_experiment.canary as _canary_mod
+    import sibyl.research.rsi_experiment.collector as _collector_mod
     import sibyl.research.rsi_experiment.corpus as _corpus_mod
+    import sibyl.research.rsi_experiment.gate as _gate_mod
+    import sibyl.research.rsi_experiment.generators as _generators_mod
+    import sibyl.research.rsi_experiment.runner as _runner_mod
     from sibyl.claude_cli import ThrottlePolicy
     from sibyl.research.rsi_experiment.a6_constants import A6_CONSTANTS
     from sibyl.research.rsi_experiment.canary import InstrumentRefusal
@@ -166,25 +178,50 @@ def main() -> int:
         CorpusLedger,
         collect_round,
         complete_round_count,
+        evaluate_collection_refusal,
         load_fidelity_markers,
         mark_fidelity_verified,
+        round_digest,
         seal_corpus,
         verify_round_fidelity,
     )
     from sibyl.research.rsi_experiment.generators import LlmDensityGenerator
     from sibyl.research.rsi_experiment.state import ExperimentConfig
 
-    # ---- precondition 3: verified tree == executing tree
-    mod_path = Path(_corpus_mod.__file__).resolve()
-    if root not in mod_path.parents:
-        print(f"IMPORT-PATH MISMATCH: executing {mod_path}, verified {root}", file=sys.stderr)
-        return 1
+    # ---- precondition 3: verified tree == executing tree, for EVERY
+    # instrument module actually imported (PR #1929 panel, OpenAI/Grok)
+    for mod in (
+        _corpus_mod,
+        _collector_mod,
+        _generators_mod,
+        _runner_mod,
+        _gate_mod,
+        _canary_mod,
+        _cli_mod,
+    ):
+        mod_file = mod.__file__
+        if mod_file is None:
+            print(f"IMPORT-PATH MISMATCH: {mod.__name__} has no __file__", file=sys.stderr)
+            return 1
+        mod_path = Path(mod_file).resolve()
+        if root not in mod_path.parents:
+            print(f"IMPORT-PATH MISMATCH: executing {mod_path}, verified {root}", file=sys.stderr)
+            return 1
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from rsi_build_geometry import load_geometry
 
     if not geometry.exists():
         print(f"geometry artifact missing: {geometry}", file=sys.stderr)
+        return 1
+    # the geometry is PINNED: the run-3 frozen artifact the whole lineage
+    # calibrates on (sha recorded in the run-3 verdict provenance)
+    geo_sha = _sha256(geometry)
+    if geo_sha != FROZEN_GEOMETRY_SHA256:
+        print(
+            f"GEOMETRY MISMATCH: {geometry}\n  want {FROZEN_GEOMETRY_SHA256}\n  got  {geo_sha}",
+            file=sys.stderr,
+        )
         return 1
     batch, geom = load_geometry(str(geometry))
     config = ExperimentConfig()
@@ -215,14 +252,38 @@ def main() -> int:
         gen._prompt(["ineligible"], 0, 24).encode(), digest_size=16
     ).hexdigest()
 
-    # ---- precondition 4: PROVENANCE CONTINUITY (append-only, drift refuses)
+    # ---- precondition 4: SINGLE COLLECTOR (O_EXCL lock — two concurrent
+    # writers would interleave a mixed corpus; PR #1929 panel, OpenAI/Kimi)
+    import atexit
+    import os as _os
+    import platform as _platform
+
+    lock_path = out / "collector.lock"
+    try:
+        fd = _os.open(str(lock_path), _os.O_CREAT | _os.O_EXCL | _os.O_WRONLY)
+        _os.write(fd, f"{_os.getpid()}@{_platform.node()}\n".encode())
+        _os.close(fd)
+    except FileExistsError:
+        print(
+            f"LOCKED: {lock_path} exists ({lock_path.read_text().strip()}) — "
+            "another collector owns this out-dir (remove the lock ONLY if that "
+            "process is confirmed dead)",
+            file=sys.stderr,
+        )
+        return 1
+    atexit.register(lambda: lock_path.unlink(missing_ok=True))
+
+    # ---- precondition 5: PROVENANCE CONTINUITY (append-only, drift refuses;
+    # a ledger without provenance is a foreign artifact — refuse)
     identity = {
         "model": MODEL,
         "instrument_git_sha": git_sha,
         "master_seed": MASTER_SEED,
-        "geometry_sha256": _sha256(geometry),
+        "geometry_sha256": geo_sha,
         "prompt_template_hash": template_hash,
         "driver_sha256": _sha256(Path(__file__)),
+        "python_version": _platform.python_version(),
+        "numpy_version": _np.__version__,
         "frozen_hashes": FROZEN_HASHES,
         "instrument_hashes": INSTRUMENT_HASHES,
     }
@@ -234,6 +295,13 @@ def main() -> int:
             drift = [k for k in identity if prior.get(k) != identity[k]]
             print(f"PROVENANCE DRIFT across launches: {drift} — refuse", file=sys.stderr)
             return 1
+    elif ledger_path.exists():
+        print(
+            f"LEDGER WITHOUT PROVENANCE: {ledger_path} exists but "
+            f"{prov_path} does not — refusing to adopt a foreign ledger",
+            file=sys.stderr,
+        )
+        return 1
     launches.append({"at": datetime.now(UTC).isoformat(), "identity": identity})
     prov_path.write_text(json.dumps(launches, indent=2) + "\n")
 
@@ -250,32 +318,67 @@ def main() -> int:
             print(f"resuming partial round {done} …")
             try:
                 collect_round(done, gen, batch, geom, config, cc)
-                mark_fidelity_verified(markers_path, done)
+                mark_fidelity_verified(markers_path, done, round_digest(ledger.load(), done, cc))
             except InstrumentRefusal as exc:
                 print(f"INSTRUMENT REFUSAL: {exc}", file=sys.stderr)
+                print(_WEDGE_NOTE, file=sys.stderr)
                 _outcome(out, "instrument_refusal", str(exc))
                 return 4
             newly += 1
             continue
 
-        # ---- round completion means VERIFIED: re-verify unmarked rounds
+        # ---- round completion means VERIFIED: refusal floor + fidelity are
+        # re-established for every complete round on every launch (a round
+        # that finished over-floor just before a crash can never seal —
+        # PR #1929 panel, OpenAI)
         verified = load_fidelity_markers(markers_path)
+        per_stream = CANARY_K * 2 * CANARY_H * config.slots_per_block
         for rnd in range(done):
-            if rnd not in verified:
-                print(f"re-verifying round {rnd} (no durable fidelity marker) …")
+            round_rows = {k: v for k, v in rows.items() if v["round"] == rnd}
+            if starved := evaluate_collection_refusal(
+                round_rows, total_slots=2 * per_stream, per_stream_slots=per_stream
+            ):
+                print(f"INSTRUMENT REFUSAL (round {rnd}): {starved}", file=sys.stderr)
+                print(_WEDGE_NOTE, file=sys.stderr)
+                _outcome(out, "instrument_refusal", starved)
+                return 4
+            ineligible_identity = sum(
+                1 for v in round_rows.values() if v["status"] == "ineligible_identity"
+            )
+            if ineligible_identity:
+                # measure-zero in theory (a 1e-9-nat incumbent clone); if it
+                # ever fires, say so LOUDLY — identity eligibility reads the
+                # realized cells and derive-time fresh worlds could re-judge
+                # it (fail-closed there, but the operator must know)
+                print(
+                    f"NOTE: round {rnd} carries {ineligible_identity} "
+                    "INELIGIBLE_IDENTITY slot(s) — see the §4 addendum note",
+                    file=sys.stderr,
+                )
+            if rnd not in verified or verified[rnd] != round_digest(rows, rnd, cc):
+                print(f"re-verifying round {rnd} (missing/stale fidelity marker) …")
                 try:
                     verify_round_fidelity(rnd, batch, geom, config, cc)
-                    mark_fidelity_verified(markers_path, rnd)
+                    mark_fidelity_verified(markers_path, rnd, round_digest(rows, rnd, cc))
                 except InstrumentRefusal as exc:
                     print(f"INSTRUMENT REFUSAL: {exc}", file=sys.stderr)
+                    print(_WEDGE_NOTE, file=sys.stderr)
                     _outcome(out, "instrument_refusal", str(exc))
                     return 4
 
         if done >= min_rounds:
-            # ---- SEAL, then let the frozen script judge (checks only at
-            # round boundaries; the live ledger never reaches the strict
-            # loader)
-            sealed_rounds, seal_sha = seal_corpus(cc, seal_path)
+            # ---- SEAL (marker-gated + donor-audited), then let the frozen
+            # script judge (checks only at round boundaries; the live ledger
+            # never reaches the strict loader)
+            try:
+                sealed_rounds, seal_sha = seal_corpus(
+                    cc, seal_path, verified=load_fidelity_markers(markers_path)
+                )
+            except InstrumentRefusal as exc:
+                print(f"INSTRUMENT REFUSAL at seal: {exc}", file=sys.stderr)
+                print(_WEDGE_NOTE, file=sys.stderr)
+                _outcome(out, "instrument_refusal", str(exc))
+                return 4
             print(
                 f"boundary after round {done - 1}: sealed {sealed_rounds} round(s) "
                 f"({seal_sha[:12]}…) — running the frozen derivation …"
@@ -324,13 +427,26 @@ def main() -> int:
         )
         try:
             collect_round(done, gen, batch, geom, config, cc)
-            mark_fidelity_verified(markers_path, done)
+            mark_fidelity_verified(markers_path, done, round_digest(ledger.load(), done, cc))
         except InstrumentRefusal as exc:
             print(f"INSTRUMENT REFUSAL: {exc}", file=sys.stderr)
+            print(_WEDGE_NOTE, file=sys.stderr)
             _outcome(out, "instrument_refusal", str(exc))
             return 4
         newly += 1
         print(f"round {done} complete + fidelity-verified")
+
+
+#: printed on every refusal exit — the sanctioned forward path, so nobody
+#: hand-edits a ledger under time pressure (PR #1929 panel, Kimi)
+_WEDGE_NOTE = (
+    "A refusal is DURABLE for this lineage: committed rows are never re-drawn, "
+    "so relaunching will refuse again. The sanctioned forward paths are the "
+    "amendment's — instrument-lane investigation, or a NEW out-dir for a fresh "
+    "lineage. Never hand-edit the ledger. (Note: the bare LLM call is not "
+    "seed-deterministic; the corpus guarantee is committed-never-redrawn, not "
+    "cross-interruption reproducibility.)"
+)
 
 
 if __name__ == "__main__":

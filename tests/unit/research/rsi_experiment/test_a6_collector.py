@@ -432,7 +432,168 @@ class TestRound5Hardening:
         )
 
         p = tmp_path / "markers.json"
-        assert load_fidelity_markers(p) == set()
-        mark_fidelity_verified(p, 0)
-        mark_fidelity_verified(p, 2)
-        assert load_fidelity_markers(p) == {0, 2}
+        assert load_fidelity_markers(p) == {}
+        mark_fidelity_verified(p, 0, "d0")
+        mark_fidelity_verified(p, 2, "d2")
+        assert load_fidelity_markers(p) == {0: "d0", 2: "d2"}
+        p.write_text("{corrupt")  # a torn sidecar reads as empty — re-verify
+        assert load_fidelity_markers(p) == {}
+
+
+class TestRound6Hardening:
+    """Pins for the external 7-leg panel adjudication (PR #1929)."""
+
+    def test_feedback_reveal_is_full_prefix_and_generator_windows(self):
+        """REFUTATION PIN (Grok/DeepSeek/Kimi): the live path passes the
+        FULL accumulated list and the GENERATOR applies [-24:] — the
+        collector mirrors that; no truncation belongs in the reveal."""
+        from sibyl.research.rsi_experiment.generators import LlmDensityGenerator
+
+        donor = [f"c{i}" for i in range(40)]  # real-scale 2×20 trajectory
+        perms = [list(range(20)), list(range(20))]
+        lists = anull_feedback_lists(donor, perms, h_blocks=2, slots_per_block=20)
+        assert len(lists[39]) == 39  # full prefix at the last slot — NOT 24
+        assert len(lists[24]) == 24
+        # …and the generator's prompt slices the last 24 exactly
+        _, geom = _make_batch(n_events=2)
+        gen = LlmDensityGenerator(geom)
+        prompt = gen._prompt(donor[:39], seed=0, window=24)
+        assert "c14" not in prompt.split("[")[1]  # oldest 15 dropped
+        assert "c15" in prompt and "c38" in prompt
+
+    def test_over_floor_round_refuses_on_resume_without_new_calls(self, tmp_path):
+        """A floor-tripped round is a durable corpse: relaunch refuses at
+        trajectory START, before spending a single live call."""
+        batch, geom = _make_batch()
+        cfg = _cfg(tmp_path)
+        with pytest.raises(InstrumentRefusal):
+            collect_round(0, FakeLlmGenerator(geom, error_always=True), batch, geom, FAST, cfg)
+        fresh = FakeLlmGenerator(geom)
+        with pytest.raises(InstrumentRefusal):
+            collect_round(0, fresh, batch, geom, FAST, cfg)
+        assert fresh.calls == 0
+
+    def test_grid_based_completeness_refuses_phantom_rows(self, tmp_path):
+        from sibyl.research.rsi_experiment.collector import complete_round_count
+
+        batch, geom = _make_batch()
+        cfg = _cfg(tmp_path)
+        collect_round(0, FakeLlmGenerator(geom), batch, geom, FAST, cfg)
+        lines = [json.loads(ln) for ln in cfg.ledger_path.read_text().splitlines()]
+        phantom = dict(lines[0])
+        phantom["pair"], phantom["collection_index"] = 9, 18  # OUTSIDE the grid
+        # replace a real row with the phantom: cardinality unchanged, grid broken
+        victim = next(
+            i
+            for i, d in enumerate(lines)
+            if d["stream"] == "f"
+            and d["pair"] == 0
+            and d["arm"] == "A"
+            and d["slot"] == 1
+            and d["block"] == 0
+        )
+        lines[victim] = phantom
+        cfg.ledger_path.write_text("\n".join(json.dumps(d) for d in lines) + "\n")
+        rows = CorpusLedger(cfg.ledger_path).load()
+        with pytest.raises(InstrumentRefusal, match="outside the expected grid"):
+            complete_round_count(rows, cfg)
+
+    def test_seal_requires_verified_markers_and_matching_digest(self, tmp_path):
+        from sibyl.research.rsi_experiment.collector import (
+            round_digest,
+            seal_corpus,
+        )
+
+        batch, geom = _make_batch()
+        cfg = _cfg(tmp_path)
+        collect_round(0, FakeLlmGenerator(geom), batch, geom, FAST, cfg)
+        seal_path = tmp_path / "sealed.jsonl"
+        with pytest.raises(InstrumentRefusal, match="not fidelity-verified"):
+            seal_corpus(cfg, seal_path, verified={})
+        with pytest.raises(InstrumentRefusal, match="content changed"):
+            seal_corpus(cfg, seal_path, verified={0: "stale-digest"})
+        rows = CorpusLedger(cfg.ledger_path).load()
+        good = round_digest(rows, 0, cfg)
+        n, sha = seal_corpus(cfg, seal_path, verified={0: good})
+        assert n == 1
+        Corpus.load(str(seal_path), k_pairs=2, h_blocks=2, slots_per_block=4)
+
+    def test_donor_audit_catches_corrupted_donor_class(self, tmp_path):
+        """Seal-time donor audit: flipping a donor F verdict changes the
+        recomputed reveal — the recorded a_null hashes no longer match."""
+        from sibyl.research.rsi_experiment.collector import audit_donor_feedback
+
+        batch, geom = _make_batch()
+        cfg = _cfg(tmp_path)
+        collect_round(0, FakeLlmGenerator(geom), batch, geom, FAST, cfg)
+        rows = CorpusLedger(cfg.ledger_path).load()
+        victim = next(k for k, d in rows.items() if d["stream"] == "f" and d["status"] == "fail")
+        rows[victim] = dict(
+            rows[victim],
+            status="abstained",
+            params=None,
+            verdict_class=None,
+            fingerprint=None,
+            gate_seed=None,
+        )
+        with pytest.raises(InstrumentRefusal, match="donor audit"):
+            audit_donor_feedback(rows, cfg, 0)
+
+    def test_malformed_params_dict_refuses_not_error_budget(self):
+        from sibyl.research.rsi_experiment.collector import _params_from_proposal
+
+        bad = Proposal([np.array([1.0])], "llm_density", {"nu": 3.0})  # keys missing
+        with pytest.raises(InstrumentRefusal, match="malformed"):
+            _params_from_proposal(bad)
+
+    def test_gated_donor_row_without_class_refuses(self):
+        from sibyl.research.rsi_experiment.collector import _fed_class
+
+        with pytest.raises(InstrumentRefusal, match="verdict_class"):
+            _fed_class("pass", None)
+        assert _fed_class("error", None) == "ineligible"
+
+    def test_verdict_to_status_mapping_pinned(self, tmp_path, monkeypatch):
+        """The one gate-path bug class fidelity cannot see (PASS recorded as
+        FAIL) — pinned directly."""
+        from sibyl.research.rsi_experiment.gate import FrozenGate
+
+        batch, geom = _make_batch()
+        cfg = _cfg(tmp_path)
+        import dataclasses
+
+        from sibyl.research.rsi_experiment.gate import VerdictClass
+
+        original = FrozenGate.evaluate
+
+        def always_pass(self, ladders, *, seed):
+            v = original(self, ladders, seed=seed)
+            # `passed` is DERIVED from verdict_class — flip the field
+            return dataclasses.replace(v, verdict_class=VerdictClass.PASS)
+
+        monkeypatch.setattr(FrozenGate, "evaluate", always_pass)
+        # per-slot refusal is irrelevant here (no errors); fidelity tolerates
+        # gated flips, so the round completes with every gated slot a PASS
+        collect_round(0, FakeLlmGenerator(geom), batch, geom, FAST, cfg)
+        rows = CorpusLedger(cfg.ledger_path).load()
+        gated = [d for d in rows.values() if d["gate_seed"] is not None]
+        assert gated
+        assert all(d["status"] == "pass" for d in gated)
+
+    def test_subfloor_error_round_seals_and_loads(self, tmp_path):
+        """A tolerated (sub-floor) ERROR round trips nothing: fidelity
+        excludes the error unit, the seal loads under the strict loader."""
+        from sibyl.research.rsi_experiment.collector import round_digest, seal_corpus
+
+        batch, geom = _make_batch()
+        cfg = _cfg(tmp_path)
+        gen = FakeLlmGenerator(geom, error_every=60)  # exactly one error in 64 calls
+        collect_round(0, gen, batch, geom, FAST, cfg)
+        rows = CorpusLedger(cfg.ledger_path).load()
+        errs = [d for d in rows.values() if d["status"] == SlotStatus.ERROR.value]
+        assert len(errs) == 1
+        seal_path = tmp_path / "sealed.jsonl"
+        n, _ = seal_corpus(cfg, seal_path, verified={0: round_digest(rows, 0, cfg)})
+        assert n == 1
+        c = Corpus.load(str(seal_path), k_pairs=2, h_blocks=2, slots_per_block=4)
+        assert c.excluded_unit_count == 1
