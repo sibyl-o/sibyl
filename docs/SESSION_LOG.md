@@ -3587,8 +3587,9 @@ violation, not just a latency bug) — and a probe proved user auto-memory
 leaks straight through `--setting-sources ""`. #1914: bare mode (tools
 off, settings off, empty mcp-config under strict, auto-memory env kill,
 no plan framing, fresh mkdtemp cwd per call) with single-turn MEASURED
-from the envelope's num_turns. Attempt 2 then burned 15/18 slots on
-#1913's own truncation rule — the CLI never enforces SDK max_tokens, so
+from the envelope's num_turns. Attempt 2 then committed 18 slots
+— 15 false-ERRORs from #1913's own truncation rule, 3 genuine gate-FAILs
+(all 18 quarantined) — the CLI never enforces SDK max_tokens, so
 token arithmetic killed complete-but-verbose replies. #1916: truncation =
 the envelope's own stop_reason (max_tokens/context-window) under a
 FAIL-CLOSED strict envelope contract (raw text, missing, or unrecognized
