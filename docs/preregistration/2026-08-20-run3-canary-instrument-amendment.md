@@ -250,3 +250,29 @@ minimal context tokens. No frozen criterion, floor, or pacing constant
 changes; the prompt is unchanged. The CLI version rides in every verdict's
 provenance (§4.1); a version change between attempts is a fact the record
 carries, not a silent variable.
+
+**Attempt 2 — 2026-08-20 ~10:31–10:35 EDT: aborted by operator at 18
+committed slots — under the standing rule it CONSUMES the cap; one attempt
+remains.** Launched on instrument sha `b0373687` with the bare-mode
+repairs. The bare calls worked (fast, single-turn, isolated), and the
+per-slot ledger immediately exposed a NEW instrument fault — this
+amendment's own §4.3 truncation rule as implemented: the check compared
+the CLI envelope's `output_tokens` against the caller's SDK-shape
+`max_tokens=200`, but **the CLI does not enforce `max_tokens` at all**, so
+complete-but-verbose replies (218–748 output tokens, `stop_reason`
+`end_turn`) were killed as "truncated" — 15 of 18 committed slots were
+false ERRORs (ledger details name the exact check). The 3 remaining slots
+were genuine gate-FAIL observations; no criteria verdict and no refusal
+verdict were filed (the operator aborted before the per-arm floor fired,
+on reading the ledger details — a structural fault classification, not an
+outcome read; the 3 gate-FAILs are recorded, not erased). **Repair
+(attempt 3, the LAST under the §3 cap):** truncation is detected from the
+envelope's own `stop_reason == "max_tokens"` — the API's own statement
+that it cut the reply — never token arithmetic; a long-but-complete reply
+flows to the parser, where verbose non-JSON becomes INVALID_ARTIFACT, the
+legitimate model-side ITT observation it always was. Attempt 2's ledger is
+archived to attempt-suffixed names before relaunch (its 15 false-ERROR
+rows must not resume-poison attempt 3). No frozen criterion, floor, or
+pacing constant changes; the prompt is unchanged. Should attempt 3 refuse
+or fail structurally, §3 escalates to a FULL protocol amendment — no
+fourth attempt.

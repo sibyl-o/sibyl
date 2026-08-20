@@ -382,6 +382,7 @@ class ClaudeCliClient:
         text = stdout
         usage = _CliUsage()
         num_turns: int | None = None
+        stop_reason: str | None = None
         try:
             data = json.loads(stdout)
             # Claude Code JSON envelope: {"type": "result", "result": "...",
@@ -396,6 +397,9 @@ class ClaudeCliClient:
                 raw_turns = data.get("num_turns")
                 if isinstance(raw_turns, int) and not isinstance(raw_turns, bool):
                     num_turns = raw_turns
+                raw_stop = data.get("stop_reason")
+                if isinstance(raw_stop, str):
+                    stop_reason = raw_stop
         except (json.JSONDecodeError, ValueError):
             # CLI returned raw text — treat the whole stdout as the result.
             # This happens on older claude versions without --output-format.
@@ -413,10 +417,16 @@ class ClaudeCliClient:
 
         if not text.strip():
             raise RuntimeError("claude CLI returned an empty reply on a clean exit")
-        if self._strict_budget and max_tokens > 0 and usage.output_tokens >= max_tokens:
+        # Truncation = the envelope's own stop_reason, NEVER token arithmetic.
+        # Canary run-3 attempt 2 burned 15 of 18 slots on the prior check
+        # (output_tokens >= max_tokens): the CLI does not enforce the
+        # SDK-shape max_tokens at all, so complete-but-verbose replies were
+        # killed as "truncated". Only the API's own max_tokens stop proves a
+        # cut reply.
+        if self._strict_budget and stop_reason == "max_tokens":
             raise RuntimeError(
-                f"claude CLI reply truncated at max_tokens={max_tokens} "
-                f"(output_tokens={usage.output_tokens}) — a harness budget fault, "
+                f"claude CLI reply truncated (stop_reason=max_tokens, "
+                f"output_tokens={usage.output_tokens}) — a harness budget fault, "
                 "not model output"
             )
 
