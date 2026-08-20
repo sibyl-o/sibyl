@@ -375,7 +375,7 @@ async def _build_market_snapshot(
             spot_price_cents=spot_mid,
             now=now,
             max_age_s=_brr_max_age_s(index_id, config),
-            sanity_band=0.02,
+            sanity_band=config.brr_sanity_band,
         )
         if reason is not None:
             kind = reason.split(":", 1)[0]

@@ -546,7 +546,7 @@ class TestMissingInputsSkip:
         assert report["mtm_point_written"] is False
         assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
 
-    def test_brr_reject_skips(self, tmp_path: Path) -> None:
+    def test_brr_stale_skips(self, tmp_path: Path) -> None:
         real_now = datetime.now(UTC)
         state_db, last_success = self._seeded(real_now)
         cap = tmp_path / "lob"
@@ -565,9 +565,84 @@ class TestMissingInputsSkip:
             notifier=FakeNotifier(),
         )
         assert report["fills_applied"] == 0
-        assert report["skipped_reason"] and report["skipped_reason"].startswith("brr_")
+        assert report["skipped_reason"] == "brr_stale"
         assert report["mtm_point_written"] is False
         assert BasisLedger.load(CONFIG, state_db).get_last_success() == last_success
+
+    def test_brr_sanity_skips_when_deviation_exceeds_band(self, tmp_path: Path) -> None:
+        """OPS #2925 / amendment #1908: brr_sanity fires when |BRR/spot-1| > brr_sanity_band.
+
+        A BRR at 30 % above spot should trip brr_sanity even with the widened
+        20 % band, confirming the config band is wired through (not the old
+        hardcoded 2 %).
+        """
+        real_now = datetime.now(UTC)
+        state_db, last_success = self._seeded(real_now)
+        cap = tmp_path / "lob"
+        spot_usd = 60_000.0
+        _write_book(cap, "XBTUSD", real_now, bid_usd=spot_usd - 5, ask_usd=spot_usd + 5)
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        brr_30pct_above = spot_usd * 1.30  # 30 % above — exceeds the 20 % band
+        cfg = replace(CONFIG, brr_sanity_band=0.20)
+        report = orchestrator.run_once_sync(
+            config=cfg,
+            ib=fake_ib,
+            http_get=_brr_http_get(brr_30pct_above, real_now),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert report["skipped_reason"] == "brr_sanity"
+        assert report["fills_applied"] == 0
+        assert BasisLedger.load(cfg, state_db).get_last_success() == last_success
+
+    def test_brr_5pct_deviation_passes_with_20pct_band(self, tmp_path: Path) -> None:
+        """OPS #2925 regression guard: a 5 % BRR/spot deviation (normal BTC intraday
+        move) passes the cycle when brr_sanity_band = 0.20.
+
+        With the old hardcoded 0.02 band this same deviation would have produced
+        brr_sanity and accrued the dead-man streak, causing the streak=20 outage.
+        """
+        real_now = datetime.now(UTC)
+        state_db, _ = self._seeded(real_now)
+        cap = tmp_path / "lob"
+        spot_usd = 60_000.0
+        _write_book(
+            cap,
+            "XBTUSD",
+            real_now,
+            bid_usd=spot_usd - 5,
+            ask_usd=spot_usd + 5,
+            also_at=[real_now - timedelta(hours=1)],  # contemporaneous book for tracking gate
+        )
+        _write_trades(
+            cap,
+            "XBTUSD",
+            real_now,
+            hourly_prices=[spot_usd] * 8,  # 8 h of trades for sigma
+        )
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+        brr_5pct_above = spot_usd * 1.05  # 5 % above spot — normal intraday move
+        cfg = replace(CONFIG, brr_sanity_band=0.20)
+        report = orchestrator.run_once_sync(
+            config=cfg,
+            ib=fake_ib,
+            http_get=_brr_http_get(brr_5pct_above, real_now - timedelta(hours=1)),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=state_db,
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        # Cycle succeeds — no brr_sanity skip, planner evaluated both legs
+        assert report["skipped_reason"] is None
+        assert report["deadman_tripped"] is False
 
     def test_stale_futures_quotes_skips(self, tmp_path: Path) -> None:
         """6a: futures quotes older than futures_quote_max_age_s (1500s) → skip.

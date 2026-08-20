@@ -232,7 +232,10 @@ def validate_brr(
         Maximum acceptable age in seconds. Per spec: 36 h = 129_600 s.
     sanity_band:
         Maximum tolerated fractional deviation ``|BRR/spot − 1|``.
-        Pre-registered at 2% (0.02) per spec.
+        Default 2% (0.02) in this function; production uses
+        ``BasisHarvestConfig.brr_sanity_band`` (0.20 per amendment #1908
+        — the BRR is a once-daily print, so spot can drift by a full day
+        of BTC volatility before the next publication).
 
     Returns
     -------

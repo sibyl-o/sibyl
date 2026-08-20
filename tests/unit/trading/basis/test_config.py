@@ -19,6 +19,7 @@ class TestLoadConfig:
         assert cfg.brr_max_age_s == 129_600.0  # RR-type (BRR): once-daily print
         assert cfg.rti_max_age_s == 3600.0  # RTI soft budget: WARN only (provisional)
         assert cfg.rti_max_age_hard_s == 10_800.0  # RTI hard budget: SKIP (rti_stale)
+        assert cfg.brr_sanity_band == 0.20  # amendment #1908: 20% for once-daily print
         assert cfg.deadman_error_skip_threshold == 3
         assert set(cfg.contracts) == {"MBT", "MET"}
         assert cfg.contracts["MBT"].contract_size_coin == 0.1
@@ -83,4 +84,18 @@ class TestGuardKnobValidation:
             f"[basis_harvest]\nrti_max_age_s = 3600.0\nrti_max_age_hard_s = 600.0\n{_MBT_BLOCK}"
         )
         with pytest.raises(ValueError, match="rti_max_age_hard_s"):
+            load_basis_config(bad)
+
+    def test_zero_brr_sanity_band_fails_closed(self, tmp_path: Path) -> None:
+        """brr_sanity_band = 0 is unusable — a 0% tolerance rejects every BRR."""
+        bad = tmp_path / "bad.toml"
+        bad.write_text(f"[basis_harvest]\nbrr_sanity_band = 0.0\n{_MBT_BLOCK}")
+        with pytest.raises(ValueError, match="brr_sanity_band"):
+            load_basis_config(bad)
+
+    def test_brr_sanity_band_at_or_above_1_fails_closed(self, tmp_path: Path) -> None:
+        """brr_sanity_band >= 1 would allow any value (no sanity left)."""
+        bad = tmp_path / "bad.toml"
+        bad.write_text(f"[basis_harvest]\nbrr_sanity_band = 1.0\n{_MBT_BLOCK}")
+        with pytest.raises(ValueError, match="brr_sanity_band"):
             load_basis_config(bad)

@@ -262,3 +262,41 @@ class TestValidate:
             )
             is None
         )
+
+    def test_5pct_deviation_fails_2pct_band_passes_20pct_band(self) -> None:
+        # Regression guard for OPS #2925 / amendment #1908: the BRR is a
+        # once-daily print; BTC moves 2-5 % intraday, so a 5 % deviation is a
+        # normal market move, NOT a parse error. The hardcoded 2 % band was
+        # false-tripping on every hourly cycle after BTC drifted from the print.
+        spot = 6_000_000  # $60,000.00
+        brr_5pct_above = round(spot * 1.05)  # $63,000 — 5 % above spot
+        reason_tight = validate_brr(
+            self._fresh(brr_5pct_above),
+            spot_price_cents=spot,
+            now=datetime.now(UTC),
+            max_age_s=129_600,
+            sanity_band=0.02,  # the old hardcoded value
+        )
+        assert reason_tight is not None and "sanity" in reason_tight  # fails with 2 %
+
+        reason_wide = validate_brr(
+            self._fresh(brr_5pct_above),
+            spot_price_cents=spot,
+            now=datetime.now(UTC),
+            max_age_s=129_600,
+            sanity_band=0.20,  # amendment #1908 value
+        )
+        assert reason_wide is None  # passes with 20 %
+
+    def test_25pct_deviation_still_rejected_by_20pct_band(self) -> None:
+        # A 25 % deviation is well outside the 20 % amendment band — still caught.
+        spot = 6_000_000
+        brr_25pct_above = round(spot * 1.25)  # $75,000
+        reason = validate_brr(
+            self._fresh(brr_25pct_above),
+            spot_price_cents=spot,
+            now=datetime.now(UTC),
+            max_age_s=129_600,
+            sanity_band=0.20,
+        )
+        assert reason is not None and "sanity" in reason

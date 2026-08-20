@@ -56,6 +56,14 @@ class BasisHarvestConfig:
     dtb3_max_age_days: int = 7
     sleeve_equity_usd: float = 100_000.0
     min_open_interest: int = 0  # 0 = OI floor disabled when feed lacks OI
+    # BRR sanity band — maximum tolerated |BRR/spot − 1| before the cycle skips
+    # with ``brr_sanity``. The BRR is a once-daily 4 pm London print; BTC moves
+    # 2–5 % intraday, so the pre-registered 2 % (0.02) default in validate_brr()
+    # false-trips on every normal-market cycle after spot drifts past the band.
+    # Amendment #1908: widened to 0.20 (20 %) — still catches egregious parse
+    # errors (the Phase-0 ~75 % deviation) while tolerating up to a full day of
+    # BTC volatility between consecutive BRR publications.
+    brr_sanity_band: float = 0.20
     # Skip-streak dead-man (2026-08-06→10 silent-outage guard): consecutive
     # ERROR-skip cycles (skipped_reason set) before the CLI exits 2.
     deadman_error_skip_threshold: int = 3
@@ -80,6 +88,11 @@ def load_basis_config(path: Path | None = None) -> BasisHarvestConfig:
         if spec.slippage_cents_per_contract < spec.tick_cents_per_contract:
             raise ValueError(f"{root}: slippage below one tick violates the pre-registered floor")
     cfg = BasisHarvestConfig(**raw, contracts=contracts)
+    if not (0.0 < cfg.brr_sanity_band < 1.0):
+        raise ValueError(
+            f"brr_sanity_band must be in (0, 1) (got {cfg.brr_sanity_band}); "
+            "0.20 = 20 % is the pre-registered amendment value"
+        )
     if cfg.deadman_error_skip_threshold <= 0:
         raise ValueError(
             f"deadman_error_skip_threshold must be > 0 (got {cfg.deadman_error_skip_threshold})"

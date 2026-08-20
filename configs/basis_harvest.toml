@@ -20,6 +20,7 @@ rti_max_age_hard_s = 10800.0            # RTI hard budget: SKIP cycle (rti_stale
 dtb3_max_age_days = 7
 sleeve_equity_usd = 100000.0
 min_open_interest = 0
+brr_sanity_band = 0.20                  # amendment #1908: max |BRR/spot-1| before brr_sanity skip; 20% catches parse errors, tolerates daily BTC vol
 deadman_error_skip_threshold = 3        # consecutive error-skip cycles before the CLI exits 2 (dead-man)
 
 [basis_harvest.contracts.MBT]
