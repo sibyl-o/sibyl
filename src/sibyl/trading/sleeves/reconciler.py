@@ -57,6 +57,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.execution.options_trade_log import append_trade_log_entry
+from sibyl.trading.sleeves.broker_seam import OrderReader
 from sibyl.trading.sleeves.producer import (
     SessionOutcome,
     append_session,
@@ -180,7 +181,7 @@ def _vertical_max_loss_cents(payload: dict) -> int:
 
 
 async def reconcile_sessions(
-    broker: Any,
+    broker: OrderReader,
     *,
     arm: str,
     sessions_path: Path,

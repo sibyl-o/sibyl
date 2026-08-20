@@ -34,7 +34,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from sibyl.exchanges.alpaca.client import (
     OptionLeg,
@@ -42,7 +42,8 @@ from sibyl.exchanges.alpaca.client import (
     multileg_trade_log_legs,
 )
 from sibyl.execution.options_trade_log import append_trade_log_entry
-from sibyl.markets.base import Side
+from sibyl.markets.base import Order, Side
+from sibyl.trading.sleeves.broker_seam import SleeveBroker
 from sibyl.trading.sleeves.producer import (
     SessionOutcome,
     SleeveSizingError,
@@ -182,18 +183,10 @@ class TradePlan:
     metadata: dict = field(default_factory=dict)
 
 
-class _Broker(Protocol):
-    async def place_multileg_options_order(
-        self,
-        *,
-        legs: Any,
-        qty: int,
-        net_price_cents: int,
-        side: Side,
-        order_id: str = "",
-    ) -> Any: ...
-
-    async def get_order_raw(self, order_id: str) -> dict: ...
+# The broker surface is DECLARED once in broker_seam (P5) — the inline
+# protocol this replaced carried `legs: Any`, the exact parameter of the
+# leg-conversion bug, unchecked.
+_Broker = SleeveBroker
 
 
 def _already_produced(sessions_path: Path, *, arm: str, session_date: str) -> bool:
@@ -454,7 +447,9 @@ async def run_session(
         return _failed(f"invalid plan, refused before submit: {exc}")
 
     try:
-        order = await broker.place_multileg_options_order(
+        # `Order | str`: the _RECOVERED sentinel rides this variable on the
+        # recovery path (predates the typed seam; the sentinel IS the design).
+        order: Order | str = await broker.place_multileg_options_order(
             legs=wire_legs,
             qty=plan.qty,
             net_price_cents=plan.net_price_cents,
