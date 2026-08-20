@@ -20,9 +20,15 @@ EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh nfl
 
-TimeoutStartSec=1800
+# Feature extraction over ~1360 games × 88 features is the wall-time floor.
+# History: 1800s (30 min) killed the run mid-extraction with Result=timeout/SIGTERM
+# (OPS_TICKET #2927, same class as OPS #1790 on MLB). NHL is 7200; NFL has fewer
+# games and features than MLB (which needs 14400), so 7200 (2h) is the right
+# seatbelt. Nice=0 ensures the retrain wins CPU cycles against lower-priority
+# concurrent workloads (e.g. RSI null suites) — identical rationale to the MLB fix.
+TimeoutStartSec=7200
 MemoryMax=4G
-Nice=10
+Nice=0
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
