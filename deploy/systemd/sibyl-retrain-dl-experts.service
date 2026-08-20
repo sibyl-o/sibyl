@@ -8,7 +8,18 @@ Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_dl_experts_weekly.sh
-TimeoutStartSec=21600
+# 43200 (12h, 2026-08-20, was 21600/6h): the 2026-07-29 MemoryMax bump
+# (12G→24G, incident #1493) + OOMPolicy=continue (2026-07-30) together allow
+# ALL 5 arches to run to completion. Previously mamba OOM-killed mid-train at
+# 12G and exited quickly, keeping total runtime under 6h. With 24G mamba
+# completes (~1-2h extra), so sample-gen + all 5 arches now exceed the old 6h
+# budget on any week where CPU/data-volume vary slightly (OPS #2926, 2026-08-16
+# was the first failure; the 2026-08-02 run narrowly finished). The 12h budget
+# gives real headroom: the empirical ceiling is ~8h (sample-gen + 5 arches
+# completing at 40000 samples on 4 CPU threads). Change this value ONLY
+# alongside a MAX_SAMPLES change in retrain_dl_experts_weekly.sh — the two
+# are coupled (more samples → longer per-arch training → longer total).
+TimeoutStartSec=43200
 # 24G (2026-07-29, was 12G): the mamba arch peaked at exactly 12G + 10.1G swap
 # and got OOM-killed mid-train (incident #1493) after TFT passed. Box has 58G;
 # 24G leaves ample headroom for the paper traders + PG. MemorySwapMax bounds

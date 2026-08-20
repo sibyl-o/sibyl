@@ -166,6 +166,45 @@ def test_swap_is_pinned_to_the_incident_value() -> None:
     )
 
 
+def test_timeout_covers_all_arches_completing() -> None:
+    """TimeoutStartSec must be ≥ 43200 (12h) — the budget for all 5 arches
+    running to completion.
+
+    OPS #2926 (2026-08-16): the 2026-07-29 MemoryMax bump (12G→24G, incident
+    #1493) + OOMPolicy=continue (2026-07-30) together allow mamba to train to
+    completion instead of OOM-killing quickly. Previously mamba exiting early
+    kept total runtime under the old 6h (21600 s) budget. With 24G mamba
+    completes, adding ~1-2h; sample-gen + all 5 arches now exceed 6h on any
+    week with slight CPU/data-volume variance. The empirical ceiling observed
+    so far is ~8h; 12h gives real headroom.
+
+    This test is deliberately a FLOOR (not a pin): the correct response to a
+    future budget increase is to raise it further, not to revert it. Pinning
+    would block a legitimate increase; a floor blocks only a regression. The
+    coupling note in the service comment says: change TimeoutStartSec ONLY
+    alongside a MAX_SAMPLES change — more samples = longer training = longer
+    total. Update MIN_TIMEOUT_SECS here in the same commit if that changes.
+    """
+    values = _directive(_service(), "TimeoutStartSec")
+    assert values, "TimeoutStartSec must be set under [Service]"
+    raw = values[-1]
+    try:
+        timeout_secs = int(raw)
+    except ValueError:
+        raise AssertionError(
+            f"TimeoutStartSec={raw!r} — expected bare seconds (no suffix). "
+            "systemd accepts suffixes but the unit file convention is bare seconds "
+            "(see test_dashboard_visual_audit.py::test_timeout_must_be_bare_seconds)."
+        )
+    MIN_TIMEOUT_SECS = 43200  # 12h — see OPS #2926 / the causal chain above
+    assert timeout_secs >= MIN_TIMEOUT_SECS, (
+        f"TimeoutStartSec={timeout_secs}s < {MIN_TIMEOUT_SECS}s (12h). "
+        "The 2026-07-29 MemoryMax bump to 24G let mamba run to completion; "
+        "all 5 arches + sample-gen now take up to ~8h on a busy CPU. "
+        "Dropping the budget below 12h re-opens OPS #2926 on any above-average week."
+    )
+
+
 def test_oom_score_adjust_is_pinned() -> None:
     """OOMScoreAdjust must be EXACTLY 500 — the retrain is the PREFERRED
     victim under a box-wide OOM (positive = MORE likely to be killed), so a
