@@ -16,6 +16,20 @@ has no business holding):
 - :class:`SleeveBroker` — the full producer surface: place a multi-leg
   package and poll its nested state, plus everything OrderReader has.
 
+LIMITS, stated so nobody over-trusts a green check (P5 panel): the
+``runtime_checkable`` isinstance layer verifies method PRESENCE only — not
+signatures, not async-ness. Full structural conformance is mypy's job, and
+mypy checks it only at ANNOTATED boundaries in checked modules: the
+module-level typed assignment in the conformance test covers the fake, and
+``run_sleeve_producer._adapter_conforms`` covers the real adapter (the
+anchor lives there because a typed assignment against a dynamically
+imported symbol checks nothing). An UNTYPED call site bypasses all of
+this — annotate any new broker consumer. The split axis is
+consumer-driven, not read-vs-write: ``OrderReader`` is exactly the
+reconciler's surface; when a polling-only consumer appears, give it its
+own ``OrderStatusReader`` (``get_order_raw``) composed into
+``SleeveBroker`` rather than widening either protocol here.
+
 Exception contract (mirrors ``sibyl.exchanges.alpaca.client``): lookups
 raise ``ContractNotFoundError`` when the venue answers ABSENT (the
 reconciler's ``not_found_exceptions`` wiring names this type); placement

@@ -258,6 +258,11 @@ select = ["E", "F", "I", "W", "UP", "BLE"]
 # greater [syntax]` and then `errors prevented further checking` — i.e. the
 # whole typecheck job aborted having verified nothing (dependabot #1561).
 python_version = "3.13"
+# Without this, `import sibyl` from scripts/ silently resolves to Any
+# (ignore_missing_imports) and every protocol/annotation check there is
+# VACUOUS — found when a deliberately-wrong broker signature sailed through
+# a typed conformance anchor (P5 panel round 2).
+mypy_path = "src"
 strict = false
 warn_return_any = true
 warn_unused_configs = true

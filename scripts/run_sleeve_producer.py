@@ -34,9 +34,12 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from collections.abc import Sequence  # noqa: E402
+
 from sibyl.exchanges.alpaca.auth import AlpacaAuth  # noqa: E402
-from sibyl.exchanges.alpaca.client import AlpacaClient  # noqa: E402
-from sibyl.markets.base import ContractNotFoundError  # noqa: E402
+from sibyl.exchanges.alpaca.client import AlpacaClient, OptionLeg  # noqa: E402
+from sibyl.markets.base import ContractNotFoundError, Order, Side  # noqa: E402
+from sibyl.trading.sleeves.broker_seam import SleeveBroker  # noqa: E402
 from sibyl.trading.sleeves.reconciler import reconcile_sessions  # noqa: E402
 from sibyl.trading.sleeves.rules.put_credit_spread import (  # noqa: E402
     NoUsableQuote,
@@ -120,7 +123,8 @@ class AlpacaMarket:
 
     async def quotes(self, symbols: list[str]) -> dict[str, Any]:
         try:
-            return await self.client.get_options_snapshot(list(symbols))
+            snap: dict[str, Any] = await self.client.get_options_snapshot(list(symbols))
+            return snap
         except ContractNotFoundError as exc:
             logger.warning("snapshot 404 (%d symbols) — verify encoding: %s", len(symbols), exc)
             raise NoUsableQuote(f"no snapshot for {len(symbols)} symbols: {exc}") from exc
@@ -136,23 +140,51 @@ class _BrokerAdapter:
     def __init__(self, client: AlpacaClient) -> None:
         self.client = client
 
-    async def place_multileg_options_order(self, **kw: Any) -> Any:
-        return await self.client.place_multileg_options_order(**kw)
+    async def place_multileg_options_order(
+        self,
+        *,
+        legs: Sequence[OptionLeg],
+        qty: int,
+        net_price_cents: int,
+        side: Side,
+        order_id: str = "",
+    ) -> Order:
+        # Explicitly mirrors the SleeveBroker seam (P5 panel HIGH): the prior
+        # `**kw: Any -> Any` satisfied any typed anchor VACUOUSLY — Any
+        # swallowed the exact legs/side parameters the leg-conversion bug
+        # rode in on — and let a typo'd kwarg flow to the client at runtime.
+        return await self.client.place_multileg_options_order(
+            legs=legs,
+            qty=qty,
+            net_price_cents=net_price_cents,
+            side=side,
+            order_id=order_id,
+        )
 
     async def get_order_raw(self, order_id: str) -> dict:
-        return await self.client._request(
+        data: dict = await self.client._request(
             "GET", f"/v2/orders/{order_id}", params={"nested": "true"}
         )
+        return data
 
     async def get_order_by_client_id(self, client_order_id: str) -> dict:
         """Recovery path. Alpaca rejects a re-used client_order_id, so a
         filled-but-unpolled order would otherwise be orphaned: not green, no
         trade-log entry, and a live position the sleeve NAV omits."""
-        return await self.client._request(
+        data: dict = await self.client._request(
             "GET",
             "/v2/orders:by_client_order_id",
             params={"client_order_id": client_order_id, "nested": "true"},
         )
+        return data
+
+
+def _adapter_conforms(adapter: _BrokerAdapter) -> SleeveBroker:
+    """mypy's structural check of the REAL adapter against the seam — the
+    anchor lives HERE, in the module mypy actually sees, because a typed
+    assignment in the test file checks nothing (the test imports this module
+    dynamically, so the symbol is Any to mypy there). P5 panel, 5 legs."""
+    return adapter
 
 
 # Which of THIS vendor's exceptions mean "the broker answered: no such order".

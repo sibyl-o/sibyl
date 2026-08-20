@@ -42,8 +42,11 @@ class TestSeamConformance:
         assert _typed_conformance(fake) is fake
 
     def test_the_REAL_adapter_satisfies_both_protocols(self):
-        """The seam must describe production — a Protocol only the fake
-        implements would fossilize the fake's shape, not the client's."""
+        """PRESENCE-ONLY at runtime (isinstance cannot check signatures, and
+        the dynamic import makes the symbol Any to mypy here). The real
+        adapter's full structural check is `_adapter_conforms` in
+        run_sleeve_producer.py itself, where mypy actually sees the class —
+        this test pins that the methods exist and the import path works."""
         sys.path.insert(0, str(_SCRIPTS))
         try:
             from run_sleeve_producer import _BrokerAdapter
