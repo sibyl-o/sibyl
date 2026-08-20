@@ -1,8 +1,9 @@
 # DRAFT — Criteria-lane amendment A6: the LLM-calibrated null family (filed 2026-08-20)
 
-**Status: DRAFT — panel-adjudicated (7-leg consult 2026-08-20; adjudication
-record in the PR), pending operator sign-off. NOT in force.** (Precedent: A4
-carried the same marker until adjudicated.)
+**Status: DRAFT — panel-adjudicated (7-leg consult + 7-leg merge review,
+2026-08-20; adjudication record in the PR), pending operator sign-off. NOT
+in force.** (Precedent: A4 carried the same marker until operator
+sign-off.)
 
 **Lane.** This is the CRITERIA-lane amendment the run-3 binding HALT
 pre-registered as its consequence — a change to how the canary's (and
@@ -12,14 +13,23 @@ hereunder; A6 repairs calibration prospectively only; run 4 is a fresh
 attempt under a fresh cap. Per the 2026-08-20 operational amendment's
 finality clause, A6 cannot amend, re-run, supersede, or convert run 3's
 HALT, and it cannot reuse run 3's data under new criteria — not for
-verdicts and not for calibration.
+verdicts and not for calibration. (The records-vs-strings boundary of
+that exclusion is defined in §2.1; the permitted historical-rationale
+citations are defined in §2.7.)
+
+**Terminology.** "Run 4" is the NEXT canary run (the successor attempt
+lineage); block 1 is the separate main-experiment stage that only §2.5 +
+§2.6 can open. "Gated" = a proposal actually evaluated by the frozen
+gate, i.e. the gate-FAIL and pass classes together; duplicates,
+abstentions, and invalid artifacts never reach the gate.
 
 **What does NOT change**: the §2 claim and falsifier, the ITT slot
 taxonomy, the frozen gate and its bootstrap, the geometry, K=8 / H=2 /
 20 slots/block, the market-blind A1-12 construction, the bare single-turn
-instrument (proven clean on run-3 attempt 3), the A5 ≤4/200 decision-level
-false-promotion ceiling (§2.6 — it is anchored to the 5% Clopper-Pearson
-target, not to any null family), and run 3's verdict.
+instrument (proven clean on run-3 attempt 3), the A5 decision-level
+false-promotion ceiling — k ≤ 4 false promotions over the accepted
+replicate band n ∈ [190, 200], anchored to the 5% Clopper-Pearson
+target, not to any null family (§2.6) — and run 3's verdict.
 
 ## 1. The three findings this amendment answers, each traceable to run 3
 
@@ -27,21 +37,23 @@ target, not to any null family), and run 3's verdict.
 log-score deltas failed the KS comparability criterion against the pooled
 jitter-null distribution (n=10,504 vs 11.5M). The jitter family — a
 lognormal-parameter prior drawn per proposal — does not share the LLM's
-marginal behavior: run 3's composition was 323/640 duplicate, 207/640
-abstained, 104 gated, 0 passes. Every threshold calibrated on jitter
-nulls therefore describes a generator that does not exist in this
-experiment.
+marginal behavior: run 3's composition was **323 duplicate / 207
+abstained / 104 gate-FAIL / 6 invalid_artifact / 0 pass = 640/640 slots**
+(104 gated per the Terminology definition). Every threshold calibrated
+on jitter nulls therefore describes a generator that does not exist in
+this experiment.
 
 **F2 (crit2, a design degeneracy — found post-verdict, verified in
-code).** With ZERO gate passes in all 16 arm-blocks, every pass-fraction
-slope is 0, all K=8 per-pair deltas are 0, and the ties-included
-attainment rule fires vacuously (`_attains_signflip_max([0.0]*8) is
-True`). The "1/256 false-flag floor" holds only conditional on a nonzero
-delta vector; on the jitter-null pool itself, ~60% of replicates had
-zero max-passes and would auto-flag the same way. crit2's run-3 FAIL is
-therefore a degenerate tie, not detected A-vs-F asymmetry. (Run 3's HALT
-does not depend on this — crit3 failed independently — and the HALT
-binds regardless.)
+code).** With ZERO gate passes in all 16 (pair × block) pass-count
+cells, every pass-fraction slope is 0, all K=8 per-pair deltas are 0,
+and the ties-included attainment rule fires vacuously
+(`_attains_signflip_max([0.0]*8) is True`). The "1/256 false-flag floor"
+holds only conditional on a nonzero delta vector; on the jitter-null
+pool itself, ~60% of replicates had zero max-passes and would auto-flag
+the same way (a run-3 closeout-record quantity, cited as historical
+rationale per §2.7). crit2's run-3 FAIL is therefore a degenerate tie,
+not detected A-vs-F asymmetry. (Run 3's HALT does not depend on this —
+crit3 failed independently — and the HALT binds regardless.)
 
 **F3 (the deeper premise).** crit2's sign-flip test assumes A and F are
 EXCHANGEABLE within a pair under the no-skill null. For a real adaptive
@@ -57,40 +69,62 @@ uninformative feedback.
 
 Instrument facts this design is built on (verified in source): the
 adaptive arm's prompt window is the last 24 verdicts
-(`generators.py::LlmDensityGenerator`, `feedback_window=24`) and both
+(`generators.py::LlmDensityGenerator`, `feedback_window=24` — so at
+block-2 slots the window still shows late block-1 verdicts) and both
 feedback history and the dedup fingerprint set persist ACROSS the two
 blocks of a trajectory (`runner.py::PairState` — never reset per block);
-the two arms of a pair share the same event window (worlds). A 20-slot
-block is therefore NOT a self-contained unit; the atomic behavioral unit
-is the whole (pair × arm) 40-slot trajectory.
+the two arms of a pair share the same event window (worlds); and gate
+pass/fail is bootstrap-seed-dependent at the `min_lb > 0` boundary
+(#1782 RC2 — identical proposals flipped under different B=2,000
+resample draws), so every pass count below names its basis: COLLECTION
+passes (the durable-ledger verdicts recorded at collection time) or
+REPLICATE passes (fresh-seed replay outcomes; boundary flips under
+fresh seeds are part of the null variance crit1 calibrates). A 20-slot
+block is NOT a self-contained unit; the atomic behavioral unit is the
+whole (pair × arm) 40-slot trajectory.
 
 ### 2.1 Calibration corpus (real LLM calls, pre-registered, verdict-inert)
 
 A dedicated collection run gathers the generator's proposals under the
-same bare single-turn instrument, in two streams:
+same bare single-turn instrument, in two streams. Each round collects
+**16 intact 40-slot (pair × arm) trajectory units per stream** (8 pair
+indices × 2 arm positions — a full canary's worth of trajectory units;
+NOT "one geometry per stream": the canary itself is 640 calls total
+across both arms). Worlds are drawn fresh per round per (pair, block,
+slot) index and are SHARED by the two streams at the same index — the
+real design's shared-worlds property; behavioral response to world
+difficulty is no-skill behavior and belongs in the null.
 
-- **F-stream**: feedback-free calls — the frozen arm's exact condition —
-  organized as full (pair × arm) trajectories (2 blocks × 20 slots).
+- **F-stream**: feedback-free calls — the frozen arm's exact condition.
 - **A-null-stream**: real LLM calls under **yoked-donor scrambled
-  feedback**. Each A-null trajectory is assigned one F-stream donor
-  trajectory by a frozen derangement. The verdict classes the A-null
+  feedback**. Within each round, every A-null trajectory unit is
+  assigned one F-stream donor unit by the frozen cyclic-shift
+  derangement σ(i) = i+1 (mod 16) on the trajectory collection index
+  (a derangement over units — feedback sourcing ONLY; it is never a
+  resampling relationship, see §2.2). The verdict classes the A-null
   generator sees are a pre-drawn permutation of the donor's REALIZED
-  verdict classes, permuted within each (pair × block) cell, revealed
+  verdict classes, permuted within each (pair × block) cell (an
+  unconstrained permutation — fixed points allowed), revealed
   sequentially with slot-index-aligned history (slot *t* shows the
-  donor-derived history for slots < *t*, including prior-block history —
-  matching the real 24-verdict window's block crossing), byte-identically
-  serialized to the real arm's feedback format. Feedback is therefore
-  present, marginal-correct, and history-length-correct, with zero
-  contingency between the generator's own proposals and the verdicts
-  shown. Never a fitted/parametric verdict distribution, never
-  jitter-null verdicts (an alien feedback distribution the real arm
-  would never see), never the A-null stream's own verdicts.
-- Both streams are collected on the SAME null-world outcome draws per
-  (pair, block, slot) index — mirroring the real design, where the two
-  arms of a pair share worlds. Behavioral response to world difficulty
-  is no-skill behavior and belongs in the null.
-- Collection is INTERLEAVED across streams (frozen order schedule) so
-  time-of-day/provider drift cannot masquerade as a stream difference.
+  donor-derived history for slots < *t*, including prior-block donor
+  history — matching the real 24-verdict window's block crossing).
+  The real arm's feedback payload is the bare verdict-class token
+  sequence (verified in source: `runner.py::_feed` appends
+  `VerdictClass` values only), so the permuted class sequence is
+  byte-identical in format. Feedback is therefore present,
+  marginal-correct, and history-length-correct, with zero contingency
+  between the generator's own proposals and the verdicts shown. Never
+  a fitted/parametric verdict distribution, never jitter-null verdicts
+  (an alien feedback distribution the real arm would never see), never
+  the A-null stream's own verdicts.
+- **Collection schedule (frozen, genuinely interleaved, causally
+  valid):** within each round, units are collected in the lagged
+  alternating order F₁, F₂, A₁, F₃, A₂, F₄, A₃, …, F₁₆, A₁₅, A₁₆ —
+  every A-null unit launches only after its donor (F at index σ(i))
+  has completed, both streams span the entire collection window (max
+  lag 2 units), and time-of-day/provider drift cannot masquerade as a
+  stream difference. There is no two-phase (all-F-then-all-A) schedule;
+  that would be the maximal drift confound.
 - Declared CALIBRATION data: never enters any verdict; excluded from all
   power claims; run under the proven instrument with the same per-slot
   ledger and refusal floors (an instrument fault during collection
@@ -102,156 +136,206 @@ same bare single-turn instrument, in two streams:
   true distribution.
 
 **Size: adaptive, pre-registered here, mechanical.** Collection proceeds
-in rounds of 1,280 calls (640 per stream, i.e. one full canary geometry
-per stream per round):
+in rounds of 1,280 calls (640 per stream, as defined above):
 
 - Minimum **3 rounds (3,840 calls, ≈7.2 h)** before the first
   sufficiency evaluation (§2.4). Checks run only at round boundaries.
-- While any sufficiency check fails and fewer than **6 rounds** have
+- While any §2.4-extendable check fails and fewer than **6 rounds** have
   been collected: collect one more round and re-derive everything from
   scratch on the full corpus (no incremental or selective tuning).
-- Hard cap **6 rounds (7,680 calls, ≈14.4 h)**. If checks still fail at
-  the cap, the result is the TERMINAL finding "null family unstable at
-  feasible scale": run 4 does not open, and there is no discretionary
-  extension. (A fixed size with "extend by amendment" was considered and
-  rejected: post-corpus extension decisions are post-data criterion
-  design.)
+- Hard cap **6 rounds (7,680 calls, ≈14.4 h)**. If §2.4-extendable
+  checks still fail at the cap, the result is the TERMINAL finding
+  **"null family unstable at feasible scale"**: run 4 does not open,
+  and there is no discretionary extension. (A fixed size with "extend
+  by amendment" was considered and rejected: post-corpus extension
+  decisions are post-data criterion design.)
 
 ### 2.2 Null replicates (machinery-only, like today's nulls)
 
-Replicates resample the corpus at the **intact (pair × arm) trajectory**
-level: a replicate canary draws, with replacement, whole 40-slot
-trajectories — jointly per pair index (an F trajectory and its yoked
-A-null trajectory move together, preserving the shared-world pairing) —
-and replays them through the frozen gate with fresh gate-bootstrap
-seeds. Fresh-seed replay is coherent precisely because A-null feedback
-is exogenous by construction (§2.1): no later proposal was conditioned
-on a verdict the replay changes. Sub-trajectory splicing (slot- or
-block-level resampling) is PROHIBITED — the 24-verdict window and the
-cross-block dedup state make a 20-slot block non-self-contained, and a
-spliced sequence fabricates (proposal × history) pairings the LLM never
-produced. DUPLICATE status is re-computed on each replayed trajectory as
-a consistency assertion (it must reproduce, since trajectories are
-intact). Outcome worlds are unchanged (incumbent-generated). **≥1,000
-replicates** (CPU-only; replicate count tightens Monte Carlo error on
-tail quantiles but adds no corpus information — the corpus floors in
-§2.4 are the real support), per-shard artifacts, the same
-pooling/provenance discipline as run 3's nulls, every artifact stamped
-with the corpus snapshot sha256.
+Replicates resample the corpus at the **intact (round, pair index, arm
+position) trajectory-unit** level. A pseudo-canary draws, with
+replacement, 8 units uniformly from the pooled corpus units; for each
+drawn unit, the **F-stream trajectory of that unit becomes the frozen
+arm and the A-null-stream trajectory of the SAME unit becomes the
+adaptive arm** — pair-mates by construction, sharing world draws
+(§2.1), so the cross-arm shared-world correlation of the real design is
+preserved. The donor derangement plays NO role in replicate assembly
+(it is feedback sourcing only; assembling donor+recipient together
+would pair trajectories from different worlds). Drawn trajectories
+replay through the frozen gate with fresh gate-bootstrap seeds —
+coherent precisely because A-null feedback is exogenous by construction
+(§2.1): no later proposal was conditioned on a verdict the replay
+changes. Sub-trajectory splicing (slot- or block-level resampling) is
+PROHIBITED — the 24-verdict window and the cross-block dedup state make
+a 20-slot block non-self-contained, and a spliced sequence fabricates
+(proposal × history) pairings the LLM never produced. DUPLICATE status
+is re-computed on each replayed trajectory as a consistency assertion
+(it must reproduce, since trajectories are intact). Outcome worlds are
+unchanged (incumbent-generated). **Exactly R = 1,000 replicates**
+(CPU-only; fixed exactly — not a floor — so the certificate is
+deterministic and post-result continuation is impossible; replicate
+count tightens Monte Carlo error but adds no corpus information — the
+§2.4 corpus floors are the real support), seeds derived from the frozen
+master seed per §2.8, per-shard artifacts, the same pooling/provenance
+discipline as run 3's nulls, every artifact stamped with the corpus
+snapshot sha256.
 
 ### 2.3 Re-derived criteria for the NEXT canary (run 4, fresh section)
 
-- **crit1**: threshold = 95th percentile of max arm-block pass counts
-  under LLM-null replicates, with an uncertainty-aware zero-pass rule:
-  if the corpus shows zero passes among G gated proposals, threshold 0
-  is NOT accepted on the raw quantile alone — the derivation must
-  compute and publish the one-sided 95% upper bound on the pass rate
-  (≈3/G per gated proposal) and the implied worst-case canary flag
-  probability; the §2.4 gated-count floor (G ≥ 600) bounds that
-  worst-case at ≲0.5%. The failability precondition is retained (the
-  threshold must sit strictly below the attainable maximum).
+- **crit1**: threshold = 95th percentile (order-statistic convention,
+  §2.8) of max arm-block REPLICATE pass counts under LLM-null
+  replicates, with an uncertainty-aware zero-pass rule: if the corpus
+  shows zero COLLECTION passes among G gated proposals, threshold 0 is
+  NOT accepted on the raw quantile alone — the derivation must compute
+  and publish BOTH (a) the one-sided 95% upper bound on the
+  per-gated-proposal pass rate (rule of three, ≈3/G; the §2.4 floor
+  G ≥ 600 bounds it at ≲0.5%) and (b) the implied canary-LEVEL
+  worst-case flag probability, 1 − (1 − 3/G)^{n_g} with n_g the
+  canary's expected gated count — which is NOT 0.5% and is
+  substantially higher (at run-3-like gating, tens of percent); (b) is
+  one reason §2.5's launch gate exists. The failability precondition
+  is retained (the threshold must sit strictly below the attainable
+  maximum).
 - **crit2** (the F2/F3 repair): the sign-flip exchangeability test is
   REPLACED by an empirical reference against the LLM-null replicate
   distribution. Two pre-registered component statistics of the per-pair
   slope-delta vector δ (K=8): T_mean = |mean(δ)| (global drift) and
   T_max = max_i |δ_i| / s_i (studentized per-pair, with s_i the
-  replicate SD and a pre-registered scale floor s_min to keep T_max
-  defined under degenerate coordinates). Each maps to a plus-one
+  replicate SD floored at s_min per §2.8). Each maps to a plus-one
   empirical tail probability p = (1 + #{T* ≥ T_obs}) / (R + 1) over the
   replicates (ties counted conservatively; two-sided via the absolute
   statistics); the binding statistic is the bootstrap-calibrated MAX of
   the two component rank-p's, calibrated against its own replicate
-  distribution so multiplicity is handled natively. Mahalanobis distance
-  is rejected (near-singular 8×8 covariance under sparse-pass nulls).
+  distribution so multiplicity is handled natively; flag level α_crit2
+  per §2.8. Mahalanobis distance is rejected (near-singular 8×8
+  covariance under sparse-pass nulls).
   Degeneracy taxonomy (pre-registered, three statuses):
   1. **UNMEASURABLE** — the OBSERVED vector is all-zero, OR total run-4
-     gate passes < 5: reported, NOT passed, NOT failed, and does not
-     flag (the zero vector is the null minimum; run 3's defect was
-     attainment-at-max-with-ties, which this construction eliminates —
-     non-flagging is the right action; UNMEASURABLE is the honest
-     label, since the slope functional was barely or never observed).
-     A canary with crit2 UNMEASURABLE is NEVER citable as having
-     validated the slope contrast — comparability evidence then rests
-     on crit1 + crit3 alone.
+     canary COLLECTION passes < 5: reported, NOT passed, NOT failed,
+     and does not flag (the zero vector is the null minimum; run 3's
+     defect was attainment-at-max-with-ties, which this construction
+     eliminates — non-flagging is the right action; UNMEASURABLE is
+     the honest label, since the slope functional was barely or never
+     observed). A canary with crit2 UNMEASURABLE is NEVER citable as
+     having validated the slope contrast — comparability evidence then
+     rests on crit1 + crit3 alone.
   2. **INERT** — the NULL distribution is so concentrated (or the
-     granularity so coarse) that no rejection region exists at α: crit2
-     is reported with the minimum flaggable effect and is NEVER citable
-     as affirmative evidence of comparability.
-  3. **NULL-UNSTABLE** — the critical value fails leave-one-round-out
-     invariance: routes to the §2.4 insufficiency path.
+     granularity so coarse) that no rejection region exists at α_crit2:
+     crit2 is reported with the minimum flaggable effect and is NEVER
+     citable as affirmative evidence of comparability.
+  3. **NULL-UNSTABLE** — the calibrated critical value fails the
+     §2.4(g) leave-one-round-out invariance check: routes to the §2.4
+     insufficiency path.
   The evidentiary weight a quiet crit2 cannot carry is enforced by the
-  never-citable rules here and by §2.5's viability gates and §2.6's
+  never-citable rules here and by §2.5's launch gate and §2.6's
   degeneracy branch at the decision level, where it has teeth.
   **Report-only diagnostic (pre-registered now, non-binding):** a
   continuous ITT gate-margin trend statistic (per-pair slope delta of
-  mean gated `min_leg_lb` margin) is computed and reported alongside
-  crit2 in both calibration and run 4 — it remains measurable in the
-  zero-pass regime and is the designated candidate for a future
-  criteria lane; choosing it post-hoc after seeing run-4 data would be
-  post-data criterion design, hence it is named now and binds nothing.
+  mean gated `min_leg_lb` margin; a (pair, block) cell with zero gated
+  proposals reports the cell as N/A and the pair's delta as undefined —
+  excluded from the reported aggregate, never imputed) is computed and
+  reported alongside crit2 in both calibration and run 4 — it remains
+  measurable in the zero-pass regime and is the designated candidate
+  for a future criteria lane; choosing it post-hoc after seeing run-4
+  data would be post-data criterion design, hence it is named now and
+  binds nothing.
 - **crit3**: two-sample comparison of run-4's gated per-event log-score
   deltas against the pooled LLM-null deltas using the raw **KS
   distance** with an EMPIRICAL critical value — not asymptotic
-  p-values. Calibration ensemble: leave-one-round-out full-geometry
-  pseudo-canaries (each round's pool vs the remaining corpus — matching
-  run 4's one-geometry-vs-corpus size ratio), never splitting one
-  proposal's events across folds (intra-proposal correlation would make
-  the null anti-conservative), plus-one empirical p. Measurability
-  floor: a pre-registered minimum gated-proposal count per arm; below
-  it the canary is INCONCLUSIVE rather than passed. An INCONCLUSIVE
-  canary CONSUMES its attempt unless the shortfall is attributable to a
-  logged machinery failure (free retries invite retry-until-pass).
+  p-values. Calibration ensemble: leave-one-round-out (LOGO)
+  full-geometry pseudo-canaries — per held-out round, N_pc pseudo-
+  canaries (§2.8) assembled by the §2.2 draw rule restricted to that
+  round's units, each compared against the reference pool built from
+  the REMAINING rounds; fold statistics pool into one empirical
+  distribution. This is a CONSERVATIVE APPROXIMATION of run 4's
+  one-geometry-vs-corpus configuration (the held-out pool is a larger
+  fraction of the reference than run 4's will be), not an exact match.
+  One proposal's ~100 events are never split across folds
+  (intra-proposal correlation would make the null anti-conservative);
+  plus-one empirical p at flag level α_crit3 (§2.8). Measurability
+  floor: minimum gated-proposal count per arm n_gate_floor (§2.8);
+  below it the canary is INCONCLUSIVE rather than passed. An
+  INCONCLUSIVE canary CONSUMES its attempt unless the shortfall is
+  attributable to a logged machinery failure, defined STRICTLY as:
+  (1) an instrument refusal per `evaluate_instrument_refusal`, (2) a
+  harness ERROR-class slot fault, or (3) ledger corruption. High
+  abstention or duplication is generator behavior, not machinery
+  failure, and never qualifies (free retries invite retry-until-pass).
 
 ### 2.4 Corpus sufficiency checks (pre-registered, mechanical)
 
 Evaluated only at round boundaries (§2.1), all mechanical, no operator
-judgment in any trigger. ALL must pass before any criterion is derived:
+judgment in any trigger. **Evaluation order is frozen:** first
+(a)/(b)/(f) — extendable per §2.1 on failure; then the §2.5 viability
+floor — NOT extendable (§2.5); then (c)/(d)/(e)/(g) — extendable per
+§2.1 on failure. The LOGO quantities computed for (c)/(d)/(g) are
+PROVISIONAL, run solely to evaluate sufficiency; sealed criteria exist
+only after all checks pass, and provisional values are never citable or
+usable as run-4 thresholds. ALL must pass before any criterion is
+sealed:
 
-- **(a) Volume floors**: ≥600 gated proposals in total AND ≥250 per
-  stream; ≥300 unique parameter triples; ≥48 complete (pair × arm)
-  trajectories per stream (the resampling units of §2.2 — replicates
-  drawn from a handful of trajectories are reshuffles, not a sampling
-  distribution).
-- **(b) Composition stability**: split-half composition rates
-  (duplicate / abstained / gated fractions) agree within 3 percentage
-  points per class, per stream separately, with no monotone per-round
-  trend in any class.
+- **(a) Volume floors** (COLLECTION basis): ≥600 gated proposals in
+  total AND ≥250 per stream; ≥300 unique parameter triples; ≥48
+  complete (pair × arm) trajectory units per stream. The 48-unit floor
+  equals exactly 3 rounds × 16 — zero slack at the minimum is
+  INTENTIONAL: a single incomplete trajectory forces a fourth round.
+- **(b) Composition stability** (COLLECTION basis): split-half
+  composition rates over ALL FIVE ITT classes (duplicate / abstained /
+  gate-FAIL / invalid_artifact / pass) agree within 3 percentage points
+  per class, per stream separately (split = even vs odd trajectory
+  collection index, §2.8), with no monotone per-round trend in any
+  class (monotone = strictly increasing or strictly decreasing across
+  all collected rounds).
 - **(c) crit1 stability**: the selected integer threshold is invariant
   under leave-one-round-out.
-- **(d) crit3 stability**: the leave-one-round-out KS critical distance
-  has relative range ≤ 10% across folds.
-- **(e) Concentration cap**: no single unique parameter triple
-  contributes more than 25% of replicate passes (a null dominated by
-  one boundary triple is a bootstrap-of-a-handful artifact).
+- **(d) crit3 stability**: the LOGO KS critical distance has relative
+  range ≤ 10% across folds (denominator: median across folds, §2.8).
+- **(e) Concentration cap** (REPLICATE basis): no single unique
+  parameter triple contributes more than 25% of replicate passes (a
+  null dominated by one boundary triple is a bootstrap-of-a-handful
+  artifact).
 - **(f) Instrument constancy**: the pinned model snapshot identifier
   and instrument version are constant across the entire collection
   window (a mid-corpus model change invalidates the corpus).
+- **(g) crit2 stability**: the crit2 calibrated critical value is
+  invariant under leave-one-round-out (relative range ≤ 10%, same
+  convention as (d)); failure routes crit2 to NULL-UNSTABLE and this
+  check to the extension path.
 
-Fail ⇒ extend by exactly one round (to the §2.1 cap) and re-derive from
-scratch; at the cap ⇒ the §2.1 terminal finding. Never proceed on a
-failing corpus.
+Fail (extendable checks) ⇒ extend by exactly one round (to the §2.1
+cap) and re-derive from scratch; at the cap ⇒ the §2.1 terminal
+finding. Never proceed on a failing corpus. Extension happens ONLY
+here, before criteria seal — there is no post-derivation extension
+path (§2.6.5 covers only re-derivation triggered during this adaptive
+phase).
 
-### 2.5 Endpoint viability (pre-registered gates, not just disclosure)
+### 2.5 Endpoint viability (pre-registered launch gate, not just disclosure)
 
 A recalibrated null around a generator that never passes the gate would
-make run 4 a well-calibrated test of nothing. Two mechanical gates
-foreclose that path:
+make run 4 a well-calibrated test of nothing. One mechanical gate
+forecloses that path:
 
-1. **Zero-pass corpus ⇒ run 4 does not launch.** If the corpus shows
-   zero gate passes at derivation time, the derivation still completes
-   and the report publishes the crit1 uncertainty bound (§2.3), but
-   run 4 is not launched — mechanically, nothing run 4 could show would
-   open block 1 (zero canary passes fails gate 2 below; any canary pass
-   flags crit1 at threshold 0 and HALTs). This is a pre-registered
-   NON-START: it consumes no attempt. The recorded outcome is the
-   terminal criteria-lane finding **"pass-fraction endpoint inviable at
-   feasible scale"**, and the forward path is an INSTRUMENT-lane
-   amendment (gate, prompt, or proposal space — a new adjudication
-   surface), not further criteria-lane recalibration.
-2. **Block-1 viability floor.** Block 1 does not open unless the corpus
-   and the run-4 canary jointly exhibit ≥5 gate passes — evidence the
-   pass-fraction endpoint is measurable at feasible scale. Below the
-   floor, block 1 stays closed regardless of crit1–3.
+1. **Launch gate: corpus COLLECTION passes ≥ 5, else run 4 does not
+   launch.** If the corpus shows fewer than 5 collection-basis gate
+   passes at derivation time, the derivation still completes and the
+   report publishes the crit1 uncertainty bounds (§2.3), but run 4 is
+   not launched — a canary lineage whose null family cannot exhibit
+   the pass event at feasible scale has nothing for the pass-fraction
+   endpoint to measure. This is a pre-registered NON-START: it consumes
+   no attempt. The recorded outcome is the terminal criteria-lane
+   finding **"pass-fraction endpoint inviable at feasible scale"**, and
+   the forward path is an INSTRUMENT-lane amendment (gate, prompt, or
+   proposal space — a new adjudication surface), not further
+   criteria-lane recalibration and not corpus extension (passes are
+   not collectable-on-demand; extending a pass-starved corpus in hope
+   is retry-until-viable).
+2. **Consolidated block-1 opening condition (necessary AND
+   sufficient):** block 1 opens only if ALL hold — the corpus passed
+   every §2.4 check; the §2.5 launch gate passed (corpus collection
+   passes ≥ 5); run 4 launched and returned a CONCLUSIVE, non-flagging
+   canary under crit1–3 (no crit1 flag, no crit2 flag, no crit3 flag,
+   not INCONCLUSIVE); and the §2.6 certificate exists, supports
+   satisfiability, and is not A5-INERT. Nothing else opens block 1.
 
 Either way, the derivation report MUST state the structural fact
 plainly: with a (near-)zero-pass null, the main experiment's primary
@@ -267,24 +351,30 @@ touch run 3's verdict.
 ### 2.6 Block-1 propagation: procedure bound now, certificate sealed before run 4
 
 The A5 decision-level false-promotion criterion was VALIDATED on the
-jitter-null family, but its ceiling — false promotions in ≤4/200
-replicates — is anchored to the pre-registered 5% Clopper-Pearson
-false-promotion target (kernel doc §A5-3), NOT to the jitter family.
-The ceiling therefore does NOT re-derive. What A6 binds:
+jitter-null family, but its ceiling — **k ≤ 4 false promotions over the
+accepted replicate band n ∈ [190, 200]** — is anchored to the
+pre-registered 5% Clopper-Pearson false-promotion target
+(`docs/preregistration/2026-08-07-rsi-kernel-v1.1.md` §A5-3), NOT to
+the jitter family. The ceiling therefore does NOT re-derive, and the
+band form is deliberate: 4 promotions at n=195 is INSIDE the ceiling —
+a strict "≤4/200" fraction reading would wrongly close block 1. What
+A6 binds:
 
 1. **Procedure (bound now, atomically with the canary criteria):** the
    A5 false-promotion suite re-runs against the LLM-null replicate
    family (§2.2) after sufficiency (§2.4) passes — one null family for
    canary and decision level alike; a staged split (LLM-calibrated
    canary, jitter-calibrated promotion) is an incoherence this clause
-   forecloses. The ceiling stays frozen at ≤4/200: satisfiability is
-   supported iff the LLM-null suite shows ≤4/200; if it shows >4/200,
-   block 1 remains closed — the decision procedure fails calibration,
-   and the allowance is never raised to accommodate the observed rate.
-2. **Degeneracy branch (pre-registered):** if the decision-level
-   statistic is INERT under LLM-nulls (promotion events too rare to
-   identify a false-promotion rate at all), block 1 does not open;
-   that outcome is reported as a finding, not patched by amendment.
+   forecloses. The ceiling stays frozen: satisfiability is supported
+   iff the LLM-null suite shows k ≤ 4 over an accepted n ∈ [190, 200];
+   if it shows k > 4, block 1 remains closed — the decision procedure
+   fails calibration, and the allowance is never raised to accommodate
+   the observed rate.
+2. **Degeneracy branch (pre-registered):** the decision-level statistic
+   is **A5-INERT** iff every one of the R LLM-null replicates yields
+   zero promotion events (the false-promotion rate is unidentifiable).
+   A5-INERT ⇒ block 1 does not open; that outcome is reported as a
+   finding, not patched by amendment.
 3. **Certificate:** the re-validation is a single deterministic,
    mechanical computation whose result is recorded as a hash-pinned
    calibration certificate (corpus snapshot sha256 + derivation script
@@ -294,24 +384,25 @@ The ceiling therefore does NOT re-derive. What A6 binds:
 4. **No hostage-taking:** failure of this section blocks block 1 but
    does not invalidate the §2.3 canary re-derivation; crit1–3 stand for
    the run-4 canary regardless.
-5. Any corpus extension supersedes all derived criteria AND the
-   certificate; run-4 pre-registration must re-pin the new snapshot
-   hash.
+5. Any corpus extension (which can occur only during the §2.4 adaptive
+   phase, before criteria seal) supersedes all derived criteria AND
+   the certificate; run-4 pre-registration must re-pin the new
+   snapshot hash.
 6. The certificate is issued only on a corpus that passed §2.4
-   sufficiency, and block 1 additionally requires the §2.5 viability
-   floor.
+   sufficiency; block 1 opens only per the consolidated §2.5.2
+   condition.
 
 ### 2.7 Firewall (contamination and criteria-fitting)
 
 - **Freeze-before-first-call.** Before the first calibration call, the
   following are frozen by this amendment and its derivation script:
-  prompt template hash, model snapshot identity, collection order and
-  stream interleave schedule, donor derangement, trajectory resampling
-  unit, calibration/ensemble partitions, stopping rule and sufficiency
-  constants (§2.1/§2.4), statistics and critical-value algorithms
-  (§2.3), tie rules, and all random-seed derivations. Corpus outcomes
-  may not cause any change to the generator, gate, criterion
-  definitions, or α.
+  prompt template hash, model snapshot identity, the §2.1 collection
+  schedule and donor derangement, trajectory-unit resampling rule,
+  calibration/ensemble partitions, stopping rule and sufficiency
+  constants (§2.1/§2.4), statistics, flag levels, and critical-value
+  algorithms (§2.3/§2.8), tie rules, and all random-seed derivations.
+  Corpus outcomes may not cause any change to the generator, gate,
+  criterion definitions, or any α.
 - **Single deterministic derivation.** All criteria derive from one
   deterministic script, stamped with the corpus snapshot sha256, whose
   output is published in the run-4 pre-registration before any run-4
@@ -320,22 +411,26 @@ The ceiling therefore does NOT re-derive. What A6 binds:
   operator inspection of proposal CONTENTS is prohibited until
   thresholds are sealed.
 - **Enumerated corpus uses (whitelist).** The only quantities derivable
-  from the corpus: composition bands, the LOGO-KS ensemble, unique-
-  triple and gated counts, the concentration statistic, the replicate
-  family, crit1/crit2/crit3 derivations, the §2.5 viability counts, the
-  §2.6 certificate, and the §2.3 report-only diagnostic. No corpus
-  datum enters run-4 scoring, prompts, or feedback.
+  from the corpus: composition rates and bands, the LOGO ensembles,
+  unique-triple / gated / trajectory-unit counts, the concentration
+  statistic, the replicate family, crit1/crit2/crit3 derivations, the
+  §2.5 viability count, the §2.6 certificate, and the §2.3 report-only
+  diagnostic. No corpus datum enters run-4 scoring, prompts, or
+  feedback.
 - **Prompt-inertness.** The corpus is prompt-inert as well as
   verdict-inert: no corpus excerpts, exemplars, or in-context
   calibration examples enter run-4 generation; the generator stays bare
   single-turn; and an operator who has seen corpus composition does not
   hand-tune run-4 prompts (the instrument-frozen clause makes any such
   change invalidate the corpus anyway).
-- **Run-3 pilot disclosure.** Using run 3's composition (50% duplicate /
-  32% abstain / 0 pass) to PLAN corpus size and floors is disclosed
-  pilot use and is the only permitted contact; run-3 records never
-  enter the derivation function, the replicate family, or any
-  threshold.
+- **Run-3 contact rule.** No run-3 record is an INPUT to the corpus,
+  the replicate family, any threshold, the certificate, or any run-4
+  verdict. Aggregate run-3 facts — the five-class composition, the
+  crit3 sample sizes, the ~60% zero-max-pass degeneracy rate — are
+  closeout-record citations used solely as disclosed historical
+  rationale (§1) and as planning inputs for corpus size and floors
+  (§2.1/§2.4); they are never evaluated under A6 criteria and never
+  enter the derivation function.
 - **Disjointness.** Corpus worlds/seeds and run-4 worlds/seeds are
   disjoint (fresh independent draws for run 4, same market-blind
   procedure). No resampled trajectory appears simultaneously in a
@@ -358,22 +453,46 @@ The ceiling therefore does NOT re-derive. What A6 binds:
   script is a protocol deviation requiring a new adjudicated amendment
   — never a silent edit.
 
+### 2.8 Frozen constants and conventions (part of the sign-off surface)
+
+| Constant | Value | Used by |
+|---|---|---|
+| α_crit2 (flag level, calibrated max-p) | 0.05 | §2.3 crit2 |
+| α_crit3 (flag level, empirical KS) | 0.05 | §2.3 crit3 |
+| s_min (crit2 studentization floor) | 0.025 (half of one slope quantum: pass fractions move in steps of 1/20, so slope deltas below 0.05 are sub-resolution; s_i below half a quantum is Monte Carlo noise) | §2.3 crit2 |
+| n_gate_floor (crit3 per-arm gated minimum) | 30 gated proposals per arm | §2.3 crit3 |
+| R (replicates) | exactly 1,000 | §2.2, §2.6 |
+| N_pc (LOGO pseudo-canaries per held-out round) | 400 | §2.3 crit3, §2.4(d) |
+| Empirical quantile convention | order statistic at ⌈q·N⌉, no interpolation | crit1, crit3, all tails |
+| Tie convention | ties count toward the tail (conservative), plus-one everywhere | all empirical p |
+| Split-half definition (§2.4(b)) | even vs odd trajectory collection index, within stream | §2.4(b) |
+| Monotone-trend definition (§2.4(b)) | a class rate strictly increasing or strictly decreasing across ALL collected rounds | §2.4(b) |
+| Relative-range denominator (§2.4(d)/(g)) | median across LOGO folds | §2.4(d)/(g) |
+| Concentration threshold (§2.4(e)) | 25% of replicate passes, single unique triple | §2.4(e) |
+| Viability floor (§2.5) | 5 collection-basis corpus gate passes | §2.5 |
+| Seed derivations | all streams (collection order, permutations, replicate draws, gate-bootstrap) derive from one frozen master seed via BLAKE2b domain separation, recorded in the derivation script | everywhere |
+
+These values are adjudicated HERE, not chosen at script-freeze time;
+the derivation script must embed them verbatim, and any mismatch
+between script and table is a §2.7 deviation.
+
 ## 3. Cost and sequencing
 
 1. Adjudication + operator sign-off of this draft (the §2.1 minimum,
-   cap, §2.4 constants, and §2.5 viability floors are the sign-off
-   surface).
+   cap, §2.4 constants, §2.5 launch floor, and the §2.8 table are the
+   sign-off surface).
 2. **Freeze the derivation script** — the full mechanical function
-   corpus → {sufficiency verdicts, crit1/2/3, viability counts, §2.6
-   certificate} — and record its hash. No calibration call is made
-   before this hash exists (§2.7 freeze-before-first-call, made an
-   explicit step: thresholds are a pure function of sealed corpus +
-   frozen code).
+   corpus → {sufficiency verdicts, crit1/2/3, viability count, §2.6
+   certificate} embedding the §2.8 table verbatim — and record its
+   hash. No calibration call is made before this hash exists
+   (thresholds are a pure function of sealed corpus + frozen code).
 3. Calibration corpus: 3–6 rounds of 1,280 calls (3,840–7,680 calls,
    ≈7.2–14.4 h wall; CLI subscription; resumable; refusal floors
    armed).
-4. LLM-null replicate suite (≥1,000 replicates, CPU-only, hours).
-5. Sufficiency checks → run the frozen derivation → §2.5 viability
-   gates → §2.6 certificate → run-4 pre-registration section (fresh
-   canary, fresh attempt cap, the proven instrument).
-6. Only then: block-1 eligibility per §2.5 + §2.6.
+4. LLM-null replicate suite (R = 1,000, CPU-only, hours).
+5. Sufficiency checks in the §2.4 frozen order (including the §2.5
+   launch gate) → run the frozen derivation → §2.6 certificate →
+   run-4 pre-registration section (fresh canary, fresh attempt cap,
+   the proven instrument).
+6. Only then: run 4; block-1 eligibility strictly per the consolidated
+   §2.5.2 condition.
