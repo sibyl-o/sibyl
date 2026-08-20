@@ -19,7 +19,18 @@ pass-count bases named throughout A6.
 
 ## Phase C1 — Calibration corpus collector
 
-New: `src/sibyl/research/rsi_experiment/corpus.py` + `scripts/rsi_collect_corpus.py`.
+**BUILT 2026-08-20 (operator "go on collection", 18:38 EDT):**
+`src/sibyl/research/rsi_experiment/collector.py` +
+`scripts/rsi_collect_corpus.py`. The driver embeds the §4 FROZEN_HASHES
+tripwire (no calibration call unless the checkout matches the freeze
+record), holds no criteria logic (the frozen derive script judges every
+round boundary via exit codes), and the collector's fidelity oracle is
+the frozen pipeline itself (every round re-verified through
+assemble_pair + run_block + assert_replay_consistency against the
+round's own world).
+`Proposal.params` added (generators.py) so the REAL parsed triple rides
+into rows — no fabrication path exists. 13 collector tests; 171 package
+tests green.
 
 - `CorpusCollector` drives bare single-turn calls through the PROVEN
   instrument (`LlmDensityGenerator` with `bare=True`, fresh-cwd,
