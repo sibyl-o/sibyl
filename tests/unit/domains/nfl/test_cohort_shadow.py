@@ -85,7 +85,10 @@ class TestRecordContract:
         p2 = _FakeTabularPredictor(model_id="nfl_v4", architecture="xgboost_binary", prob=0.55)
         r = self._runner([p1, p2])
 
-        with patch.object(r, "_write_decision", return_value=True) as mock_write:
+        with (
+            patch.object(r, "_write_decision", return_value=True) as mock_write,
+            patch.object(r, "_mirror_to_alpha_ledger"),
+        ):
             results = r.record_contract(
                 contract_id="KXNFLGAME-X-Y-Z-KC",
                 features={
@@ -107,7 +110,10 @@ class TestRecordContract:
         p2 = _FakeTabularPredictor(model_id="nfl_v4", architecture="xgb", prob=0.55)
         r = self._runner([p1, p2])
 
-        with patch.object(r, "_write_decision", return_value=True):
+        with (
+            patch.object(r, "_write_decision", return_value=True),
+            patch.object(r, "_mirror_to_alpha_ledger"),
+        ):
             results = r.record_contract(
                 contract_id="KXNFLGAME-X-Y",
                 features={"nfl_v3": {"a": 1.0}},  # nfl_v4 omitted
@@ -126,7 +132,10 @@ class TestRecordContract:
         p2 = _BrokenPredictor(model_id="nfl_v4")
         r = self._runner([p1, p2])
 
-        with patch.object(r, "_write_decision", return_value=True):
+        with (
+            patch.object(r, "_write_decision", return_value=True),
+            patch.object(r, "_mirror_to_alpha_ledger"),
+        ):
             results = r.record_contract(
                 contract_id="KXNFLGAME-Z",
                 features={"nfl_v3": {"a": 1.0}, "nfl_v4": {"a": 1.0}},
@@ -172,7 +181,10 @@ class TestSignalStitching:
             captured.append(signal)
             return True
 
-        with patch.object(r, "_write_decision", side_effect=_capture):
+        with (
+            patch.object(r, "_write_decision", side_effect=_capture),
+            patch.object(r, "_mirror_to_alpha_ledger"),
+        ):
             r.record_contract(
                 contract_id="KXNFLGAME-X",
                 features={"nfl_v3": {"a": 1.0}},
@@ -195,7 +207,10 @@ class TestSignalStitching:
         r = NFLCohortShadowRunner(predictors=[p1])
 
         captured: list[Any] = []
-        with patch.object(r, "_write_decision", side_effect=lambda s: captured.append(s) or True):
+        with (
+            patch.object(r, "_write_decision", side_effect=lambda s: captured.append(s) or True),
+            patch.object(r, "_mirror_to_alpha_ledger"),
+        ):
             r.record_contract(
                 contract_id="KXNFLGAME-X",
                 features={"nfl_v3": {"a": 1.0}},
