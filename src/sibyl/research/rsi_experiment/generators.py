@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from scipy.stats import norm
@@ -25,6 +25,9 @@ from sibyl.research.rsi_experiment.gate import EventBatch
 #: they cannot drift (panel R2-harness, six legs). The literal itself lives in
 #: ``state`` (the import root — #1782 F3); this is a re-export.
 from sibyl.research.rsi_experiment.state import A34_BOUNDS, HarnessBug
+
+if TYPE_CHECKING:
+    from sibyl.claude_cli import ThrottlePolicy
 
 #: rejection-sampling ceiling (#1782 F10): a mis-frozen prior/box combination
 #: must raise a HarnessBug, never spin a silent infinite loop.
@@ -157,11 +160,21 @@ class LlmDensityGenerator:
     _BOUNDS = A34_BOUNDS  # the ONE shared proposal-space object
 
     def __init__(
-        self, geom: FittedGeometry, *, model: str = "claude-sonnet-5", feedback_window: int = 24
+        self,
+        geom: FittedGeometry,
+        *,
+        model: str = "claude-sonnet-5",
+        feedback_window: int = 24,
+        throttle_policy: ThrottlePolicy | None = None,
     ) -> None:
         self.geom = geom
         self.model = model
         self.feedback_window = feedback_window  # frozen in ExperimentConfig
+        # #1895: passed through to the CLI client so a rate-limited call
+        # sleeps to its reset instead of starving at the timeout ceiling.
+        # Retries live INSIDE the client, so the slot still makes exactly
+        # one accepted proposal — pacing can never mint a DUPLICATE.
+        self.throttle_policy = throttle_policy
 
     def _prompt(self, feedback: list[str], seed: int, window: int) -> str:
         history = ", ".join(feedback[-window:]) if feedback else "none yet"
@@ -181,9 +194,12 @@ class LlmDensityGenerator:
     def propose(self, seed: int, feedback: list[str]) -> Proposal | None:
         import json
 
-        from sibyl.claude_cli import Anthropic  # CLI-backed drop-in: zero API cost
+        import sibyl.claude_cli as _claude_cli  # CLI-backed drop-in: zero API cost
 
-        client = Anthropic()
+        # strict_budget: a cap-filled reply is a truncated artifact, never
+        # parseable model output — it must become slot ERROR, not
+        # INVALID_ARTIFACT (amendment §4.3 mechanical edge).
+        client = _claude_cli.Anthropic(throttle_policy=self.throttle_policy, strict_budget=True)
         reply = client.messages.create(
             model=self.model,
             max_tokens=200,

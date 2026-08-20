@@ -20,10 +20,23 @@ quarantine nothing here touches any production surface.
 from __future__ import annotations
 
 import glob
+import hashlib
+import json
+import os
 import pickle
+import subprocess
 import sys
+from datetime import UTC, datetime
+from pathlib import Path
 
-from sibyl.research.rsi_experiment.canary import CANARY_H, CANARY_K, run_canary
+from sibyl.claude_cli import ThrottlePolicy
+from sibyl.research.rsi_experiment.canary import (
+    CANARY_H,
+    CANARY_K,
+    InstrumentRefusal,
+    SlotLedger,
+    run_canary,
+)
 from sibyl.research.rsi_experiment.generators import LlmDensityGenerator
 from sibyl.research.rsi_experiment.nulls import (
     DEFAULT_GEOMETRY_PATH,
@@ -199,6 +212,55 @@ def pool_artifacts(
     return pooled
 
 
+# Run-3 durable instrument records (amendment 2026-08-20 §4.1/§5): the
+# per-slot ledger doubles as the checkpoint — a crashed or slept-through run
+# relaunches with the same command and resumes, never re-drawing a
+# committed slot — and the verdict JSON is the BINDING record (stdout is
+# advisory display).
+_LEDGER_PATH = Path("data/research/rsi_run3/canary_run3_slots.jsonl")
+_VERDICT_PATH = Path("data/research/rsi_run3/canary_run3_verdict.json")
+_AMENDMENT_PATH = Path("docs/preregistration/2026-08-20-run3-canary-instrument-amendment.md")
+
+# Pacing constants, bound by the amendment: rate_limit sleeps to the printed
+# reset (capped at the policy default), overloaded takes the backoff ladder,
+# and a slot only ERRORs after 5 attempts.
+_CANARY_THROTTLE = ThrottlePolicy(max_attempts=5)
+_CANARY_MODEL = "claude-sonnet-5"  # threaded into BOTH the generator and provenance
+
+
+def _best_effort_claude_version() -> str:
+    try:
+        from sibyl.learning.claude_print_invoker import claude_subprocess_env
+
+        out = subprocess.run(
+            ["claude", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            env=claude_subprocess_env(),
+        )
+        return (out.stdout or out.stderr or "").strip()[:80] or "unknown"
+    except (OSError, subprocess.TimeoutExpired, ImportError):
+        return "unknown"
+
+
+def _best_effort_git_sha() -> str:
+    try:
+        from sibyl.build import build_sha
+
+        return build_sha() or "unknown"
+    except Exception:  # noqa: BLE001 — provenance is best-effort, never a crash
+        return "unknown"
+
+
+def _best_effort_file_sha(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return "unknown"
+
+
 def main() -> None:
     sys.path.insert(0, "scripts")
     from rsi_build_geometry import load_geometry
@@ -208,12 +270,58 @@ def main() -> None:
     )
     try:
         _run(paths, load_geometry)
+    except InstrumentRefusal as exc:
+        # NOT a criteria HALT: the instrument could not measure. The refusal
+        # composition is already persisted; block 1 does not open; the
+        # amendment's attempt ledger gets an entry before any relaunch.
+        print(f"HALT-CLASS REFUSAL: instrument — {exc}")
+        sys.exit(2)
     except RuntimeError as exc:
         print(f"HALT-CLASS REFUSAL: {exc}")
         sys.exit(2)
 
 
+def _refusal_latch() -> None:
+    """Amendment §5 re-attempt procedure: a relaunch over a refused attempt's
+    verdict JSON must not silently resume the poisoned ledger — that would
+    re-refuse in seconds, burn one of the 3 capped attempts, and OVERWRITE
+    the filed refusal record. Exit 3 (distinct from refusal's 2) until the
+    operator archives ledger+verdict to attempt-suffixed names and appends
+    the repair note to the amendment's attempt ledger."""
+    if not _VERDICT_PATH.exists():
+        return
+    try:
+        doc = json.loads(_VERDICT_PATH.read_text())
+    except (OSError, ValueError):
+        doc = {"refused": True}  # unreadable = treat as a standing refusal record
+    if doc.get("refused"):
+        print(
+            "PRIOR ATTEMPT'S REFUSAL RECORD PRESENT: archive "
+            f"{_VERDICT_PATH} and {_LEDGER_PATH} to attempt-suffixed names and "
+            "append the repair note to the amendment's attempt ledger before "
+            "relaunching (cap of 3; set SIBYL_RSI_CANARY_ATTEMPT to the new "
+            "attempt number)."
+        )
+        sys.exit(3)
+
+
+def _preflight_ledger_dir() -> None:
+    """Fail in 0 LLM calls, not 640: prove the ledger directory is writable
+    and readable before any slot runs (amendment §4.1 — an instrument that
+    cannot produce its record refuses up front)."""
+    probe = _LEDGER_PATH.parent / ".canary_ledger_probe"
+    try:
+        _LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        probe.write_text("probe")
+        assert probe.read_text() == "probe"
+        probe.unlink()
+    except (OSError, AssertionError) as exc:
+        raise InstrumentRefusal(f"ledger directory preflight failed: {exc}") from exc
+
+
 def _run(paths: list[str], load_geometry) -> None:
+    _refusal_latch()
+    _preflight_ledger_dir()
     batch, geom = load_geometry(DEFAULT_GEOMETRY_PATH)
     cfg = ExperimentConfig()
     artifact = pool_artifacts(paths, cfg)
@@ -230,11 +338,42 @@ def _run(paths: list[str], load_geometry) -> None:
     def make_generator(pair_id: int, physical_index: int) -> LlmDensityGenerator:
         # one instance per PHYSICAL trajectory — never shared (harness R1)
         del pair_id, physical_index  # identity is positional; generators are stateless here
-        return LlmDensityGenerator(geom, feedback_window=cfg.feedback_window)
+        return LlmDensityGenerator(
+            geom,
+            model=_CANARY_MODEL,
+            feedback_window=cfg.feedback_window,
+            throttle_policy=_CANARY_THROTTLE,
+        )
 
+    from sibyl.research.rsi_experiment.canary import REFUSAL_ERROR_FRACTION
+
+    provenance = {
+        "geometry_sha256": artifact.geometry_sha256,
+        "amendment_doc_sha256": _best_effort_file_sha(_AMENDMENT_PATH),
+        "instrument_git_sha": _best_effort_git_sha(),
+        "claude_version": _best_effort_claude_version(),
+        "model": _CANARY_MODEL,
+        "attempt": int(os.environ.get("SIBYL_RSI_CANARY_ATTEMPT", "1")),
+        "cli_timeout_s": float(os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT", "120")),
+        "refusal_error_fraction": REFUSAL_ERROR_FRACTION,
+        "throttle_policy": {
+            "max_attempts": _CANARY_THROTTLE.max_attempts,
+            "reset_sleep_cap_s": _CANARY_THROTTLE.reset_sleep_cap_s,
+        },
+        "started_at": datetime.now(UTC).isoformat(),
+    }
     # exit codes: 0 = canary clean; 2 = halt-class (criterion failure,
-    # vacuous/starved artifact, provenance refusal); 1 = infrastructure error.
-    verdict = run_canary(batch, make_generator, artifact=artifact, config=cfg)
+    # instrument REFUSAL, vacuous/starved artifact, provenance refusal);
+    # 1 = infrastructure error.
+    verdict = run_canary(
+        batch,
+        make_generator,
+        artifact=artifact,
+        config=cfg,
+        ledger=SlotLedger(_LEDGER_PATH),
+        verdict_path=_VERDICT_PATH,
+        provenance=provenance,
+    )
     print("CANARY VERDICT:")
     print(f"  {verdict.reason}")
     print(f"  PASSED: {verdict.passed}")

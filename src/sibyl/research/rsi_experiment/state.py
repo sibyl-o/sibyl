@@ -102,6 +102,9 @@ class SlotRecord:
     min_leg_lb: float | None = None  # recorded, NEVER fed back to A
     per_event_deltas: list[float] | None = None  # crit-3 grain (frozen: per-EVENT)
     detail: str = ""
+    #: dedup fingerprint of the accepted proposal — persisted so a resumed
+    #: run can rebuild ``seen_fingerprints`` (#1895 checkpoint/resume)
+    fingerprint: str | None = None
 
     def finalize(
         self, status: SlotStatus, *, verdict_class: str | None = None, detail: str = ""
@@ -113,6 +116,47 @@ class SlotRecord:
         self.status = status
         self.verdict_class = verdict_class
         self.detail = detail
+
+    def to_row(self) -> dict:
+        """JSON-serializable ledger row (#1895 composition persistence).
+
+        Run 2's composition was unrecoverable because records lived only in
+        process memory; every field a resume or a post-hoc audit needs
+        rides in the row.
+        """
+        return {
+            "pair_id": self.slot.pair_id,
+            "arm": self.slot.arm.value,
+            "block": self.slot.block,
+            "slot_index": self.slot.slot_index,
+            "status": self.status.value,
+            "verdict_class": self.verdict_class,
+            "proposal_taxonomy": self.proposal_taxonomy,
+            "min_leg_lb": self.min_leg_lb,
+            "per_event_deltas": self.per_event_deltas,
+            "detail": self.detail,
+            "fingerprint": self.fingerprint,
+        }
+
+    @classmethod
+    def from_row(cls, row: dict) -> SlotRecord:
+        rec = cls(
+            ProposalSlot(
+                int(row["pair_id"]),
+                Arm(row["arm"]),
+                int(row["block"]),
+                int(row["slot_index"]),
+            )
+        )
+        rec.status = SlotStatus(row["status"])
+        rec.verdict_class = row.get("verdict_class")
+        rec.proposal_taxonomy = row.get("proposal_taxonomy")
+        rec.min_leg_lb = row.get("min_leg_lb")
+        deltas = row.get("per_event_deltas")
+        rec.per_event_deltas = list(deltas) if deltas is not None else None
+        rec.detail = row.get("detail") or ""
+        rec.fingerprint = row.get("fingerprint")
+        return rec
 
 
 @dataclass

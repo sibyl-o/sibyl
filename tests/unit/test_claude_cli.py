@@ -11,6 +11,8 @@ import json
 import os
 import signal
 import subprocess
+import subprocess as _subprocess
+from datetime import datetime as _dt
 
 import pytest
 
@@ -232,3 +234,260 @@ class TestAnthropicFactory:
 
         client = Anthropic(api_key="sk-test")
         assert isinstance(client, real_sdk.Anthropic)
+
+
+# ── throttle-aware pacing (#1895 T2c) ─────────────────────────────────────────
+#
+# Canary run 2 starved: 639/640 slots died at the 120s ceiling because the
+# CLI transport had no throttle handling at all — a rate-limited call just
+# burned the timeout and surfaced as an opaque RuntimeError. The policy
+# below classifies each attempt (shared claude_classify rules), sleeps
+# until the printed reset on rate_limit, backs off on overloaded, surfaces
+# hard errors immediately, and only exhausts into the error the ITT
+# taxonomy records as slot ERROR.
+
+
+class _ScriptedPopen:
+    """Each constructed instance plays the next scripted invocation.
+
+    A script entry is either ("ok", returncode, stdout, stderr) or
+    ("timeout", partial_stdout, partial_stderr): the first communicate()
+    raises TimeoutExpired, the second (the reap after the kill) returns the
+    partial output — matching the real Popen flow in _invoke.
+    """
+
+    def __init__(self, script: list):
+        self._script = script
+        self._idx = 0
+
+    def __call__(self, *a, **kw):
+        entry = self._script[self._idx]
+        self._idx += 1
+        return _ScriptedProc(entry)
+
+    @property
+    def calls(self) -> int:
+        return self._idx
+
+
+class _ScriptedProc:
+    def __init__(self, entry):
+        self._entry = entry
+        self._communicates = 0
+        self.returncode = None
+        self.pid = 4242
+
+    def communicate(self, input=None, timeout=None):  # noqa: A002
+        self._communicates += 1
+        if self._entry[0] == "timeout":
+            if self._communicates == 1:
+                raise _subprocess.TimeoutExpired(cmd="claude", timeout=timeout)
+            self.returncode = -9
+            return self._entry[1], self._entry[2]
+        self.returncode = self._entry[1]
+        return self._entry[2], self._entry[3]
+
+    def kill(self):
+        pass
+
+
+_OK_ENVELOPE = (
+    '{"type":"result","subtype":"success","is_error":false,'
+    '"result":"{\\"nu\\": 5.0, \\"scale_mult\\": 1.0, \\"shift_sd\\": 0.0}",'
+    '"usage":{"input_tokens":100,"output_tokens":30}}'
+)
+_RATE_LIMIT_ENVELOPE = (
+    '{"type":"result","subtype":"error_during_execution","is_error":true,'
+    '"result":"Claude usage limit reached. Your limit will reset at 3pm.","usage":{}}'
+)
+
+
+def _throttled_client(monkeypatch, script, **policy_kw):
+    from sibyl.claude_cli import ThrottlePolicy
+
+    popen = _ScriptedPopen(script)
+    monkeypatch.setattr("subprocess.Popen", popen)
+    monkeypatch.setattr("os.killpg", lambda *a, **kw: None, raising=False)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid, raising=False)
+    sleeps: list[float] = []
+    policy_kw.setdefault("sleep_fn", sleeps.append)
+    policy_kw.setdefault("now_fn", lambda: _dt(2026, 8, 20, 12, 0, 0))
+    policy_kw.setdefault("jitter_fn", lambda: 0.0)
+    client = ClaudeCliClient(throttle_policy=ThrottlePolicy(**policy_kw))
+    return client, popen, sleeps
+
+
+def _create(client):
+    return client.messages.create(
+        model="claude-sonnet-5",
+        max_tokens=200,
+        messages=[{"role": "user", "content": "propose"}],
+    )
+
+
+class TestThrottlePolicy:
+    def test_a_rate_limited_call_sleeps_until_the_printed_reset_then_retries(self, monkeypatch):
+        """'resets at 3pm' from a 12:00 clock = 10800s — the sleep is the
+        parsed reset, not a blind backoff, and the retry then succeeds."""
+        client, popen, sleeps = _throttled_client(
+            monkeypatch,
+            [("ok", 1, _RATE_LIMIT_ENVELOPE, ""), ("ok", 0, _OK_ENVELOPE, "")],
+            max_attempts=3,
+        )
+        reply = _create(client)
+        assert '"nu"' in reply.content[0].text
+        assert popen.calls == 2
+        assert sleeps == [10800.0]
+
+    def test_an_overloaded_call_backs_off_and_retries(self, monkeypatch):
+        client, popen, sleeps = _throttled_client(
+            monkeypatch,
+            [("ok", 1, "", "API Error: 529 overloaded_error"), ("ok", 0, _OK_ENVELOPE, "")],
+            max_attempts=3,
+        )
+        reply = _create(client)
+        assert '"nu"' in reply.content[0].text
+        assert sleeps == [30.0], "first overload backoff rung, no reset parse"
+
+    def test_a_hard_error_surfaces_immediately_without_retry_or_sleep(self, monkeypatch):
+        env = (
+            '{"type":"result","subtype":"error","is_error":true,'
+            '"result":"Credit balance is too low","usage":{}}'
+        )
+        client, popen, sleeps = _throttled_client(monkeypatch, [("ok", 1, env, "")], max_attempts=5)
+        with pytest.raises(RuntimeError, match="hard error"):
+            _create(client)
+        assert popen.calls == 1
+        assert sleeps == []
+
+    def test_retries_exhausted_raises_the_error_the_slot_records(self, monkeypatch):
+        client, popen, sleeps = _throttled_client(
+            monkeypatch,
+            [("ok", 1, _RATE_LIMIT_ENVELOPE, "")] * 3,
+            max_attempts=3,
+        )
+        with pytest.raises(RuntimeError, match="3 attempts"):
+            _create(client)
+        assert popen.calls == 3
+        assert len(sleeps) == 2, "no sleep after the final attempt"
+
+    def test_a_timeout_with_rate_limit_shaped_partial_output_sleeps_to_reset(self, monkeypatch):
+        """The mute-CLI trap: run 2's calls died at the ceiling with their
+        rate-limit message unread. The kill path must CAPTURE the partial
+        output and classify it — a rate-limit-shaped partial is a rate
+        limit, not an opaque timeout."""
+        partial = "Claude usage limit reached. Your limit will reset at 3pm."
+        client, popen, sleeps = _throttled_client(
+            monkeypatch,
+            [("timeout", partial, ""), ("ok", 0, _OK_ENVELOPE, "")],
+            max_attempts=3,
+        )
+        reply = _create(client)
+        assert '"nu"' in reply.content[0].text
+        assert sleeps == [10800.0]
+
+    def test_a_mute_timeout_is_retryable_with_backoff_not_a_reset_sleep(self, monkeypatch):
+        client, popen, sleeps = _throttled_client(
+            monkeypatch,
+            [("timeout", "", ""), ("ok", 0, _OK_ENVELOPE, "")],
+            max_attempts=3,
+        )
+        reply = _create(client)
+        assert '"nu"' in reply.content[0].text
+        assert sleeps == [30.0], "mute timeout takes the overload ladder"
+
+    def test_the_reset_sleep_is_capped(self, monkeypatch):
+        env = (
+            '{"type":"result","subtype":"error_during_execution","is_error":true,'
+            '"result":"Claude usage limit reached. Your limit will reset in 9 hours.","usage":{}}'
+        )
+        client, popen, sleeps = _throttled_client(
+            monkeypatch,
+            [("ok", 1, env, ""), ("ok", 0, _OK_ENVELOPE, "")],
+            max_attempts=3,
+            reset_sleep_cap_s=7200.0,
+        )
+        _create(client)
+        assert sleeps == [7200.0], "a parse bug or a week-long reset must not hang the run"
+
+    def test_without_a_policy_a_timeout_still_raises_immediately(self, monkeypatch):
+        popen = _ScriptedPopen([("timeout", "", "")])
+        monkeypatch.setattr("subprocess.Popen", popen)
+        monkeypatch.setattr("os.killpg", lambda *a, **kw: None, raising=False)
+        monkeypatch.setattr("os.getpgid", lambda pid: pid, raising=False)
+        client = ClaudeCliClient()
+        with pytest.raises(RuntimeError, match="timed out"):
+            _create(client)
+        assert popen.calls == 1
+
+
+class TestErrorEdge:
+    """Mechanical instrument-edge rules (#1895 T2, amendment §4.3): what the
+    transport can prove broken must raise — never flow onward as content the
+    caller might parse. Applies to ALL claude_cli callers, policy or not."""
+
+    def test_an_error_envelope_on_a_CLEAN_exit_raises(self, monkeypatch):
+        """Exit 0 with is_error:true used to return the error prose as
+        content — the generator would then raise InvalidArtifact and a
+        transport fault masqueraded as model garbage."""
+        env = (
+            '{"type":"result","subtype":"error_during_execution","is_error":true,'
+            '"result":"Internal error occurred","usage":{}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        client = ClaudeCliClient()
+        with pytest.raises(RuntimeError):
+            _create(client)
+
+    def test_an_empty_result_on_a_clean_exit_raises(self, monkeypatch):
+        fake = _FakePopen(returncode=0, stdout='{"type":"result","result":"","usage":{}}')
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        client = ClaudeCliClient()
+        with pytest.raises(RuntimeError, match="empty"):
+            _create(client)
+
+    def test_a_max_tokens_truncated_reply_raises_under_strict_budget(self, monkeypatch):
+        """output_tokens == max_tokens is a harness budget fault (the reply
+        was cut), not model output — ERROR, never INVALID_ARTIFACT. STRICT
+        clients only: ~20 prose callers (digests, analysts) legitimately
+        write to their cap, so the raise is opt-in (panel round 2)."""
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"{\\"nu\\": 5.0, \\"scale_mult\\":",'
+            '"usage":{"input_tokens":100,"output_tokens":200}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        client = ClaudeCliClient(strict_budget=True)
+        with pytest.raises(RuntimeError, match="max_tokens"):
+            _create(client)
+
+    def test_a_cap_filled_prose_reply_still_returns_for_default_clients(self, monkeypatch):
+        """The blast-radius pin: an analyst digest that fills its budget gets
+        its (clipped) prose back, exactly as before this PR."""
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"a long summary that used every token",'
+            '"usage":{"input_tokens":100,"output_tokens":200}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        client = ClaudeCliClient()
+        reply = _create(client)
+        assert "summary" in reply.content[0].text
+
+    def test_the_default_clock_is_LOCAL_naive_time(self):
+        """The CLI prints reset times as LOCAL wall-clock ("resets at 3pm").
+        A UTC clock misreads that by the UTC offset — on an EDT host "3pm"
+        became 11am-local, already past, +1 day, capped sleep (2 legs). The
+        policy clock must live in the same frame as the CLI's prose."""
+        from sibyl.claude_cli import ThrottlePolicy
+
+        assert ThrottlePolicy().now_fn().tzinfo is None
+
+    def test_zero_attempts_is_refused_at_construction(self):
+        from sibyl.claude_cli import ThrottlePolicy
+
+        with pytest.raises(ValueError, match="max_attempts"):
+            ThrottlePolicy(max_attempts=0)
