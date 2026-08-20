@@ -1359,8 +1359,18 @@ class CryptoPredictionModel(PredictionModel):
                     len(self._feature_history) > 0 or context.get("_feature_sequence") is not None
                 )
 
-                # Run all experts via registry-driven loop
-                _expert_results: dict[str, float | None] = {"options": options_prob}
+                # Run all experts via registry-driven loop.
+                # "options" is a data-availability signal (not an artifact-based
+                # expert): absent options chain → omit entirely rather than
+                # recording None as an unexpected failure. Absence doesn't mean
+                # the expert broke; it means Deribit data wasn't in the context
+                # (expected during backtesting). DL experts missing artifacts
+                # land as None but are filtered via _unavailable_experts; keeping
+                # the same semantics here prevents 1/1=100% failure ratio when
+                # all DL experts are absent and options data is simply missing.
+                _expert_results: dict[str, float | None] = (
+                    {"options": options_prob} if options_prob is not None else {}
+                )
                 for spec in _EXPERT_SPECS:
                     if spec.predict_mode is not None:
                         prob = self._run_expert(

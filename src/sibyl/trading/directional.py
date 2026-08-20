@@ -570,6 +570,10 @@ class DirectionalStrategy(TradingStrategy):
         # Allow dependency injection for testing (legacy interface)
         model: Any | None = None,
         meta_classifier: Any | None = None,
+        # Optional quality gate override — pass a permissive gate for backtesting
+        # where options-chain NaN ratios and absent DL experts are expected and
+        # should not suppress predictions (see walk_forward_live._build_trading_stack).
+        quality_gate: Any | None = None,
     ):
         cfg = config or DirectionalConfig()
         super().__init__(cfg)
@@ -602,10 +606,12 @@ class DirectionalStrategy(TradingStrategy):
         # in _get_prediction is the entire enable/disable switch.
         self._shadow_forecaster: Any = None
 
-        # Prediction quality gate — pre-signal quality chokepoint
+        # Prediction quality gate — pre-signal quality chokepoint.
+        # Callers may inject a custom gate (e.g. permissive thresholds for
+        # backtesting where options NaN ratios are structurally expected).
         from sibyl.risk.prediction_quality_gate import PredictionQualityGate
 
-        self._quality_gate = PredictionQualityGate()
+        self._quality_gate = quality_gate if quality_gate is not None else PredictionQualityGate()
 
         # Correlation-aware Kelly: tracks Kelly allocation per group per cycle
         self._group_kelly_used: dict[str, float] = {}

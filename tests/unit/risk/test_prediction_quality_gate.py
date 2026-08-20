@@ -146,6 +146,48 @@ class TestPredictionQualityGate:
         )
         assert result.passed
 
+    def test_expert_gate_skipped_when_all_expected_absent(self):
+        """When expert_failures_unexpected=0 and active_experts=[], total_experts=0
+        and the expert check is skipped entirely (does not block).
+
+        This is the post-fix state for a backtest prediction where:
+        - all DL experts are unavailable (no artifacts → in _unavailable_experts)
+        - options data is absent (options_prob is None → 'options' not in _expert_results)
+        The model emits expert_failures_unexpected=0 and active_experts=[].
+        """
+        gate = self._gate()
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "confidence": 0.8,
+                "expert_failures": 13,  # DL experts all unavailable (expected)
+                "expert_failures_unexpected": 0,  # options absent, not a failure
+                "active_experts": [],
+            }
+        )
+        assert result.passed
+        assert "expert_health" not in result.details  # gate was not run
+
+    def test_expert_gate_blocked_when_options_unexpectedly_fails(self):
+        """Pre-fix behaviour: options in _expert_results as None → unexpected failure.
+
+        When options_prob=None is included as {"options": None} in _expert_results,
+        expert_failures_unexpected=1 and active_experts=[], so total_experts=1
+        and failure_ratio=100% > 50% threshold → blocked.
+        """
+        gate = self._gate(max_expert_failure_ratio=0.5)
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "confidence": 0.8,
+                "expert_failures": 14,  # 13 DL + 1 options
+                "expert_failures_unexpected": 1,  # options counted as unexpected
+                "active_experts": [],
+            }
+        )
+        assert not result.passed
+        assert "expert_failures" in result.reason
+
     # -- Quality score --
 
     def test_quality_score_perfect(self):
