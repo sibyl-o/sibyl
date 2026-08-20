@@ -163,11 +163,22 @@ class ClaudeCliClient:
         *,
         throttle_policy: ThrottlePolicy | None = None,
         strict_budget: bool = False,
+        bare: bool = False,
+        cwd: str | None = None,
         **_kwargs: Any,
     ) -> None:
         self._binary = os.environ.get("SIBYL_CLAUDE_CLI_BIN", "claude")
         self._timeout = float(os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT", "120"))
         self._throttle_policy = throttle_policy
+        # bare: a TRUE model query — no tools, no settings/CLAUDE.md/user
+        # memory, no MCP servers. Without it, `claude --print` from a project
+        # directory is an AGENTIC session: it loads the repo's context and
+        # can wander multiple tool-using turns (RSI canary run 3 attempt 1:
+        # num_turns=4, 46s, a refusal to answer — read as mute timeouts at
+        # the 120s ceiling). cwd: where the subprocess runs — callers that
+        # must not inherit the parent's project directory pass a neutral one.
+        self._bare = bare
+        self._cwd = cwd
         # strict_budget: a reply that consumed the full max_tokens budget
         # RAISES (truncated = harness budget fault). OPT-IN because ~20 prose
         # callers (digests, analysts) legitimately write to their cap and
@@ -206,17 +217,36 @@ class ClaudeCliClient:
     ) -> _CliResponse:
         prompt = self._flatten_prompt(messages, system)
         # Use JSON output format so we can read usage + result cleanly.
-        # --permission-mode plan keeps the CLI from writing to the
-        # filesystem during automated runs (it's advisory only; the
-        # agent can still produce text output).
         cmd = [
             self._binary,
             "--print",
             "--output-format",
             "json",
-            "--permission-mode",
-            "plan",
         ]
+        if self._bare:
+            # The FULL isolation recipe, each piece verified live on the
+            # deploy host (probe: result NONE, num_turns 1): tools off,
+            # setting sources off, an explicitly EMPTY mcp-config (strict
+            # alone only RESTRICTS to --mcp-config servers), and no
+            # plan-mode system framing. Auto-memory is disabled via env
+            # below — the panel-confirmed leak that rode straight through
+            # --setting-sources "".
+            cmd.extend(
+                [
+                    "--tools",
+                    "",
+                    "--setting-sources",
+                    "",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    '{"mcpServers":{}}',
+                ]
+            )
+        else:
+            # --permission-mode plan keeps the CLI from writing to the
+            # filesystem during agentic automated runs (advisory only; the
+            # agent can still produce text output).
+            cmd.extend(["--permission-mode", "plan"])
         # Pass caller's requested model through. The CLI honors this even
         # under a Max subscription; Haiku invocations are ~2-5× cheaper
         # on quota than Opus, which matters when the analyst digest fires
@@ -231,6 +261,13 @@ class ClaudeCliClient:
             "HOME": os.environ.get("HOME", ""),
             "TERM": "dumb",
         }
+        if self._bare:
+            # Auto-memory loads INDEPENDENTLY of --setting-sources (panel
+            # HIGH, confirmed live: the user's MEMORY.md — on the deploy
+            # host, the trading system's own memory — leaked into a
+            # market-blind instrument). The fresh empty cwd already denies
+            # it a project identity; this is the belt to that suspender.
+            safe_env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
 
         policy = self._throttle_policy
         attempts = policy.max_attempts if policy else 1
@@ -308,6 +345,7 @@ class ClaudeCliClient:
                 stderr=subprocess.PIPE,
                 text=True,
                 env=safe_env,
+                cwd=self._cwd,
                 start_new_session=True,
             )
         except FileNotFoundError as exc:
@@ -343,6 +381,7 @@ class ClaudeCliClient:
         stdout = (stdout or "").strip()
         text = stdout
         usage = _CliUsage()
+        num_turns: int | None = None
         try:
             data = json.loads(stdout)
             # Claude Code JSON envelope: {"type": "result", "result": "...",
@@ -354,10 +393,23 @@ class ClaudeCliClient:
                     input_tokens=int(usage_data.get("input_tokens", 0)),
                     output_tokens=int(usage_data.get("output_tokens", 0)),
                 )
+                raw_turns = data.get("num_turns")
+                if isinstance(raw_turns, int) and not isinstance(raw_turns, bool):
+                    num_turns = raw_turns
         except (json.JSONDecodeError, ValueError):
             # CLI returned raw text — treat the whole stdout as the result.
             # This happens on older claude versions without --output-format.
             logger.debug("claude CLI returned non-JSON stdout; using raw text")
+
+        if self._bare and num_turns is not None and num_turns != 1:
+            # Single-turn is a MEASURED invariant, not an assumption (panel,
+            # 5 legs): the wandering mechanism burned two canary runs while
+            # presenting as mute timeouts. A multi-turn bare reply means the
+            # isolation failed — an instrument fault, never model output.
+            raise RuntimeError(
+                f"bare call reported num_turns={num_turns} (expected 1) — "
+                "the no-tools isolation did not hold; instrument fault"
+            )
 
         if not text.strip():
             raise RuntimeError("claude CLI returned an empty reply on a clean exit")
