@@ -1,9 +1,10 @@
-# DRAFT — Criteria-lane amendment A6: the LLM-calibrated null family (filed 2026-08-20)
+# Criteria-lane amendment A6: the LLM-calibrated null family (filed 2026-08-20)
 
-**Status: DRAFT — panel-adjudicated (7-leg consult + 7-leg merge review,
-2026-08-20; adjudication record in the PR), pending operator sign-off. NOT
-in force.** (Precedent: A4 carried the same marker until operator
-sign-off.)
+**Status: SIGNED OFF — IN FORCE.** Operator sign-off 2026-08-20 16:51 EDT
+(dro), on the panel-adjudicated text (7-leg consult + 7-leg merge review,
+2026-08-20; adjudication record attached to PR #1925). The §4 freeze
+record below completes §3 step 2; the filename retains its historical
+`DRAFT-` prefix for link stability — this header is authoritative.
 
 **Lane.** This is the CRITERIA-lane amendment the run-3 binding HALT
 pre-registered as its consequence — a change to how the canary's (and
@@ -496,3 +497,38 @@ between script and table is a §2.7 deviation.
    the proven instrument).
 6. Only then: run 4; block-1 eligibility strictly per the consolidated
    §2.5.2 condition.
+
+## 4. Sign-off and freeze record (2026-08-20)
+
+**Sign-off (§3 step 1):** operator (dro), 2026-08-20 16:51 EDT, on the
+panel-adjudicated text. The sign-off surface (§2.1 minimum/cap, §2.4
+constants, §2.5 launch floor, §2.8 table) is accepted as written.
+
+**Derivation-script freeze (§3 step 2):** the full mechanical function
+corpus → {sufficiency verdicts, crit1/2/3, viability, §2.6 certificate}
+is implemented, TDD-verified (32 pinned behaviors incl. the spliced-
+fixture RED case, the failability mutation, the A5 band arithmetic, and
+the script/table conformance assert), and frozen as the following files
+at the sha256s recorded here. No calibration call may be made except
+through an instrument whose checkout matches these hashes; any change
+is a §2.7 deviation applicable only to a run-5 lineage.
+
+| Frozen file | sha256 |
+|---|---|
+| `scripts/rsi_derive_criteria_v2.py` | `c6bf00b14f1b732bb8b09b34eb4cd39bde3163ac63c3abb7920a3af1c517ba5a` |
+| `src/sibyl/research/rsi_experiment/a6_constants.py` | `b4416a596f815eaef97060e6d27af7237bf07dd0048f37406ade1ae517df9336` |
+| `src/sibyl/research/rsi_experiment/corpus.py` | `a9c24523cf323c38fb03091a3edb8b54b32ad5c137218e48c714cd09fe6c962b` |
+| `src/sibyl/research/rsi_experiment/llm_nulls.py` | `4988eca06ee1d5e40a8a8c66e67c08fc7f2b1c3a95c204f31f62d392ef936fc6` |
+| `src/sibyl/research/rsi_experiment/corpus_sufficiency.py` | `e4d556f4a448ae5cbdb3766e93ece9237f850d8b6068257a03414292979433fe` |
+| `src/sibyl/research/rsi_experiment/derivation.py` | `0184174f32e4b6c6a279ad47ca8f2dc0aac96ac3b40902de5b0f14f16231cc1a` |
+
+Base seed for every derived stochastic stream: `20260820` (the script's
+`DEFAULT_BASE_SEED`; recorded in every derivation report's provenance).
+The §2.8 table is embedded verbatim in the script (`SCRIPT_CONSTANTS`)
+and asserted equal to the library's canonical `A6_CONSTANTS` at startup
+— a mismatch aborts before any computation.
+
+**Still open before collection begins:** the C1 corpus collector
+(`scripts/rsi_collect_corpus.py`) — it conforms to the frozen corpus
+schema and makes the calibration calls, which are only now permitted;
+it is a separate PR and cannot alter anything recorded here.
