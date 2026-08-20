@@ -1,8 +1,12 @@
-# Plan: LLM-null family recalibration (implements DRAFT amendment A6)
+# Plan: LLM-null family recalibration (implements amendment A6)
 
-**Status: DRAFT — panel-adjudicated 2026-08-20 (7-leg consult + 7-leg merge
-review; adjudication record in the A6 PR); nothing builds before operator
-sign-off of A6.**
+**Status: A6 SIGNED OFF 2026-08-20 16:51 EDT. Phases C2 + C3 BUILT and
+FROZEN same day (sha256s in the amendment's §4 freeze record):
+`corpus.py` (schema/loader), `llm_nulls.py` (replicate engine),
+`corpus_sufficiency.py`, `derivation.py`, `a6_constants.py`,
+`scripts/rsi_derive_criteria_v2.py` — 32 pinned behaviors, TDD. NEXT:
+the C1 collector (`scripts/rsi_collect_corpus.py`), which conforms to
+the frozen schema and makes the calibration calls.**
 
 Companion to `docs/preregistration/DRAFT-2026-08-20-criteria-lane-amendment-a6.md`.
 Everything here is machinery; the amendment owns the constants (§2.8 table).
