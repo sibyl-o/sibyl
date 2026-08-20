@@ -232,18 +232,33 @@ def run_weekly_letter(
 
         client = get_llm_client()
 
-    resp = client.messages.create(
-        model=model,
-        max_tokens=2048,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
-    )
     try:
-        body = resp.content[0].text if resp.content else ""
-    except (AttributeError, IndexError):
-        body = ""
-    if not body.strip():
-        body = "(LLM returned empty response — please inspect the digest below.)"
+        resp = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
+        try:
+            body = resp.content[0].text if resp.content else ""
+        except (AttributeError, IndexError):
+            body = ""
+        if not body.strip():
+            body = "(LLM returned empty response — please inspect the digest below.)"
+    except Exception as exc:
+        # LLM backend unavailable (Ollama not running, model missing, API error, etc.).
+        # Degrade gracefully: write the raw digest so the weekly data is preserved,
+        # but don't crash the oneshot — a reporting failure must not surface as a
+        # unit failure that pages the operator for the wrong reason.
+        logger.warning(
+            "LLM call failed (%s: %s); writing degraded report with raw digest only.",
+            type(exc).__name__,
+            exc,
+        )
+        body = (
+            f"*(LLM unavailable — {type(exc).__name__}: {exc}."
+            " Raw digest follows below.)*"
+        )
 
     md = (
         "# Sibyl Weekly PM Letter\n\n"

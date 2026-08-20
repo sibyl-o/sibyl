@@ -190,3 +190,40 @@ def test_run_weekly_letter_empty_llm_response_still_writes(pm_letter_mod, tmp_pa
     )
     body = out.read_text()
     assert "LLM returned empty response" in body
+
+
+class _FailingClient:
+    """Simulates an LLM client whose backend is unavailable."""
+
+    class _FailingProxy:
+        def create(self, **kwargs: Any) -> Any:
+            raise RuntimeError("connection refused")
+
+    def __init__(self) -> None:
+        self.messages = self._FailingProxy()
+
+
+def test_run_weekly_letter_llm_failure_writes_degraded_report(pm_letter_mod, tmp_path) -> None:
+    """LLM backend errors must not crash the script — write a degraded report instead."""
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (paper / "paper_crypto_state.json").write_text(
+        json.dumps({"realized_pnl_cents": 200, "trade_count": 2, "pnl_history": []})
+    )
+    client = _FailingClient()
+    out = pm_letter_mod.run_weekly_letter(
+        paper_dir=paper,
+        reports_dir=reports,
+        output_dir=tmp_path / "out",
+        client=client,
+        now=now,
+    )
+    body = out.read_text()
+    # Degraded path: file is written, digest is present, no crash.
+    assert out.exists()
+    assert "LLM unavailable" in body
+    assert "Supporting digest" in body
+    assert "crypto" in body
