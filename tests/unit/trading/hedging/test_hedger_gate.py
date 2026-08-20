@@ -143,8 +143,15 @@ def test_bypass_flag(monkeypatch) -> None:
     assert decision.reason == "bypassed"
 
 
-def test_default_settlement_fn_is_fail_closed() -> None:
-    # No settlement fn injected → (0, 0) → holds even with experts + good eval.
+def test_default_settlement_fn_is_fail_closed(monkeypatch) -> None:
+    # No settlement fn injected → default is settlement_stats_from_events.
+    # On a machine where PG is reachable and has settlement data that fn can
+    # return non-zero, so monkeypatch it to simulate the DB-unreachable path
+    # (which is what "fail-closed" means: no signal → gate holds).
+    monkeypatch.setattr(
+        "sibyl.learning.adr005_gate.settlement_stats_from_events",
+        lambda: (0, 0),
+    )
     decision = evaluate_hedger_deploy_gate(
         eval_report=_GOOD_EVAL,
         dl_expert_count_fn=_experts(10),
@@ -154,7 +161,11 @@ def test_default_settlement_fn_is_fail_closed() -> None:
     assert decision.reason == "insufficient_settlement_signal"
 
 
-def test_count_dl_experts_reads_tags(tmp_path) -> None:
+def test_count_dl_experts_reads_tags(tmp_path, monkeypatch) -> None:
+    # Force JSON backend so SIBYL_REGISTRY_BACKEND=pg (the gmk default) doesn't
+    # route count_dl_experts to the live PG db and return its real dl_expert count
+    # rather than the 2-entry fixture below.
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
     registry = {
         "a": {"tags": ["dl_expert", "crypto"]},
         "b": {"tags": ["baseline"]},
@@ -165,7 +176,9 @@ def test_count_dl_experts_reads_tags(tmp_path) -> None:
     assert count_dl_experts(path) == 2
 
 
-def test_count_dl_experts_missing_file_is_zero(tmp_path) -> None:
+def test_count_dl_experts_missing_file_is_zero(tmp_path, monkeypatch) -> None:
+    # Force JSON backend — see test_count_dl_experts_reads_tags for rationale.
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
     assert count_dl_experts(tmp_path / "nope.json") == 0
 
 
