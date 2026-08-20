@@ -1,0 +1,172 @@
+# Run-3 canary instrument amendment (filed 2026-08-20)
+
+**Lane.** Operational amendment in the instrument-failure lane — the same
+lane as run 1's absent-binary false HALT (#1895) and, in spirit, the 08-15
+replay-for-persistence amendment. It repairs the *instrument* and its
+observability. **No frozen criterion moves**: crit1/crit2/crit3 thresholds,
+K=8, H=2, 20 slots/block, the ITT taxonomy, the gate, the geometry
+(`rsi_geometry.npz`, sha `73e15603f4c3…`, re-verified at canary time — the
+F12 drift refusal stays), and the pooled null artifacts (200 replicates,
+11,513,899 per-event deltas — the same pool, no re-draw) are all unchanged
+and are what the authorized re-run binds to.
+
+**Post-observation disclosure, stated first because it is the deviation.**
+The 08-15 precedent was filed *before* the affected data was read. This
+amendment is filed **after** run 2's verdict was observed. That credibility
+cost is accepted and disclosed rather than papered over. What authorizes the
+re-run is not the verdict's direction but the independently auditable
+starvation evidence in §2 — the *sufficiency argument*: given 639 of 640
+slots contributing nothing, the verdict was determined by the instrument's
+state regardless of any state of the experimental world. A starved PASS
+would be voided by this same argument, identically. (For the same reason,
+crit1's apparent PASS in run 2 is equally void — all three criteria values
+are void together, not selectively.)
+
+## 1. What happened, verbatim
+
+Canary run 2 (2026-08-19 05:21:37 → 08-20 00:43:29 EDT, 19.4 h), launched
+after run 1's absent-binary defect was fixed (`SIBYL_CLAUDE_CLI_BIN`):
+
+```
+crit1 max-passes 0 <= 3: True; crit2 not-extreme (attained-max=True, ties included): False;
+crit3 per-event KS p=0.0000 > 0.01 (n_canary=101, n_null=11513899): False
+PASSED: False  >>> HALT
+```
+
+Run 2's HALT-of-record is **preserved, not erased**: it stands permanently
+in the record, administratively classified **non-adjudicative** (instrument-
+starved). Its slots, deltas, and criteria values never enter any analysis,
+combined test, power calculation, or "directionally suggestive" note. The
+authorized replacement run receives a **new run index (run 3)**.
+
+## 2. The audit that classifies it as instrument failure
+
+- `crit3_events_per_slot = 100` (frozen subsample; the step arithmetic yields
+  101 for some batch sizes). **n_canary = 101 is exactly ONE slot's
+  contribution.** The null pooled ~90 deltas/slot with essentially all 640
+  slots contributing per replicate; in run 2, **639 of 640 slots produced
+  nothing**.
+- Runtime arithmetic: 19.4 h / 640 slots = **109 s/slot mean** against the
+  120 s CLI timeout — consistent with ~90% of calls dying at the ceiling.
+  systemd accounting agrees: 2 h 23 m CPU over 19.4 h wall (the process was
+  overwhelmingly *waiting*).
+- A fresh single generator-shaped CLI call on the same host completes in
+  **3.2 s**. The instrument is fast cold; it starved under sustained
+  sequential load.
+- **Proven: starvation. Hypothesis: throttling.** Subscription rate-limit
+  throttling (the CLI blocking until its usage window resets — the failure
+  class `dispatch/claude_resilient` exists for) is the *leading hypothesis*
+  for the mechanism, not an established cause; the §4 pacing repair is
+  justified either way. The launch-time single-call probe was structurally
+  incapable of detecting this: it measured cold-start, not sustained
+  throughput.
+- The ERROR / ABSTAINED / INVALID_ARTIFACT composition of the 639 empty
+  slots is **unrecoverable** — per-slot records lived only in process
+  memory. The amendment does not guess at that composition retroactively;
+  the observability gap is itself one of the defects §4 repairs.
+
+## 3. Honesty constraints this amendment binds itself to
+
+- **A fully-instrumented run could still legitimately HALT.** Nothing here
+  presumes the LLM generator would pass crit2 or crit3. Instrument repair
+  removes a confound; it does not predetermine the outcome. **Run 3 binds
+  regardless of direction** — a refusal-clean HALT is a real HALT and
+  forces the criteria lane, exactly as the frozen protocol says.
+- **Finality (self-denying ordinance).** No future amendment may void a run
+  whose instrument-refusal predicate passed. This clause exists precisely so
+  the instrument-failure lane cannot become a redo loophole.
+- **Honest low-n pre-commitment.** A run-3 that passes the refusal predicate
+  is valid even if heavily ABSTAINED or INVALID_ARTIFACT — an abstaining or
+  garbage-emitting model is an experimental observation, and crit3 at an
+  honestly small n is a valid low-power test. Run 2 is voided for
+  starvation; run 3 will not be voided for small-but-honest contribution.
+- **REFUSE ≠ HALT ≠ PASS.** An instrument refusal (§4.2) claims only "the
+  instrument could not measure" — never "the generator failed the
+  criteria". For scheduling it is HALT-class (block 1 does not open). A
+  refusal does **not** consume the run-3 authorization; **total execution
+  attempts are capped at 3**, each refusal requiring a filed composition
+  dump plus a repair note appended to this document's ledger. Persistent
+  refusal past the cap escalates to a FULL protocol amendment (including a
+  hard look at whether a subscription-CLI instrument can run this design at
+  all) — never a quiet fourth attempt.
+- **No outcome peeking.** Instrument composition (slot statuses, attempt
+  metadata) may be monitored during run 3 only to evaluate the
+  pre-registered refusal predicate; experimental outcomes (criteria values)
+  are read only at the end, by the frozen code path.
+- **Checkpoint/resume is the same execution.** A run 3 that sleeps through
+  usage windows, checkpoints per slot, and resumes after a crash is ONE
+  attempt under one run id — resumption is operational, not a new draw
+  (§4.3 fixes the no-second-draw rule at the committed-record level).
+- **Instrument smoke tests are non-experimental.** Pacing/classifier
+  verification calls made outside the registered geometry (different
+  prompts, no gate evaluation) are declared non-experimental instrument
+  data and may be run freely before run 3.
+
+## 4. Authorized instrument repairs (#1895, scope-extended), with the constants bound here
+
+1. **Composition persistence.** The canary appends, per slot at slot
+   completion, a durable JSONL ledger row beside the null artifacts: slot
+   identity (pair/arm/block/slot), terminal ITT status, verdict class,
+   proposal taxonomy and fingerprint, per-event deltas contributed, and
+   attempt metadata (per-attempt classification, wait durations,
+   timestamps). At completion (or refusal) it writes a verdict JSON:
+   verdict fields, composition counts, and provenance — geometry sha, null
+   artifact identity, this amendment's doc hash, instrument git SHA,
+   `claude --version`, model id, timeout and pacing-policy constants,
+   start/finish timestamps. Run 2's audit had to be done by arithmetic;
+   run 3's must be readable from disk. **A run whose ledger is missing or
+   unreadable REFUSES by that fact alone** — the predicate is evaluated
+   from the persisted ledger, and an instrument that cannot produce its own
+   auditable record is an instrument failure by definition.
+2. **Instrument-refusal precondition (pre-registered constants).** The
+   canary REFUSES (exit 2, message `HALT-CLASS REFUSAL: instrument`,
+   distinct from a criteria HALT, and no criteria verdict is filed) when
+   instrument-terminal slots — status ERROR — exceed either floor:
+   **globally > 5% of 640 (> 32 slots), or within either arm > 16 of that
+   arm's 320** (throttle windows cluster in time; a sequentially-executed
+   arm can starve alone — the per-arm limb catches asymmetric starvation).
+   Refusal fires as soon as a floor is mathematically crossed, not only at
+   the end. ABSTAINED and INVALID_ARTIFACT never count toward refusal.
+   The n_canary=0 vacuous case (#1895's original defect) also refuses — it
+   is the degenerate corner of this rule. These constants are frozen by
+   this filing; they are not tunable after seeing run 3.
+3. **Mechanical ERROR-edge classification (no discretion).** What counts as
+   instrument-terminal is fixed mechanically at the transport edge, before
+   the ITT label is assigned: CLI timeout, nonzero CLI exit, empty reply
+   body on a clean exit, an error-bearing CLI envelope, and a
+   `max_tokens`-truncated reply (a harness budget fault, not model output)
+   are all ERROR. A complete, clean-exit reply that fails JSON parsing or
+   the frozen parameter bounds remains INVALID_ARTIFACT (model-side), with
+   a persisted mechanical sub-reason. No post-hoc "looks truncated"
+   judgment exists anywhere in the pipeline.
+4. **Throttle-aware pacing.** The generator's CLI calls run under an
+   explicit retry policy using the shared claude-CLI outcome classifier:
+   `rate_limit` ⇒ sleep until the printed reset (capped), then retry;
+   `overloaded` ⇒ capped exponential backoff; `hard_error` ⇒ surface
+   immediately; a timeout captures and classifies PARTIAL output (a
+   rate-limit-shaped partial is a rate limit; a mute timeout is retryable
+   with backoff). A slot becomes ERROR only after the policy's attempts are
+   exhausted. Retries preserve slot identity: attempts attach to the one
+   pre-assigned slot, exactly one accepted proposal per slot, so pacing can
+   never mint a DUPLICATE or corrupt crit1's denominator. Waiting is not
+   failure; the per-call timeout stays as a backstop, not the throttle
+   mechanism.
+5. **Execution order is deliberately unchanged.** Interleaving arms to
+   spread a throttle window symmetrically was considered and REJECTED: slot
+   execution order carries the adaptive arm's feedback semantics, and the
+   null artifacts were calibrated under the existing order — reordering
+   would break null comparability. The per-arm refusal floor (§4.2) is the
+   guard against asymmetric starvation instead.
+
+## 5. Re-run protocol (run 3)
+
+Same invocation as run 2 (`scripts/rsi_run_canary.py` over the 12 pooled
+null artifacts), same geometry file, same frozen criteria and null pool.
+Launched only after the §4 repairs merge and deploy. The persisted verdict
+JSON is the binding record; stdout remains advisory display. Run 3's ledger
+records this document's hash, the instrument git SHA, and
+`claude --version`.
+
+## Attempt ledger (append-only)
+
+*(empty at filing; one entry per execution attempt under §3's cap of 3)*

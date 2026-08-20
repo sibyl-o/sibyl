@@ -47,12 +47,52 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import signal
 import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
+from sibyl.claude_classify import (
+    _AUTH_PATTERNS,
+    _matches,
+    classify_outcome,
+    compute_sleep,
+    parse_reset_seconds,
+)
+
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ThrottlePolicy:
+    """Opt-in retry orchestration for CLI calls (#1895 T2c).
+
+    Canary run 2's lesson: without this, a rate-limited CLI call just burns
+    the per-call timeout and surfaces as an opaque error — 639 of 640
+    experiment slots starved that way. With a policy, each attempt is
+    classified by the shared ``claude_classify`` rules: ``rate_limit``
+    sleeps until the CLI's own printed reset (capped), ``overloaded`` takes
+    the backoff ladder, ``hard_error`` surfaces immediately, and only
+    exhausted retries raise. Constructor argument, deliberately not an env
+    flag — the caller that wants hours-long sleeps must say so in code.
+
+    All side-effect functions are injectable so the loop is unit-testable
+    with no real sleeping.
+    """
+
+    max_attempts: int = 5
+    # One wait never exceeds 6h: big enough to cover a 5-hour subscription
+    # window in ONE sleep (waking early burns an attempt against the same
+    # closed window), small enough that a reset-parse bug or a week-long
+    # printed reset cannot hang the run.
+    reset_sleep_cap_s: float = 21600.0
+    sleep_fn: Callable[[float], None] = time.sleep
+    now_fn: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+    jitter_fn: Callable[[], float] = field(default=lambda: random.uniform(0, 30))  # noqa: S311
 
 
 @dataclass
@@ -108,9 +148,16 @@ class ClaudeCliClient:
     the SDK signature so existing callers migrate with a one-line swap.
     """
 
-    def __init__(self, api_key: str | None = None, **_kwargs: Any) -> None:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        *,
+        throttle_policy: ThrottlePolicy | None = None,
+        **_kwargs: Any,
+    ) -> None:
         self._binary = os.environ.get("SIBYL_CLAUDE_CLI_BIN", "claude")
         self._timeout = float(os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT", "120"))
+        self._throttle_policy = throttle_policy
         self.messages = _MessagesProxy(self)
 
     # -- internal --------------------------------------------------------
@@ -168,6 +215,69 @@ class ClaudeCliClient:
             "HOME": os.environ.get("HOME", ""),
             "TERM": "dumb",
         }
+
+        policy = self._throttle_policy
+        attempts = policy.max_attempts if policy else 1
+        last_detail = ""
+        for attempt in range(attempts):
+            rc, out, err, timed_out = self._run_once(cmd, prompt, safe_env)
+
+            if timed_out:
+                # Classify the PARTIAL output captured by the kill path —
+                # canary run 2's calls died at the ceiling with their
+                # rate-limit message unread. A rate-limit-shaped partial is
+                # a rate limit; an auth-shaped one surfaces; a mute timeout
+                # is a retryable transient.
+                kind, detail = classify_outcome(124, out, err)
+                if kind == "hard_error" and not _matches((out + " " + err).lower(), _AUTH_PATTERNS):
+                    kind, detail = "overloaded", f"timed out after {self._timeout}s"
+                if policy is None:
+                    raise RuntimeError(f"claude CLI timed out after {self._timeout}s")
+            else:
+                kind, detail = classify_outcome(rc, out, err)
+
+            if kind == "ok":
+                return self._parse_response(out, model=model, max_tokens=max_tokens)
+            if policy is None:
+                if rc != 0:
+                    raise RuntimeError(f"claude CLI exited {rc}: {(err or out or '')[:500]}")
+                raise RuntimeError(f"claude CLI returned no usable reply: {detail}")
+            if kind == "hard_error":
+                raise RuntimeError(f"claude CLI hard error: {detail}")
+
+            last_detail = detail or kind
+            if attempt + 1 >= attempts:
+                break
+            if kind == "rate_limit":
+                reset = parse_reset_seconds(f"{out} {err}", policy.now_fn())
+                sleep_s = compute_sleep(
+                    "rate_limit", attempt, reset_seconds=reset, jitter=policy.jitter_fn()
+                )
+            else:  # overloaded / no_output — the transient ladder
+                sleep_s = compute_sleep(
+                    "overloaded", attempt, reset_seconds=None, jitter=policy.jitter_fn()
+                )
+            sleep_s = min(sleep_s, policy.reset_sleep_cap_s)
+            logger.warning(
+                "claude CLI %s (attempt %d/%d): sleeping %.0fs — %s",
+                kind,
+                attempt + 1,
+                attempts,
+                sleep_s,
+                detail[:120],
+            )
+            policy.sleep_fn(sleep_s)
+
+        raise RuntimeError(f"claude CLI retries exhausted after {attempts} attempts: {last_detail}")
+
+    def _run_once(
+        self, cmd: list[str], prompt: str, safe_env: dict[str, str]
+    ) -> tuple[int, str, str, bool]:
+        """One subprocess invocation → ``(returncode, stdout, stderr,
+        timed_out)``. On timeout the whole process group is SIGKILLed and the
+        PARTIAL output from the reap is returned rather than discarded — the
+        classifier needs it (a throttled CLI may print its rate-limit message
+        and then block)."""
         # start_new_session=True puts claude in its own process group so a
         # timeout can SIGKILL the WHOLE tree, not just the direct child. A
         # plain subprocess.run(timeout=) reaps only the child; claude's helper
@@ -191,7 +301,8 @@ class ClaudeCliClient:
             ) from exc
         try:
             out, err = proc.communicate(input=prompt, timeout=self._timeout)
-        except subprocess.TimeoutExpired as exc:
+            return proc.returncode or 0, out or "", err or "", False
+        except subprocess.TimeoutExpired:
             # SIGKILL the whole group, then reap so the pipe closes and we
             # don't leak a zombie (communicate returns promptly once dead).
             try:
@@ -201,15 +312,19 @@ class ClaudeCliClient:
                     proc.kill()
                 except OSError:
                     pass
+            partial_out, partial_err = "", ""
             try:
-                proc.communicate(timeout=5)
+                partial_out, partial_err = proc.communicate(timeout=5)
             except (subprocess.TimeoutExpired, ValueError, OSError):
                 pass
-            raise RuntimeError(f"claude CLI timed out after {self._timeout}s") from exc
-        if proc.returncode != 0:
-            raise RuntimeError(f"claude CLI exited {proc.returncode}: {(err or '')[:500]}")
+            return 124, partial_out or "", partial_err or "", True
 
-        stdout = (out or "").strip()
+    def _parse_response(self, stdout: str, *, model: str, max_tokens: int) -> _CliResponse:
+        """Envelope → response, with the mechanical instrument-edge rules
+        (#1895, amendment §4.3): what the transport can prove broken RAISES —
+        an empty reply and a ``max_tokens``-truncated reply are transport/
+        budget faults, never content for the caller to misparse."""
+        stdout = (stdout or "").strip()
         text = stdout
         usage = _CliUsage()
         try:
@@ -227,6 +342,15 @@ class ClaudeCliClient:
             # CLI returned raw text — treat the whole stdout as the result.
             # This happens on older claude versions without --output-format.
             logger.debug("claude CLI returned non-JSON stdout; using raw text")
+
+        if not text.strip():
+            raise RuntimeError("claude CLI returned an empty reply on a clean exit")
+        if max_tokens > 0 and usage.output_tokens >= max_tokens:
+            raise RuntimeError(
+                f"claude CLI reply truncated at max_tokens={max_tokens} "
+                f"(output_tokens={usage.output_tokens}) — a harness budget fault, "
+                "not model output"
+            )
 
         return _CliResponse(
             content=[_CliTextBlock(text=text)],

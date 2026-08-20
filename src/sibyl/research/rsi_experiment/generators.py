@@ -157,11 +157,21 @@ class LlmDensityGenerator:
     _BOUNDS = A34_BOUNDS  # the ONE shared proposal-space object
 
     def __init__(
-        self, geom: FittedGeometry, *, model: str = "claude-sonnet-5", feedback_window: int = 24
+        self,
+        geom: FittedGeometry,
+        *,
+        model: str = "claude-sonnet-5",
+        feedback_window: int = 24,
+        throttle_policy: object | None = None,
     ) -> None:
         self.geom = geom
         self.model = model
         self.feedback_window = feedback_window  # frozen in ExperimentConfig
+        # #1895: passed through to the CLI client so a rate-limited call
+        # sleeps to its reset instead of starving at the timeout ceiling.
+        # Retries live INSIDE the client, so the slot still makes exactly
+        # one accepted proposal — pacing can never mint a DUPLICATE.
+        self.throttle_policy = throttle_policy
 
     def _prompt(self, feedback: list[str], seed: int, window: int) -> str:
         history = ", ".join(feedback[-window:]) if feedback else "none yet"
@@ -181,9 +191,9 @@ class LlmDensityGenerator:
     def propose(self, seed: int, feedback: list[str]) -> Proposal | None:
         import json
 
-        from sibyl.claude_cli import Anthropic  # CLI-backed drop-in: zero API cost
+        import sibyl.claude_cli as _claude_cli  # CLI-backed drop-in: zero API cost
 
-        client = Anthropic()
+        client = _claude_cli.Anthropic(throttle_policy=self.throttle_policy)
         reply = client.messages.create(
             model=self.model,
             max_tokens=200,

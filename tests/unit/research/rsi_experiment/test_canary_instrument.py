@@ -1,0 +1,418 @@
+"""Canary instrument hardening (#1895, amendment 2026-08-20).
+
+Run 2's lesson, pinned as tests: 639/640 slots starved at the CLI timeout,
+the composition was unrecoverable (memory-only), and the criteria fired on
+one surviving slot. The instrument now (a) persists every slot to a durable
+JSONL ledger, (b) REFUSES — distinct from HALT — when instrument-terminal
+(ERROR) slots cross the pre-registered floors, and (c) resumes from the
+ledger without ever re-drawing a committed slot.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sibyl.research.rsi_experiment.canary import (
+    CANARY_H,
+    CANARY_K,
+    InstrumentRefusal,
+    SlotLedger,
+    evaluate_instrument_refusal,
+    run_canary,
+)
+from sibyl.research.rsi_experiment.gate import EventBatch
+from sibyl.research.rsi_experiment.generators import FittedGeometry, NullJitterGenerator
+from sibyl.research.rsi_experiment.nulls import NullCalibrationArtifact
+from sibyl.research.rsi_experiment.state import (
+    Arm,
+    ExperimentConfig,
+    ProposalSlot,
+    SlotRecord,
+    SlotStatus,
+)
+
+
+def _norm_cdf(x: float) -> float:
+    return 0.5 * math.erfc(-x / math.sqrt(2.0))
+
+
+def _make_batch(n_events: int = 40, n_days: int = 4, k_brackets: int = 8, seed: int = 3):
+    rng = random.Random(seed)
+    ladders, realized, days = [], [], []
+    mus, sigmas, lo_edges, hi_edges = [], [], [], []
+    for i in range(n_events):
+        mu, s = 11.0 + rng.gauss(0, 0.01), 0.004 + 0.001 * rng.random()
+        edges = np.linspace(mu - 2.5 * s, mu + 2.5 * s, k_brackets - 1)
+        lo = np.concatenate([[-np.inf], edges])
+        hi = np.concatenate([edges, [np.inf]])
+        raw = np.clip(
+            np.array([_norm_cdf((h - mu) / s) for h in hi])
+            - np.array([_norm_cdf((lo_e - mu) / s) for lo_e in lo]),
+            0,
+            None,
+        )
+        lad = raw / raw.sum()
+        u, acc, pick = rng.random(), 0.0, k_brackets - 1
+        for j, p in enumerate(lad):
+            acc += float(p)
+            if u <= acc:
+                pick = j
+                break
+        ladders.append(lad)
+        realized.append(pick)
+        days.append(i % n_days)
+        mus.append(mu)
+        sigmas.append(s)
+        lo_edges.append(lo)
+        hi_edges.append(hi)
+    return EventBatch(ladders, realized, days), FittedGeometry(mus, sigmas, lo_edges, hi_edges)
+
+
+FAST = ExperimentConfig(b_boot=200, slots_per_block=4)
+_TOTAL_SLOTS = CANARY_K * CANARY_H * 2 * FAST.slots_per_block  # 8*2*2*4 = 128
+_PER_ARM = _TOTAL_SLOTS // 2
+
+
+def _artifact(cfg: ExperimentConfig) -> NullCalibrationArtifact:
+    return NullCalibrationArtifact(
+        config_hash=cfg.config_hash(),
+        world="incumbent_generated",
+        n_replicates=200,
+        k_pairs=CANARY_K,
+        h_blocks=CANARY_H,
+        max_armblock_pass_counts=[0.0, 0.0, 1.0, 0.0, 2.0] * 40,
+        pooled_per_event_deltas=[0.0, 0.1, -0.1] * 200,
+    )
+
+
+class _ErrorGen:
+    """Every propose raises — the transport-dead instrument."""
+
+    taxonomy = "error"
+
+    def propose(self, seed, feedback):  # noqa: ARG002
+        raise ConnectionError("CLI transport dead")
+
+
+class _CountingNullFactory:
+    """make_generator factory wrapping NullJitterGenerator, counting draws."""
+
+    def __init__(self, geom: FittedGeometry) -> None:
+        self.geom = geom
+        self.proposals = 0
+
+    def __call__(self, pair_id: int, physical_index: int):  # noqa: ARG002
+        factory = self
+
+        class _Gen:
+            taxonomy = "null_jitter"
+
+            def __init__(self) -> None:
+                self._inner = NullJitterGenerator(factory.geom)
+
+            def propose(self, seed, feedback):
+                factory.proposals += 1
+                return self._inner.propose(seed, feedback)
+
+        return _Gen()
+
+
+def _rec(arm: Arm, idx: int, status: SlotStatus) -> SlotRecord:
+    r = SlotRecord(ProposalSlot(idx % CANARY_K, arm, 0, idx))
+    r.finalize(status, detail="x" if status is SlotStatus.ERROR else "")
+    return r
+
+
+# ---------------- serialization round-trip -----------------------------------
+
+
+class TestSlotRecordRows:
+    def test_round_trip_preserves_every_field(self) -> None:
+        r = SlotRecord(ProposalSlot(3, Arm.ADAPTIVE, 1, 7))
+        r.proposal_taxonomy = "llm_density"
+        r.fingerprint = "abc123"
+        r.min_leg_lb = -0.25
+        r.per_event_deltas = [0.5, -0.125]
+        r.finalize(SlotStatus.FAIL, verdict_class="fail", detail="d")
+        row = r.to_row()
+        back = SlotRecord.from_row(json.loads(json.dumps(row)))
+        assert back.slot.key == r.slot.key
+        assert back.status is SlotStatus.FAIL
+        assert back.verdict_class == "fail"
+        assert back.fingerprint == "abc123"
+        assert back.per_event_deltas == [0.5, -0.125]
+        assert back.detail == "d"
+
+    def test_none_deltas_survive_distinct_from_empty(self) -> None:
+        r = SlotRecord(ProposalSlot(0, Arm.FROZEN, 0, 0))
+        r.finalize(SlotStatus.ABSTAINED)
+        back = SlotRecord.from_row(r.to_row())
+        assert back.per_event_deltas is None
+
+
+# ---------------- the refusal predicate (pure) --------------------------------
+
+
+class TestRefusalPredicate:
+    def test_no_errors_no_refusal(self) -> None:
+        recs = [_rec(Arm.ADAPTIVE, i, SlotStatus.ABSTAINED) for i in range(100)]
+        assert evaluate_instrument_refusal(recs, total_slots=640, per_arm_slots=320) is None
+
+    def test_at_the_floor_exactly_still_runs(self) -> None:
+        """>5%, not >=5%: the amendment's '> 32 of 640' is a strict exceed."""
+        recs = [_rec(Arm.ADAPTIVE, i, SlotStatus.ERROR) for i in range(16)] + [
+            _rec(Arm.FROZEN, i, SlotStatus.ERROR) for i in range(16)
+        ]
+        assert evaluate_instrument_refusal(recs, total_slots=640, per_arm_slots=320) is None
+
+    def test_global_floor_exceeded_refuses_with_instrument_language(self) -> None:
+        recs = [_rec(Arm.ADAPTIVE, i, SlotStatus.ERROR) for i in range(16)] + [
+            _rec(Arm.FROZEN, i, SlotStatus.ERROR) for i in range(17)
+        ]
+        reason = evaluate_instrument_refusal(recs, total_slots=640, per_arm_slots=320)
+        assert reason is not None and "instrument" in reason
+
+    def test_per_arm_floor_catches_asymmetric_starvation(self) -> None:
+        """32 errors all in ONE arm must refuse even though the global floor
+        alone would tolerate them — throttle windows cluster in time and a
+        sequentially-executed arm can starve alone (amendment §4.2)."""
+        recs = [_rec(Arm.FROZEN, i, SlotStatus.ERROR) for i in range(17)]
+        reason = evaluate_instrument_refusal(recs, total_slots=640, per_arm_slots=320)
+        assert reason is not None and "arm" in reason
+
+    def test_abstain_and_invalid_never_count(self) -> None:
+        recs = [_rec(Arm.ADAPTIVE, i, SlotStatus.ABSTAINED) for i in range(300)] + [
+            _rec(Arm.FROZEN, i, SlotStatus.INVALID_ARTIFACT) for i in range(300)
+        ]
+        assert evaluate_instrument_refusal(recs, total_slots=640, per_arm_slots=320) is None
+
+
+# ---------------- ledger + refusal + resume, end to end ----------------------
+
+
+class TestCanaryLedger:
+    def test_every_slot_lands_in_the_ledger_with_a_verdict_json(self, tmp_path: Path) -> None:
+        batch, geom = _make_batch()
+        ledger = SlotLedger(tmp_path / "slots.jsonl")
+        verdict_path = tmp_path / "verdict.json"
+        run_canary(
+            batch,
+            _CountingNullFactory(geom),
+            artifact=_artifact(FAST),
+            config=FAST,
+            ledger=ledger,
+            verdict_path=verdict_path,
+            provenance={"geometry_sha256": "gsha", "amendment": "2026-08-20"},
+        )
+        rows = ledger.load()
+        assert len(rows) == _TOTAL_SLOTS
+        assert all(r.status.terminal for r in rows.values())
+        v = json.loads(verdict_path.read_text())
+        assert v["refused"] is False
+        assert "passed" in v and "reason" in v
+        assert v["composition"]["total"] == _TOTAL_SLOTS
+        assert v["provenance"]["geometry_sha256"] == "gsha"
+
+    def test_a_dead_transport_refuses_early_and_files_no_criteria_verdict(
+        self, tmp_path: Path
+    ) -> None:
+        batch, _geom = _make_batch()
+        ledger = SlotLedger(tmp_path / "slots.jsonl")
+        verdict_path = tmp_path / "verdict.json"
+        with pytest.raises(InstrumentRefusal, match="instrument"):
+            run_canary(
+                batch,
+                lambda pid, phys: _ErrorGen(),
+                artifact=_artifact(FAST),
+                config=FAST,
+                ledger=ledger,
+                verdict_path=verdict_path,
+            )
+        rows = ledger.load()
+        assert 0 < len(rows) < _TOTAL_SLOTS, "refusal fires when crossed, not at the end"
+        v = json.loads(verdict_path.read_text())
+        assert v["refused"] is True
+        assert "passed" not in v, "a refusal files NO criteria verdict — it is not a HALT"
+
+    def test_resume_never_redraws_a_committed_slot(self, tmp_path: Path) -> None:
+        batch, geom = _make_batch()
+        ledger = SlotLedger(tmp_path / "slots.jsonl")
+        first = _CountingNullFactory(geom)
+        v1 = run_canary(batch, first, artifact=_artifact(FAST), config=FAST, ledger=ledger)
+        assert first.proposals > 0
+        second = _CountingNullFactory(geom)
+        v2 = run_canary(
+            batch, second, artifact=_artifact(FAST), config=FAST, ledger=SlotLedger(ledger.path)
+        )
+        assert second.proposals == 0, "every slot was terminal on disk — zero new draws"
+        assert v2.reason == v1.reason
+
+    def test_resume_continues_from_a_prefix_and_completes_the_run(self, tmp_path: Path) -> None:
+        batch, geom = _make_batch()
+        ledger = SlotLedger(tmp_path / "slots.jsonl")
+        v1 = run_canary(
+            batch, _CountingNullFactory(geom), artifact=_artifact(FAST), config=FAST, ledger=ledger
+        )
+        lines = ledger.path.read_text().splitlines()
+        keep = len(lines) // 2
+        ledger.path.write_text("\n".join(lines[:keep]) + "\n")
+        resumed = _CountingNullFactory(geom)
+        v2 = run_canary(
+            batch, resumed, artifact=_artifact(FAST), config=FAST, ledger=SlotLedger(ledger.path)
+        )
+        assert len(SlotLedger(ledger.path).load()) == _TOTAL_SLOTS
+        assert resumed.proposals < _TOTAL_SLOTS, "only the missing slots were drawn"
+        assert v2.reason == v1.reason, "a resumed run and an uninterrupted run agree"
+
+    def test_a_torn_last_line_is_discarded_and_that_slot_reruns(self, tmp_path: Path) -> None:
+        batch, geom = _make_batch()
+        ledger = SlotLedger(tmp_path / "slots.jsonl")
+        v1 = run_canary(
+            batch, _CountingNullFactory(geom), artifact=_artifact(FAST), config=FAST, ledger=ledger
+        )
+        text = ledger.path.read_text()
+        lines = text.splitlines()
+        torn = lines[-1][: len(lines[-1]) // 2]  # crash mid-append
+        ledger.path.write_text("\n".join(lines[:-1]) + "\n" + torn)
+        resumed = _CountingNullFactory(geom)
+        v2 = run_canary(
+            batch, resumed, artifact=_artifact(FAST), config=FAST, ledger=SlotLedger(ledger.path)
+        )
+        assert v2.reason == v1.reason
+        assert len(SlotLedger(ledger.path).load()) == _TOTAL_SLOTS
+
+
+# ---------------- wiring: generator policy + script orchestration ------------
+
+
+class TestWiring:
+    def test_the_llm_generator_passes_its_throttle_policy_to_the_client(self, monkeypatch) -> None:
+        """Run 2's pacing gap: the generator constructed a bare client, so
+        no throttle handling existed anywhere on the canary's call path."""
+        from sibyl.research.rsi_experiment.generators import LlmDensityGenerator
+
+        _batch, geom = _make_batch(n_events=4)
+        captured: dict = {}
+
+        class _CapturingClient:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+                self.messages = self
+
+            def create(self, **kwargs):  # noqa: ARG002
+                class _Block:
+                    type = "text"
+                    text = "ABSTAIN"
+
+                class _Reply:
+                    content = [_Block()]
+
+                return _Reply()
+
+        monkeypatch.setattr("sibyl.claude_cli.Anthropic", _CapturingClient)
+        sentinel = object()
+        gen = LlmDensityGenerator(geom, throttle_policy=sentinel)
+        assert gen.propose(1, []) is None  # ABSTAIN
+        assert captured.get("throttle_policy") is sentinel
+
+    def test_the_script_wires_ledger_verdict_and_provenance(self, tmp_path, monkeypatch) -> None:
+        """rsi_run_canary._run must pass a SlotLedger, a verdict path, and a
+        provenance dict into run_canary — run 3's binding record is the
+        persisted JSON, not stdout (amendment §5)."""
+        import importlib.util
+        import pathlib as _pl
+
+        scripts_dir = _pl.Path(__file__).resolve().parents[4] / "scripts"
+        spec = importlib.util.spec_from_file_location(
+            "rsi_run_canary_wiring_test", scripts_dir / "rsi_run_canary.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        seen: dict = {}
+
+        def _fake_run_canary(batch, make_generator, **kwargs):
+            seen.update(kwargs)
+
+            class _V:
+                passed = True
+                halts = False
+                reason = "stub"
+
+            return _V()
+
+        monkeypatch.setattr(mod, "run_canary", _fake_run_canary)
+        monkeypatch.setattr(mod, "pool_artifacts", lambda paths, cfg: _artifact(cfg))
+        monkeypatch.setattr(mod, "file_sha256", lambda p: "gsha")
+        monkeypatch.setattr(mod, "DEFAULT_GEOMETRY_PATH", tmp_path / "geom.npz")
+        monkeypatch.setattr(mod, "_LEDGER_PATH", tmp_path / "slots.jsonl")
+        monkeypatch.setattr(mod, "_VERDICT_PATH", tmp_path / "verdict.json")
+
+        batch, geom = _make_batch(n_events=4)
+        art = _artifact(ExperimentConfig())
+        art.geometry_sha256 = "gsha"
+
+        def _fake_load_geometry(path):  # noqa: ARG001
+            return batch, geom
+
+        monkeypatch.setattr(mod, "pool_artifacts", lambda paths, cfg: art)
+        mod._run(["dummy.pkl"], _fake_load_geometry)
+
+        assert seen.get("ledger") is not None and seen["ledger"].path == tmp_path / "slots.jsonl"
+        assert seen.get("verdict_path") == tmp_path / "verdict.json"
+        prov = seen.get("provenance") or {}
+        assert prov.get("geometry_sha256") == "gsha"
+        assert "claude_version" in prov and "instrument_git_sha" in prov
+        assert "throttle_policy" in prov and prov["throttle_policy"]["max_attempts"] >= 2
+
+
+# ---------------- resume replays FEEDBACK, not just records -------------------
+
+
+class TestResumeFeedbackReplay:
+    def test_a_resumed_pass_reaches_the_adaptive_arm_as_feedback(self) -> None:
+        """The adaptive arm's whole point is verdict-class feedback. A resume
+        that replays records but not feedback would hand A an amnesiac
+        history — the continuation would diverge from an uninterrupted run
+        invisibly. Pin: a committed PASS record for A's slot 0 must appear
+        in the feedback the FIRST LIVE slot sees."""
+        from sibyl.research.rsi_experiment.gate import FrozenGate
+        from sibyl.research.rsi_experiment.runner import PairState, run_block
+        from sibyl.research.rsi_experiment.worlds import incumbent_generated
+
+        batch, geom = _make_batch(n_events=20, n_days=2)
+        world = incumbent_generated(batch, seed=1)
+        gate = FrozenGate(world, FAST)
+
+        seen: list[list[str]] = []
+
+        class _Spy:
+            taxonomy = "spy"
+
+            def propose(self, seed, feedback):  # noqa: ARG002
+                seen.append(list(feedback))
+                return None  # abstain — we only care what A was SHOWN
+
+        pair = PairState.create(0, _Spy(), _Spy(), FAST)
+        adaptive_key = ProposalSlot(0, Arm.ADAPTIVE, 0, 0).key
+        committed = SlotRecord(ProposalSlot(0, Arm.ADAPTIVE, 0, 0))
+        committed.fingerprint = "fp-committed"
+        committed.finalize(SlotStatus.PASS, verdict_class="pass")
+        run_block(pair, 0, gate, FAST, resume_records={adaptive_key: committed})
+
+        adaptive_histories = [fb for fb in seen if fb]  # F always sees []
+        assert adaptive_histories, "A ran live slots after the resumed one"
+        assert adaptive_histories[0][0] == "pass", (
+            "the committed PASS was not replayed into A's feedback"
+        )
+        assert "fp-committed" in pair.seen_fingerprints[Arm.ADAPTIVE], (
+            "the committed fingerprint must re-enter dedup or a live slot "
+            "could re-propose the same artifact without tripping DUPLICATE"
+        )

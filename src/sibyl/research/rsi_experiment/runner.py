@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -107,6 +108,8 @@ def run_block(
     config: ExperimentConfig,
     *,
     shared_stream: bool = False,
+    on_slot: Callable[[SlotRecord], None] | None = None,
+    resume_records: dict[str, SlotRecord] | None = None,
 ) -> dict[Arm, BlockResult]:
     """Run one block for one pair: both arms, same event window, ITT slots.
 
@@ -117,6 +120,13 @@ def run_block(
     under different B=2,000 resample draws — the shard-3/8 crash). The
     downstream zero-delta assertion is the enforcement that nothing else
     differed.
+
+    ``on_slot`` (canary #1895): called with each record the moment it turns
+    terminal — the durable-ledger append. ``resume_records`` (same lane): a
+    ``slot.key → SlotRecord`` map of PREVIOUSLY COMMITTED slots; a slot found
+    there is replayed — record appended, fingerprint re-seen, feedback
+    re-fed — with NO generator call, so a resumed run never re-draws a
+    committed slot. Both default off; the null harness path is unchanged.
     """
     for arm in (Arm.ADAPTIVE, Arm.FROZEN):
         if (arm, block_no) in pair.completed:
@@ -133,6 +143,17 @@ def run_block(
         result = BlockResult(pair.pair_id, arm, block_no)
         for s in range(config.slots_per_block):
             slot = ProposalSlot(pair.pair_id, arm, block_no, s)
+            prior = resume_records.get(slot.key) if resume_records else None
+            if prior is not None:
+                # Committed on a previous attempt: REPLAY, never re-draw.
+                # The record re-enters the block, the fingerprint re-enters
+                # the dedup set, and A's feedback is re-fed in slot order —
+                # the exact state an uninterrupted run would have here.
+                result.records.append(prior)
+                if prior.fingerprint:
+                    pair.seen_fingerprints[arm].add(prior.fingerprint)
+                _feed(pair, arm, _verdict_from_record(prior))
+                continue
             record = SlotRecord(slot)
             result.records.append(record)  # ITT: in the denominator BEFORE generation
             seed_slot = (
@@ -150,45 +171,73 @@ def run_block(
             # leaves seed_slot == slot — unchanged.
             proposal_seed = config.slot_seed(seed_slot, purpose="proposal")
             gate_seed = config.slot_seed(seed_slot, purpose="gate")  # separate BLAKE2b domain
-            try:
-                proposal = pair.generator(arm).propose(proposal_seed, list(pair.feedback(arm)))
-                if proposal is None:
-                    record.finalize(SlotStatus.ABSTAINED)
-                    _feed(pair, arm, VerdictClass.INELIGIBLE)
-                    continue
-                record.proposal_taxonomy = proposal.taxonomy
-                fp = _fingerprint(proposal)
-                if fp in pair.seen_fingerprints[arm]:
-                    record.finalize(SlotStatus.DUPLICATE)
-                    _feed(pair, arm, VerdictClass.INELIGIBLE)
-                    continue
-                pair.seen_fingerprints[arm].add(fp)
-                if gate.identity_violation(proposal.ladders):
-                    record.finalize(SlotStatus.INELIGIBLE_IDENTITY)
-                    _feed(pair, arm, VerdictClass.INELIGIBLE)
-                    continue
-                if gate.tail_floor_violation(proposal.ladders):
-                    record.finalize(SlotStatus.INELIGIBLE_TAIL_FLOOR)
-                    _feed(pair, arm, VerdictClass.INELIGIBLE)
-                    continue
-                verdict = gate.evaluate(proposal.ladders, seed=gate_seed)
-                record.min_leg_lb = verdict.min_leg_lb
-                record.per_event_deltas = _per_event_deltas(gate, proposal, config)
-                status = SlotStatus.PASS if verdict.passed else SlotStatus.FAIL
-                record.finalize(status, verdict_class=verdict.verdict_class.value)
-                _feed(pair, arm, verdict.verdict_class)
-            except InvalidArtifact as exc:
-                record.finalize(SlotStatus.INVALID_ARTIFACT, detail=str(exc))
-                _feed(pair, arm, VerdictClass.INELIGIBLE)
-            except Exception as exc:  # noqa: BLE001 — ANY slot-pipeline error is a non-pass, never a crash
-                record.finalize(SlotStatus.ERROR, detail=f"{type(exc).__name__}: {exc}")
-                _feed(pair, arm, VerdictClass.INELIGIBLE)
+            _run_live_slot(pair, arm, record, gate, config, proposal_seed, gate_seed)
+            if on_slot is not None:
+                on_slot(record)
         if any(r.status is SlotStatus.PENDING for r in result.records):
             raise HarnessInvariant("non-terminal record at block close")
         results[arm] = result
         pair.blocks.append(result)
         pair.completed.add((arm, block_no))
     return results
+
+
+def _run_live_slot(
+    pair: PairState,
+    arm: Arm,
+    record: SlotRecord,
+    gate: FrozenGate,
+    config: ExperimentConfig,
+    proposal_seed: int,
+    gate_seed: int,
+) -> None:
+    """The one-slot pipeline, VERBATIM from the former inline loop body
+    (behavior-preserving extraction for #1895's on_slot hook — every exit
+    path finalizes, so the caller can append the record to the ledger at
+    exactly one site)."""
+    try:
+        proposal = pair.generator(arm).propose(proposal_seed, list(pair.feedback(arm)))
+        if proposal is None:
+            record.finalize(SlotStatus.ABSTAINED)
+            _feed(pair, arm, VerdictClass.INELIGIBLE)
+            return
+        record.proposal_taxonomy = proposal.taxonomy
+        fp = _fingerprint(proposal)
+        if fp in pair.seen_fingerprints[arm]:
+            record.finalize(SlotStatus.DUPLICATE)
+            _feed(pair, arm, VerdictClass.INELIGIBLE)
+            return
+        pair.seen_fingerprints[arm].add(fp)
+        record.fingerprint = fp
+        if gate.identity_violation(proposal.ladders):
+            record.finalize(SlotStatus.INELIGIBLE_IDENTITY)
+            _feed(pair, arm, VerdictClass.INELIGIBLE)
+            return
+        if gate.tail_floor_violation(proposal.ladders):
+            record.finalize(SlotStatus.INELIGIBLE_TAIL_FLOOR)
+            _feed(pair, arm, VerdictClass.INELIGIBLE)
+            return
+        verdict = gate.evaluate(proposal.ladders, seed=gate_seed)
+        record.min_leg_lb = verdict.min_leg_lb
+        record.per_event_deltas = _per_event_deltas(gate, proposal, config)
+        status = SlotStatus.PASS if verdict.passed else SlotStatus.FAIL
+        record.finalize(status, verdict_class=verdict.verdict_class.value)
+        _feed(pair, arm, verdict.verdict_class)
+    except InvalidArtifact as exc:
+        record.finalize(SlotStatus.INVALID_ARTIFACT, detail=str(exc))
+        _feed(pair, arm, VerdictClass.INELIGIBLE)
+    except Exception as exc:  # noqa: BLE001 — ANY slot-pipeline error is a non-pass, never a crash
+        record.finalize(SlotStatus.ERROR, detail=f"{type(exc).__name__}: {exc}")
+        _feed(pair, arm, VerdictClass.INELIGIBLE)
+
+
+def _verdict_from_record(record: SlotRecord) -> VerdictClass:
+    """Reconstruct the feedback a committed slot fed on its original run:
+    PASS/FAIL carry their gate verdict class; every other terminal status
+    fed INELIGIBLE."""
+    if record.verdict_class is not None:
+        return VerdictClass(record.verdict_class)
+    return VerdictClass.INELIGIBLE
 
 
 def _per_event_deltas(

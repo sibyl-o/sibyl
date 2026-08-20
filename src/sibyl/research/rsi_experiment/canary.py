@@ -27,8 +27,12 @@ experiment before block 1 and forces an amendment. Not a flag.
 
 from __future__ import annotations
 
+import json
+import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import product
+from pathlib import Path
 
 import numpy as np
 from scipy.stats import ks_2samp
@@ -36,11 +40,101 @@ from scipy.stats import ks_2samp
 from sibyl.research.rsi_experiment.gate import EventBatch, FrozenGate
 from sibyl.research.rsi_experiment.nulls import NullCalibrationArtifact
 from sibyl.research.rsi_experiment.runner import PairState, run_block, trend_statistic
-from sibyl.research.rsi_experiment.state import ExperimentConfig
+from sibyl.research.rsi_experiment.state import ExperimentConfig, SlotRecord, SlotStatus
 from sibyl.research.rsi_experiment.worlds import incumbent_generated
 
 CANARY_K = 8
 CANARY_H = 2
+
+# Instrument-refusal floors (amendment 2026-08-20 §4.2, frozen at filing):
+# refuse when ERROR slots strictly exceed 5% — globally OR within either arm
+# (throttle windows cluster in time; a sequentially-executed arm can starve
+# alone). Fractions, so the same rule scales to test configs; on the real
+# 640-slot design they are the amendment's "> 32 of 640" and "> 16 of 320".
+REFUSAL_ERROR_FRACTION = 0.05
+
+
+class InstrumentRefusal(RuntimeError):
+    """The instrument could not measure — DISTINCT from a criteria HALT.
+
+    Raised when instrument-terminal (ERROR) slots cross the pre-registered
+    floor, or when the composition ledger cannot be produced. Claims nothing
+    about the generator; files no criteria verdict; block 1 does not open.
+    """
+
+
+def evaluate_instrument_refusal(
+    records: Iterable[SlotRecord], *, total_slots: int, per_arm_slots: int
+) -> str | None:
+    """The pre-registered refusal predicate, evaluated over COMMITTED slot
+    records. ABSTAINED and INVALID_ARTIFACT never count — an abstaining or
+    garbage-emitting model is an experimental observation; only ERROR
+    (transport/pipeline death after retries) is instrument-terminal."""
+    global_max = int(total_slots * REFUSAL_ERROR_FRACTION)
+    per_arm_max = int(per_arm_slots * REFUSAL_ERROR_FRACTION)
+    by_arm: dict[str, int] = {}
+    total = 0
+    for r in records:
+        if r.status is SlotStatus.ERROR:
+            total += 1
+            by_arm[r.slot.arm.value] = by_arm.get(r.slot.arm.value, 0) + 1
+    if total > global_max:
+        return (
+            f"instrument starved: {total} ERROR slots > {global_max} "
+            f"(5% of {total_slots}) — the instrument could not measure"
+        )
+    for arm, n in by_arm.items():
+        if n > per_arm_max:
+            return (
+                f"instrument starved in arm {arm}: {n} ERROR slots > {per_arm_max} "
+                f"(5% of {per_arm_slots} per arm) — asymmetric starvation"
+            )
+    return None
+
+
+class SlotLedger:
+    """Append-only durable JSONL of terminal slot records (#1895).
+
+    The composition persistence AND the checkpoint substrate in one file:
+    each committed row is fsynced before the run moves on, ``load`` is
+    tolerant of a torn final line (that slot simply re-runs — its
+    uncommitted draw is discarded entirely, so only committed records ever
+    count), and last-wins on a duplicate key.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def append(self, record: SlotRecord) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lead = ""
+        if self.path.exists() and self.path.stat().st_size > 0:
+            with self.path.open("rb") as rf:
+                rf.seek(-1, os.SEEK_END)
+                if rf.read(1) != b"\n":
+                    # A prior crash tore the final line mid-append; terminate
+                    # it so the fragment stays isolated (and dropped by load)
+                    # instead of corrupting THIS row too.
+                    lead = "\n"
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(lead + json.dumps(record.to_row()) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def load(self) -> dict[str, SlotRecord]:
+        if not self.path.exists():
+            return {}
+        out: dict[str, SlotRecord] = {}
+        for line in self.path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = SlotRecord.from_row(json.loads(line))
+            except (ValueError, KeyError, TypeError):
+                continue  # torn/corrupt line: that slot re-runs
+            out[rec.slot.key] = rec
+        return out
 
 
 @dataclass(frozen=True)
@@ -98,21 +192,52 @@ def run_canary(
     artifact: NullCalibrationArtifact,
     config: ExperimentConfig | None = None,
     seed: int = 424_242,
+    ledger: SlotLedger | None = None,
+    verdict_path: Path | None = None,
+    provenance: dict | None = None,
 ) -> CanaryVerdict:
     cfg = config or ExperimentConfig()
     threshold = derive_threshold(artifact, cfg)
     world = incumbent_generated(batch, seed=seed)
     gate = FrozenGate(world, cfg)
 
+    # #1895 instrument hardening: resume from the durable ledger (committed
+    # slots replay, never re-draw), append each live slot as it terminates,
+    # and REFUSE the moment the ERROR floor is crossed — never at the end.
+    resume = ledger.load() if ledger is not None else {}
+    on_slot = ledger.append if ledger is not None else None
+    total_slots = CANARY_K * CANARY_H * 2 * cfg.slots_per_block
+    per_arm_slots = total_slots // 2
+
     pairs: list[PairState] = []
     for pid in range(CANARY_K):
         pairs.append(PairState.create(pid, make_generator(pid, 0), make_generator(pid, 1), cfg))
 
+    def _all_records() -> list[SlotRecord]:
+        return [r for p in pairs for b in p.blocks for r in b.records]
+
+    def _refuse_if_starved() -> None:
+        reason = evaluate_instrument_refusal(
+            _all_records(), total_slots=total_slots, per_arm_slots=per_arm_slots
+        )
+        if reason is not None:
+            if verdict_path is not None:
+                _persist_verdict_json(
+                    verdict_path,
+                    refused=True,
+                    refusal_reason=reason,
+                    records=_all_records(),
+                    total_slots=total_slots,
+                    provenance=provenance,
+                )
+            raise InstrumentRefusal(reason)
+
     armblock_passes: list[int] = []
     for block_no in range(CANARY_H):
         for pair in pairs:
-            res = run_block(pair, block_no, gate, cfg)
+            res = run_block(pair, block_no, gate, cfg, on_slot=on_slot, resume_records=resume)
             armblock_passes.extend(r.n_pass for r in res.values())
+            _refuse_if_starved()
 
     max_passes = max(armblock_passes) if armblock_passes else 0
     crit1 = max_passes <= threshold
@@ -141,7 +266,7 @@ def run_canary(
         f"crit3 per-event KS p={ks_p:.4f} > 0.01 "
         f"(n_canary={len(canary_deltas)}, n_null={len(artifact.pooled_per_event_deltas)}): {crit3}"
     )
-    return CanaryVerdict(
+    verdict = CanaryVerdict(
         passed=passed,
         max_armblock_passes=max_passes,
         threshold=threshold,
@@ -150,3 +275,51 @@ def run_canary(
         ks_pvalue=ks_p,
         reason=reason,
     )
+    if verdict_path is not None:
+        _persist_verdict_json(
+            verdict_path,
+            refused=False,
+            verdict=verdict,
+            records=_all_records(),
+            total_slots=total_slots,
+            provenance=provenance,
+        )
+    return verdict
+
+
+def _persist_verdict_json(
+    path: Path,
+    *,
+    refused: bool,
+    records: list[SlotRecord],
+    total_slots: int,
+    provenance: dict | None,
+    verdict: CanaryVerdict | None = None,
+    refusal_reason: str | None = None,
+) -> None:
+    """The binding on-disk record (amendment §4.1/§5): a refusal writes its
+    composition but NO criteria fields — refusal is not a HALT and must not
+    be readable as one."""
+    composition: dict[str, int] = {"total": total_slots, "committed": len(records)}
+    for r in records:
+        composition[r.status.value] = composition.get(r.status.value, 0) + 1
+    doc: dict = {
+        "refused": refused,
+        "composition": composition,
+        "provenance": provenance or {},
+    }
+    if refused:
+        doc["refusal_reason"] = refusal_reason
+    elif verdict is not None:
+        doc.update(
+            passed=verdict.passed,
+            reason=verdict.reason,
+            max_armblock_passes=verdict.max_armblock_passes,
+            threshold=verdict.threshold,
+            extreme_assignment_flag=verdict.extreme_assignment_flag,
+            ks_pvalue=verdict.ks_pvalue,
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
