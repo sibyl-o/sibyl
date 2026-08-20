@@ -58,10 +58,15 @@ class FittedGeometry:
 
 @dataclass(frozen=True)
 class Proposal:
-    """A challenger: one renormalized ladder per event + its taxonomy label."""
+    """A challenger: one renormalized ladder per event + its taxonomy label.
+
+    ``params`` (optional) carries the (nu, scale_mult, shift_sd) triple the
+    ladders were built from — the A6 corpus collector REQUIRES it (replay
+    rebuilds ladders from the triple), the run machinery ignores it."""
 
     ladders: list[np.ndarray]
     taxonomy: str
+    params: dict | None = None
 
 
 class RsiGenerator(Protocol):
@@ -255,7 +260,7 @@ class LlmDensityGenerator:
             _t_family_ladder(self.geom, i, nu=nu, scale_mult=cm, shift=sh_sd * self.geom.sigmas[i])
             for i in range(len(self.geom.mus))
         ]
-        return Proposal(ladders, self.taxonomy)
+        return Proposal(ladders, self.taxonomy, {"nu": nu, "scale_mult": cm, "shift_sd": sh_sd})
 
 
 class InvalidArtifact(Exception):

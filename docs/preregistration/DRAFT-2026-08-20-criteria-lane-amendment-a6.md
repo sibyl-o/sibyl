@@ -555,3 +555,42 @@ and asserted equal to the library's canonical `A6_CONSTANTS` at startup
 (`scripts/rsi_collect_corpus.py`) — it conforms to the frozen corpus
 schema and makes the calibration calls, which are only now permitted;
 it is a separate PR and cannot alter anything recorded here.
+
+### §4 addendum — collection-instrument freeze (operator "go on
+collection", 2026-08-20 18:38 EDT)
+
+The C1 collector is built (TDD; 177 package tests; hardened by a 5-lens
+adversarial verification workflow whose adjudication is attached to its
+PR) and the COLLECTION-INSTRUMENT surface is frozen alongside the §4
+table. The driver's tripwire verifies BOTH tables before any calibration
+call, requires a clean working tree, asserts the verified tree is the
+executing tree, and refuses provenance drift across relaunches. The §4
+base seed 20260820 is hardcoded — there is no seed flag.
+
+| Frozen instrument file | sha256 |
+|---|---|
+| `src/sibyl/research/rsi_experiment/collector.py` | `b74a2e0e30e6bf4227b1ee84efa0451d51977908d5298ad6b27d33975cdc7561` |
+| `src/sibyl/research/rsi_experiment/generators.py` | `4c8ccf1aafebc1130d79fd2420e8c9730089ed60d8ade48bddecd560758bc8e2` |
+| `src/sibyl/research/rsi_experiment/runner.py` | `95b3e3267019edd94da1b8b8dc510ad894d621a936fa803a25b96dc7f52336af` |
+| `src/sibyl/research/rsi_experiment/gate.py` | `8ae5eb29596b798ae4daba2444c7e6bf6f9d5247f0d06b22ac7eac6c9c9d362a` |
+| `src/sibyl/research/rsi_experiment/state.py` | `2cdf3f2b006f54e2ac18af79d0a0f797849c350daa9c669520fe7dbd9b282794` |
+| `src/sibyl/research/rsi_experiment/canary.py` | `84572e12fca3cf529b22540cac7ae9fda6ba695230046d633b1820e3692c2b3c` |
+| `src/sibyl/research/rsi_experiment/worlds.py` | `204d77041575f9095aafea2dbf49b0c7a65055c6a8f779fbc5eb132572959de6` |
+| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `eb3e75472c70494b41f1a74311e035815d6ead1e864c5f573472403c55e1405e` |
+
+Pre-collection instrument note: `Proposal` gained an optional `params`
+field (generators.py) so the REAL parsed triple rides into corpus rows —
+no fabrication path exists (a triple-less proposal refuses collection).
+Call behavior (prompt, parsing, bounds, bare mode) is byte-unchanged.
+
+Adjudicated collection readings, recorded for the run-4 pre-registration:
+(1) WORLDS are drawn once per ROUND, shared by both streams — the real
+canary draws ONE world for its whole 640-slot run and a corpus round is
+one canary-equivalent; §2.1's "per (pair, block, slot) index" is the
+sharing-index clause, and §2.2's donor-pairing sentence applies ACROSS
+rounds. (2) The frozen derive script consumes a SEALED snapshot of
+complete rounds (the live self-healing ledger never reaches the strict
+loader — the loader's own contract). (3) The §2.4(b) even/odd
+collection-index split-half coincides with A-position vs F-position
+units under the frozen unit map — a treatment-identical comparison,
+noted so the verdict is read correctly.
