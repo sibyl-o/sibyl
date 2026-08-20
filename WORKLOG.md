@@ -40,6 +40,27 @@ Purpose: a solo operator's cross-area timeline (infra ⇄ ops ⇄ models ⇄ mat
 be pasted into LLM conversations as context. Ask it questions like "what was I doing in
 mid-June" or "when did the equities rebaseline happen".
 
+## 2026-08-17 → 2026-08-23
+
+**areas:** research, math/stats, ops, infra, monitoring, docs, ci
+
+**shipped:**
+- Producer test-infrastructure arc P1→P5, panel-sequenced and two-round-adjudicated per PR: MockTransport fails closed (#1901), captured vendor fixtures + adapter contract tests + the always-zero 207 count + the narrow NoUsableQuote guarantee (#1903), the session reconciler — superseding rows resolve what the runner could not know, 404 never auto-converts, mechanical credit-vertical worst-case recompute (#1906), ONE shared FakeAlpacaBroker on the pinned captures whose review proved the founding lesson against the fake itself — BUY+credit rejected, the two order ids distinct (#1915), and the typed broker seam with the fake↔Protocol conformance bridge (#1917)
+- The #1917 round exposed that mypy could not resolve `sibyl` from scripts/ (every sibyl import Any; every scripts/ typecheck in the arc vacuous — proven by `x: SleeveBroker = 5` passing); fixed with mypy_path=src, the adapter's `**kw: Any` wildcard replaced by the seam's explicit signature, and a conformance anchor in the module mypy actually sees, all mypy-mutation-verified (#1917)
+- RSI canary instrument rebuilt in three generations, each defect found BY the previous generation's new observability: per-slot fsynced ledger + ERROR-composition refusal floors + n_canary=0 refusal + three-point ledger integrity + throttle-aware ThrottlePolicy over a new pure claude_classify module (#1913); bare-mode isolation after attempt 1 proved the real starvation mechanism was AGENTIC SESSIONS loading the trading system's context — an A1-12 market-blindness violation — with user auto-memory leaking through --setting-sources "" (#1914); fail-closed strict envelope contract after attempt 2 burned 15/18 slots on token-arithmetic truncation the CLI never enforces — stop_reason is the only truncation truth (#1916)
+- Reconciler first live run (08-20 11:01): superseded the 08-19 unknown to the campaign's first VERIFIED fill (42900c) with trade-log backfill, then the same session filled a second spread live (739/744, 43900c) — streak 3 green / 2 verified fills toward the 5-green Wave-3b registration gate (#1906)
+- Producer rebuild carries: multi-leg mleg support + sign convention settled by the broker's own fill record, aggregate open-risk cap, session tri-state recovery (#1871..#1896 band, see 08-10 week tail for the 08-17 items)
+
+**decisions:**
+- Run-3 canary operational amendment filed (docs/preregistration/2026-08-20-run3-canary-instrument-amendment.md): run 2 classified instrument-starved and non-adjudicative on a sufficiency/symmetry argument with post-observation disclosure; ONE re-run authorized binding in either direction; finality clause; execution attempts capped at 3 with a standing bright-line rule (zero committed slots = non-start; ≥1 = consumes); pre-registered live-telemetry/abort rule for attempt 3; attempts 1 (zero slots, non-start) and 2 (18 slots, consumed — 15 false-ERRORs from the instrument's own mis-specified truncation check, all 18 rows quarantined) ledgered
+- Wave-3b amendment #2 draft complete on the code side (§2.6a matches merged reconciler semantics); filing gates on the arm's 5-green+verified-fill — streak 3 at Thu 08-20, so Monday 08-24 earliest
+
+**incidents:**
+- Canary attempts 1-2 burned by instrument faults their own new observability caught within minutes (agentic-session starvation; token-arithmetic truncation) — the lesson class: a green check you never null-tested is theater, and each repair must not simply assume the NEXT unverified field (panel round 2 on #1916 made the strict envelope contract fail closed on anything unrecognized)
+- mypy-on-scripts vacuity (see shipped): "mypy clean" claims on scripts/ throughout the arc verified nothing until mypy_path landed
+
+**state:** canary run-3 attempt 3 RUNNING clean on gmk (162/640 slots, zero errors, binding verdict due 08-20); producer arm 3-green/2-fills; P-arc fully merged + deployed (0e555517); amendment #2 filing pending the 5th green (Mon 08-24 earliest).
+
 ## 2026-08-10 → 2026-08-16
 
 **areas:** research, math/stats, ops, infra, monitoring, ci, docs

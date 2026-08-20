@@ -3551,3 +3551,77 @@ Wave-3b amendment in `docs/preregistration/2026-08-19-decision-protocol.md`,
 `ProducerLiveness` + `collect_producer_liveness` in `monitoring/measurement_health.py`,
 `compute_control_evaluable_per_date` + `_settlement_price_port` in
 `scripts/write_options_sleeve_returns.py`.
+
+### The reconciler goes live, the canary gets a real instrument, the P-arc closes — 2026-08-20 (PRs #1906, #1913–#1917)
+
+**The reconciler's first live run recovered the campaign's first verified
+fill.** P3 (#1906, panel round 2: a broker 404 NEVER auto-converts an
+unknown — negative evidence is contextual under last-wins; mechanical
+worst-case recompute from OCC strikes for credit verticals; field-parse
+trade-log guard; 7-day crash-gap sweep) deployed 08-19 evening after a
+read-only live-broker probe on copies predicted the supersession
+byte-for-byte. At 11:01 on 08-20 the production oneshot superseded the
+08-19 `unknown` to `filled/42900c/green` with the trade-log backfill, then
+the same session FILLED a new 739/744 put credit spread live. Streak:
+3 consecutive green (Tue-Thu), 2 verified fills — green Friday 08-21 and
+Monday 08-24 would complete the Wave-3b 5-green registration gate, so the
+amendment #2 filing is Monday 08-24 at the earliest (code-side gates all
+met; §2.6a matches the merged reconciler semantics).
+
+**Canary run 3 took three instrument generations in one day, each defect
+found BY the previous generation's new observability.** Run 2 (19.4h,
+n_canary=101 = ONE slot of 640) was audited as instrument starvation and
+the operational amendment
+(`docs/preregistration/2026-08-20-run3-canary-instrument-amendment.md`)
+filed with post-observation disclosure, a sufficiency/symmetry argument,
+finality + cap-of-3 clauses. #1913 shipped the panel-adjudicated repairs:
+per-slot fsynced SlotLedger (composition + checkpoint in one file;
+resume replays records, fingerprints, AND the adaptive arm's feedback —
+never re-draws), ERROR-composition refusal floors (>5% global, >16/320
+per-arm, per committed slot), n_canary=0 refusal, three-point ledger
+integrity, throttle-aware ThrottlePolicy in claude_cli reusing a new
+pure `claude_classify` module extracted verbatim from dispatch. Attempt 1
+then starved EXACTLY like run 2 and the per-call logs caught the true
+mechanism live: `claude --print` from the repo is an AGENTIC session
+loading the trading system's context (a kernel A1-12 market-blindness
+violation, not just a latency bug) — and a probe proved user auto-memory
+leaks straight through `--setting-sources ""`. #1914: bare mode (tools
+off, settings off, empty mcp-config under strict, auto-memory env kill,
+no plan framing, fresh mkdtemp cwd per call) with single-turn MEASURED
+from the envelope's num_turns. Attempt 2 then committed 18 slots
+— 15 false-ERRORs from #1913's own truncation rule, 3 genuine gate-FAILs
+(all 18 quarantined) — the CLI never enforces SDK max_tokens, so
+token arithmetic killed complete-but-verbose replies. #1916: truncation =
+the envelope's own stop_reason (max_tokens/context-window) under a
+FAIL-CLOSED strict envelope contract (raw text, missing, or unrecognized
+stop_reason raises; end_turn/refusal flow to the parser), stop_reason
+propagated to the SDK shape. Attempt 3 launched after a passing
+preflight: 162/640 slots in the first hour, ZERO errors, pure model-side
+composition (duplicate/fail/abstained) — the binding verdict (either
+direction) lands today.
+
+**P4+P5 closed the producer test-infrastructure arc.** #1915: ONE shared
+FakeAlpacaBroker on the P2 captures — whose panel round proved the
+founding lesson against the fake itself (its canonical test order was
+BUY+credit, which the real client rejects; its place response collapsed
+the two order ids the 2026-08-17 smoke trade proved distinct) — now
+mirroring the client's full local preflight, returning a real
+`markets.base.Order`, reconciling per-leg fills ratio-weighted in exact
+integer cents, with an import guard and 26 contract tests. #1917: the
+typed seam (`trading/sleeves/broker_seam.py`, OrderReader ⊂ SleeveBroker
+capability split, `legs: Sequence[OptionLeg]`/`side: Side` never Any) +
+the fake↔Protocol conformance bridge — and its panel round exposed that
+**mypy could not resolve `sibyl` from `scripts/` at all**
+(ignore_missing_imports made every sibyl import Any, so every scripts/
+mypy run in the arc had been vacuous; proven by `x: SleeveBroker = 5`
+passing). Fixed with `mypy_path = "src"`, the adapter's `**kw: Any`
+wildcard replaced with the seam's explicit signature, and a conformance
+anchor in the module mypy actually sees — all verified by mypy-mutations
+(wrong-signature drift now dies naming the clash).
+
+New artifacts: `src/sibyl/claude_classify.py`,
+`src/sibyl/trading/sleeves/{reconciler,broker_seam}.py`,
+`tests/unit/trading/sleeves/{broker_fake,test_broker_fake,test_broker_seam,test_reconciler}.py`,
+`tests/unit/research/rsi_experiment/test_canary_instrument.py`,
+`docs/preregistration/2026-08-20-run3-canary-instrument-amendment.md`,
+`data/research/rsi_run3/canary_run3_slots.jsonl` (gmk, live).
