@@ -142,6 +142,13 @@ cat > "$worktree_dir/.claude-session.json" <<EOF
 EOF
 echo "  ✓ .claude-session.json written"
 
+# Seed the worktree-local venv with dev extras so `just pre-push` works
+# without a manual `uv sync --extra dev` step. Dispatch sessions never run
+# the "next steps" block interactively, so omitting this caused the portal
+# API drift check (which imports fastapi via sibyl[dashboard]) to fail.
+(cd "$worktree_dir" && uv sync --extra dev --quiet)
+echo "  ✓ venv seeded (--extra dev)"
+
 # Install pre-commit guard
 bash "$script_dir/install-session-hook.sh" "$worktree_dir"
 
@@ -167,8 +174,7 @@ echo "════════════════════════�
 echo "  next steps:"
 echo "    unset VIRTUAL_ENV               # avoid parent-shell .venv leak"
 echo "    cd $worktree_dir"
-echo "    uv sync --extra dev             # seed worktree-local .venv"
-echo "    claude"
+echo "    claude                          # venv already seeded (--extra dev)"
 echo
 echo "  before pushing:"
 echo "    just pre-push                   # local mirror of CI gates"
