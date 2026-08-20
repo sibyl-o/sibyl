@@ -447,21 +447,147 @@ class TestErrorEdge:
         with pytest.raises(RuntimeError, match="empty"):
             _create(client)
 
-    def test_a_max_tokens_truncated_reply_raises_under_strict_budget(self, monkeypatch):
-        """output_tokens == max_tokens is a harness budget fault (the reply
-        was cut), not model output — ERROR, never INVALID_ARTIFACT. STRICT
-        clients only: ~20 prose callers (digests, analysts) legitimately
-        write to their cap, so the raise is opt-in (panel round 2)."""
+    def test_a_TRULY_truncated_reply_raises_under_strict_budget(self, monkeypatch):
+        """Truncation = the envelope's own stop_reason, NEVER token
+        arithmetic. Canary run-3 attempt 2 burned 15 of 18 slots on the
+        prior check (output_tokens >= max_tokens): the CLI does not enforce
+        the SDK-shape max_tokens AT ALL, so complete-but-verbose replies
+        (218-748 tokens vs the decorative 200) were killed as 'truncated'.
+        Only the API's own max_tokens stop_reason proves a cut reply."""
         env = (
             '{"type":"result","subtype":"success","is_error":false,'
             '"result":"{\\"nu\\": 5.0, \\"scale_mult\\":",'
-            '"usage":{"input_tokens":100,"output_tokens":200}}'
+            '"stop_reason":"max_tokens",'
+            '"usage":{"input_tokens":100,"output_tokens":4096}}'
         )
         fake = _FakePopen(returncode=0, stdout=env)
         monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
         client = ClaudeCliClient(strict_budget=True)
-        with pytest.raises(RuntimeError, match="max_tokens"):
+        with pytest.raises(RuntimeError, match="truncated"):
             _create(client)
+
+    def test_a_long_but_COMPLETE_reply_returns_even_under_strict_budget(self, monkeypatch):
+        """The attempt-2 false-ERROR, pinned: output_tokens far above the
+        caller's nominal max_tokens with stop_reason end_turn is a COMPLETE
+        reply — it must flow to the parser (where verbose non-JSON becomes
+        INVALID_ARTIFACT, a legitimate model-side observation)."""
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"Here is my reasoning... {\\"nu\\": 5.0, \\"scale_mult\\": 1.0, \\"shift_sd\\": 0.0}",'
+            '"stop_reason":"end_turn",'
+            '"usage":{"input_tokens":100,"output_tokens":748}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        client = ClaudeCliClient(strict_budget=True)
+        reply = _create(client)
+        assert "nu" in reply.content[0].text
+
+    def test_context_window_truncation_also_raises_under_strict(self, monkeypatch):
+        """Anthropic defines model_context_window_exceeded as the OTHER
+        truncation stop (panel round 2) — a cut is a cut."""
+        env = ('{"type":"result","subtype":"success","is_error":false,"result":"{\\"nu\\": 5',)
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"{\\"nu\\": 5.0",'
+            '"stop_reason":"model_context_window_exceeded","usage":{}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(RuntimeError, match="truncated"):
+            _create(ClaudeCliClient(strict_budget=True))
+
+    def test_a_MISSING_stop_reason_fails_closed_under_strict(self, monkeypatch):
+        """The panel's sharpest round-2 catch (3 legs): attempt 2 burned on an
+        unverified envelope assumption, and the replacement ASSUMED
+        stop_reason is always present — if a CLI version omits it, truncation
+        detection silently never fires, forever. Strict mode fails CLOSED: a
+        success envelope without a recognizable stop_reason is an instrument
+        fault, never model output."""
+        env = '{"type":"result","subtype":"success","is_error":false,"result":"{}","usage":{}}'
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(RuntimeError, match="stop_reason"):
+            _create(ClaudeCliClient(strict_budget=True))
+
+    def test_an_UNRECOGNIZED_stop_reason_fails_closed_under_strict(self, monkeypatch):
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"{}","stop_reason":"pause_turn","usage":{}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(RuntimeError, match="stop_reason"):
+            _create(ClaudeCliClient(strict_budget=True))
+
+    def test_raw_text_output_fails_closed_under_strict(self, monkeypatch):
+        """Strict clients parse structured artifacts; an unparseable envelope
+        is definitionally a harness fault. Prose clients keep the raw-text
+        fallback (older CLI compatibility), pinned below."""
+        fake = _FakePopen(returncode=0, stdout="Plain text, no JSON envelope.")
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(RuntimeError, match="envelope"):
+            _create(ClaudeCliClient(strict_budget=True))
+
+    def test_raw_text_fallback_survives_for_DEFAULT_clients(self, monkeypatch):
+        fake = _FakePopen(returncode=0, stdout="Plain text, no JSON envelope.")
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        reply = _create(ClaudeCliClient())
+        assert "Plain text" in reply.content[0].text
+
+    def test_a_refusal_flows_through_as_content_under_strict(self, monkeypatch):
+        """stop_reason 'refusal' is a COMPLETE model response (the canary's
+        primary observation class): it must reach the parser, where non-JSON
+        becomes INVALID_ARTIFACT — model-side, never instrument ERROR."""
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"I cannot propose parameters for this.",'
+            '"stop_reason":"refusal","usage":{}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        reply = _create(ClaudeCliClient(strict_budget=True))
+        assert "cannot propose" in reply.content[0].text
+
+    def test_truncation_reports_before_the_empty_check(self, monkeypatch):
+        """A max_tokens cut that emitted zero payload tokens must say
+        TRUNCATED, not 'empty reply' — the diagnosis rides the message."""
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"","stop_reason":"max_tokens","usage":{}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(RuntimeError, match="truncated"):
+            _create(ClaudeCliClient(strict_budget=True))
+
+    def test_stop_reason_is_propagated_to_the_response(self, monkeypatch):
+        """The SDK shape promises stop_reason; hardcoding end_turn would hide
+        a clipped reply from prose callers that check it (panel round 2)."""
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"a summary cut mid-sen","stop_reason":"max_tokens","usage":{}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        reply = _create(ClaudeCliClient())
+        assert reply.stop_reason == "max_tokens"
+
+    def test_a_truncated_reply_still_returns_for_DEFAULT_clients(self, monkeypatch):
+        """The opt-in gate itself, pinned: a prose caller (digest, analyst)
+        whose reply was genuinely cut at the budget WANTS the clipped text —
+        only strict (structured-output) clients turn truncation into an
+        error."""
+        env = (
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"result":"a summary cut mid-sen",'
+            '"stop_reason":"max_tokens",'
+            '"usage":{"input_tokens":100,"output_tokens":4096}}'
+        )
+        fake = _FakePopen(returncode=0, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        reply = _create(ClaudeCliClient())
+        assert "summary" in reply.content[0].text
 
     def test_a_cap_filled_prose_reply_still_returns_for_default_clients(self, monkeypatch):
         """The blast-radius pin: an analyst digest that fills its budget gets

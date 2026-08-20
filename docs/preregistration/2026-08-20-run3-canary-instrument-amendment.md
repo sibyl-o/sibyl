@@ -250,3 +250,59 @@ minimal context tokens. No frozen criterion, floor, or pacing constant
 changes; the prompt is unchanged. The CLI version rides in every verdict's
 provenance (§4.1); a version change between attempts is a fact the record
 carries, not a silent variable.
+
+**Attempt 2 — 2026-08-20 ~10:31–10:35 EDT: aborted by operator at 18
+committed slots — under the standing rule it CONSUMES the cap; one attempt
+remains.** Launched on instrument sha `b0373687` with the bare-mode
+repairs. The bare calls worked (fast, single-turn, isolated), and the
+per-slot ledger immediately exposed a NEW instrument fault — this
+amendment's own §4.3 truncation rule as implemented: the check compared
+the CLI envelope's `output_tokens` against the caller's SDK-shape
+`max_tokens=200`, but **the CLI does not enforce `max_tokens` at all**, so
+complete-but-verbose replies (218–748 output tokens, `stop_reason`
+`end_turn`) were killed as "truncated" — 15 of 18 committed slots were
+false ERRORs (ledger details name the exact check). The 3 remaining slots
+were genuine gate-FAIL observations; no criteria verdict and no refusal
+verdict were filed. **What the operator read and when, stated precisely
+(panel round 2):** this was an *operator structural abort before the
+refusal threshold*, not an instrument refusal. The operator inspected
+committed ledger rows, INCLUDING their status labels; no aggregate
+criteria verdict was computed or filed; no reply content was read. The
+abort decision was based solely on the deterministic wrapper
+misclassification (15 identical error strings each naming the
+`output_tokens >= max_tokens` check on `stop_reason=end_turn` envelopes)
+and would have been identical for any values of the three gate outcomes.
+The 18-slot count is not a chosen multiplicity: it is simply how far the
+sequential loop had run at the first human read of the ledger (~4 minutes
+in). **Quarantine rule:** all 18 attempt-2 rows — the 3 genuine gate-FAILs
+included — were collected under a known-faulty instrument configuration
+and are excluded from every arm statistic and every attempt-3 input; they
+are retained, archived, for audit only. **Repair (attempt 3, the LAST
+under the §3 cap):** truncation is detected from the envelope's OWN stop
+statement (`max_tokens` or `model_context_window_exceeded`) — never token
+arithmetic — and the strict client's envelope contract now FAILS CLOSED:
+raw text, a missing `stop_reason`, or an unrecognized value under strict
+mode raises as an instrument fault rather than being classified (the
+round-2 panel's point: attempt 2 died on an unverified envelope
+assumption, and the repair must not simply assume the next field). A
+complete `end_turn` or `refusal` flows to the parser, where verbose or
+refusing non-JSON becomes INVALID_ARTIFACT — the legitimate model-side
+ITT observation. Known residual, recorded not relitigated: an empty reply
+on a clean `end_turn` remains ERROR per §4.3 (instrument stability is
+worth more than reclassifying a rare shape before the final attempt).
+Attempt 2's ledger is archived to attempt-suffixed names before relaunch
+— the resume path is the exact canonical filename, not a glob, so
+archived names are invisible to it; the relaunch preflight asserts the
+canonical paths are absent. No frozen criterion, floor, or pacing
+constant changes; the prompt is unchanged. Should attempt 3 refuse or
+fail structurally, §3 escalates to a FULL protocol amendment — no fourth
+attempt.
+
+**Standing rule — live telemetry during any attempt (pre-registered
+before attempt 3):** the operator may read, live, ONLY error-class
+strings and envelope metadata (statuses, stop reasons, token counts,
+timings) — never reply content. A mid-run structural abort is permitted
+ONLY when a deterministic instrument check misfires naming its own check,
+with at least 3 identical-signature occurrences; any other concern waits
+for the pre-registered refusal floor to act. This is an instrument
+procedure, not a criterion.

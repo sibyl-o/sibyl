@@ -66,6 +66,11 @@ from sibyl.claude_classify import (
 
 logger = logging.getLogger(__name__)
 
+# The envelope's own truncation statements (Anthropic defines both) and the
+# terminal states a STRICT structured-output caller accepts as complete.
+_TRUNCATION_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
+_STRICT_ACCEPT_STOP_REASONS = frozenset({"end_turn", "refusal"})
+
 
 @dataclass
 class ThrottlePolicy:
@@ -289,7 +294,11 @@ class ClaudeCliClient:
             else:
                 kind, detail = classify_outcome(rc, out, err)
 
-            if kind == "ok":
+            if kind == "ok" or (kind == "no_output" and self._strict_budget):
+                # Strict clients route an empty-result envelope through the
+                # envelope contract too, so the raise carries the PRECISE
+                # diagnosis (an empty max_tokens cut says "truncated", not
+                # "no usable reply") — attempt-3 forensics ride the message.
                 return self._parse_response(out, model=model, max_tokens=max_tokens)
             if policy is None:
                 if rc != 0:
@@ -382,11 +391,14 @@ class ClaudeCliClient:
         text = stdout
         usage = _CliUsage()
         num_turns: int | None = None
+        stop_reason: str | None = None
+        envelope_parsed = False
         try:
             data = json.loads(stdout)
             # Claude Code JSON envelope: {"type": "result", "result": "...",
             # "usage": {"input_tokens": N, "output_tokens": N}, ...}
             if isinstance(data, dict) and "result" in data:
+                envelope_parsed = True
                 text = str(data.get("result", ""))
                 usage_data = data.get("usage") or {}
                 usage = _CliUsage(
@@ -396,6 +408,9 @@ class ClaudeCliClient:
                 raw_turns = data.get("num_turns")
                 if isinstance(raw_turns, int) and not isinstance(raw_turns, bool):
                     num_turns = raw_turns
+                raw_stop = data.get("stop_reason")
+                if isinstance(raw_stop, str):
+                    stop_reason = raw_stop
         except (json.JSONDecodeError, ValueError):
             # CLI returned raw text — treat the whole stdout as the result.
             # This happens on older claude versions without --output-format.
@@ -411,19 +426,43 @@ class ClaudeCliClient:
                 "the no-tools isolation did not hold; instrument fault"
             )
 
+        # STRICT clients (structured-output callers — the RSI canary) get a
+        # FAIL-CLOSED envelope contract. Attempt 2 burned 15/18 slots on token
+        # arithmetic (the CLI never enforces the SDK-shape max_tokens); the
+        # panel's round-2 point: the replacement must not simply ASSUME the
+        # next envelope field. Truncation = the envelope's OWN stop statement
+        # (max_tokens / context-window); a complete `end_turn` or `refusal`
+        # flows onward to the parser (verbose or refusing non-JSON becomes
+        # INVALID_ARTIFACT — the legitimate model-side observation); anything
+        # else — raw text, a missing or unrecognized stop_reason — is an
+        # unverified terminal state and raises rather than classifying.
+        if self._strict_budget:
+            if not envelope_parsed:
+                raise RuntimeError(
+                    "claude CLI returned no parseable JSON envelope under strict "
+                    "mode — a structured-output caller cannot classify raw text"
+                )
+            if stop_reason in _TRUNCATION_STOP_REASONS:
+                raise RuntimeError(
+                    f"claude CLI reply truncated (stop_reason={stop_reason}, "
+                    f"output_tokens={usage.output_tokens}) — a harness budget "
+                    "fault, not model output"
+                )
+            if stop_reason not in _STRICT_ACCEPT_STOP_REASONS:
+                raise RuntimeError(
+                    f"claude CLI stop_reason={stop_reason!r} is missing or "
+                    "unrecognized under strict mode — failing closed rather than "
+                    "classifying an unverified terminal state as model output"
+                )
+
         if not text.strip():
             raise RuntimeError("claude CLI returned an empty reply on a clean exit")
-        if self._strict_budget and max_tokens > 0 and usage.output_tokens >= max_tokens:
-            raise RuntimeError(
-                f"claude CLI reply truncated at max_tokens={max_tokens} "
-                f"(output_tokens={usage.output_tokens}) — a harness budget fault, "
-                "not model output"
-            )
 
         return _CliResponse(
             content=[_CliTextBlock(text=text)],
             usage=usage,
             model=model,
+            stop_reason=stop_reason or "end_turn",
         )
 
 
