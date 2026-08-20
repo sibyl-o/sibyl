@@ -306,3 +306,35 @@ ONLY when a deterministic instrument check misfires naming its own check,
 with at least 3 identical-signature occurrences; any other concern waits
 for the pre-registered refusal floor to act. This is an instrument
 procedure, not a criterion.
+
+**Attempt 3 — 2026-08-20 11:14:48–12:26:22 EDT: COMPLETE, refusal-clean —
+the BINDING verdict is HALT.** Instrument sha `af20439a`, attempt stamped 3,
+geometry sha verified, amendment doc sha `7cb06120…` in provenance. The
+instrument performed exactly as this amendment required: **640/640 slots
+committed, ZERO instrument-terminal errors** (refusal floors passed with
+maximal margin), composition 323 duplicate / 207 abstained / 104 gate-FAIL
+/ 6 invalid_artifact — every slot a model-side ITT observation; verdict
+JSON persisted with full composition and provenance
+(`canary_run3_verdict.json`). The frozen criteria, computed by the frozen
+code path on the frozen null pool:
+
+```
+crit1 max-passes 0 <= 3: True; crit2 not-extreme (attained-max=True, ties included): False;
+crit3 per-event KS p=0.0000 > 0.01 (n_canary=10504, n_null=11513899): False
+PASSED: False  >>> HALT
+```
+
+Under §3's finality clause this verdict **BINDS**: the experiment does not
+proceed to block 1, and no future amendment may void this run. What it
+says, honestly: the real-LLM generator's gated per-event log-score deltas
+are decisively unlike the jitter-null family the crit-1 threshold was
+calibrated on (KS at n=10,504 vs 11.5M), and the A−F trend statistic
+attained its sign-flip maximum (crit2's 1/256 false-flag floor makes that
+a real flag). crit1 itself passed — zero spurious gate passes in 640
+slots. The pre-registered consequence stands: **block 1 requires a
+criteria-lane amendment** (e.g., re-calibrating the null family against
+LLM-like proposals, or a redesign of the canary's comparability
+assumption) — an operator decision, outside this operational amendment's
+lane. The instrument-failure lane closes here: three attempts used, the
+cap is exhausted, and the instrument's own record shows it measured
+cleanly on the attempt that counted.
