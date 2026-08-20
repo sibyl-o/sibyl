@@ -34,16 +34,14 @@ if TYPE_CHECKING:
 _MAX_REJECTION_ITERS = 10_000
 
 
-def _neutral_cwd():
-    """An empty, existing directory for the LLM generator's CLI subprocess —
-    NEVER the repo (whose CLAUDE.md is the trading system's context and whose
-    presence turns --print into an agentic session)."""
+def _fresh_neutral_cwd() -> str:
+    """A FRESH, empty, private directory for one CLI call — never the repo,
+    never shared, never reused (panel 7/7: a sticky shared temp dir
+    accumulates state, is squat/symlink-able, and gives auto-memory a stable
+    project identity across attempts). Caller removes it after the call."""
     import tempfile
-    from pathlib import Path
 
-    d = Path(tempfile.gettempdir()) / "sibyl-rsi-neutral-cwd"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return tempfile.mkdtemp(prefix="sibyl-rsi-neutral-")
 
 
 @dataclass(frozen=True)
@@ -211,25 +209,32 @@ class LlmDensityGenerator:
         # strict_budget: a cap-filled reply is a truncated artifact, never
         # parseable model output — it must become slot ERROR, not
         # INVALID_ARTIFACT (amendment §4.3 mechanical edge).
-        # bare + neutral cwd (run-3 attempt-1 lesson): `claude --print` from
-        # the repo is an AGENTIC session that loads the trading system's
-        # CLAUDE.md into a pre-registered MARKET-BLIND generator (A1-12
-        # violation) and wanders tool-using turns past the timeout ceiling
-        # (the actual run-2 starvation mechanism). A bare call from an empty
-        # directory is a true model query.
-        client = _claude_cli.Anthropic(
-            throttle_policy=self.throttle_policy,
-            strict_budget=True,
-            bare=True,
-            cwd=str(_neutral_cwd()),
-        )
-        reply = client.messages.create(
-            model=self.model,
-            max_tokens=200,
-            messages=[
-                {"role": "user", "content": self._prompt(feedback, seed, self.feedback_window)}
-            ],
-        )
+        # bare + fresh neutral cwd (run-3 attempt-1 lesson): `claude --print`
+        # from the repo is an AGENTIC session loading the trading system's
+        # context into a pre-registered MARKET-BLIND generator (A1-12
+        # violation) and wandering tool-using turns past the timeout ceiling
+        # (the actual run-2 starvation mechanism). Bare mode disables tools,
+        # setting sources, MCP, plan framing, and auto-memory; single-turn is
+        # MEASURED per call from the envelope, not assumed.
+        neutral = _fresh_neutral_cwd()
+        try:
+            client = _claude_cli.Anthropic(
+                throttle_policy=self.throttle_policy,
+                strict_budget=True,
+                bare=True,
+                cwd=neutral,
+            )
+            reply = client.messages.create(
+                model=self.model,
+                max_tokens=200,
+                messages=[
+                    {"role": "user", "content": self._prompt(feedback, seed, self.feedback_window)}
+                ],
+            )
+        finally:
+            import shutil
+
+            shutil.rmtree(neutral, ignore_errors=True)
         text = "".join(
             b.text for b in reply.content if getattr(b, "type", "text") == "text"
         ).strip()

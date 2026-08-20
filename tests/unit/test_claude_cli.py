@@ -524,17 +524,53 @@ class TestBareMode:
         _create(client)
         return captured
 
-    def test_bare_mode_disables_tools_settings_and_mcp(self, monkeypatch):
+    def test_bare_mode_disables_tools_settings_mcp_memory_and_plan_framing(self, monkeypatch):
+        """The FULL isolation recipe, verified live on the deploy host (probe:
+        result NONE, num_turns 1, cache_creation 1308): tools off, setting
+        sources off, an explicitly EMPTY mcp-config (panel: strict alone only
+        restricts to --mcp-config servers), auto-memory disabled (panel HIGH,
+        confirmed live: user MEMORY.md leaked straight through
+        --setting-sources ""), and NO plan-mode system framing."""
         cap = self._capture(monkeypatch, bare=True)
         cmd = cap["cmd"]
         assert "--tools" in cmd and cmd[cmd.index("--tools") + 1] == ""
         assert "--setting-sources" in cmd and cmd[cmd.index("--setting-sources") + 1] == ""
         assert "--strict-mcp-config" in cmd
+        assert "--mcp-config" in cmd
+        assert cmd[cmd.index("--mcp-config") + 1] == '{"mcpServers":{}}'
+        assert "--permission-mode" not in cmd, "plan mode injects its own framing"
+        assert cap["kw"]["env"].get("CLAUDE_CODE_DISABLE_AUTO_MEMORY") == "1"
 
     def test_default_mode_is_unchanged(self, monkeypatch):
         cap = self._capture(monkeypatch)
         assert "--tools" not in cap["cmd"]
         assert "--setting-sources" not in cap["cmd"]
+        assert "--permission-mode" in cap["cmd"], "agentic callers keep plan mode"
+        assert "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in cap["kw"]["env"]
+
+    def test_bare_mode_enforces_single_turn_from_the_envelope(self, monkeypatch):
+        """Panel (5 legs): single-turn must be MEASURED, not assumed — the
+        wandering mechanism burned two runs while presenting as mute
+        timeouts. A bare reply whose envelope says num_turns != 1 is an
+        instrument fault, never model output."""
+
+        class _Proc:
+            returncode = None
+            pid = 4242
+
+            def communicate(self, input=None, timeout=None):  # noqa: A002
+                self.returncode = 0
+                return (
+                    '{"type":"result","result":"ABSTAIN","num_turns":3,"usage":{}}',
+                    "",
+                )
+
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: _Proc())
+        with pytest.raises(RuntimeError, match="num_turns"):
+            _create(ClaudeCliClient(bare=True))
+        # An agentic (non-bare) caller with multiple turns is NORMAL:
+        reply = _create(ClaudeCliClient())
+        assert reply.content[0].text == "ABSTAIN"
 
     def test_cwd_reaches_the_subprocess(self, monkeypatch, tmp_path):
         cap = self._capture(monkeypatch, cwd=str(tmp_path))

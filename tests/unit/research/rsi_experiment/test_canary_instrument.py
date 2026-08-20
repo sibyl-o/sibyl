@@ -327,9 +327,48 @@ class TestWiring:
         assert captured.get("bare") is True
         neutral = captured.get("cwd")
         assert neutral and "sibyl/sibyl" not in str(neutral)
+
+    def test_each_call_gets_a_fresh_empty_neutral_dir_and_it_is_cleaned_up(
+        self, monkeypatch
+    ) -> None:
+        """Panel (7/7 legs): a sticky shared temp dir accumulates state, is
+        squat/symlink-able, and gives auto-memory a STABLE project identity
+        (context accumulating across attempts). Fresh mkdtemp per call, gone
+        afterwards."""
+        from sibyl.research.rsi_experiment.generators import LlmDensityGenerator
+
+        _batch, geom = _make_batch(n_events=4)
+        seen_cwds: list[str] = []
+
+        class _Client:
+            def __init__(self, **kwargs):
+                import pathlib as _pl
+
+                cwd = kwargs.get("cwd")
+                assert cwd and _pl.Path(cwd).is_dir(), "fresh dir exists during the call"
+                assert not list(_pl.Path(cwd).iterdir()), "and it is EMPTY"
+                seen_cwds.append(cwd)
+                self.messages = self
+
+            def create(self, **kwargs):  # noqa: ARG002
+                class _Block:
+                    type = "text"
+                    text = "ABSTAIN"
+
+                class _Reply:
+                    content = [_Block()]
+
+                return _Reply()
+
+        monkeypatch.setattr("sibyl.claude_cli.Anthropic", _Client)
+        gen = LlmDensityGenerator(geom)
+        assert gen.propose(1, []) is None
+        assert gen.propose(2, []) is None
         import pathlib as _pl
 
-        assert _pl.Path(neutral).is_dir(), "neutral cwd must exist before the call"
+        assert seen_cwds[0] != seen_cwds[1], "one directory per call, never shared"
+        assert not _pl.Path(seen_cwds[0]).exists(), "cleaned up after the call"
+        assert not _pl.Path(seen_cwds[1]).exists()
 
     def test_the_script_wires_ledger_verdict_and_provenance(self, tmp_path, monkeypatch) -> None:
         """rsi_run_canary._run must pass a SlotLedger, a verdict path, and a

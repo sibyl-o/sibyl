@@ -202,27 +202,51 @@ criterion and reads no outcome.
 
 *(one entry per execution attempt under §3's cap of 3)*
 
-**Attempt 1 — 2026-08-20 09:39–10:15 EDT, aborted by operator at ZERO
-committed slots.** Launched on instrument sha `34c90f89`. The new per-call
-pacing logs (this amendment's own observability) showed the first slot's
-calls dying as MUTE 120 s timeouts on the overload backoff ladder; no slot
-reached a terminal state, so the ledger and verdict files were never
-created — the run is a non-start for latch purposes and its composition is
-empty by construction. Live diagnosis on the host (single-call probes,
-declared non-experimental under §3): the calls were NOT throttled and NOT
-auth-broken — `claude --print` invoked from the repository directory is an
-**agentic session** that loads the trading system's project context
-(CLAUDE.md, user memory, MCP servers) and can take multiple tool-using
-turns before answering (observed: `num_turns=4`, 46 s, and a refusal to
-comply with the strict-JSON instruction). Two findings follow:
-(a) **starvation mechanism** — agentic wandering past the 120 s ceiling
-reads as a mute timeout, and this, not subscription throttling, is now the
-leading explanation for run 2's starvation as well; (b) **market-blindness
-defect** — loading the trading system's context into the pre-registered
-market-blind generator (§ A1-12 of the kernel) is an instrument
-contamination independent of speed. **Repair (attempt 2):** the generator's
-CLI calls become BARE model queries — tools disabled, setting sources
-disabled (no CLAUDE.md/user memory), strict MCP config (no servers), run
-from an empty neutral directory. A bare probe from the worst-case directory
-answers in 1.6 s, one turn, clean. No frozen criterion, floor, or pacing
-constant changes; the prompt is unchanged.
+**Standing bright-line rule (prospective, applies to every future
+attempt):** an attempt aborted or crashed with **zero committed slots** (no
+row in the §4.1 ledger) does not count against the §3 cap of 3 — the latch
+has nothing to latch and the composition is empty by construction; an
+attempt with **≥ 1 committed slot** counts as-committed regardless of how
+it ends or how it was trending. The abort criterion is structural (has any
+slot reached a terminal state?), never conditioned on what a would-be
+verdict might look like.
+
+**Attempt 1 — 2026-08-20 09:39–10:15 EDT: an ABORTED, OPERATIONALLY-FAILED
+attempt with zero committed and zero evaluable slots** (under the standing
+rule above, it does not consume the cap — but it is not "nothing
+happened": experimental calls were launched, their failure behavior was
+observed, and that observation motivated an instrument repair, all
+recorded here). Launched on instrument sha `34c90f89`. The per-call pacing
+logs (this amendment's own observability) showed the first slot's calls
+dying at the 120 s ceiling with empty output, taken through the overload
+backoff ladder; no slot reached a terminal state, so the §4.1 ledger and
+verdict files were never created (journal evidence: `sibyl-rsi-canary`
+unit log 09:41:09 / 09:43:40 / 09:48:05, three attempts, all
+`timed out after 120.0s`; `canary_run3_*` absent on disk at abort). Live
+diagnosis on the host (single-call probes, declared non-experimental under
+§3): the calls were NOT throttled and NOT auth-broken — `claude --print`
+invoked from the repository directory is an **agentic session** that loads
+project context and can take multiple tool-using turns before answering
+(observed: `num_turns=4`, 46 s, and a refusal to comply with the
+strict-JSON instruction). A further probe found **user auto-memory loads
+independently of `--setting-sources ""`** — the deploy host's MEMORY.md
+(trading-system content) was visible to a nominally bare call from the
+repo directory. Findings: (a) **starvation mechanism** — agentic wandering
+past the 120 s ceiling reads as a mute timeout; this, not subscription
+throttling, is now the leading (still hedged) explanation for run 2's
+starvation as well; (b) **market-blindness defect** — trading-system
+context (project CLAUDE.md and auto-memory) loading into the
+pre-registered market-blind generator (kernel A1-12) is instrument
+contamination independent of speed. **Repair (attempt 2):** the
+generator's CLI calls become bare model queries — tools disabled, setting
+sources disabled, an explicitly empty MCP config under strict mode,
+auto-memory disabled, no plan-mode framing, each call from a FRESH private
+empty directory (created per call, removed after) — and **single-turn is
+measured per call from the CLI's own `num_turns` field**, any other value
+failing the slot as instrument-terminal, so the isolation is a verified
+invariant rather than an assumption. Verified probe from an empty
+directory: reply `NONE` to a context-disclosure prompt, `num_turns` 1,
+minimal context tokens. No frozen criterion, floor, or pacing constant
+changes; the prompt is unchanged. The CLI version rides in every verdict's
+provenance (§4.1); a version change between attempts is a fact the record
+carries, not a silent variable.
