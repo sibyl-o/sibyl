@@ -3563,9 +3563,10 @@ read-only live-broker probe on copies predicted the supersession
 byte-for-byte. At 11:01 on 08-20 the production oneshot superseded the
 08-19 `unknown` to `filled/42900c/green` with the trade-log backfill, then
 the same session FILLED a new 739/744 put credit spread live. Streak:
-3 consecutive green, 2 verified fills — green Thu+Fri completes the
-Wave-3b 5-green registration gate (amendment #2 filing gates all met on
-the code side; §2.6a matches the merged reconciler semantics).
+3 consecutive green (Tue-Thu), 2 verified fills — green Friday 08-21 and
+Monday 08-24 would complete the Wave-3b 5-green registration gate, so the
+amendment #2 filing is Monday 08-24 at the earliest (code-side gates all
+met; §2.6a matches the merged reconciler semantics).
 
 **Canary run 3 took three instrument generations in one day, each defect
 found BY the previous generation's new observability.** Run 2 (19.4h,

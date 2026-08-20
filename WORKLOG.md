@@ -53,13 +53,13 @@ mid-June" or "when did the equities rebaseline happen".
 
 **decisions:**
 - Run-3 canary operational amendment filed (docs/preregistration/2026-08-20-run3-canary-instrument-amendment.md): run 2 classified instrument-starved and non-adjudicative on a sufficiency/symmetry argument with post-observation disclosure; ONE re-run authorized binding in either direction; finality clause; execution attempts capped at 3 with a standing bright-line rule (zero committed slots = non-start; ≥1 = consumes); pre-registered live-telemetry/abort rule for attempt 3; attempts 1 (zero slots, non-start) and 2 (18 slots, consumed — 15 false-ERRORs from the instrument's own mis-specified truncation check, all 18 rows quarantined) ledgered
-- Wave-3b amendment #2 draft complete on the code side (§2.6a matches merged reconciler semantics); filing gates on the arm's 5-green+verified-fill, Friday 08-22 earliest
+- Wave-3b amendment #2 draft complete on the code side (§2.6a matches merged reconciler semantics); filing gates on the arm's 5-green+verified-fill — streak 3 at Thu 08-20, so Monday 08-24 earliest
 
 **incidents:**
 - Canary attempts 1-2 burned by instrument faults their own new observability caught within minutes (agentic-session starvation; token-arithmetic truncation) — the lesson class: a green check you never null-tested is theater, and each repair must not simply assume the NEXT unverified field (panel round 2 on #1916 made the strict envelope contract fail closed on anything unrecognized)
 - mypy-on-scripts vacuity (see shipped): "mypy clean" claims on scripts/ throughout the arc verified nothing until mypy_path landed
 
-**state:** canary run-3 attempt 3 RUNNING clean on gmk (162/640 slots, zero errors, binding verdict due 08-20); producer arm 3-green/2-fills; P-arc fully merged + deployed (0e555517); amendment #2 filing pending Friday's gate.
+**state:** canary run-3 attempt 3 RUNNING clean on gmk (162/640 slots, zero errors, binding verdict due 08-20); producer arm 3-green/2-fills; P-arc fully merged + deployed (0e555517); amendment #2 filing pending the 5th green (Mon 08-24 earliest).
 
 ## 2026-08-10 → 2026-08-16
 
