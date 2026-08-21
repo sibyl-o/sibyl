@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import random
 from dataclasses import dataclass
+from fractions import Fraction
 
 from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
 
@@ -42,19 +43,25 @@ def bar_partition(master: int, *, rnd: int, cidx: int, block: int) -> str:
     digest = hashlib.blake2b(
         f"a7-partition:{master}:{rnd}:{cidx}:{block}".encode(), digest_size=8
     ).digest()
+    # big-endian byte order pinned for independent reproduction (round 16)
     return "train" if int.from_bytes(digest, "big") % 3 < 2 else "validation"
 
 
 def bar_quantile(s_values: list[float], *, alpha: float) -> float:
     """The §2.2 exact estimator: the smallest reference VALUE b such that
-    #{S_i > b} ≤ ⌊α·n⌋, ties counted by strict exceedance."""
+    #{S_i > b} ≤ ⌊α·n⌋, ties counted by strict exceedance.
+
+    ⌊α·n⌋ is computed in RATIONAL arithmetic (round 16, Kimi): for α whose
+    double sits below its decimal value (0.15, 0.3, …) the float product
+    can round under an exact integer and silently shrink the allowance by
+    one — invisible at the signed α=0.10 but non-conformant in general."""
     if not s_values:
         raise ValueError("bar_quantile: empty reference set")
-    allow = int(alpha * len(s_values))
+    allow = int(Fraction(str(alpha)) * len(s_values))
     for v in sorted(s_values):
         if sum(1 for s in s_values if s > v) <= allow:
             return float(v)
-    return float(max(s_values))  # pragma: no cover — the max always satisfies
+    raise AssertionError("unreachable: the maximum has zero strict exceeders")
 
 
 @dataclass(frozen=True)
@@ -66,6 +73,8 @@ class BarCertificate:
     n_blocks_ref: int
     block_bootstrap_ci: tuple[float, float]
     per_stream_pass: dict[str, float]
+    #: the CONFIGURED α (input parameter recorded for the record) — never an
+    #: empirical rate; the ref exceedance is ≤ α by estimator construction
     alpha_pass: float
     corpus_sha256: str | None = None  # stamped by the seal step (P-A7-5)
 
@@ -156,7 +165,7 @@ def extension_triggers(
     *,
     n_ref: int,
     n_train_blocks: int,
-    n_validation_blocks: int,
+    n_validation_blocks_min_per_stream: int,
     duplicate_share: float,
 ) -> list[str]:
     """The ONLY quantities that may drive an extension decision — counts
@@ -168,7 +177,7 @@ def extension_triggers(
         reasons.append("n_ref_below_floor")
     if n_train_blocks < int(A7_CONSTANTS["min_bar_training_blocks"]):
         reasons.append("train_blocks_below_floor")
-    if n_validation_blocks < int(A7_CONSTANTS["min_validation_blocks_per_stream"]):
+    if n_validation_blocks_min_per_stream < int(A7_CONSTANTS["min_validation_blocks_per_stream"]):
         reasons.append("validation_blocks_below_floor")
     if duplicate_share > float(A7_CONSTANTS["duplicate_share_ceiling"]):
         reasons.append("duplicate_share_above_ceiling")

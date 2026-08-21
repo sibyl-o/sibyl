@@ -75,6 +75,15 @@ class TestBarEstimator:
         # b=2.0 (only 3.0 exceeds)
         assert bar_quantile(s, alpha=0.2) == 2.0
 
+    def test_rational_allowance_is_exact_for_below_decimal_alphas(self):
+        """Round 16 (Kimi): float(0.15)*200 rounds under 30; the rational
+        allowance must still be exactly 30 — pinned via the resulting bar."""
+        from sibyl.research.rsi_experiment.a7_bar import bar_quantile
+
+        s = [float(x) for x in range(1, 201)]
+        # alpha=0.15, n=200 -> allow exactly 30 -> bar = 170
+        assert bar_quantile(s, alpha=0.15) == 170.0
+
     def test_empty_reference_raises(self):
         from sibyl.research.rsi_experiment.a7_bar import bar_quantile
 
@@ -135,7 +144,15 @@ class TestDeriveBar:
                 poisoned[k] = dict(r, score_s_bits=99.0, fed_token="MRG3")
         assert j > 0
         cert2 = derive_bar(poisoned, alpha=0.10, master_seed=20260828)
+        # round 16 (DeepSeek/Kimi/Grok): FULL-certificate invariance — a
+        # scoping regression inside the bootstrap would move the CI without
+        # moving the point estimate; only per_stream_pass may differ
         assert cert2.bar_m_bits == cert1.bar_m_bits
+        assert cert2.n_ref == cert1.n_ref
+        assert cert2.n_blocks_ref == cert1.n_blocks_ref
+        assert cert2.block_bootstrap_ci == cert1.block_bootstrap_ci
+        assert cert2.alpha_pass == cert1.alpha_pass
+        assert cert2.per_stream_pass != cert1.per_stream_pass  # poison IS visible there
 
     def test_bootstrap_is_seeded_deterministic(self):
         from sibyl.research.rsi_experiment.a7_bar import derive_bar
@@ -154,7 +171,10 @@ class TestExtensionAndViability:
         from sibyl.research.rsi_experiment.a7_bar import extension_triggers
 
         reasons = extension_triggers(
-            n_ref=100, n_train_blocks=10, n_validation_blocks=5, duplicate_share=0.6
+            n_ref=100,
+            n_train_blocks=10,
+            n_validation_blocks_min_per_stream=5,
+            duplicate_share=0.6,
         )
         assert "n_ref_below_floor" in reasons
         assert "train_blocks_below_floor" in reasons
@@ -162,7 +182,10 @@ class TestExtensionAndViability:
         assert "duplicate_share_above_ceiling" in reasons
         assert (
             extension_triggers(
-                n_ref=400, n_train_blocks=64, n_validation_blocks=32, duplicate_share=0.1
+                n_ref=400,
+                n_train_blocks=64,
+                n_validation_blocks_min_per_stream=32,
+                duplicate_share=0.1,
             )
             == []
         )
