@@ -314,17 +314,25 @@ def _run_a7_slot(
             record.fed_token = TOKEN_RENDERINGS["ineligible"]
             _feed_a7(pair, arm, None, "ineligible")
             return
+        if not proposal.params:
+            # round 14 (Kimi F3): a non-abstain proposal without params
+            # would bypass canonical-key dedup and render a placeholder
+            # stem with a REAL outcome token — fail closed instead
+            raise InvalidArtifact("non-abstain proposal without params")
         record.proposal_taxonomy = proposal.taxonomy
-        record.params = dict(proposal.params) if proposal.params else None
+        record.params = dict(proposal.params)
         record.fingerprint = _fingerprint(proposal)
-        key = canonical_key(proposal.params) if proposal.params else None
-        if key is not None and key in pair.seen_keys[arm]:
+        # dedup domain = PROPOSED (A6 parity: the fingerprint entered the
+        # seen-set before the identity/tail gates too) — an ineligible
+        # proposal consumes its key, so its repeat is DUPLICATE, not
+        # INELIGIBLE_* again (round 14, Kimi F2, pinned by test)
+        key = canonical_key(proposal.params)
+        if key in pair.seen_keys[arm]:
             record.finalize(SlotStatus.DUPLICATE)
             record.fed_token = TOKEN_RENDERINGS["duplicate"]
             _feed_a7(pair, arm, record.params, "duplicate")
             return
-        if key is not None:
-            pair.seen_keys[arm].add(key)
+        pair.seen_keys[arm].add(key)
         if gate.identity_violation(proposal.ladders):
             record.finalize(SlotStatus.INELIGIBLE_IDENTITY)
             record.fed_token = TOKEN_RENDERINGS["ineligible"]
@@ -357,6 +365,14 @@ def _run_a7_slot(
         _feed_a7(pair, arm, None, "ineligible")
     except Exception as exc:  # noqa: BLE001 — ANY slot-pipeline error is a non-pass, never a crash
         record.finalize(SlotStatus.ERROR, detail=f"{type(exc).__name__}: {exc}")
+        record.fed_token = TOKEN_RENDERINGS["ineligible"]
+        # round 14 (6 legs convergent): unlike A6 — where feeding nothing
+        # was inert — the A7 attempt list IS the prompt, so an unappended
+        # ERROR would desynchronize record↔attempt alignment for the rest
+        # of the trajectory. The errored slot's history entry is "not
+        # evaluated", which INEL states exactly; status=ERROR stays the
+        # durable truth on the record.
+        _feed_a7(pair, arm, None, "ineligible")
 
 
 def run_a7_block(

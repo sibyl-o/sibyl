@@ -165,6 +165,104 @@ class TestA7Block:
         assert "abstain" in lines[1]  # invalid renders the placeholder stem too
         assert "nu=03.500000" in lines[2]
 
+    def test_error_slot_keeps_attempt_alignment(self, monkeypatch):
+        """Round 14 (6 legs convergent): an ERROR must still append one
+        placeholder attempt — the attempt list IS the prompt, so a missing
+        entry would desynchronize record↔attempt alignment and break the
+        §2.4 count identity for the rest of the trajectory."""
+
+        class _Boom(ScriptedA7Generator):
+            def propose(self, seed, feedback):
+                if self.script and self.script[0] == "BOOM":
+                    self.script.pop(0)
+                    self.received.append(list(feedback))
+                    raise RuntimeError("scripted crash")
+                return super().propose(seed, feedback)
+
+        from sibyl.research.rsi_experiment.runner import PairState, run_a7_block
+
+        batch = _make_batch()
+        gate = FrozenGate(batch)
+        cfg = ExperimentConfig(slots_per_block=3)
+        g0 = _Boom(batch, [TRIPLE_A, "BOOM", "ABSTAIN"])
+        g1 = _Boom(batch, [TRIPLE_A, TRIPLE_B, "ABSTAIN"])
+        pair = PairState.create(0, g0, g1, cfg)
+        results = run_a7_block(pair, 0, gate, cfg)
+        for arm in (Arm.ADAPTIVE, Arm.FROZEN):
+            recs = results[arm].records
+            assert len(pair.attempts[arm]) == len(recs) == 3
+        boom_arm = next(
+            arm
+            for arm in (Arm.ADAPTIVE, Arm.FROZEN)
+            if any(r.status is SlotStatus.ERROR for r in results[arm].records)
+        )
+        err = next(r for r in results[boom_arm].records if r.status is SlotStatus.ERROR)
+        assert err.fed_token == "INEL"
+        assert pair.attempts[boom_arm][err.slot.slot_index] == (None, "ineligible")
+
+    def test_duplicate_after_ineligible_is_duplicate(self, monkeypatch):
+        """Round 14 (Kimi F2): dedup domain = PROPOSED. A proposal whose
+        first appearance was ineligible consumes its key — the repeat is
+        DUPLICATE, never INELIGIBLE_* again."""
+        from sibyl.research.rsi_experiment.runner import PairState, run_a7_block
+
+        batch = _make_batch()
+        gate = FrozenGate(batch)
+        cfg = ExperimentConfig(slots_per_block=2)
+
+        class _Hug(ScriptedA7Generator):
+            def propose(self, seed, feedback):
+                self.received.append(list(feedback))
+                self.script.pop(0)
+                # exact-distance construction (cf. test_a7_score): realized
+                # cell scaled by e^d, largest other cell debited — distance
+                # 5e-4 nats: inside the 1e-3 ring, far outside identity 1e-9
+                d = 5e-4
+                ladders = []
+                for lad, r in zip(self.batch.ladders, self.batch.realized):
+                    chal = lad.copy()
+                    delta = chal[r] * (math.exp(d) - 1.0)
+                    chal[r] += delta
+                    j = int(np.argmax([v if k != r else -1 for k, v in enumerate(chal)]))
+                    chal[j] -= delta
+                    ladders.append(chal)
+                from sibyl.research.rsi_experiment.generators import Proposal
+
+                return Proposal(ladders, self.taxonomy, params=dict(TRIPLE_A))
+
+        g0 = _Hug(batch, [1, 2])
+        g1 = _Hug(batch, [1, 2])
+        pair = PairState.create(0, g0, g1, cfg)
+        results = run_a7_block(pair, 0, gate, cfg)
+        recs = results[Arm.ADAPTIVE].records
+        assert recs[0].status is SlotStatus.INELIGIBLE_PROXIMITY
+        assert recs[0].fed_token == "INEL"
+        assert recs[1].status is SlotStatus.DUPLICATE
+
+    def test_paramsless_proposal_fails_closed_as_invalid(self, monkeypatch):
+        """Round 14 (Kimi F3): a non-abstain proposal without params must
+        become INVALID_ARTIFACT — never scored, never dedup-bypassed."""
+        from sibyl.research.rsi_experiment.generators import Proposal
+        from sibyl.research.rsi_experiment.runner import PairState, run_a7_block
+
+        batch = _make_batch()
+        gate = FrozenGate(batch)
+        cfg = ExperimentConfig(slots_per_block=1)
+
+        class _NoParams(ScriptedA7Generator):
+            def propose(self, seed, feedback):
+                self.received.append(list(feedback))
+                return Proposal([np.roll(lad, 1) for lad in self.batch.ladders], self.taxonomy)
+
+        g0 = _NoParams(batch, [1])
+        g1 = _NoParams(batch, [1])
+        pair = PairState.create(0, g0, g1, cfg)
+        results = run_a7_block(pair, 0, gate, cfg)
+        for arm in (Arm.ADAPTIVE, Arm.FROZEN):
+            rec = results[arm].records[0]
+            assert rec.status is SlotStatus.INVALID_ARTIFACT
+            assert pair.attempts[arm][0] == (None, "ineligible")
+
     def test_run_a7_block_enforces_block_order(self, monkeypatch):
         from sibyl.research.rsi_experiment.runner import HarnessInvariant, run_a7_block
 
