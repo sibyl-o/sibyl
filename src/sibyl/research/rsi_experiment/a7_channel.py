@@ -22,8 +22,28 @@ from sibyl.research.rsi_experiment.a7_constants import SENTINEL_TOKEN, TOKEN_REN
 #: fixed-width param stem: nu 9 bytes (02.100000–50.000000), scale_mult 8
 #: (0.500000–2.000000), shift_sd 9 signed (+/-1.000000)
 _PARAM_STEM = "(nu={nu:09.6f}, scale_mult={cm:08.6f}, shift_sd={sh:+09.6f})"
-_STEM_WIDTH = len("(nu=03.500000, scale_mult=1.200000, shift_sd=+0.100000)")
+_STEM_WIDTH = len(_PARAM_STEM.format(nu=50.0, cm=2.0, sh=-1.0))
 _ABSTAIN_STEM = "(abstain" + " " * (_STEM_WIDTH - len("(abstain") - 1) + ")"
+
+#: the A3-4 proposal-space box — render_attempt fail-closes on anything
+#: outside it (panel round 13, Kimi F1: the width invariant must be
+#: ENFORCED at the choke point, not assumed of callers; a wild-but-
+#: parseable triple would otherwise grow the stem and reopen the length
+#: channel). NaN fails these comparisons and is rejected too.
+_BOX = {"nu": (2.1, 50.0), "scale_mult": (0.5, 2.0), "shift_sd": (-1.0, 1.0)}
+
+
+def canonical_key(params: dict) -> tuple[float, float, float]:
+    """The dedup identity IS the rendered 6-decimal tuple (panel round 13,
+    Kimi F3): two proposals that render identically must be one proposal,
+    and −0.0 normalizes to +0.0 so sign-of-zero cannot split a rendered
+    identity. P-A7-3's dedup implements against THIS function."""
+    out = []
+    for name in ("nu", "scale_mult", "shift_sd"):
+        v = round(float(params[name]), 6)
+        out.append(0.0 if v == 0.0 else v)
+    return tuple(out)  # type: ignore[return-value]
+
 
 #: §2.1 feedback window, unchanged from A6
 FEEDBACK_WINDOW = 24
@@ -34,7 +54,8 @@ _PROMPT_V3_SKELETON = (
     "over log-price with parameters nu (degrees of freedom, 2.1-50), "
     "scale_mult (volatility multiplier, 0.5-2.0), shift_sd (location "
     "shift in units of per-event sigma, -1.0..1.0). "
-    "Your prior attempts this trajectory, oldest first, each as "
+    "Your last up to 24 prior attempts this trajectory, oldest first, "
+    "each as "
     "'(proposal) -> outcome-token' (tokens: MRG3 best margin, MRG2 mid, "
     "MRG1 worst, DUPE repeat, INEL not evaluated, NONE no outcome "
     "shown):\n{attempts}\n"
@@ -46,7 +67,7 @@ _PROMPT_V3_SKELETON = (
     "(slot nonce, for the replay record: {nonce})"
 )
 
-PROMPT_V3_SKELETON_SHA256 = "bdf62772bd810aa3038136aced3b70ab9cce0aed48875b9b21e11d18bdc1b350"
+PROMPT_V3_SKELETON_SHA256 = "075b9028e3f1af4fd53e63a6b15f64eef74206d71870dd81c3f2c124b8224e21"
 
 
 def prompt_skeleton_sha256() -> str:
@@ -61,6 +82,10 @@ def render_attempt(params: dict | None, token_key: str | None) -> str:
     if params is None:
         stem = _ABSTAIN_STEM
     else:
+        for name, (lo, hi) in _BOX.items():
+            v = float(params[name])
+            if not (lo <= v <= hi):  # NaN fails both comparisons — rejected
+                raise ValueError(f"render_attempt: {name}={v!r} outside the A3-4 box [{lo}, {hi}]")
         stem = _PARAM_STEM.format(
             nu=float(params["nu"]), cm=float(params["scale_mult"]), sh=float(params["shift_sd"])
         )
@@ -74,4 +99,7 @@ def prompt_v3(attempt_lines: list[str], *, seed: int) -> str:
     the slot nonce. 'none yet' when no attempts exist."""
     window = attempt_lines[-FEEDBACK_WINDOW:]
     attempts = "\n".join(window) if window else "none yet"
-    return _PROMPT_V3_SKELETON.format(attempts=attempts, nonce=seed % 100_000_000)
+    # zero-padded nonce (round 13, Kimi F4): the canonical record's length
+    # must not drift across slots; display-only — the full seed lives in
+    # the slot record
+    return _PROMPT_V3_SKELETON.format(attempts=attempts, nonce=f"{seed % 100_000_000:08d}")

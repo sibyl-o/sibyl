@@ -63,6 +63,32 @@ class TestRenderAttempt:
         with pytest.raises(KeyError):
             render_attempt({"nu": 3.0, "scale_mult": 1.0, "shift_sd": 0.0}, "pass")
 
+    def test_out_of_box_params_fail_closed(self):
+        """Round 13 (Kimi F1): the width invariant is ENFORCED at the
+        choke point — an out-of-box or NaN triple raises, never renders a
+        wider stem."""
+        from sibyl.research.rsi_experiment.a7_channel import render_attempt
+
+        for bad in (
+            {"nu": 100.0, "scale_mult": 1.0, "shift_sd": 0.0},
+            {"nu": 3.0, "scale_mult": 10.0, "shift_sd": 0.0},
+            {"nu": 3.0, "scale_mult": 1.0, "shift_sd": -12.0},
+            {"nu": float("nan"), "scale_mult": 1.0, "shift_sd": 0.0},
+        ):
+            with pytest.raises(ValueError):
+                render_attempt(bad, "m1")
+
+    def test_canonical_key_is_the_rendered_identity(self):
+        """Round 13 (Kimi F3): the dedup key IS the 6-decimal rendered
+        tuple, with −0.0 normalized — rendering and dedup are one
+        function."""
+        from sibyl.research.rsi_experiment.a7_channel import canonical_key
+
+        a = canonical_key({"nu": 3.5000001, "scale_mult": 1.2, "shift_sd": -0.0})
+        b = canonical_key({"nu": 3.5, "scale_mult": 1.2, "shift_sd": 0.0})
+        assert a == b == (3.5, 1.2, 0.0)
+        assert canonical_key({"nu": 3.5000006, "scale_mult": 1.2, "shift_sd": 0.0}) != a
+
 
 class TestPromptV3:
     def test_prompt_contains_the_frozen_surfaces(self):
@@ -78,7 +104,7 @@ class TestPromptV3:
         assert "Re-proposing any listed" in p  # anti-duplicate sentence
         assert "MRG3 best" in p  # token legend sentence
         assert "ABSTAIN" in p
-        assert str(1234567 % 100_000_000) in p
+        assert "01234567" in p  # nonce zero-padded to 8 (round 13, Kimi F4)
 
     def test_prompt_no_history_renders_none_yet(self):
         from sibyl.research.rsi_experiment.a7_channel import prompt_v3
@@ -137,3 +163,35 @@ class TestSlotRecordA7Fields:
         assert rec.fed_token is None
         row = rec.to_row()
         assert "score_s_bits" in row and "fed_token" in row
+
+    def test_from_row_tolerates_a6_era_rows(self):
+        """Round 13 (Kimi F2): an A6-archive row WITHOUT the four A7 keys
+        must restore with all four None — resume-from-archive is exactly
+        the hazard class this pins."""
+        from sibyl.research.rsi_experiment.state import Arm, ProposalSlot, SlotRecord, SlotStatus
+
+        a6_row = SlotRecord(ProposalSlot(pair_id=1, arm=Arm.FROZEN, block=1, slot_index=7))
+        a6_row.finalize(SlotStatus.FAIL, verdict_class="fail")
+        legacy = {
+            k: v
+            for k, v in a6_row.to_row().items()
+            if k not in ("score_s_bits", "leg_d_bits", "distance_nats", "fed_token")
+        }
+        rec = SlotRecord.from_row(legacy)
+        assert rec.score_s_bits is None
+        assert rec.leg_d_bits is None
+        assert rec.distance_nats is None
+        assert rec.fed_token is None
+        assert rec.status is SlotStatus.FAIL
+
+    def test_fed_token_none_string_survives_round_trip(self):
+        """Round 13 (Kimi F7b): fed 'NONE' (the sentinel STRING) and unset
+        None must never collapse into each other through serialization."""
+        from sibyl.research.rsi_experiment.state import Arm, ProposalSlot, SlotRecord, SlotStatus
+
+        rec = SlotRecord(ProposalSlot(pair_id=0, arm=Arm.ADAPTIVE, block=0, slot_index=1))
+        rec.finalize(SlotStatus.GATED_SCORED)
+        rec.fed_token = "NONE"
+        restored = SlotRecord.from_row(rec.to_row())
+        assert restored.fed_token == "NONE"
+        assert restored.fed_token is not None
