@@ -20,9 +20,18 @@ EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh nfl
 
-TimeoutStartSec=1800
+# Feature extraction over ~1.2k games × ~88 features is the wall-time floor.
+# History: 1800 false-killed the mlb retrain mid-extraction (OPS #1790 class)
+# and that same 1800 was inherited here untouched. The NFL run on 2026-08-15
+# (Sat 23:39 EDT, OPS_TICKET #2956) died at 30 min / SIGTERM — the box was
+# concurrently running RSI null suites at Nice=10, which halved throughput
+# (same contention that killed the MLB retrain the following night, OPS #2845).
+# Fix is the same as MLB: Nice=0 so this release-gating job wins priority over
+# the research suite, plus a 2h ceiling as a seatbelt (NFL dataset ~10× smaller
+# than MLB so 7200 is already generous).
+TimeoutStartSec=7200
 MemoryMax=4G
-Nice=10
+Nice=0
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models

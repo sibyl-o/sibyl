@@ -461,6 +461,36 @@ class TestSynthesizeCauseHint:
         assert "enable" in hint.lower()
         assert "sibyl-dx-paper-earnings-straddle.service" in hint
 
+    def test_ops2956_disabled_oneshot_timeout_yields_timeout_hint(self) -> None:
+        # OPS_TICKET #2956: sibyl-retrain-nfl.service is a timer-triggered
+        # oneshot whose SERVICE unit has WantedBy=default.target, so systemd
+        # reports UnitFileState=disabled (the timer is what's enabled, not the
+        # service). The unit DID run but exceeded its TimeoutStartSec= and was
+        # SIGTERMed (Result=timeout, ExecMainStatus=15). Previously the
+        # `unit_file_state == "disabled"` branch fired first and returned the
+        # misleading "Unit is disabled — enable it" hint instead of the correct
+        # "exceeded TimeoutStartSec" verdict.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+            "Result": "timeout",
+            "ExecMainStatus": "15",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-retrain-nfl.service",
+        )
+        # Must name the actual failure class, not "enable it".
+        assert "TimeoutStartSec" in hint
+        assert "SIGTERM" in hint
+        # Must not give the misleading enable-the-unit advice.
+        assert "enable --now" not in hint
+        assert "won't start at boot" not in hint
+
     def test_ticket_1738_shape_static_timer_oneshot(self) -> None:
         # The exact OPS_TICKET #1738 shape: sibyl-festina-backfill.service is a
         # `static` timer-driven oneshot (fired by sibyl-festina-backfill.timer),
