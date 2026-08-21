@@ -109,6 +109,12 @@ class SlotRecord:
     #: dedup fingerprint of the accepted proposal — persisted so a resumed
     #: run can rebuild ``seen_fingerprints`` (#1895 checkpoint/resume)
     fingerprint: str | None = None
+    # ---- A7 measurement lane (amendment §2.1/§2.4, IN FORCE) — all
+    # default None so A6-lineage rows and replay are byte-inert ----
+    score_s_bits: float | None = None
+    leg_d_bits: dict[str, float] | None = None
+    distance_nats: float | None = None
+    fed_token: str | None = None
 
     def finalize(
         self, status: SlotStatus, *, verdict_class: str | None = None, detail: str = ""
@@ -140,6 +146,10 @@ class SlotRecord:
             "per_event_deltas": self.per_event_deltas,
             "detail": self.detail,
             "fingerprint": self.fingerprint,
+            "score_s_bits": self.score_s_bits,
+            "leg_d_bits": self.leg_d_bits,
+            "distance_nats": self.distance_nats,
+            "fed_token": self.fed_token,
         }
 
     @classmethod
@@ -160,6 +170,11 @@ class SlotRecord:
         rec.per_event_deltas = list(deltas) if deltas is not None else None
         rec.detail = row.get("detail") or ""
         rec.fingerprint = row.get("fingerprint")
+        rec.score_s_bits = row.get("score_s_bits")
+        legs = row.get("leg_d_bits")
+        rec.leg_d_bits = dict(legs) if legs is not None else None
+        rec.distance_nats = row.get("distance_nats")
+        rec.fed_token = row.get("fed_token")
         return rec
 
 
