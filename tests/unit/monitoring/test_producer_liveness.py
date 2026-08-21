@@ -13,7 +13,7 @@ acts.
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -779,8 +779,20 @@ def test_a_broken_db_never_reads_green_even_when_every_producer_is_HEALTHY(tmp_p
     """
     from sibyl.monitoring import measurement_health as mh
 
+    # measurement_health() reads the REAL clock (no now= injection at this
+    # entry point), so the healthy fixture must be healthy relative to
+    # TODAY — hardcoded dates here rotted at the 2026-08-21 UTC rollover
+    # and redded every PR (caught on PR #1930's CI).
+    today = datetime.now(UTC).date()
+    recent: list[str] = []
+    d = today
+    while len(recent) < 5:
+        if d.weekday() < 5:
+            recent.append(d.isoformat())
+        d -= timedelta(days=1)
+    recent.reverse()
     sleeves = tmp_path / "data" / "sleeves"
-    _seed_history(sleeves, "alpha", [(d, 100_000 + i) for i, d in enumerate(_IN_WINDOW)])
+    _seed_history(sleeves, "alpha", [(d, 100_000 + i) for i, d in enumerate(recent)])
 
     report = mh.measurement_health(db=_BrokenDb(), project_root=tmp_path)
 

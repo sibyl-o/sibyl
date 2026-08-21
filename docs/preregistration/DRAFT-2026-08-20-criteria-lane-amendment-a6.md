@@ -576,7 +576,20 @@ base seed 20260820 is hardcoded — there is no seed flag.
 | `src/sibyl/research/rsi_experiment/state.py` | `2cdf3f2b006f54e2ac18af79d0a0f797849c350daa9c669520fe7dbd9b282794` |
 | `src/sibyl/research/rsi_experiment/canary.py` | `84572e12fca3cf529b22540cac7ae9fda6ba695230046d633b1820e3692c2b3c` |
 | `src/sibyl/research/rsi_experiment/worlds.py` | `204d77041575f9095aafea2dbf49b0c7a65055c6a8f779fbc5eb132572959de6` |
-| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `11746a96d41a761fe91632414a9ee773de5792d113d8698189b45b75af877c04` |
+| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `374b7c3704e24b12eeea2ffc513a13a961944f4c207aa23f9eb25d7915b5d9ce` |
+
+*(Driver hash updated once more pre-launch, panel-adjudicated (PR
+#1930, 7/7): gmk's 49 untracked runtime artifacts under `data/` were
+blocking the clean-tree guard. A blanket untracked exclusion was
+REJECTED by the panel (import shadowing / startup hooks / untracked
+data are exactly what the old guard accidentally covered). Landed
+instead: a narrow allowlist — untracked files pass ONLY under the
+non-importable `data/` tree; tracked modifications and untracked files
+anywhere else still refuse — plus an sys.path[0] strip before any
+import, an import-closure audit (every module executing from inside the
+repo must be git-TRACKED), and a skip-worktree/assume-unchanged index
+check. The instrument's runtime-read closure is: the sha-pinned
+geometry artifact and its own gitignored out-dir — nothing else.)*
 
 The collector/driver hashes above supersede the first-commit values of
 PR #1929: the external 7-leg panel review drove a hardening round
