@@ -80,6 +80,25 @@ class GateVerdict:
         return self.verdict_class is VerdictClass.PASS
 
 
+@dataclass(frozen=True)
+class ScoreVerdict:
+    """A7 measurement-lane score record (§2.1 of the A7 amendment).
+
+    ``score_s_bits`` = min over the same eleven legs of the mean signed
+    log-score delta in bits/event on realized cells — continuous, signed,
+    no bootstrap, no floor. PASS exists only at the measurement layer
+    (S vs the sealed bar) and never appears here. On a proximity-ring
+    trip the score fields are None: a hugging proposal is an ITT
+    non-pass, not a data point.
+    """
+
+    status: object  # SlotStatus (kept untyped to avoid a state import cycle)
+    score_s_bits: float | None
+    leg_d_bits: dict[str, float] | None
+    distance_nats: float
+    tau_star: float | None
+
+
 def _recal_ladder(inc: np.ndarray, tau: float) -> np.ndarray:
     w = inc ** (1.0 / tau)
     total = w.sum()
@@ -182,6 +201,64 @@ class FrozenGate:
 
         res = minimize_scalar(dist, bounds=(0.5, 2.0), method="bounded", options={"xatol": 1e-3})
         return float(res.x)
+
+    # ---------------- A7 measurement-lane score (§2.1) -----------------------
+    # Deliberately BESIDE evaluate(), which stays the deploy-lane bar
+    # verbatim (pinned by test on its source digest). No bootstrap, no
+    # floor: per-leg D = mean signed log-score delta in bits; S = min leg.
+
+    def score(self, chal_ladders: list[np.ndarray]) -> ScoreVerdict:
+        from sibyl.research.rsi_experiment.state import SlotStatus
+
+        q = np.array(
+            [_realized_cell(chal_ladders[i], self.batch.realized[i]) for i in range(self.batch.n)]
+        )
+        # p_inc is clipped through _realized_cell at __init__ — both log()
+        # calls below are finite by construction (panel round 12, DeepSeek)
+        distance_nats = float(np.mean(np.abs(np.log(q) - np.log(self.p_inc))))
+        # ring first (§2.3): hugging is INELIGIBLE_PROXIMITY, no score —
+        # the identity guard beneath it stays the caller's concern exactly
+        # as in the deploy lane (the runner finalizes ineligibles first)
+        from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
+
+        if distance_nats < float(A7_CONSTANTS["proximity_min_nats"]):
+            return ScoreVerdict(SlotStatus.INELIGIBLE_PROXIMITY, None, None, distance_nats, None)
+
+        ts = self._tau_star(chal_ladders)
+        base_star = np.array(
+            [
+                _realized_cell(_recal_ladder(self.batch.ladders[i], ts), self.batch.realized[i])
+                for i in range(self.batch.n)
+            ]
+        )
+        by_day: dict[object, list[int]] = defaultdict(list)
+        for i, d in enumerate(self.batch.days):
+            by_day[d].append(i)
+        tau_day = {d: self._tau_star(chal_ladders, idxs) for d, idxs in by_day.items()}
+        base_day = np.array(
+            [
+                _realized_cell(
+                    _recal_ladder(self.batch.ladders[i], tau_day[self.batch.days[i]]),
+                    self.batch.realized[i],
+                )
+                for i in range(self.batch.n)
+            ]
+        )
+        legs_src = dict(self._base)
+        # panel round 12 (Kimi): the 11-leg contract asserted at the site,
+        # not just in tests — a tau_grid drift or key collision must be loud
+        if "tau*" in legs_src or "tau*_day" in legs_src:
+            raise ValueError("projection leg keys collide with the temperature grid")
+        legs_src["tau*"] = base_star
+        legs_src["tau*_day"] = base_day
+        if len(legs_src) != 11:
+            raise ValueError(f"leg set has {len(legs_src)} legs, contract is 11")
+        log_q = np.log(q)
+        leg_d = {k: float(np.mean(log_q - np.log(p_leg)) / _LN2) for k, p_leg in legs_src.items()}
+        s = min(leg_d.values())
+        if not math.isfinite(s):
+            raise ValueError(f"non-finite score S={s!r} — corrupt leg inputs")
+        return ScoreVerdict(SlotStatus.GATED_SCORED, s, leg_d, distance_nats, ts)
 
     # ---------------- the gate ----------------------------------------------
 
