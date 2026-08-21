@@ -44,6 +44,15 @@ backtest_window_days = 180
 # above a healthy backtest yet leaves margin for the other domains.
 backtest_timeout_seconds = 1800
 
+# Per-domain training subprocess wall-clock cap (seconds). Without this cap a
+# slow equities CPCV sweep or R/Stan run can consume the ENTIRE 12h systemd
+# budget before the remaining domains start (OPS #2953). A breach records
+# train_failed; production stays in place and retried next weekly run.
+# 3600s (1h) is well above any healthy training run for most domains while
+# keeping 7 × (1h train + 30m backtest) ≈ 10.5h safely within the 12h budget.
+# Override per-domain (e.g. equities) as needed.
+train_timeout_seconds = 3600
+
 # Default: always actually mutate registry. Set to true to dry-run from
 # the systemd unit while the operator soak-tests the autopilot.
 dry_run = false
@@ -109,6 +118,10 @@ live_superiority_n = 26
 live_epsilon_degradation = 0.01
 live_margin = 0.005
 live_max_mismatch_frac = 0.5
+# Equities CPCV (C(6,2)=15 purged refits on 431-name cross-sections) is the
+# heaviest training leg in the sweep. 5400s (1.5h) keeps equities skips rare
+# while still bounding the sweep at ≤12h total.
+train_timeout_seconds = 5400
 
 [domains.crypto]
 # Crypto retrains often pick up small alpha decay improvements; allow a

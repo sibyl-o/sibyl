@@ -339,6 +339,12 @@ class _DomainConfig:
     # ``TimeoutError`` → run_once records a distinct ``backtest_timeout``
     # decision (production left in place, retried next weekly run).
     backtest_timeout_seconds: int = 1800
+    # Wall-clock cap (seconds) for the training subprocess. Without a per-domain
+    # cap, a slow equities CPCV sweep or R/Stan run can consume the ENTIRE systemd
+    # budget (12h) before other domains start (OPS #2953). rc=124 on breach →
+    # ``train_failed`` decision; production left in place, retried next weekly run.
+    # ``run_once(timeout_seconds=...)`` still overrides this for tests.
+    train_timeout_seconds: int = 3600
     # When True, run_once does NOT train its own candidate — it evaluates the
     # newest un-evaluated registry model the domain already produced elsewhere
     # (e.g. crypto's ~6-hourly on-freshness retrain registers experimental
@@ -396,6 +402,7 @@ class AutopilotConfig:
     retrain_cadence_days: int = 7
     backtest_window_days: int = 180
     backtest_timeout_seconds: int = 1800
+    train_timeout_seconds: int = 3600
     dry_run: bool = False
     audit_path: str = _DEFAULT_AUDIT_PATH
     # ── ADR-021 PR-C: Layer-1 live-gate defaults (per-domain overridable) ────
@@ -441,6 +448,9 @@ class AutopilotConfig:
         cfg.backtest_timeout_seconds = int(
             defaults.get("backtest_timeout_seconds", cfg.backtest_timeout_seconds)
         )
+        cfg.train_timeout_seconds = int(
+            defaults.get("train_timeout_seconds", cfg.train_timeout_seconds)
+        )
         cfg.dry_run = bool(defaults.get("dry_run", cfg.dry_run))
         cfg.audit_path = str(defaults.get("audit_path", cfg.audit_path))
         cfg.live_gate_mode = str(defaults.get("live_gate_mode", cfg.live_gate_mode))
@@ -474,6 +484,9 @@ class AutopilotConfig:
                 backtest_timeout_seconds=int(
                     overrides.get("backtest_timeout_seconds", cfg.backtest_timeout_seconds)
                 ),
+                train_timeout_seconds=int(
+                    overrides.get("train_timeout_seconds", cfg.train_timeout_seconds)
+                ),
                 evaluate_newest=bool(overrides.get("evaluate_newest", False)),
                 live_gate_mode=str(overrides.get("live_gate_mode", cfg.live_gate_mode)),
                 live_min_n=int(overrides.get("live_min_n", cfg.live_min_n)),
@@ -499,6 +512,7 @@ class AutopilotConfig:
             retrain_cadence_days=self.retrain_cadence_days,
             backtest_window_days=self.backtest_window_days,
             backtest_timeout_seconds=self.backtest_timeout_seconds,
+            train_timeout_seconds=self.train_timeout_seconds,
             live_gate_mode=self.live_gate_mode,
             live_min_n=self.live_min_n,
             live_superiority_n=self.live_superiority_n,
@@ -1470,7 +1484,7 @@ def run_once(
     train_runner: Any | None = None,
     backtest_runner: Any | None = None,
     audit_path: str | Path | None = None,
-    timeout_seconds: int = 21_600,
+    timeout_seconds: int | None = None,
     now: datetime | None = None,
     db: Any = None,
 ) -> RetrainOutcome:
@@ -1484,7 +1498,8 @@ def run_once(
         backtest_runner: optional callable
             ``(domain, model_dir, window_days) -> metrics dict``.
         audit_path: override the default audit-trail path.
-        timeout_seconds: training subprocess timeout.
+        timeout_seconds: training subprocess timeout override; ``None`` (default)
+            reads ``domain_cfg.train_timeout_seconds`` from config.
         now: clock override for deterministic tests.
     """
     if domain not in _VALID_DOMAINS:
@@ -1494,6 +1509,9 @@ def run_once(
     now = now or datetime.now(UTC)
     audit = audit_path or config.audit_path
     domain_cfg = config.for_domain(domain)
+    effective_train_timeout = (
+        timeout_seconds if timeout_seconds is not None else domain_cfg.train_timeout_seconds
+    )
 
     prod_entry = registry.get_production(domain)
     pre_known_ids = {e.model_id for e in registry.list_all(domain=domain)}
@@ -1546,7 +1564,7 @@ def run_once(
         train_result = _run_training_subprocess(
             domain,
             output_dir,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=effective_train_timeout,
             runner=train_runner,
         )
         if train_result.returncode != 0:

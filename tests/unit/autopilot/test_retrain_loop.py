@@ -2902,3 +2902,68 @@ def test_read_trainer_metrics_preserves_non_numeric_values(tmp_path: Path) -> No
     (model_dir / "metrics.json").write_text(json.dumps({"ic": 0.1, "note": "hi"}))
     numeric = _read_metrics_json(model_dir / "metrics.json")
     assert numeric == {"ic": 0.1}
+
+
+# ---------------------------------------------------------------------------
+# OPS #2953 — train_timeout_seconds config wiring (per-domain training cap)
+# ---------------------------------------------------------------------------
+
+
+def test_config_default_train_timeout_seconds() -> None:
+    """Default autopilot config carries a 3600s training cap for every domain."""
+    cfg = AutopilotConfig()
+    assert cfg.train_timeout_seconds == 3600
+    assert cfg.for_domain("crypto").train_timeout_seconds == 3600
+    assert cfg.for_domain("equities").train_timeout_seconds == 3600
+
+
+def test_config_parses_train_timeout_seconds(tmp_path: Path) -> None:
+    """TOML [defaults] and [domains.*] overrides for train_timeout_seconds are wired."""
+    toml = tmp_path / "autopilot.toml"
+    toml.write_text(
+        "[defaults]\n"
+        "train_timeout_seconds = 900\n"
+        "[domains.equities]\n"
+        "train_timeout_seconds = 1800\n"
+        "[domains.nfl]\n"
+        "min_improvement_pct = 0.05\n"
+    )
+    cfg = AutopilotConfig.load(toml)
+    assert cfg.train_timeout_seconds == 900
+    # explicit per-domain override wins
+    assert cfg.for_domain("equities").train_timeout_seconds == 1800
+    # a listed domain with no override inherits [defaults]
+    assert cfg.for_domain("nfl").train_timeout_seconds == 900
+    # an unlisted domain also inherits the default
+    assert cfg.for_domain("weather").train_timeout_seconds == 900
+
+
+def test_run_once_training_timeout_read_from_config(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """When timeout_seconds is not passed, run_once uses domain_cfg.train_timeout_seconds."""
+    captured: dict[str, object] = {}
+
+    def fake_runner(cmd: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured["timeout"] = kwargs.get("timeout")
+        return _make_completed(returncode=1, stderr="deliberate fail")
+
+    cfg = AutopilotConfig(train_timeout_seconds=1234, audit_path=str(audit_path))
+    run_once("nfl", cfg, tmp_registry, train_runner=fake_runner)
+    assert captured["timeout"] == 1234
+
+
+def test_run_once_training_timeout_explicit_override(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """An explicit timeout_seconds kwarg still overrides the config value."""
+    captured: dict[str, object] = {}
+
+    def fake_runner(cmd: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured["timeout"] = kwargs.get("timeout")
+        return _make_completed(returncode=1, stderr="deliberate fail")
+
+    # Config says 1234, explicit kwarg says 999 — explicit wins.
+    cfg = AutopilotConfig(train_timeout_seconds=1234, audit_path=str(audit_path))
+    run_once("nfl", cfg, tmp_registry, train_runner=fake_runner, timeout_seconds=999)
+    assert captured["timeout"] == 999
