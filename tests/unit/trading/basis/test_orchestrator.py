@@ -1731,3 +1731,105 @@ class TestContemporaneousTrackingGate:
             "dev_bps": 10.0,
             "book_offset_s": 0.0,
         }
+
+    def test_live_spot_over_band_but_print_book_in_band_does_not_trip(self, tmp_path: Path) -> None:
+        """Regression for OPS #2954 (brr_sanity streak=10).
+
+        Live spot is 3% above the BRR print (exceeds the 2% sanity band).
+        Old code compared BRR against the live spot → brr_sanity cycle skip
+        (error-class, accrues the dead-man counter).  Fixed code compares BRR
+        against the contemporaneous book at print time (within 0.1%) → sanity
+        passes, cycle completes (tracking measurable, per-root action is the
+        planner's own decision based on carry, not a cycle-level abort).
+        """
+        real_now = datetime.now(UTC)
+        print_ts = real_now - timedelta(hours=5)
+        brr_usd = 60000.00
+        # contemporaneous book within 0.1% of BRR (60000 ± 25):
+        print_bid, print_ask = 59975.00, 60025.00  # mid = 60000.00 → 0 bps dev
+        # live spot 3% above BRR — old code trips brr_sanity here:
+        live_mid = brr_usd * 1.03  # 61800.00
+
+        cap = tmp_path / "lob"
+        _write_book(
+            cap,
+            "XBTUSD",
+            real_now,
+            bid_usd=live_mid - 5.0,
+            ask_usd=live_mid + 5.0,
+            also_at=[print_ts],
+            also_prices=[(print_bid, print_ask)],
+        )
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(brr_usd, print_ts),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=_seed_state_db(),
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        # The KEY assertion: cycle must NOT be skipped at the cycle level.
+        # Old code would have raised _SkipCycle("brr_sanity") here.
+        assert report["skipped_reason"] is None, (
+            f"cycle should not skip: got {report['skipped_reason']!r}"
+        )
+        # Tracking gate correctly uses the contemporaneous print-time book:
+        tracking = report["brr_tracking"]["MBT"]
+        assert tracking["measurable"] is True
+        assert tracking["dev_bps"] == pytest.approx(0.0, abs=1.0)
+        # The planner's per-root action is its own business (not brr_sanity):
+        assert report["actions"][0]["action"] != "skip" or "brr" not in report["actions"][0].get(
+            "reason", ""
+        )
+
+    def test_no_print_book_and_live_spot_over_band_does_not_trip(self, tmp_path: Path) -> None:
+        """Regression for OPS #2954: without a print-time book the sanity check
+        is skipped (staleness still runs). Old code compared BRR to live spot
+        and tripped brr_sanity; fixed code passes with tracking unmeasurable.
+        """
+        real_now = datetime.now(UTC)
+        brr_usd = 60000.00
+        live_mid = brr_usd * 1.04  # 4% above BRR — well outside the 2% band
+
+        cap = tmp_path / "lob"
+        # Only a live book — NO book at the print time (print_books=False equivalent)
+        _write_book(
+            cap,
+            "XBTUSD",
+            real_now,
+            bid_usd=live_mid - 5.0,
+            ask_usd=live_mid + 5.0,
+        )
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_brr_http_get(brr_usd, real_now - timedelta(hours=1)),
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=_seed_state_db(),
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        # Cycle must NOT be skipped — sanity is bypassed, tracking unmeasurable.
+        assert report["skipped_reason"] is None, (
+            f"cycle should not skip: got {report['skipped_reason']!r}"
+        )
+        assert report["actions"][0]["action"] == "skip"
+        assert report["actions"][0]["reason"] == "brr_tracking_unmeasurable"
+        assert report["brr_tracking"]["MBT"] == {"measurable": False}

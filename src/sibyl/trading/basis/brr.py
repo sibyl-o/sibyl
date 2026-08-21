@@ -210,7 +210,7 @@ async def fetch_brr(
 def validate_brr(
     brr: BRRValue,
     *,
-    spot_price_cents: int,
+    spot_price_cents: int | None,
     now: datetime,
     max_age_s: float,
     sanity_band: float = 0.02,
@@ -225,7 +225,12 @@ def validate_brr(
     brr:
         The BRR observation to validate.
     spot_price_cents:
-        Current spot mid-price in cents (used for the sanity check).
+        Contemporaneous spot mid-price in cents (used for the sanity check).
+        Pass ``None`` when no contemporaneous book is available — the staleness
+        check still runs but the sanity check is skipped. For RR-type indices
+        (BRR) this should be the Kraken mid AT the print's own timestamp, not
+        the current live mid (a daily print can be >2% from live spot after
+        normal market moves; see OPS #2954).
     now:
         Current UTC time (injectable for tests).
     max_age_s:
@@ -245,6 +250,9 @@ def validate_brr(
         return (
             f"stale: BRR is {age_s:.0f}s old (max {max_age_s:.0f}s), as_of={brr.as_of.isoformat()}"
         )
+
+    if spot_price_cents is None:
+        return None  # no contemporaneous spot — staleness checked, sanity skipped
 
     if spot_price_cents <= 0:
         return "sanity: spot_price_cents must be > 0"
