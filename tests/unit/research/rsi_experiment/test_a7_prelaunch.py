@@ -19,6 +19,11 @@ class TestEnvelopeEquality:
         assert art["n_cases"] >= 10  # every token × params/abstain, both arms
         # every observed differing byte span sits inside the token field
         assert art["max_span_outside_token_field"] == 0
+        # round 22 (four legs): the FULL prompt_v3 envelope is certified,
+        # not just single records — history incl. abstain, joins, nonce
+        assert art["envelope_length"] > art["record_width"] * art["n_history_lines"]
+        assert art["envelope_diffs_outside_token_fields"] == 0
+        assert art["n_history_lines"] >= 6
         assert len(art["skeleton_sha256"]) == 64
 
     def test_artifact_detects_a_width_break(self, monkeypatch):
@@ -79,6 +84,38 @@ class TestDecisionNullMc:
         art = self._run(alpha_pass=1.0, n_mc=50)
         assert art["rate"] == 0.0
 
+    def test_combined_freeze_bit_present(self):
+        art = self._run()
+        assert art["ok"] == (art["within_ceiling"] and art["non_inert"])
+
+    def test_degenerate_configs_refuse(self):
+        with pytest.raises(ValueError, match="degenerate"):
+            self._run(n_mc=0)
+        with pytest.raises(ValueError, match="degenerate"):
+            self._run(h_blocks=1)
+        with pytest.raises(ValueError, match="outside"):
+            self._run(alpha_pass=1.5)
+
+
+class TestPrelaunchBundle:
+    def test_bundle_aggregates_one_gate_bit(self):
+        from sibyl.research.rsi_experiment.a7_prelaunch import prelaunch_bundle
+
+        b = prelaunch_bundle(mc_seed=3, independence_seed=5, n_mc=300)
+        for key in (
+            "envelope",
+            "decision_null_mc",
+            "extension_independence",
+            "slot_budget",
+            "eta_freeze",
+        ):
+            assert key in b
+        assert b["ok"] == (
+            b["envelope"]["ok"]
+            and b["decision_null_mc"]["ok"]
+            and b["extension_independence"]["ok"]
+        )
+
 
 class TestSlotBudget:
     def test_arithmetic_matches_the_amendment(self):
@@ -107,20 +144,27 @@ class TestExtensionCompositionIndependence:
         assert abs(art["correlation"]) <= art["correlation_bound"]
         assert art["ok"] is True
 
-    def test_correlated_machinery_reddens(self, monkeypatch):
-        # mutation pin: couple the trigger to the S ranks and the artifact
-        # must fail — proving the check measures the real code path
-        import sibyl.research.rsi_experiment.a7_prelaunch as mod
+    def test_coupled_counts_redden_through_the_real_trigger(self):
+        # round 22 (OpenAI/Grok): the knob must redden through the REAL
+        # extension_triggers — the old duplicate-share knob was provably
+        # inert (coupled range could never cross the 0.50 ceiling) and its
+        # test passed only via a patched trigger
+        from sibyl.research.rsi_experiment.a7_prelaunch import (
+            extension_composition_independence,
+        )
 
-        def coupled(*, n_ref, n_train_blocks, n_validation_blocks_min_per_stream, duplicate_share):
-            del n_ref, n_train_blocks, n_validation_blocks_min_per_stream
-            return ["coupled"] if duplicate_share > 0.25 else []
-
-        monkeypatch.setattr(mod, "extension_triggers", coupled)
-        art = mod.extension_composition_independence(
-            n_synthetic=200, seed=7, couple_duplicate_share_to_ranks=True
+        art = extension_composition_independence(
+            n_synthetic=200, seed=7, couple_counts_to_ranks=True
         )
         assert art["ok"] is False
+
+    def test_tiny_n_refuses(self):
+        from sibyl.research.rsi_experiment.a7_prelaunch import (
+            extension_composition_independence,
+        )
+
+        with pytest.raises(ValueError, match="too small"):
+            extension_composition_independence(n_synthetic=5, seed=7)
 
 
 class TestEtaFreeze:

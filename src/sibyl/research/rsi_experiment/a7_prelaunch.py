@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from sibyl.research.rsi_experiment.a7_bar import extension_triggers
 from sibyl.research.rsi_experiment.a7_channel import (
     PROMPT_V3_SKELETON_SHA256,
+    prompt_v3,
     render_attempt,
 )
 from sibyl.research.rsi_experiment.a7_constants import (
@@ -38,6 +39,7 @@ __all__ = [
     "envelope_equality_artifact",
     "eta_freeze_artifact",
     "extension_composition_independence",
+    "prelaunch_bundle",
     "slot_budget_artifact",
 ]
 
@@ -45,10 +47,13 @@ __all__ = [
 def envelope_equality_artifact() -> dict:
     """§2.4: arms must render byte-identical envelopes modulo the
     token-value bytes — an absent or variable-width token field is an
-    arm-identifying side channel. Renders every token value and the
-    abstain placeholder under BOTH conditions (own tokens vs sentinel)
-    across several parameter stems and measures the differing byte
-    positions directly."""
+    arm-identifying side channel. Round 22 (four legs): certifying
+    RECORDS is not certifying ENVELOPES — this renders the FULL
+    ``prompt_v3`` envelope (multi-attempt history incl. abstains, join
+    structure, nonce) under both conditions and measures the differing
+    byte positions of the whole prompt directly; every diff must fall
+    inside an attempt line's token field. Per-record width checks are
+    retained beneath the envelope check."""
     param_cases = [
         {"nu": 2.1, "scale_mult": 0.5, "shift_sd": -1.0},
         {"nu": 50.0, "scale_mult": 2.0, "shift_sd": 1.0},
@@ -58,6 +63,7 @@ def envelope_equality_artifact() -> dict:
     widths: set[int] = set()
     outside = 0
     n_cases = 0
+    # ---- record-level: every token value + abstain, both conditions
     for params in [*param_cases, None]:
         frozen = render_attempt(params, None)  # sentinel condition
         widths.add(len(frozen))
@@ -69,15 +75,48 @@ def envelope_equality_artifact() -> dict:
             if len(own) != len(frozen):
                 outside += abs(len(own) - len(frozen))
                 continue
+            if len(own) <= FEED_TOKEN_WIDTH:
+                outside += 1  # a degenerate record cannot host a token field
+                continue
             token_start = len(own) - FEED_TOKEN_WIDTH
             for pos, (a, b) in enumerate(zip(own, frozen, strict=True)):
                 if a != b and pos < token_start:
                     outside += 1
+    # ---- envelope-level: a mixed history (every token + an abstain)
+    # rendered as the FULL prompt under both conditions, same nonce
+    history: list[tuple[dict | None, str]] = [
+        (param_cases[i % len(param_cases)], tk) for i, tk in enumerate(token_keys)
+    ]
+    history.append((None, "ineligible"))
+    lines_own = [render_attempt(p, tk) for p, tk in history]
+    lines_frozen = [render_attempt(p, None) for p, _tk in history]
+    full_own = prompt_v3(lines_own, seed=20260828)
+    full_frozen = prompt_v3(lines_frozen, seed=20260828)
+    envelope_ok = len(full_own) == len(full_frozen)
+    envelope_outside = 0
+    if envelope_ok:
+        joined_frozen = "\n".join(lines_frozen)
+        block_at = full_frozen.find(joined_frozen)
+        allowed: set[int] = set()
+        if block_at < 0:
+            envelope_ok = False
+        else:
+            off = block_at
+            for line in lines_frozen:
+                allowed.update(range(off + len(line) - FEED_TOKEN_WIDTH, off + len(line)))
+                off += len(line) + 1  # the join newline
+            for pos, (a, b) in enumerate(zip(full_own, full_frozen, strict=True)):
+                if a != b and pos not in allowed:
+                    envelope_outside += 1
+            envelope_ok = envelope_outside == 0
     return {
-        "ok": len(widths) == 1 and outside == 0,
+        "ok": len(widths) == 1 and outside == 0 and envelope_ok,
         "record_width": max(widths),
         "n_cases": n_cases,
         "max_span_outside_token_field": outside,
+        "envelope_length": len(full_frozen),
+        "envelope_diffs_outside_token_fields": envelope_outside,
+        "n_history_lines": len(history),
         "token_field_width": FEED_TOKEN_WIDTH,
         "skeleton_sha256": PROMPT_V3_SKELETON_SHA256,
     }
@@ -116,6 +155,14 @@ def decision_null_mc(
     null rate can differ — this is the pre-launch arithmetic, and the
     A5 certificate re-validates on the real replicate family at derive
     time. Statistics machinery is imported, never re-implemented."""
+    if n_mc < 1 or k_pairs < 1 or h_blocks < 2 or slots_per_block < 1:
+        raise ValueError(
+            f"degenerate MC config (n_mc={n_mc}, k={k_pairs}, h={h_blocks}, "
+            f"spb={slots_per_block}) — a slope needs >= 2 blocks and the "
+            "estimate needs >= 1 run"
+        )
+    if not 0.0 <= alpha_pass <= 1.0:
+        raise ValueError(f"alpha_pass {alpha_pass!r} outside [0, 1]")
     rng = random.Random(machinery_seed(base_seed=seed, world="a7:decision_null_mc", rep_index=0))
     promotions = 0
     for _ in range(n_mc):
@@ -162,6 +209,9 @@ def decision_null_mc(
         # the criteria are not inert (the rate is measurably nonzero)
         "within_ceiling": ci[1] * band_n <= ceiling_k,
         "non_inert": promotions > 0,
+        # the ONE freeze-gate bit (round 22: a ceiling-violating alpha_pass
+        # must never be recordable as "ran fine")
+        "ok": bool(ci[1] * band_n <= ceiling_k and promotions > 0),
         "independence_note": (
             "i.i.d. Bernoulli slot passes — real slots cluster by block "
             "world; the A5 certificate re-validates on the real replicate "
@@ -200,27 +250,42 @@ def extension_composition_independence(
     *,
     n_synthetic: int,
     seed: int,
-    couple_duplicate_share_to_ranks: bool = False,
+    couple_counts_to_ranks: bool = False,
 ) -> dict:
     """§2.7: verify the count/composition extension floors are UNCORRELATED
     with validation-block S ranks on synthetic corpora — the real
     ``extension_triggers`` code path is exercised against independently
     drawn count statistics and rank statistics, and the measured
-    correlation must sit inside the null bound 4/sqrt(n).
-    ``couple_duplicate_share_to_ranks`` is the null-injection knob (tests
-    only): it deliberately couples the two, and the artifact must redden —
-    proving the check measures the machinery rather than asserting it."""
+    correlation must sit inside the null bound 4/sqrt(n). Scope stated
+    honestly: with independent draws this has power against MACHINERY
+    coupling (shared seeds, a trigger reading S), not against data-level
+    confounding — that belongs to the derive-time invariants.
+    ``couple_counts_to_ranks`` is the null-injection knob (tests only): it
+    couples ``n_ref`` to the rank draw so the REAL trigger's
+    ``n_ref_below_floor`` fires rank-dependently, and the artifact must
+    redden. Round 22 (OpenAI/Grok): the previous knob coupled
+    duplicate_share into [0, 0.25), which can never cross the 0.50
+    ceiling — provably inert against the real trigger; its mutation test
+    passed only via a patched trigger (the passing-for-the-wrong-reason
+    class)."""
+    if n_synthetic < 10:
+        raise ValueError(f"n_synthetic {n_synthetic} too small for a correlation bound")
     rng = random.Random(machinery_seed(base_seed=seed, world="a7:ext_indep", rep_index=0))
     extends: list[float] = []
     ranks: list[float] = []
+    floor_ref = int(A7_CONSTANTS["min_ref_gated"])
     for _ in range(n_synthetic):
         val_rank = rng.random()
-        dup = (val_rank / 2.0) if couple_duplicate_share_to_ranks else rng.uniform(0.0, 0.5)
+        n_ref = (
+            floor_ref - 100 + int(val_rank * 200)
+            if couple_counts_to_ranks
+            else rng.randint(floor_ref - 100, floor_ref + 100)
+        )
         reasons = extension_triggers(
-            n_ref=rng.randint(200, 400),
+            n_ref=n_ref,
             n_train_blocks=rng.randint(30, 50),
             n_validation_blocks_min_per_stream=rng.randint(15, 25),
-            duplicate_share=dup,
+            duplicate_share=rng.uniform(0.0, 0.5),
         )
         extends.append(1.0 if reasons else 0.0)
         ranks.append(val_rank)
@@ -241,6 +306,34 @@ def extension_composition_independence(
             "extend indicator constant across all synthetic corpora reads "
             "as correlation 0 (trivially independent)"
         ),
+    }
+
+
+def prelaunch_bundle(*, mc_seed: int, independence_seed: int, n_mc: int = 20_000) -> dict:
+    """The single freeze-record entry point (round 22, OpenAI/Grok: without
+    a combined gate bit, a failed artifact could be frozen as 'ran').
+    Runs every P-A7-6 artifact at production parameters and aggregates ONE
+    ``ok`` — the P-A7-7 freeze script must refuse to write the record when
+    it is False. The sweep artifact (P-A7-6a) travels separately because it
+    needs the geometry; its verdict gates launch on its own."""
+    envelope = envelope_equality_artifact()
+    mc = decision_null_mc(
+        alpha_pass=float(A7_CONSTANTS["alpha_pass"]),
+        k_pairs=int(A7_CONSTANTS["canary_k"]),
+        h_blocks=int(A7_CONSTANTS["canary_h"]),
+        slots_per_block=int(A7_CONSTANTS["block_slots"]),
+        n_mc=n_mc,
+        seed=mc_seed,
+        alpha_decision=0.0240,  # A2-frozen obf_final_alpha, pinned by test
+    )
+    independence = extension_composition_independence(n_synthetic=2_000, seed=independence_seed)
+    return {
+        "envelope": envelope,
+        "decision_null_mc": mc,
+        "extension_independence": independence,
+        "slot_budget": slot_budget_artifact(),
+        "eta_freeze": eta_freeze_artifact(),
+        "ok": bool(envelope["ok"] and mc["ok"] and independence["ok"]),
     }
 
 
