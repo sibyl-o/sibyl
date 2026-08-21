@@ -515,6 +515,10 @@
     "class": "DARK_DEFERRED",
     "reason": "A7 phase P-A7-5b (2026-08-21): derive spine lands tested-first; consumer = the frozen derive script (P-A7-5c wraps it with the criteria binding + exit codes) per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md."
   },
+  "src/sibyl/research/rsi_experiment/a7_prelaunch.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "A7 phase P-A7-6b (2026-08-21): pre-launch artifact builders land tested-first; consumer = the P-A7-6/7 artifact script feeding the freeze record per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when the artifact script wires them."
+  },
   "src/sibyl/research/rsi_experiment/a7_replicates.py": {
     "class": "DARK_DEFERRED",
     "reason": "A7 phase P-A7-5c (2026-08-21): replicate engine lands tested-first; runtime consumer = a7_criteria.seal_a7_criteria via the P-A7-7 driver's criteria hook per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove alongside the a7_criteria entry."
