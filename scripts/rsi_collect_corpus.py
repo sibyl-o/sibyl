@@ -178,7 +178,14 @@ def main() -> int:
         cwd=root,
         check=True,
     ).stdout.splitlines()
-    violations = [ln for ln in status if not (ln.startswith("??") and ln[3:].startswith("data/"))]
+    # allowlisted untracked trees: non-importable runtime/model artifacts
+    # (gmk holds daemon checkpoints under data/ and PG-registry model
+    # artifacts under models/ — neither is on sys.path, neither is read by
+    # the instrument; the import-closure audit is the backstop)
+    allowed_untracked = ("data/", "models/")
+    violations = [
+        ln for ln in status if not (ln.startswith("??") and ln[3:].startswith(allowed_untracked))
+    ]
     if violations:
         print("DIRTY TREE — refuse to collect:\n" + "\n".join(violations), file=sys.stderr)
         return 1
