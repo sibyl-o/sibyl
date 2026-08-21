@@ -1,7 +1,13 @@
 # A7 — Instrument-Lane Amendment: graded gate score, associative margin feedback, rank-calibrated pass bar (v2)
 
-**Status: DRAFT v2 — revised per the 7-leg panel adjudication of v1 (record
-attached to PR #1940); pending verification panel + operator sign-off.**
+**Status: IN FORCE — v2.1 signed by the operator (dro), 2026-08-21 12:12
+EDT ("sign as proposed"), on the twice-panel-adjudicated text (round 9 on
+v1, round 10 verification on v2 — records on PR #1940). Sign-off surface
+answers: A7-Q1 α_pass = 0.10; A7-Q2 yoked truth_noise_market diagnostic ON
+(η frozen at freeze); A7-Q3 the a_own third stream ACCEPTED at +50%
+collection cost. Implementation, freeze record, and pre-launch artifacts
+(§5 steps 2–5) may proceed; zero calibration calls before the freeze
+record is complete.**
 **Lane: INSTRUMENT (gate + feedback channel + prompt). Authorized by A6 §2.5's
 recorded forward path after the 2026-08-21 terminal finding
 `pass_fraction_endpoint_inviable_at_feasible_scale`.**
@@ -350,17 +356,15 @@ A6-terminal-corpus datum enters any A7 criterion (design use disclosed in
    fresh provenance lineage) → seal → derive → BarCertificate → run-4
    pre-registration. Zero calibration calls before the freeze record.
 
-## Open questions for the operator
+## Open questions — RESOLVED at sign-off (operator, 2026-08-21 12:12 EDT)
 
-- **A7-Q1:** α_pass = 0.10 as proposed, or 0.08? (The §2.9 certificate
-  arithmetic is published for the chosen value before freeze either way.)
-- **A7-Q2:** yoked truth_noise_market report-only diagnostic — on or off?
-- **A7-Q3 (v2):** accept the third calibration stream `a_own` at +50%
-  collection cost (≈ 1,920 calls/round, ≈ 3.6 h/round)? The panel's
-  position (Kimi C1, uncontested): without it, the adaptive-arm null is
-  never measured and run 4 confounds channel-coherence effects with real
-  signal. Declining it requires descoping run-4 claims to package-level
-  effects — pre-registered as such.
+- **A7-Q1: α_pass = 0.10.** The §2.9 certificate arithmetic is published
+  for this value before freeze; re-adjudicated pre-freeze only if the
+  ceiling check fails.
+- **A7-Q2: yoked truth_noise_market diagnostic ON.** η frozen in the
+  freeze record; S-only, never fed, never in any criterion.
+- **A7-Q3: a_own ACCEPTED** at +50% collection cost (≈ 1,920 calls/round).
+  Run-4 claims retain full per-arm scope with measured null baselines.
 
 *Design provenance: 9-agent internal workflow (4 analysts incl. the
 full-replay margin probe; 3 lens-diverse designers; 2 judges) + 7-leg
