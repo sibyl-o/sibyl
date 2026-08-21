@@ -160,13 +160,20 @@ class A7Corpus:
         return len({(r["round"], r["collection_index"]) for r in self._stream_rows(stream)})
 
     def unique_triples(self, *, decimals: int = 6) -> int:
+        """Round 18 (Kimi): the identity DELEGATES to canonical_key — the
+        round-13 single-source contract; a locally re-implemented rounding
+        would be the same second-source defect class as a copied
+        _strictly_monotone. ``decimals`` other than 6 refuses (the A7
+        identity is the 6-decimal canonical key, not a parameter)."""
+        from sibyl.research.rsi_experiment.a7_channel import canonical_key
+
+        if decimals != 6:
+            raise ValueError("A7 proposal identity is the 6-decimal canonical key")
         seen = set()
         for r in self.rows:
             p = r.get("params")
             if p:
-                seen.add(
-                    tuple(round(float(p[k]), decimals) for k in ("nu", "scale_mult", "shift_sd"))
-                )
+                seen.add(canonical_key(p))
         return len(seen)
 
     def composition_rates(self, stream: str, *, collection_parity: int) -> dict[str, float]:

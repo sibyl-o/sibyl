@@ -114,6 +114,9 @@ def check_a7_volume(corpus: A7Corpus, constants) -> CeilingResult:
         problems.append(f"rounds {corpus.n_rounds} < {constants['min_rounds']}")
     if corpus.n_rounds > int(constants["max_rounds"]):
         problems.append(f"rounds {corpus.n_rounds} > cap {constants['max_rounds']}")
+    # note (round 18, Kimi): with three per-stream floors of 250 the 600
+    # total can never be the SOLE failure (3×250 > 600) — kept as a signed
+    # invariant of the table, not an independent gate
     total = sum(corpus.gated_count(s) for s in ("f", "a_own", "a_null"))
     if total < int(constants["min_gated_total"]):
         problems.append(f"gated {total} < {constants['min_gated_total']}")

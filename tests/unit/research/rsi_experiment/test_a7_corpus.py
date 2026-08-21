@@ -283,6 +283,30 @@ class TestA7Forms:
         assert not res.ok
         assert "monotone" in res.detail and "a_own" in res.detail
 
+    def test_unique_identity_is_canonical_key_single_source(self, tmp_path):
+        """Round 18 (Kimi): the unique-proposal identity delegates to
+        canonical_key — triples equal at 6 decimals count as ONE; and no
+        local _strictly_monotone copy may ever exist in a7_sufficiency."""
+        import inspect
+
+        from sibyl.research.rsi_experiment import a7_sufficiency
+        from sibyl.research.rsi_experiment.a7_corpus import A7Corpus
+
+        rows = _full_round(0)
+        # make two rows' params differ only at the 7th decimal
+        rows[0] = dict(rows[0], params={"nu": 3.1000001, "scale_mult": 1.0, "shift_sd": 0.0})
+        rows[1] = dict(rows[1], params={"nu": 3.1, "scale_mult": 1.0, "shift_sd": 0.0})
+        c = A7Corpus.load(_write_corpus(tmp_path, rows), k_pairs=1, h_blocks=2, slots_per_block=2)
+        base = A7Corpus.load(
+            _write_corpus(tmp_path, _full_round(0)), k_pairs=1, h_blocks=2, slots_per_block=2
+        )
+        # the two mutated rows differ only at the 7th decimal → ONE new
+        # identity (unrounded they would be two: base + 2)
+        assert c.unique_triples() == base.unique_triples() + 1
+        with pytest.raises(ValueError):
+            c.unique_triples(decimals=4)
+        assert "def _strictly_monotone" not in inspect.getsource(a7_sufficiency)
+
     def test_constancy_form(self, tmp_path):
         from sibyl.research.rsi_experiment.a7_corpus import A7Corpus
         from sibyl.research.rsi_experiment.a7_sufficiency import check_a7_constancy
