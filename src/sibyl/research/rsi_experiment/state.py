@@ -115,6 +115,7 @@ class SlotRecord:
     leg_d_bits: dict[str, float] | None = None
     distance_nats: float | None = None
     fed_token: str | None = None
+    params: dict | None = None  # the accepted triple — attempt-list + row basis
 
     def finalize(
         self, status: SlotStatus, *, verdict_class: str | None = None, detail: str = ""
@@ -150,6 +151,7 @@ class SlotRecord:
             "leg_d_bits": self.leg_d_bits,
             "distance_nats": self.distance_nats,
             "fed_token": self.fed_token,
+            "params": self.params,
         }
 
     @classmethod
@@ -175,6 +177,8 @@ class SlotRecord:
         rec.leg_d_bits = dict(legs) if legs is not None else None
         rec.distance_nats = row.get("distance_nats")
         rec.fed_token = row.get("fed_token")
+        p = row.get("params")
+        rec.params = dict(p) if p is not None else None
         return rec
 
 

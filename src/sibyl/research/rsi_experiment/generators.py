@@ -277,3 +277,20 @@ def batch_geometry(
     if not (batch.n == len(mus) == len(sigmas) == len(lo_edges) == len(hi_edges)):
         raise ValueError("geometry arrays must align with the event batch")
     return FittedGeometry(mus, sigmas, lo_edges, hi_edges)
+
+
+class A7LlmDensityGenerator(LlmDensityGenerator):
+    """The A7 instrument's generator (amendment §2.4/§2.5, IN FORCE
+    2026-08-21): identical bare single-turn call discipline, identical
+    parse/box/ABSTAIN grammar — only the PROMPT differs. ``feedback`` is
+    the list of canonical attempt lines pre-rendered by the runner via
+    :func:`a7_channel.render_attempt` (the condition — own tokens vs the
+    sentinel — was applied at render time); the v3 skeleton is frozen and
+    hash-pinned in :mod:`a7_channel`."""
+
+    taxonomy = "llm_density_a7"
+
+    def _prompt(self, feedback: list[str], seed: int, window: int) -> str:
+        from sibyl.research.rsi_experiment.a7_channel import prompt_v3
+
+        return prompt_v3(feedback, seed=seed)

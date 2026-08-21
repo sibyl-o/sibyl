@@ -74,6 +74,15 @@ class PairState:
         default_factory=lambda: {Arm.ADAPTIVE: set(), Arm.FROZEN: set()}
     )
     completed: set[tuple[Arm, int]] = field(default_factory=set)
+    # ---- A7 (amendment §2.4): canonical per-attempt history, BOTH arms;
+    # (params, own-outcome token key) — condition applied at render time.
+    # seen_keys = the round-13 canonical_key dedup contract.
+    attempts: dict[Arm, list[tuple[dict | None, str]]] = field(
+        default_factory=lambda: {Arm.ADAPTIVE: [], Arm.FROZEN: []}
+    )
+    seen_keys: dict[Arm, set[tuple]] = field(
+        default_factory=lambda: {Arm.ADAPTIVE: set(), Arm.FROZEN: set()}
+    )
 
     @classmethod
     def create(
@@ -261,6 +270,148 @@ def _feed(pair: PairState, arm: Arm, verdict: VerdictClass) -> None:
     """Verdict-class-only feedback, to the adaptive arm's OWN history only."""
     if arm is Arm.ADAPTIVE:
         pair.feedback_a.append(verdict.value)
+
+
+# ---------------- the A7 measurement-lane slot pipeline (amendment §2.1/§2.4)
+
+
+def _feed_a7(pair: PairState, arm: Arm, params: dict | None, token_key: str) -> None:
+    """Append one canonical attempt (params, OWN-outcome token key) to the
+    arm's attempt history. BOTH arms accumulate attempts (§2.4: record
+    count/order identical across conditions); the CONDITION — own tokens
+    vs sentinel — is applied at render time, never at storage time."""
+    pair.attempts[arm].append((params, token_key))
+
+
+def _a7_lines(pair: PairState, arm: Arm) -> list[str]:
+    from sibyl.research.rsi_experiment.a7_channel import render_attempt
+
+    own = arm is Arm.ADAPTIVE
+    return [render_attempt(p, tk if own else None) for p, tk in pair.attempts[arm]]
+
+
+def _run_a7_slot(
+    pair: PairState,
+    arm: Arm,
+    record: SlotRecord,
+    gate: FrozenGate,
+    config: ExperimentConfig,
+    proposal_seed: int,
+) -> None:
+    """The A7 one-slot pipeline: propose → canonical-key dedup → identity /
+    tail-floor eligibility → gate.score() (ring first) → margin token.
+    The deploy-lane ``evaluate`` (B=2,000 bootstrap) is NEVER called here;
+    PASS does not exist at collection time (§2.2 — the bar is sealed later
+    and applied to persisted S). ERROR appends no attempt record (A6
+    precedent: an errored slot fed nothing)."""
+    from sibyl.research.rsi_experiment.a7_channel import canonical_key
+    from sibyl.research.rsi_experiment.a7_constants import TOKEN_RENDERINGS, margin_bucket
+
+    try:
+        proposal = pair.generator(arm).propose(proposal_seed, _a7_lines(pair, arm))
+        if proposal is None:
+            record.finalize(SlotStatus.ABSTAINED)
+            record.fed_token = TOKEN_RENDERINGS["ineligible"]
+            _feed_a7(pair, arm, None, "ineligible")
+            return
+        if not proposal.params:
+            # round 14 (Kimi F3): a non-abstain proposal without params
+            # would bypass canonical-key dedup and render a placeholder
+            # stem with a REAL outcome token — fail closed instead
+            raise InvalidArtifact("non-abstain proposal without params")
+        record.proposal_taxonomy = proposal.taxonomy
+        record.params = dict(proposal.params)
+        record.fingerprint = _fingerprint(proposal)
+        # dedup domain = PROPOSED (A6 parity: the fingerprint entered the
+        # seen-set before the identity/tail gates too) — an ineligible
+        # proposal consumes its key, so its repeat is DUPLICATE, not
+        # INELIGIBLE_* again (round 14, Kimi F2, pinned by test)
+        key = canonical_key(proposal.params)
+        if key in pair.seen_keys[arm]:
+            record.finalize(SlotStatus.DUPLICATE)
+            record.fed_token = TOKEN_RENDERINGS["duplicate"]
+            _feed_a7(pair, arm, record.params, "duplicate")
+            return
+        pair.seen_keys[arm].add(key)
+        if gate.identity_violation(proposal.ladders):
+            record.finalize(SlotStatus.INELIGIBLE_IDENTITY)
+            record.fed_token = TOKEN_RENDERINGS["ineligible"]
+            _feed_a7(pair, arm, record.params, "ineligible")
+            return
+        if gate.tail_floor_violation(proposal.ladders):
+            record.finalize(SlotStatus.INELIGIBLE_TAIL_FLOOR)
+            record.fed_token = TOKEN_RENDERINGS["ineligible"]
+            _feed_a7(pair, arm, record.params, "ineligible")
+            return
+        sv = gate.score(proposal.ladders)
+        record.distance_nats = sv.distance_nats
+        if sv.status is SlotStatus.INELIGIBLE_PROXIMITY:
+            record.finalize(SlotStatus.INELIGIBLE_PROXIMITY)
+            record.fed_token = TOKEN_RENDERINGS["ineligible"]
+            _feed_a7(pair, arm, record.params, "ineligible")
+            return
+        record.score_s_bits = sv.score_s_bits
+        record.leg_d_bits = dict(sv.leg_d_bits) if sv.leg_d_bits else None
+        record.per_event_deltas = _per_event_deltas(gate, proposal, config)
+        bucket = margin_bucket(float(sv.score_s_bits))  # type: ignore[arg-type]
+        record.finalize(SlotStatus.GATED_SCORED)
+        record.fed_token = TOKEN_RENDERINGS[bucket]
+        _feed_a7(pair, arm, record.params, bucket)
+    except InvalidArtifact as exc:
+        record.finalize(SlotStatus.INVALID_ARTIFACT, detail=str(exc))
+        record.fed_token = TOKEN_RENDERINGS["ineligible"]
+        # unparseable/out-of-box: no trustworthy triple — the placeholder
+        # stem keeps the record count honest without rendering wild params
+        _feed_a7(pair, arm, None, "ineligible")
+    except Exception as exc:  # noqa: BLE001 — ANY slot-pipeline error is a non-pass, never a crash
+        record.finalize(SlotStatus.ERROR, detail=f"{type(exc).__name__}: {exc}")
+        record.fed_token = TOKEN_RENDERINGS["ineligible"]
+        # round 14 (6 legs convergent): unlike A6 — where feeding nothing
+        # was inert — the A7 attempt list IS the prompt, so an unappended
+        # ERROR would desynchronize record↔attempt alignment for the rest
+        # of the trajectory. The errored slot's history entry is "not
+        # evaluated", which INEL states exactly; status=ERROR stays the
+        # durable truth on the record.
+        _feed_a7(pair, arm, None, "ineligible")
+
+
+def run_a7_block(
+    pair: PairState,
+    block_no: int,
+    gate: FrozenGate,
+    config: ExperimentConfig,
+    *,
+    on_slot: Callable[[SlotRecord], None] | None = None,
+) -> dict[Arm, BlockResult]:
+    """The A7 twin of :func:`run_block` — kept as its OWN loop so the A6
+    loop stays byte-untouched for its lineage's replay machinery. Shares
+    the invariants verbatim: ordered blocks, no re-run, arm order drawn
+    from the logged coin, ITT records appended before generation."""
+    for arm in (Arm.ADAPTIVE, Arm.FROZEN):
+        if (arm, block_no) in pair.completed:
+            raise HarnessInvariant(f"block {block_no} already ran for pair {pair.pair_id}/{arm}")
+    expected = len(pair.completed) // 2
+    if block_no != expected:
+        raise HarnessInvariant(f"blocks must run in order: expected {expected}, got {block_no}")
+
+    order_bit = _coin(config, pair.pair_id, f"arm-order-b{block_no}") % 2
+    arm_order = (Arm.ADAPTIVE, Arm.FROZEN) if order_bit == 0 else (Arm.FROZEN, Arm.ADAPTIVE)
+
+    results: dict[Arm, BlockResult] = {}
+    for arm in arm_order:
+        result = BlockResult(pair.pair_id, arm, block_no)
+        for s in range(config.slots_per_block):
+            slot = ProposalSlot(pair.pair_id, arm, block_no, s)
+            record = SlotRecord(slot)
+            result.records.append(record)  # ITT: in the denominator BEFORE generation
+            proposal_seed = _coin(config, pair.pair_id, f"proposal:{slot.key}")
+            _run_a7_slot(pair, arm, record, gate, config, proposal_seed)
+            if on_slot is not None:
+                on_slot(record)
+        pair.completed.add((arm, block_no))
+        results[arm] = result
+    pair.blocks.extend(results.values())
+    return results
 
 
 # ---------------- the pre-registered trend statistic -------------------------
