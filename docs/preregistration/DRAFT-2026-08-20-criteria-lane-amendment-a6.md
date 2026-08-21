@@ -623,9 +623,10 @@ supersession on the same lineage — not the §2.7 deviation the run-5
 clause addresses, whose operative concern (corpus outcomes changing
 generator, gate, criterion definitions, or α) is untouched. This
 precedent covers ONLY such repairs; any change failing any of those
-three conditions remains a run-5-lineage deviation. RULING — operator
-sign-off required before the repaired instrument runs against the
-attempt2 lineage: [pending].)*
+three conditions remains a run-5-lineage deviation. RULING — signed:
+operator (dro), 2026-08-21 08:57 EDT ("looks good proceed"), on the
+panel-adjudicated PR #1935 text. The repaired instrument is authorized
+to run against the attempt2 lineage.)*
 
 *(Third and final launch-reality scoping: gmk's runtime-state
 architecture deliberately sets skip-worktree on 369 tracked seed files
