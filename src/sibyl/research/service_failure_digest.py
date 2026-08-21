@@ -183,6 +183,16 @@ _KNOWN_RECURRING_ONESHOTS: dict[str, str] = {
         'oneshot IS a real failure". Only a failure dated *after* gmk pulled those '
         "fixes is genuinely new."
     ),
+    "sibyl-weekly-pm-letter.service": (
+        "NOTE: this is the Saturday 12:00 UTC PM-letter oneshot — it holds `failed` "
+        "between weekly runs, so a ticket mid-week is usually a *stuck* state, not a "
+        "live failure. UnitFileState=disabled is EXPECTED: the timer triggers it and "
+        "only the timer needs enabling. Exit-1 root causes: (a) Ollama not running "
+        "(`systemctl status ollama` on gmk; restart with `systemctl restart ollama`), "
+        "or (b) model missing (`ollama pull llama3.1:8b`). Re-run to capture fresh "
+        "logs: `sudo systemctl start sibyl-weekly-pm-letter.service`. Clear stuck "
+        "state after fixing: `sudo systemctl reset-failed sibyl-weekly-pm-letter.service`."
+    ),
 }
 
 # Heuristic root-cause patterns. First match wins. Tuned for the
@@ -628,7 +638,14 @@ def synthesize_cause_hint(
             f"present but malformed; fix the unit file (or reinstall) and `systemctl "
             f"daemon-reload`"
         )
-    if unit_file_state == "disabled":
+    # Guard: only fire the "disabled" hint when the unit did NOT actually run
+    # and fail. A timer-driven oneshot (e.g. sibyl-weekly-pm-letter.service)
+    # has UnitFileState=disabled — only the timer needs enabling, not the
+    # service — so when the timer fires it and the script exits non-zero, the
+    # real cause is the exit code, NOT the disabled state. Without this guard
+    # the check fires first and the ticket mis-diagnoses a real failure as
+    # "unit never started" (OPS_TICKET #2957).
+    if unit_file_state == "disabled" and not result_verdict_due:
         return (
             f"Unit is disabled — it won't start at boot. "
             f"`sudo systemctl enable --now {unit}` if it should be running."

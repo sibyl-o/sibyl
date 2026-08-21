@@ -190,3 +190,72 @@ def test_run_weekly_letter_empty_llm_response_still_writes(pm_letter_mod, tmp_pa
     )
     body = out.read_text()
     assert "LLM returned empty response" in body
+
+
+def test_run_weekly_letter_ollama_preflight_backend_down_raises(
+    pm_letter_mod, tmp_path, monkeypatch
+) -> None:
+    # OPS_TICKET #2957: when SIBYL_LLM_BACKEND=ollama and Ollama is not
+    # running, the service exits with code 1. The pre-flight check surfaces a
+    # clear LLMBackendError in the journal rather than a raw httpx traceback.
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    # Add some data so we reach the LLM call path (not the stub branch).
+    (paper / "paper_crypto_state.json").write_text(
+        json.dumps({"realized_pnl_cents": 500, "trade_count": 2, "pnl_history": []})
+    )
+
+    from sibyl.llm.local_client import LLMBackendError, OllamaClient, PreflightFailure
+
+    class _DownOllamaClient(OllamaClient):
+        def check_available(self, model=None):
+            return PreflightFailure(
+                reason="backend_down",
+                message="Ollama not reachable at http://localhost:11434 (connection refused)",
+            )
+
+    import pytest
+
+    with pytest.raises(LLMBackendError, match="not reachable"):
+        pm_letter_mod.run_weekly_letter(
+            paper_dir=paper,
+            reports_dir=reports,
+            output_dir=tmp_path / "out",
+            client=_DownOllamaClient(),
+            now=now,
+        )
+
+
+def test_run_weekly_letter_ollama_preflight_model_missing_raises(pm_letter_mod, tmp_path) -> None:
+    # Model-missing PreflightFailure also raises before the LLM call.
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (paper / "paper_crypto_state.json").write_text(
+        json.dumps({"realized_pnl_cents": 200, "trade_count": 1, "pnl_history": []})
+    )
+
+    from sibyl.llm.local_client import LLMBackendError, OllamaClient, PreflightFailure
+
+    class _MissingModelClient(OllamaClient):
+        def check_available(self, model=None):
+            return PreflightFailure(
+                reason="model_missing",
+                message="model 'llama3.1:8b' not available in Ollama (run: ollama pull llama3.1:8b)",
+            )
+
+    import pytest
+
+    with pytest.raises(LLMBackendError, match="llama3.1:8b"):
+        pm_letter_mod.run_weekly_letter(
+            paper_dir=paper,
+            reports_dir=reports,
+            output_dir=tmp_path / "out",
+            client=_MissingModelClient(),
+            now=now,
+        )

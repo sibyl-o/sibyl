@@ -637,6 +637,79 @@ class TestSynthesizeCauseHint:
         assert "OPS #1891" not in hint
         assert "reset-failed" not in hint
 
+    def test_disabled_failed_unit_reports_exit_code_not_disabled(self) -> None:
+        # OPS_TICKET #2957: sibyl-weekly-pm-letter.service is timer-triggered.
+        # Only the timer is enabled; the service itself is correctly
+        # UnitFileState=disabled (the [Install] block exists but systemctl enable
+        # was never run — only the .timer needs enabling for timer-driven oneshots).
+        # The timer fired, the script exited non-zero, and the journal aged out
+        # before the OPS ticket was generated. The hint must report the EXIT CODE,
+        # NOT the misleading "Unit is disabled — it won't start at boot / enable
+        # it" — a disabled timer-driven service is expected, not the cause.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-weekly-pm-letter.service",
+        )
+        assert hint
+        assert "exited non-zero" in hint
+        assert "status 1" in hint
+        # Must NOT mis-diagnose the expected disabled state as the cause.
+        assert "won't start at boot" not in hint
+        assert "systemctl enable --now" not in hint
+
+    def test_disabled_failed_unit_carries_recurrence_note_when_known(self) -> None:
+        # A disabled+failed unit that IS in _KNOWN_RECURRING_ONESHOTS gets the
+        # recurrence note appended, same as a static+failed known unit.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-weekly-pm-letter.service",
+        )
+        assert "exited non-zero" in hint
+        assert "status 1" in hint
+        # The weekly-pm-letter recurrence note names Ollama as the root cause.
+        assert "ollama" in hint.lower()
+        assert "reset-failed" in hint
+
+    def test_disabled_inactive_unit_still_gets_disabled_hint(self) -> None:
+        # Guard: the fix must NOT suppress the "disabled" hint for units that
+        # were never started (inactive + no result). Those genuinely need enabling.
+        props = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Type": "simple",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+            "Result": "",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-some-daemon.service",
+        )
+        assert hint
+        assert "disabled" in hint.lower()
+        assert "enable" in hint.lower()
+
     def test_failed_empty_journal_signal_is_named(self) -> None:
         props = {
             "ActiveState": "failed",
