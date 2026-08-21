@@ -6,10 +6,11 @@ Order (amendment §2.2/§2.5/§2.7/§2.9, IN FORCE 2026-08-21):
 2. the §2.4 forms (volume, composition, constancy);
 3. extension triggers (COUNT floors only) — unmet below the round cap ⇒
    EXTEND; unmet at the cap ⇒ TERMINAL_NON_POWERABLE;
-4. derive_bar → BarCertificate (fail-closed band);
-5. the §2.7 validation band gate (f-validation rate inside the
-   certificate's cluster-honest band — f-validation ONLY, v2.1);
-6. the §2.5-analog OOS viability floor (f-validation measurement passes);
+4. derive_bar → BarCertificate (fail-closed band; an empty
+   validation-score set routes to extend/terminal — data, never exit 1);
+5. the §2.5-analog OOS viability floor (round 19, six legs convergent:
+   BEFORE the extendable band gate — terminal-never-extend dominates);
+6. the §2.7 validation band gate (f-validation ONLY, v2.1; extendable);
 7. the §2.7 saturation ceilings;
 8. the CRITERIA HOOK (crit1/2/3 + replicates + A5 arithmetic —
    P-A7-5c). The spine NEVER seals without it: a healthy corpus with no
@@ -125,43 +126,36 @@ def derive_a7(
         if at_cap:
             report.verdict = "terminal"
             report.terminal_finding = TERMINAL_NON_POWERABLE
+            report.extension_reasons = []  # terminal reports carry no extend semantics
         else:
             report.verdict = "extend"
         return report
 
     # ---- bar + certificate (fail-closed band inside) -----------------------
-    cert = derive_bar(
-        {i: r for i, r in enumerate(corpus.rows)},
-        alpha=float(A7_CONSTANTS["alpha_pass"]),
-        master_seed=master_seed,
-    )
-    report.certificate = cert
-
-    # ---- §2.7 validation band gate (f-validation ONLY) ---------------------
-    f_val_rate = cert.per_stream_pass["f"]
-    lo, hi = cert.validation_rate_band
-    if not (lo <= f_val_rate <= hi):
-        report.checks.append(
-            CeilingResult(
-                "validation_band",
-                False,
-                f"f-validation {f_val_rate:.4f} outside [{lo:.4f}, {hi:.4f}]",
-            )
+    try:
+        cert = derive_bar(
+            {i: r for i, r in enumerate(corpus.rows)},
+            alpha=float(A7_CONSTANTS["alpha_pass"]),
+            master_seed=master_seed,
         )
+    except ValueError as exc:
+        # round 19 (Kimi M4): an empty validation-score set is a DATA
+        # condition (all-abstain validation clears the block floors), never
+        # a machinery gap — route it, do not exit 1
+        report.checks.append(CeilingResult("bar_derivation", False, str(exc)))
         if at_cap:
             report.verdict = "terminal"
             report.terminal_finding = TERMINAL_NON_POWERABLE
         else:
             report.verdict = "extend"
-            report.extension_reasons = ["validation_band_breach"]
+            report.extension_reasons = ["no_validation_scores"]
         return report
-    report.checks.append(
-        CeilingResult(
-            "validation_band", True, f"f-validation {f_val_rate:.4f} in [{lo:.4f}, {hi:.4f}]"
-        )
-    )
+    report.certificate = cert
 
-    # ---- §2.5-analog OOS viability floor -----------------------------------
+    # ---- §2.5-analog OOS viability floor (round 19, six legs convergent:
+    # evaluated BEFORE the extendable band gate — the terminal-never-extend
+    # finding must dominate; a pass-starved corpus is never offered EXTEND
+    # via a coincident band breach) --------------------------------------
     viability = oos_viability(
         {i: r for i, r in enumerate(corpus.rows)},
         bar_m_bits=cert.bar_m_bits,
@@ -171,12 +165,29 @@ def derive_a7(
     report.checks.append(
         CeilingResult("oos_viability", viability >= floor, f"passes {viability} vs floor {floor}")
     )
+    f_val_rate = cert.per_stream_pass["f"]
+    lo, hi = cert.validation_rate_band
+    band_ok = lo <= f_val_rate <= hi
+    band_check = CeilingResult(
+        "validation_band",
+        band_ok,
+        f"f-validation {f_val_rate:.4f} {'in' if band_ok else 'outside'} [{lo:.4f}, {hi:.4f}]",
+    )
     if viability < floor:
-        # A6 §2.5 semantics carried: a pass-starved corpus is an
-        # instrument-lane finding — extension is retry-until-viable and
-        # therefore NEVER offered for this floor
+        report.checks.append(band_check)  # recorded for the report, never routed
         report.verdict = "terminal"
         report.terminal_finding = "oos_viability_below_floor"
+        return report
+
+    # ---- §2.7 validation band gate (f-validation ONLY; extendable) ---------
+    report.checks.append(band_check)
+    if not band_ok:
+        if at_cap:
+            report.verdict = "terminal"
+            report.terminal_finding = TERMINAL_NON_POWERABLE
+        else:
+            report.verdict = "extend"
+            report.extension_reasons = ["validation_band_breach"]
         return report
 
     # ---- §2.7 saturation ceilings ------------------------------------------
@@ -202,6 +213,17 @@ def derive_a7(
             "corpus is healthy but no criteria binding is installed — the "
             "spine never seals without crit1/2/3 + replicates + A5"
         )
-    report.criteria = criteria_hook(corpus, cert)
+    # round 19 (Kimi/GLM): the hook CONTRACT — it returns a dict whose
+    # "verdict" is "sealed" or "terminal" (with "finding"); the spine maps
+    # it, so P-A7-5c can refuse to seal without touching the spine. A hook
+    # RAISE stays a genuine structural error (machinery, not data).
+    result = criteria_hook(corpus, cert)
+    if not isinstance(result, dict) or result.get("verdict") not in ("sealed", "terminal"):
+        raise A7DeriveStructural(f"criteria hook returned malformed result: {result!r}")
+    report.criteria = result
+    if result["verdict"] == "terminal":
+        report.verdict = "terminal"
+        report.terminal_finding = str(result.get("finding", "criteria_terminal"))
+        return report
     report.verdict = "sealed"
     return report

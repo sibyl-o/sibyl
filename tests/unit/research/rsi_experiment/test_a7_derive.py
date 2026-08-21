@@ -1,5 +1,5 @@
 """P-A7-5b(2) pins: the derive spine — the frozen order (forms →
-extension/terminal → bar → band → viability → ceilings → criteria hook)
+extension/terminal → bar → VIABILITY → band → ceilings → criteria hook)
 and the verdict taxonomy.
 """
 
@@ -94,7 +94,7 @@ class TestDeriveSpine:
         def criteria_hook(corpus, certificate):
             called["corpus_rounds"] = corpus.n_rounds
             called["bar"] = certificate.bar_m_bits
-            return {"sealed": True}
+            return {"verdict": "sealed"}
 
         report = derive_a7(
             path,
@@ -108,15 +108,21 @@ class TestDeriveSpine:
         assert report.verdict == "sealed"
         assert called["corpus_rounds"] == rounds
         assert report.certificate is not None
-        assert report.criteria == {"sealed": True}
-        # the frozen order ran everything before the hook
-        assert {c.name for c in report.checks} >= {
+        assert report.criteria == {"verdict": "sealed"}
+        # round 19 (OpenAI/DeepSeek/Kimi): the EXACT frozen sequence on
+        # the sealed path — a superset cannot detect a reordering
+        assert [c.name for c in report.checks] == [
             "volume",
             "composition",
             "instrument_constancy",
+            "oos_viability",
+            "validation_band",
             "duplicate_share",
+            "abstain_share",
+            "invalid_share",
+            "top_bucket_concentration",
             "near_ring_pass_share",
-        }
+        ]
 
     def test_missing_criteria_hook_on_healthy_corpus_is_structural(self, tmp_path):
         """The spine NEVER seals without the criteria binding — a healthy
@@ -145,7 +151,97 @@ class TestDeriveSpine:
             slots_per_block=10,
             expected_rounds=rounds,
             master_seed=20260828,
-            criteria_hook=lambda c, cert: {"sealed": True},
+            criteria_hook=lambda c, cert: {"verdict": "sealed"},
         )
         assert report.verdict == "terminal"
         assert "viability" in report.terminal_finding
+
+    def test_failing_criteria_hook_is_terminal_never_sealed(self, tmp_path):
+        """Round 19 (Kimi/GLM): the hook contract — a hook that reports
+        terminal prevents sealing without touching the spine; never exit-1."""
+        from sibyl.research.rsi_experiment.a7_derive import derive_a7
+
+        path, rounds = _big_corpus(tmp_path)
+        report = derive_a7(
+            path,
+            k_pairs=8,
+            h_blocks=2,
+            slots_per_block=10,
+            expected_rounds=rounds,
+            master_seed=20260828,
+            criteria_hook=lambda c, cert: {"verdict": "terminal", "finding": "crit2_unstable"},
+        )
+        assert report.verdict == "terminal"
+        assert report.terminal_finding == "crit2_unstable"
+
+    def test_malformed_hook_result_is_structural(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_derive import A7DeriveStructural, derive_a7
+
+        path, rounds = _big_corpus(tmp_path)
+        with pytest.raises(A7DeriveStructural):
+            derive_a7(
+                path,
+                k_pairs=8,
+                h_blocks=2,
+                slots_per_block=10,
+                expected_rounds=rounds,
+                master_seed=20260828,
+                criteria_hook=lambda c, cert: {"sealed": True},  # old shape: malformed
+            )
+
+    def test_band_breach_extends_below_cap_and_viability_dominates(self, tmp_path, monkeypatch):
+        """Round 19 (GLM/Kimi): the band ROUTING branch, tested directly —
+        the point bar sits centrally in its own bootstrap distribution by
+        construction, so a NATURAL breach corpus is nearly unbuildable; the
+        band statistic itself is P-A7-4's tested territory. A crafted
+        certificate with a breaching band routes extend below cap; and with
+        viability ALSO failing, terminal dominates (the round-19 swap)."""
+        import dataclasses
+
+        from sibyl.research.rsi_experiment import a7_derive as mod
+        from sibyl.research.rsi_experiment.a7_derive import derive_a7
+
+        path, rounds = _big_corpus(tmp_path)
+        real_derive_bar = mod.derive_bar
+
+        def breaching_bar(rows, *, alpha, master_seed):
+            cert = real_derive_bar(rows, alpha=alpha, master_seed=master_seed)
+            # band far below the true f-validation rate ⇒ breach; bar
+            # unchanged ⇒ viability still clears (hot rows above it)
+            return dataclasses.replace(cert, validation_rate_band=(0.0, 1e-9))
+
+        monkeypatch.setattr(mod, "derive_bar", breaching_bar)
+        report = derive_a7(
+            path,
+            k_pairs=8,
+            h_blocks=2,
+            slots_per_block=10,
+            expected_rounds=rounds,
+            master_seed=20260828,
+            criteria_hook=lambda c, cert: {"verdict": "sealed"},
+        )
+        assert report.verdict == "extend"
+        assert report.extension_reasons == ["validation_band_breach"]
+
+        # dominance: band breach AND dead viability ⇒ TERMINAL, never extend
+        def breaching_bar_high(rows, *, alpha, master_seed):
+            cert = real_derive_bar(rows, alpha=alpha, master_seed=master_seed)
+            return dataclasses.replace(
+                cert,
+                validation_rate_band=(0.0, 1e-9),
+                bar_m_bits=1e9,  # nothing passes ⇒ viability 0 < 5
+            )
+
+        monkeypatch.setattr(mod, "derive_bar", breaching_bar_high)
+        report2 = derive_a7(
+            path,
+            k_pairs=8,
+            h_blocks=2,
+            slots_per_block=10,
+            expected_rounds=rounds,
+            master_seed=20260828,
+            criteria_hook=lambda c, cert: {"verdict": "sealed"},
+        )
+        assert report2.verdict == "terminal"
+        assert report2.terminal_finding == "oos_viability_below_floor"
+        assert report2.extension_reasons == []
