@@ -5,10 +5,72 @@ and the verdict taxonomy.
 
 from __future__ import annotations
 
+# self-contained builders (repo convention: tests/ is not a package on CI)
+import json as _fixture_json
+
 import pytest
 
-# reuse the corpus fixtures from the loader tests
-from tests.unit.research.rsi_experiment.test_a7_corpus import _row, _write_corpus
+from sibyl.research.rsi_experiment.a7_constants import TOKEN_RENDERINGS, margin_bucket
+
+
+def _row(stream, rnd, cidx, block, slot, status="gated_scored", s_bits=-0.5, **over):
+    pair, arm = cidx // 2, "A" if cidx % 2 == 0 else "F"
+    row = {
+        "schema_version": 2,
+        "stream": stream,
+        "round": rnd,
+        "pair": pair,
+        "arm": arm,
+        "collection_index": cidx,
+        "block": block,
+        "slot": slot,
+        "status": status,
+        "params": {"nu": 3.0 + slot, "scale_mult": 1.0, "shift_sd": 0.0}
+        if status in ("gated_scored", "duplicate", "ineligible_proximity")
+        else None,
+        "invalid_text": None,
+        "fingerprint": None,
+        "score_s_bits": float(s_bits) if status == "gated_scored" else None,
+        "leg_d_bits": {str(k): float(s_bits) for k in range(11)}
+        if status == "gated_scored"
+        else None,
+        "distance_nats": 0.05 if status == "gated_scored" else None,
+        "fed_token": (
+            TOKEN_RENDERINGS[margin_bucket(float(s_bits))]
+            if status == "gated_scored"
+            else TOKEN_RENDERINGS["duplicate"]
+            if status == "duplicate"
+            else TOKEN_RENDERINGS["ineligible"]
+        ),
+        "world_block_id": f"r{rnd}-u{cidx}-b{block}",
+        "donor_index": None,
+        "cell_permutation": None,
+        "fed_history_hash": "x",
+        "payload_hash": None,
+        "model_id": "m",
+        "instrument_sha": "i",
+        "ts": "2026-08-21T00:00:00+00:00",
+    }
+    row.update(over)
+    return row
+
+
+def _write_corpus(tmp_path, rows):
+    p = tmp_path / "sealed_a7.jsonl"
+    p.write_text("\n".join(_fixture_json.dumps(r) for r in rows) + "\n")
+    return str(p)
+
+
+def _full_round(rnd, *, n_units=2, blocks=2, slots=2, status_fn=None):
+    rows = []
+    for stream in ("f", "a_own", "a_null"):
+        for cidx in range(n_units):
+            for b in range(blocks):
+                for s in range(slots):
+                    status = status_fn(stream, cidx, b, s) if status_fn else "gated_scored"
+                    sb = -0.5 - 0.01 * (cidx + b + s)
+                    rows.append(_row(stream, rnd, cidx, b, s, status=status, s_bits=sb))
+    return rows
 
 
 def _big_corpus(tmp_path, *, rounds=3, n_units=16, blocks=2, slots=10, f_val_hot=6):
@@ -52,7 +114,6 @@ def _big_corpus(tmp_path, *, rounds=3, n_units=16, blocks=2, slots=10, f_val_hot
 class TestDeriveSpine:
     def test_small_corpus_extends_below_cap(self, tmp_path):
         from sibyl.research.rsi_experiment.a7_derive import derive_a7
-        from tests.unit.research.rsi_experiment.test_a7_corpus import _full_round
 
         path = _write_corpus(tmp_path, _full_round(0))
         report = derive_a7(
@@ -68,7 +129,6 @@ class TestDeriveSpine:
 
     def test_small_corpus_at_cap_is_terminal_non_powerable(self, tmp_path):
         from sibyl.research.rsi_experiment.a7_derive import derive_a7
-        from tests.unit.research.rsi_experiment.test_a7_corpus import _full_round
 
         rows = []
         for rnd in range(6):  # at the cap
