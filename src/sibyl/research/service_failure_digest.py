@@ -628,7 +628,15 @@ def synthesize_cause_hint(
             f"present but malformed; fix the unit file (or reinstall) and `systemctl "
             f"daemon-reload`"
         )
-    if unit_file_state == "disabled":
+    if unit_file_state == "disabled" and not result_verdict_due:
+        # Only use the "disabled" hint when the unit has NOT actually run and
+        # failed. Timer-triggered oneshots have UnitFileState=disabled (you
+        # enable the .timer, not the .service), so after the unit runs and times
+        # out its Result=timeout / ActiveState=failed must reach the
+        # result_verdict_due branch below — not produce the misleading
+        # "Unit is disabled — won't start at boot" message (OPS_TICKET #2955:
+        # sibyl-retrain-dl-experts.service timed out after 6h but was diagnosed
+        # as "disabled" because its service UnitFileState is disabled).
         return (
             f"Unit is disabled — it won't start at boot. "
             f"`sudo systemctl enable --now {unit}` if it should be running."

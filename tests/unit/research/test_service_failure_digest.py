@@ -560,6 +560,34 @@ class TestSynthesizeCauseHint:
         # Actionable: tells the operator how to capture fresh logs.
         assert "systemctl start sibyl-train.service" in hint
 
+    def test_failed_disabled_timeout_yields_result_verdict_not_disabled_hint(self) -> None:
+        # OPS_TICKET #2955: sibyl-retrain-dl-experts.service is a timer-triggered
+        # oneshot whose UnitFileState=disabled (you enable the .timer, not the
+        # .service). The job ran and was killed after exceeding TimeoutStartSec.
+        # synthesize_cause_hint must produce the Result=timeout verdict — NOT the
+        # misleading "Unit is disabled — it won't start at boot" message that fired
+        # before this fix because the disabled check ran before result_verdict_due.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+            "Result": "timeout",
+            "ExecMainStatus": "15",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-retrain-dl-experts.service",
+        )
+        assert "TimeoutStartSec" in hint
+        assert "SIGTERM" in hint
+        # Must NOT blame the disable state — that is a red herring for a
+        # timer-triggered unit that actually ran and was killed.
+        assert "disabled" not in hint.lower()
+        assert "won't start at boot" not in hint
+
     def test_failed_empty_journal_oom_names_memorymax(self) -> None:
         props = {
             "ActiveState": "failed",
