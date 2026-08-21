@@ -67,10 +67,14 @@ def check_volume(corpus: Corpus, constants: Mapping) -> CheckResult:
 
 
 def _strictly_monotone(series: list[float]) -> bool:
+    # pairwise zip is INHERENTLY length-mismatched (series[1:] is one
+    # shorter) — strict=True here raised ValueError exactly when the series
+    # WAS monotone, because all() only reaches zip exhaustion on the
+    # all-True path (gmk round-3 boundary, 2026-08-21)
     if len(series) < 2:
         return False
-    inc = all(b > a for a, b in zip(series, series[1:], strict=True))
-    dec = all(b < a for a, b in zip(series, series[1:], strict=True))
+    inc = all(b > a for a, b in zip(series, series[1:]))
+    dec = all(b < a for a, b in zip(series, series[1:]))
     return inc or dec
 
 

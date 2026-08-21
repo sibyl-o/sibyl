@@ -531,7 +531,7 @@ is a §2.7 deviation applicable only to a run-5 lineage.
 | `src/sibyl/research/rsi_experiment/a6_constants.py` | `b4416a596f815eaef97060e6d27af7237bf07dd0048f37406ade1ae517df9336` |
 | `src/sibyl/research/rsi_experiment/corpus.py` | `b8582f0c81fed0afd140e1e50df2e31b836daaf5c4bbe24d1277a0c500e5a39a` |
 | `src/sibyl/research/rsi_experiment/llm_nulls.py` | `d0ac9ee47a1c8cdbf2c9b94947a544bb1c5a8a2ce2153278c885564af31b05cc` |
-| `src/sibyl/research/rsi_experiment/corpus_sufficiency.py` | `6c233e839dfcd04079c0c5007766652885b6b50c211d12678104f520db5c49f0` |
+| `src/sibyl/research/rsi_experiment/corpus_sufficiency.py` | `850316e9183691b4caa78b0a78a36217cf0c6f9a5b41ef390dcf8259399817bd` |
 | `src/sibyl/research/rsi_experiment/derivation.py` | `aafff0a0274e4978ebea19ea97b4bb0618d334752521c02fcf61b1d3aa157d65` |
 
 The hashes above supersede the PR #1928 first-commit values: a 7-leg
@@ -576,7 +576,57 @@ base seed 20260820 is hardcoded — there is no seed flag.
 | `src/sibyl/research/rsi_experiment/state.py` | `2cdf3f2b006f54e2ac18af79d0a0f797849c350daa9c669520fe7dbd9b282794` |
 | `src/sibyl/research/rsi_experiment/canary.py` | `84572e12fca3cf529b22540cac7ae9fda6ba695230046d633b1820e3692c2b3c` |
 | `src/sibyl/research/rsi_experiment/worlds.py` | `204d77041575f9095aafea2dbf49b0c7a65055c6a8f779fbc5eb132572959de6` |
-| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `88304306e588695121490520c3cb21f586a942e836c2ac6c7a89b1e2e7d6e520` |
+| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `a56a3f1618e1b5fc4f8291f3cdee2d4718791538abd0185d76f50d4fc26484f1` |
+
+*(Mid-collection instrument repair — 2026-08-21, the round-3 boundary
+crash. The frozen `_strictly_monotone` helper used
+`zip(series, series[1:], strict=True)`: the pairwise idiom is
+inherently length-mismatched, and `all()` short-circuits on any False,
+so the ValueError fired exactly and only when a per-round series WAS
+strictly monotone — the instrument could not emit the §2.4(b) verdict
+on the entire input class it exists to detect. The repair (drop
+`strict=True`; `corpus_sufficiency.py` `6c233e83…` → `850316e9…`) is an
+INPUT-INDEPENDENT crash fix: the §2.4(b) definition, statistic, band,
+and every constant are unchanged; for every input the repaired function
+returns exactly what the pre-registered definition states, and no
+corpus datum influenced the change's direction — the crash itself
+proves the repaired check will FLAG the current corpus (the
+conservative direction; a flagged composition can only extend
+collection or terminate, never hasten a seal). §4's "any change is a
+§2.7 deviation applicable only to a run-5 lineage" clause, read
+literally, would make run 4 impossible under ANY repaired instrument —
+an incoherent reading for a crash whose fix exercises no degree of
+freedom; the §2.7 firewall's operative concern (corpus outcomes may not
+change generator, gate, criterion definitions, or any α) is untouched.
+The three collected rounds were produced entirely under the unchanged
+COLLECTION identity; the driver's provenance continuity now refuses on
+collection-identity drift and records derivation-surface supersessions
+(the split this note rides in on). A 7-leg panel (PR #1935, adjudication
+attached) confirmed the equivalence proof — the frozen code could never
+return True, so the repair's total behavioral delta is {crash → flag} on
+exactly the detection class, and boundaries 1–2 completed on the
+short-circuit path, which is bit-identical pre/post repair, so every
+historical decision that shaped the corpus is invariant — and drove two
+hardenings: key-set asymmetry in the identity comparison now refuses
+regardless of key class (a missing derivation key previously sailed
+through as supersession), and every supersession launch must carry this
+note's ruling reference into the durable provenance record (blank ref
+refuses). Membership of every identity key is pinned by test in both
+drift directions.
+
+PROPOSED RULING (for operator signature): an input-independent crash
+repair whose verdict-content is provably equivalent on every input the
+frozen instrument could evaluate, whose only new emission is the
+pre-registered flag, and whose first verdict on the existing corpus is
+predetermined and ADVERSE to sealing, is a recordable derivation-surface
+supersession on the same lineage — not the §2.7 deviation the run-5
+clause addresses, whose operative concern (corpus outcomes changing
+generator, gate, criterion definitions, or α) is untouched. This
+precedent covers ONLY such repairs; any change failing any of those
+three conditions remains a run-5-lineage deviation. RULING — signed:
+operator (dro), 2026-08-21 08:57 EDT ("looks good proceed"), on the
+panel-adjudicated PR #1935 text. The repaired instrument is authorized
+to run against the attempt2 lineage.)*
 
 *(Third and final launch-reality scoping: gmk's runtime-state
 architecture deliberately sets skip-worktree on 369 tracked seed files

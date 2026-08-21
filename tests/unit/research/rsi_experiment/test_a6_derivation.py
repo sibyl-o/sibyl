@@ -462,6 +462,38 @@ class TestSufficiencyChecks:
         c = Corpus.load(_write_corpus(tmp_path, rows), k_pairs=2, h_blocks=2, slots_per_block=4)
         assert check_composition(c, A6_CONSTANTS).ok
 
+    def test_strictly_monotone_series_is_true_not_a_crash(self):
+        # gmk 2026-08-21 round-3 boundary crash: zip(series, series[1:],
+        # strict=True) raises ValueError exactly when the series IS monotone
+        # — all() short-circuits on any False, so only the all-True path
+        # reaches zip exhaustion (series[1:] is always one shorter). The
+        # helper must FLAG monotone, never raise.
+        from sibyl.research.rsi_experiment.corpus_sufficiency import _strictly_monotone
+
+        assert _strictly_monotone([0.30, 0.20, 0.10]) is True
+        assert _strictly_monotone([0.10, 0.20, 0.30]) is True
+        assert _strictly_monotone([0.30, 0.10]) is True
+        assert _strictly_monotone([0.20, 0.30, 0.10]) is False
+        assert _strictly_monotone([0.20, 0.20, 0.20]) is False
+        assert _strictly_monotone([0.50]) is False
+        assert _strictly_monotone([]) is False
+
+    def test_composition_flags_monotone_per_round_trend(self):
+        # end-to-end through check_composition: a strictly decreasing
+        # per-round series must produce a PROBLEM string, not an exception
+        from sibyl.research.rsi_experiment.corpus import COMPOSITION_CLASSES
+
+        class _Stub:
+            def composition_rates(self, stream, collection_parity):
+                return dict.fromkeys(COMPOSITION_CLASSES, 0.2)
+
+            def per_round_rates(self, stream):
+                return {"pass": [0.30, 0.20, 0.10]}
+
+        res = check_composition(_Stub(), A6_CONSTANTS)
+        assert not res.ok
+        assert "strictly monotone" in res.detail
+
     def test_instrument_constancy_red_on_model_drift(self, tmp_path):
         rows = _mini_corpus_rows()
         rows[5]["model_id"] = "claude-sonnet-5@snap2"

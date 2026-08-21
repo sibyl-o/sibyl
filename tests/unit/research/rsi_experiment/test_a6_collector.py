@@ -597,3 +597,146 @@ class TestRound6Hardening:
         assert n == 1
         c = Corpus.load(str(seal_path), k_pairs=2, h_blocks=2, slots_per_block=4)
         assert c.excluded_unit_count == 1
+
+
+class TestDriverIdentityDrift:
+    """The driver's provenance-continuity predicate: COLLECTION-identity
+    drift (what produced the rows) refuses; DERIVATION-side drift (frozen
+    derivation hashes / driver / repo sha — code the rows never passed
+    through) is a recorded supersession, because the freeze tripwire
+    already guarantees only §4-recorded versions can run. Without the
+    split, fixing a derivation bug strands a lineage of real calls."""
+
+    @staticmethod
+    def _driver():
+        import importlib.util
+        import pathlib
+        import sys as _sys
+
+        path = pathlib.Path(__file__).resolve().parents[4] / "scripts" / "rsi_collect_corpus.py"
+        saved = list(_sys.path)
+        try:
+            spec = importlib.util.spec_from_file_location("rsi_collect_corpus_drift_test", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            _sys.path[:] = saved
+        return mod
+
+    @staticmethod
+    def _identity():
+        return {
+            "model": "claude-sonnet-5",
+            "instrument_git_sha": "aaaa",
+            "master_seed": 20260820,
+            "geometry_sha256": "geo",
+            "prompt_template_hash": "tpl",
+            "driver_sha256": "drv",
+            "python_version": "3.12.1",
+            "numpy_version": "2.0.0",
+            "frozen_hashes": {"x": "1"},
+            "instrument_hashes": {"y": "2"},
+        }
+
+    def test_identical_identity_is_ok(self):
+        drv = self._driver()
+        ident = self._identity()
+        kind, drifted = drv.evaluate_identity_drift(ident, dict(ident))
+        assert kind == "ok"
+        assert drifted == []
+
+    def test_collection_field_drift_refuses(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        cur["geometry_sha256"] = "OTHER"
+        kind, drifted = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "refuse"
+        assert drifted == ["geometry_sha256"]
+
+    def test_instrument_hash_drift_refuses(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        cur["instrument_hashes"] = {"y": "CHANGED"}
+        kind, _ = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "refuse"
+
+    def test_derivation_only_drift_is_supersession(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        cur["frozen_hashes"] = {"x": "FIXED"}
+        cur["driver_sha256"] = "NEWDRV"
+        cur["instrument_git_sha"] = "bbbb"
+        kind, drifted = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "supersession"
+        assert set(drifted) == {"frozen_hashes", "driver_sha256", "instrument_git_sha"}
+
+    def test_mixed_drift_refuses(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        cur["frozen_hashes"] = {"x": "FIXED"}
+        cur["model"] = "claude-other"
+        kind, _ = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "refuse"
+
+    def test_missing_or_extra_key_refuses(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        del prior["numpy_version"]
+        kind, _ = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "refuse"
+        prior2, cur2 = self._identity(), self._identity()
+        cur2["novel_key"] = "??"
+        kind2, _ = drv.evaluate_identity_drift(prior2, cur2)
+        assert kind2 == "refuse"
+
+    def test_full_membership_matrix(self):
+        """Panel round 8 (Kimi/GLM): pin EVERY key's class in both drift
+        directions, and pin that key-set ASYMMETRY refuses regardless of
+        class — a missing DERIVATION key must not sail through as
+        supersession (the fail-open the round-8 panel caught)."""
+        drv = self._driver()
+        collection = (
+            "model",
+            "master_seed",
+            "geometry_sha256",
+            "prompt_template_hash",
+            "instrument_hashes",
+            "python_version",
+            "numpy_version",
+        )
+        derivation = ("frozen_hashes", "driver_sha256", "instrument_git_sha")
+        mutants = {"frozen_hashes": {"x": "MUT"}, "instrument_hashes": {"y": "MUT"}}
+        for key in collection:
+            prior, cur = self._identity(), self._identity()
+            cur[key] = mutants.get(key, "MUTATED")
+            kind, _ = drv.evaluate_identity_drift(prior, cur)
+            assert kind == "refuse", f"value drift on collection key {key}"
+        for key in derivation:
+            prior, cur = self._identity(), self._identity()
+            cur[key] = mutants.get(key, "MUTATED")
+            kind, _ = drv.evaluate_identity_drift(prior, cur)
+            assert kind == "supersession", f"value drift on derivation key {key}"
+        for key in collection + derivation:
+            prior, cur = self._identity(), self._identity()
+            del prior[key]
+            kind, _ = drv.evaluate_identity_drift(prior, cur)
+            assert kind == "refuse", f"key {key} missing from prior"
+            prior2, cur2 = self._identity(), self._identity()
+            del cur2[key]
+            kind2, _ = drv.evaluate_identity_drift(prior2, cur2)
+            assert kind2 == "refuse", f"key {key} missing from current"
+
+    def test_supersession_record_requires_ruling_ref(self):
+        """Panel round 8 (Kimi issue 3): a supersession launch must carry
+        its authorizing §4 ruling reference into the DURABLE provenance
+        record; a blank ref refuses — supersession without a recorded
+        ruling is just drift."""
+        drv = self._driver()
+        rec = drv.supersession_record(["frozen_hashes"])
+        assert rec["drifted"] == ["frozen_hashes"]
+        assert "§4" in rec["ruling_ref"]
+        drv.SUPERSESSION_RULING_REF = ""
+        import pytest as _pytest
+
+        with _pytest.raises(RuntimeError):
+            drv.supersession_record(["frozen_hashes"])
