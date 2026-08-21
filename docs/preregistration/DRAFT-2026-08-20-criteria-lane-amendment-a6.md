@@ -576,7 +576,7 @@ base seed 20260820 is hardcoded — there is no seed flag.
 | `src/sibyl/research/rsi_experiment/state.py` | `2cdf3f2b006f54e2ac18af79d0a0f797849c350daa9c669520fe7dbd9b282794` |
 | `src/sibyl/research/rsi_experiment/canary.py` | `84572e12fca3cf529b22540cac7ae9fda6ba695230046d633b1820e3692c2b3c` |
 | `src/sibyl/research/rsi_experiment/worlds.py` | `204d77041575f9095aafea2dbf49b0c7a65055c6a8f779fbc5eb132572959de6` |
-| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `68bfbf04ac2c1fb49d60a14090ebcffde05de069b407ccd0904a51d32ce4407a` |
+| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `a56a3f1618e1b5fc4f8291f3cdee2d4718791538abd0185d76f50d4fc26484f1` |
 
 *(Mid-collection instrument repair — 2026-08-21, the round-3 boundary
 crash. The frozen `_strictly_monotone` helper used
@@ -601,9 +601,31 @@ change generator, gate, criterion definitions, or any α) is untouched.
 The three collected rounds were produced entirely under the unchanged
 COLLECTION identity; the driver's provenance continuity now refuses on
 collection-identity drift and records derivation-surface supersessions
-(the split this note rides in on). RULING — operator sign-off required
-before the repaired instrument runs against the attempt2 lineage:
-[pending].)*
+(the split this note rides in on). A 7-leg panel (PR #1935, adjudication
+attached) confirmed the equivalence proof — the frozen code could never
+return True, so the repair's total behavioral delta is {crash → flag} on
+exactly the detection class, and boundaries 1–2 completed on the
+short-circuit path, which is bit-identical pre/post repair, so every
+historical decision that shaped the corpus is invariant — and drove two
+hardenings: key-set asymmetry in the identity comparison now refuses
+regardless of key class (a missing derivation key previously sailed
+through as supersession), and every supersession launch must carry this
+note's ruling reference into the durable provenance record (blank ref
+refuses). Membership of every identity key is pinned by test in both
+drift directions.
+
+PROPOSED RULING (for operator signature): an input-independent crash
+repair whose verdict-content is provably equivalent on every input the
+frozen instrument could evaluate, whose only new emission is the
+pre-registered flag, and whose first verdict on the existing corpus is
+predetermined and ADVERSE to sealing, is a recordable derivation-surface
+supersession on the same lineage — not the §2.7 deviation the run-5
+clause addresses, whose operative concern (corpus outcomes changing
+generator, gate, criterion definitions, or α) is untouched. This
+precedent covers ONLY such repairs; any change failing any of those
+three conditions remains a run-5-lineage deviation. RULING — operator
+sign-off required before the repaired instrument runs against the
+attempt2 lineage: [pending].)*
 
 *(Third and final launch-reality scoping: gmk's runtime-state
 architecture deliberately sets skip-worktree on 369 tracked seed files

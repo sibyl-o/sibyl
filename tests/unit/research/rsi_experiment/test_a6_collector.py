@@ -688,3 +688,55 @@ class TestDriverIdentityDrift:
         cur2["novel_key"] = "??"
         kind2, _ = drv.evaluate_identity_drift(prior2, cur2)
         assert kind2 == "refuse"
+
+    def test_full_membership_matrix(self):
+        """Panel round 8 (Kimi/GLM): pin EVERY key's class in both drift
+        directions, and pin that key-set ASYMMETRY refuses regardless of
+        class — a missing DERIVATION key must not sail through as
+        supersession (the fail-open the round-8 panel caught)."""
+        drv = self._driver()
+        collection = (
+            "model",
+            "master_seed",
+            "geometry_sha256",
+            "prompt_template_hash",
+            "instrument_hashes",
+            "python_version",
+            "numpy_version",
+        )
+        derivation = ("frozen_hashes", "driver_sha256", "instrument_git_sha")
+        mutants = {"frozen_hashes": {"x": "MUT"}, "instrument_hashes": {"y": "MUT"}}
+        for key in collection:
+            prior, cur = self._identity(), self._identity()
+            cur[key] = mutants.get(key, "MUTATED")
+            kind, _ = drv.evaluate_identity_drift(prior, cur)
+            assert kind == "refuse", f"value drift on collection key {key}"
+        for key in derivation:
+            prior, cur = self._identity(), self._identity()
+            cur[key] = mutants.get(key, "MUTATED")
+            kind, _ = drv.evaluate_identity_drift(prior, cur)
+            assert kind == "supersession", f"value drift on derivation key {key}"
+        for key in collection + derivation:
+            prior, cur = self._identity(), self._identity()
+            del prior[key]
+            kind, _ = drv.evaluate_identity_drift(prior, cur)
+            assert kind == "refuse", f"key {key} missing from prior"
+            prior2, cur2 = self._identity(), self._identity()
+            del cur2[key]
+            kind2, _ = drv.evaluate_identity_drift(prior2, cur2)
+            assert kind2 == "refuse", f"key {key} missing from current"
+
+    def test_supersession_record_requires_ruling_ref(self):
+        """Panel round 8 (Kimi issue 3): a supersession launch must carry
+        its authorizing §4 ruling reference into the DURABLE provenance
+        record; a blank ref refuses — supersession without a recorded
+        ruling is just drift."""
+        drv = self._driver()
+        rec = drv.supersession_record(["frozen_hashes"])
+        assert rec["drifted"] == ["frozen_hashes"]
+        assert "§4" in rec["ruling_ref"]
+        drv.SUPERSESSION_RULING_REF = ""
+        import pytest as _pytest
+
+        with _pytest.raises(RuntimeError):
+            drv.supersession_record(["frozen_hashes"])

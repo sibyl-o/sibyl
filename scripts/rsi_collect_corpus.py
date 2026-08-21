@@ -118,22 +118,52 @@ INSTRUMENT_HASHES = {
 #: recorded SUPERSESSION — legitimate only because the freeze tripwire
 #: verifies the CURRENT §4 tables on every launch, so only
 #: amendment-recorded versions can ever execute.
+#:
+#: LOAD-BEARING INVARIANT (panel round 8): this driver is
+#: orchestration-only — every row-AFFECTING parameter (model, seed,
+#: geometry, prompt template, the collection modules themselves,
+#: python/numpy) MUST be represented by a collection-identity key, never
+#: only by driver_sha256. instrument_git_sha's membership here is
+#: content-redundancy only (mixed drift refuses, so it can supersede only
+#: while instrument_hashes is unchanged). A driver change that touches
+#: row-affecting behavior must move the corresponding value into the
+#: collection identity FIRST; the membership matrix test pins every key.
 _DERIVATION_IDENTITY_KEYS = ("frozen_hashes", "driver_sha256", "instrument_git_sha")
+
+#: §4 ruling reference REQUIRED for any supersession launch — carried into
+#: the durable provenance record so every supersession is linked to the
+#: amendment note that authorizes it. Blank ⇒ supersession REFUSES (a
+#: supersession without a recorded ruling is just drift). Update this
+#: alongside each §4 supersession note.
+SUPERSESSION_RULING_REF = (
+    "A6 §4 addendum 2026-08-21 — mid-collection instrument repair "
+    "(corpus_sufficiency 6c233e83…→850316e9…; operator-signed RULING line)"
+)
 
 
 def evaluate_identity_drift(prior: dict, current: dict) -> tuple[str, list[str]]:
     """Classify provenance drift across launches: 'ok' | 'supersession' |
-    'refuse'. Any unknown/missing/extra key is COLLECTION drift (refuse) —
-    fail-closed by construction."""
-    drifted = sorted(
-        k for k in (set(prior) | set(current)) if prior.get(k, ...) != current.get(k, ...)
-    )
-    collection_drift = [k for k in drifted if k not in _DERIVATION_IDENTITY_KEYS]
-    if collection_drift:
+    'refuse'. Key-set ASYMMETRY (a key missing from either side) refuses
+    regardless of the key's class, as does any collection-key value drift
+    — fail-closed by construction (panel round 8: without the set guard, a
+    missing DERIVATION key sailed through as supersession)."""
+    if set(prior) != set(current):
+        return "refuse", sorted(set(prior) ^ set(current))
+    drifted = sorted(k for k in prior if prior[k] != current[k])
+    if any(k not in _DERIVATION_IDENTITY_KEYS for k in drifted):
         return "refuse", drifted
     if drifted:
         return "supersession", drifted
     return "ok", []
+
+
+def supersession_record(drifted: list[str]) -> dict:
+    """Durable launch-record entry for a derivation-surface supersession.
+    Raises if no §4 ruling reference is embedded — a supersession without
+    an authorizing ruling must not launch."""
+    if not SUPERSESSION_RULING_REF.strip():
+        raise RuntimeError("supersession without a §4 ruling reference — refuse")
+    return {"drifted": drifted, "ruling_ref": SUPERSESSION_RULING_REF}
 
 
 MODEL = "claude-sonnet-5"  # the run-3 instrument's model, unchanged
@@ -407,6 +437,7 @@ def main() -> int:
         "instrument_hashes": INSTRUMENT_HASHES,
     }
     launches: list[dict] = []
+    supersession: dict | None = None
     if prov_path.exists():
         launches = json.loads(prov_path.read_text())
         prior = launches[0]["identity"]
@@ -415,11 +446,17 @@ def main() -> int:
             print(f"PROVENANCE DRIFT across launches: {drift} — refuse", file=sys.stderr)
             return 1
         if kind == "supersession":
+            try:
+                supersession = supersession_record(drift)
+            except RuntimeError as exc:
+                print(f"PROVENANCE: {exc}", file=sys.stderr)
+                return 1
             print(
                 f"DERIVATION SUPERSESSION across launches: {drift} — collection "
                 "identity intact (rows are a function of model/seed/geometry/"
                 "prompt/instrument only); the freeze tripwire verified the "
                 "CURRENT §4 tables above; committed rows are never re-drawn. "
+                f"Authorizing ruling: {supersession['ruling_ref']}. "
                 "Proceeding under the superseding derivation surface."
             )
     elif ledger_path.exists():
@@ -429,7 +466,10 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    launches.append({"at": datetime.now(UTC).isoformat(), "identity": identity})
+    launch_entry: dict = {"at": datetime.now(UTC).isoformat(), "identity": identity}
+    if supersession is not None:
+        launch_entry["supersession"] = supersession
+    launches.append(launch_entry)
     prov_path.write_text(json.dumps(launches, indent=2) + "\n")
 
     ledger = CorpusLedger(ledger_path)
