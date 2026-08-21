@@ -519,6 +519,10 @@
     "class": "DARK_DEFERRED",
     "reason": "A7 phase P-A7-5c (2026-08-21): replicate engine lands tested-first; runtime consumer = a7_criteria.seal_a7_criteria via the P-A7-7 driver's criteria hook per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove alongside the a7_criteria entry."
   },
+  "src/sibyl/research/rsi_experiment/a7_sweep.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "A7 phase P-A7-6a (2026-08-21): certified pre-launch sweep lands tested-first; consumer = the P-A7-6 artifact-generation script feeding the freeze record per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when the artifact script wires run_certified_sweep."
+  },
   "src/sibyl/research/rsi_experiment/a7_sufficiency.py": {
     "class": "DARK_DEFERRED",
     "reason": "A7 phase P-A7-5a (2026-08-21): tested-first; consumer = P-A7-5b derive script per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when rsi_derive_criteria_a7.py wires it."
