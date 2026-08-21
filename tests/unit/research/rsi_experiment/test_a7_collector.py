@@ -125,7 +125,6 @@ class TestCollectA7Round:
 
     @staticmethod
     def _round(tmp_path, script_fn=None):
-        import math as _math
         import random as _random
 
         import numpy as np
@@ -240,6 +239,7 @@ class TestCollectA7Round:
     def test_resume_never_redraws(self, tmp_path):
         rows1, gens1, cc = self._round(tmp_path)
         n_calls_1 = sum(len(g.received) for g in gens1.values())
+        assert n_calls_1 == 24  # every slot drew exactly once live
         # second invocation over the same ledger: everything committed,
         # zero generator calls
         rows2, gens2, _ = self._round(tmp_path)
