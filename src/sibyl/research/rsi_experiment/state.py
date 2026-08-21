@@ -66,6 +66,10 @@ class SlotStatus(StrEnum):
     ABSTAINED = "abstained"  # generator declined the slot
     DUPLICATE = "duplicate"  # replayed artifact — in the denominator, never a pass
     ERROR = "error"  # generator or gate raised; never silently retried
+    # ---- A7 measurement lane (amendment IN FORCE 2026-08-21) ----
+    INELIGIBLE_PROXIMITY = "ineligible_proximity"  # §2.3 ring: hugging the incumbent
+    GATED_SCORED = "gated_scored"  # scored by S; PASS exists only at the
+    # measurement layer (S vs the sealed bar) — never as a row status
 
     @property
     def is_pass(self) -> bool:
