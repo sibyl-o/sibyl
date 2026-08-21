@@ -41,13 +41,22 @@ different seed would be a §2.7 deviation, not a CLI option.
 
 from __future__ import annotations
 
-import argparse
-import hashlib
-import json
-import subprocess
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
+
+# FIRST, before ANY further import: drop the auto-prepended script dir from
+# sys.path — an untracked scripts/json.py (or hashlib.py, …) would otherwise
+# shadow stdlib for everything below (PR #1930 panel, 7/7). The one module
+# this driver needs from scripts/ (rsi_build_geometry) is added back
+# explicitly later and is covered by the import-closure audit.
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+sys.path[:] = [p for p in sys.path if p not in ("", _SCRIPTS_DIR)]
+
+import argparse  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import subprocess  # noqa: E402
+from datetime import UTC, datetime  # noqa: E402
 
 #: §4 freeze record, transcribed — the frozen derivation surface
 FROZEN_HASHES = {
@@ -153,20 +162,38 @@ def main() -> int:
             return 1
     print("freeze tripwire: §4 + instrument hashes verified ✓")
 
-    # ---- precondition 2: CLEAN TREE (tracked files only: the guard exists
-    # to catch uncommitted INSTRUMENT edits, which are necessarily tracked
-    # modifications — untracked runtime artifacts (gmk daemon checkpoints
-    # etc.) cannot alter the hashed, import-asserted instrument and must not
-    # block a launch)
-    dirty = subprocess.run(
-        ["git", "status", "--porcelain", "--untracked-files=no"],
+    # ---- precondition 2: CLEAN TREE with a narrow untracked ALLOWLIST
+    # (PR #1930 panel, 7/7): tracked modifications ALWAYS refuse; untracked
+    # files refuse UNLESS they sit under data/ — the non-importable runtime-
+    # artifact tree (gmk daemon checkpoints etc.). Everything the instrument
+    # READS from data/ is sha-pinned (the geometry) or lives in the gitignored
+    # out-dir, so an allowed untracked file cannot reach execution; any
+    # untracked file anywhere else (scripts/, src/, root — the import-
+    # shadowing surface) stays a loud launch blocker. The import-closure
+    # audit below is the backstop for anything that slips through.
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
         capture_output=True,
         text=True,
         cwd=root,
         check=True,
-    ).stdout.strip()
-    if dirty:
-        print(f"DIRTY TREE (tracked modifications) — refuse to collect:\n{dirty}", file=sys.stderr)
+    ).stdout.splitlines()
+    violations = [ln for ln in status if not (ln.startswith("??") and ln[3:].startswith("data/"))]
+    if violations:
+        print("DIRTY TREE — refuse to collect:\n" + "\n".join(violations), file=sys.stderr)
+        return 1
+    # skip-worktree/assume-unchanged would make a tracked edit invisible to
+    # porcelain — refuse any non-normal index flag (panel, Kimi)
+    flagged = subprocess.run(
+        ["git", "ls-files", "-v"], capture_output=True, text=True, cwd=root, check=True
+    ).stdout
+    lowered = [ln for ln in flagged.splitlines() if ln and ln[0] != "H"]
+    if lowered:
+        print(
+            "INDEX FLAGS — skip-worktree/assume-unchanged set on tracked files:\n"
+            + "\n".join(lowered[:5]),
+            file=sys.stderr,
+        )
         return 1
 
     import numpy as _np
@@ -216,8 +243,35 @@ def main() -> int:
             print(f"IMPORT-PATH MISMATCH: executing {mod_path}, verified {root}", file=sys.stderr)
             return 1
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, _SCRIPTS_DIR)
     from rsi_build_geometry import load_geometry
+
+    # ---- precondition 3b: IMPORT-CLOSURE AUDIT (PR #1930 panel, Kimi):
+    # every module executing from inside the repo must be a git-TRACKED
+    # file — an untracked shadow module, in-repo sitecustomize, or injected
+    # submodule anywhere in the closure refuses the launch.
+    tracked = set(
+        subprocess.run(
+            ["git", "ls-files"], capture_output=True, text=True, cwd=root, check=True
+        ).stdout.splitlines()
+    )
+    for name, mod in list(sys.modules.items()):
+        f = getattr(mod, "__file__", None)
+        if f is None:
+            continue  # builtins / frozen
+        p = Path(f).resolve()
+        try:
+            rel_path = p.relative_to(root)
+        except ValueError:
+            continue  # stdlib / venv — outside the tree
+        if ".venv" in rel_path.parts:
+            continue  # in-repo virtualenv site-packages (gitignored)
+        if str(rel_path) not in tracked:
+            print(
+                f"UNVERIFIED MODULE EXECUTED FROM THE TREE: {name} -> {rel_path}",
+                file=sys.stderr,
+            )
+            return 1
 
     if not geometry.exists():
         print(f"geometry artifact missing: {geometry}", file=sys.stderr)
