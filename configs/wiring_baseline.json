@@ -503,6 +503,14 @@
     "class": "DARK_DEFERRED",
     "reason": "A7 phase P-A7-3 (2026-08-21): three-stream collection machinery lands tested-first; the production consumer is the A7 launch driver (P-A7-7) per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove this entry when scripts/rsi_a7_collect.py wires collect_a7_round."
   },
+  "src/sibyl/research/rsi_experiment/a7_corpus.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "A7 phase P-A7-5a (2026-08-21): tested-first; consumer = P-A7-5b derive script per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when rsi_derive_criteria_a7.py wires it."
+  },
+  "src/sibyl/research/rsi_experiment/a7_sufficiency.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "A7 phase P-A7-5a (2026-08-21): tested-first; consumer = P-A7-5b derive script per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when rsi_derive_criteria_a7.py wires it."
+  },
   "src/sibyl/research/rsi_power.py": {
     "class": "DARK_DEFERRED",
     "reason": "DELIBERATELY DARK, same rationale as rsi_controls.py. Sizes the v1.1 two-arm experiment BEFORE it runs (amendment A2 D6/D7): pure simulation over synthetic trajectories, no production surface. Its first result retired the design as written \u2014 one adaptive vs one frozen trajectory is K=1, whose sign-flip randomization test has a minimum achievable p of 0.5, so it could never have produced a significant result. Frozen replacement: K=12 pairs, H=12 blocks, scored two-sided with OBF alpha-spending and an intersection-union conjunction. Wire at step 5 alongside rsi_controls."
