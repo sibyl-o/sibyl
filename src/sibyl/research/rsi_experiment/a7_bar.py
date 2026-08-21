@@ -76,6 +76,10 @@ class BarCertificate:
     #: the CONFIGURED α (input parameter recorded for the record) — never an
     #: empirical rate; the ref exceedance is ≤ α by estimator construction
     alpha_pass: float
+    #: §2.7 v2 band: the f-VALIDATION pass rate implied by each bootstrap
+    #: bar, [2.5%, 97.5%] — the cluster-honest replacement for v1's
+    #: binomial band; gates f-validation ONLY (v2.1)
+    validation_rate_band: tuple[float, float] = (0.0, 1.0)
     corpus_sha256: str | None = None  # stamped by the seal step (P-A7-5)
 
 
@@ -151,6 +155,31 @@ def derive_bar(rows: dict, *, alpha: float, master_seed: int) -> BarCertificate:
             per_stream[stream] = 0.0
     ci_lo = min(ci[0], bar)
     ci_hi = max(ci[1], bar)
+    # the §2.7 validation band: the f-VALIDATION pass rate implied by each
+    # bootstrap bar (cluster-honest by construction — the band inherits the
+    # trajectory-grain resampling)
+    f_val_scores = [
+        float(r["score_s_bits"])
+        for r in rows.values()
+        if r.get("stream") == "f"
+        and r.get("status") == "gated_scored"
+        and bar_partition(master_seed, rnd=r["round"], cidx=r["collection_index"], block=r["block"])
+        == "validation"
+    ]
+    if not f_val_scores:
+        # round 17 (five legs convergent): a vacuous band would certify
+        # anything — a gate enforces its own precondition, never relies on
+        # a floor wired in a different layer
+        raise ValueError(
+            "derive_bar: no gated f-validation scores — cannot derive the "
+            "validation band (an all-abstain validation stream satisfies "
+            "block floors but yields nothing to gate on)"
+        )
+    # per-replicate rate = exceedances of the FIXED observed validation
+    # scores under that replicate's bar (round 17, Kimi: convention pinned
+    # — the denominator never resamples, so no per-replicate 0/0 exists)
+    rates = sorted(sum(1 for s in f_val_scores if s > b) / len(f_val_scores) for b in boots)
+    band = (rates[int(0.025 * len(rates))], rates[int(0.975 * len(rates)) - 1])
     return BarCertificate(
         bar_m_bits=bar,
         n_ref=len(ref),
@@ -158,6 +187,7 @@ def derive_bar(rows: dict, *, alpha: float, master_seed: int) -> BarCertificate:
         block_bootstrap_ci=(ci_lo, ci_hi),
         per_stream_pass=per_stream,
         alpha_pass=alpha,
+        validation_rate_band=band,
     )
 
 
