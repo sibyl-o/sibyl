@@ -172,19 +172,21 @@ def main() -> int:
     # shadowing surface) stays a loud launch blocker. The import-closure
     # audit below is the backstop for anything that slips through.
     status = subprocess.run(
-        ["git", "status", "--porcelain", "--untracked-files=all"],
+        ["git", "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all"],
         capture_output=True,
         text=True,
         cwd=root,
         check=True,
     ).stdout.splitlines()
-    # allowlisted untracked trees: non-importable runtime/model artifacts
-    # (gmk holds daemon checkpoints under data/ and PG-registry model
-    # artifacts under models/ — neither is on sys.path, neither is read by
-    # the instrument; the import-closure audit is the backstop)
-    allowed_untracked = ("data/", "models/")
+    # allowlisted non-importable trees: runtime/model artifacts (gmk holds
+    # daemon checkpoints under data/ and PG-registry model artifacts under
+    # models/ — neither is on sys.path; everything the instrument reads
+    # from them is sha-pinned; the import-closure audit is the backstop).
+    # The same tuple scopes BOTH the untracked allowlist and the index-flag
+    # carve-out below — one criterion, one list, tighten both in one edit.
+    nonimportable_trees = ("data/", "models/")
     violations = [
-        ln for ln in status if not (ln.startswith("??") and ln[3:].startswith(allowed_untracked))
+        ln for ln in status if not (ln.startswith("??") and ln[3:].startswith(nonimportable_trees))
     ]
     if violations:
         print("DIRTY TREE — refuse to collect:\n" + "\n".join(violations), file=sys.stderr)
@@ -195,14 +197,23 @@ def main() -> int:
     # deliberately skip-worktrees tracked seed files under data/ and
     # models/ — the same criterion applies: off sys.path, outside the
     # instrument's read-closure, so a masked edit there cannot reach
-    # execution; a flag on ANY source/instrument path still refuses.
+    # execution. The carve-out admits ONLY the two tags that architecture
+    # produces (S skip-worktree, h assume-unchanged); any other non-normal
+    # tag (unmerged, removed, …) refuses EVERYWHERE, and a flag on ANY
+    # source/instrument path still refuses (panel round 7, GLM).
     flagged = subprocess.run(
-        ["git", "ls-files", "-v"], capture_output=True, text=True, cwd=root, check=True
+        ["git", "-c", "core.quotepath=false", "ls-files", "-v"],
+        capture_output=True,
+        text=True,
+        cwd=root,
+        check=True,
     ).stdout
     lowered = [
         ln
         for ln in flagged.splitlines()
-        if ln and ln[0] != "H" and not ln[2:].startswith(allowed_untracked)
+        if ln
+        and ln[0] != "H"
+        and not (ln[0] in ("S", "h") and ln[2:].startswith(nonimportable_trees))
     ]
     if lowered:
         print(
