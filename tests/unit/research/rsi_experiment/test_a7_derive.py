@@ -1,0 +1,151 @@
+"""P-A7-5b(2) pins: the derive spine — the frozen order (forms →
+extension/terminal → bar → band → viability → ceilings → criteria hook)
+and the verdict taxonomy.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+# reuse the corpus fixtures from the loader tests
+from tests.unit.research.rsi_experiment.test_a7_corpus import _row, _write_corpus
+
+
+def _big_corpus(tmp_path, *, rounds=3, n_units=16, blocks=2, slots=10, f_val_hot=6):
+    """A corpus that clears the volume floors: 16 units × 20 slots × 3
+    rounds = 960 slots/stream. Scores spread; a few f-validation rows
+    pushed above the eventual bar so viability can clear."""
+    from sibyl.research.rsi_experiment.a7_bar import bar_partition
+
+    rows = []
+    i = 0
+    hot = 0
+    for rnd in range(rounds):
+        for stream in ("f", "a_own", "a_null"):
+            for cidx in range(n_units):
+                for b in range(blocks):
+                    for s in range(slots):
+                        i += 1
+                        sb = -0.02 - 0.001 * ((i * 7) % 197) - 0.0001 * (i % 13)
+                        part = bar_partition(20260828, rnd=rnd, cidx=cidx, block=b)
+                        if stream == "f" and part == "validation":
+                            if hot < f_val_hot and s == 0:
+                                sb = 0.5
+                                hot += 1
+                            elif f_val_hot == 0:
+                                # cold mode: the validation population is
+                                # genuinely degraded far below any train
+                                # bar (a homogeneous population would pass
+                                # ~alpha by construction — the relative
+                                # bar's powerability property)
+                                sb = -50.0
+                        r = _row(stream, rnd, cidx, b, s, s_bits=sb)
+                        r["params"] = {
+                            "nu": 2.1 + (i % 470) * 0.1,
+                            "scale_mult": 0.5 + (i % 16) * 0.09,
+                            "shift_sd": -1.0 + (i % 21) * 0.095,
+                        }
+                        rows.append(r)
+    return _write_corpus(tmp_path, rows), rounds
+
+
+class TestDeriveSpine:
+    def test_small_corpus_extends_below_cap(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_derive import derive_a7
+        from tests.unit.research.rsi_experiment.test_a7_corpus import _full_round
+
+        path = _write_corpus(tmp_path, _full_round(0))
+        report = derive_a7(
+            path,
+            k_pairs=1,
+            h_blocks=2,
+            slots_per_block=2,
+            expected_rounds=1,
+            master_seed=20260828,
+        )
+        assert report.verdict == "extend"
+        assert report.extension_reasons  # count floors named
+
+    def test_small_corpus_at_cap_is_terminal_non_powerable(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_derive import derive_a7
+        from tests.unit.research.rsi_experiment.test_a7_corpus import _full_round
+
+        rows = []
+        for rnd in range(6):  # at the cap
+            rows += _full_round(rnd)
+        path = _write_corpus(tmp_path, rows)
+        report = derive_a7(
+            path,
+            k_pairs=1,
+            h_blocks=2,
+            slots_per_block=2,
+            expected_rounds=6,
+            master_seed=20260828,
+        )
+        assert report.verdict == "terminal"
+        assert report.terminal_finding == "terminal_non_powerable"
+
+    def test_healthy_corpus_reaches_the_criteria_hook(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_derive import derive_a7
+
+        path, rounds = _big_corpus(tmp_path)
+        called = {}
+
+        def criteria_hook(corpus, certificate):
+            called["corpus_rounds"] = corpus.n_rounds
+            called["bar"] = certificate.bar_m_bits
+            return {"sealed": True}
+
+        report = derive_a7(
+            path,
+            k_pairs=8,
+            h_blocks=2,
+            slots_per_block=10,
+            expected_rounds=rounds,
+            master_seed=20260828,
+            criteria_hook=criteria_hook,
+        )
+        assert report.verdict == "sealed"
+        assert called["corpus_rounds"] == rounds
+        assert report.certificate is not None
+        assert report.criteria == {"sealed": True}
+        # the frozen order ran everything before the hook
+        assert {c.name for c in report.checks} >= {
+            "volume",
+            "composition",
+            "instrument_constancy",
+            "duplicate_share",
+            "near_ring_pass_share",
+        }
+
+    def test_missing_criteria_hook_on_healthy_corpus_is_structural(self, tmp_path):
+        """The spine NEVER seals without the criteria binding — a healthy
+        corpus with no hook is a structural error, not a silent seal."""
+        from sibyl.research.rsi_experiment.a7_derive import A7DeriveStructural, derive_a7
+
+        path, rounds = _big_corpus(tmp_path)
+        with pytest.raises(A7DeriveStructural):
+            derive_a7(
+                path,
+                k_pairs=8,
+                h_blocks=2,
+                slots_per_block=10,
+                expected_rounds=rounds,
+                master_seed=20260828,
+            )
+
+    def test_viability_floor_terminal_when_validation_cold(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_derive import derive_a7
+
+        path, rounds = _big_corpus(tmp_path, f_val_hot=0)  # no hot validation rows
+        report = derive_a7(
+            path,
+            k_pairs=8,
+            h_blocks=2,
+            slots_per_block=10,
+            expected_rounds=rounds,
+            master_seed=20260828,
+            criteria_hook=lambda c, cert: {"sealed": True},
+        )
+        assert report.verdict == "terminal"
+        assert "viability" in report.terminal_finding

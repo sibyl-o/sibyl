@@ -507,6 +507,10 @@
     "class": "DARK_DEFERRED",
     "reason": "A7 phase P-A7-5a (2026-08-21): tested-first; consumer = P-A7-5b derive script per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when rsi_derive_criteria_a7.py wires it."
   },
+  "src/sibyl/research/rsi_experiment/a7_derive.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "A7 phase P-A7-5b (2026-08-21): derive spine lands tested-first; consumer = the frozen derive script (P-A7-5c wraps it with the criteria binding + exit codes) per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md."
+  },
   "src/sibyl/research/rsi_experiment/a7_sufficiency.py": {
     "class": "DARK_DEFERRED",
     "reason": "A7 phase P-A7-5a (2026-08-21): tested-first; consumer = P-A7-5b derive script per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when rsi_derive_criteria_a7.py wires it."
