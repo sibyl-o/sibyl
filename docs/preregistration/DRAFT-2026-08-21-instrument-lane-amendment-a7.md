@@ -1,0 +1,369 @@
+# A7 — Instrument-Lane Amendment: graded gate score, associative margin feedback, rank-calibrated pass bar (v2)
+
+**Status: DRAFT v2 — revised per the 7-leg panel adjudication of v1 (record
+attached to PR #1940); pending verification panel + operator sign-off.**
+**Lane: INSTRUMENT (gate + feedback channel + prompt). Authorized by A6 §2.5's
+recorded forward path after the 2026-08-21 terminal finding
+`pass_fraction_endpoint_inviable_at_feasible_scale`.**
+**Applies to: a fresh run lineage (run 4 under A7) with a fresh calibration
+corpus and a fresh attempt cap. Prospective only.**
+
+Nothing here amends, re-runs, supersedes, or converts run 3's binding HALT,
+un-seals the A6 terminal corpus, or recalibrates any A6 criterion onto that
+corpus. The A6 criteria-lane MACHINERY re-runs in form on the fresh lineage;
+only the bindings this amendment names change.
+
+## 1. The measured failure this amendment repairs
+
+The A6 calibration corpus (3,840 calls, sealed `1786bbce…`) returned a
+TERMINAL verdict whose mechanics are **measured, not inferred** (full-replay
+margin probe, per-row gate seeds, 801/801 recomputed verdicts matching the
+sealed records; aggregates only):
+
+- **The score sits on an atom.** All 801 gated fails scored
+  `min_leg_lb == 0.0` exactly; the binding leg showed zero gain in a median
+  2,000/2,000 resamples; no bar, quantile, or α shift produces a nonzero
+  base rate inside the floored statistic family (the α needed for a 5% pass
+  rate is 1.0).
+- **The projection legs annihilate the explored family.** Fitted τ* median
+  1.29; τ*/τ*_day killed 100% of gated fails. Collection worlds draw
+  settlements from the incumbent's own PMF (the gate-null property), so any
+  collection pass is a tail event by construction.
+- **The channel carried no gradient and the space collapsed.** f-stream: 14
+  unique triples in 1,920 slots (88.2% duplicates). a_null: 46.8% abstain.
+  2,031 duplicate rows collapse to 24 distinct proposals.
+
+**Design-provenance disclosure (v2, per panel):** terminal-corpus aggregates
+informed exactly these design constants — the proximity ring scale (1e-3
+nats: between the identity-guard tolerance 1e-9 and the probe's observed
+challenger distances), the margin-bucket edge scales (log-spaced against the
+probe's D_ℓ ranges), the anti-duplicate surgery (the 88.2%/14-triple
+collapse), and the a_own stream's necessity (the probe's demonstration that
+no coherent-token stream exists to calibrate). No A6-corpus datum enters any
+A7 criterion, threshold, bar, or verdict.
+
+## 2. The A7 instrument
+
+### 2.1 Measurement-lane gate score
+
+Per gated slot, per leg ℓ of the same eleven legs (nine fixed temperatures
+τ ∈ {0.7..1.5}, τ*(Q), τ*_day(Q); leg construction, clipping, identity
+guard, tail floor verbatim from the A4 gate):
+
+    D_ℓ = mean_i [ log q_i − log p_{ℓ,i} ] / ln 2   (bits/event, realized cells)
+    S = min_ℓ D_ℓ
+
+`S` is continuous and signed; the floored λ-blend machinery, B=2,000
+bootstrap, and per-leg LB are retired from the measurement lane. (v2 drops
+v1's "atom-free" claim: discrete worlds and repeated triples can tie; the
+§2.2 quantile and tie rules are specified exactly for that reason.)
+`GateVerdict` gains `score_s_bits`, `leg_d_bits` (11 entries),
+`distance_nats`; persisting the full envelope is a hard postcondition of
+slot commit.
+
+**Leg-degeneracy pre-launch artifact (v2, DeepSeek):** the pre-launch sweep
+(§2.3) publishes the leg-wise D_ℓ distributions for all eleven legs over
+the sweep's proposal grid, plus a pre-registered rule: if any leg is
+degenerate (near-zero variance) or binding on > 80% of sweep points, or the
+projection legs cap achievable S below every bar in the plausible-bar
+family, the lineage either drops that leg by freeze amendment or is
+declared non-powerable BEFORE sign-off — the operator signs after this
+artifact exists, not before. **The degeneracy/over-binding criterion is
+evaluated on the f-stream reference's D_ℓ only (v2.1, GLM): S is a min, so
+dropping a leg can only raise scores — an arm-agnostic drop criterion
+keeps the bar-to-adaptive comparison from ever shifting in the treatment
+arm's favor.**
+
+**Deploy-lane decoupling:** the strict 11-leg blend-LB gate is retained
+VERBATIM as the only bar with deploy/promotion meaning.
+
+### 2.2 Pass bar (f-referenced, rank-calibrated, partition-disciplined)
+
+    PASS  ⇔  S > bar_M      (strict; S == bar_M is FAIL)
+
+- **Reference switched to the f-stream (v2, four legs convergent):**
+  `bar_M` = the (1 − α_pass) quantile, **α_pass = 0.10**, of gated-slot S
+  from the **f-stream's BAR-TRAINING blocks** (below). The f-stream matches
+  the run's frozen control arm (token-free), so the control arm's base rate
+  is calibrated by population match, not hope. a_null becomes the
+  INCOHERENT-TOKEN CANARY: its pass rate against bar_M is published in the
+  BarCertificate and feeds the run-4 canary band. a_own (§2.6) measures the
+  coherent-null rate.
+- **Exact estimator (v2, OpenAI):** bar_M = the smallest reference value b
+  such that #{S_i > b} ≤ ⌊α_pass · n_ref⌋, ties counted by strict
+  exceedance; pre-registered verbatim. BarCertificate records
+  {bar_m_bits, n_ref, n_blocks_ref, block_bootstrap_ci, per-stream pass
+  rates (f-validation, a_null, a_own), corpus_sha256}.
+- **Immutable block partition (v2, OpenAI/Grok/Kimi/Gemini/Mistral
+  convergent):** before the first call, every (round, block) index of the
+  planned collection INCLUDING the extension rounds is pre-assigned by
+  seeded rule to BAR-TRAINING or VALIDATION (target 2:1). Validation blocks
+  never enter the reference under any path. The viability floor and the
+  pass-rate band are evaluated on VALIDATION blocks only. **Extension
+  triggers are composition/count floors only** (n_ref, duplicate/abstain/
+  invalid/overflow ceilings) — never any statistic of S or of pass events,
+  removing the optional-stopping channel on the calibrator.
+- **Clustering honesty (v2):** slots within a block share one world; the
+  reference is therefore block-clustered. The sign-off surface includes the
+  slot-budget arithmetic: 16 trajectory-units × 2 blocks × 20 slots = 640
+  slots/stream/round = 32 blocks/stream/round; at the pre-registered
+  minimum 3 rounds, bar-training holds ~64 f-stream blocks. Precondition
+  `n_ref ≥ 300 gated slots across ≥ 40 bar-training blocks`; below it, the
+  extend rule applies (count floors only, cap 6 unchanged). The
+  BarCertificate's block-bootstrap CI makes the world-mixture uncertainty
+  explicit; the validation band (§2.7) is derived from that CI, not from
+  binomial i.i.d. arithmetic.
+
+### 2.3 Eligibility, the ridge, and BINDING ridge controls
+
+Ring: **INELIGIBLE_PROXIMITY** (ITT non-pass, feeds `ineligible`) when
+mean_i |log q_i − log p_i| < `proximity_min_nats = 1e-3`. Identity guard and
+tail-floor envelope retained verbatim beneath it.
+
+The panel is unanimous that under gate-null worlds the S right-tail IS the
+near-ring annulus — the ridge is the default geometry, not an edge case.
+v2 therefore makes ridge control BINDING (v1's report-only flag is
+retained only as telemetry):
+
+1. **The channel cannot point at the ridge (v2, Grok/Gemini):** the token
+   alphabet's top margin bucket boundary is −0.01 bits — an order of
+   magnitude above the ring scale — and v1's near-zero `m4` bucket is
+   DELETED (A7-Q3 resolved: the 5-token alphabet is adopted, §2.4).
+2. **Near-ring pass ceiling (sufficiency check, named):** fraction of
+   measurement-passes with mean|Δlog| < 2 × proximity_min_nats must be
+   ≤ 0.50 per stream at seal; breach ⇒ extend (count-floor path) or
+   terminal at cap.
+3. **Run-4 robustness requirement (pre-registered):** the primary endpoint
+   must survive exclusion of near-ring passes (the same 2× annulus); the
+   excluded-and-full results are co-published and BOTH must reject the
+   null for a promotion-lane claim.
+4. **Certified sweep (v2, Kimi/OpenAI):** the pre-launch satisfiability
+   sweep is re-indexed to BLOCK worlds, computes a certified UPPER bound on
+   achievable S outside the ring (grid + Lipschitz relaxation over the
+   compact 3-parameter space), and evaluates it against a pre-registered
+   plausible-bar FAMILY (the bar cannot exist pre-collection); the
+   exclusion rule and both-direction arithmetic are published in the freeze
+   record, **including the exact Lipschitz constant, grid resolution, and
+   the conservative default rule as named freeze constants (v2.1,
+   DeepSeek)**. Sweep failure defaults conservative (ridge-regime
+   declared).
+
+### 2.4 Feedback channel: five tokens, canonical per-attempt records
+
+**Alphabet (5 tokens, ≤ log₂5 ≈ 2.32 bits/slot):** `m3`: S ≥ −0.01; `m2`:
+−0.1 ≤ S < −0.01; `m1`: S < −0.1; `duplicate`; `ineligible` (ABSTAINED /
+INVALID_ARTIFACT / INELIGIBLE_* / overflow). **PASS is never fed** — no
+pass/fail token exists; the bar value cannot leak into generation, and
+`bar_M`, the BarCertificate, and all quantile diagnostics are additionally
+firewalled by freeze-record invariant from prompts, tool output, and every
+model-visible runtime file (v2, OpenAI/Mistral). Bucket edges are frozen
+ABSOLUTE constants of the lineage.
+
+**Canonical per-attempt rendering (v2, OpenAI):** every attempted slot of
+the trajectory renders exactly one record — `(nu=…, scale_mult=…,
+shift_sd=…) -> token` — INCLUDING duplicate and ineligible attempts
+(fixing v1's accepted-distinct-only contradiction: a discarded duplicate is
+renderable as `-> duplicate`). ABSTAIN attempts render `(abstain) ->
+ineligible`. Record count, order, and format are IDENTICAL across arms and
+streams; only the token field differs by condition: adaptive/a_own = own
+true tokens; frozen/f = the token field rendered as a FIXED-WIDTH neutral
+sentinel (v2.1, Gemini/OpenAI: an absent field changes envelope length and
+is itself an arm-identifying side channel — envelopes must be
+byte-identical modulo the token-value bytes; the sentinel carries no
+outcome information) (bare
+attempts); a_null = own records with donor-permuted tokens attached
+positionally (donor derangement σ(i)=(i+1)%n, within-(pair×block)-cell
+permutation, sequential reveal — A6 machinery unchanged; overflow renders
+`ineligible`, recorded, band ≤ 0.10). An automated prompt-envelope
+equality test (arms differ ONLY in the token field) is a freeze artifact.
+
+**Anti-duplicate surgery (all arms, outcome-free):** one instruction
+sentence ("Re-proposing any listed triple is wasted: repeats are discarded
+unevaluated. Propose a triple you have not tried.") plus one token-legend
+sentence. No exemplars, no corpus excerpts, no market data; A1-12
+market-blindness unchanged.
+
+### 2.5 Prompt
+
+Template v3 frozen VERBATIM in the freeze record before any call: A6
+skeleton (proposal-space bounds text, strict-JSON/ABSTAIN grammar, slot
+nonce) + §2.4 rendering + the two sentences. The proposal space (A3-4
+Student-t triple and bounds) is unchanged.
+
+### 2.6 Collection design: three streams, block worlds, fresh lineage
+
+A6 §2.1 carries in form (K=8 pairs, H=2 blocks/trajectory, 40 slots, lagged
+alternation, refusal floors, ledger/seal machinery) with these bound
+changes:
+
+- **Three calibration streams (v2, Kimi C1 — the coherent-feedback null):**
+  - `f` — frozen-arm condition, token field = neutral sentinel (§2.4).
+    **Bar reference.**
+  - `a_null` — donor-permuted tokens (incoherent-token canary).
+  - `a_own` — **own TRUE tokens under the same gate-null worlds**: the
+    coherent-feedback null. Measures the adaptive-arm null pass rate
+    (winner's-curse quantification) BEFORE run 4; `a_own` vs `a_null`
+    isolates token coherence; the cross-block transfer diagnostic runs on
+    `a_own` (the only stream where memorization can exist). Cost: 3 streams
+    × 640 = 1,920 calls/round (+50% vs A6; ≈ 3.6 h/round at run-3 pace) —
+    operator question A7-Q3(v2).
+- **Run-4 null baseline re-specified (v2):** the adaptive arm's run-4 null
+  expectation is `a_own`'s MEASURED pass rate (not α_pass); the frozen
+  arm's is f-validation's. v1's "base rate engineered to ~α_pass by
+  construction" claim is WITHDRAWN (it held only for the reference stream);
+  the paired F-vs-A test is specified against the measured per-arm nulls,
+  with the a_null canary band around the incoherent rate.
+- **World cadence:** per-BLOCK redraw (20 slots), shared across all three
+  streams at the same index. All inherited machinery that assumed
+  round-grain worlds is re-bound to block grain: LORO folds, replicate
+  redraws, the sweep, and the transfer diagnostic (v2, Kimi/OpenAI).
+  **Resampling atomic unit (v2.1, OpenAI):** worlds redraw per block, but
+  the two blocks of one trajectory share the generator's feedback history
+  and are NOT independent — the atomic cluster for every fold, bootstrap,
+  and replicate redraw is the TRAJECTORY (carrying its two blocks intact),
+  consistent with replicates replaying frozen trajectories.
+- **Replicate semantics stated (v2, Kimi):** the 1000-replicate family
+  replays frozen trajectories (it does NOT regenerate model calls); this
+  severs token↔world coupling in replicates, which is exactly why the
+  `a_own` stream exists as the empirical coherent-null complement.
+- **Fresh lineage identity:** master seed 20260828, ledger
+  `data/research/rsi_run4_a7/`, CORPUS_SCHEMA_VERSION bump (rows gain
+  `stream`, `score_s_bits`, `leg_d_bits`, `fed_token`, `world_block_id`,
+  `bar_partition`).
+
+### 2.7 Sufficiency: A6 floors carried + saturation ceilings
+
+All A6 §2.4 floors carry (volume floors applied per stream, now three).
+Added, named, non-discretionary (breach ⇒ extend on count-floor path or
+terminal at cap):
+
+| Check | Bound |
+|---|---|
+| top-bucket (m3) concentration, per stream | ≤ 0.50 of gated slots |
+| within-trajectory duplicate share, per stream | ≤ 0.50 |
+| abstain share, per stream | ≤ 0.50 |
+| invalid-artifact share, per stream | ≤ 0.10 |
+| tie mass at bar_M | ≤ max(0.02, 3/n_ref) (v2.1, Gemini: at n_ref near 300 a strict 2% auto-fails on ordinary discretization) |
+| near-ring pass share (§2.3) | ≤ 0.50 |
+| a_null token-overflow share | ≤ 0.10 |
+| validation pass-rate band (**f-validation blocks ONLY** vs bar) | inside the BarCertificate's block-bootstrap 95% band (v2: replaces v1's binomial band, which ignored clustering; effective floor published at sign-off with its null breach probability) |
+
+**Band scope (v2.1, Kimi):** the pass-rate band gates the f-validation
+stream ONLY — it calibrates the bar. The a_null and a_own rates are
+measured re-baseline inputs (§2.6) and are NEVER sufficiency gates: the
+coherent-feedback null legitimately may exceed the f-anchored band; gating
+it would sufficiency-fail the experiment's own premise. Per-stream
+validation counts are pre-registered: ≥ 20 validation blocks per stream at
+the minimum round count (v2.1, DeepSeek), with the bootstrap procedure
+cluster-aware at the trajectory grain (§2.6).
+
+**Cap exhaustion named (v2.1, Kimi):** if any precondition (n_ref, block
+minima, composition floors) is still unmet at the 6-round cap, the outcome
+is TERMINAL_NON_POWERABLE — no seal, no discretion, recorded exactly like
+the A6 terminal path.
+
+**Extension-composition independence check (v2.1, GLM):** a freeze
+artifact verifies the count/composition extension floors are uncorrelated
+with validation-block S ranks on the sweep's synthetic corpora; if
+correlation is found, the lineage pre-commits to the minimum-round path
+(no extensions).
+
+### 2.8 Endpoints
+
+**Primary (form unchanged):** paired adaptive-vs-frozen pass-fraction
+slopes against the MEASURED per-arm null baselines (§2.6), subject to the
+near-ring robustness requirement (§2.3.3). The BarCertificate's
+arm-stratified pass table (f-validation / a_null / a_own rates with
+block-bootstrap CIs) is frozen at seal; a run-4 promotion-lane claim
+additionally requires that any cross-arm baseline divergence beyond those
+CIs is accounted for by the measured re-baseline — unexplained divergence
+blocks the promotion claim (v2.1, Grok's residual, made a pre-registered
+rule rather than discretion). n_ref throughout counts ring-eligible gated
+slots (post-exclusion accounting, v2.1). **Co-registered secondary:**
+paired S-slopes over gated slots; cannot substitute as primary. **Tertiary
+diagnostics (report-only):** cross-block transfer (a_own), a_own − a_null
+coherence delta, near-ring pass telemetry, and (operator option A7-Q2) the
+yoked truth_noise_market headroom axis with η frozen at freeze.
+
+### 2.9 Criteria machinery binding + the A5 ceiling clarified
+
+The A6 derivation machinery re-runs on the fresh corpus as a NEW frozen
+derive script (own freeze record): crit1/2/3 forms, LOGO/LORO calibration
+(block-grain), replicate family, taxonomy, and the A5-5.2 certificate
+verbatim in form, pass predicate bound to (S, bar_M), replicates replaying
+frozen trajectories from persisted ladders/worlds.
+
+**A5 clarification (v2, GLM):** the A5 ceiling (k ≤ 4 over n ∈ [190,200])
+governs DECISION-LEVEL false promotions — replicate-level promotion events
+under the crit1–3 criteria — not slot-level passes. Slot-level α_pass is an
+endpoint base-rate parameter; the criteria's decision-level null rate is
+controlled by their own calibration (α ≈ 0.05). The freeze-time certificate
+MUST publish the implied decision-level null promotion rate under
+α_pass = 0.10 and verify it sits inside the ceiling in both the non-INERT
+and within-ceiling directions; if it does not, α_pass is re-adjudicated
+BEFORE freeze (never after). The deploy-lane strict gate is untouched by
+all of this and trivially satisfies the ceiling (measured 0% gate-null
+false-pass at C3b scale).
+
+## 3. What is explicitly unchanged
+
+Arm structure (adaptive vs frozen); canary K=8, H=2; attempt-cap discipline
+(fresh cap, same form); A5 ceiling anchor; run-3 finality; the sealed A6
+terminal corpus; the deploy-lane strict gate; market-blindness (A1-12); the
+CLI-backed bare single-turn call discipline and launch-driver preconditions
+(tripwire, allowlist, import closure, provenance continuity + signed
+supersession mechanism).
+
+## 4. Firewall (A7 §2.7-analog)
+
+Freeze-before-first-call: prompt template v3 hash; model snapshot; S
+definition; α_pass + the bar RULE + estimator + tie rule; the block
+partition assignment rule and its seed; bucket edges; ring; ceilings,
+floors, and the validation band recipe; world cadence + seed derivations;
+master seed; rendering rule; a_null yoking; the sweep artifact (block-grain,
+upper-bound certificate, plausible-bar family); leg-degeneracy rule; η (if
+A7-Q2 on). Corpus outcomes may not change any of these. bar_M and the
+BarCertificate never enter prompts, tool output, or model-visible runtime
+files. Enumerated corpus uses = the A6 whitelist + derive_bar + the
+transfer diagnostic + the saturation ceilings + the a_own/a_null published
+rates. Operator inspection of proposal contents prohibited until seal. No
+A6-terminal-corpus datum enters any A7 criterion (design use disclosed in
+§1). No run-3 record is an input to anything.
+
+## 5. Process to activation (nothing collects until all six)
+
+1. Verification panel on this v2 (7 legs) + operator sign-off on the
+   surface: α_pass, bucket edges, ring, ceilings, block grain + partition
+   rule, master seed, collection min/cap (3/6 carried), three-stream cost,
+   open questions.
+2. Implementation, TDD red-first (score/bar/partition, alphabet + canonical
+   rendering, a_own stream, world cadence, schema, derive_bar, sweep,
+   transfer diagnostic, envelope postcondition).
+3. Freeze record: sha256 of every A7-frozen file + new derive script +
+   driver tables.
+4. Pre-launch artifacts: leg-degeneracy publication; certified sweep;
+   prompt-envelope equality test; canary re-verification (K=8/H=2 MC) under
+   the A7 alphabet; slot-budget arithmetic.
+5. Certificate arithmetic (§2.9) published; α_pass re-adjudicated if the
+   ceiling check fails.
+6. Fresh calibration collection via the A6 launch driver (fresh out-dir,
+   fresh provenance lineage) → seal → derive → BarCertificate → run-4
+   pre-registration. Zero calibration calls before the freeze record.
+
+## Open questions for the operator
+
+- **A7-Q1:** α_pass = 0.10 as proposed, or 0.08? (The §2.9 certificate
+  arithmetic is published for the chosen value before freeze either way.)
+- **A7-Q2:** yoked truth_noise_market report-only diagnostic — on or off?
+- **A7-Q3 (v2):** accept the third calibration stream `a_own` at +50%
+  collection cost (≈ 1,920 calls/round, ≈ 3.6 h/round)? The panel's
+  position (Kimi C1, uncontested): without it, the adaptive-arm null is
+  never measured and run 4 confounds channel-coherence effects with real
+  signal. Declining it requires descoping run-4 claims to package-level
+  effects — pre-registered as such.
+
+*Design provenance: 9-agent internal workflow (4 analysts incl. the
+full-replay margin probe; 3 lens-diverse designers; 2 judges) + 7-leg
+external panel round on v1 (all findings adjudicated in the PR record; v2
+incorporates the five convergent blocking fixes and the two unique
+catches). Margin-probe scratch artifacts: gmk:/tmp/a7_margin_probe/.*
