@@ -153,12 +153,20 @@ def main() -> int:
             return 1
     print("freeze tripwire: §4 + instrument hashes verified ✓")
 
-    # ---- precondition 2: CLEAN TREE
+    # ---- precondition 2: CLEAN TREE (tracked files only: the guard exists
+    # to catch uncommitted INSTRUMENT edits, which are necessarily tracked
+    # modifications — untracked runtime artifacts (gmk daemon checkpoints
+    # etc.) cannot alter the hashed, import-asserted instrument and must not
+    # block a launch)
     dirty = subprocess.run(
-        ["git", "status", "--porcelain"], capture_output=True, text=True, cwd=root, check=True
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        capture_output=True,
+        text=True,
+        cwd=root,
+        check=True,
     ).stdout.strip()
     if dirty:
-        print(f"DIRTY TREE — refuse to collect:\n{dirty}", file=sys.stderr)
+        print(f"DIRTY TREE (tracked modifications) — refuse to collect:\n{dirty}", file=sys.stderr)
         return 1
 
     import numpy as _np

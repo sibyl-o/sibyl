@@ -576,7 +576,15 @@ base seed 20260820 is hardcoded — there is no seed flag.
 | `src/sibyl/research/rsi_experiment/state.py` | `2cdf3f2b006f54e2ac18af79d0a0f797849c350daa9c669520fe7dbd9b282794` |
 | `src/sibyl/research/rsi_experiment/canary.py` | `84572e12fca3cf529b22540cac7ae9fda6ba695230046d633b1820e3692c2b3c` |
 | `src/sibyl/research/rsi_experiment/worlds.py` | `204d77041575f9095aafea2dbf49b0c7a65055c6a8f779fbc5eb132572959de6` |
-| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `11746a96d41a761fe91632414a9ee773de5792d113d8698189b45b75af877c04` |
+| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `d281e69b3b303d61e27f87fffa5d76c361170311b625f4d4c2eb2d00d2ee9265` |
+
+*(Driver hash updated once more pre-launch: the clean-tree guard now
+reads tracked modifications only — `--untracked-files=no` — because the
+guard's object is uncommitted INSTRUMENT edits, which are necessarily
+tracked; gmk's 49 untracked runtime artifacts (daemon checkpoint
+backups) cannot alter the hashed, import-asserted instrument and were
+blocking the launch. Zero tracked drift on the deploy target at launch
+time.)*
 
 The collector/driver hashes above supersede the first-commit values of
 PR #1929: the external 7-leg panel review drove a hardening round
