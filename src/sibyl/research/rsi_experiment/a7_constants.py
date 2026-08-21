@@ -13,6 +13,7 @@ copy at startup, exactly like the A6 pattern.
 
 from __future__ import annotations
 
+import math
 from types import MappingProxyType
 
 #: the operator-signed surface + carried A6 §2.8 values (restated verbatim)
@@ -70,25 +71,32 @@ A7_CONSTANTS: MappingProxyType = MappingProxyType(
 
 #: §2.4 v2.1 — every token rendering occupies IDENTICAL byte width, and the
 #: frozen-arm sentinel matches it, so the prompt envelope is byte-identical
-#: across arms modulo the token-value bytes. Width 10 fits the longest
-#: token ("ineligible") with no padding ambiguity.
-FEED_TOKEN_WIDTH = 10
+#: across arms modulo the token-value bytes. Panel round 12 (6 legs
+#: convergent): punctuation padding is tokenizer-hostile (char width is not
+#: token width; '.'-runs merge across adjacent renderings; a bare
+#: dictionary word is the structural odd-one-out) — the scheme is uniform
+#: 4-byte UPPERCASE ALPHA CODES, zero padding characters, sentinel
+#: included: one structural class for all six surface strings. P6's
+#: prompt-envelope artifact still verifies token-count stability in
+#: context (best-effort against the production tokenizer, fallback
+#: documented) — this scheme minimizes what that check must absorb.
+FEED_TOKEN_WIDTH = 4
 TOKEN_RENDERINGS: MappingProxyType = MappingProxyType(
     {
-        "m1": "m1........",
-        "m2": "m2........",
-        "m3": "m3........",
-        "duplicate": "duplicate.",
-        "ineligible": "ineligible",
+        "m1": "MRG1",
+        "m2": "MRG2",
+        "m3": "MRG3",
+        "duplicate": "DUPE",
+        "ineligible": "INEL",
     }
 )
-SENTINEL_TOKEN = ".........."  # frozen/f arm: token field carries no information
+SENTINEL_TOKEN = "NONE"  # frozen/f arm: token field carries no information
 
 
 def margin_bucket(s_bits: float) -> str:
     """§2.4 frozen absolute bucket edges on S (bits/event). Boundary
     semantics pinned by test: S == -0.01 is m3; S == -0.1 is m2."""
-    if not (s_bits == s_bits and abs(s_bits) != float("inf")):  # NaN / inf
+    if not math.isfinite(s_bits):
         raise ValueError(f"margin_bucket: non-finite S {s_bits!r}")
     if s_bits >= A7_CONSTANTS["bucket_edge_m3_bits"]:
         return "m3"

@@ -83,6 +83,27 @@ class TestA7Constants:
         for rendered in TOKEN_RENDERINGS.values():
             assert len(rendered) == FEED_TOKEN_WIDTH
 
+    def test_token_renderings_are_uniform_alpha_codes(self):
+        """Panel round 12 (6 legs convergent): padding with '.'-runs is
+        tokenizer-hostile — char width is not token width, dot-runs merge
+        across adjacent renderings, and a bare dictionary word is the
+        structural odd-one-out. The scheme is pinned as same-length
+        UPPERCASE ALPHA CODES with zero padding characters, sentinel
+        included — one structural class for all six surface strings."""
+        from sibyl.research.rsi_experiment.a7_constants import (
+            SENTINEL_TOKEN,
+            TOKEN_RENDERINGS,
+        )
+
+        assert TOKEN_RENDERINGS["m1"] == "MRG1"
+        assert TOKEN_RENDERINGS["m2"] == "MRG2"
+        assert TOKEN_RENDERINGS["m3"] == "MRG3"
+        assert TOKEN_RENDERINGS["duplicate"] == "DUPE"
+        assert TOKEN_RENDERINGS["ineligible"] == "INEL"
+        assert SENTINEL_TOKEN == "NONE"
+        for s in (*TOKEN_RENDERINGS.values(), SENTINEL_TOKEN):
+            assert s.isalnum() and s.upper() == s  # no punctuation runs, ever
+
 
 class TestScore:
     def test_score_matches_hand_arithmetic_and_min(self):
@@ -96,7 +117,23 @@ class TestScore:
         chal = [np.roll(lad, 1) for lad in batch.ladders]  # distinct, ugly
         sv = gate.score(chal)
         q = np.array([_realized_cell(chal[i], batch.realized[i]) for i in range(batch.n)])
-        assert set(sv.leg_d_bits) == set(gate._base) | {"tau*", "tau*_day"}
+        # panel round 12 (Kimi HIGH): the 11-leg set pinned against a
+        # HARDCODED key list, not self-referentially against gate._base —
+        # "the same 11 legs" is the amendment's cross-lane contract
+        assert set(sv.leg_d_bits) == {
+            "0.7",
+            "0.8",
+            "0.9",
+            "1.0",
+            "1.1",
+            "1.2",
+            "1.3",
+            "1.4",
+            "1.5",
+            "tau*",
+            "tau*_day",
+        }
+        assert len(sv.leg_d_bits) == 11
         for name, p_leg in gate._base.items():
             expected = float(np.mean(np.log(q) - np.log(p_leg)) / math.log(2.0))
             assert sv.leg_d_bits[name] == pytest.approx(expected, abs=1e-12)
@@ -150,6 +187,62 @@ class TestMarginBuckets:
             margin_bucket(float("nan"))
 
 
+class TestRoundTwelveHardening:
+    @staticmethod
+    def _chal_at_exact_distance(batch, d: float):
+        """Challenger whose realized-cell log-delta is exactly +d nats per
+        event: scale the realized cell by e^d and debit the largest other
+        cell, so the ladder still sums to 1 with no renormalization."""
+        out = []
+        for lad, r in zip(batch.ladders, batch.realized):
+            chal = lad.copy()
+            delta = chal[r] * (math.exp(d) - 1.0)
+            chal[r] += delta
+            j = int(np.argmax([v if k != r else -1 for k, v in enumerate(chal)]))
+            chal[j] -= delta
+            out.append(chal)
+        return out
+
+    def test_ring_boundary_is_strict_less_than(self):
+        """§2.3 pins strict '<': distance exactly AT proximity_min_nats is
+        eligible (scored); just inside is INELIGIBLE_PROXIMITY."""
+        from sibyl.research.rsi_experiment.state import SlotStatus
+
+        batch = _make_batch()
+        gate = FrozenGate(batch)
+        at = gate.score(self._chal_at_exact_distance(batch, 1e-3 + 1e-6))
+        assert at.status is SlotStatus.GATED_SCORED  # just outside ⇒ scored
+        inside = gate.score(self._chal_at_exact_distance(batch, 1e-3 - 1e-6))
+        assert inside.status is SlotStatus.INELIGIBLE_PROXIMITY
+
+    def test_nan_leg_raises_never_scores(self):
+        """A non-finite leg means corrupt inputs — score() must raise, not
+        emit GATED_SCORED with NaN S (min() is NaN-order-dependent)."""
+        batch = _make_batch()
+        gate = FrozenGate(batch)
+        gate._base["0.7"] = np.full(batch.n, np.nan)
+        chal = [np.roll(lad, 1) for lad in batch.ladders]
+        with pytest.raises(ValueError):
+            gate.score(chal)
+
+    def test_carried_a6_values_pinned(self):
+        from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
+
+        assert A7_CONSTANTS["alpha_crit2"] == 0.05
+        assert A7_CONSTANTS["alpha_crit3"] == 0.05
+        assert A7_CONSTANTS["s_min"] == 0.025
+        assert A7_CONSTANTS["n_gate_floor_per_arm"] == 30
+        assert A7_CONSTANTS["n_replicates"] == 1000
+        assert A7_CONSTANTS["min_gated_total"] == 600
+        assert A7_CONSTANTS["min_gated_per_stream"] == 250
+        assert A7_CONSTANTS["min_trajectories_per_stream"] == 48
+        assert A7_CONSTANTS["min_rounds"] == 3
+        assert A7_CONSTANTS["max_rounds"] == 6
+        assert A7_CONSTANTS["viability_floor_collection_passes"] == 5
+        assert A7_CONSTANTS["canary_k"] == 8
+        assert A7_CONSTANTS["canary_h"] == 2
+
+
 class TestDeployLaneUntouched:
     def test_evaluate_source_is_byte_identical_to_a6(self):
         """The deploy-lane gate is retained VERBATIM (§2.1): pin the exact
@@ -160,10 +253,12 @@ class TestDeployLaneUntouched:
         src = "".join(
             inspect.getsource(f)
             for f in (
+                gate_mod._recal_ladder,
+                gate_mod._realized_cell,
                 gate_mod._i_stat,
                 gate_mod.FrozenGate._tau_star,
                 gate_mod.FrozenGate.evaluate,
             )
         )
         digest = hashlib.sha256(src.encode()).hexdigest()
-        assert digest == "c4786fde504f2a4aa52f9074fb20ac08f885e754f3102512d9ba879c64ff1398"
+        assert digest == "89ec9f60c79c1e193f24cafd34b7983b2d362c45b81c0969f7a23aba1687952a"

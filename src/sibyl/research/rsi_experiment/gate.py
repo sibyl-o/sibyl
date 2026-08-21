@@ -213,6 +213,8 @@ class FrozenGate:
         q = np.array(
             [_realized_cell(chal_ladders[i], self.batch.realized[i]) for i in range(self.batch.n)]
         )
+        # p_inc is clipped through _realized_cell at __init__ — both log()
+        # calls below are finite by construction (panel round 12, DeepSeek)
         distance_nats = float(np.mean(np.abs(np.log(q) - np.log(self.p_inc))))
         # ring first (§2.3): hugging is INELIGIBLE_PROXIMITY, no score —
         # the identity guard beneath it stays the caller's concern exactly
@@ -243,11 +245,19 @@ class FrozenGate:
             ]
         )
         legs_src = dict(self._base)
+        # panel round 12 (Kimi): the 11-leg contract asserted at the site,
+        # not just in tests — a tau_grid drift or key collision must be loud
+        if "tau*" in legs_src or "tau*_day" in legs_src:
+            raise ValueError("projection leg keys collide with the temperature grid")
         legs_src["tau*"] = base_star
         legs_src["tau*_day"] = base_day
+        if len(legs_src) != 11:
+            raise ValueError(f"leg set has {len(legs_src)} legs, contract is 11")
         log_q = np.log(q)
         leg_d = {k: float(np.mean(log_q - np.log(p_leg)) / _LN2) for k, p_leg in legs_src.items()}
         s = min(leg_d.values())
+        if not math.isfinite(s):
+            raise ValueError(f"non-finite score S={s!r} — corrupt leg inputs")
         return ScoreVerdict(SlotStatus.GATED_SCORED, s, leg_d, distance_nats, ts)
 
     # ---------------- the gate ----------------------------------------------
