@@ -576,7 +576,14 @@ base seed 20260820 is hardcoded — there is no seed flag.
 | `src/sibyl/research/rsi_experiment/state.py` | `2cdf3f2b006f54e2ac18af79d0a0f797849c350daa9c669520fe7dbd9b282794` |
 | `src/sibyl/research/rsi_experiment/canary.py` | `84572e12fca3cf529b22540cac7ae9fda6ba695230046d633b1820e3692c2b3c` |
 | `src/sibyl/research/rsi_experiment/worlds.py` | `204d77041575f9095aafea2dbf49b0c7a65055c6a8f779fbc5eb132572959de6` |
-| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `374b7c3704e24b12eeea2ffc513a13a961944f4c207aa23f9eb25d7915b5d9ce` |
+| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `7542b6a37d8c8700d9c01b4863a593dbbf8a3efdd520264062abc4da82f96e38` |
+
+*(Final pre-launch touch: the untracked allowlist gained `models/` —
+gmk's 39 PG-registry model artifacts, the same non-importable-data
+class as `data/` and equally unread by the instrument; the adjudicated
+allowlist PATTERN (dir prefixes over non-importable trees, closure
+audit as backstop) is unchanged. First live tripwire run on gmk
+verified all §4 + instrument hashes ✓ before this guard refusal.)*
 
 *(Driver hash updated once more pre-launch, panel-adjudicated (PR
 #1930, 7/7): gmk's 49 untracked runtime artifacts under `data/` were
