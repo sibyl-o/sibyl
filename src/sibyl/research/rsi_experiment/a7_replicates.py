@@ -3,35 +3,48 @@
 Replicates resample the sealed A7 corpus at the intact ``(round,
 collection_index)`` trajectory-UNIT level and replay through the
 UNCHANGED A7 machinery (:func:`run_a7_block` + ``FrozenGate.score``)
-under fresh per-BLOCK worlds. The draw unit IS the trajectory — no
-splice path exists in this API. For each drawn unit, the f-stream
-trajectory becomes the FROZEN arm and the **a_own**-stream trajectory
-of the SAME unit becomes the ADAPTIVE arm: a_own is the
-coherent-feedback null (its recorded proposals were conditioned on its
-OWN outcome tokens), which is exactly what run 4's adaptive arm is
-under the null hypothesis. a_null (the donor-permuted canary) plays no
-role here — its feeding was exogenous by design and it calibrates the
-yoked diagnostic, not the decision family.
+under fresh worlds at the ``(replicate, pair, block)`` grain. The draw
+unit IS the trajectory — no splice path exists in this API. For each
+drawn unit, the f-stream trajectory becomes the FROZEN arm and the
+**a_own**-stream trajectory of the SAME unit becomes the ADAPTIVE arm;
+a_null (the donor-permuted canary) plays no role here — its feeding was
+exogenous by design and it calibrates the yoked diagnostic, not the
+decision family.
 
-Fresh-world replay is stronger than the A6 analog in one respect: every
-A7 slot STATUS is world-draw-independent (dedup, identity, tail floor,
-and the proximity ring are all functions of the proposal and the frozen
-incumbent geometry — never of realized outcomes), so replay must
-reproduce the recorded status vector EXACTLY; only ``score_s_bits``
-varies with the world. Any status mismatch is a machinery defect
-(:class:`~sibyl.research.rsi_experiment.llm_nulls.ReplayIntegrityError`),
-never a statistic.
+The a_own→ADAPTIVE pinning is a NULL construction whose load-bearing
+premise is that COLLECTION WAS GATE-NULL (panel round 20, Kimi): under
+incumbent-PMF worlds there is no exploitable signal beyond the incumbent
+itself and drifting onto it trips the identity/proximity gates, so
+own-token conditioning cannot have produced genuine improvement and the
+recorded proposals are ⊥ fresh worlds. If that premise is imperfect
+(incumbent mis-fit), the family becomes a conservative mixture —
+inflated thresholds, i.e. HARDER to flag run 4, never easier; the §2.9
+α_pass-consistency publication (a_own corpus pass rate vs the nominal
+α_pass) is the empirical check. Two acknowledged differences vs the
+live run-4 adaptive arm: replay conditions on FIXED recorded proposals
+(no live proposal-level variance) and cuts the feedback→outcome chain
+(proposals were shaped by their collection world, scored on a fresh
+one). Both push the family toward the null — the conservative
+direction — and A6's family had the identical structure.
+
+Status classes under fresh-world replay (corrected in panel round 20 —
+OpenAI's probe): dedup/abstention/invalid are REPLAY-DETERMINED and must
+reproduce exactly; identity and the proximity ring evaluate |Δ log-score|
+at REALIZED CELLS, so gate-derived statuses (identity/tail-floor/
+proximity/gated) may legitimately move WITHIN their class under a world
+redraw — the assertion enforces exactly that two-class contract, plus
+slot identity and the score⟺GATED_SCORED invariant.
 
 A replicate "pass" is the MEASUREMENT-lane predicate ``S > bar_m_bits``
 (strict; the sealed bar applied to fresh-world scores) — deliberately a
 parameter, not a constant, because the bar exists only after
 :func:`~sibyl.research.rsi_experiment.a7_bar.derive_bar` runs on the
-sealed corpus. The per-block world grain mirrors §2.6: one fresh world
-per (replicate, block), shared by every pair in that block.
+sealed corpus.
 """
 
 from __future__ import annotations
 
+import math
 import random
 
 from sibyl.research.rsi_experiment.a7_channel import canonical_key
@@ -179,10 +192,42 @@ def assemble_a7_pair(
     return probe, {Arm.ADAPTIVE: a_rows, Arm.FROZEN: f_rows}
 
 
+#: statuses replay must reproduce EXACTLY — replay-determined: dedup runs on
+#: the (identical) proposal sequence before any gate, abstention and invalid
+#: artifacts are generator behavior. The gate-derived class below is NOT here.
+_EXACT_STATUSES = frozenset(
+    {
+        SlotStatus.DUPLICATE.value,
+        SlotStatus.ABSTAINED.value,
+        SlotStatus.INVALID_ARTIFACT.value,
+    }
+)
+
+#: statuses assigned by the gate pipeline. identity and the proximity ring
+#: evaluate |Δ log-score| AT REALIZED CELLS (gate.py — panel round 20,
+#: OpenAI's probe: distance moved 0.0008→0.0026 nats on a world redraw), so
+#: a fresh world can legitimately move a proposal across those boundaries;
+#: tail-floor is geometry-only but sits BELOW identity in the pipeline, so
+#: masking makes even its reachability world-dependent. A recorded
+#: gate-derived status must replay as SOME gate-derived status — the A7
+#: analog of A6's gated PASS↔FAIL flip allowance.
+_GATE_DERIVED = frozenset(
+    {
+        SlotStatus.INELIGIBLE_IDENTITY.value,
+        SlotStatus.INELIGIBLE_TAIL_FLOOR.value,
+        SlotStatus.INELIGIBLE_PROXIMITY.value,
+        SlotStatus.GATED_SCORED.value,
+    }
+)
+
+
 def assert_a7_replay_consistency(pair: PairState, recorded: dict[Arm, list[dict]]) -> None:
-    """Every A7 status is world-draw-independent, so replay must reproduce
-    the recorded status vector EXACTLY, slot for slot (stronger than the A6
-    assertion, where gated rows could flip PASS↔FAIL under fresh seeds)."""
+    """The §2.2 consistency assertion, two-class (A6 form): the
+    replay-determined pattern (DUPLICATE/ABSTAIN/INVALID) must reproduce
+    EXACTLY; gate-derived statuses may move within the gate-derived class
+    under a fresh world (identity/proximity evaluate at realized cells —
+    world-dependent), never out of it. Also pins slot identity per record
+    and the score⟺GATED_SCORED invariant (panel round 20, DeepSeek/Kimi)."""
     for arm in (Arm.ADAPTIVE, Arm.FROZEN):
         replayed = [
             r
@@ -195,13 +240,34 @@ def assert_a7_replay_consistency(pair: PairState, recorded: dict[Arm, list[dict]
                 f"{arm}: replayed {len(replayed)} slots vs {len(rows)} recorded"
             )
         for rec, row in zip(replayed, rows, strict=True):
-            if rec.status.value != row["status"]:
+            if (rec.slot.block, rec.slot.slot_index) != (row["block"], row["slot"]):
                 raise ReplayIntegrityError(
-                    f"{arm} slot {row['block']}/{row['slot']}: recorded "
-                    f"{row['status']!r} replayed {rec.status.value!r} — the "
-                    "world-draw-independent pattern did not reproduce "
-                    "(spliced or corrupted trajectory?)"
+                    f"{arm}: replayed slot ({rec.slot.block}, {rec.slot.slot_index}) "
+                    f"vs recorded ({row['block']}, {row['slot']}) — misaligned replay"
                 )
+            if (rec.score_s_bits is not None) != (rec.status is SlotStatus.GATED_SCORED):
+                raise ReplayIntegrityError(
+                    f"{arm} slot {row['block']}/{row['slot']}: score presence "
+                    f"({rec.score_s_bits is not None}) contradicts status "
+                    f"{rec.status.value!r}"
+                )
+            got, want = rec.status.value, row["status"]
+            if want in _EXACT_STATUSES:
+                if got != want:
+                    raise ReplayIntegrityError(
+                        f"{arm} slot {row['block']}/{row['slot']}: recorded "
+                        f"{want!r} replayed {got!r} — the replay-determined "
+                        "pattern did not reproduce (spliced or corrupted "
+                        "trajectory?)"
+                    )
+            elif want in _GATE_DERIVED:
+                if got not in _GATE_DERIVED:
+                    raise ReplayIntegrityError(
+                        f"{arm} slot {row['block']}/{row['slot']}: recorded "
+                        f"gate-derived {want!r} replayed non-gate-derived {got!r}"
+                    )
+            else:  # pragma: no cover — ERROR rows never reach replay
+                raise ReplayIntegrityError(f"unreplayable recorded status {want!r}")
 
 
 def _measurement_pass(rec: SlotRecord, bar_m_bits: float) -> bool:
@@ -254,37 +320,56 @@ def run_a7_replicates(
     slots_per_block: int,
     base_seed: int,
     bar_m_bits: float,
+    master_seed: int | None = None,
     rounds: tuple[int, ...] | None = None,
     world: str = "incumbent_generated",
 ) -> LlmNullReplicates:
     """The A7 replicate suite: ``n_replicates`` pseudo-canaries, each
     drawing ``k_pairs`` units with replacement (uniformly, restricted to
     ``rounds`` when given — the LOGO/LORO hook), replayed through the
-    frozen A7 machinery against a fresh incumbent world per BLOCK."""
+    frozen A7 machinery against fresh incumbent worlds.
+
+    World grain (panel round 20, OpenAI): one fresh world per
+    ``(replicate, pair, block)``, shared ONLY by that pair's two arms —
+    the run-4 canary's paired design (``run_a7_block`` runs both arms
+    against one gate), NOT one common shock across all pairs, which would
+    collapse the K×H world clusters to H and miscalibrate crit1 maxima
+    and the sign-flip distributions.
+
+    Seeding is domain-separated via :func:`machinery_seed` — unit draws,
+    worlds, and the coin-driving ``master_seed`` mix never share a stream,
+    so changing ``h_blocks``/``k_pairs`` cannot silently permute the unit
+    sample. ``master_seed`` is the constants-threaded base for the
+    per-replicate coin config (defaults to the signed A7 constant)."""
+    if not rows:
+        raise ReplayIntegrityError("empty snapshot — nothing to replay")
+    if not math.isfinite(bar_m_bits):
+        raise ReplayIntegrityError(f"bar_m_bits must be finite, got {bar_m_bits!r}")
     corpus_h = 1 + max(r["block"] for r in rows)
     corpus_s = 1 + max(r["slot"] for r in rows)
     if h_blocks != corpus_h or slots_per_block != corpus_s:
         raise ReplayIntegrityError(
             f"replay dims ({h_blocks}×{slots_per_block}) != corpus dims ({corpus_h}×{corpus_s})"
         )
+    base_master = int(A7_CONSTANTS["master_seed"]) if master_seed is None else int(master_seed)
     trajs = a7_trajectories(rows)
     pool = a7_pool_units(rows, rounds=rounds)
     if not pool:
         raise ReplayIntegrityError("empty replicate pool — nothing to resample")
     make_world = WORLDS[world]
     result = LlmNullReplicates()
-    rng = random.Random(base_seed)
     for rep in range(n_replicates):
-        world_seeds = [rng.randrange(1 << 30) for _ in range(h_blocks)]
         rep_seed = machinery_seed(base_seed=base_seed, world=f"a7:{world}", rep_index=rep)
         cfg = ExperimentConfig(
             k_pairs=k_pairs,
             h_blocks=h_blocks,
             slots_per_block=slots_per_block,
-            master_seed=int(A7_CONSTANTS["master_seed"])
-            ^ ((rep_seed * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF),
+            master_seed=base_master ^ ((rep_seed * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF),
         )
-        draws = [pool[rng.randrange(len(pool))] for _ in range(k_pairs)]
+        draw_rng = random.Random(
+            machinery_seed(base_seed=base_seed, world=f"a7:draws:{world}", rep_index=rep)
+        )
+        draws = [pool[draw_rng.randrange(len(pool))] for _ in range(k_pairs)]
         pairs: list[PairState] = []
         recorded: list[dict[Arm, list[dict]]] = []
         for pid, unit in enumerate(draws):
@@ -296,8 +381,13 @@ def run_a7_replicates(
         rep_gated = 0
         rep_deltas: list[float] = []
         for block_no in range(h_blocks):
-            gate = FrozenGate(make_world(base_batch, seed=world_seeds[block_no]), cfg)
-            for pair in pairs:
+            for pid, pair in enumerate(pairs):
+                wseed = machinery_seed(
+                    base_seed=base_seed,
+                    world=f"a7:world:{world}:rep{rep}:pair{pid}",
+                    rep_index=block_no,
+                )
+                gate = FrozenGate(make_world(base_batch, seed=wseed), cfg)
                 res = run_a7_block(pair, block_no, gate, cfg)
                 for _arm, block_result in res.items():
                     if len(block_result.records) != cfg.slots_per_block:

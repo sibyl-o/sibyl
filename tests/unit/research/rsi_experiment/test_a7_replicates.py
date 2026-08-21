@@ -194,3 +194,110 @@ class TestA7Replicates:
                 base_seed=1,
                 bar_m_bits=0.0,
             )
+
+    def test_non_finite_bar_refuses(self):
+        from sibyl.research.rsi_experiment.a7_replicates import run_a7_replicates
+        from sibyl.research.rsi_experiment.llm_nulls import ReplayIntegrityError
+
+        geom, batch, rows = self._fixture()
+        with pytest.raises(ReplayIntegrityError, match="finite"):
+            run_a7_replicates(
+                rows,
+                geom=geom,
+                base_batch=batch,
+                n_replicates=1,
+                k_pairs=2,
+                h_blocks=2,
+                slots_per_block=2,
+                base_seed=1,
+                bar_m_bits=float("nan"),
+            )
+
+
+def _consistency_pair(replayed_statuses, *, recorded_slots=None):
+    """Minimal PairState + recorded rows for direct assertion tests: one
+    block, ADAPTIVE arm carries the given statuses, FROZEN arm mirrors."""
+    from sibyl.research.rsi_experiment.runner import PairState
+    from sibyl.research.rsi_experiment.state import (
+        Arm,
+        BlockResult,
+        ProposalSlot,
+        SlotRecord,
+        SlotStatus,
+    )
+
+    pair = PairState(0, (None, None), 0)  # generators unused by the assertion
+    for arm in (Arm.ADAPTIVE, Arm.FROZEN):
+        br = BlockResult(0, arm, 0)
+        for s, status in enumerate(replayed_statuses):
+            rec = SlotRecord(ProposalSlot(0, arm, 0, s))
+            rec.finalize(SlotStatus(status))
+            if SlotStatus(status) is SlotStatus.GATED_SCORED:
+                rec.score_s_bits = -0.5
+            br.records.append(rec)
+        pair.blocks.append(br)
+    return pair
+
+
+def _consistency_rows(statuses, *, slots=None):
+    return [
+        {"block": 0, "slot": i if slots is None else slots[i], "status": st}
+        for i, st in enumerate(statuses)
+    ]
+
+
+class TestA7ReplayConsistencyClasses:
+    """Round-20 (OpenAI) contract: identity/proximity evaluate at REALIZED
+    cells, so gate-derived statuses may move within their class under a
+    fresh world; replay-determined statuses must reproduce exactly."""
+
+    def _assert(self, recorded_statuses, replayed_statuses, *, recorded_slots=None):
+        from sibyl.research.rsi_experiment.a7_replicates import assert_a7_replay_consistency
+        from sibyl.research.rsi_experiment.state import Arm
+
+        pair = _consistency_pair(replayed_statuses)
+        rows = _consistency_rows(recorded_statuses, slots=recorded_slots)
+        assert_a7_replay_consistency(pair, {Arm.ADAPTIVE: rows, Arm.FROZEN: rows})
+
+    def test_gate_derived_statuses_may_move_within_class(self):
+        # recorded gated_scored replaying as proximity (and vice versa) is
+        # legitimate world variance, never a corruption verdict
+        self._assert(
+            ["gated_scored", "ineligible_proximity"],
+            ["ineligible_proximity", "gated_scored"],
+        )
+
+    def test_replay_determined_statuses_must_match_exactly(self):
+        from sibyl.research.rsi_experiment.llm_nulls import ReplayIntegrityError
+
+        with pytest.raises(ReplayIntegrityError, match="replay-determined"):
+            self._assert(["duplicate", "gated_scored"], ["abstained", "gated_scored"])
+
+    def test_gate_derived_cannot_leave_the_class(self):
+        from sibyl.research.rsi_experiment.llm_nulls import ReplayIntegrityError
+
+        with pytest.raises(ReplayIntegrityError, match="non-gate-derived"):
+            self._assert(["gated_scored", "gated_scored"], ["abstained", "gated_scored"])
+
+    def test_slot_identity_is_pinned(self):
+        from sibyl.research.rsi_experiment.llm_nulls import ReplayIntegrityError
+
+        with pytest.raises(ReplayIntegrityError, match="misaligned"):
+            self._assert(
+                ["gated_scored", "gated_scored"],
+                ["gated_scored", "gated_scored"],
+                recorded_slots=[1, 0],  # swapped recorded slot ids
+            )
+
+    def test_score_iff_gated_invariant(self):
+        from sibyl.research.rsi_experiment.a7_replicates import assert_a7_replay_consistency
+        from sibyl.research.rsi_experiment.llm_nulls import ReplayIntegrityError
+        from sibyl.research.rsi_experiment.state import Arm
+
+        pair = _consistency_pair(["gated_scored"])
+        for b in pair.blocks:
+            for rec in b.records:
+                rec.score_s_bits = None  # gated without a score — machinery bug
+        rows = _consistency_rows(["gated_scored"])
+        with pytest.raises(ReplayIntegrityError, match="score presence"):
+            assert_a7_replay_consistency(pair, {Arm.ADAPTIVE: rows, Arm.FROZEN: rows})

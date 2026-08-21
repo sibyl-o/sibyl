@@ -235,6 +235,58 @@ class TestA7Criteria:
     def test_zero_pass_seals_with_structural_note(self):
         result = self._sealed_run(bar=100.0)
         assert result["verdict"] == "sealed"
-        assert "ZERO replicate passes" in (result["structural_note"] or "")
+        # the honest wording: corpus is ALSO zero-pass here (bar above all)
+        assert "ZERO replicate passes AND zero f-stream" in (result["structural_note"] or "")
         assert result["sealed_criteria"]["crit1_threshold"] == 0
         assert result["certificate"]["inert"] is True
+
+    def test_sealed_payload_carries_family_config_and_reference_digest(self):
+        result = self._sealed_run(bar=100.0)
+        fc = result["family_config"]
+        assert fc["crit1_max_over"] == "both_arms"
+        assert fc["k_pairs"] == 2 and fc["n_replicates"] == 6
+        assert len(fc["crit3_reference_sha256"]) == 64
+        assert result["a5_gates_verdict"] is False
+        assert "alpha_pass_consistency" in result
+
+    def test_family_zero_with_viable_corpus_raises_exchangeability(self, monkeypatch):
+        import sibyl.research.rsi_experiment.a7_criteria as mod
+        from sibyl.research.rsi_experiment.llm_nulls import LlmNullReplicates
+
+        # a corpus that HAS f-stream passes under the bar, but a family that
+        # reproduces zero — replay/scoring drift, machinery not data
+        fake = LlmNullReplicates()
+        fake.n_replicates = 6
+        fake.replicate_pass_counts = [0] * 6
+        fake.gated_per_replicate = [10] * 6
+        monkeypatch.setattr(mod, "run_a7_replicates", lambda *a, **k: fake)
+        with pytest.raises(RuntimeError, match="exchangeability broken"):
+            self._sealed_run(bar=-5.0)  # corpus scores exceed -5 → bar-viable
+
+    def test_empty_fold_pool_is_terminal_not_a_raise(self):
+        from sibyl.research.rsi_experiment.a7_criteria import make_a7_criteria_hook
+
+        geom = _geom()
+        batch = _batch_from_geom(geom)
+        corpus = _grid_corpus(geom, batch)
+        # void every round-1 unit: one ERROR row per replay-stream trajectory
+        for stream in ("f", "a_own"):
+            for cidx in (0, 1):
+                for r in corpus.rows:
+                    if (r["stream"], r["round"], r["collection_index"]) == (stream, 1, cidx):
+                        r["status"], r["params"] = "error", None
+                        break
+        hook = make_a7_criteria_hook(batch=batch, geom=geom, base_seed=31, constants=_constants())
+        result = hook(corpus, _cert(100.0))
+        assert result["verdict"] == "terminal"
+        assert result["checks"][0]["name"] == "fold_pools"
+
+    def test_obf_final_alpha_is_seed_invariant_constant(self):
+        # round 20 (GLM): the A5 promotion alpha rides ExperimentConfig's
+        # A2-frozen default — pin the VALUE and its master_seed-invariance
+        from sibyl.research.rsi_experiment.state import ExperimentConfig
+
+        a = ExperimentConfig(k_pairs=1, h_blocks=1, slots_per_block=1, master_seed=1)
+        b = ExperimentConfig(k_pairs=1, h_blocks=1, slots_per_block=1, master_seed=999999)
+        assert a.obf_final_alpha == 0.0240
+        assert b.obf_final_alpha == 0.0240

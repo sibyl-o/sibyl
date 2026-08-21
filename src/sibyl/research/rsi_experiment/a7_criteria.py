@@ -24,6 +24,7 @@ an amendment-level defect, never a data verdict.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable, Mapping
 
@@ -32,7 +33,7 @@ import numpy as np
 from sibyl.research.rsi_experiment.a7_bar import BarCertificate
 from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
 from sibyl.research.rsi_experiment.a7_corpus import A7Corpus
-from sibyl.research.rsi_experiment.a7_replicates import run_a7_replicates
+from sibyl.research.rsi_experiment.a7_replicates import a7_pool_units, run_a7_replicates
 from sibyl.research.rsi_experiment.corpus_sufficiency import (
     CheckResult,
     check_concentration,
@@ -49,6 +50,7 @@ from sibyl.research.rsi_experiment.derivation import (
 )
 from sibyl.research.rsi_experiment.gate import EventBatch
 from sibyl.research.rsi_experiment.generators import FittedGeometry
+from sibyl.research.rsi_experiment.nulls import machinery_seed
 from sibyl.research.rsi_experiment.state import ExperimentConfig
 
 __all__ = ["alpha_pass_consistency", "make_a7_criteria_hook", "seal_a7_criteria"]
@@ -91,10 +93,14 @@ def alpha_pass_consistency(corpus: A7Corpus, bar_m_bits: float, family, constant
             "gated": fam_gated,
             "passes": fam_passes,
             "rate": fam_passes / fam_gated if fam_gated else None,
-            # rule of three on the replicate-basis rate when zero passes
+            # rule of three on the pooled-slot rate when zero passes —
+            # DESCRIPTIVE, not a confidence bound: family draws cluster by
+            # resampled unit and by shared per-pair-block world, so the
+            # i.i.d. assumption understates the true interval (round 20)
             "rate_upper_bound_rule_of_three": (
                 min(1.0, 3.0 / fam_gated) if fam_passes == 0 and fam_gated else None
             ),
+            "independence_note": "slot-level bound; draws cluster by unit and block world",
         },
     }
 
@@ -116,7 +122,30 @@ def seal_a7_criteria(
     h = int(constants["canary_h"])
     spb = int(constants["block_slots"])
     r_total = int(constants["n_replicates"])
+    mseed = int(constants["master_seed"])
     checks: list[CheckResult] = []
+
+    # ---- fold-pool pre-validation (round 20, DeepSeek): a fold whose
+    # held-out or training pool is empty is a DATA condition — the A7
+    # mapping owes it a terminal verdict, not a structural raise. (The
+    # volume/composition floors upstream make this near-unreachable;
+    # defense-in-depth because the hook contract treats raises as
+    # machinery errors.)
+    rounds = tuple(sorted({r["round"] for r in corpus.rows}))
+    for fold in rounds:
+        other = tuple(r for r in rounds if r != fold)
+        if not a7_pool_units(corpus.rows, rounds=(fold,)) or not a7_pool_units(
+            corpus.rows, rounds=other
+        ):
+            return {
+                "verdict": "terminal",
+                "finding": TERMINAL_UNSTABLE,
+                "checks": [
+                    CheckResult(
+                        "fold_pools", False, f"fold {fold}: empty LOGO train or test pool"
+                    ).as_dict()
+                ],
+            }
 
     family = run_a7_replicates(
         corpus.rows,
@@ -128,14 +157,31 @@ def seal_a7_criteria(
         slots_per_block=spb,
         base_seed=base_seed,
         bar_m_bits=bar,
+        master_seed=mseed,
     )
 
+    # ---- exchangeability tripwire (round 20, Kimi HIGH): the f-arm
+    # proposals are ⊥ worlds by sentinel construction and the bar is the
+    # (1−α)-quantile of f-stream collection scores, so a bar-viable corpus
+    # must reproduce ~α_pass measurement passes under fresh worlds. Zero
+    # family passes alongside f-stream corpus passes means replay/scoring
+    # drift — the family is NOT a valid null, and sealing would seal the
+    # most sensitive crit1 possible (threshold 0). Machinery, not data:
+    # raise (the same class as the unfailability guard).
+    corpus_f_passes = corpus.measurement_passes("f", bar_m_bits=bar)
+    if sum(family.replicate_pass_counts) == 0 and corpus_f_passes > 0:
+        raise RuntimeError(
+            f"A7 replay/scoring exchangeability broken: corpus is bar-viable "
+            f"({corpus_f_passes} f-stream measurement passes) but the replicate "
+            "family reproduced ZERO under fresh worlds — the family is not a "
+            "valid null; machinery investigation required"
+        )
+
     # ---- LOGO/LORO provisional quantities for (c)/(d)/(g) — A6 form
-    cfg = ExperimentConfig(
-        k_pairs=k, h_blocks=h, slots_per_block=spb, master_seed=int(constants["master_seed"])
-    )
+    # (obf_final_alpha rides ExperimentConfig's A2-frozen default 0.0240 —
+    # a plain dataclass constant, seed-invariant; pinned by test)
+    cfg = ExperimentConfig(k_pairs=k, h_blocks=h, slots_per_block=spb, master_seed=mseed)
     n_pc = int(constants["n_pseudo_canaries_per_fold"])
-    rounds = tuple(sorted({r["round"] for r in corpus.rows}))
     fold_crit1: list[float] = []
     fold_crit3: list[float] = []
     fold_crit2: list[float | None] = []
@@ -150,8 +196,9 @@ def seal_a7_criteria(
             k_pairs=k,
             h_blocks=h,
             slots_per_block=spb,
-            base_seed=base_seed + 1_000 + fold,
+            base_seed=machinery_seed(base_seed=base_seed, world="a7:logo:loro", rep_index=fold),
             bar_m_bits=bar,
+            master_seed=mseed,
             rounds=other,
         )
         test = run_a7_replicates(
@@ -162,8 +209,9 @@ def seal_a7_criteria(
             k_pairs=k,
             h_blocks=h,
             slots_per_block=spb,
-            base_seed=base_seed + 2_000 + fold,
+            base_seed=machinery_seed(base_seed=base_seed, world="a7:logo:test", rep_index=fold),
             bar_m_bits=bar,
+            master_seed=mseed,
             rounds=(fold,),
         )
         fold_crit1.append(float(_crit1_threshold(loro.max_armblock_pass_counts, cfg)))
@@ -213,11 +261,14 @@ def seal_a7_criteria(
     if not all(c.ok for c in checks):
         # A7 §2.1: extension triggers are count/composition floors ONLY — a
         # criteria-stability failure has no legal extension path, so the
-        # finding is TERMINAL at any round count (never "extend and retry")
+        # finding is TERMINAL at any round count (never "extend and retry").
+        # The §2.9 publication rides the terminal payload too — the measured
+        # rates are MOST diagnostic when the criteria die (round 20, Kimi).
         return {
             "verdict": "terminal",
             "finding": TERMINAL_UNSTABLE,
             "checks": check_dicts,
+            "alpha_pass_consistency": alpha_pass_consistency(corpus, bar, family, constants),
         }
 
     # ---- seal (criteria exist only past every check) — A6 form
@@ -260,11 +311,36 @@ def seal_a7_criteria(
 
     structural_note: str | None = None
     if sum(family.replicate_pass_counts) == 0:
+        # the corpus-viable variant of this state raised above as an
+        # exchangeability breach — reaching here means the corpus ALSO has
+        # zero f-stream measurement passes under the sealed bar (round 20,
+        # Grok/Kimi: the old wording asserted "bar-viable" unchecked)
         structural_note = (
-            "ZERO replicate passes despite a bar-viable corpus: measurement "
-            "passes did not reproduce under fresh worlds/seeds. crit1 seals "
-            "at threshold 0 and §2.4(e) is vacuous — surfaced, not buried."
+            "ZERO replicate passes AND zero f-stream corpus measurement "
+            "passes under the sealed bar — a bar-at-ceiling / discrete-tie "
+            "state, not fresh-world signal loss. crit1 seals at threshold 0 "
+            "and §2.4(e) is vacuous — surfaced, not buried."
         )
+
+    # the run-4 driver must bind against the SAME family definition; the
+    # config travels with the seal so drift is assertable at bind time, and
+    # the crit3 reference pool (too large to inline) is pinned by digest —
+    # the family is deterministic in these inputs, so the driver recomputes
+    # it and verifies byte-equality before scoring run 4 (round 20,
+    # Grok/OpenAI/Kimi)
+    pooled_arr = np.ascontiguousarray(pooled, dtype=np.float64)
+    family_config = {
+        "world": "incumbent_generated",
+        "k_pairs": k,
+        "h_blocks": h,
+        "slots_per_block": spb,
+        "n_replicates": r_total,
+        "base_seed": base_seed,
+        "master_seed": mseed,
+        "crit1_max_over": "both_arms",
+        "trend": "a7_measurement_pass_fractions_v1",
+        "crit3_reference_sha256": hashlib.sha256(pooled_arr.tobytes()).hexdigest(),
+    }
 
     return {
         "verdict": "sealed",
@@ -272,6 +348,10 @@ def seal_a7_criteria(
         "checks": check_dicts,
         "sealed_criteria": _sealed_criteria_dict(sealed),
         "certificate": certificate.as_dict(),
+        # A5 does NOT gate the seal (§2.6.4 no-hostage rule) — the driver
+        # must honor the certificate itself; say so machine-readably
+        "a5_gates_verdict": False,
+        "family_config": family_config,
         "alpha_pass_consistency": alpha_pass_consistency(corpus, bar, family, constants),
         "structural_note": structural_note,
     }
