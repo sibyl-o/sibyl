@@ -51,6 +51,7 @@ def _tiny_constants(**over):
             "grid_points_scale": 3,
             "grid_points_shift": 3,
             "n_block_worlds": 4,
+            "witness_min_worlds": 1,  # 4 toy worlds < the production floor of 8
         }
     )
     c.update(over)
@@ -72,16 +73,16 @@ class TestCertifiedSweep:
         assert a1.grid_shape == (3, 3, 3)
         assert a1.n_worlds == 4
         assert a1.n_eligible > 0
+        assert a1.n_secant_pairs > 0
         assert a1.s_upper_bound == a2.s_upper_bound
         assert a1.s_max_observed == a2.s_max_observed
         assert a1.verdict == a2.verdict
 
-    def test_upper_bound_dominates_observed_max(self):
+    def test_upper_bound_is_max_plus_per_axis_slack(self):
         a = self._run()
-        assert a.s_upper_bound > a.s_max_observed
-        assert a.lipschitz_certified == pytest.approx(
-            a.lipschitz_observed * a.method["lipschitz_safety_mult"]
-        )
+        assert a.s_upper_bound == pytest.approx(a.s_max_observed + a.slack_bits)
+        assert a.slack_bits > 0
+        assert a.lipschitz_observed == pytest.approx(max(a.lipschitz_axis_observed))
         assert a.cell_radius > 0
 
     def test_eleven_leg_stats_with_projection_legs(self):
@@ -91,26 +92,52 @@ class TestCertifiedSweep:
         for stats in a.leg_stats.values():
             assert 0.0 <= stats["binding_share"] <= 1.0
             assert stats["variance"] >= 0.0
-        # something must bind at every eligible point
-        assert sum(s["binding_share"] for s in a.leg_stats.values()) >= 1.0 - 1e-9
+            assert len(stats["deciles"]) == 11
+        # eval-grain: something binds at every eligible evaluation
+        assert sum(s["binding_share_evals"] for s in a.leg_stats.values()) >= 1.0 - 1e-9
 
-    def test_non_powerable_when_every_bar_clears_the_bound(self):
-        # anchors far above any achievable S and no quantile bars → the
-        # certified bound clears nothing → non-powerable, pre-launch
-        a = self._run(plausible_bar_quantiles=(), plausible_bar_anchors=(100.0,))
+    def test_non_powerable_when_no_anchor_clears_the_bound(self):
+        a = self._run(plausible_bar_anchors=(100.0,))
         assert a.verdict == "non_powerable"
         assert all(not v["ub_clears"] for v in a.satisfiability.values())
 
-    def test_satisfiable_when_witness_exceeds_every_bar(self):
-        a = self._run(plausible_bar_quantiles=(), plausible_bar_anchors=(-100.0,))
-        assert a.verdict == "satisfiable"
-        assert all(v["witness_exists"] for v in a.satisfiability.values())
+    def test_witness_is_robust_share_not_lucky_max(self):
+        a = self._run(plausible_bar_anchors=(-100.0, 0.0))
+        # every eligible eval beats -100 → robust witness there
+        assert a.satisfiability["abs_-100.00"]["witness_exists"] is True
+        # the raw existential is published separately from the robust rule
+        assert "lucky_max_exceeds" in a.satisfiability["abs_+0.00"]
+        assert a.witness_stats["n_eligible_worlds"] >= 1
 
-    def test_degeneracy_rule_fires_on_forced_floor(self):
+    def test_witness_min_worlds_blocks_thin_evidence(self):
+        # production floor above the toy world count → NO robust witness
+        # anywhere, even at a bar every evaluation clears (mutation pin on
+        # the min-worlds conjunct)
+        a = self._run(plausible_bar_anchors=(-100.0, 0.0), witness_min_worlds=50)
+        assert all(not v["witness_exists"] for v in a.satisfiability.values())
+        assert a.verdict != "satisfiable"
+
+    def test_quantiles_are_diagnostics_never_bars(self):
+        a = self._run()
+        assert set(a.plausible_bars) == {"abs_-0.10", "abs_-0.01", "abs_+0.00"}
+        assert all(k.startswith("q") for k in a.sweep_s_quantiles)
+        assert not any(k.startswith("q") for k in a.satisfiability)
+
+    def test_anchor_family_validation_refuses_vacuous_configs(self):
+        with pytest.raises(ValueError, match="empty"):
+            self._run(plausible_bar_anchors=())
+        with pytest.raises(ValueError, match="0.0"):
+            self._run(plausible_bar_anchors=(-0.5, -0.1))
+
+    def test_degeneracy_rule_fires_and_blocks_the_launch_verdict(self):
         # mutation-style: an absurd variance floor must flag every leg —
-        # proving the rule reads the measured variances, not a constant
+        # proving the rule reads the measured variances — AND the finding
+        # must enter launch_blocked_by (round 21: published-but-ignored
+        # degeneracy was the H1 class)
         a = self._run(degenerate_var_floor=1e9)
         assert set(a.degenerate_legs) == set(a.leg_stats.keys())
+        assert "degenerate_legs" in a.launch_blocked_by
+        assert a.verdict != "satisfiable"
 
     def test_method_names_the_freeze_constants(self):
         a = self._run()
@@ -118,8 +145,51 @@ class TestCertifiedSweep:
             "lipschitz_safety_mult",
             "binding_share_cap",
             "degenerate_var_floor",
+            "witness_world_share",
+            "witness_min_worlds",
             "param_metric",
             "verdict_rule",
             "lipschitz_method",
+            "gate_config_hash",
+            "projection_cap_rule",
+            "quantile_caveat",
         ):
             assert key in a.method
+
+
+class TestVerdictRule:
+    def _sat(self, witness, ub):
+        return {"bar": 0.0, "witness_exists": witness, "ub_clears": ub}
+
+    def test_satisfiable_requires_every_anchor(self):
+        from sibyl.research.rsi_experiment.a7_sweep import _verdict
+
+        assert _verdict({"a": self._sat(True, True), "b": self._sat(True, True)}, []) == (
+            "satisfiable"
+        )
+        assert _verdict({"a": self._sat(True, True), "b": self._sat(False, True)}, []) == (
+            "ridge_regime"
+        )
+
+    def test_non_powerable_requires_no_ub_clearance(self):
+        from sibyl.research.rsi_experiment.a7_sweep import _verdict
+
+        assert _verdict({"a": self._sat(False, False), "b": self._sat(False, False)}, []) == (
+            "non_powerable"
+        )
+        assert _verdict({"a": self._sat(False, True), "b": self._sat(False, False)}, []) == (
+            "ridge_regime"
+        )
+
+    def test_blocking_findings_downgrade_satisfiable(self):
+        from sibyl.research.rsi_experiment.a7_sweep import _verdict
+
+        table = {"a": self._sat(True, True)}
+        assert _verdict(table, ["degenerate_legs"]) == "ridge_regime"
+        assert _verdict(table, []) == "satisfiable"
+
+    def test_empty_family_refuses(self):
+        from sibyl.research.rsi_experiment.a7_sweep import _verdict
+
+        with pytest.raises(ValueError, match="empty"):
+            _verdict({}, [])

@@ -67,8 +67,19 @@ A7_SWEEP_CONSTANTS: Mapping = MappingProxyType(
         "lipschitz_safety_mult": 2.0,
         "binding_share_cap": 0.80,  # §2.1 over-binding rule
         "degenerate_var_floor": 1e-12,  # §2.1 near-zero-variance rule
-        "plausible_bar_quantiles": (0.85, 0.90, 0.95),
+        "constant_s_var_floor": 1e-15,  # a constant-S sweep is a broken gate
+        # the DECISION family is absolute anchors ONLY (round 21, four legs
+        # convergent: sweep-derived quantile bars are tautological — the
+        # sweep's own quantiles always sit below its own max, so they
+        # auto-witness and auto-clear, and non_powerable became dead code)
         "plausible_bar_anchors": (-0.1, -0.01, 0.0),  # margin-bucket edges + zero
+        "sweep_quantile_diagnostics": (0.85, 0.90, 0.95),  # published, never bars
+        # robust witness (round 21, Kimi/OpenAI): the launch-enabling verdict
+        # cannot rest on one lucky world of 64 — a bar is witnessed only by a
+        # point clearing it in >= witness_world_share of its eligible worlds,
+        # with at least witness_min_worlds eligible worlds behind it
+        "witness_world_share": 0.50,
+        "witness_min_worlds": 8,
         "param_metric": "box_normalized_lognu",
     }
 )
@@ -90,18 +101,41 @@ class SweepArtifact:
     s_max_observed: float
     s_max_point: tuple[float, float, float]  # (nu, scale_mult, shift_sd)
     s_max_nonprojection: float
-    lipschitz_observed: float
-    lipschitz_certified: float
+    lipschitz_observed: float  # global secant max (diagnostic)
+    lipschitz_axis_observed: tuple[float, float, float]  # per-axis secant maxima
+    n_secant_pairs: int
     cell_radius: float
+    slack_bits: float  # safety * sum_i L_i * step_i/2 — the UB relaxation term
     s_upper_bound: float
-    plausible_bars: dict[str, float]
+    plausible_bars: dict[str, float]  # absolute anchors ONLY (the decision family)
+    sweep_s_quantiles: dict[str, float]  # pooled-eligible diagnostics, never bars
     satisfiability: dict[str, dict]
+    witness_stats: dict  # cross-world stats at the argmax point
     leg_stats: dict[str, dict]
     degenerate_legs: list[str] = field(default_factory=list)
     over_binding_legs: list[str] = field(default_factory=list)
     projection_caps_all_bars: bool = False
+    launch_blocked_by: list[str] = field(default_factory=list)
     verdict: str = "ridge_regime"
     method: dict = field(default_factory=dict)
+
+
+def _verdict(satisfiability: Mapping, blocked: list[str]) -> str:
+    """Robust witness for EVERY anchor → satisfiable; UB clears NO anchor →
+    non_powerable; else ridge_regime. Any blocking finding downgrades
+    satisfiable to ridge_regime (the amendment (e) conservative default).
+    Module-level so the rule is unit-testable without a fixture sweep."""
+    if not satisfiability:
+        raise ValueError("empty satisfiability table — no decision family")
+    if all(v["witness_exists"] for v in satisfiability.values()):
+        v = "satisfiable"
+    elif not any(v["ub_clears"] for v in satisfiability.values()):
+        v = "non_powerable"
+    else:
+        v = "ridge_regime"
+    if blocked and v == "satisfiable":
+        return "ridge_regime"
+    return v
 
 
 def _normalized(nu: float, cm: float, sh: float) -> np.ndarray:
@@ -130,6 +164,17 @@ def run_certified_sweep(
 ) -> SweepArtifact:
     """Grid × block-world evaluation through the frozen gate; deterministic
     in (geom, base_batch, base_seed, constants, a7_constants)."""
+    anchors = tuple(float(a) for a in constants["plausible_bar_anchors"])
+    if not anchors:
+        raise ValueError(
+            "empty plausible-bar anchor family — the launch gate must fail "
+            "loudly, never certify vacuously (round 21, Kimi/Grok)"
+        )
+    if max(anchors) < 0.0:
+        raise ValueError(
+            f"anchor family {anchors} has no bar at or above 0.0 — the "
+            "satisfiable conjunct loses its margin semantics"
+        )
     nu_lo, nu_hi = A34_BOUNDS["nu"]
     cm_lo, cm_hi = A34_BOUNDS["scale_mult"]
     sh_lo, sh_hi = A34_BOUNDS["shift_sd"]
@@ -137,6 +182,8 @@ def run_certified_sweep(
     n_cm = int(constants["grid_points_scale"])
     n_sh = int(constants["grid_points_shift"])
     n_worlds = int(constants["n_block_worlds"])
+    if min(n_nu, n_cm, n_sh) < 2:
+        raise ValueError("sweep grid needs >= 2 points per axis")
     nus = np.geomspace(nu_lo, nu_hi, n_nu)
     cms = np.linspace(cm_lo, cm_hi, n_cm)
     shs = np.linspace(sh_lo, sh_hi, n_sh)
@@ -155,21 +202,24 @@ def run_certified_sweep(
     ]
 
     n_events = len(geom.mus)
-    ladder_cache = [
-        [
-            _t_family_ladder(geom, i, nu=nu, scale_mult=cm, shift=sh * geom.sigmas[i])
-            for i in range(n_events)
-        ]
-        for (nu, cm, sh) in points
-    ]
-
     # s_grid[p][w] = S if that evaluation was fully eligible, else NaN
     s_grid = np.full((len(points), n_worlds), np.nan)
     leg_values: dict[str, list[float]] = {}
-    leg_binding: dict[str, int] = {}
+    leg_binding_evals: dict[str, int] = {}
+    leg_binding_points: dict[str, int] = {}
     nonproj_minima: list[float] = []
     n_eligible = 0
-    for pi, ladders in enumerate(ladder_cache):
+    n_points_with_eligible = 0
+    for pi, (nu, cm, sh) in enumerate(points):
+        # ladders built per point, reused across worlds — never a full-grid
+        # cache (round 21: at production event counts that cache is the
+        # difference between minutes and OOM, for zero runtime benefit)
+        ladders = [
+            _t_family_ladder(geom, i, nu=nu, scale_mult=cm, shift=sh * geom.sigmas[i])
+            for i in range(n_events)
+        ]
+        point_bind: dict[str, int] = {}
+        point_evals = 0
         for wi, gate in enumerate(gates):
             if gate.identity_violation(ladders) or gate.tail_floor_violation(ladders):
                 continue
@@ -177,16 +227,27 @@ def run_certified_sweep(
             if sv.status is not SlotStatus.GATED_SCORED:
                 continue
             n_eligible += 1
+            point_evals += 1
             s_grid[pi, wi] = sv.score_s_bits
-            assert sv.leg_d_bits is not None
+            if sv.leg_d_bits is None:
+                raise RuntimeError("gated verdict without leg envelope — gate contract broken")
             min_d = min(sv.leg_d_bits.values())
             for leg, d in sv.leg_d_bits.items():
                 leg_values.setdefault(leg, []).append(d)
                 if d == min_d:
-                    leg_binding[leg] = leg_binding.get(leg, 0) + 1
+                    leg_binding_evals[leg] = leg_binding_evals.get(leg, 0) + 1
+                    point_bind[leg] = point_bind.get(leg, 0) + 1
             nonproj_minima.append(
                 min(d for leg, d in sv.leg_d_bits.items() if leg not in _PROJECTION_LEGS)
             )
+        if point_evals:
+            n_points_with_eligible += 1
+            for leg, cnt in point_bind.items():
+                # §2.1 says "binding on > 80% of sweep POINTS" (round 21,
+                # Kimi): a leg binds at a point if it binds in at least half
+                # of that point's eligible worlds
+                if cnt * 2 >= point_evals:
+                    leg_binding_points[leg] = leg_binding_points.get(leg, 0) + 1
     if n_eligible == 0:
         raise RuntimeError(
             "sweep produced ZERO eligible evaluations — geometry/gate mismatch; "
@@ -194,19 +255,29 @@ def run_certified_sweep(
         )
 
     flat = s_grid[~np.isnan(s_grid)]
+    if float(np.var(flat)) < float(constants["constant_s_var_floor"]):
+        raise RuntimeError(
+            "sweep S is (near-)constant across the grid and worlds — a "
+            "constant gate is a broken instrument, not a verdict (round 21, GLM)"
+        )
     s_max = float(np.max(flat))
     # per-point best without the all-NaN-slice warning (a point can be
     # ineligible under every world — that is data, not an error)
-    per_point = np.max(np.where(np.isnan(s_grid), -np.inf, s_grid), axis=1)
+    masked = np.where(np.isnan(s_grid), -np.inf, s_grid)
+    per_point = np.max(masked, axis=1)
     argmax_p = int(np.argmax(per_point))
     s_max_nonproj = float(max(nonproj_minima))
 
-    # ---- empirical Lipschitz certificate: axis-adjacent grid pairs, both
-    # eligible under the SAME world, box-normalized log-ν metric
+    # ---- empirical Lipschitz secants: axis-adjacent grid pairs, both
+    # eligible under the SAME world, box-normalized log-ν metric, kept
+    # PER AXIS (round 21, Gemini: mixing axis-aligned secants with an L2
+    # radius is metric-incoherent; the per-axis form Σ Lᵢ·stepᵢ/2 is both
+    # valid — |f(x)−f(node)| ≤ Σ Lᵢ|xᵢ−nodeᵢ| — and tighter)
     coords = np.stack([_normalized(*p) for p in points])
     shape = (n_nu, n_cm, n_sh)
     idx = np.arange(len(points)).reshape(shape)
-    l_obs = 0.0
+    l_axis = [0.0, 0.0, 0.0]
+    n_secant_pairs = 0
     for axis in range(3):
         a = idx.take(range(shape[axis] - 1), axis=axis).ravel()
         b = idx.take(range(1, shape[axis]), axis=axis).ravel()
@@ -214,12 +285,11 @@ def run_certified_sweep(
             step = float(np.linalg.norm(coords[pa] - coords[pb]))
             both = ~np.isnan(s_grid[pa]) & ~np.isnan(s_grid[pb])
             if step > 0 and both.any():
+                n_secant_pairs += 1
                 diffs = np.abs(s_grid[pa, both] - s_grid[pb, both])
-                l_obs = max(l_obs, float(np.max(diffs)) / step)
+                l_axis[axis] = max(l_axis[axis], float(np.max(diffs)) / step)
+    l_obs = max(l_axis)
     safety = float(constants["lipschitz_safety_mult"])
-    l_cert = l_obs * safety
-    # farthest any box point sits from its nearest grid node (normalized):
-    # half the grid step per axis, in the same metric as L
     steps = np.array(
         [
             (math.log(nus[1]) - math.log(nus[0])) / (math.log(nu_hi) - math.log(nu_lo)),
@@ -228,42 +298,87 @@ def run_certified_sweep(
         ]
     )
     cell_radius = float(np.linalg.norm(steps / 2.0))
-    s_upper = s_max + l_cert * cell_radius
+    slack = safety * float(sum(la * st / 2.0 for la, st in zip(l_axis, steps, strict=True)))
+    s_upper = s_max + slack
 
-    # ---- plausible-bar family: sweep-S quantiles + absolute anchors
-    bars: dict[str, float] = {}
-    for q in constants["plausible_bar_quantiles"]:
-        bars[f"q{q:.2f}"] = float(np.quantile(flat, float(q)))
-    for anchor in constants["plausible_bar_anchors"]:
-        bars[f"abs_{anchor:+.2f}"] = float(anchor)
-
-    satisfiability = {
-        name: {"bar": bar, "witness_exists": s_max > bar, "ub_clears": s_upper > bar}
-        for name, bar in bars.items()
+    # ---- decision family: ABSOLUTE anchors only; sweep quantiles are
+    # published diagnostics and never bars (round 21, four legs convergent)
+    bars = {f"abs_{a:+.2f}": a for a in anchors}
+    quantiles = {
+        f"q{q:.2f}": float(np.quantile(flat, float(q)))
+        for q in constants["sweep_quantile_diagnostics"]
     }
 
-    # ---- §2.1 leg statistics + degeneracy rules
+    # ---- robust witness (round 21, Kimi/OpenAI): a bar is witnessed only
+    # by a point clearing it in >= witness_world_share of its eligible
+    # worlds, with >= witness_min_worlds eligible worlds behind it — one
+    # lucky world of 64 must never enable a launch
+    w_share = float(constants["witness_world_share"])
+    w_min = int(constants["witness_min_worlds"])
+    elig_counts = np.sum(~np.isnan(s_grid), axis=1)
+    satisfiability = {}
+    for name, bar in bars.items():
+        clears = np.sum(np.where(np.isnan(s_grid), False, s_grid > bar), axis=1)
+        with np.errstate(invalid="ignore"):
+            robust = (elig_counts >= w_min) & (clears / np.maximum(elig_counts, 1) >= w_share)
+        satisfiability[name] = {
+            "bar": bar,
+            "witness_exists": bool(robust.any()),
+            "lucky_max_exceeds": s_max > bar,  # the raw existential, diagnostic
+            "ub_clears": s_upper > bar,
+        }
+
+    # cross-world stats at the argmax point — the audit trail the launch
+    # decision leans on
+    ap_row = s_grid[argmax_p]
+    ap_elig = ap_row[~np.isnan(ap_row)]
+    witness_stats = {
+        "point": points[argmax_p],
+        "n_eligible_worlds": int(ap_elig.size),
+        "mean_s": float(np.mean(ap_elig)) if ap_elig.size else None,
+        "share_above_anchor": {
+            name: float(np.mean(ap_elig > bar)) if ap_elig.size else None
+            for name, bar in bars.items()
+        },
+    }
+
+    # ---- §2.1 leg statistics + degeneracy rules (point-grain binding per
+    # the amendment's wording; eval-grain retained as a diagnostic)
     var_floor = float(constants["degenerate_var_floor"])
     bind_cap = float(constants["binding_share_cap"])
+    # ddof=0 deliberately: the floor tests "essentially constant"
+    variances = {leg: float(np.var(np.asarray(vals))) for leg, vals in leg_values.items()}
+    point_shares = {
+        leg: leg_binding_points.get(leg, 0) / max(n_points_with_eligible, 1) for leg in leg_values
+    }
     leg_stats = {
         leg: {
-            "variance": float(np.var(np.asarray(vals))),
+            "variance": variances[leg],
             "mean": float(np.mean(np.asarray(vals))),
-            "binding_share": leg_binding.get(leg, 0) / n_eligible,
+            "deciles": [float(v) for v in np.quantile(np.asarray(vals), np.linspace(0, 1, 11))],
+            "binding_share": point_shares[leg],
+            "binding_share_evals": leg_binding_evals.get(leg, 0) / n_eligible,
         }
         for leg, vals in leg_values.items()
     }
-    degenerate = sorted(leg for leg, st in leg_stats.items() if st["variance"] < var_floor)
-    over_binding = sorted(leg for leg, st in leg_stats.items() if st["binding_share"] > bind_cap)
+    degenerate = sorted(leg for leg, v in variances.items() if v < var_floor)
+    over_binding = sorted(leg for leg, s in point_shares.items() if s > bind_cap)
     min_bar = min(bars.values())
     projection_caps = s_max < min_bar <= s_max_nonproj
 
-    if all(v["witness_exists"] for v in satisfiability.values()):
-        verdict = "satisfiable"
-    elif not any(v["ub_clears"] for v in satisfiability.values()):
-        verdict = "non_powerable"
-    else:
-        verdict = "ridge_regime"
+    # ---- verdict: anchors-only family; leg findings and an undetermined
+    # certificate BLOCK the launch-enabling verdict (round 21: a headline
+    # "satisfiable" must never coexist with a §2.1 leg-rule trigger)
+    blocked: list[str] = []
+    if degenerate:
+        blocked.append("degenerate_legs")
+    if over_binding:
+        blocked.append("over_binding_legs")
+    if projection_caps:
+        blocked.append("projection_caps_all_bars")
+    if n_secant_pairs == 0:
+        blocked.append("lipschitz_underdetermined")
+    verdict = _verdict(satisfiability, blocked)
 
     return SweepArtifact(
         grid_shape=(n_nu, n_cm, n_sh),
@@ -274,32 +389,56 @@ def run_certified_sweep(
         s_max_point=points[argmax_p],
         s_max_nonprojection=s_max_nonproj,
         lipschitz_observed=l_obs,
-        lipschitz_certified=l_cert,
+        lipschitz_axis_observed=(l_axis[0], l_axis[1], l_axis[2]),
+        n_secant_pairs=n_secant_pairs,
         cell_radius=cell_radius,
+        slack_bits=slack,
         s_upper_bound=s_upper,
         plausible_bars=bars,
+        sweep_s_quantiles=quantiles,
         satisfiability=satisfiability,
+        witness_stats=witness_stats,
         leg_stats=leg_stats,
         degenerate_legs=degenerate,
         over_binding_legs=over_binding,
         projection_caps_all_bars=projection_caps,
+        launch_blocked_by=blocked,
         verdict=verdict,
         method={
             "grid": {"nu": n_nu, "scale_mult": n_cm, "shift_sd": n_sh, "nu_spacing": "log"},
             "n_block_worlds": n_worlds,
+            "gate_config_hash": cfg.config_hash(),
             "lipschitz_method": (
-                "empirical max finite-difference |dS|/||dx|| over axis-adjacent "
-                "eligible grid pairs per world, box-normalized log-nu metric, "
-                "times the safety multiplier — NOT an analytic bound"
+                "per-axis empirical max secant |dS|/|dx_axis| over axis-adjacent "
+                "eligible grid pairs per world, box-normalized log-nu metric; "
+                "UB slack = safety * sum_i L_i * step_i/2. Secants UNDER-estimate "
+                "interior sup-slope, so s_upper_bound is NOT a certified cover of "
+                "the true supremum — its only decision role is the conservative "
+                "non_powerable test, which a too-small bound can only make MORE "
+                "likely (blocks launch). Assumes eligible interior points have an "
+                "eligible node within the cell radius (eligibility islands "
+                "smaller than one cell escape the anchor)."
             ),
             "lipschitz_safety_mult": safety,
             "binding_share_cap": bind_cap,
+            "binding_point_rule": (
+                "leg binds at a point iff it binds in >= half its eligible worlds"
+            ),
             "degenerate_var_floor": var_floor,
+            "witness_world_share": w_share,
+            "witness_min_worlds": w_min,
             "param_metric": str(constants["param_metric"]),
+            "projection_cap_rule": "s_max_observed < min(anchors) <= s_max_nonprojection",
             "verdict_rule": (
-                "witness for EVERY family bar → satisfiable; certified bound "
-                "clears NO family bar → non_powerable; else ridge_regime "
-                "(conservative default)"
+                "robust witness for EVERY anchor -> satisfiable; UB clears NO "
+                "anchor -> non_powerable; else ridge_regime. Any launch_blocked_by "
+                "entry downgrades satisfiable to ridge_regime (conservative "
+                "default); ties on argmax break lexicographically-first"
+            ),
+            "quantile_caveat": (
+                "sweep_s_quantiles are pooled-ELIGIBLE quantiles over "
+                "world-clustered evaluations (selection-conditioned) — "
+                "diagnostics, never decision bars"
             ),
             "eligibility": "identity + tail_floor + proximity ring, frozen gate verbatim",
         },
