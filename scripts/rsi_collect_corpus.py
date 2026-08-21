@@ -190,11 +190,20 @@ def main() -> int:
         print("DIRTY TREE — refuse to collect:\n" + "\n".join(violations), file=sys.stderr)
         return 1
     # skip-worktree/assume-unchanged would make a tracked edit invisible to
-    # porcelain — refuse any non-normal index flag (panel, Kimi)
+    # porcelain — refuse any non-normal index flag OUTSIDE the allowlisted
+    # non-importable trees (panel, Kimi). gmk's runtime-state architecture
+    # deliberately skip-worktrees tracked seed files under data/ and
+    # models/ — the same criterion applies: off sys.path, outside the
+    # instrument's read-closure, so a masked edit there cannot reach
+    # execution; a flag on ANY source/instrument path still refuses.
     flagged = subprocess.run(
         ["git", "ls-files", "-v"], capture_output=True, text=True, cwd=root, check=True
     ).stdout
-    lowered = [ln for ln in flagged.splitlines() if ln and ln[0] != "H"]
+    lowered = [
+        ln
+        for ln in flagged.splitlines()
+        if ln and ln[0] != "H" and not ln[2:].startswith(allowed_untracked)
+    ]
     if lowered:
         print(
             "INDEX FLAGS — skip-worktree/assume-unchanged set on tracked files:\n"

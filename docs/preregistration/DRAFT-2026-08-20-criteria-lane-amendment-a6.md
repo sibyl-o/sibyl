@@ -576,7 +576,16 @@ base seed 20260820 is hardcoded — there is no seed flag.
 | `src/sibyl/research/rsi_experiment/state.py` | `2cdf3f2b006f54e2ac18af79d0a0f797849c350daa9c669520fe7dbd9b282794` |
 | `src/sibyl/research/rsi_experiment/canary.py` | `84572e12fca3cf529b22540cac7ae9fda6ba695230046d633b1820e3692c2b3c` |
 | `src/sibyl/research/rsi_experiment/worlds.py` | `204d77041575f9095aafea2dbf49b0c7a65055c6a8f779fbc5eb132572959de6` |
-| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `7542b6a37d8c8700d9c01b4863a593dbbf8a3efdd520264062abc4da82f96e38` |
+| `scripts/rsi_collect_corpus.py` (driver; cannot self-verify — recorded here + in provenance) | `474fcea2e6c3ae7f6945b23ae7a86c6eb54f16fa41db7300e4a21e5778324c48` |
+
+*(Third and final launch-reality scoping: gmk's runtime-state
+architecture deliberately sets skip-worktree on 369 tracked seed files
+— all under `data/` and `models/`. The index-flag check now applies the
+SAME allowlist criterion (off sys.path, outside the instrument's
+read-closure): a flag under those trees passes, a flag on any
+source/instrument path still refuses. The allowlist promotion rule
+stands: if the instrument ever reads either tree, the prefix comes off
+and the inputs get sha-pinned — the geometry-npz precedent.)*
 
 *(Final pre-launch touch: the untracked allowlist gained `models/` —
 gmk's 39 PG-registry model artifacts, the same non-importable-data
