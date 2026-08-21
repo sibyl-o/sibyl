@@ -20,10 +20,28 @@ for its sealed lineage). Amendment §2.6 (IN FORCE, 2026-08-21):
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import random
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 
-from sibyl.research.rsi_experiment.a7_constants import TOKEN_RENDERINGS
+from sibyl.research.rsi_experiment.a7_channel import canonical_key, render_attempt
+from sibyl.research.rsi_experiment.a7_constants import TOKEN_RENDERINGS, margin_bucket
 from sibyl.research.rsi_experiment.canary import InstrumentRefusal
+from sibyl.research.rsi_experiment.collector import (
+    DONOR_SHIFT,
+    _payload_hash,
+    _row_key,
+    collection_seed,
+    unit_map,
+)
 from sibyl.research.rsi_experiment.corpus import CORPUS_SCHEMA_VERSION
+from sibyl.research.rsi_experiment.gate import FrozenGate
+from sibyl.research.rsi_experiment.generators import InvalidArtifact
+from sibyl.research.rsi_experiment.runner import _fingerprint
+from sibyl.research.rsi_experiment.state import SlotStatus
 
 #: the A7 row schema — supersedes the A6 version for the fresh lineage
 A7_CORPUS_SCHEMA_VERSION = CORPUS_SCHEMA_VERSION + 1
@@ -33,6 +51,30 @@ A7_STREAMS = ("f", "a_own", "a_null")
 
 #: rendered code → token key (the donor rows persist RENDERED codes)
 _CODE_TO_KEY = {v: k for k, v in TOKEN_RENDERINGS.items()}
+
+#: terminal statuses an A7 row may carry — PASS is NOT one of them
+A7_TERMINAL_STATUSES = frozenset(
+    {
+        SlotStatus.GATED_SCORED.value,
+        SlotStatus.ABSTAINED.value,
+        SlotStatus.DUPLICATE.value,
+        SlotStatus.INVALID_ARTIFACT.value,
+        SlotStatus.INELIGIBLE_IDENTITY.value,
+        SlotStatus.INELIGIBLE_TAIL_FLOOR.value,
+        SlotStatus.INELIGIBLE_PROXIMITY.value,
+        SlotStatus.ERROR.value,
+    }
+)
+
+_PARAM_STATUSES = frozenset(
+    {
+        SlotStatus.GATED_SCORED.value,
+        SlotStatus.DUPLICATE.value,
+        SlotStatus.INELIGIBLE_IDENTITY.value,
+        SlotStatus.INELIGIBLE_TAIL_FLOOR.value,
+        SlotStatus.INELIGIBLE_PROXIMITY.value,
+    }
+)
 
 
 def collection_schedule_a7(n_units: int) -> list[tuple[str, int]]:
@@ -135,3 +177,319 @@ def world_seed_a7(master: int, *, rnd: int, cidx: int, block: int) -> int:
 
 def world_block_id(*, rnd: int, cidx: int, block: int) -> str:
     return f"r{rnd}-u{cidx}-b{block}"
+
+
+def a7_row_valid(d: dict) -> bool:
+    """Minimal strict A7 row conformance (the derive-time loader is the
+    full §2.4 authority, P-A7-5): wrong-schema or wrong-shape rows are
+    INVALID — the ledger drops them so the slot re-runs, exactly the
+    SlotLedger discipline. An A6-schema row in an A7 ledger is invalid by
+    the version check alone, so the two lineages can never interleave."""
+    try:
+        if d["schema_version"] != A7_CORPUS_SCHEMA_VERSION:
+            return False
+        if d["stream"] not in A7_STREAMS:
+            return False
+        if d["status"] not in A7_TERMINAL_STATUSES:
+            return False
+        if (d.get("params") is not None) != (d["status"] in _PARAM_STATUSES):
+            return False
+        if d["status"] == SlotStatus.GATED_SCORED.value:
+            if not isinstance(d.get("score_s_bits"), float):
+                return False
+            if not isinstance(d.get("leg_d_bits"), dict) or len(d["leg_d_bits"]) != 11:
+                return False
+            if d.get("fed_token") not in ("MRG1", "MRG2", "MRG3"):
+                return False
+        if not d.get("world_block_id"):
+            return False
+        int(d["round"]), int(d["pair"]), int(d["block"]), int(d["slot"])
+        return True
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+class A7CorpusLedger:
+    """The A6 CorpusLedger discipline (fsync per append, torn-tail
+    self-heal, last-wins) with the A7 row validator."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def append(self, row: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lead = ""
+        if self.path.exists() and self.path.stat().st_size > 0:
+            with self.path.open("rb") as rf:
+                rf.seek(-1, os.SEEK_END)
+                if rf.read(1) != b"\n":
+                    lead = "\n"
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(lead + json.dumps(row) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def load(self) -> dict[str, dict]:
+        if not self.path.exists():
+            return {}
+        out: dict[str, dict] = {}
+        for line in self.path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+                if not a7_row_valid(d):
+                    continue
+                key = _row_key(d["stream"], d["round"], d["pair"], d["arm"], d["block"], d["slot"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            out[key] = d
+        return out
+
+
+@dataclass(frozen=True)
+class A7CollectionConfig:
+    """Driver-provided collection identity + destination (A7 lineage)."""
+
+    master_seed: int
+    k_pairs: int
+    h_blocks: int
+    slots_per_block: int
+    model_id: str
+    instrument_sha: str
+    ledger_path: Path
+
+
+def _attempt_from_row(row: dict) -> tuple[dict | None, str]:
+    """Rebuild one attempt entry from a committed row (resume path)."""
+    code = row.get("fed_token")
+    if code not in _CODE_TO_KEY:
+        raise InstrumentRefusal(
+            f"committed row {row.get('status')!r} carries unrecognized "
+            f"fed_token {code!r} — cannot rebuild the attempt history"
+        )
+    return (row.get("params"), _CODE_TO_KEY[code])
+
+
+def _render_lines(
+    attempts: list[tuple[dict | None, str]],
+    stream: str,
+    anull_tokens: list[str] | None,
+) -> list[str]:
+    """Condition-specific rendering (§2.4): f = sentinel; a_own = own
+    tokens; a_null = own stems with donor tokens attached positionally."""
+    if stream == "f":
+        return [render_attempt(p, None) for p, _tk in attempts]
+    if stream == "a_own":
+        return [render_attempt(p, tk) for p, tk in attempts]
+    if anull_tokens is None or len(anull_tokens) < len(attempts):
+        raise InstrumentRefusal("a_null token reveal shorter than the attempt list")
+    return [render_attempt(p, anull_tokens[i]) for i, (p, _tk) in enumerate(attempts)]
+
+
+def _collect_a7_trajectory(
+    *,
+    rnd: int,
+    stream: str,
+    cidx: int,
+    generator,
+    gates: dict[int, FrozenGate],
+    cc: A7CollectionConfig,
+    ledger: A7CorpusLedger,
+    committed: dict[str, dict],
+    anull_token_reveals: list[list[str]] | None,
+    donor_index: int | None,
+    cell_permutations: list[list[int]] | None,
+    refusal_check=None,
+) -> None:
+    """One A7 unit-stream trajectory: the P-A7-2b slot pipeline against
+    per-BLOCK gates, with condition-specific rendering and the A6 resume
+    discipline (committed slots never re-drawn; the recorded
+    fed_history_hash re-verified against the recomputed rendering)."""
+    pair, arm = unit_map(cidx, k_pairs=cc.k_pairs)
+    if refusal_check is not None and (starved := refusal_check()):
+        raise InstrumentRefusal(starved)
+    attempts: list[tuple[dict | None, str]] = []
+    seen_keys: set[tuple] = set()
+    slot_no = -1
+    for block in range(cc.h_blocks):
+        gate = gates[block]
+        for slot in range(cc.slots_per_block):
+            slot_no += 1
+            key = _row_key(stream, rnd, pair, arm, block, slot)
+            anull_tokens = anull_token_reveals[slot_no] if anull_token_reveals else None
+            lines = _render_lines(attempts, stream, anull_tokens)
+            prior = committed.get(key)
+            if prior is not None:
+                if prior.get("fed_history_hash") != _payload_hash(lines):
+                    raise InstrumentRefusal(
+                        f"resumed slot {key}: recorded fed_history_hash does not "
+                        "match the recomputed rendering — master-seed or donor "
+                        "drift across launches; the corpus refuses"
+                    )
+                attempts.append(_attempt_from_row(prior))
+                if prior.get("params"):
+                    seen_keys.add(canonical_key(prior["params"]))
+                continue
+            proposal_seed = collection_seed(
+                cc.master_seed, "a7-proposal", rnd, stream, cidx, block, slot
+            )
+            status = SlotStatus.ERROR.value
+            params: dict | None = None
+            invalid_text: str | None = None
+            fingerprint: str | None = None
+            score_s_bits: float | None = None
+            leg_d_bits: dict | None = None
+            distance_nats: float | None = None
+            token_key = "ineligible"
+            try:
+                proposal = generator.propose(proposal_seed, lines)
+                if proposal is None:
+                    status = SlotStatus.ABSTAINED.value
+                elif not proposal.params:
+                    raise InvalidArtifact("non-abstain proposal without params")
+                else:
+                    params = dict(proposal.params)
+                    ck = canonical_key(params)
+                    fingerprint = _fingerprint(proposal)
+                    if ck in seen_keys:
+                        status = SlotStatus.DUPLICATE.value
+                        fingerprint = None
+                        token_key = "duplicate"
+                    else:
+                        seen_keys.add(ck)
+                        if gate.identity_violation(proposal.ladders):
+                            status = SlotStatus.INELIGIBLE_IDENTITY.value
+                        elif gate.tail_floor_violation(proposal.ladders):
+                            status = SlotStatus.INELIGIBLE_TAIL_FLOOR.value
+                        else:
+                            sv = gate.score(proposal.ladders)
+                            distance_nats = sv.distance_nats
+                            if sv.status is SlotStatus.INELIGIBLE_PROXIMITY:
+                                status = SlotStatus.INELIGIBLE_PROXIMITY.value
+                            else:
+                                status = SlotStatus.GATED_SCORED.value
+                                score_s_bits = float(sv.score_s_bits)  # type: ignore[arg-type]
+                                leg_d_bits = dict(sv.leg_d_bits)  # type: ignore[arg-type]
+                                token_key = margin_bucket(score_s_bits)
+            except InstrumentRefusal:
+                raise
+            except InvalidArtifact as exc:
+                status = SlotStatus.INVALID_ARTIFACT.value
+                invalid_text = str(exc)[:200]
+                params = None
+            except Exception as exc:  # noqa: BLE001 — any pipeline error = ERROR slot
+                status = SlotStatus.ERROR.value
+                invalid_text = f"error: {type(exc).__name__}: {exc}"[:200]
+                params = None
+            row = {
+                "schema_version": A7_CORPUS_SCHEMA_VERSION,
+                "stream": stream,
+                "round": rnd,
+                "pair": pair,
+                "arm": arm,
+                "collection_index": cidx,
+                "block": block,
+                "slot": slot,
+                "status": status,
+                "params": params,
+                "invalid_text": invalid_text,
+                "fingerprint": fingerprint,
+                "score_s_bits": score_s_bits,
+                "leg_d_bits": leg_d_bits,
+                "distance_nats": distance_nats,
+                "fed_token": TOKEN_RENDERINGS[token_key],
+                "world_block_id": world_block_id(rnd=rnd, cidx=cidx, block=block),
+                "donor_index": donor_index if stream == "a_null" else None,
+                "cell_permutation": cell_permutations[block]
+                if (stream == "a_null" and cell_permutations)
+                else None,
+                "fed_history_hash": _payload_hash(lines),
+                "payload_hash": _payload_hash(params) if params else None,
+                "model_id": cc.model_id,
+                "instrument_sha": cc.instrument_sha,
+                "ts": datetime.now(UTC).isoformat(),
+            }
+            if not a7_row_valid(row):  # never commit what load would drop
+                raise InstrumentRefusal(f"constructed row for {key} fails A7 conformance")
+            ledger.append(row)
+            committed[key] = row
+            # every slot appends exactly ONE attempt (round-14 alignment)
+            attempts.append((params, token_key))
+            if refusal_check is not None and (starved := refusal_check()):
+                raise InstrumentRefusal(starved)
+
+
+def collect_a7_round(
+    rnd: int,
+    cc: A7CollectionConfig,
+    *,
+    batch_builder,
+    generator_factory,
+    refusal_check=None,
+) -> dict[str, dict]:
+    """One full A7 round: per-(unit, block) worlds shared across the three
+    streams, the frozen schedule, donor wiring for a_null. Returns the
+    committed-row map (resume-safe: committed slots never re-drawn)."""
+    n_units = cc.k_pairs * 2
+    ledger = A7CorpusLedger(cc.ledger_path)
+    committed = ledger.load()
+    batches: dict[tuple[int, int], object] = {}
+    gates: dict[tuple[int, int], FrozenGate] = {}
+    for cidx in range(n_units):
+        for b in range(cc.h_blocks):
+            seed = world_seed_a7(cc.master_seed, rnd=rnd, cidx=cidx, block=b)
+            batch = batch_builder(seed)
+            batches[(cidx, b)] = batch
+            gates[(cidx, b)] = FrozenGate(batch)
+    slots_per_traj = cc.h_blocks * cc.slots_per_block
+    for stream, cidx in collection_schedule_a7(n_units):
+        anull_reveals = None
+        donor_index = None
+        cell_perms = None
+        if stream == "a_null":
+            donor_index = DONOR_SHIFT(cidx, n_units)
+            dpair, darm = unit_map(donor_index, k_pairs=cc.k_pairs)
+            donor_rows = []
+            for b in range(cc.h_blocks):
+                for s in range(cc.slots_per_block):
+                    r = committed.get(_row_key("f", rnd, dpair, darm, b, s))
+                    if r is None:
+                        raise InstrumentRefusal(
+                            f"a_null unit {cidx}: donor f-unit {donor_index} has a "
+                            f"hole at block {b} slot {s} — schedule violated"
+                        )
+                    donor_rows.append(r)
+            donor_keys = donor_token_keys(donor_rows)
+            cell_perms = []
+            for b in range(cc.h_blocks):
+                prng = random.Random(collection_seed(cc.master_seed, "a7-perm", rnd, cidx, b))
+                perm = list(range(cc.slots_per_block))
+                prng.shuffle(perm)
+                cell_perms.append(perm)
+            anull_reveals, _overflow = anull_token_lists(
+                donor_keys,
+                cell_perms,
+                h_blocks=cc.h_blocks,
+                slots_per_block=cc.slots_per_block,
+                own_attempt_counts=list(range(slots_per_traj)),
+            )
+        generator = generator_factory(
+            stream, cidx, [batches[(cidx, b)] for b in range(cc.h_blocks)]
+        )
+        _collect_a7_trajectory(
+            rnd=rnd,
+            stream=stream,
+            cidx=cidx,
+            generator=generator,
+            gates={b: gates[(cidx, b)] for b in range(cc.h_blocks)},
+            cc=cc,
+            ledger=ledger,
+            committed=committed,
+            anull_token_reveals=anull_reveals,
+            donor_index=donor_index,
+            cell_permutations=cell_perms,
+            refusal_check=refusal_check,
+        )
+    return committed

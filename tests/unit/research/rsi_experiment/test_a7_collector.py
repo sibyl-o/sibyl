@@ -117,3 +117,132 @@ class TestA7RowSchema:
 
         assert A7_CORPUS_SCHEMA_VERSION == CORPUS_SCHEMA_VERSION + 1
         assert A7_STREAMS == ("f", "a_own", "a_null")
+
+
+class TestCollectA7Round:
+    """Integration: one mini round, 3 streams × 2 units × (2 blocks × 2
+    slots). The scripted generator proposes distinct triples per call."""
+
+    @staticmethod
+    def _round(tmp_path, script_fn=None):
+        import math as _math
+        import random as _random
+
+        import numpy as np
+
+        from sibyl.research.rsi_experiment.a7_collector import (
+            A7CollectionConfig,
+            collect_a7_round,
+        )
+        from sibyl.research.rsi_experiment.generators import Proposal
+
+        _rng = _random.Random(11)
+
+        def _geom_batch(seed):
+            # tiny deterministic batch builder standing in for the world
+            # machinery: 8 events, 4 brackets
+            rng = _random.Random(seed % (2**31))
+            ladders, realized, days = [], [], []
+            for i in range(8):
+                raw = np.array([rng.random() + 0.1 for _ in range(4)])
+                ladders.append(raw / raw.sum())
+                realized.append(rng.randrange(4))
+                days.append(i % 2)
+            from sibyl.research.rsi_experiment.gate import EventBatch
+
+            return EventBatch(ladders, realized, days)
+
+        calls = {"n": 0}
+
+        def default_script(stream, cidx, slot_no, feedback):
+            calls["n"] += 1
+            nu = 3.0 + (calls["n"] % 40) * 0.5
+            return {"nu": nu, "scale_mult": 1.0 + (calls["n"] % 3) * 0.1, "shift_sd": 0.0}
+
+        script = script_fn or default_script
+
+        class _Gen:
+            taxonomy = "scripted_a7c"
+
+            def __init__(self, stream, cidx, batch_for):
+                self.stream, self.cidx, self.batch_for = stream, cidx, batch_for
+                self.received: list[list[str]] = []
+
+            def propose(self, seed, feedback):
+                self.received.append(list(feedback))
+                item = script(self.stream, self.cidx, len(self.received) - 1, feedback)
+                if item == "ABSTAIN":
+                    return None
+                batch = self.batch_for(len(self.received) - 1)
+                k = 1 + (hash(str(item)) % 2)
+                ladders = [np.roll(lad, k) for lad in batch.ladders]
+                return Proposal(ladders, self.taxonomy, params=dict(item))
+
+        gens = {}
+
+        def gen_factory(stream, cidx, batches):
+            g = _Gen(stream, cidx, lambda slot_no: batches[slot_no // 2])
+            gens[(stream, cidx)] = g
+            return g
+
+        cc = A7CollectionConfig(
+            master_seed=20260828,
+            k_pairs=1,
+            h_blocks=2,
+            slots_per_block=2,
+            model_id="test-model",
+            instrument_sha="deadbeef",
+            ledger_path=tmp_path / "a7corpus.jsonl",
+        )
+        rows = collect_a7_round(0, cc, batch_builder=_geom_batch, generator_factory=gen_factory)
+        return rows, gens, cc
+
+    def test_round_is_complete_and_streams_share_worlds(self, tmp_path):
+        rows, gens, cc = self._round(tmp_path)
+        assert len(rows) == 3 * 2 * 4  # streams × units × slots
+        by = lambda **kw: [r for r in rows.values() if all(r[k] == v for k, v in kw.items())]  # noqa: E731
+        for stream in ("f", "a_own", "a_null"):
+            assert len(by(stream=stream)) == 8
+        # worlds shared across streams at the same (unit, block)
+        f_wid = {(r["collection_index"], r["block"]): r["world_block_id"] for r in by(stream="f")}
+        for s in ("a_own", "a_null"):
+            for r in by(stream=s):
+                assert r["world_block_id"] == f_wid[(r["collection_index"], r["block"])]
+
+    def test_conditions_render_correctly_per_stream(self, tmp_path):
+        rows, gens, cc = self._round(tmp_path)
+        # f: sentinel tokens only
+        for ln in gens[("f", 0)].received[3]:
+            assert ln.endswith("NONE")
+        # a_own: real own tokens, never sentinel
+        own_lines = gens[("a_own", 0)].received[3]
+        assert own_lines and not any(ln.endswith("NONE") for ln in own_lines)
+        # a_null: tokens attached positionally from the donor — real codes,
+        # own stems (own params rendered, donor tokens)
+        null_lines = gens[("a_null", 0)].received[3]
+        assert null_lines and not any(ln.endswith("NONE") for ln in null_lines)
+
+    def test_rows_persist_scores_and_a7_schema(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_collector import A7_CORPUS_SCHEMA_VERSION
+
+        rows, gens, cc = self._round(tmp_path)
+        scored = [r for r in rows.values() if r["status"] == "gated_scored"]
+        assert scored
+        for r in scored:
+            assert r["schema_version"] == A7_CORPUS_SCHEMA_VERSION
+            assert isinstance(r["score_s_bits"], float)
+            assert len(r["leg_d_bits"]) == 11
+            assert r["fed_token"] in ("MRG1", "MRG2", "MRG3")
+            assert r["world_block_id"]
+        # PASS never appears as a status; deploy verdict fields absent/None
+        assert not [r for r in rows.values() if r["status"] == "pass"]
+
+    def test_resume_never_redraws(self, tmp_path):
+        rows1, gens1, cc = self._round(tmp_path)
+        n_calls_1 = sum(len(g.received) for g in gens1.values())
+        # second invocation over the same ledger: everything committed,
+        # zero generator calls
+        rows2, gens2, _ = self._round(tmp_path)
+        n_calls_2 = sum(len(g.received) for g in gens2.values())
+        assert len(rows2) == len(rows1)
+        assert n_calls_2 == 0
