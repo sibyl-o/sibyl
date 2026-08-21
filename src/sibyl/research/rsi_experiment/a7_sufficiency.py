@@ -100,3 +100,66 @@ def check_a7_ceilings(
         )
     )
     return out
+
+
+# ---------------- the §2.4 FORMS bound to the three A7 streams -------------
+
+
+def check_a7_volume(corpus: A7Corpus, constants) -> CeilingResult:
+    """§2.4(a) form over three streams: rounds window, gated floors per
+    stream and total, trajectory floor per stream, unique-proposal floor
+    (canonical 6-decimal identity — round-13 contract)."""
+    problems: list[str] = []
+    if corpus.n_rounds < int(constants["min_rounds"]):
+        problems.append(f"rounds {corpus.n_rounds} < {constants['min_rounds']}")
+    if corpus.n_rounds > int(constants["max_rounds"]):
+        problems.append(f"rounds {corpus.n_rounds} > cap {constants['max_rounds']}")
+    total = sum(corpus.gated_count(s) for s in ("f", "a_own", "a_null"))
+    if total < int(constants["min_gated_total"]):
+        problems.append(f"gated {total} < {constants['min_gated_total']}")
+    for stream in ("f", "a_own", "a_null"):
+        if (gs := corpus.gated_count(stream)) < int(constants["min_gated_per_stream"]):
+            problems.append(f"gated[{stream}] {gs} < {constants['min_gated_per_stream']}")
+        if (tc := corpus.trajectory_count(stream)) < int(constants["min_trajectories_per_stream"]):
+            problems.append(
+                f"trajectories[{stream}] {tc} < {constants['min_trajectories_per_stream']}"
+            )
+    if (u := corpus.unique_triples(decimals=6)) < int(constants["min_unique_triples"]):
+        problems.append(f"unique proposals {u} < {constants['min_unique_triples']}")
+    return CeilingResult("volume", not problems, "; ".join(problems) or "floors met")
+
+
+def check_a7_composition(corpus: A7Corpus, constants) -> CeilingResult:
+    """§2.4(b) form over the three streams and the A7 six-class taxonomy:
+    split-half stability (even vs odd collection index) + the
+    no-strictly-monotone-per-round rule (via the REPAIRED helper — the
+    round-3-boundary crash class stays fixed by import)."""
+    from sibyl.research.rsi_experiment.a7_corpus import A7_COMPOSITION_CLASSES
+    from sibyl.research.rsi_experiment.corpus_sufficiency import _strictly_monotone
+
+    band = float(constants["composition_band_pp"]) / 100.0
+    problems: list[str] = []
+    for stream in ("f", "a_own", "a_null"):
+        even = corpus.composition_rates(stream, collection_parity=0)
+        odd = corpus.composition_rates(stream, collection_parity=1)
+        for c in A7_COMPOSITION_CLASSES:
+            if abs(even[c] - odd[c]) > band:
+                problems.append(
+                    f"{stream}/{c}: split-half |{even[c]:.3f} - {odd[c]:.3f}| > {band:.3f}"
+                )
+        for c, series in corpus.per_round_rates(stream).items():
+            if _strictly_monotone(series):
+                problems.append(f"{stream}/{c}: strictly monotone per-round trend {series}")
+    return CeilingResult("composition", not problems, "; ".join(problems) or "stable")
+
+
+def check_a7_constancy(corpus: A7Corpus) -> CeilingResult:
+    """§2.4(f): one model snapshot + one instrument identity across the
+    whole collection window — a mid-corpus change invalidates the corpus."""
+    models, shas = corpus.model_ids(), corpus.instrument_shas()
+    ok = len(models) == 1 and len(shas) == 1
+    return CeilingResult(
+        "instrument_constancy",
+        ok,
+        f"model_ids={sorted(models)} instrument_shas={sorted(shas)}",
+    )
