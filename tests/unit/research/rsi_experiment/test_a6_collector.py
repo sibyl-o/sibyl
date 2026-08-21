@@ -597,3 +597,94 @@ class TestRound6Hardening:
         assert n == 1
         c = Corpus.load(str(seal_path), k_pairs=2, h_blocks=2, slots_per_block=4)
         assert c.excluded_unit_count == 1
+
+
+class TestDriverIdentityDrift:
+    """The driver's provenance-continuity predicate: COLLECTION-identity
+    drift (what produced the rows) refuses; DERIVATION-side drift (frozen
+    derivation hashes / driver / repo sha — code the rows never passed
+    through) is a recorded supersession, because the freeze tripwire
+    already guarantees only §4-recorded versions can run. Without the
+    split, fixing a derivation bug strands a lineage of real calls."""
+
+    @staticmethod
+    def _driver():
+        import importlib.util
+        import pathlib
+        import sys as _sys
+
+        path = pathlib.Path(__file__).resolve().parents[4] / "scripts" / "rsi_collect_corpus.py"
+        saved = list(_sys.path)
+        try:
+            spec = importlib.util.spec_from_file_location("rsi_collect_corpus_drift_test", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            _sys.path[:] = saved
+        return mod
+
+    @staticmethod
+    def _identity():
+        return {
+            "model": "claude-sonnet-5",
+            "instrument_git_sha": "aaaa",
+            "master_seed": 20260820,
+            "geometry_sha256": "geo",
+            "prompt_template_hash": "tpl",
+            "driver_sha256": "drv",
+            "python_version": "3.12.1",
+            "numpy_version": "2.0.0",
+            "frozen_hashes": {"x": "1"},
+            "instrument_hashes": {"y": "2"},
+        }
+
+    def test_identical_identity_is_ok(self):
+        drv = self._driver()
+        ident = self._identity()
+        kind, drifted = drv.evaluate_identity_drift(ident, dict(ident))
+        assert kind == "ok"
+        assert drifted == []
+
+    def test_collection_field_drift_refuses(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        cur["geometry_sha256"] = "OTHER"
+        kind, drifted = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "refuse"
+        assert drifted == ["geometry_sha256"]
+
+    def test_instrument_hash_drift_refuses(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        cur["instrument_hashes"] = {"y": "CHANGED"}
+        kind, _ = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "refuse"
+
+    def test_derivation_only_drift_is_supersession(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        cur["frozen_hashes"] = {"x": "FIXED"}
+        cur["driver_sha256"] = "NEWDRV"
+        cur["instrument_git_sha"] = "bbbb"
+        kind, drifted = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "supersession"
+        assert set(drifted) == {"frozen_hashes", "driver_sha256", "instrument_git_sha"}
+
+    def test_mixed_drift_refuses(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        cur["frozen_hashes"] = {"x": "FIXED"}
+        cur["model"] = "claude-other"
+        kind, _ = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "refuse"
+
+    def test_missing_or_extra_key_refuses(self):
+        drv = self._driver()
+        prior, cur = self._identity(), self._identity()
+        del prior["numpy_version"]
+        kind, _ = drv.evaluate_identity_drift(prior, cur)
+        assert kind == "refuse"
+        prior2, cur2 = self._identity(), self._identity()
+        cur2["novel_key"] = "??"
+        kind2, _ = drv.evaluate_identity_drift(prior2, cur2)
+        assert kind2 == "refuse"
