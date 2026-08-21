@@ -66,8 +66,13 @@ slot commit.
 the sweep's proposal grid, plus a pre-registered rule: if any leg is
 degenerate (near-zero variance) or binding on > 80% of sweep points, or the
 projection legs cap achievable S below every bar in the plausible-bar
-family, the lineage is declared non-powerable BEFORE sign-off — the
-operator signs after this artifact exists, not before.
+family, the lineage either drops that leg by freeze amendment or is
+declared non-powerable BEFORE sign-off — the operator signs after this
+artifact exists, not before. **The degeneracy/over-binding criterion is
+evaluated on the f-stream reference's D_ℓ only (v2.1, GLM): S is a min, so
+dropping a leg can only raise scores — an arm-agnostic drop criterion
+keeps the bar-to-adaptive comparison from ever shifting in the treatment
+arm's favor.**
 
 **Deploy-lane decoupling:** the strict 11-leg blend-LB gate is retained
 VERBATIM as the only bar with deploy/promotion meaning.
@@ -138,7 +143,10 @@ retained only as telemetry):
    compact 3-parameter space), and evaluates it against a pre-registered
    plausible-bar FAMILY (the bar cannot exist pre-collection); the
    exclusion rule and both-direction arithmetic are published in the freeze
-   record. Sweep failure defaults conservative (ridge-regime declared).
+   record, **including the exact Lipschitz constant, grid resolution, and
+   the conservative default rule as named freeze constants (v2.1,
+   DeepSeek)**. Sweep failure defaults conservative (ridge-regime
+   declared).
 
 ### 2.4 Feedback channel: five tokens, canonical per-attempt records
 
@@ -158,7 +166,11 @@ shift_sd=…) -> token` — INCLUDING duplicate and ineligible attempts
 renderable as `-> duplicate`). ABSTAIN attempts render `(abstain) ->
 ineligible`. Record count, order, and format are IDENTICAL across arms and
 streams; only the token field differs by condition: adaptive/a_own = own
-true tokens; frozen/f = records with the token field ABSENT (bare
+true tokens; frozen/f = the token field rendered as a FIXED-WIDTH neutral
+sentinel (v2.1, Gemini/OpenAI: an absent field changes envelope length and
+is itself an arm-identifying side channel — envelopes must be
+byte-identical modulo the token-value bytes; the sentinel carries no
+outcome information) (bare
 attempts); a_null = own records with donor-permuted tokens attached
 positionally (donor derangement σ(i)=(i+1)%n, within-(pair×block)-cell
 permutation, sequential reveal — A6 machinery unchanged; overflow renders
@@ -185,7 +197,8 @@ alternation, refusal floors, ledger/seal machinery) with these bound
 changes:
 
 - **Three calibration streams (v2, Kimi C1 — the coherent-feedback null):**
-  - `f` — frozen-arm condition, token field absent. **Bar reference.**
+  - `f` — frozen-arm condition, token field = neutral sentinel (§2.4).
+    **Bar reference.**
   - `a_null` — donor-permuted tokens (incoherent-token canary).
   - `a_own` — **own TRUE tokens under the same gate-null worlds**: the
     coherent-feedback null. Measures the adaptive-arm null pass rate
@@ -204,6 +217,11 @@ changes:
   streams at the same index. All inherited machinery that assumed
   round-grain worlds is re-bound to block grain: LORO folds, replicate
   redraws, the sweep, and the transfer diagnostic (v2, Kimi/OpenAI).
+  **Resampling atomic unit (v2.1, OpenAI):** worlds redraw per block, but
+  the two blocks of one trajectory share the generator's feedback history
+  and are NOT independent — the atomic cluster for every fold, bootstrap,
+  and replicate redraw is the TRAJECTORY (carrying its two blocks intact),
+  consistent with replicates replaying frozen trajectories.
 - **Replicate semantics stated (v2, Kimi):** the 1000-replicate family
   replays frozen trajectories (it does NOT regenerate model calls); this
   severs token↔world coupling in replicates, which is exactly why the
@@ -225,16 +243,43 @@ terminal at cap):
 | within-trajectory duplicate share, per stream | ≤ 0.50 |
 | abstain share, per stream | ≤ 0.50 |
 | invalid-artifact share, per stream | ≤ 0.10 |
-| tie mass at bar_M | ≤ 0.02 of R_ref |
+| tie mass at bar_M | ≤ max(0.02, 3/n_ref) (v2.1, Gemini: at n_ref near 300 a strict 2% auto-fails on ordinary discretization) |
 | near-ring pass share (§2.3) | ≤ 0.50 |
 | a_null token-overflow share | ≤ 0.10 |
-| validation pass-rate band (f-validation blocks vs bar) | inside the BarCertificate's block-bootstrap 95% band (v2: replaces v1's [0.05, 0.20] binomial band — that arithmetic ignored clustering; the effective floor max(5, band-low × n_validation) is published at sign-off with its null breach probability) |
+| validation pass-rate band (**f-validation blocks ONLY** vs bar) | inside the BarCertificate's block-bootstrap 95% band (v2: replaces v1's binomial band, which ignored clustering; effective floor published at sign-off with its null breach probability) |
+
+**Band scope (v2.1, Kimi):** the pass-rate band gates the f-validation
+stream ONLY — it calibrates the bar. The a_null and a_own rates are
+measured re-baseline inputs (§2.6) and are NEVER sufficiency gates: the
+coherent-feedback null legitimately may exceed the f-anchored band; gating
+it would sufficiency-fail the experiment's own premise. Per-stream
+validation counts are pre-registered: ≥ 20 validation blocks per stream at
+the minimum round count (v2.1, DeepSeek), with the bootstrap procedure
+cluster-aware at the trajectory grain (§2.6).
+
+**Cap exhaustion named (v2.1, Kimi):** if any precondition (n_ref, block
+minima, composition floors) is still unmet at the 6-round cap, the outcome
+is TERMINAL_NON_POWERABLE — no seal, no discretion, recorded exactly like
+the A6 terminal path.
+
+**Extension-composition independence check (v2.1, GLM):** a freeze
+artifact verifies the count/composition extension floors are uncorrelated
+with validation-block S ranks on the sweep's synthetic corpora; if
+correlation is found, the lineage pre-commits to the minimum-round path
+(no extensions).
 
 ### 2.8 Endpoints
 
 **Primary (form unchanged):** paired adaptive-vs-frozen pass-fraction
 slopes against the MEASURED per-arm null baselines (§2.6), subject to the
-near-ring robustness requirement (§2.3.3). **Co-registered secondary:**
+near-ring robustness requirement (§2.3.3). The BarCertificate's
+arm-stratified pass table (f-validation / a_null / a_own rates with
+block-bootstrap CIs) is frozen at seal; a run-4 promotion-lane claim
+additionally requires that any cross-arm baseline divergence beyond those
+CIs is accounted for by the measured re-baseline — unexplained divergence
+blocks the promotion claim (v2.1, Grok's residual, made a pre-registered
+rule rather than discretion). n_ref throughout counts ring-eligible gated
+slots (post-exclusion accounting, v2.1). **Co-registered secondary:**
 paired S-slopes over gated slots; cannot substitute as primary. **Tertiary
 diagnostics (report-only):** cross-block transfer (a_own), a_own − a_null
 coherence delta, near-ring pass telemetry, and (operator option A7-Q2) the
