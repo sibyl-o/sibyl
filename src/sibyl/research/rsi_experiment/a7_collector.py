@@ -135,11 +135,14 @@ def anull_token_lists(
     records the trajectory has accumulated entering that slot; attempts
     beyond the revealed donor supply render ``ineligible`` (overflow,
     counted for the §2.7 band ≤ 0.10)."""
-    if len(donor_keys) < h_blocks * slots_per_block:
-        # a short donor sequence is legal input here (the caller may pass a
-        # truncated view); reveal what exists, overflow covers the rest
-        donor_keys = list(donor_keys) + ["ineligible"] * (
-            h_blocks * slots_per_block - len(donor_keys)
+    if len(donor_keys) != h_blocks * slots_per_block:
+        # round 15 (OpenAI/DeepSeek): a wrong-length donor sequence is a
+        # caller bug, never padded or sliced — pre-pads inside cells would
+        # be uncounted overflow, and silent truncation of a LONG sequence
+        # could misattach tokens. Fail closed.
+        raise ValueError(
+            f"donor sequence has {len(donor_keys)} keys, geometry needs "
+            f"{h_blocks * slots_per_block}"
         )
     permuted: list[list[str]] = []
     for b in range(h_blocks):
@@ -199,11 +202,22 @@ def a7_row_valid(d: dict) -> bool:
                 return False
             if not isinstance(d.get("leg_d_bits"), dict) or len(d["leg_d_bits"]) != 11:
                 return False
-            if d.get("fed_token") not in ("MRG1", "MRG2", "MRG3"):
+            # round 15 (OpenAI): the token must be the EXACT bucket of the
+            # persisted score — a schema-valid corruption must never feed a
+            # fabricated margin into a donor stream
+            if d.get("fed_token") != TOKEN_RENDERINGS[margin_bucket(float(d["score_s_bits"]))]:
+                return False
+        elif d["status"] == SlotStatus.DUPLICATE.value:
+            if d.get("fed_token") != TOKEN_RENDERINGS["duplicate"]:
+                return False
+        else:
+            if d.get("fed_token") != TOKEN_RENDERINGS["ineligible"]:
                 return False
         if not d.get("world_block_id"):
             return False
-        int(d["round"]), int(d["pair"]), int(d["block"]), int(d["slot"])
+        if d.get("arm") not in ("A", "F"):
+            return False
+        int(d["round"]), int(d["pair"]), int(d["block"]), int(d["slot"]), int(d["collection_index"])
         return True
     except (KeyError, TypeError, ValueError):
         return False
@@ -322,6 +336,19 @@ def _collect_a7_trajectory(
             lines = _render_lines(attempts, stream, anull_tokens)
             prior = committed.get(key)
             if prior is not None:
+                if (
+                    prior.get("model_id") != cc.model_id
+                    or prior.get("instrument_sha") != cc.instrument_sha
+                ):
+                    # round 15 (OpenAI): module-level defense-in-depth — the
+                    # driver's provenance continuity is the primary lineage
+                    # bind, but a foreign row must refuse here too
+                    raise InstrumentRefusal(
+                        f"resumed slot {key}: row identity "
+                        f"({prior.get('model_id')!r}/{prior.get('instrument_sha')!r}) "
+                        f"does not match this collection's "
+                        f"({cc.model_id!r}/{cc.instrument_sha!r}) — foreign ledger"
+                    )
                 if prior.get("fed_history_hash") != _payload_hash(lines):
                     raise InstrumentRefusal(
                         f"resumed slot {key}: recorded fed_history_hash does not "
@@ -358,7 +385,12 @@ def _collect_a7_trajectory(
                         fingerprint = None
                         token_key = "duplicate"
                     else:
-                        seen_keys.add(ck)
+                        # round 15 (OpenAI): the seen-set add happens AFTER
+                        # the try block, keyed on `params is not None` — the
+                        # exact rule the resume rebuild applies, so live and
+                        # resumed dedup state are identical BY CONSTRUCTION
+                        # (an ERROR mid-guard clears params, and its key is
+                        # then consumed on neither path)
                         if gate.identity_violation(proposal.ladders):
                             status = SlotStatus.INELIGIBLE_IDENTITY.value
                         elif gate.tail_floor_violation(proposal.ladders):
@@ -383,6 +415,8 @@ def _collect_a7_trajectory(
                 status = SlotStatus.ERROR.value
                 invalid_text = f"error: {type(exc).__name__}: {exc}"[:200]
                 params = None
+            if params is not None:
+                seen_keys.add(canonical_key(params))
             row = {
                 "schema_version": A7_CORPUS_SCHEMA_VERSION,
                 "stream": stream,
@@ -468,13 +502,21 @@ def collect_a7_round(
                 perm = list(range(cc.slots_per_block))
                 prng.shuffle(perm)
                 cell_perms.append(perm)
-            anull_reveals, _overflow = anull_token_lists(
+            anull_reveals, overflow = anull_token_lists(
                 donor_keys,
                 cell_perms,
                 h_blocks=cc.h_blocks,
                 slots_per_block=cc.slots_per_block,
                 own_attempt_counts=list(range(slots_per_traj)),
             )
+            if overflow:
+                # round 15: with one attempt per slot and a complete donor
+                # (holes already refused), overflow is structurally zero —
+                # a nonzero count means the geometry arithmetic broke
+                raise InstrumentRefusal(
+                    f"a_null unit {cidx}: token overflow {overflow} under a "
+                    "complete donor — geometry arithmetic violated"
+                )
         generator = generator_factory(
             stream, cidx, [batches[(cidx, b)] for b in range(cc.h_blocks)]
         )

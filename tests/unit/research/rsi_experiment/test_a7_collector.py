@@ -89,6 +89,18 @@ class TestDonorTokens:
                 ["m1", "m2"], [[0, 0]], h_blocks=1, slots_per_block=2, own_attempt_counts=[0, 0]
             )
 
+    def test_anull_rejects_wrong_length_donor(self):
+        """Round 15 (OpenAI/DeepSeek): a wrong-LENGTH donor sequence fails
+        closed — never pre-padded (uncounted overflow) nor sliced (silent
+        token misattachment)."""
+        from sibyl.research.rsi_experiment.a7_collector import anull_token_lists
+
+        for donor in (["m1"], ["m1", "m2", "m3"]):
+            with pytest.raises(ValueError):
+                anull_token_lists(
+                    donor, [[0, 1]], h_blocks=1, slots_per_block=2, own_attempt_counts=[0, 1]
+                )
+
 
 class TestBlockWorlds:
     def test_world_seed_shared_across_streams_distinct_across_blocks(self):
@@ -117,6 +129,85 @@ class TestA7RowSchema:
 
         assert A7_CORPUS_SCHEMA_VERSION == CORPUS_SCHEMA_VERSION + 1
         assert A7_STREAMS == ("f", "a_own", "a_null")
+
+
+class TestRowValidatorMapping:
+    """Round 15 (OpenAI): the validator enforces the EXACT status→token
+    mapping, so a schema-valid corruption can never feed a fabricated
+    margin into a donor stream — and the A6 loader rejects A7 rows."""
+
+    @staticmethod
+    def _base_row(**over):
+        row = {
+            "schema_version": 2,
+            "stream": "f",
+            "round": 0,
+            "pair": 0,
+            "arm": "A",
+            "collection_index": 0,
+            "block": 0,
+            "slot": 0,
+            "status": "error",
+            "params": None,
+            "fed_token": "INEL",
+            "world_block_id": "r0-u0-b0",
+        }
+        row.update(over)
+        return row
+
+    def test_error_row_with_margin_token_is_invalid(self):
+        from sibyl.research.rsi_experiment.a7_collector import a7_row_valid
+
+        assert a7_row_valid(self._base_row())
+        assert not a7_row_valid(self._base_row(fed_token="MRG3"))
+
+    def test_duplicate_requires_dupe_token(self):
+        from sibyl.research.rsi_experiment.a7_collector import a7_row_valid
+
+        dup = self._base_row(status="duplicate", params={"nu": 3.0}, fed_token="DUPE")
+        assert a7_row_valid(dup)
+        assert not a7_row_valid(
+            self._base_row(status="duplicate", params={"nu": 3.0}, fed_token="INEL")
+        )
+
+    def test_scored_token_must_match_the_bucket_of_s(self):
+        from sibyl.research.rsi_experiment.a7_collector import a7_row_valid
+
+        legs = {str(k): -0.5 for k in range(11)}
+        good = self._base_row(
+            status="gated_scored",
+            params={"nu": 3.0},
+            score_s_bits=-0.5,
+            leg_d_bits=legs,
+            fed_token="MRG1",
+        )
+        assert a7_row_valid(good)
+        wrong_bucket = dict(good, fed_token="MRG3")
+        assert not a7_row_valid(wrong_bucket)
+
+    def test_missing_arm_is_invalid(self):
+        from sibyl.research.rsi_experiment.a7_collector import a7_row_valid
+
+        row = self._base_row()
+        del row["arm"]
+        assert not a7_row_valid(row)
+
+    def test_a6_loader_rejects_a7_rows(self):
+        """Lineage separation is TWO-way: the byte-untouched A6 CorpusRow
+        refuses an A7 row (unknown status/schema), so an A7 ledger fed to
+        the A6 machinery by operator error ingests nothing."""
+        from sibyl.research.rsi_experiment.corpus import CorpusError, CorpusRow
+
+        legs = {str(k): -0.5 for k in range(11)}
+        a7row = self._base_row(
+            status="gated_scored",
+            params={"nu": 3.0, "scale_mult": 1.0, "shift_sd": 0.0},
+            score_s_bits=-0.5,
+            leg_d_bits=legs,
+            fed_token="MRG1",
+        )
+        with pytest.raises((CorpusError, ValueError, KeyError, TypeError)):
+            CorpusRow.from_dict(a7row)
 
 
 class TestCollectA7Round:
@@ -246,3 +337,70 @@ class TestCollectA7Round:
         n_calls_2 = sum(len(g.received) for g in gens2.values())
         assert len(rows2) == len(rows1)
         assert n_calls_2 == 0
+
+    def test_resume_with_error_rows_is_clean(self, tmp_path):
+        """Round 15: an ERROR mid-round must not desynchronize resume —
+        the errored slot's attempt entry and its dedup non-consumption are
+        identical live and rebuilt (params-keyed by construction)."""
+        boomed = {"done": False}
+
+        def script(stream, cidx, slot_no, feedback):
+            if stream == "f" and cidx == 0 and slot_no == 1 and not boomed["done"]:
+                boomed["done"] = True
+                raise RuntimeError("scripted crash")
+            return {"nu": 3.0 + slot_no + cidx, "scale_mult": 1.0, "shift_sd": 0.0}
+
+        rows1, gens1, cc = self._round(tmp_path, script_fn=script)
+        errs = [r for r in rows1.values() if r["status"] == "error"]
+        assert len(errs) == 1 and errs[0]["fed_token"] == "INEL"
+        rows2, gens2, _ = self._round(tmp_path, script_fn=script)
+        assert sum(len(g.received) for g in gens2.values()) == 0
+        assert {k: r["status"] for k, r in rows2.items()} == {
+            k: r["status"] for k, r in rows1.items()
+        }
+
+    def test_mutated_donor_token_refuses_resume(self, tmp_path):
+        """Round 15 (Grok): a donor row whose token changed after the
+        a_null commit must REFUSE resume (hash mismatch), never silently
+        re-yoke."""
+        import json as _json
+
+        from sibyl.research.rsi_experiment.canary import InstrumentRefusal
+
+        rows1, gens1, cc = self._round(tmp_path)
+        path = cc.ledger_path
+        lines = path.read_text().splitlines()
+        out = []
+        flipped = False
+        for ln in lines:
+            d = _json.loads(ln)
+            if not flipped and d["stream"] == "f" and d["status"] == "gated_scored":
+                # consistent mutation: move S to a DIFFERENT bucket and set
+                # the matching token, so the row stays VALID but its donor
+                # token changed
+                if d["fed_token"] == "MRG1":
+                    d["fed_token"], d["score_s_bits"] = "MRG2", -0.05
+                else:
+                    d["fed_token"], d["score_s_bits"] = "MRG1", -5.0
+                flipped = True
+            out.append(_json.dumps(d))
+        path.write_text("\n".join(out) + "\n")
+        assert flipped
+        with pytest.raises(InstrumentRefusal):
+            self._round(tmp_path)
+
+    def test_foreign_ledger_identity_refuses(self, tmp_path, monkeypatch):
+        from sibyl.research.rsi_experiment import a7_collector as mod
+        from sibyl.research.rsi_experiment.canary import InstrumentRefusal
+
+        rows1, gens1, cc = self._round(tmp_path)
+        # re-run the same harness but with a drifted model identity: the
+        # resume branch must refuse the foreign rows before any call
+        orig = mod.A7CollectionConfig
+        monkeypatch.setattr(
+            mod,
+            "A7CollectionConfig",
+            lambda **kw: orig(**{**kw, "model_id": "OTHER-model"}),
+        )
+        with pytest.raises(InstrumentRefusal):
+            self._round(tmp_path)
