@@ -80,3 +80,7 @@ shape.* The fake now mints distinct ids and REFUSES the client id on poll.
 
 **Standing operator instruction: nothing registers until the entire system is
 built and verified E2E with panel review.**
+
+
+## 2026-08-20 addendum — the arc CLOSED
+P1–P5 all merged (P1 #1901, P2 #1903, P3 #1906 reconciler, P4 #1915 FakeAlpacaBroker, P5 #1917 typed `broker_seam` + conformance bridge + mypy_path fix). The reconciler's first live run recovered the 08-19 fill as the campaign's first VERIFIED fill; streak 3-green/2-fills, 5-green gate completes Mon 08-24 earliest. The two-ID bug class is now pinned at three layers (real client, shared fake, typed seam). Deferred follow-ups: issue #1919. (Same day, separately: the RSI canary returned its binding HALT — `mem:systems/rsi_canary_binding_halt_2026-08-20`.)
