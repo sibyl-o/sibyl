@@ -129,6 +129,93 @@ class TestA7CorpusLoad:
         assert c.measurement_passes("f", bar_m_bits=2.0) == 0
 
 
+class TestRoundSeventeenLoaderHardening:
+    """Round 17 (six legs convergent): the observed key set must BE the
+    Cartesian grid, and every redundant identity re-derives."""
+
+    def test_stream_multiplicity_smuggle_refused(self, tmp_path):
+        """Same cardinality, doubled f-stream, no a_own — refused."""
+        from sibyl.research.rsi_experiment.a7_corpus import A7Corpus, A7CorpusError
+
+        rows = _full_round(0)
+        smuggled = []
+        for r in rows:
+            if r["stream"] == "a_own":
+                r = dict(r, stream="f", slot=r["slot"] + 2)  # unique key, wrong grid
+            smuggled.append(r)
+        with pytest.raises(A7CorpusError):
+            A7Corpus.load(
+                _write_corpus(tmp_path, smuggled), k_pairs=1, h_blocks=2, slots_per_block=2
+            )
+
+    def test_out_of_range_cidx_refused(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_corpus import A7Corpus, A7CorpusError
+
+        rows = _full_round(0)
+        rows[0] = dict(rows[0], collection_index=99)
+        with pytest.raises(A7CorpusError):
+            A7Corpus.load(_write_corpus(tmp_path, rows), k_pairs=1, h_blocks=2, slots_per_block=2)
+
+    def test_wrong_world_block_id_refused(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_corpus import A7Corpus, A7CorpusError
+
+        rows = _full_round(0)
+        rows[0] = dict(rows[0], world_block_id="r9-u9-b9")
+        with pytest.raises(A7CorpusError):
+            A7Corpus.load(_write_corpus(tmp_path, rows), k_pairs=1, h_blocks=2, slots_per_block=2)
+
+    def test_wrong_pair_arm_refused(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_corpus import A7Corpus, A7CorpusError
+
+        rows = _full_round(0)
+        rows[0] = dict(rows[0], arm="F" if rows[0]["arm"] == "A" else "A")
+        with pytest.raises(A7CorpusError):
+            A7Corpus.load(_write_corpus(tmp_path, rows), k_pairs=1, h_blocks=2, slots_per_block=2)
+
+    def test_empty_file_refused(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_corpus import A7Corpus, A7CorpusError
+
+        p = tmp_path / "empty.jsonl"
+        p.write_text("")
+        with pytest.raises(A7CorpusError):
+            A7Corpus.load(str(p), k_pairs=1, h_blocks=2, slots_per_block=2)
+
+    def test_truncated_rounds_refused_via_expected_rounds(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_corpus import A7Corpus, A7CorpusError
+
+        rows = _full_round(0)  # one round only — contiguous, valid alone
+        with pytest.raises(A7CorpusError):
+            A7Corpus.load(
+                _write_corpus(tmp_path, rows),
+                k_pairs=1,
+                h_blocks=2,
+                slots_per_block=2,
+                expected_rounds=2,
+            )
+
+    def test_degenerate_validation_band_raises(self):
+        """Round 17 (five legs): all-abstain validation ⇒ derive_bar
+        REFUSES, never emits a certify-anything band."""
+        from sibyl.research.rsi_experiment.a7_bar import bar_partition, derive_bar
+
+        rows = {}
+        i = 0
+        for rnd in range(3):
+            for stream in ("f", "a_own", "a_null"):
+                for cidx in range(4):
+                    for b in range(2):
+                        for s in range(4):
+                            i += 1
+                            part = bar_partition(20260828, rnd=rnd, cidx=cidx, block=b)
+                            if stream == "f" and part == "validation":
+                                r = _row(stream, rnd, cidx, b, s, status="abstained")
+                            else:
+                                r = _row(stream, rnd, cidx, b, s, s_bits=-0.02 - 0.01 * (i % 13))
+                            rows[f"{stream}-{rnd}-{cidx}-{b}-{s}"] = r
+        with pytest.raises(ValueError):
+            derive_bar(rows, alpha=0.10, master_seed=20260828)
+
+
 class TestCeilings:
     def test_ceiling_checks_flag_saturation_modes(self, tmp_path):
         from sibyl.research.rsi_experiment.a7_corpus import A7Corpus

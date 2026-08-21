@@ -57,7 +57,18 @@ class A7Corpus:
         self._validate()
 
     @classmethod
-    def load(cls, path: str, *, k_pairs: int, h_blocks: int, slots_per_block: int) -> A7Corpus:
+    def load(
+        cls,
+        path: str,
+        *,
+        k_pairs: int,
+        h_blocks: int,
+        slots_per_block: int,
+        expected_rounds: int | None = None,
+    ) -> A7Corpus:
+        """``expected_rounds`` (round 17, Kimi): the caller's own round
+        accounting — a sealed file truncated to fewer (still-contiguous)
+        rounds must refuse, not silently load a friendlier corpus."""
         rows: list[dict] = []
         for ln, line in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
             line = line.strip()
@@ -72,29 +83,64 @@ class A7Corpus:
             if not a7_row_valid(d):
                 raise A7CorpusError(f"line {ln}: row fails A7 conformance")
             rows.append(d)
-        return cls(rows, k_pairs=k_pairs, h_blocks=h_blocks, slots_per_block=slots_per_block)
+        corpus = cls(rows, k_pairs=k_pairs, h_blocks=h_blocks, slots_per_block=slots_per_block)
+        if expected_rounds is not None and corpus.n_rounds != expected_rounds:
+            raise A7CorpusError(
+                f"snapshot holds {corpus.n_rounds} rounds, caller expected {expected_rounds}"
+            )
+        return corpus
 
     # ---------------- structure -------------------------------------------
 
     def _validate(self) -> None:
+        """Round 17 (six legs convergent): the observed key set must equal
+        the FULL Cartesian grid — one set-equality check subsumes
+        cardinality, duplicates, coordinate domains, stream multiplicity,
+        and cross-round drift (a subset of a finite set with equal
+        cardinality is the set). The redundant identities each row carries
+        (pair/arm, world_block_id) are re-derived and must match."""
+        from sibyl.research.rsi_experiment.a7_collector import world_block_id
+        from sibyl.research.rsi_experiment.collector import unit_map
+
+        if not self.rows:
+            raise A7CorpusError("empty snapshot")
         n_units = self.k_pairs * 2
-        slots = self.h_blocks * self.slots_per_block
         rounds = sorted({r["round"] for r in self.rows})
         if rounds != list(range(len(rounds))):
             raise A7CorpusError(f"rounds not contiguous from 0: {rounds}")
-        seen: set[tuple] = set()
-        for r in self.rows:
-            key = (r["stream"], r["round"], r["collection_index"], r["block"], r["slot"])
-            if key in seen:
-                raise A7CorpusError(f"duplicate slot {key}")
-            seen.add(key)
-        expected = len(rounds) * len(A7_STREAMS) * n_units * slots
-        if len(self.rows) != expected:
+        observed = {
+            (r["stream"], r["round"], r["collection_index"], r["block"], r["slot"])
+            for r in self.rows
+        }
+        expected = {
+            (stream, rnd, cidx, block, slot)
+            for stream in A7_STREAMS
+            for rnd in rounds
+            for cidx in range(n_units)
+            for block in range(self.h_blocks)
+            for slot in range(self.slots_per_block)
+        }
+        if observed != expected or len(self.rows) != len(expected):
+            missing = sorted(expected - observed)[:3]
+            extra = sorted(observed - expected)[:3]
             raise A7CorpusError(
-                f"cardinality {len(self.rows)} != expected {expected} "
-                f"({len(rounds)} rounds × {len(A7_STREAMS)} streams × "
-                f"{n_units} units × {slots} slots)"
+                f"snapshot is not the exact collection grid — "
+                f"missing e.g. {missing}, foreign e.g. {extra}, "
+                f"rows {len(self.rows)} vs grid {len(expected)}"
             )
+        for r in self.rows:
+            want_pair, want_arm = unit_map(r["collection_index"], k_pairs=self.k_pairs)
+            if (r["pair"], r["arm"]) != (want_pair, want_arm):
+                raise A7CorpusError(
+                    f"unit identity drift: cidx {r['collection_index']} claims "
+                    f"({r['pair']}, {r['arm']}), unit_map says ({want_pair}, {want_arm})"
+                )
+            want_wid = world_block_id(rnd=r["round"], cidx=r["collection_index"], block=r["block"])
+            if r["world_block_id"] != want_wid:
+                raise A7CorpusError(
+                    f"world identity drift: row claims {r['world_block_id']!r}, "
+                    f"canonical is {want_wid!r}"
+                )
 
     @property
     def n_rounds(self) -> int:

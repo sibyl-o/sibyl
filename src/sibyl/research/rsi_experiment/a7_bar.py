@@ -166,11 +166,20 @@ def derive_bar(rows: dict, *, alpha: float, master_seed: int) -> BarCertificate:
         and bar_partition(master_seed, rnd=r["round"], cidx=r["collection_index"], block=r["block"])
         == "validation"
     ]
-    if f_val_scores:
-        rates = sorted(sum(1 for s in f_val_scores if s > b) / len(f_val_scores) for b in boots)
-        band = (rates[int(0.025 * len(rates))], rates[int(0.975 * len(rates)) - 1])
-    else:
-        band = (0.0, 1.0)
+    if not f_val_scores:
+        # round 17 (five legs convergent): a vacuous band would certify
+        # anything — a gate enforces its own precondition, never relies on
+        # a floor wired in a different layer
+        raise ValueError(
+            "derive_bar: no gated f-validation scores — cannot derive the "
+            "validation band (an all-abstain validation stream satisfies "
+            "block floors but yields nothing to gate on)"
+        )
+    # per-replicate rate = exceedances of the FIXED observed validation
+    # scores under that replicate's bar (round 17, Kimi: convention pinned
+    # — the denominator never resamples, so no per-replicate 0/0 exists)
+    rates = sorted(sum(1 for s in f_val_scores if s > b) / len(f_val_scores) for b in boots)
+    band = (rates[int(0.025 * len(rates))], rates[int(0.975 * len(rates)) - 1])
     return BarCertificate(
         bar_m_bits=bar,
         n_ref=len(ref),

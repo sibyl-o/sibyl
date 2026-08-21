@@ -72,8 +72,12 @@ def check_a7_ceilings(
     )
 
     # near-ring pass share: measurement passes within the 2× annulus
+    # zero-pass streams are a VACUOUS pass with a loud detail (round 17,
+    # Kimi): no counting mass exists to game; S == bar is a FAIL everywhere
+    # (§2.2 strict >), consistent between this denominator and the
+    # measurement-pass predicate
     ring_mult = float(A7_CONSTANTS["near_ring_multiple"])
-    worst_nr, nr_det = 0.0, "no passes"
+    worst_nr, nr_det = 0.0, "vacuous: 0 passes"
     for s in ("f", "a_own", "a_null"):
         passes = [
             r
