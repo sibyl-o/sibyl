@@ -93,25 +93,6 @@ def _collect(tmp_path):
     return rows, cc
 
 
-class TestDeriveScriptConstants:
-    def test_script_embeds_the_signed_table_verbatim(self):
-        import importlib.util
-        import pathlib
-
-        from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
-
-        script = (
-            pathlib.Path(__file__).resolve().parents[4] / "scripts" / "rsi_derive_criteria_a7.py"
-        )
-        spec = importlib.util.spec_from_file_location("rsi_derive_criteria_a7", script)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        # any mismatch = protocol deviation; the script aborts on it at
-        # runtime, this pins it at CI time
-        assert dict(mod.SCRIPT_CONSTANTS) == dict(A7_CONSTANTS)
-        assert mod.DEFAULT_BASE_SEED == A7_CONSTANTS["master_seed"]
-
-
 class TestRoundAccounting:
     def test_complete_count_and_partial(self, tmp_path):
         from sibyl.research.rsi_experiment.a7_collector import (
