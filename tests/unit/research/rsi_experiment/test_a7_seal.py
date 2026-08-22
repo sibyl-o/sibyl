@@ -93,6 +93,64 @@ def _collect(tmp_path):
     return rows, cc
 
 
+def _load_script(name):
+    import importlib.util
+    import pathlib
+    import sys as _sys
+
+    script = pathlib.Path(__file__).resolve().parents[4] / "scripts" / name
+    spec = importlib.util.spec_from_file_location(name.removesuffix(".py"), script)
+    mod = importlib.util.module_from_spec(spec)
+    saved = list(_sys.path)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        _sys.path[:] = saved  # the driver prunes sys.path at import
+    return mod
+
+
+class TestDeriveScriptConstants:
+    def test_script_embeds_the_signed_table_verbatim(self):
+        from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
+
+        mod = _load_script("rsi_derive_criteria_a7.py")
+        # any mismatch = protocol deviation; the script aborts on it at
+        # runtime, this pins it at CI time
+        assert dict(mod.SCRIPT_CONSTANTS) == dict(A7_CONSTANTS)
+        assert mod.DEFAULT_BASE_SEED == A7_CONSTANTS["master_seed"]
+
+
+class TestDriverFreezeTables:
+    def test_freeze_tables_match_the_tree(self):
+        # the CI-time freeze ratchet: once the driver ships, ANY change to a
+        # frozen derivation/instrument module reddens CI until the freeze is
+        # DELIBERATELY re-recorded in the same PR — exactly the friction a
+        # freeze wants
+        import hashlib
+        import pathlib
+
+        mod = _load_script("rsi_a7_collect.py")
+        root = pathlib.Path(__file__).resolve().parents[4]
+        for rel, want in {**mod.FROZEN_HASHES, **mod.INSTRUMENT_HASHES}.items():
+            got = hashlib.sha256((root / rel).read_bytes()).hexdigest()
+            assert got == want, f"freeze drift: {rel}"
+
+    def test_fresh_lineage_refuses_supersession(self):
+        mod = _load_script("rsi_a7_collect.py")
+        assert mod.SUPERSESSION_RULING_REF == ""
+        with pytest.raises(RuntimeError, match="without a freeze-record ruling"):
+            mod.supersession_record(["frozen_hashes"])
+        # identity-drift classes: collection-key drift refuses, derivation
+        # drift supersedes, key-set asymmetry refuses
+        base = {"model": "m", "frozen_hashes": {"a": 1}, "driver_sha256": "x"}
+        assert mod.evaluate_identity_drift(base, dict(base)) == ("ok", [])
+        changed = dict(base, model="other")
+        assert mod.evaluate_identity_drift(base, changed)[0] == "refuse"
+        drifted = dict(base, driver_sha256="y")
+        assert mod.evaluate_identity_drift(base, drifted)[0] == "supersession"
+        assert mod.evaluate_identity_drift(base, {"model": "m"})[0] == "refuse"
+
+
 class TestRoundAccounting:
     def test_complete_count_and_partial(self, tmp_path):
         from sibyl.research.rsi_experiment.a7_collector import (
