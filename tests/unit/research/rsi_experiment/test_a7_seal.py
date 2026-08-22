@@ -93,6 +93,25 @@ def _collect(tmp_path):
     return rows, cc
 
 
+class TestDeriveScriptConstants:
+    def test_script_embeds_the_signed_table_verbatim(self):
+        import importlib.util
+        import pathlib
+
+        from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
+
+        script = (
+            pathlib.Path(__file__).resolve().parents[4] / "scripts" / "rsi_derive_criteria_a7.py"
+        )
+        spec = importlib.util.spec_from_file_location("rsi_derive_criteria_a7", script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        # any mismatch = protocol deviation; the script aborts on it at
+        # runtime, this pins it at CI time
+        assert dict(mod.SCRIPT_CONSTANTS) == dict(A7_CONSTANTS)
+        assert mod.DEFAULT_BASE_SEED == A7_CONSTANTS["master_seed"]
+
+
 class TestRoundAccounting:
     def test_complete_count_and_partial(self, tmp_path):
         from sibyl.research.rsi_experiment.a7_collector import (
@@ -154,6 +173,54 @@ class TestFedHistoryAudit:
 
 
 class TestFidelity:
+    def test_verify_returns_the_digest_of_the_verified_snapshot(self, tmp_path):
+        # round 23 (OpenAI): verification and its marker are inseparable —
+        # the caller marks the digest verify itself computed
+        from sibyl.research.rsi_experiment.a7_collector import (
+            a7_round_digest,
+            verify_a7_round_fidelity,
+        )
+
+        rows, cc = _collect(tmp_path)
+        digest = verify_a7_round_fidelity(0, _GEOM, cc, batch_builder=_batch_builder)
+        assert digest == a7_round_digest(rows, 0, cc)
+
+    def test_error_trajectory_prefix_still_replays(self, tmp_path):
+        # round 23: an ERROR in block 1 leaves block 0 oracled (prefix
+        # replay); an ERROR in block 0 skips the trajectory — neither raises
+        from sibyl.research.rsi_experiment.a7_collector import (
+            A7CorpusLedger,
+            verify_a7_round_fidelity,
+        )
+
+        rows, cc = _collect(tmp_path)
+        ledger = A7CorpusLedger(cc.ledger_path)
+        victim = next(
+            v
+            for v in rows.values()
+            if v["stream"] == "a_own" and v["block"] == 1 and v["slot"] == 1
+        )
+        forged = dict(victim)
+        forged["status"], forged["params"] = "error", None
+        forged["score_s_bits"] = None
+        forged["leg_d_bits"] = None
+        forged["distance_nats"] = None
+        forged["fed_token"] = "INEL"
+        ledger.append(forged)
+        verify_a7_round_fidelity(0, _GEOM, cc, batch_builder=_batch_builder)  # must not raise
+
+    def test_missing_row_refuses_in_audit(self, tmp_path):
+        from sibyl.research.rsi_experiment.a7_collector import (
+            InstrumentRefusal,
+            audit_a7_fed_history,
+        )
+
+        rows, cc = _collect(tmp_path)
+        partial = dict(rows)
+        partial.pop(next(iter(partial)))
+        with pytest.raises(InstrumentRefusal, match="missing committed"):
+            audit_a7_fed_history(partial, cc, 0)
+
     def test_real_round_verifies_and_status_corruption_refuses(self, tmp_path):
         from sibyl.research.rsi_experiment.a7_collector import (
             A7CorpusLedger,
