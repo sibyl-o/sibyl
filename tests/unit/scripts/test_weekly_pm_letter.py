@@ -171,6 +171,40 @@ def test_run_weekly_letter_full_digest(pm_letter_mod, tmp_path) -> None:
     assert len(client.messages.calls) == 1
 
 
+def test_run_weekly_letter_llm_backend_down_writes_stub_not_raises(pm_letter_mod, tmp_path) -> None:
+    # OPS_TICKET #2970: when Ollama is unreachable the script must write a
+    # digest-only stub and exit cleanly (not crash with exit 1).
+    from sibyl.llm.local_client import OllamaError
+
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (paper / "paper_nfl_state.json").write_text(
+        json.dumps({"realized_pnl_cents": 500, "trade_count": 2, "pnl_history": []})
+    )
+
+    class _DownClient:
+        class messages:
+            @staticmethod
+            def create(**kwargs: object) -> object:
+                raise OllamaError("connection refused at http://localhost:11434")
+
+    out = pm_letter_mod.run_weekly_letter(
+        paper_dir=paper,
+        reports_dir=reports,
+        output_dir=tmp_path / "out",
+        client=_DownClient(),
+        now=now,
+    )
+    assert out.exists(), "stub file must be written even when LLM is down"
+    body = out.read_text()
+    assert "LLM unavailable" in body
+    assert "Supporting digest" in body
+    assert "nfl" in body  # digest embedded
+
+
 def test_run_weekly_letter_empty_llm_response_still_writes(pm_letter_mod, tmp_path) -> None:
     now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
     paper = tmp_path / "paper"

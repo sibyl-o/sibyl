@@ -232,16 +232,36 @@ def run_weekly_letter(
 
         client = get_llm_client()
 
-    resp = client.messages.create(
-        model=model,
-        max_tokens=2048,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
-    )
     try:
-        body = resp.content[0].text if resp.content else ""
-    except (AttributeError, IndexError):
-        body = ""
+        resp = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
+        try:
+            body = resp.content[0].text if resp.content else ""
+        except (AttributeError, IndexError):
+            body = ""
+    except Exception as exc:
+        from sibyl.llm.local_client import LLMBackendError
+
+        if isinstance(exc, LLMBackendError):
+            logger.warning("LLM backend unavailable (%s); writing digest-only stub", exc)
+        else:
+            logger.exception("LLM call failed unexpectedly: %s", exc)
+        out_path.write_text(
+            "# Sibyl Weekly PM Letter\n\n"
+            f"*Week ending {date_tag}*\n\n"
+            f"LLM unavailable — no letter generated. Reason: {exc}\n\n"
+            "---\n\n"
+            "## Supporting digest\n\n"
+            f"```json\n{digest_text}\n```\n",
+            encoding="utf-8",
+        )
+        logger.info("wrote digest-only stub to %s", out_path)
+        return out_path
+
     if not body.strip():
         body = "(LLM returned empty response — please inspect the digest below.)"
 

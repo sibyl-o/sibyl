@@ -461,6 +461,53 @@ class TestSynthesizeCauseHint:
         assert "enable" in hint.lower()
         assert "sibyl-dx-paper-earnings-straddle.service" in hint
 
+    def test_ticket_2970_disabled_failed_oneshot_shows_exit_code_hint(self) -> None:
+        # OPS_TICKET #2970: sibyl-weekly-pm-letter.service is a timer-driven
+        # oneshot with a [Install]/WantedBy block (UnitFileState=disabled, never
+        # systemctl-enabled), but the timer DOES fire it weekly. It ran, exited 1,
+        # and the monitoring said "Unit is disabled — systemctl enable --now" instead
+        # of surfacing the actual exit-code failure. The `disabled` branch must not
+        # short-circuit when the unit has actually run and failed (result_verdict_due).
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-weekly-pm-letter.service",
+        )
+        assert hint, "must not be blank for a failed unit"
+        # Must describe the exit-code failure, not the disabled install state.
+        assert "exited non-zero" in hint
+        assert "status 1" in hint
+        # Must NOT tell the operator to enable a unit that the timer manages.
+        assert "enable --now sibyl-weekly-pm-letter.service" not in hint
+
+    def test_disabled_inactive_no_result_still_gets_disabled_hint(self) -> None:
+        # The disabled hint must still fire for the original OPS_TICKET #1713
+        # shape: a non-oneshot unit that was simply never enabled (inactive, no
+        # Result). result_verdict_due is False here, so the guard doesn't suppress.
+        props = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Type": "simple",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-dx-paper-earnings-straddle.service",
+        )
+        assert "disabled" in hint.lower()
+        assert "enable" in hint.lower()
+
     def test_ticket_1738_shape_static_timer_oneshot(self) -> None:
         # The exact OPS_TICKET #1738 shape: sibyl-festina-backfill.service is a
         # `static` timer-driven oneshot (fired by sibyl-festina-backfill.timer),

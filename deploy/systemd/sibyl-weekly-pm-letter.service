@@ -24,6 +24,5 @@ PrivateTmp=yes
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-weekly-pm-letter
-
-[Install]
-WantedBy=default.target
+# No [Install] block — this unit is activated only by sibyl-weekly-pm-letter.timer.
+# Enable the timer, not the service: `sudo systemctl enable --now sibyl-weekly-pm-letter.timer`

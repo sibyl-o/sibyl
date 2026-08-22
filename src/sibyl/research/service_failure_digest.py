@@ -628,7 +628,15 @@ def synthesize_cause_hint(
             f"present but malformed; fix the unit file (or reinstall) and `systemctl "
             f"daemon-reload`"
         )
-    if unit_file_state == "disabled":
+    if unit_file_state == "disabled" and not result_verdict_due:
+        # Only surface the "disabled" hint when the unit has NOT actually run
+        # and failed. A timer-driven oneshot is legitimately `disabled` (the
+        # timer activates it; the service itself never needs to be enabled) —
+        # if it ran and failed (result_verdict_due), the hint should describe
+        # the failure, not tell the operator to enable it. OPS_TICKET #2970:
+        # sibyl-weekly-pm-letter.service is timer-driven + disabled, ran,
+        # exited 1, but the hint said "sudo systemctl enable --now" instead of
+        # naming the exit-code failure.
         return (
             f"Unit is disabled — it won't start at boot. "
             f"`sudo systemctl enable --now {unit}` if it should be running."
