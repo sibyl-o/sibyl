@@ -339,6 +339,14 @@ class _DomainConfig:
     # ``TimeoutError`` → run_once records a distinct ``backtest_timeout``
     # decision (production left in place, retried next weekly run).
     backtest_timeout_seconds: int = 1800
+    # Wall-clock budget (seconds) for the training subprocess. ``<= 0``
+    # disables the cap (falls back to the run_once() default). Without this cap
+    # the heavy trainers (equities 15-fold CPCV via --pbo, economics R/Stan
+    # MCMC) each claimed up to 6h, so any run with two slow domains exceeded
+    # the 12h systemd TimeoutStartSec and was SIGTERM'd (OPS #2967). A capped
+    # training run records ``train_failed`` (production stays in place, retried
+    # next week) rather than killing the whole 7-domain sweep.
+    train_timeout_seconds: int = 3600
     # When True, run_once does NOT train its own candidate — it evaluates the
     # newest un-evaluated registry model the domain already produced elsewhere
     # (e.g. crypto's ~6-hourly on-freshness retrain registers experimental
@@ -396,6 +404,7 @@ class AutopilotConfig:
     retrain_cadence_days: int = 7
     backtest_window_days: int = 180
     backtest_timeout_seconds: int = 1800
+    train_timeout_seconds: int = 3600
     dry_run: bool = False
     audit_path: str = _DEFAULT_AUDIT_PATH
     # ── ADR-021 PR-C: Layer-1 live-gate defaults (per-domain overridable) ────
@@ -441,6 +450,9 @@ class AutopilotConfig:
         cfg.backtest_timeout_seconds = int(
             defaults.get("backtest_timeout_seconds", cfg.backtest_timeout_seconds)
         )
+        cfg.train_timeout_seconds = int(
+            defaults.get("train_timeout_seconds", cfg.train_timeout_seconds)
+        )
         cfg.dry_run = bool(defaults.get("dry_run", cfg.dry_run))
         cfg.audit_path = str(defaults.get("audit_path", cfg.audit_path))
         cfg.live_gate_mode = str(defaults.get("live_gate_mode", cfg.live_gate_mode))
@@ -474,6 +486,9 @@ class AutopilotConfig:
                 backtest_timeout_seconds=int(
                     overrides.get("backtest_timeout_seconds", cfg.backtest_timeout_seconds)
                 ),
+                train_timeout_seconds=int(
+                    overrides.get("train_timeout_seconds", cfg.train_timeout_seconds)
+                ),
                 evaluate_newest=bool(overrides.get("evaluate_newest", False)),
                 live_gate_mode=str(overrides.get("live_gate_mode", cfg.live_gate_mode)),
                 live_min_n=int(overrides.get("live_min_n", cfg.live_min_n)),
@@ -499,6 +514,7 @@ class AutopilotConfig:
             retrain_cadence_days=self.retrain_cadence_days,
             backtest_window_days=self.backtest_window_days,
             backtest_timeout_seconds=self.backtest_timeout_seconds,
+            train_timeout_seconds=self.train_timeout_seconds,
             live_gate_mode=self.live_gate_mode,
             live_min_n=self.live_min_n,
             live_superiority_n=self.live_superiority_n,
@@ -1543,10 +1559,16 @@ def run_once(
             output_dir = (
                 Path(tempfile.gettempdir()) / f"sibyl_autopilot_{domain}_{int(now.timestamp())}"
             )
+        # Use the config-driven per-domain cap when set; fall back to the
+        # timeout_seconds kwarg (kept for test/script callers that pre-date the
+        # config field and may pass their own budget). Without a cap the heavy
+        # trainers (equities CPCV, economics R/Stan MCMC) each claimed up to
+        # 6h, which trips the 12h systemd TimeoutStartSec (OPS #2967).
+        effective_train_timeout = domain_cfg.train_timeout_seconds or timeout_seconds
         train_result = _run_training_subprocess(
             domain,
             output_dir,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=effective_train_timeout,
             runner=train_runner,
         )
         if train_result.returncode != 0:

@@ -23,11 +23,12 @@ WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl autopilot retrain --all --config configs/autopilot.toml
 
 # Per-domain trainers are the slow leg. The original 6h budget was hit on
-# 2026-07-11 (SIGTERM mid-sweep): the crypto leg alone can churn for hours
-# when its price substrate is starved (observed 'no price data / hardcoded
-# $97000 BTC' loops) before the other domains even start. 12h keeps the
-# sweep alive through a slow leg; the crypto starvation itself is tracked
-# as a separate fix (feeding the leg real prices, not more timeout).
+# 2026-07-11 (SIGTERM mid-sweep). 12h extended the budget. The 12h budget
+# was hit again on 2026-08-16 (OPS #2967): equities (15-fold CPCV via
+# --pbo) and economics (R/Stan MCMC) each claimed up to 6h, so any run with
+# two slow domains exceeded the budget. Fixed by adding `train_timeout_seconds`
+# per domain in configs/autopilot.toml (equities: 7200s, economics: 3600s,
+# sports: 3600s default) — worst-case total is now ~10.2h with 1.8h buffer.
 TimeoutStartSec=43200
 MemoryMax=12G
 Nice=10

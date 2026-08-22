@@ -2902,3 +2902,47 @@ def test_read_trainer_metrics_preserves_non_numeric_values(tmp_path: Path) -> No
     (model_dir / "metrics.json").write_text(json.dumps({"ic": 0.1, "note": "hi"}))
     numeric = _read_metrics_json(model_dir / "metrics.json")
     assert numeric == {"ic": 0.1}
+
+
+# ---------------------------------------------------------------------------
+# OPS #2967 — train_timeout_seconds wired from config into run_once
+# ---------------------------------------------------------------------------
+
+
+def test_train_timeout_seconds_loaded_from_toml(tmp_path: Path) -> None:
+    """AutopilotConfig.load() parses train_timeout_seconds from TOML."""
+    toml = tmp_path / "ap.toml"
+    toml.write_text(
+        "[defaults]\ntrain_timeout_seconds = 900\n\n[domains.equities]\ntrain_timeout_seconds = 1800\n"
+    )
+    cfg = AutopilotConfig.load(toml)
+    assert cfg.train_timeout_seconds == 900
+    assert cfg.for_domain("equities").train_timeout_seconds == 1800
+    # A domain without an override inherits the default.
+    assert cfg.for_domain("nfl").train_timeout_seconds == 900
+
+
+def test_run_once_uses_config_train_timeout(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """run_once passes domain_cfg.train_timeout_seconds to the training subprocess.
+
+    Without this, each domain defaults to 21600s (6h), and the 7-domain sweep
+    can exceed the 12h systemd TimeoutStartSec (OPS #2967).
+    """
+    recorded: list[int] = []
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        recorded.append(kwargs.get("timeout", -1))
+        tmp_registry.register(_entry("crypto_v99", "crypto", 99, tmp_path / "crypto_v99"))
+        return _make_completed(returncode=0, stdout="crypto_v99 ok")
+
+    cfg = AutopilotConfig(train_timeout_seconds=900, audit_path=str(audit_path))
+    run_once(
+        "crypto",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *_: {},
+    )
+    assert recorded == [900], f"Expected timeout=900, got {recorded}"
