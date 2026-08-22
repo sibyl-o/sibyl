@@ -535,3 +535,285 @@ def collect_a7_round(
             refusal_check=refusal_check,
         )
     return committed
+
+
+# ---------------- round accounting + seal (P-A7-7a) -------------------------
+
+
+def _a7_round_keys(rnd: int, cc: A7CollectionConfig) -> set[str]:
+    """The expected committed-key grid for one round — 3 streams × units ×
+    blocks × slots."""
+    keys: set[str] = set()
+    for stream in A7_STREAMS:
+        for cidx in range(cc.k_pairs * 2):
+            pair, arm = unit_map(cidx, k_pairs=cc.k_pairs)
+            for block in range(cc.h_blocks):
+                for slot in range(cc.slots_per_block):
+                    keys.add(_row_key(stream, rnd, pair, arm, block, slot))
+    return keys
+
+
+def complete_a7_round_count(rows: dict[str, dict], cc: A7CollectionConfig) -> int:
+    """Consecutive complete rounds from 0 — GRID-based, the A6 form: a
+    round is complete iff its committed key set EQUALS the expected grid.
+    A phantom row outside its round's grid refuses IMMEDIATELY in ANY
+    round, not just at the first incomplete one (round 23, DeepSeek/Grok:
+    the A6 form let a phantom beyond the prefix lurk until its round
+    completed — fail-closed eventually, but late)."""
+    by_round: dict[int, set[str]] = {}
+    for key, d in rows.items():
+        by_round.setdefault(d["round"], set()).add(key)
+    for rnd, got in by_round.items():
+        extra = got - _a7_round_keys(rnd, cc)
+        if extra:
+            raise InstrumentRefusal(
+                f"round {rnd}: {len(extra)} row(s) outside the expected grid — "
+                "corrupted ledger; refusing"
+            )
+    n = 0
+    while by_round.get(n, set()) == _a7_round_keys(n, cc):
+        n += 1
+    return n
+
+
+def has_partial_a7_round(rows: dict[str, dict], rnd: int) -> bool:
+    """Any committed rows carrying round ``rnd``? (The driver calls this
+    with rnd = the complete-round count, where it means 'partial'; for a
+    complete round it is trivially True.)"""
+    return any(d["round"] == rnd for d in rows.values())
+
+
+def _canonical_row_json(d: dict) -> str:
+    return json.dumps(d, sort_keys=True, separators=(",", ":"))
+
+
+def a7_round_digest(rows: dict[str, dict], rnd: int, cc: A7CollectionConfig) -> str:
+    """Canonical content digest of one round's committed rows in grid
+    order — what a fidelity marker CERTIFIES (timestamps stripped: they
+    are not content)."""
+    h = hashlib.blake2b(digest_size=16)
+    for stream in A7_STREAMS:
+        for cidx in range(cc.k_pairs * 2):
+            pair, arm = unit_map(cidx, k_pairs=cc.k_pairs)
+            for block in range(cc.h_blocks):
+                for slot in range(cc.slots_per_block):
+                    d = dict(rows[_row_key(stream, rnd, pair, arm, block, slot)])
+                    d.pop("ts", None)
+                    h.update(_canonical_row_json(d).encode())
+    return h.hexdigest()
+
+
+def audit_a7_fed_history(rows: dict[str, dict], cc: A7CollectionConfig, rnd: int) -> None:
+    """Seal-time channel audit, ALL three streams (subsumes A6's donor
+    audit): rebuild every trajectory's attempt list from the committed
+    rows in slot order, recompute the condition-specific rendering — for
+    a_null re-deriving the donor reveal from the committed donor rows plus
+    the seed-derived permutations — and require every recorded
+    fed_history_hash to match. Wrong donor material, permutation drift, or
+    a spliced/edited history refuses."""
+    n_units = cc.k_pairs * 2
+    slots_per_traj = cc.h_blocks * cc.slots_per_block
+    for stream in A7_STREAMS:
+        for cidx in range(n_units):
+            pair, arm = unit_map(cidx, k_pairs=cc.k_pairs)
+            anull_reveals = None
+            try:
+                if stream == "a_null":
+                    donor_index = DONOR_SHIFT(cidx, n_units)
+                    dpair, darm = unit_map(donor_index, k_pairs=cc.k_pairs)
+                    donor_rows = [
+                        rows[_row_key("f", rnd, dpair, darm, b, s)]
+                        for b in range(cc.h_blocks)
+                        for s in range(cc.slots_per_block)
+                    ]
+                    donor_keys = donor_token_keys(donor_rows)
+                    cell_perms = []
+                    for b in range(cc.h_blocks):
+                        prng = random.Random(
+                            collection_seed(cc.master_seed, "a7-perm", rnd, cidx, b)
+                        )
+                        perm = list(range(cc.slots_per_block))
+                        prng.shuffle(perm)
+                        cell_perms.append(perm)
+                    anull_reveals, overflow = anull_token_lists(
+                        donor_keys,
+                        cell_perms,
+                        h_blocks=cc.h_blocks,
+                        slots_per_block=cc.slots_per_block,
+                        own_attempt_counts=list(range(slots_per_traj)),
+                    )
+                    if overflow:
+                        # collection refused any overflow, so a nonzero
+                        # recompute means donor corruption (round 23)
+                        raise InstrumentRefusal(
+                            f"a_null unit {cidx}: audit recomputed token overflow "
+                            f"{overflow} — donor material corrupted; refusing"
+                        )
+                attempts: list[tuple[dict | None, str]] = []
+                slot_no = -1
+                for block in range(cc.h_blocks):
+                    for slot in range(cc.slots_per_block):
+                        slot_no += 1
+                        row = rows[_row_key(stream, rnd, pair, arm, block, slot)]
+                        reveal = anull_reveals[slot_no] if anull_reveals is not None else None
+                        lines = _render_lines(attempts, stream, reveal)
+                        if row.get("fed_history_hash") != _payload_hash(lines):
+                            raise InstrumentRefusal(
+                                f"{stream} unit {cidx} slot {block}/{slot}: recorded "
+                                "fed_history_hash does not match the recomputed "
+                                "rendering — channel drift or edited history; refusing"
+                            )
+                        attempts.append(_attempt_from_row(row))
+            except KeyError as exc:
+                raise InstrumentRefusal(
+                    f"{stream} unit {cidx}: round {rnd} is missing committed "
+                    f"row {exc} — audit requires a complete round"
+                ) from None
+
+
+def verify_a7_round_fidelity(
+    rnd: int,
+    geom,
+    cc: A7CollectionConfig,
+    *,
+    batch_builder,
+) -> str:
+    """The frozen pipeline as fidelity oracle: replay every trajectory's
+    persisted params through the t-family ladder rebuild against the
+    round's OWN per-(unit, block) worlds and require EXACT status, score,
+    params, fed_token, and slot-identity equality (same worlds ⇒
+    bitwise-identical scores — unlike the replicate engine's fresh-world
+    class-based contract). For an ERROR-bearing trajectory the complete
+    blocks BEFORE the first error are still replayed (round 23: a wholly
+    skipped trajectory left its rows un-oracled); the error block itself
+    is unreplayable — those rows are covered by the fed-history audit and
+    the digest, and the driver refuses marker-mismatch rounds outright.
+
+    Returns the digest of the EXACT ledger snapshot verified (round 23,
+    OpenAI: verification and its marker must be inseparable — the caller
+    marks THIS value, never a separately loaded snapshot). Any divergence
+    raises :class:`InstrumentRefusal`."""
+    from sibyl.research.rsi_experiment.a7_replicates import A7ReplayGenerator
+    from sibyl.research.rsi_experiment.runner import PairState, run_a7_block
+    from sibyl.research.rsi_experiment.state import Arm, ExperimentConfig
+
+    ledger = A7CorpusLedger(cc.ledger_path)
+    rows = ledger.load()
+    config = ExperimentConfig(
+        k_pairs=cc.k_pairs,
+        h_blocks=cc.h_blocks,
+        slots_per_block=cc.slots_per_block,
+        master_seed=cc.master_seed,
+    )
+    n_units = cc.k_pairs * 2
+    for stream in A7_STREAMS:
+        for cidx in range(n_units):
+            pair_id, arm_pos = unit_map(cidx, k_pairs=cc.k_pairs)
+            try:
+                traj = [
+                    rows[_row_key(stream, rnd, pair_id, arm_pos, b, s)]
+                    for b in range(cc.h_blocks)
+                    for s in range(cc.slots_per_block)
+                ]
+            except KeyError as exc:
+                raise InstrumentRefusal(
+                    f"{stream} unit {cidx}: round {rnd} is missing committed "
+                    f"row {exc} — fidelity requires a complete round"
+                ) from None
+            n_blocks = cc.h_blocks
+            if any(r["status"] == SlotStatus.ERROR.value for r in traj):
+                first_err = min(r["block"] for r in traj if r["status"] == SlotStatus.ERROR.value)
+                n_blocks = first_err  # replay only the pre-error blocks
+                traj = traj[: n_blocks * cc.slots_per_block]
+                if n_blocks == 0:
+                    continue
+            pair = PairState.create(
+                0, A7ReplayGenerator(geom, traj), A7ReplayGenerator(geom, traj), config
+            )
+            for block in range(n_blocks):
+                seed = world_seed_a7(cc.master_seed, rnd=rnd, cidx=cidx, block=block)
+                gate = FrozenGate(batch_builder(seed))
+                run_a7_block(pair, block, gate, config)
+            for arm in (Arm.ADAPTIVE, Arm.FROZEN):
+                replayed = [
+                    r
+                    for b in sorted((b for b in pair.blocks if b.arm is arm), key=lambda b: b.block)
+                    for r in b.records
+                ]
+                if len(replayed) != len(traj):
+                    raise InstrumentRefusal(
+                        f"{stream} unit {cidx}: replayed {len(replayed)} slots vs "
+                        f"{len(traj)} recorded — fidelity violated; refusing"
+                    )
+                for rec, row in zip(replayed, traj, strict=True):
+                    same = (
+                        (rec.slot.block, rec.slot.slot_index) == (row["block"], row["slot"])
+                        and rec.status.value == row["status"]
+                        and rec.score_s_bits == row.get("score_s_bits")
+                        and rec.params == row.get("params")
+                        and rec.fed_token == row.get("fed_token")
+                    )
+                    if not same:
+                        raise InstrumentRefusal(
+                            f"{stream} unit {cidx} slot {row['block']}/{row['slot']}: "
+                            f"replay under the round's OWN world produced "
+                            f"({rec.status.value!r}, {rec.score_s_bits!r}, "
+                            f"{rec.fed_token!r}) vs recorded ({row['status']!r}, "
+                            f"{row.get('score_s_bits')!r}, {row.get('fed_token')!r}) "
+                            "— fidelity violated; refusing"
+                        )
+    return a7_round_digest(rows, rnd, cc)
+
+
+def seal_a7_corpus(
+    cc: A7CollectionConfig,
+    seal_path: Path,
+    *,
+    verified: dict[int, str],
+) -> tuple[int, str]:
+    """Write the POST-HEAL sealed snapshot the strict A7 loader consumes:
+    the healed last-wins view filtered to COMPLETE rounds only, in grid
+    order. Every sealed round must be fidelity-verified AND its current
+    content digest must equal the certified one; the fed-history audit
+    runs per round. Returns ``(complete_rounds, snapshot_sha256)``."""
+    ledger = A7CorpusLedger(cc.ledger_path)
+    rows = ledger.load()
+    n = complete_a7_round_count(rows, cc)
+    if n == 0:
+        raise InstrumentRefusal("no complete round to seal")
+    for rnd in range(n):
+        if rnd not in verified:
+            raise InstrumentRefusal(
+                f"round {rnd} is row-complete but not fidelity-verified — refusing to seal"
+            )
+        if verified[rnd] != a7_round_digest(rows, rnd, cc):
+            raise InstrumentRefusal(
+                f"round {rnd}: content changed since fidelity verification — refusing to seal"
+            )
+        audit_a7_fed_history(rows, cc, rnd)
+    seal_path = Path(seal_path)
+    seal_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for rnd in range(n):
+        for stream in A7_STREAMS:
+            for cidx in range(cc.k_pairs * 2):
+                pair, arm = unit_map(cidx, k_pairs=cc.k_pairs)
+                for block in range(cc.h_blocks):
+                    for slot in range(cc.slots_per_block):
+                        # canonical encoding: the snapshot sha must be
+                        # reproducible from content alone, never from dict
+                        # insertion order (round 23, GLM)
+                        lines.append(
+                            _canonical_row_json(rows[_row_key(stream, rnd, pair, arm, block, slot)])
+                        )
+    payload = "\n".join(lines) + "\n"
+    # atomic + durable: a torn seal must never exist under the final name
+    # (round 23, Grok) — the strict loader would refuse it, but a freeze
+    # artifact should not rely on downstream refusal for its own integrity
+    tmp = seal_path.with_suffix(seal_path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, seal_path)
+    return n, hashlib.sha256(payload.encode()).hexdigest()
