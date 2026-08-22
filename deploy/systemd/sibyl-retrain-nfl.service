@@ -20,9 +20,21 @@ EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh nfl
 
-TimeoutStartSec=1800
+# NFL feature extraction is ~1.2k games × 88 features. On an uncontended box
+# this runs in ~10–15 min; 30 min (1800 s) was never enough margin. The
+# 2026-08-15 timeout (OPS #2969) was the same host-contention class as the
+# MLB OPS #2845 timeout: RSI null-suite shards running at equal Nice=10 left
+# XGBoost ~1 core on a 12-core box, and the job hit the ceiling mid-fit.
+#
+# The MLB postmortem established the rule: PRIORITY is the primary fix,
+# ceiling is the seatbelt. Nice=0 lets this release-gating retrain win CPU
+# cycles over research workloads (which are work-conserving and give up only
+# what this actually uses). TimeoutStartSec raised to 14400 (4 h) to match
+# the merged MLB precedent (sibyl-retrain-mlb.service, #1852); a job that
+# dies at its ceiling produces nothing at all, so headroom matters.
+TimeoutStartSec=14400
 MemoryMax=4G
-Nice=10
+Nice=0
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
