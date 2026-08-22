@@ -240,18 +240,20 @@ class TestPerArchIsolation:
         (warm,) = [c for c in called if "--samples-only" in c]
         assert "--max-samples" not in warm, warm
 
-    def test_default_max_samples_sized_for_12g_cap(self, tmp_path: Path):
-        """The production default (env unset) must fit the unit's 12G cap,
-        with headroom, for the BINDING arch (wavenet, lookback=60) — not
-        just the lighter archs.
+    def test_default_max_samples_not_oversized(self, tmp_path: Path):
+        """The production default (env unset) must be 40000 — sized for
+        wavenet (the BINDING arch, 2x lookback) under the OLD 12G cap, so
+        it is conservative under the current 24G cap (MemoryMax raised from
+        12G to 24G on 2026-07-29, incident #1493; the 2026-08-02 run peaked
+        at 17.3G). Do not raise without re-deriving wavenet's peak against
+        the CURRENT cap.
 
         OPS #2408: the default was 150000 — the driver help's sizing for a
-        30 GB MemoryMax cap — but the unit sets MemoryMax=12G, so the first
+        30 GB MemoryMax cap — but the unit set MemoryMax=12G, so the first
         arch (tft, lookback=30) was OOM-killed. A flat `150000 * (12/30) =
         60000` rescale (the first fix attempt) is NOT actually safe: using
         the driver help's own documented formula (samples * lookback *
-        214 features * 4 bytes, multiplied 3-4x for torch buffers — the same
-        formula that explains the 2026-05-19 872k-sample/73GB incident),
+        214 features * 4 bytes, multiplied 3-4x for torch buffers),
         wavenet at 60000 samples lands at 9.2-12.3 GB — at or over the 12G
         cap, with ~zero headroom. 40000 gives wavenet 6.2-8.2 GB, real
         headroom under the same worst-case multiplier. The default must

@@ -8,7 +8,13 @@ Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/scripts/retrain_dl_experts_weekly.sh
-TimeoutStartSec=21600
+TimeoutStartSec=32400
+# 32400 = 9h (raised from 21600 = 6h, OPS #2968 2026-08-16): the 2026-08-16
+# run was SIGTERM'd at exactly 21600 s. The --samples-only cache-warm step is
+# unbounded (no --max-samples cap) and grows as the crypto dataset does; the
+# per-arch training IS capped at MAX_SAMPLES=40000 but cannot start until the
+# warm completes. 9h gives ≥3h headroom over the observed 6h frontier. If this
+# trips again, add --max-samples to the --samples-only warm step.
 # 24G (2026-07-29, was 12G): the mamba arch peaked at exactly 12G + 10.1G swap
 # and got OOM-killed mid-train (incident #1493) after TFT passed. Box has 58G;
 # 24G leaves ample headroom for the paper traders + PG. MemorySwapMax bounds

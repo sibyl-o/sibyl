@@ -166,6 +166,30 @@ def test_swap_is_pinned_to_the_incident_value() -> None:
     )
 
 
+def test_timeout_start_sec_is_pinned() -> None:
+    """TimeoutStartSec must be EXACTLY 32400 (9h).
+
+    Raised from 21600 (6h) after OPS #2968 (2026-08-16): the run was
+    SIGTERM'd at exactly 21600 s. The ``--samples-only`` cache-warm step is
+    unbounded (no ``--max-samples`` cap) and grows as the crypto dataset does;
+    the per-arch training IS capped at MAX_SAMPLES=40000 but cannot start until
+    the warm completes. 9h gives ≥3h headroom over the 6h frontier.
+
+    Shrinking this recurs the OPS #2968 timeout. If it trips again, cap the
+    warmup step with ``--max-samples`` instead of raising the timeout further.
+    """
+    t = _directive(_service(), "TimeoutStartSec")
+    assert t, (
+        "TimeoutStartSec must remain set — the unset systemd default (90 s) is far "
+        "too short for a 5-arch DL retrain plus sample-gen"
+    )
+    assert t[-1] == "32400", (
+        f"TimeoutStartSec={t[-1]!r} != the pinned '32400' (9h) — the 2026-08-16 run "
+        "was SIGTERM'd at 21600 s (6h). Shrinking recurs OPS #2968; raising should "
+        "come with a --max-samples cap on the --samples-only warm step instead."
+    )
+
+
 def test_oom_score_adjust_is_pinned() -> None:
     """OOMScoreAdjust must be EXACTLY 500 — the retrain is the PREFERRED
     victim under a box-wide OOM (positive = MORE likely to be killed), so a
