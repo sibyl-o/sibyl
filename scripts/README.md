@@ -207,6 +207,21 @@ The 12-shard × 200-rep null-calibration suite behind the A5-5.2 decision. Long-
 | `rsi_run3_replay.sh` | REPLAY-for-persistence driver (protocol §3, `docs/preregistration/2026-08-15-run3-replay-persistence.md`): re-runs all 12 shards bit-identically against attempt 3's OWN geometry — never rebuilds it — into a separate `replay/` dir so attempt-3 files stay read-only. `flock`-guarded; preconditions demand the exact shard index set {0..11} for BOTH artifacts and stdout summaries, not a count of 12. Its header documents a `set -e`/`pipefail` trap family that has now bitten twice: `var=$(ls … \| wc -l)` dies on an empty GLOB, and (#a1b1959, 2026-08-17) `find` on a MISSING directory exits 1 — the pre-existing-pickle scan ran before `mkdir -p`, so every first replay aborted with `status=1/FAILURE` and an empty journal | gmk, after attempt 3 completes clean |
 | `rsi_pool_verdict.py` | Adjudicates the pooled verdict across shards; `--verify-against <attempt-dir>` cross-checks a replay against the original run | `rsi_pool_verdict.py <dir> [--verify-against <dir>]` |
 
+### RSI A6/A7 calibration lane (amendments A6 #1928 / A7 #1940, phases through #1957)
+
+The pre-registered calibration-collection → frozen-derivation pipeline. Same
+inventory convention as above: durable entry points only; the `a6_*`/`a7_*`
+library modules are experiment internals documented in
+`src/sibyl/research/README.md`.
+
+| Script | Purpose | Used by |
+|--------|---------|---------|
+| `rsi_collect_corpus.py` | A6 calibration-collection driver — the launch-precondition template (freeze tripwire, clean-tree allowlist, import-path + import-closure audits, O_EXCL lock, provenance continuity w/ signed supersession, durable `outcome.json`) the A7 driver carries verbatim. Its lineage ended TERMINAL 2026-08-21 (0 passes/3,840) — kept frozen for that record | gmk (historical; sealed lineage at `data/research/rsi_run4/attempt2/`) |
+| `rsi_derive_criteria_v2.py` | A6 frozen derivation driver (exit 0 sealed / 2 terminal / 3 extend / 1 structural) | invoked by `rsi_collect_corpus.py` at round boundaries |
+| `rsi_a7_collect.py` | A7 launch driver (P-A7-7): A6 preconditions verbatim **plus precondition-0** (pre-launch artifacts must exist AND be gate-green, provenance-bound) and 27-file dependency-closed freeze tables (15 derivation + 12 instrument) verified at every launch AND on every CI build (`TestDriverFreezeTables` — edits to frozen files redden CI until the freeze is re-recorded). §2.6 loop: 3 streams × 16 units × 2 blocks × 20 slots = 1,920 calls/round, min 3 / cap 6 rounds. Exit 0 sealed / 1 structural-or-precondition / 2 terminal / 3 paused / 4 instrument refusal (durable) | gmk, `systemd-run --user --unit=sibyl-a7-collect` (launch = operator checkpoint; command in the A7 freeze record) |
+| `rsi_derive_criteria_a7.py` | A7 frozen derivation driver: verbatim `SCRIPT_CONSTANTS` copy of the operator-signed table (startup equality tripwire, CI-pinned), pinned geometry sha, strict corpus load → `derive_a7` + criteria hook → report + provenance JSON. Exit 0 sealed / 2 terminal / 3 extend / 1 structural | invoked by `rsi_a7_collect.py` at round boundaries; operator-invocable standalone |
+| `rsi_a7_prelaunch_artifacts.py` | A7 pre-launch artifact generator (§5.4): certified sweep + prelaunch bundle against the pinned run-3 geometry → `sweep_artifact.json` + `prelaunch_bundle.json` for the freeze record. Exit 0 all gates green / 2 artifacts written but a gate RED (freeze must not complete) / 1 structural. The production sweep is a 10–20 CPU-hour job | gmk, once, before the freeze record |
+
 ### Incident digest (P1c.1, #1550)
 
 | Script | Purpose | Used by |
