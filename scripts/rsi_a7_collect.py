@@ -39,7 +39,7 @@ from datetime import UTC, datetime  # noqa: E402
 #: the amendment's freeze addendum before any calibration call)
 FROZEN_HASHES = {
     "scripts/rsi_derive_criteria_a7.py": (
-        "99016f5338c87c2f5552064d594c1f6d09dc1248e5d5a0930e3a20b7053c53f1"
+        "0a1d643227150dbdb49533c240fcd9c76476111aa1ceaf87f79c2996e6fbf745"
     ),
     "src/sibyl/research/rsi_experiment/a7_constants.py": (
         "57b52610dcadd0713292ac09d2e9fc4335732465584c55f6fc8d9197c9ec44c8"
@@ -70,6 +70,21 @@ FROZEN_HASHES = {
     ),
     "src/sibyl/research/rsi_experiment/llm_nulls.py": (
         "d0ac9ee47a1c8cdbf2c9b94947a544bb1c5a8a2ce2153278c885564af31b05cc"
+    ),
+    # round 24 (five legs): the freeze must be dependency-closed — the
+    # geometry loader, the sign-flip machinery, and the two pre-launch
+    # artifact modules are VERDICT/LAUNCH-GATE inputs
+    "scripts/rsi_build_geometry.py": (
+        "ae411244fc8b549311b5f18f1bc8d130cc63af90a2e746c4762dfd68f6d4b486"
+    ),
+    "src/sibyl/research/rsi_power.py": (
+        "3f340f8d54f168882857058c36bae722e898d664896063c008ab41ca179fee85"
+    ),
+    "src/sibyl/research/rsi_experiment/a7_prelaunch.py": (
+        "e13e6c19a16b3eddf139b2f4d5b618211931b6ebf1dc443d2d84244869fa1900"
+    ),
+    "src/sibyl/research/rsi_experiment/a7_sweep.py": (
+        "eaee036089bbf0c0745c02a9832385c2e03c08b2f5a94a37f6d08aec87d3aa6e"
     ),
 }
 
@@ -106,6 +121,13 @@ INSTRUMENT_HASHES = {
     "src/sibyl/research/rsi_experiment/nulls.py": (
         "575da16cda436e4bef6b2a4beb4e81817259a580c23a3e3ad9119845efa85612"
     ),
+    # round 24: the rows are also a function of the shared corpus types and
+    # of the CLI transport seam (the A6 tables omitted claude_cli — A7
+    # closes that: a transport change must force a deliberate re-freeze)
+    "src/sibyl/research/rsi_experiment/corpus.py": (
+        "b8582f0c81fed0afd140e1e50df2e31b836daaf5c4bbe24d1277a0c500e5a39a"
+    ),
+    "src/sibyl/claude_cli.py": "977af0f0a06ff6a30770e4e4897e799037796491576b8911101456a54304b91e",
 }
 
 #: identity fields the collected ROWS are a function of — drift refuses;
@@ -206,8 +228,29 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    bundle = json.loads(bundle_path.read_text())
-    sweep = json.loads(sweep_path.read_text())
+    try:
+        bundle = json.loads(bundle_path.read_text())
+        sweep = json.loads(sweep_path.read_text())
+    except ValueError as exc:
+        print(f"PRE-LAUNCH ARTIFACTS UNPARSEABLE: {exc} — refuse", file=sys.stderr)
+        return 1
+    # round 24 (five legs): bind the artifacts' PROVENANCE to this run —
+    # stale or foreign JSONs (wrong geometry, wrong seed) must not satisfy
+    # the gate. (Hand-forged green JSON is out of code's reach — the freeze
+    # record pins the artifact files' sha256 out-of-band.)
+    sweep_prov = sweep.get("provenance", {})
+    bundle_prov = bundle.get("provenance", {})
+    if (
+        sweep_prov.get("geometry_sha256") != FROZEN_GEOMETRY_SHA256
+        or sweep_prov.get("base_seed") != MASTER_SEED
+        or bundle_prov.get("base_seed") != MASTER_SEED
+    ):
+        print(
+            "PRE-LAUNCH ARTIFACT PROVENANCE MISMATCH (geometry sha / base "
+            "seed do not match this lineage) — refuse",
+            file=sys.stderr,
+        )
+        return 1
     if (
         not bundle.get("ok")
         or sweep.get("verdict") != "satisfiable"
@@ -368,6 +411,15 @@ def main() -> int:
         ["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=root, check=True
     ).stdout.strip()
 
+    # duplicated-literal tripwire (round 24, Grok): the hardcoded launch
+    # constants must equal the signed table — drift aborts before any call
+    if (
+        CANARY_K != int(A7_CONSTANTS["canary_k"])
+        or CANARY_H != int(A7_CONSTANTS["canary_h"])
+        or MASTER_SEED != int(A7_CONSTANTS["master_seed"])
+    ):
+        print("FATAL: driver launch constants != signed A7_CONSTANTS", file=sys.stderr)
+        return 1
     spb = int(A7_CONSTANTS["block_slots"])
     cc = A7CollectionConfig(
         master_seed=MASTER_SEED,
@@ -454,47 +506,51 @@ def main() -> int:
     ledger = A7CorpusLedger(ledger_path)
     min_rounds = int(A7_CONSTANTS["min_rounds"])
     max_rounds = int(A7_CONSTANTS["max_rounds"])
+    n_streams = len(A7_CONSTANTS["streams"])  # never a literal (round 24, GLM)
     per_stream = CANARY_K * 2 * CANARY_H * spb
     newly = 0
     while True:
         rows = ledger.load()
-        done = complete_a7_round_count(rows, cc)
+        try:
+            done = complete_a7_round_count(rows, cc)
+        except InstrumentRefusal as exc:
+            # accounting refusals (phantom rows) are refusals, not
+            # tracebacks (round 24, OpenAI: they routed to exit 1)
+            print(f"INSTRUMENT REFUSAL: {exc}", file=sys.stderr)
+            print(_WEDGE_NOTE, file=sys.stderr)
+            _outcome(out, "instrument_refusal", str(exc))
+            return 4
 
-        # ---- complete a PARTIAL round before ANY boundary work
-        if has_partial_a7_round(rows, done):
-            print(f"resuming partial round {done} …")
-            try:
-                collect_a7_round(
-                    done, cc, batch_builder=batch_builder, generator_factory=generator_factory
-                )
-                # verification returns the digest of the exact snapshot it
-                # verified — the marker records THAT value, never a
-                # separately loaded view (round 23, OpenAI)
-                digest = verify_a7_round_fidelity(done, geom, cc, batch_builder=batch_builder)
-                mark_fidelity_verified(markers_path, done, digest)
-            except InstrumentRefusal as exc:
-                print(f"INSTRUMENT REFUSAL: {exc}", file=sys.stderr)
-                print(_WEDGE_NOTE, file=sys.stderr)
-                _outcome(out, "instrument_refusal", str(exc))
-                return 4
-            newly += 1
-            continue
-
-        # ---- every complete round must hold a VALID marker on every launch:
-        # a MISSING marker is crash recovery (verify, then mark); a marker
-        # that MISMATCHES current content is post-verification tampering and
-        # REFUSES outright — never re-verify-and-re-mark (round 23,
-        # OpenAI/DeepSeek/Grok: the re-mark path was a verification bypass
-        # for rows the fidelity oracle cannot replay)
+        # ---- validate PRIOR complete rounds BEFORE spending any calls
+        # (round 24, GLM: resuming a partial round first would burn ~1,920
+        # calls against a lineage whose earlier rounds are already bad).
+        # Marker semantics (round 23/24): MISSING marker with NO later
+        # marker = crash recovery (verify, then mark the RETURNED digest);
+        # marker MISMATCH = post-verification tampering, refuse; missing
+        # marker BELOW a later marked round = marker-file deletion (markers
+        # only grow), refuse. Residual documented: deleting the WHOLE
+        # marker file plus a last-slot ERROR flip in the final round is
+        # code-undetectable — the freeze record's out-of-band seal sha and
+        # the durable outcome trail are the forensic backstop.
         verified = load_fidelity_markers(markers_path)
+        max_marked = max(verified, default=-1)
         for rnd in range(done):
             round_rows = {k: v for k, v in rows.items() if v["round"] == rnd}
             if starved := evaluate_collection_refusal(
-                round_rows, total_slots=3 * per_stream, per_stream_slots=per_stream
+                round_rows, total_slots=n_streams * per_stream, per_stream_slots=per_stream
             ):
                 print(f"INSTRUMENT REFUSAL (round {rnd}): {starved}", file=sys.stderr)
                 print(_WEDGE_NOTE, file=sys.stderr)
                 _outcome(out, "instrument_refusal", starved)
+                return 4
+            if rnd not in verified and rnd < max_marked:
+                msg = (
+                    f"round {rnd}: fidelity marker missing below marked round "
+                    f"{max_marked} — markers only grow; deletion suspected; refusing"
+                )
+                print(f"INSTRUMENT REFUSAL: {msg}", file=sys.stderr)
+                print(_WEDGE_NOTE, file=sys.stderr)
+                _outcome(out, "instrument_refusal", msg)
                 return 4
             if rnd in verified and verified[rnd] != a7_round_digest(rows, rnd, cc):
                 msg = (
@@ -515,6 +571,35 @@ def main() -> int:
                     print(_WEDGE_NOTE, file=sys.stderr)
                     _outcome(out, "instrument_refusal", str(exc))
                     return 4
+
+        # ---- complete a PARTIAL round before boundary work (prior rounds
+        # validated above — round 24, GLM: never spend calls on a lineage
+        # whose earlier rounds are already bad)
+        if has_partial_a7_round(rows, done):
+            if done >= max_rounds:
+                # unreachable by construction (collection only starts below
+                # the cap) — a partial round here means foreign rows
+                msg = f"partial round {done} at/beyond the {max_rounds}-round cap"
+                print(f"INSTRUMENT REFUSAL: {msg}", file=sys.stderr)
+                print(_WEDGE_NOTE, file=sys.stderr)
+                _outcome(out, "instrument_refusal", msg)
+                return 4
+            print(f"resuming partial round {done} …")
+            try:
+                collect_a7_round(
+                    done, cc, batch_builder=batch_builder, generator_factory=generator_factory
+                )
+                # verification returns the digest of the exact snapshot it
+                # verified — the marker records THAT value (round 23)
+                digest = verify_a7_round_fidelity(done, geom, cc, batch_builder=batch_builder)
+                mark_fidelity_verified(markers_path, done, digest)
+            except InstrumentRefusal as exc:
+                print(f"INSTRUMENT REFUSAL: {exc}", file=sys.stderr)
+                print(_WEDGE_NOTE, file=sys.stderr)
+                _outcome(out, "instrument_refusal", str(exc))
+                return 4
+            newly += 1
+            continue
 
         if done >= min_rounds:
             try:
@@ -547,6 +632,22 @@ def main() -> int:
                 ],
                 cwd=root,
             ).returncode
+            # cross-check: the report certifies the exact snapshot sealed
+            # (round 24, GLM M1 — a stale or redirected report must not
+            # ride the seal's outcome)
+            if rc in (0, 2):
+                try:
+                    rep_sha = json.loads(report_path.read_text())["provenance"]["corpus_sha256"]
+                except (ValueError, KeyError, OSError):
+                    rep_sha = None
+                if rep_sha != seal_sha:
+                    print(
+                        f"REPORT/SEAL MISMATCH: report certifies {rep_sha}, "
+                        f"sealed {seal_sha} — structural",
+                        file=sys.stderr,
+                    )
+                    _outcome(out, "structural_error", "report/seal sha mismatch")
+                    return 1
             if rc == 0:
                 print("criteria SEALED — collection complete; BarCertificate issued")
                 _outcome(out, "sealed", f"seal={seal_sha}")
@@ -568,7 +669,7 @@ def main() -> int:
             print(f"paused after {newly} new round(s) — relaunch to continue")
             _outcome(out, "paused", f"{done} complete rounds")
             return 3
-        calls_per_round = 3 * per_stream
+        calls_per_round = n_streams * per_stream
         print(
             f"collecting round {done} "
             f"({calls_per_round} calls ≈ {calls_per_round / 8.9 / 60:.1f} h at run-3 pace) …"

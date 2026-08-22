@@ -94,6 +94,11 @@ SCRIPT_CONSTANTS: MappingProxyType[str, Any] = MappingProxyType(
 #: report; BLAKE2b domain separation is implemented by the library)
 DEFAULT_BASE_SEED = 20260828
 
+#: the run-3 frozen geometry artifact's sha256 — pinned HERE too (round 24,
+#: Grok): this script is operator-invocable standalone, so it must refuse a
+#: foreign geometry itself, never rely on the driver's pin
+FROZEN_GEOMETRY_SHA256 = "73e15603f4c38ed219fe14c80e65f7303763a49e0bb49d219cdd5f790bced83f"
+
 
 def _file_sha256(path: Path) -> str:
     h = hashlib.sha256()
@@ -123,6 +128,15 @@ def main() -> int:
         print("FATAL: SCRIPT_CONSTANTS != A7_CONSTANTS — protocol deviation", file=sys.stderr)
         return 1
 
+    geo_sha = _file_sha256(Path(args.geometry))
+    if geo_sha != FROZEN_GEOMETRY_SHA256:
+        print(
+            f"GEOMETRY MISMATCH: {args.geometry}\n  want {FROZEN_GEOMETRY_SHA256}"
+            f"\n  got  {geo_sha}",
+            file=sys.stderr,
+        )
+        return 1
+
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from rsi_build_geometry import load_geometry  # the run-3 loader, verbatim
 
@@ -132,6 +146,12 @@ def main() -> int:
     spb = int(SCRIPT_CONSTANTS["block_slots"])
 
     hook = make_a7_criteria_hook(batch=batch, geom=geom, base_seed=args.base_seed)
+    # criteria-hook structural raises (unfailable crit1, broken
+    # exchangeability) are DELIBERATELY not caught (round 24, four legs: a
+    # broad RuntimeError catch would relabel arbitrary bugs as "criteria
+    # machinery") — an unhandled exception exits nonzero with a full
+    # traceback, which the driver routes as structural exactly like a
+    # caught one, but with the diagnosis intact
     try:
         report = derive_a7(
             args.corpus,
@@ -147,11 +167,6 @@ def main() -> int:
         return 1
     except A7DeriveStructural as exc:
         print(f"FATAL: structural: {exc}", file=sys.stderr)
-        return 1
-    except RuntimeError as exc:
-        # criteria-hook structural raises (unfailable crit1, broken
-        # exchangeability) — machinery, never a verdict
-        print(f"FATAL: criteria machinery: {exc}", file=sys.stderr)
         return 1
 
     doc = {
