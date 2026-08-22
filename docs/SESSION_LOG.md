@@ -3625,3 +3625,69 @@ New artifacts: `src/sibyl/claude_classify.py`,
 `tests/unit/research/rsi_experiment/test_canary_instrument.py`,
 `docs/preregistration/2026-08-20-run3-canary-instrument-amendment.md`,
 `data/research/rsi_run3/canary_run3_slots.jsonl` (gmk, live).
+
+## Session 2026-08-21/22 — A6 dies honestly, A7 is born signed, and twenty-four panel rounds forge a launch-ready instrument (PRs #1930–#1935, #1940–#1957; A7 amendment IN FORCE)
+
+The densest arc of the campaign. The A6 criteria lane completed its
+collection overnight (3 rounds, 3,840 real calibration calls, zero
+errors), crashed at the round-3 boundary on a latent
+`zip(strict=True)`-on-monotone bug in frozen `corpus_sufficiency`, was
+repaired under an operator-signed §4 ruling (#1935, the provenance
+identity split: collection identity refuses, derivation-surface drift
+supersedes only under a recorded ruling), relaunched, and returned the
+verdict the instrument was built to be able to give: **TERMINAL —
+`pass_fraction_endpoint_inviable_at_feasible_scale`** (0 collection
+passes in 3,840 calls against a floor of 5; ~88% duplicates). Run 4
+does not launch on the A6 instrument; the sanctioned forward path was
+an instrument-lane amendment.
+
+That amendment became **A7**
+(`docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md`,
+v2.1): the measurement lane moves from the bootstrapped pass/fail gate
+to a continuous signed score S = min over the 11 legs of mean signed
+log-score delta (bits/event), with PASS = S > bar_M where the bar is
+the (1−α_pass)-quantile of the f-stream reference (α_pass = 0.10); a
+5-token associative feedback channel (MRG1/MRG2/MRG3/DUPE/INEL, NONE
+sentinel, fixed-width envelopes); three calibration streams — f
+(sentinel), a_own (the coherent-feedback null, Kimi's catch), a_null
+(donor-permuted canary); per-block worlds; the deploy-lane strict gate
+retained verbatim and digest-pinned. Designed by a 9-agent workflow
+seeded with the margin probe (all 801 gated fails at exactly
+min_leg_lb == 0.0 — the statistic was floored on an atom), adjudicated
+by two 7-leg panel rounds, and operator-signed 2026-08-21 12:12 EDT.
+
+Implementation ran phases P-A7-1 through P-A7-7b as eighteen merged
+PRs (#1941–#1957), each TDD-red-first and each panel-reviewed (rounds
+12–24). The rounds kept earning their cost: round 20 (OpenAI, with a
+numerical probe) proved identity and the proximity ring evaluate at
+REALIZED cells — overturning three other legs and the module's own
+docstring, and converting the replay-consistency contract to the
+two-class A6 form; round 21 (four legs) caught the certified sweep's
+self-referenced quantile bars as tautological — `non_powerable`, the
+branch that encodes the A6 lesson, had been dead code in production
+configuration; round 22 caught a null-injection knob that was provably
+inert against the real trigger (its mutation test passed only via a
+patched trigger); round 23 made verification and its marker
+inseparable (verify returns the digest of the exact snapshot verified;
+a marker mismatch refuses outright — the re-verify-and-re-mark path
+was a verification bypass); round 24 (five legs convergent) forced the
+freeze tables dependency-closed — 27 files including
+`sibyl/claude_cli.py`, the transport seam the A6 tables omitted — and
+bound precondition 0 to the artifacts' provenance. The CI
+freeze-ratchet test caught its own first stale hash during that very
+fix.
+
+The session closed with the pre-launch artifact generator running on
+gmk against the pinned run-3 geometry (the certified sweep at
+production scale is a 10–20 CPU-hour job) and the freeze-record
+generator staged. What remains is ceremony, not code: fetch the
+artifact JSONs, append the machine-derived §5.3 freeze record to the
+amendment doc, and hand the launch decision to the operator. Zero
+calibration calls run before that sign-off.
+
+New artifacts: `src/sibyl/research/rsi_experiment/a7_{constants,channel,collector,bar,corpus,sufficiency,derive,criteria,replicates,sweep,prelaunch}.py`,
+`scripts/{rsi_a7_collect,rsi_derive_criteria_a7,rsi_a7_prelaunch_artifacts}.py`,
+eleven `tests/unit/research/rsi_experiment/test_a7_*.py` suites (~180 tests),
+`docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md`,
+`docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md`,
+gmk:`data/research/rsi_run4/attempt2/` (sealed A6 terminal corpus + derivation_report.json).
