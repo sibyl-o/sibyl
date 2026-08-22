@@ -497,39 +497,39 @@
   },
   "src/sibyl/research/rsi_experiment/a7_bar.py": {
     "class": "DARK_DEFERRED",
-    "reason": "A7 phase P-A7-4 (2026-08-21): bar/partition machinery lands tested-first; the production consumer is the A7 derive script (P-A7-5) per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when rsi_derive_criteria_a7.py wires derive_bar."
+    "reason": "A7 instrument (P-A7-7, 2026-08-22): WIRED into the operator-invoked frozen script scripts/rsi_derive_criteria_a7.py \u2014 deliberately dark like the A6 harness: pre-registered research runs, never a daemon path. The driver's freeze tripwire pins this file's sha256."
   },
   "src/sibyl/research/rsi_experiment/a7_collector.py": {
     "class": "DARK_DEFERRED",
-    "reason": "A7 phase P-A7-3 (2026-08-21): three-stream collection machinery lands tested-first; the production consumer is the A7 launch driver (P-A7-7) per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove this entry when scripts/rsi_a7_collect.py wires collect_a7_round."
+    "reason": "A7 instrument (P-A7-7, 2026-08-22): WIRED into the operator-invoked frozen script scripts/rsi_a7_collect.py \u2014 deliberately dark like the A6 harness: pre-registered research runs, never a daemon path. The driver's freeze tripwire pins this file's sha256."
   },
   "src/sibyl/research/rsi_experiment/a7_corpus.py": {
     "class": "DARK_DEFERRED",
-    "reason": "A7 phase P-A7-5a (2026-08-21): tested-first; consumer = P-A7-5b derive script per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when rsi_derive_criteria_a7.py wires it."
+    "reason": "A7 instrument (P-A7-7, 2026-08-22): WIRED into the operator-invoked frozen script scripts/rsi_derive_criteria_a7.py \u2014 deliberately dark like the A6 harness: pre-registered research runs, never a daemon path. The driver's freeze tripwire pins this file's sha256."
   },
   "src/sibyl/research/rsi_experiment/a7_criteria.py": {
     "class": "DARK_DEFERRED",
-    "reason": "A7 phase P-A7-5c (2026-08-21): criteria binding lands tested-first; consumer = the A7 driver (P-A7-7), which builds make_a7_criteria_hook and passes it to derive_a7 per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when scripts/rsi_a7_collect.py wires the hook."
+    "reason": "A7 instrument (P-A7-7, 2026-08-22): WIRED into the operator-invoked frozen script scripts/rsi_derive_criteria_a7.py \u2014 deliberately dark like the A6 harness: pre-registered research runs, never a daemon path. The driver's freeze tripwire pins this file's sha256."
   },
   "src/sibyl/research/rsi_experiment/a7_derive.py": {
     "class": "DARK_DEFERRED",
-    "reason": "A7 phase P-A7-5b (2026-08-21): derive spine lands tested-first; consumer = the frozen derive script (P-A7-5c wraps it with the criteria binding + exit codes) per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md."
+    "reason": "A7 instrument (P-A7-7, 2026-08-22): WIRED into the operator-invoked frozen script scripts/rsi_derive_criteria_a7.py \u2014 deliberately dark like the A6 harness: pre-registered research runs, never a daemon path. The driver's freeze tripwire pins this file's sha256."
   },
   "src/sibyl/research/rsi_experiment/a7_prelaunch.py": {
     "class": "DARK_DEFERRED",
-    "reason": "A7 phase P-A7-6b (2026-08-21): pre-launch artifact builders land tested-first; consumer = the P-A7-6/7 artifact script feeding the freeze record per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when the artifact script wires them."
+    "reason": "A7 instrument (P-A7-7, 2026-08-22): WIRED into the operator-invoked frozen script scripts/rsi_a7_prelaunch_artifacts.py \u2014 deliberately dark like the A6 harness: pre-registered research runs, never a daemon path. The driver's freeze tripwire pins this file's sha256."
   },
   "src/sibyl/research/rsi_experiment/a7_replicates.py": {
     "class": "DARK_DEFERRED",
-    "reason": "A7 phase P-A7-5c (2026-08-21): replicate engine lands tested-first; runtime consumer = a7_criteria.seal_a7_criteria via the P-A7-7 driver's criteria hook per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove alongside the a7_criteria entry."
-  },
-  "src/sibyl/research/rsi_experiment/a7_sweep.py": {
-    "class": "DARK_DEFERRED",
-    "reason": "A7 phase P-A7-6a (2026-08-21): certified pre-launch sweep lands tested-first; consumer = the P-A7-6 artifact-generation script feeding the freeze record per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when the artifact script wires run_certified_sweep."
+    "reason": "A7 instrument (P-A7-7, 2026-08-22): WIRED into the operator-invoked frozen script scripts/rsi_derive_criteria_a7.py (via a7_criteria) \u2014 deliberately dark like the A6 harness: pre-registered research runs, never a daemon path. The driver's freeze tripwire pins this file's sha256."
   },
   "src/sibyl/research/rsi_experiment/a7_sufficiency.py": {
     "class": "DARK_DEFERRED",
-    "reason": "A7 phase P-A7-5a (2026-08-21): tested-first; consumer = P-A7-5b derive script per docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md. Remove when rsi_derive_criteria_a7.py wires it."
+    "reason": "A7 instrument (P-A7-7, 2026-08-22): WIRED into the operator-invoked frozen script scripts/rsi_derive_criteria_a7.py (via a7_derive) \u2014 deliberately dark like the A6 harness: pre-registered research runs, never a daemon path. The driver's freeze tripwire pins this file's sha256."
+  },
+  "src/sibyl/research/rsi_experiment/a7_sweep.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "A7 instrument (P-A7-7, 2026-08-22): WIRED into the operator-invoked frozen script scripts/rsi_a7_prelaunch_artifacts.py \u2014 deliberately dark like the A6 harness: pre-registered research runs, never a daemon path. The driver's freeze tripwire pins this file's sha256."
   },
   "src/sibyl/research/rsi_power.py": {
     "class": "DARK_DEFERRED",
