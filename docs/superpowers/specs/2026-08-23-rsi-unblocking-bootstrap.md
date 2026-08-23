@@ -32,8 +32,37 @@ Measured 2026-08-23, from the live box and the live repo.
 ### 2.1 Verdicts render as crashes
 
 The operator's own rule (`feedback_a_detection_is_not_a_failure`): **0 = ran clean · 2 =
-ran to completion AND detected · 1 = the script itself broke.** 19 permanent unit files
-encode this via `SuccessExitStatus=2`.
+ran to completion AND detected · 1 = the script itself broke.**
+
+**Corrected after panel F4 (OpenAI, verified):** an earlier draft said "19 permanent unit
+files encode this via `SuccessExitStatus=2`". That was the count of files *containing the
+string*, comments included. The real inventory:
+
+| directive | units | meaning |
+|---|---|---|
+| `SuccessExitStatus=2` | 5 | the house rule |
+| `SuccessExitStatus=0 2` | 2 | the house rule |
+| **`SuccessExitStatus=0 1`** | **4** | **the INVERSE convention — see below** |
+| `=3`, `=2 3`, `=0 143` | 3 | per-unit codes |
+
+So **seven** units follow the house rule, not nineteen.
+
+**A second, inverted convention is live.** `sibyl-daily-reconciler`,
+`sibyl-network-postboot`, `sibyl-price-cache-seam-audit` and `sibyl-positions-reconcile`
+all bless exit 1, each with a comment arguing the case — e.g. *"The wrapper exits 1 when
+it FINDS a seam … Accept exit 1 at the systemd level so a genuine detection is not
+indistinguishable from a crash. Exit 2+ remains a real failure."* Their vocabulary is
+**0 = clean, 1 = detected, 2+ = broke** — exactly reversed from the house rule on the two
+codes that carry meaning.
+
+Consequences:
+
+- These are deliberate, not oversights. But an uncaught Python exception also exits 1, so
+  a crash *before* the unit's webhook fires is blessed into silence — the ipc-staleness
+  shape ("a dead watchdog reporting OK"), narrowed to the pre-webhook window.
+- **The B-1 remap must reconcile TWO legacy conventions, not one.** A mechanical
+  "detected → 42" sweep over the 77 sites would silently invert these four. They need
+  per-unit classification before any remap touches them.
 
 Two units read as `failed` on gmk. **Both exited 2. Both succeeded:**
 
@@ -62,8 +91,9 @@ exit  2 + SuccessExitStatus=2   ->  Result=success   ExecMainStatus=0
 **collapses the reported status to 0**. `ExecMainCode` and `StatusText` are empty
 too. So *clean* and *detected* are byte-identical at every systemd surface, and
 `monitoring/decision_support.py` — which reads `ExecMainStatus` — sees 0 for every
-detection that ever fires. **This was equally true of the 19 units already carrying
-`SuccessExitStatus=2`; it had simply never been measured.**
+detection that ever fires. **This was equally true of the seven units already carrying
+`SuccessExitStatus=2`/`=0 2`, and of the four blessing exit 1; it had simply never been
+measured.**
 
 Consequences for this spec:
 
