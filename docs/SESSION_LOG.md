@@ -3722,8 +3722,9 @@ frozen-dataclass equality), turning the 23-hour re-run into ~2–3
 hours at 12 workers. Panel round 26 (all seven legs) adjudicated the
 change; Kimi's golden-comparison demand became the session's best
 artifact: applying the two rulings to the OLD sweep's raw measurements
-flips the verdict to `satisfiable` on observed data alone — the re-run's
-expected outcome is a fact, not a hope. The amendment doc gained a
+flips the verdict to `satisfiable` on observed data alone — that golden
+check is the fact in hand; the re-run is expected to confirm it, and
+the freeze record waits on that confirmation. The amendment doc gained a
 "PRE-FREEZE RE-ADJUDICATION №1" section recording both rulings, their
 rationale, and the measured shares they rest on.
 
