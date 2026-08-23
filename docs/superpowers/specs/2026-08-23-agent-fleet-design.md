@@ -2,7 +2,9 @@
 
 **Date:** 2026-08-23
 **Status:** Design approved; implementation plan pending
-**Panel round:** 27 (`panel_consult`, 7 legs requested / 6 returned — DeepSeek `HTTP 402`)
+**Panel:** fleet round **F1**, 2026-08-23 (`panel_consult`, 7 legs requested / 6 returned —
+DeepSeek `HTTP 402`). Numbered in its own **F** series: the unnumbered "round 27" belongs
+to the RSI campaign's series (rounds 9–27), and this design is not part of that arc.
 
 ---
 
@@ -525,7 +527,8 @@ triggers.
 
 ## 13. Panel provenance
 
-Round 27, `panel_consult`, `reasoning_effort=high`. Six of seven legs returned; DeepSeek
+Fleet round **F1** (2026-08-23), `panel_consult`, `reasoning_effort=high`. Six of seven
+legs returned; DeepSeek
 failed with `HTTP 402: Insufficient Balance` (since topped up).
 
 Payload arrival was verified against fabrication by grepping leg responses for
