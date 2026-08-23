@@ -5,10 +5,36 @@ diff touches *safe* paths; everything else stays a draft PR for human
 review." This module is that gate.
 
 Safety rationale: Sibyl trades real (if small) capital under an
-ADR/gate culture, and the repo has **no GitHub-side branch protection**
-on the free tier (TODOS.md §C8 waiver). So this classifier + the
-CI-green check *is* the merge gate — it must be conservative and
-default-deny.
+ADR/gate culture, so this gate is conservative and default-deny.
+
+**Corrected 2026-08-23 (B-5).** This docstring previously justified that
+conservatism with "the repo has **no GitHub-side branch protection** on the
+free tier (TODOS.md §C8 waiver). So this classifier + the CI-green check
+*is* the merge gate." **That premise died on 2026-07-24 and this comment
+went stale for a month.** `TODOS.md` records the disposition accurately —
+"ADR-006 §C8 waiver — v1.1 revisit (2026-07-24): **WAIVER STRUCK**", the
+repo moved `raold/sibyl` → `sibyl-o/sibyl` on GitHub Enterprise and branch
+protection was enabled — but this docstring, which *cites* that waiver, was
+never updated with it. The doc moved; its dependent citation did not.
+
+``main`` now carries branch protection with six required
+contexts — ``lint``, ``typecheck``, ``config-validate``, ``ocaml``,
+``test (domains, …)``, ``test (non-domains, …)``. Re-verify rather than
+trust this sentence::
+
+    gh api repos/sibyl-o/sibyl/branches/main/protection \
+      --jq '.required_status_checks.contexts'
+
+The conclusion is unchanged, but it now rests on the right argument. This
+classifier is a **second** gate, not the only one — and it stays
+conservative because *CI-green is not sufficient evidence of correctness*,
+which here is a measured fact rather than a worry: the autodev loop's first
+four PRs were reviewed by a 7-model panel and **4 of 4 needed substantive
+fixes**, and #1718 shipped through a SAFE classification carrying a wrong
+hand-rolled parser and an OOM narrative that inverted cgroup-v2 victim
+selection. Branch protection cannot catch that class — it only enforces
+that the required checks ran and passed. The hazard this module guards is
+DURABLE FALSE ASSURANCE, and no required-context list addresses it.
 
 ``classify_diff`` is pure (unit-tested per path); ``maybe_automerge``
 wraps the ``gh`` CLI behind an injectable runner so the decision logic
