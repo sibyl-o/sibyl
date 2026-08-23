@@ -97,7 +97,23 @@ class TestCertifiedSweep:
         assert sum(s["binding_share_evals"] for s in a.leg_stats.values()) >= 1.0 - 1e-9
 
     def test_non_powerable_when_no_anchor_clears_the_bound(self):
-        a = self._run(plausible_bar_anchors=(100.0,))
+        # anchors far above any achievable S; bucket edges shifted with them
+        # so the span validation is satisfied while both anchors clear no UB
+        from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
+
+        a7c = dict(A7_CONSTANTS)
+        a7c["bucket_edge_m3_bits"] = 100.0
+        a7c["bucket_edge_m2_bits"] = 99.5
+        from sibyl.research.rsi_experiment.a7_sweep import run_certified_sweep
+
+        geom = _geom()
+        a = run_certified_sweep(
+            geom,
+            _batch_from_geom(geom),
+            base_seed=17,
+            constants=_tiny_constants(plausible_bar_anchors=(99.0, 101.0)),
+            a7_constants=a7c,
+        )
         assert a.verdict == "non_powerable"
         assert all(not v["ub_clears"] for v in a.satisfiability.values())
 
@@ -130,8 +146,24 @@ class TestCertifiedSweep:
         with pytest.raises(ValueError, match="empty"):
             self._run(plausible_bar_anchors=())
         # the floor is the m3 bucket edge (-0.01), not 0.0
-        with pytest.raises(ValueError, match="m3 edge"):
+        with pytest.raises(ValueError, match="span"):
             self._run(plausible_bar_anchors=(-0.5, -0.1))
+
+    def test_zero_stays_a_published_diagnostic_never_a_bar(self):
+        # round 26 (OpenAI/Kimi): ruling 2 removed 0.0 from the decision
+        # family but it must remain in the witness diagnostics
+        a = self._run()
+        assert "abs_+0.00" not in a.satisfiability
+        assert "abs_+0.00" in a.witness_stats["share_above_anchor"]
+
+    def test_family_must_span_the_buckets(self):
+        # a one-sided family (all anchors above the m2 edge) refuses
+        with pytest.raises(ValueError, match="span"):
+            self._run(plausible_bar_anchors=(-0.01,))
+
+    def test_exempt_legs_must_belong_to_the_frozen_grid(self):
+        with pytest.raises(ValueError, match="frozen"):
+            self._run(overbinding_exempt_legs=("nonexistent",))
 
     def test_overbinding_exempts_the_raw_incumbent_leg(self):
         # re-adjudication №1 pin: with the cap forced to 0, every leg with

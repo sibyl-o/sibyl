@@ -185,7 +185,9 @@ def _eval_sweep_point(args: tuple[int, tuple[float, float, float]]):
     """One grid point against every world — PURE given the worker state.
     Returns (point_index, per-world S row (None = ineligible), per-eligible
     leg envelopes in world order). Deterministic and order-independent, so
-    the parallel artifact is bitwise-identical to the serial one."""
+    the artifact is identical for any worker count within the frozen
+    runtime (pinned by the parallel==serial equality test; the claim is
+    value identity, not byte identity of serializations)."""
     pi, (nu, cm, sh) = args
     geom = _WORKER["geom"]
     gates = _WORKER["gates"]
@@ -228,14 +230,33 @@ def run_certified_sweep(
             "empty plausible-bar anchor family — the launch gate must fail "
             "loudly, never certify vacuously (round 21, Kimi/Grok)"
         )
+    # re-adjudication №1 + round 26 (OpenAI): the anchor family certifies
+    # that the eligible PROPOSAL SPACE spans the margin buckets — it is NOT
+    # a bound on bar_M, and needs none: the bar is rank-calibrated on the
+    # f-stream itself, so the reference pass rate is ~α_pass by construction
+    # wherever bar_M lands (the A7 core design); bar-concentration
+    # pathologies are gated at derive time by the §2.7 tie-mass ceiling.
+    # The family must SPAN the buckets: hardest anchor at/above the m3 edge,
+    # easiest at/below the m2 edge (round 26, DeepSeek: a one-sided family
+    # loses the ub_clears direction's bite).
     m3_edge = float(a7_constants["bucket_edge_m3_bits"])
-    if max(anchors) < m3_edge:
-        # re-adjudication №1: the old floor demanded an anchor >= 0.0, which
-        # gate-null worlds forbid robustly (E[S] < 0 in the eligible region);
-        # the bite is now the m3 bucket edge — the hardest PLAUSIBLE bar
+    m2_edge = float(a7_constants["bucket_edge_m2_bits"])
+    if max(anchors) < m3_edge or min(anchors) > m2_edge:
         raise ValueError(
-            f"anchor family {anchors} has no bar at or above the m3 edge "
-            f"({m3_edge}) — the satisfiable conjunct loses its bite"
+            f"anchor family {anchors} must span the margin buckets "
+            f"(max >= {m3_edge}, min <= {m2_edge})"
+        )
+    # ruling-1 scope guard (round 26, Grok/DeepSeek/OpenAI): the exemption
+    # may name ONLY members of the frozen τ grid — a renamed grid or an
+    # injected broader exemption fails loudly, and the exemption's premise
+    # (gate-null worlds) is structural here: this function only ever
+    # evaluates under incumbent_generated worlds.
+    exempt = tuple(constants.get("overbinding_exempt_legs", ()))
+    grid_legs = {str(t) for t in ExperimentConfig(master_seed=0).tau_grid}
+    if not set(exempt) <= grid_legs:
+        raise ValueError(
+            f"overbinding_exempt_legs {exempt} not a subset of the frozen "
+            f"τ-grid legs {sorted(grid_legs)}"
         )
     nu_lo, nu_hi = A34_BOUNDS["nu"]
     cm_lo, cm_hi = A34_BOUNDS["scale_mult"]
@@ -260,8 +281,10 @@ def run_certified_sweep(
     tasks = list(enumerate(points))
     if n_workers <= 1:
         _init_sweep_worker(base_batch, geom, seeds, master)
-        results = [_eval_sweep_point(t) for t in tasks]
-        _WORKER.clear()
+        try:
+            results = [_eval_sweep_point(t) for t in tasks]
+        finally:
+            _WORKER.clear()  # never leak gate state past an exception
     else:
         from concurrent.futures import ProcessPoolExecutor
 
@@ -393,9 +416,13 @@ def run_certified_sweep(
         "point": points[argmax_p],
         "n_eligible_worlds": int(ap_elig.size),
         "mean_s": float(np.mean(ap_elig)) if ap_elig.size else None,
+        # diagnostics over the anchors PLUS the fixed 0.0 level — ruling 2
+        # removed 0.0 from the DECISION family but promised it stays
+        # published (round 26, OpenAI/Kimi: iterating bars alone silently
+        # dropped it)
         "share_above_anchor": {
             name: float(np.mean(ap_elig > bar)) if ap_elig.size else None
-            for name, bar in bars.items()
+            for name, bar in {**bars, "abs_+0.00": 0.0}.items()
         },
     }
 
@@ -420,9 +447,9 @@ def run_certified_sweep(
     }
     degenerate = sorted(leg for leg, v in variances.items() if v < var_floor)
     # re-adjudication №1: the over-binding rule is scoped to the non-exempt
-    # legs — the τ=1.0 (raw incumbent) leg is EXPECTED to bind under
-    # gate-null sweep worlds; its share is still published above
-    exempt = tuple(constants.get("overbinding_exempt_legs", ()))
+    # legs (validated against the frozen τ grid at entry) — the τ=1.0 raw
+    # incumbent leg is EXPECTED to bind under gate-null sweep worlds; its
+    # share is still published above
     over_binding = sorted(
         leg for leg, s in point_shares.items() if s > bind_cap and leg not in exempt
     )
