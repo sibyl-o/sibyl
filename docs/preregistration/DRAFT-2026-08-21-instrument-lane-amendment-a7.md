@@ -483,6 +483,11 @@ Pre-freeze re-adjudication №1 (#1967, operator-authorized 08-23 13:39 EDT) is 
 
 ### Launch (OPERATOR CHECKPOINT — zero calibration calls before sign-off)
 
+The command below is the SIGNED historical record, deliberately byte-identical.
+The command actually EXECUTED carried `--property=SuccessExitStatus=2` — see
+LAUNCH DEVIATION №1 below.
+
+<!-- sibyl: exit-contract-superseded -->
 ```
 systemd-run --user --unit=sibyl-a7-collect \
   --working-directory=/home/sibyl/sibyl \

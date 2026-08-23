@@ -400,3 +400,34 @@ class TestBuildLaunchArgvHardening:
 
         assert "--" in argv, "a -- separator must terminate systemd-run's options"
         assert argv.index("--") < argv.index("--wait")
+
+
+class TestSupersededMarker:
+    """A signed historical launch command must be markable WITHOUT rewriting it.
+
+    The A7 freeze record's recorded command omits the contract; the command that
+    actually ran carried it, and LAUNCH DEVIATION №1 says so. The signed block is
+    deliberately left byte-identical, so the marker has to sit outside it — which
+    means the lookback must clear a fenced-code delimiter.
+    """
+
+    def test_superseded_marker_above_a_fence_clears_the_finding(self) -> None:
+        from sibyl.monitoring.exit_contract import lint_launch_text
+
+        doc = (
+            "# sibyl: exit-contract-superseded (see LAUNCH DEVIATION №1)\n"
+            "```\n"
+            "systemd-run --user --unit=sibyl-a7-collect \\\n"
+            "  /venv/bin/python scripts/rsi_a7_collect.py\n"
+            "```\n"
+        )
+
+        assert lint_launch_text(doc, source="freeze.md") == []
+
+    def test_marker_three_lines_up_does_not_reach(self) -> None:
+        """Lookback stays tight so one marker cannot silence a whole file."""
+        from sibyl.monitoring.exit_contract import lint_launch_text
+
+        doc = "# sibyl: exit-contract-superseded\n\n```\nsystemd-run --user --unit=u /bin/d\n```\n"
+
+        assert lint_launch_text(doc, source="x.md"), "a 3-line gap must not clear it"

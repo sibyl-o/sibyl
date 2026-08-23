@@ -81,6 +81,7 @@ over SSH is:
 ```bash
 # Schedule reboot for +20 minutes; if SSH wedges mid-cutover the box
 # still reboots cleanly. Cancel any time within the window.
+# sibyl: no-exit-contract (scheduled reboot, not a detector)
 sudo systemd-run --on-active=20min --unit=sibyl-test-reboot.service \
     /sbin/shutdown -r now "scheduled SSH-survives-reboot"
 

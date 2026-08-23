@@ -222,6 +222,18 @@ _VALUE_TAKING_OPTIONS = frozenset(
 #: panel F2 rejected 7/7.
 LEGACY_WAIVER_MARKER = "sibyl: exit-contract-legacy"
 
+#: A recorded launch that is HISTORY — a signed artifact whose command has since
+#: been superseded, where the executed command differed and that difference is
+#: documented alongside. Lets a signed block stay byte-identical instead of being
+#: rewritten, while keeping the lint's output actionable: a control that fires
+#: forever on an accepted case trains the reader to ignore it.
+SUPERSEDED_MARKER = "sibyl: exit-contract-superseded"
+
+#: How many lines above a launch a marker may sit. Two, not one, so a marker can
+#: clear a fenced-code delimiter in a document — and not more, so one marker
+#: cannot silence a whole file.
+_MARKER_LOOKBACK = 2
+
 
 def _starts_a_launch(stripped: str) -> bool:
     """Is this line a systemd-run COMMAND (not prose that names the tool)?
@@ -344,11 +356,13 @@ def lint_launch_text(text: str, *, source: str) -> list[LaunchFinding]:
     lines = text.splitlines()
     findings: list[LaunchFinding] = []
     for line, command in _launch_sites(text):
-        prev = lines[line - 2] if line >= 2 else ""
-        # Explicit non-detector opt-out. Scoped to one line so a single marker
+        lo = max(0, line - 1 - _MARKER_LOOKBACK)
+        preceding = "\n".join(lines[lo : line - 1])
+        # Explicit declarations. Scoped to a couple of lines so one marker
         # cannot silence a whole file.
-        if NO_CONTRACT_MARKER in prev:
+        if NO_CONTRACT_MARKER in preceding or SUPERSEDED_MARKER in preceding:
             continue
+        prev = preceding
 
         value = _contract_value(command)
         if value is not None:
