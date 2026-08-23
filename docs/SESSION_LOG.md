@@ -3691,3 +3691,50 @@ eleven `tests/unit/research/rsi_experiment/test_a7_*.py` suites (~180 tests),
 `docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md`,
 `docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md`,
 gmk:`data/research/rsi_run4/attempt2/` (sealed A6 terminal corpus + derivation_report.json).
+
+## Session 2026-08-23 — the §2.1 gate earns its keep: pre-freeze re-adjudication №1 (PR #1967)
+
+The 23-hour serial sweep finished overnight and the pre-launch gate did
+exactly what it was built to do: it refused. Verdict `ridge_regime`,
+`launch_blocked_by` naming two findings — the τ=1.0 leg binding at ~98%
+of eligible evaluations (over the 25% cap), and no robust witness at
+the 0.0 anchor. Both findings survived scrutiny as MEASUREMENTS and
+died as BLOCKERS: the raw incumbent is the only leg of the eleven that
+never recalibrates, so under gate-null worlds — where recalibration
+helps every other leg by construction — the min lands on it
+structurally; flagging that as degeneracy misreads the design. And the
+0.0 anchor was this session's own round-21 over-correction: under the
+null, E[S] < 0 strictly throughout the eligible region, so demanding a
+robust 0.0 witness demands the instrument certify something the null
+world cannot produce. The gate was right to fire and wrong to block —
+which is a RULES problem, and rules problems go to the operator.
+
+Operator ruling (option A, "yes go" 13:39 EDT), implemented as PR
+#1967: the over-binding cap is scoped by an `overbinding_exempt_legs`
+constant — `("1.0",)`, validated as a subset of the frozen τ-grid, the
+exempt leg's share still published; and the plausible-bar decision
+family becomes the bucket edges (−0.10, −0.01), single-sourced from
+`A7_CONSTANTS` with a span validation, 0.0 demoted to a published
+diagnostic that can never again be a bar. The sweep was parallelized in
+the same PR (ProcessPoolExecutor with per-worker gate construction;
+the artifact is value-identical for any worker count, pinned by
+frozen-dataclass equality), turning the 23-hour re-run into ~2–3
+hours at 12 workers. Panel round 26 (all seven legs) adjudicated the
+change; Kimi's golden-comparison demand became the session's best
+artifact: applying the two rulings to the OLD sweep's raw measurements
+flips the verdict to `satisfiable` on observed data alone — that golden
+check is the fact in hand; the re-run is expected to confirm it, and
+the freeze record waits on that confirmation. The amendment doc gained a
+"PRE-FREEZE RE-ADJUDICATION №1" section recording both rulings, their
+rationale, and the measured shares they rest on.
+
+Session closed with the parallel re-run in flight on gmk (12 workers,
+launched 14:25 EDT), 22 merged session branches deleted, and the
+freeze-record tooling preserved to `.claude/handoff/2026-08-23/`
+(`gen_freeze_record.py`, `golden_check.py`, both old artifact JSONs).
+What remains unchanged from yesterday's close: fetch the fresh
+artifacts, cross-check their raw measurements against the 23-hour
+originals (the true golden equality — same seeds, same grid, only the
+rules differ), append the machine-derived §5.3 freeze record, and hand
+the launch to the operator. Zero calibration calls before that
+sign-off.
