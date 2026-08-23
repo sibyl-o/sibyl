@@ -66,13 +66,28 @@ A7_SWEEP_CONSTANTS: Mapping = MappingProxyType(
         "n_block_worlds": 64,  # seeded incumbent-PMF block worlds
         "lipschitz_safety_mult": 2.0,
         "binding_share_cap": 0.80,  # §2.1 over-binding rule
+        # pre-freeze re-adjudication №1 (2026-08-23): the over-binding
+        # criterion is SCOPED to the non-τ=1.0 legs — under gate-null sweep
+        # worlds the RAW incumbent is the optimal reference by construction,
+        # so the τ=1.0 leg is EXPECTED to bind almost everywhere (measured
+        # 98.0% of points); the recalibration legs exist to catch
+        # alternatives, not to bind under the null. Binding shares are still
+        # published for every leg; the degeneracy (variance) rule stays
+        # scoped to ALL legs.
+        "overbinding_exempt_legs": ("1.0",),
         "degenerate_var_floor": 1e-12,  # §2.1 near-zero-variance rule
         "constant_s_var_floor": 1e-15,  # a constant-S sweep is a broken gate
         # the DECISION family is absolute anchors ONLY (round 21, four legs
         # convergent: sweep-derived quantile bars are tautological — the
         # sweep's own quantiles always sit below its own max, so they
-        # auto-witness and auto-clear, and non_powerable became dead code)
-        "plausible_bar_anchors": (-0.1, -0.01, 0.0),  # margin-bucket edges + zero
+        # auto-witness and auto-clear, and non_powerable became dead code).
+        # Re-adjudication №1 dropped the 0.0 anchor: under gate-null worlds
+        # E[S] < 0 strictly inside the eligible region, so a robust S > 0
+        # witness is what the null FORBIDS — and bar_M (a null-score
+        # quantile) can never sit at 0.0. The family is the frozen
+        # margin-bucket edges; 0.0 stays a published diagnostic via
+        # witness_stats' share_above table.
+        "plausible_bar_anchors": (-0.1, -0.01),  # the margin-bucket edges
         "sweep_quantile_diagnostics": (0.85, 0.90, 0.95),  # published, never bars
         # robust witness (round 21, Kimi/OpenAI): the launch-enabling verdict
         # cannot rest on one lucky world of 64 — a bar is witnessed only by a
@@ -154,6 +169,47 @@ def _normalized(nu: float, cm: float, sh: float) -> np.ndarray:
     )
 
 
+#: per-worker state for the parallel path (built once by the initializer;
+#: per-point evaluations are pure functions of it, so worker count can
+#: never change the artifact)
+_WORKER: dict = {}
+
+
+def _init_sweep_worker(base_batch, geom, seeds: list[int], master_seed: int) -> None:
+    cfg = ExperimentConfig(master_seed=master_seed)
+    _WORKER["gates"] = [FrozenGate(incumbent_generated(base_batch, seed=s), cfg) for s in seeds]
+    _WORKER["geom"] = geom
+
+
+def _eval_sweep_point(args: tuple[int, tuple[float, float, float]]):
+    """One grid point against every world — PURE given the worker state.
+    Returns (point_index, per-world S row (None = ineligible), per-eligible
+    leg envelopes in world order). Deterministic and order-independent, so
+    the artifact is identical for any worker count within the frozen
+    runtime (pinned by the parallel==serial equality test; the claim is
+    value identity, not byte identity of serializations)."""
+    pi, (nu, cm, sh) = args
+    geom = _WORKER["geom"]
+    gates = _WORKER["gates"]
+    ladders = [
+        _t_family_ladder(geom, i, nu=nu, scale_mult=cm, shift=sh * geom.sigmas[i])
+        for i in range(len(geom.mus))
+    ]
+    s_row: list[float | None] = [None] * len(gates)
+    leg_rows: list[dict[str, float]] = []
+    for wi, gate in enumerate(gates):
+        if gate.identity_violation(ladders) or gate.tail_floor_violation(ladders):
+            continue
+        sv = gate.score(ladders)
+        if sv.status is not SlotStatus.GATED_SCORED:
+            continue
+        if sv.leg_d_bits is None:
+            raise RuntimeError("gated verdict without leg envelope — gate contract broken")
+        s_row[wi] = sv.score_s_bits
+        leg_rows.append(dict(sv.leg_d_bits))
+    return pi, s_row, leg_rows
+
+
 def run_certified_sweep(
     geom: FittedGeometry,
     base_batch: EventBatch,
@@ -161,19 +217,46 @@ def run_certified_sweep(
     base_seed: int,
     constants: Mapping = A7_SWEEP_CONSTANTS,
     a7_constants: Mapping = A7_CONSTANTS,
+    n_workers: int = 1,
 ) -> SweepArtifact:
     """Grid × block-world evaluation through the frozen gate; deterministic
-    in (geom, base_batch, base_seed, constants, a7_constants)."""
+    in (geom, base_batch, base_seed, constants, a7_constants) — and in
+    NOTHING else: ``n_workers`` only parallelizes the independent per-point
+    evaluations (aggregation is single-threaded in point order), so the
+    artifact is identical for any worker count (pinned by test)."""
     anchors = tuple(float(a) for a in constants["plausible_bar_anchors"])
     if not anchors:
         raise ValueError(
             "empty plausible-bar anchor family — the launch gate must fail "
             "loudly, never certify vacuously (round 21, Kimi/Grok)"
         )
-    if max(anchors) < 0.0:
+    # re-adjudication №1 + round 26 (OpenAI): the anchor family certifies
+    # that the eligible PROPOSAL SPACE spans the margin buckets — it is NOT
+    # a bound on bar_M, and needs none: the bar is rank-calibrated on the
+    # f-stream itself, so the reference pass rate is ~α_pass by construction
+    # wherever bar_M lands (the A7 core design); bar-concentration
+    # pathologies are gated at derive time by the §2.7 tie-mass ceiling.
+    # The family must SPAN the buckets: hardest anchor at/above the m3 edge,
+    # easiest at/below the m2 edge (round 26, DeepSeek: a one-sided family
+    # loses the ub_clears direction's bite).
+    m3_edge = float(a7_constants["bucket_edge_m3_bits"])
+    m2_edge = float(a7_constants["bucket_edge_m2_bits"])
+    if max(anchors) < m3_edge or min(anchors) > m2_edge:
         raise ValueError(
-            f"anchor family {anchors} has no bar at or above 0.0 — the "
-            "satisfiable conjunct loses its margin semantics"
+            f"anchor family {anchors} must span the margin buckets "
+            f"(max >= {m3_edge}, min <= {m2_edge})"
+        )
+    # ruling-1 scope guard (round 26, Grok/DeepSeek/OpenAI): the exemption
+    # may name ONLY members of the frozen τ grid — a renamed grid or an
+    # injected broader exemption fails loudly, and the exemption's premise
+    # (gate-null worlds) is structural here: this function only ever
+    # evaluates under incumbent_generated worlds.
+    exempt = tuple(constants.get("overbinding_exempt_legs", ()))
+    grid_legs = {str(t) for t in ExperimentConfig(master_seed=0).tau_grid}
+    if not set(exempt) <= grid_legs:
+        raise ValueError(
+            f"overbinding_exempt_legs {exempt} not a subset of the frozen "
+            f"τ-grid legs {sorted(grid_legs)}"
         )
     nu_lo, nu_hi = A34_BOUNDS["nu"]
     cm_lo, cm_hi = A34_BOUNDS["scale_mult"]
@@ -189,20 +272,31 @@ def run_certified_sweep(
     shs = np.linspace(sh_lo, sh_hi, n_sh)
     points = [(float(a), float(b), float(c)) for a in nus for b in cms for c in shs]
 
-    cfg = ExperimentConfig(master_seed=int(a7_constants["master_seed"]))
-    gates = [
-        FrozenGate(
-            incumbent_generated(
-                base_batch,
-                seed=machinery_seed(base_seed=base_seed, world="a7:sweep", rep_index=w),
-            ),
-            cfg,
-        )
-        for w in range(n_worlds)
+    master = int(a7_constants["master_seed"])
+    seeds = [
+        machinery_seed(base_seed=base_seed, world="a7:sweep", rep_index=w) for w in range(n_worlds)
     ]
 
-    n_events = len(geom.mus)
-    # s_grid[p][w] = S if that evaluation was fully eligible, else NaN
+    # ---- per-point evaluations (independent, pure) — serial or pooled
+    tasks = list(enumerate(points))
+    if n_workers <= 1:
+        _init_sweep_worker(base_batch, geom, seeds, master)
+        try:
+            results = [_eval_sweep_point(t) for t in tasks]
+        finally:
+            _WORKER.clear()  # never leak gate state past an exception
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+
+        with ProcessPoolExecutor(
+            max_workers=n_workers,
+            initializer=_init_sweep_worker,
+            initargs=(base_batch, geom, seeds, master),
+        ) as pool:
+            results = list(pool.map(_eval_sweep_point, tasks, chunksize=8))
+    results.sort(key=lambda r: r[0])  # aggregation order fixed by point index
+
+    # ---- single-threaded aggregation (identical for any worker count)
     s_grid = np.full((len(points), n_worlds), np.nan)
     leg_values: dict[str, list[float]] = {}
     leg_binding_evals: dict[str, int] = {}
@@ -210,36 +304,22 @@ def run_certified_sweep(
     nonproj_minima: list[float] = []
     n_eligible = 0
     n_points_with_eligible = 0
-    for pi, (nu, cm, sh) in enumerate(points):
-        # ladders built per point, reused across worlds — never a full-grid
-        # cache (round 21: at production event counts that cache is the
-        # difference between minutes and OOM, for zero runtime benefit)
-        ladders = [
-            _t_family_ladder(geom, i, nu=nu, scale_mult=cm, shift=sh * geom.sigmas[i])
-            for i in range(n_events)
-        ]
+    for pi, s_row, leg_rows in results:
         point_bind: dict[str, int] = {}
         point_evals = 0
-        for wi, gate in enumerate(gates):
-            if gate.identity_violation(ladders) or gate.tail_floor_violation(ladders):
-                continue
-            sv = gate.score(ladders)
-            if sv.status is not SlotStatus.GATED_SCORED:
-                continue
+        for wi, s_val in enumerate(s_row):
+            if s_val is not None:
+                s_grid[pi, wi] = s_val
+        for leg_d in leg_rows:
             n_eligible += 1
             point_evals += 1
-            s_grid[pi, wi] = sv.score_s_bits
-            if sv.leg_d_bits is None:
-                raise RuntimeError("gated verdict without leg envelope — gate contract broken")
-            min_d = min(sv.leg_d_bits.values())
-            for leg, d in sv.leg_d_bits.items():
+            min_d = min(leg_d.values())
+            for leg, d in leg_d.items():
                 leg_values.setdefault(leg, []).append(d)
                 if d == min_d:
                     leg_binding_evals[leg] = leg_binding_evals.get(leg, 0) + 1
                     point_bind[leg] = point_bind.get(leg, 0) + 1
-            nonproj_minima.append(
-                min(d for leg, d in sv.leg_d_bits.items() if leg not in _PROJECTION_LEGS)
-            )
+            nonproj_minima.append(min(d for leg, d in leg_d.items() if leg not in _PROJECTION_LEGS))
         if point_evals:
             n_points_with_eligible += 1
             for leg, cnt in point_bind.items():
@@ -336,9 +416,13 @@ def run_certified_sweep(
         "point": points[argmax_p],
         "n_eligible_worlds": int(ap_elig.size),
         "mean_s": float(np.mean(ap_elig)) if ap_elig.size else None,
+        # diagnostics over the anchors PLUS the fixed 0.0 level — ruling 2
+        # removed 0.0 from the DECISION family but promised it stays
+        # published (round 26, OpenAI/Kimi: iterating bars alone silently
+        # dropped it)
         "share_above_anchor": {
             name: float(np.mean(ap_elig > bar)) if ap_elig.size else None
-            for name, bar in bars.items()
+            for name, bar in {**bars, "abs_+0.00": 0.0}.items()
         },
     }
 
@@ -362,7 +446,13 @@ def run_certified_sweep(
         for leg, vals in leg_values.items()
     }
     degenerate = sorted(leg for leg, v in variances.items() if v < var_floor)
-    over_binding = sorted(leg for leg, s in point_shares.items() if s > bind_cap)
+    # re-adjudication №1: the over-binding rule is scoped to the non-exempt
+    # legs (validated against the frozen τ grid at entry) — the τ=1.0 raw
+    # incumbent leg is EXPECTED to bind under gate-null sweep worlds; its
+    # share is still published above
+    over_binding = sorted(
+        leg for leg, s in point_shares.items() if s > bind_cap and leg not in exempt
+    )
     min_bar = min(bars.values())
     projection_caps = s_max < min_bar <= s_max_nonproj
 
@@ -407,7 +497,8 @@ def run_certified_sweep(
         method={
             "grid": {"nu": n_nu, "scale_mult": n_cm, "shift_sd": n_sh, "nu_spacing": "log"},
             "n_block_worlds": n_worlds,
-            "gate_config_hash": cfg.config_hash(),
+            "gate_config_hash": ExperimentConfig(master_seed=master).config_hash(),
+            "overbinding_exempt_legs": list(exempt),
             "lipschitz_method": (
                 "per-axis empirical max secant |dS|/|dx_axis| over axis-adjacent "
                 "eligible grid pairs per world, box-normalized log-nu metric; "
