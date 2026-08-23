@@ -371,3 +371,55 @@ full-replay margin probe; 3 lens-diverse designers; 2 judges) + 7-leg
 external panel round on v1 (all findings adjudicated in the PR record; v2
 incorporates the five convergent blocking fixes and the two unique
 catches). Margin-probe scratch artifacts: gmk:/tmp/a7_margin_probe/.*
+
+---
+
+## PRE-FREEZE RE-ADJUDICATION №1 (2026-08-23, operator-authorized "yes go" 13:39 EDT)
+
+The §5.4 pre-launch artifact run (gmk, 2026-08-22 08:27 → 08-23 07:27,
+417,792 gate evaluations against the pinned run-3 geometry) returned
+`ridge_regime`, blocked by `over_binding_legs: ['1.0']`, with every other
+gate green (bundle ok: envelope byte-equality, §2.9 decision MC rate
+0.0035 ⇒ 0.7 implied promotions in the band vs ceiling 4, within-ceiling
+and non-inert; extension independence; η = 0.10). Per §2.1 this outcome
+routes to operator adjudication BEFORE the freeze record; the freeze was
+not completed. Two findings, two rulings:
+
+**Finding 1 — the τ=1.0 leg binds at 98.0% of sweep points (cap 0.80).**
+Adjudicated STRUCTURAL, not degeneracy: the sweep runs under gate-null
+worlds (outcomes drawn from the incumbent's own PMF), where the RAW
+incumbent is the optimal reference by construction — every recalibrated
+reference (τ≠1.0, τ*, τ*_day) is strictly worse there, so "beats the raw
+incumbent" is almost always the hardest of the 11 legs and is EXPECTED
+to bind. The recalibration legs exist to catch alternatives
+(recalibration-gaming challengers), not to bind under the null. RULING:
+the §2.1 over-binding criterion is scoped to the ten non-τ=1.0 legs; the
+τ=1.0 leg's binding share is published but exempt. The near-zero-variance
+degeneracy criterion remains scoped to ALL legs unchanged. Dropping the
+τ=1.0 leg itself (the §2.1 literal remedy) is REJECTED — it would change
+S's meaning from "beats the incumbent" to "beats the incumbent's worst
+recalibration".
+
+**Finding 2 — the robust witness fails only at the 0.0 anchor** (best
+point clears 0.0 in 7.8% of its 64 worlds vs the 50% robustness rule;
+−0.10 at 100%, −0.01 at 89.1%). Adjudicated an implementation
+over-correction, not an instrument property: the P-A7-6a code (panel
+round 21) required an anchor ≥ 0.0 in the sweep's decision family, but
+under gate-null worlds E[S] < 0 strictly inside the eligible region —
+robustly exceeding zero is what the null world FORBIDS, and bar_M (the
+0.90-quantile of f-stream null scores) can never sit at 0.0. The sweep's
+own S-quantiles put the plausible bar at ≈ −0.05..−0.12. RULING: the
+sweep's decision-anchor family is the frozen margin-bucket edges
+(−0.10, −0.01) — both robustly witnessed — and the anchor-validation
+floor becomes max(anchors) ≥ bucket_edge_m3 (−0.01). The 0.0 level
+remains published as a diagnostic only.
+
+Neither ruling touches the operator-signed A7_CONSTANTS surface, the
+measurement lane, the bar rule, the channel, or any collection semantics
+— both live entirely in the pre-launch sweep instrument (`a7_sweep.py`),
+which is re-frozen with a new hash in the same change. The sweep is also
+parallelized (per-point evaluations are independent and deterministic;
+the artifact is bitwise-identical to the serial computation) so the
+re-run costs ~2 h instead of 23. The §5 activation sequence resumes at
+step 4 with a fresh artifact run; zero calibration calls before the
+freeze record completes and the operator signs the launch.

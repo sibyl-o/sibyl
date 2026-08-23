@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -37,6 +38,13 @@ def main() -> int:
     ap.add_argument("--geometry", default="data/research/rsi_run3/rsi_geometry.npz")
     ap.add_argument("--base-seed", type=int, default=20260828)
     ap.add_argument("--n-mc", type=int, default=20_000)
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=max(1, (os.cpu_count() or 2) - 2),
+        help="parallel sweep workers (per-point evals are independent and "
+        "deterministic; the artifact is identical for any worker count)",
+    )
     args = ap.parse_args()
 
     from sibyl.research.rsi_experiment.a7_prelaunch import prelaunch_bundle
@@ -54,8 +62,8 @@ def main() -> int:
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    print("running the certified sweep (grid × block worlds — minutes) …")
-    sweep = run_certified_sweep(geom, batch, base_seed=args.base_seed)
+    print(f"running the certified sweep (grid × block worlds, {args.workers} workers) …")
+    sweep = run_certified_sweep(geom, batch, base_seed=args.base_seed, n_workers=args.workers)
     sweep_doc = asdict(sweep)
     sweep_doc["provenance"] = {
         "script_sha256": _file_sha256(Path(__file__)),

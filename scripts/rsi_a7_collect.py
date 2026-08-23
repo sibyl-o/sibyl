@@ -84,7 +84,7 @@ FROZEN_HASHES = {
         "e13e6c19a16b3eddf139b2f4d5b618211931b6ebf1dc443d2d84244869fa1900"
     ),
     "src/sibyl/research/rsi_experiment/a7_sweep.py": (
-        "eaee036089bbf0c0745c02a9832385c2e03c08b2f5a94a37f6d08aec87d3aa6e"
+        "a01ea8275946d30ccb35d87e686fee71e0a1dae386523092422159d3f2f92f81"
     ),
 }
 

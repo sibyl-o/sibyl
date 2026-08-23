@@ -119,15 +119,39 @@ class TestCertifiedSweep:
 
     def test_quantiles_are_diagnostics_never_bars(self):
         a = self._run()
-        assert set(a.plausible_bars) == {"abs_-0.10", "abs_-0.01", "abs_+0.00"}
+        # re-adjudication №1: the decision family is the bucket edges only —
+        # 0.0 is unreachable robustly under gate-null worlds and remains a
+        # published diagnostic (witness_stats share_above), never a bar
+        assert set(a.plausible_bars) == {"abs_-0.10", "abs_-0.01"}
         assert all(k.startswith("q") for k in a.sweep_s_quantiles)
         assert not any(k.startswith("q") for k in a.satisfiability)
 
     def test_anchor_family_validation_refuses_vacuous_configs(self):
         with pytest.raises(ValueError, match="empty"):
             self._run(plausible_bar_anchors=())
-        with pytest.raises(ValueError, match="0.0"):
+        # the floor is the m3 bucket edge (-0.01), not 0.0
+        with pytest.raises(ValueError, match="m3 edge"):
             self._run(plausible_bar_anchors=(-0.5, -0.1))
+
+    def test_overbinding_exempts_the_raw_incumbent_leg(self):
+        # re-adjudication №1 pin: with the cap forced to 0, every leg with
+        # ANY point-grain binding is flagged EXCEPT the exempt τ=1.0 leg —
+        # proving the scope reads the exemption, not a constant
+        a = self._run(binding_share_cap=0.0)
+        assert "1.0" not in a.over_binding_legs
+        assert len(a.over_binding_legs) > 0  # other legs do get flagged
+        # the exempt leg's share is still PUBLISHED
+        assert "binding_share" in a.leg_stats["1.0"]
+
+    def test_parallel_artifact_is_identical_to_serial(self):
+        from sibyl.research.rsi_experiment.a7_sweep import run_certified_sweep
+
+        geom = _geom()
+        batch = _batch_from_geom(geom)
+        kw = {"base_seed": 17, "constants": _tiny_constants()}
+        a1 = run_certified_sweep(geom, batch, n_workers=1, **kw)
+        a2 = run_certified_sweep(geom, batch, n_workers=2, **kw)
+        assert a1 == a2  # frozen dataclass equality — the whole artifact
 
     def test_degeneracy_rule_fires_and_blocks_the_launch_verdict(self):
         # mutation-style: an absurd variance floor must flag every leg —
