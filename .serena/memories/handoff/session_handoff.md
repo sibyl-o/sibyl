@@ -9,18 +9,16 @@
 3. **Implementation**: eleven `a7_*.py` modules + 3 scripts (`rsi_a7_collect.py` driver with 27-file freeze tables 15+12 incl. claude_cli.py, CI freeze-ratchet `TestDriverFreezeTables`; `rsi_derive_criteria_a7.py`; `rsi_a7_prelaunch_artifacts.py --workers N`). ~180 A7 tests, 362 package tests green.
 4. **Re-adjudication №1** (08-23, operator "yes go" 13:39 EDT, #1967): the §2.1 gate fired on the first 23 h production sweep (`ridge_regime`: τ=1.0 binding ~98% + no robust 0.0 witness) and was adjudicated a RULES defect — Ruling 1: over-binding cap scoped by `overbinding_exempt_legs=("1.0",)` (raw incumbent binds structurally under gate-null worlds; share still published); Ruling 2: decision anchors = bucket edges (−0.10, −0.01) single-sourced from A7_CONSTANTS, 0.0 demoted to published diagnostic (it was the round-21 over-correction: E[S]<0 strictly under the null). Sweep parallelized (serial==parallel frozen-dataclass equality pinned). Amendment doc gained the "PRE-FREEZE RE-ADJUDICATION №1" section. **Golden check (Kimi round 26): new rules applied to the OLD artifact's raw measurements → `satisfiable` — the re-run is expected to confirm, freeze waits on that confirmation.**
 
-## IN FLIGHT at close (08-23 ~17:00 EDT)
+## RESOLVED before close (17:15–17:40 EDT — the re-run landed while wrapping)
 
-- **gmk pid 1638532**: `rsi_a7_prelaunch_artifacts.py --workers 12` (launched 14:25 EDT on `75d56b16`, log /tmp/a7_prelaunch2.log, ~2–3 h expected but still mid-sweep at 2.5 h). Output → gmk:data/research/rsi_run4_a7/prelaunch/{sweep_artifact,prelaunch_bundle}.json.
-- **Freeze-record tooling preserved DURABLY** at `/Users/dro/rice/sibyl/.claude/handoff/2026-08-23/`: `gen_freeze_record.py` (⚠️ update its main-sha citation `84acf722` → current main before running), `golden_check.py`, and the OLD 23 h `sweep_artifact.json` + `prelaunch_bundle.json` (the cross-check baseline). The session scratchpad copies die with the session.
+- Re-run completed ~3 h at 12 workers: **sweep `satisfiable`, bundle `ok: True`, pre-launch gates GREEN.**
+- **True golden equality VERIFIED** (`golden_equality.py`): every raw measurement identical to the 23 h serial artifact (`9956f4b4…`) — all per-leg stats, witness shares, S max/UB/slack, quantiles; only rule-derived fields moved (verdict, blocked, over-binding, bar family). Bundle's five gate artifacts byte-identical; only the emitting script's provenance hash changed (`--workers`).
+- **§5.3 FREEZE RECORD generated and merged** into `docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md` (machine-derived: 27 table hashes re-verified, artifact shas + verdicts, golden-equality attestation, launch command). gmk pulled.
+- All tooling + BOTH artifact generations preserved at `/Users/dro/rice/sibyl/.claude/handoff/2026-08-23/` (gen_freeze_record.py, golden_check.py, golden_equality.py, sweep_artifact_{23h,rerun}.json, prelaunch_bundle_{23h,rerun}.json).
 
-## NEXT SESSION (in order)
+## NEXT SESSION — ONE step, and it is the OPERATOR'S
 
-1. Check the re-run: `ssh gmk 'tail /tmp/a7_prelaunch2.log; ls ~/sibyl/data/research/rsi_run4_a7/prelaunch/'` — need sweep verdict `satisfiable` + bundle `ok: true`.
-2. **True golden equality**: the re-run's RAW measurements (per-leg binding shares, witness shares, s_max_observed) must MATCH the old artifact's (same seeds/grid, only rules differ). Old JSONs in `.claude/handoff/2026-08-23/`. Mismatch ⇒ freeze must NOT complete — back to the operator.
-3. Fetch fresh JSONs → run `gen_freeze_record.py` (fix its main-sha first) → §5.3 freeze record appended to the amendment doc → docs PR (light panel) → merge → gmk pull.
-4. **LAUNCH = OPERATOR CHECKPOINT. Zero calibration calls until dro signs.** Command in the freeze record (systemd-run pattern: EnvironmentFile=/etc/sibyl/env + SIBYL_CLAUDE_CLI_BIN + PATH — the 08-20 lesson).
-5. Collection: 1,920 calls/round ≈ 3.6 h, min 3 / cap 6 rounds → seal → BarCertificate → run-4 pre-registration.
+**LAUNCH = OPERATOR CHECKPOINT. Zero calibration calls until dro signs.** The command is in the freeze record (systemd-run --user --unit=sibyl-a7-collect + EnvironmentFile=/etc/sibyl/env + SIBYL_CLAUDE_CLI_BIN=/home/sibyl/.local/bin/claude + PATH — the 08-20 lesson). Collection: 1,920 calls/round ≈ 3.6 h, min 3 / cap 6 rounds → seal → BarCertificate → run-4 pre-registration. After seal: relax the CI freeze ratchet at amendment closeout.
 
 ## Standing cautions
 

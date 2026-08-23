@@ -423,3 +423,71 @@ the artifact is bitwise-identical to the serial computation) so the
 re-run costs ~2 h instead of 23. The §5 activation sequence resumes at
 step 4 with a fresh artifact run; zero calibration calls before the
 freeze record completes and the operator signs the launch.
+
+---
+
+## FREEZE RECORD (P-A7-7c, generated 2026-08-23 21:30 UTC)
+
+Machine-generated from the merged driver tables (PRs #1957 + #1967, main `dc3448de`) and the gmk pre-launch artifact run — never hand-transcribed. The launch driver re-verifies every hash below at every launch (freeze tripwire) and CI re-verifies them on every build (`TestDriverFreezeTables`). The CI ratchet deliberately reddens any edit to a frozen file until this record is re-issued; relax at amendment closeout after seal.
+
+Pre-freeze re-adjudication №1 (#1967, operator-authorized 08-23 13:39 EDT) is APPLIED in these tables. Golden equality verified before this record was generated: the 12-worker parallel re-run's raw measurements (all per-leg stats, witness shares, S max/UB/slack, quantiles) are IDENTICAL to the 23 h serial artifact's (sha `9956f4b4aabbb690…`) — only rule-derived fields moved (verdict `ridge_regime`→`satisfiable`; over-binding `['1.0']`→`[]` via the τ=1.0 exemption, share 0.9801 still published; the `abs_+0.00` anchor demoted from the decision family to a published diagnostic). The prelaunch bundle's five gate artifacts are byte-identical across the two runs (only the emitting script's provenance hash changed with `--workers`).
+
+- driver `scripts/rsi_a7_collect.py`: `de1e07189e3a0ab5734f4bf9f291b0596575427a69ba74ed320f6af32abb03df`
+- model: `claude-sonnet-5` · master seed: `20260828` · K=8 H=2
+- geometry (run-3, carried): `73e15603f4c38ed219fe14c80e65f7303763a49e0bb49d219cdd5f790bced83f`
+- prompt template: `PROMPT_V3_SKELETON_SHA256 = 075b9028e3f1af4fd53e63a6b15f64eef74206d71870dd81c3f2c124b8224e21`
+- supersession ruling ref: BLANK (fresh lineage — derivation-surface drift across launches REFUSES until a ruling is recorded here)
+- out-dir: `data/research/rsi_run4_a7/` (gitignored)
+
+### Frozen derivation surface
+
+- `scripts/rsi_build_geometry.py`: `ae411244fc8b549311b5f18f1bc8d130cc63af90a2e746c4762dfd68f6d4b486`
+- `scripts/rsi_derive_criteria_a7.py`: `0a1d643227150dbdb49533c240fcd9c76476111aa1ceaf87f79c2996e6fbf745`
+- `src/sibyl/research/rsi_experiment/a7_bar.py`: `5f37a22626a3ae526834cde664826dd945bf9f6dbaba62608b01d2872fe2de16`
+- `src/sibyl/research/rsi_experiment/a7_constants.py`: `57b52610dcadd0713292ac09d2e9fc4335732465584c55f6fc8d9197c9ec44c8`
+- `src/sibyl/research/rsi_experiment/a7_corpus.py`: `1ac6d65d8cb95bfebb83b084ed80abf6e5ac8ce8c037ccfdefe22b0f1cc7ae72`
+- `src/sibyl/research/rsi_experiment/a7_criteria.py`: `c1116f13ebba68741bfc96f8e896e2fee8b3fe4b2ac9c14d376e71f99f621f66`
+- `src/sibyl/research/rsi_experiment/a7_derive.py`: `29d0ca9a09fcf3196c87a52199dd8ee234fc48547b7b56cf67e0b45ef7921283`
+- `src/sibyl/research/rsi_experiment/a7_prelaunch.py`: `e13e6c19a16b3eddf139b2f4d5b618211931b6ebf1dc443d2d84244869fa1900`
+- `src/sibyl/research/rsi_experiment/a7_replicates.py`: `590d9f81e649416057f302d764aa57a21f468d46977e3a5acb25b03174895ac6`
+- `src/sibyl/research/rsi_experiment/a7_sufficiency.py`: `6fab5049bd552d5fa3fa2b51134b01db1b6649d2f2175707e5a85e1eb9aca1fe`
+- `src/sibyl/research/rsi_experiment/a7_sweep.py`: `78410e3b730e437dbb6fece80fa3134c2ce5320e409e806dbfd3547ee0ab3574`
+- `src/sibyl/research/rsi_experiment/corpus_sufficiency.py`: `850316e9183691b4caa78b0a78a36217cf0c6f9a5b41ef390dcf8259399817bd`
+- `src/sibyl/research/rsi_experiment/derivation.py`: `aafff0a0274e4978ebea19ea97b4bb0618d334752521c02fcf61b1d3aa157d65`
+- `src/sibyl/research/rsi_experiment/llm_nulls.py`: `d0ac9ee47a1c8cdbf2c9b94947a544bb1c5a8a2ce2153278c885564af31b05cc`
+- `src/sibyl/research/rsi_power.py`: `3f340f8d54f168882857058c36bae722e898d664896063c008ab41ca179fee85`
+
+### Frozen collection instrument
+
+- `src/sibyl/claude_cli.py`: `977af0f0a06ff6a30770e4e4897e799037796491576b8911101456a54304b91e`
+- `src/sibyl/research/rsi_experiment/a7_channel.py`: `f337969c3820ac74aed2ff4dd2c2045a9c5da077ab692f6d52ead4683c49b0fa`
+- `src/sibyl/research/rsi_experiment/a7_collector.py`: `4b910647369c6307550e171a13ccdddd225adaf79402927dfb792c6b19c10fb7`
+- `src/sibyl/research/rsi_experiment/canary.py`: `84572e12fca3cf529b22540cac7ae9fda6ba695230046d633b1820e3692c2b3c`
+- `src/sibyl/research/rsi_experiment/collector.py`: `38669d0c4256ce02760d13a388401193b2680e9477115a693fc9ea7b155d6c8b`
+- `src/sibyl/research/rsi_experiment/corpus.py`: `b8582f0c81fed0afd140e1e50df2e31b836daaf5c4bbe24d1277a0c500e5a39a`
+- `src/sibyl/research/rsi_experiment/gate.py`: `1e144b00b4d295c435daa03cc6834db15ac6c3df02546feba9b6584e7ce1b054`
+- `src/sibyl/research/rsi_experiment/generators.py`: `b340a0128f04b60b879e03a353661c8d73ef921c9da45b804cf2477a2b521cc4`
+- `src/sibyl/research/rsi_experiment/nulls.py`: `575da16cda436e4bef6b2a4beb4e81817259a580c23a3e3ad9119845efa85612`
+- `src/sibyl/research/rsi_experiment/runner.py`: `3a6cbc0a0bd7abbb0ab4c2faf3074eab71df59d7fe0072f95e8e95e3486eb36a`
+- `src/sibyl/research/rsi_experiment/state.py`: `4668bef05031f832bacaf3881813bf60a1f4bce876cc9a7f7724151c9752cf7f`
+- `src/sibyl/research/rsi_experiment/worlds.py`: `204d77041575f9095aafea2dbf49b0c7a65055c6a8f779fbc5eb132572959de6`
+
+### Pre-launch artifacts (§5.4, run on gmk against the pinned geometry)
+
+- `sweep_artifact.json`: `e63b893694cd9e002d0fe4eaea8c584168521ef034979dfefd5fb23ecafd5b05`
+  - verdict: **satisfiable** · blocked: [] · eligible 340608/417792
+  - S max 0.0054 · UB 0.4354 (slack 0.4300) · degenerate legs [] · over-binding []
+- `prelaunch_bundle.json`: `7d61c7fcb6747ed98b5954acdbf09c6a55e0444a7f9b1f0f4a682192341b5361`
+  - bundle ok: **True** · envelope ok True · MC rate 0.00350 (implied 0.70 promotions in band, ceiling 4; within_ceiling True, non_inert True)
+  - extension independence ok True (corr -0.0035) · eta 0.1
+
+### Launch (OPERATOR CHECKPOINT — zero calibration calls before sign-off)
+
+```
+systemd-run --user --unit=sibyl-a7-collect \
+  --working-directory=/home/sibyl/sibyl \
+  --property=EnvironmentFile=/etc/sibyl/env \
+  --setenv=SIBYL_CLAUDE_CLI_BIN=/home/sibyl/.local/bin/claude \
+  --setenv=PATH=/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin \
+  /home/sibyl/sibyl/.venv/bin/python scripts/rsi_a7_collect.py
+```
