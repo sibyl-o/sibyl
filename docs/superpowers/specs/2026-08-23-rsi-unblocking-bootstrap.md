@@ -1,7 +1,10 @@
 # RSI Unblocking — Bootstrap Spec
 
 **Date:** 2026-08-23
-**Status:** Scope cut after panel F1. Deterministic bootstrap only; no agents in scope.
+**Status:** Scope cut after panel F1; hardened after panels F2 (exit-code design) and
+F3 (code review). Deterministic bootstrap only; no agents in scope.
+**Shipped:** B-5, B-1 core + hardening, the pre-signing gate. **Diagnosed:** B-4.
+**Blocked:** the 77-site exit-2 remap, until the A7 experiment seals.
 **Supersedes:** the six-component "Agent Fleet Phase 1" design of the same date, now
 demoted to Appendix A (recorded constraints, not a plan of record).
 
@@ -43,6 +46,34 @@ Both are **transient** (`systemd-run`), so neither inherits `SuccessExitStatus=2
 rendered two successful scientific detections as crashes, the liveness sweeper filed
 criticals, and the operator read the resulting inbox as evidence the research program had
 failed. **It had not — it returned two rigorous negative results.**
+
+### 2.1a What blessing an exit code does NOT buy — measured, systemd 257
+
+Added after the fix was written, because it resizes the claim. Isolated on gmk:
+
+```
+exit 42 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=0
+exit  0 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=0   <- identical
+exit 42 + no bless              ->  Result=exit-code ExecMainStatus=42
+exit  2 + SuccessExitStatus=2   ->  Result=success   ExecMainStatus=0
+```
+
+`SuccessExitStatus` does not merely stop systemd calling a code a failure — it
+**collapses the reported status to 0**. `ExecMainCode` and `StatusText` are empty
+too. So *clean* and *detected* are byte-identical at every systemd surface, and
+`monitoring/decision_support.py` — which reads `ExecMainStatus` — sees 0 for every
+detection that ever fires. **This was equally true of the 19 units already carrying
+`SuccessExitStatus=2`; it had simply never been measured.**
+
+Consequences for this spec:
+
+- **B-1 still earns its place.** It stops detections being reported as crashes and
+  removes the exit-2 collision class. Those are the defects that cost three verdicts.
+- **B-1 cannot deliver "systemd tells you a detection happened."** No
+  `SuccessExitStatus` value can. That half of the three-state vocabulary never worked.
+- **B-7 is therefore forced, not optional.** If the exit status cannot carry the
+  verdict, the artifact must — which is exactly what the verdict collector reads. §5
+  was written as "the missing measurement leg"; this makes it the *only* available one.
 
 ### 2.2 The real cost is latency, not compute
 
@@ -126,11 +157,11 @@ All deterministic. No agents. No LLM in any decision path.
 
 | # | Item | Why it is on the RSI critical path |
 |---|---|---|
-| **B-1** | `sibyl-systemd-run` wrapper forcing `--property=SuccessExitStatus=2`; CI lint rejecting direct `systemd-run` in research launchers | **The** blocker. Until it lands, every RSI run returning a valid negative verdict renders as a crash. Interim: launch RSI work with the property set explicitly. |
+| **B-1** | Exit contract on **42, not 2** (`monitoring/exit_contract.py`): `build_launch_argv` / `render_launch_block` / `lint_launch_text`. Panel F2 rejected blanket-2 7/7 — 2 is the getopt usage-error convention, so argparse, click, bash parse errors, grep/diff/tar/make and gzip-on-warning all emit it. **Shipped** `8cd5e528`+`cf97e542`. | **The** blocker. See §2.1a for what it does and does not buy. Remaining: CI registration, null tests on gmk, and the 77-site remap (blocked until A7 seals). |
 | **B-2** | Make non-WIP drafts visible to `automerge` and `reconcile` | Unblocks #1948 and the documented draft-rot class |
 | **B-3** | Land #1948, **by hand** | The adjacent exit-code fix. Do not wait for any fleet. |
-| **B-4** | **Fix** the coalescer set-key fork — diagnose, then repair `_canonicalize_service_enumeration` | An open flood spends the attention RSI needs. Downgraded from "diagnosis only": leaving it open is the operator-terminus problem. |
-| **B-5** | Correct `automerge.py`'s stale "no branch protection" rationale | `main` on `sibyl-o/sibyl` now carries branch protection with six required contexts (`lint`, `typecheck`, `config-validate`, `ocaml`, `test (domains…)`, `test (non-domains…)`). A comment that justifies a policy is load-bearing on review. |
+| **B-4** | **DIAGNOSED** (see §2.3 — root cause is set-keying, not a broken canonicalizer). **Fix** the coalescer set-key fork — diagnose, then repair `_canonicalize_service_enumeration` | An open flood spends the attention RSI needs. Downgraded from "diagnosis only": leaving it open is the operator-terminus problem. |
+| **B-5** | **SHIPPED** `076715a0`. Correct `automerge.py`'s stale "no branch protection" rationale | `main` on `sibyl-o/sibyl` now carries branch protection with six required contexts (`lint`, `typecheck`, `config-validate`, `ocaml`, `test (domains…)`, `test (non-domains…)`). A comment that justifies a policy is load-bearing on review. |
 | **B-6** | Durable CPU policy: RSI research work outranks CI on gmk (systemd slice with `CPUWeight`, or launcher `Nice=`) | §2.5. Costs nothing, compounds on every future sweep. |
 | **B-7** | **RSI verdict collector** — see §5 | The measurement leg of the RSI flywheel. |
 
