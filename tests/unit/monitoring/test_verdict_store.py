@@ -320,3 +320,48 @@ class TestShortWriteCannotForgeDurability:
         s.append_verdict(_v())
 
         assert len(s.read_verdicts()) == 1, "the record must be written in full"
+
+
+class TestRoutineVerdictsAreNotFakeAcked:
+    """Panel F6, HIGH: 'Non-actionable acks lie, are irreversible, and hide
+    misclassification.'
+
+    The tick was writing an ack for routine verdicts so they would not inflate
+    oldest_pending_age. But an ack means DELIVERED, and they were not. If the
+    actionable classification is ever wrong — a new outcome kind defaulting to
+    routine — the fake ack permanently hides it.
+
+    Correct: `pending` means ACTIONABLE and undelivered. A routine verdict is
+    recorded and simply never pending. No lie, nothing irreversible.
+    """
+
+    def test_a_routine_verdict_is_never_pending_without_being_acked(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.verdict_store import VerdictStore
+
+        s = VerdictStore(tmp_path / "v.log", tmp_path / "a.log")
+        s.append_verdict(_v(outcome="SATISFIABLE", actionable=False))
+
+        assert s.pending() == []
+        assert s.read_acks() == set(), "no ack was earned — nothing was delivered"
+
+    def test_reclassifying_a_routine_verdict_makes_it_deliverable(self, tmp_path: Path) -> None:
+        """The point of not faking the ack: if we later decide an outcome IS
+        actionable, the same content can still be delivered. A fake ack would
+        have made that impossible."""
+        from sibyl.monitoring.verdict_store import VerdictStore
+
+        s = VerdictStore(tmp_path / "v.log", tmp_path / "a.log")
+        s.append_verdict(_v(outcome="GATES_GREEN", actionable=False, content_sha256="x"))
+        assert s.pending() == []
+
+        s.append_verdict(_v(outcome="GATES_RED", actionable=True, content_sha256="x2"))
+
+        assert len(s.pending()) == 1
+
+    def test_oldest_pending_age_ignores_routine_verdicts(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.verdict_store import VerdictStore
+
+        s = VerdictStore(tmp_path / "v.log", tmp_path / "a.log")
+        s.append_verdict(_v(actionable=False), at=1.0)
+
+        assert s.oldest_pending_age(now=9999.0) is None

@@ -20,7 +20,11 @@ makes a transport outage a first-class tested state instead of an incident.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import logging
+import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Protocol
 
@@ -34,6 +38,15 @@ RESEARCH_ROOT = "data/research"
 
 #: Suffixes worth reading. Verdicts are JSON; corpora are not.
 _ARTIFACT_SUFFIXES = frozenset({".json"})
+
+
+class CollectorBusy(RuntimeError):
+    """Another collector holds the lock; this tick did nothing.
+
+    Raised rather than returning 0, so a caller cannot confuse "locked out" with
+    "nothing to deliver". A timer-driven runner catches it and waits for the
+    next tick.
+    """
 
 
 class Transport(Protocol):
@@ -71,6 +84,41 @@ class Collector:
         self.root = Path(root)
         self.transport = transport
         self.store = VerdictStore(Path(store_dir) / "verdicts.log", Path(store_dir) / "acks.log")
+        self._lock_path = Path(store_dir) / ".collector.lock"
+
+    # ---- single writer -------------------------------------------------
+
+    def try_lock(self) -> bool:
+        """Can this process take the collector lock right now?
+
+        The one-writer assumption is load-bearing: two collectors read the same
+        pending set and both send before either acks, so the operator is paged
+        twice for one verdict — forever, if the overlap is structural (a timer
+        interval shorter than a slow tick, or a hand-run collector alongside it).
+        Nothing enforced it before.
+        """
+        with contextlib.suppress(OSError), self.exclusive():
+            return True
+        return False
+
+    @contextlib.contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """Hold the collector lock, releasing it even if the body raises.
+
+        ``flock`` is released by the kernel when the fd closes, so a crashed
+        tick cannot wedge the collector — an advisory lock left behind by a dead
+        process is a classic way to silence a channel permanently.
+        """
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self._lock_path, os.O_WRONLY | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
     # ---- one pass -----------------------------------------------------
 
@@ -100,27 +148,38 @@ class Collector:
         same content is a duplicate and is not re-appended; a changed one under
         the same lineage is a ``conflict`` and IS appended, because a revised
         verdict under identical provenance is research-critical.
+
+        Holds the single-writer lock for the whole pass. Two concurrent ticks
+        would read the same pending set and both send before either acked,
+        paging the operator twice for one verdict.
+
+        :raises CollectorBusy: if another collector holds the lock.
         """
-        known = self.store.read_verdicts()
-        for v in self.scan():
-            result = ingest(known, v)
-            if result.action == "duplicate":
-                continue
-            if result.action == "conflict":
-                logger.warning("verdict conflict: %s", result.message)
-            self.store.append_verdict(v)
-            known = result.rows
-        return self._deliver()
+        try:
+            ctx = self.exclusive()
+            ctx.__enter__()
+        except OSError as exc:
+            raise CollectorBusy("another collector holds the lock") from exc
+        try:
+            known = self.store.read_verdicts()
+            for v in self.scan():
+                result = ingest(known, v)
+                if result.action == "duplicate":
+                    continue
+                if result.action == "conflict":
+                    logger.warning("verdict conflict: %s", result.message)
+                self.store.append_verdict(v)
+                known = result.rows
+            return self._deliver()
+        finally:
+            ctx.__exit__(None, None, None)
 
     def _deliver(self) -> int:
         """Send everything still owed. Ack only on a confirmed send."""
         delivered = 0
+        # `pending()` is already actionable-only: a routine verdict is recorded
+        # and never pending, so it needs no fake ack to stay out of the way.
         for v in self.store.pending():
-            if not v.actionable:
-                # Recorded, never paged — but ack it so it stops being "pending"
-                # and cannot inflate oldest_pending_age into a false outage.
-                self.store.append_ack(v)
-                continue
             try:
                 ok = self.transport.send(v.headline, _body(v))
             except Exception:  # noqa: BLE001 - a transport must never kill the tick

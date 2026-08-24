@@ -162,8 +162,16 @@ class VerdictStore:
     # ---- the fold -----------------------------------------------------
 
     def pending(self) -> list[Verdict]:
-        """Verdicts still owed a delivery."""
-        return unacked(self.read_verdicts(), acks=self.read_acks())
+        """Verdicts still owed a delivery — **actionable** and un-acked.
+
+        Routine verdicts are recorded and never pending. Earlier the tick wrote
+        an ack for them so they would not inflate :meth:`oldest_pending_age`, but
+        an ack means DELIVERED and they were not: the lie was irreversible, and
+        if the actionable classification were ever wrong (a new outcome kind
+        defaulting to routine) the fake ack would have hidden it permanently.
+        """
+        acks = self.read_acks()
+        return [v for v in unacked(self.read_verdicts(), acks=acks) if v.actionable]
 
     def oldest_pending_age(self, *, now: float | None = None) -> float | None:
         """Seconds since the oldest undelivered verdict was recorded.
@@ -177,7 +185,7 @@ class VerdictStore:
         stamps = [
             float(rec.get("_at", 0.0))
             for rec in _read_records(self.verdicts_path, strict=True)
-            if ack_key(row_to_verdict(rec)) not in acks
+            if row_to_verdict(rec).actionable and ack_key(row_to_verdict(rec)) not in acks
         ]
         if not stamps:
             return None

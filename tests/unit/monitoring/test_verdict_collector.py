@@ -131,3 +131,72 @@ class TestTick:
         c.tick()
 
         assert len(t.sent) == 2, "the revision must be delivered too"
+
+
+class TestSingleWriter:
+    """Panel F6, HIGH: 'the one-writer assumption is load-bearing but not
+    enforced — overlapping ticks can page forever.'
+
+    A timer whose interval is shorter than a slow tick, or a hand-run collector
+    alongside the timer, gives two processes reading the same pending set and
+    both sending before either acks.
+    """
+
+    def test_a_second_concurrent_tick_is_refused_not_duplicated(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.verdict_collector import Collector
+
+        _artifact(tmp_path, "data/research/rsi_run4/attempt2/outcome.json", TERMINAL)
+        t = _Transport()
+        a = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=t)
+        b = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=t)
+
+        with a.exclusive():
+            assert b.try_lock() is False, "a second collector must not run concurrently"
+
+        assert b.try_lock() is True, "and must succeed once the first releases"
+
+    def test_the_lock_is_released_even_if_the_tick_raises(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.verdict_collector import Collector
+
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+        try:
+            with c.exclusive():
+                raise RuntimeError("boom")
+        except RuntimeError:
+            pass
+
+        assert c.try_lock() is True, "a crashed tick must not wedge the collector"
+
+
+class TestTickActuallyTakesTheLock:
+    """A lock that exists and is never called is not a control.
+
+    The first version defined `exclusive()` and no caller used it, so two
+    concurrent ticks would still both send. Mutate the CONSUMER to prove the
+    guard is wired, not merely present.
+    """
+
+    def test_a_tick_is_refused_while_another_holds_the_lock(self, tmp_path: Path) -> None:
+        import pytest
+
+        from sibyl.monitoring.verdict_collector import Collector, CollectorBusy
+
+        _artifact(tmp_path, "data/research/rsi_run4/attempt2/outcome.json", TERMINAL)
+        t = _Transport()
+        a = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=t)
+        b = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=t)
+
+        with a.exclusive():
+            with pytest.raises(CollectorBusy):
+                b.tick()
+
+        assert t.sent == [], "the locked-out tick must not have delivered anything"
+
+    def test_a_tick_succeeds_once_the_lock_is_free(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.verdict_collector import Collector
+
+        _artifact(tmp_path, "data/research/rsi_run4/attempt2/outcome.json", TERMINAL)
+        t = _Transport()
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=t)
+
+        assert c.tick() == 1
