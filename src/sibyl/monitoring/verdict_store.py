@@ -62,30 +62,63 @@ def _append_line(path: Path, payload: dict[str, Any]) -> None:
     line = ("\n" + json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n").encode()
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
-        os.write(fd, line)
-        os.fsync(fd)
+        # os.write may write FEWER bytes than requested (ENOSPC, quota, EINTR).
+        # The first version ignored the return value, so a partial line was
+        # fsynced as if complete — defeating the "one write keeps the record
+        # whole" invariant and making "an ack cannot exist without its verdict"
+        # false. Loop until the record is fully out.
+        view = memoryview(line)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:  # pragma: no cover - defensive
+                raise OSError(f"append to {path} made no progress")
+            view = view[written:]
+        os.fsync(fd)  # a failure here must propagate: the record is NOT durable
     finally:
         os.close(fd)
 
 
-def _read_records(path: Path) -> list[dict[str, Any]]:
-    """Read every intact record, silently dropping torn or malformed lines.
+class LedgerCorruption(RuntimeError):
+    """A committed record in the ledger is unreadable.
 
-    Silence is correct HERE and only here: this is our own append log, an
-    unparseable line means our own interrupted write, and the verdict it carried
-    was never acked so it will be re-appended. See the module docstring.
+    Distinct from a torn tail. Raised so that "I cannot read the outbox" can
+    never be folded into "nothing is pending" — that translation is exactly the
+    original incident, where a verdict sat unread while the health line said OK.
+    """
+
+
+def _read_records(path: Path, *, strict: bool) -> list[dict[str, Any]]:
+    """Read the append log.
+
+    Only the LAST non-blank line may be a tear: it is our own interrupted write,
+    the record it carried was never acked, and the next pass rewrites it. An
+    unparseable line with a complete record AFTER it was already written and
+    fsynced — a COMMITTED record that is now gone.
+
+    ``strict=True`` (the verdict log) raises :class:`LedgerCorruption` on that
+    case. ``strict=False`` (the ack log) tolerates it, because losing an ack
+    costs a duplicate send — the safe direction — while losing a verdict is the
+    failure this module exists to prevent.
     """
     if not path.exists():
         return []
+    lines = [ln.strip() for ln in path.read_text(errors="ignore").splitlines()]
+    lines = [ln for ln in lines if ln]
     out: list[dict[str, Any]] = []
-    for line in path.read_text(errors="ignore").splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    for idx, line in enumerate(lines):
         try:
             rec = json.loads(line)
-        except ValueError:
-            continue  # torn or malformed: the next pass rewrites it
+        except ValueError as exc:
+            is_tail = idx == len(lines) - 1
+            if is_tail:
+                continue  # our own in-progress write; retried next pass
+            if strict:
+                raise LedgerCorruption(
+                    f"{path}: line {idx + 1} of {len(lines)} is unreadable but a "
+                    f"complete record follows it, so it was committed and is now "
+                    f"lost ({exc}). Refusing to report 'nothing pending'."
+                ) from exc
+            continue
         if isinstance(rec, dict):
             out.append(rec)
     return out
@@ -116,11 +149,11 @@ class VerdictStore:
     # ---- reads --------------------------------------------------------
 
     def read_verdicts(self) -> list[Verdict]:
-        return [row_to_verdict(r) for r in _read_records(self.verdicts_path)]
+        return [row_to_verdict(r) for r in _read_records(self.verdicts_path, strict=True)]
 
     def read_acks(self) -> set[tuple[str, str, str, str]]:
         keys: set[tuple[str, str, str, str]] = set()
-        for rec in _read_records(self.acks_path):
+        for rec in _read_records(self.acks_path, strict=False):
             key = rec.get("key")
             if isinstance(key, list) and len(key) == 4:
                 keys.add((str(key[0]), str(key[1]), str(key[2]), str(key[3])))
@@ -143,7 +176,7 @@ class VerdictStore:
         acks = self.read_acks()
         stamps = [
             float(rec.get("_at", 0.0))
-            for rec in _read_records(self.verdicts_path)
+            for rec in _read_records(self.verdicts_path, strict=True)
             if ack_key(row_to_verdict(rec)) not in acks
         ]
         if not stamps:

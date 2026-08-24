@@ -166,8 +166,24 @@ class TestTornWriteMustNotSwallowTheNextRecord:
     as well as a trailing one, so a torn prefix can only ever corrupt itself.
     """
 
-    def test_a_good_record_after_a_torn_one_still_reads(self, tmp_path: Path) -> None:
-        from sibyl.monitoring.verdict_store import VerdictStore
+    def test_a_good_record_after_a_torn_one_is_physically_intact(self, tmp_path: Path) -> None:
+        """The self-synchronizing newline does its job: the bytes of both real
+        records survive a tear between them.
+
+        Reading them is a separate question. Once a complete record lands after
+        a torn one, the tear is mid-file and indistinguishable from committed
+        corruption, so `read_verdicts` raises (see
+        TestMidFileCorruptionIsNotATear). Alarm authority fails OPEN: a loud,
+        operator-clearable false alarm on a crash is the safe direction, whereas
+        continuing silently is the original incident.
+
+        FOLLOW-UP: startup compaction — quarantine a torn TAIL to a sidecar
+        before the first append — removes the false-alarm case entirely by
+        ensuring a tear never becomes mid-file.
+        """
+        import pytest
+
+        from sibyl.monitoring.verdict_store import LedgerCorruption, VerdictStore
 
         p = tmp_path / "v.log"
         s = VerdictStore(p, tmp_path / "a.log")
@@ -176,10 +192,13 @@ class TestTornWriteMustNotSwallowTheNextRecord:
             fh.write('{"source":"data/research/r/b/outcome.json","run":"r","att')
         s.append_verdict(_v(content_sha256="bbb"))
 
-        shas = {v.content_sha256 for v in s.read_verdicts()}
-
-        assert "bbb" in shas, "the record written AFTER a torn write must survive"
-        assert "aaa" in shas, "and so must the one written before it"
+        raw = p.read_text()
+        assert '"aaa"' in raw and '"bbb"' in raw, (
+            "without the leading newline the good record would have been glued "
+            "onto the torn prefix and both bytes lost"
+        )
+        with pytest.raises(LedgerCorruption):
+            s.read_verdicts()
 
     def test_an_ack_after_a_torn_ack_still_reads(self, tmp_path: Path) -> None:
         """Same hazard on the ack log: losing an ack causes a duplicate send
@@ -197,3 +216,107 @@ class TestTornWriteMustNotSwallowTheNextRecord:
         s.append_ack(second)
 
         assert s.pending() == [], "both acks must survive a torn write between them"
+
+
+class TestMidFileCorruptionIsNotATear:
+    """Panel F6, CRITICAL. A torn TAIL is our own in-progress write — retry. A
+    corrupt line with complete records AFTER it was already write+fsync'd, so it
+    is a COMMITTED verdict that is now gone.
+
+    Conflating them reproduces the original incident: dropped verdicts fold with
+    intact acks to pending()==[], oldest_pending_age()==None, watchdog green —
+    'HALT sat unread while the health line said OK'.
+    """
+
+    def test_a_corrupt_line_with_records_after_it_raises(self, tmp_path: Path) -> None:
+        import pytest
+
+        from sibyl.monitoring.verdict_store import LedgerCorruption, VerdictStore
+
+        p = tmp_path / "v.log"
+        s = VerdictStore(p, tmp_path / "a.log")
+        s.append_verdict(_v(content_sha256="aaa"))
+        with p.open("a") as fh:
+            fh.write("\n{corrupt-mid-file\n")
+        s.append_verdict(_v(content_sha256="bbb"))  # a complete record AFTER the damage
+
+        with pytest.raises(LedgerCorruption):
+            s.read_verdicts()
+
+    def test_a_torn_tail_is_still_tolerated(self, tmp_path: Path) -> None:
+        """The recoverable case must keep working — no false alarms on crash."""
+        from sibyl.monitoring.verdict_store import VerdictStore
+
+        p = tmp_path / "v.log"
+        s = VerdictStore(p, tmp_path / "a.log")
+        s.append_verdict(_v(content_sha256="aaa"))
+        with p.open("a") as fh:
+            fh.write('\n{"source":"x","run":"r","att')  # killed mid-write, at EOF
+
+        assert len(s.read_verdicts()) == 1
+
+    def test_oldest_pending_age_never_reports_healthy_on_a_broken_ledger(
+        self, tmp_path: Path
+    ) -> None:
+        """'I cannot read the outbox' must never translate to 'nothing pending'."""
+        import pytest
+
+        from sibyl.monitoring.verdict_store import LedgerCorruption, VerdictStore
+
+        p = tmp_path / "v.log"
+        s = VerdictStore(p, tmp_path / "a.log")
+        s.append_verdict(_v(content_sha256="aaa"))
+        s.append_ack(_v(content_sha256="aaa"))
+        with p.open("a") as fh:
+            fh.write("\n{corrupt\n")
+        s.append_verdict(_v(content_sha256="bbb"))
+        s.append_ack(_v(content_sha256="bbb"))
+
+        # Everything readable is acked, so a naive fold would say "all clear".
+        with pytest.raises(LedgerCorruption):
+            s.oldest_pending_age(now=1.0)
+
+    def test_a_corrupt_ACK_line_stays_lenient(self, tmp_path: Path) -> None:
+        """Dropping an ack costs a duplicate send — the safe direction. Only the
+        VERDICT log is strict."""
+        from sibyl.monitoring.verdict_store import VerdictStore
+
+        a = tmp_path / "a.log"
+        s = VerdictStore(tmp_path / "v.log", a)
+        v = _v()
+        s.append_verdict(v)
+        s.append_ack(v)
+        with a.open("a") as fh:
+            fh.write("\n{corrupt-ack\n")
+        s.append_ack(_v(content_sha256="zzz"))
+
+        assert s.pending() == [], "a corrupt ack line must not raise or lose the real ack"
+
+
+class TestShortWriteCannotForgeDurability:
+    """Panel F6, CRITICAL. os.write may write fewer bytes than requested (ENOSPC,
+    quota, EINTR). The first version ignored the return value, so a PARTIAL line
+    was fsynced as if complete — defeating the 'one write keeps the record whole'
+    invariant and making 'an ack cannot exist without its verdict' false."""
+
+    def test_a_short_write_is_completed_not_silently_truncated(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        import os as _os
+
+        from sibyl.monitoring import verdict_store as vs
+
+        real = _os.write
+        state = {"first": True}
+
+        def stingy(fd: int, data):  # writes one byte, then behaves
+            if state["first"]:
+                state["first"] = False
+                return real(fd, data[:1])
+            return real(fd, data)
+
+        monkeypatch.setattr(vs.os, "write", stingy)
+        s = vs.VerdictStore(tmp_path / "v.log", tmp_path / "a.log")
+        s.append_verdict(_v())
+
+        assert len(s.read_verdicts()) == 1, "the record must be written in full"
