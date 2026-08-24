@@ -47,14 +47,55 @@ class TestRowRoundTrip:
 
         json.dumps(verdict_to_row(_v()))  # must not raise
 
-    def test_row_carries_notified_at_defaulting_to_unsent(self) -> None:
-        """The ledger IS the outbox: a row is born undelivered."""
+    def test_row_carries_no_mutable_delivery_field(self) -> None:
+        """Panel F5: `notified_at` on an APPEND-ONLY ledger is a contradiction.
+
+        An earlier round's phrase was "row + notified_at in one write — the
+        ledger IS the outbox". Implemented literally that is a mutable column on
+        a file you can only append to. The intent is events: the verdict append
+        IS the outbox entry, and delivery is a LATER append to a separate ack
+        log. Un-acked = fold(rows, acks).
+        """
         from sibyl.monitoring.verdict_scan import verdict_to_row
 
         row = verdict_to_row(_v())
 
-        assert "notified_at" in row
-        assert row["notified_at"] is None
+        assert "notified_at" not in row, (
+            "a field that must later be mutated cannot live on an append-only row"
+        )
+
+
+class TestDeliveryIsAFoldNotAMutation:
+    def test_a_verdict_with_no_ack_is_unacked(self) -> None:
+        from sibyl.monitoring.verdict_scan import unacked
+
+        assert unacked([_v()], acks=set()) == [_v()]
+
+    def test_an_acked_verdict_drops_out(self) -> None:
+        from sibyl.monitoring.verdict_scan import ack_key, unacked
+
+        v = _v()
+
+        assert unacked([v], acks={ack_key(v)}) == []
+
+    def test_ack_key_is_lineage_plus_content(self) -> None:
+        """A revision of the same lineage is a DIFFERENT verdict and must be
+        delivered again — same lineage with different bytes is a conflict, and
+        panel F5 was explicit that conflicts always notify."""
+        from sibyl.monitoring.verdict_scan import ack_key
+
+        assert ack_key(_v(content_sha256="aaa")) != ack_key(_v(content_sha256="bbb"))
+
+    def test_crash_between_send_and_ack_redelivers_rather_than_loses(self) -> None:
+        """Ordering makes the catastrophic case unreachable: the row is appended
+        and fsynced BEFORE the send, and the ack only after a 2xx. So a crash
+        anywhere leaves an un-acked row (retried — a duplicate send, the safe
+        direction), never an ack with no verdict behind it."""
+        from sibyl.monitoring.verdict_scan import unacked
+
+        v = _v()
+        # sent, but the process died before the ack was appended
+        assert unacked([v], acks=set()) == [v]
 
 
 class TestParseFailureIsStabilityDependent:

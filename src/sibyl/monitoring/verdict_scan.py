@@ -35,21 +35,48 @@ DEFAULT_STABLE_SECONDS = 30.0
 
 
 def verdict_to_row(v: Verdict) -> dict[str, Any]:
-    """Serialize a verdict for the ledger.
+    """Serialize a verdict for the append-only ledger.
 
-    ``notified_at`` is born ``None``: **the ledger is the outbox**. A row that
-    exists but has not been delivered is the state the retry sweeper looks for,
-    so delivery cannot be lost by a crash between the append and the send.
+    Carries **no delivery field**. An earlier design said "row + ``notified_at``
+    in one write — the ledger IS the outbox", and taking that literally puts a
+    mutable column on a file that can only be appended to. The intent survives
+    as events: appending the verdict IS the outbox entry, and delivery is a
+    LATER append to a separate ack log. Un-acked is then a fold, not an UPDATE
+    (see :func:`unacked`).
     """
-    row = asdict(v)
-    row["notified_at"] = None
-    return row
+    return asdict(v)
 
 
 def row_to_verdict(row: dict[str, Any]) -> Verdict:
-    """Inverse of :func:`verdict_to_row`, ignoring delivery bookkeeping."""
-    fields = {k: val for k, val in row.items() if k != "notified_at"}
+    """Inverse of :func:`verdict_to_row`."""
+    fields = {k: val for k, val in row.items() if k in Verdict.__dataclass_fields__}
     return Verdict(**fields)
+
+
+def ack_key(v: Verdict) -> tuple[str, str, str, str]:
+    """Delivery identity: lineage **plus content**.
+
+    Content is part of the key on purpose. Same lineage with different bytes is
+    a *revision* of a verdict, which :func:`sibyl.monitoring.verdict_ledger.ingest`
+    reports as a ``conflict`` — and a conflict must always be delivered, because
+    a changed verdict under identical provenance is research-critical.
+    """
+    return (v.run, v.attempt, v.kind, v.content_sha256)
+
+
+def unacked(verdicts: list[Verdict], *, acks: set[tuple[str, str, str, str]]) -> list[Verdict]:
+    """Verdicts still owed a delivery, computed by folding two append-only logs.
+
+    The ordering that makes this safe without a transaction::
+
+        append verdict -> fsync -> send -> on 2xx: append ack -> fsync
+
+    A crash at any point leaves either an un-acked row (redelivered next tick —
+    a duplicate send, which is the safe direction) or an acked row (done). An
+    ack with no verdict behind it is unreachable, because the send is driven
+    from the row that was already durable.
+    """
+    return [v for v in verdicts if ack_key(v) not in acks]
 
 
 def classify_parse_failure(
