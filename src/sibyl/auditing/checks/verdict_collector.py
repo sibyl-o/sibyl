@@ -36,13 +36,19 @@ STALE_HEARTBEAT_S = 3600.0
 #: A verdict undelivered this long means the transport is down, not busy.
 STALE_PENDING_S = 21600.0
 
-#: Where the collector keeps its ledger on gmk.
-DEFAULT_STORE_DIR = Path("/home/sibyl/sibyl/data/verdict_ledger")
+
+#: Where the collector keeps its ledger, derived from this file rather than
+#: hardcoded. A machine-specific absolute path makes a module unreproducible
+#: anywhere else — the same defect that made the A7 freeze-record generator
+#: unrunnable on the box that actually runs the experiment.
+def _default_store_dir() -> Path:
+    """``src/sibyl/auditing/checks/`` is four levels below the repo root."""
+    return Path(__file__).resolve().parents[4] / "data" / "verdict_ledger"
 
 
 def check_collector_liveness(store_dir: Path | None = None) -> Finding:
     """Assert the verdict collector is ticking and actually delivering."""
-    root = DEFAULT_STORE_DIR if store_dir is None else Path(store_dir)
+    root = _default_store_dir() if store_dir is None else Path(store_dir)
     hb = root / ".heartbeat"
     now = time.time()
 
