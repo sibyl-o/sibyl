@@ -24,10 +24,12 @@ import contextlib
 import fcntl
 import logging
 import os
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Protocol
 
+from sibyl.monitoring.verdict_expectations import resolve
 from sibyl.monitoring.verdict_ledger import Verdict, extract_verdict, ingest
 from sibyl.monitoring.verdict_store import VerdictStore
 
@@ -85,6 +87,33 @@ class Collector:
         self.transport = transport
         self.store = VerdictStore(Path(store_dir) / "verdicts.log", Path(store_dir) / "acks.log")
         self._lock_path = Path(store_dir) / ".collector.lock"
+        self._heartbeat_path = Path(store_dir) / ".heartbeat"
+
+    # ---- liveness ------------------------------------------------------
+
+    def heartbeat_age(self) -> float | None:
+        """Seconds since the last COMPLETED tick, or ``None`` if never.
+
+        ``None`` is deliberately not "fresh": a collector that has never run is
+        the failure mode, not a clean slate. An independent checker treats
+        unknown as broken, because with this component down every verdict
+        reverts to being silently dropped and "no new rows" is indistinguishable
+        from "nothing happened".
+        """
+        if not self._heartbeat_path.exists():
+            return None
+        return time.time() - self._heartbeat_path.stat().st_mtime
+
+    def _stamp_heartbeat(self) -> None:
+        """Record that a tick finished. Called only after real work.
+
+        PID-alive is insufficient — a collector that runs but has stopped
+        scanning looks healthy. Stamping per completed tick measures work.
+        A busy-skip deliberately does NOT stamp, or a permanently wedged lock
+        would read as healthy forever.
+        """
+        self._heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
+        self._heartbeat_path.write_text(f"{time.time():.0f}\n")
 
     # ---- single writer -------------------------------------------------
 
@@ -170,9 +199,48 @@ class Collector:
                     logger.warning("verdict conflict: %s", result.message)
                 self.store.append_verdict(v)
                 known = result.rows
-            return self._deliver()
+            self._resolve_absence(known)
+            delivered = self._deliver()
+            self._stamp_heartbeat()
+            return delivered
         finally:
             ctx.__exit__(None, None, None)
+
+    def _resolve_absence(self, verdicts: list[Verdict]) -> None:
+        """Turn expired launch registrations into recorded absences (D3).
+
+        A verdict that never arrived is only visible here: the exit status
+        cannot carry it, so an unregistered-and-silent run is unrecoverable.
+        Only a hard-deadline miss is appended — RUNNING and OVERDUE are states,
+        not losses, and paging on them would false-alarm on every slow-but-fine
+        run.
+        """
+        import time as _time
+
+        from sibyl.monitoring.verdict_expectations import NO_ARTIFACT as _MISSING
+
+        now = _time.time()
+        expectations = self.store.open_expectations()
+        known = {(v.run, v.attempt, v.kind) for v in self.store.read_verdicts()}
+        for exp in expectations:
+            r = resolve(exp, verdicts=verdicts, expectations=expectations, now=now)
+            if r.state != _MISSING:
+                continue
+            if (exp.run, exp.attempt, "absent") in known:
+                continue  # already recorded; do not re-append every tick
+            self.store.append_verdict(
+                Verdict(
+                    source=f"data/research/{exp.run}/{exp.attempt}",
+                    run=exp.run,
+                    attempt=exp.attempt,
+                    kind="absent",
+                    outcome=_MISSING,
+                    actionable=True,
+                    headline=r.headline,
+                    content_sha256="",
+                    provenance={},
+                )
+            )
 
     def _deliver(self) -> int:
         """Send everything still owed. Ack only on a confirmed send."""

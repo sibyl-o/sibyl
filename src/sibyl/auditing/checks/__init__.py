@@ -21,6 +21,7 @@ from sibyl.auditing.checks import (  # noqa: F401
     runtime,
     scripts,
     systemd,
+    verdict_collector,
 )
 
 __all__ = [
@@ -39,4 +40,5 @@ __all__ = [
     "runtime",
     "scripts",
     "systemd",
+    "verdict_collector",
 ]

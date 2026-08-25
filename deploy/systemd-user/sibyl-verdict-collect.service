@@ -1,0 +1,36 @@
+[Unit]
+# B-7: the RSI research-verdict collector.
+#
+# Exists because a blessed exit code collapses to 0 (measured, systemd 257), so
+# `sealed` and `terminal detection` are byte-identical at every systemd surface
+# and the exit status cannot carry a verdict. The artifact is the only channel —
+# and a canary HALT, a TERMINAL derivation and an INSTRUMENT_REFUSAL each sat
+# unread for days while their artifacts were on disk.
+#
+# sibyl: no-exit-contract (collector, not a detector — plain 0/non-zero)
+#
+# PERMANENT, not transient. Transients were the original footgun: they inherit
+# no SuccessExitStatus and vanish when they go inactive.
+Description=Sibyl RSI verdict collector (B-7) — reads research verdicts, pages the actionable ones
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# --root is the repo, so data/research resolves the same way the launchers write it.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl monitor verdict-collect \
+    --root /home/sibyl/sibyl \
+    --store-dir /home/sibyl/sibyl/data/verdict_ledger
+# A slow tick that overlaps the next timer fire exits 0 (CollectorBusy), so this
+# only needs to bound a genuinely stuck run.
+TimeoutStartSec=300
+MemoryMax=256M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-verdict-collect
+
+[Install]
+WantedBy=default.target

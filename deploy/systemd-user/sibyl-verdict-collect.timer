@@ -1,0 +1,21 @@
+[Unit]
+# Five minutes is chosen against the incident, not against load. The verdicts
+# that motivated B-7 sat unread for two and three DAYS; the ad-hoc watcher that
+# replaced it delivered in five MINUTES. This makes that structural.
+#
+# Cost is a directory walk over data/research plus a stat per file — a scan
+# cursor keeps an unchanged tree cheap, and the ack fold keeps a delivered
+# verdict from re-paging on the next tick.
+Description=Poll for RSI research verdicts every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+# Persistent so a verdict that lands while the box is down is picked up on the
+# next boot rather than waiting for the following interval — a reboot is exactly
+# when a long research run is most likely to have ended.
+Persistent=true
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target

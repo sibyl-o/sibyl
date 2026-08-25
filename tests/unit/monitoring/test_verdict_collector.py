@@ -200,3 +200,50 @@ class TestTickActuallyTakesTheLock:
         c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=t)
 
         assert c.tick() == 1
+
+
+class TestHeartbeat:
+    """Panel F5: the collector dying silently is the worst end-state — every
+    verdict reverts to being dropped, and 'no new rows' looks identical to
+    'nothing happened'. A liveness signal an INDEPENDENT checker reads is what
+    converts that from silent to loud.
+
+    PID-alive is not enough: a collector that runs but has stopped scanning
+    looks healthy. The heartbeat is written per completed tick, so it measures
+    work, not existence.
+    """
+
+    def test_a_tick_stamps_the_heartbeat(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.verdict_collector import Collector
+
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+        c.tick()
+
+        assert c.heartbeat_age() is not None
+        assert c.heartbeat_age() < 60
+
+    def test_no_heartbeat_reads_as_unknown_not_as_fresh(self, tmp_path: Path) -> None:
+        """A collector that has never run must not look healthy — 'never started'
+        is the failure mode, not a clean slate."""
+        from sibyl.monitoring.verdict_collector import Collector
+
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+
+        assert c.heartbeat_age() is None
+
+    def test_a_locked_out_tick_does_not_stamp(self, tmp_path: Path) -> None:
+        """Only real work refreshes liveness. If a busy-skip stamped the
+        heartbeat, a permanently-wedged lock would read as healthy forever."""
+        from sibyl.monitoring.verdict_collector import Collector, CollectorBusy
+
+        store = tmp_path / "ledger"
+        a = Collector(root=tmp_path, store_dir=store, transport=_Transport())
+        b = Collector(root=tmp_path, store_dir=store, transport=_Transport())
+
+        with a.exclusive():
+            try:
+                b.tick()
+            except CollectorBusy:
+                pass
+
+        assert b.heartbeat_age() is None

@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from sibyl.monitoring.verdict_expectations import Expectation
 from sibyl.monitoring.verdict_ledger import Verdict
 from sibyl.monitoring.verdict_scan import ack_key, row_to_verdict, unacked, verdict_to_row
 
@@ -130,6 +131,8 @@ class VerdictStore:
     def __init__(self, verdicts_path: Path, acks_path: Path) -> None:
         self.verdicts_path = Path(verdicts_path)
         self.acks_path = Path(acks_path)
+        #: Launch registrations (D3). Same directory, same append discipline.
+        self.expectations_path = self.verdicts_path.parent / "expected.log"
 
     # ---- writes -------------------------------------------------------
 
@@ -147,6 +150,35 @@ class VerdictStore:
         )
 
     # ---- reads --------------------------------------------------------
+
+    def append_expectation(self, exp: Expectation) -> None:
+        """Register a run we expect a verdict from. Written BEFORE the launch."""
+        _append_line(self.expectations_path, {"event": "register", **exp.to_row()})
+
+    def cancel_expectation(self, exp: Expectation) -> None:
+        """Withdraw a registration whose launch failed.
+
+        Appends a cancellation rather than erasing the row — the register itself
+        is history. Without this every failed launch becomes a NO_ARTIFACT page.
+        """
+        _append_line(self.expectations_path, {"event": "cancel", **exp.to_row()})
+
+    def read_expectations(self) -> list[Expectation]:
+        """Every registration ever written, cancellations included."""
+        return [
+            Expectation.from_row(r)
+            for r in _read_records(self.expectations_path, strict=False)
+            if r.get("event") == "register"
+        ]
+
+    def open_expectations(self) -> list[Expectation]:
+        """Registrations that have not been cancelled."""
+        cancelled = {
+            (str(r["run"]), str(r["attempt"]))
+            for r in _read_records(self.expectations_path, strict=False)
+            if r.get("event") == "cancel"
+        }
+        return [e for e in self.read_expectations() if (e.run, e.attempt) not in cancelled]
 
     def read_verdicts(self) -> list[Verdict]:
         return [row_to_verdict(r) for r in _read_records(self.verdicts_path, strict=True)]
