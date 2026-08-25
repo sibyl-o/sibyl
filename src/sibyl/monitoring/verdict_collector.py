@@ -210,7 +210,7 @@ class Collector:
         """Turn expired launch registrations into recorded absences (D3).
 
         A verdict that never arrived is only visible here: the exit status
-        cannot carry it, so an unregistered-and-silent run is unrecoverable.
+        is never read, so an unregistered-and-silent run is unrecoverable.
         Only a hard-deadline miss is appended — RUNNING and OVERDUE are states,
         not losses, and paging on them would false-alarm on every slow-but-fine
         run.

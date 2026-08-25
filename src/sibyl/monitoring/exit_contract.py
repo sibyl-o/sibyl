@@ -38,19 +38,39 @@ the collision class disappears instead of being policed by a lint that aliasing
 defeats. Adopted from panel round F2, 2026-08-23 (7/7 legs rejected both a
 blanket ``SuccessExitStatus=2`` and a comment-declared contract).
 
-**What blessing an exit code does NOT buy you — measured, systemd 257.**
-``SuccessExitStatus`` does not merely stop systemd calling the code a failure:
-it **collapses the reported status to 0**::
+**What blessing an exit code does NOT buy you — re-measured on gmk, systemd
+257.13, 2026-08-25.** ``SuccessExitStatus`` flips ``Result`` to ``success`` and
+*preserves* the reported status::
 
-    exit 42 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=0
-    exit  0 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=0   <- identical
+    exit 42 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=42
+    exit  0 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=0
     exit 42 + no bless              ->  Result=exit-code ExecMainStatus=42
+    exit  2 + SuccessExitStatus=2   ->  Result=success   ExecMainStatus=2   <- the collision
 
-``ExecMainCode`` and ``StatusText`` are empty too. So "clean" and "detected" are
-byte-identical at every systemd surface, and
-``monitoring/decision_support.py`` — which reads ``ExecMainStatus`` — sees 0 for
-every detection that ever fires. This was equally true of the 19 units already
-carrying ``SuccessExitStatus=2``; it was simply never measured.
+.. warning::
+
+   An earlier version of this block claimed the blessed code **collapsed to
+   0**, making "clean" and "detected" byte-identical. That was wrong, and the
+   error was in the instrument, not systemd: a ``systemd-run`` unit defaults to
+   ``Type=simple`` and reports ``ActiveState=active`` the instant its process is
+   *forked*, so a poll read the unset ``0/0`` before the process had exited. The
+   failing rows looked correct only because a unit reaches ``failed`` after exit.
+   Re-run with ``Type=oneshot``, the status is preserved. Anything reasoning from
+   "the exit status cannot carry a verdict" inherited a measurement artifact.
+
+The status is therefore distinguishable in principle — and still unread in
+practice, which is what actually matters here: ``decision_support.py``
+enumerates from ``list-units --failed``, and a blessed unit whose ``Result`` is
+``success`` never appears in that list, so the 42 is never seen. A transient is
+also garbage-collected once it exits, so the property does not survive to be
+polled, and one integer cannot say *which* verdict fired. The artifact remains
+the only durable channel (B-7).
+
+The last row is why this module uses 42 rather than 2: blessing 2 makes a
+genuine usage error — argparse, a bad script path, a bash parse failure — read
+as ``success``. Blessing 42 leaves it at ``Result=exit-code`` where it still
+alarms. Both measured by ``scripts/systemd_exit_contract_null_battery.sh``,
+which must be run on real systemd — this cannot be established from unit tests.
 
 What this module therefore does and does not give you:
 

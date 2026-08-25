@@ -158,7 +158,7 @@ def resolve(
             (
                 f"{exp.run}/{exp.attempt} registered {elapsed / 3600:.1f}h ago and wrote NO "
                 f"verdict artifact (hard deadline {exp.hard_deadline_s / 3600:.1f}h). The exit "
-                "status cannot carry the verdict, so it is unrecoverable — a lost result, "
+                "status is never read, so it is unrecoverable — a lost result, "
                 "not a quiet run."
             ),
         )

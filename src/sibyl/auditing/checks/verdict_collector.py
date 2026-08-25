@@ -1,7 +1,10 @@
 """Liveness for the B-7 verdict collector — a checker that does not share its fate.
 
-The collector is the only channel a research verdict can travel on, because a
-blessed exit code collapses to 0 and the exit status therefore cannot carry one.
+The collector is the only channel a research verdict can travel on. A blessed
+exit code is PRESERVED in ``ExecMainStatus`` (not collapsed to 0 — that earlier
+claim was a ``Type=simple`` polling artifact), but nothing reads it: every
+consumer is failure-triggered and ``list-units --failed`` never lists a unit
+whose ``Result`` is ``success``.
 That makes its silent death the worst end-state in the system: every verdict
 reverts to being dropped, and "no new rows" is indistinguishable from "nothing
 happened" — which is the original incident wearing a different hat.

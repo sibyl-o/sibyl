@@ -1,12 +1,23 @@
 """B-7 — the RSI verdict collector's extraction layer.
 
 **Why this is load-bearing rather than convenient.**
-:mod:`sibyl.monitoring.exit_contract` §2.1a measured that ``SuccessExitStatus``
-collapses a blessed exit code to 0. ``sealed`` (exit 0) and ``terminal
-detection`` (exit 2) are therefore byte-identical at every systemd surface —
-``Result=success``, ``ExecMainStatus=0``, ``ExecMainCode`` and ``StatusText``
-empty. The exit status *cannot* carry the verdict. The artifact must, which
-makes this module the only channel a research verdict can travel on.
+``SuccessExitStatus=42`` flips ``Result`` to ``success`` but *preserves*
+``ExecMainStatus=42`` (re-measured on gmk, systemd 257.13). An earlier claim
+here — that the blessed code collapsed to 0, making a detection byte-identical
+to a clean run — was a measurement artifact: a ``Type=simple`` unit reports
+``active`` the instant its process is *forked*, so polling ``ActiveState`` read
+the unset ``0/0`` before the process had exited. Corrected with
+``Type=oneshot``, a blessed detection reads ``success|42`` against a clean
+run's ``success|0``.
+
+So the status is distinguishable in principle, and unreadable in practice, for
+three independent reasons: every consumer is failure-triggered
+(``decision_support`` enumerates ``list-units --failed``, which never lists a
+unit whose ``Result`` is ``success``, so nothing ever reads the 42); a
+transient unit is garbage-collected after it exits, so the property does not
+survive to be polled; and one integer can signal *that* a detection fired,
+never *which* one or its payload. The artifact is the only durable channel,
+which makes this module the only channel a research verdict can travel on.
 
 **The incident it is null-tested against.** A canary ``HALT`` sat unread for
 three days and a ``TERMINAL`` derivation for two, while each artifact existed on
@@ -224,8 +235,8 @@ def reconcile_run(*, run: str, attempt: str, verdicts: list[Verdict]) -> list[Ve
     """Return *verdicts*, or a single :data:`NO_ARTIFACT` row if there are none.
 
     Called when a research unit COMPLETES. A finished run that wrote nothing is
-    the worst silent path: the exit status cannot carry the verdict (§2.1a), so
-    "no artifact" means the verdict is simply gone. It must occupy a row and
+    the worst silent path: nothing reads the blessed exit status (see the module
+    docstring), so "no artifact" means the verdict is simply gone. It must occupy a row and
     page, exactly like a bad one.
     """
     if verdicts:
@@ -240,7 +251,7 @@ def reconcile_run(*, run: str, attempt: str, verdicts: list[Verdict]) -> list[Ve
             actionable=True,
             headline=(
                 f"{run}/{attempt} completed and wrote NO verdict artifact. The exit "
-                "status cannot carry the verdict, so it is unrecoverable — treat as a "
+                "status is never read, so it is unrecoverable — treat as a "
                 "lost result, not a quiet run."
             ),
             content_sha256="",
