@@ -91,15 +91,32 @@ exit  2 + SuccessExitStatus=2   ->  Result=success   ExecMainStatus=2   <- the c
 
 `SuccessExitStatus` flips `Result` to `success` and **preserves** `ExecMainStatus`.
 
-**Why the first measurement was wrong — the instrument, not systemd.** `systemd-run`
-defaults to `Type=simple`, which reports `ActiveState=active` the instant the process is
-*forked*. The harness polled `ActiveState` and then read `ExecMainStatus` of a process
-that had not exited, getting the unset `0/0` — and "unset" was read as "collapsed". Only
-the *failing* rows were correct, because a unit reaches `failed` only after exit, so those
-alone waited. Re-run with `Type=oneshot`, every success row changes. The harness now ships
-as `scripts/systemd_exit_contract_null_battery.sh` with its own null (`H0`: sleep 3, exit
-7 — read early it reports 0/0 instead of 7), because being unreproducible is what let the
-wrong number stand.
+**Why the first measurement was wrong — the instrument, not systemd.** TWO mechanisms
+produce the `0/0` artifact, and a plain `systemd-run` transient hits both, which is why the
+wrong table looked self-consistent. *Before exit:* `Type=simple` reports
+`ActiveState=active` the instant the process is **forked**, so polling `ActiveState` and
+then reading `ExecMainStatus` reads an unset field. *After exit:* a transient without
+`RemainAfterExit=yes` goes inactive and is unloaded, and `systemctl show` on an unloaded
+unit answers with **defaults** — also `0/0`. Replayed on gmk:
+
+```
+at first active : ActiveState=active   Result=success Status=0 Code=0
+after real exit : ActiveState=inactive Result=success Status=0 Code=0
+```
+
+The 42 is visible only under `Type=oneshot` + `RemainAfterExit=yes`. The harness ships as
+`scripts/systemd_exit_contract_null_battery.sh` with its own null (`H0`: sleep 3, exit 7 —
+read early it reports 0/0 instead of 7), because being unreproducible is what let the wrong
+number stand.
+
+**C2 is retracted in full — conclusion as well as premise.** The pair
+`(Result, ExecMainStatus)` encodes all three states: `success|0` clean, `success|42`
+detected, `exit-code|N` broken. "No `SuccessExitStatus` value can carry a three-state
+verdict" survives nowhere. What survives is narrower: the verdict is **unsurfaced** (every
+consumer is failure-triggered; systemd has `OnFailure=` and no `OnSuccess=`),
+**unpersisted** on the production launch path (plain `systemd-run` loses it to unit GC, per
+the replay above), and **unelaborated** (one code per detection is a bit, never the
+evidence).
 
 Consequences for this spec:
 
@@ -111,11 +128,15 @@ Consequences for this spec:
   reason first given.** The status *is* distinguishable (`success|42` vs `success|0`).
   Nothing reads it: `decision_support.py` enumerates from `list-units --failed`, and a
   blessed unit whose `Result` is `success` never appears in that list.
-- **B-7 is still forced, on three narrower grounds.** (1) Every consumer is
-  failure-triggered, per above. (2) A transient is garbage-collected once it exits, so
-  the property does not survive to be polled. (3) One integer can signal *that* a
-  detection fired, never *which* one or its payload. The artifact is the only durable
-  channel — which is exactly what the verdict collector reads.
+- **B-7 is justified on durability and payload, NOT forced by impossibility.** It is the
+  channel that carries *which* verdict fired and its evidence, and that survives the unit
+  lifecycle. An `ExecStopPost=` hook reading `$EXIT_STATUS` / `$SERVICE_RESULT` fires
+  before GC and is a genuine alternative **for the detection bit alone** — it cannot carry
+  the artifact. Do not re-state B-7 as forced; that is C2's ghost.
+- **A live defect this exposed.** `monitoring/metrics.py::_collect_timer_status` judged
+  health on `ExecMainStatus` alone, so a blessed detection set `timer_last_run_status = 1`
+  (failed). B-1 was *relocating* the false alarm, not removing it. Fixed to judge on
+  `Result`.
 
 **Panel note.** Legs that affirmed "B-1 cannot make a detection distinguishable" (C2 in
 round F2) were reasoning from the number in this section and inherited the artifact. That
