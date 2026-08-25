@@ -76,34 +76,50 @@ rendered two successful scientific detections as crashes, the liveness sweeper f
 criticals, and the operator read the resulting inbox as evidence the research program had
 failed. **It had not — it returned two rigorous negative results.**
 
-### 2.1a What blessing an exit code does NOT buy — measured, systemd 257
+### 2.1a What blessing an exit code does NOT buy — RE-measured on gmk, systemd 257.13, 2026-08-25
 
-Added after the fix was written, because it resizes the claim. Isolated on gmk:
+> **This section previously carried a wrong measurement.** It claimed the blessed
+> code collapsed to 0. It does not. The retraction and its cause are below, because
+> the error propagated into five modules, a unit file, and a panel round.
 
 ```
-exit 42 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=0
-exit  0 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=0   <- identical
+exit 42 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=42
+exit  0 + SuccessExitStatus=42  ->  Result=success   ExecMainStatus=0
 exit 42 + no bless              ->  Result=exit-code ExecMainStatus=42
-exit  2 + SuccessExitStatus=2   ->  Result=success   ExecMainStatus=0
+exit  2 + SuccessExitStatus=2   ->  Result=success   ExecMainStatus=2   <- the collision
 ```
 
-`SuccessExitStatus` does not merely stop systemd calling a code a failure — it
-**collapses the reported status to 0**. `ExecMainCode` and `StatusText` are empty
-too. So *clean* and *detected* are byte-identical at every systemd surface, and
-`monitoring/decision_support.py` — which reads `ExecMainStatus` — sees 0 for every
-detection that ever fires. **This was equally true of the seven units already carrying
-`SuccessExitStatus=2`/`=0 2`, and of the four blessing exit 1; it had simply never been
-measured.**
+`SuccessExitStatus` flips `Result` to `success` and **preserves** `ExecMainStatus`.
+
+**Why the first measurement was wrong — the instrument, not systemd.** `systemd-run`
+defaults to `Type=simple`, which reports `ActiveState=active` the instant the process is
+*forked*. The harness polled `ActiveState` and then read `ExecMainStatus` of a process
+that had not exited, getting the unset `0/0` — and "unset" was read as "collapsed". Only
+the *failing* rows were correct, because a unit reaches `failed` only after exit, so those
+alone waited. Re-run with `Type=oneshot`, every success row changes. The harness now ships
+as `scripts/systemd_exit_contract_null_battery.sh` with its own null (`H0`: sleep 3, exit
+7 — read early it reports 0/0 instead of 7), because being unreproducible is what let the
+wrong number stand.
 
 Consequences for this spec:
 
-- **B-1 still earns its place.** It stops detections being reported as crashes and
-  removes the exit-2 collision class. Those are the defects that cost three verdicts.
-- **B-1 cannot deliver "systemd tells you a detection happened."** No
-  `SuccessExitStatus` value can. That half of the three-state vocabulary never worked.
-- **B-7 is therefore forced, not optional.** If the exit status cannot carry the
-  verdict, the artifact must — which is exactly what the verdict collector reads. §5
-  was written as "the missing measurement leg"; this makes it the *only* available one.
+- **B-1 still earns its place, and 42-over-2 is now measured rather than argued.** The
+  last row is the collision: blessing 2 makes a genuine usage error — argparse, a bad
+  script path, a bash parse failure — read as `success`. Blessing 42 leaves it at
+  `Result=exit-code`, where it still alarms.
+- **B-1 does not deliver "systemd tells you a detection happened" — but not for the
+  reason first given.** The status *is* distinguishable (`success|42` vs `success|0`).
+  Nothing reads it: `decision_support.py` enumerates from `list-units --failed`, and a
+  blessed unit whose `Result` is `success` never appears in that list.
+- **B-7 is still forced, on three narrower grounds.** (1) Every consumer is
+  failure-triggered, per above. (2) A transient is garbage-collected once it exits, so
+  the property does not survive to be polled. (3) One integer can signal *that* a
+  detection fired, never *which* one or its payload. The artifact is the only durable
+  channel — which is exactly what the verdict collector reads.
+
+**Panel note.** Legs that affirmed "B-1 cannot make a detection distinguishable" (C2 in
+round F2) were reasoning from the number in this section and inherited the artifact. That
+conclusion is now retired; their reasoning from it was sound.
 
 ### 2.2 The real cost is latency, not compute
 
