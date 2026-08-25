@@ -1490,6 +1490,26 @@ def status(
     status_impl(config)
 
 
+@monitor_app.command("verdict-collect")
+def verdict_collect(
+    root: str = typer.Option(".", help="Repo root containing data/research"),
+    store_dir: str = typer.Option(
+        "data/verdict_ledger", "--store-dir", help="Where the append-only ledger lives"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Record verdicts but never deliver them"),
+) -> None:
+    """Collect RSI research verdicts and deliver the actionable ones.
+
+    The exit status of a research run cannot carry its verdict (blessing an exit
+    code collapses it to 0), so the artifact is the only channel. This reads
+    those artifacts, records them to an append-only ledger, and pages on the
+    ones that need a human.
+    """
+    from sibyl.cli.monitor_cli import verdict_collect_impl
+
+    raise typer.Exit(verdict_collect_impl(root=root, store_dir=store_dir, dry_run=dry_run))
+
+
 @monitor_app.command()
 def reset(
     config: str | None = typer.Option(None, help="Path to config file"),

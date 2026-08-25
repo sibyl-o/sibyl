@@ -122,3 +122,52 @@ def history_impl(config: str | None, last: int) -> None:
             f"pnl={reading.get('daily_pnl_cents', 0) / 100:+.2f}  "
             f"{'-> ' + ', '.join(actions) if actions else '[dim]no action[/]'}"
         )
+
+
+def verdict_collect_impl(*, root: str, store_dir: str, dry_run: bool) -> int:
+    """One pass of the B-7 research-verdict collector. Returns an exit code.
+
+    The run path for :mod:`sibyl.monitoring.verdict_collector`. CI's wiring
+    ratchet caught that module as tested-but-unwired, which was correct: without
+    a caller, B-7 is a library nothing runs.
+
+    NOT a detector — plain 0/non-zero semantics, and its unit carries
+    ``sibyl: no-exit-contract``. In particular a concurrent run exits **0**: a
+    timer firing while a slow tick is still going is routine, and painting that
+    red would be the false-alarm shape this whole spec exists to remove.
+    """
+    import logging as _logging
+    from pathlib import Path as _Path
+
+    from sibyl.monitoring.verdict_collector import Collector, CollectorBusy
+    from sibyl.monitoring.verdict_transport import TelegramTransport
+
+    log = _logging.getLogger(__name__)
+
+    class _DryRun:
+        """Records what WOULD be delivered. The operator needs to see that
+        before arming a channel that pages a phone."""
+
+        def send(self, headline: str, body: str) -> bool:  # noqa: ARG002
+            print(f"  [dry-run] would deliver: {headline}")
+            return False  # not delivered, so not acked — stays pending
+
+    transport = _DryRun() if dry_run else TelegramTransport()
+    collector = Collector(root=_Path(root), store_dir=_Path(store_dir), transport=transport)
+
+    try:
+        delivered = collector.tick()
+    except CollectorBusy:
+        print("another collector holds the lock; skipping this tick")
+        return 0
+
+    pending = collector.store.pending()
+    age = collector.store.oldest_pending_age()
+    print(
+        f"verdicts recorded={len(collector.store.read_verdicts())} "
+        f"delivered={delivered} pending={len(pending)}"
+        + (f" oldest_pending={age:.0f}s" if age is not None else "")
+    )
+    if pending:
+        log.warning("%d verdict(s) still undelivered", len(pending))
+    return 0
