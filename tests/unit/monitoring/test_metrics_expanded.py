@@ -452,7 +452,7 @@ class TestTimerStatus:
             (sysd / name).write_text("[Unit]\nDescription=test\n")
 
         class _Proc:
-            stdout = "ExecMainStatus=0\n"
+            stdout = "Result=success\nExecMainStatus=0\n"
             stderr = ""
 
         monkeypatch.setattr(metrics_mod.subprocess, "run", lambda *_a, **_kw: _Proc())
@@ -479,7 +479,7 @@ class TestTimerStatus:
         cfg.write_text(json.dumps({"units": ["sibyl-good.timer"]}))
 
         class _Proc:
-            stdout = "ExecMainStatus=0\n"
+            stdout = "Result=success\nExecMainStatus=0\n"
             stderr = ""
 
         monkeypatch.setattr(metrics_mod.subprocess, "run", lambda *_a, **_kw: _Proc())
@@ -491,7 +491,7 @@ class TestTimerStatus:
         cfg.write_text(json.dumps({"units": ["sibyl-bad.timer"]}))
 
         class _Proc:
-            stdout = "ExecMainStatus=203\n"
+            stdout = "Result=exit-code\nExecMainStatus=203\n"
             stderr = ""
 
         monkeypatch.setattr(metrics_mod.subprocess, "run", lambda *_a, **_kw: _Proc())
@@ -528,3 +528,39 @@ class TestDrawdownHelper:
         ]
         pct, usd = metrics_mod._drawdown_from_pnl_history(history)
         assert (pct, usd) == (0.0, 0.0)
+
+
+class TestTimerStatusBlessedExit:
+    """A blessed detection must not read as a failed run.
+
+    B-1 gives research units ``SuccessExitStatus=42`` so a completed-and-detected
+    run stops being rendered as a crash. Measured on gmk (systemd 257.13), that
+    leaves ``Result=success`` while ``ExecMainStatus`` *keeps* the 42 — so a
+    collector that judges health on the exit integer alone re-creates exactly the
+    false alarm B-1 exists to remove, one surface over.
+    """
+
+    def test_blessed_detection_is_ok(self, stub_reader, project_root: Path, monkeypatch):
+        cfg = project_root / "data" / "monitored_units.json"
+        cfg.write_text(json.dumps({"units": ["sibyl-research.timer"]}))
+
+        class _Proc:
+            stdout = "Result=success\nExecMainStatus=42\n"
+            stderr = ""
+
+        monkeypatch.setattr(metrics_mod.subprocess, "run", lambda *_a, **_kw: _Proc())
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_timer_last_run_status{unit="sibyl-research.timer"} 0' in body
+
+    def test_genuine_failure_still_flagged(self, stub_reader, project_root: Path, monkeypatch):
+        # The null: blessing must not blind the gauge to a real crash.
+        cfg = project_root / "data" / "monitored_units.json"
+        cfg.write_text(json.dumps({"units": ["sibyl-broken.timer"]}))
+
+        class _Proc:
+            stdout = "Result=exit-code\nExecMainStatus=1\n"
+            stderr = ""
+
+        monkeypatch.setattr(metrics_mod.subprocess, "run", lambda *_a, **_kw: _Proc())
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_timer_last_run_status{unit="sibyl-broken.timer"} 1' in body

@@ -10,14 +10,19 @@ the unset ``0/0`` before the process had exited. Corrected with
 ``Type=oneshot``, a blessed detection reads ``success|42`` against a clean
 run's ``success|0``.
 
-So the status is distinguishable in principle, and unreadable in practice, for
-three independent reasons: every consumer is failure-triggered
-(``decision_support`` enumerates ``list-units --failed``, which never lists a
-unit whose ``Result`` is ``success``, so nothing ever reads the 42); a
-transient unit is garbage-collected after it exits, so the property does not
-survive to be polled; and one integer can signal *that* a detection fired,
-never *which* one or its payload. The artifact is the only durable channel,
-which makes this module the only channel a research verdict can travel on.
+So the pair ``(Result, ExecMainStatus)`` does encode all three states. What is
+true is narrower: the verdict is carried but **unsurfaced** (every consumer is
+failure-triggered — ``decision_support`` enumerates ``list-units --failed``,
+which never lists a unit whose ``Result`` is ``success``; systemd offers
+``OnFailure=`` and no ``OnSuccess=``), **unpersisted on the production launch
+path** (plain ``systemd-run`` with no ``RemainAfterExit=yes`` loses the property
+to unit GC — replayed on gmk, a transient reads ``0/0`` after it has really
+exited), and **unelaborated** (this contract gives every detection the same 42,
+so the integer is a detection bit and never the evidence).
+
+The artifact is therefore the durable, payload-bearing channel — which makes
+this module the channel a research *verdict*, as opposed to a detection bit,
+can travel on.
 
 **The incident it is null-tested against.** A canary ``HALT`` sat unread for
 three days and a ``TERMINAL`` derivation for two, while each artifact existed on

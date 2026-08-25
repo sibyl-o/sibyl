@@ -51,26 +51,59 @@ blanket ``SuccessExitStatus=2`` and a comment-declared contract).
 
    An earlier version of this block claimed the blessed code **collapsed to
    0**, making "clean" and "detected" byte-identical. That was wrong, and the
-   error was in the instrument, not systemd: a ``systemd-run`` unit defaults to
-   ``Type=simple`` and reports ``ActiveState=active`` the instant its process is
-   *forked*, so a poll read the unset ``0/0`` before the process had exited. The
-   failing rows looked correct only because a unit reaches ``failed`` after exit.
-   Re-run with ``Type=oneshot``, the status is preserved. Anything reasoning from
-   "the exit status cannot carry a verdict" inherited a measurement artifact.
+   error was in the instrument, not systemd. **Two** mechanisms produce the
+   ``0/0`` artifact, and a plain ``systemd-run`` transient hits both — which is
+   why the wrong table looked self-consistent:
 
-The status is therefore distinguishable in principle — and still unread in
-practice, which is what actually matters here: ``decision_support.py``
-enumerates from ``list-units --failed``, and a blessed unit whose ``Result`` is
-``success`` never appears in that list, so the 42 is never seen. A transient is
-also garbage-collected once it exits, so the property does not survive to be
-polled, and one integer cannot say *which* verdict fired. The artifact remains
-the only durable channel (B-7).
+   * **Before exit.** ``systemd-run`` defaults to ``Type=simple``, which reports
+     ``ActiveState=active`` the instant the process is *forked*. Polling
+     ``ActiveState`` and then reading ``ExecMainStatus`` reads an unset field.
+   * **After exit.** A transient without ``RemainAfterExit=yes`` goes inactive
+     and is unloaded, and ``systemctl show`` on an unloaded unit answers with
+     *defaults* — which also render as ``0/0``.
 
-The last row is why this module uses 42 rather than 2: blessing 2 makes a
-genuine usage error — argparse, a bad script path, a bash parse failure — read
-as ``success``. Blessing 42 leaves it at ``Result=exit-code`` where it still
-alarms. Both measured by ``scripts/systemd_exit_contract_null_battery.sh``,
-which must be run on real systemd — this cannot be established from unit tests.
+   Replayed on gmk: a ``Type=simple`` unit running ``sleep 3; exit 42`` under
+   ``SuccessExitStatus=42`` reads ``0/0`` at first-active **and** ``0/0`` after
+   it has really exited. The 42 is visible only with ``Type=oneshot`` +
+   ``RemainAfterExit=yes``. Anything reasoning from "the exit status cannot
+   carry a verdict" inherited a measurement artifact.
+
+So the status is genuinely distinguishable — the pair
+``(Result, ExecMainStatus)`` encodes all three states: ``success|0`` clean,
+``success|42`` detected, ``exit-code|N`` broken. The earlier claim that *no*
+``SuccessExitStatus`` value could carry a three-state verdict is retired in full,
+conclusion as well as premise.
+
+What remains true is narrower, and is why the artifact is still the channel:
+
+1. **Nothing surfaces it.** ``decision_support.py`` enumerates from
+   ``list-units --failed``; a blessed unit whose ``Result`` is ``success`` never
+   appears there. systemd itself offers ``OnFailure=`` and no ``OnSuccess=``.
+2. **Nothing persists it** *on the production launch path*. Plain
+   ``systemd-run`` — no ``RemainAfterExit``, no client pinning — loses the
+   property to unit GC, as the replay above shows. (With
+   ``RemainAfterExit=yes`` it survives, at the cost of explicit cleanup.)
+3. **Nothing elaborates it.** This contract assigns every detection the single
+   value 42, so the integer carries a detection *bit*. Additional codes could
+   encode a small taxonomy, but never the evidence or payload.
+
+B-7 is therefore the *durable, payload-bearing* channel — not the only
+conceivable one. An ``ExecStopPost=`` hook reading ``$EXIT_STATUS`` /
+``$SERVICE_RESULT`` fires before GC and is a real alternative for the detection
+bit alone.
+
+The last row is why this module uses 42 rather than 2. Exit 2 is the getopt
+usage-error convention, so blessing it hides real misuse. Measured on gmk rather
+than argued, one row per failure this repo can actually produce::
+
+    argparse missing-required   bless 42 -> exit-code|2     bless 2 -> success|2
+    bash parse error            bless 42 -> exit-code|2     bless 2 -> success|2
+    missing interpreter         bless 42 -> exit-code|127   (127, not 2)
+
+Under ``SuccessExitStatus=2`` both genuine usage errors read as ``success``.
+Under 42 they stay at ``Result=exit-code``, where they still alarm. Produced by
+``scripts/systemd_exit_contract_null_battery.sh``, which must be run on real
+systemd — none of this can be established from unit tests.
 
 What this module therefore does and does not give you:
 

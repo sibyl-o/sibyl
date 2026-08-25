@@ -1,11 +1,13 @@
 [Unit]
 # B-7: the RSI research-verdict collector.
 #
-# Exists because nothing reads a blessed exit status. `SuccessExitStatus=42`
-# PRESERVES ExecMainStatus=42 (re-measured on gmk, systemd 257.13; the earlier
-# "collapses to 0" claim was a Type=simple polling artifact), but every consumer
-# is failure-triggered and `list-units --failed` never lists a unit whose Result
-# is success. The artifact is the only durable channel —
+# Exists because a blessed exit status is carried but never surfaced.
+# `SuccessExitStatus=42` PRESERVES ExecMainStatus=42 (re-measured on gmk,
+# systemd 257.13; the earlier "collapses to 0" claim was a measurement artifact
+# of the transient launch path). But every consumer is failure-triggered,
+# `list-units --failed` never lists a unit whose Result is success, systemd has
+# no OnSuccess=, and a plain transient loses the property to GC once it exits.
+# The artifact is the durable, payload-bearing channel —
 # and a canary HALT, a TERMINAL derivation and an INSTRUMENT_REFUSAL each sat
 # unread for days while their artifacts were on disk.
 #
