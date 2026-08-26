@@ -21,8 +21,7 @@ the verdict is lost with no trace.
 
 from __future__ import annotations
 
-import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict
 from typing import Any, Literal
 
 from sibyl.monitoring.verdict_ledger import Verdict
@@ -103,69 +102,31 @@ def classify_parse_failure(
     return "alarm"
 
 
-#: How the file is fingerprinted: ``(size, mtime_ns, ctime_ns, inode)``.
-#: All four are INTEGERS so a JSON round-trip is exact — ``st_mtime`` is a float
-#: whose spacing near the current epoch is ~238ns, which silently widens the
-#: collision window the fingerprint exists to close.
-Fingerprint = tuple[int, int, int, int]
-
-
-@dataclass
-class ScanCursor:
-    """Durable record of what has already been ingested.
-
-    Keyed on a stat fingerprint rather than a content hash so the common case —
-    a rescan over unchanged files — costs a ``stat`` rather than a read.
-
-    **Why ctime and inode are in the key, not just (size, mtime).** A panel
-    review (2026-08-26, 7/7 legs) found that ``(size, mtime)`` is not a content
-    identity, and that the collision is reachable in exactly this workload: a
-    verdict token flipped in place (``HALT`` -> ``STOP``, ``PASS`` -> ``FAIL``)
-    is a SAME-SIZE rewrite, and ``cp -p`` / ``rsync -a`` / ``tar -x`` all
-    preserve mtime. That combination would make the changed verdict skip
-    forever — the precise incident this collector exists to prevent.
-
-    ``st_ctime_ns`` closes it: the kernel stamps it on any data or metadata
-    write and userspace cannot set it via ``utimensat``, which is why git's stat
-    cache includes it. ``st_ino`` closes replace-by-rename and path reuse.
-
-    The cost is spurious re-reads on ``chmod``/``chown`` (which bump ctime).
-    That is the correct direction: a false POSITIVE costs one read, a false
-    NEGATIVE costs a verdict.
-    """
-
-    seen: dict[str, Fingerprint] = field(default_factory=dict)
-
-    def record(self, path: str, *, fingerprint: Fingerprint) -> None:
-        self.seen[path] = fingerprint
-
-    def is_unchanged(self, path: str, *, fingerprint: Fingerprint) -> bool:
-        return self.seen.get(path) == fingerprint
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"seen": {p: list(v) for p, v in self.seen.items()}}
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> ScanCursor:
-        """Parse, or raise — callers treat ANY failure as "start empty".
-
-        Deliberately strict: a fingerprint that is not exactly four integers is
-        corrupt, and a corrupt cursor must re-read the tree rather than be
-        partially trusted.
-        """
-        if not isinstance(data, dict):
-            raise ValueError("cursor is not an object")
-        raw = data.get("seen") or {}
-        if not isinstance(raw, dict):
-            raise ValueError("cursor 'seen' is not an object")
-        seen: dict[str, Fingerprint] = {}
-        for path, v in raw.items():
-            if not isinstance(v, (list, tuple)) or len(v) != 4:
-                raise ValueError(f"cursor entry for {path!r} is not a 4-tuple")
-            seen[str(path)] = (int(v[0]), int(v[1]), int(v[2]), int(v[3]))
-        return cls(seen=seen)
-
-
-def fingerprint_of(st: os.stat_result) -> Fingerprint:
-    """Build the fingerprint from a stat result. One place, so it cannot drift."""
-    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+# ─────────────────────────────────────────────────────────────────────────────
+# ScanCursor was REMOVED on 2026-08-26. It is not coming back in a stat-based
+# form; the reason is a measurement, not a preference.
+#
+# The idea was to skip re-reading an artifact whose stat was unchanged, saving
+# ~844ms of CPU per tick. Every stat-based identity was shown to collide with a
+# real content change:
+#
+#   (size, mtime)                      a verdict token flipped in place
+#                                      ("terminal" -> "sealed  ") is a SAME-SIZE
+#                                      rewrite, and cp -p / rsync -a / tar -x
+#                                      preserve mtime.
+#   + ctime_ns, + inode                narrows the window but does NOT close it.
+#                                      Measured on gmk (Linux, tmpfs): a rewrite
+#                                      plus os.utime within the same coarse
+#                                      timestamp granule (jiffy, ~1-4ms) leaves
+#                                      ctime_ns BYTE-IDENTICAL. A bulk `cp -p`
+#                                      restore does exactly that.
+#
+# It passed on macOS/APFS and failed on Linux — the platform that runs it.
+#
+# The cost being optimised was 844ms per 5-minute tick: a 0.28% duty cycle. The
+# cost of being wrong is a silently skipped verdict, which is the incident this
+# whole component exists to prevent. So every artifact is read every tick, on
+# purpose. Do not re-introduce a stat-keyed skip. If the read cost ever actually
+# matters, the only safe key is a hash of the bytes — which still requires the
+# read, and therefore saves almost nothing.
+# ─────────────────────────────────────────────────────────────────────────────

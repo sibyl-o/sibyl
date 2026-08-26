@@ -3,18 +3,19 @@
 # that motivated B-7 sat unread for two and three DAYS; the ad-hoc watcher that
 # replaced it delivered in five MINUTES. This makes that structural.
 #
-# Cost is a directory walk over data/research plus a stat per artifact.
-# `ScanCursor` (monitoring/verdict_scan.py) is wired into the collector as of
-# 2026-08-26, so an unchanged file costs a stat rather than a full read. It was
-# deliberately deferred until the A7 experiment sealed, because a cursor bug's
-# failure mode is SKIPPING a changed artifact — i.e. missing the verdict this
-# unit exists to catch.
+# Cost is a directory walk over data/research plus a FULL READ of every
+# recognised artifact, ~844ms CPU / 83M peak per tick. That is deliberate.
 #
-# The cursor is coarse ((size, mtime)) ON PURPOSE: a changed file is re-read and
-# its content hash then decides duplicate-vs-conflict in ingest(), so the cursor
-# can only ever cost extra work, never a wrong ingest. It is persisted only
-# after a fully successful tick, so a failed append can never mark an artifact
-# seen.
+# A stat-keyed skip (ScanCursor) was built, measured and REMOVED on 2026-08-26.
+# Measured on this box (Linux, tmpfs): a same-size rewrite plus `os.utime`
+# inside one coarse-timestamp granule (jiffy, ~1-4ms) leaves size, mtime_ns,
+# ctime_ns AND inode byte-identical — so a changed verdict would be skipped
+# forever. A bulk `cp -p` / `rsync -a` restore does exactly that. It passed on
+# macOS and failed on Linux.
+#
+# 844ms per 5 minutes is a 0.28% duty cycle. The cost of being wrong is a
+# silently skipped verdict, which is the incident this unit exists to prevent.
+# Do not re-introduce a stat-keyed skip.
 #
 # The ack fold is what keeps a delivered verdict from re-paging on the next tick.
 Description=Poll for RSI research verdicts every 5 minutes

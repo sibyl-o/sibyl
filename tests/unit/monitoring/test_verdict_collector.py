@@ -10,7 +10,6 @@ transport outage is a first-class tested state rather than an incident.
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
@@ -181,7 +180,6 @@ class TestTickActuallyTakesTheLock:
     """
 
     def test_a_tick_is_refused_while_another_holds_the_lock(self, tmp_path: Path) -> None:
-        import pytest
 
         from sibyl.monitoring.verdict_collector import Collector, CollectorBusy
 
@@ -253,23 +251,22 @@ class TestHeartbeat:
         assert b.heartbeat_age() is None
 
 
-class TestScanCursor:
-    """The cursor must make a rescan cheap WITHOUT ever skipping a changed file.
+class TestEveryArtifactIsReadEveryTick:
+    """There is deliberately NO stat-based skip. This pins that decision.
 
-    `ScanCursor` shipped fully unit-tested but was never wired into the
-    collector, so every 5-minute tick re-read every artifact under
-    data/research. Wiring it was deliberately deferred while the A7 experiment
-    was in flight: a cursor bug's failure mode is SKIPPING a changed artifact —
-    i.e. missing the verdict the collector exists to catch — which is a far worse
-    outcome than a wasted read. A7 sealed 2026-08-26.
+    A cursor keyed on (size, mtime[, ctime_ns, inode]) was built, measured and
+    REMOVED on 2026-08-26. On Linux a same-size rewrite plus os.utime inside one
+    coarse-timestamp granule (~1-4ms) leaves the entire fingerprint
+    byte-identical, so a changed verdict would be skipped forever — the incident
+    this collector exists to prevent. It passed on macOS/APFS and failed on
+    Linux, the platform that runs it.
 
-    These tests therefore weight the SAFETY direction: the skip is a performance
-    property, but "a changed file is always re-read" is a correctness property.
+    Re-reading everything costs ~844ms per 5-minute tick (0.28% duty cycle) and
+    cannot lose a verdict. If someone re-adds a skip, these tests should fail.
     """
 
     @staticmethod
     def _count_reads(monkeypatch) -> list[str]:
-        """Record every artifact read so a skip is observable, not inferred."""
         reads: list[str] = []
         original = Path.read_text
 
@@ -281,9 +278,7 @@ class TestScanCursor:
         monkeypatch.setattr(Path, "read_text", counting)
         return reads
 
-    def test_unchanged_artifact_is_not_reread_on_the_next_tick(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
+    def test_an_unchanged_artifact_is_still_reread(self, tmp_path: Path, monkeypatch) -> None:
         from sibyl.monitoring.verdict_collector import Collector
 
         _artifact(tmp_path, "data/research/rsi_run4/attempt2/outcome.json", TERMINAL)
@@ -293,84 +288,43 @@ class TestScanCursor:
         reads = self._count_reads(monkeypatch)
         c.tick()
 
-        assert reads == [], f"unchanged artifact was re-read: {reads}"
+        assert reads, "an unchanged artifact was SKIPPED — a stat-based cursor is back"
 
-    def test_a_CHANGED_artifact_is_always_reread(self, tmp_path: Path, monkeypatch) -> None:
-        """The null. A coarse (size, mtime) key must not swallow a real change."""
+    def test_rereading_does_not_duplicate_the_ledger_row(self, tmp_path: Path) -> None:
+        """Re-reading is safe because ingest() dedups on content, not metadata."""
+        from sibyl.monitoring.verdict_collector import Collector
+
+        _artifact(tmp_path, "data/research/rsi_run4/attempt2/outcome.json", TERMINAL)
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+        c.tick()
+        c.tick()
+        c.tick()
+
+        assert len(c.store.read_verdicts()) == 1, "re-reads must not grow the ledger"
+
+    def test_an_artifact_rewritten_mid_read_is_deferred_not_parsed(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """The re-stat is kept: torn bytes must never become a verdict."""
         from sibyl.monitoring.verdict_collector import Collector
 
         rel = "data/research/rsi_run4/attempt2/outcome.json"
         _artifact(tmp_path, rel, TERMINAL)
         p = tmp_path / rel
         c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+
+        original = Path.read_text
+
+        def rewrite_during_read(self, *a, **kw):  # noqa: ANN001, ANN202
+            text = original(self, *a, **kw)
+            if str(self) == str(p):
+                p.write_text(TERMINAL + " " * 50)  # grows => stat moves
+            return text
+
+        monkeypatch.setattr(Path, "read_text", rewrite_during_read)
         c.tick()
 
-        mutated = json.loads(TERMINAL)
-        mutated["outcome"] = "sealed"
-        p.write_text(json.dumps(mutated))
-        os.utime(p, (p.stat().st_atime + 10, p.stat().st_mtime + 10))
-
-        reads = self._count_reads(monkeypatch)
-        c.tick()
-
-        assert reads, "a CHANGED artifact was skipped — the cursor lost a verdict"
-        assert len(c.store.read_verdicts()) == 2, "the revision must reach the ledger"
-
-    def test_cursor_survives_a_fresh_collector(self, tmp_path: Path, monkeypatch) -> None:
-        """A restart must not re-read the whole tree — the cursor is durable."""
-        from sibyl.monitoring.verdict_collector import Collector
-
-        _artifact(tmp_path, "data/research/rsi_run4/attempt2/outcome.json", TERMINAL)
-        Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport()).tick()
-
-        reads = self._count_reads(monkeypatch)
-        Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport()).tick()
-
-        assert reads == [], f"a fresh collector re-read unchanged artifacts: {reads}"
-
-    def test_a_partly_failed_tick_persists_no_cursor_at_all(self, tmp_path: Path) -> None:
-        """The cursor is persisted ONLY after a fully successful tick.
-
-        This pins the mechanism, not just the outcome. An earlier version of this
-        test asserted only "the verdict survives", and a mutation that recorded
-        the cursor BEFORE the append still passed it — because the raise skips
-        the end-of-tick persist either way. It was passing for the wrong reason.
-
-        The failure it must catch: persisting per-file. Then a file appended
-        before a later failure would be marked seen, and if its append had ALSO
-        failed the verdict would be lost with no trace — the silent-loss shape
-        B-7 exists to remove.
-        """
-        from sibyl.monitoring.verdict_collector import Collector
-
-        _artifact(tmp_path, "data/research/rsi_run4/attempt2/outcome.json", TERMINAL)
-        _artifact(tmp_path, "data/research/rsi_run4_a7/prelaunch/sweep_artifact.json", SWEEP_OK)
-        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
-
-        real = c.store.append_verdict
-        calls = {"n": 0}
-
-        def flaky(v):  # noqa: ANN001, ANN202
-            calls["n"] += 1
-            if calls["n"] == 2:
-                raise OSError("disk full on the second verdict")
-            return real(v)
-
-        c.store.append_verdict = flaky  # type: ignore[method-assign]
-        with pytest.raises(OSError):
-            c.tick()
-
-        assert calls["n"] == 2, "the first append must have succeeded"
-        cursor_file = tmp_path / "ledger" / "scan_cursor.json"
-        assert not cursor_file.exists(), (
-            "a tick that raised persisted a cursor — a per-file persist would "
-            "mark the first artifact seen even though the tick did not complete"
-        )
-
-        # And the whole tree is still reachable on the retry.
-        c2 = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
-        c2.tick()
-        assert len(c2.store.read_verdicts()) == 2, "a verdict was lost after a failed tick"
+        assert c.store.read_verdicts() == [], "torn read was ingested instead of deferred"
 
 
 class TestSameSizeRewriteIsNeverSkipped:

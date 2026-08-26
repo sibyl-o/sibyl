@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import json
 import logging
 import os
 import time
@@ -32,7 +31,6 @@ from typing import Protocol
 
 from sibyl.monitoring.verdict_expectations import resolve
 from sibyl.monitoring.verdict_ledger import Verdict, extract_verdict, ingest
-from sibyl.monitoring.verdict_scan import Fingerprint, ScanCursor, fingerprint_of
 from sibyl.monitoring.verdict_store import VerdictStore
 
 logger = logging.getLogger(__name__)
@@ -90,8 +88,6 @@ class Collector:
         self.store = VerdictStore(Path(store_dir) / "verdicts.log", Path(store_dir) / "acks.log")
         self._lock_path = Path(store_dir) / ".collector.lock"
         self._heartbeat_path = Path(store_dir) / ".heartbeat"
-        self._cursor_path = Path(store_dir) / "scan_cursor.json"
-        self._full_scan_marker = Path(store_dir) / ".last_full_scan"
 
     # ---- liveness ------------------------------------------------------
 
@@ -155,78 +151,34 @@ class Collector:
 
     # ---- one pass -----------------------------------------------------
 
-    #: Ignore the cursor entirely this often, so any residual stat-collision
-    #: self-heals within a day instead of persisting forever. Belt to the
-    #: fingerprint's braces — the fingerprint makes an accidental skip
-    #: unreachable, this makes even a deliberate one temporary.
-    FULL_RESCAN_INTERVAL_S = 6 * 3600.0
+    def scan(self) -> list[Verdict]:
+        """Extract a verdict from EVERY recognised artifact, every tick.
 
-    def _load_cursor(self) -> ScanCursor:
-        """Read the cursor, or start empty.
+        There is deliberately no stat-based skip. A cursor keyed on
+        ``(size, mtime[, ctime, ino])`` was built, measured and removed on
+        2026-08-26: on Linux a same-size rewrite plus ``os.utime`` inside one
+        coarse-timestamp granule leaves the whole fingerprint byte-identical, so
+        a changed verdict would be skipped forever. See the note in
+        ``verdict_scan.py``. Re-reading everything costs ~844ms per 5-minute
+        tick — a 0.28% duty cycle — and cannot lose a verdict.
 
-        ANY failure yields an EMPTY cursor, which re-reads the whole tree. That
-        is the safe direction: extra work, never a skipped artifact. The except
-        clause is deliberately broad — an earlier version caught only
-        ``(OSError, ValueError, TypeError)``, so structurally-valid-but-wrong
-        JSON (``null``, ``[]``, a 1-element entry) raised ``AttributeError`` /
-        ``IndexError`` straight out of ``tick``, crash-looping the collector
-        every 5 minutes. A diagnostic file must never stop the channel a verdict
-        travels on.
-        """
-        try:
-            return ScanCursor.from_dict(json.loads(self._cursor_path.read_text()))
-        except FileNotFoundError:
-            return ScanCursor()
-        except Exception:  # noqa: BLE001 - see docstring: fail open, always
-            logger.warning("scan cursor unreadable; re-reading everything", exc_info=True)
-            return ScanCursor()
-
-    def _due_for_full_rescan(self, *, now: float) -> bool:
-        """True when the cursor should be bypassed for one pass."""
-        try:
-            return (now - self._full_scan_marker.stat().st_mtime) >= self.FULL_RESCAN_INTERVAL_S
-        except OSError:
-            return True  # never done one: do it now
-
-    def _save_cursor(self, cursor: ScanCursor) -> None:
-        """Persist atomically. A torn cursor would be read as corrupt -> re-read."""
-        tmp = self._cursor_path.with_suffix(".json.tmp")
-        try:
-            tmp.write_text(json.dumps(cursor.to_dict()))
-            os.replace(tmp, self._cursor_path)
-        except OSError:
-            logger.warning("could not persist scan cursor; next tick re-reads", exc_info=True)
-
-    def scan(self, cursor: ScanCursor | None = None) -> list[tuple[Verdict, str, Fingerprint]]:
-        """Extract a verdict from every recognised artifact under the root.
-
-        With a *cursor*, a file whose ``(size, mtime)`` is unchanged since it was
-        last INGESTED is skipped without being read. The cursor is coarse on
-        purpose: a changed file is re-read and its content hash then decides
-        duplicate-vs-conflict in :func:`ingest`, so the cursor can only ever cost
-        extra work, never a wrong ingest.
-
-        Returns the stat alongside each verdict so the caller can record the
-        cursor entry only AFTER the verdict is durable — recording it here would
-        make a failed append permanent.
+        The re-stat after reading is kept: it closes the window where an
+        artifact is rewritten WHILE being read, which would otherwise let torn
+        bytes be parsed into a verdict that never existed on disk.
         """
         base = self.root / RESEARCH_ROOT
         if not base.exists():
             return []
-        found: list[tuple[Verdict, str, Fingerprint]] = []
+        found: list[Verdict] = []
         for path in sorted(base.rglob("*")):
             if not path.is_file() or path.suffix not in _ARTIFACT_SUFFIXES:
                 continue
             rel = str(path.relative_to(self.root))
             try:
-                before = fingerprint_of(path.stat())
-            except OSError:
-                continue
-            if cursor is not None and cursor.is_unchanged(rel, fingerprint=before):
-                continue
-            try:
+                before = (path.stat().st_size, path.stat().st_mtime_ns)
                 text = path.read_text(errors="ignore")
-                after = fingerprint_of(path.stat())
+                st = path.stat()
+                after = (st.st_size, st.st_mtime_ns)
             except OSError:
                 continue
             if after != before:
@@ -242,7 +194,7 @@ class Collector:
                 logger.exception("extract_verdict failed, will retry next tick: %s", rel)
                 continue
             if v is not None:
-                found.append((v, rel, after))
+                found.append(v)
         return found
 
     def tick(self) -> int:
@@ -266,31 +218,14 @@ class Collector:
             raise CollectorBusy("another collector holds the lock") from exc
         try:
             known = self.store.read_verdicts()
-            now = time.time()
-            full = self._due_for_full_rescan(now=now)
-            cursor = self._load_cursor()
-            # A full pass reads everything but still WRITES a fresh cursor, so
-            # the next tick is fast again.
-            for v, rel, fp in self.scan(None if full else cursor):
+            for v in self.scan():
                 result = ingest(known, v)
                 if result.action == "duplicate":
-                    # Already recorded: nothing to append, but it HAS been
-                    # ingested (durably — append_verdict fsyncs), so the cursor
-                    # may skip it next tick.
-                    cursor.record(rel, fingerprint=fp)
                     continue
                 if result.action == "conflict":
                     logger.warning("verdict conflict: %s", result.message)
                 self.store.append_verdict(v)
-                # Only now, and never before: recording ahead of the append
-                # would make a failed write permanent — the file would read as
-                # "seen", never be re-read, and its verdict lost with no trace.
-                # DO NOT reorder these two lines.
-                cursor.record(rel, fingerprint=fp)
                 known = result.rows
-            self._save_cursor(cursor)
-            if full:
-                self._full_scan_marker.touch()
             self._resolve_absence(known)
             delivered = self._deliver()
             self._stamp_heartbeat()
