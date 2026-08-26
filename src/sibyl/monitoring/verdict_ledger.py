@@ -293,11 +293,19 @@ def ingest(existing: list[Verdict], new: Verdict) -> IngestResult:
       told; it is never an overwrite and never a drop.
     """
     ident = _identity(new)
-    for prior in existing:
-        if _identity(prior) != ident:
-            continue
-        if prior.content_sha256 == new.content_sha256:
+    # Every row of this lineage, not just the first. A lineage can legitimately
+    # hold several payloads (a revision is retained, never overwritten), so
+    # "have I already recorded these bytes?" must be asked of ALL of them.
+    # Returning on the first identity match made a revised lineage re-conflict
+    # on every scan and re-append forever — measured on gmk as 40 rows carrying
+    # 2 distinct content hashes, growing once per 5-minute tick.
+    prior_rows = [p for p in existing if _identity(p) == ident]
+    if prior_rows:
+        if any(p.content_sha256 == new.content_sha256 for p in prior_rows):
             return IngestResult("duplicate", existing, actionable=False)
+        # Describe the transition from the MOST RECENT payload, which is the
+        # one an operator is being asked to adjudicate against.
+        prior = prior_rows[-1]
         return IngestResult(
             "conflict",
             [*existing, new],

@@ -61,14 +61,31 @@ else
 fi
 
 echo
-echo "──── N1 vs N5: can the exit status carry a verdict? ────"
+echo "──── N1 vs N5: is a detection distinguishable from a clean run? ────"
 n1=$(get N1); n5=$(get N5)
 echo "  N1 blessed-detection = $n1"
 echo "  N5 clean-run         = $n5"
-if [ "$n1" = "$n5" ]; then
-  echo "  IDENTICAL -> status cannot carry a verdict. B-7 is forced."
+# Pin the VALUES, not an inequality. A bare `n1 != n5` also passes when
+# SuccessExitStatus was mistyped and ignored (blessed leg would read
+# exit-code|42), which is the encoding being BROKEN, not confirmed.
+if [ "$n1" = "success|42|1" ] && [ "$n5" = "success|0|1" ]; then
+  echo "  AS EXPECTED -> the status is preserved: (Result,ExecMainStatus) reads"
+  echo "                 success|42 detected vs success|0 clean. The ARTIFACT is"
+  echo "                 what justifies B-7 (durable + payload-bearing); the exit"
+  echo "                 status is not incapable of carrying a verdict."
+elif [ "$n1" = "$n5" ]; then
+  echo "  IDENTICAL -> unexpected on systemd 257.13. Suspect the INSTRUMENT first:"
+  echo "               reading pre-exit (Type=simple is active at fork) or post-GC"
+  echo "               defaults (check H0 above); wrong manager (--user vs system —"
+  echo "               a not-found unit also answers with defaults); or a .scope,"
+  echo "               whose ExecMainStatus is always 0. Only after H0 is green"
+  echo "               should you suspect this systemd differs. Do NOT revive"
+  echo "               'the status cannot carry a verdict'."
 else
-  echo "  DIFFER -> B-7's premise is WRONG; investigate."
+  echo "  DIFFER, BUT NOT AS EXPECTED -> n1=$n1 n5=$n5"
+  echo "               Do NOT conclude three-state encoding. Most likely the"
+  echo "               SuccessExitStatus= property never applied (blessed leg"
+  echo "               would read exit-code|42), or a leg failed to exec (203)."
 fi
 
 echo

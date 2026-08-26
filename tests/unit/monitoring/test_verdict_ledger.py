@@ -1,9 +1,14 @@
 """B-7: the RSI verdict collector.
 
-Panel F4 (7/7 legs) established that this is now the ONLY channel a verdict can
-travel on. §2.1a measured that blessing an exit code collapses it to 0, so
-`sealed` (0) and `terminal detection` (2) are byte-identical at every systemd
-surface. The exit status cannot carry the verdict; the artifact must.
+This is the durable, payload-bearing channel for a verdict. §2.1a originally
+claimed blessing an exit code collapses it to 0, making `sealed` and `terminal
+detection` byte-identical; that was RETRACTED — the status is preserved, and
+`(Result, ExecMainStatus)` encodes all three states. What holds is narrower: a
+blessed status is unconsumed (this deployment's exit-status consumers are all
+failure-triggered; nothing is wired to `OnSuccess=`, which does exist),
+unpersisted on the *transient* production launch path (the unit is unloaded once
+it exits), and unelaborated (one code per detection is a bit, never the
+evidence). The artifact carries what the integer cannot.
 
 THE ACCEPTANCE TEST IS THE INCIDENT. Per the standing rule that a gate is
 null-tested against the thing that motivated it, B-7 must demonstrate it would
@@ -297,3 +302,61 @@ class TestPrelaunchBundleHasItsOwnAdapter:
 
         assert v is not None
         assert "non_inert" in v.headline
+
+
+class TestRevisedLineageStillDedups:
+    """A lineage that has legitimately been revised must still dedup on re-scan.
+
+    MEASURED DEFECT (gmk, 2026-08-26): the live ledger held 40 rows carrying only
+    2 distinct ``content_sha256`` values, growing by one every 5-minute tick.
+    ``ingest`` returned on the FIRST identity match, so once the ledger held both
+    payload A and its revision B, every later scan of B was compared against A,
+    reported ``conflict``, and appended B again — unbounded, ~288 rows/day.
+
+    The delivery ack-fold masked it (``delivered=0``), which is why it showed up
+    as ledger growth rather than as operator pages.
+    """
+
+    def _v(self, text: str):
+        from sibyl.monitoring.verdict_ledger import extract_verdict
+
+        v = extract_verdict("data/research/rsi_run4/attempt2/outcome.json", text)
+        assert v is not None
+        return v
+
+    def test_rescanning_a_recorded_revision_is_a_duplicate(self) -> None:
+        import json as _json
+
+        from sibyl.monitoring.verdict_ledger import ingest
+
+        first = self._v(A6_TERMINAL_OUTCOME)
+        mutated = _json.loads(A6_TERMINAL_OUTCOME)
+        mutated["outcome"] = "sealed"
+        second = self._v(_json.dumps(mutated))
+
+        # The revision itself is a real conflict — that must not change.
+        r1 = ingest([first], second)
+        assert r1.action == "conflict", "a genuine revision is still research-critical"
+
+        # But re-scanning that SAME revision is a no-op, not a fresh conflict.
+        r2 = ingest(r1.rows, second)
+        assert r2.action == "duplicate", "re-scan of recorded bytes must not append"
+        assert r2.rows == r1.rows, "ledger must not grow on an unchanged re-scan"
+
+    def test_a_third_distinct_payload_is_still_a_conflict(self) -> None:
+        # The null: dedup must not blind the ledger to a NEW revision.
+        import json as _json
+
+        from sibyl.monitoring.verdict_ledger import ingest
+
+        first = self._v(A6_TERMINAL_OUTCOME)
+        m2 = _json.loads(A6_TERMINAL_OUTCOME)
+        m2["outcome"] = "sealed"
+        second = self._v(_json.dumps(m2))
+        m3 = _json.loads(A6_TERMINAL_OUTCOME)
+        m3["outcome"] = "instrument_refusal"
+        third = self._v(_json.dumps(m3))
+
+        rows = ingest(ingest([first], second).rows, third)
+        assert rows.action == "conflict"
+        assert len(rows.rows) == 3
