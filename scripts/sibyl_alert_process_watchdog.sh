@@ -15,14 +15,21 @@
 set -eEuo pipefail
 # Force crashes to exit 1, so the exit code space is unambiguous:
 #   0 = ran clean, nothing found
-#   2 = ran to completion AND detected something (alerted, or cooldown-suppressed)
+#  42 = ran to completion AND detected something (alerted, or cooldown-suppressed)
 #   1 = the script itself broke
 #
-# Without this trap, `set -e` propagates the FAILING COMMAND's status — and
-# `grep` exits 2 on error, `curl` exits 2 on bad usage, python can sys.exit(2).
-# A crash exiting 2 would then render as "detected and handled" = SUCCESS, which
-# is strictly worse than the ambiguity this change removes. The trap is not
-# optional garnish; it is what makes exit 2 safe to treat as success (#1613).
+# The detection code is 42, NOT 2, because 2 is the getopt usage-error
+# convention: `grep` exits 2 on error, `curl` on bad usage, argparse/click on a
+# bad flag, and bash on a parse error. While the detection code WAS 2, any of
+# those crashes rendered as "detected and handled" = SUCCESS (#1613).
+#
+# DO NOT DELETE THIS TRAP as "now redundant". The collision MOVED to 42; it did
+# not disappear. 42 is the blessed code now, so a helper or child that exits 42
+# incidentally would masquerade as a detection, and this trap is the only thing
+# that forces it to 1. What changed is which code it protects, not whether it is
+# load-bearing. It also still collapses every other crash status to 1, which is
+# what keeps "1 = the script itself broke" honest.
+# Pinned by test_trap_semantics (`sys.exit(42)` -> 1).
 #
 #
 # HONEST SCOPE — this does NOT catch everything. The ERR trap is suppressed in
@@ -33,7 +40,7 @@ set -eEuo pipefail
 # exit 0. That is pre-existing and is tracked separately — do not read the line
 # above as "no crash can ever escape".
 #
-# Deliberate `exit 0`/`exit 2` statements do NOT fire the ERR trap — verified.
+# Deliberate `exit 0`/`exit 42` statements do NOT fire the ERR trap — verified.
 trap 'exit 1' ERR
 # systemd SYSTEM-scope services run as root with no HOME set, which crashes the
 # line below under `set -u`. Default to the deploy user's home so
@@ -129,7 +136,7 @@ if [ -f "$STATE" ]; then
     LAST_KEY=$(awk 'NR==2 {print $1}' "$STATE" 2>/dev/null || echo "")
     AGE=$((NOW - LAST_TS))
     if [ "$AGE" -lt "$COOLDOWN_S" ] && [ "$LAST_KEY" = "$KEY" ]; then
-        exit 2
+        exit 42
     fi
 fi
 
@@ -140,4 +147,4 @@ emit_alert "🚨 services flapping in last 1h (≥${THRESHOLD} restarts):"$'\n'"
   # it was. Before #1613 this was `exit 1`, which marked the unit FAILED
   # on every legitimate alert — and since `set -e` also surfaces crashes
   # as exit 1, a working watchdog and a dead one were indistinguishable.
-exit 2
+exit 42

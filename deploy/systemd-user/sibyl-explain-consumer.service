@@ -15,4 +15,4 @@ WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/explain_consumer.py --max-tickets 5
 TimeoutStartSec=600
 # Exit 2 = "no pending tickets, no-op" (consumer-level signal, not a failure).
-SuccessExitStatus=2
+SuccessExitStatus=42

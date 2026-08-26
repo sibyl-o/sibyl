@@ -21,4 +21,4 @@ ExecStart=/home/sibyl/sibyl/scripts/sibyl_alert_ipc_stale.sh
 # looked healthy indefinitely. Narrowed to 2 alongside #1613, which moved
 # detections off exit 1 and added `trap 'exit 1' ERR` so every crash lands
 # on 1 and nothing else does.
-SuccessExitStatus=2
+SuccessExitStatus=42

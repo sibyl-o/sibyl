@@ -57,7 +57,7 @@ def main() -> int:
             print(f"ticket {r['ticket_id']}: {r['status']}")
 
     explained = sum(1 for r in results if r["status"] == "explained")
-    return 0 if explained > 0 else 2
+    return 0 if explained > 0 else 42
 
 
 if __name__ == "__main__":

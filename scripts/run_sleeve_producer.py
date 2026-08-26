@@ -229,7 +229,7 @@ async def _main(args: argparse.Namespace) -> int:
                 sleeve_base_cents=args.sleeve_base_cents,
             )
             print(f"DRY RUN plan: {plan}")
-            return 0 if plan is not None else 2
+            return 0 if plan is not None else 42
 
         # P3: resolve what prior sessions could not know, BEFORE the gates —
         # a filled-but-unknown order becomes the verified fill; a died order
@@ -264,7 +264,7 @@ async def _main(args: argparse.Namespace) -> int:
             not_found_exceptions=NOT_FOUND_EXCEPTIONS,
         )
         print(outcome.explain)
-        return 0 if outcome.green else 2
+        return 0 if outcome.green else 42
     finally:
         await client.close()
 

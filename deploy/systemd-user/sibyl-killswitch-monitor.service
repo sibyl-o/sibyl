@@ -11,5 +11,5 @@ WorkingDirectory=/home/sibyl/sibyl
 # Exit 2 = ran to completion and detected something (alerted, or suppressed by
 # the cooldown). Exit 1 = the script broke. See #1613 — a detection is a
 # SUCCESSFUL run of a watchdog, not a failure of it.
-SuccessExitStatus=2
+SuccessExitStatus=42
 ExecStart=/home/sibyl/sibyl/scripts/sibyl_alert_killswitch.sh
