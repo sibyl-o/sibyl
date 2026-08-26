@@ -3,9 +3,15 @@
 # that motivated B-7 sat unread for two and three DAYS; the ad-hoc watcher that
 # replaced it delivered in five MINUTES. This makes that structural.
 #
-# Cost is a directory walk over data/research plus a stat per file — a scan
-# cursor keeps an unchanged tree cheap, and the ack fold keeps a delivered
-# verdict from re-paging on the next tick.
+# Cost is a directory walk over data/research and a full read of every
+# recognised artifact — `ScanCursor` exists in monitoring/verdict_scan.py but is
+# NOT wired into the collector, so no stat-only fast path is in effect. Measured
+# at ~844ms CPU / 83M peak per tick, which is why wiring it is not urgent.
+# Deliberately deferred while a research run is in flight: a cursor bug's
+# failure mode is SKIPPING a changed artifact, i.e. missing the verdict this
+# unit exists to catch.
+#
+# The ack fold is what keeps a delivered verdict from re-paging on the next tick.
 Description=Poll for RSI research verdicts every 5 minutes
 
 [Timer]

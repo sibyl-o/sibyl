@@ -302,3 +302,61 @@ class TestPrelaunchBundleHasItsOwnAdapter:
 
         assert v is not None
         assert "non_inert" in v.headline
+
+
+class TestRevisedLineageStillDedups:
+    """A lineage that has legitimately been revised must still dedup on re-scan.
+
+    MEASURED DEFECT (gmk, 2026-08-26): the live ledger held 40 rows carrying only
+    2 distinct ``content_sha256`` values, growing by one every 5-minute tick.
+    ``ingest`` returned on the FIRST identity match, so once the ledger held both
+    payload A and its revision B, every later scan of B was compared against A,
+    reported ``conflict``, and appended B again — unbounded, ~288 rows/day.
+
+    The delivery ack-fold masked it (``delivered=0``), which is why it showed up
+    as ledger growth rather than as operator pages.
+    """
+
+    def _v(self, text: str):
+        from sibyl.monitoring.verdict_ledger import extract_verdict
+
+        v = extract_verdict("data/research/rsi_run4/attempt2/outcome.json", text)
+        assert v is not None
+        return v
+
+    def test_rescanning_a_recorded_revision_is_a_duplicate(self) -> None:
+        import json as _json
+
+        from sibyl.monitoring.verdict_ledger import ingest
+
+        first = self._v(A6_TERMINAL_OUTCOME)
+        mutated = _json.loads(A6_TERMINAL_OUTCOME)
+        mutated["outcome"] = "sealed"
+        second = self._v(_json.dumps(mutated))
+
+        # The revision itself is a real conflict — that must not change.
+        r1 = ingest([first], second)
+        assert r1.action == "conflict", "a genuine revision is still research-critical"
+
+        # But re-scanning that SAME revision is a no-op, not a fresh conflict.
+        r2 = ingest(r1.rows, second)
+        assert r2.action == "duplicate", "re-scan of recorded bytes must not append"
+        assert r2.rows == r1.rows, "ledger must not grow on an unchanged re-scan"
+
+    def test_a_third_distinct_payload_is_still_a_conflict(self) -> None:
+        # The null: dedup must not blind the ledger to a NEW revision.
+        import json as _json
+
+        from sibyl.monitoring.verdict_ledger import ingest
+
+        first = self._v(A6_TERMINAL_OUTCOME)
+        m2 = _json.loads(A6_TERMINAL_OUTCOME)
+        m2["outcome"] = "sealed"
+        second = self._v(_json.dumps(m2))
+        m3 = _json.loads(A6_TERMINAL_OUTCOME)
+        m3["outcome"] = "instrument_refusal"
+        third = self._v(_json.dumps(m3))
+
+        rows = ingest(ingest([first], second).rows, third)
+        assert rows.action == "conflict"
+        assert len(rows.rows) == 3
