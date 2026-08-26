@@ -81,12 +81,27 @@ ts_online() {
 }
 if command -v tailscale >/dev/null 2>&1; then
     _ts_deadline=$(( $(date +%s) + ${SIBYL_NETPROBE_TS_WAIT_S:-90} ))
+    _ts_rc=0
     while :; do
-        if _ts_out=$(ts_online); then
+        _ts_out=$(ts_online); _ts_rc=$?
+        if [ "$_ts_rc" -eq 0 ]; then
             append_result "tailscale" "PASS" "online ip=$_ts_out"
             break
         fi
         if [ "$(date +%s)" -ge "$_ts_deadline" ]; then
+            # rc 1 = genuinely not online (a FINDING). rc 2+ = the `tailscale
+            # status` QUERY itself failed, i.e. the instrument broke — that is
+            # not a finding and must not render as a blessed detection. Both
+            # were folded into FAIL -> exit 42 until 2026-08-26, so a broken
+            # tailscale CLI reported as a successful detection.
+            #
+            # The distinction is only drawn at the DEADLINE, not on the first
+            # failure: at boot `tailscaled` may legitimately not be up yet, and
+            # a transient rc 2 in that window is expected, not a crash.
+            if [ "$_ts_rc" -ge 2 ]; then
+                echo "network-postboot: tailscale query never succeeded (rc=$_ts_rc): $_ts_out" >&2
+                exit 1
+            fi
             append_result "tailscale" "FAIL" "not online after ${SIBYL_NETPROBE_TS_WAIT_S:-90}s ($_ts_out)"
             break
         fi

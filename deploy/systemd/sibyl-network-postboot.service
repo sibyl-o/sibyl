@@ -16,7 +16,11 @@ User=sibyl
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/bin/bash /home/sibyl/sibyl/scripts/network_postboot_probe.sh
 # Probe is fast (<10s). Cap at 60s to catch tailscale hangs.
-TimeoutStartSec=60
+# 120s, not 60: the probe waits up to 90s for tailscale (SIBYL_NETPROBE_TS_WAIT_S).
+# At 60s systemd killed the unit BEFORE it could record the FAIL result and exit
+# 42 — so the central detection case, persistent tailscale-offline, could not
+# complete. Must stay above the wait plus the remaining checks.
+TimeoutStartSec=120
 # Don't fail the whole boot if the probe trips — the JSON is the record,
 # and post_boot_sanity.sh raises the alarm via the dashboard /health path.
 # MIGRATED 2026-08-26 off the inverse convention (0=clean, 1=DETECTED, 2+=broke).
