@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import logging
 import os
 import time
@@ -31,6 +32,7 @@ from typing import Protocol
 
 from sibyl.monitoring.verdict_expectations import resolve
 from sibyl.monitoring.verdict_ledger import Verdict, extract_verdict, ingest
+from sibyl.monitoring.verdict_scan import ScanCursor
 from sibyl.monitoring.verdict_store import VerdictStore
 
 logger = logging.getLogger(__name__)
@@ -88,6 +90,7 @@ class Collector:
         self.store = VerdictStore(Path(store_dir) / "verdicts.log", Path(store_dir) / "acks.log")
         self._lock_path = Path(store_dir) / ".collector.lock"
         self._heartbeat_path = Path(store_dir) / ".heartbeat"
+        self._cursor_path = Path(store_dir) / "scan_cursor.json"
 
     # ---- liveness ------------------------------------------------------
 
@@ -151,23 +154,62 @@ class Collector:
 
     # ---- one pass -----------------------------------------------------
 
-    def scan(self) -> list[Verdict]:
-        """Extract a verdict from every recognised artifact under the root."""
+    def _load_cursor(self) -> ScanCursor:
+        """Read the cursor, or start empty.
+
+        An unreadable or corrupt cursor yields an EMPTY one, which re-reads the
+        whole tree. That is the safe direction: extra work, never a skipped
+        artifact. Never raise here — a diagnostic file must not stop the channel
+        a verdict travels on.
+        """
+        try:
+            return ScanCursor.from_dict(json.loads(self._cursor_path.read_text()))
+        except (OSError, ValueError, TypeError):
+            return ScanCursor()
+
+    def _save_cursor(self, cursor: ScanCursor) -> None:
+        """Persist atomically. A torn cursor would be read as corrupt -> re-read."""
+        tmp = self._cursor_path.with_suffix(".json.tmp")
+        try:
+            tmp.write_text(json.dumps(cursor.to_dict()))
+            os.replace(tmp, self._cursor_path)
+        except OSError:
+            logger.warning("could not persist scan cursor; next tick re-reads", exc_info=True)
+
+    def scan(self, cursor: ScanCursor | None = None) -> list[tuple[Verdict, str, int, float]]:
+        """Extract a verdict from every recognised artifact under the root.
+
+        With a *cursor*, a file whose ``(size, mtime)`` is unchanged since it was
+        last INGESTED is skipped without being read. The cursor is coarse on
+        purpose: a changed file is re-read and its content hash then decides
+        duplicate-vs-conflict in :func:`ingest`, so the cursor can only ever cost
+        extra work, never a wrong ingest.
+
+        Returns the stat alongside each verdict so the caller can record the
+        cursor entry only AFTER the verdict is durable — recording it here would
+        make a failed append permanent.
+        """
         base = self.root / RESEARCH_ROOT
         if not base.exists():
             return []
-        found: list[Verdict] = []
+        found: list[tuple[Verdict, str, int, float]] = []
         for path in sorted(base.rglob("*")):
             if not path.is_file() or path.suffix not in _ARTIFACT_SUFFIXES:
+                continue
+            rel = str(path.relative_to(self.root))
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            if cursor is not None and cursor.is_unchanged(rel, size=st.st_size, mtime=st.st_mtime):
                 continue
             try:
                 text = path.read_text(errors="ignore")
             except OSError:
                 continue
-            rel = str(path.relative_to(self.root))
             v = extract_verdict(rel, text)
             if v is not None:
-                found.append(v)
+                found.append((v, rel, st.st_size, st.st_mtime))
         return found
 
     def tick(self) -> int:
@@ -191,14 +233,23 @@ class Collector:
             raise CollectorBusy("another collector holds the lock") from exc
         try:
             known = self.store.read_verdicts()
-            for v in self.scan():
+            cursor = self._load_cursor()
+            for v, rel, size, mtime in self.scan(cursor):
                 result = ingest(known, v)
                 if result.action == "duplicate":
+                    # Already recorded: nothing to append, but it HAS been
+                    # ingested, so the cursor may skip it next tick.
+                    cursor.record(rel, size=size, mtime=mtime)
                     continue
                 if result.action == "conflict":
                     logger.warning("verdict conflict: %s", result.message)
                 self.store.append_verdict(v)
+                # Only now. Recording before the append would make a failed
+                # write permanent — the file reads as "seen", is never re-read,
+                # and its verdict is lost with no trace.
+                cursor.record(rel, size=size, mtime=mtime)
                 known = result.rows
+            self._save_cursor(cursor)
             self._resolve_absence(known)
             delivered = self._deliver()
             self._stamp_heartbeat()
