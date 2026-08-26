@@ -322,3 +322,48 @@ Middleware registration order is load-bearing and is the REVERSE of request orde
 | `incident_projector_dryrun.py` | `DryRunProjector`: the default projector `incident_hook._select_projector` falls back to when neither `SIBYL_INCIDENTS_GITHUB` nor `SIBYL_INCIDENTS_SLACK` is configured — it logs the action it WOULD take and appends it as a JSON line to `data/incidents/dryrun_projection.jsonl` (override via `sink_path`) for offline inspection, writing NOTHING off-box. Built for the P0 shadow soak so the whole ingress→signature→projection path could be exercised against real alert traffic before any GitHub write was armed; the live projectors are drop-in replacements behind the same `.project(action)` interface. Sink writes are best-effort (parent dirs created on demand, write failures logged and swallowed) and `.project()` returns `None`, which `IncidentIngress._project` normalizes to success. |
 | `ops_dashboard.py` | `create_app()` (default port 8271): the ops-portal FastAPI app factory — `DashboardDataReader` (file-first, fail-soft-PG reads, mtime+TTL cache) + `SettlementToLiveBridge` (settlement → `/ws/live` adapter), two independent fail-closed auth layers, CSP/CSRF middleware, and the lifespan's PG listeners + background push loops. Full breakdown in "Ops dashboard (`ops_dashboard.py`)" below. |
 | `portal_routes.py` | `build_router()` / `register_ws_routes()`: the portal's entire HTTP surface (9,386 lines, 90 routes) — page fragments, the `/api/portal/*` reader fleet, `Role.ADMIN` mutators, the boot-composite endpoints (`/live`, `/tomorrow`, `/chatops/overview`, `/festina`), and `/ws/live`. Full breakdown in "Portal routes (`portal_routes.py`)" below. |
+
+## The detector exit contract (`exit_contract.py`)
+
+Detectors answer two questions with one integer: `0` ran clean, `1` the detector
+broke, `DETECTED_EXIT_CODE` found something. systemd calls any non-zero exit
+`failed` unless the unit sets `SuccessExitStatus`, and **transient** units
+(`systemd-run`) inherit nothing — a gap that rendered three real RSI verdicts as
+crashes.
+
+`build_launch_argv` / `render_launch_block` generate a launch command instead of
+requiring one to be remembered; `lint_launch_text` flags launch sites that omit
+the contract, and is registered as CI check
+`repo/launch-sites::exit_contract_launch_sites`.
+
+**Detection is exit 42, not 2.** Exit 2 is the getopt *usage-error* convention —
+argparse, click, CPython on a bad script path, bash parse errors (raised before
+any ERR trap can exist), grep/diff/sed/tar/make, and `gzip` on a mere warning all
+emit it. Blessing 2 launders every one of those into "a scientific detection".
+
+**Measured limit, systemd 257:** `SuccessExitStatus` does not merely stop systemd
+calling a code a failure — it *collapses the reported status to 0*. `clean` and
+`detected` are byte-identical at every systemd surface, so the exit status cannot
+carry a verdict at all. That is why the verdict collector below exists.
+
+Three declaration markers, each meaning something different: `sibyl:
+no-exit-contract` (not a detector), `sibyl: exit-contract-legacy` (a lineage that
+cannot be remapped yet), `sibyl: exit-contract-superseded` (a signed historical
+record).
+
+## RSI verdict collector (B-7)
+
+Because the exit status cannot carry a verdict, the artifact must — and a canary
+`HALT`, a `TERMINAL` derivation and an `INSTRUMENT_REFUSAL` each sat unread for
+days while their artifacts were on disk. Run via
+`sibyl monitor verdict-collect [--dry-run]`.
+
+| File | Purpose |
+|------|---------|
+| `verdict_ledger.py` | Per-artifact adapters for the five verdict shapes, which genuinely disagree. Malformed or unrecognised is an actionable row, never silence. `reconcile_run` makes **absence a row** (`NO_ARTIFACT`); `ingest` separates `duplicate` from `conflict`. |
+| `verdict_scan.py` | Row serialization, `ack_key`, the `unacked` fold, a `(size, mtime)` scan cursor, and `classify_parse_failure` — mid-write is a retry, byte-stable is an alarm. |
+| `verdict_store.py` | Append-only `verdicts.log` + `acks.log`. Un-acked is a fold, never an UPDATE. One record = one `os.write` on `O_APPEND` + fsync, with a leading newline so a torn write can only corrupt itself. A torn **tail** is tolerated; a corrupt line with a complete record after it raises `LedgerCorruption`, because that was a committed verdict. |
+| `verdict_collector.py` | The tick: scan → ingest → persist → deliver → ack, under an `flock` single-writer lock. Ordering is the correctness argument — the verdict is durable before any send, so an outage costs a retry, not a verdict. |
+| `verdict_expectations.py` | Launch-time registration (D3) — the only absence oracle that survives, because a transient unit goes active → *gone* and polling loses that race. Two deadlines, because a7's envelope is 11–22h while a canary is minutes: **soft** is "mention it", **hard** is "this verdict is not coming". Attempt supersession is load-bearing — without it a 3–6 round runner pages on every retry. |
+| `auditing/checks/verdict_collector.py` | The independent liveness checker — heartbeat freshness plus oldest-undelivered. Registered as `monitoring/verdict-collector::verdict_collector_liveness`. A missing heartbeat is not-ok, never "fresh": never-started is the failure mode. |
+| `verdict_transport.py` | Telegram delivery. `parse_mode` is disabled because verdict headlines are statistics full of `_` and `*`, and Telegram rejects unparseable entities — Markdown would fail permanently on exactly the verdicts that matter most. |

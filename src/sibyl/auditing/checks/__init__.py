@@ -12,6 +12,7 @@ from sibyl.auditing.checks import (  # noqa: F401
     dashboard,
     data,
     domains,
+    exit_contract,
     festina,
     flywheel,
     models,
@@ -20,6 +21,7 @@ from sibyl.auditing.checks import (  # noqa: F401
     runtime,
     scripts,
     systemd,
+    verdict_collector,
 )
 
 __all__ = [
@@ -29,6 +31,7 @@ __all__ = [
     "dashboard",
     "data",
     "domains",
+    "exit_contract",
     "festina",
     "flywheel",
     "models",
@@ -37,4 +40,5 @@ __all__ = [
     "runtime",
     "scripts",
     "systemd",
+    "verdict_collector",
 ]
