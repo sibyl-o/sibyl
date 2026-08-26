@@ -128,4 +128,7 @@ cat > "$OUTPUT" <<EOF
 EOF
 
 echo "network-postboot: $overall  ($OUTPUT)" >&2
-[ "$overall" = "PASS" ] && exit 0 || exit 1
+# 42 = probe ran and DETECTED a problem. 1 is left to mean "the script broke"
+# (bash under `set -u` dies with 1), which the old `SuccessExitStatus=0 1` was
+# blessing — so a crashed probe reported success on the boot path.
+[ "$overall" = "PASS" ] && exit 0 || exit 42

@@ -261,7 +261,9 @@ def main() -> int:
     reconcilers = _build_reconcilers(only_set)
     if not reconcilers:
         print(f"[positions-reconcile] no reconcilers selected (only={args.only!r})")
-        return 1
+        # 2 = getopt usage error, NOT a detection. This returned 1 while the unit
+        # blessed 1, so a typo in --only rendered as a clean successful run.
+        return 2
 
     # Cash side (dashboard audit H3/M3): a ledger to park each broker's balance.
     # Best-effort — if PG is down we still reconcile positions.
@@ -314,10 +316,12 @@ def main() -> int:
 
     lesson_id = _write_outcome_lesson(summary, drift)
     print(json.dumps({"lesson_id": lesson_id, **summary, "drift": drift}))
-    # Escalate breaches/errors loudly (audit H8). Exit 1 so the monitored systemd
-    # unit (SuccessExitStatus=0 1) records the finding; the webhook + lesson are
-    # the primary signals.
-    return 1 if _escalate(summary, drift) else 0
+    # Escalate breaches/errors loudly (audit H8). Exit 42 so the monitored
+    # systemd unit (SuccessExitStatus=0 42) records the finding; the webhook +
+    # lesson are the primary signals. Was 1 until 2026-08-26, and the unit
+    # blessed 1 — which also blessed Python's default exit for an uncaught
+    # exception, so a crash was indistinguishable from a finding.
+    return 42 if _escalate(summary, drift) else 0
 
 
 if __name__ == "__main__":

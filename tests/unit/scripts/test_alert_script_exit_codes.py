@@ -257,17 +257,19 @@ _MIGRATED = [
     "deploy/systemd-user/sibyl-crypto-llm-challenger.service",
     "deploy/systemd-user/sibyl-sleeve-producer.service",
     "deploy/systemd-user/sibyl-dispatch-worker.service",
-]
-
-#: The INVERSE convention (0=clean, 1=detected, 2+=broke). Deliberately NOT
-#: migrated — a mechanical sweep would have inverted their meaning. They must
-#: not drift into either house-rule code.
-_INVERSE = [
+    # Migrated off the inverse convention 2026-08-26:
     "deploy/systemd/sibyl-daily-reconciler.service",
     "deploy/systemd/sibyl-network-postboot.service",
     "deploy/systemd-user/sibyl-price-cache-seam-audit.service",
     "deploy/systemd-user/sibyl-positions-reconcile.service",
 ]
+
+#: The four former INVERSE-convention units (0=clean, 1=DETECTED, 2+=broke),
+#: migrated to the house rule on 2026-08-26. Blessing 1 also blessed the DEFAULT
+#: crash status — Python's uncaught-exception exit and bash's `set -u` death —
+#: so a crashed run rendered as a finding. They are now in _MIGRATED and the
+#: inverse convention no longer exists in this tree.
+_INVERSE: list[str] = []
 
 #: Blessing anything here is allowed only with a reviewed reason. openclaw's 143
 #: is SIGTERM (128+15) on a deliberate stop; incident-sweep's 3 is its own code.
@@ -342,3 +344,22 @@ def test_no_unit_in_the_tree_blesses_bare_2_without_a_waiver() -> None:
         if "2" in _blessed_codes(rel):
             offenders.append(rel)
     assert offenders == [], f"units blessing the usage-error status 2: {offenders}"
+
+
+def test_no_unit_in_the_tree_blesses_bare_1() -> None:
+    """1 is reserved for "the script broke" and must never be a success status.
+
+    This is the backstop for the defect that motivated the 2026-08-26 migration:
+    four units carried `SuccessExitStatus=0 1` on the reasoning that 1 meant
+    DETECTED. But 1 is also the DEFAULT crash status — Python exits 1 on an
+    uncaught exception, bash exits 1 on a `set -u` death — so those units
+    rendered a crashed run as a successful finding. There is no waiver list
+    here on purpose: unlike 2 (which a per-unit code might legitimately use),
+    blessing 1 always re-creates that ambiguity.
+    """
+    offenders = []
+    for path in sorted((_REPO / "deploy").rglob("*.service")):
+        rel = str(path.relative_to(_REPO))
+        if "1" in _blessed_codes(rel):
+            offenders.append(rel)
+    assert offenders == [], f"units blessing the crash status 1: {offenders}"

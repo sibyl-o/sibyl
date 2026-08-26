@@ -89,16 +89,21 @@ def test_service_unit_exists_and_is_a_oneshot_wrapper_run() -> None:
     )
 
 
-def test_service_accepts_exit_1_as_a_finding_not_a_crash() -> None:
-    """The wrapper exits 1 when it finds a seam (mirrors positions_reconcile).
+def test_service_accepts_exit_42_as_a_finding_not_a_crash() -> None:
+    """The wrapper exits 42 when it finds a seam (the house rule).
 
-    Without ``SuccessExitStatus=0 1`` systemd marks the unit *failed* on every
+    Without ``SuccessExitStatus=0 42`` systemd marks the unit *failed* on every
     real finding, which is how a genuine detection becomes indistinguishable
     from a crashed run — and how operators learn to ignore the unit.
+
+    It was ``0 1`` until 2026-08-26. That blessed the DEFAULT crash status:
+    Python exits 1 on an uncaught exception, so a crashed audit rendered as a
+    successful finding — the same ambiguity, in the opposite direction.
     """
-    assert _values(SERVICE, "SuccessExitStatus") == ["0 1"], (
-        "sibyl-price-cache-seam-audit.service must declare `SuccessExitStatus=0 1`: "
-        "exit 1 means SEAM FOUND (webhook already fired), exit 2+ is a real crash."
+    assert _values(SERVICE, "SuccessExitStatus") == ["0 42"], (
+        "sibyl-price-cache-seam-audit.service must declare `SuccessExitStatus=0 42`: "
+        "exit 42 means SEAM FOUND (webhook already fired); 1 means the script "
+        "broke and must NOT be blessed."
     )
 
 

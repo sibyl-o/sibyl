@@ -396,7 +396,9 @@ class TestMain:
             rc = daily_reconcile.main([])
         assert rc == 0
 
-    def test_mismatch_returns_one(self) -> None:
+    def test_mismatch_returns_the_detection_code(self) -> None:
+        """42, not 1 — 1 is Python's uncaught-exception status and means BROKE."""
+
         async def _has_mismatch(_targets):
             return 1
 
@@ -405,4 +407,4 @@ class TestMain:
             patch.object(daily_reconcile, "reconcile_all", new=_has_mismatch),
         ):
             rc = daily_reconcile.main([])
-        assert rc == 1
+        assert rc == 42

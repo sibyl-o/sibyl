@@ -324,7 +324,7 @@ is itself `enabled`.
 The digest's `is_failure` now decides an inactive oneshot by its last run's
 **`Result`**, not its age (PR for OPS #1742): `Result=success` (the clean-exit or
 never-run case) is intended idle, so it isn't ticketed; a real failure still surfaces
-as `ActiveState=failed`. (For `sibyl-network-postboot` specifically, `SuccessExitStatus=0 1`
+as `ActiveState=failed`. (For `sibyl-network-postboot` specifically, `SuccessExitStatus=0 42`
 means even a probe FAIL exits `Result=success` — the `data/network_postboot.json`
 record + `post_boot_sanity.sh` raise the alarm, not a unit failure, by design.)
 
