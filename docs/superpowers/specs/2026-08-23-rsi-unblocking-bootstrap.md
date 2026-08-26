@@ -42,7 +42,7 @@ string*, comments included. The real inventory:
 |---|---|---|
 | `SuccessExitStatus=2` | 5 | the house rule |
 | `SuccessExitStatus=0 2` | 2 | the house rule |
-| **`SuccessExitStatus=0 1`** | **4** | **the INVERSE convention — see below** |
+| **`SuccessExitStatus=0 1`** | **4** | **the INVERSE convention — see below.** MIGRATED 2026-08-26: all four now carry `0 42`; the inverse convention no longer exists in the tree. |
 | `=3`, `=2 3`, `=0 143` | 3 | per-unit codes |
 
 So **seven** units follow the house rule, not nineteen.

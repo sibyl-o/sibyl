@@ -198,7 +198,7 @@ A curated, representative subset (54 units across 12 categories below) — **not
 | `sibyl-mlb-ingest.service` | oneshot | timer-triggered | MLB data ingestion |
 | `sibyl-mlb-ingest.timer` | timer | periodic | MLB ingestion schedule |
 | **Data-quality audits** (user scope) | | | |
-| `sibyl-price-cache-seam-audit.service` | oneshot | timer-triggered | Equity price-cache **scale-seam** audit (`scripts/price_cache_seam_watch.py`). Exits 1 on a finding (`SuccessExitStatus=0 1`) and fires `price_cache_seam` → Slack `#ops` + a deduped GitHub incident; artifact `data/price_cache_seam_audit.json`. Repair: `docs/runbooks/price_cache_seam_repair.md` |
+| `sibyl-price-cache-seam-audit.service` | oneshot | timer-triggered | Equity price-cache **scale-seam** audit (`scripts/price_cache_seam_watch.py`). Exits 42 on a finding (`SuccessExitStatus=0 42`; was `0 1` until 2026-08-26, which also blessed Python's crash status) and fires `price_cache_seam` → Slack `#ops` + a deduped GitHub incident; artifact `data/price_cache_seam_audit.json`. Repair: `docs/runbooks/price_cache_seam_repair.md` |
 | `sibyl-price-cache-seam-audit.timer` | timer | `Sun 02:00 UTC` | Weekly, deliberately **1 h before `sibyl-r-strategies.timer`** (Sun 03:00 UTC) — the panel run the auditor exists to gate. Ordering is pinned by `tests/unit/deploy/test_price_cache_seam_audit_unit.py` |
 | **Equities Scheduling** | | | |
 | `sibyl-equities-rebalance.service` | oneshot | timer-triggered | Monthly equities portfolio rebalance |

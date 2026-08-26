@@ -102,7 +102,7 @@ def _clean_frame() -> pd.DataFrame:
     return pd.DataFrame({"date": pd.to_datetime(dates), "close": closes, "volume": volumes})
 
 
-def test_seam_fires_a_webhook_and_exits_1(tmp_path: Path, notifier: type[_FakeNotifier]) -> None:
+def test_seam_fires_a_webhook_and_exits_42(tmp_path: Path, notifier: type[_FakeNotifier]) -> None:
     prices = tmp_path / "prices"
     prices.mkdir()
     _seam_frame().to_parquet(prices / "CRWD.parquet")
@@ -111,7 +111,7 @@ def test_seam_fires_a_webhook_and_exits_1(tmp_path: Path, notifier: type[_FakeNo
     artifact = tmp_path / "seam.json"
     rc = mod.main(["--data-dir", str(prices), "--artifact", str(artifact)])
 
-    assert rc == 1, "a seam finding must exit 1 so the systemd unit records it"
+    assert rc == 42, "a seam finding must exit 42 so the systemd unit records it"
     assert len(notifier.calls) == 1, f"expected exactly one alert, got {notifier.calls}"
     call = notifier.calls[0]
     assert call["event_type"] == "price_cache_seam"
@@ -174,7 +174,7 @@ def test_webhook_failure_does_not_swallow_the_finding(
 
     mod = _load_watch()
     rc = mod.main(["--data-dir", str(prices), "--artifact", str(tmp_path / "s.json")])
-    assert rc == 1
+    assert rc == 42
 
 
 def test_event_type_is_deliverable_and_trackable() -> None:

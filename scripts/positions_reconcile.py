@@ -180,6 +180,25 @@ def _write_outcome_lesson(summary: dict[str, Any], drift: dict[str, Any]) -> int
         return None
 
 
+def exit_code_for(summary: dict[str, Any], drift: dict[str, Any], *, escalated: bool) -> int:
+    """Map a reconcile outcome onto the house exit contract.
+
+    Pure on purpose: ``main()`` cannot be unit-tested without live brokers, so
+    the decision that carries the contract lives here where a test can reach it.
+    A first version of the test reimplemented this arithmetic inline and was
+    TAUTOLOGICAL — it passed against a mutated production path.
+
+        0   ran clean, nothing found
+        42  ran to completion AND detected drift
+        1   a reconciler ERRORED, so the run did not complete: "the script
+            broke", not a finding. Errors win over breaches — a partial
+            reconcile must never render as a successful detection.
+    """
+    if int(summary.get("total_errors", 0) or 0):
+        return 1
+    return 42 if escalated else 0
+
+
 def _escalate(summary: dict[str, Any], drift: dict[str, Any]) -> bool:
     """Fire a CRITICAL alert when reconcile finds drift breaches or errors.
 
@@ -261,7 +280,9 @@ def main() -> int:
     reconcilers = _build_reconcilers(only_set)
     if not reconcilers:
         print(f"[positions-reconcile] no reconcilers selected (only={args.only!r})")
-        return 1
+        # 2 = getopt usage error, NOT a detection. This returned 1 while the unit
+        # blessed 1, so a typo in --only rendered as a clean successful run.
+        return 2
 
     # Cash side (dashboard audit H3/M3): a ledger to park each broker's balance.
     # Best-effort — if PG is down we still reconcile positions.
@@ -314,10 +335,18 @@ def main() -> int:
 
     lesson_id = _write_outcome_lesson(summary, drift)
     print(json.dumps({"lesson_id": lesson_id, **summary, "drift": drift}))
-    # Escalate breaches/errors loudly (audit H8). Exit 1 so the monitored systemd
-    # unit (SuccessExitStatus=0 1) records the finding; the webhook + lesson are
-    # the primary signals.
-    return 1 if _escalate(summary, drift) else 0
+    # Escalate breaches/errors loudly (audit H8) — the webhook + lesson are the
+    # primary signals either way. The EXIT code then splits the two cases, which
+    # _escalate deliberately does not:
+    #
+    #   drift breaches -> 42  a finding ABOUT THE DATA; the run completed.
+    #   reconciler errors -> 1  the reconciler could not do its job, so the run
+    #                           did NOT complete. Under the house rule that is
+    #                           "the script broke", not "detected".
+    #
+    # Both were 1 (blessed) until 2026-08-26, then briefly both 42 — which would
+    # have rendered a half-finished reconcile as a successful finding.
+    return exit_code_for(summary, drift, escalated=_escalate(summary, drift))
 
 
 if __name__ == "__main__":
