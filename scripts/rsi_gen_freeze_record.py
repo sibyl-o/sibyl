@@ -132,7 +132,15 @@ lines += [
     # SuccessExitStatus, so an exit-2 TERMINAL verdict would have been recorded
     # as a launch that systemd calls a crash. legacy_detected_code=2 is the A7
     # exemption: this lineage pins driver_sha256 and refuses on drift, so its
-    # detectors cannot move to DETECTED_EXIT_CODE until the experiment seals.
+    # detectors could not move to DETECTED_EXIT_CODE while the experiment ran.
+    #
+    # A7 SEALED 2026-08-26 (TERMINAL, terminal_non_powerable, seal=0b342b41…),
+    # so the original "until it seals" condition is now met — and this stays 2
+    # ANYWAY, permanently. This function regenerates the freeze record of a
+    # launch that actually happened, and that launch really did carry
+    # SuccessExitStatus=2. Rewriting it to 42 would make the record misdescribe
+    # what ran and would break golden-equality against the sealed artifact. Do
+    # not "finish the remap" here: a historical record is not a live detector.
     render_launch_block(
         unit="sibyl-a7-collect",
         command=["/home/sibyl/sibyl/.venv/bin/python", "scripts/rsi_a7_collect.py"],

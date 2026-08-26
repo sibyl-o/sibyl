@@ -34,14 +34,14 @@ NOW=$(date +%s)
 RESTART_WARMUP_S=120
 SUB_STATE=$(systemctl --user show sibyl-dashboard.service -p SubState --value 2>/dev/null || echo)
 if [ "$SUB_STATE" = "deactivating" ] || [ "$SUB_STATE" = "stop-sigterm" ] || [ "$SUB_STATE" = "auto-restart" ]; then
-    exit 2
+    exit 42
 fi
 if SINCE=$(systemctl --user show sibyl-dashboard.service -p ActiveEnterTimestamp --value 2>/dev/null); then
     if [ -n "${SINCE:-}" ]; then
         ENTER_TS=$(date -d "$SINCE" +%s 2>/dev/null || echo 0)
         AGE=$((NOW - ENTER_TS))
         if [ "$AGE" -ge 0 ] && [ "$AGE" -lt "$RESTART_WARMUP_S" ]; then
-            exit 2
+            exit 42
         fi
     fi
 fi
@@ -106,7 +106,7 @@ if [ -f "$STATE" ]; then
         # Compare ID set: if entirely overlapping with last alerted, skip.
         OLD_SET=$(echo "$LAST_ALERTED_IDS" | tr -s '\n' ',' | sed 's/,$//')
         if [ "$OLD_SET" = "$IDS" ]; then
-            exit 2
+            exit 42
         fi
     fi
 fi

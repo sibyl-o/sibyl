@@ -5,7 +5,7 @@ machine — `scripts/unit_liveness_sweeper.py`, via systemd's failed-unit list �
 can distinguish these three states:
 
     0  ran clean, nothing found
-    2  ran to completion AND detected something (alerted, or cooldown-suppressed)
+    42 ran to completion AND detected something (alerted, or cooldown-suppressed)
     1  the script itself broke
 
 Before #1613 a detection exited 1, which systemd rendered FAILED. Two bad
@@ -36,9 +36,9 @@ _ALERT_SCRIPTS = [
     "sibyl_alert_ipc_stale.sh",
 ]
 _UNITS = {
-    "deploy/systemd-user/sibyl-process-watchdog.service": "SuccessExitStatus=2",
-    "deploy/systemd-user/sibyl-killswitch-monitor.service": "SuccessExitStatus=2",
-    "deploy/systemd/sibyl-ipc-staleness.service": "SuccessExitStatus=2",
+    "deploy/systemd-user/sibyl-process-watchdog.service": "SuccessExitStatus=42",
+    "deploy/systemd-user/sibyl-killswitch-monitor.service": "SuccessExitStatus=42",
+    "deploy/systemd/sibyl-ipc-staleness.service": "SuccessExitStatus=42",
 }
 
 
@@ -92,17 +92,21 @@ _PREAMBLE = "set -euo pipefail\ntrap 'exit 1' ERR\n"
     ("body", "expected", "why"),
     [
         ("exit 0", 0, "deliberate clean exit is untouched by the trap"),
-        ("exit 2", 2, "deliberate DETECTION exit is untouched by the trap"),
+        ("exit 42", 42, "deliberate DETECTION exit is untouched by the trap"),
         ("grep -q x /nonexistent-file-xyz", 1, "grep's error status 2 is forced to 1"),
         ("python3 -c 'import sys; sys.exit(2)'", 1, "a child exiting 2 is forced to 1"),
         ("false", 1, "a plain failure stays 1"),
     ],
 )
 def test_trap_semantics(tmp_path: Path, body: str, expected: int, why: str) -> None:
-    """Pins the exact property the unit files' SuccessExitStatus=2 relies on.
+    """Pins the exact property the unit files' SuccessExitStatus=42 relies on.
 
-    `exit 2` MUST survive (it is the detection signal) while every crash — even
+    `exit 42` MUST survive (it is the detection signal) while every crash — even
     one whose natural status is 2 — MUST become 1.
+
+    Since the remap the trap is defence in depth rather than the load-bearing
+    guard: 2 is no longer blessed, so a usage-error status fails the unit on its
+    own. The trap still earns its place by forcing every OTHER crash status to 1.
     """
     script = tmp_path / "probe.sh"
     script.write_text(f"#!/usr/bin/env bash\n{_PREAMBLE}{body}\n")
@@ -113,11 +117,14 @@ def test_trap_semantics(tmp_path: Path, body: str, expected: int, why: str) -> N
 
 @pytest.mark.parametrize(("unit", "expected"), _UNITS.items())
 def test_units_treat_detection_as_success_and_nothing_else(unit: str, expected: str) -> None:
-    """All three units must agree on `SuccessExitStatus=2`.
+    """All three units must agree on `SuccessExitStatus=42`.
 
-    `sibyl-ipc-staleness.service` previously carried `SuccessExitStatus=1 2`,
-    which rendered a CRASHED script as success — the same defect in the opposite
-    direction, live and undetected.
+    Two live defects sit behind this one assertion. `sibyl-ipc-staleness.service`
+    once carried `SuccessExitStatus=1 2`, which rendered a CRASHED script as
+    success. And while the detection code was 2, every unit here blessed the
+    getopt usage-error status, so a bad flag or a broken `grep` was laundered
+    into "detected and handled". Asserting the exact directive list is what keeps
+    either from creeping back.
     """
     text = (Path(__file__).resolve().parents[3] / unit).read_text()
     # Parse DIRECTIVES, not raw text: these files explain the old value in a
@@ -223,3 +230,24 @@ def test_home_guard_actually_prevents_the_crash(tmp_path: Path) -> None:
 
     assert run("") == 1, "without the guard, an unset HOME kills the script (the live bug)"
     assert run(': "${HOME:=/home/sibyl}"\n') == 0, "with the guard it runs clean"
+
+
+@pytest.mark.parametrize("unit", list(_UNITS))
+def test_units_no_longer_bless_the_usage_error_status(unit: str) -> None:
+    """2 must NOT be a success status for any alert unit.
+
+    This is what the 42 remap buys and the reason it was not a mechanical
+    find-and-replace. Exit 2 is the getopt usage-error convention — argparse,
+    click, a bash parse error, `grep` on a missing file. While these units
+    carried `SuccessExitStatus=2`, every one of those crashes rendered as
+    success. Measured on gmk (systemd 257.13): `exit 2` under
+    `SuccessExitStatus=2` reports `Result=success`, byte-identical to a clean
+    detection.
+    """
+    text = (Path(__file__).resolve().parents[3] / unit).read_text()
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s.startswith("SuccessExitStatus="):
+            continue
+        codes = s.split("=", 1)[1].split()
+        assert "2" not in codes, f"{unit}: still blesses the usage-error status 2 ({s})"
