@@ -152,7 +152,20 @@ class Collector:
     # ---- one pass -----------------------------------------------------
 
     def scan(self) -> list[Verdict]:
-        """Extract a verdict from every recognised artifact under the root."""
+        """Extract a verdict from EVERY recognised artifact, every tick.
+
+        There is deliberately no stat-based skip. A cursor keyed on
+        ``(size, mtime[, ctime, ino])`` was built, measured and removed on
+        2026-08-26: on Linux a same-size rewrite plus ``os.utime`` inside one
+        coarse-timestamp granule leaves the whole fingerprint byte-identical, so
+        a changed verdict would be skipped forever. See the note in
+        ``verdict_scan.py``. Re-reading everything costs ~844ms per 5-minute
+        tick — a 0.28% duty cycle — and cannot lose a verdict.
+
+        The re-stat after reading is kept: it closes the window where an
+        artifact is rewritten WHILE being read, which would otherwise let torn
+        bytes be parsed into a verdict that never existed on disk.
+        """
         base = self.root / RESEARCH_ROOT
         if not base.exists():
             return []
@@ -160,12 +173,26 @@ class Collector:
         for path in sorted(base.rglob("*")):
             if not path.is_file() or path.suffix not in _ARTIFACT_SUFFIXES:
                 continue
+            rel = str(path.relative_to(self.root))
             try:
+                before = (path.stat().st_size, path.stat().st_mtime_ns)
                 text = path.read_text(errors="ignore")
+                st = path.stat()
+                after = (st.st_size, st.st_mtime_ns)
             except OSError:
                 continue
-            rel = str(path.relative_to(self.root))
-            v = extract_verdict(rel, text)
+            if after != before:
+                # Written while we were reading. The bytes we hold may be torn,
+                # and recording `before` would freeze a fingerprint that no
+                # longer describes the file. Skip WITHOUT recording: the next
+                # tick sees a settled file. Costs one interval, never a verdict.
+                logger.info("artifact changed mid-read, deferring: %s", rel)
+                continue
+            try:
+                v = extract_verdict(rel, text)
+            except Exception:  # noqa: BLE001 - one bad artifact must not kill the pass
+                logger.exception("extract_verdict failed, will retry next tick: %s", rel)
+                continue
             if v is not None:
                 found.append(v)
         return found

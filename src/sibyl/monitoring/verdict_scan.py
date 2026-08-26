@@ -21,7 +21,7 @@ the verdict is lost with no trace.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict
 from typing import Any, Literal
 
 from sibyl.monitoring.verdict_ledger import Verdict
@@ -102,29 +102,31 @@ def classify_parse_failure(
     return "alarm"
 
 
-@dataclass
-class ScanCursor:
-    """Durable record of what has already been ingested.
-
-    Keyed on ``(size, mtime)`` rather than a content hash so the common case —
-    a rescan over unchanged files — costs a ``stat`` rather than a read. A
-    changed file is re-read and its content hash then decides duplicate-vs-
-    conflict in :func:`sibyl.monitoring.verdict_ledger.ingest`, so a coarse
-    cursor cannot cause a wrong ingest, only extra work.
-    """
-
-    seen: dict[str, tuple[int, float]] = field(default_factory=dict)
-
-    def record(self, path: str, *, size: int, mtime: float) -> None:
-        self.seen[path] = (size, mtime)
-
-    def is_unchanged(self, path: str, *, size: int, mtime: float) -> bool:
-        return self.seen.get(path) == (size, mtime)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"seen": {p: list(v) for p, v in self.seen.items()}}
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> ScanCursor:
-        raw = data.get("seen", {}) or {}
-        return cls(seen={p: (int(v[0]), float(v[1])) for p, v in raw.items()})
+# ─────────────────────────────────────────────────────────────────────────────
+# ScanCursor was REMOVED on 2026-08-26. It is not coming back in a stat-based
+# form; the reason is a measurement, not a preference.
+#
+# The idea was to skip re-reading an artifact whose stat was unchanged, saving
+# ~844ms of CPU per tick. Every stat-based identity was shown to collide with a
+# real content change:
+#
+#   (size, mtime)                      a verdict token flipped in place
+#                                      ("terminal" -> "sealed  ") is a SAME-SIZE
+#                                      rewrite, and cp -p / rsync -a / tar -x
+#                                      preserve mtime.
+#   + ctime_ns, + inode                narrows the window but does NOT close it.
+#                                      Measured on gmk (Linux, tmpfs): a rewrite
+#                                      plus os.utime within the same coarse
+#                                      timestamp granule (jiffy, ~1-4ms) leaves
+#                                      ctime_ns BYTE-IDENTICAL. A bulk `cp -p`
+#                                      restore does exactly that.
+#
+# It passed on macOS/APFS and failed on Linux — the platform that runs it.
+#
+# The cost being optimised was 844ms per 5-minute tick: a 0.28% duty cycle. The
+# cost of being wrong is a silently skipped verdict, which is the incident this
+# whole component exists to prevent. So every artifact is read every tick, on
+# purpose. Do not re-introduce a stat-keyed skip. If the read cost ever actually
+# matters, the only safe key is a hash of the bytes — which still requires the
+# read, and therefore saves almost nothing.
+# ─────────────────────────────────────────────────────────────────────────────

@@ -10,7 +10,10 @@ transport outage is a first-class tested state rather than an incident.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+import pytest
 
 
 class _Transport:
@@ -177,7 +180,6 @@ class TestTickActuallyTakesTheLock:
     """
 
     def test_a_tick_is_refused_while_another_holds_the_lock(self, tmp_path: Path) -> None:
-        import pytest
 
         from sibyl.monitoring.verdict_collector import Collector, CollectorBusy
 
@@ -247,3 +249,123 @@ class TestHeartbeat:
                 pass
 
         assert b.heartbeat_age() is None
+
+
+class TestEveryArtifactIsReadEveryTick:
+    """There is deliberately NO stat-based skip. This pins that decision.
+
+    A cursor keyed on (size, mtime[, ctime_ns, inode]) was built, measured and
+    REMOVED on 2026-08-26. On Linux a same-size rewrite plus os.utime inside one
+    coarse-timestamp granule (~1-4ms) leaves the entire fingerprint
+    byte-identical, so a changed verdict would be skipped forever — the incident
+    this collector exists to prevent. It passed on macOS/APFS and failed on
+    Linux, the platform that runs it.
+
+    Re-reading everything costs ~844ms per 5-minute tick (0.28% duty cycle) and
+    cannot lose a verdict. If someone re-adds a skip, these tests should fail.
+    """
+
+    @staticmethod
+    def _count_reads(monkeypatch) -> list[str]:
+        reads: list[str] = []
+        original = Path.read_text
+
+        def counting(self, *a, **kw):  # noqa: ANN001, ANN202
+            if "data/research" in str(self):
+                reads.append(str(self))
+            return original(self, *a, **kw)
+
+        monkeypatch.setattr(Path, "read_text", counting)
+        return reads
+
+    def test_an_unchanged_artifact_is_still_reread(self, tmp_path: Path, monkeypatch) -> None:
+        from sibyl.monitoring.verdict_collector import Collector
+
+        _artifact(tmp_path, "data/research/rsi_run4/attempt2/outcome.json", TERMINAL)
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+        c.tick()
+
+        reads = self._count_reads(monkeypatch)
+        c.tick()
+
+        assert reads, "an unchanged artifact was SKIPPED — a stat-based cursor is back"
+
+    def test_rereading_does_not_duplicate_the_ledger_row(self, tmp_path: Path) -> None:
+        """Re-reading is safe because ingest() dedups on content, not metadata."""
+        from sibyl.monitoring.verdict_collector import Collector
+
+        _artifact(tmp_path, "data/research/rsi_run4/attempt2/outcome.json", TERMINAL)
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+        c.tick()
+        c.tick()
+        c.tick()
+
+        assert len(c.store.read_verdicts()) == 1, "re-reads must not grow the ledger"
+
+    def test_an_artifact_rewritten_mid_read_is_deferred_not_parsed(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """The re-stat is kept: torn bytes must never become a verdict."""
+        from sibyl.monitoring.verdict_collector import Collector
+
+        rel = "data/research/rsi_run4/attempt2/outcome.json"
+        _artifact(tmp_path, rel, TERMINAL)
+        p = tmp_path / rel
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+
+        original = Path.read_text
+
+        def rewrite_during_read(self, *a, **kw):  # noqa: ANN001, ANN202
+            text = original(self, *a, **kw)
+            if str(self) == str(p):
+                p.write_text(TERMINAL + " " * 50)  # grows => stat moves
+            return text
+
+        monkeypatch.setattr(Path, "read_text", rewrite_during_read)
+        c.tick()
+
+        assert c.store.read_verdicts() == [], "torn read was ingested instead of deferred"
+
+
+class TestSameSizeRewriteIsNeverSkipped:
+    """The panel's CRITICAL, reproduced end-to-end.
+
+    7/7 legs found that `(size, mtime)` is not a content identity and that the
+    collision is reachable in exactly this workload: a verdict token flipped in
+    place is a SAME-SIZE rewrite, and `cp -p` / `rsync -a` / `tar -x` preserve
+    mtime. Under the old key the changed verdict skipped forever — the precise
+    incident this collector exists to prevent.
+
+    This test performs that attack: same byte length, mtime restored to its old
+    value. Only `st_ctime_ns` (kernel-stamped, unsettable from userspace)
+    distinguishes them.
+    """
+
+    def test_same_size_rewrite_with_restored_mtime_is_still_ingested(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.verdict_collector import Collector
+
+        rel = "data/research/rsi_run4/attempt2/outcome.json"
+        _artifact(tmp_path, rel, TERMINAL)
+        p = tmp_path / rel
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+        c.tick()
+        assert len(c.store.read_verdicts()) == 1
+
+        before = os.stat(p)
+        # Flip the verdict in place at IDENTICAL length, then restore mtime the
+        # way cp -p / rsync -a / tar -x would.
+        flipped = TERMINAL.replace('"terminal"', '"sealed"  ')
+        assert len(flipped) == len(TERMINAL), "the attack requires an equal-length rewrite"
+        p.write_text(flipped)
+        os.utime(p, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        after = os.stat(p)
+        assert after.st_size == before.st_size, "size unchanged"
+        assert after.st_mtime_ns == before.st_mtime_ns, "mtime restored"
+
+        c.tick()
+
+        assert len(c.store.read_verdicts()) == 2, (
+            "a same-size, mtime-preserved rewrite was SKIPPED — the cursor "
+            "silently lost a changed verdict"
+        )

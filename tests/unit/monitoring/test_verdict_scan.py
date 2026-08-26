@@ -143,39 +143,3 @@ class TestParseFailureIsStabilityDependent:
         )
 
         assert decision == "retry"
-
-
-class TestScanCursor:
-    def test_unchanged_file_is_skipped_on_rescan(self) -> None:
-        """Full rescan on start must be cheap and must not re-notify."""
-        from sibyl.monitoring.verdict_scan import ScanCursor
-
-        c = ScanCursor()
-        c.record("a.json", size=10, mtime=5.0)
-
-        assert c.is_unchanged("a.json", size=10, mtime=5.0) is True
-
-    def test_changed_size_or_mtime_is_rescanned(self) -> None:
-        from sibyl.monitoring.verdict_scan import ScanCursor
-
-        c = ScanCursor()
-        c.record("a.json", size=10, mtime=5.0)
-
-        assert c.is_unchanged("a.json", size=11, mtime=5.0) is False
-        assert c.is_unchanged("a.json", size=10, mtime=6.0) is False
-
-    def test_unseen_file_is_never_unchanged(self) -> None:
-        from sibyl.monitoring.verdict_scan import ScanCursor
-
-        assert ScanCursor().is_unchanged("new.json", size=1, mtime=1.0) is False
-
-    def test_cursor_survives_a_round_trip(self) -> None:
-        """Restart must not re-notify every historical verdict."""
-        from sibyl.monitoring.verdict_scan import ScanCursor
-
-        c = ScanCursor()
-        c.record("a.json", size=10, mtime=5.0)
-
-        restored = ScanCursor.from_dict(c.to_dict())
-
-        assert restored.is_unchanged("a.json", size=10, mtime=5.0) is True
