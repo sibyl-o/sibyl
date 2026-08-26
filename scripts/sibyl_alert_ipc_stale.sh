@@ -22,11 +22,15 @@ set -eEuo pipefail
 # The detection code is 42, NOT 2, because 2 is the getopt usage-error
 # convention: `grep` exits 2 on error, `curl` on bad usage, argparse/click on a
 # bad flag, and bash on a parse error. While the detection code WAS 2, any of
-# those crashes rendered as "detected and handled" = SUCCESS, and this ERR trap
-# was the only thing preventing it (#1613). On 42 the collision is gone at the
-# root — an unblessed 2 now fails the unit on its own — so the trap is
-# defence in depth rather than the load-bearing guard it used to be. Keep it:
-# it still forces every other crash status to 1.
+# those crashes rendered as "detected and handled" = SUCCESS (#1613).
+#
+# DO NOT DELETE THIS TRAP as "now redundant". The collision MOVED to 42; it did
+# not disappear. 42 is the blessed code now, so a helper or child that exits 42
+# incidentally would masquerade as a detection, and this trap is the only thing
+# that forces it to 1. What changed is which code it protects, not whether it is
+# load-bearing. It also still collapses every other crash status to 1, which is
+# what keeps "1 = the script itself broke" honest.
+# Pinned by test_trap_semantics (`sys.exit(42)` -> 1).
 #
 #
 # HONEST SCOPE — this does NOT catch everything. The ERR trap is suppressed in

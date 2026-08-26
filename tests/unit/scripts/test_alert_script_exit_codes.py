@@ -95,6 +95,10 @@ _PREAMBLE = "set -euo pipefail\ntrap 'exit 1' ERR\n"
         ("exit 42", 42, "deliberate DETECTION exit is untouched by the trap"),
         ("grep -q x /nonexistent-file-xyz", 1, "grep's error status 2 is forced to 1"),
         ("python3 -c 'import sys; sys.exit(2)'", 1, "a child exiting 2 is forced to 1"),
+        # The collision MOVED to 42 — it did not disappear. A helper that
+        # incidentally exits 42 must not masquerade as a detection, and the trap
+        # is the only thing standing between it and a blessed success.
+        ("python3 -c 'import sys; sys.exit(42)'", 1, "a child exiting 42 is forced to 1"),
         ("false", 1, "a plain failure stays 1"),
     ],
 )
@@ -232,22 +236,109 @@ def test_home_guard_actually_prevents_the_crash(tmp_path: Path) -> None:
     assert run(': "${HOME:=/home/sibyl}"\n') == 0, "with the guard it runs clean"
 
 
-@pytest.mark.parametrize("unit", list(_UNITS))
-def test_units_no_longer_bless_the_usage_error_status(unit: str) -> None:
-    """2 must NOT be a success status for any alert unit.
+# --------------------------------------------------------------------------
+# Tree-wide exit-contract invariants.
+#
+# The narrow version of this only checked the three _ALERT_SCRIPTS units, which
+# left four migrated units and the whole rest of the tree free to regress. A
+# panel round caught that, and caught that `sibyl-dispatch-worker` was blessing
+# 2 the entire time under the label "per-unit codes".
+# --------------------------------------------------------------------------
 
-    This is what the 42 remap buys and the reason it was not a mechanical
-    find-and-replace. Exit 2 is the getopt usage-error convention — argparse,
-    click, a bash parse error, `grep` on a missing file. While these units
-    carried `SuccessExitStatus=2`, every one of those crashes rendered as
-    success. Measured on gmk (systemd 257.13): `exit 2` under
-    `SuccessExitStatus=2` reports `Result=success`, byte-identical to a clean
-    detection.
+_REPO = Path(__file__).resolve().parents[3]
+
+#: Every unit migrated to the house rule: it MUST bless 42 and MUST NOT bless 2.
+_MIGRATED = [
+    "deploy/systemd-user/sibyl-process-watchdog.service",
+    "deploy/systemd-user/sibyl-killswitch-monitor.service",
+    "deploy/systemd/sibyl-ipc-staleness.service",
+    "deploy/systemd-user/sibyl-anomaly-triage.service",
+    "deploy/systemd-user/sibyl-explain-consumer.service",
+    "deploy/systemd-user/sibyl-crypto-llm-challenger.service",
+    "deploy/systemd-user/sibyl-sleeve-producer.service",
+    "deploy/systemd-user/sibyl-dispatch-worker.service",
+]
+
+#: The INVERSE convention (0=clean, 1=detected, 2+=broke). Deliberately NOT
+#: migrated — a mechanical sweep would have inverted their meaning. They must
+#: not drift into either house-rule code.
+_INVERSE = [
+    "deploy/systemd/sibyl-daily-reconciler.service",
+    "deploy/systemd/sibyl-network-postboot.service",
+    "deploy/systemd-user/sibyl-price-cache-seam-audit.service",
+    "deploy/systemd-user/sibyl-positions-reconcile.service",
+]
+
+#: Blessing anything here is allowed only with a reviewed reason. openclaw's 143
+#: is SIGTERM (128+15) on a deliberate stop; incident-sweep's 3 is its own code.
+_WAIVED = {
+    "deploy/systemd-user/openclaw-gateway.service",
+    "deploy/systemd-user/sibyl-incident-sweep.service",
+}
+
+
+def _blessed_codes(unit: str) -> list[str]:
+    """Effective SuccessExitStatus codes, parsed as DIRECTIVES not substrings.
+
+    These files explain retired values in comments ("This was
+    `SuccessExitStatus=1 2`"), and a substring check would read that prose as a
+    live setting.
     """
-    text = (Path(__file__).resolve().parents[3] / unit).read_text()
-    for ln in text.splitlines():
+    codes: list[str] = []
+    for ln in (_REPO / unit).read_text().splitlines():
         s = ln.strip()
-        if not s.startswith("SuccessExitStatus="):
+        if s.startswith("SuccessExitStatus="):
+            codes.extend(s.split("=", 1)[1].split())
+    return codes
+
+
+@pytest.mark.parametrize("unit", _MIGRATED)
+def test_migrated_units_bless_42_and_never_2(unit: str) -> None:
+    """The property the remap buys, asserted on BOTH sides.
+
+    2 is the getopt usage-error convention — argparse, click, a bash parse
+    error, `grep` on a missing file. While these units blessed 2, every one of
+    those crashes rendered as success. Measured on gmk (systemd 257.13):
+    `exit 2` under `SuccessExitStatus=2` reports `Result=success`,
+    indistinguishable from a real detection.
+
+    Asserting 42 IS present matters as much as 2 being absent: a unit that
+    blesses neither would fail on every legitimate detection.
+    """
+    codes = _blessed_codes(unit)
+    assert codes, f"{unit}: no SuccessExitStatus directive at all"
+    assert "42" in codes, f"{unit}: does not bless the detection code 42 ({codes})"
+    assert "2" not in codes, f"{unit}: still blesses the usage-error status 2 ({codes})"
+    assert "1" not in codes, f"{unit}: blesses 1, which is reserved for 'the script broke'"
+
+
+@pytest.mark.parametrize("unit", _INVERSE)
+def test_inverse_units_keep_their_own_convention(unit: str) -> None:
+    """The four inverse units must not drift toward the house rule piecemeal.
+
+    They read 0=clean, 1=DETECTED, 2+=broke. Migrating them is a separate,
+    per-unit change: their scripts would have to move detection off 1 first, and
+    a half-migration (unit blessing 42 while the script still exits 1) renders
+    every real detection FAILED.
+    """
+    codes = _blessed_codes(unit)
+    assert "42" not in codes, f"{unit}: inverse-convention unit drifted onto 42 ({codes})"
+    assert "2" not in codes, f"{unit}: inverse-convention unit blesses 2 ({codes})"
+
+
+def test_no_unit_in_the_tree_blesses_bare_2_without_a_waiver() -> None:
+    """Tree-wide backstop: catches a NEW unit reintroducing the collision.
+
+    Scoped tests only guard the units someone remembered to list. This one fails
+    on any unit file anywhere that blesses 2 — which is how `sibyl-dispatch-
+    worker` (`SuccessExitStatus=2 3`) went unnoticed while being described as
+    "per-unit codes, untouched".
+    """
+    offenders = []
+    for path in sorted((_REPO / "deploy").rglob("*.service")):
+        rel = str(path.relative_to(_REPO))
+        if rel in _WAIVED:
             continue
-        codes = s.split("=", 1)[1].split()
-        assert "2" not in codes, f"{unit}: still blesses the usage-error status 2 ({s})"
+        if "2" in _blessed_codes(rel):
+            offenders.append(rel)
+    assert offenders == [], f"units blessing the usage-error status 2: {offenders}"

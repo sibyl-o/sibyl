@@ -19,7 +19,12 @@
 # writing lesson rows or chat-actions rather than blind Telegram dumps.
 # Falls back to the legacy emit_alert path on any failure.
 
-set -euo pipefail
+set -eEuo pipefail
+# 1 = the script itself broke. Without this trap `set -e` propagates the FAILING
+# COMMAND's status, so a helper exiting 42 would masquerade as a detection —
+# the collision this contract exists to remove, at the new code. -E is required
+# or the trap is not inherited into functions.
+trap 'exit 1' ERR
 export PATH="$HOME/.local/bin:$PATH"
 
 STATE=/tmp/sibyl-alert-anomaly-triage.state
@@ -148,4 +153,9 @@ if [ "${SIBYL_ANOMALY_AGENT_TRIAGE:-0}" = "1" ]; then
 fi
 
 emit_alert "🚨 $N_FRESH fresh anomaly lessons in last ${WINDOW_MIN}m"$'\n'"$BODY"
-exit 1
+# 42, not 1: this is a DETECTION (the alert fired), not a broken script. It
+# exited 1 until 2026-08-26, so every successful alert rendered the unit FAILED
+# and the liveness sweeper filed an incident about the watchdog — the #1613
+# defect, still live here because this script inverted the house rule in its
+# BODY while its unit blessed the no-op code.
+exit 42

@@ -13,6 +13,9 @@ Environment=SIBYL_ANOMALY_AGENT_TRIAGE=1
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Exit 2 = rate-limited or warmup window (benign no-op); only exit 1 = real alert.
+# 42 = ran to completion: an alert fired, OR a benign no-op (rate-limit /
+# warmup / dedup). 1 = the script broke. Until 2026-08-26 this script inverted
+# the house rule in its body — a real alert exited 1 and rendered FAILED — while
+# the unit blessed only the no-op code. Both sides now speak the house rule.
 SuccessExitStatus=42
 ExecStart=/home/sibyl/sibyl/scripts/sibyl_anomaly_triage.sh
