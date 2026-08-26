@@ -4,9 +4,11 @@ This is the durable, payload-bearing channel for a verdict. §2.1a originally
 claimed blessing an exit code collapses it to 0, making `sealed` and `terminal
 detection` byte-identical; that was RETRACTED — the status is preserved, and
 `(Result, ExecMainStatus)` encodes all three states. What holds is narrower: a
-blessed status is unsurfaced (consumers are failure-triggered), unpersisted on
-the production launch path (transient GC), and unelaborated (one code per
-detection). The artifact carries what the integer cannot.
+blessed status is unconsumed (this deployment's exit-status consumers are all
+failure-triggered; nothing is wired to `OnSuccess=`, which does exist),
+unpersisted on the *transient* production launch path (the unit is unloaded once
+it exits), and unelaborated (one code per detection is a bit, never the
+evidence). The artifact carries what the integer cannot.
 
 THE ACCEPTANCE TEST IS THE INCIDENT. Per the standing rule that a gate is
 null-tested against the thing that motivated it, B-7 must demonstrate it would

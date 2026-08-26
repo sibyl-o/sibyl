@@ -343,16 +343,21 @@ emit it. Blessing 2 launders every one of those into "a scientific detection".
 
 **Measured, gmk systemd 257.13:** `SuccessExitStatus` flips `Result` to `success`
 and *preserves* `ExecMainStatus`, so `(Result, ExecMainStatus)` does encode three
-states — `success|0` clean, `success|42` detected, `exit-code|N` broken. (An
+states — `success|0` clean, `success|42` detected, and any non-`success` `Result`
+(`exit-code` with an unblessed status, plus `signal`, `timeout`, `core-dump`)
+broken. (An
 earlier note here claimed the status collapsed to 0. That was a measurement
 artifact of the transient launch path: a `Type=simple` unit is `active` at fork,
 and an unloaded unit answers `systemctl show` with defaults — both read `0/0`.
 See `scripts/systemd_exit_contract_null_battery.sh`.)
 
-The verdict is nonetheless **unsurfaced** (consumers are failure-triggered;
-systemd offers `OnFailure=` and no `OnSuccess=`), **unpersisted** on the
-production launch path, and **unelaborated** (one code per detection is a bit,
-never the evidence). That is why the verdict collector below exists.
+The verdict is nonetheless **unconsumed** (this deployment's exit-status
+consumers are all failure-triggered; `OnSuccess=` exists on 257.13 — verified by
+probe — but nothing is wired to it, and it would not separate clean from blessed
+anyway, both being successful exits), **unpersisted** on the *transient*
+production launch path (the unit is unloaded after it exits, and `systemctl show`
+then answers with defaults), and **unelaborated** (one code per detection is a
+bit, never the evidence). That is why the verdict collector below exists.
 
 Three declaration markers, each meaning something different: `sibyl:
 no-exit-contract` (not a detector), `sibyl: exit-contract-legacy` (a lineage that

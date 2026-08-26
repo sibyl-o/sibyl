@@ -1500,11 +1500,16 @@ def verdict_collect(
 ) -> None:
     """Collect RSI research verdicts and deliver the actionable ones.
 
-    A blessed exit status is carried but never surfaced: every consumer is
-    failure-triggered, systemd has no ``OnSuccess=``, a plain transient loses the
-    property to unit GC, and one code cannot carry which verdict fired. So the
-    artifact is the durable channel. This reads those artifacts, records them to
-    an append-only ledger, and pages on the ones that need a human.
+    On systemd 257.13 a blessed exit status is PRESERVED —
+    ``(Result, ExecMainStatus)`` reads ``success|0`` clean, ``success|42``
+    detected — but nothing here consumes it: this deployment's exit-status
+    consumers are all failure-triggered and nothing is wired to ``OnSuccess=``
+    (which does exist, and would not distinguish clean from blessed anyway, since
+    both are successful exits). A transient on the production launch path is also
+    unloaded once it exits, after which ``systemctl show`` answers with defaults.
+    And a single code is at most a label, never the evidence. So the artifact is
+    the durable, payload-bearing channel. This reads those artifacts, records them
+    to an append-only ledger, and pages on the ones that need a human.
     """
     from sibyl.cli.monitor_cli import verdict_collect_impl
 
