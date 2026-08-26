@@ -1500,10 +1500,11 @@ def verdict_collect(
 ) -> None:
     """Collect RSI research verdicts and deliver the actionable ones.
 
-    The exit status of a research run cannot carry its verdict (blessing an exit
-    code collapses it to 0), so the artifact is the only channel. This reads
-    those artifacts, records them to an append-only ledger, and pages on the
-    ones that need a human.
+    A blessed exit status is carried but never surfaced: every consumer is
+    failure-triggered, systemd has no ``OnSuccess=``, a plain transient loses the
+    property to unit GC, and one code cannot carry which verdict fired. So the
+    artifact is the durable channel. This reads those artifacts, records them to
+    an append-only ledger, and pages on the ones that need a human.
     """
     from sibyl.cli.monitor_cli import verdict_collect_impl
 

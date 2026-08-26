@@ -61,14 +61,19 @@ else
 fi
 
 echo
-echo "──── N1 vs N5: can the exit status carry a verdict? ────"
+echo "──── N1 vs N5: is a detection distinguishable from a clean run? ────"
 n1=$(get N1); n5=$(get N5)
 echo "  N1 blessed-detection = $n1"
 echo "  N5 clean-run         = $n5"
-if [ "$n1" = "$n5" ]; then
-  echo "  IDENTICAL -> status cannot carry a verdict. B-7 is forced."
+if [ "$n1" != "$n5" ]; then
+  echo "  DIFFER -> the status IS preserved. (Result,ExecMainStatus) encodes"
+  echo "            all three states. B-7 is justified by DURABILITY and"
+  echo "            PAYLOAD, not by the status being unable to carry a verdict."
 else
-  echo "  DIFFER -> B-7's premise is WRONG; investigate."
+  echo "  IDENTICAL -> unexpected on systemd 257.13. Either the harness is"
+  echo "               reading pre-exit/post-GC defaults (check H0 above), or"
+  echo "               this systemd genuinely differs. Do NOT conclude"
+  echo "               'the status cannot carry a verdict' without H0 green."
 fi
 
 echo

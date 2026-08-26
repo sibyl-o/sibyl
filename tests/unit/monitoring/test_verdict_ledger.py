@@ -1,9 +1,12 @@
 """B-7: the RSI verdict collector.
 
-Panel F4 (7/7 legs) established that this is now the ONLY channel a verdict can
-travel on. §2.1a measured that blessing an exit code collapses it to 0, so
-`sealed` (0) and `terminal detection` (2) are byte-identical at every systemd
-surface. The exit status cannot carry the verdict; the artifact must.
+This is the durable, payload-bearing channel for a verdict. §2.1a originally
+claimed blessing an exit code collapses it to 0, making `sealed` and `terminal
+detection` byte-identical; that was RETRACTED — the status is preserved, and
+`(Result, ExecMainStatus)` encodes all three states. What holds is narrower: a
+blessed status is unsurfaced (consumers are failure-triggered), unpersisted on
+the production launch path (transient GC), and unelaborated (one code per
+detection). The artifact carries what the integer cannot.
 
 THE ACCEPTANCE TEST IS THE INCIDENT. Per the standing rule that a gate is
 null-tested against the thing that motivated it, B-7 must demonstrate it would

@@ -341,10 +341,18 @@ argparse, click, CPython on a bad script path, bash parse errors (raised before
 any ERR trap can exist), grep/diff/sed/tar/make, and `gzip` on a mere warning all
 emit it. Blessing 2 launders every one of those into "a scientific detection".
 
-**Measured limit, systemd 257:** `SuccessExitStatus` does not merely stop systemd
-calling a code a failure — it *collapses the reported status to 0*. `clean` and
-`detected` are byte-identical at every systemd surface, so the exit status cannot
-carry a verdict at all. That is why the verdict collector below exists.
+**Measured, gmk systemd 257.13:** `SuccessExitStatus` flips `Result` to `success`
+and *preserves* `ExecMainStatus`, so `(Result, ExecMainStatus)` does encode three
+states — `success|0` clean, `success|42` detected, `exit-code|N` broken. (An
+earlier note here claimed the status collapsed to 0. That was a measurement
+artifact of the transient launch path: a `Type=simple` unit is `active` at fork,
+and an unloaded unit answers `systemctl show` with defaults — both read `0/0`.
+See `scripts/systemd_exit_contract_null_battery.sh`.)
+
+The verdict is nonetheless **unsurfaced** (consumers are failure-triggered;
+systemd offers `OnFailure=` and no `OnSuccess=`), **unpersisted** on the
+production launch path, and **unelaborated** (one code per detection is a bit,
+never the evidence). That is why the verdict collector below exists.
 
 Three declaration markers, each meaning something different: `sibyl:
 no-exit-contract` (not a detector), `sibyl: exit-contract-legacy` (a lineage that
@@ -353,9 +361,10 @@ record).
 
 ## RSI verdict collector (B-7)
 
-Because the exit status cannot carry a verdict, the artifact must — and a canary
-`HALT`, a `TERMINAL` derivation and an `INSTRUMENT_REFUSAL` each sat unread for
-days while their artifacts were on disk. Run via
+Because a blessed exit status is never surfaced and does not persist, the
+artifact is the durable channel — and a canary `HALT`, a `TERMINAL` derivation
+and an `INSTRUMENT_REFUSAL` each sat unread for days while their artifacts were
+on disk. Run via
 `sibyl monitor verdict-collect [--dry-run]`.
 
 | File | Purpose |
