@@ -371,3 +371,47 @@ class TestScanCursor:
         c2 = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
         c2.tick()
         assert len(c2.store.read_verdicts()) == 2, "a verdict was lost after a failed tick"
+
+
+class TestSameSizeRewriteIsNeverSkipped:
+    """The panel's CRITICAL, reproduced end-to-end.
+
+    7/7 legs found that `(size, mtime)` is not a content identity and that the
+    collision is reachable in exactly this workload: a verdict token flipped in
+    place is a SAME-SIZE rewrite, and `cp -p` / `rsync -a` / `tar -x` preserve
+    mtime. Under the old key the changed verdict skipped forever — the precise
+    incident this collector exists to prevent.
+
+    This test performs that attack: same byte length, mtime restored to its old
+    value. Only `st_ctime_ns` (kernel-stamped, unsettable from userspace)
+    distinguishes them.
+    """
+
+    def test_same_size_rewrite_with_restored_mtime_is_still_ingested(self, tmp_path: Path) -> None:
+        from sibyl.monitoring.verdict_collector import Collector
+
+        rel = "data/research/rsi_run4/attempt2/outcome.json"
+        _artifact(tmp_path, rel, TERMINAL)
+        p = tmp_path / rel
+        c = Collector(root=tmp_path, store_dir=tmp_path / "ledger", transport=_Transport())
+        c.tick()
+        assert len(c.store.read_verdicts()) == 1
+
+        before = os.stat(p)
+        # Flip the verdict in place at IDENTICAL length, then restore mtime the
+        # way cp -p / rsync -a / tar -x would.
+        flipped = TERMINAL.replace('"terminal"', '"sealed"  ')
+        assert len(flipped) == len(TERMINAL), "the attack requires an equal-length rewrite"
+        p.write_text(flipped)
+        os.utime(p, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        after = os.stat(p)
+        assert after.st_size == before.st_size, "size unchanged"
+        assert after.st_mtime_ns == before.st_mtime_ns, "mtime restored"
+
+        c.tick()
+
+        assert len(c.store.read_verdicts()) == 2, (
+            "a same-size, mtime-preserved rewrite was SKIPPED — the cursor "
+            "silently lost a changed verdict"
+        )

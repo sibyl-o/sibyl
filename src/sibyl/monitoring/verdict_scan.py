@@ -21,6 +21,7 @@ the verdict is lost with no trace.
 
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
@@ -102,29 +103,69 @@ def classify_parse_failure(
     return "alarm"
 
 
+#: How the file is fingerprinted: ``(size, mtime_ns, ctime_ns, inode)``.
+#: All four are INTEGERS so a JSON round-trip is exact — ``st_mtime`` is a float
+#: whose spacing near the current epoch is ~238ns, which silently widens the
+#: collision window the fingerprint exists to close.
+Fingerprint = tuple[int, int, int, int]
+
+
 @dataclass
 class ScanCursor:
     """Durable record of what has already been ingested.
 
-    Keyed on ``(size, mtime)`` rather than a content hash so the common case —
-    a rescan over unchanged files — costs a ``stat`` rather than a read. A
-    changed file is re-read and its content hash then decides duplicate-vs-
-    conflict in :func:`sibyl.monitoring.verdict_ledger.ingest`, so a coarse
-    cursor cannot cause a wrong ingest, only extra work.
+    Keyed on a stat fingerprint rather than a content hash so the common case —
+    a rescan over unchanged files — costs a ``stat`` rather than a read.
+
+    **Why ctime and inode are in the key, not just (size, mtime).** A panel
+    review (2026-08-26, 7/7 legs) found that ``(size, mtime)`` is not a content
+    identity, and that the collision is reachable in exactly this workload: a
+    verdict token flipped in place (``HALT`` -> ``STOP``, ``PASS`` -> ``FAIL``)
+    is a SAME-SIZE rewrite, and ``cp -p`` / ``rsync -a`` / ``tar -x`` all
+    preserve mtime. That combination would make the changed verdict skip
+    forever — the precise incident this collector exists to prevent.
+
+    ``st_ctime_ns`` closes it: the kernel stamps it on any data or metadata
+    write and userspace cannot set it via ``utimensat``, which is why git's stat
+    cache includes it. ``st_ino`` closes replace-by-rename and path reuse.
+
+    The cost is spurious re-reads on ``chmod``/``chown`` (which bump ctime).
+    That is the correct direction: a false POSITIVE costs one read, a false
+    NEGATIVE costs a verdict.
     """
 
-    seen: dict[str, tuple[int, float]] = field(default_factory=dict)
+    seen: dict[str, Fingerprint] = field(default_factory=dict)
 
-    def record(self, path: str, *, size: int, mtime: float) -> None:
-        self.seen[path] = (size, mtime)
+    def record(self, path: str, *, fingerprint: Fingerprint) -> None:
+        self.seen[path] = fingerprint
 
-    def is_unchanged(self, path: str, *, size: int, mtime: float) -> bool:
-        return self.seen.get(path) == (size, mtime)
+    def is_unchanged(self, path: str, *, fingerprint: Fingerprint) -> bool:
+        return self.seen.get(path) == fingerprint
 
     def to_dict(self) -> dict[str, Any]:
         return {"seen": {p: list(v) for p, v in self.seen.items()}}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ScanCursor:
-        raw = data.get("seen", {}) or {}
-        return cls(seen={p: (int(v[0]), float(v[1])) for p, v in raw.items()})
+        """Parse, or raise — callers treat ANY failure as "start empty".
+
+        Deliberately strict: a fingerprint that is not exactly four integers is
+        corrupt, and a corrupt cursor must re-read the tree rather than be
+        partially trusted.
+        """
+        if not isinstance(data, dict):
+            raise ValueError("cursor is not an object")
+        raw = data.get("seen") or {}
+        if not isinstance(raw, dict):
+            raise ValueError("cursor 'seen' is not an object")
+        seen: dict[str, Fingerprint] = {}
+        for path, v in raw.items():
+            if not isinstance(v, (list, tuple)) or len(v) != 4:
+                raise ValueError(f"cursor entry for {path!r} is not a 4-tuple")
+            seen[str(path)] = (int(v[0]), int(v[1]), int(v[2]), int(v[3]))
+        return cls(seen=seen)
+
+
+def fingerprint_of(st: os.stat_result) -> Fingerprint:
+    """Build the fingerprint from a stat result. One place, so it cannot drift."""
+    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
