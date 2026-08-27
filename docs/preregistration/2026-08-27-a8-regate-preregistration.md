@@ -1,0 +1,266 @@
+# Re-gate pre-registration — COMPLETE, AWAITING OPERATOR SIGNATURE
+
+**Date:** 2026-08-27
+**Status:** All three §6 inputs are supplied, each DERIVED from the sealed A7
+artifacts rather than chosen. Every margin traces to a stated sensitivity; none
+was selected because the observed data would clear it. Awaiting operator
+signature (§9).
+**Chain:** stopping rule `02d3f726` → forensic result `4e02f6fb` (classification
+**F1**) → this document.
+**Licensed by:** stopping-rule §4, F1 — "a re-gate, not a new lineage… does NOT
+consume the one-further-lineage cap."
+
+---
+
+## 1. What is being changed, and what is not
+
+**Not changed:** A7's TERMINAL verdict. It stands, sealed. This is not a
+re-derivation.
+
+**Changed:** the composition gate is **replaced**, not re-tuned. A 7-leg panel
+consult (2026-08-27) returned unanimously that the split-half statistic is the
+wrong *instrument* for a clustered design, not merely a mis-set threshold.
+
+## 2. Why the split-half is dropped
+
+It asks: *are two random halves of the corpus exchangeable?* Under block
+randomisation that is **true by construction**, so the statistic measures the
+allocation draw, not the corpus.
+
+Measured on the sealed A7 corpus:
+
+    ICC (world_block_id) = 0.6611     design effect at m=20 = 13.56
+    block-preserving null: median 0.0234, p95 0.0651
+    P(d > 0.030 tolerance) = 0.373    <- false-failure rate on a CLEAN corpus
+
+A gate that fails 37% of the time on a defect-free corpus is not a gate.
+
+It is also **blind to the failure mode that matters**: a corpus that is a 50/50
+mixture of two world-generating processes, randomly allocated to halves, passes.
+Homogeneity of random halves is not homogeneity of the world pool.
+
+## 3. What the gate SHOULD have been watching
+
+The primary endpoint is a **within-world contrast across streams**. Structure,
+read from the sealed corpus:
+
+    one world_block_id = 60 rows = 20 slots x 3 streams (f / a_own / a_null)
+    `arm` is CONSTANT within a world (arms are BETWEEN-world)
+    `cell_permutation` is a 20-element permutation
+
+A marginal ineligible rate does not threaten a within-world contrast. **Differential**
+ineligibility across streams does — it is censoring on the very axis the primary
+differences over. Measured:
+
+    f       83/3840 = 0.0216
+    a_own   66/3840 = 0.0172
+    a_null 339/3840 = 0.0883      <- 4-5x the other two
+
+**No gate was watching this.** It IS correct by construction — a_null is the
+incoherent-token canary, confirmed from the amendment and verified against the
+score distribution (§6.1). Which is exactly why the gate must test the pattern's
+STABILITY rather than its absence: the old instrument could see neither.
+
+## 4. The replacement checks
+
+All three are cluster-aware by construction and computable at current cost. Each
+is tied to a named failure mode; a check with no failure mode it can detect does
+not belong in a gate.
+
+### G1 — Cross-stream differential ineligibility (within world)
+
+**Detects:** differential censoring across the contrast axis — the only
+composition property that can bias the primary result.
+
+**Statistic:** per-world ineligible-rate differences between streams, paired
+within `world_block_id`; cluster-robust CI over the B worlds (world-level
+bootstrap, resampling whole worlds).
+
+**Why it is immune to the defect that killed A7:** it rides the same within-world
+pairing as the primary, so between-world variance cancels rather than dominating.
+
+**Margin: δ_G1 = 0.020** (§6.1), as an EQUIVALENCE test — the world-bootstrap CI
+for the change in the stream differential, relative to the pre-registered
+expected value, must lie inside ±0.020. Worst-case bias on the separation ~4%.
+**Requires B ≥ 612.**
+
+### G2 — Location check on the ineligible rate
+
+**Detects:** the generator running off-spec (config/prompt/model change).
+
+**Statistic:** |p̂ − p₀| with a world-level bootstrap CI. Uses the whole corpus
+once rather than differencing two noisy halves, which is why its SD is about
+half the split-half's.
+
+    as-built precision: SE = sqrt(p(1-p)*deff/n) = 0.0169  ->  95% band ±0.033
+    to reach ±0.030: approximately +21% calls  (NOT the 5x a split-half needs)
+
+**Margin: ±0.020** on the f-stream ineligible rate (§6.2), which bounds
+|Δbar_M| at ~0.0013 under worst-case informative censoring.
+
+### G3 — Structural audits (deterministic, free)
+
+**Detects:** pairing corruption, world reuse, allocation bugs.
+
+- `fed_history_hash` chains intact; `donor_index` alignment consistent
+- no `world_block_id` reused across rounds; no duplicate worlds
+- every world carries all 3 streams and a complete 20-slot permutation
+- world-count floor: **B ≥ 612** (§6.1 — G1 binds tighter than G2)
+
+These are exact, cost nothing, and would have caught construction defects the
+split-half could not.
+
+## 5. Design change: more WORLDS, not more slots
+
+Measured from the sealed corpus — the within-world contrast (a_own − a_null),
+decomposed:
+
+    worlds with both streams: 185
+    observed var(tau) = 0.006421     sampling noise = 0.000220
+    sigma^2_tau (real between-world effect heterogeneity) = 0.006201  (96.6%)
+
+Because `Var(contrast) ≈ σ²_τ/B + σ²_w/(B·m)` and σ²_τ dominates, **B is the
+binding constraint for the PRIMARY endpoint too** — additional slots per world
+barely help either endpoint.
+
+This dissolves the apparent gate-vs-primary conflict: both want more worlds.
+
+**m IS structural — confirmed (§6.3).** `cell_permutation` is a 20-element
+permutation carried on the a_null rows only, one per world, and it is the
+mechanism that GENERATES incoherence for the canary. Reducing m would shrink the
+permutation space (4! = 24 versus 20! ≈ 2.4e18) and change what "incoherent"
+means. So the registered direction is the only one available: **hold m = 20 and
+raise B.**
+
+## 6. THE THREE INPUTS — now supplied, from artifacts
+
+### 6.1 The a_null gap is BY CONSTRUCTION, and G1's margin
+
+**The gap is expected.** From the A7 amendment: `a_null` is the
+**INCOHERENT-TOKEN CANARY** — "its pass rate against bar_M is published in the
+BarCertificate and feeds the run-4 canary band". `a_own` measures the coherent-
+null rate; `f` is the frozen token-free control.
+
+Verified mechanically rather than taken on the doc's word — a_null's scores sit
+systematically furthest from zero, so it floors more often:
+
+    stream   p05       median    mean       tail_floor rate
+    f        -0.2119   -0.0406   -0.0640    0.0216
+    a_own    -0.0957   -0.0093   -0.0251    0.0172
+    a_null   -0.2848   -0.0561   -0.0916    0.0883
+
+(Also recorded: INELIGIBLE_PROXIMITY never fired — 0 rows below the 1e-3 ring in
+any stream. All A7 ineligibility is tail-floor + invalid_artifact.)
+
+**Therefore G1 tests STABILITY of the expected pattern, not its absence.**
+Expected differential, from A7 as a planning input:
+
+    paired (a_null - a_own) ineligible differential = +0.07604
+    world-level bootstrap 95% CI = [+0.04115, +0.11250]
+
+**Margin derivation.** bar_M is computed from the f-stream alone, so a_null/a_own
+censoring does not move the bar; it biases their own measured pass rates
+directly, by up to δ in the worst (fully informative) case. Against the measured
+separation:
+
+    pass rates at the sealed bar: f=0.0999 (= alpha_pass, as designed)
+                                  a_own=0.5809   a_null=0.0878
+    separation a_own - a_null = 0.4931
+
+    delta   worst-case bias on the separation   worlds needed   multiple
+    0.010            ~2%                            2,444        12.7x
+    0.020            ~4%                              612         3.2x
+    0.040            ~8%                              192         1.0x  (as built)
+
+Achievable precision at B=192 is +/-0.0357 (world-level bootstrap), so **0.040
+is the smallest margin measurable without more worlds.**
+
+**PRE-REGISTERED: delta_G1 = 0.020**, accepting ~4% worst-case bias on the
+separation and requiring **B >= 612** (3.2x). Rationale: 0.040 is measurable only
+because it is barely wider than the noise floor — a gate whose margin equals its
+own resolution cannot distinguish a real shift from sampling. 0.010 buys 2% bias
+for 12.7x and is not justified by any stated requirement.
+
+### 6.2 G2's band, from bar_M sensitivity
+
+bar_M = **-0.011316** at alpha_pass = 0.10, from 3,623 eligible f-stream slots.
+
+    RANDOM censoring of the f-stream:      10% shift -> |d bar_M| p95 = 0.000274
+    INFORMATIVE censoring (worst case):    |d bar_M| ~= 0.064 x (censoring rate)
+
+The bar is remarkably robust to random censoring — a 10% rate shift moves it
+0.0003, about 2.4% of its own magnitude. Informative censoring is ~25x worse per
+unit.
+
+**PRE-REGISTERED: G2 band = +/-0.020 on the f-stream ineligible rate** (baseline
+0.057). Under worst-case informative censoring that bounds |d bar_M| at ~0.0013,
+which flips ~3% of a_own and ~1.6% of a_null pass decisions. At B=612 this band
+is comfortably measurable.
+
+**B_min = 612 worlds**, set by G1 (§6.1), which binds tighter than G2.
+
+**The inherited +/-0.030 is NOT carried forward.** Its provenance is unrecorded
+and it referred to a split-half statistic that no longer exists.
+
+### 6.3 m = 20 is STRUCTURAL. B is the only lever.
+
+Read from the sealed corpus:
+
+    cell_permutation: present on a_null rows ONLY (3,840 = all of them)
+                      length 20, exactly one distinct permutation per world
+                      192 distinct permutations across 192 worlds
+    donor_index:      a_null only, values 0-5
+
+The 20-element permutation **is the mechanism that generates incoherence** for
+the canary stream. Reducing m would shrink the permutation space (4! = 24
+arrangements versus 20! ~ 2.4e18) and change what "incoherent" means.
+
+**The 20 slots are a required permutation, not exchangeable replicates.**
+Restructuring to m=2-4 is therefore OFF the table, and the registered direction
+in §5 — hold m, raise B — is the only one available.
+
+## 7. Guard against "tuning until it passes"
+
+The discriminator, stated in advance: tuning would be *observing d = 0.0401 and
+setting the tolerance to 0.041*. That is not what is happening here —
+
+- the instrument change was licensed by a forensic classification (F1) recorded
+  **before** the numbers were interpreted, under a stopping rule committed before
+  the forensic ran;
+- a test with a 37% false-failure rate is being corrected, which is **size
+  restoration** — the opposite direction from p-hacking;
+- every margin in §6 must be derived from downstream sensitivity, never from
+  what the observed data would clear;
+- A7's ICC and σ²_τ are used as **planning** inputs only. Critical values are
+  frozen before the new corpus is generated, and the decision uses only the new
+  corpus.
+
+**Binding:** every repair here is tuned on A7 and therefore may NOT be validated
+on A7. The re-gate runs on a fresh, held-out corpus.
+
+## 8. Cap accounting
+
+Per stopping-rule §5: an F1 re-gate **does not consume** the one-further-lineage
+cap. If this re-gate itself terminals for a powering/stability reason, the
+programme concludes — that consumption is not deferred a second time.
+
+## 9. What this costs, and sign-off
+
+**THE RE-GATE IS NOT FREE.** B ≥ 612 against A7's 192 is **3.2x the corpus** —
+about 36,700 calls at 60 rows per world. That is the honest price of a margin
+that can distinguish a real shift from its own noise floor.
+
+The alternative, δ_G1 = 0.040 at B = 192, costs nothing and accepts ~8% bias —
+but its margin barely exceeds the ±0.0357 resolution, so it cannot tell a real
+shift from sampling. A gate whose margin equals its own noise floor is the same
+class of error as the one being replaced, in the opposite direction.
+
+Stopping-rule §7 anticipated exactly this branch: *"if that arithmetic shows the
+required n is unaffordable, that is an F4/STOP outcome arriving by a different
+route."* **3.2x is the number; whether it is affordable is the operator's call,
+not mine.**
+
+- Operator sign-off: _pending_ — signing accepts B ≥ 612 and δ_G1 = 0.020
+- Commit of the signed version is the pre-registration timestamp
+- If 3.2x is declined, the honest outcome is F4/STOP under stopping-rule §6, not
+  a quiet widening of δ to fit the existing corpus
