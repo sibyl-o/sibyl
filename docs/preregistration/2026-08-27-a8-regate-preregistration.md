@@ -1,10 +1,11 @@
 # Re-gate pre-registration — COMPLETE, AWAITING OPERATOR SIGNATURE
 
 **Date:** 2026-08-27
-**Status:** All three §6 inputs are supplied, each DERIVED from the sealed A7
-artifacts rather than chosen. Every margin traces to a stated sensitivity; none
-was selected because the observed data would clear it. Awaiting operator
-signature (§9).
+**Status:** **SIGNED 2026-08-27.** All three §6 inputs are supplied, each
+DERIVED from the sealed A7 artifacts rather than chosen. Every margin traces to
+a stated sensitivity; none was selected because the observed data would clear it.
+The operator has accepted B >= 612 and delta_G1 = 0.020 (3.2x corpus). The
+commit carrying this line is the pre-registration timestamp.
 **Chain:** stopping rule `02d3f726` → forensic result `4e02f6fb` (classification
 **F1**) → this document.
 **Licensed by:** stopping-rule §4, F1 — "a re-gate, not a new lineage… does NOT
@@ -260,7 +261,35 @@ required n is unaffordable, that is an F4/STOP outcome arriving by a different
 route."* **3.2x is the number; whether it is affordable is the operator's call,
 not mine.**
 
-- Operator sign-off: _pending_ — signing accepts B ≥ 612 and δ_G1 = 0.020
-- Commit of the signed version is the pre-registration timestamp
-- If 3.2x is declined, the honest outcome is F4/STOP under stopping-rule §6, not
-  a quiet widening of δ to fit the existing corpus
+- **Operator sign-off: dro, 2026-08-27** — "go with 3.2x". Accepts **B ≥ 612**
+  and **δ_G1 = 0.020**, i.e. ~36,700 calls, ~3.2x the A7 corpus.
+- The commit carrying this signature is the pre-registration timestamp. Every
+  parameter below it is now FROZEN: δ_G1 = 0.020, G2 band = ±0.020, B_min = 612,
+  m = 20, α_pass = 0.10, bar_M estimator verbatim from A7 §2.
+- **What is NOT authorised by this signature:** the launch itself. Per the A7
+  precedent (operator checkpoint, "zero calibration calls before sign-off"), the
+  collection run requires its own explicit go-ahead after the launch
+  preconditions in §10 are met and verified.
+- Declining 3.2x would have been F4/STOP under stopping-rule §6. It was not
+  declined; the re-gate proceeds.
+
+## 10. Launch preconditions — each must be verified BEFORE any call is made
+
+1. **Fresh corpus.** The repair is tuned on A7 and may NOT be validated on A7.
+   New lineage id, new base seed, no reuse of A7 worlds or `fed_history_hash`
+   chains.
+2. **Frozen derivation.** G1/G2/G3 implemented and their critical values pinned
+   as constants before generation starts; a driver sha recorded, and drift
+   refused at run time (the A7 mechanism, retained).
+3. **Exit contract.** The collection unit launches with `SuccessExitStatus=42`
+   via `build_launch_argv` — NOT the legacy `legacy_detected_code=2` exemption,
+   which applies only to the sealed A7 lineage. A7 has sealed, so the exemption
+   does not extend.
+4. **B = 612 worlds** x 60 rows = 36,720 rows. Confirm the round structure
+   divides evenly across arms and permutation strata before launching.
+5. **Verdict capture.** B-7 collector live (it is), so a terminal or extend
+   verdict is delivered rather than sitting unread. This is what it was built
+   for; A7's own terminal was delivered in under five minutes.
+6. **Pre-registered analysis only.** No statistic computed on the new corpus that
+   is not named in §4. Exploratory work on the A7 corpus is unrestricted; on the
+   new corpus it is not.
