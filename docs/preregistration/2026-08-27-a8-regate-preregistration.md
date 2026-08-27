@@ -1,4 +1,32 @@
-# Re-gate pre-registration — SIGNATURE VOIDED, AWAITING RE-SIGNATURE
+# Re-gate pre-registration — SIGNATURE VOIDED; COST COLLAPSED TO ZERO
+
+> ## THE 3.2x IS NOT NEEDED. MEASURED, 2026-08-27.
+>
+> The panel was right that δ must come from a bias tolerance, not from
+> estimator precision. Supplying that input collapses the cost entirely.
+>
+> **"bias ≈ δ" was a worst-case bound assuming censoring NEAR the bar. Tail-floor
+> censoring does the opposite — it removes only slots BELOW the bar.** So it
+> inflates both streams' pass rates in the SAME direction and the biases cancel
+> in the separation:
+>
+>     a_own   measured 0.5809  ->  corrected 0.5703   (bias +0.0106)
+>     a_null  measured 0.0878  ->  corrected 0.0796   (bias +0.0083)
+>     separation 0.4931 -> 0.4907   ACTUAL BIAS = 0.0023 = 0.5%
+>
+> Against my assumed 8% at δ=0.040 — a ~16x over-estimate.
+>
+> Corroborating: corr(world censored-fraction, world mean score) = **+0.0675**,
+> i.e. censoring is close to NON-informative, so the fully-informative worst case
+> was never the operating regime.
+>
+> **Therefore δ_G1 = 0.040 at B = 192 (the corpus that already exists) yields
+> well under 1% bias on the separation. Zero additional calls.**
+>
+> Budget context, measured: A7's 11,520 calls coincided with 101 weekly-limit
+> events over three days. 3.2x would have consumed the weekly budget and starved
+> development, to buy a margin the data says is unnecessary.
+
 
 **Date:** 2026-08-27
 > ## ⚠ SIGNATURE VOIDED 2026-08-27 — POWER ERROR IN δ_G1
