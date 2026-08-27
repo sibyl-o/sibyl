@@ -71,7 +71,62 @@
 >    are watching — so it has NOT been changed. Registered value stands at 95%
 >    pending an explicit decision.
 >
-> **STATUS: PENDING OPERATOR RE-SIGNATURE.** No calls until it is signed.
+> ## ⚠ AND THE WINDOW ITSELF DID NOT SURVIVE PANEL REVIEW (7 legs, code)
+>
+> δ_G1 = 0.065 was withdrawn before signature. Its 0.0046-wide window rested on
+> three defects, none of which I found:
+>
+> 1. **`BIAS_BUDGET` did not match its own comment.** Coded 0.010, labelled
+>    "1% of the 0.4931 separation" — but 1% of 0.4931 is **0.004931**. The
+>    constant was 2.03%, and the window was non-empty ONLY because of the
+>    doubling. Found independently by OpenAI, Grok and DeepSeek.
+> 2. **The transmission upper bound was assumed** (2.5×) while carrying the
+>    entire materiality half of "two independent constraints", with 6.7%
+>    headroom (Grok, Kimi).
+> 3. **`expected` = 0.07604 is an A7 MEASUREMENT with SE 0.0182**, and the gate
+>    differenced against it as though exact. The SE of the decision statistic
+>    is `sqrt(se_new² + se_expected²)`. Ignoring the reference's error shrinks
+>    the interval ~30%, and for an EQUIVALENCE test a narrower interval makes a
+>    pass EASIER — anti-conservative, in the direction that hands passes to
+>    biased corpora. Found by Gemini, OpenAI, Grok, DeepSeek and Kimi.
+>
+> ## THE HONEST ARITHMETIC SAYS THE DESIGN IS INFEASIBLE AS SCOPED
+>
+> With the reference's error carried and the budget honest:
+>
+>     delta_min(B) = 3.3995 * sqrt(0.0182² + 0.0182² * 192/B)
+>     delta_max    = 0.004931 / (0.0575 * 2.5) = 0.0343
+>
+>     B =   192   delta_min 0.0875
+>     B =   612   delta_min 0.0709
+>     B = 10000   delta_min 0.0625
+>     B -> inf    delta_min 0.0619   <- IRREDUCIBLE
+>
+> **A7's own SE is a floor no corpus size reaches below.** The gap to 0.0343
+> never closes. This is not "raise B"; it is the stopping rule's F4 branch
+> arriving by the route it predicted.
+>
+> The resolutions, each needing an operator decision, none of which I may take:
+>
+> * **(a) Reframe `expected` as a registered POLICY CONSTANT** rather than an
+>   A7 measurement. One-sample then becomes correct and the floor drops to
+>   0.0619 → feasible at **B ≥ 625 (~37,500 calls, 3.26×)** — which is the
+>   3.2× already declined once. It also imports A7's estimation error into the
+>   definition of "clean", which must be ARGUED in the registration.
+> * **(b) Change the estimand.** Four legs recommended this in the first
+>   consult: gate directly on the transmitted bias, one-sided, rather than on
+>   "reproduces A7's differential". The bias has a natural anchor (the budget);
+>   the differential never did, which is why three signatures failed to find one.
+> * **(c) Loosen a declared constraint** — a wider budget or lower power. This
+>   is the tuning the chain exists to refuse, and is recorded only to be named.
+> * **(d) F4 / STOP.**
+>
+> `a8_constants.py` now REFUSES to produce δ_G1 (`PendingMeasurementError`)
+> until (1) the transmission bound is measured and (2) `EXPECTED_SE` is
+> registered as either the measurement or a policy constant. That refusal is
+> the instrument working, not a defect in it.
+
+> **STATUS: PENDING OPERATOR DECISION (a)-(d).** No calls until it is signed.
 
 
 > ## THE 3.2x IS NOT NEEDED. MEASURED, 2026-08-27.

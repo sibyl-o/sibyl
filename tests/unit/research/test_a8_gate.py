@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from sibyl.research.rsi_experiment.a8_constants import A8_CONSTANTS
+from sibyl.research.rsi_experiment import a8_constants as consts
 from sibyl.research.rsi_experiment.a8_gate import (
     PowerFloorError,
     check_g1,
@@ -28,6 +28,26 @@ from sibyl.research.rsi_experiment.a8_gate import (
 )
 
 PERM = tuple(range(20))
+
+#: an explicit, self-contained parameter set for exercising the MACHINERY.
+#: The registered inputs deliberately refuse to yield a margin (see
+#: ``test_registered_inputs_refuse_*``), so the tests cannot borrow them —
+#: which is the point: the instrument must not be constructible by accident.
+A8_CONSTANTS = {
+    "delta_g1": 0.065,
+    "delta_min": 0.065,
+    "delta_max": 0.070,
+    "reference_se": consts.REFERENCE_SE,
+    "reference_b": 192,
+    "b_worlds": 192,
+    "expected_se": 0.0,
+    "min_pass_probability": 0.85,
+    "bias_budget": consts.BIAS_BUDGET,
+    "transmission_point": consts.TRANSMISSION_POINT,
+    "g2_band": 0.020,
+    "block_slots": 20,
+    "streams": ("f", "a_own", "a_null"),
+}
 
 
 def _row(world, stream, status, *, rnd=0, ci=0, **kw):
@@ -69,14 +89,53 @@ def _corpus(spec, *, m=20, rnd=0):
 
 def test_paired_differential_is_within_world():
     rows = _corpus([(0, 2, 6), (0, 4, 4)], m=20)
-    d = paired_world_differential(rows, "a_null", "a_own")
+    d, unpaired = paired_world_differential(rows, "a_null", "a_own")
     assert d == {"w0": pytest.approx(0.2), "w1": pytest.approx(0.0)}
+    assert unpaired == []
 
 
-def test_paired_differential_drops_worlds_missing_a_stream():
+def test_paired_differential_reports_unpaired_worlds_rather_than_dropping_them():
+    """A silent drop is survivorship bias AND invalidates the registered power,
+    which is scaled to a world count. Panel review flagged it CRITICAL."""
     rows = _corpus([(0, 2, 6)]) + [r for r in _world("w1") if r["stream"] != "a_null"]
-    d = paired_world_differential(rows, "a_null", "a_own")
-    assert set(d) == {"w0"}, "a world without both streams cannot be paired"
+    d, unpaired = paired_world_differential(rows, "a_null", "a_own")
+    assert set(d) == {"w0"}
+    assert unpaired == ["w1"], "the dropped world must be reported, not discarded"
+
+
+def test_g1_refuses_a_corpus_with_unpaired_worlds():
+    rows = _corpus([(0, 2, 6)] * 8) + [r for r in _world("wx") if r["stream"] != "a_null"]
+    r = check_g1(rows, A8_CONSTANTS, expected_differential=0.2, n_boot=300, seed=3)
+    assert not r.ok and r.measured["unpaired"] == 1.0
+
+
+# ---------------------------------------- the registered inputs must REFUSE
+
+
+def test_registered_inputs_refuse_while_transmission_is_unmeasured():
+    with pytest.raises(consts.PendingMeasurementError, match="TRANSMISSION_UPPER_MULTIPLE"):
+        consts.derive_registered_constants()
+
+
+def test_bias_budget_is_derived_from_its_stated_fraction():
+    """The defect three legs found: a constant whose comment could not
+    regenerate it. Deriving the absolute budget from the declared fraction
+    makes that drift unrepresentable."""
+    assert consts.BIAS_BUDGET == consts.BIAS_BUDGET_FRACTION * consts.PRIMARY_SEPARATION
+    assert consts.BIAS_BUDGET == pytest.approx(0.004931)
+
+
+def test_reference_uncertainty_is_an_irreducible_floor():
+    """No corpus size closes the gap, because A7's own SE does not shrink with
+    the NEW corpus's B. This is why the design is infeasible as scoped."""
+    ceiling = consts.BIAS_BUDGET / (consts.TRANSMISSION_POINT * 2.5)
+    assert consts.irreducible_margin_floor() > ceiling
+
+
+def test_registered_se_adds_the_reference_variance():
+    one = registered_se(dict(A8_CONSTANTS) | {"expected_se": 0.0})
+    two = registered_se(dict(A8_CONSTANTS) | {"expected_se": consts.REFERENCE_SE})
+    assert two == pytest.approx(one * 2**0.5), "variances of a difference ADD"
 
 
 # ------------------------------------------------------------- clustering

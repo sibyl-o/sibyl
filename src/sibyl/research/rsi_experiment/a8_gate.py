@@ -80,15 +80,23 @@ def world_ineligible_rates(rows: Sequence[Row], stream: str) -> dict[str, float]
 
 def paired_world_differential(
     rows: Sequence[Row], stream_a: str, stream_b: str
-) -> dict[str, float]:
+) -> tuple[dict[str, float], list[str]]:
     """``rate(stream_a) - rate(stream_b)`` within each world.
 
     Only worlds carrying BOTH streams are paired. An unpaired world has no
     within-world contrast, and silently treating it as one would reintroduce
     the between-world variance this statistic exists to cancel.
+
+    Returns ``(paired, dropped)``. The dropped set is RETURNED, not discarded:
+    panel review flagged the silent drop as CRITICAL, and rightly — systematic
+    unpairing is itself a candidate defect (if the generator lost ``a_null`` on
+    exactly the hardest worlds, dropping them is survivorship bias), and the
+    registered power is scaled to a world count that silent dropping would
+    quietly invalidate.
     """
     a, b = world_ineligible_rates(rows, stream_a), world_ineligible_rates(rows, stream_b)
-    return {w: a[w] - b[w] for w in sorted(a.keys() & b.keys())}
+    paired = {w: a[w] - b[w] for w in sorted(a.keys() & b.keys())}
+    return paired, sorted(a.keys() ^ b.keys())
 
 
 def world_bootstrap_ci(
@@ -98,11 +106,20 @@ def world_bootstrap_ci(
     seed: int = 20260828,
     alpha: float = 0.05,
 ) -> tuple[float, float]:
-    """Percentile CI for the mean, resampling WHOLE WORLDS with replacement.
+    """CI for the mean, resampling WHOLE WORLDS with replacement.
 
     The cluster is the unit. Resampling rows here would average between-world
     variance away and report an interval far narrower than the design supports
     — the exact arithmetic that produced A7's terminal verdict.
+
+    The interval is ``mean ± z·SE_boot``, NOT a naive percentile interval.
+    Panel review (Gemini, Mistral, GLM convergent): a percentile cluster
+    bootstrap at this B under-covers, and under-coverage is *anti-conservative*
+    for an equivalence test — a too-narrow interval fits inside ±δ more easily,
+    handing passes to biased corpora. It also makes the decision rule disagree
+    with :func:`equivalence_pass_probability`, which assumes a symmetric
+    normal interval; a power model that does not describe the decision cannot
+    calibrate it. Both defects close with one change.
     """
     values = list(per_world.values())
     if not values:
@@ -111,10 +128,12 @@ def world_bootstrap_ci(
         return values[0], values[0]
     prng = random.Random(seed)
     n = len(values)
-    means = sorted(sum(values[prng.randrange(n)] for _ in range(n)) / n for _ in range(n_boot))
-    lo = means[max(0, int(math.floor((alpha / 2) * n_boot)))]
-    hi = means[min(n_boot - 1, int(math.ceil((1 - alpha / 2) * n_boot)) - 1)]
-    return lo, hi
+    means = [sum(values[prng.randrange(n)] for _ in range(n)) / n for _ in range(n_boot)]
+    centre = sum(values) / n
+    mu = sum(means) / n_boot
+    se_boot = math.sqrt(sum((m - mu) ** 2 for m in means) / (n_boot - 1))
+    z = _NORM.inv_cdf(1 - alpha / 2)
+    return centre - z * se_boot, centre + z * se_boot
 
 
 # ------------------------------------------------------------ power ratchet
@@ -140,11 +159,26 @@ def equivalence_pass_probability(
 
 
 def registered_se(constants: Mapping[str, Any]) -> float:
-    """SE of the G1 statistic at the registered B, scaled from the A7
-    measurement by the 1/sqrt(B) the world-level bootstrap obeys."""
-    return float(constants["reference_se"]) * math.sqrt(
+    """SE of the G1 *decision statistic* at the registered B.
+
+    The statistic is ``observed - expected``. If ``expected`` is an A7
+    MEASUREMENT it carries its own error, and the variance of a difference of
+    two independent noisy estimates is the SUM — so the SE is
+    ``sqrt(se_new^2 + se_expected^2)``, not ``se_new``. Five panel legs flagged
+    the one-sample treatment as anti-conservative, and it is: ignoring the
+    reference's error shrinks the interval ~30%, which for an EQUIVALENCE test
+    makes a pass *easier*, exactly backwards.
+
+    ``expected_se = 0`` is the alternative, and it is legitimate ONLY if the
+    registration declares ``expected`` a POLICY CONSTANT — a target the corpus
+    must hit — rather than a value A7 measured. The registration must say
+    which; it cannot leave it implied.
+    """
+    se_new = float(constants["reference_se"]) * math.sqrt(
         float(constants["reference_b"]) / float(constants["b_worlds"])
     )
+    se_expected = float(constants.get("expected_se", 0.0))
+    return math.sqrt(se_new**2 + se_expected**2)
 
 
 def verify_registered_power(constants: Mapping[str, Any]) -> float:
@@ -239,9 +273,19 @@ def check_g1(
     within-world pairing as the primary, so between-world variance cancels
     instead of dominating.
     """
-    diffs = paired_world_differential(rows, "a_null", "a_own")
+    diffs, unpaired = paired_world_differential(rows, "a_null", "a_own")
     if not diffs:
         return GateResult("g1_differential", False, "no world carries both streams")
+    if unpaired:
+        return GateResult(
+            "g1_differential",
+            False,
+            f"{len(unpaired)} world(s) carry only one of the two streams "
+            f"({unpaired[:5]}). The registered power is scaled to a world count; "
+            "dropping worlds silently would invalidate it, and systematic "
+            "unpairing is itself a candidate defect.",
+            {"unpaired": float(len(unpaired)), "paired": float(len(diffs))},
+        )
     return _equivalence_result(
         "g1_differential",
         diffs,
