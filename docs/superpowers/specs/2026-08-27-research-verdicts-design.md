@@ -565,18 +565,58 @@ The post-size form is the aggregate comparison: `n·G >= F + n·T`. No rational 
 ever materialised, so there is no rounding mode to get wrong and no float in the
 money path.
 
-**UNVERIFIED ASSUMPTION — flagged, not asserted.** This spec and
-`kalshi_fee_cents`'s docstring both state the fee is "ceiled ONCE, on the order
-aggregate." **Neither cites a venue source.** If Kalshi in fact fees *per fill*,
-then `Σ ceil(nᵢ·r) >= ceil(Σnᵢ·r)` and a partially-filled order pays more than
-step 2 charges — at 2¢ filled in unit lots the effective fee returns to
-1¢/contract, reproducing the very 7.29× over-charge this fix removes, but now
-*after* the gate. Two consequences, both required before merge:
+**RESOLVED — venue citation obtained 2026-08-27.**
+Source: <https://docs.kalshi.com/getting_started/fee_rounding> (Kalshi API
+documentation, "Fee Rounding"), corroborated by the fee-schedule listing at
+<https://kalshi.com/fee-schedule>.
 
-1. Obtain and cite the venue's actual fee-application granularity (per order vs
-   per fill), with a retrieval date.
-2. Add an invariant test: simulate `k` partial fills and assert total fees do not
-   exceed the gated amortized fee × n, plus a stated bound.
+What the venue actually does, verbatim from that page:
+
+* Trade fee is *"rounded up to the nearest `$0.000001`"* — **not** to a whole cent.
+* *"The fee accumulator is maintained per order across all fills regardless of
+  whether the fills are taker or maker."*
+* *"The fee accumulator carries rounding overpayment across an order's fills."*
+* Balance precision targets: direct members `$0.0001` (0.01¢); non-direct members
+  `$0.01` (1¢).
+* Rebates are paid *"in increments of the user's target balance precision, capped
+  so the fill's net fee cannot be negative."*
+
+**The partial-fill hole is closed.** Because the accumulator is per order and
+carries overpayment forward, a partially-filled order converges toward the cost
+of a single equivalent fill rather than paying `Σ ceil(nᵢ·r)`. Kimi's concern
+does not apply. The invariant test is still worth having, but as a regression
+guard rather than an open question.
+
+**Verified against Kalshi's own worked example.** The page states: a buy with
+revenue `-$0.055000` and model fee `$0.00363825` yields trade fee `$0.003639`.
+Computing `0.07 × 1 × 0.055 × 0.945` gives `$0.00363825` — an exact match, which
+confirms both the rate and that `P` is the price in dollars.
+
+**Consequence: the ceil in `kalshi_fee_cents` is an artifact, not the venue.**
+With `p` in integer cents, `7·n·p·(100−p)` is the fee *exactly*, in units of
+1/10000 cent — which is precisely `$0.000001`, the venue's rounding granularity.
+**For integer-cent prices the venue's rounding is therefore a no-op.** The repo's
+extra `ceil` to whole cents is an over-charge the venue never levies:
+
+| p | n | true fee (cents) | `kalshi_fee_cents` | over-charge |
+|---|---|---|---|---|
+| 2 | 1 | 0.1372 | 1 | **7.29×** |
+| 10 | 1 | 0.6300 | 1 | 1.59× |
+| 50 | 1 | 1.7500 | 2 | 1.14× |
+| 2 | 50 | 6.8600 | 7 | 1.02× |
+| 2 | 1250 | 171.5000 | 172 | 1.00× |
+
+**One caveat that this spec does NOT resolve.** For a *non-direct* member the
+balance aligns to whole cents, and the docs do not state whether a single-fill
+order's accumulated rounding is ever rebated — with under `$0.01` accumulated, no
+rebate triggers. So for a non-direct member's single-fill order the whole-cent
+effect is real and the repo's ceil is approximately right *by coincidence*
+(though it ceils the **fee alone**, whereas the venue aligns **revenue + fee** —
+different quantities that only sometimes agree). Resolving this requires knowing
+Sibyl's Kalshi membership tier, which is an operator question, not a code one.
+
+**Scope note.** Correcting `kalshi_fee_cents` itself is deliberately *out of
+scope* for this spec — see §10.1.
 
 **Also unhandled:** a marketable order that walks the book pays fees at prices
 worse than `entry_price_cents`, so step 2 understates. If the overlay is
@@ -596,6 +636,32 @@ pre-registration references the RV overlay.
 GO (≥14d)". That soak's unit was never deployed, so the GO condition cannot be
 met — v18 is blocked on a gate whose producer does not exist. Same class as
 `gate_sweep.py` having zero callers. Flagged for a separate decision.
+
+### 10.1 Out of scope, and why — the canonical fee function
+
+The venue citation above establishes that `kalshi_fee_cents`'s whole-cent ceil is
+an over-charge of up to 7.29× at cheap tails. Fixing *that* is a materially wider
+change than the RV gate, and it is not attempted here. Its blast radius:
+
+| Consumer | Site | Why it matters |
+|---|---|---|
+| Net-PnL accounting in the measurement SoT | `alpha_event_ledger.py:1039` (`_derive_cost_cents`) | Net PnL is under-reported for small orders — the ADR-021 measurement spine |
+| Execution cost model | `trade_executor.py:233` — and it passes `n=1`, the *same* defect as the RV gate | Every cost estimate on the Kalshi path |
+| RV soak booking | `run_crypto_rv_soak.py:323` | The instrument this spec's §10 fix serves |
+| **Six private re-implementations** | `paper_economics_live.py:44`, `paper_mm_kalshi.py:42`, `paper_vrp.py:54`, `paper_edge_harvester.py:45`, `crypto_edge_scan.py:27` | Each a separate `def kalshi_fee_cents(price_cents: float)` with a **different signature** — no contract count at all. A money function duplicated six ways. |
+
+Two reasons to keep it separate rather than fold it in:
+
+1. **It needs the membership-tier answer first.** For a non-direct member's
+   single-fill order the current behaviour may be approximately correct; for a
+   direct member or any multi-fill order it is not. Changing a money path before
+   that is settled would be guessing.
+2. **It touches net-PnL history.** Any correction changes previously recorded
+   costs, which is a measurement-continuity decision (restate? forward-only?),
+   not a bug fix — and this repo's own ADR-028 precedent is that silently
+   rebasing a metric is the failure mode, not the remedy.
+
+Recommended as its own spec, gated on the membership-tier answer.
 
 ---
 
