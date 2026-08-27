@@ -1,7 +1,9 @@
 # research_verdicts — a terminal-decision archive
 
 **Date:** 2026-08-27
-**Status:** Approved in design. Not yet implemented.
+**Status:** Approved in design; revised after a 7-leg adversarial panel review
+(2026-08-27) that overturned two core claims — see §4.2.1 (retraction) and §6.1
+(containment). Not yet implemented.
 **Scope:** Decision-support only, gate-isolated. Ships with an unrelated but
 co-approved fix to the crypto RV overlay's fee gate (§10).
 **Origin:** An investigation into why Sibyl's research loop does not compound
@@ -111,6 +113,33 @@ A failure-only corpus has no base rate. It cannot distinguish *"this idea is
 bad"* from *"everything failed that quarter"* — which is precisely the
 distinction regime-conditioning exists to make. Cost is one `outcome` column.
 
+Two panel legs argued the opposite: a table containing PASS rows makes
+`SELECT count(*) ... WHERE subject_id = X` a tempting substitute for the DSR's
+`n_trials`, lowering the barrier to exactly the coupling §6 forbids. That
+objection is real, and it is answered by the database-role isolation in §6.1
+rather than by discarding the base rate — the gate roles cannot read the table at
+all, so there is no query for them to be tempted by. If isolation were only the
+import test, the objection would win and PASS rows should be dropped.
+
+### 3.2 Why a separate table rather than columns on `promotion_trial_registry`
+
+One leg argued this is a split-brain anti-pattern: a trial's terminal state
+belongs on the trial row, and treating migration 044's omission as immutable law
+guarantees join anomalies. The argument has force, but two facts decide against
+it:
+
+* **Most deaths never reach that table.** A hypothesis that dies in the
+  tournament never earns `shadow_production` and so has no
+  `promotion_trial_registry` row to carry a verdict column. Putting terminal
+  state there would capture only the small minority of failures that got far
+  enough to be pre-registered — the opposite of the goal.
+* **044's no-verdict property is load-bearing.** It is what guarantees a frozen
+  bar cannot be edited after seeing data.
+
+The middle path, adopted from a second leg: keep the separate table, but add a
+nullable `trial_id` foreign key so a verdict traces back to its frozen trial
+design where one exists, instead of string-matching on `subject_id`.
+
 ---
 
 ## 4. Schema (migration `063`)
@@ -122,10 +151,13 @@ CREATE TABLE research_verdicts (
     verdict_id      BIGSERIAL PRIMARY KEY,
 
     -- WHAT was tried
-    subject_kind    TEXT    NOT NULL,   -- challenger|model|strategy|feature|hypothesis
-    subject_id      TEXT    NOT NULL,
-    subject_version INTEGER,            -- NULL for unversioned subjects
-    domain          TEXT    NOT NULL,
+    subject_kind        TEXT NOT NULL,  -- challenger|model|strategy|feature|hypothesis
+    subject_id          TEXT NOT NULL,  -- DISPLAY LABEL ONLY — not an identity
+    subject_fingerprint TEXT NOT NULL,  -- content hash of the DEFINITION (§4.2.1 attack A)
+    subject_version     INTEGER,        -- NULL for unversioned subjects
+    domain              TEXT NOT NULL,
+    trial_id            BIGINT REFERENCES promotion_trial_registry(trial_id),  -- NULL pre-shadow
+    idempotency_key     TEXT NOT NULL,  -- writer-supplied; dedupes crash-retries
 
     -- WHAT HAPPENED (the column nothing in the system currently has)
     outcome         TEXT    NOT NULL,   -- PASS|FAIL|INSUFFICIENT|ABANDONED
@@ -141,29 +173,44 @@ CREATE TABLE research_verdicts (
     n_observations  INTEGER,
 
     -- REGIME (exogenous, point-in-time, lagged)
-    regime_label    TEXT,               -- NULL = UNMEASURABLE. Never a default.
-    regime_asof     DATE,
-    regime_inputs   JSONB,              -- the raw observables behind the label
-    regime_taxonomy TEXT,               -- 'macro_v1' — versioned, never re-labelled
+    regime_label      TEXT,             -- NULL = UNMEASURABLE. Never a default.
+    regime_asof       DATE,
+    regime_inputs     JSONB,            -- the raw observables behind the label
+    regime_inputs_hash TEXT,            -- hash of the exact inputs used
+    regime_taxonomy   TEXT,             -- 'macro_v1' — versioned, never re-labelled
 
     -- provenance
     build_sha       TEXT,
     source          TEXT    NOT NULL,   -- which writer produced this row
+    written_by      TEXT    NOT NULL,   -- service account
+    write_trigger   TEXT    NOT NULL,   -- e.g. 'tournament.py:auto_promote'
 
     CONSTRAINT research_verdicts_outcome_ck
         CHECK (outcome IN ('PASS','FAIL','INSUFFICIENT','ABANDONED')),
     CONSTRAINT research_verdicts_regime_pair_ck
-        CHECK ((regime_label IS NULL) = (regime_asof IS NULL))
+        CHECK ((regime_label IS NULL) = (regime_asof IS NULL)),
+    -- the label is read as of D-1 business day, so it must PRECEDE the decision.
+    -- (A panel leg proposed equality here; that would re-admit the ~21h lookahead
+    --  §5 exists to close.)
+    CONSTRAINT research_verdicts_regime_lag_ck
+        CHECK (regime_asof IS NULL OR regime_asof < decided_at::date),
+    CONSTRAINT research_verdicts_idem_uq
+        UNIQUE (idempotency_key)
 );
 
 CREATE INDEX ix_research_verdicts_subject
-    ON research_verdicts (domain, subject_kind, subject_id);
+    ON research_verdicts (domain, subject_kind, subject_fingerprint);
 CREATE INDEX ix_research_verdicts_regime
     ON research_verdicts (regime_taxonomy, regime_label)
     WHERE regime_label IS NOT NULL;
 CREATE INDEX ix_research_verdicts_decided
     ON research_verdicts (decided_at DESC);
 ```
+
+`decided_at` is **always** the database `DEFAULT now()` and is never supplied by
+a writer (§4.2.1 attack C). `idempotency_key` closes the crash-retry double-count:
+a writer that dies after INSERT but before committing its own round writes the
+same key on retry and the UNIQUE constraint absorbs it.
 
 ### 4.1 Append-only, enforced
 
@@ -174,18 +221,53 @@ convention plus a quarantine prefix. Here it is held by the database.
 Correction of an erroneous row is a **new row** with
 `stage='correction'` and `reason_detail.corrects_verdict_id`.
 
-### 4.2 Four decisions worth arguing with
+### 4.2 Decisions, and a retracted claim
 
 1. **`regime_label` NULL means unmeasurable, never a default** (§2.3's lesson).
    The paired CHECK constraint makes a label without an as-of date
    unrepresentable.
-2. **`regime_taxonomy` is versioned.** This answers the partition-shopping
-   attack: a new taxonomy is a *new label*, old rows keep the label they were
-   judged under. Append-only + versioned taxonomy makes history un-shoppable.
+2. **`regime_taxonomy` is versioned** — a new taxonomy is a *new label*; old rows
+   keep the label they were judged under.
 3. **`regime_inputs` stored beside the label** — permits retroactive relabelling
    under a new taxonomy without mutating the decision-time label.
 4. **`bar` is stored, not referenced.** A later reader must be able to tell
    whether the bar moved. A foreign key to a mutable threshold would defeat this.
+
+#### 4.2.1 RETRACTED: "append-only + versioned taxonomy makes history un-shoppable"
+
+The first draft asserted this. It is **false**, and three legs independently
+constructed surviving attacks. Append-only prevents *erasure*; versioned taxonomy
+prevents *relabelling*. Neither touches what history *means*.
+
+**Attack A — identity churn (the strongest; needs no taxonomy machinery at all).**
+`subject_id` is free text, minted independently by five writer sites. Re-run a
+failed hypothesis under a new slug and its history attaches to a different
+identity: a clean record, with no row mutated. The reader's dedup is a soft
+title-only prompt string, so a rename defeats that too. **The archive would
+accumulate rows but not knowledge.**
+
+*Mitigation:* rows carry `subject_fingerprint` — a content hash of the
+hypothesis *definition* (parent model, feature set, hyperparameters, target),
+not its name. Identity is what a thing *is*, not what it was called. The reader
+keys on the fingerprint; `subject_id` becomes a display label.
+
+**Attack B — boundary hysteresis / cut-point flicker.** The same idea falls in
+two different cells on adjacent days when an input sits near a cut. Frozen
+constants do not prevent this.
+
+*Mitigation:* a band around each cut point resolves to `NULL` (fail-closed),
+never a flip.
+
+**Attack C — decision-time shopping.** Choosing *when* to declare a trial
+terminal selects its regime cell.
+
+*Mitigation:* `decided_at` is set by the database (`DEFAULT now()`), never passed
+by the writer, and `regime_asof` is derived from it rather than supplied.
+
+**Residual, unmitigated:** an operator determined to shop can still choose which
+hypotheses to run in which conditions. No schema prevents that. This is
+acknowledged rather than papered over — and it is the second reason §6's global
+deflator must not be regime-conditioned.
 
 ---
 
@@ -203,6 +285,25 @@ series under test. This is the condition the panel named as necessary for a
 regime label to be usable at all: today's in-repo regime detectors (`hmm_regime`,
 `VolPercentileRegime`) are fit on the series they classify.
 
+**Applicability — the label is NOT computed for every domain.** A macro risk
+regime is meaningful for equities, crypto, and futures. It is noise for NHL, MLB,
+and NFL, and misleading for weather: an NHL challenger that failed during a
+credit-spread widening did not fail *because* of it, and a label that implies
+otherwise is worse than no label. Those domains receive `regime_label = NULL`
+with reason `regime_not_applicable`.
+
+This is deliberately *not* solved by minting a per-domain taxonomy. Domain-scoped
+labels would multiply the partition space — more taxonomies means more cells,
+which is the cell-thinning surface §6 and §4.2.1 exist to keep small. If a sports
+domain later needs a conditioning variable, the right one is domain-native
+(injury load, rest days, travel) and it earns its own spec and its own
+pre-registration.
+
+**Consequence, stated honestly:** on day one the regime dimension is populated
+only for the financial domains. The archive is still complete — every terminal
+verdict is recorded — but regime-conditional *reads* cover a subset. The reader
+reports that subset explicitly rather than silently filtering.
+
 **The lookahead fix.** `VIXCLS` for day D is stamped `D 00:00` but is D's
 *close*, published ~21:15 UTC. `MacroDataProvider.latest_value`
 (`domains/shared/macro_provider.py:196`) filters `timestamp <= as_of`
@@ -215,9 +316,34 @@ recorded reason. It never yields a default bucket. The mac checkout's macro
 parquet is stale to 2026-03-05, which makes this path exercisable in tests
 against real data.
 
-**Frozen thresholds.** The cut points live in code as module constants named
-with the taxonomy version. Changing them requires a new version string; the old
-version's rows are never relabelled.
+**Frozen thresholds — pinned, not gestured at.** A label that cannot be
+reproduced cannot be tested. `macro_v1` is exactly:
+
+```python
+MACRO_V1_VIX_CALM   = 16.0   # VIXCLS below this  -> risk_on candidate
+MACRO_V1_VIX_STRESS = 26.0   # VIXCLS above this  -> risk_off candidate
+MACRO_V1_OAS_CALM   = 350    # BAMLH0A0HYM2 bps below this -> risk_on candidate
+MACRO_V1_OAS_STRESS = 500    # bps above this             -> risk_off candidate
+MACRO_V1_HYSTERESIS = 0.05   # +/-5% band around every cut -> NULL, never a flip
+
+# both agree -> that label; they disagree, or either is in its band -> neutral/NULL
+```
+
+Changing any constant requires a new taxonomy version string; existing rows are
+never relabelled.
+
+**Boundary hysteresis.** An input inside the ±5% band around a cut point yields
+`NULL`, not a bucket. Without this, the same hypothesis lands in different cells
+on adjacent days purely from cut-point flicker (§4.2.1 attack B).
+
+**Vintage realism — a known limitation.** The point-in-time test proves
+determinism under *append*: recomputing an old label after new data arrives
+returns the same answer. It does **not** prove vintage realism, because FRED
+revises series. `VIXCLS` is not materially revised, but `BAMLH0A0HYM2` and
+`T10Y2Y` can be. The store therefore records `regime_inputs` and
+`regime_inputs_hash` so a later reader can detect that a label was computed from
+values the vintage no longer holds. True ALFRED-style vintage reconstruction is
+out of scope and is stated as a limitation rather than implied away.
 
 ---
 
@@ -228,15 +354,29 @@ would be legitimate to deflate the DSR by regime-conditional trial counts
 instead of the global count. **All seven legs said no** (three allowed a narrow
 conditional path under preconditions this spec does not attempt).
 
-Measured against the repo's own `deflated_sharpe_ratio`
-(`research/tournament.py:249-286`), with `sharpe=2.0, n_obs=60`:
+Reproduced 2026-08-27 by calling the repo's own `deflated_sharpe_ratio`
+(`research/tournament.py`) directly, `sample_sharpe=2.0, n_observations=60`:
 
 | `n_trials` | DSR | Outcome |
 |---|---|---|
-| 100 | 0.0011 | reject |
-| 10 | 0.7913 | clears the 0.5 eligibility floor **and** the 0.6 auto-promote floor |
+| 100 | 0.001138 | reject |
+| 10 | 0.791282 | clears the 0.5 eligibility floor **and** the 0.6 auto-promote floor |
+| 2 | 0.999974 | clears everything |
+| **1** | **1.000000** | **maximum possible score** — `sr_zero` is hardcoded to 0.0 at `n_trials == 1` |
 
-And `n_trials <= 1` disarms the PBO hard gate entirely (`hard_gating = n_trials > 1`).
+The `n_trials = 1` row is the sharpest statement of the hazard, and it is worse
+than a weak deflator: at `n_trials = 1` the PBO overfitting gate *also* disarms.
+From `autopilot/overfitting_gate.py:427`:
+
+```python
+hard_gating = n_trials is not None and n_trials > 1
+```
+
+which then guards the vacuous check (`:428`), the PBO check (`:436`), and the
+verdict block (`:454`). So a regime cell containing exactly one trial would score
+a perfect DSR **and** skip overfitting gating entirely. Partitioning finely
+enough to produce singleton cells is not a marginal weakening — it is a complete
+bypass of both statistical gates simultaneously.
 
 The codebase already blocks this manoeuvre under a different key —
 `_effective_n_trials` floors on the ever-tried count "because of the
@@ -250,17 +390,51 @@ One additional attack the panel surfaced that the code review did not: with
 regime cells, the existing quarantine mechanism gains a payoff — **migrating
 failures out of a cell lowers that cell's bar.**
 
-### 6.1 The constraint, made structural
+### 6.1 Containment — and an honest statement of its limit
 
-```
-ALLOWED READERS    learning/synthesis_panel.py  ·  operator portal (read-only)
-FORBIDDEN          DSR n_trials · sports_promotion · live_secondary
-                   · equities 6-metric gate · live_confirmation
-```
+**Revised after panel review. The first draft claimed an import-graph test made
+this "structural". Six of seven legs called that theatrical, and they were
+right.** An import test catches accidental Python coupling. It does not catch
+raw `text("SELECT ...")` in a gate path, `importlib`, a materialized view or
+cached config carrying regime counts, a portal endpoint later consumed by gate
+code, or an operator reading the portal and typing a number into a manual
+`n_trials` override.
 
-Enforced by an import-graph test asserting that no module reachable from the
-promotion gates or the DSR path imports the reader. Convention rots; a test does
-not.
+**Real containment is at the database, not in the import graph:**
+
+* `research_verdicts` lives in its own schema.
+* Promotion-gate and DSR runtime roles get **no `SELECT`** on that schema.
+* Writers get only `EXECUTE` on a `SECURITY DEFINER` append procedure — not
+  table read access.
+* The synthesizer and the portal get separate read-only roles.
+* A **negative integration test** asserts the gate role's `SELECT` on
+  `research_verdicts` raises a permission error.
+* A CI check greps gate-path files for the table name **as a string**, not only
+  as an import.
+
+The import-graph test is retained as a **tripwire for accidental coupling**, and
+is described as such rather than as a boundary.
+
+#### 6.1.1 The path that is NOT contained, stated plainly
+
+OpenAI's finding, which no amount of database permission fixes: the archive
+feeds `synthesis_panel`, which chooses what gets proposed. Proposals then enter
+the ordinary promotion process. **The archive therefore changes the tested
+population even though no threshold function ever reads it.** It is not
+gate-isolated; it is *upstream-selection-adjacent*.
+
+The claim this spec is entitled to make is narrower than the first draft's:
+
+> `research_verdicts` is never used to compute trial counts, thresholds, or live
+> verdicts. It does influence which hypotheses are proposed, and that influence
+> is a change to search behaviour that multiplicity accounting must continue to
+> capture globally.
+
+This is precisely why §6's global-`n_trials` discipline must remain untouched:
+the global counter is what keeps counting while the archive changes *what* gets
+tried. Mitigation: proposals carry `proposal_origin` and `source_verdict_ids`,
+and a research-derived proposal must still be pre-registered before evidence
+collection.
 
 ---
 
@@ -362,13 +536,52 @@ two-pass and parameter-free:
    fee `kalshi_fee_cents(price, n) / n`. A trade that no longer clears is
    rejected with a distinct reason code (`edge_below_threshold_post_size`).
 
-Step 2 is what makes step 1 safe. Today's single n=1 check is conservative but
-biased; this design is unbiased *and* cannot let through a trade whose real
-amortized fee kills it, because the final check sees the real `n`.
+**Step 1 is anti-conservative, and that is deliberate.** Since
+`ceil(n·r)/n >= r` always, the unrounded rate is a *lower bound* on the true
+amortized fee — step 1 under-charges. All safety rests on step 2. Any early
+return, skip, or `n=1` special case that bypasses step 2 is therefore a
+**regression** against today's over-strict gate, not a neutral refactor. This
+must be stated at the call site.
 
-Integer discipline is preserved: step 1 compares in hundredths of a cent
-(`gross × 100` vs `7·p·(100−p)/100`) rather than introducing floats into a
+**Exact integer comparison — do not divide.** The first draft said "compare in
+hundredths of a cent". An exhaustive sweep (p∈[1,99], n∈[1,1250], spread∈[0,11],
+G∈[T,T+3]) found **0** false-passes for a correctly hundredths-scaled step 2 and
+**1,480,284** for a naive `F // n` — so the panel's "mathematically broken"
+verdict on hundredths was overstated, but a naive floor-divide really is broken.
+Rather than defend a scaling that happens to work in the tested region, the
+implementation cross-multiplies and is exact by construction. With `G` the
+per-contract gross edge in cents, `T = max(6, round(1.5 × spread))` (already an
+integer in the existing code), and `F` the aggregate fee:
+
+```python
+# pre-size (permissive by design, see above) — units: 1/10000 cent
+10_000 * (G - T) >= 7 * p * (100 - p)
+
+# post-size (the safety check) — units: whole cents, no division anywhere
+n * (G - T) >= F          # F = (7*n*p*(100-p) + 9999) // 10_000
+```
+
+The post-size form is the aggregate comparison: `n·G >= F + n·T`. No rational is
+ever materialised, so there is no rounding mode to get wrong and no float in the
 money path.
+
+**UNVERIFIED ASSUMPTION — flagged, not asserted.** This spec and
+`kalshi_fee_cents`'s docstring both state the fee is "ceiled ONCE, on the order
+aggregate." **Neither cites a venue source.** If Kalshi in fact fees *per fill*,
+then `Σ ceil(nᵢ·r) >= ceil(Σnᵢ·r)` and a partially-filled order pays more than
+step 2 charges — at 2¢ filled in unit lots the effective fee returns to
+1¢/contract, reproducing the very 7.29× over-charge this fix removes, but now
+*after* the gate. Two consequences, both required before merge:
+
+1. Obtain and cite the venue's actual fee-application granularity (per order vs
+   per fill), with a retrieval date.
+2. Add an invariant test: simulate `k` partial fills and assert total fees do not
+   exceed the gated amortized fee × n, plus a stated bound.
+
+**Also unhandled:** a marketable order that walks the book pays fees at prices
+worse than `entry_price_cents`, so step 2 understates. If the overlay is
+single-level/post-only, the spec must say so in one sentence; otherwise the
+post-size check must use the realised fill prices.
 
 `bounded_size_cents` caps a leg at `max_leg_cents = 2_500` ($25), so at 2¢ a leg
 may carry up to 1250 contracts and at 50¢ only 50 — cheap contracts get the most
@@ -398,12 +611,33 @@ TDD throughout. The tests that must exist before the code:
 * **Label — fail-closed.** Missing series, stale series, and degenerate values
   each yield NULL with a reason, never a bucket. Mutation-verified: breaking the
   fallback must redden this test specifically.
+* **Label — hysteresis band.** An input inside the ±5% band around a cut yields
+  NULL, not a bucket. Adjacent-day flicker across a cut must not produce two
+  different labels.
+* **Label — not applicable.** NHL/MLB/NFL/weather verdicts store NULL with reason
+  `regime_not_applicable`; no financial label is fabricated for them.
 * **Ledger — append-only.** UPDATE and DELETE both raise.
+* **Ledger — idempotent.** The same `idempotency_key` written twice yields one
+  row. Simulates the crash-after-INSERT-before-round-commit retry.
+* **Ledger — `decided_at` is not writer-supplied.** An attempt to pass it is
+  ignored or rejected (§4.2.1 attack C).
+* **Ledger — identity is the fingerprint, not the name.** The same hypothesis
+  definition submitted under two different `subject_id`s produces the same
+  `subject_fingerprint` and the reader treats them as one subject (§4.2.1
+  attack A). This is the test that decides whether the archive accumulates
+  knowledge or merely rows.
 * **Ledger — NULL is never a default.** A write with unavailable macro data
   stores NULL, and the read path reports the count it dropped rather than
   silently filtering.
-* **Gate isolation — import graph.** No module reachable from the promotion
-  gates or the DSR path imports the reader.
+* **Containment — DB permissions (the real boundary).** The gate role's `SELECT`
+  on `research_verdicts` raises a permission error. This is an integration test
+  against a real database, not a mock.
+* **Containment — import graph (tripwire only).** No module reachable from the
+  promotion gates or the DSR path imports the reader. Labelled in the test's own
+  docstring as a tripwire, not a boundary, so a future reader does not
+  over-trust it.
+* **Containment — string grep.** Gate-path files do not reference the table name
+  as a raw SQL string.
 * **Fee gate — units.** A test pins the concrete per-contract values rather than
   an inequality: on a 2¢ contract, 1.0¢ under the old n=1 ceil, 0.1372¢ under the
   unrounded rate, 0.14¢ amortized at n=50. Bare inequalities are excluded — a
@@ -436,9 +670,16 @@ TDD throughout. The tests that must exist before the code:
 
 | Risk | Mitigation |
 |---|---|
-| The store becomes a gate input by drift | Import-graph test (§6.1) |
-| Regime label silently defaults, repeating the `regime_id=1` failure | Fail-closed to NULL + paired CHECK constraint + mutation-verified test |
-| Taxonomy changes retroactively relabel history, enabling partition shopping | `regime_taxonomy` version column + append-only trigger |
+| The store becomes a gate input by drift | DB role isolation + negative integration test; import test and string grep as tripwires (§6.1) |
+| **The store changes the tested population via the synthesizer** | **Not contained — accepted and stated (§6.1.1).** Global `n_trials` stays the honest denominator precisely because of this; proposals carry `proposal_origin` + `source_verdict_ids` and still pre-register |
+| Regime label silently defaults, repeating the `regime_id=1` failure | Fail-closed to NULL + paired CHECK + mutation-verified test |
+| **A failed idea returns under a new name and its history detaches** | **`subject_fingerprint` content hash; the reader keys on it, not on `subject_id` (§4.2.1 A)** |
+| Cut-point flicker puts one idea in two cells | ±5% hysteresis band resolves to NULL (§4.2.1 B) |
+| Choosing when to declare a trial terminal selects its regime cell | `decided_at` is DB-supplied; `regime_asof` derived, not passed (§4.2.1 C) |
+| Crash-retry double-counts a verdict | `idempotency_key` UNIQUE |
 | Writers slow or break a research cycle | All writes fail-soft |
-| The corpus is too small to be useful for months | Phase 3 backfills the existing markdown corpus; the store is useful as an operator surface before it is useful to the synthesizer |
-| gmk macro data goes stale, silently NULLing every label | Staleness tolerance is explicit and the read path reports drop counts |
+| Fail-soft writes drop silently and the archive is quietly incomplete | Dropped-write counter + an alert; an archive nobody notices is broken is worse than none |
+| Venue fees per *fill* rather than per *order*, breaking §10 step 2 | Flagged as an **unverified assumption**; citation + partial-fill invariant test required before merge |
+| The corpus is too small to be useful for months | Phase 3 backfills the markdown corpus; useful as an operator surface first |
+| gmk macro data goes stale, silently NULLing every label | Explicit staleness tolerance; read path reports drop counts |
+| Dead `regime_id` columns confuse a future reader into using the fiction | Deprecation note on `alpha_event_ledger.regime_id` and `model_performance_series.regime_id` (not removal — that is its own migration) |
