@@ -178,7 +178,71 @@
 > test refuses any corner that is neither evaluated nor explicitly excluded —
 > so no corner can be silently forgotten.
 >
-> **STATUS: PENDING OPERATOR SIGNATURE on the exclusion.** No calls until signed.
+> ## ⚠ CORRECTION 2026-08-27 — MY MECHANISM ARGUMENT WAS FALSE
+>
+> The `all_pass` exclusion above is WITHDRAWN. Panel review, 7/7 "do not sign",
+> and the decisive check was reading the code rather than the identifier.
+>
+> **`tail_floor` is not a score floor.** `gate.tail_floor_violation` tests the
+> challenger's TAIL PROBABILITY MASS against the incumbent's, and
+> `a7_collector` evaluates it BEFORE `gate.score()` is ever called — the score
+> does not exist for those slots. I inferred "the score hit the floor" from the
+> name. A slot rejected for insufficient tail mass has NO established relation
+> to whether it would have scored above the bar, so the exclusion had no
+> warrant.
+>
+> Kimi and DeepSeek independently found the same argument collapsing from the
+> other side: under the claimed mechanism `mar` is *equally* false, so the set
+> I registered was internally inconsistent — it used a mechanism to exclude one
+> corner while keeping another the same mechanism excludes.
+>
+> ### Corrected, and it is worse than 12x
+>
+> Two further defects, both from panel review, both confirmed by measurement:
+>
+> * the sharp interval takes OPPOSITE corners per stream
+>   (`L_own - U_null`, `U_own - L_null`); one imputation applied to BOTH
+>   streams walks a diagonal through the identified box and understates it.
+> * **3.5-6.4% of slots are unscored WITHOUT being ineligible**
+>   (`invalid_artifact`, `duplicate`, `error`, `abstained`) — a mass comparable
+>   to the ineligible one, which the draft dropped from both the numerator and
+>   the denominator.
+>
+>     runtime mechanism mix (measured, not remembered)
+>       inel_share            a_own 0.0172   a_null 0.0883
+>       unscored_other_share  a_own 0.0589   a_null 0.0638
+>       tail_floor_of_inel    a_own 1.0000   a_null 1.0000
+>
+>     SHARP identified bias interval, 185 worlds
+>       [+0.05077, +0.17667]        worst one-sided 95% bound  0.17667
+>       budget                       0.004931
+>       RATIO                        35.8x        VERDICT: FAIL
+>
+> ### THE FINDING
+>
+> **The corpus is disqualified on IDENTIFICATION, before any question of
+> sampling.** The width is a logical bound: more worlds shrink the SE (0.005 /
+> 0.014) and leave the width untouched. `B_WORLDS` is registered as `None`
+> because no corpus size is registrable against it.
+>
+> And the reason is structural, not incidental. `a_null` is the
+> INCOHERENT-TOKEN CANARY — it is *designed* to be incoherent, so it fails
+> tail-mass eligibility 5x more often than `a_own` (0.0883 vs 0.0172) **by
+> construction**. The differential censoring sits exactly on the contrast axis
+> the primary differences over. Total unobserved mass is ~7.6% / ~15.2% per
+> stream against a bias budget of 1%.
+>
+> No defensible budget accommodates a 0.195-wide identified interval on a
+> 0.4931 separation. Closing it would need the missingness under ~0.5%, a ~20x
+> reduction in a quantity the design deliberately generates.
+>
+> **This is F4 / STOP — reached by measurement, on a stated estimand, with the
+> instrument refusing rather than reporting a pass it had not earned.**
+>
+> The gate is not the thing that failed. It is the first version of this check
+> that could tell.
+
+> **STATUS: F4/STOP candidate — operator decision. No calls.**
 
 
 

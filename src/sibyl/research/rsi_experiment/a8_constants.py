@@ -31,10 +31,7 @@ from __future__ import annotations
 
 from types import MappingProxyType
 
-from sibyl.research.rsi_experiment.a8_bias_gate import (
-    bias_gate_power,
-    worlds_needed_for_power,
-)
+from sibyl.research.rsi_experiment.a8_bias_gate import bias_gate_power  # noqa: F401
 
 # ---- measured on the sealed A7 corpus (185 paired worlds of 192) ----------
 
@@ -62,22 +59,22 @@ MIN_PASS_PROBABILITY = 0.85
 #: one-sided 95% bound on |bias|
 BIAS_BOUND_Z = 1.645
 
-#: the censoring corners the gate EVALUATES
-SENSITIVITY_SET = ("mar", "all_fail")
+#: NO imputation restriction is registered. The exclusion an earlier draft
+#: carried rested on a misreading of ``tail_floor`` (see a8_bias_gate). The gate
+#: bounds the SHARP identified interval; the corners are diagnostics only.
+SENSITIVITY_SET = ()
+EXCLUDED_IMPUTATIONS = ()
 
-#: the corner the gate EXCLUDES, on the mechanistic grounds in the docstring.
-#: Reported on every verdict, including passes, so the exclusion is never
-#: invisible to a reader.
-EXCLUDED_IMPUTATIONS = ("all_pass",)
+#: MEASURED on the sealed corpus: the one-sided 95% bound on the SHARP
+#: identified bias interval, counting every unscored slot and taking opposite
+#: corners per stream.
+SHARP_BOUND_MEASURED = 0.176673
 
-#: DERIVED, not chosen: the smallest B reaching MIN_PASS_PROBABILITY.
-B_WORLDS = worlds_needed_for_power(
-    budget=BIAS_BUDGET,
-    reference_se=REFERENCE_BIAS_SE,
-    reference_b=REFERENCE_B,
-    target=MIN_PASS_PROBABILITY,
-    z=BIAS_BOUND_Z,
-)
+#: No B is registered, and none can be. The sharp bound is 35.8x the budget and
+#: its width (0.195) is a LOGICAL bound: more worlds shrink the SE (0.005 /
+#: 0.014) and leave the width untouched. B is not the lever here; the
+#: missingness rate is.
+B_WORLDS = None
 
 A8_CONSTANTS: MappingProxyType = MappingProxyType(
     {
@@ -104,7 +101,11 @@ A8_CONSTANTS: MappingProxyType = MappingProxyType(
 )
 
 
-def registered_power() -> float:
-    """Pass probability on a defect-free corpus at the registered B."""
-    se = REFERENCE_BIAS_SE * (REFERENCE_B / B_WORLDS) ** 0.5
-    return bias_gate_power(budget=BIAS_BUDGET, se=se, z=BIAS_BOUND_Z)
+def identified_width_exceeds_budget() -> tuple[bool, float]:
+    """Is the corpus DISQUALIFIED on identification alone, before any sampling?
+
+    Returns ``(exceeds, multiple_of_budget)``. When this is True the experiment
+    cannot support the primary claim at the declared precision no matter how
+    much data is collected, and ``worlds_needed_for_power`` is meaningless.
+    """
+    return SHARP_BOUND_MEASURED > BIAS_BUDGET, SHARP_BOUND_MEASURED / BIAS_BUDGET
