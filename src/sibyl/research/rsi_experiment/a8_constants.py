@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from types import MappingProxyType
 
-from sibyl.research.rsi_experiment.a8_gate import smallest_margin_for_power
+from sibyl.research.rsi_experiment.a8_gate import margin_window
 
 #: world-level bootstrap SE of the G1 statistic, MEASURED on the sealed A7
 #: corpus at B = 192 (95% CI [+0.04115, +0.11250] -> half-width 0.03567).
@@ -43,8 +43,31 @@ MIN_PASS_PROBABILITY = 0.85
 
 B_WORLDS = 192
 
-DELTA_G1 = smallest_margin_for_power(
-    se=REFERENCE_SE * (REFERENCE_B / B_WORLDS) ** 0.5, target=MIN_PASS_PROBABILITY
+#: DECLARED: the largest bias on the primary separation (0.4931) that this
+#: programme treats as immaterial. 1% — an order of magnitude tighter than the
+#: 8% worst-case bound the document previously accepted. Declared as a
+#: scientific claim, independent of what any margin happens to yield.
+BIAS_BUDGET = 0.010
+
+#: MEASURED: bias transmitted to the separation per unit of differential
+#: shift — 0.0023 of bias at a 0.040 shift, on the sealed A7 corpus.
+TRANSMISSION_POINT = 0.0023 / 0.040
+
+#: ⚠ PENDING MEASUREMENT — the one number below that is still assumed.
+#: The transmission coefficient is ESTIMATED, so the materiality ceiling must
+#: use its upper bound, not its point estimate (censoring correlation
+#: r = +0.0675 carries roughly +/-0.072 at 192 worlds). 2.5x is a placeholder
+#: standing in for that bound. It must be measured on the sealed corpus — a
+#: free, CPU-only computation — BEFORE signature, because the window it
+#: produces is narrow enough that the real value could close it, and an empty
+#: window is a legitimate "raise B" answer rather than a licence to widen.
+TRANSMISSION_UPPER_MULTIPLE = 2.5
+
+DELTA_G1, DELTA_MIN, DELTA_MAX = margin_window(
+    se=REFERENCE_SE * (REFERENCE_B / B_WORLDS) ** 0.5,
+    target_power=MIN_PASS_PROBABILITY,
+    bias_budget=BIAS_BUDGET,
+    transmission_upper=TRANSMISSION_POINT * TRANSMISSION_UPPER_MULTIPLE,
 )
 
 A8_CONSTANTS: MappingProxyType = MappingProxyType(
@@ -55,6 +78,11 @@ A8_CONSTANTS: MappingProxyType = MappingProxyType(
         "reference_se": REFERENCE_SE,
         "reference_b": REFERENCE_B,
         "min_pass_probability": MIN_PASS_PROBABILITY,
+        "delta_min": DELTA_MIN,
+        "delta_max": DELTA_MAX,
+        "bias_budget": BIAS_BUDGET,
+        "transmission_point": TRANSMISSION_POINT,
+        "transmission_upper_multiple": TRANSMISSION_UPPER_MULTIPLE,
         # ---- G2 ----
         "g2_band": 0.020,  # §6.2, from bar_M sensitivity; unchanged
         "f_baseline_rate": 0.0216,  # measured, A7

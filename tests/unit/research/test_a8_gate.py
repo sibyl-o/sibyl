@@ -257,6 +257,42 @@ def test_g3_detects_instrument_drift_mid_corpus():
     assert not _g3(rows)["instrument_constancy"].ok
 
 
+def test_delta_sits_inside_a_window_bounded_from_BOTH_sides():
+    """The panel's synthesis, pinned.
+
+    Four legs called a power-derived margin goalpost-moving; three called it
+    calibration. Both camps named the same missing piece — a margin needs a
+    materiality CEILING as well as a power FLOOR, or nothing stops it growing
+    until the gate is blind. delta must lie in the intersection.
+    """
+    assert A8_CONSTANTS["delta_min"] <= A8_CONSTANTS["delta_g1"] <= A8_CONSTANTS["delta_max"]
+    assert A8_CONSTANTS["delta_g1"] == A8_CONSTANTS["delta_min"], "tie-break is the TIGHTEST"
+
+
+def test_an_empty_window_refuses_rather_than_widening():
+    """If the bias budget cannot accommodate the margin power requires, the
+    answer is more worlds — never a wider margin."""
+    from sibyl.research.rsi_experiment.a8_gate import MarginWindowError, margin_window
+
+    with pytest.raises(MarginWindowError, match="Raise B"):
+        margin_window(
+            se=registered_se(A8_CONSTANTS),
+            target_power=0.85,
+            bias_budget=0.001,  # ten times tighter than declared
+            transmission_upper=A8_CONSTANTS["transmission_point"] * 2.5,
+        )
+
+
+def test_operating_curve_peaks_at_zero_and_falls_to_the_boundary():
+    """The headline power is the MAXIMUM of a TOST curve, not a typical value."""
+    from sibyl.research.rsi_experiment.a8_gate import operating_curve
+
+    curve = operating_curve(delta=A8_CONSTANTS["delta_g1"], se=registered_se(A8_CONSTANTS))
+    probs = [p for _, p in curve]
+    assert probs == sorted(probs, reverse=True), "pass probability must fall as the shift grows"
+    assert probs[0] > 0.85 and probs[-1] < 0.10
+
+
 def test_delta_is_the_rule_not_a_number():
     """δ must equal the smallest grid margin meeting the registered power
     target — pinned in BOTH directions.

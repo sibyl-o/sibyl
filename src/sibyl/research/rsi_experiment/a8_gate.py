@@ -170,6 +170,22 @@ def verify_registered_power(constants: Mapping[str, Any]) -> float:
     return p
 
 
+def operating_curve(
+    *, delta: float, se: float, z: float = 1.96, points: int = 5
+) -> list[tuple[float, float]]:
+    """Pass probability across the equivalence region, not just at its centre.
+
+    The headline power number is the value at a true shift of ZERO, which is
+    the MAXIMUM of a TOST curve — it falls to roughly the test level at the
+    boundary. Reporting only the peak overstates the instrument, so the gate
+    report carries the whole curve.
+    """
+    return [
+        (t, equivalence_pass_probability(delta=delta, se=se, true_shift=t, z=z))
+        for t in (i * delta / (points - 1) for i in range(points))
+    ]
+
+
 # --------------------------------------------------------------------- G1/G2
 
 
@@ -379,8 +395,62 @@ def check_g3(
     return out
 
 
+class MarginWindowError(RuntimeError):
+    """The power floor and the materiality ceiling do not overlap.
+
+    A legitimate STOP: no margin is simultaneously wide enough to be
+    measurable at this B and narrow enough to keep the transmitted bias
+    inside its budget. The answer is more worlds, not a wider margin.
+    """
+
+
+def margin_window(
+    *,
+    se: float,
+    target_power: float,
+    bias_budget: float,
+    transmission_upper: float,
+    z: float = 1.96,
+    grid: float = 0.005,
+) -> tuple[float, float, float]:
+    """The feasible margin window, and the margin derived from it.
+
+    Two INDEPENDENT constraints, neither of which is a function of the
+    adjudicated estimate:
+
+    * ``delta_min`` — the power floor. Below it the equivalence test cannot
+      pass a defect-free corpus often enough to be an instrument.
+    * ``delta_max`` — the materiality ceiling, ``bias_budget /
+      transmission_upper``. Above it a shift the gate would tolerate could
+      move the primary by more than the declared budget.
+
+    The panel split 4-3 on whether widening the margin at fixed B is
+    calibration or goalpost-moving, and BOTH sides named the same missing
+    piece: a margin derived only from a power target is tuning, because
+    nothing bounds it from above. Deriving it from the intersection of a
+    declared power target and a declared bias budget removes the discretion
+    in both directions — and an EMPTY window is a real, reportable answer.
+
+    The tie-break is pre-stated: the TIGHTEST feasible margin, so the gate
+    keeps every unit of sensitivity the two constraints allow.
+
+    Returns ``(delta, delta_min, delta_max)``.
+    """
+    delta_min = smallest_margin_for_power(se=se, target=target_power, z=z, grid=grid)
+    delta_max = bias_budget / transmission_upper
+    if delta_min > delta_max:
+        raise MarginWindowError(
+            f"empty margin window: power floor needs delta >= {delta_min:.4f} at "
+            f"SE={se:.5f}, but the {bias_budget:.1%} bias budget caps it at "
+            f"{delta_max:.4f} (transmission upper bound {transmission_upper:.4f}). "
+            "No margin satisfies both. Raise B — widening the margin to close the "
+            "gap is precisely the move this window exists to refuse."
+        )
+    return delta_min, delta_min, delta_max
+
+
 def smallest_margin_for_power(
-    *, se: float, target: float, grid: float = 0.005, cap: float = 0.50
+    *, se: float, target: float, grid: float = 0.005, cap: float = 0.50, z: float = 1.96
 ) -> float:
     """The smallest margin on ``grid`` that reaches ``target`` pass probability.
 
@@ -393,7 +463,7 @@ def smallest_margin_for_power(
     steps = int(cap / grid)
     for i in range(1, steps + 1):
         d = round(i * grid, 10)
-        if equivalence_pass_probability(delta=d, se=se) >= target:
+        if equivalence_pass_probability(delta=d, se=se, z=z) >= target:
             return d
     raise PowerFloorError(
         f"no margin <= {cap} reaches power {target} at SE={se:.5f}; raise B instead"
