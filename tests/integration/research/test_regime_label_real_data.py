@@ -24,9 +24,7 @@ pytestmark = pytest.mark.integration
 
 #: The worktree has no ``data/`` (gitignored), so fall back to the primary
 #: checkout. Overridable for CI, where the data lives elsewhere.
-_DEFAULT_MACRO_DIR = Path(
-    os.environ.get("SIBYL_MACRO_DIR", "/Users/dro/rice/sibyl/data/crypto")
-)
+_DEFAULT_MACRO_DIR = Path(os.environ.get("SIBYL_MACRO_DIR", "/Users/dro/rice/sibyl/data/crypto"))
 
 
 @pytest.fixture(scope="module")
@@ -47,9 +45,7 @@ def test_label_emits_all_three_buckets_over_history(macro):
     labels: set[str] = set()
     day = date(2020, 6, 1)
     while day < end:
-        verdict = compute_macro_v1(
-            macro, decision_date=day, domain="equities", staleness_days=7
-        )
+        verdict = compute_macro_v1(macro, decision_date=day, domain="equities", staleness_days=7)
         if verdict.label:
             labels.add(verdict.label)
         day += timedelta(days=7)

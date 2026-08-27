@@ -85,9 +85,7 @@ def test_update_raises(sibyl_db):
 def test_delete_raises(sibyl_db):
     vid = _insert(sibyl_db)[0]
     with pytest.raises(Exception, match="append-only"):
-        sibyl_db.execute_returning(
-            "DELETE FROM research_verdicts WHERE verdict_id = %s", (vid,)
-        )
+        sibyl_db.execute_returning("DELETE FROM research_verdicts WHERE verdict_id = %s", (vid,))
 
 
 def test_bad_outcome_rejected(sibyl_db):

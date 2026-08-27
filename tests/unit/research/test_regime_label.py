@@ -57,9 +57,7 @@ def test_disagreeing_inputs_label_neutral():
 @pytest.mark.parametrize("domain", ["nhl", "mlb", "nfl", "weather"])
 def test_non_financial_domains_are_not_applicable(domain):
     """A hockey model did not fail BECAUSE credit spreads widened."""
-    v = compute_macro_v1(
-        _macro(vix=30.0, oas=5.5), decision_date=date(2026, 8, 25), domain=domain
-    )
+    v = compute_macro_v1(_macro(vix=30.0, oas=5.5), decision_date=date(2026, 8, 25), domain=domain)
     assert v.label is None
     assert v.reason == "regime_not_applicable"
     assert v.asof is None  # paired with label per the CHECK constraint

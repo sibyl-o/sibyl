@@ -53,9 +53,7 @@ _INSERT = """
 """
 
 
-def subject_fingerprint(
-    *, subject_kind: str, domain: str, definition: Mapping[str, Any]
-) -> str:
+def subject_fingerprint(*, subject_kind: str, domain: str, definition: Mapping[str, Any]) -> str:
     """Content hash of what a subject IS, deliberately excluding what it is called.
 
     Order-insensitive: canonical JSON with sorted keys, and sequence values are
@@ -108,16 +106,13 @@ def record_verdict(
     programming error that must not be swallowed by the fail-soft path.
     """
     if outcome not in VALID_OUTCOMES:
-        raise ValueError(
-            f"invalid outcome {outcome!r}; expected one of {sorted(VALID_OUTCOMES)}"
-        )
+        raise ValueError(f"invalid outcome {outcome!r}; expected one of {sorted(VALID_OUTCOMES)}")
 
     from sibyl.build import build_sha_pinned
 
     fingerprint = subject_fingerprint(
         subject_kind=subject_kind, domain=domain, definition=definition
     )
-    has_label = bool(regime and regime.label)
     params = (
         subject_kind,
         subject_id,
@@ -139,8 +134,8 @@ def record_verdict(
         json.dumps(regime.inputs) if regime and regime.inputs else None,
         regime.inputs_hash if regime else None,
         # A taxonomy on a NULL-label row would imply a classification that was
-        # never actually made.
-        regime.taxonomy if has_label else None,
+        # never actually made. Spelled out inline so mypy narrows `regime`.
+        regime.taxonomy if (regime is not None and regime.label) else None,
         build_sha_pinned(),
         source,
         written_by,

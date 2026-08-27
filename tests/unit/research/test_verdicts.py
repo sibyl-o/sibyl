@@ -59,9 +59,7 @@ def test_fingerprint_ignores_the_display_name():
     history. Identity is what a thing IS, not what it was called.
     """
     a = subject_fingerprint(subject_kind="challenger", domain="equities", definition=DEF_A)
-    b = subject_fingerprint(
-        subject_kind="challenger", domain="equities", definition=dict(DEF_A)
-    )
+    b = subject_fingerprint(subject_kind="challenger", domain="equities", definition=dict(DEF_A))
     assert a == b
 
 
@@ -102,9 +100,7 @@ def test_record_verdict_writes_the_fingerprint_not_just_the_name():
     db = _FakeDb()
     _record(db)
     _sql, params = db.calls[0]
-    expected = subject_fingerprint(
-        subject_kind="challenger", domain="equities", definition=DEF_A
-    )
+    expected = subject_fingerprint(subject_kind="challenger", domain="equities", definition=DEF_A)
     assert expected in params
 
 

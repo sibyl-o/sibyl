@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -150,7 +149,9 @@ def _hash_inputs(inputs: dict[str, float], asof: date) -> str:
 
 
 def compute_macro_v1(
-    macro: Mapping[str, Any] | None,
+    # dict, not Mapping: MacroDataProvider.latest_value is typed for dict and
+    # load() returns one, so widening here only breaks the call it feeds.
+    macro: dict[str, Any] | None,
     *,
     decision_date: date,
     domain: str,
