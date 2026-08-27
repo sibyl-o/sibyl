@@ -1,4 +1,78 @@
-# Re-gate pre-registration — RE-SIGNED 2026-08-27 at delta=0.040, B=192
+# Re-gate pre-registration — ⚠ SIGNATURE VOIDED 2026-08-27 (2nd time): UNPASSABLE GATE
+
+> ## ⚠ THE SIGNED PARAMETERS CANNOT PASS A CLEAN CORPUS
+>
+> Found while BUILDING the instrument (`a8_gate.py`), by the power check the
+> instrument now carries. **δ_G1 = 0.040 at B = 192 has an 18.8% pass
+> probability on a corpus with no defect at all.**
+>
+>     measured world-bootstrap 95% half-width at B=192   0.0357
+>     registered margin                                  0.0400
+>     slack left for the point estimate                  0.0043
+>     SE of that estimate                                0.0182
+>     P(|Z| < 0.236)                                     0.188
+>
+> The gate this replaces was thrown out by the forensic (F1) for false-failing
+> **37%** of the time. The replacement, as signed, false-fails **81%** of the
+> time. Same defect, same direction, third occurrence:
+>
+>     signature 1   δ 0.020  B 612   half-width 0.0200   power  0.1%   VOIDED
+>     signature 2   δ 0.040  B 192   half-width 0.0357   power 18.8%   VOIDED (this banner)
+>     derived       δ 0.065  B 192   half-width 0.0357   power 89.3%
+>
+> Panel consult, 7 legs: **7/7 confirmed the arithmetic.** Corroborating
+> detail from GLM — on the A7 corpus the observed deviation was ~0.0008
+> against slack 0.0043, so the signed gate would have passed *by luck*, one
+> SE-fraction from failing on clean data.
+>
+> ## ⚠ THE DOCUMENT ALSO CONTRADICTS ITSELF
+>
+> Independent of the power defect. The re-signature bullet in §9 freezes
+> `δ_G1 = 0.040, B = 192`; the bullet immediately after it freezes
+> `δ_G1 = 0.020, B_min = 612`. §4 (the operative spec an implementer reads),
+> §6.1, §6.2, §8 and §10 all still carry the superseded 0.020/612. A
+> pre-registration whose operative section disagrees with its own signature
+> has no binding content. **Corrected inline below, marked `[AMENDED 08-27]`.**
+>
+> ## THE FIX: DERIVE δ FROM A WINDOW, NOT FROM A CHOICE
+>
+> The panel split **4–3 against** simply widening δ to 0.065 (against:
+> OpenAI, Grok, DeepSeek, Mistral; for: Gemini, Kimi, GLM). The split is not
+> noise — both camps named the same gap. A margin derived from a power target
+> alone is bounded only from BELOW, so it can always be widened until the gate
+> passes.
+>
+> δ_G1 is therefore now COMPUTED from the intersection of two independent
+> declared constraints, neither a function of the adjudicated estimate:
+>
+>     δ_min  0.0650   power floor   — 85% pass on a clean corpus at the measured SE
+>     δ_max  0.0696   materiality   — 1% bias budget / transmission upper bound
+>     ─────────────────────────────────────────────────────────────────────
+>     δ_G1   0.065    tightest feasible point of a 0.0046-wide window
+>
+> The two bounds come from unrelated measurements and bracket the margin to
+> within 0.005. An **empty** window is a first-class outcome that raises B; it
+> is never a licence to widen. Implemented as `a8_gate.margin_window`, with
+> `MarginWindowError` and mutation-pinned tests in both directions.
+>
+> **B = 192 is retained deliberately.** The operator chose the 1× corpus over
+> 3.2× on cost; putting the whole correction on the margin axis costs zero
+> additional calls. Cost is unchanged: **11,520 calls on a FRESH corpus.**
+>
+> ## OPEN — BOTH NEED AN OPERATOR DECISION BEFORE RE-SIGNATURE
+>
+> 1. **The transmission upper bound is still assumed** (2.5× the point
+>    estimate). It sets δ_max, and the window is narrow enough that the real
+>    value could close it. Measuring it on the sealed corpus is free and
+>    CPU-only. Kimi: *"don't sign an extrapolated justification."*
+> 2. **The CI level.** Five legs note conventional TOST at α=0.05 uses a
+>    **90%** CI; this document registers 95%, i.e. TOST at α=0.025. Switching
+>    would make the gate easier to pass — the direction the dissenting legs
+>    are watching — so it has NOT been changed. Registered value stands at 95%
+>    pending an explicit decision.
+>
+> **STATUS: PENDING OPERATOR RE-SIGNATURE.** No calls until it is signed.
+
 
 > ## THE 3.2x IS NOT NEEDED. MEASURED, 2026-08-27.
 >
@@ -69,7 +143,8 @@
 **Status:** ~~SIGNED 2026-08-27~~ **VOID — see above.** All three §6 inputs are supplied, each
 DERIVED from the sealed A7 artifacts rather than chosen. Every margin traces to
 a stated sensitivity; none was selected because the observed data would clear it.
-The operator has accepted B >= 612 and delta_G1 = 0.020 (3.2x corpus). The
+~~The operator has accepted B >= 612 and delta_G1 = 0.020 (3.2x corpus).~~
+`[AMENDED 08-27 — superseded twice; see banner. Current: δ_G1 = 0.065, B = 192.]` The
 commit carrying this line is the pre-registration timestamp.
 **Chain:** stopping rule `02d3f726` → forensic result `4e02f6fb` (classification
 **F1**) → this document.
@@ -145,10 +220,11 @@ bootstrap, resampling whole worlds).
 **Why it is immune to the defect that killed A7:** it rides the same within-world
 pairing as the primary, so between-world variance cancels rather than dominating.
 
-**Margin: δ_G1 = 0.020** (§6.1), as an EQUIVALENCE test — the world-bootstrap CI
+**Margin: ~~δ_G1 = 0.020~~ → `[AMENDED 08-27]` δ_G1 = 0.065** (see banner; derived from the power/materiality window), as an EQUIVALENCE test — the world-bootstrap CI
 for the change in the stream differential, relative to the pre-registered
-expected value, must lie inside ±0.020. Worst-case bias on the separation ~4%.
-**Requires B ≥ 612.**
+expected value, must lie inside ~~±0.020~~ **±0.065**. `[AMENDED 08-27]`
+~~**Requires B ≥ 612.**~~ **B = 192 retained** — the correction is on the
+margin axis and costs no additional calls.
 
 ### G2 — Location check on the ineligible rate
 
@@ -171,7 +247,7 @@ half the split-half's.
 - `fed_history_hash` chains intact; `donor_index` alignment consistent
 - no `world_block_id` reused across rounds; no duplicate worlds
 - every world carries all 3 streams and a complete 20-slot permutation
-- world-count floor: **B ≥ 612** (§6.1 — G1 binds tighter than G2)
+- world-count floor: ~~**B ≥ 612**~~ → `[AMENDED 08-27]` **B ≥ 192**
 
 These are exact, cost nothing, and would have caught construction defects the
 split-half could not.
@@ -241,8 +317,10 @@ separation:
 Achievable precision at B=192 is +/-0.0357 (world-level bootstrap), so **0.040
 is the smallest margin measurable without more worlds.**
 
-**PRE-REGISTERED: delta_G1 = 0.020**, accepting ~4% worst-case bias on the
-separation and requiring **B >= 612** (3.2x). Rationale: 0.040 is measurable only
+~~**PRE-REGISTERED: delta_G1 = 0.020**, accepting ~4% worst-case bias on the
+separation and requiring **B >= 612** (3.2x).~~ `[AMENDED 08-27 — this whole
+derivation is superseded: it sets a margin from a bias argument alone, with no
+power constraint, which is exactly how an unpassable gate got signed twice.]` Rationale: 0.040 is measurable only
 because it is barely wider than the noise floor — a gate whose margin equals its
 own resolution cannot distinguish a real shift from sampling. 0.010 buys 2% bias
 for 12.7x and is not justified by any stated requirement.
@@ -260,10 +338,11 @@ unit.
 
 **PRE-REGISTERED: G2 band = +/-0.020 on the f-stream ineligible rate** (baseline
 0.057). Under worst-case informative censoring that bounds |d bar_M| at ~0.0013,
-which flips ~3% of a_own and ~1.6% of a_null pass decisions. At B=612 this band
+which flips ~3% of a_own and ~1.6% of a_null pass decisions. At `[AMENDED 08-27]`
+B=192 this band
 is comfortably measurable.
 
-**B_min = 612 worlds**, set by G1 (§6.1), which binds tighter than G2.
+~~**B_min = 612 worlds**, set by G1 (§6.1)~~ → `[AMENDED 08-27]` **B = 192**.
 
 **The inherited +/-0.030 is NOT carried forward.** Its provenance is unrecorded
 and it referred to a split-half statistic that no longer exists.
@@ -332,11 +411,14 @@ not mine.**
   **δ_G1 = 0.040, B = 192** on a FRESH corpus: **11,520 calls, ~1x A7**, not
   zero. Justified by the MEASURED bias of 0.5% (not the 8% worst-case bound),
   corroborated by near-non-informative censoring (r = +0.0675).
-  FROZEN: δ_G1 = 0.040 · G2 band ±0.020 · B = 192 · m = 20 · α_pass = 0.10 ·
+  ~~FROZEN: δ_G1 = 0.040~~ `[VOIDED 08-27 — 18.8% power, see banner]` ·
+  G2 band ±0.020 · B = 192 · m = 20 · α_pass = 0.10 ·
   bar_M estimator verbatim from A7 §2.
 - The commit carrying this signature is the pre-registration timestamp. Every
-  parameter below it is now FROZEN: δ_G1 = 0.020, G2 band = ±0.020, B_min = 612,
-  m = 20, α_pass = 0.10, bar_M estimator verbatim from A7 §2.
+  parameter below it is now FROZEN: ~~δ_G1 = 0.020, G2 band = ±0.020,
+  B_min = 612~~ `[AMENDED 08-27 — this bullet contradicted the bullet directly
+  above it, which froze 0.040/192. Both are now superseded by the derived
+  δ_G1 = 0.065 at B = 192. See banner.]`
 - **What is NOT authorised by this signature:** the launch itself. Per the A7
   precedent (operator checkpoint, "zero calibration calls before sign-off"), the
   collection run requires its own explicit go-ahead after the launch
@@ -356,7 +438,7 @@ not mine.**
    via `build_launch_argv` — NOT the legacy `legacy_detected_code=2` exemption,
    which applies only to the sealed A7 lineage. A7 has sealed, so the exemption
    does not extend.
-4. **B = 612 worlds** x 60 rows = 36,720 rows. Confirm the round structure
+4. `[AMENDED 08-27]` **B = 192 worlds** x 60 rows = 11,520 rows. Confirm the round structure
    divides evenly across arms and permutation strata before launching.
 5. **Verdict capture.** B-7 collector live (it is), so a terminal or extend
    verdict is delivered rather than sitting unread. This is what it was built
