@@ -39,10 +39,20 @@ MACRO_V1_TAXONOMY = "macro_v1"
 #: would manufacture a correlation the reader would then act on. See spec §5.
 APPLICABLE_DOMAINS = frozenset({"equities", "crypto", "futures", "economics"})
 
-#: Series consumed. T10Y2Y is RECORDED for later analysis but does not gate.
+#: The two GATING series. Both must be present and fresh or the label is NULL.
 _VIX = "VIXCLS"
 _OAS = "BAMLH0A0HYM2"
+
+#: Curve slope, RECORDED for later analysis but NON-GATING — its absence must
+#: never suppress a label. ``MacroDataProvider.ALL_FRED_SERIES`` does not include
+#: ``T10Y2Y`` (it carries ``DGS10`` and ``DGS2`` separately), so ``load()`` never
+#: returns it even where the parquet exists on disk. An earlier revision required
+#: it and therefore returned ``regime_inputs_missing`` for every date in history;
+#: the units guard caught that. T10Y2Y is by definition DGS10 - DGS2, so it is
+#: derived when absent and simply omitted when neither source is available.
 _CURVE = "T10Y2Y"
+_CURVE_LONG = "DGS10"
+_CURVE_SHORT = "DGS2"
 
 # UNITS, verified against the stored parquet on 2026-08-27 (2020-01-02 onward):
 #   VIXCLS       index points; observed 11.86-82.69, p10/p50/p90 13.74/18.92/29.58
@@ -59,7 +69,27 @@ MACRO_V1_OAS_STRESS = 4.75
 #: Fractional band around every cut point that resolves to NULL rather than
 #: flipping. Without it the same idea lands in different cells on adjacent days
 #: purely from cut-point flicker, which is a partition-shopping surface.
-MACRO_V1_HYSTERESIS = 0.05
+#:
+#: SIZED EMPIRICALLY, not guessed. Swept over the real stored series
+#: (2020-06-01 .. 2026-03-05, n=2103 days, equities):
+#:
+#:     band    NULL%    flips/yr
+#:     0.000    1.1%       20.0
+#:     0.005    5.6%       17.5
+#:     0.010   11.4%       15.1   <- chosen
+#:     0.020   21.9%       11.3
+#:     0.030   32.1%       10.2
+#:     0.050   50.4%        6.4
+#:
+#: An earlier draft used 0.05, which voided HALF of all history to cut the flip
+#: rate from 20/yr to 6.4/yr — a bad trade for an archive whose whole purpose is
+#: coverage. 0.01 keeps ~89% of days labelled while still removing a quarter of
+#: the flicker. test_label_coverage_floor guards this from silently regressing.
+#:
+#: Changing this constant changes what a label MEANS, so it requires a new
+#: taxonomy version (macro_v2) once any row has been written under macro_v1.
+#: Safe to change now only because Phase 1 wires no writers.
+MACRO_V1_HYSTERESIS = 0.01
 
 
 @dataclass(frozen=True)
@@ -138,11 +168,21 @@ def compute_macro_v1(
     asof_ts = datetime(asof.year, asof.month, asof.day, tzinfo=UTC)
 
     values: dict[str, float] = {}
-    for series in (_VIX, _OAS, _CURVE):
+    for series in (_VIX, _OAS):
         value = MacroDataProvider.latest_value(macro, series, asof_ts)
         if value is None:
             return _unmeasurable("regime_inputs_missing")
         values[series] = float(value)
+
+    # Non-gating context: recorded when available, never a reason to fail.
+    curve = MacroDataProvider.latest_value(macro, _CURVE, asof_ts)
+    if curve is None:
+        long_end = MacroDataProvider.latest_value(macro, _CURVE_LONG, asof_ts)
+        short_end = MacroDataProvider.latest_value(macro, _CURVE_SHORT, asof_ts)
+        if long_end is not None and short_end is not None:
+            curve = float(long_end) - float(short_end)
+    if curve is not None:
+        values[_CURVE] = float(curve)
 
     # Staleness: the newest observation at or before as_of must be recent. A
     # series that stopped updating months ago still returns a value from

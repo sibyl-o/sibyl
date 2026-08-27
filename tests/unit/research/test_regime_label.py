@@ -88,6 +88,34 @@ def test_stale_series_fails_closed_to_null():
     assert v.reason == "regime_inputs_stale"
 
 
+def test_missing_non_gating_series_does_not_suppress_the_label():
+    """REGRESSION: T10Y2Y is context, not a gate.
+
+    MacroDataProvider.ALL_FRED_SERIES does not include T10Y2Y, so load() never
+    returns it. An earlier revision required it and returned
+    regime_inputs_missing for every date in history — the units guard caught it.
+    """
+    macro = {
+        "VIXCLS": _series([("2026-08-24", 13.0)]),
+        "BAMLH0A0HYM2": _series([("2026-08-24", 3.0)]),
+    }
+    v = compute_macro_v1(macro, decision_date=date(2026, 8, 25), domain="equities")
+    assert v.label == "risk_on"
+    assert "T10Y2Y" not in v.inputs
+
+
+def test_curve_is_derived_from_dgs10_minus_dgs2_when_t10y2y_is_absent():
+    macro = {
+        "VIXCLS": _series([("2026-08-24", 13.0)]),
+        "BAMLH0A0HYM2": _series([("2026-08-24", 3.0)]),
+        "DGS10": _series([("2026-08-24", 4.25)]),
+        "DGS2": _series([("2026-08-24", 3.75)]),
+    }
+    v = compute_macro_v1(macro, decision_date=date(2026, 8, 25), domain="equities")
+    assert v.label == "risk_on"
+    assert v.inputs["T10Y2Y"] == pytest.approx(0.50)
+
+
 def test_hysteresis_band_yields_null_not_a_flip():
     # VIX exactly on the calm cut (16.0) is inside the +/-5% band.
     v = compute_macro_v1(
