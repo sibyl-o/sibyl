@@ -1,4 +1,4 @@
-# Re-gate pre-registration — SIGNATURE VOIDED; COST COLLAPSED TO ZERO
+# Re-gate pre-registration — RE-SIGNED 2026-08-27 at delta=0.040, B=192
 
 > ## THE 3.2x IS NOT NEEDED. MEASURED, 2026-08-27.
 >
@@ -20,8 +20,14 @@
 > i.e. censoring is close to NON-informative, so the fully-informative worst case
 > was never the operating regime.
 >
-> **Therefore δ_G1 = 0.040 at B = 192 (the corpus that already exists) yields
-> well under 1% bias on the separation. Zero additional calls.**
+> **Therefore δ_G1 = 0.040 at B = 192 yields well under 1% bias on the
+> separation — better than the 3.2x option was supposed to buy (~4%).**
+>
+> **CORRECTION, and it matters: this is NOT zero calls.** An earlier statement
+> that B=192 means "the corpus that already exists" was wrong. Stopping-rule §4
+> binds: the repair is tuned on A7 and may NOT be validated on A7. B=192 means a
+> FRESH 192-world corpus = **11,520 calls, ~1x A7**. What collapsed is the 3.2x
+> PREMIUM, not the base cost.
 >
 > Budget context, measured: A7's 11,520 calls coincided with 101 weekly-limit
 > events over three days. 3.2x would have consumed the weekly budget and starved
@@ -320,8 +326,14 @@ required n is unaffordable, that is an F4/STOP outcome arriving by a different
 route."* **3.2x is the number; whether it is affordable is the operator's call,
 not mine.**
 
-- **Operator sign-off: dro, 2026-08-27** — "go with 3.2x". Accepts **B ≥ 612**
-  and **δ_G1 = 0.020**, i.e. ~36,700 calls, ~3.2x the A7 corpus.
+- ~~**Operator sign-off: dro, 2026-08-27** — "go with 3.2x". Accepts B ≥ 612 and
+  δ_G1 = 0.020~~ **VOIDED** — power error (half-width = δ), see banner.
+- **RE-SIGNED: dro, 2026-08-27** — "re-sign at 0.040 and B=192". Accepts
+  **δ_G1 = 0.040, B = 192** on a FRESH corpus: **11,520 calls, ~1x A7**, not
+  zero. Justified by the MEASURED bias of 0.5% (not the 8% worst-case bound),
+  corroborated by near-non-informative censoring (r = +0.0675).
+  FROZEN: δ_G1 = 0.040 · G2 band ±0.020 · B = 192 · m = 20 · α_pass = 0.10 ·
+  bar_M estimator verbatim from A7 §2.
 - The commit carrying this signature is the pre-registration timestamp. Every
   parameter below it is now FROZEN: δ_G1 = 0.020, G2 band = ±0.020, B_min = 612,
   m = 20, α_pass = 0.10, bar_M estimator verbatim from A7 §2.
