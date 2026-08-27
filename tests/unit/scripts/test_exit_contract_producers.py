@@ -17,6 +17,7 @@ The house rule under test:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -168,3 +169,82 @@ class TestBootProbeRefusesAPartialVerdict:
             "healthy and 42 would claim a finding — from a probe that did not look"
         )
         assert "INCOMPLETE" in r.stderr, "the refusal must name itself in the journal"
+
+
+class TestBootProbeArtifactNeverLies:
+    """The artifact must never claim a verdict the unit refused.
+
+    Panel review of #1988 (6/7 legs, post-merge — I skipped the review before
+    merging, which is how this shipped): the completeness guard ran AFTER the
+    JSON write and after the verdict echo. So on the one run the guard exists
+    for, the probe wrote `"overall": "PASS"` to disk, logged PASS, and only then
+    said INCOMPLETE and exited 1. The unit failed correctly while the artifact
+    lied — and post_boot_sanity.sh reads the artifact, not the unit.
+
+    That is the same "couldn't-tell reads as fine" shape the whole exit-contract
+    workstream removes, reintroduced at the consumer boundary.
+    """
+
+    @staticmethod
+    def _artifact(tmp_path: Path) -> dict:
+        return json.loads((tmp_path / "data" / "network_postboot.json").read_text())
+
+    def test_incomplete_run_stamps_the_artifact_not_a_verdict(self, tmp_path: Path) -> None:
+        src = _PROBE.read_text()
+        broken = re.sub(
+            r'^EXPECTED_CHECKS=".*"$',
+            'EXPECTED_CHECKS="routable_ipv4 tailscale sshd_listen external_https never_reports"',
+            src,
+            count=1,
+            flags=re.M,
+        )
+        probe = tmp_path / "probe.sh"
+        probe.write_text(broken)
+        env = {
+            **os.environ,
+            "SIBYL_DATA_DIR": str(tmp_path / "data"),
+            "SIBYL_NETPROBE_TS_WAIT_S": "1",
+        }
+        r = subprocess.run(
+            ["bash", str(probe)], capture_output=True, text=True, env=env, timeout=180
+        )
+
+        assert r.returncode == 1, f"incomplete run exited {r.returncode}"
+        art = self._artifact(tmp_path)
+        assert art["overall"] == "INCOMPLETE", (
+            f"artifact says {art['overall']!r} on a run the unit refused — a consumer "
+            "reading this file would conclude the network is healthy"
+        )
+        assert "never_reports" in art["incomplete_reason"], "the reason must name the gap"
+        assert "PASS" not in r.stderr.split("INCOMPLETE")[0], (
+            "the log announced a verdict before retracting it"
+        )
+
+    def test_broken_instrument_uses_the_same_path_and_leaves_an_artifact(
+        self, tmp_path: Path
+    ) -> None:
+        """A stale artifact from an earlier boot must not read as current.
+
+        The tailscale rc>=2 path used to exit BEFORE the write, leaving no file
+        at all, while the roster path left a misleading one. Consumers could not
+        write one correct rule against that.
+        """
+        r = _run_probe(tmp_path, tailscale="#!/bin/sh\necho boom >&2\nexit 1\n")
+        assert r.returncode == 1
+        art = self._artifact(tmp_path)
+        assert art["overall"] == "INCOMPLETE"
+        assert "tailscale_query_rc" in art["incomplete_reason"]
+
+    def test_an_emptied_roster_refuses_to_run(self, tmp_path: Path) -> None:
+        """A ratchet that can be disabled by blanking its own list is not a ratchet."""
+        src = re.sub(
+            r'^EXPECTED_CHECKS=".*"$', 'EXPECTED_CHECKS=""', _PROBE.read_text(), count=1, flags=re.M
+        )
+        probe = tmp_path / "probe.sh"
+        probe.write_text(src)
+        env = {**os.environ, "SIBYL_DATA_DIR": str(tmp_path / "data")}
+        r = subprocess.run(
+            ["bash", str(probe)], capture_output=True, text=True, env=env, timeout=120
+        )
+        assert r.returncode == 1, "an empty roster silently disabled the guard"
+        assert "inert" in r.stderr
