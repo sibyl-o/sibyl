@@ -1,7 +1,38 @@
-# Re-gate pre-registration — COMPLETE, AWAITING OPERATOR SIGNATURE
+# Re-gate pre-registration — SIGNATURE VOIDED, AWAITING RE-SIGNATURE
 
 **Date:** 2026-08-27
-**Status:** **SIGNED 2026-08-27.** All three §6 inputs are supplied, each
+> ## ⚠ SIGNATURE VOIDED 2026-08-27 — POWER ERROR IN δ_G1
+>
+> A panel review (7 legs) caught a launch-blocking error in §6.1, found
+> independently by four of them. **B = 612 gives a CI half-width of exactly
+> 0.0200 — equal to δ_G1.** For an EQUIVALENCE test the CI must fit INSIDE ±δ,
+> so half-width = δ means ~50% pass probability with ZERO true shift. The test
+> as signed can barely ever pass.
+>
+> The error is self-serving: I rejected δ=0.040 at B=192 because its margin
+> (0.040) barely exceeded the resolution (0.0357), then set B=612 by solving for
+> resolution = 0.020 = δ — the identical defect, in the direction that justified
+> the 3.2× spend. The criterion was applied to the option discarded, not the one
+> kept.
+>
+> **Corrected relationship** (equivalence needs half-width ≤ δ/2 for usable power):
+>
+>     delta   half-width needed   B        multiple   calls     bias on separation
+>     0.040        0.0200          612       3.2x      36,700        ~8%
+>     0.030        0.0150        1,088       5.7x      65,300        ~6%
+>     0.020        0.0100        2,447      12.7x     146,800        ~4%
+>     0.010        0.0050        9,788      51.0x     587,300        ~2%
+>
+> **3.2× is achievable and buys δ = 0.040, not δ = 0.020.** The operator's
+> acceptance of 3.2× stands as a budget decision; what it purchases has changed,
+> so the signature is void until re-affirmed against the corrected table.
+>
+> Also flagged by the panel, to be resolved before re-signature: G1 does not
+> enforce the fully-informative-censoring condition its bias bound assumes
+> (OpenAI), and the "bias ≈ δ" step is an upper bound presented as an estimate
+> (Kimi/GLM).
+
+**Status:** ~~SIGNED 2026-08-27~~ **VOID — see above.** All three §6 inputs are supplied, each
 DERIVED from the sealed A7 artifacts rather than chosen. Every margin traces to
 a stated sensitivity; none was selected because the observed data would clear it.
 The operator has accepted B >= 612 and delta_G1 = 0.020 (3.2x corpus). The
