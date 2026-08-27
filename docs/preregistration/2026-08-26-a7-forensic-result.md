@@ -58,6 +58,31 @@ between halves; 4,000 draws, seed 20260828):
 The observed value sits at the **75th percentile** of its own null. A defensible
 95% tolerance for this design is **~0.065**, more than double the 0.030 used.
 
+## 2b. Which split the gate actually uses — verified, not assumed
+
+This forensic originally described the split as "contiguous by
+`collection_index`". The gate's code (`a7_sufficiency.py::check_a7_composition`)
+in fact uses **even/odd `collection_index` parity**:
+
+    even = corpus.composition_rates(stream, collection_parity=0)
+    odd  = corpus.composition_rates(stream, collection_parity=1)
+
+That distinction is load-bearing. A parity split that cut WITHIN blocks would
+sample every block on both sides and largely CANCEL block effects — which would
+invalidate the entire cluster argument below. Checked:
+
+    PARITY split (the real gate): even=0.0682  odd=0.1083  d=0.0401
+    CONTIGUOUS split (as tested): 0.1083       0.0682      d=0.0401
+    blocks containing BOTH parities: 0 / 192
+
+Every block's rows share one parity, so parity is a **block-level** split. Block
+effects do not cancel, the cluster analysis applies exactly, and both splits
+return identical numbers because both separate blocks. **F1 stands.**
+
+Recorded because the original wording asserted a split mechanism without having
+read the gate that implements it — the reproduction matched for a reason that
+had not been checked.
+
 ## 3. The methodological trap this forensic nearly fell into
 
 An **item-level** shuffle (which destroys the block structure) gives
