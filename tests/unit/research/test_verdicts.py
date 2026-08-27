@@ -104,6 +104,32 @@ def test_record_verdict_writes_the_fingerprint_not_just_the_name():
     assert expected in params
 
 
+def test_insert_columns_placeholders_and_params_all_align():
+    """Adding a column without a param (or vice versa) is a silent runtime break.
+
+    psycopg2 raises only at execution time, so without this the mismatch ships
+    and every write starts failing into the fail-soft branch -- where it would be
+    logged as a warning and otherwise invisible.
+    """
+    import re
+
+    from sibyl.research import verdicts as module
+
+    sql = module._INSERT
+    cols = re.search(r"INSERT INTO research_verdicts \((.*?)\)\s*VALUES", sql, re.S).group(1)
+    n_cols = len([c.strip() for c in cols.replace("\n", " ").split(",") if c.strip()])
+    n_marks = re.search(r"VALUES \((.*?)\)", sql, re.S).group(1).count("%s")
+
+    db = _FakeDb()
+    _record(db)
+    _sql, params = db.calls[0]
+
+    assert n_cols == n_marks == len(params), (
+        f"INSERT misalignment: {n_cols} columns, {n_marks} placeholders, "
+        f"{len(params)} params"
+    )
+
+
 def test_record_verdict_rejects_an_unknown_outcome():
     db = _FakeDb()
     with pytest.raises(ValueError, match="outcome"):
