@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -129,7 +130,16 @@ def _within_band(value: float, cut: float) -> bool:
 
 
 def _axis(value: float, calm: float, stress: float) -> str | None:
-    """One axis's vote, or None if it sits inside a hysteresis band."""
+    """One axis's vote, or None if non-finite or inside a hysteresis band.
+
+    The non-finite check is FIRST and is load-bearing. Every comparison against
+    NaN is False, so without it ``_axis(nan, ...)`` falls through every branch
+    and returns ``"neutral"`` — a NaN silently becoming a real bucket, which is
+    precisely the ``alpha_event_ledger.regime_id = 1`` failure this module
+    exists to prevent. FRED series do carry gaps.
+    """
+    if not math.isfinite(value):
+        return None
     if _within_band(value, calm) or _within_band(value, stress):
         return None
     if value < calm:
@@ -173,6 +183,10 @@ def compute_macro_v1(
         value = MacroDataProvider.latest_value(macro, series, asof_ts)
         if value is None:
             return _unmeasurable("regime_inputs_missing")
+        # A NaN reaches here as a real float. Reject it at ingestion as well as
+        # in _axis, so it can never be recorded in `inputs` either.
+        if not math.isfinite(float(value)):
+            return _unmeasurable("regime_inputs_missing")
         values[series] = float(value)
 
     # Non-gating context: recorded when available, never a reason to fail.
@@ -182,7 +196,7 @@ def compute_macro_v1(
         short_end = MacroDataProvider.latest_value(macro, _CURVE_SHORT, asof_ts)
         if long_end is not None and short_end is not None:
             curve = float(long_end) - float(short_end)
-    if curve is not None:
+    if curve is not None and math.isfinite(float(curve)):
         values[_CURVE] = float(curve)
 
     # Staleness: the newest observation at or before as_of must be recent. A
@@ -195,8 +209,20 @@ def compute_macro_v1(
         recent = df[df["timestamp"] <= asof_ts]
         if recent.empty:
             return _unmeasurable("regime_inputs_missing")
-        last_ts = recent["timestamp"].iloc[-1].to_pydatetime()
-        if (asof_ts - last_ts).days > staleness_days:
+        # .max(), not .iloc[-1]: "latest" must be time-maximal, not positional.
+        # An unsorted frame would otherwise make freshness depend on row order.
+        last = recent["timestamp"].max()
+        try:
+            last_ts = last.to_pydatetime()
+            if last_ts.tzinfo is None:
+                last_ts = last_ts.replace(tzinfo=UTC)
+            # total_seconds(), not .days: timedelta.days floors toward -inf, so
+            # a 23h-old observation and a 1h-in-the-future one both report 0/-1
+            # rather than the real age.
+            age_days = (asof_ts - last_ts).total_seconds() / 86_400.0
+        except (AttributeError, TypeError, ValueError):
+            return _unmeasurable("regime_inputs_missing")
+        if age_days > staleness_days:
             return _unmeasurable("regime_inputs_stale")
 
     vix_vote = _axis(values[_VIX], MACRO_V1_VIX_CALM, MACRO_V1_VIX_STRESS)

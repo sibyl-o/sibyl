@@ -114,6 +114,45 @@ def test_curve_is_derived_from_dgs10_minus_dgs2_when_t10y2y_is_absent():
     assert v.inputs["T10Y2Y"] == pytest.approx(0.50)
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_input_is_null_never_a_bucket(bad):
+    """PANEL-FOUND, CONFIRMED: NaN silently became "neutral".
+
+    Every comparison against NaN is False, so the value fell through every
+    branch of _axis to the terminal `return "neutral"`. FRED series carry gaps,
+    so this is reachable — and it is exactly the alpha_event_ledger.regime_id=1
+    failure (a missing signal becoming a real bucket) that this module exists
+    to prevent.
+    """
+    v = compute_macro_v1(
+        _macro(vix=bad, oas=3.0), decision_date=date(2026, 8, 25), domain="equities"
+    )
+    assert v.label is None
+    assert v.reason == "regime_inputs_missing"
+    assert "VIXCLS" not in v.inputs
+
+
+def test_non_finite_curve_is_dropped_not_recorded():
+    macro = {
+        "VIXCLS": _series([("2026-08-24", 13.0)]),
+        "BAMLH0A0HYM2": _series([("2026-08-24", 3.0)]),
+        "T10Y2Y": _series([("2026-08-24", float("nan"))]),
+    }
+    v = compute_macro_v1(macro, decision_date=date(2026, 8, 25), domain="equities")
+    assert v.label == "risk_on"
+    assert "T10Y2Y" not in v.inputs
+
+
+def test_freshness_is_time_maximal_not_positional():
+    """An unsorted frame must not make a fresh series look stale."""
+    macro = {
+        "VIXCLS": _series([("2026-08-24", 13.0), ("2020-01-02", 13.0)]),  # newest FIRST
+        "BAMLH0A0HYM2": _series([("2026-08-24", 3.0), ("2020-01-02", 3.0)]),
+    }
+    v = compute_macro_v1(macro, decision_date=date(2026, 8, 25), domain="equities")
+    assert v.label == "risk_on", v.reason
+
+
 def test_hysteresis_band_yields_null_not_a_flip():
     # VIX exactly on the calm cut (16.0) is inside the +/-5% band.
     v = compute_macro_v1(

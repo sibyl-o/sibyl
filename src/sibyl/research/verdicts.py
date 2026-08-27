@@ -53,26 +53,54 @@ _INSERT = """
 """
 
 
+def _normalise(value: Any) -> Any:
+    """Recursively canonicalise a definition value for hashing.
+
+    Three properties an earlier revision got wrong, each a real collision or
+    crash found in review:
+
+    * **Sequence ORDER IS PRESERVED.** Sorting list elements made
+      ``["a","b"]`` and ``["b","a"]`` the same subject. For an ordered
+      definition — a feature pipeline, a layer stack — those are different
+      hypotheses. Only ``set``/``frozenset`` are sorted, because they are
+      genuinely unordered.
+    * **Container type is part of the identity**, tagged explicitly, so a
+      ``list`` and a ``set`` with the same members no longer collide.
+    * **Mapping keys are sorted by their STRING form**, so a dict mixing
+      ``int`` and ``str`` keys canonicalises instead of raising ``TypeError``
+      on an unorderable comparison.
+    """
+    if isinstance(value, Mapping):
+        return {"~map": [[str(k), _normalise(value[k])] for k in sorted(value, key=str)]}
+    if isinstance(value, (set, frozenset)):
+        return {"~set": sorted((_normalise(v) for v in value), key=repr)}
+    if isinstance(value, (list, tuple)):
+        # Order preserved; the tag keeps list and tuple distinguishable from a set.
+        return {"~seq": [_normalise(v) for v in value]}
+    if isinstance(value, bool) or value is None or isinstance(value, (int, str)):
+        return {"~t": type(value).__name__, "~v": value}
+    if isinstance(value, float):
+        # repr() round-trips a float exactly and is stable across platforms;
+        # json's own float formatting is not guaranteed to be.
+        return {"~t": "float", "~v": repr(value)}
+    return {"~t": type(value).__name__, "~v": str(value)}
+
+
 def subject_fingerprint(*, subject_kind: str, domain: str, definition: Mapping[str, Any]) -> str:
     """Content hash of what a subject IS, deliberately excluding what it is called.
 
-    Order-insensitive: canonical JSON with sorted keys, and sequence values are
-    sorted, so an equivalent definition always hashes the same regardless of how
-    the caller happened to order it.
+    Stable across dict insertion order and across platforms. NOT order-insensitive
+    for sequences — see :func:`_normalise`. A caller that considers a list
+    unordered should pass a ``set``.
     """
-    normalised: dict[str, Any] = {}
-    for key, value in definition.items():
-        if isinstance(value, (list, tuple, set)):
-            normalised[key] = sorted(str(v) for v in value)
-        elif isinstance(value, Mapping):
-            normalised[key] = {str(k): value[k] for k in sorted(value)}
-        else:
-            normalised[key] = value
     payload = json.dumps(
-        {"kind": subject_kind, "domain": domain, "definition": normalised},
+        {
+            "kind": subject_kind,
+            "domain": domain,
+            "definition": _normalise(dict(definition)),
+        },
         sort_keys=True,
         separators=(",", ":"),
-        default=str,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -108,41 +136,50 @@ def record_verdict(
     if outcome not in VALID_OUTCOMES:
         raise ValueError(f"invalid outcome {outcome!r}; expected one of {sorted(VALID_OUTCOMES)}")
 
-    from sibyl.build import build_sha_pinned
-
-    fingerprint = subject_fingerprint(
-        subject_kind=subject_kind, domain=domain, definition=definition
-    )
-    params = (
-        subject_kind,
-        subject_id,
-        fingerprint,
-        subject_version,
-        domain,
-        trial_id,
-        idempotency_key,
-        outcome,
-        stage,
-        reason_code,
-        json.dumps(dict(reason_detail)) if reason_detail else None,
-        json.dumps(dict(bar)) if bar else None,
-        evidence_start,
-        evidence_end,
-        n_observations,
-        regime.label if regime else None,
-        regime.asof if regime else None,
-        json.dumps(regime.inputs) if regime and regime.inputs else None,
-        regime.inputs_hash if regime else None,
-        # A taxonomy on a NULL-label row would imply a classification that was
-        # never actually made. Spelled out inline so mypy narrows `regime`.
-        regime.taxonomy if (regime is not None and regime.label) else None,
-        build_sha_pinned(),
-        source,
-        written_by,
-        write_trigger,
-    )
+    # EVERYTHING below is inside the try. An earlier revision built the params
+    # tuple outside it, so a non-serialisable `reason_detail`, an unhashable
+    # `definition`, or a driver returning a dict-shaped row raised straight out
+    # of this function — which made the fail-soft guarantee false exactly when
+    # it mattered. The only exception that may escape is the ValueError above,
+    # which is a call-site programming error, not a runtime condition.
     try:
+        from sibyl.build import build_sha_pinned
+
+        params = (
+            subject_kind,
+            subject_id,
+            subject_fingerprint(subject_kind=subject_kind, domain=domain, definition=definition),
+            subject_version,
+            domain,
+            trial_id,
+            idempotency_key,
+            outcome,
+            stage,
+            reason_code,
+            json.dumps(dict(reason_detail), default=str) if reason_detail else None,
+            json.dumps(dict(bar), default=str) if bar else None,
+            evidence_start,
+            evidence_end,
+            n_observations,
+            regime.label if regime else None,
+            regime.asof if regime else None,
+            json.dumps(regime.inputs, default=str) if regime and regime.inputs else None,
+            regime.inputs_hash if regime else None,
+            # A taxonomy on a NULL-label row would imply a classification that
+            # was never actually made. Inline so mypy narrows `regime`.
+            regime.taxonomy if (regime is not None and regime.label) else None,
+            build_sha_pinned(),
+            source,
+            written_by,
+            write_trigger,
+        )
         row = db.execute_returning(_INSERT, params)
+        if not row:
+            return None
+        # Drivers differ: a tuple/list row indexes by position, a DictRow by
+        # column name. Neither shape may escape into the caller.
+        raw = row["verdict_id"] if isinstance(row, Mapping) else row[0]
+        return int(raw)
     except Exception:  # noqa: BLE001 — fail-soft by design; never break a cycle
         logger.warning(
             "research_verdicts: write failed for %s/%s (%s)",
@@ -152,4 +189,3 @@ def record_verdict(
             exc_info=True,
         )
         return None
-    return int(row[0]) if row else None

@@ -130,12 +130,29 @@ def upgrade() -> None:
             FOR EACH ROW EXECUTE FUNCTION research_verdicts_append_only()
         """
     )
+    # A FOR EACH ROW trigger does NOT fire on TRUNCATE, so the row-level trigger
+    # above leaves `TRUNCATE research_verdicts` free to erase the whole archive.
+    # TRUNCATE is statement-level only, hence the separate FOR EACH STATEMENT
+    # trigger. Without this the append-only claim is simply false.
+    op.execute("DROP TRIGGER IF EXISTS research_verdicts_no_truncate ON research_verdicts")
+    # SAFETY: this statement DESTROYS NO DATA — it is the opposite. The word
+    # TRUNCATE appears because the trigger's event is `BEFORE TRUNCATE`, i.e. it
+    # BLOCKS truncation of research_verdicts. Nothing here deletes rows; the
+    # trigger function only ever RAISEs.
+    op.execute(
+        """
+        CREATE TRIGGER research_verdicts_no_truncate
+            BEFORE TRUNCATE ON research_verdicts
+            FOR EACH STATEMENT EXECUTE FUNCTION research_verdicts_append_only()
+        """
+    )
 
 
 def downgrade() -> None:
     # SAFETY: additive table introduced in 063, created empty, no other object
     # depends on it. The trigger and its function go with it — leaving an orphan
     # function behind would break the next upgrade's CREATE OR REPLACE ordering.
+    op.execute("DROP TRIGGER IF EXISTS research_verdicts_no_truncate ON research_verdicts")
     op.execute("DROP TRIGGER IF EXISTS research_verdicts_no_mutate ON research_verdicts")
     op.execute("DROP TABLE IF EXISTS research_verdicts CASCADE")
     op.execute("DROP FUNCTION IF EXISTS research_verdicts_append_only()")

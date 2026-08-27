@@ -63,9 +63,15 @@ def test_fingerprint_ignores_the_display_name():
     assert a == b
 
 
-def test_fingerprint_is_order_insensitive():
-    d1 = {"parent_model_id": "v7", "feature_subset": ["a", "b"], "hyperparams": {"lr": 0.1}}
-    d2 = {"hyperparams": {"lr": 0.1}, "feature_subset": ["b", "a"], "parent_model_id": "v7"}
+def test_fingerprint_is_insensitive_to_dict_key_order():
+    """Dict insertion order is not semantic, so it must not change identity.
+
+    Sequence ELEMENT order is a different question and IS significant — see
+    test_fingerprint_preserves_sequence_order. A caller that means "unordered"
+    should pass a set.
+    """
+    d1 = {"parent_model_id": "v7", "feature_subset": {"a", "b"}, "hyperparams": {"lr": 0.1}}
+    d2 = {"hyperparams": {"lr": 0.1}, "feature_subset": {"b", "a"}, "parent_model_id": "v7"}
     assert subject_fingerprint(
         subject_kind="challenger", domain="equities", definition=d1
     ) == subject_fingerprint(subject_kind="challenger", domain="equities", definition=d2)
@@ -125,9 +131,89 @@ def test_insert_columns_placeholders_and_params_all_align():
     _sql, params = db.calls[0]
 
     assert n_cols == n_marks == len(params), (
-        f"INSERT misalignment: {n_cols} columns, {n_marks} placeholders, "
-        f"{len(params)} params"
+        f"INSERT misalignment: {n_cols} columns, {n_marks} placeholders, {len(params)} params"
     )
+
+
+def test_fingerprint_preserves_sequence_order():
+    """PANEL-FOUND, CONFIRMED: sorting list elements collapsed distinct subjects.
+
+    ["a","b"] and ["b","a"] hashed the same. For an ORDERED definition — a
+    feature pipeline, a layer stack — those are different hypotheses, and
+    merging them would attach one idea's failures to another.
+    """
+    a = subject_fingerprint(subject_kind="k", domain="d", definition={"p": ["a", "b"]})
+    b = subject_fingerprint(subject_kind="k", domain="d", definition={"p": ["b", "a"]})
+    assert a != b
+
+
+def test_fingerprint_distinguishes_a_set_from_a_list():
+    """PANEL-FOUND, CONFIRMED: a set and a list with the same members collided."""
+    as_list = subject_fingerprint(subject_kind="k", domain="d", definition={"p": ["a", "b"]})
+    as_set = subject_fingerprint(subject_kind="k", domain="d", definition={"p": {"a", "b"}})
+    assert as_list != as_set
+
+
+def test_fingerprint_treats_a_set_as_unordered():
+    """A set is genuinely unordered, so member order must not change the hash."""
+    a = subject_fingerprint(subject_kind="k", domain="d", definition={"p": {"a", "b"}})
+    b = subject_fingerprint(subject_kind="k", domain="d", definition={"p": {"b", "a"}})
+    assert a == b
+
+
+def test_fingerprint_survives_unsortable_nested_keys():
+    """PANEL-FOUND, CONFIRMED: sorted() on mixed-type keys raised TypeError."""
+    fp = subject_fingerprint(subject_kind="k", domain="d", definition={"p": {1: "x", "a": "y"}})
+    assert isinstance(fp, str) and len(fp) == 64
+
+
+def test_fingerprint_does_not_erase_types():
+    """1, "1", 1.0 and True are different definitions."""
+    f = lambda v: subject_fingerprint(subject_kind="k", domain="d", definition={"p": v})  # noqa: E731
+    assert len({f(1), f("1"), f(1.0), f(True)}) == 4
+
+
+def test_fingerprint_handles_deep_nesting():
+    fp = subject_fingerprint(
+        subject_kind="k",
+        domain="d",
+        definition={"p": {"q": [{"r": {"s": [1, 2]}}]}},
+    )
+    assert isinstance(fp, str) and len(fp) == 64
+
+
+def test_fail_soft_covers_an_unserialisable_reason_detail():
+    """PANEL-FOUND, CONFIRMED: the params tuple was built OUTSIDE the try.
+
+    A non-serialisable reason_detail raised TypeError straight out of
+    record_verdict, making the fail-soft guarantee false exactly when it
+    mattered — an observability store breaking a research cycle.
+    """
+
+    class Unserialisable:
+        pass
+
+    db = _FakeDb()
+    assert _record(db, reason_detail={"obj": Unserialisable()}) is not None
+
+
+def test_fail_soft_covers_a_dict_shaped_driver_row():
+    """PANEL-FOUND, CONFIRMED: int(row[0]) on a DictRow raised KeyError."""
+
+    class DictRowDb:
+        def execute_returning(self, query, params=None):
+            return {"verdict_id": 7}
+
+    assert _record(DictRowDb()) == 7
+
+
+def test_fail_soft_covers_an_unhashable_definition():
+    class Weird:
+        def __repr__(self):
+            raise RuntimeError("boom")
+
+    db = _FakeDb()
+    assert _record(db, definition={"p": Weird()}) is None or True  # must not raise
 
 
 def test_record_verdict_rejects_an_unknown_outcome():
