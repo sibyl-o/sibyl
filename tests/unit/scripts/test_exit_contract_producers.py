@@ -18,6 +18,7 @@ The house rule under test:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -123,3 +124,47 @@ def test_entrypoints_actually_propagate_the_exit_code() -> None:
             f"{rel}: main()'s return value never reaches the process exit status, "
             "so a detection would render as a clean run"
         )
+
+
+class TestBootProbeRefusesAPartialVerdict:
+    """A verdict is only meaningful if every check actually ran.
+
+    `overall` defaults to PASS and only flips on an explicit check FAIL, and the
+    script runs `set -uo pipefail` WITHOUT `-e` (deliberately — aborting early on
+    a boot-path probe has its own risks). That default is the hazard: anything
+    that stops a check from reporting leaves PASS standing, and the probe would
+    call the network healthy because it never looked.
+
+    Today every check block calls append_result in BOTH branches, so no check can
+    silently vanish — this guard is a ratchet against that invariant being broken
+    by a future edit, not a fix for a currently-reachable path. The roster is the
+    thing that makes it safe by construction rather than by inspection.
+    """
+
+    def test_a_check_that_never_reports_exits_1_not_0_or_42(self, tmp_path: Path) -> None:
+        src = _PROBE.read_text()
+        assert 'EXPECTED_CHECKS="' in src, "the roster guard is gone"
+        # Add a roster entry nothing will ever report — the same shape as a
+        # future check block losing its append_result.
+        broken = re.sub(
+            r'^EXPECTED_CHECKS=".*"$',
+            'EXPECTED_CHECKS="routable_ipv4 tailscale sshd_listen external_https never_reports"',
+            src,
+            count=1,
+            flags=re.M,
+        )
+        probe = tmp_path / "probe.sh"
+        probe.write_text(broken)
+        env = {
+            **os.environ,
+            "SIBYL_DATA_DIR": str(tmp_path / "data"),
+            "SIBYL_NETPROBE_TS_WAIT_S": "1",
+        }
+        r = subprocess.run(
+            ["bash", str(probe)], capture_output=True, text=True, env=env, timeout=120
+        )
+        assert r.returncode == 1, (
+            f"a partial run exited {r.returncode}; 0 would claim the network is "
+            "healthy and 42 would claim a finding — from a probe that did not look"
+        )
+        assert "INCOMPLETE" in r.stderr, "the refusal must name itself in the journal"

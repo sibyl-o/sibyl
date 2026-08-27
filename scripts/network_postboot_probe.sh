@@ -34,8 +34,18 @@ NOW=$(date -u +%FT%TZ)
 results_json=""
 overall="PASS"
 
+# Every check that MUST report before a verdict means anything. `overall`
+# defaults to PASS and only `append_result` with status=FAIL flips it, so a
+# check block that dies part-way (missing binary, unhandled failure — this
+# script runs `set -uo pipefail` WITHOUT -e, deliberately) contributes nothing
+# and the probe would report the network healthy. A broken instrument reading as
+# a clean result is the failure the roster guard at the bottom removes.
+EXPECTED_CHECKS="routable_ipv4 tailscale sshd_listen external_https"
+seen_checks=""
+
 append_result() {
     local name="$1" status="$2" detail="$3"
+    seen_checks="$seen_checks $name"
     local entry
     entry=$(printf '{"name":"%s","status":"%s","detail":"%s"}' \
         "$name" "$status" "${detail//\"/\\\"}")
@@ -143,6 +153,23 @@ cat > "$OUTPUT" <<EOF
 EOF
 
 echo "network-postboot: $overall  ($OUTPUT)" >&2
+# FAIL CLOSED before any verdict. A verdict only means something if every check
+# actually ran. If one never reported we cannot say PASS (we did not look) and
+# cannot say FAIL (we found nothing) — the instrument is INCOMPLETE, which is
+# exit 1 = broke. Never 0 = clean, never 42 = detected.
+_missing=""
+for _want in $EXPECTED_CHECKS; do
+    case " $seen_checks " in
+        *" $_want "*) ;;
+        *) _missing="$_missing $_want" ;;
+    esac
+done
+if [ -n "$_missing" ]; then
+    echo "network-postboot: INCOMPLETE — checks never reported:$_missing" >&2
+    echo "network-postboot: refusing to report a verdict from a partial run" >&2
+    exit 1
+fi
+
 # 42 = probe ran and DETECTED a problem. 1 is left to mean "the script broke"
 # (bash under `set -u` dies with 1), which the old `SuccessExitStatus=0 1` was
 # blessing — so a crashed probe reported success on the boot path.
