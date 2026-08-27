@@ -43,9 +43,17 @@ overall="PASS"
 EXPECTED_CHECKS="routable_ipv4 tailscale sshd_listen external_https"
 seen_checks=""
 
+# The roster must never be silently emptied — a ratchet that can be disabled by
+# blanking its own list is not a ratchet. `set -u` catches UNSET, not empty.
+if [ -z "$EXPECTED_CHECKS" ]; then
+    echo "network-postboot: EXPECTED_CHECKS is empty — the completeness guard is inert" >&2
+    exit 1
+fi
+
+instrument_error=""
+
 append_result() {
     local name="$1" status="$2" detail="$3"
-    seen_checks="$seen_checks $name"
     local entry
     entry=$(printf '{"name":"%s","status":"%s","detail":"%s"}' \
         "$name" "$status" "${detail//\"/\\\"}")
@@ -55,6 +63,10 @@ append_result() {
         results_json="$results_json,$entry"
     fi
     if [ "$status" = "FAIL" ]; then overall="FAIL"; fi
+    # LAST, deliberately. Marking at the top would certify only that
+    # append_result was CALLED — with no `set -e`, a failure while building the
+    # entry above would leave the check "seen" but unrecorded.
+    seen_checks="$seen_checks $name"
 }
 
 # ─── Check 1: routable IPv4 ──────────────────────────────────────────
@@ -109,8 +121,13 @@ if command -v tailscale >/dev/null 2>&1; then
             # failure: at boot `tailscaled` may legitimately not be up yet, and
             # a transient rc 2 in that window is expected, not a crash.
             if [ "$_ts_rc" -ge 2 ]; then
-                echo "network-postboot: tailscale query never succeeded (rc=$_ts_rc): $_ts_out" >&2
-                exit 1
+                # The QUERY broke — not a finding. Flag it and fall through to
+                # the single finalisation path below, so every instrument
+                # failure produces the same artifact and the same exit code.
+                # Exiting here left NO artifact while the roster path left a
+                # misleading one; consumers could not write one correct rule.
+                instrument_error="tailscale_query_rc=$_ts_rc"
+                break
             fi
             append_result "tailscale" "FAIL" "not online after ${SIBYL_NETPROBE_TS_WAIT_S:-90}s ($_ts_out)"
             break
@@ -143,32 +160,51 @@ else
     append_result "external_https" "WARN" "kalshi unreachable (warning only)"
 fi
 
-# ─── Emit JSON ────────────────────────────────────────────────────────
-cat > "$OUTPUT" <<EOF
-{
-  "ts": "$NOW",
-  "overall": "$overall",
-  "checks": [$results_json]
-}
-EOF
-
-echo "network-postboot: $overall  ($OUTPUT)" >&2
-# FAIL CLOSED before any verdict. A verdict only means something if every check
-# actually ran. If one never reported we cannot say PASS (we did not look) and
-# cannot say FAIL (we found nothing) — the instrument is INCOMPLETE, which is
-# exit 1 = broke. Never 0 = clean, never 42 = detected.
+# ─── Completeness FIRST, then the artifact ────────────────────────────
+# Ordering is the correctness argument. This guard used to run AFTER the write
+# and after the verdict echo, so on the one run it exists for the probe wrote
+# `"overall": "PASS"` to disk, logged PASS, and only then said INCOMPLETE and
+# exited 1. The unit failed correctly while the artifact lied — and
+# post_boot_sanity.sh reads the artifact. Panel review, 6/7 legs.
+#
+# A verdict only means something if every check ran. If one never reported we
+# cannot say PASS (we did not look) and cannot say FAIL (we found nothing); the
+# instrument is INCOMPLETE, which is exit 1 = broke. Never 0, never 42.
 _missing=""
 for _want in $EXPECTED_CHECKS; do
     case " $seen_checks " in
         *" $_want "*) ;;
-        *) _missing="$_missing $_want" ;;
+        *) _missing="$_missing$_want " ;;
     esac
 done
-if [ -n "$_missing" ]; then
-    echo "network-postboot: INCOMPLETE — checks never reported:$_missing" >&2
+
+write_artifact() {
+    cat > "$OUTPUT" <<EOF
+{
+  "ts": "$NOW",
+  "overall": "$1",
+  "incomplete_reason": "$2",
+  "checks": [$results_json]
+}
+EOF
+}
+
+if [ -n "$_missing" ] || [ -n "$instrument_error" ]; then
+    _reason=""
+    [ -n "$_missing" ] && _reason="checks_never_reported=${_missing% }"
+    [ -n "$instrument_error" ] && _reason="${_reason:+$_reason }$instrument_error"
+    # Stamp the artifact INCOMPLETE rather than leaving a verdict on disk, and
+    # rather than leaving no file at all (which lets a STALE file from an
+    # earlier boot read as current). Same path for a missing check and for a
+    # broken instrument, so a consumer can write one correct rule.
+    write_artifact "INCOMPLETE" "$_reason"
+    echo "network-postboot: INCOMPLETE — $_reason" >&2
     echo "network-postboot: refusing to report a verdict from a partial run" >&2
     exit 1
 fi
+
+write_artifact "$overall" ""
+echo "network-postboot: $overall  ($OUTPUT)" >&2
 
 # 42 = probe ran and DETECTED a problem. 1 is left to mean "the script broke"
 # (bash under `set -u` dies with 1), which the old `SuccessExitStatus=0 1` was
