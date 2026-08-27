@@ -320,14 +320,25 @@ against real data.
 reproduced cannot be tested. `macro_v1` is exactly:
 
 ```python
-MACRO_V1_VIX_CALM   = 16.0   # VIXCLS below this  -> risk_on candidate
-MACRO_V1_VIX_STRESS = 26.0   # VIXCLS above this  -> risk_off candidate
-MACRO_V1_OAS_CALM   = 350    # BAMLH0A0HYM2 bps below this -> risk_on candidate
-MACRO_V1_OAS_STRESS = 500    # bps above this             -> risk_off candidate
+# UNITS, verified against the stored parquet 2026-08-27 (2020-01-02 -> present):
+#   VIXCLS        index points. observed 11.86 - 82.69, p10/p50/p90 = 13.74/18.92/29.58
+#   BAMLH0A0HYM2  PERCENT, not basis points. observed 2.59 - 10.87,
+#                 p10/p50/p90 = 2.87/3.54/5.16
+# An earlier draft of this spec wrote these cuts as 350/500 "bps" — at percent
+# units that threshold is never reached and every day would label risk_on.
+MACRO_V1_VIX_CALM   = 16.0   # VIXCLS below this          -> risk_on candidate
+MACRO_V1_VIX_STRESS = 26.0   # VIXCLS above this          -> risk_off candidate
+MACRO_V1_OAS_CALM   = 3.25   # BAMLH0A0HYM2 PERCENT below -> risk_on candidate
+MACRO_V1_OAS_STRESS = 4.75   # PERCENT above this         -> risk_off candidate
 MACRO_V1_HYSTERESIS = 0.05   # +/-5% band around every cut -> NULL, never a flip
 
-# both agree -> that label; they disagree, or either is in its band -> neutral/NULL
+# both agree -> that label; they disagree -> neutral; either inside its
+# hysteresis band -> NULL (regime_boundary), never a flip
 ```
+
+A units test is mandatory (§11): the label computed over the real stored series
+must produce **all three** buckets across history. A taxonomy that can only ever
+emit one label is the units bug above, silently.
 
 Changing any constant requires a new taxonomy version string; existing rows are
 never relabelled.
