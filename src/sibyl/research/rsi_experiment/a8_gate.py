@@ -12,9 +12,14 @@ Two properties are structural here, because their absence is what broke A7:
 * **the world is the resampling unit.** Every interval in this module comes
   from :func:`world_bootstrap_ci`, which resamples whole ``world_block_id``
   clusters. Nothing resamples rows.
-* **G1 is an equivalence test.** A wide interval FAILS. A significance test
-  would pass an uninformative corpus ("no evidence of a difference"); that
-  reading is the one this instrument exists to refuse.
+* **G1 is RETIRED.** The differential-scale gate lived here and is gone —
+  superseded 2026-08-27 by :mod:`a8_bias_gate`, which gates the transmitted
+  bias directly. Its margin machinery (``margin_window``,
+  ``verify_registered_power``, ``check_g1``) was DELETED rather than left
+  importable: this document's own worst defect was a superseded parameter
+  surviving alongside its replacement, and a superseded *estimand* left in the
+  codebase is the same trap with a larger blast radius. The history is in git
+  and in the pre-registration.
 
 Every result carries its raw ``measured`` values alongside the verdict, per the
 ``doctor/probe.py`` contract — a gate that reports a conclusion without the
@@ -158,52 +163,6 @@ def equivalence_pass_probability(
     return _NORM.cdf((slack - true_shift) / se) - _NORM.cdf((-slack - true_shift) / se)
 
 
-def registered_se(constants: Mapping[str, Any]) -> float:
-    """SE of the G1 *decision statistic* at the registered B.
-
-    The statistic is ``observed - expected``. If ``expected`` is an A7
-    MEASUREMENT it carries its own error, and the variance of a difference of
-    two independent noisy estimates is the SUM — so the SE is
-    ``sqrt(se_new^2 + se_expected^2)``, not ``se_new``. Five panel legs flagged
-    the one-sample treatment as anti-conservative, and it is: ignoring the
-    reference's error shrinks the interval ~30%, which for an EQUIVALENCE test
-    makes a pass *easier*, exactly backwards.
-
-    ``expected_se = 0`` is the alternative, and it is legitimate ONLY if the
-    registration declares ``expected`` a POLICY CONSTANT — a target the corpus
-    must hit — rather than a value A7 measured. The registration must say
-    which; it cannot leave it implied.
-    """
-    se_new = float(constants["reference_se"]) * math.sqrt(
-        float(constants["reference_b"]) / float(constants["b_worlds"])
-    )
-    se_expected = float(constants.get("expected_se", 0.0))
-    return math.sqrt(se_new**2 + se_expected**2)
-
-
-def verify_registered_power(constants: Mapping[str, Any]) -> float:
-    """Refuse a (delta, B) pair that would false-fail a defect-free corpus.
-
-    This is the ratchet. The failure it catches has now occurred three times
-    in this pre-registration's signing history, each time invisibly, because
-    a margin can look defensible on the bias axis while being unusable on the
-    power axis. Returns the pass probability when it clears the floor.
-    """
-    se = registered_se(constants)
-    delta = float(constants["delta_g1"])
-    floor = float(constants["min_pass_probability"])
-    p = equivalence_pass_probability(delta=delta, se=se)
-    if p < floor:
-        raise PowerFloorError(
-            f"registered power {p:.3f} < floor {floor:.3f}: delta_g1={delta} at "
-            f"B={constants['b_worlds']} gives SE={se:.5f} and a 95% half-width of "
-            f"{1.96 * se:.5f}, leaving the estimate only {delta - 1.96 * se:+.5f} of "
-            f"slack. A clean corpus would fail this gate {100 * (1 - p):.0f}% of the "
-            "time — the F1 defect it replaces, in a new place."
-        )
-    return p
-
-
 def operating_curve(
     *, delta: float, se: float, z: float = 1.96, points: int = 5
 ) -> list[tuple[float, float]]:
@@ -220,7 +179,7 @@ def operating_curve(
     ]
 
 
-# --------------------------------------------------------------------- G1/G2
+# ------------------------------------------------------------------------ G2
 
 
 def _equivalence_result(
@@ -255,45 +214,6 @@ def _equivalence_result(
             "margin": margin,
             "worlds": float(len(per_world)),
         },
-    )
-
-
-def check_g1(
-    rows: Sequence[Row],
-    constants: Mapping[str, Any],
-    *,
-    expected_differential: float,
-    n_boot: int = 4000,
-    seed: int = 20260828,
-) -> GateResult:
-    """G1 — cross-stream differential ineligibility, paired within world.
-
-    Detects differential censoring across the contrast axis: the only
-    composition property that can bias the primary result. It rides the same
-    within-world pairing as the primary, so between-world variance cancels
-    instead of dominating.
-    """
-    diffs, unpaired = paired_world_differential(rows, "a_null", "a_own")
-    if not diffs:
-        return GateResult("g1_differential", False, "no world carries both streams")
-    if unpaired:
-        return GateResult(
-            "g1_differential",
-            False,
-            f"{len(unpaired)} world(s) carry only one of the two streams "
-            f"({unpaired[:5]}). The registered power is scaled to a world count; "
-            "dropping worlds silently would invalidate it, and systematic "
-            "unpairing is itself a candidate defect.",
-            {"unpaired": float(len(unpaired)), "paired": float(len(diffs))},
-        )
-    return _equivalence_result(
-        "g1_differential",
-        diffs,
-        expected=expected_differential,
-        margin=float(constants["delta_g1"]),
-        n_boot=n_boot,
-        seed=seed,
-        detail_noun="paired (a_null - a_own) differential",
     )
 
 
@@ -437,78 +357,3 @@ def check_g3(
             # failure to a pass.
             out.append(GateResult("fed_history_chain", False, f"chain audit refused: {exc}"))
     return out
-
-
-class MarginWindowError(RuntimeError):
-    """The power floor and the materiality ceiling do not overlap.
-
-    A legitimate STOP: no margin is simultaneously wide enough to be
-    measurable at this B and narrow enough to keep the transmitted bias
-    inside its budget. The answer is more worlds, not a wider margin.
-    """
-
-
-def margin_window(
-    *,
-    se: float,
-    target_power: float,
-    bias_budget: float,
-    transmission_upper: float,
-    z: float = 1.96,
-    grid: float = 0.005,
-) -> tuple[float, float, float]:
-    """The feasible margin window, and the margin derived from it.
-
-    Two INDEPENDENT constraints, neither of which is a function of the
-    adjudicated estimate:
-
-    * ``delta_min`` — the power floor. Below it the equivalence test cannot
-      pass a defect-free corpus often enough to be an instrument.
-    * ``delta_max`` — the materiality ceiling, ``bias_budget /
-      transmission_upper``. Above it a shift the gate would tolerate could
-      move the primary by more than the declared budget.
-
-    The panel split 4-3 on whether widening the margin at fixed B is
-    calibration or goalpost-moving, and BOTH sides named the same missing
-    piece: a margin derived only from a power target is tuning, because
-    nothing bounds it from above. Deriving it from the intersection of a
-    declared power target and a declared bias budget removes the discretion
-    in both directions — and an EMPTY window is a real, reportable answer.
-
-    The tie-break is pre-stated: the TIGHTEST feasible margin, so the gate
-    keeps every unit of sensitivity the two constraints allow.
-
-    Returns ``(delta, delta_min, delta_max)``.
-    """
-    delta_min = smallest_margin_for_power(se=se, target=target_power, z=z, grid=grid)
-    delta_max = bias_budget / transmission_upper
-    if delta_min > delta_max:
-        raise MarginWindowError(
-            f"empty margin window: power floor needs delta >= {delta_min:.4f} at "
-            f"SE={se:.5f}, but the {bias_budget:.1%} bias budget caps it at "
-            f"{delta_max:.4f} (transmission upper bound {transmission_upper:.4f}). "
-            "No margin satisfies both. Raise B — widening the margin to close the "
-            "gap is precisely the move this window exists to refuse."
-        )
-    return delta_min, delta_min, delta_max
-
-
-def smallest_margin_for_power(
-    *, se: float, target: float, grid: float = 0.005, cap: float = 0.50, z: float = 1.96
-) -> float:
-    """The smallest margin on ``grid`` that reaches ``target`` pass probability.
-
-    This exists so ``delta_g1`` is COMPUTED from a stated requirement rather
-    than chosen. A margin picked by hand can look defensible on the bias axis
-    while being unusable on the power axis — that is precisely how three
-    successive signatures of this pre-registration shipped an unpassable gate.
-    Fixing the rule instead of the number removes the discretion that failed.
-    """
-    steps = int(cap / grid)
-    for i in range(1, steps + 1):
-        d = round(i * grid, 10)
-        if equivalence_pass_probability(delta=d, se=se, z=z) >= target:
-            return d
-    raise PowerFloorError(
-        f"no margin <= {cap} reaches power {target} at SE={se:.5f}; raise B instead"
-    )

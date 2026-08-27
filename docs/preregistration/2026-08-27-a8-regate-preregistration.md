@@ -126,7 +126,60 @@
 > registered as either the measurement or a policy constant. That refusal is
 > the instrument working, not a defect in it.
 
-> **STATUS: PENDING OPERATOR DECISION (a)-(d).** No calls until it is signed.
+> ## ✅ OPERATOR DECISION 2026-08-27: OPTION (b) — GATE THE TRANSMITTED BIAS
+>
+> dro: *"ok b"*. All seven panel legs recommended this as the structurally
+> better instrument in the first consult; it is now the registered estimand.
+> The differential-scale G1 is RETIRED, and its margin machinery was DELETED
+> from the codebase rather than left importable — a superseded *estimand* left
+> lying around is this document's own worst defect with a larger blast radius.
+>
+> **Both blockers vanish, and not by loosening anything.** The bias is measured
+> directly per world, so the gate needs no transmission coefficient (defect 2
+> gone) and no A7 reference value (defect 3, the irreducible floor, gone).
+>
+> ### Measured on the sealed corpus — 185 paired worlds of 192
+>
+>     corner                       mean        world SE     one-sided 95% |upper|
+>     mar (censored ~ own rate)   0.000000     0.000000            0.000000
+>     all_fail                   -0.000166     0.001728            0.003008
+>     all_pass                   +0.039834     0.011767            0.059190
+>     Manski width               +0.072973     0.012778            0.093993
+>
+>     budget = 1% x 0.4931 separation = 0.004931
+>
+> ### Registered parameters — every one derived or measured
+>
+>     estimand        transmitted bias on the primary separation
+>     budget          0.004931   DERIVED = 1% x 0.4931 (fraction is the constant)
+>     sensitivity set (mar, all_fail)      worst = 0.003008  INSIDE budget
+>     excluded        (all_pass,)          0.059190 = 12x budget
+>     bound           one-sided 95%, |mean| + 1.645 x world-bootstrap SE
+>     B               225  DERIVED as the smallest corpus reaching 85% power
+>     cost            13,500 calls = 1.17x A7   (not 3.2x, not 2.2x)
+>     power           0.851 on a defect-free corpus
+>
+> ### ⚠ THE LOAD-BEARING ASSUMPTION — sign on this, not on the arithmetic
+>
+> Censoring is only PARTIALLY IDENTIFIED: an ineligible slot has no score, so
+> its counterfactual pass/fail is unobserved. The assumption-free Manski width
+> is **0.094 — 19x the budget, and not shrinkable by more worlds**, because it
+> is a logical bound rather than a sampling one.
+>
+> **The gate passes only because the registered set excludes the "every
+> ineligible slot would have passed" corner.** That exclusion is mechanistic,
+> not convenient: A7's ineligibility is essentially all `tail_floor` — the
+> score hit the floor — so supposing those slots would have scored ABOVE the
+> bar contradicts what made them ineligible. It is falsifiable, which is the
+> point, and it is the claim the signature is really about.
+>
+> Enforced, not merely written down: `check_g1_bias` reports the excluded
+> corner and its multiple-of-budget on EVERY verdict including passes, and a
+> test refuses any corner that is neither evaluated nor explicitly excluded —
+> so no corner can be silently forgotten.
+>
+> **STATUS: PENDING OPERATOR SIGNATURE on the exclusion.** No calls until signed.
+
 
 
 > ## THE 3.2x IS NOT NEEDED. MEASURED, 2026-08-27.
