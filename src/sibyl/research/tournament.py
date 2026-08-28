@@ -1123,9 +1123,21 @@ class Tournament:
         automatically instead of being silently dropped the way all ten of
         today's ``promoted=False`` reasons are.
 
-        Fail-soft and control-flow-free: returns None on every path and never
-        influences a promotion. This is an archive write, not a gate — the store
-        must never reach one (spec §6.1).
+        Fail-soft: returns None on every path and never raises into the caller,
+        so it cannot change WHICH challenger is promoted. This is an archive
+        write, not a gate — the store must never reach one (spec §6.1).
+
+        **It is NOT free of latency.** An earlier docstring called this
+        "control-flow-free", which is true only in the exception dimension: the
+        write is synchronous, so a slow or hanging database DOES block the
+        caller. Panel review flagged the overclaim. Two mitigations are in
+        place — the regime is computed once per batch rather than per row, and
+        one bad row can no longer abandon the rest — but making the write truly
+        off-path (a queue, or a thread) is deliberately NOT attempted here: it
+        would add a failure mode of its own to a promotion path, and the honest
+        move is to state the cost rather than hide it behind async machinery.
+        Callers that cannot tolerate archive latency should pass ``_db=None``
+        and archive out of band.
         """
         # Under SIBYL_TEST_MODE, skip only when NOTHING was injected. An injected
         # `_db` or `_registry` is a test double by definition, so honouring it is
@@ -1134,6 +1146,13 @@ class Tournament:
         # consulted, which hid the fact that the archive was dead on arrival for
         # deactivations.
         if _db is None and _registry is None and os.environ.get("SIBYL_TEST_MODE") == "1":
+            # Logged, not silent: a SIBYL_TEST_MODE leak into a production
+            # environment would otherwise disable all archiving with no trace,
+            # and "the archive is empty" would look like "nothing failed".
+            logger.info(
+                "verdict archive: suppressed under SIBYL_TEST_MODE (%d verdicts not recorded)",
+                len(decisions),
+            )
             return
         # NEVER the ambient pool. `db.get_db()` wraps its singleton under pytest
         # and raises AmbientDbWriteUnderTest — a BaseException chosen precisely
@@ -1164,49 +1183,83 @@ class Tournament:
                 # STABLE across a re-run of the same round and DISTINCT per
                 # challenger: a retried round writes nothing new, a real second
                 # round is a new row.
+                #
+                # Keyed on the reason's STABLE PREFIX, never the whole string.
+                # Four rejection reasons embed exception text --
+                # f"spec_error:{exc}", f"registry.promote failed: {exc}",
+                # f"adr005_gate:eval_error:{gate_exc}", f"adr005_gate:{pre.reason}"
+                # -- and an exception message can carry a connection id or a
+                # 0x7f… address that differs between runs. Keying on the full
+                # reason would therefore mint a NEW key on every retry, so
+                # ON CONFLICT DO NOTHING would never fire and the archive would
+                # silently accumulate duplicates of the same verdict — biasing
+                # the very base rate that recording PASS rows exists to enable.
+                # The full reason is still stored verbatim in `reason_code`.
+                # The discriminator is the challenger's round count when it is on
+                # the leaderboard. Deactivations always pass an EMPTY leaderboard,
+                # so without a fallback every deactivation of one challenger for
+                # one reason collapsed to a single key — a challenger pruned,
+                # re-registered and pruned again would have archived only the
+                # FIRST event. The UTC date is the fallback: same-day retries stay
+                # idempotent, a genuinely later event is a new row.
+                discriminator = (
+                    str(getattr(entry, "n_rounds", "") or "")
+                    or datetime.now(UTC).date().isoformat()
+                )
                 key = "|".join(
                     [
                         _stage,
                         self.domain,
                         decision.challenger_name,
-                        str(getattr(entry, "n_rounds", "") or ""),
-                        decision.reason,
+                        discriminator,
+                        decision.reason.split(":", 1)[0].strip(),
                     ]
                 )
-                record_verdict(
-                    db,
-                    subject_kind="challenger",
-                    subject_id=decision.challenger_name,
-                    domain=self.domain,
-                    definition={
-                        "parent_model_id": spec.get("parent_model_id"),
-                        "feature_subset": spec.get("feature_subset"),
-                        "feature_additions": spec.get("feature_additions") or [],
-                        "hyperparams": spec.get("hyperparams") or {},
-                    },
-                    outcome=_outcome or ("PASS" if decision.promoted else "FAIL"),
-                    stage=_stage,
-                    reason_code=decision.reason,
-                    reason_detail={
-                        "model_id": decision.model_id,
-                        "mean_ic": getattr(entry, "mean_ic", None),
-                        "deflated_sharpe": getattr(entry, "deflated_sharpe", None),
-                        "streak": getattr(entry, "streak", None),
-                        "n_rounds": getattr(entry, "n_rounds", None),
-                    },
-                    bar={
-                        "dsr_floor": self.AUTO_PROMOTE_DSR_FLOOR,
-                        "streak_required": self.AUTO_PROMOTE_STREAK_REQUIRED,
-                        "ic_delta_required": self.AUTO_PROMOTE_IC_DELTA_REQUIRED,
-                        "baseline_ic": self._baseline_reference_ic(),
-                    },
-                    n_observations=getattr(entry, "n_observations", None),
-                    regime=regime,
-                    idempotency_key=key,
-                    source="tournament",
-                    written_by="auto:tournament",
-                    write_trigger=f"tournament.py:{_stage}",
-                )
+                # Per-row isolation. `record_verdict` RAISES ValueError on an
+                # invalid outcome, and a batch-level try meant one malformed
+                # decision silently abandoned every remaining verdict in the
+                # round — losing good rows to one bad one.
+                try:
+                    record_verdict(
+                        db,
+                        subject_kind="challenger",
+                        subject_id=decision.challenger_name,
+                        domain=self.domain,
+                        definition={
+                            "parent_model_id": spec.get("parent_model_id"),
+                            "feature_subset": spec.get("feature_subset"),
+                            "feature_additions": spec.get("feature_additions") or [],
+                            "hyperparams": spec.get("hyperparams") or {},
+                        },
+                        outcome=_outcome or ("PASS" if decision.promoted else "FAIL"),
+                        stage=_stage,
+                        reason_code=decision.reason,
+                        reason_detail={
+                            "model_id": decision.model_id,
+                            "mean_ic": getattr(entry, "mean_ic", None),
+                            "deflated_sharpe": getattr(entry, "deflated_sharpe", None),
+                            "streak": getattr(entry, "streak", None),
+                            "n_rounds": getattr(entry, "n_rounds", None),
+                        },
+                        bar={
+                            "dsr_floor": self.AUTO_PROMOTE_DSR_FLOOR,
+                            "streak_required": self.AUTO_PROMOTE_STREAK_REQUIRED,
+                            "ic_delta_required": self.AUTO_PROMOTE_IC_DELTA_REQUIRED,
+                            "baseline_ic": self._baseline_reference_ic(),
+                        },
+                        n_observations=getattr(entry, "n_observations", None),
+                        regime=regime,
+                        idempotency_key=key,
+                        source="tournament",
+                        written_by="auto:tournament",
+                        write_trigger=f"tournament.py:{_stage}",
+                    )
+                except Exception:  # noqa: BLE001 — one bad row, not the batch
+                    logger.debug(
+                        "verdict archive: row failed for %s",
+                        decision.challenger_name,
+                        exc_info=True,
+                    )
         except Exception:  # noqa: BLE001 — archive failures never break a cycle
             logger.debug("verdict archive: write pass failed", exc_info=True)
 

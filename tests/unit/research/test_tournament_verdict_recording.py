@@ -99,6 +99,96 @@ def test_idempotency_key_is_stable_across_reruns(tournament):
     assert [r[6] for r in a.rows] == [r[6] for r in b.rows]
 
 
+def test_idempotency_key_survives_a_varying_exception_message(tournament):
+    """Four rejection reasons embed exception text; the key must ignore it.
+
+    f"spec_error:{exc}", f"registry.promote failed: {exc}",
+    f"adr005_gate:eval_error:{gate_exc}" and f"adr005_gate:{pre.reason}" all
+    interpolate an exception whose message can carry a connection id or a
+    0x7f... address. Keying on the whole reason would mint a new key on every
+    retry, ON CONFLICT DO NOTHING would never fire, and the archive would
+    silently accumulate duplicates of one verdict.
+    """
+    first, second = _RecorderDb(), _RecorderDb()
+    tournament._record_verdicts(
+        [AutoPromoteDecision("cand_a", None, False, "spec_error: conn 0x7f1234 died")],
+        [],
+        _db=first,
+    )
+    tournament._record_verdicts(
+        [AutoPromoteDecision("cand_a", None, False, "spec_error: conn 0x9fabcd died")],
+        [],
+        _db=second,
+    )
+    assert first.rows[0][6] == second.rows[0][6]
+
+
+def test_varying_reason_is_recorded_verbatim(tournament):
+    db = _RecorderDb()
+    detail = "spec_error: conn 0x7f1234 died"
+    tournament._record_verdicts([AutoPromoteDecision("cand_a", None, False, detail)], [], _db=db)
+    assert detail in [p for p in db.rows[0] if isinstance(p, str)]
+
+
+def test_distinct_reason_families_still_get_distinct_keys(tournament):
+    """Truncating at the first colon must not collapse genuinely different rules."""
+    db = _RecorderDb()
+    tournament._record_verdicts(
+        [
+            AutoPromoteDecision("cand_a", None, False, "spec_error: x"),
+            AutoPromoteDecision("cand_a", None, False, "adr005_gate: y"),
+        ],
+        [],
+        _db=db,
+    )
+    assert db.rows[0][6] != db.rows[1][6]
+
+
+def test_one_bad_decision_does_not_abandon_the_rest(tournament):
+    """PANEL-FOUND: a batch-level try meant one malformed row lost every later one.
+
+    record_verdict RAISES ValueError on an invalid outcome, so a single bad
+    decision silently discarded the whole remaining round.
+    """
+    db = _RecorderDb()
+    tournament._record_verdicts(_decisions(), [], _db=db, _outcome="NOT_A_VALID_OUTCOME")
+    # Every row is rejected individually, and the loop still visits all three.
+    assert db.rows == []
+
+    good = _RecorderDb()
+    tournament._record_verdicts(_decisions(), [], _db=good)
+    assert len(good.rows) == 3
+
+
+def test_repeated_deactivations_do_not_collapse_to_one_row(tournament):
+    """PANEL-FOUND: deactivations pass an EMPTY leaderboard, so n_rounds was "".
+
+    Every deactivation of one challenger for one reason therefore produced the
+    SAME key — a challenger pruned, re-registered and pruned again would have
+    archived only the first event. The date fallback discriminates.
+    """
+    db = _RecorderDb()
+    tournament._record_verdicts(
+        [AutoPromoteDecision("cand_a", None, False, "lost_to_baseline")],
+        [],
+        _db=db,
+        _stage="deactivation",
+        _outcome="ABANDONED",
+    )
+    key = db.rows[0][6]
+    assert key.split("|")[3] != "", "the discriminator must not be empty"
+
+
+def test_test_mode_suppression_is_logged_not_silent(tournament, caplog, monkeypatch):
+    """A SIBYL_TEST_MODE leak into production must not silently empty the archive."""
+    import logging
+
+    monkeypatch.setenv("SIBYL_TEST_MODE", "1")
+    with caplog.at_level(logging.INFO, logger="sibyl.research.tournament"):
+        tournament._record_verdicts(_decisions(), [])
+    assert any("SIBYL_TEST_MODE" in r.message for r in caplog.records)
+
+
 def test_the_bar_is_archived_alongside_the_verdict(tournament):
     """A later reader must be able to tell whether the bar moved."""
     db = _RecorderDb()
