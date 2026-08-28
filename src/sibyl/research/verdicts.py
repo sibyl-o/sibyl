@@ -212,22 +212,48 @@ class FailureSummary:
     last_decided_at: Any
 
 
+# DISTINCT ON, not GROUP BY + per-column MAX(). A per-column MAX() assembles a
+# row that NEVER EXISTED: `reason_code` from one verdict paired with
+# `regime_label` from another, so an idea that failed `dsr_below_floor` in
+# risk_on and `streak_below_required` in risk_off could be reported as
+# `streak_below_required` in risk_on. Showing the model a verdict that never
+# happened is the one thing an evidence archive must not do.
+#
+# `MAX(outcome)` was separately wrong: it orders LEXICALLY, and 'FAIL' >
+# 'ABANDONED', so every abandonment was masked by any failure of the same idea.
+#
+# DISTINCT ON returns the LATEST REAL ROW per idea, coherent across every
+# column; the window COUNT keeps the repeat tally without a second pass.
+# The inner query considers EVERY outcome, not only failures, and the failure
+# filter is applied AFTERWARDS to the latest row. Filtering to
+# FAIL/ABANDONED first would ignore a later PASS on the same fingerprint, so an
+# idea that was fixed and subsequently succeeded would keep appearing under
+# "ALREADY TRIED AND FAILED" for the whole window — telling the model an idea is
+# dead when the archive itself records that it recovered. Recording PASS rows
+# (spec §3.1) is pointless if the reader cannot see them.
+#
+# `n_seen` counts only the failures, so the repeat tally still means "failed
+# this many times" rather than "has this many verdicts".
 _SELECT_FAILURES = """
-    SELECT subject_fingerprint,
-           MAX(subject_id)      AS subject_id,
-           MAX(domain)          AS domain,
-           MAX(outcome)         AS outcome,
-           MAX(reason_code)     AS reason_code,
-           MAX(stage)           AS stage,
-           MAX(regime_label)    AS regime_label,
-           COUNT(*)             AS n_seen,
-           MAX(decided_at)      AS last_decided_at
-    FROM research_verdicts
+    SELECT * FROM (
+        SELECT DISTINCT ON (subject_fingerprint)
+               subject_fingerprint,
+               subject_id,
+               domain,
+               outcome,
+               reason_code,
+               stage,
+               regime_label,
+               decided_at AS last_decided_at,
+               COUNT(*) FILTER (WHERE outcome IN ('FAIL', 'ABANDONED'))
+                   OVER (PARTITION BY subject_fingerprint) AS n_seen
+        FROM research_verdicts
+        WHERE decided_at >= now() - make_interval(days => %s)
+          AND (%s::text IS NULL OR domain = %s::text)
+        ORDER BY subject_fingerprint, decided_at DESC
+    ) latest
     WHERE outcome IN ('FAIL', 'ABANDONED')
-      AND decided_at >= now() - make_interval(days => %s)
-      AND (%s IS NULL OR domain = %s)
-    GROUP BY subject_fingerprint
-    ORDER BY MAX(decided_at) DESC
+    ORDER BY last_decided_at DESC
     LIMIT %s
 """
 

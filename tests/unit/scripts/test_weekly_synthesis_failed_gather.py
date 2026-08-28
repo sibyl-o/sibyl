@@ -89,6 +89,35 @@ def test_provenance_does_not_mutate_its_input():
     assert "proposal_origin" not in original
 
 
+def test_provenance_is_actually_called_by_the_lesson_writer():
+    """PANEL-FOUND: a provenance helper with no call site is decorative.
+
+    `_provenance` shipped defined-but-unwired — the §6.1.1 mitigation would have
+    been documentation rather than behaviour.
+    """
+    import inspect
+
+    src = inspect.getsource(w._write_synthesis_lesson)
+    assert "_provenance(" in src, "_write_synthesis_lesson does not call _provenance"
+
+
+def test_the_lesson_writer_accepts_source_verdict_ids():
+    import inspect
+
+    sig = inspect.signature(w._write_synthesis_lesson)
+    assert "source_verdict_ids" in sig.parameters
+    assert sig.parameters["source_verdict_ids"].default is None
+
+
+def test_failed_is_bound_on_every_path():
+    """The legacy --panel 0 path never gathers failures but still writes a lesson."""
+    import inspect
+
+    src = inspect.getsource(w.main)
+    branch = src.index("if args.inject_synthesis_json")
+    assert "failed: list[Any] = []" in src[:branch], "`failed` is not bound before the branch"
+
+
 @pytest.mark.parametrize("param", ["failed", "failed_stats"])
 def test_run_panel_accepts_the_new_params_with_defaults(param):
     """Defaulted, so every existing caller and test is unchanged."""

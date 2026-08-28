@@ -178,7 +178,17 @@ def _gather_failed_verdicts(
 
 
 def _verdict_db() -> Any:
-    """DB handle for the verdict archive, or None. Replaceable seam for tests."""
+    """DB handle for the verdict archive, or None. Replaceable seam for tests.
+
+    Returns None under SIBYL_TEST_MODE. This is a READ, so the ambient pool's
+    write guard would not fire — but a unit test has no business opening a real
+    TCP connection, and without this every panel test paid a connection timeout
+    before the fail-soft path swallowed it.
+    """
+    import os
+
+    if os.environ.get("SIBYL_TEST_MODE") == "1":
+        return None
     from sibyl.db import get_db
 
     return get_db()
@@ -568,6 +578,7 @@ def _write_synthesis_lesson(
     *,
     source_lesson_ids: list[int],
     panel: dict[str, Any] | None = None,
+    source_verdict_ids: list[str] | None = None,
 ) -> int | None:
     """Persist the synthesis as one lesson row + supersede source rows."""
     from sibyl.learning.lessons import LessonsStore
@@ -582,13 +593,16 @@ def _write_synthesis_lesson(
             source="auto:weekly_synthesizer",
             kind="synthesis",
             summary=summary[:120],
-            detail={
-                "patterns": patterns,
-                "hypotheses": hypotheses,
-                "n_source_lessons": len(source_lesson_ids),
-                "synthesized_at": datetime.now(UTC).isoformat(),
-                **({"panel": panel} if panel is not None else {}),
-            },
+            detail=_provenance(
+                {
+                    "patterns": patterns,
+                    "hypotheses": hypotheses,
+                    "n_source_lessons": len(source_lesson_ids),
+                    "synthesized_at": datetime.now(UTC).isoformat(),
+                    **({"panel": panel} if panel is not None else {}),
+                },
+                source_verdict_ids or [],
+            ),
             domain="meta",
             links={"source_lesson_ids": source_lesson_ids[:200]},
         )
@@ -941,6 +955,11 @@ def main() -> int:
     parsed: dict[str, Any] | None = None
     ticket_extras: dict[str, dict[str, Any]] | None = None
     panel_provenance: dict[str, Any] | None = None
+    # Bound HERE, not only inside the panel branch: the legacy (--panel 0) and
+    # inject paths never gather failures, and the lesson writer below reads this
+    # on every path. Binding it in the branch alone would NameError on exactly
+    # the path that must stay byte-identical.
+    failed: list[Any] = []
     if args.inject_synthesis_json:
         from pathlib import Path
 
@@ -1023,7 +1042,16 @@ def main() -> int:
         )
         return 0
 
-    synth_id = _write_synthesis_lesson(parsed, source_lesson_ids=source_ids, panel=panel_provenance)
+    synth_id = _write_synthesis_lesson(
+        parsed,
+        source_lesson_ids=source_ids,
+        panel=panel_provenance,
+        # §6.1.1: the archive is NOT gate-contained -- it changes WHICH
+        # hypotheses are proposed. Recording which failures informed the run
+        # is the mitigation, so a research-derived proposal is identifiable
+        # downstream and still has to pre-register.
+        source_verdict_ids=[f.subject_fingerprint for f in (failed or [])],
+    )
     if synth_id is not None:
         print(f"[synthesis] wrote lesson_id={synth_id}")
 

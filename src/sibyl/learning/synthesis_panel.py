@@ -280,6 +280,23 @@ def build_divergence_block(prior: list[Candidate]) -> str:
 
 MAX_FAILED_BLOCK_ROWS = 25
 
+#: Longest archive field rendered into a prompt line.
+_MAX_FIELD_CHARS = 160
+
+
+def _sanitise(value: Any) -> str:
+    """Flatten an archive field for safe inclusion in a prompt line.
+
+    These strings come from the database, and `reason_code` in particular
+    interpolates exception text (``spec_error:{exc}``). A newline would break
+    the block's bullet structure and let one row's text read as a new
+    instruction; an unbounded exception could swamp the block. Neither is an
+    attack in a single-operator system — it is ordinary malformed data — but the
+    block is model-facing input and is treated as such.
+    """
+    text = " ".join(str(value or "").split())
+    return text[:_MAX_FIELD_CHARS]
+
 
 def build_failed_block(failures: list[Any], stats: dict[str, int] | None = None) -> str:
     """Prior TRIED-AND-FAILED evidence from ``research_verdicts``; '' when none.
@@ -298,22 +315,42 @@ def build_failed_block(failures: list[Any], stats: dict[str, int] | None = None)
     """
     if not failures:
         return ""
+    total = len(failures)
+    shown = failures[:MAX_FAILED_BLOCK_ROWS]
     lines = []
-    for f in failures[:MAX_FAILED_BLOCK_ROWS]:
+    for f in shown:
         regime = f.regime_label or "regime unknown"
         seen = f" x{f.n_seen}" if f.n_seen > 1 else ""
-        lines.append(f"- {f.subject_id} [{f.domain}] — {f.reason_code} ({regime}){seen}")
-    body = "\n".join(lines)
-    tail = ""
-    if stats and stats.get("no_regime"):
-        tail = (
-            f"\n({stats['no_regime']} of these carry no regime label — regime is recorded "
-            "only for financial domains, so its absence is not evidence of failing "
-            "everywhere.)"
+        lines.append(
+            f"- {_sanitise(f.subject_id)} [{_sanitise(f.domain)}] — "
+            f"{_sanitise(f.reason_code)} ({_sanitise(regime)}){seen}"
         )
+    body = "\n".join(lines)
+
+    notes = []
+    if total > len(shown):
+        # Silent truncation would understate the corpus while looking complete —
+        # the same failure the regime stat below exists to prevent.
+        notes.append(f"{total - len(shown)} further prior failures are not listed here")
+    if stats and stats.get("no_regime"):
+        notes.append(
+            f"{stats['no_regime']} of these carry no regime label (regime is recorded only for "
+            "financial domains, so its absence is not evidence of failing everywhere)"
+        )
+    tail = f"\n({'; '.join(notes)}.)" if notes else ""
+
+    # The header opens by DISTINGUISHING this block from the ALREADY-PROPOSED
+    # block. Both are "HEADER:\n- bullets", and this one previously sat directly
+    # after a block ending "do not re-propose:", so a reader could take the two
+    # as one instruction and silently omit these ideas. The contrast is stated
+    # explicitly, and `build_lens_prompt` now places this block BEFORE the
+    # prohibitive one so the last instruction in view is the correct scope.
     return (
-        "ALREADY TRIED AND FAILED (from the verdict archive) — weigh this evidence; "
-        "a failure under one set of conditions does not settle the idea:\n" + body + tail
+        "PRIOR EVIDENCE — this is NOT a prohibition list, unlike the "
+        "ALREADY-PROPOSED block below. These ideas were tried and did not clear "
+        "their bar. Weigh the evidence: a failure under one set of conditions "
+        "does not settle an idea, and re-proposing one WITH a reason it would "
+        "now behave differently is legitimate and welcome.\n" + body + tail
     )
 
 
@@ -337,8 +374,12 @@ def build_lens_prompt(
         EXTENSION_INSTRUCTION,
         DATA_FRAMING,
         build_divergence_block(prior),
-        build_anti_list_block(anti_titles),
+        # Advisory evidence BEFORE the prohibition list, deliberately. Both
+        # blocks are "HEADER:\n- bullets"; with the advisory one second, its
+        # bullets sat directly under "…do not re-propose:" and could be read as
+        # continuing that instruction — silently turning evidence into a denylist.
         build_failed_block(failed or [], failed_stats),
+        build_anti_list_block(anti_titles),
         base_prompt,
     ]
     return "\n\n".join(p for p in parts if p)
