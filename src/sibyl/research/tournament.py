@@ -500,12 +500,49 @@ class Tournament:
         self.state.save(self.state_path)
         logger.info("registered challenger %s (active=%d)", spec.name, active + 1)
 
-    def deactivate_challenger(self, name: str) -> None:
+    def deactivate_challenger(
+        self,
+        name: str,
+        *,
+        reason: str = "pruned",
+        registry: Any = None,
+        _db: Any = None,
+    ) -> None:
+        """Deactivate a challenger and archive WHY and WHEN.
+
+        Until now this flipped ``active`` and recorded neither, so a pruned loser
+        left no trace of the reason or the date — the single most common way a
+        negative result vanished.
+
+        ``registry`` is how the archive reaches a database. It is NOT optional in
+        practice: the archive refuses the ambient pool, so with neither
+        ``registry`` nor ``_db`` the write silently no-ops. An earlier revision
+        omitted it here and the deactivation archive was dead on arrival in
+        production — a producer that could never fire. ``test_deactivation_
+        without_a_registry_or_db_archives_nothing`` pins that failure mode so it
+        cannot return silently.
+
+        The flip is the contract; the archive write happens AFTER it and is
+        best-effort, so an archive outage can never leave a loser active. Every
+        keyword defaults, so existing callers still work.
+        """
         if name not in self.state.challengers:
             raise KeyError(name)
         self.state.challengers[name]["active"] = False
         self.state.save(self.state_path)
-        logger.info("deactivated challenger %s", name)
+        logger.info("deactivated challenger %s (%s)", name, reason)
+        self._record_verdicts(
+            [
+                AutoPromoteDecision(
+                    challenger_name=name, model_id=None, promoted=False, reason=reason
+                )
+            ],
+            [],
+            _db=_db,
+            _registry=registry,
+            _stage="deactivation",
+            _outcome="ABANDONED",
+        )
 
     # Auto-deactivation: a challenger scored in at least this many rounds that
     # is still losing to baseline (no leading streak, mean IC below baseline)
@@ -521,6 +558,7 @@ class Tournament:
         *,
         min_rounds: int | None = None,
         protect_names: Iterable[str] = (),
+        registry: Any = None,
     ) -> list[str]:
         """Deactivate active challengers that have had a fair shot and lost.
 
@@ -564,7 +602,12 @@ class Tournament:
                 continue  # currently leading — keep
             if entry.mean_ic is None or entry.mean_ic >= self._baseline_reference_ic():
                 continue  # beating (or matching) baseline — keep
-            self.deactivate_challenger(entry.challenger_name)
+            # `registry` is forwarded so the deactivation actually reaches the
+            # archive; without it the write silently no-ops (see
+            # deactivate_challenger's docstring).
+            self.deactivate_challenger(
+                entry.challenger_name, reason="lost_to_baseline", registry=registry
+            )
             pruned.append(entry.challenger_name)
         if pruned:
             logger.info("pruned %d underperforming challenger(s): %s", len(pruned), pruned)
@@ -801,6 +844,11 @@ class Tournament:
     AUTO_PROMOTE_DSR_FLOOR = 0.6
     AUTO_PROMOTE_STREAK_REQUIRED = 4
     AUTO_PROMOTE_IC_DELTA_REQUIRED = 0.02
+
+    #: Process-wide latch so the verdict-archive suppression notice is emitted
+    #: ONCE rather than on every call (the unit suite reaches it thousands of
+    #: times). See ``_record_verdicts``.
+    _test_mode_suppression_logged: bool = False
     # D2-guard floor: minimum prediction std for auto-promotion. A hollow
     # expert (validation showed std ~0.012-0.015 when saturated) scores a
     # deceptively-good Brier IC of ~0.75; a healthy expert spans std
@@ -1062,6 +1110,279 @@ class Tournament:
                 exc_info=True,
             )
 
+    def _record_verdicts(
+        self,
+        decisions: list[AutoPromoteDecision],
+        leaderboard: list[LeaderboardEntry],
+        *,
+        _db: Any = None,
+        _registry: Any = None,
+        _stage: str = "auto_promote",
+        _outcome: str | None = None,
+    ) -> None:
+        """Archive one terminal verdict per decision (migration 063).
+
+        Recorded at ONE seam over the completed decision list rather than at each
+        rejection branch: ``auto_promote_eligible`` already builds a decision for
+        every inspected entry, so a future rejection rule is captured
+        automatically instead of being silently dropped the way all ten of
+        today's ``promoted=False`` reasons are.
+
+        Fail-soft: returns None on every path and never raises into the caller,
+        so it cannot change WHICH challenger is promoted. This is an archive
+        write, not a gate — the store must never reach one (spec §6.1).
+
+        **It is NOT free of latency.** An earlier docstring called this
+        "control-flow-free", which is true only in the exception dimension: the
+        write is synchronous, so a slow or hanging database DOES block the
+        caller. Panel review flagged the overclaim. Two mitigations are in
+        place — the regime is computed once per batch rather than per row, and
+        one bad row can no longer abandon the rest — but making the write truly
+        off-path (a queue, or a thread) is deliberately NOT attempted here: it
+        would add a failure mode of its own to a promotion path, and the honest
+        move is to state the cost rather than hide it behind async machinery.
+        Callers that cannot tolerate archive latency should pass ``_db=None``
+        and archive out of band.
+        """
+        # Under SIBYL_TEST_MODE, skip only when NOTHING was injected. An injected
+        # `_db` or `_registry` is a test double by definition, so honouring it is
+        # what lets a test exercise the real production resolution path — an
+        # `_db is None` check alone short-circuited before the registry was ever
+        # consulted, which hid the fact that the archive was dead on arrival for
+        # deactivations.
+        if _db is None and _registry is None and os.environ.get("SIBYL_TEST_MODE") == "1":
+            # Logged, not silent: a SIBYL_TEST_MODE leak into a production
+            # environment would otherwise disable all archiving with no trace,
+            # and "the archive is empty" would read as "nothing failed".
+            # ONCE per process, not per call — the unit suite reaches this
+            # thousands of times and a per-call INFO would bury the signal it
+            # exists to give.
+            if not Tournament._test_mode_suppression_logged:
+                Tournament._test_mode_suppression_logged = True
+                logger.info(
+                    "verdict archive: SUPPRESSED for this process (SIBYL_TEST_MODE=1 and no "
+                    "db/registry injected). If this appears in production, archiving is OFF.",
+                )
+            logger.debug(
+                "verdict archive: suppressed under SIBYL_TEST_MODE (%d verdicts not recorded)",
+                len(decisions),
+            )
+            return
+        # NEVER the ambient pool. `db.get_db()` wraps its singleton under pytest
+        # and raises AmbientDbWriteUnderTest — a BaseException chosen precisely
+        # so a fail-soft `except Exception` writer like this one CANNOT swallow
+        # it. Resolving from the registry the caller already owns is the
+        # established pattern (`_pre_register_live_trial`) and never connects in
+        # a test: a JSON-backed registry simply yields None.
+        try:
+            from sibyl.autopilot.retrain_loop import _resolve_registry_db
+
+            db = _resolve_registry_db(_registry, _db)
+        except Exception:  # noqa: BLE001 — never break the promotion path
+            logger.debug("verdict archive: could not resolve a DB", exc_info=True)
+            return
+        if db is None:
+            logger.debug("verdict archive: no DB handle; skipping %d verdicts", len(decisions))
+            return
+
+        try:
+            from sibyl.research.verdicts import record_verdict
+
+            by_name = {e.challenger_name: e for e in leaderboard}
+            regime = self._current_regime()
+
+            for decision in decisions:
+                # EVERYTHING per-row is inside this try, key construction
+                # included. An earlier revision built the key OUTSIDE it, so a
+                # decision with a None reason raised from `.split(...)` and
+                # aborted the batch anyway — the "one bad row" claim was false
+                # for the most likely caller bug.
+                try:
+                    spec = self.state.challengers.get(decision.challenger_name) or {}
+                    entry = by_name.get(decision.challenger_name)
+                    key = self._verdict_key(decision, entry, spec, _stage)
+                    record_verdict(
+                        db,
+                        subject_kind="challenger",
+                        subject_id=decision.challenger_name,
+                        domain=self.domain,
+                        definition={
+                            "parent_model_id": spec.get("parent_model_id"),
+                            "feature_subset": spec.get("feature_subset"),
+                            "feature_additions": spec.get("feature_additions") or [],
+                            "hyperparams": spec.get("hyperparams") or {},
+                        },
+                        outcome=_outcome or ("PASS" if decision.promoted else "FAIL"),
+                        stage=_stage,
+                        reason_code=decision.reason,
+                        reason_detail={
+                            "model_id": decision.model_id,
+                            "mean_ic": getattr(entry, "mean_ic", None),
+                            "deflated_sharpe": getattr(entry, "deflated_sharpe", None),
+                            "streak": getattr(entry, "streak", None),
+                            "n_rounds": getattr(entry, "n_rounds", None),
+                        },
+                        bar={
+                            "dsr_floor": self.AUTO_PROMOTE_DSR_FLOOR,
+                            "streak_required": self.AUTO_PROMOTE_STREAK_REQUIRED,
+                            "ic_delta_required": self.AUTO_PROMOTE_IC_DELTA_REQUIRED,
+                            "baseline_ic": self._baseline_reference_ic(),
+                        },
+                        n_observations=getattr(entry, "n_observations", None),
+                        regime=regime,
+                        idempotency_key=key,
+                        source="tournament",
+                        written_by="auto:tournament",
+                        write_trigger=f"tournament.py:{_stage}",
+                    )
+                except ValueError:
+                    # A CALL-SITE BUG, not a transient failure. `record_verdict`
+                    # raises this only for an invalid `outcome`, and documents it
+                    # as something fail-soft must not swallow. It is not
+                    # re-raised — the outer try would catch it, abandon the rest
+                    # of the batch, and still log quietly, which is strictly
+                    # worse — but it is logged at ERROR so an entire class of
+                    # verdicts cannot vanish with no operator-visible signal.
+                    logger.error(
+                        "verdict archive: INVALID OUTCOME for %s/%s (stage=%s) — call-site bug; "
+                        "this verdict was NOT recorded",
+                        self.domain,
+                        decision.challenger_name,
+                        _stage,
+                        exc_info=True,
+                    )
+                except Exception:  # noqa: BLE001 — one bad row, not the batch
+                    logger.debug(
+                        "verdict archive: row failed for %s",
+                        decision.challenger_name,
+                        exc_info=True,
+                    )
+        except Exception:  # noqa: BLE001 — archive failures never break a cycle
+            logger.debug("verdict archive: write pass failed", exc_info=True)
+
+    #: Reason families whose TAIL interpolates an exception or a computed value
+    #: and therefore varies between otherwise-identical runs. ONLY these are
+    #: truncated for keying; every other reason is stable and is keyed whole.
+    #: Verified against the source, not assumed:
+    #:
+    #:   spec_error:{exc}                       — exception text
+    #:   register_error:{exc}                   — exception text
+    #:   registry.promote failed: {exc}         — exception text
+    #:   adr005_gate:eval_error:{gate_exc}      — exception text
+    #:   backtest_gate_hold:{verdict.reason}    — embeds floats, e.g.
+    #:                                            f"ci_low={ci_low:.4f}<=margin={margin}"
+    #:
+    #: ``adr005_gate`` is deliberately ABSENT. Its tail ``pre.reason`` is a FINITE
+    #: stable set (insufficient_dl_experts | insufficient_diversity |
+    #: insufficient_settlement_signal), so truncating it would collapse three
+    #: genuinely different hold reasons into one key and lose two of them to
+    #: ON CONFLICT DO NOTHING. Only the eval_error variant is truncated.
+    #:
+    #: LONGEST FIRST, so ``adr005_gate:eval_error`` is reached before any shorter
+    #: entry could shadow it.
+    _VARIABLE_REASON_PREFIXES: tuple[str, ...] = (
+        "adr005_gate:eval_error",
+        "registry.promote failed",
+        "backtest_gate_hold",
+        "register_error",
+        "spec_error",
+    )
+
+    @classmethod
+    def _stable_reason(cls, reason: str) -> str:
+        """The run-invariant part of a rejection reason, for idempotency keying.
+
+        Matching is SEGMENT-anchored, not a bare ``startswith``: a future reason
+        such as ``spec_error_recovered`` or ``adr005_gate_v2`` would otherwise
+        silently collapse into an existing family. Every variable reason above is
+        colon-delimited, so this is behaviour-preserving today and closes the trap
+        for tomorrow.
+
+        The FULL reason is always stored in ``reason_code``; this is only the key
+        component.
+        """
+        text = (reason or "unknown").strip()
+        for prefix in cls._VARIABLE_REASON_PREFIXES:
+            if text == prefix or text.startswith(prefix + ":"):
+                return prefix
+        return text
+
+    def _verdict_key(
+        self, decision: AutoPromoteDecision, entry: Any, spec: dict[str, Any], stage: str
+    ) -> str:
+        """Idempotency key: stable across a re-run, distinct per real event.
+
+        The discriminator is the challenger's round count when it is on the
+        leaderboard — ``is None``, NOT truthiness, because ``n_rounds == 0`` is a
+        real round count and 0 is falsy, so an ``or`` chain silently sent every
+        zero-round challenger down the fallback.
+
+        Deactivations pass an EMPTY leaderboard and fall back to the challenger's
+        ``created_at`` rather than today's date, because a date fallback made a
+        deactivation retried the next day look like a second event and made a
+        batch straddling UTC midnight self-inconsistent.
+
+        NOTE on the rationale, corrected after checking the code rather than
+        assuming: an earlier comment justified ``created_at`` by "a challenger
+        pruned, re-registered and pruned again gets a new key". **That scenario
+        cannot occur.** ``register_challenger`` RAISES on a duplicate name, so a
+        deactivated entry persists and its ``created_at`` never changes. The real
+        justification is narrower and still sound: ``created_at`` is invariant for
+        a given challenger, so a deactivation is archived exactly once per
+        (challenger, reason) no matter how often the prune is retried — which is
+        correct, since ``prune_underperformers`` only ever considers ACTIVE
+        challengers and cannot re-deactivate one.
+        """
+        n_rounds = getattr(entry, "n_rounds", None)
+        if n_rounds is not None:
+            discriminator = str(n_rounds)
+        else:
+            created_at = spec.get("created_at")
+            if created_at:
+                discriminator = str(created_at)
+            else:
+                # Degraded: with no round count AND no registration epoch, every
+                # verdict for this (challenger, reason) shares one key forever, so
+                # only the first is ever recorded. That is the silent-vanishing
+                # failure this whole revision exists to prevent, so it is LOUD.
+                discriminator = "no-epoch"
+                logger.warning(
+                    "verdict archive: DEGRADED key for %s/%s (stage=%s) — no n_rounds and no "
+                    "created_at, so only the FIRST verdict for this reason will ever persist",
+                    self.domain,
+                    decision.challenger_name,
+                    stage,
+                )
+        return "|".join(
+            [
+                stage,
+                self.domain,
+                decision.challenger_name,
+                discriminator,
+                self._stable_reason(decision.reason),
+            ]
+        )
+
+    def _current_regime(self) -> Any:
+        """The macro regime as of now, or None if unavailable.
+
+        A None regime is a perfectly valid row — the archive records NULL with a
+        reason rather than defaulting to a bucket — so every failure here is
+        swallowed rather than propagated.
+        """
+        try:
+            from sibyl.domains.shared.macro_provider import MacroDataProvider
+            from sibyl.research.regime_label import compute_macro_v1
+
+            return compute_macro_v1(
+                MacroDataProvider().load(),
+                decision_date=datetime.now(UTC).date(),
+                domain=self.domain,
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("verdict archive: regime unavailable", exc_info=True)
+            return None
+
     def auto_promote_eligible(
         self,
         leaderboard: list[LeaderboardEntry],
@@ -1074,6 +1395,11 @@ class Tournament:
         _gate_fn: Any = None,
         _register_fn: Any = None,
         _prereg_db: Any = None,
+        # A SEPARATE seam from _prereg_db on purpose. Reusing the
+        # pre-registration handle made the verdict archive write into it, which
+        # broke tests that legitimately assert "the equities path pre-registers
+        # nothing". Two unrelated stores must not share one test double.
+        _verdict_db: Any = None,
     ) -> list[AutoPromoteDecision]:
         """Promote each leaderboard entry that meets the strict gates.
 
@@ -1400,6 +1726,10 @@ class Tournament:
                     )
                 )
                 logger.warning("auto-promote of %s failed: %s", entry.challenger_name, exc)
+        # Archive every terminal decision, INCLUDING the rejections this method
+        # has always computed and every caller has always discarded. Fail-soft
+        # and control-flow-free: it cannot change what was promoted above.
+        self._record_verdicts(decisions, leaderboard, _db=_verdict_db, _registry=registry)
         return decisions
 
 
