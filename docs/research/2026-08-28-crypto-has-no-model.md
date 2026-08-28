@@ -1,5 +1,48 @@
 # The crypto bracket forecast has no model in it
 
+> # ⚠ RETRACTED 2026-08-28 — THE FROZEN-VOL CLAIM IS FALSE
+>
+> **Production does NOT price the ladder at 0.65.** `model.py:1901` and `:2021`:
+>
+> ```python
+> realized_vol = self._realized_vol_from_context(context)
+> if realized_vol is not None:
+>     vol = realized_vol                            # live 30d realised vol
+> else:
+>     vol = self._vols.get(asset, DEFAULT_BTC_VOL)  # 0.65 is only a FALLBACK
+> ```
+>
+> Verified empirically rather than by reading: inverting production's OWN emitted
+> probabilities gives **sigma median 0.3704** over 930 full-ladder fits and 973
+> ATM single-leg inversions (fits are essentially exact lognormals, rmse 1.5e-5).
+> It TRACKS realised vol — corr 0.82, jumping 0.348 -> 0.437 at the Aug-19/21
+> break. Only 16 of 930 fits sit above 0.60. Production is within ~2% of the
+> correct volatility.
+>
+> **How I got it wrong:** I grepped for callers of `set_volatility`, found none,
+> and concluded the vol was frozen — one paragraph after establishing that SPOT
+> is live through a context sync despite `set_spot_price` ALSO having zero
+> callers. I applied the check to one input and not the other. A zero-caller
+> grep proves a setter is unused; it does not prove the value is constant.
+>
+> **WITHDRAWN:** "frozen 0.65", "76% overstatement", "stale constant", "lottery
+> ticket bought with a stale constant", and the entire vol-bias explanation of
+> the P&L.
+>
+> **STANDS:** realised vol over the window really is ~0.36 (three estimators:
+> 0.3692 close-to-close, 0.3643 Parkinson, 0.3581 from 5-minute bars, spread
+> 3.1%) — production simply already uses it. And the parity CRITICAL is still
+> real: two model identities DO emit identical forecasts, because the ladder is
+> model-independent, not because it is parameter-free.
+>
+> **STILL UNEXPLAINED:** on the 16,151 YES-side rows the model says 38.5% where
+> the market says 4.1% and 2.6% realises. With the vol correct, that gap needs a
+> different cause — most likely selection, since the model takes YES precisely
+> when its own estimate is anomalously high, so the trades it picks are its own
+> errors. That is a hypothesis, not a finding, and it is not tested here.
+
+
+
 **2026-08-28. Traced from the parity probe's CRITICAL to the code and back to
 the ledger. Zero model calls.**
 
