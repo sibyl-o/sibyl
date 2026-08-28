@@ -1,4 +1,262 @@
-# Re-gate pre-registration — RE-SIGNED 2026-08-27 at delta=0.040, B=192
+# Re-gate pre-registration — ⚠ SIGNATURE VOIDED 2026-08-27 (2nd time): UNPASSABLE GATE
+
+> **CORRECTED 2026-08-28 (panel review of the merge diff):** the figures below
+> were computed by a version that SILENTLY DROPPED 7 worlds whose contrast
+> stream was wholly unscored. Such a world is maximally uninformative — its
+> rate is unidentified in [0,1] — so dropping it made the corpus look LESS
+> censored than it is. Retained at full width, the bound is **0.22112 =
+> 44.8x budget over 192 worlds**, interval **[-0.05285, +0.22112]**, not the
+> 0.17667 / 35.8x / [+0.05077, +0.17667] recorded here. The published lower
+> limit also carried the wrong SIGN: an `abs()` inside the bound helper
+> printed a magnitude as an interval endpoint. Both defects are fixed and
+> mutation-pinned; the DIRECTION of every conclusion is unchanged.
+
+
+> ## ⚠ THE SIGNED PARAMETERS CANNOT PASS A CLEAN CORPUS
+>
+> Found while BUILDING the instrument (`a8_gate.py`), by the power check the
+> instrument now carries. **δ_G1 = 0.040 at B = 192 has an 18.8% pass
+> probability on a corpus with no defect at all.**
+>
+>     measured world-bootstrap 95% half-width at B=192   0.0357
+>     registered margin                                  0.0400
+>     slack left for the point estimate                  0.0043
+>     SE of that estimate                                0.0182
+>     P(|Z| < 0.236)                                     0.188
+>
+> The gate this replaces was thrown out by the forensic (F1) for false-failing
+> **37%** of the time. The replacement, as signed, false-fails **81%** of the
+> time. Same defect, same direction, third occurrence:
+>
+>     signature 1   δ 0.020  B 612   half-width 0.0200   power  0.1%   VOIDED
+>     signature 2   δ 0.040  B 192   half-width 0.0357   power 18.8%   VOIDED (this banner)
+>     derived       δ 0.065  B 192   half-width 0.0357   power 89.3%
+>
+> Panel consult, 7 legs: **7/7 confirmed the arithmetic.** Corroborating
+> detail from GLM — on the A7 corpus the observed deviation was ~0.0008
+> against slack 0.0043, so the signed gate would have passed *by luck*, one
+> SE-fraction from failing on clean data.
+>
+> ## ⚠ THE DOCUMENT ALSO CONTRADICTS ITSELF
+>
+> Independent of the power defect. The re-signature bullet in §9 freezes
+> `δ_G1 = 0.040, B = 192`; the bullet immediately after it freezes
+> `δ_G1 = 0.020, B_min = 612`. §4 (the operative spec an implementer reads),
+> §6.1, §6.2, §8 and §10 all still carry the superseded 0.020/612. A
+> pre-registration whose operative section disagrees with its own signature
+> has no binding content. **Corrected inline below, marked `[AMENDED 08-27]`.**
+>
+> ## THE FIX: DERIVE δ FROM A WINDOW, NOT FROM A CHOICE
+>
+> The panel split **4–3 against** simply widening δ to 0.065 (against:
+> OpenAI, Grok, DeepSeek, Mistral; for: Gemini, Kimi, GLM). The split is not
+> noise — both camps named the same gap. A margin derived from a power target
+> alone is bounded only from BELOW, so it can always be widened until the gate
+> passes.
+>
+> δ_G1 is therefore now COMPUTED from the intersection of two independent
+> declared constraints, neither a function of the adjudicated estimate:
+>
+>     δ_min  0.0650   power floor   — 85% pass on a clean corpus at the measured SE
+>     δ_max  0.0696   materiality   — 1% bias budget / transmission upper bound
+>     ─────────────────────────────────────────────────────────────────────
+>     δ_G1   0.065    tightest feasible point of a 0.0046-wide window
+>
+> The two bounds come from unrelated measurements and bracket the margin to
+> within 0.005. An **empty** window is a first-class outcome that raises B; it
+> is never a licence to widen. Implemented as `a8_gate.margin_window`, with
+> `MarginWindowError` and mutation-pinned tests in both directions.
+>
+> **B = 192 is retained deliberately.** The operator chose the 1× corpus over
+> 3.2× on cost; putting the whole correction on the margin axis costs zero
+> additional calls. Cost is unchanged: **11,520 calls on a FRESH corpus.**
+>
+> ## OPEN — BOTH NEED AN OPERATOR DECISION BEFORE RE-SIGNATURE
+>
+> 1. **The transmission upper bound is still assumed** (2.5× the point
+>    estimate). It sets δ_max, and the window is narrow enough that the real
+>    value could close it. Measuring it on the sealed corpus is free and
+>    CPU-only. Kimi: *"don't sign an extrapolated justification."*
+> 2. **The CI level.** Five legs note conventional TOST at α=0.05 uses a
+>    **90%** CI; this document registers 95%, i.e. TOST at α=0.025. Switching
+>    would make the gate easier to pass — the direction the dissenting legs
+>    are watching — so it has NOT been changed. Registered value stands at 95%
+>    pending an explicit decision.
+>
+> ## ⚠ AND THE WINDOW ITSELF DID NOT SURVIVE PANEL REVIEW (7 legs, code)
+>
+> δ_G1 = 0.065 was withdrawn before signature. Its 0.0046-wide window rested on
+> three defects, none of which I found:
+>
+> 1. **`BIAS_BUDGET` did not match its own comment.** Coded 0.010, labelled
+>    "1% of the 0.4931 separation" — but 1% of 0.4931 is **0.004931**. The
+>    constant was 2.03%, and the window was non-empty ONLY because of the
+>    doubling. Found independently by OpenAI, Grok and DeepSeek.
+> 2. **The transmission upper bound was assumed** (2.5×) while carrying the
+>    entire materiality half of "two independent constraints", with 6.7%
+>    headroom (Grok, Kimi).
+> 3. **`expected` = 0.07604 is an A7 MEASUREMENT with SE 0.0182**, and the gate
+>    differenced against it as though exact. The SE of the decision statistic
+>    is `sqrt(se_new² + se_expected²)`. Ignoring the reference's error shrinks
+>    the interval ~30%, and for an EQUIVALENCE test a narrower interval makes a
+>    pass EASIER — anti-conservative, in the direction that hands passes to
+>    biased corpora. Found by Gemini, OpenAI, Grok, DeepSeek and Kimi.
+>
+> ## THE HONEST ARITHMETIC SAYS THE DESIGN IS INFEASIBLE AS SCOPED
+>
+> With the reference's error carried and the budget honest:
+>
+>     delta_min(B) = 3.3995 * sqrt(0.0182² + 0.0182² * 192/B)
+>     delta_max    = 0.004931 / (0.0575 * 2.5) = 0.0343
+>
+>     B =   192   delta_min 0.0875
+>     B =   612   delta_min 0.0709
+>     B = 10000   delta_min 0.0625
+>     B -> inf    delta_min 0.0619   <- IRREDUCIBLE
+>
+> **A7's own SE is a floor no corpus size reaches below.** The gap to 0.0343
+> never closes. This is not "raise B"; it is the stopping rule's F4 branch
+> arriving by the route it predicted.
+>
+> The resolutions, each needing an operator decision, none of which I may take:
+>
+> * **(a) Reframe `expected` as a registered POLICY CONSTANT** rather than an
+>   A7 measurement. One-sample then becomes correct and the floor drops to
+>   0.0619 → feasible at **B ≥ 625 (~37,500 calls, 3.26×)** — which is the
+>   3.2× already declined once. It also imports A7's estimation error into the
+>   definition of "clean", which must be ARGUED in the registration.
+> * **(b) Change the estimand.** Four legs recommended this in the first
+>   consult: gate directly on the transmitted bias, one-sided, rather than on
+>   "reproduces A7's differential". The bias has a natural anchor (the budget);
+>   the differential never did, which is why three signatures failed to find one.
+> * **(c) Loosen a declared constraint** — a wider budget or lower power. This
+>   is the tuning the chain exists to refuse, and is recorded only to be named.
+> * **(d) F4 / STOP.**
+>
+> `a8_constants.py` now REFUSES to produce δ_G1 (`PendingMeasurementError`)
+> until (1) the transmission bound is measured and (2) `EXPECTED_SE` is
+> registered as either the measurement or a policy constant. That refusal is
+> the instrument working, not a defect in it.
+
+> ## ✅ OPERATOR DECISION 2026-08-27: OPTION (b) — GATE THE TRANSMITTED BIAS
+>
+> dro: *"ok b"*. All seven panel legs recommended this as the structurally
+> better instrument in the first consult; it is now the registered estimand.
+> The differential-scale G1 is RETIRED, and its margin machinery was DELETED
+> from the codebase rather than left importable — a superseded *estimand* left
+> lying around is this document's own worst defect with a larger blast radius.
+>
+> **Both blockers vanish, and not by loosening anything.** The bias is measured
+> directly per world, so the gate needs no transmission coefficient (defect 2
+> gone) and no A7 reference value (defect 3, the irreducible floor, gone).
+>
+> ### Measured on the sealed corpus — 185 paired worlds of 192
+>
+>     corner                       mean        world SE     one-sided 95% |upper|
+>     mar (censored ~ own rate)   0.000000     0.000000            0.000000
+>     all_fail                   -0.000166     0.001728            0.003008
+>     all_pass                   +0.039834     0.011767            0.059190
+>     Manski width               +0.072973     0.012778            0.093993
+>
+>     budget = 1% x 0.4931 separation = 0.004931
+>
+> ### Registered parameters — every one derived or measured
+>
+>     estimand        transmitted bias on the primary separation
+>     budget          0.004931   DERIVED = 1% x 0.4931 (fraction is the constant)
+>     sensitivity set (mar, all_fail)      worst = 0.003008  INSIDE budget
+>     excluded        (all_pass,)          0.059190 = 12x budget
+>     bound           one-sided 95%, |mean| + 1.645 x world-bootstrap SE
+>     B               225  DERIVED as the smallest corpus reaching 85% power
+>     cost            13,500 calls = 1.17x A7   (not 3.2x, not 2.2x)
+>     power           0.851 on a defect-free corpus
+>
+> ### ⚠ THE LOAD-BEARING ASSUMPTION — sign on this, not on the arithmetic
+>
+> Censoring is only PARTIALLY IDENTIFIED: an ineligible slot has no score, so
+> its counterfactual pass/fail is unobserved. The assumption-free Manski width
+> is **0.094 — 19x the budget, and not shrinkable by more worlds**, because it
+> is a logical bound rather than a sampling one.
+>
+> **The gate passes only because the registered set excludes the "every
+> ineligible slot would have passed" corner.** That exclusion is mechanistic,
+> not convenient: A7's ineligibility is essentially all `tail_floor` — the
+> score hit the floor — so supposing those slots would have scored ABOVE the
+> bar contradicts what made them ineligible. It is falsifiable, which is the
+> point, and it is the claim the signature is really about.
+>
+> Enforced, not merely written down: `check_g1_bias` reports the excluded
+> corner and its multiple-of-budget on EVERY verdict including passes, and a
+> test refuses any corner that is neither evaluated nor explicitly excluded —
+> so no corner can be silently forgotten.
+>
+> ## ⚠ CORRECTION 2026-08-27 — MY MECHANISM ARGUMENT WAS FALSE
+>
+> The `all_pass` exclusion above is WITHDRAWN. Panel review, 7/7 "do not sign",
+> and the decisive check was reading the code rather than the identifier.
+>
+> **`tail_floor` is not a score floor.** `gate.tail_floor_violation` tests the
+> challenger's TAIL PROBABILITY MASS against the incumbent's, and
+> `a7_collector` evaluates it BEFORE `gate.score()` is ever called — the score
+> does not exist for those slots. I inferred "the score hit the floor" from the
+> name. A slot rejected for insufficient tail mass has NO established relation
+> to whether it would have scored above the bar, so the exclusion had no
+> warrant.
+>
+> Kimi and DeepSeek independently found the same argument collapsing from the
+> other side: under the claimed mechanism `mar` is *equally* false, so the set
+> I registered was internally inconsistent — it used a mechanism to exclude one
+> corner while keeping another the same mechanism excludes.
+>
+> ### Corrected, and it is worse than 12x
+>
+> Two further defects, both from panel review, both confirmed by measurement:
+>
+> * the sharp interval takes OPPOSITE corners per stream
+>   (`L_own - U_null`, `U_own - L_null`); one imputation applied to BOTH
+>   streams walks a diagonal through the identified box and understates it.
+> * **3.5-6.4% of slots are unscored WITHOUT being ineligible**
+>   (`invalid_artifact`, `duplicate`, `error`, `abstained`) — a mass comparable
+>   to the ineligible one, which the draft dropped from both the numerator and
+>   the denominator.
+>
+>     runtime mechanism mix (measured, not remembered)
+>       inel_share            a_own 0.0172   a_null 0.0883
+>       unscored_other_share  a_own 0.0589   a_null 0.0638
+>       tail_floor_of_inel    a_own 1.0000   a_null 1.0000
+>
+>     SHARP identified bias interval, 185 worlds
+>       [+0.05077, +0.17667]        worst one-sided 95% bound  0.17667
+>       budget                       0.004931
+>       RATIO                        35.8x        VERDICT: FAIL
+>
+> ### THE FINDING
+>
+> **The corpus is disqualified on IDENTIFICATION, before any question of
+> sampling.** The width is a logical bound: more worlds shrink the SE (0.005 /
+> 0.014) and leave the width untouched. `B_WORLDS` is registered as `None`
+> because no corpus size is registrable against it.
+>
+> And the reason is structural, not incidental. `a_null` is the
+> INCOHERENT-TOKEN CANARY — it is *designed* to be incoherent, so it fails
+> tail-mass eligibility 5x more often than `a_own` (0.0883 vs 0.0172) **by
+> construction**. The differential censoring sits exactly on the contrast axis
+> the primary differences over. Total unobserved mass is ~7.6% / ~15.2% per
+> stream against a bias budget of 1%.
+>
+> No defensible budget accommodates a 0.195-wide identified interval on a
+> 0.4931 separation. Closing it would need the missingness under ~0.5%, a ~20x
+> reduction in a quantity the design deliberately generates.
+>
+> **This is F4 / STOP — reached by measurement, on a stated estimand, with the
+> instrument refusing rather than reporting a pass it had not earned.**
+>
+> The gate is not the thing that failed. It is the first version of this check
+> that could tell.
+
+> **STATUS: F4/STOP candidate — operator decision. No calls.**
+
+
 
 > ## THE 3.2x IS NOT NEEDED. MEASURED, 2026-08-27.
 >
@@ -69,7 +327,8 @@
 **Status:** ~~SIGNED 2026-08-27~~ **VOID — see above.** All three §6 inputs are supplied, each
 DERIVED from the sealed A7 artifacts rather than chosen. Every margin traces to
 a stated sensitivity; none was selected because the observed data would clear it.
-The operator has accepted B >= 612 and delta_G1 = 0.020 (3.2x corpus). The
+~~The operator has accepted B >= 612 and delta_G1 = 0.020 (3.2x corpus).~~
+`[AMENDED 08-27 — superseded twice; see banner. Current: δ_G1 = 0.065, B = 192.]` The
 commit carrying this line is the pre-registration timestamp.
 **Chain:** stopping rule `02d3f726` → forensic result `4e02f6fb` (classification
 **F1**) → this document.
@@ -145,10 +404,11 @@ bootstrap, resampling whole worlds).
 **Why it is immune to the defect that killed A7:** it rides the same within-world
 pairing as the primary, so between-world variance cancels rather than dominating.
 
-**Margin: δ_G1 = 0.020** (§6.1), as an EQUIVALENCE test — the world-bootstrap CI
+**Margin: ~~δ_G1 = 0.020~~ → `[AMENDED 08-27]` δ_G1 = 0.065** (see banner; derived from the power/materiality window), as an EQUIVALENCE test — the world-bootstrap CI
 for the change in the stream differential, relative to the pre-registered
-expected value, must lie inside ±0.020. Worst-case bias on the separation ~4%.
-**Requires B ≥ 612.**
+expected value, must lie inside ~~±0.020~~ **±0.065**. `[AMENDED 08-27]`
+~~**Requires B ≥ 612.**~~ **B = 192 retained** — the correction is on the
+margin axis and costs no additional calls.
 
 ### G2 — Location check on the ineligible rate
 
@@ -171,7 +431,7 @@ half the split-half's.
 - `fed_history_hash` chains intact; `donor_index` alignment consistent
 - no `world_block_id` reused across rounds; no duplicate worlds
 - every world carries all 3 streams and a complete 20-slot permutation
-- world-count floor: **B ≥ 612** (§6.1 — G1 binds tighter than G2)
+- world-count floor: ~~**B ≥ 612**~~ → `[AMENDED 08-27]` **B ≥ 192**
 
 These are exact, cost nothing, and would have caught construction defects the
 split-half could not.
@@ -241,8 +501,10 @@ separation:
 Achievable precision at B=192 is +/-0.0357 (world-level bootstrap), so **0.040
 is the smallest margin measurable without more worlds.**
 
-**PRE-REGISTERED: delta_G1 = 0.020**, accepting ~4% worst-case bias on the
-separation and requiring **B >= 612** (3.2x). Rationale: 0.040 is measurable only
+~~**PRE-REGISTERED: delta_G1 = 0.020**, accepting ~4% worst-case bias on the
+separation and requiring **B >= 612** (3.2x).~~ `[AMENDED 08-27 — this whole
+derivation is superseded: it sets a margin from a bias argument alone, with no
+power constraint, which is exactly how an unpassable gate got signed twice.]` Rationale: 0.040 is measurable only
 because it is barely wider than the noise floor — a gate whose margin equals its
 own resolution cannot distinguish a real shift from sampling. 0.010 buys 2% bias
 for 12.7x and is not justified by any stated requirement.
@@ -260,10 +522,11 @@ unit.
 
 **PRE-REGISTERED: G2 band = +/-0.020 on the f-stream ineligible rate** (baseline
 0.057). Under worst-case informative censoring that bounds |d bar_M| at ~0.0013,
-which flips ~3% of a_own and ~1.6% of a_null pass decisions. At B=612 this band
+which flips ~3% of a_own and ~1.6% of a_null pass decisions. At `[AMENDED 08-27]`
+B=192 this band
 is comfortably measurable.
 
-**B_min = 612 worlds**, set by G1 (§6.1), which binds tighter than G2.
+~~**B_min = 612 worlds**, set by G1 (§6.1)~~ → `[AMENDED 08-27]` **B = 192**.
 
 **The inherited +/-0.030 is NOT carried forward.** Its provenance is unrecorded
 and it referred to a split-half statistic that no longer exists.
@@ -332,11 +595,14 @@ not mine.**
   **δ_G1 = 0.040, B = 192** on a FRESH corpus: **11,520 calls, ~1x A7**, not
   zero. Justified by the MEASURED bias of 0.5% (not the 8% worst-case bound),
   corroborated by near-non-informative censoring (r = +0.0675).
-  FROZEN: δ_G1 = 0.040 · G2 band ±0.020 · B = 192 · m = 20 · α_pass = 0.10 ·
+  ~~FROZEN: δ_G1 = 0.040~~ `[VOIDED 08-27 — 18.8% power, see banner]` ·
+  G2 band ±0.020 · B = 192 · m = 20 · α_pass = 0.10 ·
   bar_M estimator verbatim from A7 §2.
 - The commit carrying this signature is the pre-registration timestamp. Every
-  parameter below it is now FROZEN: δ_G1 = 0.020, G2 band = ±0.020, B_min = 612,
-  m = 20, α_pass = 0.10, bar_M estimator verbatim from A7 §2.
+  parameter below it is now FROZEN: ~~δ_G1 = 0.020, G2 band = ±0.020,
+  B_min = 612~~ `[AMENDED 08-27 — this bullet contradicted the bullet directly
+  above it, which froze 0.040/192. Both are now superseded by the derived
+  δ_G1 = 0.065 at B = 192. See banner.]`
 - **What is NOT authorised by this signature:** the launch itself. Per the A7
   precedent (operator checkpoint, "zero calibration calls before sign-off"), the
   collection run requires its own explicit go-ahead after the launch
@@ -356,7 +622,7 @@ not mine.**
    via `build_launch_argv` — NOT the legacy `legacy_detected_code=2` exemption,
    which applies only to the sealed A7 lineage. A7 has sealed, so the exemption
    does not extend.
-4. **B = 612 worlds** x 60 rows = 36,720 rows. Confirm the round structure
+4. `[AMENDED 08-27]` **B = 192 worlds** x 60 rows = 11,520 rows. Confirm the round structure
    divides evenly across arms and permutation strata before launching.
 5. **Verdict capture.** B-7 collector live (it is), so a terminal or extend
    verdict is delivered rather than sitting unread. This is what it was built
