@@ -78,3 +78,72 @@ It does not say the crypto pipeline is worthless. Spot ingestion, bracket
 geometry, settlement and the ledger all work at scale — 1,848,745 settled rows
 is real plumbing. It says the *forecast* has no learned component, so every
 measurement layered on top of it is measuring Black-Scholes.
+
+---
+
+# THE REALIZED-VOL CHECK — the frozen constant is 76% too high
+
+**Measured 2026-08-28. Read-only. Zero model calls.**
+
+## Realized vol is 37%, not 65%
+
+BTC daily closes from `data/crypto/BTC_1d.parquet`, 2026-06-29 to 2026-08-28:
+
+    n = 60 daily log returns    mean +0.004666    sd 0.019361
+    annualised sqrt(365):  0.3699
+    annualised sqrt(252):  0.3073
+    FROZEN PRODUCTION VOL:  0.6500
+    ratio realised / frozen: 0.569
+
+**The ladder assumes 76% more volatility than actually occurred.** A too-wide
+lognormal pushes probability mass out of the middle and into the tails, so every
+far-from-money bracket is assigned far too high a probability.
+
+## The consequence, measured directly
+
+YES-side rows only (99.1% of rows are NO-side, so mixing them makes this
+unreadable — the recorded price is the TRADED side, a NO entry costing
+`100 - bid`, while `outcome` is relative to the contract):
+
+    price      n     market   model  realised   model-market   market-realised
+    0-10c   7,073      4.1     38.5      2.6         +34.5           +1.4
+    10-20c  3,097     13.4     23.1     10.9          +9.7           +2.5
+    20-30c    948     23.9     49.0     20.8         +25.2           +3.1
+    30-40c    587     34.4     57.6     24.9         +23.2           +9.6
+
+**In the largest bucket the model says 38.5% for events that occur 2.6% of the
+time.** The market says 4.1% — calibrated to within 1.4 points where the model
+is off by 36. The market is not the thing that is wrong here.
+
+## This reconciles the two findings that looked contradictory
+
+Earlier the same corpus showed the model BEATING the market on Brier (0.1996 vs
+0.2558) while LOSING to a constant base-rate predictor (skill −0.0577). Both are
+true, and the vol error explains why:
+
+* 99.1% of brackets are NO-side and do not hit. Being confidently NO on those is
+  easy, and it is where the entire Brier advantage comes from — which is exactly
+  why a constant does it better.
+* The model's only distinctive behaviour is TAIL OVERCONFIDENCE, and that
+  behaviour is wrong by an order of magnitude.
+
+## And it explains the P&L signature
+
+44 days, mean +1,941c, median **−598c**, 13/44 profitable, one day = 43.7% of all
+profit. That is the signature of a standing mispriced-tail exposure: most days
+the tail does not hit and the position bleeds; occasionally it does and the
+day is enormous.
+
+**That is not an edge. It is a lottery ticket bought with a stale constant**, and
+its positive 44-day sum is one draw, not a demonstrated expectation.
+
+## What to do about it
+
+`set_volatility` exists at `model.py:880` and has zero production callers.
+Wiring realized or implied vol into it is a small change with a large effect —
+but it changes what the system forecasts, so it must be measured, not assumed
+to help. The honest sequence is: wire the vol, re-run this comparison, and only
+then ask whether an order path is worth building.
+
+**Do not wire capital to the current ladder.** It is not underpowered — it is
+miscalibrated in a known direction by a known amount.
