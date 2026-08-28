@@ -1,5 +1,17 @@
 # A7 tail_floor replay spike — RESULT
 
+> **CORRECTED 2026-08-28 (panel review of the merge diff):** the figures below
+> were computed by a version that SILENTLY DROPPED 7 worlds whose contrast
+> stream was wholly unscored. Such a world is maximally uninformative — its
+> rate is unidentified in [0,1] — so dropping it made the corpus look LESS
+> censored than it is. Retained at full width, the bound is **0.22112 =
+> 44.8x budget over 192 worlds**, interval **[-0.05285, +0.22112]**, not the
+> 0.17667 / 35.8x / [+0.05077, +0.17667] recorded here. The published lower
+> limit also carried the wrong SIGN: an `abs()` inside the bound helper
+> printed a magnitude as an interval endpoint. Both defects are fixed and
+> mutation-pinned; the DIRECTION of every conclusion is unchanged.
+
+
 **Date:** 2026-08-27. Read-only on gmk; corpus sha unchanged. Zero model calls.
 
 ## Feasibility: EXACT

@@ -132,7 +132,7 @@ def test_the_sharp_bound_contains_every_imputation_it_claims_to_span():
     traces a diagonal through the identified region rather than enclosing it.
     Containment is the defining property of a bound, so it is assertable."""
     rows = _corpus(8, own_pass=16, null_pass=4, own_unscored=1, null_unscored=5)
-    iv = sharp_bias_interval_per_world(rows, bar_m=BAR)
+    iv, _census = sharp_bias_interval_per_world(rows, bar_m=BAR)
     for imp in IMPUTATIONS:
         per = censoring_bias_per_world(rows, bar_m=BAR, imputation=imp)
         for wid, v in per.items():

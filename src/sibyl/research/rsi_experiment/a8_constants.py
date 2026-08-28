@@ -56,8 +56,10 @@ BIAS_BUDGET = BIAS_BUDGET_FRACTION * PRIMARY_SEPARATION  # 0.004931
 #: a defect-free corpus must clear the gate at least this often
 MIN_PASS_PROBABILITY = 0.85
 
-#: one-sided 95% bound on |bias|
-BIAS_BOUND_Z = 1.645
+#: TWO-SIDED 95%. A one-sided 1.645 was used at first; panel review showed it
+#: gives only 90% coverage of |bias| when the mean sits near zero — which is
+#: exactly the PASSING regime, so it under-covered precisely where it is used.
+BIAS_BOUND_Z = 1.96
 
 #: NO imputation restriction is registered. The exclusion an earlier draft
 #: carried rested on a misreading of ``tail_floor`` (see a8_bias_gate). The gate
@@ -74,6 +76,8 @@ SHARP_BOUND_MEASURED = 0.176673
 #: its width (0.195) is a LOGICAL bound: more worlds shrink the SE (0.005 /
 #: 0.014) and leave the width untouched. B is not the lever here; the
 #: missingness rate is.
+#: no B is registrable against a logical bound. Kept OUT of A8_CONSTANTS so a
+#: consumer indexing the mapping numerically cannot crash on a None.
 B_WORLDS = None
 
 A8_CONSTANTS: MappingProxyType = MappingProxyType(
@@ -88,7 +92,6 @@ A8_CONSTANTS: MappingProxyType = MappingProxyType(
         "min_pass_probability": MIN_PASS_PROBABILITY,
         "reference_bias_se": REFERENCE_BIAS_SE,
         "reference_b": REFERENCE_B,
-        "b_worlds": B_WORLDS,
         # ---- carried unchanged ----
         "g2_band": 0.020,
         "f_baseline_rate": 0.0216,

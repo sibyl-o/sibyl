@@ -102,7 +102,7 @@ def test_sharp_interval_is_never_narrower_than_any_single_imputation():
     bound were ever the tighter of the two, the envelope would be wrong.
     """
     rows = _corpus(**dict(CENSORED, null_inel=4))
-    iv = sharp_bias_interval_per_world(rows, bar_m=BAR)
+    iv, _census = sharp_bias_interval_per_world(rows, bar_m=BAR)
     lo, hi = next(iter(iv.values()))
     for imp in IMPUTATIONS:
         v = next(iter(censoring_bias_per_world(rows, bar_m=BAR, imputation=imp).values()))
@@ -117,7 +117,8 @@ def test_sharp_interval_counts_unscored_slots_that_are_not_ineligible():
     for r in rows:
         if r["world_block_id"] == "w0" and r["stream"] == "a_null" and r["collection_index"] < 3:
             r["status"], r["score_s_bits"] = "invalid_artifact", None
-    width = {w: hi - lo for w, (lo, hi) in sharp_bias_interval_per_world(rows, bar_m=BAR).items()}
+    _iv, _c = sharp_bias_interval_per_world(rows, bar_m=BAR)
+    width = {w: hi - lo for w, (lo, hi) in _iv.items()}
     assert width["w0"] > 0.25, "unscored-but-eligible mass was ignored"
     assert width["w1"] == pytest.approx(0.0)
 
@@ -185,3 +186,66 @@ def test_the_sealed_corpus_is_disqualified_on_identification_alone():
     exceeds, multiple = C.identified_width_exceeds_budget()
     assert exceeds and multiple > 30
     assert C.B_WORLDS is None, "no corpus size can be registered against a logical bound"
+
+
+# ─────────── panel-review fixes, 2026-08-28 (each was a live defect) ───────────
+
+
+def test_a_wholly_unscored_stream_widens_the_bound_instead_of_vanishing():
+    """The false-PASS path panel review found.
+
+    A world whose stream has slots but no scores is MAXIMALLY uninformative —
+    its rate is unidentified in [0, 1]. The earlier version dropped such a world
+    entirely, so a corpus could become LESS observed and simultaneously report a
+    TIGHTER bound because its least informative worlds disappeared.
+    """
+    rows = _corpus(**CLEAN, k=6)
+    for r in rows:
+        if r["world_block_id"] == "w0" and r["stream"] == "a_null":
+            r["status"], r["score_s_bits"] = "invalid_artifact", None
+    iv, census = sharp_bias_interval_per_world(rows, bar_m=BAR)
+    assert "w0" in iv, "the world must be RETAINED, not dropped"
+    assert census["all_unscored"] == ["w0"]
+    assert iv["w0"][1] - iv["w0"][0] == pytest.approx(1.0), "unidentified stream -> full width"
+    assert iv["w1"][1] - iv["w1"][0] == pytest.approx(0.0)
+
+
+def test_a_world_missing_a_stream_entirely_fails_the_gate_closed():
+    """Distinct from 'unscored': no slots at all is a construction defect, not a
+    measurement, so it cannot be absorbed into a bound."""
+    rows = _corpus(**CLEAN, k=6) + [r for r in _world("wx", **CLEAN) if r["stream"] != "a_null"]
+    r = check_g1_bias(rows, CONSTS, n_boot=200, seed=1)
+    assert not r.ok
+    assert r.measured["worlds_absent"] == 1.0
+    assert "structural defect" in r.detail
+
+
+def test_the_reported_interval_keeps_its_sign():
+    """An earlier version folded abs() into the bound helper and printed two
+    magnitudes as interval endpoints, so a genuinely negative lower limit was
+    published as positive. On the real corpus that turned [-0.05077, +0.17667]
+    into [+0.05077, +0.17667]."""
+    rows = _corpus(**dict(CENSORED, own_inel=6), k=20)
+    r = check_g1_bias(rows, CONSTS, n_boot=400, seed=1)
+    assert r.measured["sharp_lo"] < 0 < r.measured["sharp_hi"], "signs must survive"
+    assert r.measured["sharp_lo"] <= r.measured["sharp_hi"], "lo must not exceed hi"
+    assert r.measured["worst_bound"] == pytest.approx(
+        max(abs(r.measured["sharp_lo"]), abs(r.measured["sharp_hi"]))
+    )
+
+
+def test_the_bound_uses_a_two_sided_critical_value():
+    """A one-sided 1.645 gives only 90% coverage of |bias| when the mean sits
+    near zero — which is exactly the PASSING regime, so it under-covered
+    precisely where it is used."""
+    from sibyl.research.rsi_experiment import a8_constants as C
+
+    assert C.BIAS_BOUND_Z == pytest.approx(1.96)
+
+
+def test_b_worlds_is_not_shipped_in_the_indexable_mapping():
+    """It is None, and consumers index this mapping numerically."""
+    from sibyl.research.rsi_experiment.a8_constants import A8_CONSTANTS
+
+    assert "b_worlds" not in A8_CONSTANTS
+    assert all(v is not None for v in A8_CONSTANTS.values())
