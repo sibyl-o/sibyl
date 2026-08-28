@@ -28,6 +28,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from sibyl.research.regime_label import RegimeVerdict
@@ -189,3 +190,121 @@ def record_verdict(
             exc_info=True,
         )
         return None
+
+
+@dataclass(frozen=True)
+class FailureSummary:
+    """One idea that was tried and did not clear its bar.
+
+    Keyed on ``subject_fingerprint``: identity is the hypothesis DEFINITION, so a
+    failed idea re-proposed under a new name still matches its own history —
+    which is the whole reason the fingerprint exists.
+    """
+
+    subject_fingerprint: str
+    subject_id: str
+    domain: str
+    outcome: str
+    reason_code: str
+    stage: str
+    regime_label: str | None
+    n_seen: int
+    last_decided_at: Any
+
+
+# DISTINCT ON, not GROUP BY + per-column MAX(). A per-column MAX() assembles a
+# row that NEVER EXISTED: `reason_code` from one verdict paired with
+# `regime_label` from another, so an idea that failed `dsr_below_floor` in
+# risk_on and `streak_below_required` in risk_off could be reported as
+# `streak_below_required` in risk_on. Showing the model a verdict that never
+# happened is the one thing an evidence archive must not do.
+#
+# `MAX(outcome)` was separately wrong: it orders LEXICALLY, and 'FAIL' >
+# 'ABANDONED', so every abandonment was masked by any failure of the same idea.
+#
+# DISTINCT ON returns the LATEST REAL ROW per idea, coherent across every
+# column; the window COUNT keeps the repeat tally without a second pass.
+# The inner query considers EVERY outcome, not only failures, and the failure
+# filter is applied AFTERWARDS to the latest row. Filtering to
+# FAIL/ABANDONED first would ignore a later PASS on the same fingerprint, so an
+# idea that was fixed and subsequently succeeded would keep appearing under
+# "ALREADY TRIED AND FAILED" for the whole window — telling the model an idea is
+# dead when the archive itself records that it recovered. Recording PASS rows
+# (spec §3.1) is pointless if the reader cannot see them.
+#
+# `n_seen` counts only the failures, so the repeat tally still means "failed
+# this many times" rather than "has this many verdicts".
+_SELECT_FAILURES = """
+    SELECT * FROM (
+        SELECT DISTINCT ON (subject_fingerprint)
+               subject_fingerprint,
+               verdict_id,
+               subject_id,
+               domain,
+               outcome,
+               reason_code,
+               stage,
+               regime_label,
+               decided_at AS last_decided_at,
+               COUNT(*) FILTER (WHERE outcome IN ('FAIL', 'ABANDONED'))
+                   OVER (PARTITION BY subject_fingerprint) AS n_seen
+        FROM research_verdicts
+        WHERE decided_at >= now() - make_interval(days => %s)
+          AND (%s::text IS NULL OR domain = %s::text)
+        -- verdict_id breaks the tie. `decided_at` defaults to now(), which is
+        -- TRANSACTION-START time, so any batch writing several verdicts for one
+        -- fingerprint in a single transaction produces exact ties — and Postgres
+        -- does not define which tied row DISTINCT ON keeps. A FAIL and a PASS
+        -- committed together could resolve either way, nondeterministically
+        -- reintroducing the mislabelling this query was rewritten to fix.
+        ORDER BY subject_fingerprint, decided_at DESC, verdict_id DESC
+    ) latest
+    WHERE outcome IN ('FAIL', 'ABANDONED')
+    -- Deterministic final ordering too: equal timestamps around the LIMIT
+    -- boundary would otherwise make the returned subset flicker between runs.
+    ORDER BY last_decided_at DESC, subject_fingerprint
+    LIMIT %s
+"""
+
+
+def recent_failures(
+    db: Any, *, domain: str | None = None, days: int = 180, limit: int = 40
+) -> tuple[list[FailureSummary], dict[str, int]]:
+    """Ideas already tried and failed, newest first, grouped by DEFINITION.
+
+    Returns ``(summaries, stats)``. ``stats`` carries ``no_regime`` — the count
+    of rows with no regime label — because regime is populated only for the
+    financial domains, so a reader that quietly dropped them would understate the
+    corpus while looking complete. Reporting the gap IS the point; NULL rows are
+    returned, not filtered.
+
+    Fail-soft: an unreachable archive yields empty results so the caller proceeds
+    exactly as it did before this existed. A reader that could break the weekly
+    synthesis would be worse than no reader.
+    """
+    try:
+        rows = db.fetch_all_dicts(_SELECT_FAILURES, (days, domain, domain, limit))
+    except Exception:  # noqa: BLE001 — the reader must never break a research cycle
+        logger.warning("research_verdicts: failure read failed", exc_info=True)
+        return [], {"rows": 0, "no_regime": 0, "distinct_subjects": 0}
+
+    out = [
+        FailureSummary(
+            subject_fingerprint=str(r.get("subject_fingerprint") or ""),
+            subject_id=str(r.get("subject_id") or ""),
+            domain=str(r.get("domain") or ""),
+            outcome=str(r.get("outcome") or ""),
+            reason_code=str(r.get("reason_code") or ""),
+            stage=str(r.get("stage") or ""),
+            regime_label=r.get("regime_label"),
+            n_seen=int(r.get("n_seen") or 0),
+            last_decided_at=r.get("last_decided_at"),
+        )
+        for r in (rows or [])
+    ]
+    stats = {
+        "rows": len(out),
+        "no_regime": sum(1 for f in out if not f.regime_label),
+        "distinct_subjects": len({f.subject_fingerprint for f in out}),
+    }
+    return out, stats
