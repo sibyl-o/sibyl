@@ -269,6 +269,13 @@ def archive_sweep(db: Any, results: list[GateResult], *, _record: Any = None) ->
     would turn an infrastructure gap into permanent evidence against an idea.
 
     Fail-soft per row: one bad write never abandons the rest of the sweep.
+
+    **NOT YET WIRED.** This has no production caller, because ``sweep()`` does
+    not either — that is the pre-existing "unattended gate" condition the module
+    README describes, and adding an invocation path (a CLI entry point plus a
+    timer) is a separate change with its own operator surface. Stated here rather
+    than implied away: an archive nobody invokes records nothing, and "the table
+    is empty" must never be read as "nothing was rejected".
     """
     if _record is None:
         from sibyl.research.verdicts import record_verdict as _record  # noqa: N806
