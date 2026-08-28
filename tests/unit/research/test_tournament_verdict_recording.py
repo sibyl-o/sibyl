@@ -188,7 +188,5 @@ def test_the_verdict_seam_is_separate_from_the_prereg_seam(tournament):
     pre-registers nothing.
     """
     prereg, verdict = _RecorderDb(), _RecorderDb()
-    tournament.auto_promote_eligible(
-        [], registry=object(), _prereg_db=prereg, _verdict_db=verdict
-    )
+    tournament.auto_promote_eligible([], registry=object(), _prereg_db=prereg, _verdict_db=verdict)
     assert prereg.rows == []

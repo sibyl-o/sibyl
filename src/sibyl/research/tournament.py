@@ -500,9 +500,7 @@ class Tournament:
         self.state.save(self.state_path)
         logger.info("registered challenger %s (active=%d)", spec.name, active + 1)
 
-    def deactivate_challenger(
-        self, name: str, *, reason: str = "pruned", _db: Any = None
-    ) -> None:
+    def deactivate_challenger(self, name: str, *, reason: str = "pruned", _db: Any = None) -> None:
         """Deactivate a challenger and archive WHY and WHEN.
 
         Until now this flipped ``active`` and recorded neither, so a pruned loser

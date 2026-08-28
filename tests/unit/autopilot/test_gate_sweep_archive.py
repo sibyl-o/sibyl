@@ -11,8 +11,6 @@ function so that property is preserved and still asserted by test_gate_sweep.py.
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.autopilot.gate_sweep import GateResult, archive_sweep
 
 
@@ -58,7 +56,7 @@ def test_a_failing_verdict_is_recorded_as_FAIL():
 
 
 def test_an_unregistered_trial_is_INSUFFICIENT_not_FAIL():
-    """"The trial was never registered" must not be archived as "it lost"."""
+    """ "The trial was never registered" must not be archived as "it lost"."""
     written, rec = _capture()
     archive_sweep(
         object(),
@@ -69,7 +67,7 @@ def test_an_unregistered_trial_is_INSUFFICIENT_not_FAIL():
 
 
 def test_a_raised_gate_is_INSUFFICIENT_never_FAIL():
-    """"The checker died" must never read as "the challenger lost"."""
+    """ "The checker died" must never read as "the challenger lost"."""
     written, rec = _capture()
     archive_sweep(
         object(),
@@ -110,9 +108,7 @@ def test_archive_is_fail_soft():
 
 def test_idempotency_key_is_stable_and_distinct():
     written, rec = _capture()
-    archive_sweep(
-        object(), [_result(), _result(challenger_id="crypto_v18")], _record=rec
-    )
+    archive_sweep(object(), [_result(), _result(challenger_id="crypto_v18")], _record=rec)
     keys = [w["idempotency_key"] for w in written]
     assert len(set(keys)) == 2
 
