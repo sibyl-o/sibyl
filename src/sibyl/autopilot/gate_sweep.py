@@ -251,3 +251,78 @@ def summarize(results: list[GateResult]) -> dict[str, Any]:
         "complete": buckets["errors"] == 0,
         "results": [asdict(r) for r in results],
     }
+
+
+def archive_sweep(db: Any, results: list[GateResult], *, _record: Any = None) -> int:
+    """Archive each live-gate verdict to ``research_verdicts``. Returns rows written.
+
+    ``sweep()`` stays read-only BY CONSTRUCTION — this is a deliberately
+    SEPARATE function so that property is preserved and still asserted by
+    ``test_gate_sweep.py``. Until this existed, the sweep's verdicts survived
+    only as comments in this module's own source, which is why a module written
+    because "rejections are evidence" had zero production callers.
+
+    Outcome mapping is deliberately asymmetric, mirroring ``GateResult`` and the
+    ``ReviewStatus`` discipline it cites: a raised gate or an unregistered trial
+    records ``INSUFFICIENT``, never ``FAIL``. "The checker died" and "the trial
+    was never registered" must never be archived as "the challenger lost" — that
+    would turn an infrastructure gap into permanent evidence against an idea.
+
+    Fail-soft per row: one bad write never abandons the rest of the sweep.
+    """
+    if _record is None:
+        from sibyl.research.verdicts import record_verdict as _record  # noqa: N806
+
+    written = 0
+    for result in results:
+        verdict = result.verdict
+        if result.error is not None or verdict is None:
+            outcome, reason_code = "INSUFFICIENT", "gate_raised"
+        elif str(verdict).startswith("insufficient") or not result.pre_registered:
+            outcome, reason_code = "INSUFFICIENT", str(verdict)
+        elif result.actionable:
+            outcome, reason_code = "PASS", str(verdict)
+        else:
+            outcome, reason_code = "FAIL", str(verdict)
+
+        try:
+            _record(
+                db,
+                subject_kind="model",
+                subject_id=result.challenger_id,
+                subject_version=result.challenger_version,
+                domain=result.domain,
+                definition={"challenger_id": result.challenger_id},
+                outcome=outcome,
+                stage="live_gate",
+                reason_code=reason_code,
+                reason_detail={
+                    "reason": result.reason,
+                    "error": result.error,
+                    "n_matched": result.n_matched,
+                    "pre_registered": result.pre_registered,
+                    "passed": result.passed,
+                },
+                n_observations=result.n_matched,
+                idempotency_key="|".join(
+                    [
+                        "live_gate",
+                        result.domain,
+                        result.challenger_id,
+                        str(result.challenger_version),
+                        reason_code,
+                    ]
+                ),
+                source="gate_sweep",
+                written_by="auto:gate_sweep",
+                write_trigger="gate_sweep.py:archive_sweep",
+            )
+            written += 1
+        except Exception:  # noqa: BLE001 — an archive miss never abandons a sweep
+            logger.debug(
+                "verdict archive: gate-sweep row failed for %s/%s",
+                result.domain,
+                result.challenger_id,
+                exc_info=True,
+            )
+    return written
