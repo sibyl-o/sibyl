@@ -844,6 +844,11 @@ class Tournament:
     AUTO_PROMOTE_DSR_FLOOR = 0.6
     AUTO_PROMOTE_STREAK_REQUIRED = 4
     AUTO_PROMOTE_IC_DELTA_REQUIRED = 0.02
+
+    #: Process-wide latch so the verdict-archive suppression notice is emitted
+    #: ONCE rather than on every call (the unit suite reaches it thousands of
+    #: times). See ``_record_verdicts``.
+    _test_mode_suppression_logged: bool = False
     # D2-guard floor: minimum prediction std for auto-promotion. A hollow
     # expert (validation showed std ~0.012-0.015 when saturated) scores a
     # deceptively-good Brier IC of ~0.75; a healthy expert spans std
@@ -1148,8 +1153,17 @@ class Tournament:
         if _db is None and _registry is None and os.environ.get("SIBYL_TEST_MODE") == "1":
             # Logged, not silent: a SIBYL_TEST_MODE leak into a production
             # environment would otherwise disable all archiving with no trace,
-            # and "the archive is empty" would look like "nothing failed".
-            logger.info(
+            # and "the archive is empty" would read as "nothing failed".
+            # ONCE per process, not per call — the unit suite reaches this
+            # thousands of times and a per-call INFO would bury the signal it
+            # exists to give.
+            if not Tournament._test_mode_suppression_logged:
+                Tournament._test_mode_suppression_logged = True
+                logger.info(
+                    "verdict archive: SUPPRESSED for this process (SIBYL_TEST_MODE=1 and no "
+                    "db/registry injected). If this appears in production, archiving is OFF.",
+                )
+            logger.debug(
                 "verdict archive: suppressed under SIBYL_TEST_MODE (%d verdicts not recorded)",
                 len(decisions),
             )
@@ -1178,48 +1192,15 @@ class Tournament:
             regime = self._current_regime()
 
             for decision in decisions:
-                spec = self.state.challengers.get(decision.challenger_name) or {}
-                entry = by_name.get(decision.challenger_name)
-                # STABLE across a re-run of the same round and DISTINCT per
-                # challenger: a retried round writes nothing new, a real second
-                # round is a new row.
-                #
-                # Keyed on the reason's STABLE PREFIX, never the whole string.
-                # Four rejection reasons embed exception text --
-                # f"spec_error:{exc}", f"registry.promote failed: {exc}",
-                # f"adr005_gate:eval_error:{gate_exc}", f"adr005_gate:{pre.reason}"
-                # -- and an exception message can carry a connection id or a
-                # 0x7f… address that differs between runs. Keying on the full
-                # reason would therefore mint a NEW key on every retry, so
-                # ON CONFLICT DO NOTHING would never fire and the archive would
-                # silently accumulate duplicates of the same verdict — biasing
-                # the very base rate that recording PASS rows exists to enable.
-                # The full reason is still stored verbatim in `reason_code`.
-                # The discriminator is the challenger's round count when it is on
-                # the leaderboard. Deactivations always pass an EMPTY leaderboard,
-                # so without a fallback every deactivation of one challenger for
-                # one reason collapsed to a single key — a challenger pruned,
-                # re-registered and pruned again would have archived only the
-                # FIRST event. The UTC date is the fallback: same-day retries stay
-                # idempotent, a genuinely later event is a new row.
-                discriminator = (
-                    str(getattr(entry, "n_rounds", "") or "")
-                    or datetime.now(UTC).date().isoformat()
-                )
-                key = "|".join(
-                    [
-                        _stage,
-                        self.domain,
-                        decision.challenger_name,
-                        discriminator,
-                        decision.reason.split(":", 1)[0].strip(),
-                    ]
-                )
-                # Per-row isolation. `record_verdict` RAISES ValueError on an
-                # invalid outcome, and a batch-level try meant one malformed
-                # decision silently abandoned every remaining verdict in the
-                # round — losing good rows to one bad one.
+                # EVERYTHING per-row is inside this try, key construction
+                # included. An earlier revision built the key OUTSIDE it, so a
+                # decision with a None reason raised from `.split(...)` and
+                # aborted the batch anyway — the "one bad row" claim was false
+                # for the most likely caller bug.
                 try:
+                    spec = self.state.challengers.get(decision.challenger_name) or {}
+                    entry = by_name.get(decision.challenger_name)
+                    key = self._verdict_key(decision, entry, spec, _stage)
                     record_verdict(
                         db,
                         subject_kind="challenger",
@@ -1254,6 +1235,22 @@ class Tournament:
                         written_by="auto:tournament",
                         write_trigger=f"tournament.py:{_stage}",
                     )
+                except ValueError:
+                    # A CALL-SITE BUG, not a transient failure. `record_verdict`
+                    # raises this only for an invalid `outcome`, and documents it
+                    # as something fail-soft must not swallow. It is not
+                    # re-raised — the outer try would catch it, abandon the rest
+                    # of the batch, and still log quietly, which is strictly
+                    # worse — but it is logged at ERROR so an entire class of
+                    # verdicts cannot vanish with no operator-visible signal.
+                    logger.error(
+                        "verdict archive: INVALID OUTCOME for %s/%s (stage=%s) — call-site bug; "
+                        "this verdict was NOT recorded",
+                        self.domain,
+                        decision.challenger_name,
+                        _stage,
+                        exc_info=True,
+                    )
                 except Exception:  # noqa: BLE001 — one bad row, not the batch
                     logger.debug(
                         "verdict archive: row failed for %s",
@@ -1262,6 +1259,65 @@ class Tournament:
                     )
         except Exception:  # noqa: BLE001 — archive failures never break a cycle
             logger.debug("verdict archive: write pass failed", exc_info=True)
+
+    #: Reason prefixes whose TAIL interpolates an exception or a nested reason and
+    #: therefore varies between otherwise-identical runs. Only these are truncated
+    #: for keying; every other reason is already stable and is used whole.
+    #: LONGEST FIRST — ``adr005_gate:eval_error`` must win over ``adr005_gate``, or
+    #: "the gate said no" and "the gate crashed" collapse to one key and the second
+    #: event is lost whenever the first was recorded in the same round. A blanket
+    #: split-at-first-colon did exactly that.
+    _VARIABLE_REASON_PREFIXES: tuple[str, ...] = (
+        "adr005_gate:eval_error",
+        "adr005_gate",
+        "registry.promote failed",
+        "spec_error",
+    )
+
+    @classmethod
+    def _stable_reason(cls, reason: str) -> str:
+        """The run-invariant part of a rejection reason, for idempotency keying.
+
+        The FULL reason is always stored in ``reason_code``; this is only the key
+        component.
+        """
+        text = (reason or "unknown").strip()
+        for prefix in cls._VARIABLE_REASON_PREFIXES:
+            if text.startswith(prefix):
+                return prefix
+        return text
+
+    def _verdict_key(
+        self, decision: AutoPromoteDecision, entry: Any, spec: dict[str, Any], stage: str
+    ) -> str:
+        """Idempotency key: stable across a re-run, distinct per real event.
+
+        The discriminator is the challenger's round count when it is on the
+        leaderboard — ``is None``, NOT truthiness, because ``n_rounds == 0`` is a
+        real round count and 0 is falsy, so an ``or`` chain silently sent every
+        zero-round challenger down the fallback.
+
+        Deactivations pass an EMPTY leaderboard and fall back to the challenger's
+        ``created_at`` rather than today's date. A date fallback made a
+        deactivation retried the next day look like a second event, and made a
+        batch straddling UTC midnight self-inconsistent. ``created_at`` is the
+        registration epoch: retrying is idempotent forever, while a challenger
+        pruned, RE-REGISTERED and pruned again gets a genuinely new key — the
+        event distinction that actually matters.
+        """
+        n_rounds = getattr(entry, "n_rounds", None)
+        discriminator = (
+            str(n_rounds) if n_rounds is not None else str(spec.get("created_at") or "no-epoch")
+        )
+        return "|".join(
+            [
+                stage,
+                self.domain,
+                decision.challenger_name,
+                discriminator,
+                self._stable_reason(decision.reason),
+            ]
+        )
 
     def _current_regime(self) -> Any:
         """The macro regime as of now, or None if unavailable.

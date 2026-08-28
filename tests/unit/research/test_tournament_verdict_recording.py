@@ -147,46 +147,172 @@ def test_distinct_reason_families_still_get_distinct_keys(tournament):
 def test_one_bad_decision_does_not_abandon_the_rest(tournament):
     """PANEL-FOUND: a batch-level try meant one malformed row lost every later one.
 
-    record_verdict RAISES ValueError on an invalid outcome, so a single bad
-    decision silently discarded the whole remaining round.
-    """
-    db = _RecorderDb()
-    tournament._record_verdicts(_decisions(), [], _db=db, _outcome="NOT_A_VALID_OUTCOME")
-    # Every row is rejected individually, and the loop still visits all three.
-    assert db.rows == []
-
-    good = _RecorderDb()
-    tournament._record_verdicts(_decisions(), [], _db=good)
-    assert len(good.rows) == 3
-
-
-def test_repeated_deactivations_do_not_collapse_to_one_row(tournament):
-    """PANEL-FOUND: deactivations pass an EMPTY leaderboard, so n_rounds was "".
-
-    Every deactivation of one challenger for one reason therefore produced the
-    SAME key — a challenger pruned, re-registered and pruned again would have
-    archived only the first event. The date fallback discriminates.
+    A decision whose reason is None used to raise from key construction, which
+    sat OUTSIDE the per-row try, so the "one bad row" claim was false for the
+    most likely caller bug. Key construction is now inside it.
     """
     db = _RecorderDb()
     tournament._record_verdicts(
-        [AutoPromoteDecision("cand_a", None, False, "lost_to_baseline")],
+        [
+            AutoPromoteDecision("cand_a", None, False, None),  # type: ignore[arg-type]
+            AutoPromoteDecision("cand_b", None, False, "streak_below_required"),
+            AutoPromoteDecision("cand_c", "m_c", True, "auto:strict_gates"),
+        ],
         [],
         _db=db,
+    )
+    # The bad row must not take the good ones with it.
+    assert len(db.rows) >= 2
+
+
+def test_an_invalid_outcome_is_logged_at_ERROR_not_hidden(tournament, caplog):
+    """PANEL-FOUND: the previous test CODIFIED silent failure.
+
+    record_verdict raises ValueError for an invalid outcome and documents it as
+    a call-site programming error that fail-soft must not swallow. Logging it at
+    debug — and asserting only that nothing was written — made the bug
+    self-perpetuating. It is still not re-raised (the outer try would abandon
+    the batch and log quietly, which is strictly worse), but it must be LOUD.
+    """
+    import logging
+
+    db = _RecorderDb()
+    with caplog.at_level(logging.ERROR, logger="sibyl.research.tournament"):
+        tournament._record_verdicts(_decisions(), [], _db=db, _outcome="NOT_A_VALID_OUTCOME")
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert errors, "an invalid outcome must be reported at ERROR, not hidden at debug"
+    assert "INVALID OUTCOME" in errors[0].message
+    assert db.rows == []
+
+
+def test_deactivation_keys_on_the_registration_epoch_not_the_date(tournament):
+    """PANEL-FOUND: a date fallback made a next-day retry look like a new event.
+
+    Deactivations pass an EMPTY leaderboard, so they need a fallback
+    discriminator. `created_at` is the registration epoch: retrying is
+    idempotent forever, while a challenger pruned, RE-REGISTERED and pruned
+    again gets a genuinely new key — the distinction that actually matters.
+    A UTC date also made a batch straddling midnight self-inconsistent.
+    """
+    tournament.state.challengers["cand_a"]["created_at"] = "2026-01-01T00:00:00+00:00"
+    a = _RecorderDb()
+    tournament._record_verdicts(
+        [AutoPromoteDecision("cand_a", None, False, "lost_to_baseline")],
+        [],
+        _db=a,
         _stage="deactivation",
         _outcome="ABANDONED",
     )
-    key = db.rows[0][6]
-    assert key.split("|")[3] != "", "the discriminator must not be empty"
+    assert "2026-01-01T00:00:00+00:00" in a.rows[0][6]
+
+    # Re-registered under a new epoch -> a genuinely distinct event.
+    tournament.state.challengers["cand_a"]["created_at"] = "2026-06-01T00:00:00+00:00"
+    b = _RecorderDb()
+    tournament._record_verdicts(
+        [AutoPromoteDecision("cand_a", None, False, "lost_to_baseline")],
+        [],
+        _db=b,
+        _stage="deactivation",
+        _outcome="ABANDONED",
+    )
+    assert a.rows[0][6] != b.rows[0][6]
+
+
+def test_adr005_gate_variants_do_not_collapse_to_one_key(tournament):
+    """PANEL-FOUND: split-at-first-colon merged two genuinely different rules.
+
+    "the gate said no" (adr005_gate:<reason>) and "the gate crashed"
+    (adr005_gate:eval_error:<exc>) both truncated to `adr005_gate`, so whichever
+    came second in a round was lost to ON CONFLICT DO NOTHING.
+    """
+    db = _RecorderDb()
+    tournament._record_verdicts(
+        [
+            AutoPromoteDecision("cand_a", None, False, "adr005_gate:not_eligible"),
+            AutoPromoteDecision("cand_a", None, False, "adr005_gate:eval_error: boom"),
+        ],
+        [],
+        _db=db,
+    )
+    assert db.rows[0][6] != db.rows[1][6]
+
+
+def test_variable_tails_within_one_rule_still_collapse(tournament):
+    """The truncation must still do its original job."""
+    db = _RecorderDb()
+    tournament._record_verdicts(
+        [AutoPromoteDecision("cand_a", None, False, "adr005_gate:eval_error: conn 0x7f died")],
+        [],
+        _db=db,
+    )
+    other = _RecorderDb()
+    tournament._record_verdicts(
+        [AutoPromoteDecision("cand_a", None, False, "adr005_gate:eval_error: conn 0x9a died")],
+        [],
+        _db=other,
+    )
+    assert db.rows[0][6] == other.rows[0][6]
+
+
+class _Entry:
+    def __init__(self, name, n_rounds):
+        self.challenger_name = name
+        self.n_rounds = n_rounds
+        self.mean_ic = None
+        self.deflated_sharpe = None
+        self.streak = None
+        self.n_observations = None
+
+
+def test_zero_rounds_is_a_real_discriminator_not_the_date_fallback(tournament):
+    """n_rounds == 0 is falsy; an `or` chain sent it down the date fallback.
+
+    A zero-round challenger evaluated twice on one day would then collapse to a
+    single archived row.
+    """
+    db = _RecorderDb()
+    tournament._record_verdicts(
+        [AutoPromoteDecision("cand_a", None, False, "dsr_below_floor")],
+        [_Entry("cand_a", 0)],
+        _db=db,
+    )
+    assert db.rows[0][6].split("|")[3] == "0"
+
+
+def test_a_later_round_gets_a_distinct_key(tournament):
+    a, b = _RecorderDb(), _RecorderDb()
+    dec = [AutoPromoteDecision("cand_a", None, False, "dsr_below_floor")]
+    tournament._record_verdicts(dec, [_Entry("cand_a", 0)], _db=a)
+    tournament._record_verdicts(dec, [_Entry("cand_a", 1)], _db=b)
+    assert a.rows[0][6] != b.rows[0][6]
 
 
 def test_test_mode_suppression_is_logged_not_silent(tournament, caplog, monkeypatch):
-    """A SIBYL_TEST_MODE leak into production must not silently empty the archive."""
+    """A SIBYL_TEST_MODE leak into production must not silently empty the archive.
+
+    The notice fires ONCE per process, so the latch is reset here — otherwise
+    this test passes or fails purely on which test ran first in the worker.
+    """
     import logging
 
+    monkeypatch.setattr(Tournament, "_test_mode_suppression_logged", False, raising=False)
     monkeypatch.setenv("SIBYL_TEST_MODE", "1")
     with caplog.at_level(logging.INFO, logger="sibyl.research.tournament"):
         tournament._record_verdicts(_decisions(), [])
     assert any("SIBYL_TEST_MODE" in r.message for r in caplog.records)
+
+
+def test_the_suppression_notice_fires_only_once_per_process(tournament, caplog, monkeypatch):
+    """Per-call INFO would bury the signal — the unit suite hits this path constantly."""
+    import logging
+
+    monkeypatch.setattr(Tournament, "_test_mode_suppression_logged", False, raising=False)
+    monkeypatch.setenv("SIBYL_TEST_MODE", "1")
+    with caplog.at_level(logging.INFO, logger="sibyl.research.tournament"):
+        for _ in range(5):
+            tournament._record_verdicts(_decisions(), [])
+    notices = [r for r in caplog.records if r.levelno == logging.INFO and "SUPPRESSED" in r.message]
+    assert len(notices) == 1
 
 
 def test_the_bar_is_archived_alongside_the_verdict(tournament):
