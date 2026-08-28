@@ -1062,6 +1062,125 @@ class Tournament:
                 exc_info=True,
             )
 
+    def _record_verdicts(
+        self,
+        decisions: list[AutoPromoteDecision],
+        leaderboard: list[LeaderboardEntry],
+        *,
+        _db: Any = None,
+        _registry: Any = None,
+        _stage: str = "auto_promote",
+        _outcome: str | None = None,
+    ) -> None:
+        """Archive one terminal verdict per decision (migration 063).
+
+        Recorded at ONE seam over the completed decision list rather than at each
+        rejection branch: ``auto_promote_eligible`` already builds a decision for
+        every inspected entry, so a future rejection rule is captured
+        automatically instead of being silently dropped the way all ten of
+        today's ``promoted=False`` reasons are.
+
+        Fail-soft and control-flow-free: returns None on every path and never
+        influences a promotion. This is an archive write, not a gate — the store
+        must never reach one (spec §6.1).
+        """
+        if _db is None and os.environ.get("SIBYL_TEST_MODE") == "1":
+            return
+        # NEVER the ambient pool. `db.get_db()` wraps its singleton under pytest
+        # and raises AmbientDbWriteUnderTest — a BaseException chosen precisely
+        # so a fail-soft `except Exception` writer like this one CANNOT swallow
+        # it. Resolving from the registry the caller already owns is the
+        # established pattern (`_pre_register_live_trial`) and never connects in
+        # a test: a JSON-backed registry simply yields None.
+        try:
+            from sibyl.autopilot.retrain_loop import _resolve_registry_db
+
+            db = _resolve_registry_db(_registry, _db)
+        except Exception:  # noqa: BLE001 — never break the promotion path
+            logger.debug("verdict archive: could not resolve a DB", exc_info=True)
+            return
+        if db is None:
+            logger.debug("verdict archive: no DB handle; skipping %d verdicts", len(decisions))
+            return
+
+        try:
+            from sibyl.research.verdicts import record_verdict
+
+            by_name = {e.challenger_name: e for e in leaderboard}
+            regime = self._current_regime()
+
+            for decision in decisions:
+                spec = self.state.challengers.get(decision.challenger_name) or {}
+                entry = by_name.get(decision.challenger_name)
+                # STABLE across a re-run of the same round and DISTINCT per
+                # challenger: a retried round writes nothing new, a real second
+                # round is a new row.
+                key = "|".join(
+                    [
+                        _stage,
+                        self.domain,
+                        decision.challenger_name,
+                        str(getattr(entry, "n_rounds", "") or ""),
+                        decision.reason,
+                    ]
+                )
+                record_verdict(
+                    db,
+                    subject_kind="challenger",
+                    subject_id=decision.challenger_name,
+                    domain=self.domain,
+                    definition={
+                        "parent_model_id": spec.get("parent_model_id"),
+                        "feature_subset": spec.get("feature_subset"),
+                        "feature_additions": spec.get("feature_additions") or [],
+                        "hyperparams": spec.get("hyperparams") or {},
+                    },
+                    outcome=_outcome or ("PASS" if decision.promoted else "FAIL"),
+                    stage=_stage,
+                    reason_code=decision.reason,
+                    reason_detail={
+                        "model_id": decision.model_id,
+                        "mean_ic": getattr(entry, "mean_ic", None),
+                        "deflated_sharpe": getattr(entry, "deflated_sharpe", None),
+                        "streak": getattr(entry, "streak", None),
+                        "n_rounds": getattr(entry, "n_rounds", None),
+                    },
+                    bar={
+                        "dsr_floor": self.AUTO_PROMOTE_DSR_FLOOR,
+                        "streak_required": self.AUTO_PROMOTE_STREAK_REQUIRED,
+                        "ic_delta_required": self.AUTO_PROMOTE_IC_DELTA_REQUIRED,
+                        "baseline_ic": self._baseline_reference_ic(),
+                    },
+                    n_observations=getattr(entry, "n_observations", None),
+                    regime=regime,
+                    idempotency_key=key,
+                    source="tournament",
+                    written_by="auto:tournament",
+                    write_trigger=f"tournament.py:{_stage}",
+                )
+        except Exception:  # noqa: BLE001 — archive failures never break a cycle
+            logger.debug("verdict archive: write pass failed", exc_info=True)
+
+    def _current_regime(self) -> Any:
+        """The macro regime as of now, or None if unavailable.
+
+        A None regime is a perfectly valid row — the archive records NULL with a
+        reason rather than defaulting to a bucket — so every failure here is
+        swallowed rather than propagated.
+        """
+        try:
+            from sibyl.domains.shared.macro_provider import MacroDataProvider
+            from sibyl.research.regime_label import compute_macro_v1
+
+            return compute_macro_v1(
+                MacroDataProvider().load(),
+                decision_date=datetime.now(UTC).date(),
+                domain=self.domain,
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("verdict archive: regime unavailable", exc_info=True)
+            return None
+
     def auto_promote_eligible(
         self,
         leaderboard: list[LeaderboardEntry],
@@ -1074,6 +1193,11 @@ class Tournament:
         _gate_fn: Any = None,
         _register_fn: Any = None,
         _prereg_db: Any = None,
+        # A SEPARATE seam from _prereg_db on purpose. Reusing the
+        # pre-registration handle made the verdict archive write into it, which
+        # broke tests that legitimately assert "the equities path pre-registers
+        # nothing". Two unrelated stores must not share one test double.
+        _verdict_db: Any = None,
     ) -> list[AutoPromoteDecision]:
         """Promote each leaderboard entry that meets the strict gates.
 
@@ -1400,6 +1524,10 @@ class Tournament:
                     )
                 )
                 logger.warning("auto-promote of %s failed: %s", entry.challenger_name, exc)
+        # Archive every terminal decision, INCLUDING the rejections this method
+        # has always computed and every caller has always discarded. Fail-soft
+        # and control-flow-free: it cannot change what was promoted above.
+        self._record_verdicts(decisions, leaderboard, _db=_verdict_db, _registry=registry)
         return decisions
 
 
