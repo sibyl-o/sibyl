@@ -37,6 +37,7 @@ from sibyl.domains.equities.feature_catalog import parent_features, under_used_f
 from sibyl.learning.synthesis_panel import (
     EXTENSION_INSTRUCTION,
     FINAL_HYPOTHESIS_CAP,
+    MAX_FAILED_BLOCK_ROWS,
     LENS_OLLAMA_TEMPS,
     LENS_ORDER,
     Candidate,
@@ -194,8 +195,25 @@ def _verdict_db() -> Any:
     return get_db()
 
 
-def _provenance(detail: dict[str, Any], source_verdict_ids: list[str]) -> dict[str, Any]:
-    """Stamp where a proposal's evidence came from.
+def _provenance(detail: dict[str, Any], context_fingerprints: list[str]) -> dict[str, Any]:
+    """Record WHICH archived failures were shown to the panel.
+
+    Named for what it actually holds, after review. An earlier version called
+    this ``source_verdict_ids`` and set ``proposal_origin="verdict_archive"``,
+    both of which over-claimed:
+
+    * the values are ``subject_fingerprint``s — hashes of a hypothesis
+      DEFINITION — not verdict row ids. One fingerprint stands behind many
+      verdicts, so anyone querying ``research_verdicts`` by these "ids" would
+      get nothing, or every verdict for those subjects including PASSes.
+    * they are what was PUT IN FRONT of the panel, not what demonstrably
+      influenced any proposal. The synthesis also draws on lessons, the
+      tournament state, and the conditioning eval. Claiming the archive as the
+      proposal's ORIGIN asserts a causal link that was never measured.
+
+    Recording what was presented is the honest, achievable bar; real
+    proposal-level attribution would need the model to cite its evidence and is
+    not worth the complexity for an advisory feed.
 
     Spec §6.1.1: the archive is NOT gate-contained — it changes which hypotheses
     are proposed, and therefore the tested population, even though no gate reads
@@ -204,13 +222,9 @@ def _provenance(detail: dict[str, Any], source_verdict_ids: list[str]) -> dict[s
     collection. Absent when the archive contributed nothing, so the stamp always
     means something.
     """
-    if not source_verdict_ids:
+    if not context_fingerprints:
         return detail
-    return {
-        **detail,
-        "proposal_origin": "verdict_archive",
-        "source_verdict_ids": list(source_verdict_ids),
-    }
+    return {**detail, "context_subject_fingerprints": list(context_fingerprints)}
 
 
 def _build_synthesis_prompt(
@@ -578,7 +592,7 @@ def _write_synthesis_lesson(
     *,
     source_lesson_ids: list[int],
     panel: dict[str, Any] | None = None,
-    source_verdict_ids: list[str] | None = None,
+    context_fingerprints: list[str] | None = None,
 ) -> int | None:
     """Persist the synthesis as one lesson row + supersede source rows."""
     from sibyl.learning.lessons import LessonsStore
@@ -601,7 +615,7 @@ def _write_synthesis_lesson(
                     "synthesized_at": datetime.now(UTC).isoformat(),
                     **({"panel": panel} if panel is not None else {}),
                 },
-                source_verdict_ids or [],
+                context_fingerprints or [],
             ),
             domain="meta",
             links={"source_lesson_ids": source_lesson_ids[:200]},
@@ -1047,10 +1061,13 @@ def main() -> int:
         source_lesson_ids=source_ids,
         panel=panel_provenance,
         # §6.1.1: the archive is NOT gate-contained -- it changes WHICH
-        # hypotheses are proposed. Recording which failures informed the run
-        # is the mitigation, so a research-derived proposal is identifiable
-        # downstream and still has to pre-register.
-        source_verdict_ids=[f.subject_fingerprint for f in (failed or [])],
+        # hypotheses are proposed. Recording what was SHOWN is the mitigation.
+        # Sliced to MAX_FAILED_BLOCK_ROWS so this matches the block exactly: the
+        # reader fetches up to 40 and the block renders 25, so recording the
+        # full fetch would claim as context rows the panel never saw.
+        context_fingerprints=[
+            f.subject_fingerprint for f in (failed or [])[:MAX_FAILED_BLOCK_ROWS]
+        ],
     )
     if synth_id is not None:
         print(f"[synthesis] wrote lesson_id={synth_id}")

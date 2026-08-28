@@ -238,6 +238,7 @@ _SELECT_FAILURES = """
     SELECT * FROM (
         SELECT DISTINCT ON (subject_fingerprint)
                subject_fingerprint,
+               verdict_id,
                subject_id,
                domain,
                outcome,
@@ -250,10 +251,18 @@ _SELECT_FAILURES = """
         FROM research_verdicts
         WHERE decided_at >= now() - make_interval(days => %s)
           AND (%s::text IS NULL OR domain = %s::text)
-        ORDER BY subject_fingerprint, decided_at DESC
+        -- verdict_id breaks the tie. `decided_at` defaults to now(), which is
+        -- TRANSACTION-START time, so any batch writing several verdicts for one
+        -- fingerprint in a single transaction produces exact ties — and Postgres
+        -- does not define which tied row DISTINCT ON keeps. A FAIL and a PASS
+        -- committed together could resolve either way, nondeterministically
+        -- reintroducing the mislabelling this query was rewritten to fix.
+        ORDER BY subject_fingerprint, decided_at DESC, verdict_id DESC
     ) latest
     WHERE outcome IN ('FAIL', 'ABANDONED')
-    ORDER BY last_decided_at DESC
+    -- Deterministic final ordering too: equal timestamps around the LIMIT
+    -- boundary would otherwise make the returned subset flicker between runs.
+    ORDER BY last_decided_at DESC, subject_fingerprint
     LIMIT %s
 """
 

@@ -98,12 +98,23 @@ def test_stats_gap_is_surfaced():
     assert "4" in block
 
 
-def test_repeat_count_is_shown_when_greater_than_one():
-    assert "x3" in build_failed_block([_f(n_seen=3)])
+def test_repeat_count_says_what_it_counts():
+    """PANEL-ANTICIPATED: `x3` next to a reason+regime is silently mis-bound.
+
+    Postgres evaluates the window function before DISTINCT ON, so n_seen counts
+    EVERY failure of the idea in the window — possibly under other reasons and
+    regimes — while the reason and regime shown belong to the latest one. A bare
+    `x3` reads as "3 failures for THIS reason in THIS regime".
+    """
+    block = build_failed_block([_f(n_seen=3)])
+    assert "3 failures total" in block
+    assert "latest shown" in block
+    assert "x3" not in block
 
 
 def test_single_occurrence_shows_no_count():
-    assert "x1" not in build_failed_block([_f(n_seen=1)])
+    block = build_failed_block([_f(n_seen=1)])
+    assert "failures total" not in block
 
 
 def test_lens_prompt_is_unchanged_when_no_failures():

@@ -295,10 +295,20 @@ def _sanitise(value: Any) -> str:
     block is model-facing input and is treated as such.
     """
     text = " ".join(str(value or "").split())
-    return text[:_MAX_FIELD_CHARS]
+    if len(text) > _MAX_FIELD_CHARS:
+        # The marker matters more than the budget: a silent cut can invert a
+        # meaning ("expected A to diverge, not converge" -> "expected A to
+        # diverge") and reads as a complete claim.
+        return text[: _MAX_FIELD_CHARS - 1] + "…"
+    return text
 
 
-def build_failed_block(failures: list[Any], stats: dict[str, int] | None = None) -> str:
+def build_failed_block(
+    failures: list[Any],
+    stats: dict[str, int] | None = None,
+    *,
+    anti_list_present: bool = False,
+) -> str:
     """Prior TRIED-AND-FAILED evidence from ``research_verdicts``; '' when none.
 
     Deliberately ADVISORY. The sibling :func:`build_anti_list_block` says "do not
@@ -320,10 +330,16 @@ def build_failed_block(failures: list[Any], stats: dict[str, int] | None = None)
     lines = []
     for f in shown:
         regime = f.regime_label or "regime unknown"
-        seen = f" x{f.n_seen}" if f.n_seen > 1 else ""
+        # `x3` read as "failed 3 times FOR THIS REASON IN THIS REGIME", which is
+        # not what the count is. Postgres evaluates the window function before
+        # DISTINCT ON, so n_seen is EVERY failure of this idea in the window —
+        # possibly under other reasons and other regimes — while the reason and
+        # regime shown belong to the latest one. Spelled out rather than
+        # abbreviated, so the number cannot be silently mis-bound.
+        seen = f"; {f.n_seen} failures total, latest shown" if f.n_seen > 1 else ""
         lines.append(
             f"- {_sanitise(f.subject_id)} [{_sanitise(f.domain)}] — "
-            f"{_sanitise(f.reason_code)} ({_sanitise(regime)}){seen}"
+            f"{_sanitise(f.reason_code)} ({_sanitise(regime)}{seen})"
         )
     body = "\n".join(lines)
 
@@ -345,12 +361,18 @@ def build_failed_block(failures: list[Any], stats: dict[str, int] | None = None)
     # as one instruction and silently omit these ideas. The contrast is stated
     # explicitly, and `build_lens_prompt` now places this block BEFORE the
     # prohibitive one so the last instruction in view is the correct scope.
+    # The contrast is only drawn when the block being contrasted actually
+    # EXISTS. `build_anti_list_block` returns "" with no titles and empty parts
+    # are filtered out, so an unconditional "unlike the block below" would point
+    # at nothing — a self-contradiction on the very block whose job is to
+    # clarify advisory-vs-prohibitive status.
+    contrast = ", unlike the ALREADY-PROPOSED block below" if anti_list_present else ""
     return (
-        "PRIOR EVIDENCE — this is NOT a prohibition list, unlike the "
-        "ALREADY-PROPOSED block below. These ideas were tried and did not clear "
-        "their bar. Weigh the evidence: a failure under one set of conditions "
-        "does not settle an idea, and re-proposing one WITH a reason it would "
-        "now behave differently is legitimate and welcome.\n" + body + tail
+        f"PRIOR EVIDENCE — this is NOT a prohibition list{contrast}. These ideas "
+        "were tried and did not clear their bar. Weigh the evidence: a failure "
+        "under one set of conditions does not settle an idea, and re-proposing "
+        "one WITH a reason it would now behave differently is legitimate and "
+        "welcome.\n" + body + tail
     )
 
 
@@ -378,7 +400,7 @@ def build_lens_prompt(
         # blocks are "HEADER:\n- bullets"; with the advisory one second, its
         # bullets sat directly under "…do not re-propose:" and could be read as
         # continuing that instruction — silently turning evidence into a denylist.
-        build_failed_block(failed or [], failed_stats),
+        build_failed_block(failed or [], failed_stats, anti_list_present=bool(anti_titles)),
         build_anti_list_block(anti_titles),
         base_prompt,
     ]

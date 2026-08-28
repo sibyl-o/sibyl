@@ -70,17 +70,22 @@ def test_gather_returns_what_the_reader_found(monkeypatch):
     assert stats["no_regime"] == 1
 
 
-def test_provenance_is_stamped_when_the_archive_informed_the_run():
+def test_provenance_records_what_was_shown_without_over_claiming():
+    """PANEL-FOUND: the old field name and origin claim were both false.
+
+    The values are subject fingerprints, not verdict row ids, and they are what
+    was PUT IN FRONT of the panel — not what demonstrably influenced a proposal.
+    """
     detail = w._provenance({"hypotheses": []}, ["abc", "def"])
-    assert detail["proposal_origin"] == "verdict_archive"
-    assert detail["source_verdict_ids"] == ["abc", "def"]
+    assert detail["context_subject_fingerprints"] == ["abc", "def"]
+    assert "proposal_origin" not in detail, "origin was never measured"
+    assert "source_verdict_ids" not in detail, "these are fingerprints, not ids"
 
 
 def test_provenance_is_absent_when_the_archive_contributed_nothing():
     """The stamp must always mean something, so it is not applied vacuously."""
     detail = w._provenance({"hypotheses": []}, [])
-    assert "proposal_origin" not in detail
-    assert "source_verdict_ids" not in detail
+    assert "context_subject_fingerprints" not in detail
 
 
 def test_provenance_does_not_mutate_its_input():
@@ -105,8 +110,17 @@ def test_the_lesson_writer_accepts_source_verdict_ids():
     import inspect
 
     sig = inspect.signature(w._write_synthesis_lesson)
-    assert "source_verdict_ids" in sig.parameters
-    assert sig.parameters["source_verdict_ids"].default is None
+    assert "context_fingerprints" in sig.parameters
+    assert sig.parameters["context_fingerprints"].default is None
+
+
+def test_provenance_is_sliced_to_what_the_block_actually_renders():
+    """The reader fetches up to 40; the block renders 25. Recording the full
+    fetch would claim as context rows the panel never saw."""
+    import inspect
+
+    src = inspect.getsource(w.main)
+    assert "[:MAX_FAILED_BLOCK_ROWS]" in src
 
 
 def test_failed_is_bound_on_every_path():
