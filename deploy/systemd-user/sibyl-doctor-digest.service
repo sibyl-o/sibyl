@@ -1,0 +1,25 @@
+[Unit]
+Description=Sibyl daily doctor digest (renders the probes where a human will look)
+Documentation=https://github.com/sibyl-o/sibyl/blob/main/scripts/doctor_digest.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/doctor_digest.py
+
+# Exit codes are the doctor CLI's own: 1=WARN, 2=CRITICAL, 3=ERROR. They do NOT
+# follow the house 0/42/1 contract, and scripts/doctor_digest.py says why.
+#
+# WARN is blessed because this system runs a standing population of them (14
+# uncapped units, a starved domain) and a unit that is permanently red gets
+# muted, which would recreate the silence this digest exists to break. CRITICAL
+# and ERROR are left to fail the unit so they surface in `systemctl --user
+# --failed`.
+SuccessExitStatus=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

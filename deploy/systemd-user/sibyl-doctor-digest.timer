@@ -1,0 +1,15 @@
+[Unit]
+Description=Daily Sibyl health digest
+
+[Timer]
+# 08:00 ET — ahead of the 09:00 incident digest, so a probe finding can still be
+# acted on in the same morning rather than waiting a day.
+OnCalendar=*-*-* 08:00:00 America/New_York
+# A missed run still fires. A box that was asleep or rebooting is exactly the
+# state that produces a silently dead producer, so skipping the catch-up run
+# would blind the digest to its own most likely trigger.
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
