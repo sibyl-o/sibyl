@@ -1,0 +1,191 @@
+"""research_verdicts writer — the archive half of a compounding research loop.
+
+Records what was CONCLUDED, when, under what conditions, and against what bar.
+Distinct from the on-read verdict in :mod:`sibyl.autopilot.live_confirmation`,
+which answers "what is true now" and is correct to recompute; this answers "what
+was true then", which must never be recomputed.
+
+Two invariants:
+
+* **Identity is the fingerprint, not the name.** ``subject_id`` is free text
+  minted at several writer sites; re-running a failed hypothesis under a new slug
+  would otherwise detach it from its history and the archive would accumulate
+  rows without accumulating knowledge.
+* **Fail-soft.** This is an observability store. A ledger failure logs and
+  returns ``None``; it must never be able to break a research cycle. An invalid
+  ``outcome`` is the one exception — that is a programming error at the call
+  site, not a runtime condition, and is raised.
+
+Containment: this module is gate-isolated by DATABASE ROLE, not by its import
+graph — the promotion-gate and DSR runtime roles hold no ``SELECT`` here. The
+import-graph test is a tripwire for accidental coupling, not the boundary. See
+``docs/superpowers/specs/2026-08-27-research-verdicts-design.md`` §6.1.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from collections.abc import Mapping
+from typing import Any
+
+from sibyl.research.regime_label import RegimeVerdict
+
+logger = logging.getLogger(__name__)
+
+VALID_OUTCOMES = frozenset({"PASS", "FAIL", "INSUFFICIENT", "ABANDONED"})
+
+# ``decided_at`` is intentionally ABSENT from this statement: it is the database
+# DEFAULT now(). A writer able to supply it could choose which regime cell its
+# own verdict lands in, which is the decision-time shopping attack (spec §4.2.1 C).
+_INSERT = """
+    INSERT INTO research_verdicts (
+        subject_kind, subject_id, subject_fingerprint, subject_version, domain,
+        trial_id, idempotency_key, outcome, stage, reason_code, reason_detail,
+        bar, evidence_start, evidence_end, n_observations,
+        regime_label, regime_asof, regime_inputs, regime_inputs_hash,
+        regime_taxonomy, build_sha, source, written_by, write_trigger
+    )
+    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+    ON CONFLICT (idempotency_key) DO NOTHING
+    RETURNING verdict_id
+"""
+
+
+def _normalise(value: Any) -> Any:
+    """Recursively canonicalise a definition value for hashing.
+
+    Three properties an earlier revision got wrong, each a real collision or
+    crash found in review:
+
+    * **Sequence ORDER IS PRESERVED.** Sorting list elements made
+      ``["a","b"]`` and ``["b","a"]`` the same subject. For an ordered
+      definition — a feature pipeline, a layer stack — those are different
+      hypotheses. Only ``set``/``frozenset`` are sorted, because they are
+      genuinely unordered.
+    * **Container type is part of the identity**, tagged explicitly, so a
+      ``list`` and a ``set`` with the same members no longer collide.
+    * **Mapping keys are sorted by their STRING form**, so a dict mixing
+      ``int`` and ``str`` keys canonicalises instead of raising ``TypeError``
+      on an unorderable comparison.
+    """
+    if isinstance(value, Mapping):
+        return {"~map": [[str(k), _normalise(value[k])] for k in sorted(value, key=str)]}
+    if isinstance(value, (set, frozenset)):
+        return {"~set": sorted((_normalise(v) for v in value), key=repr)}
+    if isinstance(value, (list, tuple)):
+        # Order preserved; the tag keeps list and tuple distinguishable from a set.
+        return {"~seq": [_normalise(v) for v in value]}
+    if isinstance(value, bool) or value is None or isinstance(value, (int, str)):
+        return {"~t": type(value).__name__, "~v": value}
+    if isinstance(value, float):
+        # repr() round-trips a float exactly and is stable across platforms;
+        # json's own float formatting is not guaranteed to be.
+        return {"~t": "float", "~v": repr(value)}
+    return {"~t": type(value).__name__, "~v": str(value)}
+
+
+def subject_fingerprint(*, subject_kind: str, domain: str, definition: Mapping[str, Any]) -> str:
+    """Content hash of what a subject IS, deliberately excluding what it is called.
+
+    Stable across dict insertion order and across platforms. NOT order-insensitive
+    for sequences — see :func:`_normalise`. A caller that considers a list
+    unordered should pass a ``set``.
+    """
+    payload = json.dumps(
+        {
+            "kind": subject_kind,
+            "domain": domain,
+            "definition": _normalise(dict(definition)),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def record_verdict(
+    db: Any,
+    *,
+    subject_kind: str,
+    subject_id: str,
+    domain: str,
+    definition: Mapping[str, Any],
+    outcome: str,
+    stage: str,
+    reason_code: str,
+    idempotency_key: str,
+    source: str,
+    written_by: str,
+    write_trigger: str,
+    regime: RegimeVerdict | None = None,
+    subject_version: int | None = None,
+    trial_id: int | None = None,
+    reason_detail: Mapping[str, Any] | None = None,
+    bar: Mapping[str, Any] | None = None,
+    evidence_start: Any = None,
+    evidence_end: Any = None,
+    n_observations: int | None = None,
+) -> int | None:
+    """Append one terminal verdict. Returns the id, or ``None`` on conflict/failure.
+
+    Raises :class:`ValueError` for an invalid ``outcome`` — a call-site
+    programming error that must not be swallowed by the fail-soft path.
+    """
+    if outcome not in VALID_OUTCOMES:
+        raise ValueError(f"invalid outcome {outcome!r}; expected one of {sorted(VALID_OUTCOMES)}")
+
+    # EVERYTHING below is inside the try. An earlier revision built the params
+    # tuple outside it, so a non-serialisable `reason_detail`, an unhashable
+    # `definition`, or a driver returning a dict-shaped row raised straight out
+    # of this function — which made the fail-soft guarantee false exactly when
+    # it mattered. The only exception that may escape is the ValueError above,
+    # which is a call-site programming error, not a runtime condition.
+    try:
+        from sibyl.build import build_sha_pinned
+
+        params = (
+            subject_kind,
+            subject_id,
+            subject_fingerprint(subject_kind=subject_kind, domain=domain, definition=definition),
+            subject_version,
+            domain,
+            trial_id,
+            idempotency_key,
+            outcome,
+            stage,
+            reason_code,
+            json.dumps(dict(reason_detail), default=str) if reason_detail else None,
+            json.dumps(dict(bar), default=str) if bar else None,
+            evidence_start,
+            evidence_end,
+            n_observations,
+            regime.label if regime else None,
+            regime.asof if regime else None,
+            json.dumps(regime.inputs, default=str) if regime and regime.inputs else None,
+            regime.inputs_hash if regime else None,
+            # A taxonomy on a NULL-label row would imply a classification that
+            # was never actually made. Inline so mypy narrows `regime`.
+            regime.taxonomy if (regime is not None and regime.label) else None,
+            build_sha_pinned(),
+            source,
+            written_by,
+            write_trigger,
+        )
+        row = db.execute_returning(_INSERT, params)
+        if not row:
+            return None
+        # Drivers differ: a tuple/list row indexes by position, a DictRow by
+        # column name. Neither shape may escape into the caller.
+        raw = row["verdict_id"] if isinstance(row, Mapping) else row[0]
+        return int(raw)
+    except Exception:  # noqa: BLE001 — fail-soft by design; never break a cycle
+        logger.warning(
+            "research_verdicts: write failed for %s/%s (%s)",
+            domain,
+            subject_id,
+            stage,
+            exc_info=True,
+        )
+        return None
