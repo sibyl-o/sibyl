@@ -500,12 +500,35 @@ class Tournament:
         self.state.save(self.state_path)
         logger.info("registered challenger %s (active=%d)", spec.name, active + 1)
 
-    def deactivate_challenger(self, name: str) -> None:
+    def deactivate_challenger(
+        self, name: str, *, reason: str = "pruned", _db: Any = None
+    ) -> None:
+        """Deactivate a challenger and archive WHY and WHEN.
+
+        Until now this flipped ``active`` and recorded neither, so a pruned loser
+        left no trace of the reason or the date — the single most common way a
+        negative result vanished.
+
+        The flip is the contract; the archive write happens AFTER it and is
+        best-effort, so an archive outage can never leave a loser active.
+        Both keyword arguments default, so every existing caller is unchanged.
+        """
         if name not in self.state.challengers:
             raise KeyError(name)
         self.state.challengers[name]["active"] = False
         self.state.save(self.state_path)
-        logger.info("deactivated challenger %s", name)
+        logger.info("deactivated challenger %s (%s)", name, reason)
+        self._record_verdicts(
+            [
+                AutoPromoteDecision(
+                    challenger_name=name, model_id=None, promoted=False, reason=reason
+                )
+            ],
+            [],
+            _db=_db,
+            _stage="deactivation",
+            _outcome="ABANDONED",
+        )
 
     # Auto-deactivation: a challenger scored in at least this many rounds that
     # is still losing to baseline (no leading streak, mean IC below baseline)
@@ -564,7 +587,7 @@ class Tournament:
                 continue  # currently leading — keep
             if entry.mean_ic is None or entry.mean_ic >= self._baseline_reference_ic():
                 continue  # beating (or matching) baseline — keep
-            self.deactivate_challenger(entry.challenger_name)
+            self.deactivate_challenger(entry.challenger_name, reason="lost_to_baseline")
             pruned.append(entry.challenger_name)
         if pruned:
             logger.info("pruned %d underperforming challenger(s): %s", len(pruned), pruned)

@@ -114,6 +114,38 @@ def test_auto_promote_eligible_records_without_changing_its_return(tournament):
     assert decisions == []
 
 
+def test_deactivation_is_archived_with_its_reason(tournament):
+    db = _RecorderDb()
+    tournament.deactivate_challenger("cand_a", reason="lost_to_baseline", _db=db)
+    assert len(db.rows) == 1
+    flat = [p for p in db.rows[0] if isinstance(p, str)]
+    assert "lost_to_baseline" in flat
+    assert "deactivation" in flat
+    assert "ABANDONED" in flat
+
+
+def test_deactivation_still_flips_the_active_flag(tournament):
+    tournament.deactivate_challenger("cand_a", _db=_RecorderDb())
+    assert tournament.state.challengers["cand_a"]["active"] is False
+
+
+def test_deactivation_archive_failure_does_not_block_the_flip(tournament):
+    """The prune must still happen even if the archive is down."""
+    tournament.deactivate_challenger("cand_a", _db=_RecorderDb(raise_on_execute=True))
+    assert tournament.state.challengers["cand_a"]["active"] is False
+
+
+def test_unknown_challenger_still_raises_keyerror(tournament):
+    with pytest.raises(KeyError):
+        tournament.deactivate_challenger("nope", _db=_RecorderDb())
+
+
+def test_deactivate_challenger_keeps_its_single_argument_call_form(tournament):
+    """Every existing caller passes only a name; both new kwargs default."""
+    tournament.deactivate_challenger("cand_a")
+    assert tournament.state.challengers["cand_a"]["active"] is False
+
+
 def test_never_writes_through_the_ambient_pool(tournament):
     """The archive must resolve a DB from the caller, never from `get_db()`.
 
