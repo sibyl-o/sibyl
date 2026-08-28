@@ -48,19 +48,14 @@ class EdgeScannerService:
     """Scans contracts and writes edges to IPC for OCaml consumption."""
 
     def __init__(
-        self,
-        config: dict,
-        *,
-        arb_enabled: bool = False,
-        shadow: bool = False,
+        self, config: dict, *, arb_enabled: bool = False, shadow: bool = False,
     ) -> None:
         self._raw = config
         trader = config.get("trader", {})
         self._poll_interval = trader.get("poll_interval_seconds", 30)
         self._auto_discover = trader.get("auto_discover_contracts", True)
         self._refresh_interval = trader.get(
-            "contract_refresh_interval_seconds",
-            1800.0,
+            "contract_refresh_interval_seconds", 1800.0,
         )
 
         # Per-contract prediction-RESULT cache (perf). domain.predict() runs the
@@ -173,9 +168,7 @@ class EdgeScannerService:
             model = CryptoPredictionModel(model_dir=model_dir, interval=interval)
             parser = CryptoContractParser()
             plugin = CryptoDomainPlugin(
-                model_dir=model_dir,
-                config=cfg,
-                price_service=price_service,
+                model_dir=model_dir, config=cfg, price_service=price_service,
             )
             scanner = CryptoMarketScanner(self._client)
 
@@ -211,9 +204,7 @@ class EdgeScannerService:
             macro_provider = MacroDataProvider(data_dir=data_dir)
             macro = macro_provider.load()
             plugin = EconomicsDomainPlugin(
-                model_dir=model_dir,
-                config=cfg,
-                macro_data=macro,
+                model_dir=model_dir, config=cfg, macro_data=macro,
             )
 
             return DomainAdapter("economics", scanner, model, plugin, parser, alloc)
@@ -369,9 +360,7 @@ class EdgeScannerService:
 
                 if 0 < entry_price < 100:
                     price_frac = entry_price / 100.0
-                    b = min(
-                        (1.0 - price_frac) / price_frac, 100.0
-                    )  # cap for stability at extreme prices
+                    b = min((1.0 - price_frac) / price_frac, 100.0)  # cap for stability at extreme prices
                     if b > 0:
                         kelly = max(0, (p * b - (1 - p)) / b)
                         kelly = min(kelly, 0.10)  # cap
@@ -439,8 +428,7 @@ class EdgeScannerService:
         parser = CryptoContractParser()
         kalshi_markets = []
         crypto_domain = next(
-            (d for d in self._domains if d.name == "crypto"),
-            None,
+            (d for d in self._domains if d.name == "crypto"), None,
         )
         if crypto_domain is None:
             return 0
@@ -473,12 +461,9 @@ class EdgeScannerService:
 
             # Poly prices: find the matching scan result
             poly_result = next(
-                (
-                    p
-                    for p in poly_markets
-                    if p.token_id_yes == m.polymarket_token_id
-                    or p.token_id_no == m.polymarket_token_id
-                ),
+                (p for p in poly_markets
+                 if p.token_id_yes == m.polymarket_token_id
+                 or p.token_id_no == m.polymarket_token_id),
                 None,
             )
             if poly_result is None:
@@ -498,21 +483,19 @@ class EdgeScannerService:
                 cost_a = kalshi_rt_cost_cents(k_ask) + poly_rt_cost_cents(p_bid)
                 net_a = gross_a - int(round(cost_a))
                 if net_a > 0:
-                    arb_opps.append(
-                        ArbOpportunity(
-                            pair_id=f"{m.kalshi_ticker}::{m.polymarket_token_id}",
-                            kalshi_ticker=m.kalshi_ticker,
-                            polymarket_token_id=m.polymarket_token_id,
-                            kalshi_yes_bid=k_bid,
-                            kalshi_yes_ask=k_ask,
-                            poly_yes_bid=p_bid,
-                            poly_yes_ask=p_ask,
-                            direction="buy_kalshi_sell_poly",
-                            gross_arb_cents=gross_a,
-                            net_arb_cents=net_a,
-                            max_quantity=10,
-                        )
-                    )
+                    arb_opps.append(ArbOpportunity(
+                        pair_id=f"{m.kalshi_ticker}::{m.polymarket_token_id}",
+                        kalshi_ticker=m.kalshi_ticker,
+                        polymarket_token_id=m.polymarket_token_id,
+                        kalshi_yes_bid=k_bid,
+                        kalshi_yes_ask=k_ask,
+                        poly_yes_bid=p_bid,
+                        poly_yes_ask=p_ask,
+                        direction="buy_kalshi_sell_poly",
+                        gross_arb_cents=gross_a,
+                        net_arb_cents=net_a,
+                        max_quantity=10,
+                    ))
 
             # Direction B: sell Kalshi YES at bid, buy Poly YES at ask
             gross_b = k_bid - p_ask
@@ -520,29 +503,26 @@ class EdgeScannerService:
                 cost_b = kalshi_rt_cost_cents(k_bid) + poly_rt_cost_cents(p_ask)
                 net_b = gross_b - int(round(cost_b))
                 if net_b > 0:
-                    arb_opps.append(
-                        ArbOpportunity(
-                            pair_id=f"{m.kalshi_ticker}::{m.polymarket_token_id}",
-                            kalshi_ticker=m.kalshi_ticker,
-                            polymarket_token_id=m.polymarket_token_id,
-                            kalshi_yes_bid=k_bid,
-                            kalshi_yes_ask=k_ask,
-                            poly_yes_bid=p_bid,
-                            poly_yes_ask=p_ask,
-                            direction="sell_kalshi_buy_poly",
-                            gross_arb_cents=gross_b,
-                            net_arb_cents=net_b,
-                            max_quantity=10,
-                        )
-                    )
+                    arb_opps.append(ArbOpportunity(
+                        pair_id=f"{m.kalshi_ticker}::{m.polymarket_token_id}",
+                        kalshi_ticker=m.kalshi_ticker,
+                        polymarket_token_id=m.polymarket_token_id,
+                        kalshi_yes_bid=k_bid,
+                        kalshi_yes_ask=k_ask,
+                        poly_yes_bid=p_bid,
+                        poly_yes_ask=p_ask,
+                        direction="sell_kalshi_buy_poly",
+                        gross_arb_cents=gross_b,
+                        net_arb_cents=net_b,
+                        max_quantity=10,
+                    ))
 
         self._bridge.write_arb_opportunities(arb_opps, scan_cycle=self._cycle_count)
 
         if arb_opps:
             logger.info(
                 "Arb scan: %d matched pairs, %d profitable opportunities",
-                len(matched),
-                len(arb_opps),
+                len(matched), len(arb_opps),
             )
         return len(arb_opps)
 
@@ -630,19 +610,17 @@ class EdgeScannerService:
 
                         if divergence > 0.05:  # 5% minimum divergence
                             direction = "long" if model_prob > options_prob else "short"
-                            deribit_edges.append(
-                                {
-                                    "asset": asset,
-                                    "strike": strike,
-                                    "spot": spot,
-                                    "model_prob": round(model_prob, 4),
-                                    "options_prob": round(options_prob, 4),
-                                    "divergence_pct": round(divergence * 100, 2),
-                                    "direction": direction,
-                                    "n_methods": result.n_methods,
-                                    "scan_cycle": self._cycle_count,
-                                }
-                            )
+                            deribit_edges.append({
+                                "asset": asset,
+                                "strike": strike,
+                                "spot": spot,
+                                "model_prob": round(model_prob, 4),
+                                "options_prob": round(options_prob, 4),
+                                "divergence_pct": round(divergence * 100, 2),
+                                "direction": direction,
+                                "n_methods": result.n_methods,
+                                "scan_cycle": self._cycle_count,
+                            })
                     except Exception:
                         continue
 
@@ -690,10 +668,7 @@ class EdgeScannerService:
                         deribit_msg = f", {n_deribit} deribit edges"
                     logger.info(
                         "Cycle %d: %d edges%s%s written to IPC",
-                        self._cycle_count,
-                        n_edges,
-                        arb_msg,
-                        deribit_msg,
+                        self._cycle_count, n_edges, arb_msg, deribit_msg,
                     )
                 except Exception:
                     logger.exception("Scan cycle failed")
@@ -745,23 +720,19 @@ def main() -> None:
         description="Edge scanner service (writes IPC for OCaml)",
     )
     parser.add_argument(
-        "--config",
-        default="configs/paper_harvester.toml",
+        "--config", default="configs/paper_harvester.toml",
     )
     parser.add_argument("--once", action="store_true")
     parser.add_argument(
-        "--arb",
-        action="store_true",
+        "--arb", action="store_true",
         help="Enable cross-exchange arb scanning (Phase 3)",
     )
     parser.add_argument(
-        "--deribit",
-        action="store_true",
+        "--deribit", action="store_true",
         help="Enable Deribit vol arb scanning (writes deribit_edges.json to IPC)",
     )
     parser.add_argument(
-        "--shadow",
-        action="store_true",
+        "--shadow", action="store_true",
         help="Shadow mode: log predictions to data/shadow_predictions.jsonl, don't write to IPC",
     )
     args = parser.parse_args()

@@ -112,10 +112,8 @@ def main() -> int:
             print(f"  - {f}")
         return 1
 
-    print(
-        f"portal pages OK: {len(pages)} pages consistent across "
-        "portal_routes.py / index.html / pages/ / portal.js"
-    )
+    print(f"portal pages OK: {len(pages)} pages consistent across "
+          "portal_routes.py / index.html / pages/ / portal.js")
     return 0
 
 

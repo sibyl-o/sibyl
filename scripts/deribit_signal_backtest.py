@@ -194,11 +194,9 @@ def _backtest_asset(
     else:
         end_ts = ohlcv["timestamp"].max()
     start_ts = end_ts - timedelta(days=days + 30)  # buffer for RV window
-    df = (
-        ohlcv[(ohlcv["timestamp"] >= start_ts) & (ohlcv["timestamp"] <= end_ts)]
-        .copy()
-        .reset_index(drop=True)
-    )
+    df = ohlcv[
+        (ohlcv["timestamp"] >= start_ts) & (ohlcv["timestamp"] <= end_ts)
+    ].copy().reset_index(drop=True)
     if df.empty:
         return []
 
@@ -335,7 +333,9 @@ def run(
         iv_fallback_used = iv_df is None
         if iv_fallback_used:
             iv_fallback_used_any = True
-            logger.warning("No IV parquet for %s -- using rolling-RV*1.1 as synthetic IV", asset)
+            logger.warning(
+                "No IV parquet for %s -- using rolling-RV*1.1 as synthetic IV", asset
+            )
         rows = _backtest_asset(asset, ohlcv, iv_df, days, iv_fallback_used)
         logger.info("%s: %d rows", asset, len(rows))
         all_rows.extend(rows)
@@ -350,7 +350,9 @@ def run(
     kalshi_total = {
         "n": total["n"],
         "total_pnl_bps": total["kalshi_total_pnl_bps"],
-        "avg_pnl_bps": (total["kalshi_total_pnl_bps"] / total["n"] if total["n"] else 0.0),
+        "avg_pnl_bps": (
+            total["kalshi_total_pnl_bps"] / total["n"] if total["n"] else 0.0
+        ),
         "win_rate": total["kalshi_win_rate"],
         "kalshi_total_pnl_bps": total["kalshi_total_pnl_bps"],
         "kalshi_win_rate": total["kalshi_win_rate"],
@@ -474,10 +476,13 @@ def run(
         )
     else:
         lines.append(
-            "Deribit does not beat the Kalshi proxy. Keep as research venue, do NOT promote in Q3."
+            "Deribit does not beat the Kalshi proxy. Keep as research venue, "
+            "do NOT promote in Q3."
         )
     lines.append("")
-    lines.append("Full per-row output: `data/validation/deribit_backtest.parquet`.")
+    lines.append(
+        "Full per-row output: `data/validation/deribit_backtest.parquet`."
+    )
     lines.append("")
     md_path.write_text("\n".join(lines))
     logger.info("Wrote %s", md_path)

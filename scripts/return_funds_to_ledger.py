@@ -32,7 +32,7 @@ USDC_DECIMALS = 6
 
 # ERC-20 function selectors
 BALANCE_OF_SELECTOR = "0x70a08231"  # balanceOf(address)
-TRANSFER_SELECTOR = "0xa9059cbb"  # transfer(address,uint256)
+TRANSFER_SELECTOR = "0xa9059cbb"   # transfer(address,uint256)
 
 WALLET_KEY_PATH = Path.home() / ".config" / "sibyl" / "polymarket_wallet.key"
 
@@ -65,10 +65,14 @@ async def _rpc_call(http: httpx.AsyncClient, method: str, params: list) -> Any:
     return result["result"]
 
 
-async def _get_erc20_balance(http: httpx.AsyncClient, token: str, address: str) -> int:
+async def _get_erc20_balance(
+    http: httpx.AsyncClient, token: str, address: str
+) -> int:
     """Get ERC-20 token balance in atomic units."""
     calldata = BALANCE_OF_SELECTOR + encode(["address"], [address]).hex()
-    result = await _rpc_call(http, "eth_call", [{"to": token, "data": calldata}, "latest"])
+    result = await _rpc_call(
+        http, "eth_call", [{"to": token, "data": calldata}, "latest"]
+    )
     return int(result, 16)
 
 
@@ -79,7 +83,9 @@ async def _get_pol_balance(http: httpx.AsyncClient, address: str) -> int:
 
 
 async def _get_nonce(http: httpx.AsyncClient, address: str) -> int:
-    result = await _rpc_call(http, "eth_getTransactionCount", [address, "latest"])
+    result = await _rpc_call(
+        http, "eth_getTransactionCount", [address, "latest"]
+    )
     return int(result, 16)
 
 
@@ -119,7 +125,9 @@ def _fmt_pol(wei: int) -> str:
 
 
 async def main() -> int:
-    parser = argparse.ArgumentParser(description="Return funds from Sibyl wallet to Ledger")
+    parser = argparse.ArgumentParser(
+        description="Return funds from Sibyl wallet to Ledger"
+    )
     parser.add_argument(
         "--execute",
         action="store_true",
@@ -215,13 +223,10 @@ async def main() -> int:
         if usdc_balance > 0:
             print("3. Sending USDC")
 
-            transfer_data = (
-                TRANSFER_SELECTOR
-                + encode(
-                    ["address", "uint256"],
-                    [LEDGER_ADDRESS, usdc_balance],
-                ).hex()
-            )
+            transfer_data = TRANSFER_SELECTOR + encode(
+                ["address", "uint256"],
+                [LEDGER_ADDRESS, usdc_balance],
+            ).hex()
 
             usdc_tx = {
                 "to": NATIVE_USDC,

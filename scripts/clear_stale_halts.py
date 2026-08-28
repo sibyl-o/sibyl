@@ -43,7 +43,9 @@ logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 
-def _fetch_recent_risk_events(domains: list[str], window_hours: int = 24) -> dict[str, list[str]]:
+def _fetch_recent_risk_events(
+    domains: list[str], window_hours: int = 24
+) -> dict[str, list[str]]:
     """Return ``{lowercase_domain: [channel, ...]}`` for recent risk evidence.
 
     Looks for ``sibyl_events`` rows where ``channel`` is in the

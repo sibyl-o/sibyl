@@ -78,7 +78,9 @@ def collect_unit_names(directory: Path) -> set[str]:
     """Return the set of unit file names (e.g. ``foo.service``) in ``directory``."""
     if not directory.is_dir():
         return set()
-    return {p.name for p in directory.iterdir() if p.is_file() and p.suffix in UNIT_SUFFIXES}
+    return {
+        p.name for p in directory.iterdir() if p.is_file() and p.suffix in UNIT_SUFFIXES
+    }
 
 
 def parse_unit_references(text: str) -> list[tuple[int, str, str, bool]]:
@@ -143,8 +145,12 @@ def scan(deploy_dir: Path) -> list[str]:
     user_names = collect_unit_names(user_dir)
     rel_root = deploy_dir.parent
     violations: list[str] = []
-    violations += find_crossings(system_dir, system_names, user_names, "system", "user", rel_root)
-    violations += find_crossings(user_dir, user_names, system_names, "user", "system", rel_root)
+    violations += find_crossings(
+        system_dir, system_names, user_names, "system", "user", rel_root
+    )
+    violations += find_crossings(
+        user_dir, user_names, system_names, "user", "system", rel_root
+    )
     return violations
 
 

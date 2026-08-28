@@ -28,9 +28,7 @@ def main() -> None:
     parser.add_argument("--min-adv-usd", type=float, default=10_000_000.0)
     parser.add_argument("--max-tickers", type=int, default=150)
     parser.add_argument(
-        "--min-per-sector",
-        type=int,
-        default=0,
+        "--min-per-sector", type=int, default=0,
         help="Minimum tickers per GICS sector (adds lower-ADV names if needed)",
     )
     args = parser.parse_args()
@@ -87,7 +85,9 @@ def main() -> None:
             need = args.min_per_sector - current
             # Get candidates from this sector, sorted by ADV, with min history
             candidates = df[
-                (df["sector"] == sector) & df["passes_history"] & (~df["ticker"].isin(selected_set))
+                (df["sector"] == sector)
+                & df["passes_history"]
+                & (~df["ticker"].isin(selected_set))
             ].sort_values("adv_usd", ascending=False)
             added = 0
             for _, row in candidates.iterrows():
@@ -97,11 +97,14 @@ def main() -> None:
                 added += 1
             if added > 0:
                 print(
-                    f"  Sector floor: added {added} from {sector} ({current} -> {current + added})"
+                    f"  Sector floor: added {added} from {sector} "
+                    f"({current} -> {current + added})"
                 )
 
     # Preserve ADV ordering in output
-    selected_df = df[df["ticker"].isin(selected_set)].sort_values("adv_usd", ascending=False)
+    selected_df = df[df["ticker"].isin(selected_set)].sort_values(
+        "adv_usd", ascending=False
+    )
     selected = selected_df["ticker"].tolist()
 
     output_path = Path(args.output)
@@ -125,7 +128,9 @@ def main() -> None:
         f"- Eligible by ADV+history: `{len(df[df['passes_history'] & df['passes_adv']])}`\n"
         f"- Selected tickers: `{len(selected)}`\n\n"
         "## Sector Breakdown\n\n"
-        "```\n" + sector_summary.to_string() + "\n```\n\n"
+        "```\n"
+        + sector_summary.to_string()
+        + "\n```\n\n"
         "## Top 30 by ADV\n\n"
         "```\n"
         + selected_df[["ticker", "sector", "history_days", "adv_usd", "fund_rows"]]

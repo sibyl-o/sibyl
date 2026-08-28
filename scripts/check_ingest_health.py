@@ -185,7 +185,8 @@ def _print_table(report: dict[str, Any]) -> None:
             )
             if s["sample_high_nan"]:
                 cols = ", ".join(
-                    f"{c['col']}:{c['nan_rate'] * 100:.0f}%" for c in s["sample_high_nan"][:3]
+                    f"{c['col']}:{c['nan_rate'] * 100:.0f}%"
+                    for c in s["sample_high_nan"][:3]
                 )
                 print(f"    ↳ ≥50% NaN cols: {cols}")
 

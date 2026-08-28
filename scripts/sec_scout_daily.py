@@ -66,10 +66,8 @@ async def _run(mode: str, config: Path, data_dir: Path, llm_model: str) -> int:
         "processed": len(results),
         "alerts": len(alerts),
         "top_scores": sorted(
-            (
-                {"ticker": r.filing.ticker, "form": r.filing.form_type, "score": r.anomaly_score}
-                for r in results
-            ),
+            ({"ticker": r.filing.ticker, "form": r.filing.form_type, "score": r.anomaly_score}
+             for r in results),
             key=lambda x: -x["score"],
         )[:10],
     }
@@ -82,7 +80,9 @@ def primary(
     config: Path = typer.Option(
         Path("configs/sec_watchlist.toml"), "--config", "-c", help="Watchlist TOML"
     ),
-    data_dir: Path = typer.Option(Path("data/research"), "--data-dir", help="Root data directory"),
+    data_dir: Path = typer.Option(
+        Path("data/research"), "--data-dir", help="Root data directory"
+    ),
     llm_model: str = typer.Option(DEFAULT_LLM_MODEL, "--llm-model"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
@@ -97,7 +97,9 @@ def catchup(
     config: Path = typer.Option(
         Path("configs/sec_watchlist.toml"), "--config", "-c", help="Watchlist TOML"
     ),
-    data_dir: Path = typer.Option(Path("data/research"), "--data-dir", help="Root data directory"),
+    data_dir: Path = typer.Option(
+        Path("data/research"), "--data-dir", help="Root data directory"
+    ),
     llm_model: str = typer.Option(DEFAULT_LLM_MODEL, "--llm-model"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:

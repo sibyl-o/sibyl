@@ -19,7 +19,6 @@ from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainer
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("research")
 
-
 def run_alpha_audit():
     store = EquityDataStore()
     universe = EquityUniverse()
@@ -62,7 +61,6 @@ def run_alpha_audit():
 
     print("\n=== Bottom Alpha Features (Rank IC) ===")
     print(ic_df.tail(10).to_string(index=False))
-
 
 if __name__ == "__main__":
     run_alpha_audit()

@@ -48,9 +48,7 @@ _TERMINAL_STATUSES = frozenset({"filled", "expired", "canceled", "rejected", "do
 
 # Alpaca order IDs are UUIDs. Validating prevents path traversal via a
 # malformed oid (e.g. "../../v2/account") on /v2/orders/{oid}.
-_UUID_RE = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-)
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 # Fields preserved when carrying forward a placed-order entry into its
 # follow-up fill/reject record. Explicit whitelist prevents attacker-

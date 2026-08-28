@@ -164,7 +164,10 @@ def _extract_fills_from_state(
             if not isinstance(row, dict):
                 continue
             ts_raw = (
-                row.get("ts") or row.get("timestamp") or row.get("filled_at") or row.get("time")
+                row.get("ts")
+                or row.get("timestamp")
+                or row.get("filled_at")
+                or row.get("time")
             )
             ts_dt = _parse_ts(ts_raw)
             if ts_dt is None or ts_dt < since:
@@ -177,7 +180,9 @@ def _extract_fills_from_state(
     return out
 
 
-def _extract_fills_from_rec_queue(rec_dir: Path, *, since: datetime) -> list[dict[str, Any]]:
+def _extract_fills_from_rec_queue(
+    rec_dir: Path, *, since: datetime
+) -> list[dict[str, Any]]:
     """Read recommendation JSONL snapshots and return the FILLED entries.
 
     Reads every ``*.jsonl`` under ``rec_dir`` (and the legacy

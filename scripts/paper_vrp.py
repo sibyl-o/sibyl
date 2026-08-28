@@ -78,7 +78,6 @@ def _fetch_vix3m() -> float | None:
 
     try:
         import yfinance as yf
-
         vix3m = yf.Ticker("^VIX3M")
         hist = vix3m.history(period="5d")
         if not hist.empty:
@@ -98,7 +97,6 @@ def _fetch_spy_turnover_ratio() -> float | None:
     """
     try:
         import yfinance as yf
-
         spy = yf.Ticker("SPY")
         hist = spy.history(period="40d")
         if hist.empty or len(hist) < 5:
@@ -199,7 +197,6 @@ def _vix_to_market_mid(vix: float, realized_vol: float | None = None) -> int:
 # Config loading
 # ---------------------------------------------------------------------------
 
-
 def _load_config(path: str) -> dict:
     """Load TOML config."""
     try:
@@ -215,7 +212,6 @@ def _load_config(path: str) -> dict:
 # ---------------------------------------------------------------------------
 # Data fetching — yfinance preferred for freshness, parquet fallback
 # ---------------------------------------------------------------------------
-
 
 def _fetch_vix_from_yfinance() -> float | None:
     """Fetch current VIX from yfinance."""
@@ -305,7 +301,9 @@ class VRPPaperTrader:
 
     def __init__(self, config: dict) -> None:
         self._cfg = config
-        self._checkpoint_path = Path(config.get("checkpoint_path", "data/paper_vrp_state.json"))
+        self._checkpoint_path = Path(
+            config.get("checkpoint_path", "data/paper_vrp_state.json")
+        )
         self._poll_interval = config.get("poll_interval", 300)
         self._bankroll_cents = int(config.get("bankroll_dollars", 5000) * 100)
 
@@ -410,7 +408,9 @@ class VRPPaperTrader:
         entry_tag = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         contract_id = f"VRP-{sig.metadata.get('signal_type', 'sell')}-{entry_tag}"
 
-        settlement_date = (datetime.now(UTC) + timedelta(days=self._position_dte_days)).isoformat()
+        settlement_date = (
+            datetime.now(UTC) + timedelta(days=self._position_dte_days)
+        ).isoformat()
 
         # Entry price: ask for YES, (100 - bid) for NO
         if sig.side.value == "yes":
@@ -501,10 +501,7 @@ class VRPPaperTrader:
     # -------------------------------------------------------------------
 
     def _check_exits(
-        self,
-        current_vix: float,
-        current_vrp: float,
-        realized_vol: float | None = None,
+        self, current_vix: float, current_vrp: float, realized_vol: float | None = None,
     ) -> int:
         """Check profit take, stop loss, and settlement for all positions.
 
@@ -589,15 +586,13 @@ class VRPPaperTrader:
 
         # Archive
         settled = self._state.setdefault("settled_positions", [])
-        settled.append(
-            {
-                **pos,
-                "exit_time": datetime.now(UTC).isoformat(),
-                "exit_price": exit_price,
-                "exit_reason": reason,
-                "realized_pnl_cents": net_pnl,
-            }
-        )
+        settled.append({
+            **pos,
+            "exit_time": datetime.now(UTC).isoformat(),
+            "exit_price": exit_price,
+            "exit_reason": reason,
+            "realized_pnl_cents": net_pnl,
+        })
         if len(settled) > 200:
             self._state["settled_positions"] = settled[-200:]
 
@@ -690,7 +685,10 @@ class VRPPaperTrader:
             + self._state["realized_pnl_cents"]
             + self._state["unrealized_pnl_cents"]
         )
-        total_pnl = self._state["realized_pnl_cents"] + self._state["unrealized_pnl_cents"]
+        total_pnl = (
+            self._state["realized_pnl_cents"]
+            + self._state["unrealized_pnl_cents"]
+        )
         initial = self._state["initial_equity_cents"]
         pnl_pct = total_pnl / initial * 100 if initial > 0 else 0
         n_positions = len(self._state["positions"])
@@ -777,7 +775,9 @@ class VRPPaperTrader:
                 f"\n  [bold green]New trades this cycle: {trades_this_cycle}[/bold green]"
             )
         if exits_this_cycle > 0:
-            console.print(f"  [bold yellow]Exits this cycle: {exits_this_cycle}[/bold yellow]")
+            console.print(
+                f"  [bold yellow]Exits this cycle: {exits_this_cycle}[/bold yellow]"
+            )
         console.print()
 
     # -------------------------------------------------------------------
@@ -895,8 +895,8 @@ class VRPPaperTrader:
         n_open = len(self._state["positions"])
 
         if signals:
-            self._state["signals_generated"] = self._state.get("signals_generated", 0) + len(
-                signals
+            self._state["signals_generated"] = (
+                self._state.get("signals_generated", 0) + len(signals)
             )
             for sig in signals:
                 # Check edge threshold (net of fees)
@@ -905,10 +905,7 @@ class VRPPaperTrader:
                 if net_edge < self._min_edge_cents:
                     logger.info(
                         "SKIP: net_edge=%.1f¢ < min=%d¢ (gross=%.1f¢ fees=%.1f¢)",
-                        net_edge,
-                        self._min_edge_cents,
-                        sig.edge_cents,
-                        fees,
+                        net_edge, self._min_edge_cents, sig.edge_cents, fees,
                     )
                     continue
 
@@ -916,8 +913,7 @@ class VRPPaperTrader:
                 if n_open >= self._max_positions:
                     logger.info(
                         "SKIP: max positions reached (%d/%d)",
-                        n_open,
-                        self._max_positions,
+                        n_open, self._max_positions,
                     )
                     break
 
@@ -951,24 +947,16 @@ class VRPPaperTrader:
 
         # Log status
         regime = (
-            "PANIC"
-            if vix >= self._cfg.get("panic_vix", 35)
-            else "STRESSED"
-            if vix >= self._cfg.get("calm_vix", 20)
+            "PANIC" if vix >= self._cfg.get("panic_vix", 35)
+            else "STRESSED" if vix >= self._cfg.get("calm_vix", 20)
             else "CALM"
         )
         logger.info(
             "VRP=%.2f VIX=%.1f RVol=%.1f Mid=%d\u00a2 %s \u2192 "
             "%d sig / %d trade / %d exit / %d open",
-            vrp_state.vrp,
-            vix,
-            vrp_state.realized_vol,
-            market_mid,
-            regime,
-            len(signals) if signals else 0,
-            trades_this_cycle,
-            exits_this_cycle,
-            len(self._state["positions"]),
+            vrp_state.vrp, vix, vrp_state.realized_vol, market_mid,
+            regime, len(signals) if signals else 0,
+            trades_this_cycle, exits_this_cycle, len(self._state["positions"]),
         )
 
         self._save_state()
@@ -1003,12 +991,10 @@ class VRPPaperTrader:
             except Exception:
                 logger.exception("Evaluation cycle failed")
                 errors = self._state.setdefault("errors", [])
-                errors.append(
-                    {
-                        "ts": datetime.now(UTC).isoformat(),
-                        "error": "cycle_failed",
-                    }
-                )
+                errors.append({
+                    "ts": datetime.now(UTC).isoformat(),
+                    "error": "cycle_failed",
+                })
                 if len(errors) > 100:
                     self._state["errors"] = errors[-100:]
                 self._save_state()
@@ -1029,13 +1015,17 @@ class VRPPaperTrader:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="VRP Harvest paper trading")
-    parser.add_argument("--config", default="configs/paper_vrp.toml", help="Config file path")
-    parser.add_argument("--once", action="store_true", help="Run single evaluation and exit")
-    parser.add_argument("--reset", action="store_true", help="Reset state file and start fresh")
     parser.add_argument(
-        "--min-edge",
-        type=float,
-        default=None,
+        "--config", default="configs/paper_vrp.toml", help="Config file path"
+    )
+    parser.add_argument(
+        "--once", action="store_true", help="Run single evaluation and exit"
+    )
+    parser.add_argument(
+        "--reset", action="store_true", help="Reset state file and start fresh"
+    )
+    parser.add_argument(
+        "--min-edge", type=float, default=None,
         help="Override minimum edge threshold (cents)",
     )
     args = parser.parse_args()

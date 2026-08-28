@@ -64,7 +64,9 @@ def _build_fixture(root: Path) -> None:
         "reason": "DD breach 12% intraday",
         "cleared_at": None,
     }
-    (root / "data" / "kill_switches" / "Crypto.halted").write_text(json.dumps(halt_payload))
+    (root / "data" / "kill_switches" / "Crypto.halted").write_text(
+        json.dumps(halt_payload)
+    )
 
     # ── 2. Pending recommendations: write a JSONL row to the queue.
     rec = {
@@ -82,7 +84,9 @@ def _build_fixture(root: Path) -> None:
         "created_at": "2026-05-04T09:30:00.000000+00:00",
         "updated_at": "2026-05-04T09:30:00.000000+00:00",
     }
-    (root / "data" / "recommendations" / "queue.jsonl").write_text(json.dumps(rec) + "\n")
+    (root / "data" / "recommendations" / "queue.jsonl").write_text(
+        json.dumps(rec) + "\n"
+    )
 
     # ── 5. Failing service: write a process_health snapshot.
     health = {
@@ -132,9 +136,7 @@ def _trace() -> int:
 
     for field in js_top_level:
         present = field in body
-        print(
-            f"  top.{field:<10} {'PRESENT' if present else 'MISSING':<8} value={body.get(field)!r}"
-        )
+        print(f"  top.{field:<10} {'PRESENT' if present else 'MISSING':<8} value={body.get(field)!r}")
 
     items = body.get("items") or []
     if not items:
@@ -146,7 +148,10 @@ def _trace() -> int:
         for field in js_fields:
             present = field in item
             value = item.get(field)
-            print(f"    .{field:<10} {'PRESENT' if present else 'MISSING':<8} value={value!r}")
+            print(
+                f"    .{field:<10} {'PRESENT' if present else 'MISSING':<8} "
+                f"value={value!r}"
+            )
         # Extra fields the response emits but the JS ignores.
         extras = set(item.keys()) - js_fields
         if extras:

@@ -120,9 +120,8 @@ def print_report(
     print(f"Total Samples:    {total_count}")
     print(f"Edge over naive:  {overall_accuracy - naive_acc:+.2%}")
 
-    print(
-        f"\n{'Bin':<12} {'Count':>6} {'Accuracy':>10} {'Brier':>8} {'Avg Pred':>10} {'Avg Out':>10}"
-    )
+    print(f"\n{'Bin':<12} {'Count':>6} {'Accuracy':>10} {'Brier':>8} "
+          f"{'Avg Pred':>10} {'Avg Out':>10}")
     print("-" * 62)
 
     tradeable_correct = 0
@@ -131,7 +130,8 @@ def print_report(
     for label, data in bins.items():
         count = data["count"]
         if count == 0:
-            print(f"{label:<12} {0:>6} {'---':>10} {'---':>8} {'---':>10} {'---':>10}")
+            print(f"{label:<12} {0:>6} {'---':>10} {'---':>8} "
+                  f"{'---':>10} {'---':>10}")
             continue
 
         acc_str = f"{data['accuracy']:.1%}" if data["accuracy"] is not None else "---"
@@ -150,34 +150,26 @@ def print_report(
                 tradeable_correct += int(predicted_yes == actual_yes) * count
                 tradeable_total += count
 
-        print(
-            f"{label:<12} {count:>6} {acc_str:>10} {brier_str:>8} "
-            f"{pred_str:>10} {out_str:>10}{marker}"
-        )
+        print(f"{label:<12} {count:>6} {acc_str:>10} {brier_str:>8} "
+              f"{pred_str:>10} {out_str:>10}{marker}")
 
     print("-" * 62)
 
     if tradeable_total > 0:
-        print(
-            f"\nTradeable range (30-70%) accuracy: "
-            f"{tradeable_correct / tradeable_total:.2%} "
-            f"({tradeable_total} samples)"
-        )
+        print(f"\nTradeable range (30-70%) accuracy: "
+              f"{tradeable_correct / tradeable_total:.2%} "
+              f"({tradeable_total} samples)")
     else:
         print("\nNo samples in tradeable range.")
 
     # Verdict
     print("\n" + "=" * 70)
     if overall_accuracy - naive_acc < 0.02:
-        print(
-            "⚠️  WARNING: Model barely beats naive benchmark. "
-            "The headline accuracy is likely inflated by easy-to-predict contracts."
-        )
+        print("⚠️  WARNING: Model barely beats naive benchmark. "
+              "The headline accuracy is likely inflated by easy-to-predict contracts.")
     elif overall_accuracy > 0.75:
-        print(
-            "⚠️  WARNING: Accuracy > 75% is suspicious. "
-            "Check for near-settled contracts dominating the test set."
-        )
+        print("⚠️  WARNING: Accuracy > 75% is suspicious. "
+              "Check for near-settled contracts dominating the test set.")
     else:
         print("✓  Model shows meaningful edge over naive benchmark.")
     print("=" * 70)
@@ -207,9 +199,13 @@ def main():
     outcomes = [d["outcome"] for d in preds_data]
 
     bins = stratify_by_bin(predictions, outcomes)
-    overall_acc = float(np.mean((np.array(predictions) >= 0.5) == (np.array(outcomes) == 1)))
+    overall_acc = float(np.mean(
+        (np.array(predictions) >= 0.5) == (np.array(outcomes) == 1)
+    ))
     naive_acc = naive_benchmark(outcomes)
-    overall_brier = float(np.mean((np.array(predictions) - np.array(outcomes)) ** 2))
+    overall_brier = float(np.mean(
+        (np.array(predictions) - np.array(outcomes)) ** 2
+    ))
 
     print_report(bins, overall_acc, naive_acc, overall_brier, len(predictions))
 

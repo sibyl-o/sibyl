@@ -79,7 +79,11 @@ class Finding:
     @property
     def all_merged(self) -> bool:
         """True when every referenced PR is MERGED — strong stale signal."""
-        return bool(self.merged_prs) and not self.open_prs and not self.unknown_prs
+        return (
+            bool(self.merged_prs)
+            and not self.open_prs
+            and not self.unknown_prs
+        )
 
 
 def _extract_open_bullets(text: str) -> list[Bullet]:
@@ -156,7 +160,8 @@ def _format_human(findings: list[Finding]) -> str:
     strong = [f for f in findings if f.all_merged]
     weak = [f for f in findings if not f.all_merged]
     lines = [
-        f"Found {len(findings)} candidate-stale TODO(s) ({len(strong)} strong, {len(weak)} weak).",
+        f"Found {len(findings)} candidate-stale TODO(s) "
+        f"({len(strong)} strong, {len(weak)} weak).",
         "",
     ]
     if strong:
@@ -203,14 +208,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     # Skip cleanly when gh isn't available (offline workflows shouldn't break).
-    if (
-        subprocess.run(
-            ["gh", "--version"],
-            capture_output=True,
-            check=False,
-        ).returncode
-        != 0
-    ):
+    if subprocess.run(
+        ["gh", "--version"],
+        capture_output=True,
+        check=False,
+    ).returncode != 0:
         print("check_todos_against_repo: gh CLI not on PATH — skipping (advisory).")
         return 0
 

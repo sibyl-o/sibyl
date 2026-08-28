@@ -93,9 +93,7 @@ async def fetch_earnings(tickers: list[str]) -> list[dict[str, Any]]:
             # Fail-closed on an error/empty/non-array body (FMP returns a dict
             # like {"Error Message": ...} on auth/tier failure).
             if not isinstance(data, list):
-                logger.warning(
-                    "FMP earnings: unexpected body %s — empty calendar", type(data).__name__
-                )
+                logger.warning("FMP earnings: unexpected body %s — empty calendar", type(data).__name__)
                 return []
 
             # Filter to our tickers

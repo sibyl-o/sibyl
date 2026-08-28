@@ -564,7 +564,9 @@ def maybe_auto_promote(tournament: Any, *, dry_run: bool) -> dict[str, Any]:
     backtest_gate = getattr(tournament, "domain", "") in ("equities", "crypto") and (
         os.environ.get("SIBYL_TOURNAMENT_BACKTEST_GATE", "1") != "0"
     )
-    decisions = tournament.auto_promote_eligible(leaderboard, registry, backtest_gate=backtest_gate)
+    decisions = tournament.auto_promote_eligible(
+        leaderboard, registry, backtest_gate=backtest_gate
+    )
     n_promoted = sum(1 for d in decisions if d.promoted)
     return {
         "n_entries": len(leaderboard),

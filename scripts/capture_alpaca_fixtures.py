@@ -45,7 +45,10 @@ SCRUB_KEYS = {"account_number": "SCRUBBED-ACCT-NUM", "account_id": "SCRUBBED-ACC
 
 def _scrub(obj):
     if isinstance(obj, dict):
-        return {k: (SCRUB_KEYS[k] if k in SCRUB_KEYS else _scrub(v)) for k, v in obj.items()}
+        return {
+            k: (SCRUB_KEYS[k] if k in SCRUB_KEYS else _scrub(v))
+            for k, v in obj.items()
+        }
     if isinstance(obj, list):
         return [_scrub(x) for x in obj]
     return obj

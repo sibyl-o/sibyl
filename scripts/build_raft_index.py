@@ -48,26 +48,19 @@ def _parse_iso(s: str) -> datetime:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
-        "--model-dir",
-        default="models/equities_v7",
-        help="Source model (feature_names.json pins the column set)",
-    )
-    ap.add_argument("--output", default="models/raft_v1", help="Output directory for the index.")
+    ap.add_argument("--model-dir", default="models/equities_v7",
+                    help="Source model (feature_names.json pins the column set)")
+    ap.add_argument("--output", default="models/raft_v1",
+                    help="Output directory for the index.")
     ap.add_argument("--data-dir", default="data/equities")
     ap.add_argument("--horizon-days", type=int, default=252)
-    ap.add_argument(
-        "--min-as-of", default="2020-01-01", help="Earliest as_of date to include (ISO)."
-    )
-    ap.add_argument(
-        "--max-as-of",
-        default=None,
-        help="Latest as_of. Defaults to today - horizon_days so no "
-        "row leaks its own forward-return horizon.",
-    )
-    ap.add_argument(
-        "--benchmark", default="SPY", help="Forward return is excess vs this benchmark."
-    )
+    ap.add_argument("--min-as-of", default="2020-01-01",
+                    help="Earliest as_of date to include (ISO).")
+    ap.add_argument("--max-as-of", default=None,
+                    help="Latest as_of. Defaults to today - horizon_days so no "
+                         "row leaks its own forward-return horizon.")
+    ap.add_argument("--benchmark", default="SPY",
+                    help="Forward return is excess vs this benchmark.")
     args = ap.parse_args()
 
     # Require faiss — fail early with a clear message.
@@ -124,7 +117,8 @@ def main() -> int:
     # Filter to the feature set declared by the source model.
     missing_cols = [c for c in feature_names if c not in X.columns]
     if missing_cols:
-        logger.warning("model declares %d features not in matrix; filling NaN", len(missing_cols))
+        logger.warning("model declares %d features not in matrix; filling NaN",
+                       len(missing_cols))
         for c in missing_cols:
             X[c] = np.nan
     X = X[feature_names]
@@ -151,9 +145,8 @@ def main() -> int:
     )
     out = Path(args.output)
     idx.save(out)
-    logger.info(
-        "wrote RAFT index to %s (%d vectors × %d dim)", out, idx._index.ntotal, idx._index.d
-    )
+    logger.info("wrote RAFT index to %s (%d vectors × %d dim)",
+                out, idx._index.ntotal, idx._index.d)
     return 0
 
 

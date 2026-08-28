@@ -267,7 +267,9 @@ def distill(
         hard_norm = np.full_like(hard, 0.5)
     blended = alpha * soft_train + (1.0 - alpha) * hard_norm
 
-    student_booster = _train_student(X_train, blended, n_estimators=n_estimators, seed=seed)
+    student_booster = _train_student(
+        X_train, blended, n_estimators=n_estimators, seed=seed
+    )
 
     # Eval — Rank IC on val
     teacher_val_pred = teacher_val_scores
@@ -361,11 +363,7 @@ def distill(
             n_features=n_feat,
             features=feature_names,
             metrics=metadata["metrics"],
-            hyperparams={
-                "n_estimators": int(n_estimators),
-                "temperature": temperature,
-                "alpha": alpha,
-            },
+            hyperparams={"n_estimators": int(n_estimators), "temperature": temperature, "alpha": alpha},
             model_size_bytes=student_size,
             description=(
                 f"Distilled {teacher_id} → {student_id}: "

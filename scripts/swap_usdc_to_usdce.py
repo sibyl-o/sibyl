@@ -34,7 +34,7 @@ USDC_DECIMALS = 6
 
 # ERC-20 function selectors
 BALANCE_OF_SELECTOR = "0x70a08231"  # balanceOf(address)
-APPROVE_SELECTOR = "0x095ea7b3"  # approve(address,uint256)
+APPROVE_SELECTOR = "0x095ea7b3"    # approve(address,uint256)
 
 WALLET_KEY_PATH = Path.home() / ".config" / "sibyl" / "polymarket_wallet.key"
 
@@ -71,11 +71,15 @@ async def _rpc_call(http: httpx.AsyncClient, method: str, params: list) -> Any:
     return result["result"]
 
 
-async def _get_erc20_balance(http: httpx.AsyncClient, token: str, address: str) -> int:
+async def _get_erc20_balance(
+    http: httpx.AsyncClient, token: str, address: str
+) -> int:
     """Get ERC-20 token balance in atomic units."""
     # balanceOf(address) — pad address to 32 bytes
     calldata = BALANCE_OF_SELECTOR + encode(["address"], [address]).hex()
-    result = await _rpc_call(http, "eth_call", [{"to": token, "data": calldata}, "latest"])
+    result = await _rpc_call(
+        http, "eth_call", [{"to": token, "data": calldata}, "latest"]
+    )
     return int(result, 16)
 
 
@@ -87,7 +91,9 @@ async def _get_pol_balance(http: httpx.AsyncClient, address: str) -> int:
 
 async def _get_nonce(http: httpx.AsyncClient, address: str) -> int:
     """Get the next transaction nonce."""
-    result = await _rpc_call(http, "eth_getTransactionCount", [address, "latest"])
+    result = await _rpc_call(
+        http, "eth_getTransactionCount", [address, "latest"]
+    )
     return int(result, 16)
 
 
@@ -262,7 +268,9 @@ async def main() -> int:
 
         # Safety: abort if slippage > 1% (stablecoin pair should be ~0.01%)
         if slippage_pct > 1.0:
-            print(f"  {_red('ABORT')} Slippage {slippage_pct:.2f}% exceeds 1% safety limit!")
+            print(
+                f"  {_red('ABORT')} Slippage {slippage_pct:.2f}% exceeds 1% safety limit!"
+            )
             print("  This is unusual for a stablecoin pair. DO NOT proceed.")
             return 1
 
@@ -292,13 +300,10 @@ async def main() -> int:
 
         print("2. Approving ParaSwap to spend USDC")
 
-        approve_data = (
-            APPROVE_SELECTOR
-            + encode(
-                ["address", "uint256"],
-                [token_transfer_proxy, swap_amount],
-            ).hex()
-        )
+        approve_data = APPROVE_SELECTOR + encode(
+            ["address", "uint256"],
+            [token_transfer_proxy, swap_amount],
+        ).hex()
 
         approve_tx = {
             "to": NATIVE_USDC,
@@ -313,7 +318,9 @@ async def main() -> int:
         signed_approve = account.sign_transaction(approve_tx)
         print(f"  Signed approval tx (nonce={nonce})")
 
-        approve_hash = await _send_raw_tx(http, signed_approve.raw_transaction)
+        approve_hash = await _send_raw_tx(
+            http, signed_approve.raw_transaction
+        )
         print(f"  Broadcast: {approve_hash}")
 
         receipt = await _wait_for_receipt(http, approve_hash, timeout=60)

@@ -78,8 +78,7 @@ def _extract_fills_from_state(
     tracked = state.get("tracked_orders")
     if isinstance(tracked, list):
         filled = [
-            o
-            for o in tracked
+            o for o in tracked
             if isinstance(o, dict) and str(o.get("status", "")).lower() == "filled"
         ]
         if filled:
@@ -90,9 +89,7 @@ def _extract_fills_from_state(
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            ts_raw = (
-                row.get("ts") or row.get("timestamp") or row.get("filled_at") or row.get("time")
-            )
+            ts_raw = row.get("ts") or row.get("timestamp") or row.get("filled_at") or row.get("time")
             ts_dt = _parse_ts(ts_raw)
             if ts_dt is None or ts_dt < since:
                 continue
@@ -188,7 +185,8 @@ def run_fill_review(
     from sibyl.llm.batch_jobs import run_batch
 
     items = [
-        {"fill_id": _fill_id(f, i), "context": _build_context(f)} for i, f in enumerate(all_fills)
+        {"fill_id": _fill_id(f, i), "context": _build_context(f)}
+        for i, f in enumerate(all_fills)
     ]
     results = run_batch(
         items=items,
@@ -220,15 +218,15 @@ def run_fill_review(
 
 @app.command()
 def main(
-    paper_dir: Path = typer.Option(
-        Path("data"), "--paper-dir", help="Directory with paper_*_state.json"
-    ),
+    paper_dir: Path = typer.Option(Path("data"), "--paper-dir", help="Directory with paper_*_state.json"),
     output_dir: Path = typer.Option(Path("data/llm_reports"), "--output-dir"),
     hours: int = typer.Option(24, "--hours", help="Window size in hours"),
     model: str = typer.Option("claude-haiku-4-5-20251001", "--model"),
 ) -> None:
     """Review yesterday's paper-trading fills with the local LLM."""
-    out = run_fill_review(paper_dir=paper_dir, output_dir=output_dir, hours=hours, model=model)
+    out = run_fill_review(
+        paper_dir=paper_dir, output_dir=output_dir, hours=hours, model=model
+    )
     typer.echo(str(out))
 
 

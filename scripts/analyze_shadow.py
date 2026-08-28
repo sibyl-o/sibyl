@@ -63,7 +63,7 @@ def analyze(predictions: list[dict]) -> None:
         pos_edges = sum(1 for e in edges if e > 0)
         print(f"\nEdge statistics:")
         print(f"  Average net edge: {avg_edge:.1f}c")
-        print(f"  Positive edges: {pos_edges}/{len(edges)} ({100 * pos_edges / len(edges):.0f}%)")
+        print(f"  Positive edges: {pos_edges}/{len(edges)} ({100*pos_edges/len(edges):.0f}%)")
 
     # Kelly statistics
     kellys = [p["kelly_fraction"] for p in predictions if p.get("kelly_fraction")]

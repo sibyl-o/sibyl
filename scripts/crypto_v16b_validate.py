@@ -302,7 +302,9 @@ def _generate_signals(
     return out
 
 
-def _window_metrics(model_name: str, window_signals: list[dict[str, Any]]) -> WindowMetrics | None:
+def _window_metrics(
+    model_name: str, window_signals: list[dict[str, Any]]
+) -> WindowMetrics | None:
     if not window_signals:
         return None
     probs = [s["prob"] for s in window_signals]
@@ -481,7 +483,9 @@ def run(
     lines.append("")
     lines.append("## Aggregate metrics")
     lines.append("")
-    lines.append("| Model | N | IC | Sharpe | MaxDD% | PBO | Hit% | Return% |")
+    lines.append(
+        "| Model | N | IC | Sharpe | MaxDD% | PBO | Hit% | Return% |"
+    )
     lines.append("|-------|---|------|--------|--------|-----|------|---------|")
     for name, row in per_model_totals.items():
         lines.append(
@@ -493,7 +497,9 @@ def run(
     lines.append("")
     lines.append("## Rolling-window metrics (first 10 rows)")
     lines.append("")
-    lines.append("| Model | Start | End | N | IC | Sharpe | MaxDD% | PBO | Hit% |")
+    lines.append(
+        "| Model | Start | End | N | IC | Sharpe | MaxDD% | PBO | Hit% |"
+    )
     lines.append("|-------|-------|-----|---|------|--------|--------|-----|------|")
     for wm in all_metrics[:10]:
         lines.append(

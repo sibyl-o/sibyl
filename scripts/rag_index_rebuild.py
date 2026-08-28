@@ -90,9 +90,9 @@ def rebuild(
             # skip them anyway via the id check).
             existing_ids = set(index.doc_ids)
             filtered = [
-                d
-                for d in docs
-                if d.id not in existing_ids or (d.timestamp is not None and d.timestamp > watermark)
+                d for d in docs
+                if d.id not in existing_ids
+                or (d.timestamp is not None and d.timestamp > watermark)
             ]
             logger.info(
                 "Incremental filter: %d -> %d docs (watermark=%s)",

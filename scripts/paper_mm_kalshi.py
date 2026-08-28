@@ -288,9 +288,7 @@ class PaperMMTrader:
         return None
 
     def _economics_fair_value(
-        self,
-        contract_id: str,
-        parsed: Any,
+        self, contract_id: str, parsed: Any,
     ) -> tuple[float, float] | None:
         """Get economics model fair value."""
         # Build feature context from macro data
@@ -307,9 +305,7 @@ class PaperMMTrader:
         return (prob * 100, confidence)
 
     def _crypto_fair_value(
-        self,
-        contract_id: str,
-        parsed: Any,
+        self, contract_id: str, parsed: Any,
     ) -> tuple[float, float] | None:
         """Get crypto model fair value."""
         result = self._model.predict_full(contract_id, parsed)
@@ -342,50 +338,40 @@ class PaperMMTrader:
         # Bid fill: our bid >= market ask (we're crossing)
         # Or with probability if our bid is close to market ask
         if bid is not None and bid >= mkt_ask:
-            fills.append(
-                {
+            fills.append({
+                "side": "yes",
+                "price": bid,
+                "qty": self._quote_size,
+                "type": "bid_fill",
+            })
+        elif bid is not None and bid >= mkt_ask - 1:
+            # Near-touch fill with 30% probability
+            import random
+            if random.random() < 0.30:
+                fills.append({
                     "side": "yes",
                     "price": bid,
                     "qty": self._quote_size,
                     "type": "bid_fill",
-                }
-            )
-        elif bid is not None and bid >= mkt_ask - 1:
-            # Near-touch fill with 30% probability
-            import random
-
-            if random.random() < 0.30:
-                fills.append(
-                    {
-                        "side": "yes",
-                        "price": bid,
-                        "qty": self._quote_size,
-                        "type": "bid_fill",
-                    }
-                )
+                })
 
         # Ask fill: our ask <= market bid
         if ask is not None and ask <= mkt_bid:
-            fills.append(
-                {
-                    "side": "no",
-                    "price": 100 - ask,  # NO price
-                    "qty": self._quote_size,
-                    "type": "ask_fill",
-                }
-            )
+            fills.append({
+                "side": "no",
+                "price": 100 - ask,  # NO price
+                "qty": self._quote_size,
+                "type": "ask_fill",
+            })
         elif ask is not None and ask <= mkt_bid + 1:
             import random
-
             if random.random() < 0.30:
-                fills.append(
-                    {
-                        "side": "no",
-                        "price": 100 - ask,
-                        "qty": self._quote_size,
-                        "type": "ask_fill",
-                    }
-                )
+                fills.append({
+                    "side": "no",
+                    "price": 100 - ask,
+                    "qty": self._quote_size,
+                    "type": "ask_fill",
+                })
 
         return fills
 
@@ -394,21 +380,15 @@ class PaperMMTrader:
         for fill in fills:
             # Update MM inventory
             await self._mm.on_fill(
-                contract_id,
-                fill["side"],
-                fill["price"],
-                fill["qty"],
+                contract_id, fill["side"], fill["price"], fill["qty"],
             )
 
             # Update positions
-            pos = self._state["positions"].setdefault(
-                contract_id,
-                {
-                    "net_yes": 0,
-                    "avg_entry_cents": 0,
-                    "cost_cents": 0,
-                },
-            )
+            pos = self._state["positions"].setdefault(contract_id, {
+                "net_yes": 0,
+                "avg_entry_cents": 0,
+                "cost_cents": 0,
+            })
 
             if fill["side"] == "yes":
                 old_qty = pos["net_yes"]
@@ -482,13 +462,11 @@ class PaperMMTrader:
 
             # Log fill
             fill_log = self._state.setdefault("fill_log", [])
-            fill_log.append(
-                {
-                    "ts": datetime.now(UTC).isoformat(),
-                    "contract": contract_id,
-                    **fill,
-                }
-            )
+            fill_log.append({
+                "ts": datetime.now(UTC).isoformat(),
+                "contract": contract_id,
+                **fill,
+            })
             if len(fill_log) > 1000:
                 self._state["fill_log"] = fill_log[-1000:]
 
@@ -562,11 +540,7 @@ class PaperMMTrader:
 
                 # Simulate fills
                 fills = self._simulate_fills(
-                    contract_id,
-                    bid_price,
-                    ask_price,
-                    mid,
-                    mkt_spread,
+                    contract_id, bid_price, ask_price, mid, mkt_spread,
                 )
                 if fills:
                     await self._process_fills(contract_id, fills)
@@ -579,12 +553,10 @@ class PaperMMTrader:
             + self._state.get("unrealized_pnl_cents", 0)
         )
         history = self._state.setdefault("pnl_history", [])
-        history.append(
-            {
-                "ts": datetime.now(UTC).isoformat(),
-                "equity_cents": equity,
-            }
-        )
+        history.append({
+            "ts": datetime.now(UTC).isoformat(),
+            "equity_cents": equity,
+        })
         if len(history) > 10000:
             self._state["pnl_history"] = history[-10000:]
 
@@ -607,7 +579,6 @@ class PaperMMTrader:
         try:
             from rich.console import Console
             from rich.table import Table
-
             console = Console()
         except ImportError:
             return
@@ -621,7 +592,8 @@ class PaperMMTrader:
         pnl_pct = pnl_cents / self._state["initial_equity_cents"] * 100
 
         console.print(
-            f"\n[bold]MM Paper Trader ({self._domain})[/] — {datetime.now(UTC):%H:%M:%S UTC}"
+            f"\n[bold]MM Paper Trader ({self._domain})[/] — "
+            f"{datetime.now(UTC):%H:%M:%S UTC}"
         )
         console.print(
             f"  Equity: ${equity_cents / 100:.2f}  "
@@ -679,9 +651,7 @@ class PaperMMTrader:
         """Main polling loop."""
         logger.info(
             "MM Paper Trader starting (domain=%s, spread=%d, poll=%ds)",
-            self._domain,
-            self._base_spread,
-            self._poll_interval,
+            self._domain, self._base_spread, self._poll_interval,
         )
 
         loop = asyncio.new_event_loop()
@@ -711,25 +681,23 @@ class PaperMMTrader:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Market-making paper trader for Kalshi")
-    ap.add_argument(
-        "--domain",
-        default="economics",
-        choices=["economics", "crypto"],
-        help="Domain for fair value model (default: economics)",
-    )
-    ap.add_argument("--model-dir", default="", help="Model directory override")
-    ap.add_argument("--spread", type=int, default=2, help="Base spread in cents (default: 2)")
-    ap.add_argument("--quote-size", type=int, default=10, help="Contracts per quote (default: 10)")
-    ap.add_argument(
-        "--max-inventory", type=int, default=50, help="Max net inventory per contract (default: 50)"
-    )
-    ap.add_argument(
-        "--poll-interval", type=int, default=60, help="Poll interval in seconds (default: 60)"
-    )
-    ap.add_argument("--once", action="store_true", help="Run single evaluation and exit")
-    ap.add_argument(
-        "--contracts", default=None, help="Comma-separated contract IDs (overrides discovery)"
-    )
+    ap.add_argument("--domain", default="economics",
+                    choices=["economics", "crypto"],
+                    help="Domain for fair value model (default: economics)")
+    ap.add_argument("--model-dir", default="",
+                    help="Model directory override")
+    ap.add_argument("--spread", type=int, default=2,
+                    help="Base spread in cents (default: 2)")
+    ap.add_argument("--quote-size", type=int, default=10,
+                    help="Contracts per quote (default: 10)")
+    ap.add_argument("--max-inventory", type=int, default=50,
+                    help="Max net inventory per contract (default: 50)")
+    ap.add_argument("--poll-interval", type=int, default=60,
+                    help="Poll interval in seconds (default: 60)")
+    ap.add_argument("--once", action="store_true",
+                    help="Run single evaluation and exit")
+    ap.add_argument("--contracts", default=None,
+                    help="Comma-separated contract IDs (overrides discovery)")
     args = ap.parse_args()
 
     contracts = args.contracts.split(",") if args.contracts else None

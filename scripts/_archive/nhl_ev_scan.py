@@ -102,8 +102,12 @@ def _score(
         "division",
     ):
         return None
-    yes_ask = _to_int_cents(market.get("yes_ask_dollars") or market.get("yes_ask"))
-    yes_bid = _to_int_cents(market.get("yes_bid_dollars") or market.get("yes_bid"))
+    yes_ask = _to_int_cents(
+        market.get("yes_ask_dollars") or market.get("yes_ask")
+    )
+    yes_bid = _to_int_cents(
+        market.get("yes_bid_dollars") or market.get("yes_bid")
+    )
     if yes_ask <= 0 or yes_ask >= 100:
         return None
     try:
@@ -155,7 +159,7 @@ async def main() -> None:
     top_cup = sorted(res.cup_champion.items(), key=lambda x: -x[1])[:8]
     print(f"Model loaded. {res.n_sims:,} bracket sims. Top 8 Cup probs:")
     for t, p in top_cup:
-        print(f"  {t:<5}  {p * 100:>5.1f}%")
+        print(f"  {t:<5}  {p*100:>5.1f}%")
 
     print("\nFetching active Kalshi NHL futures (KXNHL series)...")
     raw_markets = await _fetch_open_markets("KXNHL")
@@ -179,7 +183,7 @@ async def main() -> None:
         cup_renorm = {t: p / cup_total for t, p in cup_alive.items()}
     if cup_renorm:
         print("\n  Survivor renormalization (Cup):")
-        print(f"    raw sum across {len(cup_alive)} alive teams: {cup_total * 100:.1f}¢")
+        print(f"    raw sum across {len(cup_alive)} alive teams: {cup_total*100:.1f}¢")
         print(f"    redistributing to sum to 100¢ for fair comparison")
 
     # Build a new scored list with renormalized Cup probs
@@ -189,22 +193,13 @@ async def main() -> None:
             new_p = cup_renorm[s.team]
             new_edge = 100.0 * new_p - s.yes_ask
             new_ev = (new_p - s.p_market) / s.p_market if s.p_market > 0 else 0.0
-            rescored.append(
-                Scored(
-                    ticker=s.ticker,
-                    title=s.title,
-                    contract_type=s.contract_type,
-                    yes_bid=s.yes_bid,
-                    yes_ask=s.yes_ask,
-                    volume=s.volume,
-                    open_interest=s.open_interest,
-                    p_model=new_p,
-                    p_market=s.p_market,
-                    edge_cents=new_edge,
-                    ev_per_dollar=new_ev,
-                    team=s.team,
-                )
-            )
+            rescored.append(Scored(
+                ticker=s.ticker, title=s.title, contract_type=s.contract_type,
+                yes_bid=s.yes_bid, yes_ask=s.yes_ask, volume=s.volume,
+                open_interest=s.open_interest,
+                p_model=new_p, p_market=s.p_market,
+                edge_cents=new_edge, ev_per_dollar=new_ev, team=s.team,
+            ))
         else:
             rescored.append(s)
     scored = rescored
@@ -222,11 +217,12 @@ async def main() -> None:
         if not rows:
             continue
         positive = [s for s in rows if s.edge_cents > 0.0]
-        print(
-            f"=== {ctype.upper().replace('_', ' ')} "
-            f"({len(rows)} contracts, {len(positive)} positive-edge) ==="
+        print(f"=== {ctype.upper().replace('_', ' ')} "
+              f"({len(rows)} contracts, {len(positive)} positive-edge) ===")
+        header = (
+            f"{'Team':<5} {'Ask':>5} {'Model':>7} {'Edge':>7} "
+            f"{'EV/$':>7} {'Bid':>5} {'OI':>9}"
         )
-        header = f"{'Team':<5} {'Ask':>5} {'Model':>7} {'Edge':>7} {'EV/$':>7} {'Bid':>5} {'OI':>9}"
         print(header)
         print("-" * len(header))
         # Show all positive-edge, plus top-3 negative for context
@@ -234,22 +230,23 @@ async def main() -> None:
         for s in positive_sorted:
             print(
                 f"{s.team:<5} {s.yes_ask:>4}¢ "
-                f"{s.p_model * 100:>6.1f}¢ "
+                f"{s.p_model*100:>6.1f}¢ "
                 f"{s.edge_cents:>+6.1f}¢ "
-                f"{s.ev_per_dollar * 100:>+6.1f}% "
+                f"{s.ev_per_dollar*100:>+6.1f}% "
                 f"{s.yes_bid:>4}¢ "
                 f"{s.open_interest:>9,.0f}"
             )
         # Also show worst overpriced (negative edge bottom 5)
-        neg = sorted([s for s in rows if s.edge_cents < -3.0], key=lambda s: s.edge_cents)[:5]
+        neg = sorted([s for s in rows if s.edge_cents < -3.0],
+                     key=lambda s: s.edge_cents)[:5]
         if neg:
             print("  ...overpriced by market (model says less):")
             for s in neg:
                 print(
                     f"  {s.team:<5} {s.yes_ask:>4}¢ "
-                    f"{s.p_model * 100:>6.1f}¢ "
+                    f"{s.p_model*100:>6.1f}¢ "
                     f"{s.edge_cents:>+6.1f}¢ "
-                    f"{s.ev_per_dollar * 100:>+6.1f}%"
+                    f"{s.ev_per_dollar*100:>+6.1f}%"
                 )
         print()
 

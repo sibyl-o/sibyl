@@ -63,7 +63,9 @@ def _list_candidates(store: FeatureStore, domain: str | None) -> list[FeatureMet
         results = [r for r in results if r.domain == domain]
     # Skip already-judged entries.
     results = [
-        r for r in results if "accepted" not in (r.tags or []) and "rejected" not in (r.tags or [])
+        r
+        for r in results
+        if "accepted" not in (r.tags or []) and "rejected" not in (r.tags or [])
     ]
     return results
 

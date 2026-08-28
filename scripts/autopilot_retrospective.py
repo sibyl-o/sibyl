@@ -146,10 +146,8 @@ def summarize_audit(events: list[dict[str, Any]]) -> dict[str, Any]:
         if decision:
             by_domain[domain]["decisions"][decision] += 1
     # Convert defaultdict counters back to plain dicts for JSON dumping.
-    return {
-        dom: {"events": data["events"], "decisions": dict(data["decisions"])}
-        for dom, data in by_domain.items()
-    }
+    return {dom: {"events": data["events"], "decisions": dict(data["decisions"])}
+            for dom, data in by_domain.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +232,9 @@ def load_git_log(*, repo_dir: Path, since: str = "7 days ago") -> list[str]:
     """
     cmd = ["git", "-C", str(repo_dir), "log", f"--since={since}", "--oneline"]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=30, check=False
+        )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         logger.info("git log unavailable: %s", exc)
         return []
@@ -298,7 +298,9 @@ def run_retrospective(
 
     mlflow_loader = mlflow_loader or load_mlflow_runs
     try:
-        mlflow_runs = mlflow_loader(domains=domains, since=since, tracking_uri=tracking_uri)
+        mlflow_runs = mlflow_loader(
+            domains=domains, since=since, tracking_uri=tracking_uri
+        )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("mlflow loader failed: %s", exc)
         mlflow_runs = {}
@@ -373,12 +375,16 @@ def run_retrospective(
 
 @app.command()
 def main(
-    audit_path: Path = typer.Option(Path("data/audit_trail.jsonl"), "--audit-path"),
+    audit_path: Path = typer.Option(
+        Path("data/audit_trail.jsonl"), "--audit-path"
+    ),
     repo_dir: Path = typer.Option(Path("."), "--repo-dir"),
     output_dir: Path = typer.Option(Path("data/llm_reports"), "--output-dir"),
     days: int = typer.Option(7, "--days"),
     model: str = typer.Option("claude-haiku-4-5-20251001", "--model"),
-    tracking_uri: str = typer.Option("", "--tracking-uri", help="Override MLFLOW_TRACKING_URI"),
+    tracking_uri: str = typer.Option(
+        "", "--tracking-uri", help="Override MLFLOW_TRACKING_URI"
+    ),
 ) -> None:
     """Generate the weekly autopilot retrospective."""
     out = run_retrospective(

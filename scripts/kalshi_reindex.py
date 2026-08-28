@@ -187,7 +187,10 @@ def run_kalshi_reindex(
     from sibyl.llm.batch_jobs import run_batch
 
     # Build the run_batch input without the internal _hash/_out fields.
-    run_items = [{k: v for k, v in item.items() if not k.startswith("_")} for item in items]
+    run_items = [
+        {k: v for k, v in item.items() if not k.startswith("_")}
+        for item in items
+    ]
     results = run_batch(
         items=run_items,
         prompt_template=REINDEX_PROMPT,
@@ -224,17 +227,16 @@ def run_kalshi_reindex(
 
     logger.info(
         "reindex done: processed=%d skipped=%d errors=%d (events=%d)",
-        processed,
-        skipped,
-        errors,
-        len(seen_events),
+        processed, skipped, errors, len(seen_events),
     )
     return {"processed": processed, "skipped": skipped, "errors": errors}
 
 
 @app.command()
 def main(
-    output_dir: Path = typer.Option(Path("data/research/kalshi_contract_index"), "--output-dir"),
+    output_dir: Path = typer.Option(
+        Path("data/research/kalshi_contract_index"), "--output-dir"
+    ),
     limit: int = typer.Option(0, "--limit", help="0 = no limit"),
     force: bool = typer.Option(False, "--force", help="Ignore content-hash skip"),
     model: str = typer.Option("claude-haiku-4-5-20251001", "--model"),

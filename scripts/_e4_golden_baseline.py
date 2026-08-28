@@ -7,7 +7,6 @@ between baseline and post-refactor runs, so partial local data is fine.
 
 Usage: _e4_golden_baseline.py <out.parquet> <n_tickers> <data_dir>
 """
-
 import sys
 import pandas as pd
 
@@ -42,7 +41,5 @@ feat_df = feat_df.sort_index(axis=1)
 if not isinstance(feat_df.index, pd.MultiIndex):
     feat_df = feat_df.reset_index(drop=True)
 feat_df.to_parquet(OUT)
-target.reset_index(drop=True).to_frame("target").to_parquet(
-    OUT.replace(".parquet", "_target.parquet")
-)
+target.reset_index(drop=True).to_frame("target").to_parquet(OUT.replace(".parquet", "_target.parquet"))
 print(f"GOLDEN wrote {OUT} rows={feat_df.shape[0]} cols={feat_df.shape[1]}")

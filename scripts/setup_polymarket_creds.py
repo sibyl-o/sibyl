@@ -82,7 +82,6 @@ def main() -> None:
     # Extract the wallet address from the private key
     try:
         from eth_account import Account
-
         address = Account.from_key(private_key).address
     except ImportError:
         address = "<your-wallet-address>"

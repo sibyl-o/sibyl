@@ -644,10 +644,15 @@ def main() -> None:
         edge_acc = near_money_r.get("edge_over_bs_acc", 0)
         edge_brier = near_money_r.get("edge_over_bs_brier", 0)
         lines = [
-            f"Near-money contracts: {nm_n:,} / {all_n:,} ({nm_pct:.1f}% of validation set)",
-            f"Accuracy: {all_acc:.1%} -> {nm_acc:.1%} ({acc_delta:+.1%})",
-            f"AUC: {all_auc:.4f} -> {nm_auc:.4f} ({auc_delta:+.4f})",
-            f"Model edge over BS (near-money): {edge_acc:+.1%} accuracy, {edge_brier:+.4f} Brier",
+            f"Near-money contracts: {nm_n:,} / {all_n:,}"
+            f" ({nm_pct:.1f}% of validation set)",
+            f"Accuracy: {all_acc:.1%} -> {nm_acc:.1%}"
+            f" ({acc_delta:+.1%})",
+            f"AUC: {all_auc:.4f} -> {nm_auc:.4f}"
+            f" ({auc_delta:+.4f})",
+            f"Model edge over BS (near-money):"
+            f" {edge_acc:+.1%} accuracy,"
+            f" {edge_brier:+.4f} Brier",
             "",
             "Interpretation:",
         ]

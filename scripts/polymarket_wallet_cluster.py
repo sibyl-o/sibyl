@@ -144,10 +144,7 @@ def _load_profiles(profiles_path: Path) -> list[dict[str, Any]]:
         if isinstance(data, dict):
             # dict-of-wallets layout (e.g. ``WalletProfiler.load()`` shape)
             return [
-                {
-                    **(v if isinstance(v, dict) else {}),
-                    "wallet": v.get("wallet", k) if isinstance(v, dict) else k,
-                }
+                {**(v if isinstance(v, dict) else {}), "wallet": v.get("wallet", k) if isinstance(v, dict) else k}
                 for k, v in data.items()
             ]
         if isinstance(data, list):
@@ -176,9 +173,15 @@ def _build_profile_dict(row: dict[str, Any]) -> dict[str, Any]:
         "avg_holding_period_hours": round(
             float(row.get("avg_holding_period_hours", 0.0) or 0.0), 2
         ),
-        "trade_frequency_per_day": round(float(row.get("trade_frequency_per_day", 0.0) or 0.0), 2),
-        "avg_trade_size_usd": round(float(row.get("avg_trade_size_usd", 0.0) or 0.0), 2),
-        "domain_concentration": round(float(row.get("domain_concentration", 0.0) or 0.0), 3),
+        "trade_frequency_per_day": round(
+            float(row.get("trade_frequency_per_day", 0.0) or 0.0), 2
+        ),
+        "avg_trade_size_usd": round(
+            float(row.get("avg_trade_size_usd", 0.0) or 0.0), 2
+        ),
+        "domain_concentration": round(
+            float(row.get("domain_concentration", 0.0) or 0.0), 3
+        ),
         "top_domains": ",".join(top_domains[:3]) if top_domains else "(none)",
         "max_consecutive_wins": int(row.get("max_consecutive_wins", 0) or 0),
         "max_consecutive_losses": int(row.get("max_consecutive_losses", 0) or 0),
@@ -191,7 +194,9 @@ def _select_top_n(rows: list[dict[str, Any]], top_n: int) -> list[dict[str, Any]
 
     def _vol(r: dict[str, Any]) -> float:
         try:
-            return float(r.get("avg_trade_size_usd", 0) or 0) * float(r.get("total_trades", 0) or 0)
+            return float(r.get("avg_trade_size_usd", 0) or 0) * float(
+                r.get("total_trades", 0) or 0
+            )
         except (TypeError, ValueError):
             return 0.0
 
@@ -340,8 +345,7 @@ def _maybe_write_config(
     out_path.write_text("\n".join(lines), encoding="utf-8")
     logger.info(
         "wrote cluster weights snippet: %d cluster(s) -> %s",
-        len(cluster_summaries),
-        out_path,
+        len(cluster_summaries), out_path,
     )
     return out_path
 

@@ -59,66 +59,19 @@ from sibyl.domains.equities.earnings_transcripts import (  # noqa: E402
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("earnings_transcript_features")
 
-app = typer.Typer(
-    add_completion=False,
-    no_args_is_help=True,
-    help="Extract earnings-call LLM features for the equities watchlist.",
-)
+app = typer.Typer(add_completion=False, no_args_is_help=True,
+                  help="Extract earnings-call LLM features for the equities watchlist.")
 
 
 # Hard-coded fallback when the watchlist config is missing — keeps the
 # systemd timer producing output even on a fresh checkout.
 DEFAULT_TICKERS: list[str] = [
-    "AAPL",
-    "MSFT",
-    "NVDA",
-    "GOOGL",
-    "GOOG",
-    "AMZN",
-    "META",
-    "AVGO",
-    "TSLA",
-    "BRK-B",
-    "LLY",
-    "JPM",
-    "V",
-    "UNH",
-    "XOM",
-    "MA",
-    "JNJ",
-    "PG",
-    "HD",
-    "COST",
-    "MRK",
-    "ABBV",
-    "ORCL",
-    "CVX",
-    "BAC",
-    "KO",
-    "WMT",
-    "ADBE",
-    "CRM",
-    "NFLX",
-    "AMD",
-    "PEP",
-    "TMO",
-    "LIN",
-    "ACN",
-    "MCD",
-    "CSCO",
-    "ABT",
-    "WFC",
-    "DHR",
-    "INTU",
-    "DIS",
-    "TXN",
-    "QCOM",
-    "IBM",
-    "CMCSA",
-    "VZ",
-    "GE",
-    "AMGN",
-    "PFE",
+    "AAPL", "MSFT", "NVDA", "GOOGL", "GOOG", "AMZN", "META", "AVGO",
+    "TSLA", "BRK-B", "LLY", "JPM", "V", "UNH", "XOM", "MA", "JNJ", "PG",
+    "HD", "COST", "MRK", "ABBV", "ORCL", "CVX", "BAC", "KO", "WMT",
+    "ADBE", "CRM", "NFLX", "AMD", "PEP", "TMO", "LIN", "ACN", "MCD",
+    "CSCO", "ABT", "WFC", "DHR", "INTU", "DIS", "TXN", "QCOM", "IBM",
+    "CMCSA", "VZ", "GE", "AMGN", "PFE",
 ]
 
 DEFAULT_MODEL = "claude-haiku-4-5-20251001"
@@ -282,13 +235,11 @@ def run_earnings_features(
         out = _write_placeholder(output_dir, "no_api_keys")
         logger.info("no FINNHUB_API_KEY/FMP_API_KEY set; wrote %s", out)
         if own_fetcher:
-
             async def _close_only():
                 try:
                     await fetcher.close()
                 except Exception:
                     logger.warning("fetcher close failed", exc_info=True)
-
             asyncio.run(_close_only())
         return [out]
 
