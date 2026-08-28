@@ -86,3 +86,85 @@ verdict; the adaptive streams' is not.
 NOT F4. The identification failure is real but its cause moved from structural
 to operational, and the target is quantified: get unobserved mass under ~0.27%
 per stream.
+
+---
+
+# PART 2 — the invalid_artifact rows are also recoverable, and WHY they were lost
+
+## The parser required the ENTIRE response to be bare JSON
+
+`generators.py:249` does `params = json.loads(text)` on the whole model
+response, then range-checks against `_BOUNDS`. The failure message format
+(`f"{name}={val} out of [{lo}, {hi}]"` vs `text[:120]`) separates the two
+classes exactly. Measured over all 492 `invalid_artifact` rows:
+
+    RANGE violations (correctly rejected)      7   1.4%
+    PARSE failures                           485  98.6%
+      of which an IN-BOUNDS triple is
+      extractable from the recorded text     397  81.9% of all invalid rows
+
+**397 of 492 carried a perfectly valid proposal that was discarded over
+formatting.** The dominant modes are a leading `+` on a number
+(`"shift_sd": +0.150000` — not legal JSON) and valid JSON accompanied by prose.
+
+## Replayed, with the same bitwise null test
+
+    NULL TEST   15/15 recorded gated_scored rows reproduced BITWISE
+    scored      397/397, zero failures, 163s
+
+    stream   recovered   pass rate      observed eligible rate
+    f               88       0.045                       0.100
+    a_own          153       0.634                       0.581
+    a_null         156       0.071                       0.088
+
+**These behave roughly LIKE the observed data** — unlike tail_floor, where
+0/488 passed. That is the expected signature: a parse failure is about output
+formatting and is close to ignorable, whereas the tail-floor envelope censors
+narrow densities and is sharply non-ignorable. The two recoveries are
+qualitatively different, and the data says so rather than the analyst.
+
+## Cumulative effect on identification
+
+    stage                          unobs a_own / a_null   width     vs budget
+    0. as sealed                        0.0751 / 0.1200   0.19514      35.8x
+    1. + tail_floor replay              0.0589 / 0.0638   0.12266      22.5x
+    2. + invalid_artifact replay        0.0190 / 0.0232   0.04219       8.5x
+
+Observed separation is stable across all three (+0.4907 / +0.4966 / +0.4959),
+which is itself reassuring — the recoveries move the BOUND, not the estimate.
+
+## The floor for THIS corpus, and the two code defects behind it
+
+Truly unrecoverable from the sealed rows:
+
+    a_own    error 0.36% + abstained 0.05% + unrecovered invalid 0.91%  = 1.32%
+    a_null                 abstained 0.49% + unrecovered invalid 0.92%  = 1.41%
+
+giving a floor near 5x budget. The residual invalid mass is unrecoverable for
+one reason only: `InvalidArtifact(text[:120])` (generators.py:254) TRUNCATES
+the response, so any proposal whose JSON sat past 120 characters is gone.
+
+**Two defects, both small, both with large effect on a FUTURE lineage:**
+
+1. `generators.py:249` — `json.loads(text)` should extract the JSON object from
+   the response rather than require the whole response to be bare JSON. This
+   alone would have prevented ~81.9% of all invalid_artifact rows.
+2. `generators.py:254` — storing `text[:120]` destroys retrospective
+   recoverability. Store the full text.
+
+**NEITHER MAY BE APPLIED TO THE A7 LINEAGE.** `generators.py` is hash-pinned in
+the driver's `INSTRUMENT_HASHES`; editing it breaks the provenance the sealed
+corpus depends on. These are proposals for the next lineage, not fixes to this
+one.
+
+## Where a repaired collection would land
+
+With the extractor fixed at collection time, `invalid_artifact` drops to ~0.3%
+(the 7 genuine range violations plus responses with no proposal at all), and
+`error` is retryable. Residual would then be dominated by `abstained` —
+0.05% (a_own) / 0.49% (a_null) — landing roughly 1x-3x budget depending on
+whether an abstention is treated as censored data or as "no proposal exists".
+
+That last question is a genuine estimand choice and is NOT settled here. It is
+flagged rather than assumed, because assuming it is exactly the error that cost
+this document three signatures.
