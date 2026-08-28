@@ -203,9 +203,7 @@ def build_app() -> FastAPI:
         for name in tables:
             # DESCRIBE returns (column_name, column_type, null, key, default, extra)
             rows = conn.execute(f'DESCRIBE "{name}"').fetchall()
-            columns[name] = [
-                {"name": r[0], "type": r[1]} for r in rows
-            ]
+            columns[name] = [{"name": r[0], "type": r[1]} for r in rows]
         return {"tables": tables, "columns": columns}
 
     @app.post("/sql")

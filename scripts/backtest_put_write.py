@@ -46,7 +46,9 @@ def main() -> int:
         print(f"[backtest] data load failed: {exc}", file=sys.stderr)
         return 1
 
-    print(f"  SPY: {len(prices)} rows, {prices['date'].min().date()} → {prices['date'].max().date()}")
+    print(
+        f"  SPY: {len(prices)} rows, {prices['date'].min().date()} → {prices['date'].max().date()}"
+    )
     print(f"  VIX: {len(vix)} rows")
 
     cfg = BacktestConfig(

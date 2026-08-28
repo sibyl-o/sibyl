@@ -109,11 +109,7 @@ def count_r_files() -> int:
     """R scripts repo-wide (r_strategies/ flywheel suite + domain bayesian/
     ingestion scripts), excluding .venv/renv/.git — matches /sync Layer 1."""
     skip = {".venv", "renv", ".git"}
-    return sum(
-        1
-        for p in REPO_ROOT.rglob("*.R")
-        if not skip & set(p.relative_to(REPO_ROOT).parts)
-    )
+    return sum(1 for p in REPO_ROOT.rglob("*.R") if not skip & set(p.relative_to(REPO_ROOT).parts))
 
 
 def compute_stats() -> dict[str, int]:
@@ -213,7 +209,9 @@ def _rules_for(rel_path: str) -> list[tuple[re.Pattern[str], object]]:
             ),
             # Stats table:  | OCaml source | 235 files (124 lib + 111 test, ~24K + ~25K LOC) |
             (
-                re.compile(r"(\| OCaml source \| )\d+( files \()\d+( lib \+ )\d+( test, [^)]*\) \|)"),
+                re.compile(
+                    r"(\| OCaml source \| )\d+( files \()\d+( lib \+ )\d+( test, [^)]*\) \|)"
+                ),
                 lambda m, s: (
                     f"{m.group(1)}{s['ocaml_files']}{m.group(2)}{s['ocaml_lib']}"
                     f"{m.group(3)}{s['ocaml_test']}{m.group(4)}"

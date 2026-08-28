@@ -26,12 +26,12 @@ def _search_space() -> list[SweepConfig]:
     return [
         SweepConfig(*vals)
         for vals in product(
-            [4, 6],              # max_depth
-            [0.03, 0.05],        # learning_rate
-            [0.7, 0.8],          # subsample
-            [0.7, 0.8],          # colsample_bytree
-            [0.05, 0.10],        # reg_alpha
-            [1.0, 1.5],          # reg_lambda
+            [4, 6],  # max_depth
+            [0.03, 0.05],  # learning_rate
+            [0.7, 0.8],  # subsample
+            [0.7, 0.8],  # colsample_bytree
+            [0.05, 0.10],  # reg_alpha
+            [1.0, 1.5],  # reg_lambda
         )
     ]
 

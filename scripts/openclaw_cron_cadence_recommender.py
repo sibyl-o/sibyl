@@ -28,8 +28,10 @@ logger = logging.getLogger("cadence-tuner")
 
 # Heuristic thresholds — tuned for typical 7d windows.
 NOOP_FIRE_RATIO_THRESHOLD = 0.95  # >95% no-op fires → cadence too tight
-ACTIONABLE_FIRE_THRESHOLD = 5     # ≥5 actionable fires/week → cadence sane
-SPARSE_ACTIONABLE_THRESHOLD = 3   # <3 actionable fires/week with avg gap > cadence → consider tightening
+ACTIONABLE_FIRE_THRESHOLD = 5  # ≥5 actionable fires/week → cadence sane
+SPARSE_ACTIONABLE_THRESHOLD = (
+    3  # <3 actionable fires/week with avg gap > cadence → consider tightening
+)
 MIN_FIRES_FOR_RECOMMENDATION = 14  # Need at least 2 fires/day to have data
 
 
@@ -111,7 +113,7 @@ def _recommend(name: str, stats: dict[str, Any]) -> str | None:
     if n_actionable >= ACTIONABLE_FIRE_THRESHOLD * 3 and ratio_noop < 0.3:
         # Most fires actionable — could mean we're missing fires between cadences.
         return (
-            f"{name}: {n} fires, {n_actionable} actionable ({(1-ratio_noop):.0%}) "
+            f"{name}: {n} fires, {n_actionable} actionable ({(1 - ratio_noop):.0%}) "
             f"in 7d → could TIGHTEN to catch faster signals (or convert to event-triggered)"
         )
 
@@ -193,9 +195,13 @@ def main() -> int:
 
     lesson_id = _write_synthesis(summary, recommendations, dry_run=args.dry_run)
     if args.dry_run:
-        print(f"[cadence-tuner] DRY RUN: would write synthesis lesson with {len(recommendations)} recs")
+        print(
+            f"[cadence-tuner] DRY RUN: would write synthesis lesson with {len(recommendations)} recs"
+        )
     else:
-        print(f"[cadence-tuner] wrote synthesis lesson_id={lesson_id} with {len(recommendations)} recs")
+        print(
+            f"[cadence-tuner] wrote synthesis lesson_id={lesson_id} with {len(recommendations)} recs"
+        )
     return 0
 
 

@@ -22,24 +22,38 @@ EXPERIMENTS = {
     },
     "v8e": {
         "desc": "v8c + quality gate 20%",
-        "overrides": {"rank_normalize": False, "use_meta_features": False, "quality_gate_pct": 0.20},
+        "overrides": {
+            "rank_normalize": False,
+            "use_meta_features": False,
+            "quality_gate_pct": 0.20,
+        },
     },
     "v8f": {
         "desc": "v8c + meta-features (top 30)",
-        "overrides": {"rank_normalize": False, "use_meta_features": True, "meta_feature_top_n": 30, "quality_gate_pct": 0.0},
+        "overrides": {
+            "rank_normalize": False,
+            "use_meta_features": True,
+            "meta_feature_top_n": 30,
+            "quality_gate_pct": 0.0,
+        },
     },
     "v8g": {
         "desc": "v8c + relaxed options NaN threshold",
-        "overrides": {"rank_normalize": False, "use_meta_features": False, "quality_gate_pct": 0.0, "options_nan_threshold": 0.80},
+        "overrides": {
+            "rank_normalize": False,
+            "use_meta_features": False,
+            "quality_gate_pct": 0.0,
+            "options_nan_threshold": 0.80,
+        },
     },
 }
 
 
 def run_experiment(name: str, exp: dict) -> dict:
     """Run a single experiment and return metrics."""
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f"EXPERIMENT: {name} — {exp['desc']}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
     overrides = {"output_dir": f"models/equities_{name}", **exp["overrides"]}
     config = EquitiesTrainerConfig.v8_alpha_preset(**overrides)
@@ -80,9 +94,9 @@ def main():
         results[name] = metrics
 
     # Summary table
-    print(f"\n\n{'='*70}")
+    print(f"\n\n{'=' * 70}")
     print("ABLATION SUMMARY (all vs v8c baseline)")
-    print(f"{'='*70}")
+    print(f"{'=' * 70}")
 
     # Load baselines
     try:
@@ -97,13 +111,19 @@ def main():
     print("-" * len(header))
 
     if v8b:
-        print(f"{'v8b':<6} {'(no residualization)':<25} {v8b.get('rank_ic',0):>7.4f} {v8b.get('rank_ic_ir',0):>7.3f} {v8b.get('hit_rate',0):>5.1%} {v8b.get('monotonicity',0):>5.2f} {v8b.get('ndcg',0):>6.4f}")
+        print(
+            f"{'v8b':<6} {'(no residualization)':<25} {v8b.get('rank_ic', 0):>7.4f} {v8b.get('rank_ic_ir', 0):>7.3f} {v8b.get('hit_rate', 0):>5.1%} {v8b.get('monotonicity', 0):>5.2f} {v8b.get('ndcg', 0):>6.4f}"
+        )
     if v8c:
-        print(f"{'v8c':<6} {'(residualization only)':<25} {v8c.get('rank_ic',0):>7.4f} {v8c.get('rank_ic_ir',0):>7.3f} {v8c.get('hit_rate',0):>5.1%} {v8c.get('monotonicity',0):>5.2f} {v8c.get('ndcg',0):>6.4f}")
+        print(
+            f"{'v8c':<6} {'(residualization only)':<25} {v8c.get('rank_ic', 0):>7.4f} {v8c.get('rank_ic_ir', 0):>7.3f} {v8c.get('hit_rate', 0):>5.1%} {v8c.get('monotonicity', 0):>5.2f} {v8c.get('ndcg', 0):>6.4f}"
+        )
 
     for name, metrics in results.items():
         lever = EXPERIMENTS[name]["desc"].replace("v8c + ", "")
-        print(f"{name:<6} {lever:<25} {metrics.get('rank_ic',0):>7.4f} {metrics.get('rank_ic_ir',0):>7.3f} {metrics.get('hit_rate',0):>5.1%} {metrics.get('monotonicity',0):>5.2f} {metrics.get('ndcg',0):>6.4f}")
+        print(
+            f"{name:<6} {lever:<25} {metrics.get('rank_ic', 0):>7.4f} {metrics.get('rank_ic_ir', 0):>7.3f} {metrics.get('hit_rate', 0):>5.1%} {metrics.get('monotonicity', 0):>5.2f} {metrics.get('ndcg', 0):>6.4f}"
+        )
 
 
 if __name__ == "__main__":

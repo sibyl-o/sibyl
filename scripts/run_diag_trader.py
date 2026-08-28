@@ -33,27 +33,29 @@ async def main() -> None:
     config = load_config("configs/paper_crypto.toml")
     trader = create_live_trader(config, domain="crypto", strategy="directional", paper=True)
 
-    print(f"\n{'='*70}")
+    print(f"\n{'=' * 70}")
     print(f"CONTRACT IDs: {len(trader._config.contract_ids)}")
     for c in trader._config.contract_ids[:6]:
         print(f"  {c}")
     if len(trader._config.contract_ids) > 6:
         print(f"  ... and {len(trader._config.contract_ids) - 6} more")
-    print(f"{'='*70}\n")
+    print(f"{'=' * 70}\n")
 
     # Run 3 cycles manually
     trader._running = True
     for i in range(3):
-        print(f"\n--- CYCLE {i+1} ---")
+        print(f"\n--- CYCLE {i + 1} ---")
         await trader._poll_cycle()
         stats = trader.stats
-        print(f"  Stats: signals_generated={stats['signals_generated']}, "
-              f"signals_approved={stats['signals_approved']}, "
-              f"fills={stats['fill_count']}, "
-              f"positions={stats['position_count']}")
+        print(
+            f"  Stats: signals_generated={stats['signals_generated']}, "
+            f"signals_approved={stats['signals_approved']}, "
+            f"fills={stats['fill_count']}, "
+            f"positions={stats['position_count']}"
+        )
 
     trader._running = False
-    print(f"\n{'='*70}")
+    print(f"\n{'=' * 70}")
     print("DONE — check DIAG lines above for signal kill points")
 
 

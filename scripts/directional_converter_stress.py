@@ -86,6 +86,7 @@ def _try_import_converter():
             DirectionalConverter,
             DirectionalEdge,
         )
+
         return DirectionalConverter, DirectionalEdge
     except Exception as exc:  # noqa: BLE001
         logger.error("Cannot import DirectionalConverter: %s", exc)
@@ -119,9 +120,7 @@ def _check_stacker_stable(stacker_cls: Any) -> tuple[str, dict[str, Any]]:
         rng = random.Random(17)
         n_experts = 4
         # Construct synthetic expert probabilities with known best expert
-        experts_preds = [
-            [rng.random() for _ in range(256)] for _ in range(n_experts)
-        ]
+        experts_preds = [[rng.random() for _ in range(256)] for _ in range(n_experts)]
         outcomes = [int(p > 0.5) for p in experts_preds[0]]
 
         # Attempt two common init signatures -- fall back to a heuristic check
@@ -158,7 +157,10 @@ def _check_stacker_stable(stacker_cls: Any) -> tuple[str, dict[str, Any]]:
             return "failed", {"reason": "empty weights"}
         total = float(sum(w))
         if not (0.5 < total < 1.5):  # allow unnormalized outputs within tolerance
-            return "failed", {"reason": f"weights do not sum near 1 (sum={total:.3f})", "weights": w}
+            return "failed", {
+                "reason": f"weights do not sum near 1 (sum={total:.3f})",
+                "weights": w,
+            }
         # Check no weight > 0.95 (would indicate over-concentration on one expert,
         # e.g. BS moneyness or distance feature dominating)
         if max(w) > 0.95 * total:
@@ -260,9 +262,7 @@ def _run_case(
 
     # Options expert "activates" if at least one contract has edge in the
     # 40-60 cent zone where BS is genuinely informative.
-    active_zone = [
-        e for e in edges_sorted if 30 <= e.market_price_cents <= 70
-    ]
+    active_zone = [e for e in edges_sorted if 30 <= e.market_price_cents <= 70]
     options_expert_active = len(active_zone) > 0
 
     probs_mean = sum(probs) / len(probs)

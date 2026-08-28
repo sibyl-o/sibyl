@@ -55,8 +55,12 @@ def _fetch_all() -> dict:
     # Batch download for speed
     try:
         data = yf.download(
-            symbols, period="5d", interval="1d",
-            group_by="ticker", progress=False, threads=True,
+            symbols,
+            period="5d",
+            interval="1d",
+            group_by="ticker",
+            progress=False,
+            threads=True,
         )
     except Exception:
         return results
@@ -240,9 +244,7 @@ def main() -> None:
     global INTERVAL
 
     parser = argparse.ArgumentParser(description="Live market monitor")
-    parser.add_argument(
-        "--interval", type=int, default=60, help="Refresh interval (seconds)"
-    )
+    parser.add_argument("--interval", type=int, default=60, help="Refresh interval (seconds)")
     args = parser.parse_args()
     INTERVAL = args.interval
 

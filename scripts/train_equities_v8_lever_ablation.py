@@ -129,9 +129,7 @@ def register_model(
 
     now_iso = datetime.now(UTC).isoformat()
     rel_path = (
-        str(output_dir.relative_to(PROJECT_ROOT))
-        if output_dir.is_absolute()
-        else str(output_dir)
+        str(output_dir.relative_to(PROJECT_ROOT)) if output_dir.is_absolute() else str(output_dir)
     )
     entry = ModelEntry(
         model_id=output_dir.name,
@@ -181,15 +179,20 @@ def run(lever: str, date: str, *, dry_run: bool) -> int:
     if dry_run:
         # Substrate-only dry-run: print resolved config, skip training, skip
         # registry write. Exits 0 to keep the substrate test green on Mac.
-        print(json.dumps({
-            "lever": lever,
-            "output_dir": str(output_dir),
-            "residualize_target": config.residualize_target,
-            "rank_normalize": config.rank_normalize,
-            "use_meta_features": config.use_meta_features,
-            "target_horizon_days": config.target_horizon_days,
-            "n_estimators": config.n_estimators,
-        }, indent=2))
+        print(
+            json.dumps(
+                {
+                    "lever": lever,
+                    "output_dir": str(output_dir),
+                    "residualize_target": config.residualize_target,
+                    "rank_normalize": config.rank_normalize,
+                    "use_meta_features": config.use_meta_features,
+                    "target_horizon_days": config.target_horizon_days,
+                    "n_estimators": config.n_estimators,
+                },
+                indent=2,
+            )
+        )
         return 0
 
     from sibyl.domains.equities.trainer import EquitiesModelTrainer

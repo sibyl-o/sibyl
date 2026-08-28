@@ -46,8 +46,10 @@ async def main() -> None:
             print(f"  {asset}: NO DATA - price service empty!")
         else:
             spot = float(prices["close"].iloc[-1])
-            print(f"  {asset}: {len(prices)} bars, spot=${spot:,.0f}, "
-                  f"range=[{prices['close'].min():,.0f} - {prices['close'].max():,.0f}]")
+            print(
+                f"  {asset}: {len(prices)} bars, spot=${spot:,.0f}, "
+                f"range=[{prices['close'].min():,.0f} - {prices['close'].max():,.0f}]"
+            )
             print(f"        latest bar: {prices.index[-1]}")
 
     # --- Step 2: Generate paper contracts ---
@@ -74,8 +76,10 @@ async def main() -> None:
         if meta is None:
             print(f"  {c}: PARSE FAILED!")
         else:
-            print(f"  {c}: domain={meta.domain}, type={meta.contract_type}, "
-                  f"asset={meta.extra.get('asset')}, strike={meta.extra.get('strike')}")
+            print(
+                f"  {c}: domain={meta.domain}, type={meta.contract_type}, "
+                f"asset={meta.extra.get('asset')}, strike={meta.extra.get('strike')}"
+            )
 
     # --- Step 4: Load ML model ---
     print("\n[4] Loading crypto model...")

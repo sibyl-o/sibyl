@@ -41,8 +41,21 @@ UNIVERSE_FILE = PROJECT_ROOT / "configs" / "weather_cities.txt"
 # script can boot without importing the (heavier) weather domain just for
 # a city list.
 DEFAULT_CITIES = (
-    "NYC", "CHI", "LAX", "DFW", "DEN", "MIA", "PHX", "SEA",
-    "ATL", "BOS", "MSP", "DTW", "STL", "SFO", "DCA",
+    "NYC",
+    "CHI",
+    "LAX",
+    "DFW",
+    "DEN",
+    "MIA",
+    "PHX",
+    "SEA",
+    "ATL",
+    "BOS",
+    "MSP",
+    "DTW",
+    "STL",
+    "SFO",
+    "DCA",
 )
 
 
@@ -100,12 +113,13 @@ async def write_cycle(cities: list[str], target_date: str) -> int:
     """Fetch + atomic-write one full cycle. Returns count of cities written."""
     payload = await run_once(cities, target_date)
     _atomic_write(ENSEMBLE_FILE, payload)
-    n_ok = sum(
-        1 for v in payload["cities"].values() if isinstance(v, dict) and "error" not in v
-    )
+    n_ok = sum(1 for v in payload["cities"].values() if isinstance(v, dict) and "error" not in v)
     logger.info(
         "weather-ensemble: wrote %d/%d cities to %s (target=%s)",
-        n_ok, len(cities), ENSEMBLE_FILE, target_date,
+        n_ok,
+        len(cities),
+        ENSEMBLE_FILE,
+        target_date,
     )
     return n_ok
 

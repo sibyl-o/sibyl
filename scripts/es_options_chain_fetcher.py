@@ -241,7 +241,9 @@ async def run_once(*, host: str, port: int, client_id: int) -> int:
     _atomic_write(CHAIN_FILE, payload)
     logger.info(
         "es-options-chain: wrote %d contracts (front_month=%s) to %s",
-        payload["total_contracts"], chain.get("front_month"), CHAIN_FILE,
+        payload["total_contracts"],
+        chain.get("front_month"),
+        CHAIN_FILE,
     )
     return payload["total_contracts"]
 
@@ -278,7 +280,8 @@ async def _main(argv: list[str] | None = None) -> int:
         help="4001 live (default), 4002 paper",
     )
     parser.add_argument(
-        "--paper", action="store_true",
+        "--paper",
+        action="store_true",
         help="Shortcut for --port 4002 (paper Gateway)",
     )
     parser.add_argument(
@@ -288,7 +291,9 @@ async def _main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--once", action="store_true", help="Run one cycle and exit")
     parser.add_argument(
-        "--interval", type=float, default=300.0,
+        "--interval",
+        type=float,
+        default=300.0,
         help="Poll interval seconds (default: 300 = 5min)",
     )
     args = parser.parse_args(argv)

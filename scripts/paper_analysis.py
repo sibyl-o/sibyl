@@ -164,9 +164,7 @@ def compute_equity_metrics(
 
         # Annualized metrics (assume ~1min snapshots)
         mean_ret = sum(returns) / len(returns) if returns else 0
-        var_ret = (
-            sum((r - mean_ret) ** 2 for r in returns) / len(returns) if returns else 0
-        )
+        var_ret = sum((r - mean_ret) ** 2 for r in returns) / len(returns) if returns else 0
         std_ret = math.sqrt(var_ret)
 
         # Annualize: snapshots per hour ≈ len(points) / dt_hours
@@ -291,7 +289,13 @@ def print_signal_breakdown(signals: dict[int, list[dict]]) -> None:
         below = sum(1 for s in approved if "-T" in s.get("contract_id", ""))
 
         table.add_row(
-            f"v{v}", str(btc), str(eth), str(yes), str(no), str(above), str(below),
+            f"v{v}",
+            str(btc),
+            str(eth),
+            str(yes),
+            str(no),
+            str(above),
+            str(below),
         )
     console.print(table)
 
@@ -412,9 +416,7 @@ def print_vpin_timeline(breaches: dict[int, list[dict]], fills: dict[int, list[d
     table.add_column("Minutes Until Block", justify="right", style="red")
 
     for v in sorted(breaches):
-        vpin_blocks = [
-            b for b in breaches[v] if b.get("layer") == "vpin"
-        ]
+        vpin_blocks = [b for b in breaches[v] if b.get("layer") == "vpin"]
         v_fills = fills.get(v, [])
 
         if not vpin_blocks:
@@ -480,15 +482,14 @@ def print_position_table(versions: list[int]) -> None:
         # Herfindahl concentration index
         if positions:
             total_exposure = sum(
-                abs(p.get("quantity", 0) * p.get("avg_price_cents", 50))
-                for p in positions.values()
+                abs(p.get("quantity", 0) * p.get("avg_price_cents", 50)) for p in positions.values()
             )
             if total_exposure > 0:
                 shares = [
                     abs(p.get("quantity", 0) * p.get("avg_price_cents", 50)) / total_exposure
                     for p in positions.values()
                 ]
-                hhi = sum(s ** 2 for s in shares)
+                hhi = sum(s**2 for s in shares)
             else:
                 hhi = 0.0
         else:
@@ -573,8 +574,9 @@ def print_model_comparison(versions: list[int]) -> None:
                 cells.append("-")
         table.add_row(*cells)
     console.print()
-    console.print("[dim]* v11 uses val_year=2026 (same regime as training) — "
-                  "metrics likely inflated[/dim]")
+    console.print(
+        "[dim]* v11 uses val_year=2026 (same regime as training) — metrics likely inflated[/dim]"
+    )
     console.print(table)
 
 
@@ -582,9 +584,7 @@ def print_feature_overlap(versions: list[int]) -> None:
     """Print Jaccard similarity matrix of selected feature sets."""
     artifacts = {v: load_model_artifacts(v) for v in versions}
     feature_sets = {
-        v: set(a.get("features", []))
-        for v, a in artifacts.items()
-        if a.get("features")
+        v: set(a.get("features", [])) for v, a in artifacts.items() if a.get("features")
     }
 
     if len(feature_sets) < 2:
@@ -652,6 +652,7 @@ def make_plots(
     """Generate all matplotlib plots and save to output_dir."""
     try:
         import matplotlib
+
         matplotlib.use("Agg")
         import matplotlib.dates as mdates
         import matplotlib.pyplot as plt
@@ -690,8 +691,13 @@ def make_plots(
         edges = [s.get("edge_cents", 0) for s in sigs if s.get("risk_approved", False)]
         if not edges:
             continue
-        ax.hist(edges, bins=50, alpha=0.5, label=f"v{v} (n={len(edges)})",
-                color=colors.get(v, "#666666"))
+        ax.hist(
+            edges,
+            bins=50,
+            alpha=0.5,
+            label=f"v{v} (n={len(edges)})",
+            color=colors.get(v, "#666666"),
+        )
     ax.set_title("Edge Distribution (Approved Signals)")
     ax.set_xlabel("Edge (cents)")
     ax.set_ylabel("Count")
@@ -711,20 +717,35 @@ def make_plots(
 
         if v_fills:
             fill_times = [parse_timestamp(f["_timestamp"]) for f in v_fills]
-            ax.scatter(fill_times, [1] * len(fill_times), marker="|", s=100,
-                       color=colors.get(v, "#666"), label="fills")
+            ax.scatter(
+                fill_times,
+                [1] * len(fill_times),
+                marker="|",
+                s=100,
+                color=colors.get(v, "#666"),
+                label="fills",
+            )
 
         if v_breaches:
             # Sample breach times (too many to plot all)
-            breach_times = sorted(set(
-                parse_timestamp(b["_timestamp"]).replace(second=0, microsecond=0)
-                for b in v_breaches
-            ))
+            breach_times = sorted(
+                set(
+                    parse_timestamp(b["_timestamp"]).replace(second=0, microsecond=0)
+                    for b in v_breaches
+                )
+            )
             if len(breach_times) > 500:
                 step = len(breach_times) // 500
                 breach_times = breach_times[::step]
-            ax.scatter(breach_times, [0] * len(breach_times), marker="|", s=50,
-                       color="red", alpha=0.3, label="VPIN blocks")
+            ax.scatter(
+                breach_times,
+                [0] * len(breach_times),
+                marker="|",
+                s=50,
+                color="red",
+                alpha=0.3,
+                label="VPIN blocks",
+            )
 
         ax.set_title(f"v{v}: Fills vs VPIN Blocks")
         ax.set_yticks([0, 1])
@@ -762,9 +783,7 @@ def make_plots(
     # 5. Feature overlap heatmap
     artifacts = {v: load_model_artifacts(v) for v in versions}
     feature_sets = {
-        v: set(a.get("features", []))
-        for v, a in artifacts.items()
-        if a.get("features")
+        v: set(a.get("features", [])) for v, a in artifacts.items() if a.get("features")
     }
     fv = [v for v in versions if v in feature_sets]
     if len(fv) >= 2:
@@ -800,11 +819,15 @@ def make_plots(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Paper trading analysis")
     parser.add_argument(
-        "--versions", nargs="+", type=int, default=DEFAULT_VERSIONS,
+        "--versions",
+        nargs="+",
+        type=int,
+        default=DEFAULT_VERSIONS,
         help="Model versions to analyze (default: 8 9 10 11 12)",
     )
     parser.add_argument(
-        "--no-plots", action="store_true",
+        "--no-plots",
+        action="store_true",
         help="Skip matplotlib plot generation",
     )
     args = parser.parse_args()

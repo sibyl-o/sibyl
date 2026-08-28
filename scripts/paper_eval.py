@@ -455,10 +455,8 @@ def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
     setts = trades.get("n_settlements", 0)
     header_lines = [
         f"Duration: {duration:.1f} days  ({start} to {end})",
-        f"Return: {ret:+.2f}%   Sharpe: {sharpe:.2f}"
-        f"   Max DD: {max_dd:.2f}%",
-        f"Snapshots: {snaps:,}   Fills: {fills}"
-        f"   Settlements: {setts}",
+        f"Return: {ret:+.2f}%   Sharpe: {sharpe:.2f}   Max DD: {max_dd:.2f}%",
+        f"Snapshots: {snaps:,}   Fills: {fills}   Settlements: {setts}",
     ]
     console.print(
         Panel(

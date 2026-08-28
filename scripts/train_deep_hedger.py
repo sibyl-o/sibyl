@@ -228,9 +228,7 @@ def write_ocaml_binary(layers: Iterable[ExportedLayer], out_path: str | Path) ->
     # Validate the dim chain so downstream readers don't have to.
     for a, b in zip(layer_list, layer_list[1:]):
         if a.out_dim != b.in_dim:
-            raise ValueError(
-                f"dim mismatch between layers: {a.out_dim} -> {b.in_dim}"
-            )
+            raise ValueError(f"dim mismatch between layers: {a.out_dim} -> {b.in_dim}")
 
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -271,9 +269,7 @@ def read_ocaml_binary(path: str | Path) -> list[ExportedLayer]:
             raise ValueError(f"truncated layer header at layer {layer_idx}")
         in_dim, out_dim = LAYER_HEADER_STRUCT.unpack(lh)
         if in_dim <= 0 or out_dim <= 0:
-            raise ValueError(
-                f"invalid dims at layer {layer_idx}: in={in_dim}, out={out_dim}"
-            )
+            raise ValueError(f"invalid dims at layer {layer_idx}: in={in_dim}, out={out_dim}")
         w_size = in_dim * out_dim * 4
         b_size = out_dim * 4
         w_bytes = buf.read(w_size)
@@ -314,18 +310,13 @@ def _require_torch() -> Any:
 
         return torch
     except ImportError as err:  # pragma: no cover — operator-time failure
-        raise SystemExit(
-            "torch is required; install via `pip install 'sibyl[deep]'`"
-        ) from err
+        raise SystemExit("torch is required; install via `pip install 'sibyl[deep]'`") from err
 
 
 def _underlying_config(name: str) -> dict[str, float]:
     preset = _UNDERLYING_PRESETS.get(name.upper())
     if preset is None:
-        raise SystemExit(
-            f"unknown --underlying {name!r}; supported: "
-            f"{sorted(_UNDERLYING_PRESETS)}"
-        )
+        raise SystemExit(f"unknown --underlying {name!r}; supported: {sorted(_UNDERLYING_PRESETS)}")
     return dict(preset)
 
 
@@ -543,10 +534,7 @@ def cmd_export_ocaml(args: argparse.Namespace) -> int:
     layers = _extract_layers_from_state_dict(state_dict)
     out_path = Path(args.output)
     write_ocaml_binary(layers, out_path)
-    print(
-        f"wrote {out_path} ({len(layers)} layers, "
-        f"{out_path.stat().st_size} bytes)"
-    )
+    print(f"wrote {out_path} ({len(layers)} layers, {out_path.stat().st_size} bytes)")
     return 0
 
 

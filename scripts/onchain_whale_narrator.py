@@ -46,8 +46,9 @@ if str(SRC_DIR) not in sys.path:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("onchain_whale_narrator")
 
-app = typer.Typer(add_completion=False, no_args_is_help=True,
-                  help="Daily LLM-narrated whale wallet movements.")
+app = typer.Typer(
+    add_completion=False, no_args_is_help=True, help="Daily LLM-narrated whale wallet movements."
+)
 
 
 DEFAULT_MODEL = "claude-haiku-4-5-20251001"
@@ -177,13 +178,10 @@ def _build_context(sig: dict[str, Any]) -> str:
         f"bucket={sig.get('leader_bucket', '?')}, "
         f"ROI={float(sig.get('leader_roi', 0.0)):.1%})",
         f"- Market: {sig.get('market_title', '?')}",
-        f"- Side: {sig.get('side', '?')} @ "
-        f"{int(sig.get('leader_price_cents', 0))}¢",
-        f"- Size: {int(sig.get('leader_size', 0))} shares "
-        f"(~${usd:,.0f} USD)",
+        f"- Side: {sig.get('side', '?')} @ {int(sig.get('leader_price_cents', 0))}¢",
+        f"- Size: {int(sig.get('leader_size', 0))} shares (~${usd:,.0f} USD)",
         f"- Position fraction of wallet: {pct:.1%}",
-        f"- Convergence: {int(sig.get('convergence_count', 1))} "
-        "leader(s) on this side",
+        f"- Convergence: {int(sig.get('convergence_count', 1))} leader(s) on this side",
         f"- Domain: {sig.get('domain', 'general')}",
     ]
     return "\n".join(lines)
@@ -221,8 +219,7 @@ def _write_empty_outputs(
     }
     jsonl_path.write_text(json.dumps(placeholder) + "\n", encoding="utf-8")
     md_path.write_text(
-        f"# Whale Narrative — {date_tag}\n\n"
-        f"_No significant movements ({reason})._\n",
+        f"# Whale Narrative — {date_tag}\n\n_No significant movements ({reason})._\n",
         encoding="utf-8",
     )
     return jsonl_path, md_path
@@ -233,9 +230,7 @@ def _render_markdown(records: list[dict[str, Any]], date_tag: str) -> str:
     if not records:
         lines.append("_No significant movements today._")
         return "\n".join(lines) + "\n"
-    lines.append(
-        f"{len(records)} significant movement(s), sorted by LLM significance score."
-    )
+    lines.append(f"{len(records)} significant movement(s), sorted by LLM significance score.")
     lines.append("")
     for rec in records:
         sig = rec.get("significance", 0)
@@ -245,8 +240,7 @@ def _render_markdown(records: list[dict[str, Any]], date_tag: str) -> str:
         usd = rec.get("usd_value", 0.0)
         narrative = rec.get("narrative", "")
         lines.append(f"## [{sig}/100] {leader} — {market} ({sentiment})")
-        lines.append(f"- ${usd:,.0f} USD on {rec.get('side', '?')} "
-                     f"@ {rec.get('price_cents', 0)}¢")
+        lines.append(f"- ${usd:,.0f} USD on {rec.get('side', '?')} @ {rec.get('price_cents', 0)}¢")
         lines.append(f"- {narrative}")
         lines.append("")
     return "\n".join(lines)
@@ -271,9 +265,7 @@ def run_whale_narrator(
     if payload is None:
         payload = _load_signals(ipc_path)
 
-    movements = filter_significant(
-        payload, min_usd=min_usd, min_pct=min_pct, top_n=top_n
-    )
+    movements = filter_significant(payload, min_usd=min_usd, min_pct=min_pct, top_n=top_n)
     if not movements:
         return _write_empty_outputs(output_dir, reason="no_significant_movements")
 
@@ -332,7 +324,9 @@ def run_whale_narrator(
     md_path.write_text(_render_markdown(records, date_tag), encoding="utf-8")
     logger.info(
         "wrote %d whale narrative record(s) to %s and %s",
-        len(records), jsonl_path, md_path,
+        len(records),
+        jsonl_path,
+        md_path,
     )
     return jsonl_path, md_path
 
@@ -359,9 +353,7 @@ def run(
         "--min-pct",
         help="Significance threshold: fraction of wallet (0..1)",
     ),
-    top_n: int = typer.Option(
-        10, "--top-n", help="Cap movements processed per run"
-    ),
+    top_n: int = typer.Option(10, "--top-n", help="Cap movements processed per run"),
     model: str = typer.Option(
         DEFAULT_MODEL,
         "--model",

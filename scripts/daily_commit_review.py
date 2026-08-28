@@ -85,9 +85,7 @@ def _run_git(args: list[str], repo_dir: Path) -> str:
     """Run a git subcommand and return stdout. Empty string on failure."""
     cmd = ["git", "-C", str(repo_dir), *args]
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=60, check=False
-        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
     except FileNotFoundError:
         logger.warning("git not available on this host")
         return ""
@@ -95,7 +93,9 @@ def _run_git(args: list[str], repo_dir: Path) -> str:
         logger.warning("git %s timed out", args[0] if args else "?")
         return ""
     if proc.returncode != 0:
-        logger.warning("git %s exit=%d stderr=%s", args[0] if args else "?", proc.returncode, proc.stderr[:200])
+        logger.warning(
+            "git %s exit=%d stderr=%s", args[0] if args else "?", proc.returncode, proc.stderr[:200]
+        )
         return ""
     return proc.stdout or ""
 
@@ -310,7 +310,10 @@ def run_commit_review(
 
     logger.info(
         "wrote %d commit result(s) to %s; %d alert(s) >= %d",
-        len(results), out_path, len(alerts), alert_threshold,
+        len(results),
+        out_path,
+        len(alerts),
+        alert_threshold,
     )
     return out_path
 
@@ -318,9 +321,7 @@ def run_commit_review(
 @app.command()
 def main(
     since: str = typer.Option("24 hours ago", "--since", help="git log --since value"),
-    repo_dir: Path = typer.Option(
-        Path("."), "--repo-dir", help="Repository directory to scan"
-    ),
+    repo_dir: Path = typer.Option(Path("."), "--repo-dir", help="Repository directory to scan"),
     output_dir: Path = typer.Option(
         Path("data/llm_reports"), "--output-dir", help="Where to write the JSONL report"
     ),

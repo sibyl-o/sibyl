@@ -208,10 +208,7 @@ async def scan(args: argparse.Namespace) -> None:
         ticker = best["ticker"]
         side = best["side"]
         bp = best["buy_price"]
-        console.print(
-            f"  {ticker}: BUY {side} @ {bp}¢"
-            f" × {qty} = ${cost / 100:.2f}"
-        )
+        console.print(f"  {ticker}: BUY {side} @ {bp}¢ × {qty} = ${cost / 100:.2f}")
         console.print(f"  Net edge: {best['net']:+.1f}¢  |  Half-Kelly: {best['kelly']:.1%}")
 
         if args.dry_run:

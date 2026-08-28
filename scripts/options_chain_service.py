@@ -44,6 +44,7 @@ def _is_occ_option_symbol(symbol: str) -> bool:
     """Return True if `symbol` matches the OCC option contract format."""
     return bool(_OCC_OPTION_PATTERN.match(symbol))
 
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 IPC_DIR = Path("/tmp/sibyl-dx")
 CHAIN_FILE = IPC_DIR / "options_chain.json"
@@ -56,8 +57,16 @@ FESTINA_UNIVERSE_FILE = PROJECT_ROOT / "configs" / "festina_universe.txt"
 # configs/festina_universe.txt via --universe-file) directly widens the
 # OCaml strategy's tradable universe.
 DEFAULT_TICKERS = [
-    "SPY", "QQQ", "IWM",  # ETFs (most liquid options)
-    "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA",  # Mega-cap
+    "SPY",
+    "QQQ",
+    "IWM",  # ETFs (most liquid options)
+    "AAPL",
+    "MSFT",
+    "NVDA",
+    "GOOGL",
+    "AMZN",
+    "META",
+    "TSLA",  # Mega-cap
 ]
 
 
@@ -115,7 +124,7 @@ async def fetch_chain_for_ticker(
     snapshots = {}
     # Alpaca limits snapshot requests — batch in groups of 20
     for i in range(0, len(occ_symbols), 20):
-        batch = occ_symbols[i:i + 20]
+        batch = occ_symbols[i : i + 20]
         try:
             batch_snaps = await client.get_options_snapshot(batch)
             snapshots.update(batch_snaps)
@@ -142,18 +151,20 @@ async def fetch_chain_for_ticker(
             "type": c.option_type,
         }
         if snap:
-            entry.update({
-                "bid": snap.bid_price,
-                "ask": snap.ask_price,
-                "last": snap.last_price,
-                "volume": snap.volume,
-                "oi": snap.open_interest,
-                "iv": snap.implied_volatility,
-                "delta": snap.delta,
-                "gamma": snap.gamma,
-                "theta": snap.theta,
-                "vega": snap.vega,
-            })
+            entry.update(
+                {
+                    "bid": snap.bid_price,
+                    "ask": snap.ask_price,
+                    "last": snap.last_price,
+                    "volume": snap.volume,
+                    "oi": snap.open_interest,
+                    "iv": snap.implied_volatility,
+                    "delta": snap.delta,
+                    "gamma": snap.gamma,
+                    "theta": snap.theta,
+                    "vega": snap.vega,
+                }
+            )
             # Filter: must have a bid (liquid)
             if snap.bid_price <= 0:
                 continue
@@ -171,9 +182,14 @@ async def fetch_chain_for_ticker(
         logger.warning(
             "%s: chain coverage degraded — %d/%d contracts have snapshots (%.0f%%). "
             "Check Alpaca snapshot feed and indicative-data subscription.",
-            ticker, len(result_contracts), n_total, coverage * 100,
+            ticker,
+            len(result_contracts),
+            n_total,
+            coverage * 100,
         )
-    logger.info("%s: %d contracts (from %d available)", ticker, len(result_contracts), len(contracts))
+    logger.info(
+        "%s: %d contracts (from %d available)", ticker, len(result_contracts), len(contracts)
+    )
     return {"underlying": ticker, "contracts": result_contracts}
 
 

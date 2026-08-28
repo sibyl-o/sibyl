@@ -22,6 +22,7 @@ Exit codes:
 Suitable for pre-commit + CI. Prints a human-readable diff in
 ``file:endpoint`` format so editors can jump straight to the route.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -220,7 +221,12 @@ def _route_to_file_hint(route: str) -> str:
     # Crude but useful: every /api/portal/* lives in portal_routes.py;
     # everything else (/api/*) in ops_dashboard.py. WS in portal_routes.
     method, _, path = route.partition(" ")
-    if path.startswith("/api/portal") or path.startswith("/portal/widget") or path.startswith("/pages") or path.startswith("/ws/"):
+    if (
+        path.startswith("/api/portal")
+        or path.startswith("/portal/widget")
+        or path.startswith("/pages")
+        or path.startswith("/ws/")
+    ):
         return "src/sibyl/monitoring/portal_routes.py"
     return "src/sibyl/monitoring/ops_dashboard.py"
 
@@ -268,9 +274,7 @@ def main(argv: list[str] | None = None) -> int:
 
     declared_spec = load_declared_spec(args.declared)
     if args.app_url:
-        actual_spec = load_actual_from_url(
-            args.app_url, token=args.token, api_key=args.api_key
-        )
+        actual_spec = load_actual_from_url(args.app_url, token=args.token, api_key=args.api_key)
     else:
         actual_spec = load_actual_from_import(args.from_import, factory=args.factory)
 

@@ -33,9 +33,7 @@ def main(argv: list[str] | None = None) -> int:
         from sibyl.db import SibylDatabase
 
         db = SibylDatabase.from_env()
-        activity = gather_activity(
-            db, recent_hours=args.recent_hours, prior_hours=args.prior_hours
-        )
+        activity = gather_activity(db, recent_hours=args.recent_hours, prior_hours=args.prior_hours)
     except Exception as exc:  # noqa: BLE001 — a monitor must never wedge its own timer
         logger.warning("liveness watchdog: data gather failed (%s)", exc)
         return 0

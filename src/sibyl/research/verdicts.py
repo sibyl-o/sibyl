@@ -28,6 +28,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from sibyl.research.regime_label import RegimeVerdict
@@ -189,3 +190,86 @@ def record_verdict(
             exc_info=True,
         )
         return None
+
+
+@dataclass(frozen=True)
+class FailureSummary:
+    """One idea that was tried and did not clear its bar.
+
+    Keyed on ``subject_fingerprint``: identity is the hypothesis DEFINITION, so a
+    failed idea re-proposed under a new name still matches its own history —
+    which is the whole reason the fingerprint exists.
+    """
+
+    subject_fingerprint: str
+    subject_id: str
+    domain: str
+    outcome: str
+    reason_code: str
+    stage: str
+    regime_label: str | None
+    n_seen: int
+    last_decided_at: Any
+
+
+_SELECT_FAILURES = """
+    SELECT subject_fingerprint,
+           MAX(subject_id)      AS subject_id,
+           MAX(domain)          AS domain,
+           MAX(outcome)         AS outcome,
+           MAX(reason_code)     AS reason_code,
+           MAX(stage)           AS stage,
+           MAX(regime_label)    AS regime_label,
+           COUNT(*)             AS n_seen,
+           MAX(decided_at)      AS last_decided_at
+    FROM research_verdicts
+    WHERE outcome IN ('FAIL', 'ABANDONED')
+      AND decided_at >= now() - make_interval(days => %s)
+      AND (%s IS NULL OR domain = %s)
+    GROUP BY subject_fingerprint
+    ORDER BY MAX(decided_at) DESC
+    LIMIT %s
+"""
+
+
+def recent_failures(
+    db: Any, *, domain: str | None = None, days: int = 180, limit: int = 40
+) -> tuple[list[FailureSummary], dict[str, int]]:
+    """Ideas already tried and failed, newest first, grouped by DEFINITION.
+
+    Returns ``(summaries, stats)``. ``stats`` carries ``no_regime`` — the count
+    of rows with no regime label — because regime is populated only for the
+    financial domains, so a reader that quietly dropped them would understate the
+    corpus while looking complete. Reporting the gap IS the point; NULL rows are
+    returned, not filtered.
+
+    Fail-soft: an unreachable archive yields empty results so the caller proceeds
+    exactly as it did before this existed. A reader that could break the weekly
+    synthesis would be worse than no reader.
+    """
+    try:
+        rows = db.fetch_all_dicts(_SELECT_FAILURES, (days, domain, domain, limit))
+    except Exception:  # noqa: BLE001 — the reader must never break a research cycle
+        logger.warning("research_verdicts: failure read failed", exc_info=True)
+        return [], {"rows": 0, "no_regime": 0, "distinct_subjects": 0}
+
+    out = [
+        FailureSummary(
+            subject_fingerprint=str(r.get("subject_fingerprint") or ""),
+            subject_id=str(r.get("subject_id") or ""),
+            domain=str(r.get("domain") or ""),
+            outcome=str(r.get("outcome") or ""),
+            reason_code=str(r.get("reason_code") or ""),
+            stage=str(r.get("stage") or ""),
+            regime_label=r.get("regime_label"),
+            n_seen=int(r.get("n_seen") or 0),
+            last_decided_at=r.get("last_decided_at"),
+        )
+        for r in (rows or [])
+    ]
+    stats = {
+        "rows": len(out),
+        "no_regime": sum(1 for f in out if not f.regime_label),
+        "distinct_subjects": len({f.subject_fingerprint for f in out}),
+    }
+    return out, stats

@@ -101,9 +101,7 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
         return
 
     title = (
-        f"Active Economics Markets"
-        f" ({summary.markets_found} found,"
-        f" {summary.markets_parsed} parsed)"
+        f"Active Economics Markets ({summary.markets_found} found, {summary.markets_parsed} parsed)"
     )
     table = Table(
         title=title,

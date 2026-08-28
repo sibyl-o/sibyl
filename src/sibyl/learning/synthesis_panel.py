@@ -278,11 +278,52 @@ def build_divergence_block(prior: list[Candidate]) -> str:
     )
 
 
+MAX_FAILED_BLOCK_ROWS = 25
+
+
+def build_failed_block(failures: list[Any], stats: dict[str, int] | None = None) -> str:
+    """Prior TRIED-AND-FAILED evidence from ``research_verdicts``; '' when none.
+
+    Deliberately ADVISORY. The sibling :func:`build_anti_list_block` says "do not
+    re-propose", which is right for something already proposed this month. This
+    block must not: a verdict is frequently regime-conditional, and forbidding a
+    re-proposal on one failure would permanently retire an idea that fails only
+    in one regime — precisely the error the regime key exists to prevent. The
+    model is told what happened and left to judge.
+
+    Rows with no regime carry "regime unknown" rather than being dropped or left
+    blank, so "failed, conditions unrecorded" cannot be read as "failed
+    everywhere". The ``stats`` tail reports how much of the corpus that covers,
+    because a silently-narrowed corpus looks exactly like a complete one.
+    """
+    if not failures:
+        return ""
+    lines = []
+    for f in failures[:MAX_FAILED_BLOCK_ROWS]:
+        regime = f.regime_label or "regime unknown"
+        seen = f" x{f.n_seen}" if f.n_seen > 1 else ""
+        lines.append(f"- {f.subject_id} [{f.domain}] — {f.reason_code} ({regime}){seen}")
+    body = "\n".join(lines)
+    tail = ""
+    if stats and stats.get("no_regime"):
+        tail = (
+            f"\n({stats['no_regime']} of these carry no regime label — regime is recorded "
+            "only for financial domains, so its absence is not evidence of failing "
+            "everywhere.)"
+        )
+    return (
+        "ALREADY TRIED AND FAILED (from the verdict archive) — weigh this evidence; "
+        "a failure under one set of conditions does not settle the idea:\n" + body + tail
+    )
+
+
 def build_lens_prompt(
     lens: str,
     base_prompt: str,
     prior: list[Candidate],
     anti_titles: list[str],
+    failed: list[Any] | None = None,
+    failed_stats: dict[str, int] | None = None,
 ) -> str:
     """Assemble one ideation-leg prompt: lens preamble blocks + legacy body.
 
@@ -297,6 +338,7 @@ def build_lens_prompt(
         DATA_FRAMING,
         build_divergence_block(prior),
         build_anti_list_block(anti_titles),
+        build_failed_block(failed or [], failed_stats),
         base_prompt,
     ]
     return "\n\n".join(p for p in parts if p)

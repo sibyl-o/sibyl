@@ -2,6 +2,7 @@
 VERBATIM (content-anchored slices, uniform dedent) into equity_feature_assembly.py.
 See module docstring in the generated file for the transform list.
 """
+
 import re
 
 TRAINER = "src/sibyl/domains/equities/trainer.py"
@@ -43,12 +44,14 @@ setup_b = find_one('            logger.debug("Regime features unavailable", exc_
 frames_a = find_one("            fundamentals = store.load_fundamentals(ticker)")
 frames_b = find_one("                financial_scores_df = pd.DataFrame()", lo=frames_a)
 body_a = find_one("                # Filter data up to this date for point-in-time correctness")
-body_b = find_one("                    pass  # GKX features are optional; extractor features suffice")
+body_b = find_one(
+    "                    pass  # GKX features are optional; extractor features suffice"
+)
 print(f"GEN setup={setup_a}..{setup_b} frames={frames_a}..{frames_b} body={body_a}..{body_b}")
 
 # cross-ticker peer pre-calc loop (populates ticker_peers/rets/pe)
 peer_a = find_one("        for t in tickers:", lo=988)
-peer_b = find_one("                ticker_peers[t] = peers_df[\"peer\"].tolist()")
+peer_b = find_one('                ticker_peers[t] = peers_df["peer"].tolist()')
 peer_loop = dedent(sl(peer_a, peer_b), 8)
 
 setup = dedent(sl(setup_a, setup_b), 8)
@@ -60,12 +63,29 @@ setup_t = setup.replace("self.config", "config")
 assert "self." not in setup_t, "setup still has self."
 
 frame_names = [
-    "fundamentals", "earnings", "insider", "analyses",
-    "news_df", "institutional_df", "short_df", "estimates_df", "options_df",
-    "congressional_df", "grades_df", "growth_df",
-    "uw_flow_df", "uw_congressional_df", "uw_insider_df", "uw_greeks_df",
-    "uw_volatility_df", "uw_shorts_df", "uw_insider_flow_df",
-    "sec_8k_df", "sec_13d_df", "price_targets_df", "financial_scores_df",
+    "fundamentals",
+    "earnings",
+    "insider",
+    "analyses",
+    "news_df",
+    "institutional_df",
+    "short_df",
+    "estimates_df",
+    "options_df",
+    "congressional_df",
+    "grades_df",
+    "growth_df",
+    "uw_flow_df",
+    "uw_congressional_df",
+    "uw_insider_df",
+    "uw_greeks_df",
+    "uw_volatility_df",
+    "uw_shorts_df",
+    "uw_insider_flow_df",
+    "sec_8k_df",
+    "sec_13d_df",
+    "price_targets_df",
+    "financial_scores_df",
 ]
 frames_t = frames
 for nm in frame_names:
@@ -81,10 +101,20 @@ assert ".dt." not in body and not re.search(r"[A-Za-z0-9_]dt|dt[A-Za-z0-9_]", bo
 body_t = re.sub(r"\bdt\b", "as_of", body)
 body_t = body_t.replace("self._summarize_insider", "_summarize_insider")
 shared = [
-    "fred_macro", "regime_provider", "spy_prices", "sector_etf_dict", "altdata_bundle",
-    "finnhub_earnings_by_ticker", "fmp_dividends_by_ticker", "fmp_splits_by_ticker",
-    "uw_etf_passive_by_ticker", "uw_market_tide_df",
-    "ticker_peers", "ticker_rets_1m", "ticker_rets_3m", "ticker_pe",
+    "fred_macro",
+    "regime_provider",
+    "spy_prices",
+    "sector_etf_dict",
+    "altdata_bundle",
+    "finnhub_earnings_by_ticker",
+    "fmp_dividends_by_ticker",
+    "fmp_splits_by_ticker",
+    "uw_etf_passive_by_ticker",
+    "uw_market_tide_df",
+    "ticker_peers",
+    "ticker_rets_1m",
+    "ticker_rets_3m",
+    "ticker_pe",
 ]
 # UNPACK block: bind ctx[...] / frames[...] to the local names the body uses.
 unpack_lines = [f"{nm} = ctx[{nm!r}]" for nm in shared]
@@ -137,7 +167,8 @@ MODULE = (
     "\n"
     "def build_shared_context(store: Any, config: Any) -> dict[str, Any]:\n"
     '    """Once-per-run setup shared across all (ticker, date) feature rows."""\n'
-    + indent(setup_t, 4) + "\n"
+    + indent(setup_t, 4)
+    + "\n"
     "\n"
     "    return {\n"
     '        "config": config,\n'
@@ -164,8 +195,7 @@ MODULE = (
     "    ticker_rets_1m: dict[str, Any] = {}\n"
     "    ticker_rets_3m: dict[str, Any] = {}\n"
     "    ticker_pe: dict[str, Any] = {}\n"
-    "    ticker_peers: dict[str, Any] = {}\n"
-    + indent(peer_loop, 4) + "\n"
+    "    ticker_peers: dict[str, Any] = {}\n" + indent(peer_loop, 4) + "\n"
     "\n"
     "    return {\n"
     '        "ticker_peers": ticker_peers,\n'
@@ -177,10 +207,10 @@ MODULE = (
     "\n"
     "def load_ticker_frames(store: Any, ticker: str) -> dict[str, Any]:\n"
     '    """Load all per-ticker source frames (PIT-sliced in build_feature_row)."""\n'
-    + indent(frames_t, 4) + "\n"
+    + indent(frames_t, 4)
+    + "\n"
     "\n"
-    "    return {\n"
-    + frame_return + "\n"
+    "    return {\n" + frame_return + "\n"
     "    }\n"
     "\n"
     "\n"
@@ -195,8 +225,10 @@ MODULE = (
     "    prices: pd.DataFrame,\n"
     ") -> dict[str, Any] | None:\n"
     '    """Full point-in-time feature dict for one (ticker, as_of), or None."""\n'
-    + indent(unpack, 4) + "\n"
-    + indent(body_t, 4) + "\n"
+    + indent(unpack, 4)
+    + "\n"
+    + indent(body_t, 4)
+    + "\n"
     "\n"
     "    # extractor.extract() is typed Any; the body always rebinds `features`\n"
     "    # to a dict (or returns None earlier), so this satisfies the annotation.\n"

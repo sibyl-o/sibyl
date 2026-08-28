@@ -66,9 +66,7 @@ STAN_MODELS: dict[str, Path] = {
     "equities_sector_regime": (
         REPO_ROOT / "src/sibyl/domains/equities/bayesian/equities_sector_regime.stan"
     ),
-    "mlb_hierarchical": (
-        REPO_ROOT / "src/sibyl/domains/mlb/bayesian/mlb_hierarchical.stan"
-    ),
+    "mlb_hierarchical": (REPO_ROOT / "src/sibyl/domains/mlb/bayesian/mlb_hierarchical.stan"),
 }
 
 
@@ -306,9 +304,7 @@ def _refit_one(
         force_compile=force_compile,
     )
 
-    logger.info(
-        "sampling name=%s chains=%d iter=%d", model_name, n_chains, n_iter
-    )
+    logger.info("sampling name=%s chains=%d iter=%d", model_name, n_chains, n_iter)
     fit = model.sample(
         data=data,
         chains=n_chains,
@@ -353,10 +349,7 @@ def _alert_unhealthy(summaries: list[ModelSummary]) -> None:
             for s in bad
         ],
     }
-    msg = (
-        f"Stan nightly: {len(bad)} model(s) failed convergence "
-        f"(Rhat>{RHAT_MAX} or ESS<{ESS_MIN})"
-    )
+    msg = f"Stan nightly: {len(bad)} model(s) failed convergence (Rhat>{RHAT_MAX} or ESS<{ESS_MIN})"
     notifier.notify_sync("stan_convergence_failure", msg, details)
 
 
@@ -399,9 +392,7 @@ def run_nightly(
             continue
 
         try:
-            summary = _refit_one(
-                name, path, n_chains=n_chains, n_iter=n_iter, seed=seed
-            )
+            summary = _refit_one(name, path, n_chains=n_chains, n_iter=n_iter, seed=seed)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Stan refit failed name=%s", name)
             summary = ModelSummary(

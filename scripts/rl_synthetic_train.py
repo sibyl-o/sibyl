@@ -207,7 +207,9 @@ class _SyntheticTrainer(RLExecutionTrainer):
 
     def iter_episodes(self):  # type: ignore[override]
         for i in range(self._n_episodes):
-            sub_cfg = SyntheticLOBConfig(**{**self._synth_cfg.__dict__, "seed": self._synth_cfg.seed + i})
+            sub_cfg = SyntheticLOBConfig(
+                **{**self._synth_cfg.__dict__, "seed": self._synth_cfg.seed + i}
+            )
             snapshots = generate_synthetic_snapshots(sub_cfg)
             if len(snapshots) < 2:
                 continue
@@ -246,7 +248,9 @@ def main(
     spread_max: float = typer.Option(2.5, "--spread-max", help="Maximum spread."),
     depth_mean: float = typer.Option(5.0, "--depth-mean", help="Mean book depth (geometric)."),
     hawkes_mu: float = typer.Option(1.0, "--hawkes-mu", help="Hawkes background intensity."),
-    hawkes_alpha: float = typer.Option(0.5, "--hawkes-alpha", help="Hawkes excitation weight (0 = Poisson)."),
+    hawkes_alpha: float = typer.Option(
+        0.5, "--hawkes-alpha", help="Hawkes excitation weight (0 = Poisson)."
+    ),
     hawkes_beta: float = typer.Option(1.5, "--hawkes-beta", help="Hawkes decay rate."),
     log_level: str = typer.Option("INFO", "--log-level", help="Logging level."),
 ) -> None:

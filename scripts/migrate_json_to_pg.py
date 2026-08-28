@@ -10,6 +10,7 @@ Usage:
     uv run python scripts/migrate_json_to_pg.py --verify
     uv run python scripts/migrate_json_to_pg.py --reverse
 """
+
 from __future__ import annotations
 
 import argparse
@@ -403,7 +404,9 @@ def export_research(research_dir: Path) -> int:
         if cnt:
             stats[status] = cnt
     _write_json(research_dir / "index.json", {"categories": index_cats, "stats": stats})
-    console.print(f"  [green]OK[/green] Exported {len(rows)} research items across {len(categories)} categories")
+    console.print(
+        f"  [green]OK[/green] Exported {len(rows)} research items across {len(categories)} categories"
+    )
     return len(rows)
 
 
@@ -493,18 +496,28 @@ def migrate_paper_state(data_dir: Path, *, dry_run: bool) -> int:
                         _ts(data.get("start_time")),
                         _jb(data.get("kill_switch") or {}),
                         _jb(data.get("drawdown") or {}),
-                        _jb({
-                            k: v
-                            for k, v in data.items()
-                            if k not in {
-                                "initial_equity_cents", "cash_cents",
-                                "realized_pnl_cents", "unrealized_pnl_cents",
-                                "day_start_equity_cents", "trade_count",
-                                "winning_trades", "positions", "pnl_history",
-                                "kill_switch", "drawdown", "tracked_orders",
-                                "start_time",
+                        _jb(
+                            {
+                                k: v
+                                for k, v in data.items()
+                                if k
+                                not in {
+                                    "initial_equity_cents",
+                                    "cash_cents",
+                                    "realized_pnl_cents",
+                                    "unrealized_pnl_cents",
+                                    "day_start_equity_cents",
+                                    "trade_count",
+                                    "winning_trades",
+                                    "positions",
+                                    "pnl_history",
+                                    "kill_switch",
+                                    "drawdown",
+                                    "tracked_orders",
+                                    "start_time",
+                                }
                             }
-                        }),
+                        ),
                     ),
                 )
 
@@ -537,9 +550,14 @@ def migrate_paper_state(data_dir: Path, *, dry_run: bool) -> int:
                     extras = {
                         k: v
                         for k, v in pos.items()
-                        if k not in {
-                            "side", "quantity", "fills_fifo",
-                            "avg_price", "entry_time", "ticker",
+                        if k
+                        not in {
+                            "side",
+                            "quantity",
+                            "fills_fifo",
+                            "avg_price",
+                            "entry_time",
+                            "ticker",
                         }
                     }
 
@@ -574,10 +592,7 @@ def migrate_paper_state(data_dir: Path, *, dry_run: bool) -> int:
                         INSERT INTO paper_pnl_history (state_id, ts, equity_cents)
                         VALUES %s
                         """,
-                        [
-                            (state_id, entry["ts"], entry["equity_cents"])
-                            for entry in pnl_history
-                        ],
+                        [(state_id, entry["ts"], entry["equity_cents"]) for entry in pnl_history],
                         page_size=500,
                     )
 
@@ -1000,9 +1015,7 @@ def main() -> None:
         totals["allocation"] = migrate_allocation(args.data_dir, dry_run=args.dry_run)
     except psycopg2.Error as exc:
         console.print(f"\n[bold red]Database error:[/bold red] {exc}")
-        console.print(
-            "[dim]Ensure PostgreSQL is running and migration 003 has been applied.[/dim]"
-        )
+        console.print("[dim]Ensure PostgreSQL is running and migration 003 has been applied.[/dim]")
         sys.exit(1)
 
     console.print()

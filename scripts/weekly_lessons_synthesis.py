@@ -152,6 +152,57 @@ def _gather_recent_synthesis_titles(days: int = 28) -> list[str]:
     return titles[:MAX_ANTI_LIST_TITLES]
 
 
+def _gather_failed_verdicts(
+    domain: str | None = None,
+) -> tuple[list[Any], dict[str, int]]:
+    """TRIED-AND-FAILED evidence from ``research_verdicts`` for the panel prompt.
+
+    Mirrors :func:`_gather_recent_synthesis_titles` exactly in shape and in
+    failure policy: best-effort, never fatal. The synthesizer has run without
+    this since it existed, so an unreachable archive must leave it working
+    precisely as before rather than aborting a weekly run.
+
+    The archive refuses the ambient pool under pytest, so the DB is resolved via
+    a seam a test can replace (``_verdict_db``).
+    """
+    try:
+        from sibyl.research.verdicts import recent_failures
+
+        db = _verdict_db()
+        if db is None:
+            return [], {"rows": 0, "no_regime": 0, "distinct_subjects": 0}
+        return recent_failures(db, domain=domain)
+    except Exception as exc:  # noqa: BLE001 — failure evidence is best-effort
+        logger.warning("failed-verdict gather failed (%s); proceeding without", exc)
+        return [], {"rows": 0, "no_regime": 0, "distinct_subjects": 0}
+
+
+def _verdict_db() -> Any:
+    """DB handle for the verdict archive, or None. Replaceable seam for tests."""
+    from sibyl.db import get_db
+
+    return get_db()
+
+
+def _provenance(detail: dict[str, Any], source_verdict_ids: list[str]) -> dict[str, Any]:
+    """Stamp where a proposal's evidence came from.
+
+    Spec §6.1.1: the archive is NOT gate-contained — it changes which hypotheses
+    are proposed, and therefore the tested population, even though no gate reads
+    it. Recording the provenance is the mitigation: a research-derived proposal
+    is identifiable downstream and still has to pre-register before evidence
+    collection. Absent when the archive contributed nothing, so the stamp always
+    means something.
+    """
+    if not source_verdict_ids:
+        return detail
+    return {
+        **detail,
+        "proposal_origin": "verdict_archive",
+        "source_verdict_ids": list(source_verdict_ids),
+    }
+
+
 def _build_synthesis_prompt(
     lessons: list[dict[str, Any]],
     tournament: dict[str, Any],
@@ -619,6 +670,8 @@ def _run_panel(
     conditioning: dict[str, Any],
     anti_titles: list[str],
     run_date: str,
+    failed: list[Any] | None = None,
+    failed_stats: dict[str, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any]] | None:
     """WS2-B panel orchestration. Returns (final legacy dict, ticket extras,
     panel provenance) or None when 0 legs parsed (caller exits 1).
@@ -640,7 +693,9 @@ def _run_panel(
     n_parsed = 0
 
     for lens in LENS_ORDER[: args.panel]:
-        prompt = build_lens_prompt(lens, base_prompt, prior, anti_titles)
+        prompt = build_lens_prompt(
+            lens, base_prompt, prior, anti_titles, failed=failed, failed_stats=failed_stats
+        )
         temp = LENS_OLLAMA_TEMPS.get(lens)
         raw, provider = _call_llm(prompt, ollama_temp=temp)
         meta = {
@@ -905,7 +960,22 @@ def main() -> int:
             panel_kinds = sorted(VALID_KINDS - {"synthesis"})
             lessons = _gather_lessons(args.days, kinds=panel_kinds)
             anti_titles = _gather_recent_synthesis_titles()
-            result = _run_panel(args, lessons, tournament, conditioning, anti_titles, run_date)
+            failed, failed_stats = _gather_failed_verdicts()
+            if failed:
+                print(
+                    f"[synthesis] verdict archive: {failed_stats['rows']} prior failures "
+                    f"({failed_stats['no_regime']} without a regime label)"
+                )
+            result = _run_panel(
+                args,
+                lessons,
+                tournament,
+                conditioning,
+                anti_titles,
+                run_date,
+                failed=failed,
+                failed_stats=failed_stats,
+            )
             if result is None:
                 print(json.dumps({"synthesis_lesson_id": None, "error": "panel_abort"}))
                 return 1
