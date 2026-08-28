@@ -89,3 +89,68 @@ noticed.
    has reported is before fees. The column exists and is never populated.
 2. **The two wrong fee models** make cheap-tail trades look free at exactly the
    prices where the fee is worst.
+
+---
+
+# PANEL ADJUDICATION (7 legs) — C1 survives, C3 is WRONG
+
+## Six legs said "you omitted the spread". One read the code. The one is right.
+
+Gemini, Grok, DeepSeek, GLM, Kimi and Mistral all said omitting the bid-ask
+spread invalidates C1, since a 1-2c half-spread would eat most of the 2.23c/row
+residue. OpenAI read `execution/crypto_bracket_fields.py::traded_side_quote`
+instead and found:
+
+> "the recorded price is the cost of the side actually taken... a YES entry pays
+> the ask, a NO entry costs `100 - bid`"
+
+**`market_price_cents` IS the executable touch, not the mid.** The entry spread
+is already embedded in the gross figure. Subtracting it again, as six legs
+advised, would double-count. **C1 stands** — though what remains unmodelled is
+real: quote age, latency, depth, partial fills, adverse selection. Those are
+execution effects, not spread.
+
+## My 41% metric had the sign backwards — a PESSIMISTIC error
+
+I wrote that a winners-only denominator would be "possibly much worse". It is
+strictly better. With W = winning P&L and L = losses, gross = W - L, so W >
+gross and therefore fee/W < fee/gross. Four legs caught it. 40.8% is the
+HARSHER framing, not the kinder one.
+
+## The 164 days is wrong three ways
+
+* it is **120 ADDITIONAL** days, not 164 — 44 are already banked;
+* **leave-one-out doubles it.** Drop the best day and t falls 1.45 -> ~1.03,
+  giving ~318 total days. One observation moves the timeline by 2x;
+* **SE(d) ~ 0.151 against d = 0.218**, so within one standard error the
+  requirement spans **[~60, ~1,750] days**. "164" carries an order of magnitude.
+
+A sign test is also worth recording, since it points the other way: 13 of 44
+days positive gives P(&lt;=13 | fair coin) ~ 0.0025. The MEDIAN is significantly
+negative even though the mean is not significantly positive.
+
+## C3 IS WRONG, and this is the finding
+
+Waiting does not buy the answer. Kimi:
+
+> "164 more days of shadow rows buys precision on a BIASED estimand. Shadow data
+> cannot measure spread, fill, or adverse selection — the quantities that decide
+> C1. You would be powering a test of a number that cannot answer the question."
+
+98.4% of these rows are `record_only`. More of them produce more hypothetical
+outcomes, never a fill. The decisive unknowns — does the quote survive latency,
+does the order fill, what is the adverse selection on an 11-minute bracket —
+are unobservable in shadow data at any n.
+
+And the corollary reframes C4:
+
+> "at a $100 cap, a min-size live probe is a MEASUREMENT INSTRUMENT, not a P&L
+> bet, and it answers those questions cheaper and faster than 164 days of shadow
+> rows. C4 conflates 'size in' with 'instrument the market'."
+
+**Revised conclusion.** C1 stands (spread embedded). C2 stands (one day is 43.7%
+of profit; median day negative). **C3 is withdrawn** — waiting is not free and
+does not resolve the question. C4's "do not size in" stands, but the alternative
+is not waiting: it is a hard-capped minimum-size live probe run as an
+instrument, whose purpose is to measure fill and adverse selection rather than
+to make money.
