@@ -205,8 +205,10 @@ def test_deactivation_keys_on_the_registration_epoch_not_the_date(tournament):
     )
     assert "2026-01-01T00:00:00+00:00" in a.rows[0][6]
 
-    # Re-registered under a new epoch -> a genuinely distinct event.
-    tournament.state.challengers["cand_a"]["created_at"] = "2026-06-01T00:00:00+00:00"
+    # Retrying the same deactivation is idempotent forever, which is the real
+    # property here. (register_challenger RAISES on a duplicate name, so the
+    # "re-registered under a new epoch" case an earlier comment claimed is
+    # actually unreachable — created_at is invariant per challenger.)
     b = _RecorderDb()
     tournament._record_verdicts(
         [AutoPromoteDecision("cand_a", None, False, "lost_to_baseline")],
@@ -215,7 +217,80 @@ def test_deactivation_keys_on_the_registration_epoch_not_the_date(tournament):
         _stage="deactivation",
         _outcome="ABANDONED",
     )
-    assert a.rows[0][6] != b.rows[0][6]
+    assert a.rows[0][6] == b.rows[0][6]
+
+
+def test_register_challenger_refuses_a_duplicate_name(tournament):
+    """Pins the fact the key rationale depends on: names are not reusable."""
+    from sibyl.research.tournament import ChallengerSpec
+
+    with pytest.raises(ValueError, match="already registered"):
+        tournament.register_challenger(ChallengerSpec(name="cand_a", parent_model_id="x"))
+
+
+def test_adr005_finite_hold_reasons_are_kept_whole(tournament):
+    """PANEL-FOUND: pre.reason is a FINITE stable set, so truncating it loses info.
+
+    insufficient_dl_experts / insufficient_diversity / insufficient_settlement_signal
+    are three different verdicts. Collapsing them to `adr005_gate` would lose two
+    of the three to ON CONFLICT DO NOTHING.
+    """
+    db = _RecorderDb()
+    tournament._record_verdicts(
+        [
+            AutoPromoteDecision("cand_a", None, False, "adr005_gate:insufficient_dl_experts"),
+            AutoPromoteDecision("cand_a", None, False, "adr005_gate:insufficient_diversity"),
+        ],
+        [],
+        _db=db,
+    )
+    assert db.rows[0][6] != db.rows[1][6]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "register_error: boom",
+        "backtest_gate_hold:ci_low=0.1234<=margin=0.02",
+    ],
+)
+def test_late_found_variable_reasons_are_normalised(tournament, reason):
+    """PANEL-FOUND: these two embed variable text and were missing from the allowlist.
+
+    `register_error:{exc}` and `backtest_gate_hold:{verdict.reason}` are built as
+    `return False, f"..."` tuples rather than `reason=f"..."` kwargs, which is why
+    an earlier grep for the variable reasons missed them. backtest_gate reasons
+    embed computed floats, e.g. f"ci_low={ci_low:.4f}<=margin={margin}".
+    """
+    a, b = _RecorderDb(), _RecorderDb()
+    tournament._record_verdicts([AutoPromoteDecision("cand_a", None, False, reason)], [], _db=a)
+    mutated = reason.replace("boom", "bang").replace("0.1234", "0.9999")
+    tournament._record_verdicts([AutoPromoteDecision("cand_a", None, False, mutated)], [], _db=b)
+    assert a.rows[0][6] == b.rows[0][6]
+
+
+def test_stable_reason_matching_is_segment_anchored(tournament):
+    """A future `spec_error_recovered` must not collapse into `spec_error`."""
+    assert Tournament._stable_reason("spec_error: boom") == "spec_error"
+    assert Tournament._stable_reason("spec_error_recovered") == "spec_error_recovered"
+    assert Tournament._stable_reason("adr005_gate_v2:x") == "adr005_gate_v2:x"
+
+
+def test_degraded_key_is_warned_about(tournament, caplog):
+    """A silent 'only the first verdict ever persists' is the failure mode itself."""
+    import logging
+
+    tournament.state.challengers["cand_a"].pop("created_at", None)
+    db = _RecorderDb()
+    with caplog.at_level(logging.WARNING, logger="sibyl.research.tournament"):
+        tournament._record_verdicts(
+            [AutoPromoteDecision("cand_a", None, False, "lost_to_baseline")],
+            [],
+            _db=db,
+            _stage="deactivation",
+            _outcome="ABANDONED",
+        )
+    assert any("DEGRADED key" in r.message for r in caplog.records)
 
 
 def test_adr005_gate_variants_do_not_collapse_to_one_key(tournament):

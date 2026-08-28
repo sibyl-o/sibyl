@@ -1260,17 +1260,31 @@ class Tournament:
         except Exception:  # noqa: BLE001 — archive failures never break a cycle
             logger.debug("verdict archive: write pass failed", exc_info=True)
 
-    #: Reason prefixes whose TAIL interpolates an exception or a nested reason and
-    #: therefore varies between otherwise-identical runs. Only these are truncated
-    #: for keying; every other reason is already stable and is used whole.
-    #: LONGEST FIRST — ``adr005_gate:eval_error`` must win over ``adr005_gate``, or
-    #: "the gate said no" and "the gate crashed" collapse to one key and the second
-    #: event is lost whenever the first was recorded in the same round. A blanket
-    #: split-at-first-colon did exactly that.
+    #: Reason families whose TAIL interpolates an exception or a computed value
+    #: and therefore varies between otherwise-identical runs. ONLY these are
+    #: truncated for keying; every other reason is stable and is keyed whole.
+    #: Verified against the source, not assumed:
+    #:
+    #:   spec_error:{exc}                       — exception text
+    #:   register_error:{exc}                   — exception text
+    #:   registry.promote failed: {exc}         — exception text
+    #:   adr005_gate:eval_error:{gate_exc}      — exception text
+    #:   backtest_gate_hold:{verdict.reason}    — embeds floats, e.g.
+    #:                                            f"ci_low={ci_low:.4f}<=margin={margin}"
+    #:
+    #: ``adr005_gate`` is deliberately ABSENT. Its tail ``pre.reason`` is a FINITE
+    #: stable set (insufficient_dl_experts | insufficient_diversity |
+    #: insufficient_settlement_signal), so truncating it would collapse three
+    #: genuinely different hold reasons into one key and lose two of them to
+    #: ON CONFLICT DO NOTHING. Only the eval_error variant is truncated.
+    #:
+    #: LONGEST FIRST, so ``adr005_gate:eval_error`` is reached before any shorter
+    #: entry could shadow it.
     _VARIABLE_REASON_PREFIXES: tuple[str, ...] = (
         "adr005_gate:eval_error",
-        "adr005_gate",
         "registry.promote failed",
+        "backtest_gate_hold",
+        "register_error",
         "spec_error",
     )
 
@@ -1278,12 +1292,18 @@ class Tournament:
     def _stable_reason(cls, reason: str) -> str:
         """The run-invariant part of a rejection reason, for idempotency keying.
 
+        Matching is SEGMENT-anchored, not a bare ``startswith``: a future reason
+        such as ``spec_error_recovered`` or ``adr005_gate_v2`` would otherwise
+        silently collapse into an existing family. Every variable reason above is
+        colon-delimited, so this is behaviour-preserving today and closes the trap
+        for tomorrow.
+
         The FULL reason is always stored in ``reason_code``; this is only the key
         component.
         """
         text = (reason or "unknown").strip()
         for prefix in cls._VARIABLE_REASON_PREFIXES:
-            if text.startswith(prefix):
+            if text == prefix or text.startswith(prefix + ":"):
                 return prefix
         return text
 
@@ -1298,17 +1318,41 @@ class Tournament:
         zero-round challenger down the fallback.
 
         Deactivations pass an EMPTY leaderboard and fall back to the challenger's
-        ``created_at`` rather than today's date. A date fallback made a
-        deactivation retried the next day look like a second event, and made a
-        batch straddling UTC midnight self-inconsistent. ``created_at`` is the
-        registration epoch: retrying is idempotent forever, while a challenger
-        pruned, RE-REGISTERED and pruned again gets a genuinely new key — the
-        event distinction that actually matters.
+        ``created_at`` rather than today's date, because a date fallback made a
+        deactivation retried the next day look like a second event and made a
+        batch straddling UTC midnight self-inconsistent.
+
+        NOTE on the rationale, corrected after checking the code rather than
+        assuming: an earlier comment justified ``created_at`` by "a challenger
+        pruned, re-registered and pruned again gets a new key". **That scenario
+        cannot occur.** ``register_challenger`` RAISES on a duplicate name, so a
+        deactivated entry persists and its ``created_at`` never changes. The real
+        justification is narrower and still sound: ``created_at`` is invariant for
+        a given challenger, so a deactivation is archived exactly once per
+        (challenger, reason) no matter how often the prune is retried — which is
+        correct, since ``prune_underperformers`` only ever considers ACTIVE
+        challengers and cannot re-deactivate one.
         """
         n_rounds = getattr(entry, "n_rounds", None)
-        discriminator = (
-            str(n_rounds) if n_rounds is not None else str(spec.get("created_at") or "no-epoch")
-        )
+        if n_rounds is not None:
+            discriminator = str(n_rounds)
+        else:
+            created_at = spec.get("created_at")
+            if created_at:
+                discriminator = str(created_at)
+            else:
+                # Degraded: with no round count AND no registration epoch, every
+                # verdict for this (challenger, reason) shares one key forever, so
+                # only the first is ever recorded. That is the silent-vanishing
+                # failure this whole revision exists to prevent, so it is LOUD.
+                discriminator = "no-epoch"
+                logger.warning(
+                    "verdict archive: DEGRADED key for %s/%s (stage=%s) — no n_rounds and no "
+                    "created_at, so only the FIRST verdict for this reason will ever persist",
+                    self.domain,
+                    decision.challenger_name,
+                    stage,
+                )
         return "|".join(
             [
                 stage,
