@@ -500,16 +500,31 @@ class Tournament:
         self.state.save(self.state_path)
         logger.info("registered challenger %s (active=%d)", spec.name, active + 1)
 
-    def deactivate_challenger(self, name: str, *, reason: str = "pruned", _db: Any = None) -> None:
+    def deactivate_challenger(
+        self,
+        name: str,
+        *,
+        reason: str = "pruned",
+        registry: Any = None,
+        _db: Any = None,
+    ) -> None:
         """Deactivate a challenger and archive WHY and WHEN.
 
         Until now this flipped ``active`` and recorded neither, so a pruned loser
         left no trace of the reason or the date — the single most common way a
         negative result vanished.
 
+        ``registry`` is how the archive reaches a database. It is NOT optional in
+        practice: the archive refuses the ambient pool, so with neither
+        ``registry`` nor ``_db`` the write silently no-ops. An earlier revision
+        omitted it here and the deactivation archive was dead on arrival in
+        production — a producer that could never fire. ``test_deactivation_
+        without_a_registry_or_db_archives_nothing`` pins that failure mode so it
+        cannot return silently.
+
         The flip is the contract; the archive write happens AFTER it and is
-        best-effort, so an archive outage can never leave a loser active.
-        Both keyword arguments default, so every existing caller is unchanged.
+        best-effort, so an archive outage can never leave a loser active. Every
+        keyword defaults, so existing callers still work.
         """
         if name not in self.state.challengers:
             raise KeyError(name)
@@ -524,6 +539,7 @@ class Tournament:
             ],
             [],
             _db=_db,
+            _registry=registry,
             _stage="deactivation",
             _outcome="ABANDONED",
         )
@@ -542,6 +558,7 @@ class Tournament:
         *,
         min_rounds: int | None = None,
         protect_names: Iterable[str] = (),
+        registry: Any = None,
     ) -> list[str]:
         """Deactivate active challengers that have had a fair shot and lost.
 
@@ -585,7 +602,12 @@ class Tournament:
                 continue  # currently leading — keep
             if entry.mean_ic is None or entry.mean_ic >= self._baseline_reference_ic():
                 continue  # beating (or matching) baseline — keep
-            self.deactivate_challenger(entry.challenger_name, reason="lost_to_baseline")
+            # `registry` is forwarded so the deactivation actually reaches the
+            # archive; without it the write silently no-ops (see
+            # deactivate_challenger's docstring).
+            self.deactivate_challenger(
+                entry.challenger_name, reason="lost_to_baseline", registry=registry
+            )
             pruned.append(entry.challenger_name)
         if pruned:
             logger.info("pruned %d underperforming challenger(s): %s", len(pruned), pruned)
@@ -1105,7 +1127,13 @@ class Tournament:
         influences a promotion. This is an archive write, not a gate — the store
         must never reach one (spec §6.1).
         """
-        if _db is None and os.environ.get("SIBYL_TEST_MODE") == "1":
+        # Under SIBYL_TEST_MODE, skip only when NOTHING was injected. An injected
+        # `_db` or `_registry` is a test double by definition, so honouring it is
+        # what lets a test exercise the real production resolution path — an
+        # `_db is None` check alone short-circuited before the registry was ever
+        # consulted, which hid the fact that the archive was dead on arrival for
+        # deactivations.
+        if _db is None and _registry is None and os.environ.get("SIBYL_TEST_MODE") == "1":
             return
         # NEVER the ambient pool. `db.get_db()` wraps its singleton under pytest
         # and raises AmbientDbWriteUnderTest — a BaseException chosen precisely

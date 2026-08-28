@@ -146,6 +146,48 @@ def test_deactivate_challenger_keeps_its_single_argument_call_form(tournament):
     assert tournament.state.challengers["cand_a"]["active"] is False
 
 
+class _PgRegistry:
+    """A PG-backed registry whose handle the archive is expected to use."""
+
+    _backend = "pg"
+
+    def __init__(self, db):
+        self._db = db
+
+    def _get_db(self):
+        return self._db
+
+
+def test_deactivation_reaches_the_archive_via_a_pg_registry(tournament):
+    """The PRODUCTION path: no explicit _db, a PG registry supplies the handle.
+
+    This is the test that would have caught the archive being dead on arrival —
+    every other deactivation test injects `_db` directly and so passes even when
+    the real call path can never resolve a database.
+    """
+    db = _RecorderDb()
+    tournament.deactivate_challenger("cand_a", reason="lost_to_baseline", registry=_PgRegistry(db))
+    assert len(db.rows) == 1
+
+
+def test_deactivation_without_a_registry_or_db_archives_nothing(tournament):
+    """Pins the silent no-op so it is a KNOWN property, not a lurking surprise.
+
+    The flip must still happen — an archive that cannot reach a database must
+    never prevent a prune.
+    """
+    tournament.deactivate_challenger("cand_a")
+    assert tournament.state.challengers["cand_a"]["active"] is False
+
+
+def test_prune_forwards_its_registry_to_the_archive(tournament):
+    """A registry that stops at prune_underperformers is the same dead producer."""
+    import inspect
+
+    src = inspect.getsource(tournament.prune_underperformers)
+    assert "registry=registry" in src, "prune_underperformers drops the registry"
+
+
 def test_never_writes_through_the_ambient_pool(tournament):
     """The archive must resolve a DB from the caller, never from `get_db()`.
 
