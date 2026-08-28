@@ -154,3 +154,77 @@ does not resolve the question. C4's "do not size in" stands, but the alternative
 is not waiting: it is a hard-capped minimum-size live probe run as an
 instrument, whose purpose is to measure fill and adverse selection rather than
 to make money.
+
+
+---
+
+# RECONCILIATION — the 44-day series was wrong, and the real book stopped six weeks ago
+
+**2026-08-28, after the workflow adjudicator could not reproduce the series from
+any ledger on gmk.** It was right to fail: the series does not exist.
+
+## The filter bug
+
+`record_only` rows carry `gross_pnl_cents = 0`, not NULL, so they passed the
+`gross_pnl_cents IS NOT NULL` filter. Fees were then charged against 14,732
+trades that never happened:
+
+    record_only=FALSE   23,601 rows   17 days   gross 144,239c  fee 39,698c  net +104,541c
+    record_only=TRUE    14,732 rows   27 days   gross      0c   fee 19,304c  net  -19,304c
+
+The shadow rows contributed a fabricated -19,304c drag and 27 phantom days.
+
+## The corrected series inverts the conclusion
+
+                        PUBLISHED (wrong)      CORRECTED
+    days                       44                 17
+    total net              85,407c            104,541c
+    mean/day                1,941c              6,149c
+    MEDIAN/day               -598c             +5,149c    <- SIGN FLIP
+    profitable days         13/44 (30%)        13/17 (76%)
+    t by day                  1.45               1.88
+    best day share            43.7%              35.7%
+
+**The typical day WINS, not loses.** Section 2's central claim — "the residue is
+not an edge, the median day loses" — was an artifact of charging fees to shadow
+rows. It is withdrawn.
+
+What does NOT change: n = 17 and t = 1.88 is still not significant, and one day
+is still a third of the total. The corrected series is a better-looking book
+with LESS data behind it.
+
+## And the reason there is less data: the real book stopped
+
+    domain      last REAL prediction   last any     real rows   total rows
+    economics       2026-08-28        2026-08-28       4,314        4,314
+    weather         2026-08-28        2026-08-28       4,596        4,596
+    mlb             2026-08-08        2026-08-08       1,283        1,283   (revoked, expected)
+    crypto          2026-07-15        2026-08-28      29,260    1,858,959
+    nfl             2026-07-08        2026-07-08       6,265        6,265
+    equities            never         2026-08-25           0        1,210   (record_only by design)
+
+**Crypto's real production stopped on 2026-07-15 and the shadow forecaster kept
+running.** Row counts, settlement freshness and the 1,590 "healthy" scoreboard
+series all stayed green on shadow output alone. nfl died loudly — zero rows.
+Crypto died invisibly, masked by its own shadow.
+
+## Three consequences
+
+1. **Section 3's "wait ~5.4 months at the current data rate" is void.** The real
+   book has generated nothing for six weeks. Waiting accrues shadow rows only.
+
+2. **"Wire the crypto order path" targets a dead producer.** The change a 7/7
+   panel called the highest-value month of work points at a path whose real
+   half stopped in July. Restarting it is the prior question.
+
+3. **The doctor probe has a gap this exposes.** `LedgerProbe` measures
+   settlement freshness, and crypto reads 0.0 days stale — on shadow rows. A
+   domain can be fresh on shadow alone. The probe should split
+   `record_only` from real, because "the shadow is alive" and "the book is
+   alive" are different claims and only one of them matters.
+
+## Note on how this was found
+
+The workflow adjudicator reported it could not reproduce the 44-day series from
+any ledger it searched, and that the closest real series was its mirror image.
+That was treated as a finding rather than as agent error, and it was correct.
