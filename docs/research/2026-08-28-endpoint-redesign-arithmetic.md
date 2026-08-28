@@ -1,5 +1,48 @@
 # Why the endpoint was underpowered, and what a redesign would actually buy
 
+> ## ⚠ AMENDED 2026-08-28 AFTER PANEL REVIEW — TWO HEADLINE CLAIMS WITHDRAWN
+>
+> **The §3 projection is INVALID.** Four legs, convergent. The observed
+> per-pair variance 0.21351 is `τ² + σ²/S_xx` — it contains RANDOM-SLOPE
+> heterogeneity between trajectories, which does NOT shrink with T. Scaling the
+> whole quantity by S_xx ratios treats τ² as residual noise dying like T³.
+>
+> Worse, the decomposition **cannot be done from this data at all**: at T=2 the
+> residual degrees of freedom are T−2 = 0, so τ² and σ² are not separately
+> identifiable. The figures "T=6 → 6 pairs → 2,160 calls" are **withdrawn**.
+> They were optimistic in exactly the direction I was warned to distrust.
+>
+> **The §5 claim is CONFOUNDED.** "The frozen arm improves faster" does not
+> survive three objections:
+> 1. **Ceiling, on the scale I called unbounded.** Observed scores top out at
+>    +0.003, so `mean S` is effectively bounded near zero. Adaptive sits at
+>    −0.034 and frozen at −0.080, so adaptive has *less headroom* — which
+>    manufactures a narrowing gap without any RSI content.
+> 2. **DiD cancels a level shift, not a slope interaction.** If block-1 worlds
+>    are easier AND easier worlds improve faster, that survives the difference.
+> 3. **The two endpoints disagree in SIGN.** On pass_fraction the gap WIDENS
+>    (+0.09716/block); on mean S it NARROWS (−0.01369). I reported the
+>    narrowing as the finding without reconciling it against the widening. The
+>    contradiction is itself the diagnostic, and it points at ceiling effects.
+>
+> **§1 stands, with its cause restated.** The endpoint IS underpowered and A6's
+> terminal IS reproduced. But the cause is not "leverage is low" in the
+> abstract — it is that **a two-point slope has zero residual degrees of
+> freedom**, so trajectory-level slope heterogeneity cannot be separated from
+> noise and no projection to larger T is possible.
+>
+> ## REVISED RECOMMENDATION: a T=4 PILOT, not a T=6 confirmatory run
+>
+> T=4 is the smallest design with residual df (2 per trajectory), so it is the
+> smallest design that **identifies σ² separately from τ²**. Only after that
+> decomposition can any larger T be projected honestly. The pilot should also
+> test the saturation claim directly — does the pass_fraction gap decelerate? —
+> and use the mean-S slope as primary with pass_fraction demoted to secondary
+> under a pre-specified ceiling rule.
+>
+> **Nobody on the panel would commission T=6/m=20/N=35.** Neither would I now.
+
+
 **2026-08-28. Measured on the sealed A7 corpus. Zero model calls.**
 
 A6 terminated on `pass_fraction_endpoint_inviable_at_feasible_scale`. This

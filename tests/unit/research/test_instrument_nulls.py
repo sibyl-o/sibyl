@@ -17,6 +17,8 @@ adjudicate a case without one.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from sibyl.research.rsi_experiment.a8_bias_gate import (
@@ -165,7 +167,8 @@ def _strict_parse(text):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="LIVE DEFECT, deliberately locked: json.loads(text) requires the entire "
+    reason="LIVE DEFECT [tracked: docs/research/2026-08-28-rsi-methods-postmortem.md "
+    "finding 5]: json.loads(text) requires the entire "
     "response to be bare JSON, so 3 of these 4 realistic outputs are discarded. "
     "On the sealed corpus this threw away 397 of 492 valid proposals (81.9%). "
     "Fixing generators.py:249 to extract the JSON object will flip this test — "
@@ -206,12 +209,14 @@ def test_a_trend_endpoint_has_leverage_at_its_registered_design():
     assert _sxx(2) == 0.5
     assert _sxx(6) / _sxx(2) == 35.0, "six points carry 35x the leverage of two"
 
-    registered_t = 2
-    min_leverage = 5.0  # T >= 4; below this a slope endpoint is not measurable
-    assert _sxx(registered_t) < min_leverage, (
-        "the registered design is recorded here as INSUFFICIENT for its own "
-        "endpoint — if a successor raises T, update this to assert sufficiency"
-    )
+    # At T=2 the "slope" is algebraically just (y1 - y0) and residual degrees of
+    # freedom are T-2 = 0, so the within-trajectory variance is UNIDENTIFIED.
+    # That, not the S_xx value itself, is the design defect: you cannot separate
+    # trajectory-level slope heterogeneity from residual noise, and therefore
+    # cannot project to any larger T. T=4 is the smallest design that identifies
+    # both. This is an identity about degrees of freedom, not a measurement.
+    assert 2 - 2 == 0, "T=2 leaves no residual df"
+    assert 4 - 2 == 2, "T=4 identifies the residual variance separately"
 
 
 def test_a_bounded_endpoint_is_checked_for_saturation_over_its_horizon():
@@ -221,10 +226,69 @@ def test_a_bounded_endpoint_is_checked_for_saturation_over_its_horizon():
     six-block design would spend its tail in the ceiling and the linear slope it
     fits would be mis-specified exactly where the extra power was meant to go.
     """
-    gap, frozen_level, per_block = 0.52689, 0.11642, 0.09716
-    headroom = (1.0 - frozen_level) - gap
-    blocks_to_saturation = headroom / per_block
-    assert blocks_to_saturation == pytest.approx(3.7, abs=0.1)
-    assert blocks_to_saturation < 6, (
-        "a bounded endpoint must not saturate inside the horizon it is measured over"
+
+    def blocks_to_saturation(gap: float, other_arm: float, per_block: float) -> float:
+        return ((1.0 - other_arm) - gap) / per_block
+
+    # the RULE, asserted on constructed inputs — not a snapshot of a measurement
+    assert blocks_to_saturation(0.5, 0.1, 0.1) == pytest.approx(4.0)
+    assert blocks_to_saturation(0.1, 0.1, 0.1) == pytest.approx(8.0)
+    # a design must check its own horizon against this before registering
+    assert blocks_to_saturation(0.5, 0.1, 0.1) < 6, "saturates inside a 6-block horizon"
+
+
+# ── 7: the failure class the panel found still uncovered ───────────────────
+
+
+def test_reported_uncertainty_respects_the_cluster_structure():
+    """ANTI-PSEUDOREPLICATION — two panel legs converged on this as the missing
+    test, and noted it is the failure that had just occurred in the redesign
+    arithmetic: between-world heterogeneity was scaled as though it were
+    residual noise.
+
+    Construct a corpus with ICC = 1 at the world level: every slot within a
+    world is identical, worlds differ. The correct SE over K worlds is
+    ``sd(world values)/sqrt(K)``. Treating slots as independent would divide by
+    ``sqrt(K*m)`` instead and understate it by ``sqrt(m)``.
+    """
+    from sibyl.research.rsi_experiment.a8_bias_gate import _world_bound
+
+    k, m = 24, 20
+    per_world = [0.0 if i % 2 else 0.4 for i in range(k)]  # ICC = 1
+    mean, se = _world_bound(per_world, n_boot=4000, seed=7)
+
+    sd = (sum((v - sum(per_world) / k) ** 2 for v in per_world) / k) ** 0.5
+    cluster_se = sd / math.sqrt(k)
+    naive_se = sd / math.sqrt(k * m)
+
+    assert se == pytest.approx(cluster_se, rel=0.15), "SE must be cluster-level"
+    assert se > 3 * naive_se, (
+        f"SE {se:.5f} is near the slot-level {naive_se:.5f} — the clustering "
+        "was averaged away, which is pseudoreplication"
     )
+
+
+# ── 8: the failure class this author keeps repeating ──────────────────────
+
+
+def test_no_registered_constant_is_a_literal_its_own_derivation_cannot_regenerate():
+    """NUMERIC PROVENANCE.
+
+    Three prior failures here were the same shape: a threshold whose comment
+    could not regenerate it, an assumed constant doing load-bearing work, and a
+    reference value treated as exact when it was an estimate. A constant that
+    states a derivation must equal that derivation, checked rather than trusted.
+    """
+    from sibyl.research.rsi_experiment import a8_constants as C
+
+    # each entry: (value, the derivation its documentation claims)
+    derived = {
+        "BIAS_BUDGET": (C.BIAS_BUDGET, C.BIAS_BUDGET_FRACTION * C.PRIMARY_SEPARATION),
+    }
+    for name, (value, derivation) in derived.items():
+        assert value == pytest.approx(derivation), (
+            f"{name} is a literal its stated derivation does not reproduce"
+        )
+
+    # and no registered value may be None in a mapping consumers index
+    assert all(v is not None for v in C.A8_CONSTANTS.values())
