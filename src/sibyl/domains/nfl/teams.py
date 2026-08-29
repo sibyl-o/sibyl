@@ -56,6 +56,8 @@ _TO_CANONICAL: dict[str, str] = {
 
 _TO_DB: dict[str, str] = {
     "LAR": "LA",
+    "JAC": "JAX",
+    "WSH": "WAS",
 }
 
 

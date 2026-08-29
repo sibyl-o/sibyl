@@ -178,3 +178,10 @@ class TestConstants:
         # STL is historical but LAR is canonical
         assert "STL" in HISTORICAL_TEAMS
         assert "STL" not in CANONICAL_TEAMS
+
+
+@pytest.mark.parametrize("kalshi,db", [("LAR", "LA"), ("JAC", "JAX"), ("WSH", "WAS"), ("SF", "SF")])
+def test_team_for_db_maps_kalshi_codes(kalshi: str, db: str) -> None:
+    from sibyl.domains.nfl.teams import team_for_db
+
+    assert team_for_db(kalshi) == db
