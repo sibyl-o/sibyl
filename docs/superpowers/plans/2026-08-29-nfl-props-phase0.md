@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship the record-only NFL player-prop **observer** before Sep 9, 2026 — capture every open Kalshi prop ladder with real quotes hourly, backfill the 2025 season, resolve players to `gsis_id`, materialise per-player game stats from `plays`, score cheap baselines against the decision-time market ladder offline, and lock the pre-registration — plus the independent P1 scanner fix. **No orders, no model, no routing.**
+**Goal:** Ship the record-only NFL player-prop **observer** before Sep 9, 2026 — capture every open Kalshi prop ladder with real quotes hourly, sweep settlement results before Kalshi rotates markets out of its API (~2-3 months), backfill whatever settled markets are still inside that window (the Aug-2026 preseason — **there is no Kalshi 2025 history**, verified 2026-08-29), resolve players to `gsis_id`, materialise per-player game stats from `plays`, score cheap baselines against the decision-time market ladder as ladders settle, and lock the pre-registration — plus the independent P1 scanner fix. **No orders, no model, no routing.**
 
 **Architecture:** A new `sibyl.domains.nfl_props` package (parser + player resolver + baselines + ladder scoring) that is deliberately NOT registered as a trading domain in Phase 0; two oneshot scripts (`capture_nfl_prop_ladders.py` hourly via a user-scope timer, `backfill_nfl_prop_history.py` once) writing to three new PG tables (migration 064); one SQL view + materialized view over `plays`; one offline scorer script producing the 2025 paired read; one pre-registration doc. The existing NFL parser is narrowed so it can never claim a prop ticker.
 
@@ -23,6 +23,7 @@
 - **Before every push**: `just pre-push`.
 - **Task 1 ships as its OWN PR** (P1, independent of props). Tasks 2-12 ship on the props branch.
 - Line numbers below were verified 2026-08-29 against `origin/main` @ `51aa49c6`; re-grep before editing.
+- **Verified by experiment 2026-08-29 (do not re-litigate):** PostgreSQL 16 on gmk accepts `CREATE MATERIALIZED VIEW IF NOT EXISTS` and runs `REFRESH MATERIALIZED VIEW CONCURRENTLY` inside a psycopg2 transaction (tested in a rolled-back txn). `KalshiClient.close()` exists (`client.py:186`). Candlesticks are served under `/trade-api/v2`. `parse_event` returns `event_ticker`. `rosters_weekly.jersey_number` is INTEGER and its `team` codes are `JAX`/`WAS`/`LA`/`LAC` (Kalshi: `JAC`/`WSH`/`LAR`). In `plays` (2025): sack rows have NULL `passing_yards`; kneel rows carry real negative `rushing_yards` (official stats include them — do NOT exclude kneels); spikes are `pass_attempt=true` (official stats count them — do NOT exclude spikes); `two_point_attempt` rows have 0 yards but must be excluded (official stats exclude them). Settled markets expose `settlement_ts` and `settlement_value_dollars` — there is NO `settled_time` field. The NFL season of a Jan/Feb ticker is the PREVIOUS calendar year.
 
 ---
 
@@ -49,7 +50,7 @@
 | `scripts/capture_nfl_prop_ladders.py` | hourly capture oneshot | 6 |
 | `deploy/systemd-user/sibyl-nfl-props-capture.{service,timer}` | unit + timer | 6 |
 | `tests/unit/scripts/test_capture_nfl_prop_ladders.py` | capture logic with fake client/db | 6 |
-| `scripts/backfill_nfl_prop_history.py` | 2025 backfill (events → markets → candlesticks → results) | 7 |
+| `scripts/backfill_nfl_prop_history.py` | window backfill (settled events still inside Kalshi's ~2-3-month retention → markets → candlesticks → results) | 7 |
 | `tests/unit/scripts/test_backfill_nfl_prop_history.py` | candle→snapshot mapping, resumability | 7 |
 | `migrations/versions/065_player_game_stats.py` | VIEW + MATERIALIZED VIEW over `plays ⋈ games` | 8 |
 | `src/sibyl/cli/ingest_cli.py` | refresh the matview after `ingest_pbp.R` | 8 |
@@ -90,7 +91,7 @@ class TestSeriesDiscovery:
 
     @pytest.mark.asyncio
     async def test_scan_queries_kxnflgame_series(self, mock_client: MagicMock) -> None:
-        async def _events(*, series_ticker: str, status: str | None = None):
+        async def _events(*, series_ticker: str, status: str | None = None, **_kw):
             if series_ticker == "KXNFLGAME":
                 return [_make_event("KXNFLGAME-26SEP10SFLAR", series_ticker="KXNFLGAME")]
             return []
@@ -121,9 +122,6 @@ Expected: 2 FAILED (`"KXNFLGAME" in NFL_SERIES_TICKERS` is False; no market foun
 
 ```python
 NFL_SERIES_TICKERS: list[str] = [
-    "KXNFLGAME",  # Per-game moneylines — its OWN series on Kalshi. Verified
-    # 2026-08-29: get_events(series_ticker="KXNFL") returned 0 open events
-    # while "KXNFLGAME" returned 34; the bare prefix does NOT match by prefix.
     "KXNFL",  # Legacy season-scoped (KXNFL-{YY}-WIN-*) + anything still listed there
     "KXSB",  # Super Bowl winner
     "KXAFC",  # AFC Championship winner
@@ -131,10 +129,15 @@ NFL_SERIES_TICKERS: list[str] = [
     "KXNFLDIV",  # Division winners
     "KXNFLMVP",  # MVP award
     "KXNFLPREPACK",  # Pre-pack parlays
+    "KXNFLGAME",  # Per-game moneylines — its OWN series on Kalshi. Verified
+    # 2026-08-29: get_events(series_ticker="KXNFL") returned 0 open events
+    # while "KXNFLGAME" returned 34; a bare prefix does NOT match by prefix.
+    # APPENDED (not prepended) so the 7 existing positional side_effect
+    # mocks keep their mapping and only need an 8th entry.
 ]
 ```
 
-Then fix the positional `side_effect=[...]` lists in `tests/unit/domains/nfl/test_contract_generator.py` (e.g. `:207-225`) and `test_market_scanner.py` that assume exactly 7 series: they now need **8** entries (add one `[]`). Grep: `rg -n "side_effect=\[" tests/unit/domains/nfl/`.
+Then fix EVERY positional `side_effect=[...]` list in `tests/unit/domains/nfl/test_contract_generator.py` (e.g. `:207-225`) and `test_market_scanner.py` that assumes exactly 7 series: append one `[]` (8th entry) to each. Grep: `rg -n "side_effect=\[" tests/unit/domains/nfl/` — do not stop at the first hit.
 
 - [ ] **Step 4: Run tests**
 
@@ -284,8 +287,24 @@ In `client.py`, after `get_markets`:
                 "period_interval": int(period_interval),
             },
         )
-        return list(data.get("candlesticks", []))
+        if "candlesticks" not in data:
+            # Fail closed: an empty ladder history must be a loud shape error, not
+            # a silent zero-row backfill (the repo's cardinal sin).
+            raise ValueError(f"candlesticks payload missing 'candlesticks' key for {market_ticker}")
+        return list(data["candlesticks"])
 ```
+
+Also add these passthroughs to the `parse_market_listing` return dict (Task 7 consumes them; the field names are the verified live ones — there is NO `settled_time`):
+
+```python
+        "open_time": data.get("open_time"),
+        "close_time": data.get("close_time"),
+        "expiration_value": data.get("expiration_value"),
+        "settlement_ts": data.get("settlement_ts"),
+        "settlement_value": data.get("settlement_value_dollars"),
+```
+
+with a one-line test asserting they round-trip.
 
 - [ ] **Step 4: Run tests** — same command; expected PASS. Then `./.venv/bin/pytest tests/unit/exchanges/kalshi -q` (no regressions).
 
@@ -403,6 +422,13 @@ SERIES = load_series()
             "KXNFLRSHYDS-26SEP14WSHJAC-JACTETIENNE1-70",
             dict(series="KXNFLRSHYDS", away_team="WSH", home_team="JAC", team="JAC", surname="ETIENNE", jersey=1, floor_strike=69.5),
         ),
+        (
+            # Jan/Feb tickers belong to the PREVIOUS NFL season (playoffs / Super Bowl):
+            # calendar year 2026, NFL season 2025 — the roster + stats lookups key on 2025
+            "KXNFLPASSYDS-26JAN25LASEA-SEASDARNOLD14-250",
+            dict(series="KXNFLPASSYDS", season=2025, game_date="2026-01-25", game_key="2026-JAN25-LASEA",
+                 away_team="LA", home_team="SEA", team="SEA", surname="DARNOLD", jersey=14),
+        ),
     ],
 )
 def test_parse_prop_ticker_grammar(ticker: str, expected: dict) -> None:
@@ -462,7 +488,12 @@ def test_nfl_parser_never_claims_a_prop_series() -> None:
     p = NFLContractParser()
     for s in load_series():
         assert not p.can_handle(f"{s}-26SEP10SFLAR-SFBPURDY13-350"), s
-    # and still claims what it parses
+    # and still claims every non-prop series the scanner lists (behaviour-preserving:
+    # PREPACK was claimed-then-parse-None before; keep claiming it so nothing else can)
+    from sibyl.domains.nfl.market_scanner import NFL_SERIES_TICKERS
+
+    for s in NFL_SERIES_TICKERS:
+        assert p.can_handle(f"{s}-26SEP10SFLAR-SF"), s
     assert p.can_handle("KXNFLGAME-26SEP10SFLAR-SF")
     assert p.can_handle("KXNFL-26-WIN-KC")
     assert p.can_handle("KXSB-26-KC")
@@ -529,6 +560,8 @@ def load_series(path: Path | None = None) -> dict[str, PropSeries]:
         out[s.ticker] = s
     if not out:
         raise ValueError(f"no [[series]] rows in {p}")
+    if len(out) != len(raw.get("series", [])):
+        raise ValueError(f"duplicate series ticker in {p} — config must fail closed")
     return out
 
 
@@ -643,12 +676,18 @@ def parse_prop_ticker(ticker: str, series: dict[str, PropSeries]) -> PropTicker 
     player = _split_player(m.group("player"), teams)
     if player is None:
         return None
-    season = 2000 + int(m.group("yy"))
+    cal_year = 2000 + int(m.group("yy"))
+    # NFL season != calendar year: Jan/Feb games (playoffs, Super Bowl) belong to
+    # the season that started the previous autumn. rosters_weekly / games /
+    # player_game_stats all key on the NFL season.
+    season = cal_year - 1 if month <= 2 else cal_year
     if season not in s.seasons:
         return None
     team, ambiguous, initial, surname = player
     dd = int(m.group("dd"))
     rung = float(m.group("rung"))
+    if rung <= 0:
+        return None
     event_ticker = f"{s.ticker}-{m.group('yy')}{m.group('mon')}{m.group('dd')}{m.group('teams')}"
     return PropTicker(
         raw=ticker.upper(),
@@ -656,10 +695,10 @@ def parse_prop_ticker(ticker: str, series: dict[str, PropSeries]) -> PropTicker 
         stat=s.stat,
         unit=s.unit,
         season=season,
-        game_date=f"{season}-{month:02d}-{dd:02d}",
+        game_date=f"{cal_year}-{month:02d}-{dd:02d}",
         away_team=teams[0],
         home_team=teams[1],
-        game_key=f"{season}-{m.group('mon')}{dd:02d}-{teams[0]}{teams[1]}",
+        game_key=f"{cal_year}-{m.group('mon')}{dd:02d}-{teams[0]}{teams[1]}",
         event_ticker=event_ticker,
         player_key=m.group("player") + (m.group("jersey") or ""),
         team=team,
@@ -700,10 +739,10 @@ Check `_MONTH_MAP` exists in `nfl/parser.py` (it is used at `:182`); if its name
 # being claimed here, then parse() returned None → contract silently unroutable
 # (spec 2026-08-29-nfl-player-props-design §3). "KXNFL-" (with the hyphen) keeps
 # the legacy KXNFL-{YY}-WIN/SPREAD/TOTAL family; KXNFLDIV/KXNFLMVP are explicit.
-NFL_PREFIXES = ("KXNFLGAME", "KXNFL-", "KXNFLDIV", "KXNFLMVP", "KXSB", "KXAFC", "KXNFC")
+NFL_PREFIXES = ("KXNFLGAME", "KXNFL-", "KXNFLDIV", "KXNFLMVP", "KXNFLPREPACK", "KXSB", "KXAFC", "KXNFC")
 ```
 
-Run the whole NFL parser test file — if a legacy fixture used a `KXNFL` ticker without the hyphen form (e.g. `KXNFLTEST-…`), add that exact prefix to the tuple rather than re-widening.
+`KXNFLPREPACK` stays claimed on purpose: today it is claimed-then-`parse()`-None (the generator drops it); keeping the claim preserves that behaviour and keeps any future parser from picking parlays up by accident. Run the whole NFL parser test file — if a legacy fixture used a `KXNFL` ticker without the hyphen form (e.g. `KXNFLTEST-…`), add that exact prefix to the tuple rather than re-widening.
 
 - [ ] **Step 5: Run tests**
 
@@ -793,10 +832,13 @@ def upgrade() -> None:
             event_ticker     TEXT NOT NULL,
             result           TEXT NOT NULL,          -- 'yes' | 'no' | 'scalar' | ''
             expiration_value TEXT,
-            settled_at       TIMESTAMPTZ,
+            settlement_value TEXT,                   -- Kalshi settlement_value_dollars (scalar settles)
+            settled_at       TIMESTAMPTZ,            -- Kalshi settlement_ts
             close_time       TIMESTAMPTZ,
             fetched_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        -- Kalshi rotates settled markets out of its API ~2-3 months after settlement
+        -- (verified 2026-08-29): this table is the ONLY durable record of a result.
 
         CREATE TABLE IF NOT EXISTS nfl_props_unresolved_players (
             season      INTEGER NOT NULL,
@@ -816,7 +858,7 @@ def upgrade() -> None:
             player_name  TEXT NOT NULL,
             stat         TEXT NOT NULL,
             bookmaker    TEXT NOT NULL,
-            line         DOUBLE PRECISION NOT NULL,
+            line         NUMERIC(6,1) NOT NULL,     -- exact: a float in a PK is a duplicate-row trap
             over_price   INTEGER NOT NULL,          -- american odds
             under_price  INTEGER NOT NULL,
             source       TEXT NOT NULL CHECK (source IN ('live', 'historical')),
@@ -906,12 +948,23 @@ def test_write_snapshots_uses_execute_values_and_on_conflict(monkeypatch) -> Non
     calls: list = []
 
     def fake_execute_values(cur, sql, rows, page_size=500):
-        calls.append((sql, list(rows)))
+        rows = list(rows)
+        calls.append((sql, rows))
+        cur.rowcount = len(rows)  # the real cursor reports inserted rows for ONE statement
 
     monkeypatch.setattr("sibyl.domains.nfl_props.store.execute_values", fake_execute_values)
     db = FakeDb()
     n = write_snapshots(db, [_snap(), _snap(ticker="KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-300", floor_strike=299.5)])
     assert n == 2
+
+
+def test_write_snapshots_reports_zero_when_every_row_conflicts(monkeypatch) -> None:
+    def all_conflict(cur, sql, rows, page_size=500):
+        list(rows)
+        cur.rowcount = 0
+
+    monkeypatch.setattr("sibyl.domains.nfl_props.store.execute_values", all_conflict)
+    assert write_snapshots(FakeDb(), [_snap()]) == 0
     sql, rows = calls[0]
     assert "INSERT INTO nfl_prop_ladder_snapshots" in sql and "ON CONFLICT" in sql
     assert rows[0][1] == "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350"
@@ -932,7 +985,7 @@ def test_write_results_upserts(monkeypatch) -> None:
     )
     n = write_results(
         FakeDb(),
-        [MarketResult(ticker="T", event_ticker="E", result="scalar", expiration_value="", settled_at=None, close_time=None)],
+        [MarketResult(ticker="T", event_ticker="E", result="scalar", expiration_value="", settlement_value="0.35", settled_at=None, close_time=None)],
     )
     assert n == 1 and "ON CONFLICT (ticker) DO UPDATE" in calls[0][0]
 ```
@@ -986,6 +1039,7 @@ class MarketResult:
     event_ticker: str
     result: str
     expiration_value: str | None
+    settlement_value: str | None
     settled_at: datetime | None
     close_time: datetime | None
 
@@ -1001,11 +1055,12 @@ ON CONFLICT (captured_at, ticker, source) DO NOTHING
 
 _RESULT_SQL = """
 INSERT INTO nfl_prop_market_results
-    (ticker, event_ticker, result, expiration_value, settled_at, close_time)
+    (ticker, event_ticker, result, expiration_value, settlement_value, settled_at, close_time)
 VALUES %s
 ON CONFLICT (ticker) DO UPDATE SET
     result = EXCLUDED.result,
     expiration_value = EXCLUDED.expiration_value,
+    settlement_value = EXCLUDED.settlement_value,
     settled_at = EXCLUDED.settled_at,
     close_time = EXCLUDED.close_time,
     fetched_at = NOW()
@@ -1028,9 +1083,13 @@ def write_snapshots(db, rows: list[LadderSnapshot]) -> int:
             raise ValueError(f"naive captured_at for {r.ticker}")
     with db.get_connection() as conn:
         with conn.cursor() as cur:
-            execute_values(cur, _SNAP_SQL, [astuple(r) for r in rows], page_size=500)
+            # ONE statement (page_size = len(rows)) so cur.rowcount is the true
+            # number of rows INSERTED — a re-run that conflicts on every row
+            # returns 0, which exit_code() must see (rows sent != rows written).
+            execute_values(cur, _SNAP_SQL, [astuple(r) for r in rows], page_size=max(len(rows), 1))
+            inserted = int(cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0)
         conn.commit()
-    return len(rows)
+    return inserted
 
 
 def write_results(db, rows: list[MarketResult]) -> int:
@@ -1098,6 +1157,21 @@ def test_match_surname_normalises_case_and_punctuation() -> None:
     assert match_roster_rows(rows, surname="SAMUEL", jersey=19, initial="D") == ["00-0036X"]
 
 
+def test_surname_prefix_does_not_match() -> None:
+    rows = [{"team": "SF", "jersey_number": 10, "last_name": "Williams", "gsis_id": "00-W", "position": "WR", "full_name": "Ricky Williams"}]
+    assert match_roster_rows(rows, surname="WILL", jersey=10, initial="R") == []
+
+
+def test_jersey_compared_as_string_so_text_columns_work() -> None:
+    rows = [{"team": "SF", "jersey_number": "13", "last_name": "Purdy", "gsis_id": "00-0037834", "position": "QB", "full_name": "Brock Purdy"}]
+    assert match_roster_rows(rows, surname="PURDY", jersey=13, initial="B") == ["00-0037834"]
+
+
+def test_missing_full_name_rejected_when_initial_known() -> None:
+    rows = [{"team": "SF", "jersey_number": 13, "last_name": "Purdy", "gsis_id": "00-0037834", "position": "QB", "full_name": None}]
+    assert match_roster_rows(rows, surname="PURDY", jersey=13, initial="B") == []
+
+
 def test_no_match_on_wrong_jersey_even_if_surname_matches() -> None:
     assert match_roster_rows(ROWS_SF, surname="PURDY", jersey=12, initial="B") == []
 
@@ -1162,21 +1236,39 @@ def _norm(s: str | None) -> str:
     return _NONALPHA.sub("", (s or "").upper())
 
 
+_SUFFIXES = ("SR", "JR", "II", "III", "IV", "V")
+
+
+def _surname_key(s: str | None) -> str:
+    """Upper, alpha-only, generational suffix stripped: 'Samuel Sr.' -> 'SAMUEL', 'Thomas Jr' -> 'THOMAS'."""
+    k = _norm(s)
+    for suf in _SUFFIXES:
+        if k.endswith(suf) and len(k) > len(suf) + 2:
+            return k[: -len(suf)]
+    return k
+
+
 def match_roster_rows(rows: list[dict], *, surname: str, jersey: int | None, initial: str) -> list[str]:
-    """gsis_ids whose (surname, jersey, initial) match; jersey is REQUIRED when the ticker has one."""
-    want = _norm(surname)
+    """gsis_ids whose (surname, jersey, initial) ALL match.
+
+    Exact surname match after suffix stripping (a prefix match would let WILL
+    claim WILLIAMS); the ticker's jersey is REQUIRED to equal the roster's
+    (compared as strings so an INTEGER or TEXT column both work); the initial
+    must match the first name when a first name exists (a row with no
+    full_name is rejected when an initial is known — fail closed).
+    """
+    want = _surname_key(surname)
     out: list[str] = []
     for r in rows:
-        ln = _norm(r.get("last_name"))
-        # 'Samuel Sr.' -> 'SAMUELSR'; accept surname-prefix match on the roster surname
-        if not (ln == want or ln.startswith(want)):
+        if r.get("gsis_id") is None:
             continue
-        if jersey is not None and r.get("jersey_number") not in (None, jersey):
+        if _surname_key(r.get("last_name")) != want:
             continue
-        if jersey is not None and r.get("jersey_number") is None:
+        rj = r.get("jersey_number")
+        if jersey is not None and (rj is None or str(rj) != str(jersey)):
             continue
         fn = _norm((r.get("full_name") or "").split(" ")[0])
-        if initial and fn and not fn.startswith(initial.upper()):
+        if initial and (not fn or not fn.startswith(initial.upper())):
             continue
         out.append(str(r["gsis_id"]))
     return out
@@ -1232,7 +1324,7 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl_props): jersey+surnam
 
 **Interfaces:**
 - Consumes: `KalshiClient.get_markets(series_ticker=, status=)` (parsed dicts incl. `yes_bid_size`/`yes_ask_size` from Task 2), `parse_prop_ticker`, `PlayerResolver`, `write_snapshots`, `write_unresolved`, `load_series`/`series_for_season`.
-- Produces: `async capture_once(client, db, *, series: dict[str, PropSeries], season: int, now: datetime, resolver: PlayerResolver) -> CaptureStats(markets=int, written=int, unparsed=int, unresolved=int, unconfigured_series=list[str])`; CLI `--season`, `--status open`, `--dry-run`. Exit 0 on success; exit 1 if the API is unreachable; **exit 2 if `markets > 0 and written == 0`** (a detection — the dead-producer lesson).
+- Produces: `async capture_once(client, db, *, series: dict[str, PropSeries], season: int, now: datetime, resolver: PlayerResolver) -> CaptureStats(markets=int, written=int, unparsed=int, unresolved=int, results_swept=int)` and `async sweep_results(client, db, *, now: datetime) -> int` (fetches `/markets/{ticker}` for every snapshotted ticker whose `close_time` has passed and has no result row; writes `MarketResult`; WARNING at 45 days unresolved — Kalshi rotates markets out at ~60-90). CLI `--season`, `--status open` (verified: the `status` QUERY value is `open`; the returned field reads `active`). Exit 0 on success; exit 1 if the API/DB is unreachable; **exit 2 if `markets == 0` or `written == 0`** (a detection — the dead-producer lesson; an empty slate on a game week is a bug, not a quiet day).
 
 - [ ] **Step 1: Failing test** — `tests/unit/scripts/test_capture_nfl_prop_ladders.py`:
 
@@ -1291,10 +1383,51 @@ def test_capture_once_writes_parsed_resolved_rungs(monkeypatch):
     assert db.unresolved[0][:3] == (2026, "SF", "SFZZUNKNOWN99")
 
 
-def test_exit_code_2_when_markets_but_nothing_written():
-    assert mod.exit_code(mod.CaptureStats(markets=5, written=0, unparsed=5, unresolved=0, unconfigured_series=[])) == 2
-    assert mod.exit_code(mod.CaptureStats(markets=5, written=5, unparsed=0, unresolved=0, unconfigured_series=[])) == 0
-    assert mod.exit_code(mod.CaptureStats(markets=0, written=0, unparsed=0, unresolved=0, unconfigured_series=[])) == 0
+def test_exit_code_2_when_nothing_listed_or_nothing_written():
+    assert mod.exit_code(mod.CaptureStats(markets=5, written=0, unparsed=5, unresolved=0)) == 2
+    assert mod.exit_code(mod.CaptureStats(markets=5, written=5, unparsed=0, unresolved=0)) == 0
+    assert mod.exit_code(mod.CaptureStats(markets=0, written=0, unparsed=0, unresolved=0)) == 2  # empty slate = detection
+
+
+def test_captured_at_is_truncated_to_the_hour(monkeypatch):
+    """A manual re-run inside the same hour must CONFLICT (idempotent), not duplicate."""
+    series = load_series()
+    client = MagicMock()
+    client.get_markets = AsyncMock(side_effect=lambda *, series_ticker, status=None, **kw: (
+        [_mkt("KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350", "KXNFLPASSYDS-26SEP10SFLAR", 8, 9)] if series_ticker == "KXNFLPASSYDS" else []))
+    db = FakeDb()
+    monkeypatch.setattr(mod, "write_snapshots", lambda d, rows: d.snaps.extend(rows) or len(rows))
+    monkeypatch.setattr(mod, "write_unresolved", lambda d, *a: None)
+    resolver = MagicMock(); resolver.resolve = lambda t: "00-0037834"
+    asyncio.run(mod.capture_once(client, db, series=series, season=2026, now=datetime(2026, 9, 8, 15, 42, 7, tzinfo=UTC), resolver=resolver))
+    assert db.snaps[0].captured_at == datetime(2026, 9, 8, 15, 0, 0, tzinfo=UTC)
+
+
+def test_sweep_results_fetches_closed_unresolved_tickers(monkeypatch):
+    class Db(FakeDb):
+        def fetch_all_dicts(self, q, p=None):
+            return [{"ticker": "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350", "first_seen": datetime(2026, 9, 1, tzinfo=UTC)}]
+
+    client = MagicMock()
+    client.get_market = AsyncMock(return_value={"ticker": "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350", "event_ticker": "KXNFLPASSYDS-26SEP10SFLAR",
+                                                "result": "no", "expiration_value": "", "settlement_value": "0.0000",
+                                                "settlement_ts": "2026-09-11T03:40:00Z", "close_time": "2026-09-13T00:35:00Z", "status": "finalized"})
+    written = []
+    monkeypatch.setattr(mod, "write_results", lambda d, rows: written.extend(rows) or len(rows))
+    n = asyncio.run(mod.sweep_results(client, Db(), now=datetime(2026, 9, 14, tzinfo=UTC)))
+    assert n == 1 and written[0].result == "no" and written[0].settled_at == datetime(2026, 9, 11, 3, 40, tzinfo=UTC)
+
+
+def test_sweep_results_skips_unsettled_and_warns_at_45_days(monkeypatch, caplog):
+    class Db(FakeDb):
+        def fetch_all_dicts(self, q, p=None):
+            return [{"ticker": "T-OLD", "first_seen": datetime(2026, 7, 20, tzinfo=UTC)}]
+
+    client = MagicMock()
+    client.get_market = AsyncMock(return_value={"ticker": "T-OLD", "event_ticker": "E", "result": "", "status": "closed"})
+    monkeypatch.setattr(mod, "write_results", lambda d, rows: len(rows))
+    n = asyncio.run(mod.sweep_results(client, Db(), now=datetime(2026, 9, 14, tzinfo=UTC)))
+    assert n == 0 and "45 days" in caplog.text
 ```
 
 - [ ] **Step 2: Run** → FAIL (module missing).
@@ -1338,7 +1471,7 @@ class CaptureStats:
     written: int = 0
     unparsed: int = 0
     unresolved: int = 0
-    unconfigured_series: list[str] = field(default_factory=list)
+    results_swept: int = 0
 
 
 async def capture_once(
@@ -1348,6 +1481,7 @@ async def capture_once(
     stats = CaptureStats()
     rows: list[LadderSnapshot] = []
     cache: dict[str, str | None] = {}
+    stamp = now.replace(minute=0, second=0, microsecond=0)  # hour-truncated: a re-run inside the hour conflicts, never duplicates
     for s in series_for_season(series, season):
         markets = await client.get_markets(series_ticker=s, status=status)
         for m in markets:
@@ -1366,8 +1500,8 @@ async def capture_once(
             fs = m.get("floor_strike")
             rows.append(
                 LadderSnapshot(
-                    captured_at=now, ticker=t.raw, event_ticker=t.event_ticker, series=t.series, stat=t.stat,
-                    player_key=t.player_key, gsis_id=cache[key], game_key=t.game_key,
+                    captured_at=stamp, ticker=t.raw, event_ticker=str(m.get("event_ticker") or t.event_ticker),
+                    series=t.series, stat=t.stat, player_key=t.player_key, gsis_id=cache[key], game_key=t.game_key,
                     floor_strike=float(fs) if fs is not None else t.floor_strike,
                     yes_bid=int(m.get("yes_bid", 0)), yes_ask=int(m.get("yes_ask", 0)),
                     yes_bid_size=int(m.get("yes_bid_size", 0)), yes_ask_size=int(m.get("yes_ask_size", 0)),
@@ -1380,7 +1514,60 @@ async def capture_once(
 
 
 def exit_code(stats: CaptureStats) -> int:
-    return 2 if stats.markets > 0 and stats.written == 0 else 0
+    # Both conditions are DETECTIONS: an empty slate on a capture run, or listed
+    # markets that produced no new rows (a fresh hour must always insert).
+    return 2 if stats.markets == 0 or stats.written == 0 else 0
+
+
+_UNRESOLVED_RESULTS_SQL = """
+SELECT s.ticker, MIN(s.captured_at) AS first_seen
+FROM nfl_prop_ladder_snapshots s
+LEFT JOIN nfl_prop_market_results r USING (ticker)
+WHERE r.ticker IS NULL OR r.result = ''
+GROUP BY s.ticker
+"""
+
+RESULT_STALE_DAYS = 45  # Kalshi rotates settled markets out of its API at ~60-90 days (verified 2026-08-29)
+
+
+async def sweep_results(client, db, *, now: datetime) -> int:
+    """Harvest `result`/`settlement_ts` for every snapshotted ticker that has none yet.
+
+    Kalshi is the settlement authority but only for ~2-3 months; after that the
+    market 404s and nfl_prop_market_results is the ONLY record. So every capture
+    run also sweeps: a ticker still unresolved 45 days after first sight is logged
+    at WARNING (page-worthy) — 15+ days before rotation.
+    """
+    from sibyl.domains.nfl_props.store import MarketResult, write_results
+
+    rows = db.fetch_all_dicts(_UNRESOLVED_RESULTS_SQL)
+    out: list[MarketResult] = []
+    for r in rows:
+        age_days = (now - r["first_seen"]).days
+        try:
+            m = await client.get_market(r["ticker"])
+        except Exception as exc:  # noqa: BLE001 — a 404 here IS the rotation event; must be loud
+            logger.error("results sweep: %s unreadable after %d days: %s", r["ticker"], age_days, exc)
+            continue
+        if str(m.get("result") or "") not in ("yes", "no", "scalar"):
+            if age_days >= RESULT_STALE_DAYS:
+                logger.warning("results sweep: %s unresolved for %d days (>= %d days) — rotation imminent", r["ticker"], age_days, RESULT_STALE_DAYS)
+            continue
+        out.append(
+            MarketResult(
+                ticker=str(m["ticker"]), event_ticker=str(m.get("event_ticker") or ""), result=str(m["result"]),
+                expiration_value=m.get("expiration_value"), settlement_value=m.get("settlement_value"),
+                settled_at=_parse_ts(m.get("settlement_ts")), close_time=_parse_ts(m.get("close_time")),
+            )
+        )
+    return write_results(db, out)
+
+
+def _parse_ts(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    return (d if d.tzinfo else d.replace(tzinfo=UTC)).astimezone(UTC)
 
 
 async def _main(args: argparse.Namespace) -> int:
@@ -1388,10 +1575,12 @@ async def _main(args: argparse.Namespace) -> int:
     client = KalshiClient(KalshiAuth.from_env())
     try:
         db = SibylDatabase.from_env()
+        now = datetime.now(UTC)
         stats = await capture_once(
-            client, db, series=series, season=args.season, now=datetime.now(UTC),
+            client, db, series=series, season=args.season, now=now,
             resolver=PlayerResolver(db), status=args.status,
         )
+        stats.results_swept = await sweep_results(client, db, now=now)
     except Exception:  # noqa: BLE001 — a oneshot must report, not raise into systemd silently
         logger.exception("capture failed")
         return 1
@@ -1414,7 +1603,7 @@ if __name__ == "__main__":
     main()
 ```
 
-(Drop the `configure_logging` import if `sibyl.log_config` exposes a different name — check `rg -n "^def " src/sibyl/log_config.py`.)
+(`sibyl.log_config.configure_logging` exists (`log_config.py:36`); either call it or keep `logging.basicConfig` — not both. `client.get_market(ticker)` is a NEW one-liner on `KalshiClient` for the sweep: `data = await self._request("GET", f"/markets/{ticker}"); return parse_market_listing(data.get("market", data))` — add it in Task 2 with a test that asserts the path and that the `settlement_ts`/`settlement_value` passthroughs survive.)
 
 Units — `deploy/systemd-user/sibyl-nfl-props-capture.service`:
 
@@ -1475,7 +1664,9 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl_props): hourly ladder
 
 ---
 
-### Task 7: 2025 backfill (events → markets → candlesticks → results) — spec P0-4
+### Task 7: Window backfill (settled events still inside Kalshi's retention → markets → candlesticks → results) — spec P0-4
+
+> **Corrected 2026-08-29:** Kalshi rotates settled markets out of its public API ~2-3 months after settlement (May-24-2026 ticker → 404, Jun-28 → OK; Dec-2025 prop events list but have zero retrievable markets). There is **no 2025 history to backfill**. This task backfills whatever is inside the window at run time — today the Aug-2026 preseason (26 PASSYDS events) — and, run weekly, keeps the archive complete for anything the hourly capture missed. The observer + results sweep (Task 6) is the durable record.
 
 **Files:**
 - Create: `scripts/backfill_nfl_prop_history.py`
@@ -1483,7 +1674,7 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl_props): hourly ladder
 
 **Interfaces:**
 - Consumes: `KalshiClient.get_events(series_ticker=, status="settled")`, `get_markets(event_ticker=)`, `get_candlesticks(...)` (Task 2), `parse_prop_ticker`, `PlayerResolver`, `write_snapshots`, `write_results`.
-- Produces: pure `candles_to_snapshots(candles: list[dict], *, ticker: PropTicker, gsis_id: str | None, status: str) -> list[LadderSnapshot]` (one row per candle at `end_period_ts`, `source="candlestick"`, prices from `yes_bid.close_dollars`/`yes_ask.close_dollars`/`price.close_dollars`, sizes 0); `market_to_result(m: dict) -> MarketResult`; `async backfill_series(client, db, *, series_ticker, season, series, resolver, done: set[str]) -> BackfillStats`. CLI `--season 2025 --series KXNFLPASSYDS,KXNFLRECYDS,... [--resume]`; resumability = skip tickers already in `nfl_prop_market_results` (`done`).
+- Produces: pure `candles_to_snapshots(candles: list[dict], *, ticker: PropTicker, gsis_id: str | None, status: str) -> list[LadderSnapshot]` (one row per candle at `end_period_ts`, `source="candlestick"`, prices from `yes_bid.close_dollars`/`yes_ask.close_dollars`/`price.close_dollars`, sizes 0); `market_to_result(m: dict) -> MarketResult` (uses `settlement_ts`/`settlement_value` — there is no `settled_time`); `async backfill_series(client, db, *, series_ticker, season, series, resolver, done: set[str]) -> BackfillStats(events, markets, candles, skipped, unparsed, unresolved, no_candles, errors)`. CLI `--season 2026 --series KXNFLPASSYDS,... [--resume]`; resumability = skip tickers already in `nfl_prop_market_results` with a non-empty result (`done`). **A market is marked done ONLY when candles were written AND its result is non-empty**; anything else is counted and logged, never silently completed. Exit 2 if `events > 0 and candles == 0`.
 
 - [ ] **Step 1: Failing test**
 
@@ -1527,9 +1718,16 @@ def test_candles_with_missing_side_are_kept_as_zero_not_dropped():
 
 
 def test_market_to_result_scalar():
-    m = {"ticker": "T", "event_ticker": "E", "result": "scalar", "expiration_value": "", "close_time": "2026-08-27T23:00:00Z", "settled_time": None}
+    m = {"ticker": "T", "event_ticker": "E", "result": "scalar", "expiration_value": "", "settlement_value": "0.3500",
+         "close_time": "2026-08-27T23:00:00Z", "settlement_ts": "2026-08-28T03:09:21.13954Z"}
     r = mod.market_to_result(m)
-    assert r.result == "scalar" and r.close_time == datetime(2026, 8, 27, 23, tzinfo=UTC)
+    assert r.result == "scalar" and r.settlement_value == "0.3500"
+    assert r.close_time == datetime(2026, 8, 27, 23, tzinfo=UTC)
+    assert r.settled_at == datetime(2026, 8, 28, 3, 9, 21, 139540, tzinfo=UTC)
+
+
+def test_ts_treats_naive_strings_as_utc():
+    assert mod._ts("2026-08-27T23:00:00") == datetime(2026, 8, 27, 23, tzinfo=UTC)
 ```
 
 - [ ] **Step 2: Run** → FAIL.
@@ -1538,15 +1736,18 @@ def test_market_to_result_scalar():
 
 ```python
 #!/usr/bin/env python3
-"""One-off, resumable: backfill the 2025 Kalshi NFL prop season (spec P0-4).
+"""Resumable: backfill every settled Kalshi NFL prop market still inside the
+venue's ~2-3-month retention window (spec P0-4, corrected 2026-08-29 — there is
+NO 2025 history; Kalshi rotates settled markets out of the public API).
 
 /events?series_ticker&status=settled  →  /markets?event_ticker  →  hourly
 candlesticks per market (source='candlestick', one row per candle close)  →
-nfl_prop_market_results (result yes|no|scalar, expiration_value). Note the
-settled markets are status 'finalized' and do NOT appear in
-/markets?status=settled — go through /events (verified 2026-08-29).
-Rate: authenticated client (20 r/s). ~230 PASSYDS events × ~17 markets ×
-1 candle call ≈ 4k requests ≈ 5 min at the bucket rate.
+nfl_prop_market_results (result yes|no|scalar, expiration_value,
+settlement_value, settlement_ts). An event that lists but returns zero markets
+is the rotation signature — counted, logged at WARNING, never treated as done.
+Rate: authenticated client (20 r/s). Run weekly (Tue, after the capture) so the
+archive stays complete for whatever the hourly capture missed.
+Exit 2 if events were listed but no candles were written.
 """
 
 from __future__ import annotations
@@ -1576,6 +1777,10 @@ class BackfillStats:
     candles: int = 0
     skipped: int = 0
     unparsed: int = 0
+    unresolved: int = 0
+    no_candles: int = 0
+    empty_events: int = 0  # listed event with zero markets = rotated out
+    errors: int = 0
 
 
 def _cents(sub: dict | None, key: str = "close_dollars") -> int:
@@ -1595,7 +1800,8 @@ def _int_fp(v) -> int:
 def _ts(s: str | None) -> datetime | None:
     if not s:
         return None
-    return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(UTC)
+    d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    return (d if d.tzinfo else d.replace(tzinfo=UTC)).astimezone(UTC)  # naive == UTC, never local
 
 
 def candles_to_snapshots(candles: list[dict], *, ticker: PropTicker, gsis_id: str | None, status: str) -> list[LadderSnapshot]:
@@ -1620,7 +1826,8 @@ def candles_to_snapshots(candles: list[dict], *, ticker: PropTicker, gsis_id: st
 def market_to_result(m: dict) -> MarketResult:
     return MarketResult(
         ticker=m["ticker"], event_ticker=m.get("event_ticker", ""), result=str(m.get("result") or ""),
-        expiration_value=m.get("expiration_value"), settled_at=_ts(m.get("settled_time")), close_time=_ts(m.get("close_time")),
+        expiration_value=m.get("expiration_value"), settlement_value=m.get("settlement_value"),
+        settled_at=_ts(m.get("settlement_ts")), close_time=_ts(m.get("close_time")),
     )
 
 
@@ -1631,26 +1838,56 @@ async def backfill_series(client, db, *, series_ticker: str, season: int, series
     for ev in events:
         st.events += 1
         markets = await client.get_markets(event_ticker=ev["event_ticker"])
+        if not markets:
+            st.empty_events += 1
+            logger.warning("%s lists but has no retrievable markets (rotated out?)", ev["event_ticker"])
+            continue
         for m in markets:
             st.markets += 1
             if m["ticker"] in done:
                 st.skipped += 1
                 continue
             t = parse_prop_ticker(m["ticker"], series)
-            if t is None or t.season != season:
+            if t is None:
                 st.unparsed += 1
+                logger.warning("unparsed settled ticker %s", m["ticker"])
+                continue
+            if t.season != season:
+                st.skipped += 1  # another season's market inside the window (e.g. Jan playoffs) — not an error
                 continue
             gsis = resolver.resolve(t)
-            open_ts = _ts(m.get("open_time")) or (_ts(m.get("close_time")) or datetime.now(UTC))
-            close_ts = _ts(m.get("close_time")) or datetime.now(UTC)
-            candles = await client.get_candlesticks(
-                series_ticker, m["ticker"], start_ts=int(open_ts.timestamp()), end_ts=int(close_ts.timestamp()), period_interval=60,
-            )
+            if gsis is None:
+                st.unresolved += 1
+                write_unresolved(db, t.season, t.team, t.player_key, resolver.last_reason)
+                # still record the ladder (gsis_id NULL) so the price history is not lost; NOT done
+            open_ts, close_ts = _ts(m.get("open_time")), _ts(m.get("close_time"))
+            if open_ts is None or close_ts is None or close_ts <= open_ts:
+                st.errors += 1
+                logger.error("%s: missing/invalid open_time/close_time — skipped, will retry", m["ticker"])
+                continue
+            try:
+                candles = await client.get_candlesticks(
+                    series_ticker, m["ticker"], start_ts=int(open_ts.timestamp()), end_ts=int(close_ts.timestamp()), period_interval=60,
+                )
+            except Exception as exc:  # noqa: BLE001 — count + continue; exit code carries it
+                st.errors += 1
+                logger.error("%s: candlesticks failed: %s", m["ticker"], exc)
+                continue
             rows = candles_to_snapshots(candles, ticker=t, gsis_id=gsis, status=str(m.get("status", "")))
+            if not rows:
+                st.no_candles += 1
+                logger.warning("%s: zero candles in [%s, %s] — not marked done", m["ticker"], open_ts, close_ts)
+                continue
             st.candles += write_snapshots(db, rows)
-            write_results(db, [market_to_result(m)])
-            done.add(m["ticker"])
+            res = market_to_result(m)
+            write_results(db, [res])
+            if res.result in ("yes", "no", "scalar") and gsis is not None:
+                done.add(m["ticker"])
     return st
+
+
+def exit_code(st: BackfillStats) -> int:
+    return 2 if (st.events > 0 and st.candles == 0) or st.errors > 0 else 0
 
 
 async def _main(args: argparse.Namespace) -> int:
@@ -1658,20 +1895,25 @@ async def _main(args: argparse.Namespace) -> int:
     wanted = args.series.split(",") if args.series else series_for_season(series, args.season)
     client = KalshiClient(KalshiAuth.from_env())
     db = SibylDatabase.from_env()
-    done = {r[0] for r in db.fetch_all("SELECT ticker FROM nfl_prop_market_results")} if args.resume else set()
+    done = (
+        {r[0] for r in db.fetch_all("SELECT ticker FROM nfl_prop_market_results WHERE result <> ''")}
+        if args.resume else set()
+    )
+    worst = 0
     try:
         for s in wanted:
             st = await backfill_series(client, db, series_ticker=s, season=args.season, series=series,
                                        resolver=PlayerResolver(db), done=done)
             logger.info("%s: %s", s, st)
+            worst = max(worst, exit_code(st))
     finally:
         await client.close()
-    return 0
+    return worst
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--season", type=int, default=2025)
+    ap.add_argument("--season", type=int, default=2026)
     ap.add_argument("--series", default="", help="comma list; default = all series configured for --season")
     ap.add_argument("--resume", action="store_true")
     logging.basicConfig(level=logging.INFO)
@@ -1682,15 +1924,15 @@ if __name__ == "__main__":
     main()
 ```
 
-`get_markets` returns `parse_market_listing` dicts — those lack `open_time`/`close_time`/`expiration_value`/`settled_time`. Add those four passthroughs to `parse_market_listing` in Task 2's file (`"open_time": data.get("open_time"), "close_time": data.get("close_time"), "expiration_value": data.get("expiration_value"), "settled_time": data.get("settled_time")`) with a one-line test, and note that the `status` of these markets is `finalized`.
+`get_markets` returns `parse_market_listing` dicts; the `open_time`/`close_time`/`expiration_value`/`settlement_ts`/`settlement_value` passthroughs were added in Task 2. Add a script import of `write_unresolved` (Task 4). Settled markets have `status="finalized"`.
 
-- [ ] **Step 4: Run tests** — PASS. Then run the real backfill for PASSYDS on the local docker DB (`--season 2025 --series KXNFLPASSYDS`); expect ~229 events and ≥3,000 candle rows; spot-check `SELECT result, count(*) FROM nfl_prop_market_results GROUP BY 1`.
+- [ ] **Step 4: Run tests** — PASS. Then run the real backfill for PASSYDS on the local docker DB (`--season 2026 --series KXNFLPASSYDS`): expect ~26 preseason events, ~266 markets, and candle rows for each; `empty_events` should be 0 today (they are inside the window). Spot-check `SELECT result, count(*) FROM nfl_prop_market_results GROUP BY 1` (expect yes/no plus a few `scalar`). Running it with `--season 2025` must report `empty_events == events` and exit 2 — that is the rotation signature, and it is the test that the design's history assumption is dead.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git -C /Users/dro/rice/sibyl-nfl-props add scripts/backfill_nfl_prop_history.py tests/unit/scripts/test_backfill_nfl_prop_history.py src/sibyl/exchanges/kalshi/schemas.py tests/unit/exchanges/kalshi/test_schemas.py
-git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl_props): resumable 2025 backfill via settled events + hourly candlesticks"
+git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl_props): resumable window backfill via settled events + hourly candlesticks (Kalshi rotates markets out at ~2-3 months)"
 ```
 
 ---
@@ -1778,9 +2020,13 @@ WITH base AS (
            COALESCE(p.qb_dropback, FALSE) AS qb_dropback,
            COALESCE(p.sack, FALSE) AS sack
     FROM plays p JOIN games g USING (game_id)
+    -- Official box-score semantics (verified against plays 2025 on 2026-08-29):
+    --   * spikes ARE pass attempts (82 rows, pass_attempt=true, 0 yds)  -> keep
+    --   * kneels ARE rushes with negative yards (453 rows, -481 yds)     -> keep
+    --   * sacks carry NULL passing_yards                                -> SUM ignores
+    --   * two-point tries are EXCLUDED from official stats              -> drop
     WHERE (p.play_type IN ('pass', 'run') OR p.qb_dropback)
-      AND NOT COALESCE(p.qb_spike, FALSE)
-      AND NOT COALESCE(p.qb_kneel, FALSE)
+      AND NOT COALESCE(p.two_point_attempt, FALSE)
 ),
 passing AS (
     SELECT passer_player_id AS gsis_id, game_id, season, week, team, opponent,
@@ -1847,7 +2093,7 @@ def downgrade() -> None:
     op.execute("DROP MATERIALIZED VIEW IF EXISTS player_game_stats; DROP VIEW IF EXISTS player_game_stats_v;")
 ```
 
-Before committing, run the view against the local DB on ONE 2024 game and hand-check against a box score (e.g., `SELECT * FROM player_game_stats_v WHERE game_id='2024_01_BAL_KC' ORDER BY passing_yards DESC LIMIT 5`) — the targets/receptions definitions (a target = a pass attempt with a receiver id; a reception = complete_pass) must match nflfastR's convention; spikes and kneels are already excluded in the base CTE (`qb_spike`/`qb_kneel` are BOOLEAN at `schema.sql:134-135`); if two-point conversion attempts inflate `pass_attempts`, add `AND NOT COALESCE(p.two_point_attempt, FALSE)`.
+Before committing, run the view against the local DB on ONE 2024 game and hand-check against a box score (e.g., `SELECT * FROM player_game_stats_v WHERE game_id='2024_01_BAL_KC' ORDER BY passing_yards DESC LIMIT 5`) — the targets/receptions definitions (a target = a pass attempt with a receiver id; a reception = complete_pass) must match nflfastR's convention; the base CTE deliberately KEEPS spikes and kneels and drops only two-point tries — see the SQL comment; do not "tidy" that. Add a fixture test with one spike, one kneel, one sack and one 2-pt play and assert: attempts count the spike, rushing yards include the kneel's negative yards, the sack adds nothing, the 2-pt try adds nothing.
 
 `src/sibyl/cli/ingest_cli.py` — add near the constant:
 
@@ -2019,6 +2265,9 @@ class Ladder:
     exceedance: np.ndarray
 
     def __post_init__(self) -> None:
+        # frozen dataclass: coerce via object.__setattr__ so callers may pass lists
+        object.__setattr__(self, "thresholds", np.asarray(self.thresholds, dtype=float))
+        object.__setattr__(self, "exceedance", np.asarray(self.exceedance, dtype=float))
         if self.thresholds.shape != self.exceedance.shape or self.thresholds.size < 2:
             raise ValueError("ladder needs ≥2 rungs with matching shapes")
         if not np.all(np.diff(self.thresholds) > 0):
@@ -2035,7 +2284,12 @@ def eligible(rungs: list[tuple[float, int, int]], *, max_spread_cents: int = 20,
 
 
 def market_ladder_from_quotes(rungs: list[tuple[float, int, int]]) -> Ladder | None:
-    pts = sorted((t, (b + a) / 200.0) for t, b, a in rungs if _two_sided(b, a))
+    # dedupe on threshold (a venue could list one strike twice): keep the mean mid
+    by_t: dict[float, list[float]] = {}
+    for t, b, a in rungs:
+        if _two_sided(b, a):
+            by_t.setdefault(float(t), []).append((b + a) / 200.0)
+    pts = sorted((t, sum(v) / len(v)) for t, v in by_t.items())
     if len(pts) < 2:
         return None
     t = np.array([p[0] for p in pts], dtype=float)
@@ -2053,8 +2307,11 @@ def mean_threshold_brier(l: Ladder, realized: float) -> float:
     return float(np.mean((l.exceedance - obs) ** 2))
 
 
-def ladder_crps(l: Ladder, realized: float) -> float:
-    return weather_crps(l.thresholds, l.exceedance, float(realized), floor=0.0)
+def ladder_crps(l: Ladder, realized: float, *, floor: float | None = None) -> float:
+    """CRPS in stat units. ``floor=None`` for yardage (net yards can be negative);
+    ``floor=0.0`` for counts. ``weather_crps`` only clamps the bottom sentinel, so a
+    realized value below the ladder is scored literally, never raised on."""
+    return weather_crps(l.thresholds, l.exceedance, float(realized), floor=floor)
 ```
 
 `baselines.py`:
@@ -2065,10 +2322,12 @@ def ladder_crps(l: Ladder, realized: float) -> float:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import erf, exp, log, sqrt
+from math import log, sqrt
 from typing import Protocol
 
 import numpy as np
+from scipy.special import ndtr  # scipy>=1.17 is a declared dependency
+from scipy.stats import poisson
 
 
 class ExceedanceModel(Protocol):
@@ -2076,7 +2335,7 @@ class ExceedanceModel(Protocol):
 
 
 def _norm_sf(z: np.ndarray) -> np.ndarray:
-    return 0.5 * (1.0 - np.vectorize(erf)(z / sqrt(2.0)))
+    return 1.0 - ndtr(np.asarray(z, dtype=float))
 
 
 @dataclass(frozen=True)
@@ -2094,12 +2353,9 @@ class PoissonModel:
     lam: float
 
     def exceedance(self, thresholds: np.ndarray) -> np.ndarray:
-        out = []
-        for t in np.asarray(thresholds, dtype=float):
-            k = int(np.floor(t))  # P(Y > t) = P(Y >= k+1)
-            cdf = sum(exp(-self.lam) * self.lam**i / float(np.math.factorial(i)) for i in range(k + 1))
-            out.append(max(0.0, 1.0 - cdf))
-        return np.array(out)
+        # P(Y > t) = P(Y >= floor(t)+1) = poisson.sf(floor(t), lam); numerically stable
+        k = np.floor(np.asarray(thresholds, dtype=float))
+        return np.clip(poisson.sf(k, self.lam), 0.0, 1.0)
 
 
 def empirical_player(history: np.ndarray, *, prior_mean: float, prior_sd: float, n_prior: float = 4.0) -> ExceedanceModel:
@@ -2132,7 +2388,7 @@ def sportsbook_anchor(line: float, over_prob: float, *, scale: float) -> Exceeda
     return LogNormalModel(mu, scale)
 ```
 
-(Replace `np.math.factorial` with `math.factorial` — `np.math` is removed in NumPy 2; import `math`.)
+(`scipy` is already a dependency (`pyproject.toml:47`): `ndtr` and `poisson.sf` are used instead of hand-rolled `erf`/factorial sums, which are slow and overflow for large λ.)
 
 - [ ] **Step 4: Run tests** — PASS.
 
@@ -2153,7 +2409,8 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl_props): ladder math (
 
 **Interfaces:**
 - Consumes: `OddsConfig.from_env()` (odds_ingest.py:100-113: `api_key`, `base_url`, `sport`), `nfl_prop_odds_lines` (Task 4).
-- Produces: `parse_prop_lines(event: dict, *, captured_at: datetime, source: str, stat: str) -> list[OddsLine]` (one row per bookmaker × line: `OddsLine(captured_at, event_id, player_name, stat, bookmaker, line, over_price, under_price, source)`), `write_odds_lines(db, rows) -> int`, `class CreditBudget(hard_cap: int)` with `.charge(n)` raising `BudgetExhausted`, `async fetch_event_props(client, cfg, event_id, *, markets=("player_pass_yds",), regions="us", budget, date: str | None = None) -> dict` (historical when `date` is given: `/historical/sports/{sport}/events/{id}/odds?date=...`), and `async fetch_event_ids_for_date(client, cfg, date) -> list[dict]` (historical `/historical/sports/{sport}/events?date=`).
+- Produces: `parse_prop_lines(event: dict, *, captured_at: datetime, source: str, stat: str) -> list[OddsLine]` (one row per bookmaker × line: `OddsLine(captured_at, event_id, player_name, stat, bookmaker, line, over_price, under_price, source)`), `write_odds_lines(db, rows) -> int`, `class CreditBudget(hard_cap: int)` with `.charge(n)` raising `BudgetExhausted` and `.reconcile(remaining_header: str | None)`, `american_to_prob(price: int) -> float`, `devig_over(over_price: int, under_price: int) -> float` (multiplicative de-vig: `q_o/(q_o+q_u)`), `async fetch_event_props(client: httpx.AsyncClient, cfg, event_id, *, markets=("player_pass_yds",), regions="us", budget, date: str | None = None) -> dict` (historical when `date` is given: `/historical/sports/{sport}/events/{id}/odds?date=...`), `async fetch_event_ids_for_date(client, cfg, date) -> list[dict]` (historical `/historical/sports/{sport}/events?date=`), and `resolve_odds_player(db, *, season: int, team_db: str, player_name: str) -> str | None` (exact normalised `full_name` match in `rosters_weekly`; None → row kept with `gsis_id=NULL` and counted).
+- **The `client` is a plain `httpx.AsyncClient(timeout=30)` — NEVER `KalshiClient`** (it would sign requests and prefix `/trade-api/v2`). Credit cost: The Odds API charges **1 credit × markets × regions for live** per-event calls and **10 × markets × regions for historical**; the budget is charged with that formula AFTER a 2xx response and then reconciled against `x-requests-remaining` (which is authoritative — if the header says less remains than the budget thinks, the budget is corrected DOWN; log every divergence).
 - Market key ↔ stat map: `{"player_pass_yds": "passing_yards", "player_reception_yds": "receiving_yards", "player_rush_yds": "rushing_yards", "player_receptions": "receptions", "player_pass_tds": "passing_tds", "player_anytime_td": "touchdowns"}`.
 
 - [ ] **Step 1: Failing tests**
@@ -2203,6 +2460,24 @@ def test_credit_budget_hard_cap():
     with pytest.raises(BudgetExhausted):
         b.charge(1)
     assert b.spent == 30
+
+
+def test_credit_budget_reconciles_down_from_header():
+    from sibyl.domains.nfl.ingestion.odds_props import CreditBudget
+
+    b = CreditBudget(hard_cap=100, initial_remaining=1000)
+    b.charge(10)
+    b.reconcile("970")  # venue says 30 were spent, we thought 10 → budget corrected DOWN
+    assert b.spent == 30
+
+
+def test_american_to_prob_and_devig():
+    from sibyl.domains.nfl.ingestion.odds_props import american_to_prob, devig_over
+
+    assert abs(american_to_prob(-110) - 110 / 210) < 1e-9
+    assert abs(american_to_prob(+150) - 100 / 250) < 1e-9
+    assert abs(devig_over(-110, -110) - 0.5) < 1e-9
+    assert devig_over(-130, +110) > 0.5
 ```
 
 - [ ] **Step 2: Run** → ImportError.
@@ -2247,13 +2522,39 @@ class BudgetExhausted(RuntimeError):
 
 @dataclass
 class CreditBudget:
+    """Hard cap on credits spent by THIS run; `x-requests-remaining` is authoritative."""
+
     hard_cap: int
+    initial_remaining: int | None = None  # from a first cheap call's header
     spent: int = 0
 
     def charge(self, n: int) -> None:
         if self.spent + n > self.hard_cap:
             raise BudgetExhausted(f"credit cap {self.hard_cap} would be exceeded (spent {self.spent}, +{n})")
         self.spent += n
+
+    def reconcile(self, remaining_header: str | None) -> None:
+        if remaining_header is None or self.initial_remaining is None:
+            return
+        try:
+            actual = self.initial_remaining - int(remaining_header)
+        except ValueError:
+            return
+        if actual > self.spent:
+            logger.warning("odds api credit drift: venue says %d spent, budget thought %d — correcting", actual, self.spent)
+            self.spent = actual
+        if self.spent > self.hard_cap:
+            raise BudgetExhausted(f"venue-reported spend {self.spent} exceeds cap {self.hard_cap}")
+
+
+def american_to_prob(price: int) -> float:
+    p = int(str(price).replace("−", "-"))  # unicode minus guard
+    return 100.0 / (p + 100.0) if p > 0 else -p / (-p + 100.0)
+
+
+def devig_over(over_price: int, under_price: int) -> float:
+    qo, qu = american_to_prob(over_price), american_to_prob(under_price)
+    return qo / (qo + qu)
 
 
 @dataclass(frozen=True)
@@ -2306,9 +2607,17 @@ def write_odds_lines(db, rows: list[OddsLine]) -> int:
     return len(rows)
 
 
+def make_odds_client() -> httpx.AsyncClient:
+    """Plain httpx — The Odds API is unsigned; NEVER route through KalshiClient."""
+    return httpx.AsyncClient(timeout=httpx.Timeout(30.0))
+
+
 async def fetch_event_props(client: httpx.AsyncClient, cfg: OddsConfig, event_id: str, *, markets=("player_pass_yds",),
                             regions: str = "us", budget: CreditBudget, date: str | None = None) -> dict:
-    budget.charge(10 * len(markets) * len(regions.split(",")))
+    n_regions = len(regions.split(","))
+    cost = (10 if date else 1) * len(markets) * n_regions  # venue tariff: historical = 10× live
+    if budget.spent + cost > budget.hard_cap:  # pre-check so a capped run never fires the call
+        raise BudgetExhausted(f"credit cap {budget.hard_cap} would be exceeded (spent {budget.spent}, +{cost})")
     base = f"{cfg.base_url}/historical" if date else cfg.base_url
     url = f"{base}/sports/{cfg.sport}/events/{event_id}/odds"
     params = {"apiKey": cfg.api_key, "regions": regions, "markets": ",".join(markets), "oddsFormat": "american", "dateFormat": "iso"}
@@ -2316,11 +2625,25 @@ async def fetch_event_props(client: httpx.AsyncClient, cfg: OddsConfig, event_id
         params["date"] = date
     r = await client.get(url, params=params)
     r.raise_for_status()
-    remaining = r.headers.get("x-requests-remaining")
-    if remaining is not None:
-        logger.info("odds api remaining=%s used=%s", remaining, r.headers.get("x-requests-used"))
+    budget.charge(cost)  # charged only on success; failed calls are not billed by the venue
+    budget.reconcile(r.headers.get("x-requests-remaining"))
+    logger.info("odds api remaining=%s used=%s", r.headers.get("x-requests-remaining"), r.headers.get("x-requests-used"))
     data = r.json()
     return data.get("data", data)  # historical wraps in {"timestamp":..,"data":{...}}
+
+
+_RESOLVE_ODDS_PLAYER_SQL = """
+SELECT DISTINCT ON (gsis_id) gsis_id, full_name FROM rosters_weekly
+WHERE season = %s AND team = %s ORDER BY gsis_id, week DESC
+"""
+
+
+def resolve_odds_player(db, *, season: int, team_db: str, player_name: str) -> str | None:
+    """Exact normalised full-name match within (season, team); ambiguity → None (fail closed)."""
+    want = "".join(ch for ch in player_name.upper() if ch.isalpha())
+    hits = [r["gsis_id"] for r in db.fetch_all_dicts(_RESOLVE_ODDS_PLAYER_SQL, (season, team_db))
+            if "".join(ch for ch in (r.get("full_name") or "").upper() if ch.isalpha()) == want]
+    return hits[0] if len(hits) == 1 else None
 
 
 async def fetch_event_ids_for_date(client: httpx.AsyncClient, cfg: OddsConfig, date: str) -> list[dict]:
@@ -2331,9 +2654,9 @@ async def fetch_event_ids_for_date(client: httpx.AsyncClient, cfg: OddsConfig, d
     return list(data.get("data", data))
 ```
 
-Team-name → game_key and player-name → gsis_id joins happen in the scorer (Task 11) with the resolver's normalised surname + jersey unavailable here — the join key is `(game_date, home/away full-name map, normalised full_name)`; add `sibyl.domains.nfl.teams` full-name map if none exists (`rg -n "49ers|Rams" src/sibyl/domains/nfl/teams.py`), else add `FULL_NAME_TO_CODE` there with a test.
+The writer populates `game_key` and `gsis_id` at write time: `game_key` from `commence_time` (converted to `America/New_York` for the date) + `FULL_NAME_TO_CODE[home_team]`/`[away_team]` (add that map to `sibyl.domains.nfl.teams` with a test if absent: `rg -n "49ers|Rams" src/sibyl/domains/nfl/teams.py`), expressed in **Kalshi codes** (`LAR`/`JAC`/`WSH`) so it joins `nfl_prop_ladder_snapshots.game_key` directly; `gsis_id` via `resolve_odds_player` (team = the side whose roster contains the name; try both). Unresolved rows are kept with `gsis_id=NULL` and counted in the run log.
 
-- [ ] **Step 4: Run tests** — PASS. Then, ONLY after checking `x-requests-remaining` with one live `fetch_events` call: run the historical PASSYDS backfill for the 2025 events (decision anchor = `commence_time − 2h`, ISO minute-rounded) with `CreditBudget(hard_cap=3000)`; skip entirely if remaining < 3,500.
+- [ ] **Step 4: Run tests** — PASS. The historical 2025 pull is an **operator decision** (spec §6/§8: it is the only possible 2025 prior, ~285 games × 10 credits ≈ 2,850 credits for `player_pass_yds_alternate` at `commence_time − 2h`): run it ONLY if the operator says so and ONLY after one cheap live call shows `x-requests-remaining ≥ 3,500`, with `CreditBudget(hard_cap=3000, initial_remaining=<header>)`.
 
 - [ ] **Step 5: Commit**
 
@@ -2344,17 +2667,17 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl): Odds API player-pro
 
 ---
 
-### Task 11: The 2025 paired read + scalar-void investigation — spec P0-8
+### Task 11: The paired read + scalar-void investigation — spec P0-8
 
 **Files:**
 - Create: `scripts/score_nfl_prop_history.py`
 - Test: `tests/unit/scripts/test_score_nfl_prop_history.py`
-- Output: `reports/nfl_props/2025_paired_read.json` (+ `.md` summary) — tool-owned, committed once as the prereg §1 evidence.
+- Output: `reports/nfl_props/paired_read_<season>_<label>.json` (+ `.md` summary) — tool-owned; the preseason-2026 run is committed once as prereg §1 evidence, the weekly regular-season runs feed the n=19/50/100 looks.
 
 **Interfaces:**
 - Consumes: `nfl_prop_ladder_snapshots` (candlestick rows), `nfl_prop_market_results`, `player_game_stats`, `games.kickoff`, `nfl_prop_odds_lines` (optional), `ladder.py`, `baselines.py`.
 - Produces pure functions: `anchor_snapshot(rows: list[dict], kickoff: datetime, hours_before: float) -> list[dict] | None` (the latest per-rung snapshot with `captured_at <= kickoff − hours_before`, all rungs from the SAME candle hour); `score_ladder(rungs, realized, models: dict[str, ExceedanceModel]) -> dict[str, float]` (keys `market_mtb, market_crps, <model>_mtb, <model>_crps, eligible`); `game_cluster_bootstrap(per_game: dict[str, float], n_boot=2000, seed=0) -> tuple[float, float, float]` (mean, lo95, hi95); `executable_ev(rungs, model_exceedance, *, band=(20, 80), max_spread=5) -> float` (best-rung taker EV after `kalshi_fee_cents`, in cents per contract; 0 if nothing tradeable).
-- CLI: `--season 2025 --series KXNFLPASSYDS --anchor-hours 2 --secondary-anchor-hours 24 --out reports/nfl_props/2025_paired_read.json`.
+- CLI: `--season 2026 --series KXNFLPASSYDS --anchor-hours 2 --secondary-anchor-hours 24 --label preseason --out reports/nfl_props/paired_read_2026_preseason.json`.
 - Also emits the **scalar-void table**: every `result='scalar'` market joined to `player_game_stats` (rows exist? snaps? — use `snap_counts` via `rosters_weekly.pfr_id` crosswalk if needed) → `{ticker, had_stat_row, dropbacks_or_touches, expiration_value, last_price}`.
 
 - [ ] **Step 1: Failing tests**
@@ -2418,12 +2741,14 @@ def test_executable_ev_zero_outside_band():
 
 ```python
 #!/usr/bin/env python3
-"""The 2025 offline paired read (spec P0-8, §6): for every settled prop ladder,
-reconstruct the market ladder at the T-2h anchor (secondary T-24h) from the
-candlestick snapshots, score market vs baselines against the realized stat
+"""The paired read (spec P0-8, §6): for every settled prop ladder in the
+observer's tables, reconstruct the market ladder at the T-2h anchor (secondary
+T-24h) from the snapshots, score market vs baselines against the realized stat
 from player_game_stats, cluster by game, and write reports/nfl_props/.
 Also emits the scalar-void table (result='scalar' × box-score presence).
-Read-only against PG. Never uses last_price or any post-anchor candle.
+Read-only against PG. Never uses last_price or any post-anchor snapshot.
+(There is no Kalshi 2025 history — verified 2026-08-29 — so the first run is
+the Aug-2026 preseason and the weekly runs thereafter are the n=19/50/100 looks.)
 """
 
 from __future__ import annotations
@@ -2480,15 +2805,29 @@ def game_cluster_bootstrap(per_game: dict[str, float], n_boot: int = 2000, seed:
     return float(vals.mean()), float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
 
 
+SLIPPAGE_BUFFER_CENTS = 1.0  # pre-registered conservative buffer (Task 12 §2) — pinned by test
+
+
 def executable_ev(rungs, model_exceedance: np.ndarray, *, band=(20, 80), max_spread=5) -> float:
+    """Best one-contract taker EV (cents) over the ladder, net of fee + buffer.
+
+    ``model_exceedance[i]`` MUST correspond to ``rungs[i]`` (same order); both are
+    sorted together here so caller order cannot silently misalign them. The price
+    band applies to whichever side would be BOUGHT (YES at ``ask``, NO at
+    ``100 - bid``), so the pre-registered 20-80¢ rule binds on both sides.
+    """
+    if len(rungs) != len(model_exceedance):
+        raise ValueError(f"rungs ({len(rungs)}) and model_exceedance ({len(model_exceedance)}) differ in length")
+    ordered = sorted(zip(rungs, model_exceedance, strict=True), key=lambda x: x[0][0])
     best = 0.0
-    for (t, bid, ask), p in zip(sorted(rungs), model_exceedance, strict=True):
-        if not (band[0] <= ask <= band[1]) or (ask - bid) > max_spread or bid <= 0:
+    for (t, bid, ask), p in ordered:
+        if bid <= 0 or ask >= 100 or (ask - bid) > max_spread:
             continue
-        ev_yes = 100.0 * p - ask - kalshi_fee_cents(ask, 1) - 1.0  # 1c slippage
+        if band[0] <= ask <= band[1]:
+            best = max(best, 100.0 * p - ask - kalshi_fee_cents(ask, 1) - SLIPPAGE_BUFFER_CENTS)
         no_ask = 100 - bid
-        ev_no = 100.0 * (1 - p) - no_ask - kalshi_fee_cents(no_ask, 1) - 1.0
-        best = max(best, ev_yes, ev_no)
+        if band[0] <= no_ask <= band[1]:
+            best = max(best, 100.0 * (1 - p) - no_ask - kalshi_fee_cents(no_ask, 1) - SLIPPAGE_BUFFER_CENTS)
     return float(best)
 
 
@@ -2506,27 +2845,209 @@ _STATS_SQL = "SELECT gsis_id, game_id, season, week, {stat} AS y FROM player_gam
 _HISTORY_SQL = "SELECT gsis_id, season, week, {stat} AS y FROM player_game_stats WHERE season <= %s"
 
 
+@dataclass(frozen=True)
+class LadderKey:
+    game_key: str
+    gsis_id: str
+    stat: str
+    series: str
+
+
+_DB_TO_KALSHI = {"LA": "LAR", "JAX": "JAC", "WAS": "WSH"}  # inverse of teams._TO_DB (Task 5)
+_MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+
+
+def load_snapshots(db, *, series: str) -> tuple[dict[LadderKey, list[dict]], int, int]:
+    """Candlestick rows grouped per ladder; returns (ladders, n_unresolved_rows, n_nonbinary_rows).
+    Rows with gsis_id NULL or result not in {yes,no} are EXCLUDED here and COUNTED (scalar/void
+    ladders are reported by scalar_void_table, never scored)."""
+    rows = db.fetch_all_dicts(_LADDERS_SQL, (series,))
+    out: dict[LadderKey, list[dict]] = defaultdict(list)
+    unresolved = nonbinary = 0
+    for r in rows:
+        if r["gsis_id"] is None:
+            unresolved += 1
+            continue
+        if r["result"] not in ("yes", "no"):
+            nonbinary += 1
+            continue
+        out[LadderKey(r["game_key"], r["gsis_id"], r["stat"], r["series"])].append(r)
+    return out, unresolved, nonbinary
+
+
+def kickoff_index(db, *, season: int) -> dict[str, tuple[str, datetime]]:
+    """game_key (Kalshi form '{cal_year}-{MON}{DD}-{AWAY}{HOME}', date in America/New_York) → (game_id, kickoff UTC).
+    The ticker date is the LOCAL game date: a 20:20 ET kickoff is the next UTC day."""
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+    out: dict[str, tuple[str, datetime]] = {}
+    for g in db.fetch_all_dicts(_KICKOFF_SQL, (season,)):
+        if g["kickoff"] is None:
+            continue
+        local = g["kickoff"].astimezone(et)
+        away = _DB_TO_KALSHI.get(g["away_team"], g["away_team"])
+        home = _DB_TO_KALSHI.get(g["home_team"], g["home_team"])
+        out[f"{local.year}-{_MON[local.month - 1]}{local.day:02d}-{away}{home}"] = (g["game_id"], g["kickoff"].astimezone(UTC))
+    return out
+
+
+def realized_index(db, *, season: int, stat: str) -> dict[tuple[str, str], float]:
+    return {(r["gsis_id"], r["game_id"]): float(r["y"]) for r in db.fetch_all_dicts(_STATS_SQL.format(stat=stat), (season,))}
+
+
+def history_index(db, *, season: int, stat: str) -> dict[str, list[tuple[int, int, float]]]:
+    """gsis_id → [(season, week, y)] ascending, seasons <= season (the caller filters strictly-earlier)."""
+    out: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
+    for r in db.fetch_all_dicts(_HISTORY_SQL.format(stat=stat), (season,)):
+        out[r["gsis_id"]].append((int(r["season"]), int(r["week"]), float(r["y"])))
+    for v in out.values():
+        v.sort()
+    return out
+
+
+def _rungs_at(snap: list[dict]) -> list[tuple[float, int, int]]:
+    return sorted((float(r["floor_strike"]), int(r["yes_bid"]), int(r["yes_ask"])) for r in snap)
+
+
+def score_all(ladders, kick, realized, hist, *, anchor_hours: float, stat: str, unit: str,
+              prior_mean: float, prior_sd: float) -> list[dict]:
+    """One row per ladder: game_key, game_id, gsis_id, stat, anchor_at, eligible, market_*/model_* scores, exec EV."""
+    rows: list[dict] = []
+    for key, snaps in ladders.items():
+        gk = kick.get(key.game_key)
+        if gk is None:
+            rows.append({"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat, "skip": "no_kickoff"})
+            continue
+        game_id, kickoff = gk
+        y = realized.get((key.gsis_id, game_id))
+        if y is None:
+            rows.append({"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat, "skip": "no_realized"})
+            continue
+        anchor = anchor_snapshot(snaps, kickoff, hours_before=anchor_hours)
+        if anchor is None:
+            rows.append({"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat, "skip": "no_anchor"})
+            continue
+        rungs = _rungs_at(anchor)
+        # strictly-earlier history (no same-game leakage): season < s or (season == s and week < w)
+        s_w = next(((s, w) for s, w, _ in hist.get(key.gsis_id, []) if False), None)  # placeholder-free: see below
+        game_season, game_week = _season_week_of(game_id)
+        h = np.array([v for s, w, v in hist.get(key.gsis_id, []) if (s, w) < (game_season, game_week)][-17:], dtype=float)
+        model = empirical_player(h, prior_mean=prior_mean, prior_sd=prior_sd) if unit == "yards" else empirical_count(h, prior_mean=prior_mean)
+        scores = score_ladder(rungs, realized=y, models={"empirical_player": model})
+        row = {"game_key": key.game_key, "game_id": game_id, "gsis_id": key.gsis_id, "stat": key.stat,
+               "anchor_at": anchor[0]["captured_at"].isoformat(), "realized": y, "n_rungs": len(rungs), **scores}
+        if scores.get("eligible"):
+            row["exec_ev_cents"] = executable_ev(rungs, model.exceedance(np.array([t for t, _, _ in rungs])))
+        rows.append(row)
+    return rows
+
+
+def _season_week_of(game_id: str) -> tuple[int, int]:
+    """nflverse game_id is '{season}_{week:02d}_{AWAY}_{HOME}'."""
+    s, w, *_ = game_id.split("_")
+    return int(s), int(w)
+
+
+def summarise(rows: list[dict], *, model: str = "empirical_player") -> dict:
+    scored = [r for r in rows if r.get("eligible") and f"{model}_mtb" in r]
+    per_game: dict[str, list[float]] = defaultdict(list)
+    per_game_ev: dict[str, list[float]] = defaultdict(list)
+    for r in scored:
+        per_game[r["game_id"]].append(r["market_mtb"] - r[f"{model}_mtb"])
+        per_game_ev[r["game_id"]].append(r.get("exec_ev_cents", 0.0))
+    game_means = {g: float(np.mean(v)) for g, v in per_game.items()}
+    mean, lo, hi = game_cluster_bootstrap(game_means)
+    skips = defaultdict(int)
+    for r in rows:
+        if "skip" in r:
+            skips[r["skip"]] += 1
+        elif not r.get("eligible"):
+            skips["no_market"] += 1
+    return {
+        "n_ladders": len(rows), "n_eligible": len(scored), "n_games": len(per_game), "skips": dict(skips),
+        "market": {"mtb_mean": float(np.mean([r["market_mtb"] for r in scored])) if scored else None,
+                   "crps_mean": float(np.mean([r["market_crps"] for r in scored])) if scored else None},
+        "models": {model: {"mtb_excess_mean": mean, "mtb_excess_ci95": [lo, hi],
+                           "crps_excess_mean": float(np.mean([r["market_crps"] - r[f"{model}_crps"] for r in scored])) if scored else None,
+                           "executable_ev_mean_cents": float(np.mean([np.mean(v) for v in per_game_ev.values()])) if per_game_ev else None}},
+    }
+
+
+_SCALAR_SQL = """
+SELECT r.ticker, r.event_ticker, r.result, r.expiration_value, r.settlement_value, r.close_time,
+       s.gsis_id, s.game_key, s.stat, MAX(s.last_price) AS last_price
+FROM nfl_prop_market_results r JOIN nfl_prop_ladder_snapshots s USING (ticker)
+WHERE r.result = 'scalar' AND s.series = %s
+GROUP BY 1,2,3,4,5,6,7,8,9
+"""
+
+
+def scalar_void_table(db, *, series: str, season: int, kick: dict[str, tuple[str, datetime]]) -> list[dict]:
+    """Every scalar-settled market × whether the player has a box-score row for that game (and dropbacks/touches).
+    This is the empirical answer to 'what does an inactive vs active-no-snap player settle to'."""
+    stats = {(r["gsis_id"], r["game_id"]): r for r in db.fetch_all_dicts(
+        "SELECT gsis_id, game_id, dropbacks, rush_attempts, targets FROM player_game_stats WHERE season = %s", (season,))}
+    out = []
+    for r in db.fetch_all_dicts(_SCALAR_SQL, (series,)):
+        gk = kick.get(r["game_key"])
+        pg = stats.get((r["gsis_id"], gk[0])) if gk and r["gsis_id"] else None
+        out.append({"ticker": r["ticker"], "had_stat_row": pg is not None,
+                    "dropbacks_or_touches": (pg["dropbacks"] + pg["rush_attempts"] + pg["targets"]) if pg else 0,
+                    "expiration_value": r["expiration_value"], "settlement_value": r["settlement_value"], "last_price": r["last_price"]})
+    return out
+
+
+def write_report(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, default=str))
+    md = path.with_suffix(".md")
+    m = payload["models"]["empirical_player"]
+    md.write_text(
+        f"# Paired read — {payload['series']} season {payload['season']} ({payload['label']})\n\n"
+        f"- anchor T-{payload['anchor_hours']}h · ladders {payload['n_ladders']} · eligible {payload['n_eligible']} · games {payload['n_games']}\n"
+        f"- market mean-threshold Brier {payload['market']['mtb_mean']}\n"
+        f"- empirical_player excess {m['mtb_excess_mean']} (95% game-cluster CI {m['mtb_excess_ci95']}), exec EV {m['executable_ev_mean_cents']}¢\n"
+        f"- skips {payload['skips']} · scalar-settled markets {len(payload['scalar_void'])}\n"
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--season", type=int, default=2025)
+    ap.add_argument("--season", type=int, default=2026)
     ap.add_argument("--series", default="KXNFLPASSYDS")
     ap.add_argument("--anchor-hours", type=float, default=2.0)
     ap.add_argument("--secondary-anchor-hours", type=float, default=24.0)
-    ap.add_argument("--out", default="reports/nfl_props/2025_paired_read.json")
+    ap.add_argument("--label", default="preseason")
+    ap.add_argument("--out", default=None)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
+    from sibyl.domains.nfl_props.series import load_series
+
+    spec = load_series()[args.series]
+    prior = {"passing_yards": (215.0, 75.0), "receiving_yards": (45.0, 35.0), "rushing_yards": (40.0, 35.0),
+             "receptions": (3.5, 2.5), "passing_tds": (1.4, 1.1), "touchdowns": (0.4, 0.6)}[spec.stat]
     db = SibylDatabase.from_env()
-    # 1. load snapshots grouped by (game_key, gsis_id, stat); 2. map game_key → games.kickoff via
-    #    (season, game_date, away/home with team_for_db); 3. realized y from player_game_stats;
-    # 4. history for empirical_player = same gsis_id, strictly earlier (season, week);
-    # 5. for each anchor: anchor_snapshot → rungs → score_ladder → per-ladder rows;
-    # 6. per-game mean of (market_mtb − model_mtb) → game_cluster_bootstrap;
-    # 7. scalar-void table; 8. write JSON + a short markdown summary.
-    ...  # implement exactly per the numbered comments; keep it in one function per step
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    ladders, n_unres, n_nonbin = load_snapshots(db, series=args.series)
+    kick = kickoff_index(db, season=args.season)
+    realized = realized_index(db, season=args.season, stat=spec.stat)
+    hist = history_index(db, season=args.season, stat=spec.stat)
+    payload = {"season": args.season, "series": args.series, "label": args.label, "anchor_hours": args.anchor_hours,
+               "n_unresolved_rows": n_unres, "n_nonbinary_rows": n_nonbin}
+    rows = score_all(ladders, kick, realized, hist, anchor_hours=args.anchor_hours, stat=spec.stat, unit=spec.unit,
+                     prior_mean=prior[0], prior_sd=prior[1])
+    payload.update(summarise(rows))
+    rows2 = score_all(ladders, kick, realized, hist, anchor_hours=args.secondary_anchor_hours, stat=spec.stat, unit=spec.unit,
+                      prior_mean=prior[0], prior_sd=prior[1])
+    payload["secondary_anchor"] = {"anchor_hours": args.secondary_anchor_hours, **summarise(rows2)}
+    payload["scalar_void"] = scalar_void_table(db, series=args.series, season=args.season, kick=kick)
+    payload["rows"] = rows
+    out = Path(args.out or f"reports/nfl_props/paired_read_{args.season}_{args.label}.json")
+    write_report(out, payload)
+    logger.info("wrote %s: %s", out, {k: payload[k] for k in ("n_ladders", "n_eligible", "n_games", "skips")})
 ```
 
-Implement steps 1-8 as eight small functions (`load_snapshots`, `kickoff_index`, `realized_index`, `history_index`, `score_all`, `summarise`, `scalar_void_table`, `write_report`). The `...` above is the ONLY placeholder in this plan and it is deliberate: the SQL glue is validated by running it against the backfilled DB, and each helper is ≤25 lines. The JSON report schema:
+Remove the stray `s_w = next(...)` line in `score_all` when implementing (it is a leftover that does nothing — the strictly-earlier filter is the `(s, w) < (game_season, game_week)` comprehension). Add a unit test for `kickoff_index`'s date rule with a fake db row `kickoff=2026-09-11T00:20:00Z, away='SF', home='LA'` → key `2026-SEP10-SFLAR`. The JSON report schema:
 
 ```json
 {"season": 2025, "series": "KXNFLPASSYDS", "anchor_hours": 2.0,
@@ -2540,7 +3061,7 @@ Implement steps 1-8 as eight small functions (`load_snapshots`, `kickoff_index`,
 
 `mtb_excess = market_mtb − model_mtb` (positive = model better), averaged per ladder then per game.
 
-- [ ] **Step 4: Run tests** — PASS; then run the script against the local backfilled DB and paste the summary into the PR. **This output is the GO/STOP evidence** (spec §8): STOP if the best baseline's `mtb_excess_ci95[0] <= 0.0` and `executable_ev_mean_cents <= 0`.
+- [ ] **Step 4: Run tests** — PASS; then run the script against the locally backfilled preseason (`--season 2026 --label preseason`) and paste the summary into the PR. This proves the pipeline end-to-end; it is **not** the GO/STOP evidence (preseason ladders are backups — low information). The GO/STOP (spec §8, corrected) is the same script run after week 3 at n = 19 game clusters (`--label week3`): STOP if the best baseline's `mtb_excess_ci95[0] <= 0.0` **and** `executable_ev_mean_cents <= 0`.
 
 - [ ] **Step 5: Commit**
 
@@ -2564,10 +3085,13 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl_props): 2025 paired r
 
 **Filed:** 2026-09-0X, in the PR that creates the observer — provably before any 2026 prop settlement (first: Sep 10). **Status:** LOCKED at merge; §5 amendments forward-only.
 
-## §1 Frozen 2025 offline read (from `reports/nfl_props/2025_paired_read.json`)
-| series | anchor | n_ladders | n_games | market mtB | best baseline | mtB excess (95% game-cluster CI) | exec EV ¢ |
-| KXNFLPASSYDS | T-2h | … | … | … | … | … | … |
-(one row per anchor; copy the numbers verbatim, never round beyond 4 dp)
+## §1 Frozen baseline evidence
+**There is no Kalshi 2025 prop history** (Kalshi rotates settled markets out of its API ~2-3 months after settlement; verified 2026-08-29). What is frozen here:
+(a) the Aug-2026 preseason paired read (`reports/nfl_props/paired_read_2026_preseason.json`) — a pipeline proof, explicitly NOT a prior on regular-season edge;
+(b) IF the operator funded it, the sportsbook 2025 read (`reports/nfl_props/paired_read_2025_sportsbook.json`) — a prior about the books, not Kalshi.
+| source | series | anchor | n_ladders | n_games | market mtB | best baseline | mtB excess (95% game-cluster CI) | exec EV ¢ |
+| preseason-2026 | KXNFLPASSYDS | T-2h | … | … | … | … | … | … |
+(one row per source × anchor; copy the numbers verbatim, never round beyond 4 dp)
 
 ## §2 What is pre-registered (Phase 1-2, if GO)
 * Unit: player-game-stat ladder; **cluster = game**; each game contributes ONE observation (mean over its eligible ladders).
@@ -2575,12 +3099,12 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl_props): 2025 paired r
 * Eligibility: resolved gsis_id; result ∈ {yes,no} on every rung; ≥4 rungs two-sided with spread ≤20¢; scalar-settled ladders excluded and counted.
 * Primary metric: mean-threshold Brier excess = market − model (Brier units). Bar: excess ≥ +0.01 AND model mean-threshold Brier ≤ 0.25.
 * Checkpoints: n = 19 / 50 / 100 game clusters; at n=100 additionally the 95% game-block-bootstrap lower bound > 0 and no degradation vs the sportsbook-anchored baseline where available.
-* Diagnostics (never gating): ladder CRPS, per-rung Brier/log-loss/ECE by price band, executable taker-EV in 20-80¢/≤5¢.
+* Diagnostics (never gating): ladder CRPS, per-rung Brier/log-loss/ECE by price band, executable taker-EV in 20-80¢/≤5¢ (net of fee and a pre-registered 1¢ slippage buffer, `SLIPPAGE_BUFFER_CENTS`, applied to whichever side is bought).
 * FAIL at any checkpoint → model family stays record-only for the season. Model/version or anchor change resets prospective n.
 * Look dates: after weeks 3, 6, and when n=100 is reached (settled-game count controls).
 
 ## §3 Mode: record-only (observer). No paper routing exists in Phase 0.
-## §4 What would falsify / STOP (spec §8): the §1 read shows no baseline with CI lower bound > 0 AND exec EV ≤ 0 → observer only this season.
+## §4 What would falsify / STOP (spec §8, corrected): at the FIRST Kalshi paired read (n = 19 game clusters, ≈Sep 22) the strongest cheap baseline shows CI lower bound ≤ 0 AND exec EV ≤ 0 → observer only this season, no Phase 1. A funded sportsbook 2025 read may STOP early on the same rule; it can never GO early.
 ## §5 Amendments (forward-only)
 ```
 
@@ -2600,7 +3124,7 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "docs(nfl_props): pre-registrat
 git -C /Users/dro/rice/sibyl-nfl-props push
 ```
 
-Then: panel-review the PR diff (standing rule), mark PR #2013 ready, `just safe-merge`. **gmk deploy after merge:** `git pull`, `uv run alembic upgrade head` (064, 065), `scripts/sync_user_units.sh`, `systemctl --user daemon-reload && systemctl --user enable --now sibyl-nfl-props-capture.timer`, run `backfill_nfl_prop_history.py --season 2025` once under `systemd-run --user`, verify `journalctl --user -u sibyl-nfl-props-capture` shows exit 0 and `SELECT count(*) FROM nfl_prop_ladder_snapshots WHERE source='live'` grows hourly.
+Then: panel-review the PR diff (standing rule), mark PR #2013 ready, `just safe-merge`. **gmk deploy after merge:** `git pull`, `uv run alembic upgrade head` (064, 065), `scripts/sync_user_units.sh`, `systemctl --user daemon-reload && systemctl --user enable --now sibyl-nfl-props-capture.timer`, run `backfill_nfl_prop_history.py --season 2026` once under `systemd-run --user` (and add a weekly Tue 10:00 UTC timer for it — `sibyl-nfl-props-backfill.{service,timer}`, same template — so the archive stays complete), verify `journalctl --user -u sibyl-nfl-props-capture` shows exit 0 and `SELECT count(*) FROM nfl_prop_ladder_snapshots WHERE source='live'` grows hourly, and `SELECT count(*) FROM nfl_prop_market_results WHERE result <> ''` grows after each game day.
 
 ---
 
@@ -2608,6 +3132,8 @@ Then: panel-review the PR diff (standing rule), mark PR #2013 ready, `just safe-
 
 **Spec coverage:** P0-1 → Task 1; P0-2 → Task 3; P0-3 → Tasks 2+4+6; P0-4 → Tasks 2+4+7; P0-5 → Task 5; P0-6 → Task 8; P0-7 → Task 9; P0-7b → Task 10; P0-8 → Task 11; P0-9 → Task 12; §6 metric/anchor/eligibility → Tasks 9+11+12; §3 parser precedence → Task 3; §8 STOP rule → Task 11 step 4 + prereg §4. Not in Phase 0 by design: P1-*/P2-* (model, ledger wiring, settler, paper book, sportsbook lane execution) — separate plans after the GO decision.
 
-**Placeholders:** one deliberate `...` in Task 11's `main()` with the eight helpers named and the report schema fixed; everything else is concrete. Task 3 imports `_MONTH_MAP` from the NFL parser — verify the name at `parser.py` (used near `:182`).
+**Placeholders:** none — Task 11's helpers are specified in full after the 7-leg review (one leftover no-op line is flagged for deletion in the text). Task 3 inlines its own `_MONTH_MAP`.
+
+**Review adjudication (2026-08-29, 6 legs answered; OpenAI leg hit its usage cap):** adopted — season rollover for Jan/Feb tickers; `KXNFLPREPACK` kept claimed; 2-pt exclusion (and kneels/spikes KEPT, per `plays` evidence); `settlement_ts`/`settlement_value` (no `settled_time`); rowcount-true `write_snapshots`; exit 2 on an empty slate; hour-truncated `captured_at`; API `event_ticker`; results sweep + 45-day alarm; no `now()` fallbacks and no silent `done` in the backfill; exact surname match with suffix strip + string jersey compare + fail-closed on missing first name; duplicate-series config error; `Ladder` list coercion + threshold dedupe; scipy `ndtr`/`poisson.sf`; `executable_ev` sorted-zip + band on both sides + pinned buffer; explicit `httpx` client, real Odds-API tariff, header reconcile, de-vig helper, player/game joins; concrete Task-11 helpers. **Refuted by experiment/source:** "PG rejects `CREATE MATERIALIZED VIEW IF NOT EXISTS`" and "`REFRESH … CONCURRENTLY` cannot run in a transaction" (both ran on gmk PG16 in a rolled-back txn); "`KalshiClient.close()` may not exist" (`client.py:186`); "candlesticks may not be under `/trade-api/v2`" (they are; called live); "`parse_event` may lack `event_ticker`" (it has it); "`status='open'` is not a valid filter" (it is the query value — the returned field reads `active`); "rows accumulate across series" and "`_int_fp` has a bare except" (misreads of a condensed payload); "`{4,6}` team regex fails on 2-letter codes" (the blob is AWAY+HOME concatenated, 4-6 chars); "migration 065 has no alembic wrapper" (it does). **The review's most valuable outcome was indirect:** re-verifying the 2025 history exposed that Kalshi rotates settled markets out of its API — a design premise, now corrected in the spec.
 
 **Type consistency:** `LadderSnapshot`/`MarketResult` fields identical in Tasks 4, 6, 7; `PropTicker` fields identical in Tasks 3, 5, 6, 7; `parse_market_listing` gains `yes_bid_size`, `yes_ask_size` (Task 2) + `open_time`, `close_time`, `expiration_value`, `settled_time` (Task 7) — both edits in the same function; `market_ladder_from_quotes` takes `(floor_strike, bid, ask)` tuples in Tasks 9 and 11; `kalshi_fee_cents(price_cents, n)` from `alpha_event_ledger.py:133`.
