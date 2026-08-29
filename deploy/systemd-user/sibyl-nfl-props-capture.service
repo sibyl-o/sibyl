@@ -1,0 +1,26 @@
+[Unit]
+# NFL player-prop OBSERVER (spec docs/superpowers/specs/2026-08-29-nfl-player-props-design.md, P0-3).
+# Record-only: captures every open Kalshi prop rung with its real bid/ask into
+# nfl_prop_ladder_snapshots. Places NO orders. Exit 2 = markets listed but
+# nothing written (parser/config drift) — page on it.
+# Deploy (gmk): scripts/sync_user_units.sh; systemctl --user daemon-reload;
+#               systemctl --user enable --now sibyl-nfl-props-capture.timer
+Description=Sibyl NFL prop ladder capture (hourly, record-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/capture_nfl_prop_ladders.py --season 2026
+SuccessExitStatus=0
+TimeoutStartSec=900
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-nfl-props-capture
+
+[Install]
+WantedBy=default.target

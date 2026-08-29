@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly NFL prop ladder capture (record-only observer)
+
+[Timer]
+OnCalendar=*-*-* *:07:00 UTC
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+from sibyl.domains.nfl_props.series import load_series
+
+SPEC = importlib.util.spec_from_file_location(
+    "capture_nfl_prop_ladders",
+    Path(__file__).resolve().parents[3] / "scripts" / "capture_nfl_prop_ladders.py",
+)
+mod = importlib.util.module_from_spec(SPEC)
+# Register before exec: @dataclass on py3.13 resolves cls.__module__ via
+# sys.modules, which is None (crashes _is_type) for an unregistered module —
+# same fix already applied in test_ci_fail_dispatch.py / test_killswitch_event_dispatch.py.
+sys.modules["capture_nfl_prop_ladders"] = mod
+SPEC.loader.exec_module(mod)
+
+
+def _mkt(ticker, event, bid, ask, bsz=20, asz=500, status="active"):
+    return {
+        "ticker": ticker,
+        "event_ticker": event,
+        "status": status,
+        "yes_bid": bid,
+        "yes_ask": ask,
+        "yes_bid_size": bsz,
+        "yes_ask_size": asz,
+        "last_price": bid,
+        "volume": 10,
+        "open_interest": 9,
+        "strike_type": "greater",
+        "floor_strike": 349.5,
+        "market_type": "binary",
+        "title": "",
+        "expiry": None,
+    }
+
+
+class FakeDb:
+    def __init__(self):
+        self.snaps, self.unresolved = [], []
+
+
+def test_capture_once_writes_parsed_resolved_rungs(monkeypatch):
+    series = load_series()
+    client = MagicMock()
+
+    async def _markets(*, series_ticker, status=None, **kw):
+        if series_ticker == "KXNFLPASSYDS":
+            return [
+                _mkt("KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350", "KXNFLPASSYDS-26SEP10SFLAR", 8, 9),
+                _mkt(
+                    "KXNFLPASSYDS-26SEP10SFLAR-SFZZUNKNOWN99-350", "KXNFLPASSYDS-26SEP10SFLAR", 8, 9
+                ),
+            ]
+        return []
+
+    client.get_markets = AsyncMock(side_effect=_markets)
+    db = FakeDb()
+    monkeypatch.setattr(mod, "write_snapshots", lambda d, rows: d.snaps.extend(rows) or len(rows))
+    monkeypatch.setattr(mod, "write_unresolved", lambda d, *a: d.unresolved.append(a))
+    resolver = MagicMock()
+    resolver.resolve = lambda t: "00-0037834" if t.surname == "PURDY" else None
+    resolver.last_reason = "no_match"
+
+    stats = asyncio.run(
+        mod.capture_once(
+            client,
+            db,
+            series=series,
+            season=2026,
+            now=datetime(2026, 9, 8, 15, tzinfo=UTC),
+            resolver=resolver,
+        )
+    )
+    assert stats.markets == 2 and stats.written == 2 and stats.unresolved == 1
+    assert {s.gsis_id for s in db.snaps} == {
+        "00-0037834",
+        None,
+    }  # unresolved rows are STILL recorded
+    assert db.snaps[0].source == "live" and db.snaps[0].yes_ask_size == 500
+    assert db.unresolved[0][:3] == (2026, "SF", "SFZZUNKNOWN99")
+
+
+def test_exit_code_2_when_nothing_listed_or_nothing_written():
+    assert mod.exit_code(mod.CaptureStats(markets=5, written=0, unparsed=5, unresolved=0)) == 2
+    assert mod.exit_code(mod.CaptureStats(markets=5, written=5, unparsed=0, unresolved=0)) == 0
+    assert (
+        mod.exit_code(mod.CaptureStats(markets=0, written=0, unparsed=0, unresolved=0)) == 2
+    )  # empty slate = detection
+
+
+def test_captured_at_is_truncated_to_the_hour(monkeypatch):
+    """A manual re-run inside the same hour must CONFLICT (idempotent), not duplicate."""
+    series = load_series()
+    client = MagicMock()
+    client.get_markets = AsyncMock(
+        side_effect=lambda *, series_ticker, status=None, **kw: (
+            [_mkt("KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350", "KXNFLPASSYDS-26SEP10SFLAR", 8, 9)]
+            if series_ticker == "KXNFLPASSYDS"
+            else []
+        )
+    )
+    db = FakeDb()
+    monkeypatch.setattr(mod, "write_snapshots", lambda d, rows: d.snaps.extend(rows) or len(rows))
+    monkeypatch.setattr(mod, "write_unresolved", lambda d, *a: None)
+    resolver = MagicMock()
+    resolver.resolve = lambda t: "00-0037834"
+    asyncio.run(
+        mod.capture_once(
+            client,
+            db,
+            series=series,
+            season=2026,
+            now=datetime(2026, 9, 8, 15, 42, 7, tzinfo=UTC),
+            resolver=resolver,
+        )
+    )
+    assert db.snaps[0].captured_at == datetime(2026, 9, 8, 15, 0, 0, tzinfo=UTC)
+
+
+def test_sweep_results_fetches_closed_unresolved_tickers(monkeypatch):
+    class Db(FakeDb):
+        def fetch_all_dicts(self, q, p=None):
+            return [
+                {
+                    "ticker": "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350",
+                    "first_seen": datetime(2026, 9, 1, tzinfo=UTC),
+                }
+            ]
+
+    client = MagicMock()
+    client.get_market = AsyncMock(
+        return_value={
+            "ticker": "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350",
+            "event_ticker": "KXNFLPASSYDS-26SEP10SFLAR",
+            "result": "no",
+            "expiration_value": "",
+            "settlement_value": "0.0000",
+            "settlement_ts": "2026-09-11T03:40:00Z",
+            "close_time": "2026-09-13T00:35:00Z",
+            "status": "finalized",
+        }
+    )
+    written = []
+    monkeypatch.setattr(mod, "write_results", lambda d, rows: written.extend(rows) or len(rows))
+    n = asyncio.run(mod.sweep_results(client, Db(), now=datetime(2026, 9, 14, tzinfo=UTC)))
+    assert (
+        n == 1
+        and written[0].result == "no"
+        and written[0].settled_at == datetime(2026, 9, 11, 3, 40, tzinfo=UTC)
+    )
+
+
+def test_sweep_results_skips_unsettled_and_warns_at_45_days(monkeypatch, caplog):
+    class Db(FakeDb):
+        def fetch_all_dicts(self, q, p=None):
+            return [{"ticker": "T-OLD", "first_seen": datetime(2026, 7, 20, tzinfo=UTC)}]
+
+    client = MagicMock()
+    client.get_market = AsyncMock(
+        return_value={"ticker": "T-OLD", "event_ticker": "E", "result": "", "status": "closed"}
+    )
+    monkeypatch.setattr(mod, "write_results", lambda d, rows: len(rows))
+    n = asyncio.run(mod.sweep_results(client, Db(), now=datetime(2026, 9, 14, tzinfo=UTC)))
+    assert n == 0 and "45 days" in caplog.text
