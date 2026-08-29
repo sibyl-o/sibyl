@@ -112,6 +112,8 @@ def executable_ev(
     *,
     band: tuple[int, int] = (20, 80),
     max_spread: int = 5,
+    census: dict[str, int] | None = None,
+    ladder_id: str = "",
 ) -> float:
     """Best one-contract taker EV (cents) over the ladder, net of fee + buffer.
 
@@ -119,6 +121,12 @@ def executable_ev(
     sorted together here so caller order cannot silently misalign them. The price
     band applies to whichever side would be BOUGHT (YES at ``ask``, NO at
     ``100 - bid``), so the pre-registered 20-80¢ rule binds on both sides.
+
+    A CROSSED rung (``ask < bid``) is not tradeable, and its rejection is never
+    silent: it increments ``census["crossed_rungs"]`` (when a census dict is given)
+    and logs one identified WARNING. Without that, a payload reporting 0¢ cannot be
+    told apart from one whose quotes were garbage. ``ladder_id`` is the player-game
+    key the warning names — the rung tuples alone carry no identity.
     """
     if len(rungs) != len(model_exceedance):
         raise ValueError(
@@ -126,11 +134,22 @@ def executable_ev(
         )
     ordered = sorted(zip(rungs, model_exceedance, strict=True), key=lambda x: x[0][0])
     best = 0.0
-    for (_t, bid, ask), p in ordered:
+    for (t, bid, ask), p in ordered:
         # `ask < bid` is a CROSSED book: its spread is negative, so the max_spread
         # guard alone waves it through. Skip it so "tradeable" here means exactly
-        # what ladder._two_sided means for the market ladder.
-        if bid <= 0 or ask >= 100 or ask < bid or (ask - bid) > max_spread:
+        # what ladder._two_sided means for the market ladder — and COUNT the skip.
+        if ask < bid:
+            if census is not None:
+                census["crossed_rungs"] = census.get("crossed_rungs", 0) + 1
+            logger.warning(
+                "crossed rung skipped: ladder=%s threshold=%s bid=%d ask=%d (ask < bid)",
+                ladder_id or "<unidentified>",
+                t,
+                bid,
+                ask,
+            )
+            continue
+        if bid <= 0 or ask >= 100 or (ask - bid) > max_spread:
             continue
         if band[0] <= ask <= band[1]:
             best = max(best, 100.0 * p - ask - kalshi_fee_cents(ask, 1) - SLIPPAGE_BUFFER_CENTS)
@@ -288,9 +307,13 @@ def score_all(
     unit: str,
     prior_mean: float,
     prior_sd: float,
+    census: dict[str, int] | None = None,
 ) -> list[Row]:
     """One row per ladder: game_key, game_id, gsis_id, stat, anchor_at, eligible,
-    market_*/model_* scores, exec EV."""
+    market_*/model_* scores, exec EV.
+
+    ``census`` (optional) accumulates executable_ev's crossed-rung rejections across
+    every ladder, so the run payload can say how many quotes were unusable."""
     rows: list[Row] = []
     for key, snaps in ladders.items():
         stub = {"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat}
@@ -327,7 +350,10 @@ def score_all(
         }
         if scores.get("eligible"):
             row["exec_ev_cents"] = executable_ev(
-                rungs, model.exceedance(np.array([t for t, _, _ in rungs]))
+                rungs,
+                model.exceedance(np.array([t for t, _, _ in rungs])),
+                census=census,
+                ladder_id=f"{key.game_key}/{key.gsis_id}/{key.stat}",
             )
         rows.append(row)
     return rows
@@ -588,8 +614,9 @@ def _run_kalshi(
     """Kalshi snapshots as the market. Returns (primary rows, secondary rows, payload extras)."""
     ladders, n_unresolved, n_nonbinary = load_snapshots(db, series=series)
 
-    def _score(hours: float) -> list[Row]:
-        return score_all(
+    def _score(hours: float) -> tuple[list[Row], int]:
+        census: dict[str, int] = {}
+        scored = score_all(
             ladders,
             inp.kick,
             inp.realized,
@@ -599,14 +626,19 @@ def _run_kalshi(
             unit=inp.unit,
             prior_mean=inp.prior_mean,
             prior_sd=inp.prior_sd,
+            census=census,
         )
+        return scored, census.get("crossed_rungs", 0)
 
+    primary, primary_crossed = _score(anchors[0])
+    secondary, secondary_crossed = _score(anchors[1])
     extras: Row = {
         "n_unresolved_rows": n_unresolved,
         "n_nonbinary_rows": n_nonbinary,
+        "crossed_rungs": {"primary": primary_crossed, "secondary": secondary_crossed},
         "scalar_void": scalar_void_table(db, series=series, season=season, kick=inp.kick),
     }
-    return _score(anchors[0]), _score(anchors[1]), extras
+    return primary, secondary, extras
 
 
 def _run_sportsbook(
@@ -636,6 +668,11 @@ def _run_sportsbook(
     extras: Row = {
         "scalar_void": [],
         "sportsbook_census": {"primary": primary_census, "secondary": secondary_census},
+        # NULL-means-unmeasurable, never a default bucket: nfl_prop_odds_lines carries
+        # American over/under prices, not a two-sided book, so this path calls
+        # executable_ev zero times and "0 crossed rungs" would assert a check that
+        # never ran. Mirrors executable_ev_mean_cents being None here.
+        "crossed_rungs": {"primary": None, "secondary": None},
     }
     return primary, secondary, extras
 

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -127,6 +129,46 @@ def test_executable_ev_skips_a_crossed_rung():
     assert mod.executable_ev(rungs, np.array([1.0, 0.0])) == pytest.approx(37.0)
     # a ladder of nothing but crossed rungs is untradeable, not free money
     assert mod.executable_ev([(199.5, 60, 55), (249.5, 40, 35)], np.array([1.0, 1.0])) == 0.0
+
+
+def test_executable_ev_counts_crossed_rungs_into_the_census():
+    """The rejection must be COUNTED, so a 0¢ payload is distinguishable from garbage quotes."""
+    census: dict[str, int] = {}
+    mod.executable_ev([(199.5, 60, 55), (249.5, 40, 44)], np.array([1.0, 0.0]), census=census)
+    assert census == {"crossed_rungs": 1}
+
+    all_crossed: dict[str, int] = {}
+    got = mod.executable_ev(
+        [(199.5, 60, 55), (249.5, 40, 35), (299.5, 30, 20)],
+        np.array([1.0, 1.0, 1.0]),
+        census=all_crossed,
+    )
+    assert got == 0.0
+    assert all_crossed == {"crossed_rungs": 3}
+
+    # the census ACCUMULATES across ladders (one dict per run, not per ladder)
+    mod.executable_ev([(199.5, 60, 55)], np.array([1.0]), census=census)
+    assert census == {"crossed_rungs": 2}
+
+
+def test_executable_ev_logs_each_crossed_rung_with_its_identity(caplog):
+    """Counting is half the requirement; the WARNING has to say WHICH ladder and rung."""
+    with caplog.at_level(logging.WARNING, logger="nfl_props.score"):
+        mod.executable_ev(
+            [(199.5, 60, 55), (249.5, 40, 44)],
+            np.array([1.0, 0.0]),
+            ladder_id="2025-DEC07-CHIGB/00-0000001/passing_yards",
+        )
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1  # one per crossed rung, not one per ladder
+    msg = warnings[0].getMessage()
+    assert "2025-DEC07-CHIGB/00-0000001/passing_yards" in msg
+    assert "199.5" in msg and "bid=60" in msg and "ask=55" in msg
+
+
+def test_executable_ev_census_is_optional():
+    """Callers that pass no census keep working unchanged."""
+    assert mod.executable_ev([(199.5, 60, 55), (249.5, 40, 44)], np.array([1.0, 0.0])) == 37.0
 
 
 def test_executable_ev_rejects_length_mismatch():
@@ -431,6 +473,8 @@ def test_run_sportsbook_folds_the_census_into_the_payload_for_both_anchors():
     assert census["secondary"]["no_quote_at_or_before_anchor"] == 1
     assert secondary == []
     assert extras["scalar_void"] == []
+    # no two-sided book on this path, so executable_ev never runs: NULL, not a fake 0
+    assert extras["crossed_rungs"] == {"primary": None, "secondary": None}
 
 
 def test_summarise_reports_none_exec_ev_when_no_row_carries_one():
@@ -655,6 +699,79 @@ def test_scalar_void_table_joins_box_score_presence():
     assert out[0]["had_stat_row"] is True and out[0]["dropbacks_or_touches"] == 32
     assert out[1]["had_stat_row"] is False and out[1]["dropbacks_or_touches"] == 0
     assert out[0]["last_price"] == 7
+
+
+@contextmanager
+def caplog_at_warning():
+    """Collect nfl_props.score WARNINGs (caplog's fixture form doesn't nest here)."""
+    records: list[logging.LogRecord] = []
+
+    class _Sink(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    log = logging.getLogger("nfl_props.score")
+    sink = _Sink(level=logging.WARNING)
+    log.addHandler(sink)
+    try:
+        yield records
+    finally:
+        log.removeHandler(sink)
+
+
+def _snap(ts, fs, bid, ask, gsis="00-0000001"):
+    return {
+        "game_key": GAME_KEY,
+        "event_ticker": "E",
+        "series": "KXNFLPASSYDS",
+        "stat": "passing_yards",
+        "gsis_id": gsis,
+        "player_key": "P",
+        "ticker": f"t{fs}",
+        "floor_strike": fs,
+        "yes_bid": bid,
+        "yes_ask": ask,
+        "captured_at": ts,
+        "result": "yes",
+    }
+
+
+def test_run_kalshi_folds_crossed_rungs_into_the_payload():
+    """A crossed Kalshi rung must reach the payload — the Kalshi path is not exempt."""
+    t2 = KICK - timedelta(hours=2)
+    db = _FakeDb(
+        {
+            # ordered: _SCALAR_SQL mentions the snapshots table too, so it must match first
+            "r.result = 'scalar'": [],
+            "FROM player_game_stats": [],
+            "nfl_prop_ladder_snapshots": [
+                _snap(t2, 199.5, 62, 66),
+                _snap(t2, 224.5, 50, 54),
+                _snap(t2, 249.5, 31, 35),
+                _snap(t2, 274.5, 20, 24),
+                _snap(t2, 299.5, 40, 30),  # CROSSED: ask < bid
+            ],
+        }
+    )
+    inp = mod.ScoreInputs(
+        kick={GAME_KEY: (GAME_ID, KICK)},
+        realized={("00-0000001", GAME_ID): 262.0},
+        hist={},
+        stat="passing_yards",
+        unit="yards",
+        prior_mean=215.0,
+        prior_sd=75.0,
+    )
+    with caplog_at_warning() as records:
+        primary, _secondary, extras = mod._run_kalshi(
+            db, inp, series="KXNFLPASSYDS", season=2025, anchors=(2.0, 24.0)
+        )
+    # score_all threads a REAL player-game identity, not the "<unidentified>" default
+    assert any(f"{GAME_KEY}/00-0000001/passing_yards" in r.getMessage() for r in records)
+    assert primary[0]["eligible"] is True  # the 4 sound rungs still clear the gate
+    assert extras["crossed_rungs"]["primary"] == 1
+    # at T-24h nothing anchors, so executable_ev never runs and nothing is crossed
+    assert extras["crossed_rungs"]["secondary"] == 0
 
 
 def test_write_report_writes_json_and_markdown(tmp_path):
