@@ -146,9 +146,9 @@ def test_american_to_prob_handles_unicode_minus():
     from sibyl.domains.nfl.ingestion.odds_props import american_to_prob
 
     # The Odds API's own docs and some upstream feeds render odds with U+2212
-    # MINUS SIGN rather than ASCII hyphen; int() alone would raise.
-    assert abs(american_to_prob(int("-110")) - american_to_prob(-110)) < 1e-9
-    assert american_to_prob(-110) == pytest.approx(110 / 210, abs=1e-9)
+    # MINUS SIGN rather than ASCII hyphen; int() alone would raise on this input.
+    assert american_to_prob("\u2212110") == pytest.approx(american_to_prob(-110))
+    assert american_to_prob("\u2212110") == pytest.approx(110 / 210)
 
 
 def test_credit_budget_reconcile_over_cap_raises():

@@ -75,6 +75,8 @@ class CreditBudget:
             )
         self.spent += n
 
+    # Deliberately a one-way ratchet: `spent` only ever moves UP toward the venue's
+    # number (fail-closed) — a header implying LESS was spent never lowers it.
     def reconcile(self, remaining_header: str | None) -> None:
         if remaining_header is None or self.initial_remaining is None:
             return
@@ -93,8 +95,8 @@ class CreditBudget:
             raise BudgetExhausted(f"venue-reported spend {self.spent} exceeds cap {self.hard_cap}")
 
 
-def american_to_prob(price: int) -> float:
-    p = int(str(price).replace("−", "-"))  # unicode minus guard
+def american_to_prob(price: int | str) -> float:
+    p = int(str(price).replace("−", "-"))  # unicode minus guard (U+2212 MINUS SIGN)
     return 100.0 / (p + 100.0) if p > 0 else -p / (-p + 100.0)
 
 
