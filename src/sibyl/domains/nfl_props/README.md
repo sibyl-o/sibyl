@@ -136,9 +136,10 @@ disappears into an average.
   verified facts).
 - Pre-registration: `docs/preregistration/2026-09-nfl-props-observer.md`.
 - `docs/KEY_CLASSES.md` "nfl_props" heading for the class-level catalog.
-- `src/sibyl/domains/nfl/README.md`-adjacent module (no README yet) for the
-  moneyline/spread/total NFL plugin this package deliberately does not
-  touch.
+- `src/sibyl/domains/nfl/README.md` — the moneyline/spread/total NFL plugin
+  this package deliberately does not touch, but whose data layer (`plays`,
+  `rosters_weekly`, `games`) `player_game_stats` and `PlayerResolver` both
+  read.
 - `src/sibyl/monitoring/weather_crps.py` — the CRPS scorer this package
   reuses (`ladder.ladder_crps`); wiring it into the scoreboard as
   `crps_domains=("weather", "nfl_props")` is a tracked follow-up (TODOS
