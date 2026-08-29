@@ -68,7 +68,8 @@ class TestGenerateNFLContracts:
 
         mock_client.get_events = AsyncMock(
             side_effect=[
-                [_make_event("KXNFL-26WK10KCBAL"), _make_event("KXNFL-26WK10SFLAR")],
+                [],  # KXNFLGAME
+                [_make_event("KXNFL-26WK10KCBAL"), _make_event("KXNFL-26WK10SFLAR")],  # KXNFL
                 [],  # KXSB
                 [],  # KXAFC
                 [],  # KXNFC
@@ -94,6 +95,7 @@ class TestGenerateNFLContracts:
         """
         mock_client.get_events = AsyncMock(
             side_effect=[
+                [],  # KXNFLGAME
                 [_make_event("KXNFL-26WK10KCBAL")],  # KXNFL games
                 [],  # KXSB
                 [],  # KXAFC
@@ -117,13 +119,14 @@ class TestGenerateNFLContracts:
     async def test_finds_spread_and_total(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(
             side_effect=[
-                [_make_event("KXNFL-26WK10KCBAL")],
-                [],
-                [],
-                [],
-                [],
-                [],
-                [],
+                [],  # KXNFLGAME
+                [_make_event("KXNFL-26WK10KCBAL")],  # KXNFL
+                [],  # KXSB
+                [],  # KXAFC
+                [],  # KXNFC
+                [],  # KXNFLDIV
+                [],  # KXNFLMVP
+                [],  # KXNFLPREPACK
             ]
         )
         mock_client.get_markets = AsyncMock(
@@ -147,13 +150,14 @@ class TestGenerateNFLContracts:
     async def test_excludes_futures_by_default(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(
             side_effect=[
+                [],  # KXNFLGAME
                 [],  # KXNFL
-                [_make_event("KXSB-26")],
-                [],
-                [],
-                [],
-                [],
-                [],
+                [_make_event("KXSB-26")],  # KXSB
+                [],  # KXAFC
+                [],  # KXNFC
+                [],  # KXNFLDIV
+                [],  # KXNFLMVP
+                [],  # KXNFLPREPACK
             ]
         )
         mock_client.get_markets = AsyncMock(
@@ -171,13 +175,14 @@ class TestGenerateNFLContracts:
     async def test_includes_futures_when_requested(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(
             side_effect=[
+                [],  # KXNFLGAME
                 [],  # KXNFL
-                [_make_event("KXSB-26")],
-                [],
-                [],
-                [],
-                [],
-                [],
+                [_make_event("KXSB-26")],  # KXSB
+                [],  # KXAFC
+                [],  # KXNFC
+                [],  # KXNFLDIV
+                [],  # KXNFLMVP
+                [],  # KXNFLPREPACK
             ]
         )
         mock_client.get_markets = AsyncMock(
@@ -206,13 +211,14 @@ class TestGenerateNFLContracts:
     async def test_skips_unparseable_tickers(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(
             side_effect=[
-                [_make_event("KXNFLGAME-26SEP08KCBAL")],
-                [],
-                [],
-                [],
-                [],
-                [],
-                [],
+                [_make_event("KXNFLGAME-26SEP08KCBAL")],  # KXNFLGAME
+                [],  # KXNFL
+                [],  # KXSB
+                [],  # KXAFC
+                [],  # KXNFC
+                [],  # KXNFLDIV
+                [],  # KXNFLMVP
+                [],  # KXNFLPREPACK
             ]
         )
         mock_client.get_markets = AsyncMock(
@@ -234,13 +240,14 @@ class TestGenerateNFLContracts:
         opponent, no game date. The game leg must NOT emit it; it rides
         behind the explicit include_futures opt-in."""
         events = [
-            [_make_event("KXNFL-26")],
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
+            [],  # KXNFLGAME
+            [_make_event("KXNFL-26")],  # KXNFL
+            [],  # KXSB
+            [],  # KXAFC
+            [],  # KXNFC
+            [],  # KXNFLDIV
+            [],  # KXNFLMVP
+            [],  # KXNFLPREPACK
         ]
         mock_client.get_events = AsyncMock(side_effect=events)
         mock_client.get_markets = AsyncMock(
