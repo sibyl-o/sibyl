@@ -64,6 +64,27 @@ class _ConflictStore:
         self.store.setdefault(key, ev)
         return AppendOutcome.INSERTED
 
+    def append_batch(self, events, **kw) -> AppendOutcome:
+        """#1845: the producer now writes a cycle's events in ONE transaction.
+
+        Modelled ATOMICALLY on purpose — a batch that raises must leave the
+        store untouched, because the whole point of the change is that a
+        partially-written cycle (committed emits + a rolled-back checkpoint)
+        would strand rows for realizations the book no longer believes in.
+        """
+        if not events:
+            return AppendOutcome.DUPLICATE
+        staged = dict(self.store)
+        inserted = 0
+        for ev in events:
+            key = (ev.domain, ev.account, ev.idempotency_key)
+            if key in staged:
+                continue
+            staged[key] = ev
+            inserted += 1
+        self.store = staged
+        return AppendOutcome.INSERTED if inserted else AppendOutcome.DUPLICATE
+
     def rows(self) -> list[LedgerEvent]:
         return list(self.store.values())
 
@@ -75,6 +96,7 @@ def _conflict(monkeypatch) -> _ConflictStore:
     """Patch append_event with the ON-CONFLICT store (no DB)."""
     store = _ConflictStore()
     monkeypatch.setattr(pl, "append_event", store.append)
+    monkeypatch.setattr(pl, "append_events_atomic", store.append_batch)
     return store
 
 
@@ -87,6 +109,7 @@ def test_sell_all_emits_adjustment_with_cohort_domain(tmp_path, monkeypatch):
 
     # Sell 10 @110: proceeds 1100, cost 5bps*1100=0.55, realized=(1100-0.55)-10*100=99.45 → 9945c
     s._sell_all("AAPL", 110.0, TS)
+    s._flush_emissions()
 
     assert s._ledger.realized_cents == 9945
     assert len(store.rows()) == 1
@@ -111,7 +134,11 @@ def test_residual_snapshot_folds_to_emitted_adjustments(tmp_path, monkeypatch):
     s._ledger.cash = 14_000.0
 
     s._sell_all("MSFT", 220.0, TS)  # gain
+
+    s._flush_emissions()
     s._sell_partial("NVDA", 1.0, 450.0, TS)  # loss on 1 share
+
+    s._flush_emissions()  # real cycle flushes before the snapshot
 
     s._write_residual_snapshot()
     snap = json.loads((tmp_path / "paper_equities_250d_state.json").read_text())
@@ -135,6 +162,7 @@ def test_no_emit_when_shadow_disabled(tmp_path, monkeypatch):
     s = _strat(tmp_path, 60)
     s._ledger.holdings["T"] = {"shares": 10.0, "entry_price": 20.0, "entry_date": "2026-01-01"}
     s._sell_all("T", 22.0, TS)
+    s._flush_emissions()
     # Realized still tracked in the ledger, but NO shadow event without the gate.
     assert s._ledger.realized_cents != 0
     assert store.rows() == []
@@ -146,6 +174,7 @@ def test_realized_survives_ledger_roundtrip(tmp_path, monkeypatch):
     s = _strat(tmp_path, 90)
     s._ledger.holdings["KO"] = {"shares": 4.0, "entry_price": 50.0, "entry_date": "2026-01-01"}
     s._sell_all("KO", 60.0, TS)
+    s._flush_emissions()
     realized = s._ledger.realized_cents
     assert realized > 0
     s._save_ledger()
@@ -168,6 +197,7 @@ def test_key_shape_is_ticker_seq_no_date(tmp_path, monkeypatch):
     s = _strat(tmp_path, 252)
     s._ledger.cycle_seq = 7
     s._emit_realized("V", 2336, datetime(2026, 6, 27, 17, 39, 0, 100, tzinfo=UTC))
+    s._flush_emissions()
     assert list(store.store)[0][2] == "adjustment|V|7", (
         "key must be adjustment|<ticker>|<seq> — seq is monotonic-forever, "
         "the date segment is redundant and reintroduces midnight-replay dupes"
@@ -188,8 +218,10 @@ def test_same_cycle_replay_dedups_including_across_midnight(tmp_path, monkeypatc
     t2 = datetime(2026, 6, 27, 23, 59, 59, 130, tzinfo=UTC)  # +30µs (two processes)
     t3 = datetime(2026, 6, 28, 0, 1, 0, tzinfo=UTC)  # crash-replay AFTER midnight
     s._emit_realized("V", 2336, t1)
+    s._flush_emissions()
     s._emit_realized("V", 2336, t2)
     s._emit_realized("V", 2336, t3)
+    s._flush_emissions()
 
     assert len(store.rows()) == 1, (
         "same-seq replays must dedup to ONE row — µs-apart and across midnight"
@@ -212,9 +244,11 @@ def test_distinct_same_day_cycles_land_money_invariant(tmp_path, monkeypatch):
     # Cycle N: the aged lot exits (JBHT −133 of 2026-08-13 08:56).
     s._ledger.cycle_seq += 1
     s._emit_realized("JBHT", -133, datetime(2026, 8, 13, 8, 56, 4, tzinfo=UTC))
+    s._flush_emissions()
     # Cycle N+1, SAME date: the re-bought lot exits again (11:33, new target).
     s._ledger.cycle_seq += 1
     s._emit_realized("JBHT", 620, datetime(2026, 8, 13, 11, 33, 25, tzinfo=UTC))
+    s._flush_emissions()
 
     assert len(store.rows()) == 2, (
         "a second same-day realization is a DISTINCT event — a shared key "
@@ -249,6 +283,7 @@ def test_new_keys_cannot_collide_with_legacy_date_shape_rows(tmp_path, monkeypat
     s = _strat(tmp_path, 252)
     s._ledger.cycle_seq = 0  # even the lowest seq cannot alias a legacy key
     s._emit_realized("V", 2336, TS)
+    s._flush_emissions()
     assert len(store.rows()) == 3  # INSERTED alongside, never deduped against legacy
 
 
@@ -519,11 +554,12 @@ def test_append_error_logs_warning_with_key(tmp_path, monkeypatch, caplog):
     be LOST — silence here was OpenAI's finding. The emitter must WARN with the
     key so the drop is visible before the soak's daily fold catches it."""
     monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
-    monkeypatch.setattr(pl, "append_event", lambda ev, **kw: AppendOutcome.ERROR)
+    monkeypatch.setattr(pl, "append_events_atomic", lambda evs, **kw: AppendOutcome.ERROR)
     s = _strat(tmp_path, 252)
     s._ledger.cycle_seq = 3
     with caplog.at_level("WARNING"):
         s._emit_realized("KLAC", -420, TS)
+        s._flush_emissions()
     warnings = [r for r in caplog.records if r.levelno >= 30]
     assert warnings, "an ERROR outcome must be logged at WARNING"
     assert any("adjustment|KLAC|3" in r.message for r in warnings), "the key must be in the log"
@@ -533,8 +569,9 @@ def test_append_duplicate_does_not_warn(tmp_path, monkeypatch, caplog):
     """DUPLICATE is the dedup contract WORKING (crash-replay, staggered
     processes) — it must stay quiet at WARNING level."""
     monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
-    monkeypatch.setattr(pl, "append_event", lambda ev, **kw: AppendOutcome.DUPLICATE)
+    monkeypatch.setattr(pl, "append_events_atomic", lambda evs, **kw: AppendOutcome.DUPLICATE)
     s = _strat(tmp_path, 252)
     with caplog.at_level("WARNING"):
         s._emit_realized("KLAC", -420, TS)
+        s._flush_emissions()
     assert not [r for r in caplog.records if r.levelno >= 30]
