@@ -32,10 +32,15 @@ model_dir = "@production"    # follow registry production NFL model (sports_prom
 [trader]
 mode = "paper"
 poll_interval_seconds = 5.0
-contract_ids = [
-    "KXNFL-26-WIN-KC",
-    "KXNFL-26-WIN-BUF",
-    "KXNFL-26-WIN-DET",
-    "KXNFL-26-WIN-PHI",
-    "KXNFL-26-WIN-BAL",
-]
+# Discover the live slate instead of pinning tickers. The five KXNFL-26-WIN-*
+# futures previously hardcoded here all 404 now, so every cycle produced the
+# starved 0.5/confidence-0 stub and was blocked by the quality gate — 34,144
+# cycles, 0 fills. auto_generate_contracts defaults FALSE (config/schema.py),
+# and factory.py gates discovery on `if auto_gen or not contract_ids`, so BOTH
+# the flag and an empty list are needed.
+auto_generate_contracts = true
+# NOT optional: defaults to 0.0, and live_trader.py starts the refresh loop only
+# when > 0. Without it the universe freezes at the startup snapshot and next
+# week's slate never appears. Matches paper_nhl.toml / paper-mlb.toml.
+contract_refresh_interval_seconds = 3600.0
+contract_ids = []
