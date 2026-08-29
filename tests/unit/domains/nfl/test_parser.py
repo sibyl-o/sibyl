@@ -401,3 +401,23 @@ class TestSeasonScopedContractTypes:
             meta = parser.parse(cid)
             assert meta is not None, cid
             assert meta.contract_type not in SEASON_SCOPED_CONTRACT_TYPES, cid
+
+
+def test_nfl_parser_never_claims_a_prop_series() -> None:
+    """Regression: can_handle was startswith('KXNFL'), so every prop ticker was
+    claimed and parse() returned None -> silently unroutable (spec §3)."""
+    from sibyl.domains.nfl.parser import NFLContractParser
+    from sibyl.domains.nfl_props.series import load_series
+
+    p = NFLContractParser()
+    for s in load_series():
+        assert not p.can_handle(f"{s}-26SEP10SFLAR-SFBPURDY13-350"), s
+    # and still claims every non-prop series the scanner lists (behaviour-preserving:
+    # PREPACK was claimed-then-parse-None before; keep claiming it so nothing else can)
+    from sibyl.domains.nfl.market_scanner import NFL_SERIES_TICKERS
+
+    for s in NFL_SERIES_TICKERS:
+        assert p.can_handle(f"{s}-26SEP10SFLAR-SF"), s
+    assert p.can_handle("KXNFLGAME-26SEP10SFLAR-SF")
+    assert p.can_handle("KXNFL-26-WIN-KC")
+    assert p.can_handle("KXSB-26-KC")
