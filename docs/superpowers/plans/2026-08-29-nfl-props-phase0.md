@@ -398,6 +398,11 @@ SERIES = load_series()
             "KXNFLANYTD-25DEC07CHIGB-GBJLOVE10-1",
             dict(series="KXNFLANYTD", season=2025, away_team="CHI", home_team="GB", team="GB", floor_strike=0.5),
         ),
+        (
+            # Kalshi codes JAC/WSH are NOT in nflreadr's VALID_TEAMS (JAX/WAS) — must still parse
+            "KXNFLRSHYDS-26SEP14WSHJAC-JACTETIENNE1-70",
+            dict(series="KXNFLRSHYDS", away_team="WSH", home_team="JAC", team="JAC", surname="ETIENNE", jersey=1, floor_strike=69.5),
+        ),
     ],
 )
 def test_parse_prop_ticker_grammar(ticker: str, expected: dict) -> None:
@@ -562,6 +567,11 @@ _MONTH_MAP = {
     "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
 }
 
+# Kalshi team codes ≠ nflreadr codes for three clubs (verified 2026-08-29:
+# VALID_TEAMS has JAX/WAS/LA/LAR but NOT JAC/WSH). Accept Kalshi's codes here;
+# players.py maps to the DB form via team_for_db (Task 5 extends _TO_DB).
+KALSHI_TEAM_CODES: frozenset[str] = VALID_TEAMS | frozenset({"JAC", "WSH"})
+
 _TICKER = re.compile(
     r"^(?P<series>KXNFL[A-Z]+)-(?P<yy>\d{2})(?P<mon>[A-Z]{3})(?P<dd>\d{2})(?P<teams>[A-Z]{4,6})"
     r"-(?P<player>[A-Z]{4,})(?P<jersey>\d{1,2})?-(?P<rung>\d+)$"
@@ -601,7 +611,7 @@ def _split_teams(blob: str) -> tuple[str, str] | None:
     hits: list[tuple[str, str]] = []
     for first_len in (2, 3):
         a, h = blob[:first_len], blob[first_len:]
-        if 2 <= len(h) <= 3 and a in VALID_TEAMS and h in VALID_TEAMS:
+        if 2 <= len(h) <= 3 and a in KALSHI_TEAM_CODES and h in KALSHI_TEAM_CODES:
             hits.append((a, h))
     return hits[0] if len(hits) == 1 else None
 
@@ -1201,7 +1211,7 @@ def test_team_for_db_maps_kalshi_codes(kalshi: str, db: str) -> None:
     assert team_for_db(kalshi) == db
 ```
 
-Also confirm `VALID_TEAMS` (teams.py:48) contains `"JAC"` and `"WSH"` — if Kalshi's codes are absent from `CANONICAL_TEAMS`, add them to the prop parser's accepted set via a small `KALSHI_EXTRA_TEAMS = frozenset({"JAC", "WSH", "LA"})` union in `parser.py::_split_teams` rather than widening the NFL canonical set.
+(`VALID_TEAMS` verified 2026-08-29: contains `JAX`, `WAS`, `LA`, `LAR`; does NOT contain `JAC`, `WSH` — that is why Task 3's parser uses `KALSHI_TEAM_CODES` and why this `_TO_DB` extension is required, not optional. Do not widen `CANONICAL_TEAMS`.)
 
 - [ ] **Step 4: Run tests** — PASS.
 
