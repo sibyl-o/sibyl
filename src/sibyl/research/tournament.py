@@ -90,6 +90,23 @@ MAX_ACTIVE_CHALLENGERS = 10
 # departed-challenger over-count + registration-proxy ambiguity).
 DSR_TRIALS_CAP = 500
 
+#: Spec field value marking a roster entry as the BAR rather than a candidate.
+BASELINE_ROLE = "baseline"
+
+#: Archived reason for a bar reference. Deliberately NOT phrased as a failure: a
+#: bar reading is telemetry (what production scored this round), not failed
+#: research, and the verdict archive exists to accumulate the latter. Recording
+#: these under an IC-failure verdict made 100% of the first live run's IC
+#: rejections phantom — and phantom rejections that look MARGINAL ("tied the
+#: bar, missed delta") are exactly the kind that invite a wrong tuning response.
+BASELINE_REASON = "bar_reference_not_a_candidate"
+
+#: Legacy naming convention for baseline entries, kept as a FALLBACK so the
+#: already-seeded rosters keep working with no migration. New specs should set
+#: ``role`` explicitly: keying behaviour on a name string is how the
+#: self-comparison bug survived in the first place.
+_BASELINE_NAME_SUFFIX = "_baseline"
+
 
 # A domain must be a safe single path component: it is interpolated straight
 # into a ``data/research/tournament_*_{domain}.json`` filename. All real domains
@@ -670,7 +687,9 @@ class Tournament:
     def compute_leaderboard(self) -> list[LeaderboardEntry]:
         """Aggregate metrics per active challenger; sort by mean IC desc."""
         entries: list[LeaderboardEntry] = []
-        n_active = sum(1 for c in self.state.challengers.values() if c.get("active", True))
+        # Bar references excluded: they cannot be promoted, so they are not
+        # hypotheses and must not deflate every real challenger.
+        n_active = self._promotable_active_count()
         for spec in self.list_challengers(active_only=True):
             rounds = self.rounds_for(spec.name)
             mean_ic, std_ic, ic_ir = aggregate_rounds(rounds)
@@ -786,6 +805,65 @@ class Tournament:
                 break
         return streak
 
+    @staticmethod
+    def _outcome_for(decision: AutoPromoteDecision) -> str:
+        """Archive outcome for one decision.
+
+        A bar reference is **INSUFFICIENT, not FAIL**. Refusing it structurally
+        while still filing it under FAIL would only RELABEL the phantom failure,
+        not remove it: the archive's reader selects
+        ``WHERE outcome IN ('FAIL','ABANDONED')``, so the bar would still surface
+        in the synthesizer's "already tried and failed" evidence — telling the
+        model that production's own baseline is a dead idea. INSUFFICIENT is the
+        honest verdict: no judgement was rendered, because it was never a
+        candidate. The row is still written, so bar drift stays auditable.
+        """
+        if decision.reason == BASELINE_REASON:
+            return "INSUFFICIENT"
+        return "PASS" if decision.promoted else "FAIL"
+
+    @staticmethod
+    def _is_baseline(name: str, spec: Any) -> bool:
+        """True when this roster entry IS the bar, not a candidate for it.
+
+        Prefers an explicit ``role``; falls back to the historical ``_baseline``
+        suffix so already-seeded rosters keep working without a migration. An
+        explicit role always wins, so an entry can opt out of the convention.
+        """
+        role = spec.get("role") if isinstance(spec, dict) else None
+        declared = str(role).strip().lower() if role is not None else ""
+        if declared:
+            # A NON-EMPTY role is an assertion and wins, so an entry can opt out
+            # of the naming convention. Case-normalised so a `role: "Baseline"`
+            # typo cannot silently draft the bar into candidacy while also
+            # removing it from the bar lookup.
+            return declared == BASELINE_ROLE
+        # PANEL-FOUND (7/7). An earlier revision keyed on `"role" in spec`, so
+        # `role: ""` or `role: "   "` read as "explicitly not a baseline" and
+        # DISABLED the suffix fallback. That fails in the dangerous direction:
+        # a `*_baseline` entry with a blank role became a candidate, and with
+        # `ic_delta_required <= 0` it is promotable — the precise hole this
+        # method exists to close. Blank is MISSING DATA, not an assertion.
+        return name.endswith(_BASELINE_NAME_SUFFIX)
+
+    def _promotable_active_count(self) -> int:
+        """Active challengers that could actually be promoted — the honest
+        multiple-testing family.
+
+        A bar reference cannot be selected, so its false-positive probability is
+        ZERO and it does not belong in a FWER family. Counting it made both the
+        DSR deflation and the Sidak correction over-strict for every genuine
+        challenger in the round: a one-sided, systematic Type-II tax (33% on a
+        4-entry board). Floored at 1 so a roster of only baselines still yields
+        a valid trial count.
+        """
+        n = sum(
+            1
+            for name, spec in self.state.challengers.items()
+            if spec.get("active", True) and not self._is_baseline(name, spec)
+        )
+        return max(n, 1)
+
     def _measured_baseline_ic(self) -> float | None:
         """Mean IC of the in-roster ``<parent>_baseline`` challenger over its
         scored rounds, or ``None`` if no baseline challenger has scored yet.
@@ -793,9 +871,32 @@ class Tournament:
         This is the *measured* live-production bar (vs the static constructor
         constant). ``None`` means there is no trustworthy bar to compare against.
         """
-        for name in self.state.challengers:
-            if not name.endswith("_baseline"):
-                continue
+        # SORTED, not dict-insertion order. The old scan returned the first
+        # `*_baseline` it happened to encounter, so which model defined the bar
+        # depended on roster insertion order — correct today only because each
+        # domain has its own state file, i.e. one roster merge away from taking
+        # one domain's bar from another domain's IC.
+        names = sorted(
+            name for name, spec in self.state.challengers.items() if self._is_baseline(name, spec)
+        )
+        if len(names) > 1:
+            # FAIL CLOSED, not warn-and-guess. An ambiguous bar is chosen
+            # alphabetically, which has no statistical meaning, and it sets the
+            # threshold for EVERY genuine challenger. Returning None falls back
+            # to the static constructor constant — the older, more conservative
+            # bar — rather than promoting anyone against a bar picked by sort
+            # order. (An earlier revision logged `names[0]` while the loop below
+            # could return a LATER name's IC, so the warning could also lie.)
+            logger.error(
+                "tournament[%s]: %d baseline entries on one roster (%s) — the bar is "
+                "AMBIGUOUS. Refusing to guess; falling back to the static baseline_ic. "
+                "Exactly one baseline per roster is required.",
+                self.domain,
+                len(names),
+                ", ".join(names),
+            )
+            return None
+        for name in names:
             ics = [r.ic for r in self.rounds_for(name) if r.ic is not None]
             if ics:
                 return sum(ics) / len(ics)
@@ -894,6 +995,21 @@ class Tournament:
         and any DL expert that has actually been scored carries a measured
         std, so None never masks a live degenerate.
         """
+        # THE safety boundary, and it lives HERE rather than in the caller.
+        # A bar reference is never a candidate for itself. Putting this check in
+        # `auto_promote_eligible`'s loop alone would leave the invariant one
+        # refactor from vanishing: a subclass that reimplements that loop, a
+        # dry-run tool, or any direct caller of this predicate would bypass it,
+        # and with `ic_delta_required <= 0` the IC comparison below stops
+        # rejecting the bar while the later `model_id == parent_model_id` guard
+        # cannot match a `<parent>_baseline` name — so production would be
+        # shadow-promoted under a second name. Enforced at the gate, every
+        # caller inherits it for free.
+        if self._is_baseline(
+            entry.challenger_name, self.state.challengers.get(entry.challenger_name)
+        ):
+            return False, BASELINE_REASON
+
         dsr_floor = dsr_floor if dsr_floor is not None else self.AUTO_PROMOTE_DSR_FLOOR
         streak_required = (
             streak_required if streak_required is not None else self.AUTO_PROMOTE_STREAK_REQUIRED
@@ -1212,7 +1328,7 @@ class Tournament:
                             "feature_additions": spec.get("feature_additions") or [],
                             "hyperparams": spec.get("hyperparams") or {},
                         },
-                        outcome=_outcome or ("PASS" if decision.promoted else "FAIL"),
+                        outcome=_outcome or self._outcome_for(decision),
                         stage=_stage,
                         reason_code=decision.reason,
                         reason_detail={
@@ -1396,6 +1512,14 @@ class Tournament:
         correct, since ``prune_underperformers`` only ever considers ACTIVE
         challengers and cannot re-deactivate one.
         """
+        # A bar reference is a STRUCTURAL invariant, not a per-round verdict:
+        # "baselines are never candidates" never changes. Keying it on the round
+        # count would append an identical row every round forever — the same
+        # unbounded noise the phantom IC rejections produced, just honestly
+        # labelled. One row per (stage, domain, baseline) is the whole signal.
+        if decision.reason == BASELINE_REASON:
+            return "|".join([stage, self.domain, decision.challenger_name, BASELINE_REASON])
+
         n_rounds = getattr(entry, "n_rounds", None)
         if n_rounds is not None:
             discriminator = str(n_rounds)
@@ -1490,8 +1614,37 @@ class Tournament:
             if ic_delta_required is not None
             else self.AUTO_PROMOTE_IC_DELTA_REQUIRED
         )
-        effective_n_active = self._effective_n_trials(len(leaderboard))
+        # Count only entries that could actually be promoted (see
+        # _promotable_active_count) — the leaderboard includes the bar.
+        n_candidates = sum(
+            1
+            for e in leaderboard
+            if not self._is_baseline(
+                e.challenger_name, self.state.challengers.get(e.challenger_name)
+            )
+        )
+        effective_n_active = self._effective_n_trials(max(n_candidates, 1))
         for entry in leaderboard:
+            # STRUCTURAL refusal, before any arithmetic. The bar is not a
+            # candidate for itself, and saying so by ROLE — rather than relying
+            # on `mean_ic < baseline + delta` being tautologically true — closes
+            # a latent safety bug: with `ic_delta_required <= 0` that comparison
+            # stops rejecting, the incumbent guard below cannot match a
+            # `<parent>_baseline` name, and production would be shadow-promoted
+            # under a second name. A safety property must not rest on the sign
+            # of a tunable constant.
+            if self._is_baseline(
+                entry.challenger_name, self.state.challengers.get(entry.challenger_name)
+            ):
+                decisions.append(
+                    AutoPromoteDecision(
+                        challenger_name=entry.challenger_name,
+                        model_id=None,
+                        promoted=False,
+                        reason=BASELINE_REASON,
+                    )
+                )
+                continue
             eligible, reason = self.is_auto_promotable(
                 entry,
                 dsr_floor=effective_dsr_floor,

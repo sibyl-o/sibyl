@@ -147,3 +147,48 @@ def test_distinct_subjects_counted():
     out, stats = recent_failures(_Db([_row(), _row(subject_fingerprint="a" * 64)]))
     assert len(out) == 2
     assert stats["distinct_subjects"] == 2
+
+
+def test_a_newer_verdict_supersedes_an_older_failure_for_the_same_subject():
+    """Why the six pre-existing `*_baseline` FAIL rows need no reader clause.
+
+    An earlier revision of this PR added `AND subject_id NOT LIKE` to purge them
+    at read time. The panel (6/7) and a check against the live archive both said
+    no: that puts a SECOND, name-based definition of "baseline" in the system,
+    disagreeing with `Tournament._is_baseline`'s role-first rule, and leaves a
+    permanent clause every future reader must remember.
+
+    The archive already handles it, and the mechanism is asserted here rather
+    than simulated: the inner scan is unfiltered by outcome and collapses with
+    DISTINCT ON to the NEWEST row per subject; only then is FAIL/ABANDONED
+    applied. So the next tournament round -- which now archives a baseline as
+    INSUFFICIENT, not FAIL -- supersedes the stale row by recency, with BOTH
+    rows still on the record. Nothing is hidden; the later verdict wins.
+
+    (Asserted structurally on purpose. The `_Db` fake returns its rows whatever
+    the query, so a row-level test here would prove nothing about SQL Postgres
+    actually runs.)
+    """
+    db = _Db([])
+    recent_failures(db)
+    sql, _ = db.queries[0]
+    inner = sql.split(") latest")[0]
+    outer = sql.split(") latest")[1]
+    assert "DISTINCT ON (subject_fingerprint)" in inner
+    assert "decided_at DESC" in inner
+    # The inner scan restricts by window and domain only -- never by outcome.
+    # ("FAIL" does appear in it, inside `COUNT(*) FILTER` for the n_seen tally;
+    # that is a counting filter, not a row filter. The row-level property is
+    # covered by test_a_later_pass_supersedes_an_earlier_failure above.)
+    # Anchor on FROM: the FIRST "WHERE" in the block belongs to COUNT(*) FILTER.
+    inner_where = inner.split("FROM research_verdicts", 1)[1].split("ORDER BY", 1)[0]
+    assert "outcome" not in inner_where
+    assert "FAIL" in outer and "ABANDONED" in outer
+
+
+def test_the_reader_carries_no_name_based_baseline_rule():
+    """Guard the decision above: identity belongs to `_is_baseline`, not SQL."""
+    from sibyl.research.verdicts import _SELECT_FAILURES
+
+    assert "_baseline" not in _SELECT_FAILURES
+    assert "NOT LIKE" not in _SELECT_FAILURES
