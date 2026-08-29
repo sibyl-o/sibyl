@@ -130,3 +130,76 @@ def test_digits_inside_identifiers_are_preserved(reason):
 
 def test_two_adr_versions_would_not_collide():
     assert Tournament._stable_reason("adr005_gate:x") != Tournament._stable_reason("adr006_gate:x")
+
+
+# ── panel round 2: sign, categorical holds, sentinels ─────────────
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        # PANEL-FOUND (5/7). mean_ic is a rank IC and crosses zero; a bare \d+
+        # left the sign behind, so the key moved when the measurement did.
+        (
+            "mean_ic -0.0100 below baseline+delta (0.4637+0.0200)",
+            "mean_ic 0.0100 below baseline+delta (0.4637+0.0200)",
+        ),
+        # ...and the baseline itself can be negative.
+        (
+            "mean_ic 0.0100 below baseline+delta (-0.4637+0.0200)",
+            "mean_ic 0.0100 below baseline+delta (0.4637+0.0200)",
+        ),
+        # ci_low is a confidence bound — same exposure, different family.
+        (
+            "backtest_gate_hold:hold: d-IC lower bound -0.0123 <= margin 0.020",
+            "backtest_gate_hold:hold: d-IC lower bound 0.0456 <= margin 0.020",
+        ),
+        # The two numeric families found only by reading source, not by listing.
+        (
+            "degenerate: pred_std 0.0001 below floor 0.0100 (hollow expert)",
+            "degenerate: pred_std 0.0009 below floor 0.0100 (hollow expert)",
+        ),
+    ],
+)
+def test_signed_and_late_found_families_key_identically(first, second):
+    assert Tournament._stable_reason(first) == Tournament._stable_reason(second)
+
+
+def test_backtest_gate_hold_categories_stay_distinct():
+    """PANEL-FOUND (3 legs), verified in backtest_gate.py: verdict.reason is
+    CATEGORICAL, not one rule with a float.
+
+    Prefix-truncating it mapped an insufficient-data hold and a statistical
+    -margin hold onto one key, so ON CONFLICT DO NOTHING ate the second. That
+    is a LOST verdict — the opposite direction from the duplicate bug, and the
+    more dangerous one for a base rate.
+    """
+    a = Tournament._stable_reason("backtest_gate_hold:insufficient_folds (3 < 5)")
+    b = Tournament._stable_reason("backtest_gate_hold:hold: d-IC lower bound 0.01 <= margin 0.02")
+    assert a != b
+    assert a == Tournament._stable_reason("backtest_gate_hold:insufficient_folds (4 < 5)")
+
+
+def test_dsr_none_stays_distinct_from_a_measured_dsr():
+    """DELIBERATE, and the panel split on it. "could not be computed" is a
+    different causal story from "computed and too low"; collapsing them would
+    destroy the distinction the archive exists to record. The sentinel carries
+    no digits, so it survives normalisation untouched.
+    """
+    assert Tournament._stable_reason("DSR None below floor 0.600") != Tournament._stable_reason(
+        "DSR 0.123 below floor 0.600"
+    )
+
+
+def test_a_whitespace_only_reason_is_unknown_not_empty():
+    """`(reason or "unknown")` never fired for "   " — it is truthy."""
+    assert Tournament._stable_reason("   ") == "unknown"
+    assert Tournament._stable_reason("") == "unknown"
+    assert Tournament._stable_reason(None) == "unknown"  # type: ignore[arg-type]
+
+
+def test_the_sign_is_not_added_to_the_lookbehind():
+    """A reviewer proposed excluding `-` before a digit to protect identifiers.
+    It would under-collapse dates: 2026-08-29 -> #-08-29, three keys per year.
+    """
+    assert Tournament._stable_reason("failed at 2026-08-29") == "failed at #-#-#"
