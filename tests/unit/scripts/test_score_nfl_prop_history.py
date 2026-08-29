@@ -1,0 +1,550 @@
+"""Unit tests for the paired-read scorer (spec P0-8).
+
+No PostgreSQL: every DB-touching helper takes a ``db`` and the tests pass a
+fake whose ``fetch_all_dicts`` routes on a substring of the SQL.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from sibyl.domains.nfl.teams import _TO_DB
+from sibyl.domains.nfl_props.baselines import LogNormalModel, empirical_player
+
+SPEC = importlib.util.spec_from_file_location(
+    "score_nfl_prop_history",
+    Path(__file__).resolve().parents[3] / "scripts" / "score_nfl_prop_history.py",
+)
+assert SPEC is not None and SPEC.loader is not None
+mod = importlib.util.module_from_spec(SPEC)
+# Register before exec: @dataclass on py3.13 resolves cls.__module__ via
+# sys.modules, which is None (crashes _is_type) for an unregistered module —
+# same fix already applied in test_backfill_nfl_prop_history.py.
+sys.modules["score_nfl_prop_history"] = mod
+SPEC.loader.exec_module(mod)
+
+KICK = datetime(2025, 12, 7, 18, 0, tzinfo=UTC)
+GAME_KEY = "2025-DEC07-CHIGB"
+GAME_ID = "2025_14_CHI_GB"
+
+
+def _row(ts, fs, b, a):
+    return {"captured_at": ts, "floor_strike": fs, "yes_bid": b, "yes_ask": a}
+
+
+class _FakeDb:
+    """Minimal SibylDatabase stand-in: routes on a substring of the SQL."""
+
+    def __init__(self, routes: dict[str, list[dict[str, Any]]]) -> None:
+        self._routes = routes
+        self.calls: list[tuple[str, tuple[Any, ...] | None]] = []
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        self.calls.append((query, params))
+        for needle, rows in self._routes.items():
+            if needle in query:
+                return rows
+        raise AssertionError(f"unrouted query: {query}")
+
+
+# --- the brief's five ---------------------------------------------------------
+
+
+def test_anchor_picks_latest_complete_candle_before_t_minus_2h():
+    rows = [
+        _row(KICK - timedelta(hours=3), 199.5, 60, 64),
+        _row(KICK - timedelta(hours=3), 249.5, 30, 34),
+        _row(KICK - timedelta(hours=2), 199.5, 62, 66),
+        _row(KICK - timedelta(hours=2), 249.5, 31, 35),
+        _row(KICK - timedelta(hours=1), 199.5, 70, 74),
+        _row(KICK - timedelta(hours=1), 249.5, 40, 44),
+    ]
+    a = mod.anchor_snapshot(rows, KICK, hours_before=2)
+    assert {r["captured_at"] for r in a} == {KICK - timedelta(hours=2)}
+    assert len(a) == 2
+
+
+def test_anchor_none_when_no_snapshot_before_anchor():
+    rows = [_row(KICK - timedelta(minutes=30), 199.5, 60, 64)]
+    assert mod.anchor_snapshot(rows, KICK, hours_before=2) is None
+
+
+def test_score_ladder_reports_market_and_model_and_eligibility():
+    rungs = [(199.5, 70, 74), (224.5, 55, 59), (249.5, 40, 44), (274.5, 26, 30), (299.5, 15, 19)]
+    out = mod.score_ladder(
+        rungs, realized=262.0, models={"lognorm": LogNormalModel(np.log(255.0), 0.28)}
+    )
+    assert out["eligible"] is True
+    assert 0 <= out["market_mtb"] <= 1 and out["market_crps"] > 0
+    assert "lognorm_mtb" in out and "lognorm_crps" in out
+
+
+def test_game_cluster_bootstrap_ci_contains_mean():
+    per_game = {f"g{i}": v for i, v in enumerate(np.random.default_rng(1).normal(0.01, 0.02, 40))}
+    mean, lo, hi = mod.game_cluster_bootstrap(per_game, n_boot=500, seed=0)
+    assert lo <= mean <= hi
+
+
+def test_executable_ev_zero_outside_band():
+    rungs = [(199.5, 90, 92), (349.5, 4, 6)]  # all outside 20-80
+    assert mod.executable_ev(rungs, np.array([0.99, 0.10]), band=(20, 80), max_spread=5) == 0.0
+
+
+# --- rulings ------------------------------------------------------------------
+
+
+def test_executable_ev_sorts_rungs_and_probs_together():
+    """Descending-threshold input must not misalign p with its rung.
+
+    The bug this catches is sorting the RUNGS independently of the probabilities
+    (``zip(sorted(rungs), model_exceedance)``) — verified by mutation 2026-08-29.
+    Correct pairing best = the 100.0 rung at p=0.95 (buy YES @53¢):
+        100·0.95 − 53 − fee(53) − 1.0 = 95 − 53 − 2 − 1 = 39.0
+    Misaligned, the 300.0 rung would carry p=0.95 (@48¢) and score 44.0.
+    """
+    rungs = [(300.0, 45, 48), (100.0, 50, 53)]
+    got = mod.executable_ev(rungs, np.array([0.10, 0.95]), band=(20, 80), max_spread=5)
+    assert got == pytest.approx(39.0)
+
+
+def test_executable_ev_rejects_length_mismatch():
+    with pytest.raises(ValueError, match="differ in length"):
+        mod.executable_ev([(100.0, 50, 53)], np.array([0.5, 0.5]))
+
+
+def test_executable_ev_slippage_buffer_is_pinned_at_one_cent():
+    assert mod.SLIPPAGE_BUFFER_CENTS == 1.0
+
+
+def test_score_ladder_count_floor_clamps_the_bottom_sentinel():
+    """`unit == "count"` ⇒ floor=0.0, so the sub-threshold atom cannot sit at −0.5."""
+    rungs = [(0.5, 60, 64), (1.5, 40, 44), (2.5, 20, 24), (3.5, 8, 12)]
+    free = mod.score_ladder(rungs, realized=0.0, models={})
+    floored = mod.score_ladder(rungs, realized=0.0, models={}, crps_floor=0.0)
+    assert floored["market_crps"] != pytest.approx(free["market_crps"])
+    assert floored["market_crps"] < free["market_crps"]
+
+
+def test_crps_floor_is_zero_for_counts_and_unbounded_for_yards():
+    assert mod._crps_floor("count") == 0.0
+    assert mod._crps_floor("yards") is None
+
+
+def test_db_to_kalshi_is_the_exact_inverse_of_teams_to_db():
+    assert mod._DB_TO_KALSHI == {v: k for k, v in _TO_DB.items()}
+
+
+def test_kickoff_index_keys_on_the_eastern_game_date():
+    """A 20:20 ET kickoff is the NEXT UTC day — the ticker carries the local date."""
+    db = _FakeDb(
+        {
+            "FROM games": [
+                {
+                    "game_id": "2026_01_SF_LA",
+                    "season": 2026,
+                    "week": 1,
+                    "home_team": "LA",
+                    "away_team": "SF",
+                    "kickoff": datetime(2026, 9, 11, 0, 20, tzinfo=UTC),
+                },
+                {
+                    "game_id": "2026_01_X_Y",
+                    "season": 2026,
+                    "week": 1,
+                    "home_team": "Y",
+                    "away_team": "X",
+                    "kickoff": None,
+                },
+            ]
+        }
+    )
+    idx = mod.kickoff_index(db, season=2026)
+    assert set(idx) == {"2026-SEP10-SFLAR"}  # LA→LAR; kickoff=None dropped
+    assert idx["2026-SEP10-SFLAR"] == ("2026_01_SF_LA", datetime(2026, 9, 11, 0, 20, tzinfo=UTC))
+
+
+def _odds(ts, book, line, over, under):
+    return {
+        "captured_at": ts,
+        "game_key": GAME_KEY,
+        "gsis_id": "00-0000001",
+        "bookmaker": book,
+        "line": line,
+        "over_price": over,
+        "under_price": under,
+    }
+
+
+def test_sportsbook_ladders_picks_the_book_with_most_lines_and_honours_the_cutoff():
+    t = KICK - timedelta(hours=4)
+    late = KICK - timedelta(hours=1)  # AFTER the T-2h anchor — must be ignored
+    db = _FakeDb(
+        {
+            "nfl_prop_odds_lines": [
+                _odds(t, "draftkings", 200.5, -250, 200),
+                _odds(t, "draftkings", 250.5, 200, -250),
+                _odds(t, "fanduel", 200.5, -250, 200),
+                _odds(t, "fanduel", 225.5, -110, -110),
+                _odds(t, "fanduel", 250.5, 200, -250),
+                _odds(late, "fanduel", 275.5, 300, -400),
+                _odds(t, "betmgm", 200.5, -250, 200),  # unknown game_key below
+            ]
+        }
+    )
+    kick = {GAME_KEY: (GAME_ID, KICK)}
+    out = mod.sportsbook_ladders(db, season=2025, stat="passing_yards", anchor_hours=2.0, kick=kick)
+    key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "SPORTSBOOK")
+    assert list(out) == [key]
+    pairs = out[key]
+    assert [p[0] for p in pairs] == [200.5, 225.5, 250.5]  # fanduel (3 lines) wins; 275.5 dropped
+    assert pairs[0][1] == pytest.approx(15 / 22)
+    assert pairs[1][1] == pytest.approx(0.5)
+    assert pairs[2][1] == pytest.approx(7 / 22)
+
+
+def test_sportsbook_ladders_breaks_a_tie_toward_draftkings():
+    t = KICK - timedelta(hours=4)
+    db = _FakeDb(
+        {
+            "nfl_prop_odds_lines": [
+                _odds(t, "betmgm", 200.5, -110, -110),
+                _odds(t, "betmgm", 250.5, -110, -110),
+                _odds(t, "draftkings", 300.5, -250, 200),
+                _odds(t, "draftkings", 350.5, 200, -250),
+            ]
+        }
+    )
+    out = mod.sportsbook_ladders(
+        db, season=2025, stat="passing_yards", anchor_hours=2.0, kick={GAME_KEY: (GAME_ID, KICK)}
+    )
+    pairs = next(iter(out.values()))
+    assert [p[0] for p in pairs] == [300.5, 350.5]
+
+
+def test_sportsbook_ladders_keeps_the_latest_quote_at_or_before_the_anchor():
+    early = KICK - timedelta(hours=6)
+    later = KICK - timedelta(hours=3)
+    db = _FakeDb(
+        {
+            "nfl_prop_odds_lines": [
+                _odds(early, "draftkings", 200.5, -110, -110),
+                _odds(later, "draftkings", 200.5, -250, 200),
+                _odds(early, "draftkings", 250.5, -110, -110),
+            ]
+        }
+    )
+    out = mod.sportsbook_ladders(
+        db, season=2025, stat="passing_yards", anchor_hours=2.0, kick={GAME_KEY: (GAME_ID, KICK)}
+    )
+    pairs = dict(next(iter(out.values())))
+    assert pairs[200.5] == pytest.approx(15 / 22)  # the LATER quote, not the -110/-110 one
+
+
+def test_score_all_sportsbook_needs_four_distinct_lines():
+    thin = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "SPORTSBOOK")
+    thick = mod.LadderKey(GAME_KEY, "00-0000002", "passing_yards", "SPORTSBOOK")
+    ladders = {
+        thin: [(199.5, 0.70), (224.5, 0.50), (249.5, 0.30)],
+        thick: [(199.5, 0.70), (224.5, 0.55), (249.5, 0.40), (274.5, 0.25), (299.5, 0.12)],
+    }
+    rows = mod.score_all_sportsbook(
+        ladders,
+        {GAME_KEY: (GAME_ID, KICK)},
+        {("00-0000001", GAME_ID): 240.0, ("00-0000002", GAME_ID): 240.0},
+        {},
+        stat="passing_yards",
+        unit="yards",
+        prior_mean=215.0,
+        prior_sd=75.0,
+    )
+    by_player = {r["gsis_id"]: r for r in rows}
+    assert by_player["00-0000001"]["eligible"] is False
+    assert "market_mtb" in by_player["00-0000001"]  # still scored, just not eligible
+    assert by_player["00-0000002"]["eligible"] is True
+    assert by_player["00-0000002"]["n_rungs"] == 5
+    assert "exec_ev_cents" not in by_player["00-0000002"]  # no bid/ask on the sportsbook path
+
+
+def test_score_all_sportsbook_never_fabricates_a_market_from_the_placeholder_rungs():
+    """A single-line book has no ladder. score_ladder's placeholder rungs are 1¢/99¢, so a
+    fallback to market_ladder_from_quotes would invent a 50¢ market — it must not."""
+    key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "SPORTSBOOK")
+    rows = mod.score_all_sportsbook(
+        {key: [(224.5, 0.52)]},
+        {GAME_KEY: (GAME_ID, KICK)},
+        {("00-0000001", GAME_ID): 240.0},
+        {},
+        stat="passing_yards",
+        unit="yards",
+        prior_mean=215.0,
+        prior_sd=75.0,
+    )
+    assert rows[0]["eligible"] is False
+    assert "market_mtb" not in rows[0] and "market_crps" not in rows[0]
+
+
+def test_summarise_reports_none_exec_ev_when_no_row_carries_one():
+    rows = [
+        {
+            "game_id": "g1",
+            "eligible": True,
+            "market_mtb": 0.30,
+            "market_crps": 40.0,
+            "empirical_player_mtb": 0.25,
+            "empirical_player_crps": 45.0,
+        },
+        {
+            "game_id": "g2",
+            "eligible": True,
+            "market_mtb": 0.20,
+            "market_crps": 30.0,
+            "empirical_player_mtb": 0.17,
+            "empirical_player_crps": 33.0,
+        },
+    ]
+    out = mod.summarise(rows)
+    assert out["n_eligible"] == 2 and out["n_games"] == 2
+    assert out["models"]["empirical_player"]["executable_ev_mean_cents"] is None
+    assert out["models"]["empirical_player"]["mtb_excess_mean"] == pytest.approx(0.04)
+    assert out["models"]["empirical_player"]["crps_excess_mean"] == pytest.approx(-4.0)
+    assert out["market"]["mtb_mean"] == pytest.approx(0.25)
+
+
+def test_summarise_averages_exec_ev_per_game_when_present():
+    rows = [
+        {
+            "game_id": "g1",
+            "eligible": True,
+            "market_mtb": 0.30,
+            "market_crps": 40.0,
+            "empirical_player_mtb": 0.25,
+            "empirical_player_crps": 45.0,
+            "exec_ev_cents": 3.0,
+        },
+        {
+            "game_id": "g1",
+            "eligible": True,
+            "market_mtb": 0.30,
+            "market_crps": 40.0,
+            "empirical_player_mtb": 0.25,
+            "empirical_player_crps": 45.0,
+            "exec_ev_cents": 1.0,
+        },
+        {
+            "game_id": "g2",
+            "eligible": True,
+            "market_mtb": 0.20,
+            "market_crps": 30.0,
+            "empirical_player_mtb": 0.17,
+            "empirical_player_crps": 33.0,
+            "exec_ev_cents": 6.0,
+        },
+        {"game_key": "gx", "skip": "no_anchor"},
+        {"game_id": "g3", "eligible": False},
+    ]
+    out = mod.summarise(rows)
+    assert out["n_ladders"] == 5 and out["n_eligible"] == 3
+    assert out["models"]["empirical_player"]["executable_ev_mean_cents"] == pytest.approx(4.0)
+    assert out["skips"] == {"no_anchor": 1, "no_market": 1}
+
+
+# --- the kalshi scoring path ---------------------------------------------------
+
+
+def test_load_snapshots_excludes_and_counts_unresolved_and_nonbinary():
+    def snap(ticker, gsis, result):
+        return {
+            "game_key": GAME_KEY,
+            "event_ticker": "E",
+            "series": "KXNFLPASSYDS",
+            "stat": "passing_yards",
+            "gsis_id": gsis,
+            "player_key": "P",
+            "ticker": ticker,
+            "floor_strike": 199.5,
+            "yes_bid": 60,
+            "yes_ask": 64,
+            "captured_at": KICK - timedelta(hours=3),
+            "result": result,
+        }
+
+    db = _FakeDb(
+        {
+            "nfl_prop_ladder_snapshots": [
+                snap("t1", "00-0000001", "yes"),
+                snap("t2", "00-0000001", "no"),
+                snap("t3", None, "yes"),
+                snap("t4", "00-0000002", "scalar"),
+                snap("t5", "00-0000002", ""),
+            ]
+        }
+    )
+    ladders, unresolved, nonbinary = mod.load_snapshots(db, series="KXNFLPASSYDS")
+    assert unresolved == 1 and nonbinary == 2
+    key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
+    assert list(ladders) == [key] and len(ladders[key]) == 2
+
+
+def test_score_all_scores_the_anchor_candle_and_never_looks_ahead():
+    """The T-1h candle is deliberately poisoned; the scored mtb must be the T-2h one."""
+    key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
+    t2, t1 = KICK - timedelta(hours=2), KICK - timedelta(hours=1)
+    snaps = [
+        _row(t2, 199.5, 62, 66),
+        _row(t2, 224.5, 50, 54),
+        _row(t2, 249.5, 31, 35),
+        _row(t2, 274.5, 20, 24),
+        _row(t1, 199.5, 90, 94),
+        _row(t1, 224.5, 88, 92),
+        _row(t1, 249.5, 85, 89),
+        _row(t1, 274.5, 80, 84),
+    ]
+    hist = {
+        "00-0000001": [
+            (2025, 12, 250.0),
+            (2025, 13, 260.0),
+            (2025, 14, 262.0),  # SAME game — leakage, must be excluded
+            (2025, 15, 400.0),  # future
+        ]
+    }
+    rows = mod.score_all(
+        {key: snaps},
+        {GAME_KEY: (GAME_ID, KICK)},
+        {("00-0000001", GAME_ID): 262.0},
+        hist,
+        anchor_hours=2.0,
+        stat="passing_yards",
+        unit="yards",
+        prior_mean=215.0,
+        prior_sd=75.0,
+    )
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["anchor_at"] == t2.isoformat()
+    assert r["eligible"] is True and r["n_rungs"] == 4
+    # mids 0.64/0.52/0.33/0.22 vs obs 1/1/1/0 at realized 262.0
+    assert r["market_mtb"] == pytest.approx(0.214325)
+    # the model saw ONLY the two strictly-earlier games
+    want = empirical_player(np.array([250.0, 260.0]), prior_mean=215.0, prior_sd=75.0)
+    thr = np.array([199.5, 224.5, 249.5, 274.5])
+    obs = (262.0 > thr).astype(float)
+    assert r["empirical_player_mtb"] == pytest.approx(
+        float(np.mean((np.clip(want.exceedance(thr), 0, 1) - obs) ** 2))
+    )
+    assert isinstance(r["exec_ev_cents"], float)
+
+
+def test_score_all_records_each_skip_reason():
+    kick = {GAME_KEY: (GAME_ID, KICK)}
+    no_kick = mod.LadderKey("2025-DEC08-XXYY", "00-0000001", "passing_yards", "S")
+    no_real = mod.LadderKey(GAME_KEY, "00-0000009", "passing_yards", "S")
+    no_anch = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "S")
+    ladders = {
+        no_kick: [_row(KICK - timedelta(hours=3), 199.5, 60, 64)],
+        no_real: [_row(KICK - timedelta(hours=3), 199.5, 60, 64)],
+        no_anch: [_row(KICK - timedelta(minutes=30), 199.5, 60, 64)],
+    }
+    rows = mod.score_all(
+        ladders,
+        kick,
+        {("00-0000001", GAME_ID): 262.0},
+        {},
+        anchor_hours=2.0,
+        stat="passing_yards",
+        unit="yards",
+        prior_mean=215.0,
+        prior_sd=75.0,
+    )
+    assert sorted(r["skip"] for r in rows) == ["no_anchor", "no_kickoff", "no_realized"]
+
+
+def test_scalar_void_table_joins_box_score_presence():
+    db = _FakeDb(
+        {
+            "FROM player_game_stats": [
+                {
+                    "gsis_id": "00-0000001",
+                    "game_id": GAME_ID,
+                    "dropbacks": 30,
+                    "rush_attempts": 2,
+                    "targets": 0,
+                },
+            ],
+            "r.result = 'scalar'": [
+                {
+                    "ticker": "t1",
+                    "event_ticker": "E",
+                    "result": "scalar",
+                    "expiration_value": "0",
+                    "settlement_value": "0.0",
+                    "close_time": KICK,
+                    "gsis_id": "00-0000001",
+                    "game_key": GAME_KEY,
+                    "stat": "passing_yards",
+                    "last_price": 7,
+                },
+                {
+                    "ticker": "t2",
+                    "event_ticker": "E",
+                    "result": "scalar",
+                    "expiration_value": "0",
+                    "settlement_value": "0.0",
+                    "close_time": KICK,
+                    "gsis_id": "00-0000002",
+                    "game_key": GAME_KEY,
+                    "stat": "passing_yards",
+                    "last_price": 3,
+                },
+            ],
+        }
+    )
+    out = mod.scalar_void_table(
+        db, series="KXNFLPASSYDS", season=2025, kick={GAME_KEY: (GAME_ID, KICK)}
+    )
+    assert [r["ticker"] for r in out] == ["t1", "t2"]
+    assert out[0]["had_stat_row"] is True and out[0]["dropbacks_or_touches"] == 32
+    assert out[1]["had_stat_row"] is False and out[1]["dropbacks_or_touches"] == 0
+    assert out[0]["last_price"] == 7
+
+
+def test_write_report_writes_json_and_markdown(tmp_path):
+    payload = {
+        "season": 2026,
+        "series": "KXNFLPASSYDS",
+        "label": "preseason",
+        "anchor_hours": 2.0,
+        "market_source": "kalshi",
+        "scalar_void": [{"ticker": "t1"}],
+        **mod.summarise(
+            [
+                {
+                    "game_id": "g1",
+                    "eligible": True,
+                    "market_mtb": 0.30,
+                    "market_crps": 40.0,
+                    "empirical_player_mtb": 0.25,
+                    "empirical_player_crps": 45.0,
+                    "exec_ev_cents": 2.0,
+                },
+            ]
+        ),
+    }
+    out = tmp_path / "nested" / "paired_read_2026_preseason.json"
+    mod.write_report(out, payload)
+    assert out.exists() and out.with_suffix(".md").exists()
+    back = json.loads(out.read_text())
+    assert back["market_source"] == "kalshi"
+    assert back["n_eligible"] == 1
+    assert back["models"]["empirical_player"]["executable_ev_mean_cents"] == 2.0
+    md = out.with_suffix(".md").read_text()
+    assert "KXNFLPASSYDS" in md and "preseason" in md and "scalar-settled markets 1" in md

@@ -1,0 +1,627 @@
+#!/usr/bin/env python3
+"""The paired read (spec P0-8, §6): for every settled prop ladder in the
+observer's tables, reconstruct the market ladder at the T-2h anchor (secondary
+T-24h) from the snapshots, score market vs baselines against the realized stat
+from player_game_stats, cluster by game, and write reports/nfl_props/.
+Also emits the scalar-void table (result='scalar' × box-score presence).
+Read-only against PG. Never uses last_price or any post-anchor snapshot.
+(There is no Kalshi 2025 history — verified 2026-08-29 — so the first run is
+the Aug-2026 preseason and the weekly runs thereafter are the n=19/50/100 looks.)
+
+``--market-source sportsbook`` (Ruling 1) swaps the market for the de-vigged
+alternate lines in ``nfl_prop_odds_lines`` — the funded 2025 prior. That path
+has no bid/ask, so it reports no executable EV.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Protocol
+from zoneinfo import ZoneInfo
+
+import numpy as np
+
+from sibyl.db import SibylDatabase
+from sibyl.domains.nfl.ingestion.odds_props import devig_over
+from sibyl.domains.nfl_props.baselines import ExceedanceModel, empirical_count, empirical_player
+from sibyl.domains.nfl_props.ladder import (
+    Ladder,
+    eligible,
+    ladder_crps,
+    ladder_from_probs,
+    market_ladder_from_quotes,
+    mean_threshold_brier,
+)
+from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+
+logger = logging.getLogger("nfl_props.score")
+
+Row = dict[str, Any]
+
+
+class Db(Protocol):
+    """The read-only slice of ``SibylDatabase`` this script uses."""
+
+    def fetch_all_dicts(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> list[dict[str, Any]]: ...
+
+
+def anchor_snapshot(rows: list[Row], kickoff: datetime, hours_before: float) -> list[Row] | None:
+    cutoff = kickoff - timedelta(hours=hours_before)
+    ok = [r for r in rows if r["captured_at"] <= cutoff]
+    if not ok:
+        return None
+    latest = max(r["captured_at"] for r in ok)
+    return [r for r in ok if r["captured_at"] == latest]
+
+
+def score_ladder(
+    rungs: list[tuple[float, int, int]],
+    realized: float,
+    models: Mapping[str, ExceedanceModel],
+    *,
+    market: Ladder | None = None,
+    market_eligible: bool | None = None,
+    crps_floor: float | None = None,
+) -> Row:
+    """Score market vs models for one ladder. Default = Kalshi rungs (bid/ask cents); pass
+    ``market``/``market_eligible`` explicitly for the sportsbook path (no bid/ask).
+
+    ``crps_floor`` bounds the CRPS bottom sentinel: ``None`` for yardage (net yards can
+    be negative and a realized negative is scored literally), ``0.0`` for counts.
+    """
+    out: Row = {"eligible": eligible(rungs) if market_eligible is None else market_eligible}
+    mkt = market if market is not None else market_ladder_from_quotes(rungs)
+    if mkt is None:
+        out["eligible"] = False
+        return out
+    out["market_mtb"] = mean_threshold_brier(mkt, realized)
+    out["market_crps"] = ladder_crps(mkt, realized, floor=crps_floor)
+    for name, m in models.items():
+        lad = Ladder(mkt.thresholds, np.clip(m.exceedance(mkt.thresholds), 0, 1))
+        out[f"{name}_mtb"] = mean_threshold_brier(lad, realized)
+        out[f"{name}_crps"] = ladder_crps(lad, realized, floor=crps_floor)
+    return out
+
+
+def game_cluster_bootstrap(
+    per_game: dict[str, float], n_boot: int = 2000, seed: int = 0
+) -> tuple[float, float, float]:
+    vals = np.array(list(per_game.values()), dtype=float)
+    if vals.size == 0:
+        return float("nan"), float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    means = np.array([rng.choice(vals, size=vals.size, replace=True).mean() for _ in range(n_boot)])
+    return float(vals.mean()), float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+
+
+SLIPPAGE_BUFFER_CENTS = 1.0  # pre-registered conservative buffer (Task 12 §2) — pinned by test
+
+
+def executable_ev(
+    rungs: Sequence[tuple[float, int, int]],
+    model_exceedance: np.ndarray,
+    *,
+    band: tuple[int, int] = (20, 80),
+    max_spread: int = 5,
+) -> float:
+    """Best one-contract taker EV (cents) over the ladder, net of fee + buffer.
+
+    ``model_exceedance[i]`` MUST correspond to ``rungs[i]`` (same order); both are
+    sorted together here so caller order cannot silently misalign them. The price
+    band applies to whichever side would be BOUGHT (YES at ``ask``, NO at
+    ``100 - bid``), so the pre-registered 20-80¢ rule binds on both sides.
+    """
+    if len(rungs) != len(model_exceedance):
+        raise ValueError(
+            f"rungs ({len(rungs)}) and model_exceedance ({len(model_exceedance)}) differ in length"
+        )
+    ordered = sorted(zip(rungs, model_exceedance, strict=True), key=lambda x: x[0][0])
+    best = 0.0
+    for (_t, bid, ask), p in ordered:
+        if bid <= 0 or ask >= 100 or (ask - bid) > max_spread:
+            continue
+        if band[0] <= ask <= band[1]:
+            best = max(best, 100.0 * p - ask - kalshi_fee_cents(ask, 1) - SLIPPAGE_BUFFER_CENTS)
+        no_ask = 100 - bid
+        if band[0] <= no_ask <= band[1]:
+            best = max(
+                best,
+                100.0 * (1 - p) - no_ask - kalshi_fee_cents(no_ask, 1) - SLIPPAGE_BUFFER_CENTS,
+            )
+    return float(best)
+
+
+# ---- SQL glue (integration-tested by running it) ----------------------------
+
+_LADDERS_SQL = """
+SELECT s.game_key, s.event_ticker, s.series, s.stat, s.gsis_id, s.player_key, s.ticker,
+       s.floor_strike, s.yes_bid, s.yes_ask, s.captured_at, r.result
+FROM nfl_prop_ladder_snapshots s
+JOIN nfl_prop_market_results r USING (ticker)
+WHERE s.source = 'candlestick' AND s.series = %s
+"""
+_KICKOFF_SQL = (
+    "SELECT game_id, season, week, home_team, away_team, kickoff FROM games WHERE season = %s"
+)
+_STATS_SQL = (
+    "SELECT gsis_id, game_id, season, week, {stat} AS y FROM player_game_stats WHERE season = %s"
+)
+_HISTORY_SQL = "SELECT gsis_id, season, week, {stat} AS y FROM player_game_stats WHERE season <= %s"
+
+
+@dataclass(frozen=True)
+class LadderKey:
+    game_key: str
+    gsis_id: str
+    stat: str
+    series: str
+
+
+_DB_TO_KALSHI = {"LA": "LAR", "JAX": "JAC", "WAS": "WSH"}  # inverse of teams._TO_DB (Task 5)
+_MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+
+
+def load_snapshots(db: Db, *, series: str) -> tuple[dict[LadderKey, list[Row]], int, int]:
+    """Candlestick rows grouped per ladder; returns (ladders, n_unresolved_rows, n_nonbinary_rows).
+    Rows with gsis_id NULL or result not in {yes,no} are EXCLUDED here and COUNTED (scalar/void
+    ladders are reported by scalar_void_table, never scored)."""
+    rows = db.fetch_all_dicts(_LADDERS_SQL, (series,))
+    out: dict[LadderKey, list[Row]] = defaultdict(list)
+    unresolved = nonbinary = 0
+    for r in rows:
+        if r["gsis_id"] is None:
+            unresolved += 1
+            continue
+        if r["result"] not in ("yes", "no"):
+            nonbinary += 1
+            continue
+        out[LadderKey(r["game_key"], r["gsis_id"], r["stat"], r["series"])].append(r)
+    return dict(out), unresolved, nonbinary
+
+
+def kickoff_index(db: Db, *, season: int) -> dict[str, tuple[str, datetime]]:
+    """game_key (Kalshi form '{cal_year}-{MON}{DD}-{AWAY}{HOME}', date in America/New_York) →
+    (game_id, kickoff UTC). The ticker date is the LOCAL game date: a 20:20 ET kickoff is the
+    next UTC day."""
+    et = ZoneInfo("America/New_York")
+    out: dict[str, tuple[str, datetime]] = {}
+    for g in db.fetch_all_dicts(_KICKOFF_SQL, (season,)):
+        if g["kickoff"] is None:
+            continue
+        local = g["kickoff"].astimezone(et)
+        away = _DB_TO_KALSHI.get(g["away_team"], g["away_team"])
+        home = _DB_TO_KALSHI.get(g["home_team"], g["home_team"])
+        key = f"{local.year}-{_MON[local.month - 1]}{local.day:02d}-{away}{home}"
+        out[key] = (g["game_id"], g["kickoff"].astimezone(UTC))
+    return out
+
+
+def realized_index(db: Db, *, season: int, stat: str) -> dict[tuple[str, str], float]:
+    rows = db.fetch_all_dicts(_STATS_SQL.format(stat=stat), (season,))
+    return {(r["gsis_id"], r["game_id"]): float(r["y"]) for r in rows}
+
+
+def history_index(db: Db, *, season: int, stat: str) -> dict[str, list[tuple[int, int, float]]]:
+    """gsis_id → [(season, week, y)] ascending, seasons <= season (the caller filters
+    strictly-earlier)."""
+    out: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
+    for r in db.fetch_all_dicts(_HISTORY_SQL.format(stat=stat), (season,)):
+        out[r["gsis_id"]].append((int(r["season"]), int(r["week"]), float(r["y"])))
+    for v in out.values():
+        v.sort()
+    return dict(out)
+
+
+def _rungs_at(snap: list[Row]) -> list[tuple[float, int, int]]:
+    return sorted((float(r["floor_strike"]), int(r["yes_bid"]), int(r["yes_ask"])) for r in snap)
+
+
+def _season_week_of(game_id: str) -> tuple[int, int]:
+    """nflverse game_id is '{season}_{week:02d}_{AWAY}_{HOME}'."""
+    s, w, *_ = game_id.split("_")
+    return int(s), int(w)
+
+
+def _prior_history(
+    hist: Mapping[str, list[tuple[int, int, float]]], gsis_id: str, game_id: str
+) -> np.ndarray:
+    """Strictly-earlier same-stat games (no same-game leakage), most recent 17."""
+    game_season, game_week = _season_week_of(game_id)
+    vals = [v for s, w, v in hist.get(gsis_id, []) if (s, w) < (game_season, game_week)]
+    return np.array(vals[-17:], dtype=float)
+
+
+def _baseline(
+    history: np.ndarray, *, unit: str, prior_mean: float, prior_sd: float
+) -> ExceedanceModel:
+    if unit == "count":
+        return empirical_count(history, prior_mean=prior_mean)
+    return empirical_player(history, prior_mean=prior_mean, prior_sd=prior_sd)
+
+
+def _crps_floor(unit: str) -> float | None:
+    """Counts are bounded below at 0; yardage is not (a sack loss is negative)."""
+    return 0.0 if unit == "count" else None
+
+
+def score_all(
+    ladders: Mapping[LadderKey, list[Row]],
+    kick: Mapping[str, tuple[str, datetime]],
+    realized: Mapping[tuple[str, str], float],
+    hist: Mapping[str, list[tuple[int, int, float]]],
+    *,
+    anchor_hours: float,
+    stat: str,
+    unit: str,
+    prior_mean: float,
+    prior_sd: float,
+) -> list[Row]:
+    """One row per ladder: game_key, game_id, gsis_id, stat, anchor_at, eligible,
+    market_*/model_* scores, exec EV."""
+    rows: list[Row] = []
+    for key, snaps in ladders.items():
+        stub = {"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat}
+        gk = kick.get(key.game_key)
+        if gk is None:
+            rows.append({**stub, "skip": "no_kickoff"})
+            continue
+        game_id, kickoff = gk
+        y = realized.get((key.gsis_id, game_id))
+        if y is None:
+            rows.append({**stub, "skip": "no_realized"})
+            continue
+        anchor = anchor_snapshot(snaps, kickoff, hours_before=anchor_hours)
+        if anchor is None:
+            rows.append({**stub, "skip": "no_anchor"})
+            continue
+        rungs = _rungs_at(anchor)
+        model = _baseline(
+            _prior_history(hist, key.gsis_id, game_id),
+            unit=unit,
+            prior_mean=prior_mean,
+            prior_sd=prior_sd,
+        )
+        scores = score_ladder(
+            rungs, realized=y, models={"empirical_player": model}, crps_floor=_crps_floor(unit)
+        )
+        row: Row = {
+            **stub,
+            "game_id": game_id,
+            "anchor_at": anchor[0]["captured_at"].isoformat(),
+            "realized": y,
+            "n_rungs": len(rungs),
+            **scores,
+        }
+        if scores.get("eligible"):
+            row["exec_ev_cents"] = executable_ev(
+                rungs, model.exceedance(np.array([t for t, _, _ in rungs]))
+            )
+        rows.append(row)
+    return rows
+
+
+_ODDS_SQL = """
+SELECT captured_at, game_key, gsis_id, bookmaker, line, over_price, under_price
+FROM nfl_prop_odds_lines
+WHERE source = 'historical' AND stat = %s AND gsis_id IS NOT NULL AND game_key IS NOT NULL
+"""
+
+
+def sportsbook_ladders(
+    db: Db, *, season: int, stat: str, anchor_hours: float, kick: Mapping[str, tuple[str, datetime]]
+) -> dict[LadderKey, list[tuple[float, float]]]:
+    """Ruling 1: per (game, player, stat) the reference book's alternate lines at the anchor,
+    as (line, de-vigged P(over)) pairs. Reference book = most distinct lines (tie → draftkings)."""
+    rows = db.fetch_all_dicts(_ODDS_SQL, (stat,))
+    by_key: dict[tuple[str, str], dict[str, dict[float, tuple[int, int, datetime]]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
+    for r in rows:
+        gk = kick.get(r["game_key"])
+        if gk is None:
+            continue
+        cutoff = gk[1] - timedelta(hours=anchor_hours)
+        if r["captured_at"] > cutoff:
+            continue
+        book = by_key[(r["game_key"], r["gsis_id"])][r["bookmaker"]]
+        prev = book.get(float(r["line"]))
+        if prev is None or r["captured_at"] > prev[2]:  # latest snapshot at/before the anchor
+            book[float(r["line"])] = (int(r["over_price"]), int(r["under_price"]), r["captured_at"])
+    out: dict[LadderKey, list[tuple[float, float]]] = {}
+    for (game_key, gsis_id), books in by_key.items():
+        ref = max(books, key=lambda b: (len(books[b]), b == "draftkings"))
+        out[LadderKey(game_key, gsis_id, stat, "SPORTSBOOK")] = [
+            (line, devig_over(o, u)) for line, (o, u, _) in sorted(books[ref].items())
+        ]
+    return out
+
+
+def score_all_sportsbook(
+    ladders: Mapping[LadderKey, list[tuple[float, float]]],
+    kick: Mapping[str, tuple[str, datetime]],
+    realized: Mapping[tuple[str, str], float],
+    hist: Mapping[str, list[tuple[int, int, float]]],
+    *,
+    stat: str,
+    unit: str,
+    prior_mean: float,
+    prior_sd: float,
+) -> list[Row]:
+    """Sportsbook twin of score_all: the market ladder is ladder_from_probs(pairs);
+    eligible = ≥4 distinct lines; no exec EV."""
+    rows: list[Row] = []
+    for key, pairs in ladders.items():
+        stub = {"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat}
+        gk = kick.get(key.game_key)
+        if gk is None:
+            rows.append({**stub, "skip": "no_kickoff"})
+            continue
+        game_id, _ = gk
+        y = realized.get((key.gsis_id, game_id))
+        if y is None:
+            rows.append({**stub, "skip": "no_realized"})
+            continue
+        mkt = ladder_from_probs(pairs)
+        model = _baseline(
+            _prior_history(hist, key.gsis_id, game_id),
+            unit=unit,
+            prior_mean=prior_mean,
+            prior_sd=prior_sd,
+        )
+        # placeholder cents so score_ladder's signature is satisfied; market is passed explicitly
+        rungs = [(t, 1, 99) for t, _ in sorted(pairs)]
+        scores = score_ladder(
+            rungs,
+            realized=y,
+            models={"empirical_player": model},
+            market=mkt,
+            market_eligible=(mkt is not None and len({t for t, _ in pairs}) >= 4),
+            crps_floor=_crps_floor(unit),
+        )
+        rows.append({**stub, "game_id": game_id, "realized": y, "n_rungs": len(pairs), **scores})
+    return rows
+
+
+def summarise(rows: list[Row], *, model: str = "empirical_player") -> Row:
+    scored = [r for r in rows if r.get("eligible") and f"{model}_mtb" in r]
+    per_game: dict[str, list[float]] = defaultdict(list)
+    per_game_ev: dict[str, list[float]] = defaultdict(list)
+    for r in scored:
+        per_game[r["game_id"]].append(r["market_mtb"] - r[f"{model}_mtb"])
+        # the sportsbook path has no bid/ask, so its rows carry no EV at all — a
+        # missing key must read as "unmeasured" (None), never as a 0¢ edge.
+        if "exec_ev_cents" in r:
+            per_game_ev[r["game_id"]].append(float(r["exec_ev_cents"]))
+    game_means = {g: float(np.mean(v)) for g, v in per_game.items()}
+    mean, lo, hi = game_cluster_bootstrap(game_means)
+    skips: dict[str, int] = defaultdict(int)
+    for r in rows:
+        if "skip" in r:
+            skips[r["skip"]] += 1
+        elif not r.get("eligible"):
+            skips["no_market"] += 1
+    crps_excess = [r["market_crps"] - r[f"{model}_crps"] for r in scored]
+    return {
+        "n_ladders": len(rows),
+        "n_eligible": len(scored),
+        "n_games": len(per_game),
+        "skips": dict(skips),
+        "market": {
+            "mtb_mean": float(np.mean([r["market_mtb"] for r in scored])) if scored else None,
+            "crps_mean": float(np.mean([r["market_crps"] for r in scored])) if scored else None,
+        },
+        "models": {
+            model: {
+                "mtb_excess_mean": mean,
+                "mtb_excess_ci95": [lo, hi],
+                "crps_excess_mean": float(np.mean(crps_excess)) if scored else None,
+                "executable_ev_mean_cents": (
+                    float(np.mean([np.mean(v) for v in per_game_ev.values()]))
+                    if per_game_ev
+                    else None
+                ),
+            }
+        },
+    }
+
+
+_SCALAR_SQL = """
+SELECT r.ticker, r.event_ticker, r.result, r.expiration_value, r.settlement_value, r.close_time,
+       s.gsis_id, s.game_key, s.stat, MAX(s.last_price) AS last_price
+FROM nfl_prop_market_results r JOIN nfl_prop_ladder_snapshots s USING (ticker)
+WHERE r.result = 'scalar' AND s.series = %s
+GROUP BY 1,2,3,4,5,6,7,8,9
+"""
+
+_SCALAR_STATS_SQL = (
+    "SELECT gsis_id, game_id, dropbacks, rush_attempts, targets "
+    "FROM player_game_stats WHERE season = %s"
+)
+
+
+def scalar_void_table(
+    db: Db, *, series: str, season: int, kick: Mapping[str, tuple[str, datetime]]
+) -> list[Row]:
+    """Every scalar-settled market × whether the player has a box-score row for that game (and
+    dropbacks/touches). This is the empirical answer to 'what does an inactive vs
+    active-no-snap player settle to'."""
+    stats = {
+        (r["gsis_id"], r["game_id"]): r for r in db.fetch_all_dicts(_SCALAR_STATS_SQL, (season,))
+    }
+    out: list[Row] = []
+    for r in db.fetch_all_dicts(_SCALAR_SQL, (series,)):
+        gk = kick.get(r["game_key"])
+        pg = stats.get((r["gsis_id"], gk[0])) if gk and r["gsis_id"] else None
+        out.append(
+            {
+                "ticker": r["ticker"],
+                "had_stat_row": pg is not None,
+                "dropbacks_or_touches": (
+                    (pg["dropbacks"] + pg["rush_attempts"] + pg["targets"]) if pg else 0
+                ),
+                "expiration_value": r["expiration_value"],
+                "settlement_value": r["settlement_value"],
+                "last_price": r["last_price"],
+            }
+        )
+    return out
+
+
+def write_report(path: Path, payload: Row) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, default=str))
+    md = path.with_suffix(".md")
+    m = payload["models"]["empirical_player"]
+    md.write_text(
+        f"# Paired read — {payload['series']} season {payload['season']} ({payload['label']})\n\n"
+        f"- anchor T-{payload['anchor_hours']}h · ladders {payload['n_ladders']} · "
+        f"eligible {payload['n_eligible']} · games {payload['n_games']}\n"
+        f"- market mean-threshold Brier {payload['market']['mtb_mean']}\n"
+        f"- empirical_player excess {m['mtb_excess_mean']} "
+        f"(95% game-cluster CI {m['mtb_excess_ci95']}), "
+        f"exec EV {m['executable_ev_mean_cents']}¢\n"
+        f"- skips {payload['skips']} · scalar-settled markets {len(payload['scalar_void'])}\n"
+    )
+
+
+# position/season priors, keyed by the player_game_stats column the series scores
+_PRIORS: dict[str, tuple[float, float]] = {
+    "passing_yards": (215.0, 75.0),
+    "receiving_yards": (45.0, 35.0),
+    "rushing_yards": (40.0, 35.0),
+    "receptions": (3.5, 2.5),
+    "passing_tds": (1.4, 1.1),
+    "touchdowns": (0.4, 0.6),
+}
+
+
+@dataclass(frozen=True)
+class ScoreInputs:
+    """The season-scoped joins both market sources score against, read once."""
+
+    kick: dict[str, tuple[str, datetime]]
+    realized: dict[tuple[str, str], float]
+    hist: dict[str, list[tuple[int, int, float]]]
+    stat: str
+    unit: str
+    prior_mean: float
+    prior_sd: float
+
+
+def _run_kalshi(
+    db: Db, inp: ScoreInputs, *, series: str, season: int, anchors: tuple[float, float]
+) -> tuple[list[Row], list[Row], Row]:
+    """Kalshi snapshots as the market. Returns (primary rows, secondary rows, payload extras)."""
+    ladders, n_unresolved, n_nonbinary = load_snapshots(db, series=series)
+
+    def _score(hours: float) -> list[Row]:
+        return score_all(
+            ladders,
+            inp.kick,
+            inp.realized,
+            inp.hist,
+            anchor_hours=hours,
+            stat=inp.stat,
+            unit=inp.unit,
+            prior_mean=inp.prior_mean,
+            prior_sd=inp.prior_sd,
+        )
+
+    extras: Row = {
+        "n_unresolved_rows": n_unresolved,
+        "n_nonbinary_rows": n_nonbinary,
+        "scalar_void": scalar_void_table(db, series=series, season=season, kick=inp.kick),
+    }
+    return _score(anchors[0]), _score(anchors[1]), extras
+
+
+def _run_sportsbook(
+    db: Db, inp: ScoreInputs, *, season: int, anchors: tuple[float, float]
+) -> tuple[list[Row], list[Row], Row]:
+    """Ruling 1: sportsbook-implied ladders (de-vigged alternate lines) as the market.
+    No bid/ask there, so no executable EV and no scalar-void table."""
+
+    def _score(hours: float) -> list[Row]:
+        books = sportsbook_ladders(
+            db, season=season, stat=inp.stat, anchor_hours=hours, kick=inp.kick
+        )
+        return score_all_sportsbook(
+            books,
+            inp.kick,
+            inp.realized,
+            inp.hist,
+            stat=inp.stat,
+            unit=inp.unit,
+            prior_mean=inp.prior_mean,
+            prior_sd=inp.prior_sd,
+        )
+
+    return _score(anchors[0]), _score(anchors[1]), {"scalar_void": []}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--season", type=int, default=2026)
+    ap.add_argument("--series", default="KXNFLPASSYDS")
+    ap.add_argument("--anchor-hours", type=float, default=2.0)
+    ap.add_argument("--secondary-anchor-hours", type=float, default=24.0)
+    ap.add_argument("--label", default="preseason")
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--market-source", choices=("kalshi", "sportsbook"), default="kalshi")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    from sibyl.domains.nfl_props.series import load_series
+
+    spec = load_series()[args.series]
+    prior_mean, prior_sd = _PRIORS[spec.stat]
+    db = SibylDatabase.from_env()
+    payload: Row = {
+        "season": args.season,
+        "series": args.series,
+        "label": args.label,
+        "anchor_hours": args.anchor_hours,
+        "market_source": args.market_source,
+    }
+    inp = ScoreInputs(
+        kick=kickoff_index(db, season=args.season),
+        realized=realized_index(db, season=args.season, stat=spec.stat),
+        hist=history_index(db, season=args.season, stat=spec.stat),
+        stat=spec.stat,
+        unit=spec.unit,
+        prior_mean=prior_mean,
+        prior_sd=prior_sd,
+    )
+    anchors = (args.anchor_hours, args.secondary_anchor_hours)
+    if args.market_source == "kalshi":
+        rows, rows2, extras = _run_kalshi(
+            db, inp, series=args.series, season=args.season, anchors=anchors
+        )
+    else:
+        rows, rows2, extras = _run_sportsbook(db, inp, season=args.season, anchors=anchors)
+    payload.update(extras)
+    payload.update(summarise(rows))
+    payload["secondary_anchor"] = {
+        "anchor_hours": args.secondary_anchor_hours,
+        **summarise(rows2),
+    }
+    payload["rows"] = rows
+    out = Path(args.out or f"reports/nfl_props/paired_read_{args.season}_{args.label}.json")
+    write_report(out, payload)
+    logger.info(
+        "wrote %s: %s",
+        out,
+        {k: payload[k] for k in ("n_ladders", "n_eligible", "n_games", "skips")},
+    )
+
+
+if __name__ == "__main__":
+    main()
