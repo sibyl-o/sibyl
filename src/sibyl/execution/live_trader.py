@@ -1070,12 +1070,13 @@ class LiveTrader:
     # that already asserts this handler never propagates: it went red on the first
     # attempt, and the escaping exception was the LOGGING, not the failure it was
     # meant to report. Monotonic clock, so a wall-clock step cannot wedge the gate.
-    #: Last weather ladder generation whose baseline observations were recorded.
-    #: A CLASS attribute for the reason directly above: the recorder that reads it
-    #: runs inside a fail-soft handler, so an AttributeError on an instance built
-    #: without ``__init__`` would turn a caught failure into an escaping one.
-    #: -1 rather than None so the first real generation (0) still fires.
-    _weather_baseline_generation = -1
+    #: contract_id -> the (corrected_temp, sigma) whose observation was last
+    #: WRITTEN for it. A CLASS attribute for the reason directly above — the
+    #: recorder reads it inside a fail-soft handler, so an AttributeError on an
+    #: instance built without ``__init__`` would turn a caught failure into an
+    #: escaping one. ``None`` rather than ``{}`` so no mutable state is ever
+    #: shared through the class; the first use installs an instance dict.
+    _weather_observed: dict[str, tuple[float, float]] | None = None
     _shadow_ladder_failures = 0
     _shadow_fail_logged_at = 0
     #: Verdict of the boot-time shadow contract check.
@@ -5945,7 +5946,7 @@ class LiveTrader:
 
     def _weather_ladder_index(
         self, model: Any, generation: int
-    ) -> dict[tuple[str, str, str], dict[float, float]]:
+    ) -> dict[tuple[str, str, str], tuple[dict[float, float], float, float]]:
         """`(city, date, metric) -> {threshold: coherent P(YES)}` from the model's memo.
 
         Reads the ladder the model ALREADY served this cycle rather than scoring
@@ -5959,7 +5960,7 @@ class LiveTrader:
         with most-recently-used LAST, so a later entry for the same event is the
         fresher snapshot and wins.
         """
-        index: dict[tuple[str, str, str], dict[float, float]] = {}
+        index: dict[tuple[str, str, str], tuple[dict[float, float], float, float]] = {}
         memo = getattr(model, "_ladder_memo", None)
         if not isinstance(memo, dict):
             return index
@@ -5975,7 +5976,14 @@ class LiveTrader:
             if key[5] != generation:
                 continue
             city, target_date, metric = key[0], key[1], key[2]
-            index[(str(city).upper(), str(target_date), str(metric))] = ladder
+            # (corrected_temp, sigma) rides along: it IS the forecast identity, and
+            # the only thing that distinguishes a genuinely new view of an event
+            # from the same view re-served on the next poll.
+            index[(str(city).upper(), str(target_date), str(metric))] = (
+                ladder,
+                float(key[3]),
+                float(key[4]),
+            )
         return index
 
     def _record_weather_baseline_observations(self) -> None:
@@ -6000,15 +6008,13 @@ class LiveTrader:
         if not contract_ids:
             return
 
+        # NOT gated on the generation. `ladder_cache.clear()` bumps it on every
+        # `build_from_contracts`, which runs unconditionally once per poll — so a
+        # generation gate is the cycle counter wearing a different name and dedups
+        # nothing. Cadence comes from the forecast identity below instead: an
+        # observation is warranted when the model's view of an event actually
+        # MOVED, which is exactly what (corrected_temp, sigma) records.
         generation = _wx_generation_source().generation()
-        if generation == self._weather_baseline_generation:
-            # Not silent. A generation that stops advancing — a skipped ladder
-            # rebuild, a feed outage — freezes the baseline permanently, and the
-            # frozen state is indistinguishable from a healthy one unless the
-            # skip itself is visible. That invisibility is the failure mode this
-            # whole path exists to end.
-            logger.debug("weather baseline: generation %s unchanged, skipped", generation)
-            return
 
         registry = getattr(self, "_domain_registry", None)
         model = None
@@ -6045,7 +6051,8 @@ class LiveTrader:
 
         parser = WeatherContractParser()
 
-        def _probability_for(cid: str) -> float | None:
+        def _entry_for(cid: str) -> tuple[dict[float, float], float, float, float] | None:
+            """`(ladder, temp, sigma, threshold)` for a contract, or None."""
             try:
                 meta = parser.parse(cid)
                 if meta is None:
@@ -6055,10 +6062,42 @@ class LiveTrader:
                 threshold = meta.extra.get("threshold")
                 if not city or not target_date or threshold is None:
                     return None
-                ladder = index.get((city, target_date, str(meta.contract_type)))
-                return None if ladder is None else ladder.get(float(threshold))
+                entry = index.get((city, target_date, str(meta.contract_type)))
+                if entry is None:
+                    return None
+                ladder, temp, sigma = entry
+                return ladder, temp, sigma, float(threshold)
             except Exception:
                 return None
+
+        def _probability_for(cid: str) -> float | None:
+            entry = _entry_for(cid)
+            return None if entry is None else entry[0].get(entry[3])
+
+        # One observation per contract per DISTINCT forecast. Without this the
+        # pass writes the full universe every poll — ~230 rows per contract per
+        # day of autocorrelated duplicates that inflate n without adding one
+        # independent observation. `_forecast_seen` cannot serve here: it is keyed
+        # on contract_id alone and never cleared, so it means "once per process".
+        observed = self._weather_observed
+        if observed is None:
+            observed = self._weather_observed = {}
+        fresh: list[str] = []
+        unchanged = 0
+        for cid in dict.fromkeys(contract_ids):
+            entry = _entry_for(cid)
+            fid = None if entry is None else (entry[1], entry[2])
+            if fid is not None and observed.get(cid) == fid:
+                unchanged += 1
+                continue
+            fresh.append(cid)
+        if not fresh:
+            logger.debug(
+                "weather baseline: gen=%s no forecast moved (%s contracts unchanged)",
+                generation,
+                unchanged,
+            )
+            return
 
         def _quote_for(cid: str) -> tuple[int, int, datetime, float | None] | None:
             info = self._quote_quality_info(cid)
@@ -6073,7 +6112,7 @@ class LiveTrader:
             return bid, ask, seen, info.get("age_s")
 
         signals, funnel = build_observation_signals(
-            contract_ids=contract_ids,
+            contract_ids=fresh,
             probability_for=_probability_for,
             quote_for=_quote_for,
             now=datetime.now(UTC),
@@ -6084,24 +6123,28 @@ class LiveTrader:
 
         written = 0
         for signal in signals:
-            try:
-                self._record_alpha_prediction(signal)
+            # `_record_alpha_prediction` swallows every failure and returns None on
+            # any early return, so the CALL succeeding proves nothing. Count the
+            # prediction_id it hands back, or the funnel reports a healthy pass
+            # that wrote no rows at all.
+            if self._record_alpha_prediction(signal) is not None:
                 written += 1
-            except Exception:
-                logger.warning(
-                    "weather baseline: record failed for %s", signal.contract_id, exc_info=True
-                )
-        funnel["written"] = written
+                entry = _entry_for(signal.contract_id)
+                if entry is not None:
+                    observed[signal.contract_id] = (entry[1], entry[2])
+        funnel["unchanged_forecast"] = unchanged
 
         # scanned-vs-written on every pass. `logger` here is stdlib, not
         # structlog — %-style, no structured kwargs.
         logger.info(
             "weather baseline observations: gen=%s scanned=%s written=%s built=%s "
+            "unchanged=%s "
             "no_probability=%s no_quote=%s one_sided=%s crossed=%s stale=%s unparseable=%s",
             generation,
             funnel["scanned"],
             written,
             funnel["recorded"],
+            unchanged,
             funnel["no_probability"],
             funnel["no_quote"],
             funnel["one_sided"],
@@ -6132,9 +6175,7 @@ class LiveTrader:
             )
             return
 
-        self._weather_baseline_generation = generation
-
-    def _record_alpha_prediction(self, signal: Any) -> None:
+    def _record_alpha_prediction(self, signal: Any) -> str | None:
         """Record an open alpha_event_ledger row for a prediction (ADR-021).
 
         NFL (binary) + crypto (scalar-bracket / RPS) in PR-3a; other domains fan
@@ -6167,13 +6208,32 @@ class LiveTrader:
                     domain = resolved
                     signal.domain = resolved
             if domain not in _LEDGER_DOMAINS:
-                return
+                return None
             # ADR-021 #52-weather: forecast-skill + monthly-print domains record ONCE
             # per contract (the call fires every scan cycle; without this the ledger
             # floods). Checked AFTER domain resolution; the set is updated only after a
             # successful write below, so a failed write retries next cycle.
-            if domain in _RECORD_ONCE_DOMAINS and signal.contract_id in self._forecast_seen:
-                return
+            # `_forecast_seen` is keyed on contract_id alone and is never cleared,
+            # so record-once here means once per contract PER PROCESS. That is
+            # right for a DECISION row — the book re-scores the same contract every
+            # 60s poll and the ledger would otherwise take ~230 duplicates a day.
+            #
+            # It is wrong for an OBSERVATION row, and silently so. The decision row
+            # is written earlier in the same cycle and adds the contract to this
+            # set, so the end-of-cycle baseline pass would find every contract the
+            # model TRADED already seen and drop it — leaving an "unselected"
+            # baseline consisting of exactly the contracts we did not trade. That
+            # is the reverse selection `weather/baseline_observations.py` exists to
+            # avoid, arriving through the dedup guard rather than the filter.
+            # Observations carry their own dedup (on the forecast identity) in
+            # `_record_weather_baseline_observations`.
+            is_observation = bool((signal.metadata or {}).get("observation"))
+            if (
+                not is_observation
+                and domain in _RECORD_ONCE_DOMAINS
+                and signal.contract_id in self._forecast_seen
+            ):
+                return None
             # Producer-side game-start guard (PR-C): drop a sports prediction whose
             # decision time is at/after first pitch — it's a non-forecast (the MLB
             # 07-11/12 lookahead burst). Runs before recording, so a skipped contract
@@ -6197,12 +6257,12 @@ class LiveTrader:
                         self._bump_skip(
                             self._record_skipped_no_game_start, domain, signal, "no-game-start"
                         )
-                        return
+                        return None
                     if predicted_at >= game_start:
                         self._bump_skip(
                             self._record_skipped_game_started, domain, signal, "post-start"
                         )
-                        return
+                        return None
             # model_id source, in priority order: the tournament id (which ALSO
             # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
             # the @production-resolved id (scoreboard-scoped; sports paper configs
@@ -6214,7 +6274,7 @@ class LiveTrader:
                 or ((signal.metadata or {}).get("model_id") if signal.metadata else None)
             )
             if not model_id:
-                return
+                return None
             version, model_dir = self._resolve_alpha_model_identity(model_id)
 
             from sibyl.learning.alpha_event_ledger import (
@@ -6285,15 +6345,27 @@ class LiveTrader:
                 # raises) — marking seen on a FAILED write would orphan the contract
                 # until restart (the weather precedent documents this contract). A
                 # failed write leaves the contract unseen so the next cycle retries.
-                self._forecast_seen.add(signal.contract_id)
+                if not is_observation:
+                    # An observation must not mark the contract seen either, or the
+                    # next DECISION row for it would be suppressed — the same
+                    # collision in the opposite direction.
+                    self._forecast_seen.add(signal.contract_id)
             # Mirror the minted provenance into the settlement-pairing registry
             # so the publish site can enrich the SettlementEvent (the join half).
             reg = self._signal_registry.get(signal.contract_id)
             if reg is not None:
                 reg["metadata"] = signal.metadata
                 reg["created_at"] = signal.created_at.isoformat()
+            # `record_prediction` is typed loosely; narrow at the boundary so the
+            # caller's "did a row land?" test is a real string check.
+            return str(prediction_id) if prediction_id is not None else None
         except Exception:  # noqa: BLE001 — never block the trade path
             logger.debug("alpha ledger record_prediction skipped", exc_info=True)
+        # Every early return above lands here: not recorded. Callers that need to
+        # know a row exists must test this, not assume the call implies a write —
+        # this method swallows every failure by design, so an incrementing counter
+        # beside the call reports success for suppressed and failed writes alike.
+        return None
 
     def _crypto_records_end_of_cycle(self, signal: Any) -> bool:
         """True iff this signal is a crypto scalar-bracket forecast, which records
