@@ -109,6 +109,7 @@ def test_the_reported_gap_equals_the_realized_movement_not_emitted(
     _stub_append(monkeypatch, AppendOutcome.ERROR)
     with caplog.at_level(logging.WARNING, logger="sibyl.trading.equities_value"):
         shadow_strat._sell_all("AAPL", 120.0, _OCCURRED)
+        shadow_strat._flush_emissions()
         moved = shadow_strat._ledger.realized_cents
         shadow_strat._reconcile_cycle_emissions()
     assert moved > 0, "the fixture must actually realize something"
@@ -131,6 +132,7 @@ def test_a_partial_trim_is_covered_too(shadow_strat, monkeypatch, caplog):
     _stub_append(monkeypatch, AppendOutcome.ERROR)
     with caplog.at_level(logging.WARNING, logger="sibyl.trading.equities_value"):
         shadow_strat._sell_partial("AAPL", 4.0, 120.0, _OCCURRED)
+        shadow_strat._flush_emissions()
         shadow_strat._reconcile_cycle_emissions()
     assert "AAPL" in _gap(caplog)[0].getMessage()
 
@@ -186,7 +188,8 @@ def shadow_strat(strat, monkeypatch):
 def _stub_append(monkeypatch, outcome):
     import sibyl.learning.paper_ledger as pl
 
-    monkeypatch.setattr(pl, "append_event", lambda *a, **k: outcome)
+    # #1845 moved the write to an end-of-cycle atomic BATCH.
+    monkeypatch.setattr(pl, "append_events_atomic", lambda *a, **k: outcome)
 
 
 def test_an_inserted_row_counts_as_emitted(shadow_strat, monkeypatch, caplog):
@@ -201,6 +204,7 @@ def test_an_inserted_row_counts_as_emitted(shadow_strat, monkeypatch, caplog):
     _stub_append(monkeypatch, AppendOutcome.INSERTED)
     with caplog.at_level(logging.WARNING, logger="sibyl.trading.equities_value"):
         shadow_strat._sell_all("AAPL", 120.0, _OCCURRED)
+        shadow_strat._flush_emissions()
         shadow_strat._reconcile_cycle_emissions()
     assert shadow_strat._emitted_this_cycle == shadow_strat._ledger.realized_cents
     assert not _gap(caplog), "a successfully appended row must not report a gap"
@@ -216,6 +220,7 @@ def test_a_duplicate_counts_as_emitted_because_the_row_is_in_the_log(
     _stub_append(monkeypatch, AppendOutcome.DUPLICATE)
     with caplog.at_level(logging.WARNING, logger="sibyl.trading.equities_value"):
         shadow_strat._sell_all("AAPL", 120.0, _OCCURRED)
+        shadow_strat._flush_emissions()
         shadow_strat._reconcile_cycle_emissions()
     assert not _gap(caplog)
 
@@ -226,6 +231,7 @@ def test_an_append_error_is_attributed(shadow_strat, monkeypatch, caplog):
     _stub_append(monkeypatch, AppendOutcome.ERROR)
     with caplog.at_level(logging.WARNING, logger="sibyl.trading.equities_value"):
         shadow_strat._sell_all("AAPL", 120.0, _OCCURRED)
+        shadow_strat._flush_emissions()
         shadow_strat._reconcile_cycle_emissions()
     assert "append_error" in _gap(caplog)[0].getMessage()
 
@@ -237,9 +243,10 @@ def test_an_append_exception_is_attributed(shadow_strat, monkeypatch, caplog):
     def _boom(*a, **k):
         raise RuntimeError("PG exploded")
 
-    monkeypatch.setattr(pl, "append_event", _boom)
+    monkeypatch.setattr(pl, "append_events_atomic", _boom)
     with caplog.at_level(logging.WARNING, logger="sibyl.trading.equities_value"):
         shadow_strat._sell_all("AAPL", 120.0, _OCCURRED)
+        shadow_strat._flush_emissions()
         shadow_strat._reconcile_cycle_emissions()
     assert "append_exception" in _gap(caplog)[0].getMessage()
 
@@ -283,6 +290,7 @@ def test_a_replay_duplicate_stays_silent(shadow_strat, monkeypatch, caplog):
     _stub_append(monkeypatch, AppendOutcome.DUPLICATE)
     with caplog.at_level(logging.WARNING, logger="sibyl.trading.equities_value"):
         shadow_strat._sell_all("AAPL", 120.0, _OCCURRED)
+        shadow_strat._flush_emissions()
         shadow_strat._reconcile_cycle_emissions()
     assert not _gap(caplog)
 
@@ -330,6 +338,7 @@ def test_an_unrecognised_append_outcome_is_not_silently_counted(shadow_strat, mo
     _stub_append(monkeypatch, "SOMETHING_NEW")  # not an AppendOutcome member
     with caplog.at_level(logging.WARNING, logger="sibyl.trading.equities_value"):
         shadow_strat._sell_all("AAPL", 120.0, _OCCURRED)
+        shadow_strat._flush_emissions()
         shadow_strat._reconcile_cycle_emissions()
     assert shadow_strat._emitted_this_cycle == 0, "an unknown outcome must not count as emitted"
     assert "unknown_outcome" in _gap(caplog)[0].getMessage()
