@@ -1,7 +1,7 @@
 # NFL Player Props on Kalshi — Design (DRAFT, pending operator approval)
 
 **Date:** 2026-08-29 (kickoff Sep 9/10 — 11 days)
-**Status:** DRAFT — brainstorming-path spec; **no implementation until approved**
+**Status:** DESIGN APPROVED by operator 2026-08-29 12:12 EDT (incl. the manual sportsbook execution lane, §7.1). Implementation plan: `docs/superpowers/plans/2026-08-29-nfl-props-phase0.md`
 **Inputs:** live Kalshi public-API probe; gmk PG probe; 6-reader + critic repo map (Workflow `wf_b2ea559b-057`, 281 tool calls); 7-leg expert panel (raw legs in `.claude/handoff/2026-08-29/props_panel_raw.md`, adjudicated in §11)
 **Governs under:** ADR-027 (satellite mandate), ADR-021 (measurement-first), ADR-025 §4 (forward gate), ADR-004 §7 (live-routing floor)
 
@@ -55,7 +55,7 @@ Kalshi lists NFL player props as **ladders of independent binary `greater` contr
 | P0-5 | **Player resolver:** `(team, jersey, surname)` → `gsis_id` via `rosters_weekly` (latest snapshot ≤ game_date); team map reused from `factory._NFL_KALSHI_TO_DB`; collisions and misses **fail closed** into `nfl_props_unresolved_players` (alert), never fuzzy-matched at decision time; a hand-maintained override file for exceptions | `domains/nfl_props/players.py` | 0 |
 | P0-6 | **`player_game_stats`:** a SQL VIEW over `plays ⋈ games` (per `gsis_id × game_id`: passing/rushing/receiving yards, attempts, completions, targets, receptions, pass/rush/rec TDs; return/fumble TDs flagged unattributable) + a materialized copy refreshed by `sibyl ingest nfl all` **after** `ingest_pbp.R` — no new R ingest, no new FK-cascade table (the 2026-08-01 postmortem). `nflreadr::load_player_stats` is deferred to Phase 1 as a *reconciliation* source only | `migrations/`, `cli/ingest_cli.py` | 0 |
 | P0-7 | **Baselines** (no learned parameters): `market_ladder` (PAVA of Kalshi mids at the anchor), `empirical_player` (trailing 8/17-game same-stat distribution, position-prior shrunk, zero-snap games excluded), `sportsbook_anchor` (line → location; scale from `player_game_stats` residuals) | `domains/nfl_props/baselines.py` | 0 |
-| P0-7b | **Budgeted sportsbook backfill:** The Odds API `player_pass_yds` (+ `_alternate`) for the 2025 PASSYDS events, ONE region, ONE snapshot at the T-2h anchor, read `x-requests-remaining` first, hard cap 3,000 credits; new table `nfl_prop_odds_lines` (the `odds_history` shape does not fit props) | `domains/nfl/ingestion/odds_props.py` | 0 (skip if credits unavailable — not a blocker) |
+| P0-7b | **Sportsbook lines (backfill + live):** The Odds API `player_pass_yds` (+ `_alternate`) — (i) historical: the 2025 PASSYDS events, ONE region, ONE snapshot at the T-2h anchor, read `x-requests-remaining` first, hard cap 3,000 credits; (ii) live: the per-event props endpoint at the T-24h and T-2h anchors for the week's slate, capped at 500 credits/week — new table `nfl_prop_odds_lines(captured_at, event_id, game_key, gsis_id, stat, bookmaker, line, over_price, under_price, source)` (the `odds_history` shape does not fit props). Stores every book's line so **best-line vs consensus** is measured from week 1 (the line-shopping edge of §7.1) | `domains/nfl/ingestion/odds_props.py` | 0 (historical leg skipped if credits unavailable — not a blocker) |
 | P0-8 | **Offline paired read on 2025:** per settled ladder, at anchors T-2h (primary) and T-24h (secondary): mean-threshold Brier and CRPS of each baseline vs `market_ladder`, realized value from `player_game_stats`; game-cluster bootstrap CI; executable taker-EV in the 20-80¢/≤5¢-spread band net of fees; **plus** the scalar-void investigation: cross-reference every 2025 `result="scalar"` market with `snap_counts`/`player_game_stats` to establish empirically how inactive vs active-no-snap settled | `scripts/score_nfl_prop_history.py` | 0 |
 | P0-9 | **Pre-registration** `docs/preregistration/2026-09-nfl-props-observer.md` with the frozen 2025 numbers as §1 — merged before Sep 10 | docs | 0 |
 | P1-1 | `PropDistributionModel` (§5) + trainer | `domains/nfl_props/model.py`, `trainer.py` | 1 |
@@ -122,6 +122,17 @@ The paper fill model represents (a),(c),(d) and the taker version of (b) once qu
 - **When:** decide at T-2h; cancel anything resting at T-90min unless the player is confirmed active; prefer hold-to-settlement (an exit pays the opposite spread and a second fee).
 - **Exposure unit:** rung → ladder (one exposure, max loss = Σ premiums) → player-game → **game** (`NFLPROP:{game_key}`, upper-cased) including the game's own moneyline/spread/total. Group = game, not team. Unparsed → unroutable.
 
+### 7.1 Manual sportsbook execution lane (approved 2026-08-29)
+
+Sportsbooks have no retail placement API and prohibit automation, so this lane is **model-recommends, operator-places**. It is a Phase-2 *execution* choice, not a design change: the observer, baselines, ledger and gate are venue-agnostic.
+
+- **Trigger:** Phase-2 outcome (c) in §8 — the pre-registered model beats the **sportsbook consensus** (not only the Kalshi ladder) on the 2025 read and the prospective checkpoints.
+- **Signal:** at the T-2h anchor, for each eligible ladder, the model's P(over) at the main line and each alt line vs the **best available book price** across `nfl_prop_odds_lines` (line shopping is measured as `best_line_edge − consensus_edge` and reported separately from model edge).
+- **Recording:** the recommendation is written to the ledger like any other prediction (`venue="sportsbook"`, `market_price_cents` = the best-book de-vigged P(over), `quote_bid/ask` = the over/under prices at the book, `bookmaker` in `metadata`); the operator records the actual placed price and stake by hand (`sibyl nfl-props record-bet <prediction_id> --book --price --stake`) or marks it unplaced. Unplaced recommendations still settle and score as SIGNAL; placed ones also score as EXECUTED — the ADR-021 SIGNAL/EXECUTED split, unchanged.
+- **Caps:** the §7 live table applies per bet (rung ≡ line); promos/boosts are recorded as a separate `promo` flag so promo EV is never mistaken for model edge.
+- **What it does not do:** no scraping, no automated placement, no parlays/SGPs (15-30% hold), no alt-line ladders beyond the model's eligibility band. State availability of props is the operator's to confirm.
+- **Honesty note:** the sportsbook is the sharper side of the trade; this lane is where the *line-shopping* and *promo* edges live, and the gate must show the model beats consensus before any of it is attributed to the model.
+
 ## 8. Phasing
 
 | When | Ship | Gate to next |
@@ -133,7 +144,7 @@ The paper fill model represents (a),(c),(d) and the taker version of (b) once qu
 | **Sep 7-8** | PR-5 pre-registration locked with frozen 2025 numbers (P0-9); GO / STOP decision on Phase 1 | merged before the first Sep 10 settlement |
 | **Sep 9-10** | observe + record baselines for both kickoff games. **Zero orders.** | — |
 | **Weeks 1-3** (only on GO) | Phase 1: anchored model, ledger/settler/scoreboard wiring (P1-*); record-only forecasts at T-2h | rows settle and score; `measurement_health` clean |
-| **Weeks 3-5** | Phase 2: paper book, game-keyed exposure, fill honesty, ADR-025 driver (P2-*); n=19 look ≈ Sep 22, n=50 ≈ Oct 6 | checkpoints pass |
+| **Weeks 3-5** | Phase 2 — venue decided by the 2025 read + n=19/50 looks: **(a)** Kalshi lags the books → Kalshi paper book, game-keyed exposure, fill honesty, ADR-025 driver (P2-*); **(b)** neither venue beatable → observer only (STOP); **(c)** model beats consensus → the manual sportsbook lane (§7.1) with the same ledger/gate | checkpoints pass |
 | **Week 7+** | n=100 look; ADR-004 §7 clock starts only on PASS → earliest live ≈ November, 1-5 contracts/rung | — |
 
 **Earliest STOP (≈Sep 7, before kickoff):** on the 2025 PASSYDS read, if the strongest cheap baseline (sportsbook-anchored where available, else `empirical_player`) fails to beat the T-2h `market_ladder` by +0.01 mean-threshold Brier on ≥40 game clusters **and** executable taker-EV in the 20-80¢ band is ≤0 net of fees, there is neither taker headroom nor modelling headroom: keep the observer running as pure measurement (it remains the D0 instrument) and do not build Phases 1-2 this season. Do not spend the season searching other stats, anchors, or families for a passing backtest. **Second STOP:** if the scalar-void investigation shows settlement behaviour that cannot be reconstructed from data, nothing trades. **Third:** if <50% of week-1/2 ladders are market-eligible at T-2h, props are unmeasurable at this liquidity.
@@ -148,6 +159,7 @@ The paper fill model represents (a),(c),(d) and the taker version of (b) once qu
 7. **Game-book quote poisoning** — the same `model_seed` defect makes the NFL moneyline paper book's `edge_vs_market` vacuous; fixing the `"crypto" in domain_names` gate for `nfl` is a follow-up the operator should schedule.
 8. **Weather CRPS prototype** — wiring is a shared measurement decision.
 9. **Operator capacity** — v1.1 (M2/M4) and the RSI lane compete; Phase 0 is ~5 small PRs + one timer; Phases 1-2 are gated on the Sep 7 read.
+10. **Sportsbook lane (§7.1)** — availability and prop rules vary by state; books limit winning accounts (deferred at $-size, not absent); The Odds API credit budget for live props (500/week cap) must be checked against the plan's monthly allowance before P0-7b(ii) is enabled.
 
 ## 10. Test plan
 - Parser: golden tickers for every configured series incl. a `scalar` result; property test that `nfl` never claims a configured prop series; malformed player token → fail closed.
