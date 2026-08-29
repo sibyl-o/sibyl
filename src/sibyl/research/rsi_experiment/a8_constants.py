@@ -17,14 +17,23 @@ the estimand no longer depends on either.
 Every number below is measured on the sealed A7 corpus or derived from a
 declared requirement. None was chosen because the observed data would clear it.
 
-⚠ THE ONE ASSUMPTION, STATED PLAINLY. Censoring is only partially identified.
-The assumption-free width is 0.094 — 19x the budget, and NOT shrinkable by more
-worlds. The gate passes only because ``EXCLUDED_IMPUTATIONS`` removes the
-"every ineligible slot would have passed" corner (0.059, 12x over). That
-exclusion is mechanistic: A7's ineligibility is essentially all ``tail_floor``,
-so supposing those slots would have scored ABOVE the bar contradicts what made
-them ineligible. It is the load-bearing claim in this registration and needs an
-operator signature on that basis, not on the arithmetic.
+⚠ THE CORPUS IS DISQUALIFIED ON IDENTIFICATION. Censoring is only partially
+identified, and the SHARP identified bound measured on the sealed corpus is
+``SHARP_BOUND_MEASURED`` = 0.1767 against a budget of 0.0049 — **35.8x over**.
+``identified_width_exceeds_budget()`` returns True, so no collection run can
+support the primary claim at the declared precision: the width is a LOGICAL
+bound, so more worlds shrink the SE and leave it untouched. ``B_WORLDS`` is
+therefore None and no B is registrable. The lever is the missingness rate, not
+the sample size.
+
+This paragraph previously described an ``EXCLUDED_IMPUTATIONS`` exclusion as
+"the load-bearing claim in this registration", needing an operator signature on
+that basis. That is RETIRED and the text was stale against the code twelve
+lines below it: the exclusion rested on a misreading of ``tail_floor``, and
+both ``SENSITIVITY_SET`` and ``EXCLUDED_IMPUTATIONS`` are now empty by
+registration. Nothing is excluded; the gate bounds the sharp interval and the
+corners are diagnostics. Left uncorrected this would have solicited an operator
+signature for a premise the module no longer holds.
 """
 
 from __future__ import annotations
