@@ -1,5 +1,44 @@
 # Crypto fee-floor arithmetic — the floor does NOT bind; power does
 
+> # ⚠ OVERTURNED 2026-08-29 — THE FEE FLOOR BINDS, BY ~2x
+>
+> Everything below analysed `alpha_event_ledger` P&L on 38,219 rows carrying a
+> market price — 2% of the population. **The actual paper book was sitting on
+> disk the whole time** at `data/paper_crypto_state.json`, and it says the
+> opposite:
+>
+>     initial            $10,000.00
+>     realized P&L       -$5,032.53      (-50.3% of capital)
+>     cumulative fees     $10,454.80
+>     ------------------------------------------------
+>     GROSS before fees  +$5,422.27      (realized + fees)
+>     fees / gross          1.93x
+>     per trade: gross +36.54c   fee -70.45c
+>     14,841 trades, 2,867 winners (19.3%)
+>
+> Identity check passes exactly: `initial + realized = cash` (496,747c).
+>
+> **C1 is WRONG. The fee floor binds by roughly 2x.** Fees are 1.93x gross
+> profit and have consumed more than the entire starting capital.
+>
+> **But the edge is REAL.** Gross is +$5,422 over 14,841 trades — +36.5c per
+> trade of genuine pre-cost alpha. The strategy is not wrong about direction; it
+> is wrong about which opportunities are worth paying for.
+>
+> **Why the earlier analysis missed it.** Two population errors compounding:
+> the ledger subset was 2% of rows and unrepresentative, and I computed a
+> SINGLE-CONTRACT fee per row (1.54c) when the book trades ~35 contracts per
+> position (70.45c/trade). Fees and gross both scale with size, so size is not
+> the lever — but my per-row fee understated the real cost by ~45x.
+>
+> **What this implies, and it is specific:** at 36.5c gross against 70.5c of fee,
+> most of those 14,841 trades were negative-EV before they were placed. The
+> structural floor derived below — 1-2 percentage points of probability edge —
+> is right; the system simply is not applying it as an entry filter. That is a
+> threshold problem, fixable in config, not a model problem.
+
+
+
 **2026-08-28. Measured on the production ledger. Zero model calls.**
 
 The gate a panel put in front of wiring any order-path consumer: does round-trip
