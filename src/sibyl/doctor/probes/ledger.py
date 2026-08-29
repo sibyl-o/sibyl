@@ -46,6 +46,11 @@ _LEDGER_TABLE = "public.alpha_event_ledger"
 # describe a cohort no scoreboard actually scores.
 _SETTLED_POPULATION = "settled_at IS NOT NULL AND COALESCE(is_backtest, FALSE) = FALSE"
 
+#: how far a domain's newest REAL settlement may lag its newest settlement of
+#: any kind before the gap is itself the finding. One day absorbs ordinary
+#: scheduling skew between a decision path and a shadow forecaster.
+_SHADOW_GAP_DAYS = 1.0
+
 # The paper daemon writes an exact 50 when it has no quote to record. It is a
 # sentinel, not a price, and `_market_rps_for_event` rejects the WHOLE event when
 # any bracket carries one. Kept as an int because the column is INTEGER, so this
@@ -103,7 +108,11 @@ SELECT
         WHERE market_price_cents = {_PLACEHOLDER_MARKET_CENTS}
     ) AS placeholder_price_rows,
     COUNT(*) FILTER (WHERE market_price_cents IS NULL) AS null_price_rows,
-    MAX(settled_at) AS newest_settled_at
+    MAX(settled_at) AS newest_settled_at,
+    COUNT(*) FILTER (WHERE COALESCE(record_only, FALSE) = FALSE) AS real_rows,
+    MAX(settled_at) FILTER (
+        WHERE COALESCE(record_only, FALSE) = FALSE
+    ) AS newest_real_settled_at
 FROM alpha_event_ledger
 WHERE {_SETTLED_POPULATION}
 GROUP BY domain
@@ -126,6 +135,11 @@ class DomainStats:
     placeholder_price_rows: int
     null_price_rows: int
     newest_settled_at: Any = None
+    #: rows a decision path actually acted on. A `record_only` row is a shadow
+    #: forecast: it settles and scores like a real one, so it keeps every count
+    #: and freshness check green while nothing is being decided.
+    real_rows: int = 0
+    newest_real_settled_at: Any = None
 
     @property
     def side_known_rows(self) -> int:
@@ -169,6 +183,8 @@ def parse_domain_row(row: dict[str, Any]) -> DomainStats:
         placeholder_price_rows=_coerce_int(row.get("placeholder_price_rows")),
         null_price_rows=_coerce_int(row.get("null_price_rows")),
         newest_settled_at=row.get("newest_settled_at"),
+        real_rows=int(row.get("real_rows") or 0),
+        newest_real_settled_at=row.get("newest_real_settled_at"),
     )
 
 
@@ -330,6 +346,7 @@ class LedgerProbe:
                 ),
             ),
             self._freshness_finding(stats, db_now),
+            self._shadow_masking_finding(stats, db_now),
         ]
         if len(rows) >= _MAX_DOMAIN_ROWS:
             findings.append(self._truncation_finding(len(rows)))
@@ -510,6 +527,97 @@ class LedgerProbe:
             measured=measured,
             inferred=inferred,
             remedy=remedy,
+        )
+
+    def _shadow_masking_finding(self, stats: list[DomainStats], db_now: Any) -> Finding:
+        """CHECK 5 — is a domain fresh only because its SHADOW is alive?
+
+        Crypto's real production stopped 2026-07-15 and its shadow forecaster
+        kept emitting for six more weeks. Row counts, settlement freshness and
+        1,590 scoreboard series all stayed green on shadow output alone, so the
+        domain that looked healthiest in the system had been dead since July.
+        nfl died loudly, with zero rows; crypto died invisibly.
+
+        A ``record_only`` row settles and scores exactly like a real one — that
+        is the point of it — so every check that counts settled rows is blind
+        here by construction. This is the one check that asks which rows a
+        decision path actually acted on.
+
+        Two states are reported and DELIBERATELY distinguished, because "it
+        stopped" and "it never started" call for different responses:
+
+        * **stalled** — real rows exist but the newest is materially older than
+          the newest settlement overall.
+        * **shadow-only** — the domain has never written a real row at all.
+          equities is this by design; saying so is not the same as saying it
+          broke.
+        """
+        stalled: list[tuple[DomainStats, float]] = []
+        never: list[DomainStats] = []
+        measured: dict[str, Any] = {
+            "population_filter": _SETTLED_POPULATION,
+            "db_now": _stamp(db_now),
+            "shadow_definition": "record_only IS NOT TRUE counts as real",
+            "domains_examined": len(stats),
+        }
+
+        for s in stats:
+            shadow = max(s.settled_rows - s.real_rows, 0)
+            measured[f"{s.domain}_real_rows"] = s.real_rows
+            measured[f"{s.domain}_shadow_rows"] = shadow
+            measured[f"{s.domain}_newest_settled_at"] = _stamp(s.newest_settled_at)
+            measured[f"{s.domain}_newest_real_settled_at"] = _stamp(s.newest_real_settled_at)
+            if s.real_rows == 0:
+                if s.settled_rows:
+                    never.append(s)
+                continue
+            real_age = _age_days(s.newest_real_settled_at, db_now)
+            any_age = _age_days(s.newest_settled_at, db_now)
+            if real_age is None or any_age is None:
+                continue
+            # the gap is what matters: a domain everything is stale on is the
+            # freshness check's job, not this one's.
+            if real_age - any_age >= _SHADOW_GAP_DAYS:
+                stalled.append((s, real_age))
+
+        severity = Severity.OK
+        if stalled or never:
+            severity = Severity.CRITICAL if stalled else Severity.WARN
+
+        names = [s.domain for s, _ in stalled] + [s.domain for s in never]
+        if not names:
+            headline = "no domain is kept fresh by shadow rows alone"
+        else:
+            headline = f"{len(names)} domain(s) fresh only on SHADOW rows: " + ", ".join(names)
+
+        bits: list[str] = []
+        for s, age in stalled:
+            bits.append(
+                f"{s.domain} last decided {_stamp(s.newest_real_settled_at)} "
+                f"({age:.1f}d ago) while still settling shadow rows today"
+            )
+        for s in never:
+            bits.append(
+                f"{s.domain} has NEVER written a real row ({s.settled_rows} settled, "
+                "all record_only) — by design for a record-only domain, but it "
+                "cannot be read as a live decision path"
+            )
+        inferred = "; ".join(bits) or (
+            "every domain's newest real settlement tracks its newest settlement"
+        )
+
+        return Finding(
+            probe=self.name,
+            severity=severity,
+            headline=headline,
+            measured=measured,
+            inferred=inferred,
+            remedy=(
+                "A shadow forecaster settles and scores like production, so row "
+                "counts and staleness stay green while nothing is decided. Check "
+                "the domain's paper daemon and whether its decision path is "
+                "writing record_only for everything."
+            ),
         )
 
     def _freshness_finding(self, stats: list[DomainStats], db_now: Any) -> Finding:
