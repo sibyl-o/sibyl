@@ -5943,7 +5943,9 @@ class LiveTrader:
             return None
         return signal.price_cents
 
-    def _weather_ladder_index(self, model: Any) -> dict[tuple[str, str, str], dict[float, float]]:
+    def _weather_ladder_index(
+        self, model: Any, generation: int
+    ) -> dict[tuple[str, str, str], dict[float, float]]:
         """`(city, date, metric) -> {threshold: coherent P(YES)}` from the model's memo.
 
         Reads the ladder the model ALREADY served this cycle rather than scoring
@@ -5962,7 +5964,15 @@ class LiveTrader:
         if not isinstance(memo, dict):
             return index
         for key, ladder in memo.items():
-            if not isinstance(key, tuple) or len(key) < 3 or not isinstance(ladder, dict):
+            # The key carries the ladder generation last; require it and MATCH it.
+            # Collapsing on (city, date, metric) alone and taking whatever came
+            # last is wrong twice over: an LRU orders by most-recently-USED, so a
+            # lookup of a stale entry moves it to the end and it wins; and a
+            # single event can hold several entries at different corrected_temp /
+            # sigma, which are different forecasts, not refinements of one.
+            if not isinstance(key, tuple) or len(key) < 6 or not isinstance(ladder, dict):
+                continue
+            if key[5] != generation:
                 continue
             city, target_date, metric = key[0], key[1], key[2]
             index[(str(city).upper(), str(target_date), str(metric))] = ladder
@@ -5992,6 +6002,12 @@ class LiveTrader:
 
         generation = _wx_generation_source().generation()
         if generation == self._weather_baseline_generation:
+            # Not silent. A generation that stops advancing — a skipped ladder
+            # rebuild, a feed outage — freezes the baseline permanently, and the
+            # frozen state is indistinguishable from a healthy one unless the
+            # skip itself is visible. That invisibility is the failure mode this
+            # whole path exists to end.
+            logger.debug("weather baseline: generation %s unchanged, skipped", generation)
             return
 
         registry = getattr(self, "_domain_registry", None)
@@ -6002,10 +6018,26 @@ class LiveTrader:
             except Exception:
                 logger.debug("weather baseline: get_model failed", exc_info=True)
         if model is None:
+            logger.warning(
+                "weather baseline: no model for gen=%s over %s scanned contracts "
+                "— no observations recorded",
+                generation,
+                len(contract_ids),
+            )
             return
 
-        index = self._weather_ladder_index(model)
+        index = self._weather_ladder_index(model, generation)
         if not index:
+            # Model present but nothing on THIS generation: the ladder memo has
+            # not been populated for it yet, or this pass ran before the weather
+            # pricing loop. Either way it is an anomaly, not a routine skip.
+            logger.warning(
+                "weather baseline: empty ladder index for gen=%s (memo=%s) over %s "
+                "scanned contracts — no observations recorded",
+                generation,
+                len(getattr(model, "_ladder_memo", ()) or ()),
+                len(contract_ids),
+            )
             return
 
         from sibyl.domains.weather.baseline_observations import build_observation_signals
@@ -6028,39 +6060,79 @@ class LiveTrader:
             except Exception:
                 return None
 
-        def _quote_for(cid: str) -> tuple[int, int, datetime] | None:
+        def _quote_for(cid: str) -> tuple[int, int, datetime, float | None] | None:
             info = self._quote_quality_info(cid)
             if not info:
                 return None
             bid, ask, seen = info.get("bid_cents"), info.get("ask_cents"), info.get("updated_at")
             if bid is None or ask is None or seen is None:
                 return None
-            return int(bid), int(ask), seen
+            # Passed through UNCOERCED: the builder validates types before it
+            # converts, and an int() here would truncate a float and turn a bool
+            # into 1, defeating the guard downstream.
+            return bid, ask, seen, info.get("age_s")
 
         signals, funnel = build_observation_signals(
             contract_ids=contract_ids,
             probability_for=_probability_for,
             quote_for=_quote_for,
             now=datetime.now(UTC),
+            # Deterministic per generation, so a retry after a partial write
+            # re-derives the SAME snapshot ids instead of forking the ladder.
+            snapshot_key=f"gen{generation}",
         )
-        for signal in signals:
-            self._record_alpha_prediction(signal)
 
-        self._weather_baseline_generation = generation
-        # scanned-vs-recorded on every pass: a baseline that silently shrinks is
-        # how a selected set poses as a complete one, which is the defect this
-        # whole path exists to correct. `logger` here is stdlib, not structlog —
-        # %-style, no structured kwargs.
+        written = 0
+        for signal in signals:
+            try:
+                self._record_alpha_prediction(signal)
+                written += 1
+            except Exception:
+                logger.warning(
+                    "weather baseline: record failed for %s", signal.contract_id, exc_info=True
+                )
+        funnel["written"] = written
+
+        # scanned-vs-written on every pass. `logger` here is stdlib, not
+        # structlog — %-style, no structured kwargs.
         logger.info(
-            "weather baseline observations: gen=%s scanned=%s recorded=%s "
-            "no_probability=%s no_quote=%s unparseable=%s",
+            "weather baseline observations: gen=%s scanned=%s written=%s built=%s "
+            "no_probability=%s no_quote=%s one_sided=%s crossed=%s stale=%s unparseable=%s",
             generation,
             funnel["scanned"],
+            written,
             funnel["recorded"],
             funnel["no_probability"],
             funnel["no_quote"],
+            funnel["one_sided"],
+            funnel["crossed"],
+            funnel["stale_quote"],
             funnel["unparseable"],
         )
+
+        if written < funnel["recorded"]:
+            # Do NOT consume the generation on a partial write. Stamping here
+            # would retire the snapshot with rows missing and nothing would retry
+            # until the next ladder rebuild; leaving it unstamped lets the next
+            # pass re-derive the identical snapshot ids and fill the gap.
+            logger.warning(
+                "weather baseline: partial write %s/%s for gen=%s — generation NOT "
+                "consumed, next pass will retry",
+                written,
+                funnel["recorded"],
+                generation,
+            )
+            return
+        if written == 0:
+            logger.warning(
+                "weather baseline: gen=%s produced NO observations from %s scanned "
+                "— generation NOT consumed",
+                generation,
+                funnel["scanned"],
+            )
+            return
+
+        self._weather_baseline_generation = generation
 
     def _record_alpha_prediction(self, signal: Any) -> None:
         """Record an open alpha_event_ledger row for a prediction (ADR-021).

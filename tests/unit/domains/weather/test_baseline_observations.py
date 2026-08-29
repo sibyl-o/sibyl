@@ -38,10 +38,10 @@ LADDER = {
     "KXHIGHCHI-26AUG27-B70.5": 0.88,
 }
 QUOTES = {
-    "KXHIGHNY-26AUG27-B80.5": (68, 72, SEEN),
-    "KXHIGHNY-26AUG27-B84.5": (40, 45, SEEN),
-    "KXHIGHNY-26AUG27-B86.5": (9, 13, SEEN),
-    "KXHIGHCHI-26AUG27-B70.5": (85, 89, SEEN),
+    "KXHIGHNY-26AUG27-B80.5": (68, 72, SEEN, 3.0),
+    "KXHIGHNY-26AUG27-B84.5": (40, 45, SEEN, 3.0),
+    "KXHIGHNY-26AUG27-B86.5": (9, 13, SEEN, 3.0),
+    "KXHIGHCHI-26AUG27-B70.5": (85, 89, SEEN, 3.0),
 }
 
 
@@ -53,6 +53,7 @@ def _build(contract_ids=None, ladder=None, quotes=None):
         probability_for=lambda cid: ladder.get(cid),
         quote_for=lambda cid: quotes.get(cid),
         now=NOW,
+        snapshot_key="gen7",
     )
 
 
@@ -114,7 +115,7 @@ def test_the_exact_touch_is_always_recoverable_so_the_mid_is_never_lossy():
     ledger columns, and the exact float mid is recoverable from it — that is what
     an analysis must use, and it is exact for every spread.
     """
-    quotes = {c: (10 + 2 * i, 15 + 2 * i, SEEN) for i, c in enumerate(LADDER)}
+    quotes = {c: (10 + 2 * i, 15 + 2 * i, SEEN, 3.0) for i, c in enumerate(LADDER)}
     sigs, _ = _build(quotes=quotes)
 
     for s in sigs:
@@ -143,7 +144,7 @@ def test_a_contract_the_model_could_not_score_is_not_an_observation():
 def test_a_contract_without_a_two_sided_quote_is_not_an_observation():
     """The whole purpose is a market baseline; a row with no market is not one.
     Counted, not silently dropped."""
-    sigs, funnel = _build(quotes={"KXHIGHNY-26AUG27-B80.5": (68, 72, SEEN)})
+    sigs, funnel = _build(quotes={"KXHIGHNY-26AUG27-B80.5": (68, 72, SEEN, 3.0)})
     assert [s.contract_id for s in sigs] == ["KXHIGHNY-26AUG27-B80.5"]
     assert funnel["no_quote"] == 3
 
@@ -152,10 +153,10 @@ def test_a_crossed_or_inverted_quote_is_refused():
     """bid > ask is not a market. Recording it as one would put a negative
     spread into the baseline."""
     sigs, funnel = _build(
-        quotes={"KXHIGHNY-26AUG27-B80.5": (72, 68, SEEN)},
+        quotes={c: (72, 68, SEEN, 3.0) for c in LADDER},
     )
     assert sigs == []
-    assert funnel["no_quote"] == 4
+    assert funnel["crossed"] == 4, "a crossed book is its own cause, not 'no quote'"
 
 
 def test_non_weather_contracts_are_ignored():
@@ -170,3 +171,69 @@ def test_the_builder_is_deterministic():
     assert [(s.contract_id, (s.metadata or {})["snapshot_id"]) for s in a] == [
         (s.contract_id, (s.metadata or {})["snapshot_id"]) for s in b
     ]
+
+
+# ── the causes that were conflated, kept apart ───────────────────────────────
+
+
+def test_a_one_sided_book_is_counted_apart_from_a_missing_one():
+    """Kalshi quotes 1-99, so a 0 bid means NO bid. Those cluster hard on the
+    extremes — a book with no bid is overwhelmingly a 1c contract — so folding
+    them into a generic "no quote" would re-thin exactly the 3c/96c buckets the
+    inverted calibration curve lived in. Counted separately so the under-coverage
+    is visible rather than inferred."""
+    sigs, funnel = _build(quotes={c: (0, 4, SEEN, 3.0) for c in LADDER})
+    assert sigs == []
+    assert funnel["one_sided"] == 4
+    assert funnel["no_quote"] == 0
+
+
+def test_a_stale_quote_is_refused():
+    """Storing `quote_observed_at` is not enforcing it. A quote hours old,
+    recorded at its mid against a predicted_at of now, asserts a market that was
+    not there — worse than no quote for an at-price statistic."""
+    sigs, funnel = _build(quotes={c: (40, 45, SEEN, 9_999.0) for c in LADDER})
+    assert sigs == []
+    assert funnel["stale_quote"] == 4
+
+
+def test_a_fresh_quote_with_unknown_age_is_still_usable():
+    """Unknown age is not evidence of staleness; refusing it would silently drop
+    every venue that does not report one."""
+    sigs, _ = _build(quotes={c: (40, 45, SEEN, None) for c in LADDER})
+    assert len(sigs) == 4
+
+
+def test_a_float_quote_cannot_slip_through_by_coercion():
+    """Types are validated BEFORE conversion. An int() applied first would
+    truncate 3.9 to 3 and turn True into 1, defeating the guard."""
+    sigs, funnel = _build(quotes={c: (3.9, 45.2, SEEN, 3.0) for c in LADDER})
+    assert sigs == []
+    assert funnel["no_quote"] == 4
+
+
+def test_a_bool_quote_cannot_be_stored_as_one_cent():
+    sigs, funnel = _build(quotes={c: (True, 45, SEEN, 3.0) for c in LADDER})
+    assert sigs == []
+    assert funnel["no_quote"] == 4
+
+
+def test_the_snapshot_id_is_deterministic_per_generation():
+    """Keyed on the generation, not the wall clock, so a retry after a partial
+    write re-derives the SAME ids instead of forking the ladder."""
+    a, _ = _build()
+    b = build_observation_signals(
+        contract_ids=list(LADDER),
+        probability_for=lambda cid: LADDER.get(cid),
+        quote_for=lambda cid: QUOTES.get(cid),
+        now=datetime(2027, 1, 1, tzinfo=UTC),  # a DIFFERENT wall clock
+        snapshot_key="gen7",
+    )[0]
+    assert [x.metadata["snapshot_id"] for x in a] == [x.metadata["snapshot_id"] for x in b]
+
+
+def test_a_duplicate_contract_id_yields_one_observation():
+    """A repeated id would otherwise double-weight one strike in a snapshot."""
+    sigs, funnel = _build(contract_ids=["KXHIGHNY-26AUG27-B80.5"] * 3)
+    assert len(sigs) == 1
+    assert funnel["scanned"] == 1

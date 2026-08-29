@@ -1384,12 +1384,32 @@ _SCALAR_SERIES_INSERT = (
 # scorer's per-metric filter keeps them apart.
 # ``compute_weather_crps_scoreboard`` parses the threshold/direction/metric from the
 # ``contract_id`` (and the aliased ``scalar_bracket_event_id``).
+# OBSERVATIONS ONLY, and that is a deliberate series cutover, not a tightening.
+#
+# Weather writes two kinds of row for one contract. The DECISION rows exist only
+# where the model disagreed with the market by more than `min_edge_cents` — a
+# selection on disagreement — over whichever strikes happened to clear it. The
+# OBSERVATION rows (`weather/baseline_observations.py`) are one uniform P(YES)
+# per SCANNED contract, with the coherent ladder and a real two-sided quote.
+#
+# Scoring their union does two wrong things at once: it double-weights every
+# traded contract, and it re-weights the series toward the selected subset.
+# Scoring only the decision rows — what this did before — computes CRPS over a
+# ladder chosen for disagreement, which is how the market's calibration curve
+# came out exactly inverted (3c contracts resolving YES 63.6%, 96c resolving
+# 0.0%) on this very ledger.
+#
+# Until the observation recorder has run, weather therefore scores n=0 here
+# rather than continuing a number computed on a selected sub-ladder. An empty
+# honest series beats a populated misleading one, and weather is outside
+# LIVE_GATE_DOMAINS, so nothing live consumes it.
 _CRPS_LEDGER_SELECT = (
     "SELECT predicted_prob, outcome, contract_id, predicted_at, settled_at, "
     "horizon_bucket, realized_value, event_ticker AS scalar_bracket_event_id "
     "FROM alpha_event_ledger "
     "WHERE model_id = %s AND model_version = %s AND domain = %s "
     "AND COALESCE(is_backtest, FALSE) = FALSE "
+    "AND COALESCE(record_only, FALSE) = TRUE "
     "AND NOT COALESCE(quarantined, FALSE) "  # migration 052 (see _LEDGER_SELECT)
     "AND event_ticker IN ("
     "  SELECT event_ticker FROM alpha_event_ledger "
@@ -1398,6 +1418,11 @@ _CRPS_LEDGER_SELECT = (
     # migration 052: exclude quarantined rows from the recency ranking too, or a
     # contaminated row's settled_at could claim a top-N slot the outer query then drops.
     "  AND NOT COALESCE(quarantined, FALSE) "
+    # Rank over the SAME population the outer query scores. A decision row's
+    # settled_at would otherwise claim a top-N slot for an event that has no
+    # observations, and the outer query would then drop it — silently shrinking
+    # the cohort by exactly the events that traded most.
+    "  AND COALESCE(record_only, FALSE) = TRUE "
     "  AND event_ticker IS NOT NULL "
     "  GROUP BY event_ticker ORDER BY max(settled_at) DESC LIMIT %s"
     ") "

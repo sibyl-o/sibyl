@@ -36,7 +36,12 @@ def _trader(monkeypatch, *, ladder, quote=(40, 45, SEEN), contract_ids=None):
     t._quote_quality_info = lambda cid: (
         None
         if quote is None
-        else {"bid_cents": quote[0], "ask_cents": quote[1], "updated_at": quote[2]}
+        else {
+            "bid_cents": quote[0],
+            "ask_cents": quote[1],
+            "updated_at": quote[2],
+            "age_s": 3.0,
+        }
     )
     t.recorded = []
     t._record_alpha_prediction = t.recorded.append
@@ -95,12 +100,20 @@ def test_one_ladder_generation_records_once(monkeypatch, ladder):
 
 
 def test_a_new_generation_records_again(monkeypatch, ladder):
-    t = _trader(monkeypatch, ladder=ladder)
+    """A fresh forecast is a fresh observation — but only when the memo actually
+    HAS a ladder for the new generation. The gen-8 entry below is what makes this
+    a test of re-recording rather than of the generation filter."""
+    both = {
+        **ladder,
+        ("NY", "2026-08-27", "daily_high", 85.0, 3.1, 8): {80.5: 0.75, 84.5: 0.47, 86.5: 0.15},
+    }
+    t = _trader(monkeypatch, ladder=both)
     t._record_weather_baseline_observations()
     first = len(t.recorded)
     monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: 8, raising=False)
     t._record_weather_baseline_observations()
     assert len(t.recorded) == first * 2, "a fresh forecast is a fresh observation"
+    assert t.recorded[-1].model_prob == pytest.approx(0.15), "must use the gen-8 ladder"
 
 
 def test_no_quote_means_no_observation(monkeypatch, ladder):
@@ -151,3 +164,59 @@ def test_the_recorder_is_invoked_fail_soft(monkeypatch):
     idx = src.index("_record_weather_baseline_observations()")
     window = src[max(0, idx - 400) : idx + 200]
     assert "try:" in window and "except Exception" in window
+
+
+# ── the freeze and partial-write paths ───────────────────────────────────────
+
+
+def test_a_generation_producing_nothing_is_not_consumed(monkeypatch, ladder):
+    """Quotes not warm yet must not retire the snapshot. Consuming a generation
+    that wrote zero rows means nothing retries until the next ladder rebuild —
+    the baseline goes missing for a whole cycle with no failure anywhere."""
+    t = _trader(monkeypatch, ladder=ladder, quote=None)
+    t._record_weather_baseline_observations()
+    assert t.recorded == []
+    assert t._weather_baseline_generation != 7, "an empty pass must be retried"
+
+    t2 = _trader(monkeypatch, ladder=ladder)
+    t2._weather_baseline_generation = t._weather_baseline_generation
+    t2._record_weather_baseline_observations()
+    assert len(t2.recorded) == 3, "the retry must actually record"
+
+
+def test_a_partial_write_does_not_consume_the_generation(monkeypatch, ladder):
+    """Same argument one step in: some rows landed, so the snapshot is
+    incomplete. The deterministic snapshot_id makes the retry idempotent."""
+    t = _trader(monkeypatch, ladder=ladder)
+    calls = {"n": 0}
+
+    def _flaky(sig):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("ledger blip")
+        t.recorded.append(sig)
+
+    t._record_alpha_prediction = _flaky
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 2
+    assert t._weather_baseline_generation != 7
+
+
+def test_a_stale_generation_in_the_memo_is_not_used(monkeypatch):
+    """The memo is an LRU ordered by most-recently-USED. A lookup of an old
+    entry moves it to the end, so 'last wins' can select a stale ladder. The
+    generation in the key is the only thing that settles it."""
+    stale = {("NY", "2026-08-27", "daily_high", 70.0, 9.9, 6): {80.5: 0.01, 84.5: 0.01, 86.5: 0.01}}
+    fresh = {("NY", "2026-08-27", "daily_high", 84.0, 3.2, 7): {80.5: 0.71, 84.5: 0.43, 86.5: 0.12}}
+    # stale inserted LAST, so a naive last-wins collapse would take it
+    t = _trader(monkeypatch, ladder={**fresh, **stale})
+    t._record_weather_baseline_observations()
+    probs = {s.contract_id: s.model_prob for s in t.recorded}
+    assert probs["KXHIGHNY-26AUG27-B80.5"] == pytest.approx(0.71), "stale ladder was used"
+
+
+def test_a_memo_with_no_entry_for_this_generation_records_nothing(monkeypatch):
+    only_old = {("NY", "2026-08-27", "daily_high", 70.0, 9.9, 6): {80.5: 0.5}}
+    t = _trader(monkeypatch, ladder=only_old)
+    t._record_weather_baseline_observations()
+    assert t.recorded == []

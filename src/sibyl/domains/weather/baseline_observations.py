@@ -44,10 +44,31 @@ from sibyl.trading.signal import Signal
 
 __all__ = ["build_observation_signals"]
 
+#: A quote older than this describes a market that is no longer there.
+_MAX_QUOTE_AGE_S = 300.0
+
 # What a scanned contract can fail to become, and why. Reported rather than
 # dropped: a baseline that silently shrinks is how a selected set poses as a
 # complete one, which is the defect this module exists to correct.
-_FUNNEL_KEYS = ("scanned", "unparseable", "no_probability", "no_quote", "recorded")
+# What a scanned contract can fail to become, and why. Reported rather than
+# dropped: a baseline that silently shrinks is how a selected set poses as a
+# complete one, which is the defect this module exists to correct.
+#
+# The causes are kept APART because they fail in different directions and at
+# different prices. `one_sided` in particular clusters on the extremes — a book
+# with no bid or no ask is overwhelmingly a 1c or 99c contract — so folding it
+# into a generic "no quote" would quietly re-thin exactly the 3c/96c buckets
+# where the inverted calibration curve lived.
+_FUNNEL_KEYS = (
+    "scanned",
+    "unparseable",
+    "no_probability",
+    "no_quote",
+    "one_sided",
+    "crossed",
+    "stale_quote",
+    "recorded",
+)
 
 
 def _event_key(contract_id: str) -> str | None:
@@ -70,8 +91,10 @@ def build_observation_signals(
     *,
     contract_ids: Iterable[str],
     probability_for: Callable[[str], float | None],
-    quote_for: Callable[[str], tuple[int, int, datetime] | None],
+    quote_for: Callable[[str], tuple[int, int, datetime, float | None] | None],
     now: datetime,
+    snapshot_key: str,
+    max_quote_age_s: float = _MAX_QUOTE_AGE_S,
 ) -> tuple[list[Signal], dict[str, int]]:
     """One observation ``Signal`` per scanned contract, plus an eligibility funnel.
 
@@ -87,9 +110,9 @@ def build_observation_signals(
     """
     funnel = dict.fromkeys(_FUNNEL_KEYS, 0)
     out: list[Signal] = []
-    stamp = now.isoformat()
-
-    for cid in contract_ids:
+    # De-dupe defensively: a repeated contract id would otherwise produce two
+    # observations for one strike in a single snapshot, double-weighting it.
+    for cid in dict.fromkeys(contract_ids):
         funnel["scanned"] += 1
         event = _event_key(cid)
         if not event:
@@ -108,9 +131,17 @@ def build_observation_signals(
         if quote is None:
             funnel["no_quote"] += 1
             continue
-        bid, ask, observed_at = quote
-        if not _usable_touch(bid, ask):
-            funnel["no_quote"] += 1
+        bid, ask, observed_at, age_s = quote
+        reason = _touch_defect(bid, ask)
+        if reason is not None:
+            funnel[reason] += 1
+            continue
+        # Storing `quote_observed_at` is not the same as enforcing it. A quote
+        # hours old, recorded at its mid against a `predicted_at` of now, is
+        # worse than no quote at all for an at-price calibration statistic: it
+        # asserts a market that was not there.
+        if age_s is not None and age_s > max_quote_age_s:
+            funnel["stale_quote"] += 1
             continue
 
         # A convenience value, NOT the authority. `price_cents` is an int, so
@@ -124,7 +155,7 @@ def build_observation_signals(
 
         metadata: dict[str, Any] = {
             "record_only": True,
-            "snapshot_id": f"{event}@{stamp}",
+            "snapshot_id": f"{event}@{snapshot_key}",
             # Uniform P(YES). The decision rows carry SIDE-RELATIVE confidence;
             # stamping forecast_prob explicitly keeps the ledger from having to
             # infer an orientation, which is how a NO-side book once recorded
@@ -133,6 +164,7 @@ def build_observation_signals(
             "quote_bid_cents": int(bid),
             "quote_ask_cents": int(ask),
             "quote_observed_at": observed_at,
+            "quote_age_s": age_s,
             "spread_cents": int(ask) - int(bid),
             "observation": True,
         }
@@ -161,24 +193,26 @@ def build_observation_signals(
     return out, funnel
 
 
-def _usable_touch(bid: Any, ask: Any) -> bool:
-    """A two-sided, uncrossed, in-range touch — or it is not a market.
+def _touch_defect(bid: Any, ask: Any) -> str | None:
+    """The funnel key naming why this is not a usable touch, or None if it is.
 
-    ``bool`` is a subclass of ``int``, so a stray flag would otherwise be stored
-    as a 1c quote. A crossed book (bid > ask) is refused rather than normalised:
-    recording it would put a negative spread into the baseline, and the cost of
-    dropping a real-but-crossed quote is one missing observation, while the cost
-    of accepting one is a baseline that cannot be trusted.
+    Returns a REASON rather than a bool so the caller can count causes apart.
+    Kalshi quotes in 1-99, so a 0 bid means "no bid" and a 100 ask means "no
+    ask" — a one-sided book, not a market, and one that occurs overwhelmingly on
+    contracts already priced at an extreme. A crossed book (bid > ask) is
+    refused rather than normalised: recording it would put a negative spread
+    into the baseline.
+
+    ``bool`` is a subclass of ``int``, so the explicit check keeps a stray flag
+    from being stored as a 1c quote. Types are validated BEFORE any coercion —
+    an ``int()`` applied first would silently truncate a float 3.9 to 3 and turn
+    ``True`` into 1, defeating the guard it was meant to feed.
     """
-    if not _cent(bid) or not _cent(ask):
-        return False
-    return int(bid) <= int(ask)
-
-
-def _cent(v: Any) -> bool:
-    """A contract price in cents: a real int, strictly inside (0, 100).
-
-    ``bool`` is a subclass of ``int``, so without the explicit check a stray flag
-    would be stored as a 1c quote.
-    """
-    return isinstance(v, int) and not isinstance(v, bool) and 0 < v < 100
+    for v in (bid, ask):
+        if not isinstance(v, int) or isinstance(v, bool):
+            return "no_quote"
+    if not (0 < bid < 100) or not (0 < ask < 100):
+        return "one_sided"
+    if bid > ask:
+        return "crossed"
+    return None
