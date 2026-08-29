@@ -166,8 +166,17 @@ ck "installer  pre-commit symlink present    OK" 0 "$([ -L "$wt_hooks/pre-commit
 ck "installer  pre-push   symlink present    OK" 0 "$([ -L "$wt_hooks/pre-push" ] && echo 0 || echo 1)"
 
 echo "== pre-push gate (_session-prepush-gate.sh) — fail-open outside the sibyl repo =="
-ck "prepush  non-sibyl repo (no pyproject)  ALLOW" 0 "$( ( cd "$TMP" && bash "$GH/_session-prepush-gate.sh" >/dev/null 2>&1; echo $? ) )"
-ck "prepush  GUARD_DISABLE bypass            ALLOW" 0 "$( ( cd "$TMP" && SIBYL_SESSION_GUARD_DISABLE=1 bash "$GH/_session-prepush-gate.sh" >/dev/null 2>&1; echo $? ) )"
+# `</dev/null` is LOAD-BEARING, not tidiness. The gate reads git's ref list from
+# stdin and guards that read with `[ ! -t 0 ]` — i.e. it assumes "not a terminal
+# ⇒ git piped me refs". These two cases pipe nothing. Run from a terminal that
+# is fine (stdin is a tty, the read is skipped); run NON-INTERACTIVELY — CI, an
+# agent, `just pre-push >log 2>&1` — stdin is not a tty but never reaches EOF,
+# so the read BLOCKS FOREVER and the whole gate hangs. Observed 2026-08-29: six
+# orphaned gate processes, one wedged 57 minutes.
+# Redirecting from /dev/null models what git actually does — it always pipes,
+# possibly an empty list — so the read gets EOF immediately in every context.
+ck "prepush  non-sibyl repo (no pyproject)  ALLOW" 0 "$( ( cd "$TMP" && bash "$GH/_session-prepush-gate.sh" </dev/null >/dev/null 2>&1; echo $? ) )"
+ck "prepush  GUARD_DISABLE bypass            ALLOW" 0 "$( ( cd "$TMP" && SIBYL_SESSION_GUARD_DISABLE=1 bash "$GH/_session-prepush-gate.sh" </dev/null >/dev/null 2>&1; echo $? ) )"
 
 echo "== pre-push gate — main branch protection (folded-in scripts/git-hooks/pre-push) =="
 # git feeds ref updates on stdin: "<local_ref> <local_sha> <remote_ref> <remote_sha>".
