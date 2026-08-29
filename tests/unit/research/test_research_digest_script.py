@@ -137,7 +137,7 @@ def _setup_tournament(tmp_path: Path, name: str, ics: list[float]) -> EquityTour
         t.record_round(
             RoundResult(
                 challenger_name=name,
-                round_at=f"2026-01-{i + 1:02d}",
+                round_at=f"2026-01-{1 + 7 * i:02d}",  # weekly (#2006)
                 ic=ic,
                 n_observations=400,
                 n_tickers=400,

@@ -207,7 +207,7 @@ class TestPruneUnderperformers:
             t.record_round(
                 RoundResult(
                     challenger_name=name,
-                    round_at=f"2026-02-{start_day + i:02d}",
+                    round_at=f"2026-02-{start_day + 7 * i:02d}",  # weekly (#2006)
                     ic=ic,
                     n_observations=100,
                     n_tickers=50,
@@ -375,7 +375,9 @@ class TestLeaderboard:
             t.record_round(
                 RoundResult(
                     challenger_name="winner",
-                    round_at=f"2026-01-{i + 1:02d}",
+                    # WEEKLY (#2006): consecutive days no longer count as
+                    # separate evidence toward the streak.
+                    round_at=f"2026-01-{1 + 7 * i:02d}",
                     ic=0.15,
                     n_observations=400,
                     n_tickers=400,

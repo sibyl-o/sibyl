@@ -37,6 +37,15 @@ Both modes run ``auto_promote_eligible`` afterward (unless
 Designed for **weekly** systemd-timer execution — the tournament's
 promotion semantics are "≥4 consecutive *weeks* of sustained lead" (see
 ``Tournament`` docstring), so the canonical cadence is weekly, not daily.
+
+Until #2006 that sentence was only true because of the timer:
+``_consecutive_lead_streak`` counted ROUNDS with no elapsed-time check, so
+four runs of this script in one morning satisfied a month-long gate. The
+spacing is now enforced in the gate itself
+(``Tournament.MIN_ROUND_SPACING_DAYS``), so running this off-schedule can no
+longer manufacture streak. Note ADR-005 §1 states the bar as "≥4 consecutive
+walk-forward *rounds*"; with the spacing rule those two readings finally
+agree.
 A templated unit covers every domain::
 
     sibyl-tournament-round@crypto.timer    →  --domain crypto --all-active
