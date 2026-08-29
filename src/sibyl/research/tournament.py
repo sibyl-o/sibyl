@@ -208,12 +208,32 @@ class Reason(str):
     stories, and collapsing them would destroy a distinction the archive exists
     to record. That was decided by argument in an earlier review; here it is
     decided by construction.
+
+    TWO TRAPS, both deliberate, both load-bearing on the ``str`` inheritance
+    that makes this non-breaking (panel #2020 flagged both; neither is fixed by
+    overriding, because the override would destroy the compatibility that is
+    this class's entire reason to exist):
+
+    1. ``==`` and ``hash`` are ``str``'s, so two DIFFERENT codes sharing detail
+       text compare equal and collapse to one entry in a ``set``/``dict``.
+       Overriding ``__eq__`` would break ``decision.reason == BASELINE_REASON``.
+       So: NEVER key a container on a ``Reason``. Key on ``reason.code``.
+    2. Every ``str`` operation returning a new object -- ``.strip()``, ``+``,
+       slicing, an f-string -- yields a plain ``str`` and DROPS ``.code``,
+       after which the key path silently falls back to the legacy normaliser
+       and produces a DIFFERENT key for the same rule, forking the archive.
+       No live path does this today (emission goes straight to ``_verdict_key``
+       with no string op between), and ``test_reason_code_survives_to_the_key``
+       pins that. Do not insert one.
+
+    ``.code`` DOES survive ``pickle``, ``copy`` and ``deepcopy`` (3.11+ restores
+    slot state after ``__getnewargs__``); that was measured, not assumed.
     """
 
     __slots__ = ("code",)
 
     def __new__(cls, code: ReasonCode, detail: str = "") -> Reason:
-        obj = super().__new__(cls, detail or str(code))
+        obj = super().__new__(cls, detail or code.value)
         obj.code = code  # type: ignore[attr-defined]
         return obj
 
@@ -362,11 +382,22 @@ def deflated_sharpe_ratio(
     var_sr = (1.0 - skew * sample_sharpe + (kurtosis - 1) / 4.0 * sample_sharpe**2) / (
         n_observations - 1
     )
-    if var_sr <= 0:
+    # NaN-BLIND GUARDS (panel #2020, confirmed reachable). `var_sr <= 0` is
+    # False for NaN, so a non-finite sample_sharpe used to fall through to
+    # erfc and return NaN -- and NaN then PASSED the promotion gate, because
+    # `nan < dsr_floor` is also False. The fail direction was OPEN on a gate
+    # whose entire job is to refuse. Reachable: one NaN daily return makes
+    # statistics.stdev NaN, `std <= 0` is NaN-blind too, so per_period_sharpe
+    # returns NaN and it arrives here. Refuse non-finite input up front and
+    # never emit a non-finite DSR -- 0.0 is the conservative pole (reject).
+    if not math.isfinite(sample_sharpe):
+        return 0.0
+    if not math.isfinite(var_sr) or var_sr <= 0:
         return 1.0 if sample_sharpe > sr_zero else 0.0
     z = (sample_sharpe - sr_zero) / math.sqrt(var_sr)
     # Standard normal CDF via erfc (no scipy needed)
-    return 0.5 * math.erfc(-z / math.sqrt(2.0))
+    result = 0.5 * math.erfc(-z / math.sqrt(2.0))
+    return result if math.isfinite(result) else 0.0
 
 
 def compute_round_ic(predictions: list[float], realized: list[float]) -> tuple[float | None, int]:
@@ -1199,13 +1230,29 @@ class Tournament:
                     f"streak {entry.consecutive_lead_rounds} below required {streak_required}",
                 ),
             )
-        if entry.deflated_sharpe is None or entry.deflated_sharpe < dsr_floor:
-            dsr_str = "None" if entry.deflated_sharpe is None else f"{entry.deflated_sharpe:.3f}"
+        # Defence in depth: deflated_sharpe_ratio no longer emits a non-finite
+        # value, but this gate must not depend on its caller for a fail-CLOSED
+        # property. `nan < floor` is False, so an unguarded comparison would
+        # let a NaN through the one check meant to stop it.
+        # Bound to a local so the narrowing is LOCAL: a `_dsr_uncomputable`
+        # boolean left the `<` comparison resting on a non-local invariant that
+        # the type checker could not see and a reader had to reconstruct.
+        dsr_value = entry.deflated_sharpe
+        if dsr_value is None or not math.isfinite(dsr_value):
+            dsr_str = "None" if dsr_value is None else f"{dsr_value:.3f}"
+            # Prose says UNCOMPUTABLE, not "below floor" -- NaN is neither
+            # computed nor below anything. Saying "below floor" for a value
+            # that was never computed is the review-corrupting kind of wrong
+            # comment. Safe to word honestly now: since #2005 the archive key
+            # comes from the CODE, so message text no longer moves it.
             return False, Reason(
-                ReasonCode.DSR_UNCOMPUTABLE
-                if entry.deflated_sharpe is None
-                else ReasonCode.DSR_BELOW_FLOOR,
-                f"DSR {dsr_str} below floor {dsr_floor:.3f}",
+                ReasonCode.DSR_UNCOMPUTABLE,
+                f"DSR {dsr_str} uncomputable (floor {dsr_floor:.3f})",
+            )
+        if dsr_value < dsr_floor:
+            return False, Reason(
+                ReasonCode.DSR_BELOW_FLOOR,
+                f"DSR {dsr_value:.3f} below floor {dsr_floor:.3f}",
             )
         # D2 degeneracy-guard — fail-open on None (see docstring).
         if entry.pred_std is not None and entry.pred_std < min_pred_std:
@@ -1657,7 +1704,11 @@ class Tournament:
         # review passes.
         code = getattr(reason, "code", None)
         if code is not None:
-            return str(code)
+            # `.value`, never `str(code)`: this IS the archive key, and
+            # `str()` on a plain Enum yields "ReasonCode.NO_MEAN_IC". One
+            # base-class edit would silently re-key the whole archive with
+            # no type error to catch it.
+            return str(code.value)
         text = (reason or "").strip() or "unknown"
         for prefix in cls._VARIABLE_REASON_PREFIXES:
             if text == prefix or text.startswith(prefix + ":"):

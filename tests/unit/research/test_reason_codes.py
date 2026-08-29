@@ -112,3 +112,44 @@ def test_the_emission_sites_actually_carry_codes():
         assert getattr(reason, "code", None) == ReasonCode.NO_MEAN_IC, (
             "the site must attach a code, not just return a string"
         )
+
+
+# --- panel #2020: the two findings that survived verification ---------------
+
+
+def test_reason_code_survives_to_the_key():
+    """No string op may sit between emission and the key.
+
+    A `.strip()`, `+`, slice or f-string anywhere on that path yields a plain
+    `str`, drops `.code`, and the legacy normaliser then produces a DIFFERENT
+    key for the same rule — forking the archive with no signal at all. No live
+    path does this today; this is the guarantee that keeps it that way, rather
+    than a comment asking nicely.
+    """
+    r = Reason(ReasonCode.DSR_BELOW_FLOOR, "DSR 0.100 below floor 0.500")
+    assert Tournament._stable_reason(r) == "dsr_below_floor"
+    # what the regression looks like, spelled out so the pin is unambiguous
+    assert Tournament._stable_reason(r.strip()) == "DSR # below floor #"
+
+
+def test_the_key_is_the_enum_value_not_its_repr():
+    """`str()` on a plain Enum yields "ReasonCode.X". This value IS the archive
+    key, so a base-class edit would silently re-key everything with no type
+    error to catch it. `.value` is explicit and version-proof."""
+    for code in ReasonCode:
+        assert Tournament._stable_reason(Reason(code, "any detail")) == code.value
+
+
+def test_two_codes_sharing_prose_collapse_in_a_set():
+    """A DELIBERATE trap, pinned so it is discovered here and not in the archive.
+
+    `==`/`hash` are `str`'s — which is exactly what makes `decision.reason ==
+    BASELINE_REASON` keep working — so two different codes with the same detail
+    text are one object to a `set`. Overriding `__eq__` would break the
+    compatibility this class exists for. The rule is: key on `.code`, never on
+    the `Reason`.
+    """
+    a = Reason(ReasonCode.DSR_BELOW_FLOOR, "same text")
+    b = Reason(ReasonCode.DSR_UNCOMPUTABLE, "same text")
+    assert a == b and len({a, b}) == 1  # the trap
+    assert len({a.code, b.code}) == 2  # the way around it

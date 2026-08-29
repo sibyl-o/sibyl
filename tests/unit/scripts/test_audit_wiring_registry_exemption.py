@@ -69,3 +69,37 @@ def test_an_unparseable_module_is_not_silently_exempt(tmp_path):
 def test_the_real_check_module_is_recognised():
     root = Path(__file__).resolve().parents[3]
     assert _AW._is_registry_wired(root / "src/sibyl/auditing/checks/outbox_tripwires.py") is True
+
+
+def test_a_TYPE_CHECKING_only_decorator_does_not_count_as_wired(tmp_path):
+    """Panel #2020: fail-OPEN, the one direction that matters here.
+
+    A decorator under `if TYPE_CHECKING:` is in the AST but NEVER EXECUTES, so
+    a plain `ast.walk` reported the module as registry-wired and exempted it —
+    widening exactly the blind spot this audit exists to close. Every other way
+    the name-match can be fooled (an aliased import, a decorator held in a
+    variable) fails CLOSED: the module is merely reported, which is safe.
+    """
+    p = tmp_path / "type_checking_only.py"
+    p.write_text(
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    @register_check\n"
+        "    def never_runs(): ...\n"
+        "def real_entrypoint(): ...\n"
+    )
+    assert _AW._is_registry_wired(p) is False
+
+
+def test_the_else_branch_of_a_TYPE_CHECKING_block_still_counts(tmp_path):
+    """The control: `orelse` DOES run at runtime, so pruning must not eat it."""
+    p = tmp_path / "runtime_else.py"
+    p.write_text(
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    pass\n"
+        "else:\n"
+        "    @register_check\n"
+        "    def really_runs(): ...\n"
+    )
+    assert _AW._is_registry_wired(p) is True

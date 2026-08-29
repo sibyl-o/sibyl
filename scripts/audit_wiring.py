@@ -161,6 +161,33 @@ def _has_main(p: Path) -> bool:
 _REGISTRY_DECORATORS = ("register_check",)
 
 
+def _is_type_checking_test(test: ast.expr) -> bool:
+    """True for `TYPE_CHECKING` / `typing.TYPE_CHECKING` as an `if` test."""
+    return getattr(test, "id", None) == "TYPE_CHECKING" or (
+        getattr(test, "attr", None) == "TYPE_CHECKING"
+    )
+
+
+def _runtime_nodes(tree: ast.AST):
+    """`ast.walk`, minus the bodies of `if TYPE_CHECKING:` blocks.
+
+    A decorator under `if TYPE_CHECKING:` is in the AST but NEVER EXECUTES, so
+    a plain `ast.walk` reported such a module as registry-wired -- fail-OPEN,
+    the one direction that matters here, since it would exempt a module that
+    genuinely has no runtime route. That widens the very blind spot this audit
+    exists to close. The `orelse` branch DOES run at runtime, so it is walked.
+    """
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if isinstance(node, ast.If) and _is_type_checking_test(node.test):
+                if child in node.body or child is node.test:
+                    continue
+            stack.append(child)
+
+
 def _is_registry_wired(p: Path) -> bool:
     """True when the module registers itself into a runtime registry.
 
@@ -181,7 +208,7 @@ def _is_registry_wired(p: Path) -> bool:
         tree = ast.parse(p.read_text())
     except (OSError, SyntaxError):
         return False
-    for node in ast.walk(tree):
+    for node in _runtime_nodes(tree):
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             continue
         for dec in node.decorator_list:
