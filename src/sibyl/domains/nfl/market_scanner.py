@@ -30,7 +30,19 @@ logger = logging.getLogger(__name__)
 # Event tickers within these series have the format: {SERIES}-{YY}
 # Individual market tickers within events vary.
 NFL_SERIES_TICKERS: list[str] = [
-    "KXNFL",  # Game-level (spreads, totals, wins) during season
+    # Kalshi moved game moneylines to KXNFLGAME; KXNFL now returns 0 open events
+    # (measured 2026-08-29: KXNFLGAME 34 events / 68 markets, KXNFL 0 / 0). The
+    # PARSER was migrated for the new scheme — parser.py:42 already lists
+    # KXNFLGAME in NFL_PREFIXES and _GAME_ML_PATTERN matches it — but this
+    # scanner list was not, so the parser never saw a ticker it could handle and
+    # discovery returned 0 game contracts for the whole 2026 season.
+    #
+    # KXNFLSPREAD / KXNFLTOTAL are deliberately NOT listed: their tickers do not
+    # parse today (NFLContractParser.parse returns None), so they would add 0
+    # contracts while costing ~794 extra market fetches per scan. Supporting
+    # them is a parser change, not a list change.
+    "KXNFLGAME",  # Game moneyline — current Kalshi scheme
+    "KXNFL",  # Legacy game-level scheme; retained for older/settled events
     "KXSB",  # Super Bowl winner
     "KXAFC",  # AFC Championship winner
     "KXNFC",  # NFC Championship winner
