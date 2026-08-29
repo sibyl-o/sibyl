@@ -6,14 +6,29 @@ for seven weeks. The detector already existed and already said so: LedgerProbe
 reports "3 of 7 domains have 0 settled rows". It had never been scheduled and
 nothing rendered it. The gap was consumption, not detection.
 
-EXIT CODES. This preserves the doctor CLI's own mapping (WARN=1, CRITICAL=2,
-ERROR=3) rather than the house contract in ``monitoring/exit_contract.py``
-(0 clean / 42 detected / 1 broken). The two DISAGREE: a doctor CRITICAL exits 2,
-which the house contract reads as a getopt usage error, and a WARN exits 1,
-which it reads as the script having broken. That divergence is recorded here
-deliberately rather than papered over, because silently remapping would make the
-unit's failure mode a lie in the other direction. The unit below is configured
-for the codes this script actually emits.
+EXIT CODES — the HOUSE CONTRACT, not the doctor CLI's own.
+
+``monitoring/exit_contract.py``: 0 = ran clean, 42 = ran to completion AND
+DETECTED something, 1 = the script itself broke. The doctor CLI uses its own
+scale (WARN=1, CRITICAL=2, ERROR=3), which collides: its WARN exits 1, the very
+status the house contract reserves for "this tool is broken".
+
+A first draft of this script kept the CLI's scale and had the unit bless exit 1.
+``test_alert_script_exit_codes.py`` refused it — correctly. Blessing 1 makes a
+crashed script indistinguishable from a successful detection, which is the exact
+confusion the contract exists to prevent, and it is the confusion this digest
+was built to break.
+
+So the mapping is:
+
+    OK / NOTE          -> 0    nothing found
+    WARN / CRITICAL    -> 42   ran fine, FOUND something (the unit blesses this)
+    ERROR              -> 1    a probe could not run; the instrument is broken
+
+CRITICAL maps to 42, not to a failure, deliberately: detection is not failure.
+A unit that goes red every time it does its job gets muted, and a muted digest
+is the silence this exists to break. The severity travels in the REPORT; the
+exit code only says whether the tool worked.
 """
 
 from __future__ import annotations
@@ -25,6 +40,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sibyl.doctor.digest import render_digest, worst_severity
+from sibyl.monitoring.exit_contract import BROKEN_EXIT_CODE, DETECTED_EXIT_CODE
 
 #: every probe expected to report. A probe absent from a run is NAMED in the
 #: digest rather than omitted — an unrun check and a passing check must never
@@ -52,7 +68,7 @@ def main() -> int:
         print("ERROR — doctor produced no parseable JSON", file=sys.stderr)
         print(proc.stdout[-2000:], file=sys.stderr)
         print(proc.stderr[-2000:], file=sys.stderr)
-        return 3
+        return BROKEN_EXIT_CODE
 
     stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     digest = render_digest(results, expected_probes=EXPECTED_PROBES, header=f"  as of {stamp}")
@@ -73,7 +89,13 @@ def main() -> int:
             else []
         )
     )
-    return {"OK": 0, "NOTE": 0, "WARN": 1, "CRITICAL": 2, "ERROR": 3}[worst]
+    return {
+        "OK": 0,
+        "NOTE": 0,
+        "WARN": DETECTED_EXIT_CODE,
+        "CRITICAL": DETECTED_EXIT_CODE,
+        "ERROR": BROKEN_EXIT_CODE,
+    }[worst]
 
 
 if __name__ == "__main__":
