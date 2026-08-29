@@ -117,6 +117,18 @@ def test_executable_ev_sorts_rungs_and_probs_together():
     assert got == pytest.approx(39.0)
 
 
+def test_executable_ev_skips_a_crossed_rung():
+    """ask < bid has a NEGATIVE spread, so the max_spread guard alone lets it through.
+
+    The crossed 199.5 rung at p=1.0 would score 100 − 55 − fee(55) − 1 = 42.0; skipping it
+    leaves the 249.5 rung's NO side at 100 − 60 − fee(60) − 1 = 37.0.
+    """
+    rungs = [(199.5, 60, 55), (249.5, 40, 44)]
+    assert mod.executable_ev(rungs, np.array([1.0, 0.0])) == pytest.approx(37.0)
+    # a ladder of nothing but crossed rungs is untradeable, not free money
+    assert mod.executable_ev([(199.5, 60, 55), (249.5, 40, 35)], np.array([1.0, 1.0])) == 0.0
+
+
 def test_executable_ev_rejects_length_mismatch():
     with pytest.raises(ValueError, match="differ in length"):
         mod.executable_ev([(100.0, 50, 53)], np.array([0.5, 0.5]))
@@ -133,6 +145,15 @@ def test_score_ladder_count_floor_clamps_the_bottom_sentinel():
     floored = mod.score_ladder(rungs, realized=0.0, models={}, crps_floor=0.0)
     assert floored["market_crps"] != pytest.approx(free["market_crps"])
     assert floored["market_crps"] < free["market_crps"]
+
+
+def test_stat_indexes_reject_an_unknown_stat_before_touching_the_db():
+    """{stat} is format-interpolated, so the allow-list must bite BEFORE the query runs."""
+    db = _FakeDb({})
+    for fn in (mod.realized_index, mod.history_index):
+        with pytest.raises(ValueError, match="unknown stat column"):
+            fn(db, season=2025, stat="passing_yards; DROP TABLE games")
+    assert db.calls == []  # nothing reached the database
 
 
 def test_crps_floor_is_zero_for_counts_and_unbounded_for_yards():
@@ -173,11 +194,11 @@ def test_kickoff_index_keys_on_the_eastern_game_date():
     assert idx["2026-SEP10-SFLAR"] == ("2026_01_SF_LA", datetime(2026, 9, 11, 0, 20, tzinfo=UTC))
 
 
-def _odds(ts, book, line, over, under):
+def _odds(ts, book, line, over, under, *, game_key=GAME_KEY, gsis_id="00-0000001"):
     return {
         "captured_at": ts,
-        "game_key": GAME_KEY,
-        "gsis_id": "00-0000001",
+        "game_key": game_key,
+        "gsis_id": gsis_id,
         "bookmaker": book,
         "line": line,
         "over_price": over,
@@ -197,12 +218,14 @@ def test_sportsbook_ladders_picks_the_book_with_most_lines_and_honours_the_cutof
                 _odds(t, "fanduel", 225.5, -110, -110),
                 _odds(t, "fanduel", 250.5, 200, -250),
                 _odds(late, "fanduel", 275.5, 300, -400),
-                _odds(t, "betmgm", 200.5, -250, 200),  # unknown game_key below
+                _odds(t, "betmgm", 200.5, -250, 200),  # a 1-line book: loses to fanduel
             ]
         }
     )
     kick = {GAME_KEY: (GAME_ID, KICK)}
-    out = mod.sportsbook_ladders(db, season=2025, stat="passing_yards", anchor_hours=2.0, kick=kick)
+    out, census = mod.sportsbook_ladders(
+        db, season=2025, stat="passing_yards", anchor_hours=2.0, kick=kick
+    )
     key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "SPORTSBOOK")
     assert list(out) == [key]
     pairs = out[key]
@@ -210,6 +233,15 @@ def test_sportsbook_ladders_picks_the_book_with_most_lines_and_honours_the_cutof
     assert pairs[0][1] == pytest.approx(15 / 22)
     assert pairs[1][1] == pytest.approx(0.5)
     assert pairs[2][1] == pytest.approx(7 / 22)
+    # the post-anchor row is a CUTOFF drop, not an unjoinable one: its player-game still
+    # has quotes before the anchor, so no census bucket fires.
+    assert census == {
+        "rows": 7,
+        "unresolved_player": 0,
+        "unknown_game_key": 0,
+        "no_quote_at_or_before_anchor": 0,
+        "ladders": 1,
+    }
 
 
 def test_sportsbook_ladders_breaks_a_tie_toward_draftkings():
@@ -224,11 +256,60 @@ def test_sportsbook_ladders_breaks_a_tie_toward_draftkings():
             ]
         }
     )
-    out = mod.sportsbook_ladders(
+    out, _census = mod.sportsbook_ladders(
         db, season=2025, stat="passing_yards", anchor_hours=2.0, kick={GAME_KEY: (GAME_ID, KICK)}
     )
     pairs = next(iter(out.values()))
     assert [p[0] for p in pairs] == [300.5, 350.5]
+
+
+def test_sportsbook_ladders_tie_break_is_insertion_order_independent():
+    """Two non-DraftKings books at equal counts: the name breaks the tie, so an unordered
+    SQL scan cannot flip which book is the reference."""
+    t = KICK - timedelta(hours=4)
+    aaa = [_odds(t, "aaabook", 100.5, -110, -110), _odds(t, "aaabook", 110.5, -110, -110)]
+    zzz = [_odds(t, "zzzbook", 200.5, -110, -110), _odds(t, "zzzbook", 210.5, -110, -110)]
+    for rows in (aaa + zzz, zzz + aaa):  # both insertion orders
+        db = _FakeDb({"nfl_prop_odds_lines": rows})
+        out, _ = mod.sportsbook_ladders(
+            db,
+            season=2025,
+            stat="passing_yards",
+            anchor_hours=2.0,
+            kick={GAME_KEY: (GAME_ID, KICK)},
+        )
+        pairs = next(iter(out.values()))
+        assert [p[0] for p in pairs] == [200.5, 210.5]  # zzzbook wins either way
+
+
+def test_sportsbook_ladders_counts_unjoinable_rows_instead_of_dropping_them():
+    """Fail-closed census: every row the join cannot use is COUNTED, never quietly gone."""
+    t = KICK - timedelta(hours=4)
+    late = KICK - timedelta(hours=1)  # after the T-2h anchor
+    db = _FakeDb(
+        {
+            "nfl_prop_odds_lines": [
+                _odds(t, "draftkings", 200.5, -110, -110),
+                _odds(t, "draftkings", 250.5, -110, -110),
+                _odds(t, "draftkings", 200.5, -110, -110, gsis_id=None),
+                _odds(t, "draftkings", 200.5, -110, -110, game_key="2025-DEC09-ZZQQ"),
+                _odds(t, "draftkings", 200.5, -110, -110, game_key=None),
+                # a whole player-game whose only quote lands after the anchor
+                _odds(late, "draftkings", 300.5, -110, -110, gsis_id="00-0000002"),
+            ]
+        }
+    )
+    out, census = mod.sportsbook_ladders(
+        db, season=2025, stat="passing_yards", anchor_hours=2.0, kick={GAME_KEY: (GAME_ID, KICK)}
+    )
+    assert census == {
+        "rows": 6,
+        "unresolved_player": 1,
+        "unknown_game_key": 2,  # the unknown key AND the NULL key
+        "no_quote_at_or_before_anchor": 1,
+        "ladders": 1,
+    }
+    assert len(out) == 1
 
 
 def test_sportsbook_ladders_keeps_the_latest_quote_at_or_before_the_anchor():
@@ -243,7 +324,7 @@ def test_sportsbook_ladders_keeps_the_latest_quote_at_or_before_the_anchor():
             ]
         }
     )
-    out = mod.sportsbook_ladders(
+    out, _census = mod.sportsbook_ladders(
         db, season=2025, stat="passing_yards", anchor_hours=2.0, kick={GAME_KEY: (GAME_ID, KICK)}
     )
     pairs = dict(next(iter(out.values())))
@@ -291,6 +372,65 @@ def test_score_all_sportsbook_never_fabricates_a_market_from_the_placeholder_run
     )
     assert rows[0]["eligible"] is False
     assert "market_mtb" not in rows[0] and "market_crps" not in rows[0]
+
+
+def test_score_all_sportsbook_skips_a_key_with_no_pairs():
+    """A pairless key must land in the skips dict, mirroring score_all's no_anchor."""
+    key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "SPORTSBOOK")
+    rows = mod.score_all_sportsbook(
+        {key: []},
+        {GAME_KEY: (GAME_ID, KICK)},
+        {("00-0000001", GAME_ID): 240.0},
+        {},
+        stat="passing_yards",
+        unit="yards",
+        prior_mean=215.0,
+        prior_sd=75.0,
+    )
+    assert rows == [
+        {
+            "game_key": GAME_KEY,
+            "gsis_id": "00-0000001",
+            "stat": "passing_yards",
+            "skip": "no_anchor",
+        }
+    ]
+    assert mod.summarise(rows)["skips"] == {"no_anchor": 1}
+
+
+def test_run_sportsbook_folds_the_census_into_the_payload_for_both_anchors():
+    """The census is only worth counting if it REACHES the report — and the T-24h anchor
+    is the case that matters: the ladder disappears there, and must still be accounted for."""
+    t = KICK - timedelta(hours=3)  # early enough for T-2h, far too late for T-24h
+    db = _FakeDb(
+        {
+            "nfl_prop_odds_lines": [
+                _odds(t, "draftkings", 200.5, -110, -110),
+                _odds(t, "draftkings", 250.5, -110, -110),
+                _odds(t, "draftkings", 200.5, -110, -110, gsis_id=None),
+            ]
+        }
+    )
+    inp = mod.ScoreInputs(
+        kick={GAME_KEY: (GAME_ID, KICK)},
+        realized={("00-0000001", GAME_ID): 240.0},
+        hist={},
+        stat="passing_yards",
+        unit="yards",
+        prior_mean=215.0,
+        prior_sd=75.0,
+    )
+    _primary, secondary, extras = mod._run_sportsbook(db, inp, season=2025, anchors=(2.0, 24.0))
+    census = extras["sportsbook_census"]
+    assert set(census) == {"primary", "secondary"}
+    assert census["primary"]["ladders"] == 1
+    assert census["primary"]["unresolved_player"] == 1
+    assert census["primary"]["no_quote_at_or_before_anchor"] == 0
+    # at T-24h every quote is too late: zero ladders, but the loss is COUNTED, not invisible
+    assert census["secondary"]["ladders"] == 0
+    assert census["secondary"]["no_quote_at_or_before_anchor"] == 1
+    assert secondary == []
+    assert extras["scalar_void"] == []
 
 
 def test_summarise_reports_none_exec_ev_when_no_row_carries_one():

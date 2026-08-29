@@ -127,7 +127,10 @@ def executable_ev(
     ordered = sorted(zip(rungs, model_exceedance, strict=True), key=lambda x: x[0][0])
     best = 0.0
     for (_t, bid, ask), p in ordered:
-        if bid <= 0 or ask >= 100 or (ask - bid) > max_spread:
+        # `ask < bid` is a CROSSED book: its spread is negative, so the max_spread
+        # guard alone waves it through. Skip it so "tradeable" here means exactly
+        # what ladder._two_sided means for the market ladder.
+        if bid <= 0 or ask >= 100 or ask < bid or (ask - bid) > max_spread:
             continue
         if band[0] <= ask <= band[1]:
             best = max(best, 100.0 * p - ask - kalshi_fee_cents(ask, 1) - SLIPPAGE_BUFFER_CENTS)
@@ -156,6 +159,25 @@ _STATS_SQL = (
     "SELECT gsis_id, game_id, season, week, {stat} AS y FROM player_game_stats WHERE season = %s"
 )
 _HISTORY_SQL = "SELECT gsis_id, season, week, {stat} AS y FROM player_game_stats WHERE season <= %s"
+
+# `{stat}` is a COLUMN name, so it is `.format()`-interpolated rather than bound. Pin the
+# legal values here: the series config is the only caller, but an allow-list is what makes
+# that interpolation safe by construction rather than by trust.
+_STAT_COLUMNS: frozenset[str] = frozenset(
+    {
+        "passing_yards",
+        "receiving_yards",
+        "rushing_yards",
+        "receptions",
+        "passing_tds",
+        "touchdowns",
+    }
+)
+
+
+def _check_stat(stat: str) -> None:
+    if stat not in _STAT_COLUMNS:
+        raise ValueError(f"unknown stat column {stat!r}; expected one of {sorted(_STAT_COLUMNS)}")
 
 
 @dataclass(frozen=True)
@@ -206,6 +228,7 @@ def kickoff_index(db: Db, *, season: int) -> dict[str, tuple[str, datetime]]:
 
 
 def realized_index(db: Db, *, season: int, stat: str) -> dict[tuple[str, str], float]:
+    _check_stat(stat)
     rows = db.fetch_all_dicts(_STATS_SQL.format(stat=stat), (season,))
     return {(r["gsis_id"], r["game_id"]): float(r["y"]) for r in rows}
 
@@ -213,6 +236,7 @@ def realized_index(db: Db, *, season: int, stat: str) -> dict[tuple[str, str], f
 def history_index(db: Db, *, season: int, stat: str) -> dict[str, list[tuple[int, int, float]]]:
     """gsis_id → [(season, week, y)] ascending, seasons <= season (the caller filters
     strictly-earlier)."""
+    _check_stat(stat)
     out: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
     for r in db.fetch_all_dicts(_HISTORY_SQL.format(stat=stat), (season,)):
         out[r["gsis_id"]].append((int(r["season"]), int(r["week"]), float(r["y"])))
@@ -309,26 +333,51 @@ def score_all(
     return rows
 
 
+# Deliberately NO `gsis_id IS NOT NULL` / `game_key IS NOT NULL` predicate: an unjoinable
+# row has to be COUNTED in the census, and a row filtered out in SQL is a row nothing
+# downstream can see. The Kalshi path makes the same choice (load_snapshots counters).
 _ODDS_SQL = """
 SELECT captured_at, game_key, gsis_id, bookmaker, line, over_price, under_price
 FROM nfl_prop_odds_lines
-WHERE source = 'historical' AND stat = %s AND gsis_id IS NOT NULL AND game_key IS NOT NULL
+WHERE source = 'historical' AND stat = %s
 """
 
 
 def sportsbook_ladders(
     db: Db, *, season: int, stat: str, anchor_hours: float, kick: Mapping[str, tuple[str, datetime]]
-) -> dict[LadderKey, list[tuple[float, float]]]:
+) -> tuple[dict[LadderKey, list[tuple[float, float]]], dict[str, int]]:
     """Ruling 1: per (game, player, stat) the reference book's alternate lines at the anchor,
-    as (line, de-vigged P(over)) pairs. Reference book = most distinct lines (tie → draftkings)."""
+    as (line, de-vigged P(over)) pairs. Reference book = most distinct lines (tie → draftkings,
+    then the lexicographically larger name so an unordered SQL scan cannot change the answer).
+
+    Returns ``(ladders, census)``. The census is the fail-closed accounting the Kalshi path
+    gets from ``load_snapshots``' counters: nothing is dropped without being counted.
+    ``rows``/``unresolved_player``/``unknown_game_key`` count ROWS; the deliberately
+    different ``no_quote_at_or_before_anchor`` counts PLAYER-GAMES that had rows but none
+    at or before the anchor — a row-count there would say nothing about how many ladders
+    went missing.
+    """
     rows = db.fetch_all_dicts(_ODDS_SQL, (stat,))
     by_key: dict[tuple[str, str], dict[str, dict[float, tuple[int, int, datetime]]]] = defaultdict(
         lambda: defaultdict(dict)
     )
+    joinable: set[tuple[str, str]] = set()
+    census = {
+        "rows": len(rows),
+        "unresolved_player": 0,
+        "unknown_game_key": 0,
+        "no_quote_at_or_before_anchor": 0,
+        "ladders": 0,
+    }
     for r in rows:
-        gk = kick.get(r["game_key"])
-        if gk is None:
+        if r["gsis_id"] is None:
+            census["unresolved_player"] += 1
             continue
+        gk = kick.get(r["game_key"]) if r["game_key"] is not None else None
+        if gk is None:
+            census["unknown_game_key"] += 1
+            continue
+        joinable.add((r["game_key"], r["gsis_id"]))
         cutoff = gk[1] - timedelta(hours=anchor_hours)
         if r["captured_at"] > cutoff:
             continue
@@ -336,13 +385,24 @@ def sportsbook_ladders(
         prev = book.get(float(r["line"]))
         if prev is None or r["captured_at"] > prev[2]:  # latest snapshot at/before the anchor
             book[float(r["line"])] = (int(r["over_price"]), int(r["under_price"]), r["captured_at"])
+    census["no_quote_at_or_before_anchor"] = len(joinable - set(by_key))
     out: dict[LadderKey, list[tuple[float, float]]] = {}
     for (game_key, gsis_id), books in by_key.items():
-        ref = max(books, key=lambda b: (len(books[b]), b == "draftkings"))
+        ref = max(books, key=lambda b: (len(books[b]), b == "draftkings", b))
         out[LadderKey(game_key, gsis_id, stat, "SPORTSBOOK")] = [
             (line, devig_over(o, u)) for line, (o, u, _) in sorted(books[ref].items())
         ]
-    return out
+    census["ladders"] = len(out)
+    for bucket in ("unresolved_player", "unknown_game_key", "no_quote_at_or_before_anchor"):
+        if census[bucket]:
+            logger.warning(
+                "sportsbook census (stat=%s, anchor=T-%sh): %s=%d — counted, not silently dropped",
+                stat,
+                anchor_hours,
+                bucket,
+                census[bucket],
+            )
+    return out, census
 
 
 def score_all_sportsbook(
@@ -369,6 +429,11 @@ def score_all_sportsbook(
         y = realized.get((key.gsis_id, game_id))
         if y is None:
             rows.append({**stub, "skip": "no_realized"})
+            continue
+        if not pairs:
+            # mirrors score_all's "no_anchor": the key exists but carries no quote the
+            # anchor could use, so it must appear in the skips dict, not vanish.
+            rows.append({**stub, "skip": "no_anchor"})
             continue
         mkt = ladder_from_probs(pairs)
         model = _baseline(
@@ -550,11 +615,11 @@ def _run_sportsbook(
     """Ruling 1: sportsbook-implied ladders (de-vigged alternate lines) as the market.
     No bid/ask there, so no executable EV and no scalar-void table."""
 
-    def _score(hours: float) -> list[Row]:
-        books = sportsbook_ladders(
+    def _score(hours: float) -> tuple[list[Row], dict[str, int]]:
+        books, census = sportsbook_ladders(
             db, season=season, stat=inp.stat, anchor_hours=hours, kick=inp.kick
         )
-        return score_all_sportsbook(
+        scored = score_all_sportsbook(
             books,
             inp.kick,
             inp.realized,
@@ -564,8 +629,15 @@ def _run_sportsbook(
             prior_mean=inp.prior_mean,
             prior_sd=inp.prior_sd,
         )
+        return scored, census
 
-    return _score(anchors[0]), _score(anchors[1]), {"scalar_void": []}
+    primary, primary_census = _score(anchors[0])
+    secondary, secondary_census = _score(anchors[1])
+    extras: Row = {
+        "scalar_void": [],
+        "sportsbook_census": {"primary": primary_census, "secondary": secondary_census},
+    }
+    return primary, secondary, extras
 
 
 def main() -> None:
