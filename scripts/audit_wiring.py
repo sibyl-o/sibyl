@@ -155,6 +155,69 @@ def _has_main(p: Path) -> bool:
     return '__name__ == "__main__"' in txt or "__name__ == '__main__'" in txt
 
 
+#: Decorators that wire a module by REGISTRATION rather than by import-of-symbol.
+#: A module carrying one is invoked through its registry, so "no runtime file
+#: imports its symbols" is not evidence that it is dark.
+_REGISTRY_DECORATORS = ("register_check",)
+
+
+def _is_type_checking_test(test: ast.expr) -> bool:
+    """True for `TYPE_CHECKING` / `typing.TYPE_CHECKING` as an `if` test."""
+    return getattr(test, "id", None) == "TYPE_CHECKING" or (
+        getattr(test, "attr", None) == "TYPE_CHECKING"
+    )
+
+
+def _runtime_nodes(tree: ast.AST):
+    """`ast.walk`, minus the bodies of `if TYPE_CHECKING:` blocks.
+
+    A decorator under `if TYPE_CHECKING:` is in the AST but NEVER EXECUTES, so
+    a plain `ast.walk` reported such a module as registry-wired -- fail-OPEN,
+    the one direction that matters here, since it would exempt a module that
+    genuinely has no runtime route. That widens the very blind spot this audit
+    exists to close. The `orelse` branch DOES run at runtime, so it is walked.
+    """
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if isinstance(node, ast.If) and _is_type_checking_test(node.test):
+                if child in node.body or child is node.test:
+                    continue
+            stack.append(child)
+
+
+def _is_registry_wired(p: Path) -> bool:
+    """True when the module registers itself into a runtime registry.
+
+    Why this exemption exists. ``_is_nonruntime`` excludes EVERY ``__init__.py``
+    from the runtime set, and ``sibyl/auditing/checks/*.py`` are wired solely by
+    ``checks/__init__.py`` importing them for their ``@register_check``
+    side-effect. So a check module is structurally invisible to the
+    symbol-import test -- all ~48 of them are. They never surfaced only because
+    none of them had a test; the first one to gain a test was reported as
+    "tested but unwired", which is exactly backwards.
+
+    Baselining it as DARK_TOOL/DARK_DEFERRED would have recorded a falsehood:
+    the module is registered, reachable and runs. Narrow exemption instead, keyed
+    on the decorator that does the wiring, so the audit keeps its teeth for
+    modules that genuinely have no route.
+    """
+    try:
+        tree = ast.parse(p.read_text())
+    except (OSError, SyntaxError):
+        return False
+    for node in _runtime_nodes(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        for dec in node.decorator_list:
+            fn = dec.func if isinstance(dec, ast.Call) else dec
+            if (getattr(fn, "id", None) or getattr(fn, "attr", None)) in _REGISTRY_DECORATORS:
+                return True
+    return False
+
+
 def detect() -> list[str]:
     """Return repo-relative paths of modules that are tested but not runtime-wired.
 
@@ -201,6 +264,8 @@ def detect() -> list[str]:
             continue  # ADR-005 DL deferral zone
         if _has_main(p):
             continue  # standalone __main__ entrypoint
+        if _is_registry_wired(p):
+            continue  # @register_check module — wired by the audit registry
         out.append(rel)
     return sorted(out)
 

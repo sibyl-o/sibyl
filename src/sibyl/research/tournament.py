@@ -29,6 +29,7 @@ import statistics
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -149,6 +150,92 @@ def default_leaderboard_path(domain: str) -> Path:
     if domain == "equities":
         return DEFAULT_LEADERBOARD_PATH
     return Path(f"data/research/tournament_leaderboard_{domain}.json")
+
+
+class ReasonCode(StrEnum):
+    """Stable identity for a rejection/promotion rule (#2005).
+
+    The archive keys idempotency on the REASON, and until now that meant
+    normalising a human-readable f-string: a prefix allowlist plus a
+    numeric-collapsing regex inferring identity from display text. That
+    inference missed four families across three review passes --
+    ``backtest_gate_error`` (round 1), the SIGN on ``mean_ic``/``ci_low`` and
+    the categorical tail of ``backtest_gate_hold`` (round 2), then
+    ``degenerate: pred_std`` and the ADR-016 posterior floor, found only by
+    reading source. Enumerating by hand does not converge.
+
+    A code is declared AT the emission site, so a new rule cannot silently
+    inherit another's identity, and rewording a message cannot change a key.
+    """
+
+    NO_MEAN_IC = "no_mean_ic"
+    MEAN_IC_BELOW_BAR = "mean_ic_below_bar"
+    STREAK_BELOW_REQUIRED = "streak_below_required"
+    DSR_BELOW_FLOOR = "dsr_below_floor"
+    DSR_UNCOMPUTABLE = "dsr_uncomputable"
+    PRED_STD_DEGENERATE = "pred_std_degenerate"
+    POSTERIOR_FLOOR = "posterior_floor"
+    LOST_TO_BASELINE = "lost_to_baseline"
+    BASELINE_NOT_A_CANDIDATE = "baseline_not_a_candidate"
+    INCUMBENT_SELF_PROMOTION = "incumbent_self_promotion"
+    ALREADY_SHADOW = "already_shadow"
+    STRICT_GATES_PASS = "strict_gates_pass"
+    BACKTEST_GATE_HOLD = "backtest_gate_hold"
+    BACKTEST_GATE_PASS = "backtest_gate_pass"
+    BACKTEST_GATE_ERROR = "backtest_gate_error"
+    BACKTEST_GATE_SKIPPED = "backtest_gate_skipped"
+    ADR005_HOLD = "adr005_hold"
+    ADR005_EVAL_ERROR = "adr005_eval_error"
+    SPEC_ERROR = "spec_error"
+    REGISTER_ERROR = "register_error"
+    REGISTRY_PROMOTE_FAILED = "registry_promote_failed"
+    ARTIFACT_REGISTERED = "artifact_registered"
+    ARTIFACT_ALREADY_REGISTERED = "artifact_already_registered"
+
+
+class Reason(str):
+    """A reason string that CARRIES its stable code.
+
+    Deliberately a ``str`` subclass. Every existing consumer -- logs, the
+    ``reason_code`` column, ``AutoPromoteDecision.reason`` comparisons, the
+    ``== BASELINE_REASON`` check -- keeps working untouched, so this is not a
+    breaking refactor of ~20 emission sites and their readers. What it adds is
+    ``.code``: an identity declared where the rejection is decided rather than
+    reverse-engineered from display text downstream.
+
+    ``DSR_UNCOMPUTABLE`` is a SEPARATE code from ``DSR_BELOW_FLOOR`` on purpose:
+    "could not be computed" and "computed and too low" are different causal
+    stories, and collapsing them would destroy a distinction the archive exists
+    to record. That was decided by argument in an earlier review; here it is
+    decided by construction.
+
+    TWO TRAPS, both deliberate, both load-bearing on the ``str`` inheritance
+    that makes this non-breaking (panel #2020 flagged both; neither is fixed by
+    overriding, because the override would destroy the compatibility that is
+    this class's entire reason to exist):
+
+    1. ``==`` and ``hash`` are ``str``'s, so two DIFFERENT codes sharing detail
+       text compare equal and collapse to one entry in a ``set``/``dict``.
+       Overriding ``__eq__`` would break ``decision.reason == BASELINE_REASON``.
+       So: NEVER key a container on a ``Reason``. Key on ``reason.code``.
+    2. Every ``str`` operation returning a new object -- ``.strip()``, ``+``,
+       slicing, an f-string -- yields a plain ``str`` and DROPS ``.code``,
+       after which the key path silently falls back to the legacy normaliser
+       and produces a DIFFERENT key for the same rule, forking the archive.
+       No live path does this today (emission goes straight to ``_verdict_key``
+       with no string op between), and ``test_reason_code_survives_to_the_key``
+       pins that. Do not insert one.
+
+    ``.code`` DOES survive ``pickle``, ``copy`` and ``deepcopy`` (3.11+ restores
+    slot state after ``__getnewargs__``); that was measured, not assumed.
+    """
+
+    __slots__ = ("code",)
+
+    def __new__(cls, code: ReasonCode, detail: str = "") -> Reason:
+        obj = super().__new__(cls, detail or code.value)
+        obj.code = code  # type: ignore[attr-defined]
+        return obj
 
 
 @dataclass
@@ -295,11 +382,22 @@ def deflated_sharpe_ratio(
     var_sr = (1.0 - skew * sample_sharpe + (kurtosis - 1) / 4.0 * sample_sharpe**2) / (
         n_observations - 1
     )
-    if var_sr <= 0:
+    # NaN-BLIND GUARDS (panel #2020, confirmed reachable). `var_sr <= 0` is
+    # False for NaN, so a non-finite sample_sharpe used to fall through to
+    # erfc and return NaN -- and NaN then PASSED the promotion gate, because
+    # `nan < dsr_floor` is also False. The fail direction was OPEN on a gate
+    # whose entire job is to refuse. Reachable: one NaN daily return makes
+    # statistics.stdev NaN, `std <= 0` is NaN-blind too, so per_period_sharpe
+    # returns NaN and it arrives here. Refuse non-finite input up front and
+    # never emit a non-finite DSR -- 0.0 is the conservative pole (reject).
+    if not math.isfinite(sample_sharpe):
+        return 0.0
+    if not math.isfinite(var_sr) or var_sr <= 0:
         return 1.0 if sample_sharpe > sr_zero else 0.0
     z = (sample_sharpe - sr_zero) / math.sqrt(var_sr)
     # Standard normal CDF via erfc (no scipy needed)
-    return 0.5 * math.erfc(-z / math.sqrt(2.0))
+    result = 0.5 * math.erfc(-z / math.sqrt(2.0))
+    return result if math.isfinite(result) else 0.0
 
 
 def compute_round_ic(predictions: list[float], realized: list[float]) -> tuple[float | None, int]:
@@ -623,7 +721,7 @@ class Tournament:
             # archive; without it the write silently no-ops (see
             # deactivate_challenger's docstring).
             self.deactivate_challenger(
-                entry.challenger_name, reason="lost_to_baseline", registry=registry
+                entry.challenger_name, reason=Reason(ReasonCode.LOST_TO_BASELINE), registry=registry
             )
             pruned.append(entry.challenger_name)
         if pruned:
@@ -1089,7 +1187,7 @@ class Tournament:
         if self._is_baseline(
             entry.challenger_name, self.state.challengers.get(entry.challenger_name)
         ):
-            return False, BASELINE_REASON
+            return False, Reason(ReasonCode.BASELINE_NOT_A_CANDIDATE, BASELINE_REASON)
 
         dsr_floor = dsr_floor if dsr_floor is not None else self.AUTO_PROMOTE_DSR_FLOOR
         streak_required = (
@@ -1103,13 +1201,16 @@ class Tournament:
         min_pred_std = min_pred_std if min_pred_std is not None else self.AUTO_PROMOTE_MIN_PRED_STD
 
         if entry.mean_ic is None:
-            return False, "no_mean_ic"
+            return False, Reason(ReasonCode.NO_MEAN_IC)
         baseline_ref = self._baseline_reference_ic()
         if entry.mean_ic < baseline_ref + ic_delta_required:
             return (
                 False,
-                f"mean_ic {entry.mean_ic:.4f} below baseline+delta "
-                f"({baseline_ref:.4f}+{ic_delta_required:.4f})",
+                Reason(
+                    ReasonCode.MEAN_IC_BELOW_BAR,
+                    f"mean_ic {entry.mean_ic:.4f} below baseline+delta "
+                    f"({baseline_ref:.4f}+{ic_delta_required:.4f})",
+                ),
             )
         # ADR-016 conjunctive posterior floor (dark by default). ADDS a
         # confidence requirement on top of the IC point check above — never
@@ -1124,19 +1225,46 @@ class Tournament:
         if entry.consecutive_lead_rounds < streak_required:
             return (
                 False,
-                f"streak {entry.consecutive_lead_rounds} below required {streak_required}",
+                Reason(
+                    ReasonCode.STREAK_BELOW_REQUIRED,
+                    f"streak {entry.consecutive_lead_rounds} below required {streak_required}",
+                ),
             )
-        if entry.deflated_sharpe is None or entry.deflated_sharpe < dsr_floor:
-            dsr_str = "None" if entry.deflated_sharpe is None else f"{entry.deflated_sharpe:.3f}"
-            return False, f"DSR {dsr_str} below floor {dsr_floor:.3f}"
+        # Defence in depth: deflated_sharpe_ratio no longer emits a non-finite
+        # value, but this gate must not depend on its caller for a fail-CLOSED
+        # property. `nan < floor` is False, so an unguarded comparison would
+        # let a NaN through the one check meant to stop it.
+        # Bound to a local so the narrowing is LOCAL: a `_dsr_uncomputable`
+        # boolean left the `<` comparison resting on a non-local invariant that
+        # the type checker could not see and a reader had to reconstruct.
+        dsr_value = entry.deflated_sharpe
+        if dsr_value is None or not math.isfinite(dsr_value):
+            dsr_str = "None" if dsr_value is None else f"{dsr_value:.3f}"
+            # Prose says UNCOMPUTABLE, not "below floor" -- NaN is neither
+            # computed nor below anything. Saying "below floor" for a value
+            # that was never computed is the review-corrupting kind of wrong
+            # comment. Safe to word honestly now: since #2005 the archive key
+            # comes from the CODE, so message text no longer moves it.
+            return False, Reason(
+                ReasonCode.DSR_UNCOMPUTABLE,
+                f"DSR {dsr_str} uncomputable (floor {dsr_floor:.3f})",
+            )
+        if dsr_value < dsr_floor:
+            return False, Reason(
+                ReasonCode.DSR_BELOW_FLOOR,
+                f"DSR {dsr_value:.3f} below floor {dsr_floor:.3f}",
+            )
         # D2 degeneracy-guard — fail-open on None (see docstring).
         if entry.pred_std is not None and entry.pred_std < min_pred_std:
             return (
                 False,
-                f"degenerate: pred_std {entry.pred_std:.4f} below floor "
-                f"{min_pred_std:.4f} (hollow expert — pinned predictions)",
+                Reason(
+                    ReasonCode.PRED_STD_DEGENERATE,
+                    f"degenerate: pred_std {entry.pred_std:.4f} below floor "
+                    f"{min_pred_std:.4f} (hollow expert — pinned predictions)",
+                ),
             )
-        return True, "auto:strict_gates"
+        return True, Reason(ReasonCode.STRICT_GATES_PASS, "auto:strict_gates")
 
     def _posterior_floor(
         self, entry: LeaderboardEntry, bar: float, n_active: int | None
@@ -1200,13 +1328,19 @@ class Tournament:
                 incumbent = spec.parent_model_id or "crypto_v16b"
                 report = gate_fn(spec.name, incumbent, as_of_end=today, domain="crypto")
             else:
-                return True, "backtest_gate:skipped_ungated_domain"
+                return True, Reason(
+                    ReasonCode.BACKTEST_GATE_SKIPPED, "backtest_gate:skipped_ungated_domain"
+                )
         except Exception as exc:  # noqa: BLE001 — fail-closed: gate error ⇒ hold
             logger.warning("backtest gate errored for %s — holding: %s", spec.name, exc)
-            return False, f"backtest_gate_error:{exc}"
+            return False, Reason(ReasonCode.BACKTEST_GATE_ERROR, f"backtest_gate_error:{exc}")
         if report.promote_to_shadow:
-            return True, f"backtest_gate_pass:{report.verdict.reason}"
-        return False, f"backtest_gate_hold:{report.verdict.reason}"
+            return True, Reason(
+                ReasonCode.BACKTEST_GATE_PASS, f"backtest_gate_pass:{report.verdict.reason}"
+            )
+        return False, Reason(
+            ReasonCode.BACKTEST_GATE_HOLD, f"backtest_gate_hold:{report.verdict.reason}"
+        )
 
     def _ensure_shadow_artifact(
         self, spec: ChallengerSpec, model_id: str, registry: Any, *, _register_fn: Any = None
@@ -1222,7 +1356,7 @@ class Tournament:
         if hasattr(registry, "get"):
             try:
                 if registry.get(model_id) is not None:
-                    return True, "artifact_already_registered"
+                    return True, Reason(ReasonCode.ARTIFACT_ALREADY_REGISTERED)
             except Exception:  # noqa: BLE001 — infra hiccup: let register/backstop handle
                 logger.debug("registry.get(%s) errored; attempting register", model_id)
         # The full-data retrain path (_train_and_register_full_data) is equities-specific
@@ -1238,8 +1372,8 @@ class Tournament:
             register_fn(spec, model_id, registry)
         except Exception as exc:  # noqa: BLE001 — fail-closed: never promote unregistered
             logger.warning("T3 registration failed for %s — holding: %s", model_id, exc)
-            return False, f"register_error:{exc}"
-        return True, "artifact_registered"
+            return False, Reason(ReasonCode.REGISTER_ERROR, f"register_error:{exc}")
+        return True, Reason(ReasonCode.ARTIFACT_REGISTERED)
 
     def _pre_register_live_trial(
         self, model_id: str, spec: dict[str, Any], registry: Any, *, _db: Any = None
@@ -1561,6 +1695,20 @@ class Tournament:
         component. Two runs of the same RULE therefore archive ONE verdict, and
         the exact measurement that round is preserved in the row.
         """
+        # #2005: a Reason DECLARES its code at the emission site, so no
+        # inference is needed. The string normalisation below is now the LEGACY
+        # path -- it serves reasons that predate the enum (rows already in the
+        # archive, and any producer not yet converted). It is kept rather than
+        # deleted precisely because it must keep resolving those, but nothing
+        # new should depend on it: four families escaped it across three
+        # review passes.
+        code = getattr(reason, "code", None)
+        if code is not None:
+            # `.value`, never `str(code)`: this IS the archive key, and
+            # `str()` on a plain Enum yields "ReasonCode.NO_MEAN_IC". One
+            # base-class edit would silently re-key the whole archive with
+            # no type error to catch it.
+            return str(code.value)
         text = (reason or "").strip() or "unknown"
         for prefix in cls._VARIABLE_REASON_PREFIXES:
             if text == prefix or text.startswith(prefix + ":"):
@@ -1794,7 +1942,7 @@ class Tournament:
                                 challenger_name=entry.challenger_name,
                                 model_id=model_id,
                                 promoted=False,
-                                reason=f"adr005_gate:{pre.reason}",
+                                reason=Reason(ReasonCode.ADR005_HOLD, f"adr005_gate:{pre.reason}"),
                             )
                         )
                         continue
@@ -1809,7 +1957,9 @@ class Tournament:
                             challenger_name=entry.challenger_name,
                             model_id=model_id,
                             promoted=False,
-                            reason=f"adr005_gate:eval_error:{gate_exc}",
+                            reason=Reason(
+                                ReasonCode.ADR005_EVAL_ERROR, f"adr005_gate:eval_error:{gate_exc}"
+                            ),
                         )
                     )
                     continue
@@ -1831,7 +1981,7 @@ class Tournament:
                             challenger_name=entry.challenger_name,
                             model_id=model_id,
                             promoted=False,
-                            reason=f"spec_error:{exc}",
+                            reason=Reason(ReasonCode.SPEC_ERROR, f"spec_error:{exc}"),
                         )
                     )
                     continue

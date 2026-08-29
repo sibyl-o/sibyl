@@ -864,6 +864,13 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
                 ev.contract_id, side, ev.price_cents, ev.quantity, fee_cents=ev.fee_cents
             )
         elif ev.event_type == "settlement":
+            # #2018 NOTE — do NOT "skip zero-valued settlements" here. It looks
+            # safe and is not: `price_cents == 0` is MEANINGFUL, it encodes
+            # "resolved NO" (see the line below). An all-zero settlement is
+            # therefore ambiguous between a NO resolution and a genuine no-op,
+            # and skipping it silently drops real money from the fold. Tried and
+            # reverted 2026-08-29; `test_fold_settlement_no_side_loss_matches_live`
+            # is the test that catches it.
             market_outcome_yes = ev.price_cents >= 100
             # No-op when the position isn't folded in (settle_contract returns
             # None on missing/closed position) — keeps the fold robust to a
