@@ -135,3 +135,17 @@ def test_write_results_upserts(monkeypatch) -> None:
         ],
     )
     assert n == 1 and "ON CONFLICT (ticker) DO UPDATE" in calls[0][0]
+
+
+def test_write_unresolved_upserts_with_reason_and_commits() -> None:
+    from sibyl.domains.nfl_props.store import write_unresolved
+
+    db = FakeDb()
+    write_unresolved(db, 2026, "SF", "SFZZUNKNOWN99", "no_match")
+    assert len(db.sql) == 1
+    sql, params = db.sql[0]
+    assert "INSERT INTO nfl_props_unresolved_players" in sql
+    assert "ON CONFLICT (season, team, player_key) DO UPDATE" in sql
+    assert "last_seen = NOW()" in sql
+    assert params == (2026, "SF", "SFZZUNKNOWN99", "no_match")
+    assert db.conn.committed
