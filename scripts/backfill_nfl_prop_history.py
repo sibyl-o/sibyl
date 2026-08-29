@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Resumable: backfill every settled Kalshi NFL prop market still inside the
+venue's ~2-3-month retention window (spec P0-4, corrected 2026-08-29 — there is
+NO 2025 history; Kalshi rotates settled markets out of the public API).
+
+/events?series_ticker&status=settled  →  /markets?event_ticker  →  hourly
+candlesticks per market (source='candlestick', one row per candle close)  →
+nfl_prop_market_results (result yes|no|scalar, expiration_value,
+settlement_value, settlement_ts). An event that lists but returns zero markets
+is the rotation signature — counted, logged at WARNING, never treated as done.
+Rate: authenticated client (20 r/s). Run weekly (Tue, after the capture) so the
+archive stays complete for whatever the hourly capture missed.
+Exit 2 if events were listed but no candles were written.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sibyl.db import SibylDatabase
+from sibyl.domains.nfl_props.parser import PropTicker, parse_prop_ticker
+from sibyl.domains.nfl_props.players import PlayerResolver
+from sibyl.domains.nfl_props.series import PropSeries, load_series, series_for_season
+from sibyl.domains.nfl_props.store import (
+    LadderSnapshot,
+    MarketResult,
+    write_results,
+    write_snapshots,
+    write_unresolved,
+)
+from sibyl.exchanges.kalshi.auth import KalshiAuth
+from sibyl.exchanges.kalshi.client import KalshiClient
+
+logger = logging.getLogger("nfl_props.backfill")
+
+
+@dataclass
+class BackfillStats:
+    events: int = 0
+    markets: int = 0
+    candles: int = 0
+    skipped: int = 0
+    unparsed: int = 0
+    unresolved: int = 0
+    no_candles: int = 0
+    empty_events: int = 0  # listed event with zero markets = rotated out
+    errors: int = 0
+
+
+def _cents(sub: dict | None, key: str = "close_dollars") -> int:
+    try:
+        return int(round(float((sub or {}).get(key, 0) or 0) * 100))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _int_fp(v) -> int:
+    try:
+        return int(float(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _ts(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    return (d if d.tzinfo else d.replace(tzinfo=UTC)).astimezone(UTC)  # naive == UTC, never local
+
+
+def candles_to_snapshots(
+    candles: list[dict], *, ticker: PropTicker, gsis_id: str | None, status: str
+) -> list[LadderSnapshot]:
+    out: list[LadderSnapshot] = []
+    for c in candles:
+        ts = c.get("end_period_ts")
+        if ts is None:
+            continue
+        out.append(
+            LadderSnapshot(
+                captured_at=datetime.fromtimestamp(int(ts), tz=UTC),
+                ticker=ticker.raw,
+                event_ticker=ticker.event_ticker,
+                series=ticker.series,
+                stat=ticker.stat,
+                player_key=ticker.player_key,
+                gsis_id=gsis_id,
+                game_key=ticker.game_key,
+                floor_strike=ticker.floor_strike,
+                yes_bid=_cents(c.get("yes_bid")),
+                yes_ask=_cents(c.get("yes_ask")),
+                yes_bid_size=0,
+                yes_ask_size=0,
+                last_price=_cents(c.get("price")),
+                volume=_int_fp(c.get("volume_fp")),
+                open_interest=_int_fp(c.get("open_interest_fp")),
+                status=status,
+                source="candlestick",
+            )
+        )
+    return out
+
+
+def market_to_result(m: dict) -> MarketResult:
+    return MarketResult(
+        ticker=m["ticker"],
+        event_ticker=m.get("event_ticker", ""),
+        result=str(m.get("result") or ""),
+        expiration_value=m.get("expiration_value"),
+        settlement_value=m.get("settlement_value"),
+        settled_at=_ts(m.get("settlement_ts")),
+        close_time=_ts(m.get("close_time")),
+    )
+
+
+async def backfill_series(
+    client,
+    db,
+    *,
+    series_ticker: str,
+    season: int,
+    series: dict[str, PropSeries],
+    resolver: PlayerResolver,
+    done: set[str],
+) -> BackfillStats:
+    st = BackfillStats()
+    events = await client.get_events(series_ticker=series_ticker, status="settled")
+    for ev in events:
+        st.events += 1
+        markets = await client.get_markets(event_ticker=ev["event_ticker"])
+        if not markets:
+            st.empty_events += 1
+            logger.warning(
+                "%s lists but has no retrievable markets (rotated out?)", ev["event_ticker"]
+            )
+            continue
+        for m in markets:
+            st.markets += 1
+            if m["ticker"] in done:
+                st.skipped += 1
+                continue
+            t = parse_prop_ticker(m["ticker"], series)
+            if t is None:
+                st.unparsed += 1
+                logger.warning("unparsed settled ticker %s", m["ticker"])
+                continue
+            if t.season != season:
+                # another season's market inside the window (e.g. Jan playoffs) — not an error
+                st.skipped += 1
+                continue
+            gsis = resolver.resolve(t)
+            if gsis is None:
+                st.unresolved += 1
+                write_unresolved(db, t.season, t.team, t.player_key, resolver.last_reason)
+                # still record the ladder (gsis_id NULL) so the price history is not lost; NOT done
+            open_ts, close_ts = _ts(m.get("open_time")), _ts(m.get("close_time"))
+            if open_ts is None or close_ts is None or close_ts <= open_ts:
+                st.errors += 1
+                logger.error(
+                    "%s: missing/invalid open_time/close_time — skipped, will retry", m["ticker"]
+                )
+                continue
+            try:
+                candles = await client.get_candlesticks(
+                    series_ticker,
+                    m["ticker"],
+                    start_ts=int(open_ts.timestamp()),
+                    end_ts=int(close_ts.timestamp()),
+                    period_interval=60,
+                )
+            except Exception as exc:  # noqa: BLE001 — count + continue; exit code carries it
+                st.errors += 1
+                logger.error("%s: candlesticks failed: %s", m["ticker"], exc)
+                continue
+            rows = candles_to_snapshots(
+                candles, ticker=t, gsis_id=gsis, status=str(m.get("status", ""))
+            )
+            if not rows:
+                st.no_candles += 1
+                logger.warning(
+                    "%s: zero candles in [%s, %s] — not marked done", m["ticker"], open_ts, close_ts
+                )
+                continue
+            st.candles += write_snapshots(db, rows)
+            res = market_to_result(m)
+            write_results(db, [res])
+            if res.result in ("yes", "no", "scalar") and gsis is not None:
+                done.add(m["ticker"])
+    return st
+
+
+def exit_code(st: BackfillStats) -> int:
+    return 2 if (st.events > 0 and st.candles == 0) or st.errors > 0 else 0
+
+
+async def _main(args: argparse.Namespace) -> int:
+    series = load_series()
+    wanted = args.series.split(",") if args.series else series_for_season(series, args.season)
+    client = KalshiClient(KalshiAuth.from_env())
+    db = SibylDatabase.from_env()
+    done = (
+        {
+            r[0]
+            for r in db.fetch_all("SELECT ticker FROM nfl_prop_market_results WHERE result <> ''")
+        }
+        if args.resume
+        else set()
+    )
+    worst = 0
+    try:
+        for s in wanted:
+            st = await backfill_series(
+                client,
+                db,
+                series_ticker=s,
+                season=args.season,
+                series=series,
+                resolver=PlayerResolver(db),
+                done=done,
+            )
+            logger.info("%s: %s", s, st)
+            worst = max(worst, exit_code(st))
+    finally:
+        await client.close()
+    return worst
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--season", type=int, default=2026)
+    ap.add_argument(
+        "--series", default="", help="comma list; default = all series configured for --season"
+    )
+    ap.add_argument("--resume", action="store_true")
+    logging.basicConfig(level=logging.INFO)
+    sys.exit(asyncio.run(_main(ap.parse_args())))
+
+
+if __name__ == "__main__":
+    main()

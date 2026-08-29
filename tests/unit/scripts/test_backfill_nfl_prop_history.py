@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+from sibyl.domains.nfl_props.parser import parse_prop_ticker
+from sibyl.domains.nfl_props.series import load_series
+
+SPEC = importlib.util.spec_from_file_location(
+    "backfill_nfl_prop_history",
+    Path(__file__).resolve().parents[3] / "scripts" / "backfill_nfl_prop_history.py",
+)
+mod = importlib.util.module_from_spec(SPEC)
+# Register before exec: @dataclass on py3.13 resolves cls.__module__ via
+# sys.modules, which is None (crashes _is_type) for an unregistered module —
+# same fix already applied in test_capture_nfl_prop_ladders.py.
+sys.modules["backfill_nfl_prop_history"] = mod
+SPEC.loader.exec_module(mod)
+SERIES = load_series()
+
+
+def test_candles_to_snapshots_maps_close_prices_and_ts():
+    t = parse_prop_ticker("KXNFLPASSYDS-25DEC07CHIGB-GBJLOVE10-250", SERIES)
+    candles = [
+        {
+            "end_period_ts": 1765119600,
+            "price": {"close_dollars": "0.3500"},
+            "yes_bid": {"close_dollars": "0.3300"},
+            "yes_ask": {"close_dollars": "0.3700"},
+            "volume_fp": "12.5",
+            "open_interest_fp": "40.0",
+        }
+    ]
+    rows = mod.candles_to_snapshots(candles, ticker=t, gsis_id="00-0036264", status="finalized")
+    assert len(rows) == 1
+    r = rows[0]
+    assert r.captured_at == datetime.fromtimestamp(1765119600, tz=UTC)
+    assert (r.yes_bid, r.yes_ask, r.last_price) == (33, 37, 35)
+    assert r.volume == 12 and r.open_interest == 40 and r.source == "candlestick"
+    assert r.gsis_id == "00-0036264" and r.floor_strike == 249.5
+
+
+def test_candles_with_missing_side_are_kept_as_zero_not_dropped():
+    t = parse_prop_ticker("KXNFLPASSYDS-25DEC07CHIGB-GBJLOVE10-250", SERIES)
+    rows = mod.candles_to_snapshots(
+        [{"end_period_ts": 1, "price": {}, "yes_bid": {}, "yes_ask": {"close_dollars": "0.9"}}],
+        ticker=t,
+        gsis_id=None,
+        status="finalized",
+    )
+    assert (rows[0].yes_bid, rows[0].yes_ask) == (
+        0,
+        90,
+    )  # one-sided quote is recorded; eligibility decides later
+
+
+def test_market_to_result_scalar():
+    m = {
+        "ticker": "T",
+        "event_ticker": "E",
+        "result": "scalar",
+        "expiration_value": "",
+        "settlement_value": "0.3500",
+        "close_time": "2026-08-27T23:00:00Z",
+        "settlement_ts": "2026-08-28T03:09:21.13954Z",
+    }
+    r = mod.market_to_result(m)
+    assert r.result == "scalar" and r.settlement_value == "0.3500"
+    assert r.close_time == datetime(2026, 8, 27, 23, tzinfo=UTC)
+    assert r.settled_at == datetime(2026, 8, 28, 3, 9, 21, 139540, tzinfo=UTC)
+
+
+def test_ts_treats_naive_strings_as_utc():
+    assert mod._ts("2026-08-27T23:00:00") == datetime(2026, 8, 27, 23, tzinfo=UTC)
+
+
+# --- controller rulings: backfill_series -----------------------------------
+
+
+class FakeDb:
+    def __init__(self):
+        self.snaps: list = []
+        self.results: list = []
+        self.unresolved: list = []
+
+
+def _patch_writers(monkeypatch):
+    monkeypatch.setattr(mod, "write_snapshots", lambda d, rows: d.snaps.extend(rows) or len(rows))
+    monkeypatch.setattr(mod, "write_results", lambda d, rows: d.results.extend(rows) or len(rows))
+    monkeypatch.setattr(mod, "write_unresolved", lambda d, *a: d.unresolved.append(a))
+
+
+def test_backfill_series_empty_event_counts_and_writes_nothing(monkeypatch):
+    """An event that lists but returns zero markets is the rotation signature —
+    counted at WARNING, never treated as done."""
+    _patch_writers(monkeypatch)
+    client = MagicMock()
+    client.get_events = AsyncMock(return_value=[{"event_ticker": "KXNFLPASSYDS-26SEP10SFLAR"}])
+    client.get_markets = AsyncMock(return_value=[])
+    client.get_candlesticks = AsyncMock()
+    db = FakeDb()
+    done: set[str] = set()
+
+    st = asyncio.run(
+        mod.backfill_series(
+            client,
+            db,
+            series_ticker="KXNFLPASSYDS",
+            season=2026,
+            series=SERIES,
+            resolver=MagicMock(),
+            done=done,
+        )
+    )
+
+    assert st.events == 1 and st.empty_events == 1
+    assert st.markets == 0 and st.candles == 0 and st.errors == 0
+    assert db.snaps == [] and db.results == []
+    client.get_candlesticks.assert_not_called()
+    assert done == set()
+
+
+def test_backfill_series_missing_open_time_errors_and_skips_candles(monkeypatch):
+    """No datetime.now() fallback for open_time/close_time: missing/invalid ->
+    errors += 1, logged, skipped — the ticker is never marked done."""
+    _patch_writers(monkeypatch)
+    ticker = "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350"
+    client = MagicMock()
+    client.get_events = AsyncMock(return_value=[{"event_ticker": "KXNFLPASSYDS-26SEP10SFLAR"}])
+    client.get_markets = AsyncMock(
+        return_value=[
+            {
+                "ticker": ticker,
+                "event_ticker": "KXNFLPASSYDS-26SEP10SFLAR",
+                "status": "finalized",
+                "result": "",
+                "close_time": "2026-09-10T20:00:00Z",
+                # open_time deliberately absent
+            }
+        ]
+    )
+    client.get_candlesticks = AsyncMock()
+    resolver = MagicMock()
+    resolver.resolve = MagicMock(return_value="00-0037834")
+    db = FakeDb()
+    done: set[str] = set()
+
+    st = asyncio.run(
+        mod.backfill_series(
+            client,
+            db,
+            series_ticker="KXNFLPASSYDS",
+            season=2026,
+            series=SERIES,
+            resolver=resolver,
+            done=done,
+        )
+    )
+
+    assert st.errors == 1
+    client.get_candlesticks.assert_not_called()
+    assert ticker not in done
+    assert db.snaps == [] and db.results == []
+
+
+def test_backfill_series_marks_done_only_with_candles_and_settled_result(monkeypatch):
+    """A market is added to `done` ONLY when candles were written AND
+    result in {yes,no,scalar} AND the player resolved."""
+    _patch_writers(monkeypatch)
+    ticker = "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350"
+    client = MagicMock()
+    client.get_events = AsyncMock(return_value=[{"event_ticker": "KXNFLPASSYDS-26SEP10SFLAR"}])
+    client.get_markets = AsyncMock(
+        return_value=[
+            {
+                "ticker": ticker,
+                "event_ticker": "KXNFLPASSYDS-26SEP10SFLAR",
+                "status": "finalized",
+                "result": "yes",
+                "expiration_value": "",
+                "settlement_value": "1.0000",
+                "open_time": "2026-09-10T17:00:00Z",
+                "close_time": "2026-09-10T20:00:00Z",
+                "settlement_ts": "2026-09-10T20:05:00Z",
+            }
+        ]
+    )
+    client.get_candlesticks = AsyncMock(
+        return_value=[
+            {
+                "end_period_ts": 1789000000,
+                "price": {"close_dollars": "0.9800"},
+                "yes_bid": {"close_dollars": "0.9700"},
+                "yes_ask": {"close_dollars": "0.9900"},
+                "volume_fp": "5.0",
+                "open_interest_fp": "10.0",
+            }
+        ]
+    )
+    resolver = MagicMock()
+    resolver.resolve = MagicMock(return_value="00-0037834")
+    db = FakeDb()
+    done: set[str] = set()
+
+    st = asyncio.run(
+        mod.backfill_series(
+            client,
+            db,
+            series_ticker="KXNFLPASSYDS",
+            season=2026,
+            series=SERIES,
+            resolver=resolver,
+            done=done,
+        )
+    )
+
+    assert st.candles == 1 and st.errors == 0 and st.no_candles == 0
+    assert len(db.snaps) == 1 and db.snaps[0].gsis_id == "00-0037834"
+    assert len(db.results) == 1 and db.results[0].result == "yes"
+    assert ticker in done
