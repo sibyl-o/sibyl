@@ -488,9 +488,12 @@ def auto_promote_domain(
             logger.warning("sports_promotion.bad_artifacts", domain=domain, candidate=cand.model_id)
             return decision
 
+        # `prod` stays the INCUMBENT (may be None after a revocation); the gate
+        # FLOOR is a separate question, because a revoked predecessor still binds.
         prod = registry.get_production(domain)
+        floor_metrics, floor_source = gate_floor_metrics(registry, domain)
         decision = evaluate_sports_promotion(
-            prod.metrics if prod else None,
+            floor_metrics,
             cand.metrics,
             n_val_cand=getattr(cand, "n_val", None),
             min_acc_gain=min_acc_gain,
@@ -499,6 +502,15 @@ def auto_promote_domain(
             min_val_samples=min_val_samples,
         )
         decision.new_features = sorted(_feature_names(cand) - _feature_names(prod))
+        # The floor is part of the verdict: "promoted" against a revoked
+        # predecessor and "promoted" against nothing are different claims.
+        decision.reason = f"{decision.reason} [floor: {floor_source}]"
+        logger.info(
+            "sports_promotion.gate_floor",
+            domain=domain,
+            floor_source=floor_source,
+            has_production_incumbent=prod is not None,
+        )
 
         # ADR-025 §4 precondition — applied on dry-run too, so the reported
         # decision is exactly what a live run would do.
@@ -561,6 +573,44 @@ def auto_promote_domain(
         return SportsPromotionDecision(
             promote=False, reason=f"error during promotion evaluation: {e} — fail-closed"
         )
+
+
+def gate_floor_metrics(registry: ModelRegistry, domain: str) -> tuple[dict | None, str]:
+    """The metrics a candidate must beat, and where they came from.
+
+    **A revoked predecessor still binds.** Revoking a model for failing its gate
+    must never LOWER the bar for its successor — but emptying the production
+    tier is precisely what opens the bootstrap branch below, which asks only for
+    ``AUC >= min_bootstrap_auc`` instead of a comparison.
+
+    That happened. ``mlb_20260712`` was revoked 2026-08-08 for failing its
+    pre-registered ADR-025 gate; the weekly retrain fired ~15h later and
+    enthroned ``mlb_20260809`` — worse on accuracy (0.5387 vs 0.5512), AUC
+    (0.5445 vs 0.5606) and Brier (0.2488 vs 0.2472) — without ever facing the
+    comparative gate. The punishment for failing a gate was that the next
+    candidate did not have to face one.
+
+    Returns ``(metrics, source)``. ``metrics`` is None ONLY for a genuine
+    bootstrap: a domain with no prior model of any kind. A predecessor whose
+    metrics blob is empty still returns that blob, because an unreadable floor
+    is not an absent floor and must not fall through to bootstrap.
+    """
+    prod = registry.get_production(domain)
+    if prod is not None:
+        return getattr(prod, "metrics", None), f"production model {prod.model_id}"
+
+    # No production model. Fall back to the most recently registered model that
+    # HELD a serving tier — deprecated is where a revocation puts it.
+    prior = [
+        e
+        for e in registry.list_all(domain=domain, status="deprecated")
+        if getattr(e, "metrics", None) is not None
+    ]
+    if prior:
+        newest = max(prior, key=lambda e: str(getattr(e, "registered_at", "")))
+        return newest.metrics, f"revoked/deprecated predecessor {newest.model_id}"
+
+    return None, "no prior model for this domain (true bootstrap)"
 
 
 def _resolve_candidate(
