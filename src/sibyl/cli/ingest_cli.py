@@ -319,6 +319,16 @@ def _ingest_news(
 # current seasons, while 2023/2024 (no longer re-ingested) still held ~49.5k.
 #
 # Parents before children. Do not reorder without re-reading schema.sql.
+REFRESH_PLAYER_GAME_STATS_SQL = "REFRESH MATERIALIZED VIEW CONCURRENTLY player_game_stats"
+
+
+def refresh_player_game_stats(db=None) -> None:
+    """Rebuild the per-player box score AFTER ingest_pbp.R (plays is delete-then-insert)."""
+    from sibyl.db import SibylDatabase
+
+    (db or SibylDatabase.from_env()).execute(REFRESH_PLAYER_GAME_STATS_SQL)
+
+
 NFL_ALL_INGEST_SCRIPTS: tuple[str, ...] = (
     "ingest_current_season.R",  # games   — PARENT, must precede pbp and bulk
     "ingest_pbp.R",  # plays   — child of games, parent of participation
@@ -349,6 +359,14 @@ def _ingest_all(ingestion_dir: Path, season: int | None, console: Console) -> No
         if result.returncode != 0:
             console.print(f"[red]{script_name} failed (exit {result.returncode})[/]")
             failed.append(f"{script_name} (exit {result.returncode})")
+
+        if script_name == "ingest_pbp.R" and result.returncode == 0:
+            console.print("[bold green]Refreshing[/] player_game_stats (matview)")
+            try:
+                refresh_player_game_stats()
+            except Exception as exc:  # noqa: BLE001
+                console.print(f"[red]player_game_stats refresh failed: {exc}[/]")
+                failed.append("player_game_stats (refresh)")
 
     # A per-script failure used to scroll past in a long journal. Restate them at
     # the end so a half-completed run isn't mistaken for a clean one.
