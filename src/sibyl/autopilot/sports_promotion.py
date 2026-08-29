@@ -43,6 +43,8 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -86,6 +88,33 @@ _MIN_INCUMBENT_ENV = "SIBYL_SPORTS_MIN_INCUMBENT_LIVE_N"
 _ACC_KEYS = ("win_accuracy", "accuracy", "hit_rate")
 _AUC_KEYS = ("win_auc", "auc", "roc_auc")
 _BRIER_KEYS = ("win_brier", "brier", "brier_score")
+
+# The date on which a domain's metrics stopped meaning what they used to.
+#
+# A floor is only sound across metrics computed on the SAME basis. ADR-025
+# (`docs/adr/025-mlb-nhl-leakage-rebaseline.md`) deleted MLB's leaking cumulative
+# extractors and NHL's PP/PK/plus-minus blocks on 2026-07-11 and force-promoted
+# honest rebaselines, so every entry registered before that date carries
+# leak-fitted numbers describing a basis that no longer exists:
+#
+#     sibyl_autopilot_mlb_1781403127  2026-06-14  auc 0.6309   leak era
+#     mlb_v1                          2026-05-10  auc 0.5935   leak era
+#     ── ADR-025 rebaseline ──────────────────────────────────────────────
+#     mlb_20260712                    2026-07-12  auc 0.5606   honest
+#
+# Those rows are still registered as `deprecated` WITH their metrics, so an
+# unguarded search for the best predecessor selects 0.6309 and gates MLB forever
+# against a number that was never real. ADR-025 states the rule for its own
+# invalid round-1 artifact — it "must never be cited as a bar" — but states it
+# only in prose; this table is that sentence made enforceable, and it is the same
+# hazard ADR-028 addressed for equities by retiring Rank IC 0.139.
+#
+# Absent from this map means unaffected: a domain that never rebaselined keeps
+# its full history.
+_METRICS_BASIS_EPOCH: dict[str, str] = {
+    "mlb": "2026-07-11",
+    "nhl": "2026-07-11",
+}
 
 
 @dataclass
@@ -491,7 +520,26 @@ def auto_promote_domain(
         # `prod` stays the INCUMBENT (may be None after a revocation); the gate
         # FLOOR is a separate question, because a revoked predecessor still binds.
         prod = registry.get_production(domain)
-        floor_metrics, floor_source = gate_floor_metrics(registry, domain)
+        floor_metrics, floor_source = gate_floor_metrics(
+            registry, domain, min_acc_gain=min_acc_gain, min_auc_gain=min_auc_gain
+        )
+        if isinstance(floor_metrics, _FloorIncomparable):
+            # A rebaseline invalidated every prior model for this domain. That is
+            # NOT a bootstrap: bootstrapping asks only for AUC >= the floor with
+            # no comparison, and promoting uncontested is precisely how a worse
+            # model took the tier last time. Refuse and make it the operator's
+            # call to establish a baseline.
+            decision = SportsPromotionDecision(
+                promote=False,
+                reason=f"no comparable gate floor — {floor_source}",
+            )
+            logger.warning(
+                "sports_promotion.floor_incomparable",
+                domain=domain,
+                candidate=cand.model_id,
+                floor_source=floor_source,
+            )
+            return decision
         decision = evaluate_sports_promotion(
             floor_metrics,
             cand.metrics,
@@ -575,7 +623,120 @@ def auto_promote_domain(
         )
 
 
-def gate_floor_metrics(registry: ModelRegistry, domain: str) -> tuple[dict | None, str]:
+class _FloorIncomparable:
+    """History exists, but none of it is on the current measurement basis.
+
+    Deliberately distinct from ``None`` (no prior model of any kind). Both mean
+    "no floor", but they warrant opposite responses: a genuinely new domain
+    SHOULD bootstrap, while a domain whose entire history was invalidated by a
+    rebaseline must NOT — bootstrapping it is exactly how a worse model gets
+    enthroned, the incident this module exists to prevent. Collapsing the two
+    into ``None`` leaves the gate unable to tell them apart downstream.
+    """
+
+    def __bool__(self) -> bool:
+        # Deliberately NOT False. `None` is the PERMISSIVE outcome here (it routes
+        # to bootstrap), so a falsy sentinel would collapse into it for any caller
+        # written as `if not floor_metrics: bootstrap()` — silently promoting the
+        # very case this object exists to block. Raising means such a caller fails
+        # loudly instead; a truthy sentinel would at least crash in `_metric`, but
+        # an explicit error names the mistake.
+        raise TypeError(
+            "FLOOR_INCOMPARABLE has no truth value — test it with "
+            "`isinstance(x, _FloorIncomparable)`"
+        )
+
+    def __repr__(self) -> str:
+        return "FLOOR_INCOMPARABLE"
+
+
+FLOOR_INCOMPARABLE = _FloorIncomparable()
+
+# Three outcomes, not two: a dict is a usable floor, ``None`` is a genuine
+# first-ever bootstrap, and FLOOR_INCOMPARABLE means a floor SHOULD exist but
+# none of the domain's history is on the current measurement basis.
+FloorMetrics = dict | _FloorIncomparable | None
+
+
+def _registered_date(entry: object) -> date | None:
+    """``registered_at`` as a real date, or None when it cannot be parsed.
+
+    Never compare registration timestamps as strings. Lexicographic order
+    coincides with chronological order only for zero-padded ISO-8601, and every
+    deviation fails silently in a dangerous direction: a unix timestamp
+    ("1781403127") sorts BELOW "2026-07-11" and would drop every honest model,
+    emptying the on-basis pool; an unpadded "2026-6-14" sorts ABOVE it and would
+    admit a leak-era model as current-basis.
+    """
+    raw = getattr(entry, "registered_at", None)
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    try:
+        return date.fromisoformat(str(raw).replace("T", " ", 1)[:10])
+    except ValueError:
+        return None
+
+
+def _complete(metrics: object) -> bool:
+    """True when all three gated metrics are present and finite.
+
+    The gate is a conjunction of accuracy, AUC and Brier, so a floor missing one
+    of them silently drops that leg and a candidate clears a bar nobody checked.
+    """
+    if not isinstance(metrics, dict):
+        return False
+    return all(
+        (v := _metric(metrics, *keys)) is not None and isfinite(v)
+        for keys in (_ACC_KEYS, _AUC_KEYS, _BRIER_KEYS)
+    )
+
+
+def _high_water(pool: list) -> tuple[dict, str]:
+    """The componentwise best of each gated metric across ``pool``, plus provenance.
+
+    The gate requires a candidate to clear accuracy AND AUC AND Brier, so the
+    hardest honest floor is the best of each — and those may come from different
+    models. Ranking on one metric and adopting that model's whole blob would
+    leave the other two legs as soft as that one model happened to be.
+
+    A per-metric maximum can in principle describe a profile no single model
+    achieved, so the source string names which model set each component and says
+    plainly when one model dominated outright. On the MLB pool today
+    mlb_20260712 dominates all three, so the composite IS one real model.
+    """
+    best: dict[str, float] = {}
+    origin: dict[str, str] = {}
+    for name, keys, pick in (
+        (_ACC_KEYS[0], _ACC_KEYS, max),
+        (_AUC_KEYS[0], _AUC_KEYS, max),
+        (_BRIER_KEYS[0], _BRIER_KEYS, min),
+    ):
+        scored = [
+            (v, getattr(e, "model_id", "?"))
+            for e in pool
+            if (v := _metric(getattr(e, "metrics", None), *keys)) is not None and isfinite(v)
+        ]
+        if scored:
+            value, mid = pick(scored, key=lambda t: t[0])
+            best[name], origin[name] = value, mid
+    holders = set(origin.values())
+    if len(holders) == 1:
+        return best, f"{holders.pop()} (dominates every gated metric)"
+    parts = ", ".join(f"{k.rsplit('_', 1)[-1]}<-{v}" for k, v in sorted(origin.items()))
+    return best, f"componentwise high-water over {len(pool)} on-basis models ({parts})"
+
+
+def gate_floor_metrics(
+    registry: ModelRegistry,
+    domain: str,
+    *,
+    min_acc_gain: float = DEFAULT_MIN_ACC_GAIN,
+    min_auc_gain: float = DEFAULT_MIN_AUC_GAIN,
+) -> tuple[FloorMetrics, str]:
     """The metrics a candidate must beat, and where they came from.
 
     **A revoked predecessor still binds.** Revoking a model for failing its gate
@@ -595,22 +756,91 @@ def gate_floor_metrics(registry: ModelRegistry, domain: str) -> tuple[dict | Non
     metrics blob is empty still returns that blob, because an unreadable floor
     is not an absent floor and must not fall through to bootstrap.
     """
+    candidates = list(registry.list_all(domain=domain, status="deprecated"))
     prod = registry.get_production(domain)
     if prod is not None:
-        return getattr(prod, "metrics", None), f"production model {prod.model_id}"
+        # Production is ranked INTO the pool, not treated as automatically
+        # binding. An enthroned model worse than a deprecated sibling must not
+        # lower the bar either — the same defect as a revocation lowering it,
+        # arriving through the other door. MLB sits in exactly that state:
+        # mlb_20260809 serves at auc 0.5445 while mlb_20260712 stands at 0.5606.
+        candidates.append(prod)
 
-    # No production model. Fall back to the most recently registered model that
-    # HELD a serving tier — deprecated is where a revocation puts it.
-    prior = [
-        e
-        for e in registry.list_all(domain=domain, status="deprecated")
-        if getattr(e, "metrics", None) is not None
+    # Bootstrap is decided on EXISTENCE, not on measurability. A domain with
+    # incumbents whose metrics are all unreadable has history — it simply cannot
+    # be measured — and calling that "true bootstrap" would promote a challenger
+    # at AUC >= min_bootstrap_auc against an incumbent it never faced.
+    if not candidates:
+        return None, "no prior model for this domain (true bootstrap)"
+
+    prior = [e for e in candidates if getattr(e, "metrics", None) is not None]
+    if not prior:
+        return (
+            FLOOR_INCOMPARABLE,
+            f"{len(candidates)} prior model(s), none carrying metrics — "
+            f"auto-promotion blocked, operator must establish a baseline",
+        )
+
+    epoch = _METRICS_BASIS_EPOCH.get(domain)
+    if epoch is not None:
+        cutoff = date.fromisoformat(epoch)
+        # An unparseable timestamp cannot be placed on the basis timeline, and
+        # guessing is fail-OPEN: silently treating it as pre-epoch drops that
+        # model from the pool, which LOWERS the floor and lets a worse candidate
+        # through. (If mlb_20260712's date were malformed the floor would fall to
+        # 0.5445 and a model strictly worse than 0712 would promote — the original
+        # incident, reproduced by a typo.) Refuse instead, and name the offenders.
+        undated = [getattr(e, "model_id", "?") for e in prior if _registered_date(e) is None]
+        if undated:
+            return (
+                FLOOR_INCOMPARABLE,
+                f"cannot establish metrics basis: unparseable registered_at on "
+                f"{sorted(undated)} — auto-promotion blocked",
+            )
+        on_basis = [e for e in prior if _registered_date(e) >= cutoff]  # type: ignore[operator]
+        if not on_basis:
+            # Do NOT return None. None routes the caller into the bootstrap
+            # branch — the precise path that enthroned mlb_20260809. A domain
+            # whose whole history was invalidated by a rebaseline is the LAST one
+            # that should be allowed to promote uncontested.
+            return (
+                FLOOR_INCOMPARABLE,
+                f"{len(prior)} prior model(s), none on the current basis (all "
+                f"predate {epoch}) — auto-promotion blocked, operator must "
+                f"establish a baseline",
+            )
+        prior = on_basis
+
+    # A predecessor missing a gated leg must never bind the floor — not even as a
+    # fallback. The gate is a conjunction, so a floor lacking Brier leaves Brier
+    # unchecked, and a candidate promotes on an axis nobody examined. When NOTHING
+    # on-basis is complete there is no honest floor to state, which is what the
+    # sentinel is for.
+    complete = [e for e in prior if _complete(getattr(e, "metrics", None))]
+    if not complete:
+        return (
+            FLOOR_INCOMPARABLE,
+            f"{len(prior)} on-basis prior model(s), none with complete gated "
+            f"metrics — auto-promotion blocked, operator must establish a baseline",
+        )
+
+    metrics, source = _high_water(complete)
+    # A componentwise floor assembled from several models can demand a score no
+    # candidate could reach — the freeze mode of this design. Detect the
+    # arithmetically impossible case and hand it to an operator rather than
+    # letting promotions fail forever with no signal.
+    unreachable = [
+        f"{name}+{gain:g}>1"
+        for name, gain in ((_ACC_KEYS[0], min_acc_gain), (_AUC_KEYS[0], min_auc_gain))
+        if (v := metrics.get(name)) is not None and v + gain > 1.0
     ]
-    if prior:
-        newest = max(prior, key=lambda e: str(getattr(e, "registered_at", "")))
-        return newest.metrics, f"revoked/deprecated predecessor {newest.model_id}"
-
-    return None, "no prior model for this domain (true bootstrap)"
+    if unreachable:
+        return (
+            FLOOR_INCOMPARABLE,
+            f"floor is unreachable by construction ({', '.join(unreachable)}) — "
+            f"operator must rebaseline",
+        )
+    return metrics, source
 
 
 def _resolve_candidate(
