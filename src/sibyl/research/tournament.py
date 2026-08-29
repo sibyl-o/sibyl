@@ -1269,10 +1269,23 @@ class Tournament:
     #:   register_error:{exc}                   — exception text
     #:   registry.promote failed: {exc}         — exception text
     #:   adr005_gate:eval_error:{gate_exc}      — exception text
-    #:   backtest_gate_hold:{verdict.reason}    — embeds floats, e.g.
-    #:                                            f"ci_low={ci_low:.4f}<=margin={margin}"
     #:
-    #: ``adr005_gate`` is deliberately ABSENT. Its tail ``pre.reason`` is a FINITE
+    #: ``backtest_gate_hold`` was here and was REMOVED (panel-found, 3 legs).
+    #: Its tail is not one rule with a varying float — ``verdict.reason`` is
+    #: built at three sites in ``backtest_gate.py`` and is CATEGORICAL:
+    #:
+    #:   "hold: Δ-IC lower bound {ci_low:.4f} <= margin {margin:.3f}"
+    #:   "insufficient_folds ({n} < {min_folds})"
+    #:   "insufficient_folds:{n}<{min_folds}"
+    #:
+    #: Truncating to the bare prefix mapped an insufficient-data hold and a
+    #: statistical-margin hold onto ONE key, so the second was eaten by
+    #: ON CONFLICT DO NOTHING — a LOST verdict, the opposite failure from the
+    #: duplicate this class of bug usually causes. It now falls through to the
+    #: numeric rule, which keeps the category and drops only the measurement.
+    #:
+    #: ``adr005_gate`` is deliberately ABSENT for the same reason. Its tail
+    #: ``pre.reason`` is a FINITE
     #: stable set (insufficient_dl_experts | insufficient_diversity |
     #: insufficient_settlement_signal), so truncating it would collapse three
     #: genuinely different hold reasons into one key and lose two of them to
@@ -1283,10 +1296,48 @@ class Tournament:
     _VARIABLE_REASON_PREFIXES: tuple[str, ...] = (
         "adr005_gate:eval_error",
         "registry.promote failed",
-        "backtest_gate_hold",
+        "backtest_gate_error",
         "register_error",
         "spec_error",
     )
+
+    #: Any run of digits (with optional decimal part) collapses to a placeholder
+    #: for keying. This is the GENERIC half of the rule and exists because the
+    #: allowlist above is not sufficient on its own: SIX reason families
+    #: interpolate MEASURED VALUES rather than exception text and carry no colon
+    #: prefix at all —
+    #:
+    #:   f"mean_ic {entry.mean_ic:.4f} below baseline+delta ({base}+{delta})"
+    #:   f"streak {entry.consecutive_lead_rounds} below required {required}"
+    #:   f"DSR {dsr_str} below floor {dsr_floor:.3f}"
+    #:   f"degenerate: pred_std {entry.pred_std:.4f} below floor {min_pred_std:.4f} …"
+    #:   f"backtest_gate_hold:{report.verdict.reason}"   (categorical + floats)
+    #:   the ADR-016 posterior-floor reason
+    #:
+    #: The count went 4 → 6 during review: ``pred_std`` and the posterior floor
+    #: were BOTH missed when the families were enumerated by hand, for the third
+    #: time. That is the argument for the generic rule rather than a longer list.
+    #:
+    #: The optional ``[+-]`` is load-bearing, not decoration. ``mean_ic`` is a
+    #: rank IC and ``ci_low`` a confidence bound — both are routinely NEGATIVE,
+    #: and a bare ``\d+`` leaves the sign behind, so ``mean_ic -0.01 …`` and
+    #: ``mean_ic 0.01 …`` keyed differently and admitted a duplicate on any
+    #: re-run where the measurement crossed zero. The sign is NOT added to the
+    #: lookbehind: that would break ``2026-08-29`` into ``#-08-29``.
+    #:
+    #: They were missed by two review rounds because they are returned as tuples
+    #: from ``is_auto_promotable``, not written as ``reason=f"..."``, and the
+    #: miss only surfaced when the FIRST production round wrote 18 rows whose
+    #: keys would all have changed on the next run. Enumerating families clearly
+    #: does not scale; normalising the numbers does, and it needs no maintenance
+    #: when a new numeric reason is added.
+    #:
+    #: Bounded to STANDALONE numeric tokens. A bare ``\\d+`` also rewrites digits
+    #: embedded in identifiers — ``adr005_gate`` would become ``adr#_gate`` and
+    #: collide with a future ``adr006_gate``, and ``adr005_gate_v2`` would lose
+    #: the ``v2`` that distinguishes it. Digits inside a NAME are identity;
+    #: digits standing alone are measurement.
+    _NUMERIC_RUN = re.compile(r"(?<![A-Za-z0-9_])[+-]?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
 
     @classmethod
     def _stable_reason(cls, reason: str) -> str:
@@ -1298,14 +1349,26 @@ class Tournament:
         colon-delimited, so this is behaviour-preserving today and closes the trap
         for tomorrow.
 
+        Two rules, in order:
+
+        1. **Prefix**, for families whose tail is exception text. Segment-anchored,
+           not a bare ``startswith``, so a future ``spec_error_recovered`` cannot
+           silently collapse into ``spec_error``.
+        2. **Numeric normalisation**, for families that interpolate MEASURED
+           VALUES and carry no prefix at all. Collapsing to a placeholder rather
+           than deleting keeps the token shape, so ``streak 0 below required 4``
+           and ``streak 2 below required 4`` agree while remaining clearly
+           distinct from ``DSR # below floor #``.
+
         The FULL reason is always stored in ``reason_code``; this is only the key
-        component.
+        component. Two runs of the same RULE therefore archive ONE verdict, and
+        the exact measurement that round is preserved in the row.
         """
-        text = (reason or "unknown").strip()
+        text = (reason or "").strip() or "unknown"
         for prefix in cls._VARIABLE_REASON_PREFIXES:
             if text == prefix or text.startswith(prefix + ":"):
                 return prefix
-        return text
+        return cls._NUMERIC_RUN.sub("#", text)
 
     def _verdict_key(
         self, decision: AutoPromoteDecision, entry: Any, spec: dict[str, Any], stage: str
