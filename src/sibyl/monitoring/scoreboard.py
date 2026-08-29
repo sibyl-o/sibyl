@@ -1296,6 +1296,19 @@ _EVENT_PARTITION_SETTLED = (
     "AND NOT COALESCE(quarantined, FALSE)"
 )
 
+# The completeness gate must count the population its SCORER will read, or it
+# answers a question about a different set. `_CRPS_LEDGER_SELECT` scores weather
+# observations only; counting decision legs here as well would let one unsettled
+# decision leg mark the event incomplete and block the observation cohort — the
+# same population asymmetry that select's `record_only` predicate exists to fix,
+# reappearing in the gate that runs BEFORE it.
+#
+# Crypto is deliberately untouched: `_SCALAR_LEDGER_SELECT` reads both row kinds,
+# so its gate must keep counting both.
+_EVENT_PARTITION_SETTLED_OBSERVATIONS = _EVENT_PARTITION_SETTLED + (
+    " AND COALESCE(record_only, FALSE) = TRUE"
+)
+
 # Scalar-bracket cohort read. The ledger has no ``scalar_bracket_event_id``
 # column (migration 039), but the crypto record path stamps the partition key
 # into ``event_ticker`` (= ``scalar_bracket_event_id``), so we alias it back here:
@@ -2461,7 +2474,12 @@ class ScoreboardSubscriber:
         """
         try:
             rows = db.fetch_all_dicts(
-                _EVENT_PARTITION_SETTLED, (eid, model_id, model_version, domain)
+                (
+                    _EVENT_PARTITION_SETTLED_OBSERVATIONS
+                    if domain in self._config.crps_domains
+                    else _EVENT_PARTITION_SETTLED
+                ),
+                (eid, model_id, model_version, domain),
             )
         except Exception:  # noqa: BLE001 - never block scoring on the pre-filter
             logger.debug("scoreboard pre-filter failed for %s; proceeding", eid, exc_info=True)
