@@ -185,3 +185,26 @@ def test_team_for_db_maps_kalshi_codes(kalshi: str, db: str) -> None:
     from sibyl.domains.nfl.teams import team_for_db
 
     assert team_for_db(kalshi) == db
+
+
+class TestFullNameToCode:
+    """Tests for FULL_NAME_TO_CODE (The Odds API full names -> Kalshi codes)."""
+
+    def test_has_32_entries(self) -> None:
+        from sibyl.domains.nfl.teams import FULL_NAME_TO_CODE
+
+        assert len(FULL_NAME_TO_CODE) == 32
+
+    @pytest.mark.parametrize(
+        "full_name,code",
+        [
+            ("San Francisco 49ers", "SF"),
+            ("Los Angeles Rams", "LAR"),
+            ("Jacksonville Jaguars", "JAC"),
+            ("Washington Commanders", "WSH"),
+        ],
+    )
+    def test_spot_values(self, full_name: str, code: str) -> None:
+        from sibyl.domains.nfl.teams import FULL_NAME_TO_CODE
+
+        assert FULL_NAME_TO_CODE[full_name] == code

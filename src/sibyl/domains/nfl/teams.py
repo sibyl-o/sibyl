@@ -60,6 +60,46 @@ _TO_DB: dict[str, str] = {
     "WSH": "WAS",
 }
 
+# The Odds API's full team names -> Kalshi team codes (JAC/WSH/LAR, matching
+# KALSHI_TEAM_CODES in nfl_props/parser.py — NOT the JAX/WAS canonical form
+# above). Feeds odds_props.enrich_lines' game_key construction, which must
+# join nfl_prop_ladder_snapshots.game_key (Kalshi-code AWAYHOME blobs)
+# directly, and team_for_db() (which expects Kalshi-form input).
+FULL_NAME_TO_CODE: dict[str, str] = {
+    "Arizona Cardinals": "ARI",
+    "Atlanta Falcons": "ATL",
+    "Baltimore Ravens": "BAL",
+    "Buffalo Bills": "BUF",
+    "Carolina Panthers": "CAR",
+    "Chicago Bears": "CHI",
+    "Cincinnati Bengals": "CIN",
+    "Cleveland Browns": "CLE",
+    "Dallas Cowboys": "DAL",
+    "Denver Broncos": "DEN",
+    "Detroit Lions": "DET",
+    "Green Bay Packers": "GB",
+    "Houston Texans": "HOU",
+    "Indianapolis Colts": "IND",
+    "Jacksonville Jaguars": "JAC",
+    "Kansas City Chiefs": "KC",
+    "Las Vegas Raiders": "LV",
+    "Los Angeles Chargers": "LAC",
+    "Los Angeles Rams": "LAR",
+    "Miami Dolphins": "MIA",
+    "Minnesota Vikings": "MIN",
+    "New England Patriots": "NE",
+    "New Orleans Saints": "NO",
+    "New York Giants": "NYG",
+    "New York Jets": "NYJ",
+    "Philadelphia Eagles": "PHI",
+    "Pittsburgh Steelers": "PIT",
+    "San Francisco 49ers": "SF",
+    "Seattle Seahawks": "SEA",
+    "Tampa Bay Buccaneers": "TB",
+    "Tennessee Titans": "TEN",
+    "Washington Commanders": "WSH",
+}
+
 
 def normalize_team(team: str) -> str:
     """Normalize team abbreviation to canonical form (e.g., LA -> LAR)."""
