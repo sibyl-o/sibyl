@@ -778,6 +778,71 @@ class Tournament:
 
     # ---- internal ----------------------------------------------------
 
+    #: Minimum days between two rounds for BOTH to count toward a promotion
+    #: streak. ADR-005's bar is "≥4 consecutive WEEKS of sustained
+    #: out-performance"; this function counts ROUNDS, and until #2006 nothing
+    #: tied the two together — the weekly cadence lived only in the systemd
+    #: timer. Four `tournament_round.py --all-active` runs in one morning
+    #: therefore satisfied a month-long gate.
+    #:
+    #: 6, not 7: the timer has jitter and DST moves an hour, so a strict 7 would
+    #: reject legitimately-weekly rounds. 6 admits weekly cadence and rejects
+    #: anything that could plausibly be a same-week re-run.
+    #:
+    #: This is a MINIMUM only. Whether a LONG gap (a skipped week) should reset
+    #: the streak is a separate policy question for ADR-005 and is deliberately
+    #: NOT decided here — a minimum leaves that behaviour exactly as it was.
+    #:
+    #: PER-CLASS, and 0 disables it. Verified against the live state files
+    #: rather than assumed: the binary/equities domains stamp ``round_at`` with
+    #: a full aware TIMESTAMP and run weekly, so two runs in one morning make
+    #: two distinct cohorts — that is where the bug lives. The sleeve boards
+    #: (``tournament_state_options``/``_options_python``/``_rstrat``) stamp a
+    #: DATE and run Mon–Fri by design, so two runs on one day already collapse
+    #: into one ``rounds_by_at`` key with no spacing rule at all.
+    #: ``StrategyTournament`` therefore overrides this to 0 — see its own note.
+    MIN_ROUND_SPACING_DAYS: int = 6
+
+    @classmethod
+    def _rounds_are_spaced(cls, newer_at: str, older_at: str) -> bool:
+        """True when two ``round_at`` stamps are far enough apart to count as
+        separate evidence.
+
+        The spacing is the statistical content of the claim, not decoration:
+        four rounds in one morning are four correlated draws from ONE regime;
+        four weekly rounds are four semi-independent observations. Counting the
+        former as "4 consecutive weeks" is self-deception, and the realistic
+        trigger is benign — a missed cron, then a hand-run catch-up round.
+
+        An unparseable stamp returns False (does not count). Refusing to credit
+        a round we cannot place in time is the conservative direction.
+        """
+        if cls.MIN_ROUND_SPACING_DAYS <= 0:
+            # Rule disabled for this board. Short-circuit BEFORE parsing: with a
+            # 0 minimum every gap qualifies anyway, and falling through would
+            # let the unparseable-stamp guard below skip rounds that a board
+            # with no spacing rule should still count.
+            return True
+        try:
+            newer = datetime.fromisoformat(str(newer_at))
+            older = datetime.fromisoformat(str(older_at))
+        except (TypeError, ValueError):
+            return False
+        # PANEL-FOUND: an earlier revision refused a naive/aware MIX outright,
+        # reasoning that a promotion gate should not guess a timezone. But with
+        # the ordering above a refusal skips a WIN, silently truncating a real
+        # streak -- and every writer in this codebase stamps UTC (the domain
+        # boards carry explicit `+00:00`; the sleeve boards carry a bare date).
+        # Assuming UTC for a naive stamp is therefore reading the data as
+        # written, not guessing. A worst-case error is hours; the threshold is
+        # days.
+        newer = newer.replace(tzinfo=UTC) if newer.tzinfo is None else newer
+        older = older.replace(tzinfo=UTC) if older.tzinfo is None else older
+        # total_seconds(), not `.days`: timedelta.days floors toward negative
+        # infinity, so abs((-6.9 days).days) is 7 -- a 6.9-day gap would read as
+        # 7 in one direction and 6 in the other.
+        return abs((newer - older).total_seconds()) >= cls.MIN_ROUND_SPACING_DAYS * 86400
+
     def _consecutive_lead_streak(self, challenger_name: str) -> int:
         """How many of the most-recent rounds did this challenger lead by ≥promotion_ic_delta?"""
         # Walk rounds chronologically newest-first per round_at timestamp.
@@ -787,6 +852,7 @@ class Tournament:
             rounds_by_at.setdefault(r.round_at, {})[r.challenger_name] = r
         sorted_ats = sorted(rounds_by_at.keys(), reverse=True)
         streak = 0
+        last_counted_at: str | None = None
         for at in sorted_ats:
             cohort = rounds_by_at[at]
             this_r = cohort.get(challenger_name)
@@ -797,12 +863,27 @@ class Tournament:
                 default=None,
             )
             # Lead iff IC > baseline + delta AND > all other challengers
-            if this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta and (
-                best_other is None or this_r.ic > best_other
+            if not (
+                this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta
+                and (best_other is None or this_r.ic > best_other)
             ):
-                streak += 1
-            else:
                 break
+            # PANEL-FOUND (7/7): the spacing check MUST come after the win/lose
+            # decision above. An earlier revision skipped a too-close round
+            # BEFORE evaluating it, so a LOSING round sitting within the window
+            # of a counted win was never examined -- it was laundered, and the
+            # streak sailed past it. That made the gate LOOSER, the exact
+            # opposite of this fix's purpose, and it was reachable through the
+            # same benign trigger the fix cites: a missed cron, then a catch-up
+            # round that happens to lose.
+            #
+            # Ordered this way a loss ALWAYS breaks the streak, and spacing only
+            # decides whether a WIN is fresh evidence or a re-run of evidence
+            # already counted.
+            if last_counted_at is not None and not self._rounds_are_spaced(last_counted_at, at):
+                continue
+            streak += 1
+            last_counted_at = at
         return streak
 
     @staticmethod

@@ -5,6 +5,7 @@ this fix the path hard-failed twice: bare-stem registry lookup
 (challenger_name == parent_model_id → self-promotion refusal)."""
 
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 from sibyl.research.strategy_tournament import StrategyTournament, score_round_for_strategy_pnl
 from sibyl.research.tournament import ChallengerSpec
@@ -58,7 +59,10 @@ def test_full_promotion_path(tmp_path):
     t.register_challenger(ChallengerSpec(name="alpha", parent_model_id=""))
     t.register_challenger(ChallengerSpec(name="beta", parent_model_id=""))
     for week in range(6):
-        as_of = f"2026-06-{week + 1:02d}"
+        # WEEKLY, not daily (#2006). This loop was named `week` while emitting
+        # consecutive DAYS -- the bug in miniature. `_consecutive_lead_streak`
+        # now requires counted rounds to be >= MIN_ROUND_SPACING_DAYS apart.
+        as_of = (date(2026, 6, 1) + timedelta(days=7 * week)).isoformat()
         t.record_round(
             score_round_for_strategy_pnl(
                 challenger_name="alpha",

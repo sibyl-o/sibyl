@@ -50,6 +50,7 @@ Construction strategy:
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime, timedelta
 
 
 class _FakeRegistry:
@@ -127,7 +128,12 @@ def test_full_promotion_path_closes(tmp_path, monkeypatch):
     challenger_ics = [0.170, 0.172, 0.171, 0.173, 0.172, 0.174]
     n_rounds = len(challenger_ics)
 
-    round_timestamps = [f"2026-04-{14 + i:02d}T12:00:00+00:00" for i in range(n_rounds)]
+    # WEEKLY, not daily (#2006): `_consecutive_lead_streak` now requires
+    # counted rounds to be >= MIN_ROUND_SPACING_DAYS apart, because "4
+    # consecutive weeks" was previously enforced only by the systemd timer.
+    # This fixture used consecutive DAYS and so encoded the bug.
+    _t0 = datetime(2026, 4, 14, 12, 0, tzinfo=UTC)
+    round_timestamps = [(_t0 + timedelta(days=7 * i)).isoformat() for i in range(n_rounds)]
 
     for i, (ts, ch_ic) in enumerate(zip(round_timestamps, challenger_ics)):
         # Baseline round
