@@ -1,0 +1,172 @@
+"""The unselected observation set — weather's missing market baseline.
+
+Weather records a ledger row for every contract that cleared `min_edge_cents`,
+which is a selection on DISAGREEMENT WITH THE MARKET. Computing the market's
+calibration on that set returns the selection rule, not the market: measured
+2026-08-29 on 4,575 settled rows, contracts quoted at 3c resolved YES 63.6% of
+the time and contracts quoted at 96c resolved YES 0.0% — a perfectly inverted
+curve, and an absurd t=15.57 "skill". Neither number described the market.
+
+Being pre-gate (ADR-021 #52-weather) removed the RISK-APPROVAL selection layer.
+It could not remove this one: `_record_alpha_prediction` takes a Signal, and the
+strategies return `[]` before constructing one:
+
+    if total_edge < self._config.min_edge_cents:
+        return []          # no Signal exists, so nothing is recorded
+
+These observations are the complement — one uniform row per SCANNED contract,
+carrying the coherent ladder probability and the real two-sided quote, whether or
+not any strategy had an opinion worth trading.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+from sibyl.domains.weather.baseline_observations import build_observation_signals
+
+NOW = datetime(2026, 8, 27, 12, 0, tzinfo=UTC)
+SEEN = datetime(2026, 8, 27, 11, 59, 30, tzinfo=UTC)
+
+# one event, three strikes; plus a strike of a DIFFERENT event
+LADDER = {
+    "KXHIGHNY-26AUG27-B80.5": 0.71,
+    "KXHIGHNY-26AUG27-B84.5": 0.43,
+    "KXHIGHNY-26AUG27-B86.5": 0.12,
+    "KXHIGHCHI-26AUG27-B70.5": 0.88,
+}
+QUOTES = {
+    "KXHIGHNY-26AUG27-B80.5": (68, 72, SEEN),
+    "KXHIGHNY-26AUG27-B84.5": (40, 45, SEEN),
+    "KXHIGHNY-26AUG27-B86.5": (9, 13, SEEN),
+    "KXHIGHCHI-26AUG27-B70.5": (85, 89, SEEN),
+}
+
+
+def _build(contract_ids=None, ladder=None, quotes=None):
+    ladder = LADDER if ladder is None else ladder
+    quotes = QUOTES if quotes is None else quotes
+    return build_observation_signals(
+        contract_ids=list(LADDER) if contract_ids is None else contract_ids,
+        probability_for=lambda cid: ladder.get(cid),
+        quote_for=lambda cid: quotes.get(cid),
+        now=NOW,
+    )
+
+
+def test_every_scanned_contract_becomes_one_observation():
+    sigs, funnel = _build()
+    assert len(sigs) == 4
+    assert {s.contract_id for s in sigs} == set(LADDER)
+    assert funnel["scanned"] == 4 and funnel["recorded"] == 4
+
+
+def test_observations_never_trade():
+    """quantity=0 and record_only=True: an observation is a forecast, not a bet.
+    A PnL reader that multiplies by quantity must be unable to see these."""
+    sigs, _ = _build()
+    assert all(s.quantity == 0 for s in sigs)
+    assert all((s.metadata or {}).get("record_only") is True for s in sigs)
+
+
+def test_one_events_strikes_share_a_snapshot_and_events_do_not():
+    """The ladder must be ONE snapshot. Weather currently has no two strikes of
+    an event sharing a predicted_at — checked against the live ledger, zero
+    comparable pairs — so a CDF can never be reconstructed from it."""
+    sigs, _ = _build()
+    snaps = {s.contract_id: (s.metadata or {})["snapshot_id"] for s in sigs}
+    ny = {snaps[c] for c in LADDER if c.startswith("KXHIGHNY")}
+    chi = {snaps[c] for c in LADDER if c.startswith("KXHIGHCHI")}
+    assert len(ny) == 1, "one event's strikes must share one snapshot"
+    assert len(chi) == 1
+    assert ny != chi, "different events must not be merged into one snapshot"
+
+
+def test_the_probability_is_P_YES_uniformly():
+    """Uniform orientation is the point. The traded rows carry side-relative
+    confidence; mixing the two conventions is what produced Brier(p) vs
+    Brier(1-p) confusion on the crypto book."""
+    sigs, _ = _build()
+    by_id = {s.contract_id: s for s in sigs}
+    assert by_id["KXHIGHNY-26AUG27-B80.5"].model_prob == pytest.approx(0.71)
+    assert by_id["KXHIGHNY-26AUG27-B86.5"].model_prob == pytest.approx(0.12)
+    assert all((s.metadata or {}).get("forecast_prob") == s.model_prob for s in sigs)
+
+
+def test_the_two_sided_quote_reaches_the_ledger_columns():
+    """Stamp -> extract as one wire, so a key-name mismatch cannot pass."""
+    from sibyl.execution import live_trader as lt
+
+    sigs, _ = _build()
+    s = next(x for x in sigs if x.contract_id == "KXHIGHNY-26AUG27-B84.5")
+    assert lt._ledger_quote_fields(s) == (40, 45, SEEN)
+
+
+def test_the_exact_touch_is_always_recoverable_so_the_mid_is_never_lossy():
+    """`price_cents` is an int, so ANY mid rule loses information on odd spreads.
+    `(bid+ask)//2` tilts every one of them down; Python's half-to-even round()
+    also tilts down whenever the integer parts are even, which a fixed spread
+    across a ladder makes systematic rather than incidental.
+
+    So the mid is not the authority. The raw two-sided touch is stored in its own
+    ledger columns, and the exact float mid is recoverable from it — that is what
+    an analysis must use, and it is exact for every spread.
+    """
+    quotes = {c: (10 + 2 * i, 15 + 2 * i, SEEN) for i, c in enumerate(LADDER)}
+    sigs, _ = _build(quotes=quotes)
+
+    for s in sigs:
+        bid = s.metadata["quote_bid_cents"]
+        ask = s.metadata["quote_ask_cents"]
+        assert (bid, ask) == quotes[s.contract_id][:2], "the touch must be exact"
+        assert abs(s.price_cents - (bid + ask) / 2) <= 0.5, "mid within one tick"
+
+
+def test_the_spread_is_stored_not_inferred_from_the_mid():
+    """A spread reconstructed from a rounded mid is wrong by up to a cent; the
+    entry cost this whole change exists to make knowable would inherit that."""
+    sigs, _ = _build()
+    s = next(x for x in sigs if x.contract_id == "KXHIGHNY-26AUG27-B84.5")
+    assert s.metadata["spread_cents"] == 5
+
+
+def test_a_contract_the_model_could_not_score_is_not_an_observation():
+    """No probability means no forecast. Recording 0.5 would inject a fake
+    neutral opinion into the baseline — `_no_prediction` returns exactly that."""
+    sigs, funnel = _build(ladder={"KXHIGHNY-26AUG27-B80.5": 0.71})
+    assert [s.contract_id for s in sigs] == ["KXHIGHNY-26AUG27-B80.5"]
+    assert funnel["no_probability"] == 3
+
+
+def test_a_contract_without_a_two_sided_quote_is_not_an_observation():
+    """The whole purpose is a market baseline; a row with no market is not one.
+    Counted, not silently dropped."""
+    sigs, funnel = _build(quotes={"KXHIGHNY-26AUG27-B80.5": (68, 72, SEEN)})
+    assert [s.contract_id for s in sigs] == ["KXHIGHNY-26AUG27-B80.5"]
+    assert funnel["no_quote"] == 3
+
+
+def test_a_crossed_or_inverted_quote_is_refused():
+    """bid > ask is not a market. Recording it as one would put a negative
+    spread into the baseline."""
+    sigs, funnel = _build(
+        quotes={"KXHIGHNY-26AUG27-B80.5": (72, 68, SEEN)},
+    )
+    assert sigs == []
+    assert funnel["no_quote"] == 4
+
+
+def test_non_weather_contracts_are_ignored():
+    sigs, _ = _build(contract_ids=["KXBTCD-26AUG2712-B63950", "KXHIGHNY-26AUG27-B80.5"])
+    assert [s.contract_id for s in sigs] == ["KXHIGHNY-26AUG27-B80.5"]
+
+
+def test_the_builder_is_deterministic():
+    """Same inputs, same snapshot ids — a rerun must not fork the ladder."""
+    a, _ = _build()
+    b, _ = _build()
+    assert [(s.contract_id, (s.metadata or {})["snapshot_id"]) for s in a] == [
+        (s.contract_id, (s.metadata or {})["snapshot_id"]) for s in b
+    ]
