@@ -1284,9 +1284,35 @@ class Tournament:
         "adr005_gate:eval_error",
         "registry.promote failed",
         "backtest_gate_hold",
+        "backtest_gate_error",
         "register_error",
         "spec_error",
     )
+
+    #: Any run of digits (with optional decimal part) collapses to a placeholder
+    #: for keying. This is the GENERIC half of the rule and exists because the
+    #: allowlist above is not sufficient on its own: four reason families
+    #: interpolate MEASURED VALUES rather than exception text and carry no colon
+    #: prefix at all —
+    #:
+    #:   f"mean_ic {entry.mean_ic:.4f} below baseline+delta ({base}+{delta})"
+    #:   f"streak {entry.consecutive_lead_rounds} below required {required}"
+    #:   f"DSR {dsr_str} below floor {dsr_floor:.3f}"
+    #:   f"backtest_gate_hold:{report.verdict.reason}"   (embeds ci_low/margin)
+    #:
+    #: They were missed by two review rounds because they are returned as tuples
+    #: from ``is_auto_promotable``, not written as ``reason=f"..."``, and the
+    #: miss only surfaced when the FIRST production round wrote 18 rows whose
+    #: keys would all have changed on the next run. Enumerating families clearly
+    #: does not scale; normalising the numbers does, and it needs no maintenance
+    #: when a new numeric reason is added.
+    #:
+    #: Bounded to STANDALONE numeric tokens. A bare ``\\d+`` also rewrites digits
+    #: embedded in identifiers — ``adr005_gate`` would become ``adr#_gate`` and
+    #: collide with a future ``adr006_gate``, and ``adr005_gate_v2`` would lose
+    #: the ``v2`` that distinguishes it. Digits inside a NAME are identity;
+    #: digits standing alone are measurement.
+    _NUMERIC_RUN = re.compile(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?(?![A-Za-z0-9_])")
 
     @classmethod
     def _stable_reason(cls, reason: str) -> str:
@@ -1298,14 +1324,26 @@ class Tournament:
         colon-delimited, so this is behaviour-preserving today and closes the trap
         for tomorrow.
 
+        Two rules, in order:
+
+        1. **Prefix**, for families whose tail is exception text. Segment-anchored,
+           not a bare ``startswith``, so a future ``spec_error_recovered`` cannot
+           silently collapse into ``spec_error``.
+        2. **Numeric normalisation**, for families that interpolate MEASURED
+           VALUES and carry no prefix at all. Collapsing to a placeholder rather
+           than deleting keeps the token shape, so ``streak 0 below required 4``
+           and ``streak 2 below required 4`` agree while remaining clearly
+           distinct from ``DSR # below floor #``.
+
         The FULL reason is always stored in ``reason_code``; this is only the key
-        component.
+        component. Two runs of the same RULE therefore archive ONE verdict, and
+        the exact measurement that round is preserved in the row.
         """
         text = (reason or "unknown").strip()
         for prefix in cls._VARIABLE_REASON_PREFIXES:
             if text == prefix or text.startswith(prefix + ":"):
                 return prefix
-        return text
+        return cls._NUMERIC_RUN.sub("#", text)
 
     def _verdict_key(
         self, decision: AutoPromoteDecision, entry: Any, spec: dict[str, Any], stage: str
