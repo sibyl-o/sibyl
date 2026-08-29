@@ -172,7 +172,17 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
     ) -> None:
         super().__init__(config)
         self._ev = ev_config
+        # Per-cycle ledger<->log reconciliation state. Initialised here as well
+        # as at cycle start so a direct _sell_all/_sell_partial call outside
+        # generate_cycle_signals cannot AttributeError on the shadow path.
+        self._realized_at_cycle_start = 0
+        self._emitted_this_cycle = 0
+        self._unemitted_this_cycle: list[tuple[str, int, str]] = []
+        self._keys_attempted_this_cycle: set[str] = set()
+        # One-shot latch: see _reconcile_cycle_emissions' shadow-off branch.
+        self._warned_shadow_off = False
         self._ledger = self._load_ledger()
+        self._reconcile_boot_realized()
 
     @property
     def name(self) -> str:
@@ -330,6 +340,132 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
             / f"paper_equities_{self._ev.max_holding_days}d_state.json"
         )
 
+    def _reconcile_boot_realized(self) -> None:
+        """Boot-time ledger<->checkpoint reconcile — the shared helper the
+        SIBLING residual books have always used and this one never called.
+
+        ``reconcile_realized_checkpoint`` is used by ``scripts/paper_vrp.py``
+        and ``scripts/paper_mm_kalshi.py``; the equities cohort books were the
+        only residual producers without it, so their sole alarm was the daily
+        soak. That is why a -1242c gap (PR #1844) could grow to -5906c with
+        nothing noticing in between.
+
+        Detection only. ADR-013 keeps the checkpoint canonical: on a mismatch
+        the helper WARNs with both totals and returns the checkpoint unchanged
+        unless ``SIBYL_PAPER_LEDGER_CANONICAL=1``. We deliberately DISCARD the
+        return rather than adopting it -- adopting here would silently rewrite
+        this book's realized total on the next boot, which is the one thing an
+        append-only reconciliation gate must never do on its own.
+        """
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            return
+        try:
+            from sibyl.learning.paper_ledger import reconcile_realized_checkpoint
+
+            reconcile_realized_checkpoint(
+                self._ledger_domain,
+                self._ledger.realized_cents,
+                account="paper",
+                log_name=__name__,
+            )
+        except Exception:  # pragma: no cover — a boot diagnostic must not brick the book
+            # PANEL-FOUND: DEBUG here is strictly LESS observable than not
+            # calling the helper at all -- an operator at INFO would see silence
+            # and read it as "reconciled clean". Fail-soft, but say so.
+            logger.warning(
+                "equities_value(%dd): boot ledger<->checkpoint reconcile FAILED — "
+                "this book is unreconciled at boot; the daily soak remains the "
+                "only alarm",
+                self._ev.max_holding_days,
+                exc_info=True,
+            )
+
+    def _note_unemitted(self, ticker: str, realized_cents: int, why: str) -> None:
+        """Record a realization the authoritative accumulator took but the log
+        did not, so the end-of-cycle reconcile can name it."""
+        self._unemitted_this_cycle.append((ticker, realized_cents, why))
+
+    def _reconcile_cycle_emissions(self) -> None:
+        """Assert the invariant this module has only ever ASSERTED: that
+        Σ(emitted adjustments) tracks ``realized_cents``.
+
+        The claim at the top of ``_Ledger`` ("Σ(emitted adjustments) is kept
+        exactly equal to this field, so fold_realized_matches reconciles to 0")
+        had no enforcing mechanism, and ``_emit_realized`` can fail to land four
+        ways of which only ONE warned. The consequence was observed: this book
+        carried a -1242c gap parked by PR #1844, which then GREW to -5906c, and
+        nothing in the logs says which cycle or which ticker opened either.
+
+        Detection only -- it never mutates the ledger and never raises. The
+        checkpoint stays canonical per ADR-013; the point is that a gap becomes
+        attributable in the cycle that opens it instead of surfacing days later
+        as an anonymous fold<checkpoint soak mismatch.
+
+        SCOPE (panel-raised, verified rather than assumed): this covers
+        realizations that happen INSIDE a cycle. ``_sell_all``/``_sell_partial``
+        are private and, as of this commit, have no caller outside
+        ``generate_cycle_signals`` -- confirmed by grep across src/ and
+        scripts/ -- so there is no out-of-cycle path to miss. A future
+        flatten-on-halt or kill-switch liquidation that calls them directly
+        WOULD be invisible here (its realization lands between cycles and the
+        next cycle's reset excludes it from both sides, so it nets to zero
+        rather than false-positiving). Such a caller must reconcile itself.
+
+        An earlier revision of this docstring claimed the boot check "catches it
+        either way, one restart later" -- PANEL-FOUND, and NOT supported: boot
+        runs at process start, so it says nothing about a gap opened mid-run
+        until something restarts the daemon, which may be weeks.
+        """
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            # TWO panel rounds pulled this in opposite directions, and the
+            # resolution is neither of their proposals.
+            #
+            # Round 1 (5/7): warning on EVERY shadow-off cycle is a
+            # false-positive storm on dev/backtest hosts -- and retraining the
+            # operator to ignore this warning is the exact failure that let the
+            # soak's exit 2 go unread for four days.
+            # Round 2 (6/7): but returning SILENTLY blinds the check to
+            # "shadow was off while the accumulator advanced" -- which is the
+            # leading candidate for THIS incident. That trades a false positive
+            # for a false negative on the incident's own shape, which is worse.
+            #
+            # So: warn ONCE per process, and only when a realization actually
+            # happened. A deliberately shadow-off host says it once at first
+            # trade and is quiet thereafter; a daemon that lost the env var
+            # still announces itself. Boot reconcile does NOT cover this on its
+            # own -- it runs at process start, and a long-lived paper daemon can
+            # go weeks between restarts.
+            if self._ledger.realized_cents != self._realized_at_cycle_start and not (
+                self._warned_shadow_off
+            ):
+                self._warned_shadow_off = True
+                logger.warning(
+                    "equities_value(%dd): realized moved %dc this cycle but "
+                    "SIBYL_PAPER_LEDGER_SHADOW is not '1' — NOTHING is being "
+                    "mirrored to the shadow log, so the ledger<->log gap widens "
+                    "silently and the daily soak will report fold<checkpoint. "
+                    "This is logged ONCE per process.",
+                    self._ev.max_holding_days,
+                    self._ledger.realized_cents - self._realized_at_cycle_start,
+                )
+            return
+        expected = self._ledger.realized_cents - self._realized_at_cycle_start
+        if expected == self._emitted_this_cycle and not self._unemitted_this_cycle:
+            return
+        logger.warning(
+            "equities_value(%dd): ledger<->log DIVERGED this cycle (seq=%d) — "
+            "realized moved %dc but only %dc was emitted to the shadow log "
+            "(gap %dc). Unemitted: %s. Expect the soak's fold<checkpoint "
+            "mismatch to widen by that amount until #1845's outbox lands.",
+            self._ev.max_holding_days,
+            self._ledger.cycle_seq,
+            expected,
+            self._emitted_this_cycle,
+            expected - self._emitted_this_cycle,
+            "; ".join(f"{t}={c}c ({w})" for t, c, w in self._unemitted_this_cycle)
+            or "none recorded",
+        )
+
     def _emit_realized(self, ticker: str, realized_cents: int, occurred: datetime) -> None:
         """Append a residual 'adjustment' event for a closed/trimmed lot's
         realized P&L. Shadow-only (gated on SIBYL_PAPER_LEDGER_SHADOW=1) and
@@ -383,11 +519,18 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         the checkpoint, drain to PG, mark drained) — out of scope for this PR;
         a follow-up issue will be filed by the controller."""
         if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            # SILENT DROP #1 of 4. The authoritative accumulator has already
+            # taken this realization, so skipping here opens a permanent
+            # ledger<->log gap with nothing logged at any level. Record it so
+            # the end-of-cycle reconciliation can name the ticker and amount.
+            self._note_unemitted(ticker, realized_cents, "shadow_gate_off")
             return
         try:
             from sibyl.learning.paper_ledger import AppendOutcome, LedgerEvent, append_event
 
             key = f"adjustment|{ticker}|{self._ledger.cycle_seq}"
+            already_tried = key in self._keys_attempted_this_cycle
+            self._keys_attempted_this_cycle.add(key)
             outcome = append_event(
                 LedgerEvent(
                     domain=self._ledger_domain,
@@ -407,6 +550,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                 # (PG down / SQL error). Warn WITH the key so the gap is
                 # attributable the moment it opens, instead of surfacing days
                 # later as an anonymous fold<checkpoint soak mismatch.
+                self._note_unemitted(ticker, realized_cents, "append_error")
                 logger.warning(
                     "equities_value: shadow adjustment append FAILED (non-conflict) "
                     "for key %s (realized=%dc) — event may be missing from PG; "
@@ -414,13 +558,45 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     key,
                     realized_cents,
                 )
+            elif outcome is AppendOutcome.INSERTED:
+                self._emitted_this_cycle += realized_cents
             elif outcome is AppendOutcome.DUPLICATE:
-                # The dedup contract working (crash replay / staggered process).
+                # PANEL-FOUND (7/7, the strongest finding): DUPLICATE is TWO
+                # different events wearing one name, and counting both as
+                # emitted would have masked the very loss this change exists to
+                # surface.
+                #
+                #   * A REPLAY (crash restart, staggered double-fire) re-mints a
+                #     key first written by an EARLIER process. The row is in the
+                #     log; nothing was lost; the dedup contract is working.
+                #   * A COLLISION -- the same `adjustment|{ticker}|{cycle_seq}`
+                #     minted TWICE within ONE cycle -- means the second
+                #     realization was DROPPED while `realized_cents` counted it.
+                #     That is a real, silent loss.
+                #
+                # They ARE distinguishable in-process, which the panel doubted:
+                # a replay's key was minted in a previous PROCESS, so this cycle
+                # has not attempted it yet; a collision's key was attempted
+                # moments ago by this same cycle. Track attempts per cycle.
+                if already_tried:
+                    self._note_unemitted(ticker, realized_cents, "key_collision")
+                else:
+                    self._emitted_this_cycle += realized_cents
+                # PANEL-FOUND (round 2): the outcomes were dispatched TWICE --
+                # an if/elif on INSERTED/DUPLICATE followed by a separate `if
+                # ERROR`. Logically fine today because the three are mutually
+                # exclusive, but two dispatches on one value is how a fourth
+                # member later gets handled by neither. One chain, explicit else.
                 logger.debug(
                     "equities_value: shadow adjustment deduped (key %s already in log)",
                     key,
                 )
+            else:
+                self._note_unemitted(ticker, realized_cents, f"unknown_outcome:{outcome}")
         except Exception:  # pragma: no cover — shadow path must never break trading
+            # SILENT DROP #2 of 4. DEBUG is invisible at the fleet's INFO level,
+            # so this path lost realizations with no operator-visible trace.
+            self._note_unemitted(ticker, realized_cents, "append_exception")
             logger.debug("equities_value: shadow adjustment append failed", exc_info=True)
 
     def _write_residual_snapshot(self) -> None:
@@ -597,6 +773,20 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         # replay (or a staggered process, if it ever got past the flock) reloads
         # the same persisted seq → same keys → dedup (#41 preserved).
         self._ledger.cycle_seq += 1
+        # Ledger<->log reconciliation bookkeeping (#1845 observability half).
+        # The authoritative side (`realized_cents`) is unconditional; the
+        # mirroring side (`_emit_realized`) can silently not land FOUR ways --
+        # the shadow env gate, an append ERROR, a blanket `except Exception`,
+        # and ON CONFLICT dedup. Only the append-ERROR path warned, so a gap
+        # that opened via the other three surfaced days later as an anonymous
+        # `fold < checkpoint` soak mismatch with nothing naming the cycle or
+        # the ticker. Capture both sides now; compare at end of cycle.
+        self._realized_at_cycle_start = self._ledger.realized_cents
+        self._emitted_this_cycle = 0
+        self._unemitted_this_cycle = []
+        # Cleared per cycle: keys are cycle-scoped, so a stale set would also
+        # grow without bound in a long-lived process.
+        self._keys_attempted_this_cycle = set()
 
         target = ValuePortfolioBuilder(
             ValuePortfolioConfig(
@@ -687,6 +877,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         )
         self._save_ledger()
         self._write_residual_snapshot()  # ADR-013 soak key (realized-only residual)
+        self._reconcile_cycle_emissions()
         logger.info(
             "equities_value(%dd): NAV=$%.2f cash=$%.2f holdings=%d (exits=%d buys=%d trims=%d)",
             self._ev.max_holding_days,
