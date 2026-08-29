@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import UTC, datetime
+
+from sibyl.domains.nfl_props.store import (
+    LadderSnapshot,
+    MarketResult,
+    write_results,
+    write_snapshots,
+)
+
+
+class _Cur:
+    def __init__(self, sink: list) -> None:
+        self.sink = sink
+        self.rowcount = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        self.sink.append((sql, params))
+        self.rowcount = 1
+
+
+class _Conn:
+    def __init__(self, sink: list) -> None:
+        self.sink = sink
+        self.committed = False
+
+    def cursor(self):
+        return _Cur(self.sink)
+
+    def commit(self):
+        self.committed = True
+
+
+class FakeDb:
+    def __init__(self) -> None:
+        self.sql: list = []
+        self.conn = _Conn(self.sql)
+
+    @contextmanager
+    def get_connection(self):
+        yield self.conn
+
+
+def _snap(**kw) -> LadderSnapshot:
+    base = dict(
+        captured_at=datetime(2026, 9, 8, 15, tzinfo=UTC),
+        ticker="KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350",
+        event_ticker="KXNFLPASSYDS-26SEP10SFLAR",
+        series="KXNFLPASSYDS",
+        stat="passing_yards",
+        player_key="SFBPURDY13",
+        gsis_id="00-0037834",
+        game_key="2026-SEP10-SFLAR",
+        floor_strike=349.5,
+        yes_bid=8,
+        yes_ask=9,
+        yes_bid_size=37,
+        yes_ask_size=538,
+        last_price=10,
+        volume=128,
+        open_interest=120,
+        status="active",
+        source="live",
+    )
+    base.update(kw)
+    return LadderSnapshot(**base)
+
+
+def test_write_snapshots_uses_execute_values_and_on_conflict(monkeypatch) -> None:
+    calls: list = []
+
+    def fake_execute_values(cur, sql, rows, page_size=500):
+        rows = list(rows)
+        calls.append((sql, rows))
+        cur.rowcount = len(rows)  # the real cursor reports inserted rows for ONE statement
+
+    monkeypatch.setattr("sibyl.domains.nfl_props.store.execute_values", fake_execute_values)
+    db = FakeDb()
+    n = write_snapshots(
+        db, [_snap(), _snap(ticker="KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-300", floor_strike=299.5)]
+    )
+    assert n == 2
+
+
+def test_write_snapshots_reports_zero_when_every_row_conflicts(monkeypatch) -> None:
+    calls: list = []
+
+    def all_conflict(cur, sql, rows, page_size=500):
+        rows = list(rows)
+        calls.append((sql, rows))
+        cur.rowcount = 0
+
+    monkeypatch.setattr("sibyl.domains.nfl_props.store.execute_values", all_conflict)
+    db = FakeDb()
+    assert write_snapshots(db, [_snap()]) == 0
+    sql, rows = calls[0]
+    assert "INSERT INTO nfl_prop_ladder_snapshots" in sql and "ON CONFLICT" in sql
+    assert rows[0][1] == "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350"
+    assert db.conn.committed
+
+
+def test_write_snapshots_rejects_bad_source() -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        write_snapshots(FakeDb(), [_snap(source="guess")])
+
+
+def test_write_results_upserts(monkeypatch) -> None:
+    calls: list = []
+    monkeypatch.setattr(
+        "sibyl.domains.nfl_props.store.execute_values",
+        lambda cur, sql, rows, page_size=500: calls.append((sql, list(rows))),
+    )
+    n = write_results(
+        FakeDb(),
+        [
+            MarketResult(
+                ticker="T",
+                event_ticker="E",
+                result="scalar",
+                expiration_value="",
+                settlement_value="0.35",
+                settled_at=None,
+                close_time=None,
+            )
+        ],
+    )
+    assert n == 1 and "ON CONFLICT (ticker) DO UPDATE" in calls[0][0]
