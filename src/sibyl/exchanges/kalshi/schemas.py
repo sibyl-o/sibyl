@@ -480,7 +480,7 @@ def parse_market_listing(data: dict) -> dict:
 
     def _fp_size(field: str) -> int:
         raw = data.get(field)
-        if raw in (None, ""):
+        if raw is None or raw == "":
             return 0
         try:
             return int(float(raw))
