@@ -3738,3 +3738,64 @@ originals (the true golden equality — same seeds, same grid, only the
 rules differ), append the machine-derived §5.3 freeze record, and hand
 the launch to the operator. Zero calibration calls before that
 sign-off.
+
+## Session 2026-08-29 — NFL player-prop observer, Phase 0 shipped (design approved same day)
+
+Design approved and implemented same-day:
+`docs/superpowers/specs/2026-08-29-nfl-player-props-design.md` (9-component
+Phase 0 spec, 7-leg panel adjudication) went from draft to a merged Phase-0
+observer in one session — parser, player resolver, ladder math, baselines,
+migrations 064 (`nfl_prop_ladder_snapshots`/`nfl_prop_market_results`/
+`nfl_props_unresolved_players`/`nfl_prop_odds_lines`) and 065
+(`player_game_stats` view + matview), the hourly capture timer
+(`sibyl-nfl-props-capture.{service,timer}`) and the resumable window
+backfill (`scripts/backfill_nfl_prop_history.py` +
+`sibyl-nfl-props-backfill.{service,timer}`, weekly, `--resume` required),
+The Odds API player-prop ingestion with a hard credit cap
+(`domains/nfl/ingestion/odds_props.py::CreditBudget`), and this
+pre-registration (`docs/preregistration/2026-09-nfl-props-observer.md`).
+
+**The review's most valuable outcome was a correction to the design's own
+premise, not a code finding.** Re-verifying "freeze the 2025 prop odds as
+§1" during the panel round exposed that **Kalshi rotates settled markets out
+of its public API ~2-3 months after settlement** — a Dec-2025 prop event
+still lists but every one of `/events/{t}` (nested), `/markets?event_ticker=`,
+and direct `/markets/{ticker}` returns nothing for its markets, while a
+May-24-2026 crypto ticker 404s and a Jun-28 one is fine. **There is no
+Kalshi 2025 prop-price history to freeze — none exists to retrieve.** The
+spec was corrected in place (§6, §8, Appendix A.1) and the pre-registration
+reflects the corrected premise: §1 freezes only what the observer itself can
+produce (the Aug-2026 preseason paired read, plus an operator-funded
+sportsbook 2025 read from The Odds API, hard-capped at 3,000 credits) — the
+`nfl_props` observer and its weekly backfill **are** the archive going
+forward, not a consumer of one that already existed.
+
+Also corrected: the design's Task 1 (`KXNFLGAME` missing from
+`NFL_SERIES_TICKERS`) was believed to be a live scanner defect requiring a
+production fix. It had already been fixed upstream by #2000 (`511139f5`,
+merged 2026-08-29 06:42, a separate session) before this spec was written;
+the corresponding plan task was reduced to test hygiene (stale positional
+mocks + a scan-level discovery test, shipped as PR #2019) rather than a
+production change.
+
+**GO/STOP:** per §4 of the pre-registration, the decision point is the FIRST
+Kalshi paired read at n = 19 game clusters — expected **≈ Sep 22, 2026**. A
+strongest-cheap-baseline CI lower bound ≤ 0 AND executable taker-EV ≤ 0 at
+that look keeps the observer running as pure measurement for the season
+(Phases 1-2 not built); the operator-funded sportsbook 2025 read may STOP
+early on the same rule but can never GO early. §1's table is PENDING —
+Kalshi credentials and play data exist only on gmk, not on this Mac
+checkout — and this document's Status flips DRAFT → LOCKED at the follow-up
+commit that runs `scripts/score_nfl_prop_history.py` on gmk against the
+preseason and sportsbook reads, before the first Sep 10, 2026 settlement.
+
+Zero orders placed or planned this phase — `nfl_props` is deliberately not
+registered as a trading domain (no `plugin.py`, no `cli/factory.py` entry, no
+paper book, no ledger wiring). Follow-ups tracked in TODOS.md as `NFLP-1`
+(the shared `"crypto" in domain_names` real-quote gate, `cli/factory.py:3525`,
+also starves the NFL game-book of real quotes), `NFLP-2` (`rosters_weekly`
+is not actually weekly; `ingest_bulk.R:127` should call
+`nflreadr::load_rosters_weekly`), `NFLP-3` (wire the weather CRPS prototype
+into the scoreboard as `crps_domains=("weather", "nfl_props")`), and
+`NFLP-4` (fill this pre-registration's §1 from the gmk preseason run before
+Sep 10).

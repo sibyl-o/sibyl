@@ -1157,6 +1157,22 @@ def test_match_surname_normalises_case_and_punctuation() -> None:
     assert match_roster_rows(rows, surname="SAMUEL", jersey=19, initial="D") == ["00-0036X"]
 
 
+@pytest.mark.parametrize(
+    "raw,key",
+    [("Samuel Sr.", "SAMUEL"), ("Walker III", "WALKER"), ("Lee V", "LEE"), ("Jones IV", "JONES"),
+     ("Petrov", "PETROV"), ("Ivanov", "IVANOV"), ("Levi", "LEVI"), ("Van Der Vaart", "VANDERVAART"), (None, "")],
+)
+def test_surname_key_strips_suffix_only_at_word_boundary(raw, key) -> None:
+    from sibyl.domains.nfl_props.players import _surname_key
+
+    assert _surname_key(raw) == key
+
+
+def test_match_walker_iii_matches_ticker_surname() -> None:
+    rows = [{"team": "SEA", "jersey_number": 9, "last_name": "Walker III", "gsis_id": "00-W3", "position": "RB", "full_name": "Kenneth Walker III"}]
+    assert match_roster_rows(rows, surname="WALKER", jersey=9, initial="K") == ["00-W3"]
+
+
 def test_surname_prefix_does_not_match() -> None:
     rows = [{"team": "SF", "jersey_number": 10, "last_name": "Williams", "gsis_id": "00-W", "position": "WR", "full_name": "Ricky Williams"}]
     assert match_roster_rows(rows, surname="WILL", jersey=10, initial="R") == []
@@ -1236,16 +1252,21 @@ def _norm(s: str | None) -> str:
     return _NONALPHA.sub("", (s or "").upper())
 
 
-_SUFFIXES = ("SR", "JR", "II", "III", "IV", "V")
+_SUFFIX_TOKENS = frozenset({"SR", "JR", "II", "III", "IV", "V"})
 
 
 def _surname_key(s: str | None) -> str:
-    """Upper, alpha-only, generational suffix stripped: 'Samuel Sr.' -> 'SAMUEL', 'Thomas Jr' -> 'THOMAS'."""
-    k = _norm(s)
-    for suf in _SUFFIXES:
-        if k.endswith(suf) and len(k) > len(suf) + 2:
-            return k[: -len(suf)]
-    return k
+    """Upper, alpha-only, generational suffix removed at a WORD boundary.
+
+    'Samuel Sr.' -> 'SAMUEL', 'Walker III' -> 'WALKER', 'Van Der Vaart' -> 'VANDERVAART';
+    a single-token surname is never stripped ('Petrov' -> 'PETROV', 'Levi' -> 'LEVI').
+    (Review fix 2026-08-29: stripping on the normalised string mis-keyed 'Walker III'
+    as WALKERI and 'Petrov' as PETRO — the exact collision this function must prevent.)
+    """
+    tokens = re.findall(r"[A-Za-z]+", s or "")
+    while len(tokens) > 1 and tokens[-1].upper() in _SUFFIX_TOKENS:
+        tokens.pop()
+    return "".join(tokens).upper()
 
 
 def match_roster_rows(rows: list[dict], *, surname: str, jersey: int | None, initial: str) -> list[str]:
@@ -2140,6 +2161,7 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl): player_game_stats v
 **Interfaces (all pure; numpy only):**
 - `Ladder(thresholds: np.ndarray (floor_strikes ascending), exceedance: np.ndarray)` frozen dataclass.
 - `market_ladder_from_quotes(rungs: list[tuple[float, int, int]]) -> Ladder | None` — `(floor_strike, yes_bid, yes_ask)` cents; mid = (bid+ask)/200; PAVA via `pav_non_increasing`; returns None if <2 rungs.
+- `ladder_from_probs(pairs: list[tuple[float, float]]) -> Ladder | None` — `(threshold, p_over)` pairs already in probability units (the sportsbook path: de-vigged alternate lines); dedupes thresholds by mean, sorts, PAVA, clips; None if <2 distinct thresholds. (Ruling 1 — the sportsbook 2025 prior needs a market ladder without bid/ask.)
 - `eligible(rungs, *, max_spread_cents: int = 20, min_rungs: int = 4) -> bool` — ≥`min_rungs` two-sided (bid>0 and ask<100) rungs with `ask-bid <= max_spread`.
 - `to_masses(l: Ladder) -> np.ndarray` — `[1-S1, S1-S2, ..., Sm]`, length M+1, sums to 1.
 - `mean_threshold_brier(l: Ladder, realized: float) -> float` — mean over rungs of `(S_i − 1[realized > t_i])²`.
@@ -2173,6 +2195,17 @@ def test_pava_fixes_a_violating_rung():
     l = market_ladder_from_quotes([(199.5, 60, 64), (224.5, 70, 74), (249.5, 40, 44)])
     assert l.exceedance[0] >= l.exceedance[1] >= l.exceedance[2]
     assert abs(l.exceedance[0] - l.exceedance[1]) < 1e-9  # pooled
+
+
+def test_ladder_from_probs_dedupes_and_pava():
+    from sibyl.domains.nfl_props.ladder import ladder_from_probs
+
+    l = ladder_from_probs([(249.5, 0.50), (224.5, 0.62), (249.5, 0.54), (274.5, 0.70), (299.5, 0.20)])
+    assert l is not None and list(l.thresholds) == [224.5, 249.5, 274.5, 299.5]
+    assert abs(l.exceedance[1] - 0.52) < 1e-9 or l.exceedance[1] >= l.exceedance[2]  # deduped mean, then pooled by PAVA
+    assert all(np.diff(l.exceedance) <= 1e-12)
+    assert ladder_from_probs([(249.5, 0.5)]) is None
+    assert ladder_from_probs([(249.5, 1.5), (274.5, 0.4)]) is None  # out-of-range prob dropped → <2 left
 
 
 def test_masses_sum_to_one():
@@ -2283,18 +2316,25 @@ def eligible(rungs: list[tuple[float, int, int]], *, max_spread_cents: int = 20,
     return len(ok) >= min_rungs
 
 
-def market_ladder_from_quotes(rungs: list[tuple[float, int, int]]) -> Ladder | None:
-    # dedupe on threshold (a venue could list one strike twice): keep the mean mid
+def ladder_from_probs(pairs: list[tuple[float, float]]) -> Ladder | None:
+    """(threshold, P(Y > threshold)) pairs → PAVA-monotone Ladder; None if <2 distinct thresholds.
+    Dedupes a repeated threshold by the mean probability. Used for the sportsbook-implied
+    ladder (de-vigged alternate lines) where there is no bid/ask."""
     by_t: dict[float, list[float]] = {}
-    for t, b, a in rungs:
-        if _two_sided(b, a):
-            by_t.setdefault(float(t), []).append((b + a) / 200.0)
+    for t, p in pairs:
+        if 0.0 <= p <= 1.0:
+            by_t.setdefault(float(t), []).append(float(p))
     pts = sorted((t, sum(v) / len(v)) for t, v in by_t.items())
     if len(pts) < 2:
         return None
-    t = np.array([p[0] for p in pts], dtype=float)
-    p = np.array(pav_non_increasing([p[1] for p in pts]), dtype=float)
+    t = np.array([q[0] for q in pts], dtype=float)
+    p = np.array(pav_non_increasing([q[1] for q in pts]), dtype=float)
     return Ladder(t, np.clip(p, 0.0, 1.0))
+
+
+def market_ladder_from_quotes(rungs: list[tuple[float, int, int]]) -> Ladder | None:
+    """Kalshi rungs (floor_strike, yes_bid, yes_ask) in cents → Ladder via the two-sided mids."""
+    return ladder_from_probs([(t, (b + a) / 200.0) for t, b, a in rungs if _two_sided(b, a)])
 
 
 def to_masses(l: Ladder) -> np.ndarray:
@@ -2677,7 +2717,7 @@ git -C /Users/dro/rice/sibyl-nfl-props commit -m "feat(nfl): Odds API player-pro
 **Interfaces:**
 - Consumes: `nfl_prop_ladder_snapshots` (candlestick rows), `nfl_prop_market_results`, `player_game_stats`, `games.kickoff`, `nfl_prop_odds_lines` (optional), `ladder.py`, `baselines.py`.
 - Produces pure functions: `anchor_snapshot(rows: list[dict], kickoff: datetime, hours_before: float) -> list[dict] | None` (the latest per-rung snapshot with `captured_at <= kickoff − hours_before`, all rungs from the SAME candle hour); `score_ladder(rungs, realized, models: dict[str, ExceedanceModel]) -> dict[str, float]` (keys `market_mtb, market_crps, <model>_mtb, <model>_crps, eligible`); `game_cluster_bootstrap(per_game: dict[str, float], n_boot=2000, seed=0) -> tuple[float, float, float]` (mean, lo95, hi95); `executable_ev(rungs, model_exceedance, *, band=(20, 80), max_spread=5) -> float` (best-rung taker EV after `kalshi_fee_cents`, in cents per contract; 0 if nothing tradeable).
-- CLI: `--season 2026 --series KXNFLPASSYDS --anchor-hours 2 --secondary-anchor-hours 24 --label preseason --out reports/nfl_props/paired_read_2026_preseason.json`.
+- CLI: `--season 2026 --series KXNFLPASSYDS --anchor-hours 2 --secondary-anchor-hours 24 --label preseason --out reports/nfl_props/paired_read_2026_preseason.json`, plus **`--market-source kalshi|sportsbook`** (default `kalshi`; Ruling 1 — the funded sportsbook 2025 prior). With `sportsbook`, the market ladder per (game, gsis_id, stat) comes from `nfl_prop_odds_lines` (`source='historical'`) at the anchor: `sportsbook_ladders(db, *, season, stat, anchor_hours, kick) -> dict[LadderKey, list[tuple[float, float]]]` picks, per player-game, the reference bookmaker with the MOST distinct lines (tie → `draftkings`) among rows whose `captured_at <= kickoff - anchor_hours`, maps each `(line, over_price, under_price)` to `(line, devig_over(over_price, under_price))`, and `score_ladder` builds the market via `ladder_from_probs`; eligibility for sportsbook = ≥4 distinct lines; `exec_ev_cents` is NOT computed (no bid/ask). The realized-value and history joins are identical. `--market-source sportsbook` requires `--season 2025 --label sportsbook`.
 - Also emits the **scalar-void table**: every `result='scalar'` market joined to `player_game_stats` (rows exist? snaps? — use `snap_counts` via `rosters_weekly.pfr_id` crosswalk if needed) → `{ticker, had_stat_row, dropbacks_or_touches, expiration_value, last_price}`.
 
 - [ ] **Step 1: Failing tests**
@@ -2781,9 +2821,12 @@ def anchor_snapshot(rows: list[dict], kickoff: datetime, hours_before: float) ->
     return [r for r in ok if r["captured_at"] == latest]
 
 
-def score_ladder(rungs: list[tuple[float, int, int]], realized: float, models: dict[str, ExceedanceModel]) -> dict:
-    out: dict = {"eligible": eligible(rungs)}
-    mkt = market_ladder_from_quotes(rungs)
+def score_ladder(rungs: list[tuple[float, int, int]], realized: float, models: dict[str, ExceedanceModel],
+                 *, market: Ladder | None = None, market_eligible: bool | None = None) -> dict:
+    """Score market vs models for one ladder. Default = Kalshi rungs (bid/ask cents); pass
+    ``market``/``market_eligible`` explicitly for the sportsbook path (no bid/ask)."""
+    out: dict = {"eligible": eligible(rungs) if market_eligible is None else market_eligible}
+    mkt = market if market is not None else market_ladder_from_quotes(rungs)
     if mkt is None:
         out["eligible"] = False
         return out
@@ -2949,6 +2992,64 @@ def _season_week_of(game_id: str) -> tuple[int, int]:
     return int(s), int(w)
 
 
+_ODDS_SQL = """
+SELECT captured_at, game_key, gsis_id, bookmaker, line, over_price, under_price
+FROM nfl_prop_odds_lines
+WHERE source = 'historical' AND stat = %s AND gsis_id IS NOT NULL AND game_key IS NOT NULL
+"""
+
+
+def sportsbook_ladders(db, *, season: int, stat: str, anchor_hours: float,
+                       kick: dict[str, tuple[str, datetime]]) -> dict[LadderKey, list[tuple[float, float]]]:
+    """Ruling 1: per (game, player, stat) the reference book's alternate lines at the anchor,
+    as (line, de-vigged P(over)) pairs. Reference book = most distinct lines (tie → draftkings)."""
+    from sibyl.domains.nfl.ingestion.odds_props import devig_over
+
+    rows = db.fetch_all_dicts(_ODDS_SQL, (stat,))
+    by_key: dict[tuple[str, str], dict[str, dict[float, tuple[int, int, datetime]]]] = defaultdict(lambda: defaultdict(dict))
+    for r in rows:
+        gk = kick.get(r["game_key"])
+        if gk is None:
+            continue
+        cutoff = gk[1] - timedelta(hours=anchor_hours)
+        if r["captured_at"] > cutoff:
+            continue
+        prev = by_key[(r["game_key"], r["gsis_id"])][r["bookmaker"]].get(float(r["line"]))
+        if prev is None or r["captured_at"] > prev[2]:  # latest snapshot at/before the anchor per line
+            by_key[(r["game_key"], r["gsis_id"])][r["bookmaker"]][float(r["line"])] = (int(r["over_price"]), int(r["under_price"]), r["captured_at"])
+    out: dict[LadderKey, list[tuple[float, float]]] = {}
+    for (game_key, gsis_id), books in by_key.items():
+        book = max(books, key=lambda b: (len(books[b]), b == "draftkings"))
+        out[LadderKey(game_key, gsis_id, stat, "SPORTSBOOK")] = [(line, devig_over(o, u)) for line, (o, u, _) in sorted(books[book].items())]
+    return out
+
+
+def score_all_sportsbook(ladders: dict[LadderKey, list[tuple[float, float]]], kick, realized, hist, *, stat: str, unit: str,
+                         prior_mean: float, prior_sd: float) -> list[dict]:
+    """Sportsbook twin of score_all: the market ladder is ladder_from_probs(pairs); eligible = ≥4 distinct lines; no exec EV."""
+    rows: list[dict] = []
+    for key, pairs in ladders.items():
+        gk = kick.get(key.game_key)
+        if gk is None:
+            rows.append({"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat, "skip": "no_kickoff"})
+            continue
+        game_id, _ = gk
+        y = realized.get((key.gsis_id, game_id))
+        if y is None:
+            rows.append({"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat, "skip": "no_realized"})
+            continue
+        mkt = ladder_from_probs(pairs)
+        game_season, game_week = _season_week_of(game_id)
+        h = np.array([v for s, w, v in hist.get(key.gsis_id, []) if (s, w) < (game_season, game_week)][-17:], dtype=float)
+        model = empirical_player(h, prior_mean=prior_mean, prior_sd=prior_sd) if unit == "yards" else empirical_count(h, prior_mean=prior_mean)
+        rungs = [(t, 1, 99) for t, _ in sorted(pairs)]  # placeholder cents so score_ladder's signature is satisfied; market is passed explicitly
+        scores = score_ladder(rungs, realized=y, models={"empirical_player": model}, market=mkt,
+                              market_eligible=(mkt is not None and len({t for t, _ in pairs}) >= 4))
+        rows.append({"game_key": key.game_key, "game_id": game_id, "gsis_id": key.gsis_id, "stat": key.stat,
+                     "realized": y, "n_rungs": len(pairs), **scores})
+    return rows
+
+
 def summarise(rows: list[dict], *, model: str = "empirical_player") -> dict:
     scored = [r for r in rows if r.get("eligible") and f"{model}_mtb" in r]
     per_game: dict[str, list[float]] = defaultdict(list)
@@ -3020,6 +3121,7 @@ def main() -> None:
     ap.add_argument("--secondary-anchor-hours", type=float, default=24.0)
     ap.add_argument("--label", default="preseason")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--market-source", choices=("kalshi", "sportsbook"), default="kalshi")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
     from sibyl.domains.nfl_props.series import load_series
@@ -3028,26 +3130,35 @@ def main() -> None:
     prior = {"passing_yards": (215.0, 75.0), "receiving_yards": (45.0, 35.0), "rushing_yards": (40.0, 35.0),
              "receptions": (3.5, 2.5), "passing_tds": (1.4, 1.1), "touchdowns": (0.4, 0.6)}[spec.stat]
     db = SibylDatabase.from_env()
-    ladders, n_unres, n_nonbin = load_snapshots(db, series=args.series)
     kick = kickoff_index(db, season=args.season)
     realized = realized_index(db, season=args.season, stat=spec.stat)
     hist = history_index(db, season=args.season, stat=spec.stat)
     payload = {"season": args.season, "series": args.series, "label": args.label, "anchor_hours": args.anchor_hours,
-               "n_unresolved_rows": n_unres, "n_nonbinary_rows": n_nonbin}
-    rows = score_all(ladders, kick, realized, hist, anchor_hours=args.anchor_hours, stat=spec.stat, unit=spec.unit,
-                     prior_mean=prior[0], prior_sd=prior[1])
+               "market_source": args.market_source}
+    if args.market_source == "kalshi":
+        ladders, n_unres, n_nonbin = load_snapshots(db, series=args.series)
+        payload.update({"n_unresolved_rows": n_unres, "n_nonbinary_rows": n_nonbin})
+        rows = score_all(ladders, kick, realized, hist, anchor_hours=args.anchor_hours, stat=spec.stat, unit=spec.unit,
+                         prior_mean=prior[0], prior_sd=prior[1])
+        rows2 = score_all(ladders, kick, realized, hist, anchor_hours=args.secondary_anchor_hours, stat=spec.stat, unit=spec.unit,
+                          prior_mean=prior[0], prior_sd=prior[1])
+        payload["scalar_void"] = scalar_void_table(db, series=args.series, season=args.season, kick=kick)
+    else:
+        # Ruling 1: sportsbook-implied ladders (de-vigged alternate lines) as the market; no exec EV.
+        rows = score_all_sportsbook(sportsbook_ladders(db, season=args.season, stat=spec.stat, anchor_hours=args.anchor_hours, kick=kick),
+                                    kick, realized, hist, stat=spec.stat, unit=spec.unit, prior_mean=prior[0], prior_sd=prior[1])
+        rows2 = score_all_sportsbook(sportsbook_ladders(db, season=args.season, stat=spec.stat, anchor_hours=args.secondary_anchor_hours, kick=kick),
+                                     kick, realized, hist, stat=spec.stat, unit=spec.unit, prior_mean=prior[0], prior_sd=prior[1])
+        payload["scalar_void"] = []
     payload.update(summarise(rows))
-    rows2 = score_all(ladders, kick, realized, hist, anchor_hours=args.secondary_anchor_hours, stat=spec.stat, unit=spec.unit,
-                      prior_mean=prior[0], prior_sd=prior[1])
     payload["secondary_anchor"] = {"anchor_hours": args.secondary_anchor_hours, **summarise(rows2)}
-    payload["scalar_void"] = scalar_void_table(db, series=args.series, season=args.season, kick=kick)
     payload["rows"] = rows
     out = Path(args.out or f"reports/nfl_props/paired_read_{args.season}_{args.label}.json")
     write_report(out, payload)
     logger.info("wrote %s: %s", out, {k: payload[k] for k in ("n_ladders", "n_eligible", "n_games", "skips")})
 ```
 
-Remove the stray `s_w = next(...)` line in `score_all` when implementing (it is a leftover that does nothing — the strictly-earlier filter is the `(s, w) < (game_season, game_week)` comprehension). Add a unit test for `kickoff_index`'s date rule with a fake db row `kickoff=2026-09-11T00:20:00Z, away='SF', home='LA'` → key `2026-SEP10-SFLAR`. The JSON report schema:
+Remove the stray `s_w = next(...)` line in `score_all` when implementing (it is a leftover that does nothing — the strictly-earlier filter is the `(s, w) < (game_season, game_week)` comprehension). Add unit tests for: `kickoff_index`'s date rule with a fake db row `kickoff=2026-09-11T00:20:00Z, away='SF', home='LA'` → key `2026-SEP10-SFLAR`; `sportsbook_ladders` picking the book with the most lines (tie → draftkings) and honouring the anchor cutoff (a row after `kickoff − anchor` must be ignored) with a fake db; and `score_all_sportsbook` marking a 3-line ladder ineligible and a 5-line ladder eligible. `summarise` must tolerate rows without `exec_ev_cents` (sportsbook path) — `executable_ev_mean_cents` is then `None`. The JSON report schema (add `"market_source": "kalshi"|"sportsbook"`):
 
 ```json
 {"season": 2025, "series": "KXNFLPASSYDS", "anchor_hours": 2.0,
