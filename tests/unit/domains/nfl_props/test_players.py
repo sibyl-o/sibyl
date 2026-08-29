@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from sibyl.domains.nfl_props.parser import parse_prop_ticker
 from sibyl.domains.nfl_props.players import PlayerResolver, match_roster_rows
 from sibyl.domains.nfl_props.series import load_series
@@ -150,3 +152,37 @@ def test_resolver_team_ambiguous_tries_both_teams() -> None:
     assert r.resolve(t) == "00-0036971"
     teams_queried = {p[1] for _, p in db.queries}
     assert teams_queried >= {"LAC", "LA"}
+
+
+@pytest.mark.parametrize(
+    "raw,key",
+    [
+        ("Samuel Sr.", "SAMUEL"),
+        ("Walker III", "WALKER"),
+        ("Lee V", "LEE"),
+        ("Jones IV", "JONES"),
+        ("Petrov", "PETROV"),
+        ("Ivanov", "IVANOV"),
+        ("Levi", "LEVI"),
+        ("Van Der Vaart", "VANDERVAART"),
+        (None, ""),
+    ],
+)
+def test_surname_key_strips_suffix_only_at_word_boundary(raw, key):
+    from sibyl.domains.nfl_props.players import _surname_key
+
+    assert _surname_key(raw) == key
+
+
+def test_match_walker_iii_matches_ticker_surname():
+    rows = [
+        {
+            "team": "SEA",
+            "jersey_number": 9,
+            "last_name": "Walker III",
+            "gsis_id": "00-W3",
+            "position": "RB",
+            "full_name": "Kenneth Walker III",
+        }
+    ]
+    assert match_roster_rows(rows, surname="WALKER", jersey=9, initial="K") == ["00-W3"]

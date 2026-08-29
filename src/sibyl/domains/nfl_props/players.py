@@ -21,19 +21,19 @@ def _norm(s: str | None) -> str:
     return _NONALPHA.sub("", (s or "").upper())
 
 
-_SUFFIXES = ("SR", "JR", "II", "III", "IV", "V")
+_SUFFIX_TOKENS = frozenset({"SR", "JR", "II", "III", "IV", "V"})
 
 
 def _surname_key(s: str | None) -> str:
-    """Upper, alpha-only, generational suffix stripped.
+    """Upper, alpha-only, generational suffix removed at a WORD boundary.
 
-    'Samuel Sr.' -> 'SAMUEL', 'Thomas Jr' -> 'THOMAS'.
+    'Samuel Sr.' -> 'SAMUEL', 'Walker III' -> 'WALKER', 'Van Der Vaart' -> 'VANDERVAART';
+    a single-token surname is never stripped ('Petrov' -> 'PETROV', 'Levi' -> 'LEVI').
     """
-    k = _norm(s)
-    for suf in _SUFFIXES:
-        if k.endswith(suf) and len(k) > len(suf) + 2:
-            return k[: -len(suf)]
-    return k
+    tokens = re.findall(r"[A-Za-z]+", s or "")
+    while len(tokens) > 1 and tokens[-1].upper() in _SUFFIX_TOKENS:
+        tokens.pop()
+    return "".join(tokens).upper()
 
 
 def match_roster_rows(
