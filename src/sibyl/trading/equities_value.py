@@ -116,6 +116,22 @@ def _pg_adjustment_seq_floor(
         return None
 
 
+class ShadowLedgerGateUnset(BaseException):
+    """Refusal to start: the shadow gate is UNSET on a book that has history.
+
+    Deliberately a ``BaseException``, not an ``Exception``, and for the reason
+    this codebase already documents on ``paper_ledger.AmbientDbWriteUnderTest``:
+    fail-soft ``except Exception`` handlers are everywhere on the shadow path,
+    and a refusal that any of them can swallow is a silently inert guard --
+    exactly the failure mode being fixed. A ``BaseException`` passes through
+    ``except Exception`` untouched and reaches the supervisor.
+
+    It is a REFUSAL, not an error condition. The book is not broken; it is
+    declining to trade in a configuration where it cannot keep its two stores in
+    step. The message always names the way out.
+    """
+
+
 @dataclass
 class EquitiesValueConfig:
     """Configuration for :class:`EquitiesValueRebalanceStrategy`."""
@@ -345,6 +361,110 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
             / f"paper_equities_{self._ev.max_holding_days}d_state.json"
         )
 
+    #: Explicit values that mean "deliberately not mirroring". Anything here is
+    #: an ASSERTION by the operator and is honoured without argument; it is the
+    #: ABSENCE of the variable that is treated as unknown intent (#2012).
+    _SHADOW_OFF_VALUES: frozenset[str] = frozenset({"0", "off", "false", "no", "disabled"})
+
+    @staticmethod
+    def _shadow_setting() -> str:
+        """Tri-state: ``on`` | ``off`` | ``unset``.
+
+        The old test was ``os.environ.get(...) != "1"``, which collapsed "the
+        operator turned this off" and "nobody said" into one branch. That is the
+        implicit bypass #2012 is about: a production daemon that never had the
+        variable, or lost it across a restart, mirrored NOTHING while advancing
+        its checkpoint -- the largest possible divergence, given the weakest
+        response. Absence is not permission.
+        """
+        raw = (os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") or "").strip().lower()
+        if not raw:
+            return "unset"
+        if raw in EquitiesValueRebalanceStrategy._SHADOW_OFF_VALUES:
+            return "off"
+        if raw in {"1", "on", "true", "yes", "enabled"}:
+            return "on"
+        # PANEL-FOUND (6/7, CRITICAL) -- and introduced by this very commit. An
+        # earlier revision returned "off" for anything unrecognised, so a typo
+        # (`tru`, `2`) took the branch that DISABLES the guard and logged "off by
+        # operator assertion, not by accident" -- a claim the code cannot
+        # support. Worse, `disabled` was a recognised OFF while `enabled` was not
+        # a recognised ON, so the most natural affirmative anyone would type
+        # turned the guard off. That is the same ambiguity-means-permitted class
+        # this commit exists to close, one layer in.
+        return "invalid"
+
+    def _refuse_boot_unset_shadow(self) -> None:
+        """Startup refusal when the gate is UNSET and this book has history.
+
+        Placement is startup, not per-cycle, and the reason is structural rather
+        than stylistic: the environment is fixed at exec, so this condition is a
+        process-lifetime CONSTANT. A boot check is therefore complete, not a
+        sample -- and a per-cycle refusal would leave systemd showing a healthy
+        running unit while the book computed and silently declined to save,
+        which is the shape that let the original gap run for weeks.
+
+        The evidence is the book's own log. No profile concept, no second
+        variable: a host that has been mirroring has rows, a fresh laptop has
+        none.
+
+        THREE-VALUED, deliberately. An earlier draft read a row COUNT and would
+        have fail-softed a PG error to "no rows" -- inverting the guard on the
+        exact path it exists for. Unknown is not empty.
+
+        KNOWN AND ACCEPTED GAP: a brand-new cohort with zero rows is not
+        protected on its first run, and with the gate off it never accumulates
+        the first row that would arm this. That hole is structural to an
+        evidence-based trigger and is not closed here; the checkpoint clause
+        below catches it from the SECOND boot, and the daily soak within a day.
+        """
+        from sibyl.learning.paper_ledger import load_events
+
+        try:
+            events = load_events(self._ledger_domain, account="paper")
+            rows = len(events)
+        except Exception as exc:
+            raise ShadowLedgerGateUnset(
+                f"equities_value({self._ev.max_holding_days}d): "
+                "SIBYL_PAPER_LEDGER_SHADOW is unset and the shadow log could not "
+                f"be read ({exc!r}), so it is UNKNOWN whether this book has been "
+                "mirroring. Refusing to start: an unreadable log is not evidence "
+                "of an empty one. Set SIBYL_PAPER_LEDGER_SHADOW=1 to mirror, or "
+                "=off to run deliberately without it."
+            ) from exc
+
+        if rows:
+            raise ShadowLedgerGateUnset(
+                f"equities_value({self._ev.max_holding_days}d): "
+                f"SIBYL_PAPER_LEDGER_SHADOW is unset but this book already has "
+                f"{rows} rows in the shadow log. It HAS been mirroring, so "
+                "running without it would advance the checkpoint past a log that "
+                "receives nothing -- the -5906c failure (#2007), which cannot be "
+                "repaired because the checkpoint keeps no per-realization detail. "
+                "Set SIBYL_PAPER_LEDGER_SHADOW=1 to resume mirroring, or =off if "
+                "that is deliberate (a restored dump, a reseed)."
+            )
+
+        if self._ledger.realized_cents:
+            # Rows can be truncated; the checkpoint survives. Without this a
+            # reseed-to-empty would silently disarm the guard, because the
+            # evidence IS the protected asset.
+            raise ShadowLedgerGateUnset(
+                f"equities_value({self._ev.max_holding_days}d): "
+                "SIBYL_PAPER_LEDGER_SHADOW is unset, the shadow log is EMPTY, but "
+                f"the checkpoint carries {self._ledger.realized_cents}c of realized "
+                "P&L the empty log cannot explain. Refusing to start. Set "
+                "SIBYL_PAPER_LEDGER_SHADOW=1, or =off if this is deliberate."
+            )
+
+        logger.warning(
+            "equities_value(%dd): SIBYL_PAPER_LEDGER_SHADOW is unset and this book "
+            "has no shadow history (0 rows, 0c realized) — proceeding, but the "
+            "ledger<->log guard is DORMANT. Set it to 1 before this book trades "
+            "anything you intend to measure.",
+            self._ev.max_holding_days,
+        )
+
     def _reconcile_boot_realized(self) -> None:
         """Boot-time ledger<->checkpoint reconcile — the shared helper the
         SIBLING residual books have always used and this one never called.
@@ -362,7 +482,27 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         this book's realized total on the next boot, which is the one thing an
         append-only reconciliation gate must never do on its own.
         """
-        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+        setting = self._shadow_setting()
+        if setting == "invalid":
+            raise ShadowLedgerGateUnset(
+                f"equities_value({self._ev.max_holding_days}d): "
+                f"SIBYL_PAPER_LEDGER_SHADOW={os.environ.get('SIBYL_PAPER_LEDGER_SHADOW')!r} "
+                "is not a value this understands. A typo is neither an assertion "
+                "nor an enablement, so it is refused rather than guessed. Use one "
+                "of 1/on/true/yes/enabled, or 0/off/false/no/disabled."
+            )
+        if setting == "unset":
+            # Raises to refuse startup; returns only when the book is genuinely
+            # fresh. Deliberately OUTSIDE the try below -- this is a refusal, not
+            # a diagnostic, and must not be swallowed by the fail-soft handler.
+            self._refuse_boot_unset_shadow()
+            return
+        if setting == "off":
+            logger.warning(
+                "equities_value(%dd): shadow log explicitly DISABLED — the "
+                "ledger<->log guard is off by operator assertion, not by accident.",
+                self._ev.max_holding_days,
+            )
             return
         try:
             from sibyl.learning.paper_ledger import reconcile_realized_checkpoint
@@ -437,7 +577,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         runs at process start, so it says nothing about a gap opened mid-run
         until something restarts the daemon, which may be weeks.
         """
-        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+        if self._shadow_setting() != "on":
             # TWO panel rounds pulled this in opposite directions, and the
             # resolution is neither of their proposals.
             #
@@ -513,7 +653,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         same key and ``ON CONFLICT`` dedupes. See the key-history note in
         ``_flush_emissions``.
         """
-        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+        if self._shadow_setting() != "on":
             # The authoritative accumulator has already taken this realization,
             # so skipping opens a ledger<->log gap. Record it; the once-per
             # -process warning in _reconcile_cycle_emissions surfaces it.
@@ -589,8 +729,15 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                 return
             self._emitted_this_cycle += sum(c for _t, c, _o, _k in self._pending_emissions)
         except Exception:  # pragma: no cover — shadow path must never break trading
+            # PANEL-FOUND: if a note raises here the `finally` below still clears
+            # the buffer AND the exception escapes _flush_emissions, so the
+            # end-of-cycle restore never runs and the mutated book survives --
+            # the exact divergence this change exists to stop. Note defensively.
             for ticker, cents, _occurred, _key in self._pending_emissions:
-                self._note_unemitted(ticker, cents, "append_exception")
+                try:
+                    self._note_unemitted(ticker, cents, "append_exception")
+                except Exception:
+                    self._emit_failed_this_cycle = True  # the part that must hold
             logger.warning(
                 "equities_value(%dd): shadow adjustment batch raised — treating as "
                 "unwritten; the checkpoint will be refused and the cycle replayed",
@@ -831,6 +978,12 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         # emissions carry their own idempotency discriminator (#1799). A crash
         # replay (or a staggered process, if it ever got past the flock) reloads
         # the same persisted seq → same keys → dedup (#41 preserved).
+        # SELF-CAUGHT, and my own test was blind to it: this snapshot must be
+        # taken BEFORE the seq bump. Taken after, the restore hands back the
+        # ALREADY-INCREMENTED cycle_seq, so a refused cycle does not roll the
+        # sequence back -- the replay then mints DIFFERENT keys and the whole
+        # "same keys, ON CONFLICT dedupes" argument collapses.
+        self._cycle_start_snapshot = copy.deepcopy(self._ledger)
         self._ledger.cycle_seq += 1
         # Ledger<->log reconciliation bookkeeping (#1845 observability half).
         # The authoritative side (`realized_cents`) is unconditional; the
@@ -856,7 +1009,6 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         # reproducing the exact -5906c leak one cycle later, behind a log line
         # claiming the opposite. Snapshot the book so the refusal can actually
         # undo it.
-        self._cycle_start_snapshot = copy.deepcopy(self._ledger)
 
         target = ValuePortfolioBuilder(
             ValuePortfolioConfig(

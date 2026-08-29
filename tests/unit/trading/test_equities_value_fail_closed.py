@@ -270,6 +270,28 @@ def test_the_in_memory_book_is_restored_not_just_the_file(strat, monkeypatch):
     assert set(strat._ledger.holdings) == set(before_holdings), "the sold lot must come back"
 
 
+def test_the_snapshot_is_taken_before_the_sequence_bump(strat):
+    """SELF-CAUGHT — and the first version of this file could not have caught it.
+
+    The earlier test hand-built the snapshot at the point it WANTED, then
+    asserted the restore worked. That proves nothing about the real ordering. In
+    the source the snapshot was taken AFTER `cycle_seq += 1`, so a refused cycle
+    handed back the ALREADY-INCREMENTED sequence — the replay would then mint
+    DIFFERENT keys and the whole "same keys, ON CONFLICT dedupes" argument
+    collapses.
+
+    Assert the ORDER in the source, not a re-enactment of it.
+    """
+    import inspect
+
+    from sibyl.trading.equities_value import EquitiesValueRebalanceStrategy
+
+    src = inspect.getsource(EquitiesValueRebalanceStrategy._run_cycle)
+    snap = src.index("self._cycle_start_snapshot = copy.deepcopy(self._ledger)")
+    bump = src.index("self._ledger.cycle_seq += 1")
+    assert snap < bump, "the snapshot must precede the seq bump or seq never rolls back"
+
+
 def test_a_blocked_cycle_does_not_advance_the_sequence(strat, monkeypatch):
     """cycle_seq must revert too, or the replay mints DIFFERENT keys and the
     'same keys, ON CONFLICT dedupes' argument collapses."""
