@@ -308,3 +308,13 @@ def test_main_reports_breakage_over_detection_across_series(monkeypatch):
 
     code = asyncio.run(mod._main(Namespace(season=2026, series="A,B", resume=False)))
     assert code == 1
+
+
+def test_ts_accepts_an_int_epoch_as_well_as_an_iso_string():
+    """parse_market_listing passes settlement_ts through untouched and the venue
+    serves it BOTH ways — the client's own fixture uses an int epoch while the live
+    API returns ISO. One shape unhandled is a ValueError inside the sweep."""
+    assert mod._ts(1789999999) == datetime(2026, 9, 21, 14, 13, 19, tzinfo=UTC)
+    assert mod._ts("2026-09-21T14:13:19Z") == datetime(2026, 9, 21, 14, 13, 19, tzinfo=UTC)
+    assert mod._ts(1789999999.0) == datetime(2026, 9, 21, 14, 13, 19, tzinfo=UTC)
+    assert mod._ts(0) is None and mod._ts("") is None and mod._ts(None) is None

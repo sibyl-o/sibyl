@@ -169,6 +169,14 @@ Run BEFORE `alembic upgrade head`:
   SELECT gsis_id, game_id, count(*) FROM player_game_stats_v GROUP BY 1,2 HAVING count(*) > 1;
   ```
 
+- **Disable `sibyl-nfl-props-capture.timer` after the Super Bowl; re-enable
+  ~Aug 20.** Out of season no NFL prop series lists any market, so `markets == 0`
+  every hour — which is exit 2 by design ("an empty slate on a capture run is a
+  detection") and, now that the unit has `OnFailure=sibyl-alert@%N.service`, an
+  hourly page for ~7 months. The off-season stop is operational, not a code
+  change: the empty-slate detection is what catches a series-ticker rename in
+  September, and softening it would cost exactly the signal the unit exists for.
+
 - **TimescaleDB ≥ 2.13** — migration 064 builds its hypertables with the
   `by_range()` dimension builder, which older releases do not have:
 

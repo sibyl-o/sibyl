@@ -4,8 +4,10 @@ import asyncio
 import importlib.util
 import logging
 import sys
+from argparse import Namespace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from sibyl.domains.nfl_props.series import load_series
@@ -271,3 +273,55 @@ def test_sweep_writes_a_terminal_rotated_out_row_on_404(monkeypatch, caplog):
     assert row.settled_at is None and row.settlement_value is None and row.close_time is None
     assert "T-GONE" in caplog.text and "rotated out" in caplog.text
     assert not any(r.levelno >= logging.ERROR for r in caplog.records)  # terminal, not an error
+
+
+def test_parse_ts_accepts_an_int_epoch_as_well_as_an_iso_string():
+    """The live API returns ISO (what the fixtures copy); the Kalshi client's own
+    fixture uses an int epoch. Both must parse — see test_backfill's twin."""
+    assert mod._parse_ts(1789999999) == datetime(2026, 9, 21, 14, 13, 19, tzinfo=UTC)
+    assert mod._parse_ts("2026-09-21T14:13:19Z") == datetime(2026, 9, 21, 14, 13, 19, tzinfo=UTC)
+    assert mod._parse_ts(0) is None and mod._parse_ts(None) is None
+
+
+def test_main_builds_its_own_client_from_env_with_nothing_injected(monkeypatch):
+    """Spec §10: one capture test with NO injected client, resolving credentials the
+    way the systemd unit does. Every other test hands `capture_once` a fake client, so
+    none of them can tell whether the `KalshiClient(KalshiAuth.from_env())` wiring in
+    `_main` still exists. Credentials here are TESTONLY placeholders."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    pem = (
+        rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        .private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        .decode()
+    )
+    monkeypatch.setenv("KALSHI_KEY_ID", "TESTONLY_key_id")
+    monkeypatch.setenv("KALSHI_PRIVATE_KEY", pem)
+
+    recorded: dict[str, object] = {}
+
+    class _RecordingClient:
+        def __init__(self, auth):
+            recorded["auth"] = auth
+
+        async def close(self):
+            recorded["closed"] = True
+
+    monkeypatch.setattr(mod, "KalshiClient", _RecordingClient)
+    monkeypatch.setattr(mod, "SibylDatabase", SimpleNamespace(from_env=lambda: MagicMock()))
+    monkeypatch.setattr(mod, "PlayerResolver", lambda db: MagicMock())
+    monkeypatch.setattr(
+        mod, "capture_once", AsyncMock(return_value=mod.CaptureStats(markets=4, written=4))
+    )
+    monkeypatch.setattr(mod, "sweep_results", AsyncMock(return_value=mod.SweepStats(written=1)))
+
+    code = asyncio.run(mod._main(Namespace(season=2026, status="open")))
+
+    assert code == 0
+    assert recorded["closed"] is True
+    assert recorded["auth"].key_id == "TESTONLY_key_id"  # KalshiAuth.from_env() really ran

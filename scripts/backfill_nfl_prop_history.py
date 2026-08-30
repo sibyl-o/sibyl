@@ -78,9 +78,20 @@ def _int_fp(v) -> int:
         return 0
 
 
-def _ts(s: str | None) -> datetime | None:
+def _ts(s: str | int | float | None) -> datetime | None:
+    """Kalshi timestamp → aware UTC datetime, accepting BOTH shapes.
+
+    The live API returns ISO strings (``2026-09-11T03:40:00Z``) and that is what the
+    fixtures copy, but ``parse_market_listing`` passes ``settlement_ts`` through
+    untouched and the venue also serves it as an INT EPOCH (see
+    ``tests/unit/exchanges/kalshi/test_client.py``: ``"settlement_ts": 1789999999``).
+    Accepting only one shape means the other becomes an unhandled ValueError inside
+    the sweep. Falsy (None, "", 0) is unset — epoch 0 is never a real settlement.
+    """
     if not s:
         return None
+    if isinstance(s, int | float) and not isinstance(s, bool):
+        return datetime.fromtimestamp(float(s), tz=UTC)
     d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
     return (d if d.tzinfo else d.replace(tzinfo=UTC)).astimezone(UTC)  # naive == UTC, never local
 

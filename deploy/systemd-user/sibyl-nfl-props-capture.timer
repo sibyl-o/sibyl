@@ -3,7 +3,13 @@ Description=Hourly NFL prop ladder capture (record-only observer)
 
 [Timer]
 OnCalendar=*-*-* *:07:00 UTC
-Persistent=true
+# NO Persistent=true (deliberate, verified 2026-08-30): capture_once stamps
+# captured_at TRUNCATED TO THE HOUR, and the snapshots table's PRIMARY KEY is
+# (captured_at, ticker, source). A boot catch-up landing in the same hour as the
+# :07 run therefore conflicts on EVERY row, write_snapshots returns 0, and
+# exit_code() reads that as the exit-2 "listed markets, wrote nothing" detection
+# — a page for a machine that simply rebooted. The loss from skipping a catch-up
+# is at most one hourly snapshot; the next :07 run is never more than an hour away.
 RandomizedDelaySec=60
 
 [Install]
