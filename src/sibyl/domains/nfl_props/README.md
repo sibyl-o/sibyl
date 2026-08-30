@@ -25,7 +25,7 @@ order.
 |------|---------|
 | `parser.py` | `NFLPropsContractParser` (`ContractParser`) + `parse_prop_ticker` + `PropTicker`: regex grammar for `KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350` → series/stat/season/game_date/teams/game_key/event_ticker/player_key/team/jersey/surname/rung/floor_strike. Season rollover for Jan/Feb tickers (playoffs belong to the prior autumn's season); ambiguous team-code splits (e.g. `LA`/`LAC`) are flagged `team_ambiguous` and left to `players.py`. |
 | `series.py` | `PropSeries` + `load_series()` + `series_for_season()`: loads the season-scoped series allow-list from `configs/nfl_props_series.toml` (fail-closed — malformed or duplicate rows raise). A KXNFL* series with player-shaped tickers that is NOT in this allow-list is invisible to the observer by design (tickers churn season to season, e.g. `KXNFLANYTD`→`KXNFLTD`). |
-| `players.py` | `PlayerResolver` + `match_roster_rows` + `_surname_key`: `(team, jersey, surname)` → `gsis_id` via `rosters_weekly` (latest snapshot ≤ game_date). Exact surname match after generational-suffix stripping at a word boundary (`Walker III` → `WALKER`, never `WALKERI`; `Petrov` stays `PETROV`, never truncated), jersey compared as strings, first-initial required when a first name exists. Collisions and misses **fail closed** — never fuzzy-matched — and are logged via `store.write_unresolved`. |
+| `players.py` | `PlayerResolver` + `match_roster_rows` + `_surname_key`: `(team, jersey, surname)` → `gsis_id` via `rosters_weekly` (`SELECT DISTINCT ON (gsis_id) … ORDER BY gsis_id, week DESC` — the latest `week` present for that `(season, team)`; the ticker's `game_date` is NOT used). Exact surname match after generational-suffix stripping at a word boundary (`Walker III` → `WALKER`, never `WALKERI`; `Petrov` stays `PETROV`, never truncated), jersey compared as strings, first-initial required when a first name exists. Collisions and misses **fail closed** — never fuzzy-matched — and are logged via `store.write_unresolved`. |
 | `ladder.py` | `Ladder` (frozen dataclass, PAVA-monotone exceedance) + `market_ladder_from_quotes` (Kalshi bid/ask → PAVA mids) + `ladder_from_probs` (probability pairs → PAVA, for the sportsbook path with no bid/ask) + `eligible` (≥4 two-sided rungs, spread ≤20¢) + `to_masses` + `mean_threshold_brier` (the gate metric) + `ladder_crps` (diagnostic, via `monitoring/weather_crps.weather_crps`). |
 | `baselines.py` | Parameter-free `ExceedanceModel`s scored against the market ladder: `empirical_player` (shrunk trailing-history lognormal, position-prior shrunk), `empirical_count` (Poisson, for receptions/TDs), `sportsbook_anchor` (lognormal anchored to a de-vigged sportsbook line). No learned parameters — these exist to give the pre-registered gate something cheap to beat before any model is trained (Phase 1). |
 | `store.py` | Typed rows (`LadderSnapshot`, `MarketResult`) + idempotent PG writers (`write_snapshots`, `write_results`, `write_unresolved`) against migration 064's tables. Writers take any `db` with `get_connection()` so tests inject a fake; nothing here opens its own connection. `write_snapshots` uses one `execute_values` statement so `cur.rowcount` is the TRUE number of rows inserted (a re-run that conflicts on every row returns 0 — load-bearing for the capture script's exit-2 detection). |
@@ -48,8 +48,10 @@ scripts/capture_nfl_prop_ladders.py
         ▼
 store.write_snapshots ──────────────► nfl_prop_ladder_snapshots (source='live')
         │
-        │  results sweep (same run): any snapshotted ticker past close_time
-        │  with no result is polled until result≠'' or 45 days elapse
+        │  results sweep (same run): a ticker with no terminal result whose latest
+        │  live snapshot is >3h old (SWEEP_QUIET_HOURS — it dropped off the open
+        │  list, so it closed) is polled until result≠'' or 45 days elapse; a 404
+        │  writes the terminal result='rotated_out'
         ▼
 store.write_results ────────────────► nfl_prop_market_results
 
@@ -69,6 +71,9 @@ migrations/versions/065_player_game_stats.py
         │
         ▼
 scripts/score_nfl_prop_history.py
+        reads BOTH snapshot sources and picks one per ticker: candlestick when the
+        ticker has any candlestick row, else live (preferred_source_rows) — the
+        in-season ladders only ever exist as source='live'
         anchor_snapshot (last snapshot ≤ T-2h/T-24h before kickoff)
         → ladder.market_ladder_from_quotes / ladder_from_probs
         → baselines.{empirical_player,empirical_count,sportsbook_anchor}
@@ -94,11 +99,15 @@ disappears into an average.
   while `VALID_TEAMS` has `JAX`/`WAS`; `players.py` converts via
   `sibyl.domains.nfl.teams.team_for_db` before querying `rosters_weekly`.
 - **`rosters_weekly` is not weekly** (spec risk #5) — it holds ~4-6 season
-  snapshots, not one per week. `PlayerResolver` uses the latest snapshot ≤
-  the ticker's `game_date`; a mid-season trade or practice-squad call-up can
-  lag until the next snapshot lands. `ingest_bulk.R:127` calling
-  `nflreadr::load_rosters` instead of `load_rosters_weekly` is a tracked
-  follow-up (TODOS `NFLP-2`), not fixed here.
+  snapshots, not one per week. `PlayerResolver` resolves against the LATEST
+  `week` in the ticker's season for that team (`_ROSTER_SQL` is
+  `SELECT DISTINCT ON (gsis_id) … ORDER BY gsis_id, week DESC`); it does not
+  compare against the ticker's `game_date` at all. So a mid-season trade or
+  practice-squad call-up is applied to EVERY ticker of that season, earlier
+  games included, and a player who left the team can stop resolving for games
+  he actually played. `ingest_bulk.R:127` calling `nflreadr::load_rosters`
+  instead of `load_rosters_weekly` is a tracked follow-up (TODOS `NFLP-2`),
+  not fixed here.
 - **Kalshi rotates settled markets out of its public API ~2-3 months after
   settlement** (verified 2026-08-29). There is no 2025 Kalshi prop-price
   history to backfill — this observer and its weekly backfill ARE the

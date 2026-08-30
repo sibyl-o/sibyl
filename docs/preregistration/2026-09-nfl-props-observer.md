@@ -33,7 +33,10 @@ regular-season edge (backups play, thin liquidity, non-representative usage);
 (b) the sportsbook 2025 read
 (`reports/nfl_props/paired_read_2025_sportsbook.json`) — **funded by the
 operator, hard-capped at 3,000 The Odds API credits**
-(`domains/nfl/ingestion/odds_props.py::CreditBudget`, `hard_cap=3000`), one
+(`domains/nfl/ingestion/odds_props.py::CreditBudget`, constructed with
+`hard_cap=3000` — a CONSTRUCTOR ARGUMENT the caller passes, not a pinned
+constant, and no runner script constructs it yet, so the 3,000 is an operator
+commitment until that script exists), one
 region, one T-2h-anchor historical snapshot per 2025 PASSYDS event
 (`player_pass_yds_alternate`, ~285 QB-games × 10 credits ≈ 2,850 credits).
 This is a prior about **the sportsbooks**, not about Kalshi — informative for
@@ -60,7 +63,17 @@ the Sep 10, 2026 settlement per spec P0-9.)
   diagnostic only — cannot replace the primary after results appear.
 * Eligibility: resolved gsis_id; result ∈ {yes,no} on every rung; ≥4 rungs
   two-sided with spread ≤20¢; scalar-settled ladders excluded and counted
-  separately (the scalar-void investigation, spec P0-8).
+  separately (the scalar-void investigation, spec P0-8); `rotated_out` ladders
+  (the market 404'd out of the Kalshi API before a result could be read)
+  likewise excluded and counted under their own census key.
+* Zero-involvement games are SCORED, not dropped: when the game has a box
+  score but the player has no `player_game_stats` row (0 targets/carries/
+  dropbacks) the realized stat is 0 and every rung settles NO. They are
+  excluded only from the empirical BASELINE HISTORY — `baselines.py`
+  `empirical_player` filters `h = h[h > 0]` before shrinking — so the model
+  is fitted on games the player played and scored on games he did not.
+  A ladder whose GAME has no box score at all is skipped as `no_box_score`
+  and counted (it is a missing measurement, not a zero).
 * Primary metric: mean-threshold Brier excess = market − model (Brier
   units). Bar: excess ≥ +0.01 AND model mean-threshold Brier ≤ 0.25.
 * Checkpoints: n = 19 / 50 / 100 game clusters; at n=100 additionally the 95%
