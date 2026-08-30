@@ -14,7 +14,7 @@ import asyncio
 import logging
 import sys
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sibyl.db import SibylDatabase
 from sibyl.domains.nfl_props.parser import parse_prop_ticker
@@ -106,13 +106,21 @@ def exit_code(stats: CaptureStats) -> int:
     return 2 if stats.markets == 0 or stats.written == 0 else 0
 
 
+# Ruling 18: only QUIET tickers are swept. The hourly capture lists OPEN markets
+# only, so a ticker whose most recent live snapshot is older than SWEEP_QUIET_HOURS
+# has dropped off the open list — i.e. it has closed. Without the HAVING clause the
+# sweep called get_market on every open market (5-10k in-season), hourly, to learn
+# nothing: an open market has no result by definition.
 _UNRESOLVED_RESULTS_SQL = """
-SELECT s.ticker, MIN(s.captured_at) AS first_seen
+SELECT s.ticker, MIN(s.captured_at) AS first_seen, MAX(s.captured_at) AS last_seen
 FROM nfl_prop_ladder_snapshots s
 LEFT JOIN nfl_prop_market_results r USING (ticker)
-WHERE r.ticker IS NULL OR r.result = ''
+WHERE (r.ticker IS NULL OR r.result = '') AND s.source = 'live'
 GROUP BY s.ticker
+HAVING MAX(s.captured_at) < %s
 """
+
+SWEEP_QUIET_HOURS = 3  # a ticker absent from the last 3 hourly captures has closed
 
 RESULT_STALE_DAYS = (
     45  # Kalshi rotates settled markets out of its API at ~60-90 days (verified 2026-08-29)
@@ -120,14 +128,20 @@ RESULT_STALE_DAYS = (
 
 
 async def sweep_results(client, db, *, now: datetime) -> int:
-    """Harvest `result`/`settlement_ts` for every snapshotted ticker that has none yet.
+    """Harvest `result`/`settlement_ts` for every QUIET snapshotted ticker with no result.
 
     Kalshi is the settlement authority but only for ~2-3 months; after that the
     market 404s and nfl_prop_market_results is the ONLY record. So every capture
     run also sweeps: a ticker still unresolved 45 days after first sight is logged
     at WARNING (page-worthy) — 15+ days before rotation.
+
+    Candidates are gated on quiet (Ruling 18): a ticker whose latest ``source='live'``
+    snapshot is older than ``SWEEP_QUIET_HOURS`` is one the hourly open-market listing
+    stopped returning, i.e. it closed. Everything still open is skipped — polling it
+    can only ever return the empty result it already has.
     """
-    rows = db.fetch_all_dicts(_UNRESOLVED_RESULTS_SQL)
+    cutoff = now - timedelta(hours=SWEEP_QUIET_HOURS)
+    rows = db.fetch_all_dicts(_UNRESOLVED_RESULTS_SQL, (cutoff,))
     out: list[MarketResult] = []
     for r in rows:
         age_days = (now - r["first_seen"]).days

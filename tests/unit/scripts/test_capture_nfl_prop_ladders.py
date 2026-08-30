@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -169,3 +169,64 @@ def test_sweep_results_skips_unsettled_and_warns_at_45_days(monkeypatch, caplog)
     monkeypatch.setattr(mod, "write_results", lambda d, rows: len(rows))
     n = asyncio.run(mod.sweep_results(client, Db(), now=datetime(2026, 9, 14, tzinfo=UTC)))
     assert n == 0 and "45 days" in caplog.text
+
+
+# --- Ruling 18: the sweep is gated on QUIET tickers --------------------------
+
+
+class _QuietDb(FakeDb):
+    """Applies the cutoff the way PG's HAVING clause would, using the passed param."""
+
+    def __init__(self, rows):
+        super().__init__()
+        self._rows = rows
+        self.params = None
+
+    def fetch_all_dicts(self, q, p=None):
+        assert "HAVING MAX(s.captured_at) < %s" in q
+        assert "s.source = 'live'" in q
+        self.params = p
+        cutoff = p[0]
+        return [r for r in self._rows if r["last_seen"] < cutoff]
+
+
+def test_sweep_only_polls_tickers_quiet_for_three_hours(monkeypatch):
+    """An OPEN market is still in every hourly capture, so polling it can only return
+    the empty result it already has. Only a ticker that dropped off the open list is
+    swept — the difference between ~5-10k get_market calls an hour and a handful."""
+    now = datetime(2026, 9, 14, 12, tzinfo=UTC)
+    rows = [
+        {  # still open: captured 1h ago
+            "ticker": "T-OPEN",
+            "first_seen": datetime(2026, 9, 14, tzinfo=UTC),
+            "last_seen": now - timedelta(hours=1),
+        },
+        {  # quiet: last seen 4h ago -> closed
+            "ticker": "T-QUIET",
+            "first_seen": datetime(2026, 9, 14, tzinfo=UTC),
+            "last_seen": now - timedelta(hours=4),
+        },
+    ]
+    db = _QuietDb(rows)
+    client = MagicMock()
+    client.get_market = AsyncMock(
+        return_value={
+            "ticker": "T-QUIET",
+            "event_ticker": "E",
+            "result": "yes",
+            "expiration_value": "",
+            "settlement_value": "1.0000",
+            "settlement_ts": "2026-09-14T03:40:00Z",
+            "close_time": "2026-09-14T00:35:00Z",
+        }
+    )
+    written = []
+    monkeypatch.setattr(mod, "write_results", lambda d, rows_: written.extend(rows_) or len(rows_))
+
+    n = asyncio.run(mod.sweep_results(client, db, now=now))
+
+    assert mod.SWEEP_QUIET_HOURS == 3
+    assert db.params == (now - timedelta(hours=3),)
+    assert client.get_market.await_count == 1
+    assert client.get_market.await_args.args == ("T-QUIET",)
+    assert n == 1 and [w.ticker for w in written] == ["T-QUIET"]
