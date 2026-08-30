@@ -14,6 +14,15 @@ reconciliation source, not the authority.
 Known gap: `touchdowns` = rushing_tds + receiving_tds. plays has no
 td_player_id, so return / fumble-recovery TDs are unattributable here.
 
+Changelog
+    2026-08-30 (final review, Ruling 20): `qb_kneel`/`qb_spike` added to the
+    base play_type filter. This revision is EDITED IN PLACE rather than
+    superseded because it has not shipped to gmk — no database has run it, so
+    there is nothing to migrate forward from. Any environment that HAS run 065
+    must `DROP MATERIALIZED VIEW player_game_stats` (the refresh hook in
+    `sibyl.domains.nfl_props.box_score_ddl` re-creates it from the corrected
+    DDL on the next `sibyl ingest nfl`).
+
 Conditional on `plays`/`games` existing. Those are R-owned tables created by
 `ingest_pbp.R` / `ingest_current_season.R`, not by any alembic migration, so
 a database that has never run NFL ingestion (every fresh dev/CI database)
@@ -62,7 +71,11 @@ WITH base AS (
     --   * kneels ARE rushes with negative yards (453 rows, -481 yds)     -> keep
     --   * sacks carry NULL passing_yards                                -> SUM ignores
     --   * two-point tries are EXCLUDED from official stats              -> drop
-    WHERE (p.play_type IN ('pass', 'run') OR p.qb_dropback)
+    -- nflfastR gives kneels and spikes their OWN play_type ('qb_kneel'/'qb_spike'),
+    -- NOT 'run'/'pass', and a kneel has qb_dropback=0 -- so they must be named
+    -- explicitly or the "keep" above is a comment the WHERE clause contradicts, and
+    -- a QB's rushing yards come out ~+3 yds/kneel above the box score Kalshi settles on.
+    WHERE (p.play_type IN ('pass', 'run', 'qb_kneel', 'qb_spike') OR p.qb_dropback)
       AND NOT COALESCE(p.two_point_attempt, FALSE)
 ),
 passing AS (

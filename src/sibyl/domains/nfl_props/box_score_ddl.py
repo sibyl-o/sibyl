@@ -39,7 +39,11 @@ WITH base AS (
     --   * kneels ARE rushes with negative yards (453 rows, -481 yds)     -> keep
     --   * sacks carry NULL passing_yards                                -> SUM ignores
     --   * two-point tries are EXCLUDED from official stats              -> drop
-    WHERE (p.play_type IN ('pass', 'run') OR p.qb_dropback)
+    -- nflfastR gives kneels and spikes their OWN play_type ('qb_kneel'/'qb_spike'),
+    -- NOT 'run'/'pass', and a kneel has qb_dropback=0 -- so they must be named
+    -- explicitly or the "keep" above is a comment the WHERE clause contradicts, and
+    -- a QB's rushing yards come out ~+3 yds/kneel above the box score Kalshi settles on.
+    WHERE (p.play_type IN ('pass', 'run', 'qb_kneel', 'qb_spike') OR p.qb_dropback)
       AND NOT COALESCE(p.two_point_attempt, FALSE)
 ),
 passing AS (

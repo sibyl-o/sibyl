@@ -20,6 +20,7 @@ import uuid
 import pytest
 
 from sibyl.db import SibylDatabase, SibylDatabaseConfig
+from sibyl.domains.nfl_props.box_score_ddl import PLAYER_GAME_STATS_VIEW_SQL
 
 pytestmark = pytest.mark.integration
 
@@ -38,6 +39,12 @@ def sibyl_db() -> SibylDatabase:
                 pytest.skip("migration 065 not applied on this database")
     except Exception as exc:  # noqa: BLE001 — the skip path needs a broad catch
         pytest.skip(f"devdb01 not available: {exc}")
+    # Pin the view to THIS checkout's DDL before asserting on it. Without this the
+    # test grades whatever definition the database happens to be holding — which is
+    # how a stale view can keep a green integration test while the repo's DDL is
+    # wrong (or right, as with Ruling 20's kneel/spike fix). CREATE OR REPLACE VIEW
+    # is idempotent and column-compatible here.
+    db.execute(PLAYER_GAME_STATS_VIEW_SQL)
     return db
 
 
@@ -50,6 +57,12 @@ def fixture_game(sibyl_db: SibylDatabase):
       * kneels ARE rushes with negative yards (kept)
       * sacks carry NULL passing_yards and are NOT pass attempts
       * two-point tries are EXCLUDED entirely
+
+    The kneel and the spike carry their REAL nflfastR play_types ('qb_kneel',
+    'qb_spike') — neither is 'run'/'pass', and a kneel is not a dropback either, so
+    a fixture that spelled them 'run'/'pass' could not see the class of bug the
+    final review found (Ruling 20: the base CTE excluded both while its own comment
+    said "keep").
     """
     game_id = f"__itest_pgs_{uuid.uuid4().hex[:10]}"
     gsis_id = "__itest_qb"
@@ -59,7 +72,7 @@ def fixture_game(sibyl_db: SibylDatabase):
             "VALUES (%s, 2099, 1, 'AAA', 'BBB')",
             (game_id,),
         )
-        # 1) Spike: real pass attempt, incomplete, 0 yards.
+        # 1) Ordinary incomplete pass: real attempt, 0 yards, a dropback.
         cur.execute(
             """
             INSERT INTO plays (
@@ -70,13 +83,16 @@ def fixture_game(sibyl_db: SibylDatabase):
             """,
             (game_id, gsis_id),
         )
-        # 2) Kneel: rush attempt with negative yardage.
+        # 2) Kneel: rush attempt with negative yardage. nflfastR play_type is
+        #    'qb_kneel' (NOT 'run') and qb_dropback is false — the two facts that
+        #    together made the pre-Ruling-20 WHERE clause drop it.
         cur.execute(
             """
             INSERT INTO plays (
                 game_id, play_id, posteam, defteam, play_type,
-                rusher_player_id, rushing_yards, rush_attempt, two_point_attempt
-            ) VALUES (%s, 2, 'AAA', 'BBB', 'run', %s, -3, TRUE, FALSE)
+                rusher_player_id, rushing_yards, rush_attempt, qb_dropback,
+                two_point_attempt
+            ) VALUES (%s, 2, 'AAA', 'BBB', 'qb_kneel', %s, -3, TRUE, FALSE, FALSE)
             """,
             (game_id, gsis_id),
         )
@@ -103,6 +119,18 @@ def fixture_game(sibyl_db: SibylDatabase):
             """,
             (game_id, gsis_id),
         )
+        # 5) Spike: nflfastR play_type 'qb_spike' (NOT 'pass'), a real pass attempt,
+        #    incomplete, 0 yards — the official box score counts it as an attempt.
+        cur.execute(
+            """
+            INSERT INTO plays (
+                game_id, play_id, posteam, defteam, play_type,
+                passer_player_id, passing_yards, pass_attempt, complete_pass,
+                sack, qb_dropback, two_point_attempt
+            ) VALUES (%s, 5, 'AAA', 'BBB', 'qb_spike', %s, 0, TRUE, FALSE, FALSE, FALSE, FALSE)
+            """,
+            (game_id, gsis_id),
+        )
     yield game_id, gsis_id
     with sibyl_db.transaction() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM plays WHERE game_id = %s", (game_id,))
@@ -119,20 +147,23 @@ def test_box_score_semantics_spike_kneel_sack_two_point(sibyl_db: SibylDatabase,
     assert len(rows) == 1, f"expected exactly one aggregated row for the fixture QB, got {rows}"
     pass_attempts, completions, rushing_yards, passing_yards, dropbacks = rows[0]
 
-    assert pass_attempts == 1, (
-        "the spike must count as a pass attempt; the sack and 2pt try must not"
+    assert pass_attempts == 2, (
+        "the plain incomplete pass AND the qb_spike are attempts; the sack and the 2pt try are not"
     )
     assert completions == 0, (
-        "the spike is incomplete and the 2pt try is excluded, so completions is 0"
+        "both attempts are incomplete and the 2pt try is excluded, so completions is 0"
     )
     assert rushing_yards == -3, (
-        "the kneel's negative yardage must be included, not dropped or zeroed"
+        "the qb_kneel's negative yardage must be included, not dropped or zeroed"
     )
     assert passing_yards == 0, (
         "the sack's NULL passing_yards must SUM to nothing, and the 2pt try's 2 "
         "yards must never be counted at all"
     )
-    assert dropbacks == 2, "qb_dropback is true on both the spike and the sack row"
+    assert dropbacks == 2, (
+        "qb_dropback is true on the plain pass and the sack row only — the spike and "
+        "the kneel are kept by play_type, not by the dropback fallback"
+    )
 
 
 def test_purdy_2025_passing_yards_present_when_data_exists(sibyl_db: SibylDatabase):

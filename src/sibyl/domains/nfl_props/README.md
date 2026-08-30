@@ -132,6 +132,25 @@ disappears into an average.
   exception; every caller that reduces quotes/probabilities to a `Ladder`
   must handle that `None`.
 
+## Deploy notes (gmk)
+
+Run BEFORE `alembic upgrade head`:
+
+- **Kneel/spike census** — migration 065's base CTE keeps `qb_kneel`/`qb_spike`
+  rows (official box scores count kneels as negative rushing yards and spikes as
+  pass attempts; Ruling 20). Confirm the corpus actually carries those play types
+  before trusting the rushing-yards column:
+
+  ```sql
+  SELECT play_type, count(*), sum(rushing_yards) FROM plays WHERE qb_kneel GROUP BY 1;
+  ```
+
+  (`plays.qb_kneel` is BOOLEAN in `src/sibyl/domains/nfl/ingestion/schema.sql`, so
+  the predicate is bare — `qb_kneel = 1` is a type error in PostgreSQL.) Expect
+  ~450 rows / ≈ −480 yards per season, all with `play_type = 'qb_kneel'`. Zero
+  rows means the ingest is older than the column and the kneel semantics are
+  untested against this database.
+
 ## See also
 
 - Design spec: `docs/superpowers/specs/2026-08-29-nfl-player-props-design.md`
