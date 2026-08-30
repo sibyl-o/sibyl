@@ -797,13 +797,17 @@ def _run_sportsbook(
 
 
 def verdict(payload: Row) -> str:
-    """``unmeasurable`` when no ladder survived to be scored.
+    """``unmeasurable`` when no ladder survived eligibility to be scored.
 
     A read of zero ladders is not a STOP and not a GO — it says the instrument
     produced nothing, and the payload has to say so in its own words rather than
     leave a reader to infer it from ``n_ladders: 0`` under a GO/STOP heading.
     """
-    return "unmeasurable" if not payload.get("n_ladders") else "measurable"
+    # n_eligible, not n_ladders: n_ladders counts skipped rows too, so a week whose
+    # every ladder was skipped (e.g. no_box_score because the pbp ingest did not run)
+    # would otherwise read "measurable" with nothing scored — the same silent zero one
+    # layer up.
+    return "unmeasurable" if not payload.get("n_eligible") else "measurable"
 
 
 def exit_code(payload: Row) -> int:

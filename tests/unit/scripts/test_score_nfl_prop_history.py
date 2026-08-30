@@ -866,10 +866,14 @@ def test_preferred_source_rows_drops_and_counts_an_unknown_source(caplog):
 
 
 def test_verdict_and_exit_code_are_pinned_on_an_empty_read():
-    assert mod.verdict({"n_ladders": 0}) == "unmeasurable"
-    assert mod.exit_code({"n_ladders": 0}) == 2
-    assert mod.verdict({"n_ladders": 3}) == "measurable"
-    assert mod.exit_code({"n_ladders": 3}) == 0
+    assert mod.verdict({"n_ladders": 0, "n_eligible": 0}) == "unmeasurable"
+    assert mod.exit_code({"n_ladders": 0, "n_eligible": 0}) == 2
+    # ladders were READ but every one was skipped: still unmeasurable (keyed on
+    # n_eligible, not n_ladders — otherwise an all-skipped week exits 0).
+    assert mod.verdict({"n_ladders": 7, "n_eligible": 0}) == "unmeasurable"
+    assert mod.exit_code({"n_ladders": 7, "n_eligible": 0}) == 2
+    assert mod.verdict({"n_ladders": 3, "n_eligible": 3}) == "measurable"
+    assert mod.exit_code({"n_ladders": 3, "n_eligible": 1}) == 0
 
 
 class _EmptyDb:

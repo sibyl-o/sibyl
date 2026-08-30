@@ -120,8 +120,11 @@ disappears into an average.
   `write_snapshots`'s `ON CONFLICT DO NOTHING` makes every insert a no-op —
   `exit_code()` reads zero new candle rows against nonzero listed events as
   the market-rotation detection signature and exits 2. `--resume` skips
-  tickers already present in `nfl_prop_market_results` with a non-empty
-  `result` before spending a candlestick call on them.
+  tickers that already have the backfill's OWN output — at least one
+  `source='candlestick'` row in `nfl_prop_ladder_snapshots` — and counts them
+  as `skipped` work (Ruling 16: keying on `nfl_prop_market_results` would mark
+  every in-season market done the hour the live sweep settled it, so no
+  candlesticks were ever written and the paired read scored nothing).
 - **Exit codes are DETECTIONS, not just errors.** Both
   `capture_nfl_prop_ladders.py` and `backfill_nfl_prop_history.py` use exit 2
   for "ran clean but wrote nothing" (parser/config drift, or the Kalshi

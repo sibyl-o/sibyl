@@ -56,7 +56,7 @@ def upgrade() -> None:
         CREATE TABLE IF NOT EXISTS nfl_prop_market_results (
             ticker           TEXT PRIMARY KEY,
             event_ticker     TEXT NOT NULL,
-            result           TEXT NOT NULL,          -- 'yes' | 'no' | 'scalar' | ''
+            result           TEXT NOT NULL,          -- 'yes' | 'no' | 'scalar' | 'rotated_out' | ''
             expiration_value TEXT,
             settlement_value TEXT,              -- Kalshi settlement_value_dollars (scalar settles)
             settled_at       TIMESTAMPTZ,            -- Kalshi settlement_ts
