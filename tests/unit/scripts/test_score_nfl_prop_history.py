@@ -694,9 +694,48 @@ def test_load_snapshots_excludes_and_counts_unresolved_and_nonbinary():
         "superseded_live_rows": 0,
         "unknown_source_rows": 0,
         "excluded_by_result": {"scalar": 1, "": 1},
+        "no_result_row": 0,
+        "no_result_row_tickers": 0,
     }
     key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
     assert list(ladders) == [key] and len(ladders[key]) == 2
+
+
+def test_ladders_sql_left_joins_the_results_table():
+    """Ruling 28: an INNER JOIN deletes result-less tickers before any census sees them."""
+    assert "LEFT JOIN nfl_prop_market_results r USING (ticker)" in mod._LADDERS_SQL
+
+
+def test_load_snapshots_counts_a_ticker_with_no_result_row_at_all(caplog):
+    """result IS NULL (no result ROW) is a fourth exclusion class, not a fourth
+    ``excluded_by_result`` bucket, and it is counted in BOTH rows and tickers — one
+    quiet ticker carries an hourly row for every hour it was listed.
+
+    Mutation (2026-08-30): making the fake INNER-JOIN-like (dropping the two
+    result=None rows) gives no_result_row == 0 and this test reddens.
+    """
+    snap = _snap_row
+    db = _FakeDb(
+        {
+            "nfl_prop_ladder_snapshots": [
+                snap("t1", "00-0000001", "yes"),
+                snap("t2", "00-0000001", "no"),
+                snap("t9", "00-0000001", None),  # LEFT JOIN miss: no results row
+                snap("t9", "00-0000001", None),  # ... a second hourly row, same ticker
+                snap("t8", "00-0000001", None),  # ... and a second ticker
+            ]
+        }
+    )
+    with caplog.at_level(logging.WARNING, logger="nfl_props.score"):
+        ladders, unresolved, nonbinary, census = mod.load_snapshots(db, series="KXNFLPASSYDS")
+    assert census["no_result_row"] == 3
+    assert census["no_result_row_tickers"] == 2
+    # NOT folded into the have-a-result-row breakdown
+    assert nonbinary == 0 and census["excluded_by_result"] == {}
+    key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
+    assert len(ladders[key]) == 2  # only t1/t2 are scorable
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "no nfl_prop_market_results row" in warnings[0].getMessage()
 
 
 def test_score_all_scores_the_anchor_candle_and_never_looks_ahead():
@@ -953,6 +992,8 @@ def test_load_snapshots_prefers_candlestick_per_ticker_and_falls_back_to_live():
         "superseded_live_rows": 1,
         "unknown_source_rows": 0,
         "excluded_by_result": {},
+        "no_result_row": 0,
+        "no_result_row_tickers": 0,
     }
     k1 = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
     k2 = mod.LadderKey(GAME_KEY, "00-0000002", "passing_yards", "KXNFLPASSYDS")

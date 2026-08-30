@@ -251,9 +251,14 @@ _LADDERS_SQL = """
 SELECT s.game_key, s.event_ticker, s.series, s.stat, s.gsis_id, s.player_key, s.ticker,
        s.floor_strike, s.yes_bid, s.yes_ask, s.captured_at, s.source, r.result
 FROM nfl_prop_ladder_snapshots s
-JOIN nfl_prop_market_results r USING (ticker)
+LEFT JOIN nfl_prop_market_results r USING (ticker)
 WHERE s.series = %s
 """
+# Ruling 28: LEFT, not INNER. An INNER JOIN deleted every snapshot whose ticker has no
+# nfl_prop_market_results row AT ALL before any census could see it — the sweep can only
+# write a result for a ticker it saw go quiet, so a backfill-only or still-open ticker
+# simply vanished, and "the scorer saw 0 ladders" was indistinguishable from "the
+# scorer never got the rows". The NULL result is now counted and excluded in Python.
 _KICKOFF_SQL = (
     "SELECT game_id, season, week, home_team, away_team, kickoff FROM games WHERE season = %s"
 )
@@ -357,14 +362,27 @@ def load_snapshots(db: Db, *, series: str) -> tuple[dict[LadderKey, list[Row]], 
     ``census["excluded_by_result"]`` breaks the non-binary exclusions out BY RESULT, so
     ``rotated_out`` (Ruling 19: the market 404'd, the venue will never say how it
     settled) and ``scalar`` and the still-empty ``''`` are three visibly different
-    things rather than one "no result" lump."""
+    things rather than one "no result" lump.
+
+    A row whose ticker has NO result row at all (``result IS NULL`` off the LEFT JOIN,
+    Ruling 28) is a FOURTH thing and gets its own two keys — ``no_result_row`` (rows)
+    and ``no_result_row_tickers`` (distinct tickers, because one quiet ticker can carry
+    hundreds of hourly rows). It is deliberately NOT folded into ``n_nonbinary_rows`` /
+    ``excluded_by_result``, which stay the breakdown of rows that HAVE a result row, so
+    ``sum(excluded_by_result.values()) == n_nonbinary_rows`` remains a checkable
+    invariant. The ``gsis_id IS NULL`` check keeps precedence over both."""
     rows, census = preferred_source_rows(db.fetch_all_dicts(_LADDERS_SQL, (series,)))
     by_result: dict[str, int] = defaultdict(int)
     out: dict[LadderKey, list[Row]] = defaultdict(list)
-    unresolved = nonbinary = 0
+    no_result_tickers: set[str] = set()
+    unresolved = nonbinary = no_result = 0
     for r in rows:
         if r["gsis_id"] is None:
             unresolved += 1
+            continue
+        if r["result"] is None:
+            no_result += 1
+            no_result_tickers.add(str(r["ticker"]))
             continue
         if r["result"] not in ("yes", "no"):
             nonbinary += 1
@@ -372,6 +390,16 @@ def load_snapshots(db: Db, *, series: str) -> tuple[dict[LadderKey, list[Row]], 
             continue
         out[LadderKey(r["game_key"], r["gsis_id"], r["stat"], r["series"])].append(r)
     census["excluded_by_result"] = dict(by_result)
+    census["no_result_row"] = no_result
+    census["no_result_row_tickers"] = len(no_result_tickers)
+    if no_result:
+        logger.warning(
+            "%d snapshot row(s) across %d ticker(s) have no nfl_prop_market_results row "
+            "at all — excluded from scoring and counted (Ruling 28); the results sweep "
+            "has not written a settlement for them yet",
+            no_result,
+            len(no_result_tickers),
+        )
     if by_result.get(ROTATED_OUT):
         logger.warning(
             "%d snapshot row(s) excluded as %s — the market 404'd before it could be "
