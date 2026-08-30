@@ -92,11 +92,47 @@ def test_capture_once_writes_parsed_resolved_rungs(monkeypatch):
 
 
 def test_exit_code_2_when_nothing_listed_or_nothing_written():
-    assert mod.exit_code(mod.CaptureStats(markets=5, written=0, unparsed=5, unresolved=0)) == 2
-    assert mod.exit_code(mod.CaptureStats(markets=5, written=5, unparsed=0, unresolved=0)) == 0
-    assert (
-        mod.exit_code(mod.CaptureStats(markets=0, written=0, unparsed=0, unresolved=0)) == 2
-    )  # empty slate = detection
+    C = mod.CaptureStats
+    assert mod.exit_code(C(markets=5, written=0, unparsed=5), in_season=True) == 2
+    assert mod.exit_code(C(markets=5, written=5, unparsed=0), in_season=True) == 0
+    assert mod.exit_code(C(markets=0, written=0), in_season=True) == 2  # empty slate in season
+
+
+def test_empty_slate_is_a_detection_only_in_season(caplog):
+    """Ruling 32: the hourly timer would otherwise page ~4,000 times Feb-Aug.
+
+    Mutation (2026-08-30): ignoring ``in_season`` (returning 2 on markets == 0) makes
+    the off-season case return 2 and this test reddens.
+    """
+    C = mod.CaptureStats
+    assert mod.exit_code(C(markets=0, written=0), in_season=True) == 2
+    with caplog.at_level(logging.WARNING, logger="nfl_props.capture"):
+        assert mod.exit_code(C(markets=0, written=0), in_season=False) == 0
+    assert any("off-season, not a detection" in r.getMessage() for r in caplog.records)
+    # listed-but-unwritten is drift no season explains — still 2 out of season
+    assert mod.exit_code(C(markets=5, written=0), in_season=False) == 2
+
+
+def test_in_season_asks_the_schedule_for_a_kickoff_within_seven_days():
+    """The boundary comes from `games`, not a hard-coded month range."""
+    now = datetime(2026, 2, 3, 12, tzinfo=UTC)
+    seen: list = []
+
+    class Db(FakeDb):
+        def __init__(self, rows):
+            super().__init__()
+            self._rows = rows
+
+        def fetch_all_dicts(self, q, p=None):
+            seen.append((q, p))
+            return self._rows
+
+    assert mod._in_season(Db([{"?column?": 1}]), now) is True
+    assert mod._in_season(Db([]), now) is False
+    assert mod.IN_SEASON_LOOKAHEAD_DAYS == 7
+    q, params = seen[0]
+    assert q == "SELECT 1 FROM games WHERE kickoff BETWEEN %s AND %s LIMIT 1"
+    assert params == (now, datetime(2026, 2, 10, 12, tzinfo=UTC))
 
 
 def test_exit_code_is_one_when_the_sweep_errored(monkeypatch):
@@ -105,10 +141,13 @@ def test_exit_code_is_one_when_the_sweep_errored(monkeypatch):
     Mutation (2026-08-30): dropping the ``sweep_errors`` branch from exit_code returns
     0 for the first case and 2 for the second, and this test reddens.
     """
-    assert mod.exit_code(mod.CaptureStats(markets=5, written=5, sweep_errors=1)) == 1
+    C = mod.CaptureStats
+    assert mod.exit_code(C(markets=5, written=5, sweep_errors=1), in_season=True) == 1
     # ... and it outranks the DETECTION too — broken instrument beats empty slate
-    assert mod.exit_code(mod.CaptureStats(markets=0, written=0, sweep_errors=3)) == 1
-    assert mod.exit_code(mod.CaptureStats(markets=5, written=5, sweep_errors=0)) == 0
+    assert mod.exit_code(C(markets=0, written=0, sweep_errors=3), in_season=True) == 1
+    # ... and it is not silenced by the off-season branch either
+    assert mod.exit_code(C(markets=0, written=0, sweep_errors=3), in_season=False) == 1
+    assert mod.exit_code(C(markets=5, written=5, sweep_errors=0), in_season=True) == 0
     # the final `capture:` line is the dataclass repr, so the count is IN it
     assert "sweep_errors=2" in repr(mod.CaptureStats(sweep_errors=2))
 
@@ -148,7 +187,12 @@ def test_sweep_counts_an_unreadable_ticker_as_an_error(monkeypatch):
 
     assert sweep.errors == 1
     assert sweep.written == 1 and sweep.rotated_out == 0  # the healthy ticker still landed
-    assert mod.exit_code(mod.CaptureStats(markets=2, written=2, sweep_errors=sweep.errors)) == 1
+    assert (
+        mod.exit_code(
+            mod.CaptureStats(markets=2, written=2, sweep_errors=sweep.errors), in_season=True
+        )
+        == 1
+    )
 
 
 def test_captured_at_is_truncated_to_the_hour(monkeypatch):
@@ -380,6 +424,28 @@ def test_main_builds_its_own_client_from_env_with_nothing_injected(monkeypatch):
     assert code == 0
     assert recorded["closed"] is True
     assert recorded["auth"].key_id == "TESTONLY_key_id"  # KalshiAuth.from_env() really ran
+
+
+def test_main_asks_the_schedule_only_when_the_slate_is_empty(monkeypatch):
+    """The wire, not just the helper: _main must consult _in_season on an empty slate
+    (and must NOT spend a query when markets were listed)."""
+    monkeypatch.setattr(mod, "KalshiClient", lambda auth: SimpleNamespace(close=AsyncMock()))
+    monkeypatch.setattr(mod, "KalshiAuth", SimpleNamespace(from_env=lambda: MagicMock()))
+    monkeypatch.setattr(mod, "SibylDatabase", SimpleNamespace(from_env=lambda: MagicMock()))
+    monkeypatch.setattr(mod, "PlayerResolver", lambda db: MagicMock())
+    monkeypatch.setattr(mod, "sweep_results", AsyncMock(return_value=mod.SweepStats()))
+    asked: list[bool] = []
+    monkeypatch.setattr(mod, "_in_season", lambda db, now: asked.append(True) or False)
+
+    monkeypatch.setattr(mod, "capture_once", AsyncMock(return_value=mod.CaptureStats()))
+    assert asyncio.run(mod._main(Namespace(season=2026, status="open"))) == 0  # off-season
+    assert asked == [True]
+
+    monkeypatch.setattr(
+        mod, "capture_once", AsyncMock(return_value=mod.CaptureStats(markets=4, written=4))
+    )
+    assert asyncio.run(mod._main(Namespace(season=2026, status="open"))) == 0
+    assert asked == [True]  # not asked again — markets were listed
 
 
 def test_main_folds_sweep_errors_into_the_exit_code(monkeypatch, caplog):

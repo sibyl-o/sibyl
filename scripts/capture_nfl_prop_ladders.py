@@ -3,9 +3,16 @@
 two-sided quote into nfl_prop_ladder_snapshots (spec P0-3). Record-only.
 
 Exit codes: 0 ok · 1 BREAKAGE — the API/DB was unreachable, or the results sweep
-could not read one or more tickers (``sweep_errors``, Ruling 29) · 2 DETECTION —
-markets were listed but nothing was written (parser/config drift; the
-dead-producer lesson: a healthy timer with an empty table must not look green).
+could not read one or more tickers (``sweep_errors``, Ruling 29) · 2 DETECTION,
+in two distinct branches:
+
+* markets were listed but NOTHING was written (parser/config drift; the
+  dead-producer lesson: a healthy timer with an empty table must not look green);
+* NO markets were listed at all AND a kickoff exists within 7 days — in season,
+  an empty prop slate means the series config or the venue changed under us.
+  Out of season an empty slate is the correct answer, not a detection: it is
+  simply a WARNING and exit 0 (Ruling 32), or the hourly timer pages ~4,000
+  times between February and August.
 """
 
 from __future__ import annotations
@@ -125,19 +132,54 @@ async def capture_once(
     return stats
 
 
-def exit_code(stats: CaptureStats) -> int:
+# One kickoff inside this window is what makes an empty prop slate a DETECTION rather
+# than the off-season's correct answer. 7 days: Kalshi lists a week's props around the
+# preceding weekend, so a Tuesday with no kickoff for 7 days has nothing to list.
+IN_SEASON_LOOKAHEAD_DAYS = 7
+
+_IN_SEASON_SQL = "SELECT 1 FROM games WHERE kickoff BETWEEN %s AND %s LIMIT 1"
+
+
+def _in_season(db, now: datetime) -> bool:
+    """Is there an NFL kickoff within the next ``IN_SEASON_LOOKAHEAD_DAYS``?
+
+    Read from `games` — the schedule table — rather than a hard-coded month range, so a
+    schedule change, an international week or a playoff round cannot silently move the
+    season boundary out from under the detection.
+    """
+    rows = db.fetch_all_dicts(_IN_SEASON_SQL, (now, now + timedelta(days=IN_SEASON_LOOKAHEAD_DAYS)))
+    return bool(rows)
+
+
+def exit_code(stats: CaptureStats, *, in_season: bool) -> int:
     """1 = BREAKAGE · 2 = DETECTION · 0 = ok.
 
     ``sweep_errors`` is checked FIRST (Ruling 29): the repo's contract is that 1 means
     something is broken and 2 means something was detected, so a sweep that could not
     read the venue must not be reported as a clean capture just because the snapshot
-    write succeeded. The two DETECTIONS below are unchanged: an empty slate on a
-    capture run, or listed markets that produced no new rows (a fresh hour must
-    always insert).
+    write succeeded.
+
+    ``markets == 0`` is a DETECTION only when a kickoff is within
+    ``IN_SEASON_LOOKAHEAD_DAYS`` (Ruling 32). Off season the venue lists no prop
+    markets because there are none to list — that is the instrument working, and
+    paging on it every hour from February to August is how an alarm gets muted before
+    the one hour it matters. It still WARNS, so the run is never silent.
+
+    ``markets > 0 and written == 0`` stays a DETECTION in or out of season: rows were
+    listed and none reached the table, which is drift no season explains.
     """
     if stats.sweep_errors > 0:
         return 1
-    return 2 if stats.markets == 0 or stats.written == 0 else 0
+    if stats.markets == 0:
+        if in_season:
+            return 2
+        logger.warning(
+            "no open prop markets listed; no kickoff within %d days — off-season, "
+            "not a detection (exit 0)",
+            IN_SEASON_LOOKAHEAD_DAYS,
+        )
+        return 0
+    return 2 if stats.written == 0 else 0
 
 
 # Ruling 18: only QUIET tickers are swept. The hourly capture lists OPEN markets
@@ -276,13 +318,16 @@ async def _main(args: argparse.Namespace) -> int:
         sweep = await sweep_results(client, db, now=now)
         stats.results_swept, stats.rotated_out = sweep.written, sweep.rotated_out
         stats.sweep_errors = sweep.errors
+        # asked only when it can change the verdict, and INSIDE the try: a schedule
+        # query that fails is breakage (1), not a licence to assume off-season.
+        in_season = _in_season(db, now) if stats.markets == 0 else True
     except Exception:  # noqa: BLE001 — a oneshot must report, not raise into systemd silently
         logger.exception("capture failed")
         return 1
     finally:
         await client.close()
-    logger.info("capture: %s", stats)
-    return exit_code(stats)
+    logger.info("capture: %s (in_season=%s)", stats, in_season)
+    return exit_code(stats, in_season=in_season)
 
 
 def main() -> None:
