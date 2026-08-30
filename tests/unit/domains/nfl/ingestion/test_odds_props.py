@@ -587,3 +587,233 @@ async def test_make_odds_client_returns_plain_httpx_client():
         assert not hasattr(client, "sign_request")
     finally:
         await client.aclose()
+
+
+# ---------------------------------------------------------------------------
+# Ruling 17: the FUNDED pull is the *_alternate ladder. Without these keys
+# `parse_prop_lines` matched zero markets and the 285-QB-game spend bought [].
+# ---------------------------------------------------------------------------
+
+_ALT_EVENT = {
+    "id": "alt1",
+    "bookmakers": [
+        {
+            "key": "draftkings",
+            "markets": [
+                {
+                    "key": "player_pass_yds_alternate",
+                    "outcomes": [
+                        {
+                            "name": "Over",
+                            "description": "Brock Purdy",
+                            "price": -250,
+                            "point": 174.5,
+                        },
+                        {
+                            "name": "Under",
+                            "description": "Brock Purdy",
+                            "price": +190,
+                            "point": 174.5,
+                        },
+                        {
+                            "name": "Over",
+                            "description": "Brock Purdy",
+                            "price": -110,
+                            "point": 249.5,
+                        },
+                        {
+                            "name": "Under",
+                            "description": "Brock Purdy",
+                            "price": -110,
+                            "point": 249.5,
+                        },
+                        {
+                            "name": "Over",
+                            "description": "Brock Purdy",
+                            "price": +320,
+                            "point": 324.5,
+                        },
+                        {
+                            "name": "Under",
+                            "description": "Brock Purdy",
+                            "price": -420,
+                            "point": 324.5,
+                        },
+                    ],
+                }
+            ],
+        },
+        {
+            "key": "fanduel",
+            "markets": [
+                {
+                    "key": "player_pass_yds_alternate",
+                    "outcomes": [
+                        {
+                            "name": "Over",
+                            "description": "Brock Purdy",
+                            "price": -240,
+                            "point": 174.5,
+                        },
+                        {
+                            "name": "Under",
+                            "description": "Brock Purdy",
+                            "price": +180,
+                            "point": 174.5,
+                        },
+                        {
+                            "name": "Over",
+                            "description": "Matthew Stafford",
+                            "price": +105,
+                            "point": 262.5,
+                        },
+                        {
+                            "name": "Under",
+                            "description": "Matthew Stafford",
+                            "price": -128,
+                            "point": 262.5,
+                        },
+                    ],
+                }
+            ],
+        },
+    ],
+}
+
+
+def test_market_to_stat_carries_the_funded_alternate_keys():
+    from sibyl.domains.nfl.ingestion.odds_props import MARKET_TO_STAT
+
+    assert MARKET_TO_STAT["player_pass_yds_alternate"] == "passing_yards"
+    assert MARKET_TO_STAT["player_reception_yds_alternate"] == "receiving_yards"
+    assert MARKET_TO_STAT["player_rush_yds_alternate"] == "rushing_yards"
+    assert MARKET_TO_STAT["player_receptions_alternate"] == "receptions"
+    assert MARKET_TO_STAT["player_pass_tds_alternate"] == "passing_tds"
+    assert "player_anytime_td_alternate" not in MARKET_TO_STAT  # the venue has no such market
+    assert len(MARKET_TO_STAT) == 11
+
+
+def test_parse_prop_lines_parses_the_alternate_ladder():
+    from sibyl.domains.nfl.ingestion.odds_props import new_parse_census
+
+    census = new_parse_census()
+    rows = parse_prop_lines(
+        _ALT_EVENT,
+        captured_at=datetime(2026, 9, 9, 22, tzinfo=UTC),
+        source="historical",
+        stat="passing_yards",
+        census=census,
+    )
+    assert len(rows) == 5  # 3 dk Purdy rungs + 1 fd Purdy rung + 1 fd Stafford rung
+    priced = {(r.bookmaker, r.player_name, r.line): (r.over_price, r.under_price) for r in rows}
+    assert priced[("draftkings", "Brock Purdy", 174.5)] == (-250, 190)
+    assert priced[("draftkings", "Brock Purdy", 249.5)] == (-110, -110)
+    assert priced[("draftkings", "Brock Purdy", 324.5)] == (320, -420)
+    assert priced[("fanduel", "Brock Purdy", 174.5)] == (-240, 180)
+    assert priced[("fanduel", "Matthew Stafford", 262.5)] == (105, -128)
+    assert all(r.stat == "passing_yards" and r.source == "historical" for r in rows)
+    assert census["markets_matched"] == 2 and census["lines"] == len(rows)
+    assert census["unmatched_market_keys"] == {} and census["unpaired_outcomes"] == 0
+
+
+def test_parse_prop_lines_counts_an_unknown_market_key_and_warns_once(caplog):
+    from sibyl.domains.nfl.ingestion.odds_props import new_parse_census
+
+    ev = {
+        "id": "x",
+        "bookmakers": [
+            {
+                "key": "dk",
+                "markets": [
+                    {"key": "player_pass_yds_alt", "outcomes": []},
+                    {"key": "player_pass_yds_alt", "outcomes": []},
+                    {"key": "player_rush_yds_alternate", "outcomes": []},
+                ],
+            }
+        ],
+    }
+    census = new_parse_census()
+    with caplog.at_level("WARNING", logger="sibyl.domains.nfl.ingestion.odds_props"):
+        rows = parse_prop_lines(
+            ev, captured_at=datetime.now(UTC), source="live", stat="passing_yards", census=census
+        )
+    assert rows == []
+    assert census["unmatched_market_keys"] == {
+        "player_pass_yds_alt": 2,
+        "player_rush_yds_alternate": 1,
+    }
+    assert census["markets_seen"] == 3 and census["markets_matched"] == 0
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2  # one per DISTINCT key, not one per market block
+    assert "NOT IN MARKET_TO_STAT" in caplog.text and "maps to rushing_yards" in caplog.text
+
+
+def test_parse_prop_lines_counts_unpaired_and_pointless_markets():
+    from sibyl.domains.nfl.ingestion.odds_props import new_parse_census
+
+    ev = {
+        "id": "y",
+        "bookmakers": [
+            {
+                "key": "dk",
+                "markets": [
+                    {
+                        "key": "player_pass_yds_alternate",
+                        "outcomes": [
+                            {"name": "Over", "description": "A B", "price": -110, "point": 200.5}
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    census = new_parse_census()
+    assert (
+        parse_prop_lines(
+            ev, captured_at=datetime.now(UTC), source="live", stat="passing_yards", census=census
+        )
+        == []
+    )
+    assert census["unpaired_outcomes"] == 1 and census["pointless_markets"] == 0
+
+    td = {
+        "id": "z",
+        "bookmakers": [
+            {
+                "key": "dk",
+                "markets": [
+                    {
+                        "key": "player_anytime_td",
+                        "outcomes": [
+                            {"name": "Yes", "description": "A B", "price": 120},
+                            {"name": "No", "description": "A B", "price": -150},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    census2 = new_parse_census()
+    assert (
+        parse_prop_lines(
+            td, captured_at=datetime.now(UTC), source="live", stat="touchdowns", census=census2
+        )
+        == []
+    )
+    assert census2["pointless_markets"] == 1 and census2["unpaired_outcomes"] == 0
+
+
+async def test_fetch_event_props_defaults_to_the_alternate_market_only():
+    from sibyl.domains.nfl.ingestion.odds_props import CreditBudget, fetch_event_props
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json={"timestamp": "t", "data": {"id": "e", "bookmakers": []}})
+
+    budget = CreditBudget(hard_cap=100)
+    async with _client(handler) as client:
+        await fetch_event_props(client, _Cfg(), "e", budget=budget, date="2025-09-07T17:00:00Z")
+    assert seen["params"]["markets"] == "player_pass_yds_alternate"  # ONE market, not both
+    assert budget.spent == 10  # 10 (historical) * 1 market * 1 region

@@ -27,12 +27,23 @@ from sibyl.domains.nfl.teams import FULL_NAME_TO_CODE, team_for_db
 
 logger = logging.getLogger(__name__)
 
+# The Odds API serves each prop twice: `player_pass_yds` is the ONE headline line
+# per book, `player_pass_yds_alternate` is the full ladder of strikes around it.
+# The funded 2025 pull (pre-registration §1(b), spec §6) buys the ALTERNATE
+# markets — a single line cannot be scored against a Kalshi rung ladder — and
+# without these keys `parse_prop_lines` matched nothing and returned [] for every
+# funded event (Ruling 17). `player_anytime_td` has no alternate variant.
 MARKET_TO_STAT = {
     "player_pass_yds": "passing_yards",
+    "player_pass_yds_alternate": "passing_yards",
     "player_reception_yds": "receiving_yards",
+    "player_reception_yds_alternate": "receiving_yards",
     "player_rush_yds": "rushing_yards",
+    "player_rush_yds_alternate": "rushing_yards",
     "player_receptions": "receptions",
+    "player_receptions_alternate": "receptions",
     "player_pass_tds": "passing_tds",
+    "player_pass_tds_alternate": "passing_tds",
     "player_anytime_td": "touchdowns",
 }
 
@@ -120,36 +131,93 @@ class OddsLine:
     gsis_id: str | None = None
 
 
+def new_parse_census() -> dict[str, Any]:
+    """The empty census `parse_prop_lines` fills. Every drop has a bucket here."""
+    return {
+        "markets_seen": 0,
+        "markets_matched": 0,
+        "unmatched_market_keys": {},  # market key -> how many market blocks carried it
+        "unpaired_outcomes": 0,  # an Over with no Under (or vice versa) at that (player, line)
+        "pointless_markets": 0,  # a market whose outcomes carry no `point` (e.g. anytime TD)
+        "lines": 0,
+    }
+
+
 def parse_prop_lines(
-    event: dict, *, captured_at: datetime, source: str, stat: str
+    event: dict,
+    *,
+    captured_at: datetime,
+    source: str,
+    stat: str,
+    census: dict[str, Any] | None = None,
 ) -> list[OddsLine]:
+    """Over/Under pairs for ``stat`` from one event payload.
+
+    Nothing is dropped silently (Ruling 17): pass a ``census`` dict (see
+    ``new_parse_census``) and every market key that did not match, every unpaired
+    outcome and every point-less market is COUNTED there; one WARNING is logged per
+    DISTINCT unmatched market key per call, so a renamed venue key ("we parsed 0
+    lines from a 10-credit call") is visible in the journal instead of being
+    indistinguishable from an event nobody prices.
+    """
+    if census is None:
+        census = new_parse_census()
     out: list[OddsLine] = []
     wanted = {k for k, v in MARKET_TO_STAT.items() if v == stat}
+    unmatched: dict[str, int] = census.setdefault("unmatched_market_keys", {})
     for bk in event.get("bookmakers", []):
         for mk in bk.get("markets", []):
+            census["markets_seen"] = census.get("markets_seen", 0) + 1
+            mkey = str(mk.get("key"))
             if mk.get("key") not in wanted:
+                unmatched[mkey] = unmatched.get(mkey, 0) + 1
                 continue
+            census["markets_matched"] = census.get("markets_matched", 0) + 1
             pairs: dict[tuple[str, float], dict[str, int]] = {}
-            for o in mk.get("outcomes", []):
+            outcomes = list(mk.get("outcomes", []))
+            pointed = 0
+            for o in outcomes:
                 if o.get("point") is None or o.get("description") is None:
                     continue
+                pointed += 1
                 key = (str(o["description"]), float(o["point"]))
                 pairs.setdefault(key, {})[str(o.get("name"))] = int(o["price"])
+            if outcomes and pointed == 0:
+                # e.g. player_anytime_td: a yes/no market with no strike. Not an error,
+                # but it can never produce a ladder rung — count it, never silently 0.
+                census["pointless_markets"] = census.get("pointless_markets", 0) + 1
             for (player, line), sides in pairs.items():
-                if "Over" in sides and "Under" in sides:
-                    out.append(
-                        OddsLine(
-                            captured_at,
-                            str(event.get("id", "")),
-                            player,
-                            stat,
-                            str(bk.get("key", "")),
-                            line,
-                            sides["Over"],
-                            sides["Under"],
-                            source,
-                        )
+                if "Over" not in sides or "Under" not in sides:
+                    census["unpaired_outcomes"] = census.get("unpaired_outcomes", 0) + 1
+                    continue
+                out.append(
+                    OddsLine(
+                        captured_at,
+                        str(event.get("id", "")),
+                        player,
+                        stat,
+                        str(bk.get("key", "")),
+                        line,
+                        sides["Over"],
+                        sides["Under"],
+                        source,
                     )
+                )
+    census["lines"] = census.get("lines", 0) + len(out)
+    for dropped_key, n in unmatched.items():
+        logger.warning(
+            "odds props: market key %r produced no %s lines (%s; %d market block(s), event=%s) "
+            "— counted, never silently dropped",
+            dropped_key,
+            stat,
+            (
+                f"maps to {MARKET_TO_STAT[dropped_key]}, not this stat"
+                if dropped_key in MARKET_TO_STAT
+                else "NOT IN MARKET_TO_STAT — venue key drift?"
+            ),
+            n,
+            event.get("id", ""),
+        )
     return out
 
 
@@ -224,11 +292,14 @@ async def fetch_event_props(
     cfg: OddsConfig,
     event_id: str,
     *,
-    markets: tuple[str, ...] = ("player_pass_yds",),
+    markets: tuple[str, ...] = ("player_pass_yds_alternate",),
     regions: str = "us",
     budget: CreditBudget,
     date: str | None = None,
 ) -> dict:
+    # Default = the ALTERNATE ladder only. The tariff multiplies by len(markets), so
+    # requesting the headline line alongside it doubles the spend for one extra rung
+    # (Ruling 17) — ask for both only deliberately, per call.
     n_regions = len(regions.split(","))
     cost = (10 if date else 1) * len(markets) * n_regions  # venue tariff: historical = 10x live
     if budget.spent + cost > budget.hard_cap:  # pre-check so a capped run never fires the call
