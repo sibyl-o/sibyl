@@ -133,7 +133,16 @@ def write_snapshots(db, rows: list[LadderSnapshot]) -> int:
             # (a row whose gsis_id was NULL and is now resolved); a re-run inside
             # the same hour with IDENTICAL rows still returns 0, because the WHERE
             # clause matches nothing — the detection is preserved by construction.
-            execute_values(cur, _SNAP_SQL, [astuple(r) for r in rows], page_size=max(len(rows), 1))
+            # Dedupe on the PK INSIDE the batch, last wins: with DO UPDATE, PostgreSQL
+            # raises "ON CONFLICT DO UPDATE command cannot affect row a second time"
+            # when one statement proposes the same (captured_at, ticker, source)
+            # twice (verified on pg16 2026-08-30) — DO NOTHING used to swallow that
+            # silently. A paginated get_markets overlap must not abort the hour.
+            unique: dict[tuple, LadderSnapshot] = {}
+            for r in rows:
+                unique[(r.captured_at, r.ticker, r.source)] = r
+            batch = [astuple(r) for r in unique.values()]
+            execute_values(cur, _SNAP_SQL, batch, page_size=max(len(batch), 1))
             inserted = int(cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0)
         conn.commit()
     return inserted

@@ -56,6 +56,13 @@ def upgrade() -> None:
             source          TEXT NOT NULL CHECK (source IN ('live', 'candlestick')),
             PRIMARY KEY (captured_at, ticker, source)
         );
+        -- Belt for a dev database that ran this revision before observed_at existed
+        -- (2026-08-30, unshipped): CREATE TABLE IF NOT EXISTS would skip silently and
+        -- the missing column would only surface on the first write_snapshots. No-op on
+        -- a fresh apply. The DEFAULT exists only so the ALTER succeeds on a populated
+        -- table; every writer supplies observed_at explicitly (store.py refuses naive).
+        ALTER TABLE nfl_prop_ladder_snapshots
+            ADD COLUMN IF NOT EXISTS observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
         SELECT create_hypertable('nfl_prop_ladder_snapshots', by_range('captured_at'),
                                  if_not_exists => TRUE);
         CREATE INDEX IF NOT EXISTS nfl_prop_snap_game_idx

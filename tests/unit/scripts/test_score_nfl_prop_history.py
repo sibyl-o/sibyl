@@ -1248,3 +1248,26 @@ def test_box_score_games_reads_distinct_game_ids_for_the_season():
     db = _FakeDb({"SELECT DISTINCT game_id": [{"game_id": GAME_ID}, {"game_id": "2025_14_NYJ_NE"}]})
     assert mod.box_score_games(db, season=2025) == frozenset({GAME_ID, "2025_14_NYJ_NE"})
     assert db.calls[0][1] == (2025,)
+
+
+def test_anchor_whole_ladder_unquoted_is_no_anchor_not_a_partial_shred(caplog):
+    """Every rung post-cutoff ⇒ None (the caller records skips['no_anchor']); the
+    PARTIAL-shred key must NOT be incremented and the log line is INFO, not WARNING —
+    at T-24h this is the common case and it must not bury the partial signal."""
+    rows = [
+        _row(KICK - timedelta(minutes=30), 199.5, 62, 66),
+        _row(KICK - timedelta(minutes=20), 249.5, 31, 35),
+    ]
+    census: dict[str, int] = {}
+    with caplog.at_level(logging.INFO, logger="nfl_props.score"):
+        got = mod.anchor_snapshot(rows, KICK, hours_before=2, census=census, ladder_id="L/x/y")
+    assert got is None
+    assert census == {}
+    assert [r.levelno for r in caplog.records if "no_anchor" in r.getMessage()] == [logging.INFO]
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_fmt_ev_renders_none_as_unmeasured_and_floats_with_cents():
+    assert mod._fmt_ev(None) == "unmeasured"
+    assert mod._fmt_ev(-3.2) == "-3.20¢"
+    assert mod._fmt_ev(0.0) == "0.00¢"

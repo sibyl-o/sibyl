@@ -216,3 +216,26 @@ def test_write_unresolved_upserts_with_reason_and_commits() -> None:
     assert "last_seen = NOW()" in sql
     assert params == (2026, "SF", "SFZZUNKNOWN99", "no_match")
     assert db.conn.committed
+
+
+def test_write_snapshots_dedupes_the_batch_on_the_pk_last_wins(monkeypatch) -> None:
+    """A DO UPDATE upsert cannot touch one row twice in a statement (pg16:
+    'ON CONFLICT DO UPDATE command cannot affect row a second time', verified
+    2026-08-30) — so a paginated get_markets overlap that lists one ticker twice
+    must be collapsed BEFORE execute_values, last row winning, and rowcount must
+    reflect the collapsed batch."""
+    calls: list = []
+
+    def fake_execute_values(cur, sql, rows, page_size=500):
+        rows = list(rows)
+        calls.append((rows, page_size))
+        cur.rowcount = len(rows)
+
+    monkeypatch.setattr("sibyl.domains.nfl_props.store.execute_values", fake_execute_values)
+    n = write_snapshots(FakeDb(), [_snap(yes_bid=10), _snap(yes_bid=11), _snap(yes_bid=12)])
+    assert n == 1
+    ((rows, page_size),) = calls
+    assert len(rows) == 1 and page_size == 1
+    # the surviving tuple carries the LAST proposed values
+    idx = [f.name for f in __import__("dataclasses").fields(LadderSnapshot)].index("yes_bid")
+    assert rows[0][idx] == 12

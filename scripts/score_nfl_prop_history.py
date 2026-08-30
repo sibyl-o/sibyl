@@ -106,6 +106,17 @@ def anchor_snapshot(
         if cur is None or r["observed_at"] > cur["observed_at"]:
             chosen[ticker] = r
     missing = len(seen) - len(chosen)
+    if missing and not chosen:
+        # the WHOLE ladder is unquoted at this anchor (routine at T-24h — most
+        # ladders are not listed a day out); the caller records it as
+        # skips["no_anchor"], so it is neither warned nor counted under the
+        # PARTIAL-shred key below — mixing the two buried the signal that key exists for.
+        logger.info(
+            "anchor T-%sh: ladder=%s has no quote at or before the cutoff (no_anchor)",
+            hours_before,
+            ladder_id or "<unidentified>",
+        )
+        return None
     if missing:
         if census is not None:
             census["rungs_without_pre_anchor_quote"] = (
@@ -558,6 +569,9 @@ def score_all(
             # chosen rung was quoted, how far the STALEST chosen rung sits behind the
             # cutoff, and how wide the ladder's own stamps spread.
             "anchor_at": max(stamps).isoformat(),
+            # the stamp basis travels with the value: anchor_at is the quote's
+            # observed_at (real instant), NOT the hour-truncated captured_at bucket.
+            "anchor_stamp_basis": "observed_at",
             "anchor_lag_max_seconds": (
                 kickoff - timedelta(hours=anchor_hours) - min(stamps)
             ).total_seconds(),
@@ -832,6 +846,11 @@ def json_safe(value: Any) -> Any:
     return value
 
 
+def _fmt_ev(v: float | None) -> str:
+    """None = no ladder had an in-band rung: UNMEASURED, never rendered as a 0¢ edge."""
+    return "unmeasured" if v is None else f"{v:.2f}¢"
+
+
 def write_report(path: Path, payload: Row) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     safe = json_safe(payload)
@@ -850,7 +869,8 @@ def write_report(path: Path, payload: Row) -> None:
         f"- market mean-threshold Brier {payload['market']['mtb_mean']}\n"
         f"- empirical_player excess {m['mtb_excess_mean']} "
         f"(95% game-cluster CI {m['mtb_excess_ci95']}), "
-        f"exec EV {m['executable_ev_mean_cents']}¢\n"
+        f"exec EV {_fmt_ev(m['executable_ev_mean_cents'])} over "
+        f"{payload.get('n_ladders_with_tradeable_rung', 0)} tradeable ladder(s)\n"
         f"- skips {payload['skips']} · scalar-settled markets {len(payload['scalar_void'])}\n"
         f"- verdict {payload.get('verdict', 'unknown')}\n"
     )
