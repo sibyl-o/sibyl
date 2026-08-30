@@ -124,19 +124,32 @@ disappears into an average.
   script's results sweep pages 15+ days before the rotation window closes.
 - **`--resume` is required on the weekly backfill unit.** Without it, a
   fully-caught-up re-run reprocesses every already-settled market, and
-  `write_snapshots`'s `ON CONFLICT DO NOTHING` makes every insert a no-op —
+  `write_snapshots`'s conflict clause makes every identical insert a no-op —
   `exit_code()` reads zero new candle rows against nonzero listed events as
   the market-rotation detection signature and exits 2. `--resume` skips
   tickers that already have the backfill's OWN output — at least one
-  `source='candlestick'` row in `nfl_prop_ladder_snapshots` — and counts them
-  as `skipped` work (Ruling 16: keying on `nfl_prop_market_results` would mark
-  every in-season market done the hour the live sweep settled it, so no
-  candlesticks were ever written and the paired read scored nothing).
+  `source='candlestick'` row in `nfl_prop_ladder_snapshots` **with a non-NULL
+  `gsis_id`** — and counts them as `skipped` work (Ruling 16: keying on
+  `nfl_prop_market_results` would mark every in-season market done the hour the
+  live sweep settled it, so no candlesticks were ever written and the paired
+  read scored nothing; Ruling 30: an archived ticker whose player never
+  resolved must stay a candidate, and the upsert repairs its `gsis_id` in
+  place on the retry).
+- **The snapshot upsert is `DO UPDATE`, but only to REPAIR a NULL `gsis_id`**
+  (`WHERE nfl_prop_ladder_snapshots.gsis_id IS NULL AND EXCLUDED.gsis_id IS NOT
+  NULL`). PostgreSQL counts a `DO UPDATE` row in `rowcount`, so an
+  unconditional `SET` would make a same-hour re-run report rows written and the
+  capture's exit-2 dead-producer detection could never fire. With the clause,
+  `rowcount` = inserts + repairs and an identical re-run still returns 0.
 - **Exit codes are DETECTIONS, not just errors.** Both
   `capture_nfl_prop_ladders.py` and `backfill_nfl_prop_history.py` use exit 2
   for "ran clean but wrote nothing" (parser/config drift, or the Kalshi
-  rotation signature) — distinct from exit 1 (API/DB unreachable). A healthy
-  timer with an empty write must not look green.
+  rotation signature) — distinct from exit 1, BREAKAGE: the API/DB was
+  unreachable, or (Ruling 29) the capture's results sweep could not read one or
+  more tickers (`CaptureStats.sweep_errors`). Breakage outranks detection in
+  both scripts. A healthy timer with an empty write must not look green — and a
+  sweep that failed on every ticker must not look green either, which is
+  exactly what it did while its errors were logged and then dropped.
 - **`touchdowns` in `player_game_stats`** = `rushing_tds + receiving_tds`
   only. `plays` has no `td_player_id`, so return/fumble-recovery TDs are
   unattributable — a known, documented gap (migration 065), not a bug to
@@ -180,13 +193,18 @@ Run BEFORE `alembic upgrade head`:
   SELECT gsis_id, game_id, count(*) FROM player_game_stats_v GROUP BY 1,2 HAVING count(*) > 1;
   ```
 
-- **Disable `sibyl-nfl-props-capture.timer` after the Super Bowl; re-enable
-  ~Aug 20.** Out of season no NFL prop series lists any market, so `markets == 0`
-  every hour — which is exit 2 by design ("an empty slate on a capture run is a
-  detection") and, now that the unit has `OnFailure=sibyl-alert@%N.service`, an
-  hourly page for ~7 months. The off-season stop is operational, not a code
-  change: the empty-slate detection is what catches a series-ticker rename in
-  September, and softening it would cost exactly the signal the unit exists for.
+- **The empty-slate detection is season-gated in CODE (Ruling 32).** Out of
+  season no NFL prop series lists any market, so `markets == 0` every hour;
+  before this, that was exit 2 by design and — with the unit's
+  `OnFailure=sibyl-alert@%N.service` — an hourly page for ~7 months. `exit_code`
+  now takes `in_season`, answered by `_in_season(db, now)` from a kickoff in
+  `games` within `IN_SEASON_LOOKAHEAD_DAYS = 7`: off season the empty slate
+  WARNs and exits 0, in season it stays a 2. The signal the unit exists for is
+  preserved (a series-ticker rename in September still fires) without muting the
+  alarm for seven months. `markets > 0 and written == 0` remains a 2 in either
+  season — that is drift no calendar explains. Leaving the timer ENABLED
+  year-round is now the intended posture: it is also what runs the results
+  sweep, which has settlements to harvest after the season ends.
 
 - **TimescaleDB ≥ 2.13** — migration 064 builds its hypertables with the
   `by_range()` dimension builder, which older releases do not have:
