@@ -5,10 +5,10 @@ package, migrations 064/065, capture + backfill timers) — provably before any
 2026 prop settlement (first: Sep 10, 2026 kickoff games). No paired
 challenger-vs-market read exists for this domain before this document.
 
-**Status:** DRAFT — LOCKED at the merge of the follow-up commit that fills §1
-(the gmk preseason run, before the first Sep 10, 2026 settlement). §1 is the
-only section that changes at that commit; §2-§5 are locked now. Amendments
-after LOCK are forward-only, appended in §5.
+**Status:** LOCKED at the merge of THIS commit (2026-08-30, the §1 fill from
+the gmk runs — before the first Sep 10, 2026 settlement). §2-§5 were locked at
+the 2026-08-29 filing and are unchanged here. Amendments after LOCK are
+forward-only, appended in §5.
 
 ## §1 Frozen baseline evidence
 
@@ -45,12 +45,54 @@ about whether the Kalshi ladder itself is beatable (see §4).
 
 | source | series | anchor | n_ladders | n_games | market mtB | best baseline | mtB excess (95% game-cluster CI) | exec EV ¢ |
 |---|---|---|---|---|---|---|---|---|
-| preseason-2026 | KXNFLPASSYDS | T-2h | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) |
-| preseason-2026 | KXNFLPASSYDS | T-24h | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) |
-| sportsbook-2025 | player_pass_yds_alternate | T-2h | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) | PENDING (gmk preseason run) | n/a (no bid/ask) |
+| preseason-2026 | KXNFLPASSYDS | T-2h | 0 (79 read, all skipped) | 0 | unmeasurable | unmeasurable | unmeasurable | unmeasurable |
+| preseason-2026 | KXNFLPASSYDS | T-24h | 0 | 0 | unmeasurable | unmeasurable | unmeasurable | unmeasurable |
+| sportsbook-2025 | player_pass_yds(+_alternate, anchored) | T-2h | 275 | 142 | 0.14794 | empirical_player | **−0.01471** [−0.02088, −0.00857] | n/a (no bid/ask) |
+| sportsbook-2025 | player_pass_yds(+_alternate, anchored) | T-24h | 0 | 0 | unmeasurable (pull snapshots T-2h only) | — | — | n/a |
 
-(one row per source × anchor; numbers land verbatim — never rounded beyond 4
-dp — from `scripts/score_nfl_prop_history.py` run on gmk against both the
+**§1 fill notes (2026-08-30, the LOCK commit):**
+
+1. **Preseason (a) is STRUCTURALLY unmeasurable, and that emptiness is the
+   recorded result.** The pipeline itself ran end-to-end on gmk: first live
+   capture 325/325 markets written (0 unparsed, 1 unresolved player,
+   fail-closed); backfill archived 8,306 candlestick rows and 394 results
+   (133 yes / 234 no / 27 scalar) across five series (KXNFLREC's 161 listed
+   events were all already rotated out — the detection fired as designed, exit
+   2). The scorer read 79 PASSYDS ladders and skipped every one as
+   `no_kickoff`: nflverse carries **no preseason schedule or play-by-play**
+   (`games` holds 272 REG rows for 2026; completed seasons hold 285 = REG+POST;
+   `plays` likewise REG+POST only), so no preseason kickoff or box score can
+   ever exist on this data platform. Payload with full censuses:
+   `paired_read_2026_preseason.json` (verdict `unmeasurable`, exit 2 — the
+   empty read is on the record, distinguishable from a scorer that wrote
+   nothing). The first measurable Kalshi read is therefore the n=19
+   game-cluster look (≈Sep 22), exactly as §4 already gates.
+2. **Sportsbook (b) method amendment (venue reality, probed 2026-08-30):**
+   `player_pass_yds_alternate` is **Over-only** at every book — no per-line
+   Over/Under pair exists, so the planned line-level devig is impossible. As
+   run: the MAIN `player_pass_yds` market (two-sided) was fetched in the same
+   historical call (20 credits/event), each book's main pair was devigged per
+   player, and the alternate Over ladder was scaled by
+   `p_main_true / q_alt(point nearest the main line)` (multiplicative
+   overround anchor; median factor 0.939, p10 0.829, p90 1.054, n=1,831
+   ladders). The vig-free p(t) is stored as an exact synthetic american pair
+   under `bookmaker='<book>:anchored'` so the scorer's read-time `devig_over`
+   reproduces it identically. At 20 credits/event the funded cap buys a
+   **stride-2 sample: 143 of 285 games** (evenly spread across the season),
+   not ~285. Actual spend: 2,943 of the 3,000 cap (incl. probes and 47
+   event-listing calls; the venue-header reconcile ratchet corrected +2 mid-run).
+   Driver preserved at `scripts/oneoff/pull_2025_passyds_anchored.py`; raw
+   census: 21,955 lines read back, 468 unresolved-player rows counted, 0
+   unknown game keys; CRPS excess −3.611 yds (same direction as mtB).
+3. **Reading:** the parameter-free `empirical_player` baseline is **decisively
+   worse** than the anchored T-2h book ladders — excess −0.01471 with the
+   whole 95% game-cluster CI below zero, on 275 ladders / 142 game clusters.
+   Per this document's own terms (a prior about the books, §4), this **can
+   only counsel STOP, never GO**, and it sets the difficulty bar the Kalshi
+   n=19 look should be read against: a cheap baseline does not beat closing
+   pass-yards ladders.
+
+(numbers landed verbatim — never rounded beyond 5 dp — from `scripts/score_nfl_prop_history.py` run on gmk against both the
 Kalshi preseason ladders and the funded sportsbook pull. The commit that
 fills this table is the LOCK event for this document, and must merge before
 the Sep 10, 2026 settlement per spec P0-9.)
