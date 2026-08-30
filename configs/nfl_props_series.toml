@@ -1,0 +1,47 @@
+# NFL player-prop series on Kalshi — season-scoped ALLOW-LIST (spec §3.1 P0-2).
+# Tickers churn between seasons (2025 anytime-TD = KXNFLANYTD, 2026 = KXNFLTD),
+# so this is config, not code. `unit` is the rung spacing implied by the ticker
+# suffix: a "-350" passing-yards rung means floor_strike 349.5, i.e. unit 1 yard.
+# stat names are the player_game_stats column names (Task 8).
+
+[[series]]
+ticker = "KXNFLPASSYDS"
+stat = "passing_yards"
+unit = "yards"
+seasons = [2025, 2026]
+
+[[series]]
+ticker = "KXNFLRECYDS"
+stat = "receiving_yards"
+unit = "yards"
+seasons = [2025, 2026]
+
+[[series]]
+ticker = "KXNFLRSHYDS"
+stat = "rushing_yards"
+unit = "yards"
+seasons = [2025, 2026]
+
+[[series]]
+ticker = "KXNFLREC"
+stat = "receptions"
+unit = "count"
+seasons = [2025, 2026]
+
+[[series]]
+ticker = "KXNFLPASSTDS"
+stat = "passing_tds"
+unit = "count"
+seasons = [2025, 2026]
+
+[[series]]
+ticker = "KXNFLTD"
+stat = "touchdowns"
+unit = "count"
+seasons = [2026]
+
+[[series]]
+ticker = "KXNFLANYTD"
+stat = "touchdowns"
+unit = "count"
+seasons = [2025]

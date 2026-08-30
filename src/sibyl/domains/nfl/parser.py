@@ -38,8 +38,21 @@ import re
 
 from sibyl.domains.base import ContractMetadata, ContractParser
 
-# All prefixes that identify NFL contracts on Kalshi.
-NFL_PREFIXES = ("KXNFLGAME", "KXNFL", "KXSB", "KXAFC", "KXNFC")
+# Prefixes this parser ACTUALLY parses. Deliberately no bare "KXNFL": Kalshi's
+# player-prop series (KXNFLPASSYDS, KXNFLRECYDS, …) share that prefix and were
+# being claimed here, then parse() returned None → contract silently unroutable
+# (spec 2026-08-29-nfl-player-props-design §3). "KXNFL-" (with the hyphen) keeps
+# the legacy KXNFL-{YY}-WIN/SPREAD/TOTAL family; KXNFLDIV/KXNFLMVP are explicit.
+NFL_PREFIXES = (
+    "KXNFLGAME",
+    "KXNFL-",
+    "KXNFLDIV",
+    "KXNFLMVP",
+    "KXNFLPREPACK",
+    "KXSB",
+    "KXAFC",
+    "KXNFC",
+)
 
 # Contract classes with NO per-game start time BY CONSTRUCTION: the outcome is
 # decided by a SEASON (the postseason bracket / the 17-game record), not by one

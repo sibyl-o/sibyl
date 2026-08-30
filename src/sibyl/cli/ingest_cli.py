@@ -12,6 +12,10 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from sibyl.domains.nfl_props.box_score_ddl import (
+    refresh_player_game_stats as _refresh_player_game_stats,
+)
+
 console = Console()
 
 
@@ -319,6 +323,25 @@ def _ingest_news(
 # current seasons, while 2023/2024 (no longer re-ingested) still held ~49.5k.
 #
 # Parents before children. Do not reorder without re-reading schema.sql.
+#
+# The REFRESH SQL and the create-if-missing logic live in
+# sibyl.domains.nfl_props.box_score_ddl (migration 065 is conditional on
+# plays/games existing, so the refresh hook below is what creates
+# player_game_stats on a database where 065 no-opped).
+
+
+def refresh_player_game_stats(db=None) -> None:
+    """Rebuild the per-player box score AFTER ingest_pbp.R (plays is delete-then-insert).
+
+    Delegates to `sibyl.domains.nfl_props.box_score_ddl.refresh_player_game_stats`,
+    which creates the view/matview first if migration 065 no-opped for lack of
+    `plays`/`games` at migration time.
+    """
+    from sibyl.db import SibylDatabase
+
+    _refresh_player_game_stats(db or SibylDatabase.from_env())
+
+
 NFL_ALL_INGEST_SCRIPTS: tuple[str, ...] = (
     "ingest_current_season.R",  # games   — PARENT, must precede pbp and bulk
     "ingest_pbp.R",  # plays   — child of games, parent of participation
@@ -349,6 +372,14 @@ def _ingest_all(ingestion_dir: Path, season: int | None, console: Console) -> No
         if result.returncode != 0:
             console.print(f"[red]{script_name} failed (exit {result.returncode})[/]")
             failed.append(f"{script_name} (exit {result.returncode})")
+
+        if script_name == "ingest_pbp.R" and result.returncode == 0:
+            console.print("[bold green]Refreshing[/] player_game_stats (matview)")
+            try:
+                refresh_player_game_stats()
+            except Exception as exc:  # noqa: BLE001
+                console.print(f"[red]player_game_stats refresh failed: {exc}[/]")
+                failed.append("player_game_stats (refresh)")
 
     # A per-script failure used to scroll past in a long journal. Restate them at
     # the end so a half-completed run isn't mistaken for a clean one.
