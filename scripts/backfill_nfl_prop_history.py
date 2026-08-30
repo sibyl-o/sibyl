@@ -104,9 +104,14 @@ def candles_to_snapshots(
         ts = c.get("end_period_ts")
         if ts is None:
             continue
+        # the candle CLOSE is both the bucket and the observation instant — there is no
+        # capture lag to record for a historical candle (Ruling 31), so the two stamps
+        # are equal here and differ only on the live path.
+        close = datetime.fromtimestamp(int(ts), tz=UTC)
         out.append(
             LadderSnapshot(
-                captured_at=datetime.fromtimestamp(int(ts), tz=UTC),
+                captured_at=close,
+                observed_at=close,
                 ticker=ticker.raw,
                 event_ticker=ticker.event_ticker,
                 series=ticker.series,

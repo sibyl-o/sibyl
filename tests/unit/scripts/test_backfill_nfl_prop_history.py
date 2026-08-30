@@ -41,6 +41,8 @@ def test_candles_to_snapshots_maps_close_prices_and_ts():
     assert len(rows) == 1
     r = rows[0]
     assert r.captured_at == datetime.fromtimestamp(1765119600, tz=UTC)
+    # a candle has no capture lag: its close IS the observation instant (Ruling 31)
+    assert r.observed_at == r.captured_at
     assert (r.yes_bid, r.yes_ask, r.last_price) == (33, 37, 35)
     assert r.volume == 12 and r.open_interest == 40 and r.source == "candlestick"
     assert r.gsis_id == "00-0036264" and r.floor_strike == 249.5

@@ -16,7 +16,18 @@ _SOURCES = ("live", "candlestick")
 
 @dataclass(frozen=True)
 class LadderSnapshot:
+    """One rung at one capture. FIELD ORDER IS THE `_SNAP_SQL` COLUMN ORDER —
+    ``write_snapshots`` ships ``astuple(row)`` positionally, so reordering a field here
+    silently writes every value into the wrong column (pinned by test).
+
+    Two stamps, deliberately (Ruling 31): ``captured_at`` is the hour-truncated BUCKET
+    that makes a re-run inside the hour conflict instead of duplicate, and
+    ``observed_at`` is the real instant the quote was read. The scorer's anchor cutoff
+    reads ``observed_at``; only the bucket may be truncated.
+    """
+
     captured_at: datetime
+    observed_at: datetime
     ticker: str
     event_ticker: str
     series: str
@@ -49,9 +60,9 @@ class MarketResult:
 
 _SNAP_SQL = """
 INSERT INTO nfl_prop_ladder_snapshots
-    (captured_at, ticker, event_ticker, series, stat, player_key, gsis_id, game_key,
-     floor_strike, yes_bid, yes_ask, yes_bid_size, yes_ask_size, last_price, volume,
-     open_interest, status, source)
+    (captured_at, observed_at, ticker, event_ticker, series, stat, player_key, gsis_id,
+     game_key, floor_strike, yes_bid, yes_ask, yes_bid_size, yes_ask_size, last_price,
+     volume, open_interest, status, source)
 VALUES %s
 ON CONFLICT (captured_at, ticker, source) DO UPDATE SET gsis_id = EXCLUDED.gsis_id
 WHERE nfl_prop_ladder_snapshots.gsis_id IS NULL AND EXCLUDED.gsis_id IS NOT NULL
@@ -95,6 +106,10 @@ def write_snapshots(db, rows: list[LadderSnapshot]) -> int:
             raise ValueError(f"bad source {r.source!r} for {r.ticker}")
         if r.captured_at.tzinfo is None:
             raise ValueError(f"naive captured_at for {r.ticker}")
+        # same rule for the anchor-bearing stamp: a naive datetime here would be read
+        # as local time by psycopg2 and could silently move a quote across the cutoff.
+        if r.observed_at.tzinfo is None:
+            raise ValueError(f"naive observed_at for {r.ticker}")
     with db.get_connection() as conn:
         with conn.cursor() as cur:
             # ONE statement (page_size = len(rows)) so cur.rowcount is the true

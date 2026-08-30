@@ -75,9 +75,13 @@ async def capture_once(
     stats = CaptureStats()
     rows: list[LadderSnapshot] = []
     cache: dict[str, str | None] = {}
-    stamp = now.replace(
-        minute=0, second=0, microsecond=0
-    )  # hour-truncated: a re-run inside the hour conflicts, never duplicates
+    # TWO stamps (Ruling 31). `stamp` is the hour-truncated BUCKET: it is the PK's
+    # idempotency key, so a re-run inside the hour conflicts instead of duplicating.
+    # `now` is the REAL observation instant — the timer fires at :07, so a quote read
+    # at 15:07:30 buckets to 15:00:00 and would otherwise pass the scorer's `<= 15:00`
+    # T-2h cutoff for every :00/:05 kickoff, i.e. the anchor could read a price from
+    # AFTER the anchor. Only the bucket may be truncated.
+    stamp = now.replace(minute=0, second=0, microsecond=0)
     for s in series_for_season(series, season):
         markets = await client.get_markets(series_ticker=s, status=status)
         for m in markets:
@@ -97,6 +101,7 @@ async def capture_once(
             rows.append(
                 LadderSnapshot(
                     captured_at=stamp,
+                    observed_at=now,
                     ticker=t.raw,
                     event_ticker=str(m.get("event_ticker") or t.event_ticker),
                     series=t.series,

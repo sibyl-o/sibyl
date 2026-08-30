@@ -52,6 +52,7 @@ class FakeDb:
 def _snap(**kw) -> LadderSnapshot:
     base = dict(
         captured_at=datetime(2026, 9, 8, 15, tzinfo=UTC),
+        observed_at=datetime(2026, 9, 8, 15, 7, 30, tzinfo=UTC),
         ticker="KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350",
         event_ticker="KXNFLPASSYDS-26SEP10SFLAR",
         series="KXNFLPASSYDS",
@@ -103,7 +104,9 @@ def test_write_snapshots_reports_zero_when_every_row_conflicts(monkeypatch) -> N
     assert write_snapshots(db, [_snap()]) == 0
     sql, rows = calls[0]
     assert "INSERT INTO nfl_prop_ladder_snapshots" in sql and "ON CONFLICT" in sql
-    assert rows[0][1] == "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350"
+    # index 2: astuple() is POSITIONAL, so the field order is the column order
+    assert rows[0][1] == datetime(2026, 9, 8, 15, 7, 30, tzinfo=UTC)
+    assert rows[0][2] == "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350"
     assert db.conn.committed
 
 
@@ -133,6 +136,28 @@ def test_write_snapshots_rejects_bad_source() -> None:
 
     with pytest.raises(ValueError):
         write_snapshots(FakeDb(), [_snap(source="guess")])
+
+
+def test_write_snapshots_rejects_a_naive_observed_at() -> None:
+    """The anchor cutoff reads observed_at, so a naive value psycopg2 would interpret
+    as LOCAL time could silently move a quote across the T-2h boundary."""
+    import pytest
+
+    with pytest.raises(ValueError, match="naive observed_at"):
+        write_snapshots(FakeDb(), [_snap(observed_at=datetime(2026, 9, 8, 15, 7, 30))])
+
+
+def test_snapshot_field_order_is_the_sql_column_order() -> None:
+    """astuple() ships values POSITIONALLY: a field reordered here (or a column
+    reordered there) writes every subsequent value into the wrong column, and PG only
+    complains when the types happen to disagree. Ruling 31 inserts observed_at into
+    both, so the two orders are pinned equal rather than reviewed by eye."""
+    from dataclasses import fields
+
+    from sibyl.domains.nfl_props.store import _SNAP_SQL
+
+    columns = _SNAP_SQL.split("(", 1)[1].split(")", 1)[0]
+    assert [c.strip() for c in columns.split(",")] == [f.name for f in fields(LadderSnapshot)]
 
 
 def test_write_results_upserts(monkeypatch) -> None:

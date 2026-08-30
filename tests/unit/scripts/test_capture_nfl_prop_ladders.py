@@ -178,6 +178,9 @@ def test_captured_at_is_truncated_to_the_hour(monkeypatch):
         )
     )
     assert db.snaps[0].captured_at == datetime(2026, 9, 8, 15, 0, 0, tzinfo=UTC)
+    # ... but observed_at keeps the REAL instant (Ruling 31): the :07 timer's quote
+    # must not pass a 15:00 anchor cutoff just because its bucket says 15:00.
+    assert db.snaps[0].observed_at == datetime(2026, 9, 8, 15, 42, 7, tzinfo=UTC)
 
 
 def test_sweep_results_fetches_closed_unresolved_tickers(monkeypatch):

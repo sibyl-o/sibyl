@@ -38,11 +38,13 @@ GAME_KEY = "2025-DEC07-CHIGB"
 GAME_ID = "2025_14_CHI_GB"
 
 
-def _row(ts, fs, b, a, ticker=None):
+def _row(ts, fs, b, a, ticker=None, observed_at=None):
     # one TICKER per strike: the anchor is per-ticker (Ruling 27), so a row without
-    # a ticker would collapse the whole ladder onto one rung.
+    # a ticker would collapse the whole ladder onto one rung. `observed_at` defaults to
+    # the bucket (what a candlestick row carries); pass it to model the live path's lag.
     return {
         "captured_at": ts,
+        "observed_at": observed_at or ts,
         "floor_strike": fs,
         "yes_bid": b,
         "yes_ask": a,
@@ -142,6 +144,38 @@ def test_anchor_counts_a_ticker_with_no_pre_cutoff_quote(caplog):
     assert census == {"rungs_without_pre_anchor_quote": 1}
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1 and "L/00-0000001/passing_yards" in warnings[0].getMessage()
+
+
+def test_anchor_reads_observed_at_not_the_hour_truncated_bucket():
+    """Ruling 31, worked example: kickoff 17:00Z, T-2h cutoff 15:00Z.
+
+    The :07 timer reads a quote at 15:07:30 and buckets it to captured_at 15:00:00,
+    which passes a `captured_at <= cutoff` filter — the anchor would hold a price from
+    seven minutes AFTER the anchor, on every :00/:05 kickoff. Mutation (2026-08-30):
+    filtering on captured_at selects the 15:00 bucket and this test reddens.
+    """
+    kickoff = datetime(2026, 9, 13, 17, 0, tzinfo=UTC)
+    late = _row(
+        datetime(2026, 9, 13, 15, 0, tzinfo=UTC),  # bucket: passes a captured_at filter
+        199.5,
+        70,
+        74,
+        observed_at=datetime(2026, 9, 13, 15, 7, 30, tzinfo=UTC),  # ... but read AFTER
+    )
+    early = _row(
+        datetime(2026, 9, 13, 14, 0, tzinfo=UTC),
+        199.5,
+        62,
+        66,
+        observed_at=datetime(2026, 9, 13, 14, 7, 30, tzinfo=UTC),
+    )
+    got = mod.anchor_snapshot([early, late], kickoff, hours_before=2)
+    assert [r["observed_at"] for r in got] == [datetime(2026, 9, 13, 14, 7, 30, tzinfo=UTC)]
+    assert got[0]["yes_bid"] == 62  # the pre-anchor quote, not the 15:07:30 one
+
+
+def test_ladders_sql_selects_the_observation_instant():
+    assert "s.observed_at" in mod._LADDERS_SQL
 
 
 def test_anchor_none_when_no_snapshot_before_anchor():
@@ -667,6 +701,7 @@ def _snap_row(ticker, gsis, result, source="candlestick", floor_strike=199.5):
         "yes_bid": 60,
         "yes_ask": 64,
         "captured_at": KICK - timedelta(hours=3),
+        "observed_at": KICK - timedelta(hours=3),
         "result": result,
         "source": source,
     }
@@ -893,6 +928,7 @@ def _snap(ts, fs, bid, ask, gsis="00-0000001", source="candlestick"):
         "yes_bid": bid,
         "yes_ask": ask,
         "captured_at": ts,
+        "observed_at": ts,
         "source": source,
         "result": "yes",
     }

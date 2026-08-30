@@ -48,6 +48,11 @@ scripts/capture_nfl_prop_ladders.py
         │  parser.parse_prop_ticker → players.PlayerResolver.resolve
         ▼
 store.write_snapshots ──────────────► nfl_prop_ladder_snapshots (source='live')
+        │  TWO stamps per row: `captured_at` is the hour-truncated BUCKET that makes a
+        │  re-run inside the hour conflict instead of duplicate (it is the PK), and
+        │  `observed_at` is the real instant the quote was read. The timer fires at :07,
+        │  so a 15:07:30 quote buckets to 15:00:00 — only `observed_at` may be compared
+        │  to an anchor cutoff. Candlestick rows carry the candle close in both.
         │
         │  results sweep (same run): a ticker with no terminal result whose latest
         │  live snapshot is >3h old (SWEEP_QUIET_HOURS — it dropped off the open
@@ -75,7 +80,9 @@ scripts/score_nfl_prop_history.py
         reads BOTH snapshot sources and picks one per ticker: candlestick when the
         ticker has any candlestick row, else live (preferred_source_rows) — the
         in-season ladders only ever exist as source='live'
-        anchor_snapshot (last snapshot ≤ T-2h/T-24h before kickoff)
+        anchor_snapshot (per TICKER, its last snapshot with observed_at ≤ T-2h/T-24h
+        before kickoff — a mixed-grid ladder is assembled, not truncated to the
+        ladder-wide max; the per-row anchor_spread_seconds says how wide it was)
         → ladder.market_ladder_from_quotes / ladder_from_probs
         → baselines.{empirical_player,empirical_count,sportsbook_anchor}
         → ladder.mean_threshold_brier / ladder_crps vs player_game_stats realized value

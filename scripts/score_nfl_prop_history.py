@@ -77,6 +77,11 @@ def anchor_snapshot(
     max silently dropped — usually below the 4-rung eligibility bar, landing the whole
     ladder in ``skips["no_market"]`` with nothing in the census saying why.
 
+    The cutoff is applied to ``observed_at``, NEVER ``captured_at`` (Ruling 31): the
+    live capture's ``captured_at`` is an hour-truncated bucket, so a quote observed at
+    15:07:30 carries 15:00:00 and would sneak past the 15:00 cutoff of every :00/:05
+    kickoff — an anchor holding a price from seven minutes AFTER the anchor.
+
     Each ticker therefore contributes its own latest row at or before the cutoff.
     Nothing is dropped silently: a ticker with NO row at or before the cutoff
     contributes no rung and increments ``rungs_without_pre_anchor_quote`` (one WARNING
@@ -94,10 +99,10 @@ def anchor_snapshot(
     for r in rows:
         ticker = str(r["ticker"])
         seen.add(ticker)
-        if r["captured_at"] > cutoff:
+        if r["observed_at"] > cutoff:
             continue
         cur = chosen.get(ticker)
-        if cur is None or r["captured_at"] > cur["captured_at"]:
+        if cur is None or r["observed_at"] > cur["observed_at"]:
             chosen[ticker] = r
     missing = len(seen) - len(chosen)
     if missing:
@@ -115,7 +120,7 @@ def anchor_snapshot(
         )
     if not chosen:
         return None
-    stamps = [r["captured_at"] for r in chosen.values()]
+    stamps = [r["observed_at"] for r in chosen.values()]
     if min(stamps) != max(stamps):
         if census is not None:
             census["mixed_anchor_ladders"] = census.get("mixed_anchor_ladders", 0) + 1
@@ -249,7 +254,7 @@ def executable_ev(
 # only as source='live' rows and the scorer could not see it.
 _LADDERS_SQL = """
 SELECT s.game_key, s.event_ticker, s.series, s.stat, s.gsis_id, s.player_key, s.ticker,
-       s.floor_strike, s.yes_bid, s.yes_ask, s.captured_at, s.source, r.result
+       s.floor_strike, s.yes_bid, s.yes_ask, s.captured_at, s.observed_at, s.source, r.result
 FROM nfl_prop_ladder_snapshots s
 LEFT JOIN nfl_prop_market_results r USING (ticker)
 WHERE s.series = %s
@@ -534,7 +539,7 @@ def score_all(
             rows.append({**stub, "skip": "no_anchor"})
             continue
         rungs = _rungs_at(anchor)
-        stamps = [r["captured_at"] for r in anchor]
+        stamps = [r["observed_at"] for r in anchor]
         model = _baseline(
             _prior_history(hist, key.gsis_id, game_id),
             unit=unit,

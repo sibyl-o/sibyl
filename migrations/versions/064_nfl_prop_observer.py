@@ -10,6 +10,15 @@ one row per (capture time, rung, source). `source` = 'live' (hourly timer) or
 'candlestick' (window backfill, one row per hourly candle close). Sizes are
 contracts (Kalshi *_size_fp), prices are integer cents. Nothing here is read
 by any trading path.
+
+Changelog (this revision has NOT shipped, so it is edited in place):
+- 2026-08-30 (Ruling 31): added `observed_at` — the REAL instant the quote was
+  read. `captured_at` is an hour-truncated BUCKET (the PK's idempotency key), so
+  a quote read at 15:07:30 is stamped 15:00:00 and would pass a `<= 15:00`
+  anchor cutoff, i.e. the scorer could read a price from 7 minutes AFTER the
+  T-2h anchor of every :00/:05 kickoff. The scorer's anchor now filters on
+  `observed_at`; the bucket keeps its idempotency job. For candlestick rows the
+  two are equal (the candle close IS the observation instant).
 """
 
 from __future__ import annotations
@@ -26,7 +35,8 @@ def upgrade() -> None:
     op.execute(
         """
         CREATE TABLE IF NOT EXISTS nfl_prop_ladder_snapshots (
-            captured_at     TIMESTAMPTZ NOT NULL,
+            captured_at     TIMESTAMPTZ NOT NULL,   -- hour-truncated BUCKET (PK/idempotency)
+            observed_at     TIMESTAMPTZ NOT NULL,   -- the real instant the quote was read
             ticker          TEXT NOT NULL,
             event_ticker    TEXT NOT NULL,
             series          TEXT NOT NULL,
