@@ -2,9 +2,10 @@
 """Hourly oneshot: capture every OPEN Kalshi NFL player-prop rung with its real
 two-sided quote into nfl_prop_ladder_snapshots (spec P0-3). Record-only.
 
-Exit codes: 0 ok · 1 API/DB unreachable · 2 DETECTION — markets were listed but
-nothing was written (parser/config drift; the dead-producer lesson: a healthy
-timer with an empty table must not look green).
+Exit codes: 0 ok · 1 BREAKAGE — the API/DB was unreachable, or the results sweep
+could not read one or more tickers (``sweep_errors``, Ruling 29) · 2 DETECTION —
+markets were listed but nothing was written (parser/config drift; the
+dead-producer lesson: a healthy timer with an empty table must not look green).
 """
 
 from __future__ import annotations
@@ -41,14 +42,24 @@ class CaptureStats:
     unresolved: int = 0
     results_swept: int = 0
     rotated_out: int = 0
+    sweep_errors: int = 0
 
 
 @dataclass
 class SweepStats:
-    """What the results sweep did. ``rotated_out`` is a TERMINAL outcome, not an error."""
+    """What the results sweep did. ``rotated_out`` is a TERMINAL outcome, not an error.
+
+    ``errors`` is NOT: it counts tickers the sweep could not read at all (the blanket
+    ``except Exception`` — a timeout, a 500, an auth failure). Before Ruling 29 those
+    were logged and then dropped on the floor, so a sweep that failed on every single
+    ticker still exited 0 and the timer looked green while the settlement archive went
+    unwritten. ``_main`` folds this into ``CaptureStats.sweep_errors`` and the exit code
+    is 1 (BREAKAGE outranks the 2 of a DETECTION).
+    """
 
     written: int = 0
     rotated_out: int = 0
+    errors: int = 0
 
 
 async def capture_once(
@@ -110,8 +121,17 @@ async def capture_once(
 
 
 def exit_code(stats: CaptureStats) -> int:
-    # Both conditions are DETECTIONS: an empty slate on a capture run, or listed
-    # markets that produced no new rows (a fresh hour must always insert).
+    """1 = BREAKAGE · 2 = DETECTION · 0 = ok.
+
+    ``sweep_errors`` is checked FIRST (Ruling 29): the repo's contract is that 1 means
+    something is broken and 2 means something was detected, so a sweep that could not
+    read the venue must not be reported as a clean capture just because the snapshot
+    write succeeded. The two DETECTIONS below are unchanged: an empty slate on a
+    capture run, or listed markets that produced no new rows (a fresh hour must
+    always insert).
+    """
+    if stats.sweep_errors > 0:
+        return 1
     return 2 if stats.markets == 0 or stats.written == 0 else 0
 
 
@@ -157,7 +177,7 @@ async def sweep_results(client, db, *, now: datetime) -> SweepStats:
     cutoff = now - timedelta(hours=SWEEP_QUIET_HOURS)
     rows = db.fetch_all_dicts(_UNRESOLVED_RESULTS_SQL, (cutoff,))
     out: list[MarketResult] = []
-    rotated = 0
+    rotated = errors = 0
     for r in rows:
         age_days = (now - r["first_seen"]).days
         try:
@@ -187,6 +207,7 @@ async def sweep_results(client, db, *, now: datetime) -> SweepStats:
             )
             continue
         except Exception as exc:  # noqa: BLE001 — count + continue; the ticker stays a candidate
+            errors += 1
             logger.error(
                 "results sweep: %s unreadable after %d days: %s", r["ticker"], age_days, exc
             )
@@ -211,7 +232,7 @@ async def sweep_results(client, db, *, now: datetime) -> SweepStats:
                 close_time=_parse_ts(m.get("close_time")),
             )
         )
-    return SweepStats(written=write_results(db, out), rotated_out=rotated)
+    return SweepStats(written=write_results(db, out), rotated_out=rotated, errors=errors)
 
 
 def _parse_ts(s: str | int | float | None) -> datetime | None:
@@ -249,6 +270,7 @@ async def _main(args: argparse.Namespace) -> int:
         )
         sweep = await sweep_results(client, db, now=now)
         stats.results_swept, stats.rotated_out = sweep.written, sweep.rotated_out
+        stats.sweep_errors = sweep.errors
     except Exception:  # noqa: BLE001 — a oneshot must report, not raise into systemd silently
         logger.exception("capture failed")
         return 1

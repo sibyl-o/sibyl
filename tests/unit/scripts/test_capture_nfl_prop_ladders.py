@@ -99,6 +99,58 @@ def test_exit_code_2_when_nothing_listed_or_nothing_written():
     )  # empty slate = detection
 
 
+def test_exit_code_is_one_when_the_sweep_errored(monkeypatch):
+    """Ruling 29: a sweep error is BREAKAGE (1) and outranks a clean-looking capture.
+
+    Mutation (2026-08-30): dropping the ``sweep_errors`` branch from exit_code returns
+    0 for the first case and 2 for the second, and this test reddens.
+    """
+    assert mod.exit_code(mod.CaptureStats(markets=5, written=5, sweep_errors=1)) == 1
+    # ... and it outranks the DETECTION too — broken instrument beats empty slate
+    assert mod.exit_code(mod.CaptureStats(markets=0, written=0, sweep_errors=3)) == 1
+    assert mod.exit_code(mod.CaptureStats(markets=5, written=5, sweep_errors=0)) == 0
+    # the final `capture:` line is the dataclass repr, so the count is IN it
+    assert "sweep_errors=2" in repr(mod.CaptureStats(sweep_errors=2))
+
+
+def test_sweep_counts_an_unreadable_ticker_as_an_error(monkeypatch):
+    """One ticker raises; the sweep keeps going for the others AND reports errors=1.
+
+    Before this the blanket ``except Exception`` logged and dropped the failure, so a
+    sweep that failed on every ticker still exited 0.
+    """
+    now = datetime(2026, 9, 14, 12, tzinfo=UTC)
+    quiet = datetime(2026, 9, 14, tzinfo=UTC)
+    rows = [
+        {"ticker": "T-BOOM", "first_seen": quiet, "last_seen": now - timedelta(hours=4)},
+        {"ticker": "T-OK", "first_seen": quiet, "last_seen": now - timedelta(hours=4)},
+    ]
+    db = _QuietDb(rows)
+
+    async def _get_market(ticker):
+        if ticker == "T-BOOM":
+            raise RuntimeError("upstream 500")
+        return {
+            "ticker": "T-OK",
+            "event_ticker": "E",
+            "result": "yes",
+            "expiration_value": "",
+            "settlement_value": "1.0000",
+            "settlement_ts": "2026-09-14T03:40:00Z",
+            "close_time": "2026-09-14T00:35:00Z",
+        }
+
+    client = MagicMock()
+    client.get_market = AsyncMock(side_effect=_get_market)
+    monkeypatch.setattr(mod, "write_results", lambda d, rows_: len(rows_))
+
+    sweep = asyncio.run(mod.sweep_results(client, db, now=now))
+
+    assert sweep.errors == 1
+    assert sweep.written == 1 and sweep.rotated_out == 0  # the healthy ticker still landed
+    assert mod.exit_code(mod.CaptureStats(markets=2, written=2, sweep_errors=sweep.errors)) == 1
+
+
 def test_captured_at_is_truncated_to_the_hour(monkeypatch):
     """A manual re-run inside the same hour must CONFLICT (idempotent), not duplicate."""
     series = load_series()
@@ -325,3 +377,27 @@ def test_main_builds_its_own_client_from_env_with_nothing_injected(monkeypatch):
     assert code == 0
     assert recorded["closed"] is True
     assert recorded["auth"].key_id == "TESTONLY_key_id"  # KalshiAuth.from_env() really ran
+
+
+def test_main_folds_sweep_errors_into_the_exit_code(monkeypatch, caplog):
+    """The counter is only worth having if _main actually reads it (Ruling 29).
+
+    Mutation (2026-08-30): dropping ``stats.sweep_errors = sweep.errors`` from _main
+    returns 0 here and this test reddens — the wire, not just the counter.
+    """
+    monkeypatch.setattr(mod, "KalshiClient", lambda auth: SimpleNamespace(close=AsyncMock()))
+    monkeypatch.setattr(mod, "KalshiAuth", SimpleNamespace(from_env=lambda: MagicMock()))
+    monkeypatch.setattr(mod, "SibylDatabase", SimpleNamespace(from_env=lambda: MagicMock()))
+    monkeypatch.setattr(mod, "PlayerResolver", lambda db: MagicMock())
+    monkeypatch.setattr(
+        mod, "capture_once", AsyncMock(return_value=mod.CaptureStats(markets=4, written=4))
+    )
+    monkeypatch.setattr(
+        mod, "sweep_results", AsyncMock(return_value=mod.SweepStats(written=0, errors=2))
+    )
+
+    with caplog.at_level(logging.INFO, logger="nfl_props.capture"):
+        code = asyncio.run(mod._main(Namespace(season=2026, status="open")))
+
+    assert code == 1
+    assert any("sweep_errors=2" in r.getMessage() for r in caplog.records)
