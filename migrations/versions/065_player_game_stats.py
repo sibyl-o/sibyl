@@ -13,11 +13,28 @@ reconciliation source, not the authority.
 
 Known gap: `touchdowns` = rushing_tds + receiving_tds. plays has no
 td_player_id, so return / fumble-recovery TDs are unattributable here.
+
+Conditional on `plays`/`games` existing. Those are R-owned tables created by
+`ingest_pbp.R` / `ingest_current_season.R`, not by any alembic migration, so
+a database that has never run NFL ingestion (every fresh dev/CI database)
+does not have them yet at migration time. On such a database this migration
+logs a WARNING and returns without creating the view/matview; the first
+`sibyl ingest nfl` run creates them itself via
+`sibyl.domains.nfl_props.box_score_ddl.refresh_player_game_stats`, which
+keeps its own frozen copy of this migration's DDL (pinned equal by
+`tests/unit/domains/nfl_props/test_box_score_ddl.py` — a migration must not
+import evolving app code, so the two copies are kept in sync by that test,
+not by a shared import).
 """
 
 from __future__ import annotations
 
+import logging
+
+import sqlalchemy as sa
 from alembic import op
+
+logger = logging.getLogger("alembic.runtime.migration")
 
 revision: str = "065"
 down_revision: str | None = "064"
@@ -105,6 +122,18 @@ CREATE INDEX IF NOT EXISTS player_game_stats_season_idx ON player_game_stats (se
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    row = bind.execute(
+        sa.text("SELECT to_regclass('public.plays'), to_regclass('public.games')")
+    ).fetchone()
+    plays_oid, games_oid = (row[0], row[1]) if row is not None else (None, None)
+    if plays_oid is None or games_oid is None:
+        logger.warning(
+            "065: plays/games not present — player_game_stats deferred; the "
+            "first `sibyl ingest nfl` run creates it "
+            "(see sibyl.domains.nfl_props.box_score_ddl)"
+        )
+        return
     op.execute(_VIEW)
     op.execute(_MATVIEW)
 

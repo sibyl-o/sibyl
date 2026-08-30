@@ -63,6 +63,9 @@ store.write_snapshots / write_results (same tables, same schema)
 migrations/versions/065_player_game_stats.py
         plays ⋈ games → player_game_stats_v (VIEW) → player_game_stats (MATVIEW,
         refreshed by `sibyl ingest nfl all` right after ingest_pbp.R)
+        — migration 065 is a NO-OP on a database without plays/games (fresh dev/CI);
+        that same refresh hook (box_score_ddl.refresh_player_game_stats) creates the
+        view+matview on the first ingest, so the DDL lives in both places, pinned equal by test
         │
         ▼
 scripts/score_nfl_prop_history.py
