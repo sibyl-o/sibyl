@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import logging
 
-import sqlalchemy as sa
 from alembic import op
 
 logger = logging.getLogger("alembic.runtime.migration")
@@ -136,8 +135,13 @@ CREATE INDEX IF NOT EXISTS player_game_stats_season_idx ON player_game_stats (se
 
 def upgrade() -> None:
     bind = op.get_bind()
-    row = bind.execute(
-        sa.text("SELECT to_regclass('public.plays'), to_regclass('public.games')")
+    # exec_driver_sql (a plain string) rather than execute(sa.text(...)): the
+    # migration must import nothing but alembic — the unit tests load it by path
+    # in an environment that has alembic's `op` proxy but no sqlalchemy (CI's
+    # domains job), and a migration should not carry a driver import it does
+    # not need.
+    row = bind.exec_driver_sql(
+        "SELECT to_regclass('public.plays'), to_regclass('public.games')"
     ).fetchone()
     plays_oid, games_oid = (row[0], row[1]) if row is not None else (None, None)
     if plays_oid is None or games_oid is None:

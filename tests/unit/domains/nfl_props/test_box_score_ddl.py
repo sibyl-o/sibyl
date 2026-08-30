@@ -82,7 +82,7 @@ class _FakeBind:
     def __init__(self, row: tuple) -> None:
         self._row = row
 
-    def execute(self, _clause: object) -> _FakeBindResult:
+    def exec_driver_sql(self, _sql: str) -> _FakeBindResult:
         return _FakeBindResult(self._row)
 
 
