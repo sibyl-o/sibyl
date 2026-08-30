@@ -14,6 +14,7 @@ without a second resolution pass.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import astuple, dataclass, replace
 from datetime import datetime
 from typing import Any, cast
@@ -282,8 +283,38 @@ def write_odds_lines(db, rows: list[OddsLine]) -> int:
     return len(rows)
 
 
+# The Odds API authenticates by QUERY PARAMETER, so the key is inside every URL this
+# module builds — and httpx logs "HTTP Request: GET <full URL>" at INFO while
+# raise_for_status() embeds the same URL in HTTPStatusError. Both shipped scripts run
+# logging.basicConfig(level=INFO), so the key would reach journald verbatim (Ruling 23).
+_APIKEY_IN_URL = re.compile(r"(apiKey=)[^&\s'\"<>]+")
+
+
+def scrub_api_key(text: str) -> str:
+    """Replace every ``apiKey=<value>`` with ``apiKey=***``. Pure; safe on any string."""
+    return _APIKEY_IN_URL.sub(r"\1***", text)
+
+
+def raise_for_status_scrubbed(response: httpx.Response) -> None:
+    """``response.raise_for_status()`` with the key redacted from the error message.
+
+    Still RAISES — this only rewrites the message. ``from None`` is deliberate: chaining
+    would print the original (unscrubbed) exception above this one in the traceback.
+    """
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise httpx.HTTPStatusError(
+            scrub_api_key(str(exc)), request=exc.request, response=exc.response
+        ) from None
+
+
 def make_odds_client() -> httpx.AsyncClient:
     """Plain httpx — The Odds API is unsigned; NEVER route through KalshiClient."""
+    # httpx logs the full request URL at INFO; the key lives in that URL. WARNING keeps
+    # the transport's real problems visible without printing credentials.
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     return httpx.AsyncClient(timeout=httpx.Timeout(30.0))
 
 
@@ -318,7 +349,7 @@ async def fetch_event_props(
     if date:
         params["date"] = date
     r = await client.get(url, params=params)
-    r.raise_for_status()
+    raise_for_status_scrubbed(r)
     budget.charge(cost)  # charged only on success; failed calls are not billed by the venue
     budget.reconcile(r.headers.get("x-requests-remaining"))
     logger.info(
@@ -352,6 +383,6 @@ async def fetch_event_ids_for_date(
 ) -> list[dict]:
     url = f"{cfg.base_url}/historical/sports/{cfg.sport}/events"
     r = await client.get(url, params={"apiKey": cfg.api_key, "date": date, "dateFormat": "iso"})
-    r.raise_for_status()
+    raise_for_status_scrubbed(r)
     data = r.json()
     return list(data.get("data", data))

@@ -20,9 +20,9 @@ backfill ever runs, and no candlestick history is ever archived. The done-set
 is unscoped by season because nfl_prop_ladder_snapshots carries no `season`
 column (the ticker's season lives in the ticker text; migration 064).
 
-Exit 2 if events were listed but no candles were written AND nothing was
-skipped as already-done (a fully caught-up run skips, which is work, not a
-silent empty).
+Exit codes: 0 ok · 1 BREAKAGE (an API/DB error on any series) · 2 DETECTION
+(events were listed but no candles were written AND nothing was skipped as
+already-done — a fully caught-up run skips, which is work, not a silent empty).
 """
 
 from __future__ import annotations
@@ -217,13 +217,17 @@ _RESUME_DONE_SQL = (
 
 
 def exit_code(st: BackfillStats) -> int:
-    """0 ok · 2 DETECTION (listed events produced nothing and nothing was skipped).
+    """0 ok · 1 BREAKAGE (an API/DB error) · 2 DETECTION (ran clean, wrote nothing).
 
-    ``skipped`` counts as work: a caught-up ``--resume`` run legitimately writes
-    zero candles because every market already has its candlestick history, and
-    that must not read as the rotation signature (Ruling 16a).
+    The repo's contract is 1 = broken, 2 = detected, so an API error is a 1 — it used
+    to be folded into the 2 and read as "the venue rotated the market out" (Ruling 23).
+    ``skipped`` counts as work: a caught-up ``--resume`` run legitimately writes zero
+    candles because every market already has its candlestick history, and that must
+    not read as the rotation signature either (Ruling 16a).
     """
-    return 2 if (st.events > 0 and st.candles == 0 and st.skipped == 0) or st.errors > 0 else 0
+    if st.errors > 0:
+        return 1
+    return 2 if (st.events > 0 and st.candles == 0 and st.skipped == 0) else 0
 
 
 async def _main(args: argparse.Namespace) -> int:
@@ -232,7 +236,7 @@ async def _main(args: argparse.Namespace) -> int:
     client = KalshiClient(KalshiAuth.from_env())
     db = SibylDatabase.from_env()
     done = {r[0] for r in db.fetch_all(_RESUME_DONE_SQL)} if args.resume else set()
-    worst = 0
+    codes: list[int] = []
     try:
         for s in wanted:
             st = await backfill_series(
@@ -245,10 +249,12 @@ async def _main(args: argparse.Namespace) -> int:
                 done=done,
             )
             logger.info("%s: %s", s, st)
-            worst = max(worst, exit_code(st))
+            codes.append(exit_code(st))
     finally:
         await client.close()
-    return worst
+    # NOT max(): 1 (breakage) outranks 2 (detection), and max() would report a
+    # detection while a series was erroring — the louder signal must win.
+    return 1 if 1 in codes else (2 if 2 in codes else 0)
 
 
 def main() -> None:

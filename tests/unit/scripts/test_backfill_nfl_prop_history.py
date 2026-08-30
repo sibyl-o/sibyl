@@ -238,6 +238,14 @@ def test_exit_code_counts_skipped_as_work():
     assert mod.exit_code(mod.BackfillStats(events=0, candles=0, skipped=0)) == 0
 
 
+def test_exit_code_maps_api_errors_to_1_not_2():
+    """1 = breakage, 2 = detection. An errored candlestick call is breakage, and
+    folding it into the 2 made it read as the venue's rotation signature."""
+    assert mod.exit_code(mod.BackfillStats(events=3, candles=9, skipped=0, errors=1)) == 1
+    assert mod.exit_code(mod.BackfillStats(events=3, candles=0, skipped=0, errors=1)) == 1
+    assert mod.exit_code(mod.BackfillStats(events=3, candles=0, skipped=0, errors=0)) == 2
+
+
 def test_resume_done_set_reads_the_backfills_own_candlestick_output(monkeypatch):
     """The done-set must be `source='candlestick'` snapshot rows, never settlement
     results: the hourly capture's sweep writes a result within ~1h of settlement, so
@@ -275,3 +283,28 @@ def test_resume_done_set_reads_the_backfills_own_candlestick_output(monkeypatch)
     q = db.queries[0]
     assert "nfl_prop_ladder_snapshots" in q and "source = 'candlestick'" in q
     assert "nfl_prop_market_results" not in q
+
+
+def test_main_reports_breakage_over_detection_across_series(monkeypatch):
+    """max() would return 2 when one series erred (1) and another detected (2) —
+    reporting a detection while the run was actually broken."""
+    calls = iter(
+        [
+            mod.BackfillStats(events=2, candles=0, skipped=0, errors=0),  # -> 2
+            mod.BackfillStats(events=2, candles=5, skipped=0, errors=3),  # -> 1
+        ]
+    )
+
+    async def fake_backfill(client, d, **kw):
+        return next(calls)
+
+    client = MagicMock()
+    client.close = AsyncMock()
+    monkeypatch.setattr(mod, "SibylDatabase", SimpleNamespace(from_env=lambda: MagicMock()))
+    monkeypatch.setattr(mod, "KalshiAuth", SimpleNamespace(from_env=lambda: object()))
+    monkeypatch.setattr(mod, "KalshiClient", lambda auth: client)
+    monkeypatch.setattr(mod, "PlayerResolver", lambda d: MagicMock())
+    monkeypatch.setattr(mod, "backfill_series", fake_backfill)
+
+    code = asyncio.run(mod._main(Namespace(season=2026, series="A,B", resume=False)))
+    assert code == 1

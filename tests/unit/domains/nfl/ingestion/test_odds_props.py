@@ -817,3 +817,62 @@ async def test_fetch_event_props_defaults_to_the_alternate_market_only():
         await fetch_event_props(client, _Cfg(), "e", budget=budget, date="2025-09-07T17:00:00Z")
     assert seen["params"]["markets"] == "player_pass_yds_alternate"  # ONE market, not both
     assert budget.spent == 10  # 10 (historical) * 1 market * 1 region
+
+
+# ---------------------------------------------------------------------------
+# Ruling 23: the key travels as a QUERY PARAMETER, so it is inside every URL.
+# ---------------------------------------------------------------------------
+
+
+def test_scrub_api_key_redacts_the_value_not_the_parameter():
+    from sibyl.domains.nfl.ingestion.odds_props import scrub_api_key
+
+    url = "https://api.the-odds-api.com/v4/x?apiKey=abc123XYZ&regions=us&markets=m"
+    out = scrub_api_key(url)
+    assert out == "https://api.the-odds-api.com/v4/x?apiKey=***&regions=us&markets=m"
+    assert "abc123XYZ" not in out
+
+
+async def test_fetch_event_props_error_message_never_carries_the_key():
+    from sibyl.domains.nfl.ingestion.odds_props import CreditBudget, fetch_event_props
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "TESTKEY" in str(request.url)  # the real request DOES carry it
+        return httpx.Response(500, text="boom")
+
+    budget = CreditBudget(hard_cap=100)
+    async with _client(handler) as client:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await fetch_event_props(client, _Cfg(), "e", budget=budget)
+
+    msg = str(exc.value)
+    assert "apiKey=***" in msg
+    assert "TESTKEY" not in msg
+    assert budget.spent == 0  # still fails closed: nothing charged on an error
+
+
+async def test_fetch_event_ids_for_date_error_message_never_carries_the_key():
+    from sibyl.domains.nfl.ingestion.odds_props import fetch_event_ids_for_date
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text="unauthorized")
+
+    async with _client(handler) as client:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await fetch_event_ids_for_date(client, _Cfg(), "2025-09-07T17:00:00Z")
+    assert "apiKey=***" in str(exc.value) and "TESTKEY" not in str(exc.value)
+
+
+def test_make_odds_client_silences_the_url_logging_transports():
+    import logging as _logging
+
+    from sibyl.domains.nfl.ingestion.odds_props import make_odds_client
+
+    for name in ("httpx", "httpcore"):
+        _logging.getLogger(name).setLevel(_logging.INFO)  # the basicConfig(INFO) default
+    client = make_odds_client()
+    try:
+        assert _logging.getLogger("httpx").level == _logging.WARNING
+        assert _logging.getLogger("httpcore").level == _logging.WARNING
+    finally:
+        client.aclose  # not awaited: no connection was opened
