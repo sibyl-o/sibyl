@@ -17,8 +17,10 @@ raise `UndefinedTable`).
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import logging
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -48,6 +50,17 @@ def _load_migration_065() -> ModuleType:
     """
     global _counter
     _counter += 1
+    # The migration's only import is `from alembic import op`. CI's `test (domains)`
+    # job installs no `db` extra (no alembic, no sqlalchemy), so give the import a
+    # stub to bind — every test below replaces `module.op` with `_FakeOp` anyway,
+    # and the drift test only reads the DDL strings. A real alembic is left alone.
+    if "alembic" not in sys.modules:
+        try:
+            importlib.import_module("alembic")
+        except ModuleNotFoundError:
+            stub = ModuleType("alembic")
+            stub.op = None  # type: ignore[attr-defined]
+            sys.modules["alembic"] = stub
     spec = importlib.util.spec_from_file_location(
         f"_test_migration_065_player_game_stats_{_counter}", _MIGRATION_PATH
     )
