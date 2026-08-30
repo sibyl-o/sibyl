@@ -151,6 +151,22 @@ Run BEFORE `alembic upgrade head`:
   rows means the ingest is older than the column and the kneel semantics are
   untested against this database.
 
+- **`player_game_stats_pk` is UNIQUE on `(gsis_id, game_id)`, but the `keys` CTE
+  it sits over groups on `(gsis_id, game_id, season, week, team, opponent)`** — a
+  player who appears under two `posteam` values in one game yields two rows, and
+  `CREATE UNIQUE INDEX` then fails mid-migration. This must return 0 rows:
+
+  ```sql
+  SELECT gsis_id, game_id, count(*) FROM player_game_stats_v GROUP BY 1,2 HAVING count(*) > 1;
+  ```
+
+- **TimescaleDB ≥ 2.13** — migration 064 builds its hypertables with the
+  `by_range()` dimension builder, which older releases do not have:
+
+  ```sql
+  SELECT extversion FROM pg_extension WHERE extname = 'timescaledb';
+  ```
+
 ## See also
 
 - Design spec: `docs/superpowers/specs/2026-08-29-nfl-player-props-design.md`
