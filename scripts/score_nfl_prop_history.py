@@ -60,13 +60,73 @@ class Db(Protocol):
     ) -> list[dict[str, Any]]: ...
 
 
-def anchor_snapshot(rows: list[Row], kickoff: datetime, hours_before: float) -> list[Row] | None:
+def anchor_snapshot(
+    rows: list[Row],
+    kickoff: datetime,
+    hours_before: float,
+    *,
+    census: dict[str, int] | None = None,
+    ladder_id: str = "",
+) -> list[Row] | None:
+    """The ladder as it stood at T-``hours_before``, anchored PER TICKER (Ruling 27).
+
+    One global ``max(captured_at)`` over the whole ladder assumed every rung sits on
+    the same grid. Rungs do not: ``preferred_source_rows`` picks the source per TICKER,
+    and the weekly backfill can 404 or return zero candles for individual rungs. So a
+    mixed-grid ladder had every rung whose latest row was EARLIER than the ladder-wide
+    max silently dropped — usually below the 4-rung eligibility bar, landing the whole
+    ladder in ``skips["no_market"]`` with nothing in the census saying why.
+
+    Each ticker therefore contributes its own latest row at or before the cutoff.
+    Nothing is dropped silently: a ticker with NO row at or before the cutoff
+    contributes no rung and increments ``rungs_without_pre_anchor_quote`` (one WARNING
+    per ladder, not per rung, so a cold week cannot drown the log), and a ladder whose
+    chosen stamps are not all equal increments ``mixed_anchor_ladders``. A stale rung is
+    still a real quote — but the reader has to be able to see HOW stale, which is what
+    ``score_all``'s per-row ``anchor_spread_seconds``/``anchor_lag_max_seconds`` carry.
+
+    Returns None only when NO ticker had a row at or before the cutoff (the caller's
+    ``skip: no_anchor``).
+    """
     cutoff = kickoff - timedelta(hours=hours_before)
-    ok = [r for r in rows if r["captured_at"] <= cutoff]
-    if not ok:
+    chosen: dict[str, Row] = {}
+    seen: set[str] = set()
+    for r in rows:
+        ticker = str(r["ticker"])
+        seen.add(ticker)
+        if r["captured_at"] > cutoff:
+            continue
+        cur = chosen.get(ticker)
+        if cur is None or r["captured_at"] > cur["captured_at"]:
+            chosen[ticker] = r
+    missing = len(seen) - len(chosen)
+    if missing:
+        if census is not None:
+            census["rungs_without_pre_anchor_quote"] = (
+                census.get("rungs_without_pre_anchor_quote", 0) + missing
+            )
+        logger.warning(
+            "anchor T-%sh: %d of %d rung(s) of ladder=%s have no quote at or before the "
+            "cutoff — excluded from the anchor, counted",
+            hours_before,
+            missing,
+            len(seen),
+            ladder_id or "<unidentified>",
+        )
+    if not chosen:
         return None
-    latest = max(r["captured_at"] for r in ok)
-    return [r for r in ok if r["captured_at"] == latest]
+    stamps = [r["captured_at"] for r in chosen.values()]
+    if min(stamps) != max(stamps):
+        if census is not None:
+            census["mixed_anchor_ladders"] = census.get("mixed_anchor_ladders", 0) + 1
+        logger.info(
+            "anchor T-%sh: ladder=%s assembled from %d grids (spread %.0fs)",
+            hours_before,
+            ladder_id or "<unidentified>",
+            len({s for s in stamps}),
+            (max(stamps) - min(stamps)).total_seconds(),
+        )
+    return list(chosen.values())
 
 
 def score_ladder(
@@ -418,8 +478,11 @@ def score_all(
     the ball would systematically drop the low tail. Empty default = fail closed:
     nothing is scored as a zero unless the game is provably present.
 
-    ``census`` (optional) accumulates executable_ev's crossed-rung rejections across
-    every ladder, so the run payload can say how many quotes were unusable."""
+    ``census`` (optional) accumulates, across every ladder, executable_ev's crossed-rung
+    rejections (``crossed_rungs``) and anchor_snapshot's per-ticker anchor accounting
+    (``mixed_anchor_ladders``, ``rungs_without_pre_anchor_quote``), so the run payload
+    can say how many quotes were unusable and how many rungs the anchor could not
+    reach."""
     rows: list[Row] = []
     for key, snaps in ladders.items():
         stub = {"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat}
@@ -435,11 +498,15 @@ def score_all(
                 rows.append({**stub, "skip": "no_box_score"})
                 continue
             y, zero_involvement = 0.0, True
-        anchor = anchor_snapshot(snaps, kickoff, hours_before=anchor_hours)
+        ladder_id = f"{key.game_key}/{key.gsis_id}/{key.stat}"
+        anchor = anchor_snapshot(
+            snaps, kickoff, hours_before=anchor_hours, census=census, ladder_id=ladder_id
+        )
         if anchor is None:
             rows.append({**stub, "skip": "no_anchor"})
             continue
         rungs = _rungs_at(anchor)
+        stamps = [r["captured_at"] for r in anchor]
         model = _baseline(
             _prior_history(hist, key.gsis_id, game_id),
             unit=unit,
@@ -452,7 +519,15 @@ def score_all(
         row: Row = {
             **stub,
             "game_id": game_id,
-            "anchor_at": anchor[0]["captured_at"].isoformat(),
+            # Ruling 27: the anchor is assembled per ticker, so it can span grids. The
+            # three fields are the honest description of ONE anchor: when the freshest
+            # chosen rung was quoted, how far the STALEST chosen rung sits behind the
+            # cutoff, and how wide the ladder's own stamps spread.
+            "anchor_at": max(stamps).isoformat(),
+            "anchor_lag_max_seconds": (
+                kickoff - timedelta(hours=anchor_hours) - min(stamps)
+            ).total_seconds(),
+            "anchor_spread_seconds": (max(stamps) - min(stamps)).total_seconds(),
             "realized": y,
             "zero_involvement": zero_involvement,
             "n_rungs": len(rungs),
@@ -463,7 +538,7 @@ def score_all(
                 rungs,
                 model.exceedance(np.array([t for t, _, _ in rungs])),
                 census=census,
-                ladder_id=f"{key.game_key}/{key.gsis_id}/{key.stat}",
+                ladder_id=ladder_id,
             )
         rows.append(row)
     return rows
@@ -753,8 +828,14 @@ def _run_kalshi(
     """Kalshi snapshots as the market. Returns (primary rows, secondary rows, payload extras)."""
     ladders, n_unresolved, n_nonbinary, snapshot_census = load_snapshots(db, series=series)
 
-    def _score(hours: float) -> tuple[list[Row], int]:
-        census: dict[str, int] = {}
+    def _score(hours: float) -> tuple[list[Row], dict[str, int]]:
+        # seeded, not defaulted-on-read: a key absent from the payload cannot be told
+        # apart from a check that never ran (the crypto crossed-rung lesson).
+        census: dict[str, int] = {
+            "crossed_rungs": 0,
+            "mixed_anchor_ladders": 0,
+            "rungs_without_pre_anchor_quote": 0,
+        }
         scored = score_all(
             ladders,
             inp.kick,
@@ -768,15 +849,23 @@ def _run_kalshi(
             games_with_box_score=inp.box_score_games,
             census=census,
         )
-        return scored, census.get("crossed_rungs", 0)
+        return scored, census
 
-    primary, primary_crossed = _score(anchors[0])
-    secondary, secondary_crossed = _score(anchors[1])
+    primary, primary_census = _score(anchors[0])
+    secondary, secondary_census = _score(anchors[1])
+    anchor_keys = ("mixed_anchor_ladders", "rungs_without_pre_anchor_quote")
     extras: Row = {
         "n_unresolved_rows": n_unresolved,
         "n_nonbinary_rows": n_nonbinary,
         "snapshot_census": snapshot_census,
-        "crossed_rungs": {"primary": primary_crossed, "secondary": secondary_crossed},
+        "crossed_rungs": {
+            "primary": primary_census["crossed_rungs"],
+            "secondary": secondary_census["crossed_rungs"],
+        },
+        "anchor_census": {
+            "primary": {k: primary_census[k] for k in anchor_keys},
+            "secondary": {k: secondary_census[k] for k in anchor_keys},
+        },
         "scalar_void": scalar_void_table(db, series=series, season=season, kick=inp.kick),
     }
     return primary, secondary, extras

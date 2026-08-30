@@ -38,8 +38,16 @@ GAME_KEY = "2025-DEC07-CHIGB"
 GAME_ID = "2025_14_CHI_GB"
 
 
-def _row(ts, fs, b, a):
-    return {"captured_at": ts, "floor_strike": fs, "yes_bid": b, "yes_ask": a}
+def _row(ts, fs, b, a, ticker=None):
+    # one TICKER per strike: the anchor is per-ticker (Ruling 27), so a row without
+    # a ticker would collapse the whole ladder onto one rung.
+    return {
+        "captured_at": ts,
+        "floor_strike": fs,
+        "yes_bid": b,
+        "yes_ask": a,
+        "ticker": ticker or f"t{fs}",
+    }
 
 
 class _FakeDb:
@@ -74,6 +82,66 @@ def test_anchor_picks_latest_complete_candle_before_t_minus_2h():
     a = mod.anchor_snapshot(rows, KICK, hours_before=2)
     assert {r["captured_at"] for r in a} == {KICK - timedelta(hours=2)}
     assert len(a) == 2
+
+
+def test_anchor_assembles_a_mixed_grid_ladder_per_ticker():
+    """Ruling 27: rungs on DIFFERENT grids must all reach the anchor.
+
+    Three rungs carry a candle at the cutoff; two carry only a live row an hour
+    earlier (the backfill 404'd or returned no candles for them). The pre-Ruling-27
+    ladder-wide ``max(captured_at)`` kept the three t-2h rungs and silently dropped
+    the other two — 3 rungs is below the 4-rung eligibility bar, so the whole ladder
+    landed in ``skips["no_market"]``. Mutation (2026-08-30): restoring the global-max
+    anchor gives n_rungs == 3 and no anchor_spread_seconds key at all.
+    """
+    key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
+    at_cutoff, an_hour_earlier = KICK - timedelta(hours=2), KICK - timedelta(hours=3)
+    snaps = [
+        _row(at_cutoff, 199.5, 62, 66),
+        _row(at_cutoff, 224.5, 50, 54),
+        _row(at_cutoff, 249.5, 31, 35),
+        _row(an_hour_earlier, 274.5, 20, 24),
+        _row(an_hour_earlier, 299.5, 12, 16),
+    ]
+    census: dict[str, int] = {}
+    rows = mod.score_all(
+        {key: snaps},
+        {GAME_KEY: (GAME_ID, KICK)},
+        {("00-0000001", GAME_ID): 262.0},
+        {},
+        anchor_hours=2.0,
+        stat="passing_yards",
+        unit="yards",
+        prior_mean=215.0,
+        prior_sd=75.0,
+        census=census,
+    )
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["n_rungs"] == 5 and r["eligible"] is True
+    assert r["anchor_at"] == at_cutoff.isoformat()  # the FRESHEST chosen stamp
+    assert r["anchor_spread_seconds"] == 3600
+    assert r["anchor_lag_max_seconds"] == 3600  # the stalest chosen rung vs the cutoff
+    assert census["mixed_anchor_ladders"] == 1
+    assert "rungs_without_pre_anchor_quote" not in census  # every ticker had a quote
+
+
+def test_anchor_counts_a_ticker_with_no_pre_cutoff_quote(caplog):
+    """A rung whose only quote is AFTER the cutoff contributes nothing — and is counted."""
+    at_cutoff = KICK - timedelta(hours=2)
+    rows = [
+        _row(at_cutoff, 199.5, 62, 66),
+        _row(KICK - timedelta(minutes=30), 249.5, 31, 35),  # post-anchor only
+    ]
+    census: dict[str, int] = {}
+    with caplog.at_level(logging.WARNING, logger="nfl_props.score"):
+        got = mod.anchor_snapshot(
+            rows, KICK, hours_before=2, census=census, ladder_id="L/00-0000001/passing_yards"
+        )
+    assert [r["floor_strike"] for r in got] == [199.5]
+    assert census == {"rungs_without_pre_anchor_quote": 1}
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "L/00-0000001/passing_yards" in warnings[0].getMessage()
 
 
 def test_anchor_none_when_no_snapshot_before_anchor():
