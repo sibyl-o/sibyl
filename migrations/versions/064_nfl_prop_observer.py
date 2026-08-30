@@ -59,10 +59,20 @@ def upgrade() -> None:
         -- Belt for a dev database that ran this revision before observed_at existed
         -- (2026-08-30, unshipped): CREATE TABLE IF NOT EXISTS would skip silently and
         -- the missing column would only surface on the first write_snapshots. No-op on
-        -- a fresh apply. The DEFAULT exists only so the ALTER succeeds on a populated
-        -- table; every writer supplies observed_at explicitly (store.py refuses naive).
+        -- a fresh apply. FOUR steps, not one (panel pass 2): `ADD COLUMN ... NOT NULL
+        -- DEFAULT NOW()` would stamp every PRE-EXISTING row with the ALTER instant, and
+        -- the scorer's `observed_at <= cutoff` filter would then silently exclude all
+        -- of them from every past-kickoff anchor — a quietly short ladder, not a loud
+        -- failure. Backfill with captured_at (the row's own hour bucket, <= the true
+        -- observation), then forbid NULLs, then drop the default so a writer that
+        -- forgets the column fails loudly (store.py refuses naive datetimes anyway).
         ALTER TABLE nfl_prop_ladder_snapshots
-            ADD COLUMN IF NOT EXISTS observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+            ADD COLUMN IF NOT EXISTS observed_at TIMESTAMPTZ;
+        UPDATE nfl_prop_ladder_snapshots SET observed_at = captured_at
+            WHERE observed_at IS NULL;
+        ALTER TABLE nfl_prop_ladder_snapshots
+            ALTER COLUMN observed_at SET NOT NULL,
+            ALTER COLUMN observed_at DROP DEFAULT;
         SELECT create_hypertable('nfl_prop_ladder_snapshots', by_range('captured_at'),
                                  if_not_exists => TRUE);
         CREATE INDEX IF NOT EXISTS nfl_prop_snap_game_idx

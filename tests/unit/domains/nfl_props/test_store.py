@@ -193,7 +193,10 @@ def test_result_upsert_never_regresses_a_recorded_settlement() -> None:
 
     sql = " ".join(_RESULT_SQL.split())  # newline-insensitive: the wrapping is cosmetic
     assert (
-        "result = CASE WHEN EXCLUDED.result IN ('yes', 'no', 'scalar', 'rotated_out') "
+        "result = CASE WHEN EXCLUDED.result = 'rotated_out' "
+        "AND nfl_prop_market_results.result IN ('yes', 'no', 'scalar') "
+        "THEN nfl_prop_market_results.result "
+        "WHEN EXCLUDED.result IN ('yes', 'no', 'scalar', 'rotated_out') "
         "THEN EXCLUDED.result ELSE nfl_prop_market_results.result END" in sql
     )
     assert (
@@ -239,3 +242,44 @@ def test_write_snapshots_dedupes_the_batch_on_the_pk_last_wins(monkeypatch) -> N
     # the surviving tuple carries the LAST proposed values
     idx = [f.name for f in __import__("dataclasses").fields(LadderSnapshot)].index("yes_bid")
     assert rows[0][idx] == 12
+
+
+def test_result_upsert_never_regresses_a_terminal_settlement_to_rotated_out() -> None:
+    """Panel pass 2: 'yes' -> 'rotated_out' must be blocked in the SQL itself — the
+    layer that owns the invariant enforces it, not just the callers' reachability."""
+    from sibyl.domains.nfl_props.store import _RESULT_SQL
+
+    sql = " ".join(_RESULT_SQL.split())
+    assert (
+        "WHEN EXCLUDED.result = 'rotated_out' "
+        "AND nfl_prop_market_results.result IN ('yes', 'no', 'scalar') "
+        "THEN nfl_prop_market_results.result" in sql
+    )
+
+
+def test_write_results_dedupes_the_batch_on_ticker_last_wins(monkeypatch) -> None:
+    """Same DO-UPDATE hazard as write_snapshots: one statement must not carry one
+    ticker twice. Last row wins; the return counts the collapsed batch."""
+    calls: list = []
+    monkeypatch.setattr(
+        "sibyl.domains.nfl_props.store.execute_values",
+        lambda cur, sql, rows, page_size=500: calls.append(list(rows)),
+    )
+
+    def _result(result: str) -> MarketResult:
+        return MarketResult(
+            ticker="T",
+            event_ticker="E",
+            result=result,
+            expiration_value=None,
+            settlement_value=None,
+            settled_at=None,
+            close_time=None,
+        )
+
+    n = write_results(FakeDb(), [_result(""), _result("yes")])
+    assert n == 1
+    (rows,) = calls
+    assert len(rows) == 1
+    # astuple order == MarketResult field order; `result` is field index 2
+    assert rows[0][2] == "yes"

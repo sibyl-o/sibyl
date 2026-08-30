@@ -157,25 +157,35 @@ def test_empty_slate_is_a_detection_only_in_season(caplog):
 
 
 def test_in_season_asks_the_schedule_for_a_kickoff_within_seven_days():
-    """The boundary comes from `games`, not a hard-coded month range."""
+    """The boundary comes from `games`, not a hard-coded month range — and an EMPTY
+    schedule is can't-answer, not off-season (panel pass 2): [] for the 7-day window
+    triggers a ±180-day probe; [] there too returns True (fail toward detection)."""
     now = datetime(2026, 2, 3, 12, tzinfo=UTC)
     seen: list = []
 
     class Db(FakeDb):
-        def __init__(self, rows):
+        def __init__(self, responses):
             super().__init__()
-            self._rows = rows
+            self._responses = list(responses)
 
         def fetch_all_dicts(self, q, p=None):
             seen.append((q, p))
-            return self._rows
+            return self._responses.pop(0)
 
-    assert mod._in_season(Db([{"?column?": 1}]), now) is True
-    assert mod._in_season(Db([]), now) is False
+    # a kickoff inside 7 days: one query, True
+    assert mod._in_season(Db([[{"?column?": 1}]]), now) is True
+    # no kickoff in 7 days but a real schedule around: genuinely off-season
+    assert mod._in_season(Db([[], [{"?column?": 1}]]), now) is False
+    # schedule empty in BOTH windows: can't answer — IN season, stays a detection
+    assert mod._in_season(Db([[], []]), now) is True
     assert mod.IN_SEASON_LOOKAHEAD_DAYS == 7
     q, params = seen[0]
     assert q == "SELECT 1 FROM games WHERE kickoff BETWEEN %s AND %s LIMIT 1"
     assert params == (now, datetime(2026, 2, 10, 12, tzinfo=UTC))
+    # the wide probe uses the SAME query shape with the ±180-day window
+    q2, params2 = seen[2]
+    assert q2 == q
+    assert params2 == (datetime(2025, 8, 7, 12, tzinfo=UTC), datetime(2026, 8, 2, 12, tzinfo=UTC))
 
 
 def test_exit_code_is_one_when_the_sweep_errored(monkeypatch):
@@ -262,12 +272,52 @@ def test_captured_at_is_truncated_to_the_hour(monkeypatch):
             season=2026,
             now=datetime(2026, 9, 8, 15, 42, 7, tzinfo=UTC),
             resolver=resolver,
+            clock=lambda: datetime(2026, 9, 8, 15, 42, 9, tzinfo=UTC),
         )
     )
     assert db.snaps[0].captured_at == datetime(2026, 9, 8, 15, 0, 0, tzinfo=UTC)
-    # ... but observed_at keeps the REAL instant (Ruling 31): the :07 timer's quote
-    # must not pass a 15:00 anchor cutoff just because its bucket says 15:00.
-    assert db.snaps[0].observed_at == datetime(2026, 9, 8, 15, 42, 7, tzinfo=UTC)
+    # ... but observed_at keeps the REAL per-read instant (Ruling 31 + pass 2): the
+    # :07 timer's quote must not pass a 15:00 anchor cutoff via its bucket, and a
+    # slow run must not stamp a late read with the run-START time either.
+    assert db.snaps[0].observed_at == datetime(2026, 9, 8, 15, 42, 9, tzinfo=UTC)
+
+
+def test_observed_at_is_sampled_per_response_not_per_run(monkeypatch):
+    """Panel pass 2: two series read at different instants carry DIFFERENT
+    observed_at stamps; run-start stamping would pin both to the first tick."""
+    monkeypatch.setattr(mod, "write_snapshots", lambda d, rows: d.snaps.extend(rows) or len(rows))
+    monkeypatch.setattr(mod, "write_unresolved", lambda d, *a: None)
+    ticks = [
+        datetime(2026, 9, 8, 15, 42, 8, tzinfo=UTC),
+        datetime(2026, 9, 8, 15, 45, 1, tzinfo=UTC),
+    ]
+    series = {
+        "KXNFLPASSYDS": mod.PropSeries("KXNFLPASSYDS", "passing_yards", "yards", (2026,)),
+        "KXNFLRECYDS": mod.PropSeries("KXNFLRECYDS", "receiving_yards", "yards", (2026,)),
+    }
+    m1 = _mkt("KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350", "KXNFLPASSYDS-26SEP10SFLAR", 40, 44)
+    m2 = _mkt("KXNFLRECYDS-26SEP10SFLAR-SFDSAMUEL1-80", "KXNFLRECYDS-26SEP10SFLAR", 30, 34)
+    client = MagicMock()
+    client.get_markets = AsyncMock(side_effect=[[m1], [m2]])
+    db = FakeDb()
+    resolver = MagicMock()
+    resolver.resolve = lambda t: "00-0037834"
+    asyncio.run(
+        mod.capture_once(
+            client,
+            db,
+            series=series,
+            season=2026,
+            now=datetime(2026, 9, 8, 15, 42, 7, tzinfo=UTC),
+            resolver=resolver,
+            clock=lambda: ticks.pop(0),
+        )
+    )
+    stamps = sorted(r.observed_at for r in db.snaps)
+    assert stamps == [
+        datetime(2026, 9, 8, 15, 42, 8, tzinfo=UTC),
+        datetime(2026, 9, 8, 15, 45, 1, tzinfo=UTC),
+    ]
 
 
 def test_sweep_results_fetches_closed_unresolved_tickers(monkeypatch):

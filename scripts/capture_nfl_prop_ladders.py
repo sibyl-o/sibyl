@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import logging
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -78,6 +79,7 @@ async def capture_once(
     now: datetime,
     resolver: PlayerResolver,
     status: str = "open",
+    clock: Callable[[], datetime] | None = None,
 ) -> CaptureStats:
     stats = CaptureStats()
     rows: list[LadderSnapshot] = []
@@ -89,8 +91,15 @@ async def capture_once(
     # T-2h cutoff for every :00/:05 kickoff, i.e. the anchor could read a price from
     # AFTER the anchor. Only the bucket may be truncated.
     stamp = now.replace(minute=0, second=0, microsecond=0)
+    # observed_at is sampled PER RESPONSE, not once at run start (panel pass 2): the
+    # run begins at :07 but a slow series can be read minutes later, and a quote read
+    # at :22 stamped :07 would sneak past a :20/:25 kickoff's T-2h cutoff — the same
+    # leak Ruling 31 closed for the hour bucket, one layer down. `clock` is injectable
+    # so tests pin exact stamps; None = the real clock.
+    tick = clock or (lambda: datetime.now(UTC))
     for s in series_for_season(series, season):
         markets = await client.get_markets(series_ticker=s, status=status)
+        read_at = tick()
         for m in markets:
             stats.markets += 1
             t = parse_prop_ticker(m["ticker"], series)
@@ -108,7 +117,7 @@ async def capture_once(
             rows.append(
                 LadderSnapshot(
                     captured_at=stamp,
-                    observed_at=now,
+                    observed_at=read_at,
                     ticker=t.raw,
                     event_ticker=str(m.get("event_ticker") or t.event_ticker),
                     series=t.series,
@@ -151,7 +160,23 @@ def _in_season(db, now: datetime) -> bool:
     season boundary out from under the detection.
     """
     rows = db.fetch_all_dicts(_IN_SEASON_SQL, (now, now + timedelta(days=IN_SEASON_LOOKAHEAD_DAYS)))
-    return bool(rows)
+    if rows:
+        return True
+    # Can't-answer is NOT off-season (panel pass 2): an EMPTY games table does not
+    # fail the query, it answers [] — and an unloaded schedule must not license the
+    # hourly capture to exit 0 through a real in-season empty slate. If the schedule
+    # holds nothing within ±180 days either, treat the slate as IN season so the
+    # empty read stays a detection (fail toward paging, never toward silence).
+    wide = db.fetch_all_dicts(
+        _IN_SEASON_SQL, (now - timedelta(days=180), now + timedelta(days=180))
+    )
+    if not wide:
+        logger.warning(
+            "games has no kickoff within +/-180 days — schedule unloaded/empty; "
+            "treating as IN season so an empty slate stays a detection"
+        )
+        return True
+    return False
 
 
 def exit_code(stats: CaptureStats, *, in_season: bool) -> int:

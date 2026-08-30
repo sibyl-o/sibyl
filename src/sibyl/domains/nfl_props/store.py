@@ -84,6 +84,9 @@ INSERT INTO nfl_prop_market_results
 VALUES %s
 ON CONFLICT (ticker) DO UPDATE SET
     result = CASE
+        WHEN EXCLUDED.result = 'rotated_out'
+             AND nfl_prop_market_results.result IN ('yes', 'no', 'scalar')
+            THEN nfl_prop_market_results.result
         WHEN EXCLUDED.result IN ('yes', 'no', 'scalar', 'rotated_out') THEN EXCLUDED.result
         ELSE nfl_prop_market_results.result END,
     event_ticker = CASE
@@ -151,11 +154,16 @@ def write_snapshots(db, rows: list[LadderSnapshot]) -> int:
 def write_results(db, rows: list[MarketResult]) -> int:
     if not rows:
         return 0
+    # Same intra-batch rule as write_snapshots: a DO UPDATE cannot touch one row
+    # twice in a statement, so dedupe on the PK (ticker), last wins. Unreachable by
+    # today's callers (the sweep GROUPs by ticker; the backfill writes batches of 1)
+    # -- this closes the asymmetry before a future caller finds it the hard way.
+    unique = {r.ticker: r for r in rows}
     with db.get_connection() as conn:
         with conn.cursor() as cur:
-            execute_values(cur, _RESULT_SQL, [astuple(r) for r in rows], page_size=500)
+            execute_values(cur, _RESULT_SQL, [astuple(r) for r in unique.values()], page_size=500)
         conn.commit()
-    return len(rows)
+    return len(unique)
 
 
 def write_unresolved(db, season: int, team: str, player_key: str, reason: str) -> None:
