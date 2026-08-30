@@ -107,6 +107,27 @@ def test_write_snapshots_reports_zero_when_every_row_conflicts(monkeypatch) -> N
     assert db.conn.committed
 
 
+def test_snapshot_upsert_repairs_a_null_gsis_id_and_nothing_else() -> None:
+    """Ruling 30: DO NOTHING let a NULL-gsis_id row shadow the resolved one forever.
+
+    The WHERE clause is load-bearing twice over — it repairs ONLY the unresolved rows,
+    and it is what keeps cur.rowcount honest (PostgreSQL counts DO UPDATE rows, so an
+    unconditional SET would make a same-hour re-run report rows written and the
+    capture's exit-2 dead-producer detection could never fire). Pinned exactly:
+    mutation (2026-08-30) — dropping the WHERE clause reddens this.
+    """
+    from sibyl.domains.nfl_props.store import _SNAP_SQL
+
+    assert "ON CONFLICT (captured_at, ticker, source) DO UPDATE SET gsis_id = EXCLUDED.gsis_id" in (
+        _SNAP_SQL
+    )
+    assert (
+        "WHERE nfl_prop_ladder_snapshots.gsis_id IS NULL AND EXCLUDED.gsis_id IS NOT NULL"
+        in _SNAP_SQL
+    )
+    assert "DO NOTHING" not in _SNAP_SQL
+
+
 def test_write_snapshots_rejects_bad_source() -> None:
     import pytest
 

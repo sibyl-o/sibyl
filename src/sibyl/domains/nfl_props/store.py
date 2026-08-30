@@ -53,8 +53,19 @@ INSERT INTO nfl_prop_ladder_snapshots
      floor_strike, yes_bid, yes_ask, yes_bid_size, yes_ask_size, last_price, volume,
      open_interest, status, source)
 VALUES %s
-ON CONFLICT (captured_at, ticker, source) DO NOTHING
+ON CONFLICT (captured_at, ticker, source) DO UPDATE SET gsis_id = EXCLUDED.gsis_id
+WHERE nfl_prop_ladder_snapshots.gsis_id IS NULL AND EXCLUDED.gsis_id IS NOT NULL
 """
+# Ruling 30: DO NOTHING let a NULL-gsis_id row shadow the resolved one FOREVER. The
+# weekly backfill writes candlestick rows before the player resolves (a rookie not yet
+# in rosters_weekly), and the next week's re-run — now able to resolve him — conflicted
+# on (captured_at, ticker, source) and was discarded, so the ladder stayed unjoinable
+# and the scorer counted it under n_unresolved_rows every week thereafter.
+#
+# The WHERE clause is what keeps the exit-2 detection alive: PostgreSQL counts a
+# DO UPDATE row in rowcount, so an unconditional SET would make a same-hour re-run
+# report "N rows written" and the capture could never detect a dead producer. With the
+# clause, rowcount = inserts + REPAIRS (NULL -> resolved) only.
 
 _RESULT_SQL = """
 INSERT INTO nfl_prop_market_results
@@ -89,6 +100,10 @@ def write_snapshots(db, rows: list[LadderSnapshot]) -> int:
             # ONE statement (page_size = len(rows)) so cur.rowcount is the true
             # number of rows INSERTED — a re-run that conflicts on every row
             # returns 0, which exit_code() must see (rows sent != rows written).
+            # Under Ruling 30's conditional upsert the count is inserts + REPAIRS
+            # (a row whose gsis_id was NULL and is now resolved); a re-run inside
+            # the same hour with IDENTICAL rows still returns 0, because the WHERE
+            # clause matches nothing — the detection is preserved by construction.
             execute_values(cur, _SNAP_SQL, [astuple(r) for r in rows], page_size=max(len(rows), 1))
             inserted = int(cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0)
         conn.commit()

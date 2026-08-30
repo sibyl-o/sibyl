@@ -222,8 +222,14 @@ async def backfill_series(
 # within ~1h of settlement, so keying on `result <> ''` marked every in-season market
 # done before the weekly backfill could archive a single candle. Unscoped by season:
 # nfl_prop_ladder_snapshots has no `season` column (migration 064).
+# Ruling 30: `AND gsis_id IS NOT NULL`. A ticker archived while its player was still
+# unresolvable (a rookie missing from rosters_weekly) was marked done forever by its own
+# NULL-gsis_id candlestick rows, so the weekly re-run never retried it and the ladder
+# stayed unjoinable. Retrying it costs one candlestick call a week and the store's
+# conditional upsert REPAIRS the existing rows in place once the player resolves.
 _RESUME_DONE_SQL = (
-    "SELECT DISTINCT ticker FROM nfl_prop_ladder_snapshots WHERE source = 'candlestick'"
+    "SELECT DISTINCT ticker FROM nfl_prop_ladder_snapshots "
+    "WHERE source = 'candlestick' AND gsis_id IS NOT NULL"
 )
 
 

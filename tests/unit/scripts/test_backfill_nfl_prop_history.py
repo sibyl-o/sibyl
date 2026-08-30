@@ -285,6 +285,20 @@ def test_resume_done_set_reads_the_backfills_own_candlestick_output(monkeypatch)
     assert "nfl_prop_market_results" not in q
 
 
+def test_resume_done_set_excludes_a_ticker_whose_player_never_resolved():
+    """Ruling 30: an UNRESOLVED archived ticker must stay a candidate.
+
+    Its own NULL-gsis_id candlestick rows marked it done forever, so the weekly re-run
+    never retried it and the ladder stayed unjoinable for the scorer. Pinned as an
+    exact substring: mutation (2026-08-30) — deleting `AND gsis_id IS NOT NULL`
+    reddens this.
+    """
+    assert mod._RESUME_DONE_SQL == (
+        "SELECT DISTINCT ticker FROM nfl_prop_ladder_snapshots "
+        "WHERE source = 'candlestick' AND gsis_id IS NOT NULL"
+    )
+
+
 def test_main_reports_breakage_over_detection_across_series(monkeypatch):
     """max() would return 2 when one series erred (1) and another detected (2) —
     reporting a detection while the run was actually broken."""
