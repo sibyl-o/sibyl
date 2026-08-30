@@ -25,7 +25,7 @@ import json
 import logging
 import sys
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -189,6 +189,11 @@ _STATS_SQL = (
     "SELECT gsis_id, game_id, season, week, {stat} AS y FROM player_game_stats WHERE season = %s"
 )
 _HISTORY_SQL = "SELECT gsis_id, season, week, {stat} AS y FROM player_game_stats WHERE season <= %s"
+# Ruling 22: which GAMES have a box score at all. A ladder whose game is missing here
+# cannot be scored (no box score ingested yet); a ladder whose game IS here but whose
+# PLAYER is not played zero snaps' worth of the stat — realized 0, every rung settles
+# NO. Conflating the two silently excised the low tail (RECYDS/REC/RSHYDS).
+_BOX_SCORE_GAMES_SQL = "SELECT DISTINCT game_id FROM player_game_stats WHERE season = %s"
 
 # `{stat}` is a COLUMN name, so it is `.format()`-interpolated rather than bound. Pin the
 # legal values here: the series config is the only caller, but an allow-list is what makes
@@ -322,6 +327,11 @@ def kickoff_index(db: Db, *, season: int) -> dict[str, tuple[str, datetime]]:
     return out
 
 
+def box_score_games(db: Db, *, season: int) -> frozenset[str]:
+    """game_ids that have ANY player_game_stats row for the season (Ruling 22)."""
+    return frozenset(str(r["game_id"]) for r in db.fetch_all_dicts(_BOX_SCORE_GAMES_SQL, (season,)))
+
+
 def realized_index(db: Db, *, season: int, stat: str) -> dict[tuple[str, str], float]:
     _check_stat(stat)
     rows = db.fetch_all_dicts(_STATS_SQL.format(stat=stat), (season,))
@@ -383,10 +393,18 @@ def score_all(
     unit: str,
     prior_mean: float,
     prior_sd: float,
+    games_with_box_score: Collection[str] = (),
     census: dict[str, int] | None = None,
 ) -> list[Row]:
     """One row per ladder: game_key, game_id, gsis_id, stat, anchor_at, eligible,
     market_*/model_* scores, exec EV.
+
+    ``games_with_box_score`` separates the two reasons a realized value can be missing
+    (Ruling 22): the GAME has no box score yet (skip ``no_box_score``, counted) versus
+    the game is ingested and the PLAYER has no row — zero targets/carries/dropbacks, so
+    the realized stat IS 0 and every rung settles NO. Scoring only players who touched
+    the ball would systematically drop the low tail. Empty default = fail closed:
+    nothing is scored as a zero unless the game is provably present.
 
     ``census`` (optional) accumulates executable_ev's crossed-rung rejections across
     every ladder, so the run payload can say how many quotes were unusable."""
@@ -399,9 +417,12 @@ def score_all(
             continue
         game_id, kickoff = gk
         y = realized.get((key.gsis_id, game_id))
+        zero_involvement = False
         if y is None:
-            rows.append({**stub, "skip": "no_realized"})
-            continue
+            if game_id not in games_with_box_score:
+                rows.append({**stub, "skip": "no_box_score"})
+                continue
+            y, zero_involvement = 0.0, True
         anchor = anchor_snapshot(snaps, kickoff, hours_before=anchor_hours)
         if anchor is None:
             rows.append({**stub, "skip": "no_anchor"})
@@ -421,6 +442,7 @@ def score_all(
             "game_id": game_id,
             "anchor_at": anchor[0]["captured_at"].isoformat(),
             "realized": y,
+            "zero_involvement": zero_involvement,
             "n_rungs": len(rungs),
             **scores,
         }
@@ -517,9 +539,10 @@ def score_all_sportsbook(
     unit: str,
     prior_mean: float,
     prior_sd: float,
+    games_with_box_score: Collection[str] = (),
 ) -> list[Row]:
     """Sportsbook twin of score_all: the market ladder is ladder_from_probs(pairs);
-    eligible = ≥4 distinct lines; no exec EV."""
+    eligible = ≥4 distinct lines; no exec EV. Same Ruling-22 zero-involvement rule."""
     rows: list[Row] = []
     for key, pairs in ladders.items():
         stub = {"game_key": key.game_key, "gsis_id": key.gsis_id, "stat": key.stat}
@@ -529,9 +552,12 @@ def score_all_sportsbook(
             continue
         game_id, _ = gk
         y = realized.get((key.gsis_id, game_id))
+        zero_involvement = False
         if y is None:
-            rows.append({**stub, "skip": "no_realized"})
-            continue
+            if game_id not in games_with_box_score:
+                rows.append({**stub, "skip": "no_box_score"})
+                continue
+            y, zero_involvement = 0.0, True
         if not pairs:
             # mirrors score_all's "no_anchor": the key exists but carries no quote the
             # anchor could use, so it must appear in the skips dict, not vanish.
@@ -554,7 +580,16 @@ def score_all_sportsbook(
             market_eligible=(mkt is not None and len({t for t, _ in pairs}) >= 4),
             crps_floor=_crps_floor(unit),
         )
-        rows.append({**stub, "game_id": game_id, "realized": y, "n_rungs": len(pairs), **scores})
+        rows.append(
+            {
+                **stub,
+                "game_id": game_id,
+                "realized": y,
+                "zero_involvement": zero_involvement,
+                "n_rungs": len(pairs),
+                **scores,
+            }
+        )
     return rows
 
 
@@ -581,6 +616,9 @@ def summarise(rows: list[Row], *, model: str = "empirical_player") -> Row:
         "n_ladders": len(rows),
         "n_eligible": len(scored),
         "n_games": len(per_game),
+        # Ruling 22: scored at realized=0 because the game HAS a box score and the
+        # player has no row in it. Counted so the low tail is visible, not implicit.
+        "n_zero_involvement": sum(1 for r in rows if r.get("zero_involvement")),
         "skips": dict(skips),
         "market": {
             "mtb_mean": float(np.mean([r["market_mtb"] for r in scored])) if scored else None,
@@ -679,6 +717,7 @@ class ScoreInputs:
     kick: dict[str, tuple[str, datetime]]
     realized: dict[tuple[str, str], float]
     hist: dict[str, list[tuple[int, int, float]]]
+    box_score_games: frozenset[str]
     stat: str
     unit: str
     prior_mean: float
@@ -703,6 +742,7 @@ def _run_kalshi(
             unit=inp.unit,
             prior_mean=inp.prior_mean,
             prior_sd=inp.prior_sd,
+            games_with_box_score=inp.box_score_games,
             census=census,
         )
         return scored, census.get("crossed_rungs", 0)
@@ -738,6 +778,7 @@ def _run_sportsbook(
             unit=inp.unit,
             prior_mean=inp.prior_mean,
             prior_sd=inp.prior_sd,
+            games_with_box_score=inp.box_score_games,
         )
         return scored, census
 
@@ -797,6 +838,7 @@ def main() -> None:
         kick=kickoff_index(db, season=args.season),
         realized=realized_index(db, season=args.season, stat=spec.stat),
         hist=history_index(db, season=args.season, stat=spec.stat),
+        box_score_games=box_score_games(db, season=args.season),
         stat=spec.stat,
         unit=spec.unit,
         prior_mean=prior_mean,

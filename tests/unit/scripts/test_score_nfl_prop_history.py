@@ -457,6 +457,7 @@ def test_run_sportsbook_folds_the_census_into_the_payload_for_both_anchors():
         kick={GAME_KEY: (GAME_ID, KICK)},
         realized={("00-0000001", GAME_ID): 240.0},
         hist={},
+        box_score_games=frozenset({GAME_ID}),
         stat="passing_yards",
         unit="yards",
         prior_mean=215.0,
@@ -640,13 +641,14 @@ def test_score_all_scores_the_anchor_candle_and_never_looks_ahead():
 
 
 def test_score_all_records_each_skip_reason():
-    kick = {GAME_KEY: (GAME_ID, KICK)}
+    other_key, other_id = "2025-DEC07-NYJNE", "2025_14_NYJ_NE"
+    kick = {GAME_KEY: (GAME_ID, KICK), other_key: (other_id, KICK)}
     no_kick = mod.LadderKey("2025-DEC08-XXYY", "00-0000001", "passing_yards", "S")
-    no_real = mod.LadderKey(GAME_KEY, "00-0000009", "passing_yards", "S")
+    no_box = mod.LadderKey(other_key, "00-0000009", "passing_yards", "S")
     no_anch = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "S")
     ladders = {
         no_kick: [_row(KICK - timedelta(hours=3), 199.5, 60, 64)],
-        no_real: [_row(KICK - timedelta(hours=3), 199.5, 60, 64)],
+        no_box: [_row(KICK - timedelta(hours=3), 199.5, 60, 64)],
         no_anch: [_row(KICK - timedelta(minutes=30), 199.5, 60, 64)],
     }
     rows = mod.score_all(
@@ -659,8 +661,9 @@ def test_score_all_records_each_skip_reason():
         unit="yards",
         prior_mean=215.0,
         prior_sd=75.0,
+        games_with_box_score={GAME_ID},  # `other_id` has no box score yet
     )
-    assert sorted(r["skip"] for r in rows) == ["no_anchor", "no_kickoff", "no_realized"]
+    assert sorted(r["skip"] for r in rows) == ["no_anchor", "no_box_score", "no_kickoff"]
 
 
 def test_scalar_void_table_joins_box_score_presence():
@@ -769,6 +772,7 @@ def test_run_kalshi_folds_crossed_rungs_into_the_payload():
         kick={GAME_KEY: (GAME_ID, KICK)},
         realized={("00-0000001", GAME_ID): 262.0},
         hist={},
+        box_score_games=frozenset({GAME_ID}),
         stat="passing_yards",
         unit="yards",
         prior_mean=215.0,
@@ -910,3 +914,104 @@ def test_load_snapshots_counts_rotated_out_under_its_own_census_key(caplog):
     assert census["excluded_by_result"] == {"rotated_out": 2, "scalar": 1, "": 1}
     assert sum(len(v) for v in ladders.values()) == 1  # only the 'yes' row survives
     assert "rotated_out" in caplog.text
+
+
+# --- Ruling 22: a zero-involvement game is DATA, not a missing row -----------
+
+
+def _four_rungs(ts):
+    return [
+        _row(ts, 19.5, 60, 64),
+        _row(ts, 39.5, 40, 44),
+        _row(ts, 59.5, 22, 26),
+        _row(ts, 79.5, 10, 14),
+    ]
+
+
+def test_score_all_scores_a_zero_involvement_player_when_the_game_has_a_box_score():
+    """A WR with 0 targets has no player_game_stats row. The game does, so the
+    realized value IS 0 and every rung settles NO — dropping it as `no_realized`
+    systematically excised the low tail of RECYDS/REC/RSHYDS."""
+    key = mod.LadderKey(GAME_KEY, "00-0000009", "receiving_yards", "KXNFLRECYDS")
+    rows = mod.score_all(
+        {key: _four_rungs(KICK - timedelta(hours=3))},
+        {GAME_KEY: (GAME_ID, KICK)},
+        {},  # no realized row for this player
+        {},
+        anchor_hours=2.0,
+        stat="receiving_yards",
+        unit="yards",
+        prior_mean=45.0,
+        prior_sd=35.0,
+        games_with_box_score={GAME_ID},
+    )
+    assert len(rows) == 1
+    r = rows[0]
+    assert "skip" not in r
+    assert r["realized"] == 0.0 and r["zero_involvement"] is True
+    assert r["n_rungs"] == 4 and r["eligible"] is True
+    # mids .62/.42/.24/.12 vs obs 0/0/0/0 -> mean of the squared mids
+    assert r["market_mtb"] == pytest.approx((0.62**2 + 0.42**2 + 0.24**2 + 0.12**2) / 4)
+    assert mod.summarise(rows)["n_zero_involvement"] == 1
+
+
+def test_score_all_skips_a_game_with_no_box_score_at_all():
+    key = mod.LadderKey(GAME_KEY, "00-0000009", "receiving_yards", "KXNFLRECYDS")
+    rows = mod.score_all(
+        {key: _four_rungs(KICK - timedelta(hours=3))},
+        {GAME_KEY: (GAME_ID, KICK)},
+        {},
+        {},
+        anchor_hours=2.0,
+        stat="receiving_yards",
+        unit="yards",
+        prior_mean=45.0,
+        prior_sd=35.0,
+        games_with_box_score=set(),  # nothing ingested for this game yet
+    )
+    assert rows == [
+        {
+            "game_key": GAME_KEY,
+            "gsis_id": "00-0000009",
+            "stat": "receiving_yards",
+            "skip": "no_box_score",
+        }
+    ]
+    assert mod.summarise(rows)["skips"] == {"no_box_score": 1}
+    assert mod.summarise(rows)["n_zero_involvement"] == 0
+
+
+def test_score_all_sportsbook_applies_the_same_zero_involvement_rule():
+    key = mod.LadderKey(GAME_KEY, "00-0000009", "receiving_yards", "SPORTSBOOK")
+    pairs = [(19.5, 0.62), (39.5, 0.42), (59.5, 0.24), (79.5, 0.12)]
+    scored = mod.score_all_sportsbook(
+        {key: pairs},
+        {GAME_KEY: (GAME_ID, KICK)},
+        {},
+        {},
+        stat="receiving_yards",
+        unit="yards",
+        prior_mean=45.0,
+        prior_sd=35.0,
+        games_with_box_score={GAME_ID},
+    )
+    assert scored[0]["realized"] == 0.0 and scored[0]["zero_involvement"] is True
+    assert scored[0]["eligible"] is True
+    skipped = mod.score_all_sportsbook(
+        {key: pairs},
+        {GAME_KEY: (GAME_ID, KICK)},
+        {},
+        {},
+        stat="receiving_yards",
+        unit="yards",
+        prior_mean=45.0,
+        prior_sd=35.0,
+        games_with_box_score=set(),
+    )
+    assert skipped[0]["skip"] == "no_box_score"
+
+
+def test_box_score_games_reads_distinct_game_ids_for_the_season():
+    db = _FakeDb({"SELECT DISTINCT game_id": [{"game_id": GAME_ID}, {"game_id": "2025_14_NYJ_NE"}]})
+    assert mod.box_score_games(db, season=2025) == frozenset({GAME_ID, "2025_14_NYJ_NE"})
+    assert db.calls[0][1] == (2025,)
