@@ -147,6 +147,7 @@ pre-push: check
     uv run python scripts/check_portal_pages_drift.py
     uv run python scripts/check_migration_safety.py --no-heads
     uv run python scripts/audit_wiring.py --check
+    uv run python scripts/producer_census.py --check
     uv run python scripts/audit_docs_coverage.py --check
     # --- workflow + deploy gates (ci.yml workflow-lint job) ---
     bash scripts/check-cache-keys.sh .github/workflows

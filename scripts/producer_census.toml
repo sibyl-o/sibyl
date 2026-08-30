@@ -1,0 +1,23 @@
+# Shared state, who writes it, and which domains must be able to reach it.
+#
+# Checked by `scripts/producer_census.py --check` (in `just pre-push` and CI).
+# The failure it exists to catch: a DOMAIN-GATED PRODUCER with a DOMAIN-AGNOSTIC
+# CONSUMER — five incidents in this repo, most recently the weather observation
+# recorder reading a quote cache only crypto ever fills.
+#
+# Add an entry when you make a consumer depend on state some OTHER component
+# writes. `domains` is the claim under test: "every one of these can reach it."
+
+[[shared_state]]
+name = "PaperMarketClient.quote_quality"
+producer = "update_quote"
+domains = ["crypto", "weather"]
+consumers = [
+  "LiveTrader._quote_quality_info -> _stamp_quote_metadata (the ledger's two-sided touch)",
+  "LiveTrader._quote_quality_rejects (the quote-quality TRADING gate)",
+  "weather baseline observation recorder (domains/weather/baseline_observations.py)",
+]
+note = """weather is declared here because its observation recorder and its ledger
+quote stamp both read this cache. It has a real venue quote of its own —
+domains/weather/market_scanner.py reads yes_bid/yes_ask — but nothing carries it
+into the paper client, so this entry fails until that wire exists."""
