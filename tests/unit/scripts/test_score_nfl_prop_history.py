@@ -97,9 +97,26 @@ def test_game_cluster_bootstrap_ci_contains_mean():
     assert lo <= mean <= hi
 
 
-def test_executable_ev_zero_outside_band():
-    rungs = [(199.5, 90, 92), (349.5, 4, 6)]  # all outside 20-80
-    assert mod.executable_ev(rungs, np.array([0.99, 0.10]), band=(20, 80), max_spread=5) == 0.0
+def test_executable_ev_is_none_when_no_rung_is_in_band():
+    """Ruling 26: nothing tradeable is None (unmeasured), never a 0¢ edge."""
+    rungs = [(199.5, 90, 92), (349.5, 4, 6)]  # all outside 20-80, both sides
+    assert mod.executable_ev(rungs, np.array([0.99, 0.10]), band=(20, 80), max_spread=5) is None
+
+
+def test_executable_ev_reports_a_negative_best_unfloored():
+    """The pre-registered STOP conjunct is unsatisfiable if this is floored at 0.
+
+    One rung, 48/50, model p = 0.498:
+        YES @50¢: 100·0.498 − 50 − fee(50) − 1.0 = 49.8 − 50 − 2 − 1 = −3.2
+        NO  @52¢: 100·0.502 − 52 − fee(52) − 1.0 = 50.2 − 52 − 2 − 1 = −4.8
+    so the ladder's best EXECUTABLE trade loses 3.2¢. Mutation (2026-08-30):
+    restoring ``best = 0.0`` returns 0.0 and this test reddens.
+    """
+    from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
+
+    assert kalshi_fee_cents(50, 1) == 2 and kalshi_fee_cents(52, 1) == 2
+    got = mod.executable_ev([(200.0, 48, 50)], np.array([0.498]), band=(20, 80), max_spread=5)
+    assert got == pytest.approx(-3.2)
 
 
 # --- rulings ------------------------------------------------------------------
@@ -127,8 +144,8 @@ def test_executable_ev_skips_a_crossed_rung():
     """
     rungs = [(199.5, 60, 55), (249.5, 40, 44)]
     assert mod.executable_ev(rungs, np.array([1.0, 0.0])) == pytest.approx(37.0)
-    # a ladder of nothing but crossed rungs is untradeable, not free money
-    assert mod.executable_ev([(199.5, 60, 55), (249.5, 40, 35)], np.array([1.0, 1.0])) == 0.0
+    # a ladder of nothing but crossed rungs is untradeable — None, not 0¢ (Ruling 26)
+    assert mod.executable_ev([(199.5, 60, 55), (249.5, 40, 35)], np.array([1.0, 1.0])) is None
 
 
 def test_executable_ev_counts_crossed_rungs_into_the_census():
@@ -143,7 +160,7 @@ def test_executable_ev_counts_crossed_rungs_into_the_census():
         np.array([1.0, 1.0, 1.0]),
         census=all_crossed,
     )
-    assert got == 0.0
+    assert got is None
     assert all_crossed == {"crossed_rungs": 3}
 
     # the census ACCUMULATES across ladders (one dict per run, not per ladder)
@@ -500,6 +517,7 @@ def test_summarise_reports_none_exec_ev_when_no_row_carries_one():
     out = mod.summarise(rows)
     assert out["n_eligible"] == 2 and out["n_games"] == 2
     assert out["models"]["empirical_player"]["executable_ev_mean_cents"] is None
+    assert out["n_ladders_with_tradeable_rung"] == 0
     assert out["models"]["empirical_player"]["mtb_excess_mean"] == pytest.approx(0.04)
     assert out["models"]["empirical_player"]["crps_excess_mean"] == pytest.approx(-4.0)
     assert out["market"]["mtb_mean"] == pytest.approx(0.25)
@@ -540,7 +558,29 @@ def test_summarise_averages_exec_ev_per_game_when_present():
     out = mod.summarise(rows)
     assert out["n_ladders"] == 5 and out["n_eligible"] == 3
     assert out["models"]["empirical_player"]["executable_ev_mean_cents"] == pytest.approx(4.0)
+    assert out["n_ladders_with_tradeable_rung"] == 3
     assert out["skips"] == {"no_anchor": 1, "no_market": 1}
+
+
+def test_summarise_ignores_a_none_exec_ev_and_counts_the_tradeable_ladders():
+    """Ruling 26: a ladder with no in-band rung carries exec_ev_cents=None. It must
+    not be averaged in as a 0¢ edge (that pulls the mean toward 0 — the same floor
+    defect one layer up) and it must be visibly excluded from the denominator."""
+    base = {
+        "eligible": True,
+        "market_mtb": 0.30,
+        "market_crps": 40.0,
+        "empirical_player_mtb": 0.25,
+        "empirical_player_crps": 45.0,
+    }
+    rows = [
+        {**base, "game_id": "g1", "exec_ev_cents": -2.0},
+        {**base, "game_id": "g2", "exec_ev_cents": None},
+    ]
+    out = mod.summarise(rows)
+    assert out["n_eligible"] == 2
+    assert out["n_ladders_with_tradeable_rung"] == 1
+    assert out["models"]["empirical_player"]["executable_ev_mean_cents"] == pytest.approx(-2.0)
 
 
 # --- the kalshi scoring path ---------------------------------------------------

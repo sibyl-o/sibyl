@@ -120,8 +120,21 @@ def executable_ev(
     max_spread: int = 5,
     census: dict[str, int] | None = None,
     ladder_id: str = "",
-) -> float:
+) -> float | None:
     """Best one-contract taker EV (cents) over the ladder, net of fee + buffer.
+
+    UNFLOORED (Ruling 26). The return is the TRUE best net EV over the tradeable
+    in-band rungs and may be NEGATIVE — the best trade this ladder offers can still
+    lose money net of fee + slippage buffer, and that is exactly the fact the
+    pre-registered STOP conjunct reads. Returning ``max(0, ...)`` (the pre-Ruling-26
+    behaviour, ``best = 0.0`` seeded) made the statistic ``>= 0`` by construction, so
+    the STOP's "executable taker-EV <= 0" leg could never fire: a null model with zero
+    true edge reported +0.634¢ floored where the honest number was -0.079¢.
+
+    ``None`` means NOTHING was tradeable — no rung survived the crossed/one-sided/
+    spread guards with a price inside ``band`` — which is a different fact from "the
+    best tradeable rung scored 0.0¢" and must never be collapsed into it. ``summarise``
+    averages only the non-``None`` values and counts the rest.
 
     ``model_exceedance[i]`` MUST correspond to ``rungs[i]`` (same order); both are
     sorted together here so caller order cannot silently misalign them. The price
@@ -139,7 +152,7 @@ def executable_ev(
             f"rungs ({len(rungs)}) and model_exceedance ({len(model_exceedance)}) differ in length"
         )
     ordered = sorted(zip(rungs, model_exceedance, strict=True), key=lambda x: x[0][0])
-    best = 0.0
+    best: float | None = None
     for (t, bid, ask), p in ordered:
         # `ask < bid` is a CROSSED book: its spread is negative, so the max_spread
         # guard alone waves it through. Skip it so "tradeable" here means exactly
@@ -158,14 +171,13 @@ def executable_ev(
         if bid <= 0 or ask >= 100 or (ask - bid) > max_spread:
             continue
         if band[0] <= ask <= band[1]:
-            best = max(best, 100.0 * p - ask - kalshi_fee_cents(ask, 1) - SLIPPAGE_BUFFER_CENTS)
+            yes_ev = 100.0 * p - ask - kalshi_fee_cents(ask, 1) - SLIPPAGE_BUFFER_CENTS
+            best = yes_ev if best is None else max(best, yes_ev)
         no_ask = 100 - bid
         if band[0] <= no_ask <= band[1]:
-            best = max(
-                best,
-                100.0 * (1 - p) - no_ask - kalshi_fee_cents(no_ask, 1) - SLIPPAGE_BUFFER_CENTS,
-            )
-    return float(best)
+            no_ev = 100.0 * (1 - p) - no_ask - kalshi_fee_cents(no_ask, 1) - SLIPPAGE_BUFFER_CENTS
+            best = no_ev if best is None else max(best, no_ev)
+    return None if best is None else float(best)
 
 
 # ---- SQL glue (integration-tested by running it) ----------------------------
@@ -597,12 +609,17 @@ def summarise(rows: list[Row], *, model: str = "empirical_player") -> Row:
     scored = [r for r in rows if r.get("eligible") and f"{model}_mtb" in r]
     per_game: dict[str, list[float]] = defaultdict(list)
     per_game_ev: dict[str, list[float]] = defaultdict(list)
+    n_tradeable = 0
     for r in scored:
         per_game[r["game_id"]].append(r["market_mtb"] - r[f"{model}_mtb"])
         # the sportsbook path has no bid/ask, so its rows carry no EV at all — a
-        # missing key must read as "unmeasured" (None), never as a 0¢ edge.
-        if "exec_ev_cents" in r:
-            per_game_ev[r["game_id"]].append(float(r["exec_ev_cents"]))
+        # missing key must read as "unmeasured" (None), never as a 0¢ edge. Ruling 26
+        # adds the second unmeasured shape: a PRESENT key whose value is None means the
+        # Kalshi ladder had no in-band tradeable rung, which is likewise not a 0¢ edge.
+        ev = r.get("exec_ev_cents")
+        if ev is not None:
+            n_tradeable += 1
+            per_game_ev[r["game_id"]].append(float(ev))
     game_means = {g: float(np.mean(v)) for g, v in per_game.items()}
     mean, lo, hi = game_cluster_bootstrap(game_means)
     skips: dict[str, int] = defaultdict(int)
@@ -616,6 +633,10 @@ def summarise(rows: list[Row], *, model: str = "empirical_player") -> Row:
         "n_ladders": len(rows),
         "n_eligible": len(scored),
         "n_games": len(per_game),
+        # Ruling 26: how many scored ladders actually had a tradeable in-band rung.
+        # `executable_ev_mean_cents` averages over exactly these; without the count a
+        # reader cannot tell a mean over 2 ladders from a mean over 200.
+        "n_ladders_with_tradeable_rung": n_tradeable,
         # Ruling 22: scored at realized=0 because the game HAS a box score and the
         # player has no row in it. Counted so the low tail is visible, not implicit.
         "n_zero_involvement": sum(1 for r in rows if r.get("zero_involvement")),
@@ -629,6 +650,8 @@ def summarise(rows: list[Row], *, model: str = "empirical_player") -> Row:
                 "mtb_excess_mean": mean,
                 "mtb_excess_ci95": [lo, hi],
                 "crps_excess_mean": float(np.mean(crps_excess)) if scored else None,
+                # mean over GAMES of the per-game mean of the non-None per-ladder
+                # values (Ruling 26); None when no ladder in the read was tradeable.
                 "executable_ev_mean_cents": (
                     float(np.mean([np.mean(v) for v in per_game_ev.values()]))
                     if per_game_ev

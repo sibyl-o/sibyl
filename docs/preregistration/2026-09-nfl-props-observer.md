@@ -106,6 +106,13 @@ the observer stays running as pure measurement (it remains the D0
 instrument) and Phases 1-2 are not built this season. Do not spend the
 season searching other stats, anchors, or families for a passing backtest.
 
+The executable-EV conjunct reads the **unfloored** per-ladder best net EV
+(`scripts/score_nfl_prop_history.py::executable_ev`, Ruling 26): a negative
+value means the best in-band rung still LOSES net of the Kalshi taker fee and
+the 1¢ slippage buffer, and `None` — no ladder in the read had a tradeable
+in-band rung at all — counts as "≤ 0" for this STOP, because an instrument
+that never offered an executable trade has not shown executable edge.
+
 The funded sportsbook 2025 read (§1(b), operator-funded, 3,000-credit cap)
 may STOP early on the same rule applied to its own numbers — it can **never
 GO early**, because a sportsbook-only pass says nothing about whether the
