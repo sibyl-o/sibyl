@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import logging
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 from sibyl.domains.nfl_props.series import load_series
+from sibyl.exchanges.kalshi.client import ContractNotFoundError
 
 SPEC = importlib.util.spec_from_file_location(
     "capture_nfl_prop_ladders",
@@ -151,7 +153,8 @@ def test_sweep_results_fetches_closed_unresolved_tickers(monkeypatch):
     monkeypatch.setattr(mod, "write_results", lambda d, rows: written.extend(rows) or len(rows))
     n = asyncio.run(mod.sweep_results(client, Db(), now=datetime(2026, 9, 14, tzinfo=UTC)))
     assert (
-        n == 1
+        n.written == 1
+        and n.rotated_out == 0
         and written[0].result == "no"
         and written[0].settled_at == datetime(2026, 9, 11, 3, 40, tzinfo=UTC)
     )
@@ -168,7 +171,7 @@ def test_sweep_results_skips_unsettled_and_warns_at_45_days(monkeypatch, caplog)
     )
     monkeypatch.setattr(mod, "write_results", lambda d, rows: len(rows))
     n = asyncio.run(mod.sweep_results(client, Db(), now=datetime(2026, 9, 14, tzinfo=UTC)))
-    assert n == 0 and "45 days" in caplog.text
+    assert n.written == 0 and n.rotated_out == 0 and "45 days" in caplog.text
 
 
 # --- Ruling 18: the sweep is gated on QUIET tickers --------------------------
@@ -229,4 +232,42 @@ def test_sweep_only_polls_tickers_quiet_for_three_hours(monkeypatch):
     assert db.params == (now - timedelta(hours=3),)
     assert client.get_market.await_count == 1
     assert client.get_market.await_args.args == ("T-QUIET",)
-    assert n == 1 and [w.ticker for w in written] == ["T-QUIET"]
+    assert n.written == 1 and n.rotated_out == 0
+    assert [w.ticker for w in written] == ["T-QUIET"]
+
+
+# --- Ruling 19: a 404 is a TERMINAL state, not an hourly retry ---------------
+
+
+def test_sweep_writes_a_terminal_rotated_out_row_on_404(monkeypatch, caplog):
+    """Kalshi rotates settled markets out ~2-3 months after settlement. Before this,
+    the 404 hit the blanket `except Exception`, logged ERROR and was retried every
+    hour forever — and the archive never recorded what became of the ticker."""
+    now = datetime(2026, 9, 14, 12, tzinfo=UTC)
+
+    class Db(FakeDb):
+        def fetch_all_dicts(self, q, p=None):
+            return [
+                {
+                    "ticker": "T-GONE",
+                    "first_seen": datetime(2026, 6, 1, tzinfo=UTC),
+                    "last_seen": datetime(2026, 6, 2, tzinfo=UTC),
+                }
+            ]
+
+    client = MagicMock()
+    client.get_market = AsyncMock(side_effect=ContractNotFoundError("Not found: /markets/T-GONE"))
+    written = []
+    monkeypatch.setattr(mod, "write_results", lambda d, rows_: written.extend(rows_) or len(rows_))
+
+    with caplog.at_level(logging.WARNING, logger="nfl_props.capture"):
+        sweep = asyncio.run(mod.sweep_results(client, Db(), now=now))
+
+    assert mod.ROTATED_OUT == "rotated_out"
+    assert sweep.rotated_out == 1 and sweep.written == 1
+    assert len(written) == 1
+    row = written[0]
+    assert row.ticker == "T-GONE" and row.result == "rotated_out"
+    assert row.settled_at is None and row.settlement_value is None and row.close_time is None
+    assert "T-GONE" in caplog.text and "rotated out" in caplog.text
+    assert not any(r.levelno >= logging.ERROR for r in caplog.records)  # terminal, not an error

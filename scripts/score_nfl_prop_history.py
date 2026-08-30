@@ -225,7 +225,7 @@ _MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "N
 _SOURCES = ("candlestick", "live")  # preference order — candlestick supersedes live
 
 
-def preferred_source_rows(rows: list[Row]) -> tuple[list[Row], dict[str, int]]:
+def preferred_source_rows(rows: list[Row]) -> tuple[list[Row], Row]:
     """Per TICKER, keep the rows of the PREFERRED source: candlestick when that ticker
     has any candlestick row, else live (Ruling 16b).
 
@@ -237,7 +237,7 @@ def preferred_source_rows(rows: list[Row]) -> tuple[list[Row], dict[str, int]]:
     logged at WARNING, never silently kept).
     """
     with_candles = {r["ticker"] for r in rows if r.get("source") == "candlestick"}
-    census = {
+    census: Row = {
         "tickers_candlestick": len(with_candles),
         "tickers_live": 0,
         "superseded_live_rows": 0,
@@ -267,13 +267,22 @@ def preferred_source_rows(rows: list[Row]) -> tuple[list[Row], dict[str, int]]:
     return kept, census
 
 
+ROTATED_OUT = "rotated_out"  # capture_nfl_prop_ladders.ROTATED_OUT — a 404 is terminal
+
+
 def load_snapshots(db: Db, *, series: str) -> tuple[dict[LadderKey, list[Row]], int, int, Row]:
     """Snapshot rows grouped per ladder, one source per ticker (candlestick preferred).
 
-    Returns (ladders, n_unresolved_rows, n_nonbinary_rows, source_census). Rows with
-    gsis_id NULL or result not in {yes,no} are EXCLUDED here and COUNTED (scalar/void
-    ladders are reported by scalar_void_table, never scored)."""
-    rows, source_census = preferred_source_rows(db.fetch_all_dicts(_LADDERS_SQL, (series,)))
+    Returns (ladders, n_unresolved_rows, n_nonbinary_rows, census). Rows with gsis_id
+    NULL or result not in {yes,no} are EXCLUDED here and COUNTED (scalar/void ladders
+    are reported by scalar_void_table, never scored).
+
+    ``census["excluded_by_result"]`` breaks the non-binary exclusions out BY RESULT, so
+    ``rotated_out`` (Ruling 19: the market 404'd, the venue will never say how it
+    settled) and ``scalar`` and the still-empty ``''`` are three visibly different
+    things rather than one "no result" lump."""
+    rows, census = preferred_source_rows(db.fetch_all_dicts(_LADDERS_SQL, (series,)))
+    by_result: dict[str, int] = defaultdict(int)
     out: dict[LadderKey, list[Row]] = defaultdict(list)
     unresolved = nonbinary = 0
     for r in rows:
@@ -282,9 +291,18 @@ def load_snapshots(db: Db, *, series: str) -> tuple[dict[LadderKey, list[Row]], 
             continue
         if r["result"] not in ("yes", "no"):
             nonbinary += 1
+            by_result[str(r["result"] or "")] += 1
             continue
         out[LadderKey(r["game_key"], r["gsis_id"], r["stat"], r["series"])].append(r)
-    return dict(out), unresolved, nonbinary, source_census
+    census["excluded_by_result"] = dict(by_result)
+    if by_result.get(ROTATED_OUT):
+        logger.warning(
+            "%d snapshot row(s) excluded as %s — the market 404'd before it could be "
+            "settled-read; counted, never folded into 'no result'",
+            by_result[ROTATED_OUT],
+            ROTATED_OUT,
+        )
+    return dict(out), unresolved, nonbinary, census
 
 
 def kickoff_index(db: Db, *, season: int) -> dict[str, tuple[str, datetime]]:
@@ -671,7 +689,7 @@ def _run_kalshi(
     db: Db, inp: ScoreInputs, *, series: str, season: int, anchors: tuple[float, float]
 ) -> tuple[list[Row], list[Row], Row]:
     """Kalshi snapshots as the market. Returns (primary rows, secondary rows, payload extras)."""
-    ladders, n_unresolved, n_nonbinary, source_census = load_snapshots(db, series=series)
+    ladders, n_unresolved, n_nonbinary, snapshot_census = load_snapshots(db, series=series)
 
     def _score(hours: float) -> tuple[list[Row], int]:
         census: dict[str, int] = {}
@@ -694,7 +712,7 @@ def _run_kalshi(
     extras: Row = {
         "n_unresolved_rows": n_unresolved,
         "n_nonbinary_rows": n_nonbinary,
-        "snapshot_sources": source_census,
+        "snapshot_census": snapshot_census,
         "crossed_rungs": {"primary": primary_crossed, "secondary": secondary_crossed},
         "scalar_void": scalar_void_table(db, series=series, season=season, kick=inp.kick),
     }
@@ -817,7 +835,7 @@ def main() -> None:
             payload.get("skips"),
             payload.get("n_unresolved_rows"),
             payload.get("n_nonbinary_rows"),
-            payload.get("snapshot_sources"),
+            payload.get("snapshot_census"),
             out,
             code,
         )

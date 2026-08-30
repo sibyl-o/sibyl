@@ -28,7 +28,7 @@ from sibyl.domains.nfl_props.store import (
     write_unresolved,
 )
 from sibyl.exchanges.kalshi.auth import KalshiAuth
-from sibyl.exchanges.kalshi.client import KalshiClient
+from sibyl.exchanges.kalshi.client import ContractNotFoundError, KalshiClient
 
 logger = logging.getLogger("nfl_props.capture")
 
@@ -40,6 +40,15 @@ class CaptureStats:
     unparsed: int = 0
     unresolved: int = 0
     results_swept: int = 0
+    rotated_out: int = 0
+
+
+@dataclass
+class SweepStats:
+    """What the results sweep did. ``rotated_out`` is a TERMINAL outcome, not an error."""
+
+    written: int = 0
+    rotated_out: int = 0
 
 
 async def capture_once(
@@ -122,12 +131,17 @@ HAVING MAX(s.captured_at) < %s
 
 SWEEP_QUIET_HOURS = 3  # a ticker absent from the last 3 hourly captures has closed
 
+# A terminal `result` that is NOT a Kalshi settlement: the market 404'd, so the venue
+# will never tell us how it settled. Written once so the ticker leaves the candidate
+# set; the scorer excludes it and counts it under its own census key (Ruling 19).
+ROTATED_OUT = "rotated_out"
+
 RESULT_STALE_DAYS = (
     45  # Kalshi rotates settled markets out of its API at ~60-90 days (verified 2026-08-29)
 )
 
 
-async def sweep_results(client, db, *, now: datetime) -> int:
+async def sweep_results(client, db, *, now: datetime) -> SweepStats:
     """Harvest `result`/`settlement_ts` for every QUIET snapshotted ticker with no result.
 
     Kalshi is the settlement authority but only for ~2-3 months; after that the
@@ -143,11 +157,36 @@ async def sweep_results(client, db, *, now: datetime) -> int:
     cutoff = now - timedelta(hours=SWEEP_QUIET_HOURS)
     rows = db.fetch_all_dicts(_UNRESOLVED_RESULTS_SQL, (cutoff,))
     out: list[MarketResult] = []
+    rotated = 0
     for r in rows:
         age_days = (now - r["first_seen"]).days
         try:
             m = await client.get_market(r["ticker"])
-        except Exception as exc:  # noqa: BLE001 — a 404 here IS the rotation event; must be loud
+        except ContractNotFoundError:
+            # A 404 is AUTHORITATIVE rotated-out (the crypto settlement reconciler makes
+            # the same call). Without a terminal row the ticker stays a candidate and is
+            # re-polled every hour forever, and the archive never says what became of it.
+            rotated += 1
+            logger.warning(
+                "results sweep: %s 404s after %d days — rotated out of the Kalshi API; "
+                "writing terminal result='%s'",
+                r["ticker"],
+                age_days,
+                ROTATED_OUT,
+            )
+            out.append(
+                MarketResult(
+                    ticker=str(r["ticker"]),
+                    event_ticker="",
+                    result=ROTATED_OUT,
+                    expiration_value=None,
+                    settlement_value=None,
+                    settled_at=None,
+                    close_time=None,
+                )
+            )
+            continue
+        except Exception as exc:  # noqa: BLE001 — count + continue; the ticker stays a candidate
             logger.error(
                 "results sweep: %s unreadable after %d days: %s", r["ticker"], age_days, exc
             )
@@ -172,7 +211,7 @@ async def sweep_results(client, db, *, now: datetime) -> int:
                 close_time=_parse_ts(m.get("close_time")),
             )
         )
-    return write_results(db, out)
+    return SweepStats(written=write_results(db, out), rotated_out=rotated)
 
 
 def _parse_ts(s: str | None) -> datetime | None:
@@ -197,7 +236,8 @@ async def _main(args: argparse.Namespace) -> int:
             resolver=PlayerResolver(db),
             status=args.status,
         )
-        stats.results_swept = await sweep_results(client, db, now=now)
+        sweep = await sweep_results(client, db, now=now)
+        stats.results_swept, stats.rotated_out = sweep.written, sweep.rotated_out
     except Exception:  # noqa: BLE001 — a oneshot must report, not raise into systemd silently
         logger.exception("capture failed")
         return 1

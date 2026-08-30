@@ -577,13 +577,14 @@ def test_load_snapshots_excludes_and_counts_unresolved_and_nonbinary():
             ]
         }
     )
-    ladders, unresolved, nonbinary, sources = mod.load_snapshots(db, series="KXNFLPASSYDS")
+    ladders, unresolved, nonbinary, census = mod.load_snapshots(db, series="KXNFLPASSYDS")
     assert unresolved == 1 and nonbinary == 2
-    assert sources == {
+    assert census == {
         "tickers_candlestick": 5,
         "tickers_live": 0,
         "superseded_live_rows": 0,
         "unknown_source_rows": 0,
+        "excluded_by_result": {"scalar": 1, "": 1},
     }
     key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
     assert list(ladders) == [key] and len(ladders[key]) == 2
@@ -832,13 +833,14 @@ def test_load_snapshots_prefers_candlestick_per_ticker_and_falls_back_to_live():
         _snap_row("t2", "00-0000002", "no", source="live", floor_strike=249.5),
     ]
     db = _FakeDb({"nfl_prop_ladder_snapshots": rows})
-    ladders, unresolved, nonbinary, sources = mod.load_snapshots(db, series="KXNFLPASSYDS")
+    ladders, unresolved, nonbinary, census = mod.load_snapshots(db, series="KXNFLPASSYDS")
     assert (unresolved, nonbinary) == (0, 0)
-    assert sources == {
+    assert census == {
         "tickers_candlestick": 1,
         "tickers_live": 1,
         "superseded_live_rows": 1,
         "unknown_source_rows": 0,
+        "excluded_by_result": {},
     }
     k1 = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
     k2 = mod.LadderKey(GAME_KEY, "00-0000002", "passing_yards", "KXNFLPASSYDS")
@@ -887,5 +889,24 @@ def test_main_writes_an_unmeasurable_payload_and_exits_2(monkeypatch, tmp_path, 
     payload = json.loads(out.read_text())
     assert payload["verdict"] == "unmeasurable"
     assert payload["n_ladders"] == 0 and payload["n_eligible"] == 0
-    assert payload["snapshot_sources"]["tickers_candlestick"] == 0
+    assert payload["snapshot_census"]["tickers_candlestick"] == 0
     assert "UNMEASURABLE" in caplog.text
+
+
+def test_load_snapshots_counts_rotated_out_under_its_own_census_key(caplog):
+    """Ruling 19: a 404'd market is excluded like `scalar` — and visible as itself,
+    never folded into an undifferentiated "no result" lump."""
+    rows = [
+        _snap_row("t1", "00-0000001", "yes"),
+        _snap_row("t2", "00-0000001", "rotated_out"),
+        _snap_row("t3", "00-0000001", "rotated_out"),
+        _snap_row("t4", "00-0000001", "scalar"),
+        _snap_row("t5", "00-0000001", ""),
+    ]
+    db = _FakeDb({"nfl_prop_ladder_snapshots": rows})
+    with caplog.at_level(logging.WARNING, logger="nfl_props.score"):
+        ladders, unresolved, nonbinary, census = mod.load_snapshots(db, series="KXNFLPASSYDS")
+    assert unresolved == 0 and nonbinary == 4
+    assert census["excluded_by_result"] == {"rotated_out": 2, "scalar": 1, "": 1}
+    assert sum(len(v) for v in ladders.values()) == 1  # only the 'yes' row survives
+    assert "rotated_out" in caplog.text
