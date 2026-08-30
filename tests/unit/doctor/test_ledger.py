@@ -626,8 +626,11 @@ def test_the_census_sql_actually_selects_the_real_row_columns():
     # assert the FILTER, not just the alias — `0 AS real_rows` satisfies an
     # alias check while measuring nothing, which mutation testing demonstrated.
     sql = " ".join(_LEDGER_AGGREGATE_SQL.split())
-    assert "COUNT(*) FILTER (WHERE COALESCE(record_only, FALSE) = FALSE) AS real_rows" in sql
-    assert (
-        "MAX(settled_at) FILTER ( WHERE COALESCE(record_only, FALSE) = FALSE ) AS newest_real_settled_at"
-        in sql
-    )
+    # "Real" means NOT A SHADOW, which is not the same as "not record_only".
+    # Weather's unselected baseline writes record_only rows that ARE the primary
+    # measurement cohort; classifying them as shadow would let
+    # `newest_real_settled_at` age on any stretch where nothing cleared
+    # min_edge_cents, and page CRITICAL for a book working normally.
+    _REAL = "COALESCE(record_only, FALSE) = FALSE OR strategy = 'weather_baseline'"
+    assert f"COUNT(*) FILTER ( WHERE {_REAL} ) AS real_rows" in sql
+    assert f"MAX(settled_at) FILTER ( WHERE {_REAL} ) AS newest_real_settled_at" in sql

@@ -93,25 +93,53 @@ _TABLE_PRESENT_SQL = "SELECT to_regclass(%s) IS NOT NULL AS table_present"
 # One pass, one row per domain, no row transfer. `now()` rides along so ages are
 # computed against the DATABASE clock: doctor is often run from a laptop over a
 # tunnel, and a skewed local clock would silently manufacture or hide staleness.
+# Weather's unselected market baseline (`domains/weather/baseline_observations.py`)
+# writes one `record_only` row per SCANNED contract. Those rows are a MEASUREMENT
+# COHORT, not a shadow and not a trade, and three statistics here would misread
+# them without saying so:
+#
+#   * they are uniformly side='yes' by construction, so counting them in the
+#     side split dilutes a genuine NO-skew toward zero — hiding the very
+#     asymmetry this probe was written for (the 2026-07-31 inverted baseline);
+#   * they carry a validated two-sided quote, so a 49/51 book legitimately mids
+#     to 50 and is NOT the "paper daemon had no quote" placeholder;
+#   * they ARE the primary weather cohort, so treating record_only as "shadow"
+#     would let `newest_real_settled_at` age whenever nothing cleared
+#     min_edge_cents and page CRITICAL for a book that is working normally.
+#
+# `strategy` is a persisted ledger column, so it discriminates them in SQL
+# without a migration.
+_BASELINE_OBSERVATION = "strategy = 'weather_baseline'"
+
 _LEDGER_AGGREGATE_SQL = f"""
 SELECT
     domain,
     now() AS db_now,
     COUNT(*) AS settled_rows,
-    COUNT(*) FILTER (WHERE lower(btrim(side)) = 'no') AS side_no_rows,
-    COUNT(*) FILTER (WHERE lower(btrim(side)) = 'yes') AS side_yes_rows,
-    COUNT(*) FILTER (WHERE side IS NULL) AS side_null_rows,
+    COUNT(*) FILTER (
+        WHERE lower(btrim(side)) = 'no' AND NOT {_BASELINE_OBSERVATION}
+    ) AS side_no_rows,
+    COUNT(*) FILTER (
+        WHERE lower(btrim(side)) = 'yes' AND NOT {_BASELINE_OBSERVATION}
+    ) AS side_yes_rows,
+    COUNT(*) FILTER (
+        WHERE side IS NULL AND NOT {_BASELINE_OBSERVATION}
+    ) AS side_null_rows,
     COUNT(*) FILTER (
         WHERE side IS NOT NULL AND lower(btrim(side)) NOT IN ('yes', 'no')
+              AND NOT {_BASELINE_OBSERVATION}
     ) AS side_unrecognized_rows,
     COUNT(*) FILTER (
         WHERE market_price_cents = {_PLACEHOLDER_MARKET_CENTS}
+              AND NOT {_BASELINE_OBSERVATION}
     ) AS placeholder_price_rows,
     COUNT(*) FILTER (WHERE market_price_cents IS NULL) AS null_price_rows,
     MAX(settled_at) AS newest_settled_at,
-    COUNT(*) FILTER (WHERE COALESCE(record_only, FALSE) = FALSE) AS real_rows,
+    COUNT(*) FILTER (
+        WHERE COALESCE(record_only, FALSE) = FALSE OR {_BASELINE_OBSERVATION}
+    ) AS real_rows,
     MAX(settled_at) FILTER (
-        WHERE COALESCE(record_only, FALSE) = FALSE
+        WHERE COALESCE(record_only, FALSE) = FALSE OR {_BASELINE_OBSERVATION}
     ) AS newest_real_settled_at
 FROM alpha_event_ledger
 WHERE {_SETTLED_POPULATION}
