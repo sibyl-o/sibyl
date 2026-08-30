@@ -4,10 +4,14 @@
 # venue's ~2-3 month retention window, plus the results sweep. Record-only:
 # writes candlesticks + results into nfl_prop_ladder_snapshots /
 # nfl_prop_market_results. Places NO orders.
-# --resume is REQUIRED — without it, a fully-caught-up re-run reprocesses every
-# already-settled market and every insert conflicts, so exit_code() reads zero
-# new rows against nonzero listed events as the market-rotation detection
-# signature (exit 2) on every run, not just a genuine rotation.
+# --resume is REQUIRED — without it, a fully-caught-up re-run re-fetches the
+# candlesticks of every already-archived market (a wasted API spend), and every
+# insert conflicts. The done-set is this script's OWN output — tickers that
+# already have a source='candlestick' snapshot row (Ruling 16a) — NOT the
+# settlement results the hourly capture's sweep writes within ~1h of every
+# settlement; keying on those marked every in-season market done before this
+# unit ever ran and archived zero candles. Skipped tickers count as work, so a
+# caught-up run exits 0, not the exit-2 rotation signature.
 # Deploy (gmk): scripts/sync_user_units.sh; systemctl --user daemon-reload;
 #               systemctl --user enable --now sibyl-nfl-props-backfill.timer
 Description=Sibyl NFL prop history backfill (weekly, resumable, record-only)

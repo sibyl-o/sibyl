@@ -10,7 +10,19 @@ settlement_value, settlement_ts). An event that lists but returns zero markets
 is the rotation signature — counted, logged at WARNING, never treated as done.
 Rate: authenticated client (20 r/s). Run weekly (Tue, after the capture) so the
 archive stays complete for whatever the hourly capture missed.
-Exit 2 if events were listed but no candles were written.
+
+``--resume`` skips tickers that already carry THIS script's own output — a
+``source='candlestick'`` row in nfl_prop_ladder_snapshots (Ruling 16a). It
+deliberately does NOT key on nfl_prop_market_results: the hourly capture's
+results sweep writes a result row within ~1h of every settlement, so a
+result-keyed done-set marks every in-season market done before the Tuesday
+backfill ever runs, and no candlestick history is ever archived. The done-set
+is unscoped by season because nfl_prop_ladder_snapshots carries no `season`
+column (the ticker's season lives in the ticker text; migration 064).
+
+Exit 2 if events were listed but no candles were written AND nothing was
+skipped as already-done (a fully caught-up run skips, which is work, not a
+silent empty).
 """
 
 from __future__ import annotations
@@ -194,8 +206,24 @@ async def backfill_series(
     return st
 
 
+# Ruling 16a: the done-set is THIS script's own output — a candlestick row — not a
+# settlement result. The hourly capture's results sweep writes nfl_prop_market_results
+# within ~1h of settlement, so keying on `result <> ''` marked every in-season market
+# done before the weekly backfill could archive a single candle. Unscoped by season:
+# nfl_prop_ladder_snapshots has no `season` column (migration 064).
+_RESUME_DONE_SQL = (
+    "SELECT DISTINCT ticker FROM nfl_prop_ladder_snapshots WHERE source = 'candlestick'"
+)
+
+
 def exit_code(st: BackfillStats) -> int:
-    return 2 if (st.events > 0 and st.candles == 0) or st.errors > 0 else 0
+    """0 ok · 2 DETECTION (listed events produced nothing and nothing was skipped).
+
+    ``skipped`` counts as work: a caught-up ``--resume`` run legitimately writes
+    zero candles because every market already has its candlestick history, and
+    that must not read as the rotation signature (Ruling 16a).
+    """
+    return 2 if (st.events > 0 and st.candles == 0 and st.skipped == 0) or st.errors > 0 else 0
 
 
 async def _main(args: argparse.Namespace) -> int:
@@ -203,14 +231,7 @@ async def _main(args: argparse.Namespace) -> int:
     wanted = args.series.split(",") if args.series else series_for_season(series, args.season)
     client = KalshiClient(KalshiAuth.from_env())
     db = SibylDatabase.from_env()
-    done = (
-        {
-            r[0]
-            for r in db.fetch_all("SELECT ticker FROM nfl_prop_market_results WHERE result <> ''")
-        }
-        if args.resume
-        else set()
-    )
+    done = {r[0] for r in db.fetch_all(_RESUME_DONE_SQL)} if args.resume else set()
     worst = 0
     try:
         for s in wanted:

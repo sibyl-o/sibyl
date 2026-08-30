@@ -1945,6 +1945,8 @@ if __name__ == "__main__":
     main()
 ```
 
+> **Amended by the final review (Ruling 16):** the `--resume` done-set is `SELECT DISTINCT ticker FROM nfl_prop_ladder_snapshots WHERE source = 'candlestick'` (the backfill's OWN output), not `nfl_prop_market_results WHERE result <> ''` — the hourly capture's results sweep writes a result within ~1h of settlement, so the result-keyed set marked every in-season market done before this script ever ran; `exit_code` now treats `skipped` as work.
+
 `get_markets` returns `parse_market_listing` dicts; the `open_time`/`close_time`/`expiration_value`/`settlement_ts`/`settlement_value` passthroughs were added in Task 2. Add a script import of `write_unresolved` (Task 4). Settled markets have `status="finalized"`.
 
 - [ ] **Step 4: Run tests** — PASS. Then run the real backfill for PASSYDS on the local docker DB (`--season 2026 --series KXNFLPASSYDS`): expect ~26 preseason events, ~266 markets, and candle rows for each; `empty_events` should be 0 today (they are inside the window). Spot-check `SELECT result, count(*) FROM nfl_prop_market_results GROUP BY 1` (expect yes/no plus a few `scalar`). Running it with `--season 2025` must report `empty_events == events` and exit 2 — that is the rotation signature, and it is the test that the design's history assumption is dead.
@@ -3157,6 +3159,8 @@ def main() -> None:
     write_report(out, payload)
     logger.info("wrote %s: %s", out, {k: payload[k] for k in ("n_ladders", "n_eligible", "n_games", "skips")})
 ```
+
+> **Amended by the final review (Ruling 16):** `_LADDERS_SQL` no longer filters `s.source = 'candlestick'`; it selects `s.source` and `preferred_source_rows` picks, per ticker, candlestick when the ticker has any candlestick row and live otherwise — otherwise the in-season paired read scores zero ladders, because a live-captured settled ladder never gets a candlestick row.
 
 Remove the stray `s_w = next(...)` line in `score_all` when implementing (it is a leftover that does nothing — the strictly-earlier filter is the `(s, w) < (game_season, game_week)` comprehension). Add unit tests for: `kickoff_index`'s date rule with a fake db row `kickoff=2026-09-11T00:20:00Z, away='SF', home='LA'` → key `2026-SEP10-SFLAR`; `sportsbook_ladders` picking the book with the most lines (tie → draftkings) and honouring the anchor cutoff (a row after `kickoff − anchor` must be ignored) with a fake db; and `score_all_sportsbook` marking a 3-line ladder ineligible and a 5-line ladder eligible. `summarise` must tolerate rows without `exec_ev_cents` (sportsbook path) — `executable_ev_mean_cents` is then `None`. The JSON report schema (add `"market_source": "kalshi"|"sportsbook"`):
 

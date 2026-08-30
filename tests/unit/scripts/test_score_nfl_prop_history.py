@@ -545,22 +545,26 @@ def test_summarise_averages_exec_ev_per_game_when_present():
 # --- the kalshi scoring path ---------------------------------------------------
 
 
+def _snap_row(ticker, gsis, result, source="candlestick", floor_strike=199.5):
+    return {
+        "game_key": GAME_KEY,
+        "event_ticker": "E",
+        "series": "KXNFLPASSYDS",
+        "stat": "passing_yards",
+        "gsis_id": gsis,
+        "player_key": "P",
+        "ticker": ticker,
+        "floor_strike": floor_strike,
+        "yes_bid": 60,
+        "yes_ask": 64,
+        "captured_at": KICK - timedelta(hours=3),
+        "result": result,
+        "source": source,
+    }
+
+
 def test_load_snapshots_excludes_and_counts_unresolved_and_nonbinary():
-    def snap(ticker, gsis, result):
-        return {
-            "game_key": GAME_KEY,
-            "event_ticker": "E",
-            "series": "KXNFLPASSYDS",
-            "stat": "passing_yards",
-            "gsis_id": gsis,
-            "player_key": "P",
-            "ticker": ticker,
-            "floor_strike": 199.5,
-            "yes_bid": 60,
-            "yes_ask": 64,
-            "captured_at": KICK - timedelta(hours=3),
-            "result": result,
-        }
+    snap = _snap_row
 
     db = _FakeDb(
         {
@@ -573,8 +577,14 @@ def test_load_snapshots_excludes_and_counts_unresolved_and_nonbinary():
             ]
         }
     )
-    ladders, unresolved, nonbinary = mod.load_snapshots(db, series="KXNFLPASSYDS")
+    ladders, unresolved, nonbinary, sources = mod.load_snapshots(db, series="KXNFLPASSYDS")
     assert unresolved == 1 and nonbinary == 2
+    assert sources == {
+        "tickers_candlestick": 5,
+        "tickers_live": 0,
+        "superseded_live_rows": 0,
+        "unknown_source_rows": 0,
+    }
     key = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
     assert list(ladders) == [key] and len(ladders[key]) == 2
 
@@ -719,7 +729,7 @@ def caplog_at_warning():
         log.removeHandler(sink)
 
 
-def _snap(ts, fs, bid, ask, gsis="00-0000001"):
+def _snap(ts, fs, bid, ask, gsis="00-0000001", source="candlestick"):
     return {
         "game_key": GAME_KEY,
         "event_ticker": "E",
@@ -732,6 +742,7 @@ def _snap(ts, fs, bid, ask, gsis="00-0000001"):
         "yes_bid": bid,
         "yes_ask": ask,
         "captured_at": ts,
+        "source": source,
         "result": "yes",
     }
 
@@ -805,3 +816,76 @@ def test_write_report_writes_json_and_markdown(tmp_path):
     assert back["models"]["empirical_player"]["executable_ev_mean_cents"] == 2.0
     md = out.with_suffix(".md").read_text()
     assert "KXNFLPASSYDS" in md and "preseason" in md and "scalar-settled markets 1" in md
+
+
+# --- Ruling 16b: the in-season paired read must SEE the live snapshots ---------
+
+
+def test_load_snapshots_prefers_candlestick_per_ticker_and_falls_back_to_live():
+    """Against HEAD this test is impossible to pass: `_LADDERS_SQL` filtered
+    `source = 'candlestick'`, so an in-season ticker that only ever had live
+    captures produced zero ladders and the Sep-22 look read n=0."""
+    rows = [
+        _snap_row("t1", "00-0000001", "yes", source="live", floor_strike=199.5),
+        _snap_row("t1", "00-0000001", "yes", source="candlestick", floor_strike=199.5),
+        _snap_row("t2", "00-0000002", "no", source="live", floor_strike=224.5),
+        _snap_row("t2", "00-0000002", "no", source="live", floor_strike=249.5),
+    ]
+    db = _FakeDb({"nfl_prop_ladder_snapshots": rows})
+    ladders, unresolved, nonbinary, sources = mod.load_snapshots(db, series="KXNFLPASSYDS")
+    assert (unresolved, nonbinary) == (0, 0)
+    assert sources == {
+        "tickers_candlestick": 1,
+        "tickers_live": 1,
+        "superseded_live_rows": 1,
+        "unknown_source_rows": 0,
+    }
+    k1 = mod.LadderKey(GAME_KEY, "00-0000001", "passing_yards", "KXNFLPASSYDS")
+    k2 = mod.LadderKey(GAME_KEY, "00-0000002", "passing_yards", "KXNFLPASSYDS")
+    assert [r["source"] for r in ladders[k1]] == ["candlestick"]  # candlestick supersedes live
+    assert [r["source"] for r in ladders[k2]] == ["live", "live"]  # live-only ticker is USED
+    assert sorted(r["ticker"] for r in ladders[k1] + ladders[k2]) == ["t1", "t2", "t2"]
+
+
+def test_preferred_source_rows_drops_and_counts_an_unknown_source(caplog):
+    rows = [
+        _snap_row("t1", "00-0000001", "yes", source="live"),
+        _snap_row("t1", "00-0000001", "yes", source="guess"),
+    ]
+    with caplog.at_level(logging.WARNING, logger="nfl_props.score"):
+        kept, census = mod.preferred_source_rows(rows)
+    assert len(kept) == 1 and kept[0]["source"] == "live"
+    assert census["unknown_source_rows"] == 1
+    assert "outside" in caplog.text and "t1" in caplog.text
+
+
+def test_verdict_and_exit_code_are_pinned_on_an_empty_read():
+    assert mod.verdict({"n_ladders": 0}) == "unmeasurable"
+    assert mod.exit_code({"n_ladders": 0}) == 2
+    assert mod.verdict({"n_ladders": 3}) == "measurable"
+    assert mod.exit_code({"n_ladders": 3}) == 0
+
+
+class _EmptyDb:
+    """Every query returns zero rows — the in-season failure mode this look had."""
+
+    def fetch_all_dicts(self, query, params=None):
+        return []
+
+
+def test_main_writes_an_unmeasurable_payload_and_exits_2(monkeypatch, tmp_path, caplog):
+    out = tmp_path / "paired_read.json"
+    monkeypatch.setattr(mod.SibylDatabase, "from_env", staticmethod(lambda *a, **k: _EmptyDb()))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["score_nfl_prop_history.py", "--season", "2026", "--out", str(out), "--label", "empty"],
+    )
+    with caplog.at_level(logging.ERROR, logger="nfl_props.score"), pytest.raises(SystemExit) as exc:
+        mod.main()
+    assert exc.value.code == 2
+    payload = json.loads(out.read_text())
+    assert payload["verdict"] == "unmeasurable"
+    assert payload["n_ladders"] == 0 and payload["n_eligible"] == 0
+    assert payload["snapshot_sources"]["tickers_candlestick"] == 0
+    assert "UNMEASURABLE" in caplog.text

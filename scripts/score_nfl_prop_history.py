@@ -11,6 +11,11 @@ the Aug-2026 preseason and the weekly runs thereafter are the n=19/50/100 looks.
 ``--market-source sportsbook`` (Ruling 1) swaps the market for the de-vigged
 alternate lines in ``nfl_prop_odds_lines`` — the funded 2025 prior. That path
 has no bid/ask, so it reports no executable EV.
+
+Exit codes: 0 a measurable read · 2 DETECTION — zero ladders survived
+eligibility, so the look is ``"verdict": "unmeasurable"``. The JSON payload is
+written EITHER way (with its census), because "the scorer wrote nothing" and
+"the scorer wrote a zero" must be told apart by a reader who only has the file.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sys
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -164,12 +170,17 @@ def executable_ev(
 
 # ---- SQL glue (integration-tested by running it) ----------------------------
 
+# Ruling 16b: BOTH sources are read and the preference is applied in Python
+# (`preferred_source_rows`). The old `WHERE s.source = 'candlestick'` made the
+# in-season read return zero ladders — the weekly backfill only archives candles
+# for markets it has not already seen, so a live-captured, settled ladder existed
+# only as source='live' rows and the scorer could not see it.
 _LADDERS_SQL = """
 SELECT s.game_key, s.event_ticker, s.series, s.stat, s.gsis_id, s.player_key, s.ticker,
-       s.floor_strike, s.yes_bid, s.yes_ask, s.captured_at, r.result
+       s.floor_strike, s.yes_bid, s.yes_ask, s.captured_at, s.source, r.result
 FROM nfl_prop_ladder_snapshots s
 JOIN nfl_prop_market_results r USING (ticker)
-WHERE s.source = 'candlestick' AND s.series = %s
+WHERE s.series = %s
 """
 _KICKOFF_SQL = (
     "SELECT game_id, season, week, home_team, away_team, kickoff FROM games WHERE season = %s"
@@ -211,11 +222,58 @@ _DB_TO_KALSHI = {"LA": "LAR", "JAX": "JAC", "WAS": "WSH"}  # inverse of teams._T
 _MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 
 
-def load_snapshots(db: Db, *, series: str) -> tuple[dict[LadderKey, list[Row]], int, int]:
-    """Candlestick rows grouped per ladder; returns (ladders, n_unresolved_rows, n_nonbinary_rows).
-    Rows with gsis_id NULL or result not in {yes,no} are EXCLUDED here and COUNTED (scalar/void
+_SOURCES = ("candlestick", "live")  # preference order — candlestick supersedes live
+
+
+def preferred_source_rows(rows: list[Row]) -> tuple[list[Row], dict[str, int]]:
+    """Per TICKER, keep the rows of the PREFERRED source: candlestick when that ticker
+    has any candlestick row, else live (Ruling 16b).
+
+    The two sources are the same ladder measured twice — the hourly capture's live
+    quotes and the weekly backfill's candles — so mixing them inside one ticker would
+    let `anchor_snapshot` pick a live row for one rung and a candle for the next.
+    Every dropped row is COUNTED: `superseded_live_rows` (a live row a candle
+    replaced) and `unknown_source_rows` (a source outside migration 064's CHECK —
+    logged at WARNING, never silently kept).
+    """
+    with_candles = {r["ticker"] for r in rows if r.get("source") == "candlestick"}
+    census = {
+        "tickers_candlestick": len(with_candles),
+        "tickers_live": 0,
+        "superseded_live_rows": 0,
+        "unknown_source_rows": 0,
+    }
+    live_tickers: set[str] = set()
+    kept: list[Row] = []
+    for r in rows:
+        src = r.get("source")
+        if src not in _SOURCES:
+            census["unknown_source_rows"] += 1
+            logger.warning(
+                "snapshot source %r outside %s for %s — row dropped, counted",
+                src,
+                list(_SOURCES),
+                r.get("ticker"),
+            )
+            continue
+        if r["ticker"] in with_candles:
+            if src == "live":
+                census["superseded_live_rows"] += 1
+                continue
+        else:
+            live_tickers.add(r["ticker"])
+        kept.append(r)
+    census["tickers_live"] = len(live_tickers)
+    return kept, census
+
+
+def load_snapshots(db: Db, *, series: str) -> tuple[dict[LadderKey, list[Row]], int, int, Row]:
+    """Snapshot rows grouped per ladder, one source per ticker (candlestick preferred).
+
+    Returns (ladders, n_unresolved_rows, n_nonbinary_rows, source_census). Rows with
+    gsis_id NULL or result not in {yes,no} are EXCLUDED here and COUNTED (scalar/void
     ladders are reported by scalar_void_table, never scored)."""
-    rows = db.fetch_all_dicts(_LADDERS_SQL, (series,))
+    rows, source_census = preferred_source_rows(db.fetch_all_dicts(_LADDERS_SQL, (series,)))
     out: dict[LadderKey, list[Row]] = defaultdict(list)
     unresolved = nonbinary = 0
     for r in rows:
@@ -226,7 +284,7 @@ def load_snapshots(db: Db, *, series: str) -> tuple[dict[LadderKey, list[Row]], 
             nonbinary += 1
             continue
         out[LadderKey(r["game_key"], r["gsis_id"], r["stat"], r["series"])].append(r)
-    return dict(out), unresolved, nonbinary
+    return dict(out), unresolved, nonbinary, source_census
 
 
 def kickoff_index(db: Db, *, season: int) -> dict[str, tuple[str, datetime]]:
@@ -581,6 +639,7 @@ def write_report(path: Path, payload: Row) -> None:
         f"(95% game-cluster CI {m['mtb_excess_ci95']}), "
         f"exec EV {m['executable_ev_mean_cents']}¢\n"
         f"- skips {payload['skips']} · scalar-settled markets {len(payload['scalar_void'])}\n"
+        f"- verdict {payload.get('verdict', 'unknown')}\n"
     )
 
 
@@ -612,7 +671,7 @@ def _run_kalshi(
     db: Db, inp: ScoreInputs, *, series: str, season: int, anchors: tuple[float, float]
 ) -> tuple[list[Row], list[Row], Row]:
     """Kalshi snapshots as the market. Returns (primary rows, secondary rows, payload extras)."""
-    ladders, n_unresolved, n_nonbinary = load_snapshots(db, series=series)
+    ladders, n_unresolved, n_nonbinary, source_census = load_snapshots(db, series=series)
 
     def _score(hours: float) -> tuple[list[Row], int]:
         census: dict[str, int] = {}
@@ -635,6 +694,7 @@ def _run_kalshi(
     extras: Row = {
         "n_unresolved_rows": n_unresolved,
         "n_nonbinary_rows": n_nonbinary,
+        "snapshot_sources": source_census,
         "crossed_rungs": {"primary": primary_crossed, "secondary": secondary_crossed},
         "scalar_void": scalar_void_table(db, series=series, season=season, kick=inp.kick),
     }
@@ -675,6 +735,21 @@ def _run_sportsbook(
         "crossed_rungs": {"primary": None, "secondary": None},
     }
     return primary, secondary, extras
+
+
+def verdict(payload: Row) -> str:
+    """``unmeasurable`` when no ladder survived to be scored.
+
+    A read of zero ladders is not a STOP and not a GO — it says the instrument
+    produced nothing, and the payload has to say so in its own words rather than
+    leave a reader to infer it from ``n_ladders: 0`` under a GO/STOP heading.
+    """
+    return "unmeasurable" if not payload.get("n_ladders") else "measurable"
+
+
+def exit_code(payload: Row) -> int:
+    """2 = DETECTION (an unmeasurable read), 0 = a read that produced ladders."""
+    return 2 if verdict(payload) == "unmeasurable" else 0
 
 
 def main() -> None:
@@ -723,13 +798,30 @@ def main() -> None:
         **summarise(rows2),
     }
     payload["rows"] = rows
+    payload["verdict"] = verdict(payload)
     out = Path(args.out or f"reports/nfl_props/paired_read_{args.season}_{args.label}.json")
     write_report(out, payload)
     logger.info(
         "wrote %s: %s",
         out,
-        {k: payload[k] for k in ("n_ladders", "n_eligible", "n_games", "skips")},
+        {k: payload[k] for k in ("n_ladders", "n_eligible", "n_games", "skips", "verdict")},
     )
+    code = exit_code(payload)
+    if code:
+        logger.error(
+            "paired read UNMEASURABLE: 0 ladders for series=%s season=%s "
+            "(skips=%s, unresolved_rows=%s, nonbinary_rows=%s, sources=%s) — "
+            "wrote %s so the empty read is on the record, exiting %d",
+            args.series,
+            args.season,
+            payload.get("skips"),
+            payload.get("n_unresolved_rows"),
+            payload.get("n_nonbinary_rows"),
+            payload.get("snapshot_sources"),
+            out,
+            code,
+        )
+    sys.exit(code)
 
 
 if __name__ == "__main__":

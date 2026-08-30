@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import sys
+from argparse import Namespace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from sibyl.domains.nfl_props.parser import parse_prop_ticker
@@ -222,3 +224,54 @@ def test_backfill_series_marks_done_only_with_candles_and_settled_result(monkeyp
     assert len(db.snaps) == 1 and db.snaps[0].gsis_id == "00-0037834"
     assert len(db.results) == 1 and db.results[0].result == "yes"
     assert ticker in done
+
+
+# --- Ruling 16a: --resume keys on the backfill's OWN output ------------------
+
+
+def test_exit_code_counts_skipped_as_work():
+    """A caught-up --resume run writes zero candles because every market is already
+    archived. Against HEAD that read as the exit-2 rotation signature every Tuesday."""
+    assert mod.exit_code(mod.BackfillStats(events=3, candles=0, skipped=0)) == 2
+    assert mod.exit_code(mod.BackfillStats(events=3, candles=0, skipped=3)) == 0
+    assert mod.exit_code(mod.BackfillStats(events=3, candles=7, skipped=0)) == 0
+    assert mod.exit_code(mod.BackfillStats(events=0, candles=0, skipped=0)) == 0
+
+
+def test_resume_done_set_reads_the_backfills_own_candlestick_output(monkeypatch):
+    """The done-set must be `source='candlestick'` snapshot rows, never settlement
+    results: the hourly capture's sweep writes a result within ~1h of settlement, so
+    a result-keyed done-set skips every in-season market before this script runs."""
+    ticker = "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350"
+
+    class RecordingDb:
+        def __init__(self) -> None:
+            self.queries: list[str] = []
+
+        def fetch_all(self, query, params=None):
+            self.queries.append(query)
+            return [(ticker,)]
+
+    db = RecordingDb()
+    seen: dict[str, set[str]] = {}
+
+    async def fake_backfill(client, d, *, series_ticker, season, series, resolver, done):
+        seen["done"] = set(done)
+        return mod.BackfillStats(events=1, markets=1, skipped=1)
+
+    client = MagicMock()
+    client.close = AsyncMock()
+    monkeypatch.setattr(mod, "SibylDatabase", SimpleNamespace(from_env=lambda: db))
+    monkeypatch.setattr(mod, "KalshiAuth", SimpleNamespace(from_env=lambda: object()))
+    monkeypatch.setattr(mod, "KalshiClient", lambda auth: client)
+    monkeypatch.setattr(mod, "PlayerResolver", lambda d: MagicMock())
+    monkeypatch.setattr(mod, "backfill_series", fake_backfill)
+
+    code = asyncio.run(mod._main(Namespace(season=2026, series="KXNFLPASSYDS", resume=True)))
+
+    assert code == 0  # skipped counts as work
+    assert seen["done"] == {ticker}
+    assert len(db.queries) == 1
+    q = db.queries[0]
+    assert "nfl_prop_ladder_snapshots" in q and "source = 'candlestick'" in q
+    assert "nfl_prop_market_results" not in q
