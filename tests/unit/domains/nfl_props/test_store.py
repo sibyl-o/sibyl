@@ -183,6 +183,27 @@ def test_write_results_upserts(monkeypatch) -> None:
     assert n == 1 and "ON CONFLICT (ticker) DO UPDATE" in calls[0][0]
 
 
+def test_result_upsert_never_regresses_a_recorded_settlement() -> None:
+    """Two writers (hourly sweep, weekly backfill) land here and either can re-read a
+    market whose payload has gone empty. This table is the ONLY durable record once
+    Kalshi rotates the market out, so an unconditional SET could overwrite a recorded
+    'yes' with '' and a settled_at with NULL. Mutation (2026-08-30): reverting any of
+    these to a bare EXCLUDED reddens this."""
+    from sibyl.domains.nfl_props.store import _RESULT_SQL
+
+    sql = " ".join(_RESULT_SQL.split())  # newline-insensitive: the wrapping is cosmetic
+    assert (
+        "result = CASE WHEN EXCLUDED.result IN ('yes', 'no', 'scalar', 'rotated_out') "
+        "THEN EXCLUDED.result ELSE nfl_prop_market_results.result END" in sql
+    )
+    assert (
+        "event_ticker = CASE WHEN EXCLUDED.event_ticker = '' "
+        "THEN nfl_prop_market_results.event_ticker ELSE EXCLUDED.event_ticker END" in sql
+    )
+    for col in ("expiration_value", "settlement_value", "settled_at", "close_time"):
+        assert f"{col} = COALESCE(EXCLUDED.{col}, nfl_prop_market_results.{col})" in sql
+
+
 def test_write_unresolved_upserts_with_reason_and_commits() -> None:
     from sibyl.domains.nfl_props.store import write_unresolved
 

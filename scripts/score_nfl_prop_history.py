@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import sys
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -812,10 +813,35 @@ def scalar_void_table(
     return out
 
 
+def json_safe(value: Any) -> Any:
+    """Recursively replace non-finite floats (NaN, ±inf) with None.
+
+    ``game_cluster_bootstrap`` returns NaN for an empty read, and Python's ``json``
+    happily writes a bare ``NaN``/``Infinity`` token — which is NOT JSON. Every strict
+    parser (``jq``, ``json.loads(..., parse_constant=...)``, Go, PostgreSQL's
+    ``jsonb``) rejects the file, so the ONE artifact an unmeasurable run exists to
+    leave behind is the one no downstream reader can open. None says "unmeasurable",
+    which is what the NaN meant.
+    """
+    if isinstance(value, Mapping):
+        return {k: json_safe(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [json_safe(v) for v in value]
+    if isinstance(value, float | np.floating):
+        return None if not math.isfinite(float(value)) else float(value)
+    return value
+
+
 def write_report(path: Path, payload: Row) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, default=str))
+    safe = json_safe(payload)
+    # allow_nan=False so a non-finite that json_safe somehow missed RAISES here rather
+    # than silently writing an unparseable artifact (fail closed, never silent).
+    path.write_text(json.dumps(safe, indent=2, default=str, allow_nan=False))
     md = path.with_suffix(".md")
+    # the markdown reads the SAME sanitised payload, so the two artifacts of one run
+    # cannot disagree (a `nan` in the prose beside a `null` in the JSON)
+    payload = safe
     m = payload["models"]["empirical_player"]
     md.write_text(
         f"# Paired read — {payload['series']} season {payload['season']} ({payload['label']})\n\n"

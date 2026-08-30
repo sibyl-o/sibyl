@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import math
 import sys
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -1006,6 +1007,47 @@ def test_write_report_writes_json_and_markdown(tmp_path):
     assert "KXNFLPASSYDS" in md and "preseason" in md and "scalar-settled markets 1" in md
 
 
+def _no_constants(token):
+    raise AssertionError(f"non-JSON constant in the payload: {token}")
+
+
+def test_write_report_maps_non_finite_floats_to_null(tmp_path):
+    """An empty read's bootstrap returns NaN, and json.dumps writes a bare `NaN`
+    token — which is not JSON, so jq/Go/jsonb reject the ONE artifact the run exists
+    to leave behind. Mutation (2026-08-30): dropping json_safe writes `NaN` and
+    parse_constant fires."""
+    payload = {
+        "season": 2026,
+        "series": "KXNFLPASSYDS",
+        "label": "empty",
+        "anchor_hours": 2.0,
+        "n_ladders": 0,
+        "n_eligible": 0,
+        "n_games": 0,
+        "skips": {},
+        "scalar_void": [],
+        "market": {"mtb_mean": None, "crps_mean": float("inf")},
+        "models": {
+            "empirical_player": {
+                "mtb_excess_mean": float("nan"),
+                "mtb_excess_ci95": [float("nan"), float("-inf")],
+                "crps_excess_mean": None,
+                "executable_ev_mean_cents": None,
+            }
+        },
+    }
+    out = tmp_path / "paired_read.json"
+    mod.write_report(out, payload)
+    back = json.loads(out.read_text(), parse_constant=_no_constants)
+    m = back["models"]["empirical_player"]
+    assert m["mtb_excess_mean"] is None
+    assert m["mtb_excess_ci95"] == [None, None]
+    assert back["market"]["crps_mean"] is None
+    assert "nan" not in out.with_suffix(".md").read_text().lower()
+    # json_safe is pure — the caller's dict is not mutated out from under it
+    assert math.isnan(payload["models"]["empirical_player"]["mtb_excess_mean"])
+
+
 # --- Ruling 16b: the in-season paired read must SEE the live snapshots ---------
 
 
@@ -1079,7 +1121,9 @@ def test_main_writes_an_unmeasurable_payload_and_exits_2(monkeypatch, tmp_path, 
     with caplog.at_level(logging.ERROR, logger="nfl_props.score"), pytest.raises(SystemExit) as exc:
         mod.main()
     assert exc.value.code == 2
-    payload = json.loads(out.read_text())
+    # parse_constant fires on NaN/Infinity: the artifact an unmeasurable run leaves
+    # behind must be readable by a strict parser (Ruling 33c)
+    payload = json.loads(out.read_text(), parse_constant=_no_constants)
     assert payload["verdict"] == "unmeasurable"
     assert payload["n_ladders"] == 0 and payload["n_eligible"] == 0
     assert payload["snapshot_census"]["tickers_candlestick"] == 0

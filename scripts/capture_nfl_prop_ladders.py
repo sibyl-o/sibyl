@@ -117,13 +117,16 @@ async def capture_once(
                     gsis_id=cache[key],
                     game_key=t.game_key,
                     floor_strike=float(fs) if fs is not None else t.floor_strike,
-                    yes_bid=int(m.get("yes_bid", 0)),
-                    yes_ask=int(m.get("yes_ask", 0)),
-                    yes_bid_size=int(m.get("yes_bid_size", 0)),
-                    yes_ask_size=int(m.get("yes_ask_size", 0)),
-                    last_price=int(m.get("last_price", 0)),
-                    volume=int(m.get("volume", 0)),
-                    open_interest=int(m.get("open_interest", 0)),
+                    # `or 0`, not a dict default: the venue sends the KEY with a
+                    # null VALUE for an untraded rung, and `int(None)` is a TypeError
+                    # that kills the whole hour's capture over one dead strike.
+                    yes_bid=int(m.get("yes_bid") or 0),
+                    yes_ask=int(m.get("yes_ask") or 0),
+                    yes_bid_size=int(m.get("yes_bid_size") or 0),
+                    yes_ask_size=int(m.get("yes_ask_size") or 0),
+                    last_price=int(m.get("last_price") or 0),
+                    volume=int(m.get("volume") or 0),
+                    open_interest=int(m.get("open_interest") or 0),
                     status=str(m.get("status", "")),
                     source="live",
                 )

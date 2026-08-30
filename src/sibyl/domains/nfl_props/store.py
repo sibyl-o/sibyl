@@ -83,13 +83,27 @@ INSERT INTO nfl_prop_market_results
     (ticker, event_ticker, result, expiration_value, settlement_value, settled_at, close_time)
 VALUES %s
 ON CONFLICT (ticker) DO UPDATE SET
-    result = EXCLUDED.result,
-    expiration_value = EXCLUDED.expiration_value,
-    settlement_value = EXCLUDED.settlement_value,
-    settled_at = EXCLUDED.settled_at,
-    close_time = EXCLUDED.close_time,
+    result = CASE
+        WHEN EXCLUDED.result IN ('yes', 'no', 'scalar', 'rotated_out') THEN EXCLUDED.result
+        ELSE nfl_prop_market_results.result END,
+    event_ticker = CASE
+        WHEN EXCLUDED.event_ticker = '' THEN nfl_prop_market_results.event_ticker
+        ELSE EXCLUDED.event_ticker END,
+    expiration_value = COALESCE(EXCLUDED.expiration_value,
+                                nfl_prop_market_results.expiration_value),
+    settlement_value = COALESCE(EXCLUDED.settlement_value,
+                                nfl_prop_market_results.settlement_value),
+    settled_at = COALESCE(EXCLUDED.settled_at, nfl_prop_market_results.settled_at),
+    close_time = COALESCE(EXCLUDED.close_time, nfl_prop_market_results.close_time),
     fetched_at = NOW()
 """
+# The upsert must never REGRESS a settlement. Two writers land here — the hourly sweep
+# and the weekly backfill — and either can re-read a market whose payload has since gone
+# empty (rotated out mid-flight, a partial listing). Unconditional SETs would overwrite
+# a recorded 'yes' with '' and a settled_at with NULL, and this table is the ONLY durable
+# record once Kalshi drops the market. So: a terminal `result` only ever replaces another
+# terminal one, an empty `event_ticker` never overwrites a known one, and every nullable
+# column keeps its existing value when the incoming one is NULL.
 
 _UNRESOLVED_SQL = """
 INSERT INTO nfl_props_unresolved_players (season, team, player_key, reason)

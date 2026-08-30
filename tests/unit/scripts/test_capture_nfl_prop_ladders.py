@@ -91,6 +91,49 @@ def test_capture_once_writes_parsed_resolved_rungs(monkeypatch):
     assert db.unresolved[0][:3] == (2026, "SF", "SFZZUNKNOWN99")
 
 
+def test_capture_writes_a_row_when_the_venue_sends_a_null_quote(monkeypatch):
+    """The venue sends the KEY with a null VALUE for an untraded rung, so
+    ``int(m.get("yes_bid", 0))`` was ``int(None)`` — a TypeError that killed the whole
+    hour's capture over one dead strike. Mutation (2026-08-30): restoring the dict
+    default raises TypeError here."""
+    series = load_series()
+    m = _mkt("KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350", "KXNFLPASSYDS-26SEP10SFLAR", 8, 9)
+    m.update(yes_bid=None, yes_ask=None, yes_bid_size=None, last_price=None, open_interest=None)
+    client = MagicMock()
+    client.get_markets = AsyncMock(
+        side_effect=lambda *, series_ticker, status=None, **kw: (
+            [m] if series_ticker == "KXNFLPASSYDS" else []
+        )
+    )
+    db = FakeDb()
+    monkeypatch.setattr(mod, "write_snapshots", lambda d, rows: d.snaps.extend(rows) or len(rows))
+    monkeypatch.setattr(mod, "write_unresolved", lambda d, *a: None)
+    resolver = MagicMock()
+    resolver.resolve = lambda t: "00-0037834"
+
+    stats = asyncio.run(
+        mod.capture_once(
+            client,
+            db,
+            series=series,
+            season=2026,
+            now=datetime(2026, 9, 8, 15, 42, 7, tzinfo=UTC),
+            resolver=resolver,
+        )
+    )
+
+    assert stats.written == 1
+    row = db.snaps[0]
+    assert (row.yes_bid, row.yes_ask, row.yes_bid_size, row.last_price, row.open_interest) == (
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    assert row.yes_ask_size == 500 and row.volume == 10  # the real values are untouched
+
+
 def test_exit_code_2_when_nothing_listed_or_nothing_written():
     C = mod.CaptureStats
     assert mod.exit_code(C(markets=5, written=0, unparsed=5), in_season=True) == 2
