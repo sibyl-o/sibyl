@@ -14,9 +14,14 @@
 # caught-up run exits 0, not the exit-2 rotation signature.
 # Deploy (gmk): scripts/sync_user_units.sh; systemctl --user daemon-reload;
 #               systemctl --user enable --now sibyl-nfl-props-backfill.timer
+# Exit 1 = breakage (an API/DB error on any series), exit 2 = detection (events
+# listed, no candles written, nothing skipped). SuccessExitStatus=0, so both are
+# unit failures and page via OnFailure (sibyl-alert@ is the user-scope template —
+# OnFailure only resolves units in the SAME scope).
 Description=Sibyl NFL prop history backfill (weekly, resumable, record-only)
 After=network-online.target
 Wants=network-online.target
+OnFailure=sibyl-alert@%N.service
 
 [Service]
 Type=oneshot

@@ -1,13 +1,17 @@
 [Unit]
 # NFL player-prop OBSERVER (spec docs/superpowers/specs/2026-08-29-nfl-player-props-design.md, P0-3).
 # Record-only: captures every open Kalshi prop rung with its real bid/ask into
-# nfl_prop_ladder_snapshots. Places NO orders. Exit 2 = markets listed but
-# nothing written (parser/config drift) — page on it.
+# nfl_prop_ladder_snapshots. Places NO orders. Exit 1 = API/DB unreachable,
+# exit 2 = markets listed but nothing written (parser/config drift).
+# SuccessExitStatus=0, so BOTH are unit failures and page via the OnFailure
+# below (sibyl-alert@ is the user-scope alert template — OnFailure only
+# resolves units in the SAME scope). "Page on it" is that line, not a wish.
 # Deploy (gmk): scripts/sync_user_units.sh; systemctl --user daemon-reload;
 #               systemctl --user enable --now sibyl-nfl-props-capture.timer
 Description=Sibyl NFL prop ladder capture (hourly, record-only)
 After=network-online.target
 Wants=network-online.target
+OnFailure=sibyl-alert@%N.service
 
 [Service]
 Type=oneshot
