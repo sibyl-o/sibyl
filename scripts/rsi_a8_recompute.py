@@ -30,6 +30,9 @@ the mistake this script exists to catch::
        or the bound came back non-finite
     4  the tool itself failed (unreadable/malformed corpus, internal error)
     5  seal mismatch: the corpus is not the one the run sealed
+    6  a DIFFERENT corpus than the constants describe: measured and reported,
+       but no staleness verdict is claimed, because comparing a recompute of
+       one corpus against a constant measured on another answers no question
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ from sibyl.research.rsi_experiment.a8_bias_gate import check_g1_bias
 from sibyl.research.rsi_experiment.a8_constants import (
     A8_CONSTANTS,
     BIAS_BUDGET,
+    SEALED_CORPUS_SHA256,
     SHARP_BOUND_MEASURED,
 )
 
@@ -56,6 +60,7 @@ AGREEMENT_TOL = 1e-5
 
 EXIT_OK, EXIT_STALE, EXIT_NO_CORPUS = 0, 1, 2
 EXIT_NO_MEASUREMENT, EXIT_TOOL_FAILED, EXIT_SEAL_MISMATCH = 3, 4, 5
+EXIT_WRONG_CORPUS = 6
 
 
 def verify_seal(path: Path) -> tuple[bool | None, str]:
@@ -93,6 +98,23 @@ def main(argv: list[str]) -> int:
     if sealed is False:
         print("refusing to measure an unsealed corpus.", file=sys.stderr)
         return EXIT_SEAL_MISMATCH
+
+    # TWO DIFFERENT guarantees, and the seal check above only gives the first:
+    #   outcome.json     — "this file is what that run sealed"
+    #   SEALED_CORPUS_SHA256 — "this is the corpus THE CONSTANTS were measured on"
+    # Without the second, `SEALED_CORPUS_SHA256` would be a registered value that
+    # nothing reads — exactly the defect filed as #2031 about
+    # `bootstrap_seed`/`bootstrap_draws`, reintroduced by the commit that records
+    # it. Comparing a recompute of some OTHER corpus against SHARP_BOUND_MEASURED
+    # answers no question, so say so rather than printing a staleness verdict.
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    same_corpus = digest == SEALED_CORPUS_SHA256
+    if not same_corpus:
+        print(
+            f"corpus  {digest[:12]}… is NOT the corpus the constants describe "
+            f"({SEALED_CORPUS_SHA256[:12]}…) — measuring, but the staleness "
+            f"comparison below is not meaningful."
+        )
 
     try:
         rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -148,6 +170,10 @@ def main(argv: list[str]) -> int:
     recorded_ratio = SHARP_BOUND_MEASURED / BIAS_BUDGET
     print(f"  SHARP_BOUND_MEASURED {SHARP_BOUND_MEASURED:.6f} ({recorded_ratio:.1f}x)")
     print(f"  recomputed           {bound:.6f} ({measured['worst_over_budget']:.1f}x)")
+
+    if not same_corpus:
+        print("\n  DIFFERENT CORPUS: no staleness verdict is claimed.")
+        return EXIT_WRONG_CORPUS
 
     drift = abs(bound - SHARP_BOUND_MEASURED)
     if drift > AGREEMENT_TOL:

@@ -31,8 +31,39 @@ worlds        185 included / 7 wholly-unscored / 0 absent
 ```
 
 This reproduces the pre-registration's corrected banner (0.22112 / 44.8x) to the
-last digit. `SHARP_BOUND_MEASURED = 0.176673` (35.8x) is **stale** — it came from
-a version that silently dropped the 7 wholly-unscored worlds. Tracked as #2024.
+last digit. `SHARP_BOUND_MEASURED` was `0.176673` (35.8x) — stale, from a version
+that silently dropped the 7 wholly-unscored worlds.
+
+**RESOLVED 2026-08-31 (#2024).** The constant is now `0.221116`, and
+`scripts/rsi_a8_recompute.py` exits 0 against the sealed ledger where it
+previously exited 1. Two neighbouring figures in the same comment block were
+stale on the same basis and are corrected with it: the identified width
+(`0.195` → **0.228125**) and the upper endpoint's bootstrap SE (`0.014` →
+**0.017966**). `REFERENCE_BIAS_SE = 0.001728` was checked and is NOT stale — it
+is the `all_fail` corner imputation's SE, a different quantity, and it
+reproduces to 1e-6.
+
+The corrected width is worth stating on its own, because it checks the whole
+derivation rather than just bookkeeping: **0.228125 = 0.076042 + 0.152083**, the
+missingness of `a_own` plus that of `a_null`, exact to six decimals on the real
+corpus. The identity `width = u_own + u_null` had until now been verified only
+on synthetic data.
+
+It also exposes an asymmetry the earlier analysis missed: **`a_null` carries
+exactly twice `a_own`'s censoring** (584 vs 292 slots), because the 7
+wholly-unscored worlds are `a_null` worlds. A common-`u` closed form is still
+exact if `u` is the *pooled* rate (876/7680 = 0.1140625, and 2u = 0.228125 on
+the nose); it understates by a third only if calibrated on the less-censored
+stream alone (2 × 0.076042 = 0.152084). An earlier draft of this line said
+"any closed form assuming a common `u` understates this corpus" — that is
+false, and panel review caught it.
+
+⚠ **Consequence for `2026-08-27-a7-tail-floor-replay-spike.md`.** That document's
+cumulative-effect table is computed on the same dropped-worlds basis — its stage 0
+reads `0.0751 / 0.1200`, width `0.19514`, `35.8x`, the stale row. Its downstream
+stages (`22.5x` after tail_floor replay, `8.5x` after invalid_artifact replay)
+are therefore understated too, and must be recomputed before anyone plans
+against them.
 
 ## 2. Measured missingness (previously only estimated)
 
