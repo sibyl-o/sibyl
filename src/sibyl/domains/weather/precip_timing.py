@@ -197,6 +197,13 @@ class PrecipTimingScanner(TradingStrategy):
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
                 metadata={
+                    # The touch THIS decision priced against, recorded here rather
+                    # than left to the trader's later re-sample of `quote_quality()`
+                    # — that second sample can disagree, and the dangerous direction
+                    # is a synthetic-priced trade whose ledger row claims a real
+                    # basis. `setdefault` in `_stamp_quote_metadata` preserves this.
+                    "quote_bid_cents": entry.bid_cents,
+                    "quote_ask_cents": entry.ask_cents,
                     "concentration_ratio": round(concentration, 3),
                     "daily_precip_in": round(daily_total, 3),
                     "pattern": (

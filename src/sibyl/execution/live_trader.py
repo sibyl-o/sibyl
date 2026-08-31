@@ -5558,10 +5558,7 @@ class LiveTrader:
                 signal.metadata.setdefault("quote_bid_cents", bid)
                 signal.metadata.setdefault("quote_ask_cents", ask)
                 signal.metadata.setdefault("quote_observed_at", info.get("updated_at"))
-            elif (
-                (bid is not None or ask is not None)
-                and "quote_bid_cents" not in signal.metadata
-            ):
+            elif (bid is not None or ask is not None) and "quote_bid_cents" not in signal.metadata:
                 # A quote exists but was not used. Say so, rather than letting
                 # `quote_source` keep naming the venue that supplied it.
                 #
@@ -5597,13 +5594,18 @@ class LiveTrader:
         blocked — same trap-loser rationale as the mid-band filter. A real
         exchange client (no ``quote_quality`` surface) passes trivially.
         """
-        if not getattr(self._config, "quote_quality_require_real", False):
-            return None
+        require_real = bool(getattr(self._config, "quote_quality_require_real", False))
         domains = getattr(self._config, "quote_quality_domains", None) or []
         shadow = getattr(self._config, "quote_quality_shadow_domains", None) or []
         domain = self._resolve_signal_domain(signal)
-        shadowed = domain in shadow
-        if domain not in domains and not shadowed:
+        shadowed = domain in shadow and domain not in domains
+
+        # Shadow is evaluated INDEPENDENTLY of the enforcement master switch.
+        # Gating it behind `require_real` made the natural operator action —
+        # add a shadow domain, leave enforcement alone, measure first — produce
+        # total silence, indistinguishable from "everything passes". A shadow
+        # mode that can be silently inert is the wrong failure for this repo.
+        if not shadowed and (not require_real or domain not in domains):
             return None
         # Exit/stop-loss exemption: opposite-side signal against a held position.
         signal_side = getattr(signal, "side", None)
@@ -5617,7 +5619,7 @@ class LiveTrader:
                 return None
         verdict = self._quote_quality_verdict(signal)
 
-        if shadowed and domain not in domains:
+        if shadowed:
             # SHADOW: evaluate and report, never block. A shadow gate that does
             # not report is just a disabled gate — the would-have-blocked rate is
             # the entire deliverable, and BOTH verdicts are logged or the rate has

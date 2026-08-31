@@ -277,6 +277,13 @@ class CrossCityPairTrader(TradingStrategy):
             strategy=self.name,
             domain="weather",
             metadata={
+                # The touch THIS decision priced against, recorded here rather
+                # than left to the trader's later re-sample of `quote_quality()`
+                # — that second sample can disagree, and the dangerous direction
+                # is a synthetic-priced trade whose ledger row claims a real
+                # basis. `setdefault` in `_stamp_quote_metadata` preserves this.
+                "quote_bid_cents": entry.bid_cents,
+                "quote_ask_cents": entry.ask_cents,
                 "source_city": best_edge.source_city,
                 "target_city": best_edge.target_city,
                 "lag_f": round(best_edge.lag_f, 2),

@@ -43,6 +43,20 @@ class TouchableEntry:
     #: Gross edge against that executable price, always positive.
     edge_cents: int
     kelly_fraction: float
+    #: The touch this entry was priced against, as read at PRICING time.
+    #:
+    #: The trader's `_stamp_quote_metadata` re-samples `quote_quality()` after
+    #: `on_market_data` returns — a second sample of a time-varying value, where
+    #: only the first one set the price. The two can disagree in the dangerous
+    #: direction: priced against the synthetic fallback, then a sweep installs a
+    #: fresh quote before the stamp, and the ledger claims a real basis for a
+    #: synthetic trade. Carrying the touch lets the strategy record what it
+    #: actually used; `setdefault` in the stamp then preserves it, which is the
+    #: contract `directional.py` already follows.
+    #:
+    #: `None` on a side means that side was absent — never fabricated.
+    bid_cents: int | None = None
+    ask_cents: int | None = None
 
 
 def touchable_entry(
@@ -101,6 +115,8 @@ def touchable_entry(
             price_cents=ask,
             edge_cents=signed,
             kelly_fraction=max(0.0, (float(model_prob) - c) / (1.0 - c)),
+            bid_cents=bid,
+            ask_cents=ask,
         )
 
     # NO entry costs `100 - bid` and is worth `100 - model`. Its Kelly reduces to
@@ -116,4 +132,6 @@ def touchable_entry(
         price_cents=100 - bid,
         edge_cents=-signed,
         kelly_fraction=max(0.0, (c - float(model_prob)) / c),
+        bid_cents=bid,
+        ask_cents=ask,
     )

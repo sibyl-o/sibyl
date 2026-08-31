@@ -117,3 +117,29 @@ def test_shadow_domains_is_plumbed_from_config_to_trader():
     assert hasattr(QuoteQualityConfig(), "shadow_domains")
     assert hasattr(LiveTraderConfig(), "quote_quality_shadow_domains")
     assert "quote_quality_shadow_domains=" in inspect.getsource(factory)
+
+
+def test_shadow_works_with_enforcement_OFF(caplog):
+    """The natural operator action is `shadow_domains: ["weather"]` with
+    `require_real_quotes` left alone — measure first, promote later.
+
+    That produced TOTAL SILENCE: the gate short-circuited on the master switch
+    before ever reaching the shadow path, so a configured shadow list emitted
+    nothing and looked identical to "everything passes". Given this repo's
+    history — an un-failable census, a gate found inert only at deploy — a
+    silently-inert shadow mode is precisely the wrong failure.
+    """
+    import logging
+
+    t = _trader(domains=[], shadow_domains=["weather"], require=False, quote=BAD)
+    with caplog.at_level(logging.INFO):
+        assert t._quote_quality_rejects(_sig()) is None
+    assert any("quote_quality shadow" in r.message for r in caplog.records), (
+        "shadow produced no observation with enforcement off"
+    )
+
+
+def test_enforcement_off_still_blocks_nothing_outside_shadow():
+    """The master switch keeps its meaning for non-shadow domains."""
+    t = _trader(domains=["weather"], shadow_domains=[], require=False, quote=BAD)
+    assert t._quote_quality_rejects(_sig()) is None

@@ -192,6 +192,13 @@ class CycleSniperStrategy(TradingStrategy):
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
                 metadata={
+                    # The touch THIS decision priced against, recorded here rather
+                    # than left to the trader's later re-sample of `quote_quality()`
+                    # — that second sample can disagree, and the dangerous direction
+                    # is a synthetic-priced trade whose ledger row claims a real
+                    # basis. `setdefault` in `_stamp_quote_metadata` preserves this.
+                    "quote_bid_cents": entry.bid_cents,
+                    "quote_ask_cents": entry.ask_cents,
                     "cycle_bonus_cents": cycle_bonus,
                     "base_edge_cents": base_edge,
                     "city": city,
