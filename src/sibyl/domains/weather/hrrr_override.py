@@ -174,6 +174,14 @@ class HRRROverrideStrategy(TradingStrategy):
             return []
         side = Side.YES if entry.side_yes else Side.NO
 
+        # Gate and record the edge the trade ACTUALLY has. Recording the
+        # mid-based figure while sizing against the touch would put an edge in
+        # the ledger that no order could ever have captured — the exact
+        # measurement inconsistency this work exists to remove.
+        total_edge = entry.edge_cents
+        if total_edge < self._config.min_edge_cents:
+            return []
+
         kelly = min(entry.kelly_fraction, self._config.kelly_fraction_cap)
         bankroll_dollars = self._config.bankroll_cents / 100.0
         price = entry.price_cents / 100.0

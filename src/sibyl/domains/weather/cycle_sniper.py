@@ -133,10 +133,10 @@ class CycleSniperStrategy(TradingStrategy):
         prob = prediction.get("probability", 0.5)
         model_cents = round(prob * 100)
         base_edge = abs(model_cents - market_cents)
-        total_edge = base_edge + cycle_bonus
-
-        if total_edge < self._config.min_edge_cents:
-            return []
+        # The gate moves BELOW the touch calculation: `base_edge` is measured
+        # against the mid, so gating on it admits trades whose executable edge is
+        # zero or negative — the mid-vs-touch error re-entering through the
+        # threshold after being removed from the sizing.
 
         # Kelly sizing against the EXECUTABLE price, not the mid.
         #
@@ -158,6 +158,14 @@ class CycleSniperStrategy(TradingStrategy):
         if entry is None:
             return []
         side = Side.YES if entry.side_yes else Side.NO
+
+        # Gate and record the edge the trade ACTUALLY has. Recording the
+        # mid-based figure while sizing against the touch would put an edge in
+        # the ledger that no order could ever have captured — the exact
+        # measurement inconsistency this work exists to remove.
+        total_edge = entry.edge_cents + cycle_bonus
+        if total_edge < self._config.min_edge_cents:
+            return []
 
         kelly = min(entry.kelly_fraction, self._config.kelly_fraction_cap)
         bankroll_dollars = self._config.bankroll_cents / 100.0
