@@ -97,14 +97,30 @@ class _FakeRunner:
     `open_adjudication_pr`'s own `finally`.
     """
 
-    def __init__(self, *, existing_pr: str | None = None, create_url: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        existing_pr: str | None = None,
+        create_url: str | None = None,
+        fail_prefix: tuple[str, ...] | None = None,
+    ) -> None:
         self.calls: list[list[str]] = []
         self.existing_pr = existing_pr
         self.create_url = create_url or "https://github.com/sibyl-o/sibyl/pull/9101"
         self.written_files: dict[str, str | None] = {}
+        #: When set, the FIRST call whose argv starts with this prefix
+        #: returns a non-zero `CompletedProcess` instead of its normal
+        #: canned success — `_run_ok` raises `RuntimeError` on that, so this
+        #: models a real mid-flow subprocess failure (e.g. `gh pr create`
+        #: rejected) without needing a separate fake class.
+        self.fail_prefix = fail_prefix
 
     def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
+        if self.fail_prefix is not None and argv[: len(self.fail_prefix)] == list(self.fail_prefix):
+            return subprocess.CompletedProcess(
+                argv, 1, stdout="", stderr="simulated failure (fail_prefix matched)"
+            )
         if argv[:3] == ["gh", "pr", "list"]:
             rows = [] if self.existing_pr is None else [{"url": self.existing_pr}]
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows), stderr="")
@@ -233,6 +249,36 @@ class TestOpenAdjudicationPr:
         # on the fake's reported success (see `_remove_worktree`'s
         # docstring): a fake that always answers 0 would otherwise leak a
         # real tmpdir on every test run.
+        assert not Path(tmp_dir).exists()
+
+    def test_failure_mid_flow_still_removes_the_worktree(self) -> None:
+        """Ruling 13 item 1: the happy-path cleanup test above doesn't
+        prove `finally` actually runs on a raised failure. Inject a
+        mid-flow subprocess failure (`gh pr create` returns non-zero, so
+        `_run_ok` raises `RuntimeError`) and confirm the throwaway worktree
+        directory is STILL removed once the exception propagates out of
+        `open_adjudication_pr`.
+        """
+        fake = _FakeRunner(fail_prefix=("gh", "pr", "create"))
+
+        with pytest.raises(RuntimeError):
+            open_adjudication_pr(
+                "memo body",
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                outcome="TERMINAL",
+                run_git=fake,
+            )
+
+        add_calls = fake.calls_matching("git", "worktree", "add")
+        assert len(add_calls) == 1
+        tmp_dir = add_calls[0][5]
+        # The failing call actually happened (proves the injected failure
+        # was reached, not skipped).
+        assert fake.calls_matching("gh", "pr", "create")
+        # Cleanup still ran despite the raise, and the real directory is
+        # gone — not just the fake's `git worktree remove` call recorded.
+        assert fake.calls_matching("git", "worktree", "remove")
         assert not Path(tmp_dir).exists()
 
 

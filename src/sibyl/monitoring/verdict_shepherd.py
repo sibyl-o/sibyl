@@ -417,6 +417,17 @@ def open_adjudication_pr(
 
     The throwaway worktree is removed in a ``finally`` (:func:`_remove_worktree`)
     on every path, including a raised failure partway through.
+
+    **Narrow retry race:** a crash between a successful ``git push`` (step 5)
+    and ``gh pr create`` (step 6) leaves a pushed-but-PR-less branch on the
+    remote. A retried tick re-derives the SAME deterministic branch name,
+    finds no PR to adopt (:func:`_existing_pr_url` empty), and re-attempts
+    the whole sequence from a FRESH worktree/commit — its ``git push``
+    (no ``--force``) then fails loudly with a non-fast-forward
+    ``RuntimeError`` against the stray remote branch, rather than silently
+    diverging or ever opening a duplicate PR. Recovery is manual: delete the
+    stray remote branch (``git push origin --delete <branch>``) and let the
+    next tick retry cleanly.
     """
     slug = _identity_slug(identity)
     branch = f"adjudication/{campaign}/{slug}"
@@ -434,6 +445,13 @@ def open_adjudication_pr(
             cwd=_REPO_ROOT,
             timeout_s=_GIT_SUBPROC_TIMEOUT_S,
         ).stdout.strip()
+        # -B (force), deliberately deviating from pr_writer's "-b, never -B"
+        # precedent: that rule guards against silently rewinding an
+        # already-pushed PR's head, but `branch` is content-addressed
+        # (deterministic `_identity_slug`) and `_existing_pr_url` above
+        # already proved no open PR exists for it — so there is nothing
+        # live to rewind, and -B lets a retried tick reuse a half-pushed
+        # branch from a prior crashed attempt instead of failing outright.
         _run_ok(
             run_git,
             ["git", "worktree", "add", "-B", branch, tmp, head],
@@ -443,7 +461,7 @@ def open_adjudication_pr(
 
         memo_path = Path(tmp) / rel_path
         memo_path.parent.mkdir(parents=True, exist_ok=True)
-        memo_path.write_text(memo_text)
+        memo_path.write_text(memo_text, encoding="utf-8")
 
         _run_ok(run_git, ["git", "add", rel_path], cwd=tmp, timeout_s=_GIT_SUBPROC_TIMEOUT_S)
         commit_msg = f"adjudication draft: {campaign} {outcome} ({slug})"
