@@ -23,6 +23,7 @@ this box (`gh pr list --json number,url,mergeCommit,files,body,closedAt` and
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 from datetime import datetime
@@ -442,6 +443,126 @@ class TestWithdrawn:
             )
 
 
+class TestConflictingAdjudication:
+    """Ruling 14 (task-9 fix round 1): reachable path a review found —
+    `parse_error` deliberately re-enters eligibility, so a NEW draft PR can
+    open for an identity that ALSO has an operator fix-PR (the parse_error
+    page's own suggested remedy) in flight. If both eventually merge, the
+    ledger must keep the FIRST terminal decision and never let fold-latest-
+    wins silently reverse it."""
+
+    _PR_URL_B = "https://github.com/sibyl-o/sibyl/pull/9002"
+    _MEMO_PATH_B = "docs/adjudications/RSI-A7/def67890.md"
+    _MERGE_SHA_B = "cafebabefeed0000"
+
+    def test_second_merged_pr_for_an_already_adjudicated_identity_is_dropped_and_pages(
+        self, tmp_path: Path
+    ) -> None:
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))
+        memo_a = _memo_with_block(_filled_block(decision="adopt"))
+        first = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo_a}),
+            transport=_FakeTransport(),
+        )
+        assert [r.decision for r in first] == ["adopt"]
+
+        # A SECOND PR for the SAME identity now also merges a (syntactically
+        # valid) decision block — e.g. the operator's manual fix-PR landing
+        # after an earlier parse_error re-entered eligibility and a fresh
+        # auto-drafted PR (this one, PR B) was already in flight too.
+        store.append_job(
+            _job(identity=_IDENTITY, pr_url=self._PR_URL_B, status="open", paged_at=None)
+        )
+        memo_b = _memo_with_block(_filled_block(decision="reject"))
+        transport = _FakeTransport()
+        pr_b = _pr(url=self._PR_URL_B, path=self._MEMO_PATH_B, sha=self._MERGE_SHA_B)
+
+        second = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[pr_b]),
+            read_merged_memo=_FakeReadMergedMemo({(self._MEMO_PATH_B, self._MERGE_SHA_B): memo_b}),
+            transport=transport,
+        )
+
+        assert second == []  # no second row written
+        assert [a.decision for a in store.adjudications()] == ["adopt"]  # first decision kept
+        [job_b] = [j for j in store.jobs() if j.pr_url == self._PR_URL_B]
+        assert job_b.status == "done"  # the second PR's job still closes
+        assert len(transport.sent) == 1  # best-effort page, same cap semantics
+        headline, body = transport.sent[0]
+        assert "conflicting" in (headline + body).lower()
+        assert self._PR_URL_B in (headline + body)
+
+    def test_withdrawn_pr_for_an_already_adjudicated_identity_is_dropped_and_pages(
+        self, tmp_path: Path
+    ) -> None:
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))
+        memo_a = _memo_with_block(_filled_block(decision="adopt"))
+        poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo_a}),
+            transport=_FakeTransport(),
+        )
+
+        # A second PR for the SAME identity is closed WITHOUT merging.
+        store.append_job(
+            _job(identity=_IDENTITY, pr_url=self._PR_URL_B, status="open", paged_at=None)
+        )
+        transport = _FakeTransport()
+        pr_b = _pr(url=self._PR_URL_B, path=self._MEMO_PATH_B, sha=None)
+
+        second = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(closed=[pr_b]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=transport,
+        )
+
+        assert second == []
+        assert [a.decision for a in store.adjudications()] == ["adopt"]
+        [job_b] = [j for j in store.jobs() if j.pr_url == self._PR_URL_B]
+        assert job_b.status == "done"  # NOT "withdrawn" — a real decision exists elsewhere
+        assert len(transport.sent) == 1
+        headline, body = transport.sent[0]
+        assert "conflicting" in (headline + body).lower()
+
+    def test_duplicate_poll_of_the_conflicting_pr_does_not_repage(self, tmp_path: Path) -> None:
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))
+        memo_a = _memo_with_block(_filled_block(decision="adopt"))
+        poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo_a}),
+            transport=_FakeTransport(),
+        )
+        store.append_job(
+            _job(identity=_IDENTITY, pr_url=self._PR_URL_B, status="open", paged_at=None)
+        )
+        memo_b = _memo_with_block(_filled_block(decision="reject"))
+        list_prs_b = _FakeListPrs(
+            merged=[_pr(url=self._PR_URL_B, path=self._MEMO_PATH_B, sha=self._MERGE_SHA_B)]
+        )
+        read_memo_b = _FakeReadMergedMemo({(self._MEMO_PATH_B, self._MERGE_SHA_B): memo_b})
+
+        t1 = _FakeTransport()
+        poll_merged_adjudications(
+            store, list_prs=list_prs_b, read_merged_memo=read_memo_b, transport=t1
+        )
+        t2 = _FakeTransport()
+        poll_merged_adjudications(
+            store, list_prs=list_prs_b, read_merged_memo=read_memo_b, transport=t2
+        )
+
+        assert len(t1.sent) == 1
+        assert t2.sent == []
+
+
 class TestStructuralGuards:
     def test_two_memo_files_in_one_pr_refused_loudly(self, tmp_path: Path) -> None:
         store = ShepherdStore(tmp_path)
@@ -542,13 +663,15 @@ class TestRealBackings:
         assert call[call.index("--json") + 1] == "number,url,mergeCommit,files,body,closedAt"
 
     def test_make_real_read_merged_memo_decodes_base64_content(self) -> None:
-        import base64
-
-        text = "# Adjudication Memo\n\nhello\n"
-        doc = {
-            "content": base64.b64encode(text.encode("utf-8")).decode("ascii"),
-            "encoding": "base64",
-        }
+        # A long-enough memo that GitHub's real `contents` API actually
+        # line-wraps its base64 (observed on this box: 60 chars/line, `\n`-
+        # joined) — a short single-line fixture would never exercise the
+        # docstring's "tolerates the embedded newlines" claim.
+        text = "# Adjudication Memo\n\n" + ("hello world " * 40) + "\n"
+        raw_b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        wrapped_b64 = "\n".join(raw_b64[i : i + 60] for i in range(0, len(raw_b64), 60))
+        assert "\n" in wrapped_b64, "test assumption: the fixture is long enough to wrap"
+        doc = {"content": wrapped_b64, "encoding": "base64"}
         fake = _FakeRunGh(content_stdout=json.dumps(doc))
         read_memo = make_real_read_merged_memo(fake)
 

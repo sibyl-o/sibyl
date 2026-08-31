@@ -375,6 +375,56 @@ class TestAppendAdjudication:
         for decision in EXCLUDING_DECISIONS:
             assert decision in {"adopt", "reject", "park", "withdrawn"}
 
+    def test_a_second_terminal_decision_for_the_same_identity_raises(self, tmp_path: Path) -> None:
+        """Ruling 14 (task-9 fix round 1): unreachable from the shepherd's
+        own poller (which checks `adjudicated_identities()` itself before
+        ever calling this), but any OTHER writer that tries to record a
+        SECOND terminal decision for an already-adjudicated identity — via
+        a different `merge_commit_sha`, so the plain dedup key doesn't
+        already no-op it — must fail loud, not silently let fold-latest-
+        wins reverse the first decision."""
+        s = ShepherdStore(tmp_path)
+        s.append_adjudication(_adj(decision="adopt", merge_commit_sha="first-sha"))
+
+        with pytest.raises(ValueError):
+            s.append_adjudication(_adj(decision="reject", merge_commit_sha="second-sha"))
+
+        # the original decision is still the only one on record
+        assert [a.decision for a in s.adjudications()] == ["adopt"]
+
+    def test_a_second_parse_error_for_an_already_adjudicated_identity_does_not_raise(
+        self, tmp_path: Path
+    ) -> None:
+        """`parse_error` is not terminal (`EXCLUDING_DECISIONS` excludes
+        it) — the one-terminal-decision-per-identity guard must never block
+        it, only a second row that is ITSELF terminal."""
+        s = ShepherdStore(tmp_path)
+        s.append_adjudication(_adj(decision="adopt", merge_commit_sha="first-sha"))
+
+        s.append_adjudication(
+            _adj(decision="parse_error", chosen_option=None, merge_commit_sha="second-sha")
+        )
+
+        assert {a.decision for a in s.adjudications()} == {"adopt", "parse_error"}
+
+    def test_a_second_terminal_decision_for_a_different_identity_does_not_raise(
+        self, tmp_path: Path
+    ) -> None:
+        s = ShepherdStore(tmp_path)
+        s.append_adjudication(_adj(decision="adopt", merge_commit_sha="first-sha"))
+
+        s.append_adjudication(
+            _adj(
+                identity=("rsi_run4_a8", "-", "derivation_report", "bbb"),
+                campaign="RSI-A8",
+                decision="reject",
+                chosen_option=None,
+                merge_commit_sha="unrelated-sha",
+            )
+        )
+
+        assert {a.decision for a in s.adjudications()} == {"adopt", "reject"}
+
 
 class TestEligible:
     def test_actionable_terminal_qualifies(self, tmp_path: Path) -> None:

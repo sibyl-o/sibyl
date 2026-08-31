@@ -305,11 +305,33 @@ class ShepherdStore:
     def append_adjudication(self, row: Adjudication) -> None:
         """Append one operator decision. `(identity, merge_commit_sha)` is
         the dedup key — a duplicate poll of an already-recorded merge is a
-        no-op, never a second row."""
+        no-op, never a second row.
+
+        **One terminal decision per identity (Ruling 14, task-9 fix round
+        1).** If `row.decision` is itself terminal (`EXCLUDING_DECISIONS`)
+        and this identity already carries a DIFFERENT terminal row (a
+        different `merge_commit_sha` — the dedup check above already
+        returned on a matching one), this raises `ValueError` rather than
+        appending a second, conflicting terminal decision that fold-
+        latest-wins would silently let win. `verdict_shepherd.poll_merged_
+        adjudications` checks `adjudicated_identities()` itself before ever
+        reaching this call, so in practice this path is unreachable from
+        the shepherd's own poller — this is the belt for any OTHER writer,
+        present or future, that calls `append_adjudication` directly.
+        """
         key = (row.identity, row.merge_commit_sha)
-        for existing in self.adjudications():
+        existing_rows = self.adjudications()
+        for existing in existing_rows:
             if (existing.identity, existing.merge_commit_sha) == key:
                 return
+        if row.decision in EXCLUDING_DECISIONS and any(
+            e.identity == row.identity and e.decision in EXCLUDING_DECISIONS for e in existing_rows
+        ):
+            raise ValueError(
+                f"{row.identity!r} already has a terminal adjudication on record; "
+                f"refusing a second one ({row.decision!r} via "
+                f"{row.merge_commit_sha!r}) — one terminal decision per identity"
+            )
         _append_line(self.adjudications_path, _adj_to_row(row))
 
     # ---- reads ------------------------------------------------------------

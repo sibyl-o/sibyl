@@ -706,29 +706,82 @@ def _already_recorded(store: ShepherdStore, identity: Identity, merge_commit_sha
     )
 
 
-def _close_jobs_for_pr(store: ShepherdStore, *, pr_url: str, status: str) -> None:
-    """F7 #4: every job this PR was ever opened OR coalesced onto (there
-    can be more than one identity per `pr_url` — see `refresh_pr`'s
-    coalescing) gets a fresh closing row. A job already at `status` is
+def _close_job(store: ShepherdStore, job: ShepherdJob, *, status: str) -> None:
+    """Append a fresh closing row for ONE job. A job already at `status` is
     skipped rather than re-appended — harmless either way (folding keeps
     the same result), but avoids padding the ledger with no-op rows on a
     duplicate poll that still reached this far for some OTHER identity's
     row."""
-    for job in store.jobs_for_pr(pr_url):
-        if job.status == status:
-            continue
-        store.append_job(
-            ShepherdJob(
-                identity=job.identity,
-                campaign=job.campaign,
-                outcome=job.outcome,
-                pr_url=job.pr_url,
-                created_at=job.created_at,
-                paged_at=job.paged_at,
-                repaged_at=job.repaged_at,
-                status=status,
-            )
+    if job.status == status:
+        return
+    store.append_job(
+        ShepherdJob(
+            identity=job.identity,
+            campaign=job.campaign,
+            outcome=job.outcome,
+            pr_url=job.pr_url,
+            created_at=job.created_at,
+            paged_at=job.paged_at,
+            repaged_at=job.repaged_at,
+            status=status,
         )
+    )
+
+
+def _close_jobs_for_pr(store: ShepherdStore, *, pr_url: str, status: str) -> None:
+    """F7 #4: every job this PR was ever opened OR coalesced onto (there
+    can be more than one identity per `pr_url` — see `refresh_pr`'s
+    coalescing) gets a fresh closing row, all at the SAME `status`. Used
+    where every job tied to a PR always closes the same way (a merged PR,
+    valid or malformed, always closes ALL its jobs `"done"`) — `_poll_
+    withdrawn` closes jobs individually instead (`_close_job`), because a
+    withdrawn PR can carry a MIX of genuine withdrawals and Ruling-14
+    conflict-skips that must close to different statuses."""
+    for job in store.jobs_for_pr(pr_url):
+        _close_job(store, job, status=status)
+
+
+def _primary_job_for_pr(store: ShepherdStore, pr_url: str) -> ShepherdJob | None:
+    """The deterministic job to recover an identity/campaign/outcome from
+    when the text itself can't be trusted (malformed block) or is silent
+    (a Ruling-14 conflict skip) — sorted by identity so a PR with more than
+    one coalesced job (`refresh_pr`) always picks the same one."""
+    jobs = sorted(store.jobs_for_pr(pr_url), key=lambda j: j.identity)
+    return jobs[0] if jobs else None
+
+
+def _page_best_effort(
+    store: ShepherdStore,
+    *,
+    job: ShepherdJob,
+    headline: str,
+    body: str,
+    transport: TelegramTransport,
+) -> None:
+    """Shared kind-selection + cap-respecting send for the two "something
+    needs the operator's attention but there's no fresh `Verdict` to build
+    a normal `page()` call from" cases (`_page_parse_error`,
+    `_page_conflicting_adjudication`) — both fire at merge/poll time, not
+    draft time. `kind` is derived the same way `maybe_repage`'s caller
+    infers it from the SAME job object (task-8 report): `job.paged_at is
+    None` means the send about to happen is this identity's initial page;
+    otherwise it's a repage. If BOTH slots are already spent, this is a
+    silent no-op by design — the caller's own row (the thing that actually
+    matters for data integrity) is written or skipped before this ever
+    runs, and the store's ≤2 cap is a deliberate ceiling, not a bug to
+    route around by raising here.
+    """
+    kind: Literal["initial", "repage"] | None
+    if job.paged_at is None:
+        kind = "initial"
+    elif job.repaged_at is None:
+        kind = "repage"
+    else:
+        kind = None
+    if kind is None:
+        return
+    if bool(transport.send(headline, body)):
+        store.append_page(job.identity, at=time.time(), kind=kind)
 
 
 def _page_parse_error(
@@ -742,24 +795,11 @@ def _page_parse_error(
     """ "malformed -> ... AND one page via store.append_page (same ≤2 cap)"
     (task-9 brief). Mirrors `page`'s `parse_mode=None` Telegram send, but
     can't call `page()` itself — that function needs a fresh `Verdict` for
-    its headline, and there is none here (this fires at merge/poll time,
-    not at draft time). `kind` is derived the same way `maybe_repage`'s
-    caller derives it (task-8 report): `job.paged_at is None` means the
-    send about to happen is this identity's initial page; otherwise it's a
-    repage. If BOTH slots are already spent, the parse-error ADJUDICATION
-    row still gets written (never silent) but no further page is attempted
-    — the store's own cap is the authority here, not a reason to raise and
-    abort the whole poll.
+    its headline, and there is none here. The parse-error ADJUDICATION row
+    is written by the caller regardless of whether this page actually
+    sends (see `_page_best_effort`) — never silent even when the cap is
+    already spent.
     """
-    kind: Literal["initial", "repage"] | None
-    if job.paged_at is None:
-        kind = "initial"
-    elif job.repaged_at is None:
-        kind = "repage"
-    else:
-        kind = None
-    if kind is None:
-        return
     headline = f"{job.campaign} {job.outcome} — adjudication PR merged but could not be parsed"
     body = (
         f"PR: {pr_url}\n"
@@ -767,8 +807,31 @@ def _page_parse_error(
         f"The decision block in the merged memo file could not be read. Fix it "
         f"in a follow-up PR touching the same file."
     )
-    if bool(transport.send(headline, body)):
-        store.append_page(job.identity, at=time.time(), kind=kind)
+    _page_best_effort(store, job=job, headline=headline, body=body, transport=transport)
+
+
+def _page_conflicting_adjudication(
+    store: ShepherdStore, *, job: ShepherdJob, pr_url: str, transport: TelegramTransport
+) -> None:
+    """Ruling 14 (task-9 fix round 1): a SECOND PR merged or closed an
+    "answer" for an identity that already carries a TERMINAL adjudication
+    from elsewhere. Reachable path: a `parse_error` re-enters eligibility
+    (`parse_error` is deliberately excluded from `EXCLUDING_DECISIONS`) —
+    the operator's manual fix-PR (the parse-error page's own suggested
+    remedy) merges an answer, AND a separately auto-drafted retry PR for
+    the SAME identity also later merges. First-wins: the ledger keeps the
+    FIRST terminal decision and never lets fold-latest-wins silently
+    reverse it; this second one is dropped (see the call sites in
+    `_poll_merged`/`_poll_withdrawn`), and this page is the only trace that
+    a conflict happened at all.
+    """
+    headline = f"{job.campaign} {job.outcome} — conflicting adjudication ignored"
+    body = (
+        f"PR: {pr_url}\n"
+        f"This identity already has a terminal adjudication on record. The "
+        f"ledger keeps the FIRST decision — this conflicting one was ignored."
+    )
+    _page_best_effort(store, job=job, headline=headline, body=body, transport=transport)
 
 
 def _poll_merged(
@@ -810,6 +873,36 @@ def _poll_merged(
             identity = parsed.identity
             if _already_recorded(store, identity, sha):
                 continue
+            if identity in store.adjudicated_identities():
+                # Ruling 14 (task-9 fix round 1): a SECOND PR merging an
+                # answer for an identity that already has a terminal
+                # decision elsewhere. `_already_recorded` above already
+                # ruled out "same (identity, merge_commit_sha)" — reaching
+                # here means a DIFFERENT merge sha answers the same
+                # question. First-wins: no second row, jobs still close
+                # (their story is over either way), operator paged.
+                primary = _primary_job_for_pr(store, pr_url)
+                if primary is None:
+                    raise RuntimeError(
+                        f"merged PR {pr_url!r} answers already-adjudicated "
+                        f"identity {identity!r} and has no matching shepherd "
+                        "job to page through"
+                    )
+                if primary.status != "open":
+                    # No adjudication row is ever written for a conflict
+                    # (that's the whole point), so there's nothing in the
+                    # ledger for `_already_recorded` to dedup a REPEAT poll
+                    # of this PR against. Job status stands in instead: a
+                    # non-"open" job here means an EARLIER poll already
+                    # closed it and paged once — skip entirely rather than
+                    # re-close (harmless) and re-page (burns the cap on
+                    # every future tick forever).
+                    continue
+                _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+                _page_conflicting_adjudication(
+                    store, job=primary, pr_url=pr_url, transport=transport
+                )
+                continue
             row = Adjudication(
                 identity=identity,
                 campaign=campaign,
@@ -827,16 +920,15 @@ def _poll_merged(
 
         # Malformed: identity can't be trusted from the text (that's what
         # "malformed" means here), so it comes from the job(s) this PR was
-        # opened/coalesced for instead. Sorted for a deterministic pick
-        # among coalesced identities sharing one `pr_url`.
-        jobs = sorted(store.jobs_for_pr(pr_url), key=lambda j: j.identity)
-        if not jobs:
+        # opened/coalesced for instead (deterministic pick among coalesced
+        # identities sharing one `pr_url`).
+        primary = _primary_job_for_pr(store, pr_url)
+        if primary is None:
             raise RuntimeError(
                 f"merged PR {pr_url!r} under {path!r} has a malformed decision "
                 f"block ({parsed.reason}) and no matching shepherd job to "
                 "recover an identity from"
             )
-        primary = jobs[0]
         identity = primary.identity
         if _already_recorded(store, identity, sha):
             continue
@@ -854,6 +946,10 @@ def _poll_merged(
         )
         store.append_adjudication(row)
         out.append(row)
+        # Close BEFORE paging: `append_page` (inside `_page_parse_error`)
+        # re-appends a job snapshot copying `current.status` off the
+        # freshest fold — closing first means that fold already sees
+        # "done", so the page's own re-append can never resurrect "open".
         _close_jobs_for_pr(store, pr_url=pr_url, status="done")
         _page_parse_error(
             store, job=primary, pr_url=pr_url, reason=parsed.reason, transport=transport
@@ -861,7 +957,9 @@ def _poll_merged(
     return out
 
 
-def _poll_withdrawn(store: ShepherdStore, *, list_prs: ListPrs) -> list[Adjudication]:
+def _poll_withdrawn(
+    store: ShepherdStore, *, list_prs: ListPrs, transport: TelegramTransport
+) -> list[Adjudication]:
     out: list[Adjudication] = []
     for pr in list_prs("closed"):
         if not _memo_paths(pr):
@@ -869,7 +967,7 @@ def _poll_withdrawn(store: ShepherdStore, *, list_prs: ListPrs) -> list[Adjudica
         path = _only_memo_path(pr)
         campaign = _campaign_from_memo_path(path)
         pr_url = str(pr["url"])
-        jobs = store.jobs_for_pr(pr_url)
+        jobs = sorted(store.jobs_for_pr(pr_url), key=lambda j: j.identity)
         if not jobs:
             raise RuntimeError(
                 f"closed (unmerged) PR {pr_url!r} under {path!r} has no matching "
@@ -878,13 +976,29 @@ def _poll_withdrawn(store: ShepherdStore, *, list_prs: ListPrs) -> list[Adjudica
         closed_raw = str(pr.get("closedAt") or "")
         decided_at = _parse_decided_at(closed_raw) if closed_raw else time.time()
 
-        any_new = False
-        for job in sorted(jobs, key=lambda j: j.identity):
+        # Closed per-job, not per-PR (unlike `_poll_merged`'s uniform
+        # `_close_jobs_for_pr`): a withdrawn PR can carry a MIX of genuine
+        # withdrawals ("withdrawn") and Ruling-14 conflict-skips ("done"),
+        # coalesced onto the same `pr_url` under different identities.
+        for job in jobs:
             # `merge_commit_sha` has no real value here (nothing was ever
             # merged) — the PR's own URL stands in, giving `(identity,
             # merge_commit_sha)` a stable, PR-specific dedup key exactly
             # like the merged branches above use the real merge sha.
             if _already_recorded(store, job.identity, pr_url):
+                continue
+            if job.identity in store.adjudicated_identities():
+                # Ruling 14: this identity's real decision already lives
+                # on a different PR — a withdrawal can never supersede it.
+                if job.status != "open":
+                    # Same idempotency reasoning as `_poll_merged`'s
+                    # conflict branch: no adjudication row is ever written
+                    # here for `_already_recorded` to dedup a repeat poll
+                    # against, so job status is the signal that an EARLIER
+                    # poll already closed and paged this one.
+                    continue
+                _close_job(store, job, status="done")
+                _page_conflicting_adjudication(store, job=job, pr_url=pr_url, transport=transport)
                 continue
             row = Adjudication(
                 identity=job.identity,
@@ -898,10 +1012,7 @@ def _poll_withdrawn(store: ShepherdStore, *, list_prs: ListPrs) -> list[Adjudica
             )
             store.append_adjudication(row)
             out.append(row)
-            any_new = True
-
-        if any_new:
-            _close_jobs_for_pr(store, pr_url=pr_url, status="withdrawn")
+            _close_job(store, job, status="withdrawn")
     return out
 
 
@@ -979,6 +1090,23 @@ def poll_merged_adjudications(
     before any work): re-polling an already-recorded PR neither re-closes
     jobs (harmless but wasteful) nor re-pages (NOT harmless — it would burn
     the durable ≤2-page cap on every repeat tick).
+
+    **One terminal decision per identity (Ruling 14, task-9 fix round 1).**
+    A valid MERGED decision and a WITHDRAWN closure both check
+    ``store.adjudicated_identities()`` before writing: if the identity
+    already carries a terminal decision from a DIFFERENT PR (a real,
+    reachable race — a ``parse_error`` re-enters eligibility, so both an
+    auto-drafted retry and the operator's own manual fix-PR can merge
+    answers for the same identity), the second row is dropped, its jobs
+    still close, and :func:`_page_conflicting_adjudication` surfaces the
+    anomaly. First-wins, never fold-latest-wins: ``eligible()`` already
+    keeps a terminally-adjudicated identity from getting a NEW PR through
+    normal flow, so two answers can only mean two PRs raced to answer one
+    question — a conflict to surface, never a supersede to honor.
+    :meth:`~sibyl.monitoring.shepherd_store.ShepherdStore.append_adjudication`
+    itself refuses a second terminal row for an already-adjudicated
+    identity too (unreachable from this function after the check above,
+    but a belt for any OTHER writer).
     """
     out: list[Adjudication] = []
     out.extend(
@@ -986,7 +1114,7 @@ def poll_merged_adjudications(
             store, list_prs=list_prs, read_merged_memo=read_merged_memo, transport=transport
         )
     )
-    out.extend(_poll_withdrawn(store, list_prs=list_prs))
+    out.extend(_poll_withdrawn(store, list_prs=list_prs, transport=transport))
     return out
 
 
