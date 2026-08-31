@@ -30,7 +30,7 @@ from dataclasses import dataclass
 
 from sibyl.trading.directional import compute_touchable_edge
 
-__all__ = ["TouchableEntry", "touchable_entry"]
+__all__ = ["TouchableEntry", "quote_provenance", "touchable_entry"]
 
 
 @dataclass(frozen=True)
@@ -135,3 +135,32 @@ def touchable_entry(
         bid_cents=bid,
         ask_cents=ask,
     )
+
+
+def quote_provenance(market_data: object, entry: TouchableEntry) -> dict[str, object]:
+    """Metadata describing WHAT this decision priced against.
+
+    Emits the touch ONLY when it is a real, fresh, two-sided venue quote. A paper
+    book always returns a bid and an ask — substituting a synthetic
+    `mid ± half_spread` when no fresh quote is installed — so stamping them
+    unconditionally would record invented numbers in columns whose contract is
+    "this decision priced against a real market".
+
+    KEYS ARE OMITTED, not set to None. `setdefault` and `in` both treat a None
+    value as present, so a placeholder would block the trader's fallback marker
+    and leave the row silently unlabelled — which is how the marker became
+    unreachable for the whole weather book once the strategies started stamping.
+
+    The timestamp comes from the same snapshot as the prices, so a later re-read
+    cannot splice a fresh `quote_observed_at` onto a stale touch.
+    """
+    fresh = bool(getattr(market_data, "quote_fresh", False))
+    if entry.bid_cents is None or entry.ask_cents is None:
+        return {"quote_source": "one_sided"}
+    if not fresh:
+        return {"quote_source": "synthetic_stale"}
+    return {
+        "quote_bid_cents": entry.bid_cents,
+        "quote_ask_cents": entry.ask_cents,
+        "quote_observed_at": getattr(market_data, "quote_observed_at", None),
+    }

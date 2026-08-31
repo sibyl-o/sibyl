@@ -5614,27 +5614,39 @@ class LiveTrader:
             return None
         # Exit/stop-loss exemption: opposite-side signal against a held position.
         signal_side = getattr(signal, "side", None)
-        for pos in positions or []:
-            if (
-                getattr(pos, "contract_id", None) == signal.contract_id
-                and getattr(pos, "quantity", 0) > 0
-                and getattr(pos, "side", None) is not None
-                and getattr(pos, "side", None) != signal_side
-            ):
-                return None
+        exit_exempt = signal_side is not None and any(
+            getattr(pos, "contract_id", None) == signal.contract_id
+            and getattr(pos, "quantity", 0) > 0
+            and getattr(pos, "side", None) is not None
+            and getattr(pos, "side", None) != signal_side
+            for pos in positions or []
+        )
+
         verdict = self._quote_quality_verdict(signal)
 
+        # The exemption is applied AFTER the shadow observation, not before it.
+        # Returning early skipped shadow for exactly the quote-starved cohort:
+        # exits fire when a book has gone stale or one-sided, so the
+        # would-have-blocked rate was systematically undercounting the case that
+        # most justifies measuring it — and the exemption's own correctness could
+        # never be checked from shadow data, because shadow never saw an exit.
+        #
+        # `signal_side is not None` guards the predicate: without it a malformed
+        # signal fails OPEN, exempting itself from a gate it never faced.
         if shadowed:
             # SHADOW: evaluate and report, never block. A shadow gate that does
             # not report is just a disabled gate — the would-have-blocked rate is
             # the entire deliverable, and BOTH verdicts are logged or the rate has
             # no denominator.
             logger.info(
-                "quote_quality shadow [%s] %s: %s",
+                "quote_quality shadow [%s] %s: %s%s",
                 domain,
                 signal.contract_id,
                 "pass" if verdict is None else f"would-block ({verdict})",
+                " [exit-exempt]" if exit_exempt else "",
             )
+            return None
+        if exit_exempt:
             return None
         return verdict
 

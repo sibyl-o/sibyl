@@ -185,6 +185,12 @@ class SimulatedMarket:
             yes_ask_cents=self.best_ask_cents,
             volume_24h=self.volume,
             open_interest=self.open_interest,
+            # Provenance travels WITH the prices. `best_bid_cents` silently
+            # substitutes a synthetic touch once the quote is stale, so a
+            # consumer that reads the prices without this flag cannot tell a
+            # market from an invention.
+            quote_fresh=self.quote_is_fresh,
+            quote_observed_at=self.quote_updated_at if self.quote_is_fresh else None,
         )
 
 

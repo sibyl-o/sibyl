@@ -161,3 +161,36 @@ def test_both_lists_with_enforcement_OFF_still_shadows(caplog):
     with caplog.at_level(logging.INFO):
         assert t._quote_quality_rejects(_sig()) is None
     assert any("quote_quality shadow" in r.message for r in caplog.records)
+
+
+def test_shadow_observes_exempt_exits(caplog):
+    """Exits fire when books go stale or one-sided, so they are exactly the
+    quote-starved cohort. Returning early skipped them from shadow, which
+    systematically undercounted the would-have-blocked rate in the case that most
+    justifies measuring it — and left the exemption's own correctness unverifiable
+    from shadow data, since shadow never saw an exit."""
+    import logging
+    from types import SimpleNamespace
+
+    t = _trader(domains=[], shadow_domains=["weather"], require=False, quote=BAD)
+    sig = _sig()
+    sig.side = "yes"
+    held = SimpleNamespace(contract_id=sig.contract_id, quantity=10, side="no")
+
+    with caplog.at_level(logging.INFO):
+        assert t._quote_quality_rejects(sig, positions=[held]) is None
+    msgs = [r.message for r in caplog.records if "quote_quality shadow" in r.message]
+    assert msgs, "an exempt exit produced no shadow observation"
+    assert "exit-exempt" in msgs[-1], "the exemption must be visible in the record"
+
+
+def test_enforcement_still_exempts_exits():
+    """Never trap a position open because the quote went stale."""
+    from types import SimpleNamespace
+
+    t = _trader(domains=["weather"], shadow_domains=[], require=True, quote=BAD)
+    sig = _sig()
+    sig.side = "yes"
+    held = SimpleNamespace(contract_id=sig.contract_id, quantity=10, side="no")
+    assert t._quote_quality_rejects(sig, positions=[held]) is None
+    assert t._quote_quality_rejects(sig, positions=[]) is not None

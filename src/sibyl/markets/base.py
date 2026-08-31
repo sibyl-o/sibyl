@@ -342,6 +342,17 @@ class MarketData:
     open_interest: int
     expiration: datetime | None = None
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    #: Whether `yes_bid_cents`/`yes_ask_cents` are a REAL venue touch.
+    #:
+    #: They always carry a value: a paper book falls back to a synthetic
+    #: `mid ± half_spread` when no fresh quote is installed. Without this flag a
+    #: consumer cannot tell the two apart, and one that records the touch as
+    #: provenance would stamp invented numbers into columns whose whole contract
+    #: is "this decision priced against a real market".
+    quote_fresh: bool = False
+    #: When that touch was observed — from the SAME snapshot as the prices, so a
+    #: later re-read cannot splice a fresh timestamp onto stale cents.
+    quote_observed_at: datetime | None = None
 
     @property
     def mid_cents(self) -> float:

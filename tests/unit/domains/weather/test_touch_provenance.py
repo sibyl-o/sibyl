@@ -57,5 +57,6 @@ class TestStrategiesStampWhatTheyUsed:
 
         for mod in (cycle_sniper, hrrr_override, precip_timing, pair_trader):
             src = inspect.getsource(mod)
-            assert "quote_bid_cents" in src, f"{mod.__name__} does not stamp its touch"
-            assert "entry.bid_cents" in src, f"{mod.__name__} stamps something else"
+            assert "quote_provenance(market_data, entry)" in src, (
+                f"{mod.__name__} does not record what it priced against"
+            )

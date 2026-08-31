@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sibyl.domains.weather.data.staleness import forecast_cycle_advantage
-from sibyl.domains.weather.touchable import touchable_entry
+from sibyl.domains.weather.touchable import quote_provenance, touchable_entry
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
@@ -192,13 +192,12 @@ class CycleSniperStrategy(TradingStrategy):
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
                 metadata={
-                    # The touch THIS decision priced against, recorded here rather
-                    # than left to the trader's later re-sample of `quote_quality()`
-                    # — that second sample can disagree, and the dangerous direction
-                    # is a synthetic-priced trade whose ledger row claims a real
-                    # basis. `setdefault` in `_stamp_quote_metadata` preserves this.
-                    "quote_bid_cents": entry.bid_cents,
-                    "quote_ask_cents": entry.ask_cents,
+                    # What this decision priced against — the touch ONLY when it was a
+                    # real fresh two-sided quote, since a paper book substitutes a
+                    # synthetic spread when none is installed. Keys are OMITTED rather
+                    # than set to None: a None still counts as present and would
+                    # silence the trader's fallback marker.
+                    **quote_provenance(market_data, entry),
                     "cycle_bonus_cents": cycle_bonus,
                     "base_edge_cents": base_edge,
                     "city": city,
