@@ -30,6 +30,6 @@ The drop-ins live **only** in `~/.config/systemd/user/<unit>.d/alpaca-dx.conf` o
 
 **Do NOT create a third paper account for Festina.** Its live HWM (`data/festina_live_hwm.json`) carries real state; a fresh $100k account resets it and blinds the ADR-020 drawdown gate. And `festina/sleeve_nav.py` already isolates Festina's NAV in software — it exists precisely because Festina runs `--additive` (commingled). General rule this suggests: reach for broker-level separation only where software attribution *cannot* work. It could not work for the flatten (which acts on the broker's own position list — no ledger replay stops an outgoing order); it works fine for PnL attribution.
 
-Related: `mem:handoff/session_handoff`.
+Related: `mem:handoff/_archive/session_2026-08-21_23_a7_arc_and_readjudication`.
 
 Related: `mem:handoff/_archive/session_handoff_2026-07-30_pr-backlog-claudemd-trim`.

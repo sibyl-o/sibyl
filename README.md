@@ -583,8 +583,8 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 249 files (130 lib + 119 test, ~25K + ~26K LOC) |
-| Unit tests | ~30.2K Python collected + ~1380 OCaml |
-| Integration tests | 818 |
+| Unit tests | ~31.2K Python collected + ~1380 OCaml |
+| Integration tests | 819 |
 | Alembic migrations | 65 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |

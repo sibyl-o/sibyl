@@ -322,10 +322,10 @@ When making code changes, keep these in sync:
 - `models/README.md` — model registry summary — sync against `uv run sibyl model list`, NOT `models/registry.json`: under the ADR-011 PG backend that file is gitignored and regenerated (`sibyl model export-json`), so it is absent locally and on gmk and reading it silently audits nothing
 - `.serena/project.yml` — `language_servers` (the real key name; there is no `languages`), `initial_prompt` (stats / model versions / exchange list), `ignored_paths`, and `ignored_memory_patterns: ["_archive/.*"]` (`/sync` Layer 9)
 - The OTHER context stores `/sync` Layer 6 reconciles toward Serena rather than forking a 4th copy: `.remember/` buffers (now/today/recent/archive), `.serena/memories/plans/_index.md`, and `.claude/handoff/<date>/`
-- Directory READMEs (55 files; threshold-based per "Project Organization") — component tables, architecture diagrams, thresholds:
+- Directory READMEs (56 files; threshold-based per "Project Organization") — component tables, architecture diagrams, thresholds:
   - Infrastructure: `deploy/`, `configs/`, `tests/`, `scripts/`, `docs/`, `migrations/`, `tools/`, `skills/`, `data/`, `ocaml/`, `r_strategies/` (R flywheel challengers + `CONTRACT.md`)
   - Core systems: `src/sibyl/risk/`, `learning/`, `trading/`, `execution/`, `monitoring/`
-  - Domains: `src/sibyl/domains/` (base), `nfl/`, `crypto/`, `mlb/`, `nhl/`, `weather/`, `economics/`, `equities/`, `shared/`
+  - Domains: `src/sibyl/domains/` (base), `nfl/`, `crypto/`, `mlb/`, `nhl/`, `weather/`, `economics/`, `equities/`, `shared/`, `nfl_props/`
   - Exchange: `src/sibyl/markets/`, `src/sibyl/exchanges/`
   - Subsystems (Module Map rows): `src/sibyl/agents/`, `architect/`, `auditing/`, `autopilot/`, `backtesting/`, `chat_ops/`, `cli/`, `config/`, `dispatch/`, `ipc/`, `llm/`, `mcp/`, `optim/`, `positions/`, `serving/`, `supervisor/` — plus newer `compat/`, `doctor/`, `ingestion/`, `integrations/`, `models/`, `ocaml/`, `orchestration/`, `pricing/`, `push/`, `tracking/`, `trading/basis/`, and `src/sibyl/research/` (distinct from the repo-root `research/README.md` above)
 
