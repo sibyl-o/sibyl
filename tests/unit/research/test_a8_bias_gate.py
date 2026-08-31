@@ -371,6 +371,44 @@ def test_the_registration_resolves_to_the_VALUES_it_names():
     assert reg["resolved_seed"] == CONSTS["bootstrap_seed"]
 
 
+def test_there_is_NO_signature_bypass():
+    """Binding must be STRUCTURAL, not conventional.
+
+    #2040's first draft kept `n_boot`/`seed` keyword parameters as an override
+    "seam", justified as necessary because the tests need a fast draw count.
+    Panel review was near-unanimous that this was self-serving, and it was: the
+    mapping is already the seam, so `dict(CONSTS, bootstrap_draws=200)` is fast,
+    deterministic AND auditable — because the mapping is the object the
+    registration lives in. The parameters were removed.
+
+    This test is the guarantee that they stay removed. Without it, re-adding a
+    kwarg would restore a bypass in the production signature of a pre-registered
+    gate and no test would object — which is how #2031 survived in the first
+    place: a duplicate nothing watched.
+    """
+    import inspect
+
+    params = inspect.signature(check_g1_bias).parameters
+    assert "n_boot" not in params, "a signature bypass of the registration is back"
+    assert "seed" not in params, "a signature bypass of the registration is back"
+    with pytest.raises(TypeError):
+        check_g1_bias(_tiny_corpus(), CONSTS, n_boot=50)  # type: ignore[call-arg]
+
+
+def test_a_minimal_mapping_must_REGISTER_what_it_runs():
+    """A minimal mapping is fine; it just has to register the parameters it wants
+    the analysis run with, like any other caller. The earlier draft instead gave
+    such callers module-level fallbacks equal to the registered values — which
+    silently reproduced #2031 one level down."""
+    minimal = {
+        "bar_m": CONSTS["bar_m"],
+        "bias_budget": CONSTS["bias_budget"],
+        "bootstrap_draws": 50,
+        "bootstrap_seed": 1,
+    }
+    assert check_g1_bias(_tiny_corpus(), minimal).measured["resolved_n_boot"] == 50
+
+
 def test_a_registration_missing_the_keys_FAILS_LOUDLY():
     """The recurrence the earlier draft would have allowed.
 
