@@ -89,9 +89,16 @@ def _real_invoke(pack: Pack) -> tuple[str, str]:
 
     Env var save/restore and tmpdir removal both happen in ``finally`` —
     on the success path AND on any exception (a lint-retry exhaustion
-    raising :class:`~sibyl.monitoring.shepherd_memo.MemoLintError`, or a
+    raising :class:`~sibyl.monitoring.shepherd_memo.MemoLintError`, a
     ``ClaudeCliClient`` runtime failure propagating un-caught — M1 has no
-    Ollama fallback, so a runtime failure RAISES).
+    Ollama fallback, so a runtime failure RAISES — or ``tempfile.mkdtemp``
+    itself failing, e.g. a full ``/tmp``, a real gmk precedent). Both the
+    env-var SET and ``mkdtemp`` happen INSIDE the ``try`` (Ruling 12,
+    fix round 1): either one raising before this function did its own
+    bookkeeping must not leak the "600" override into the parent
+    process — ``tmpdir`` is declared ``None`` first and the ``finally``
+    null-guards its cleanup so a ``mkdtemp`` failure (nothing to remove)
+    still restores the env var correctly.
 
     **Residual, not fixed here (frozen artifact):** ``ClaudeCliClient``'s
     own bare-mode turn guarantee only fires when the CLI's JSON envelope
@@ -101,10 +108,17 @@ def _real_invoke(pack: Pack) -> tuple[str, str]:
     this task may not edit.
     """
     old_timeout = os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT")
-    os.environ["SIBYL_CLAUDE_CLI_TIMEOUT"] = "600"
-    tmpdir = tempfile.mkdtemp(prefix="shepherd-")
+    tmpdir: str | None = None
     try:
-        client = ClaudeCliClient(bare=True, cwd=tmpdir)
+        os.environ["SIBYL_CLAUDE_CLI_TIMEOUT"] = "600"
+        tmpdir = tempfile.mkdtemp(prefix="shepherd-")
+        # strict_budget=True (Ruling 12, fix round 1): a max_tokens-truncated
+        # reply is unambiguously a harness fault for THIS caller — it must
+        # raise in `ClaudeCliClient._parse_response` rather than rely on
+        # `lint_memo` probabilistically catching a truncated decision fence
+        # (a truncation could just as easily land mid-memo, before the fence,
+        # and lint clean on a body that's silently missing its tail).
+        client = ClaudeCliClient(bare=True, cwd=tmpdir, strict_budget=True)
 
         def _call(prompt: str) -> Any:
             return client.messages.create(
@@ -115,7 +129,8 @@ def _real_invoke(pack: Pack) -> tuple[str, str]:
 
         return _draft_with(_call, pack)
     finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        if tmpdir is not None:
+            shutil.rmtree(tmpdir, ignore_errors=True)
         if old_timeout is None:
             os.environ.pop("SIBYL_CLAUDE_CLI_TIMEOUT", None)
         else:

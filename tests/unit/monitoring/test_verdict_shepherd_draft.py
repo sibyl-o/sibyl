@@ -482,3 +482,45 @@ class TestNoInjectionIsolation:
 
         assert text == memo
         assert isinstance(model_id, str) and model_id
+
+    def test_mkdtemp_failure_does_not_leak_env_var_into_parent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Ruling 12, fix round 1: before this fix, both the "600" env-var
+        SET and ``tempfile.mkdtemp()`` ran BEFORE the ``try`` block, so a
+        ``mkdtemp`` failure (e.g. a full ``/tmp`` — a real gmk precedent)
+        skipped the ``finally`` restore entirely and the override leaked
+        permanently into the parent process. Both now run INSIDE the
+        ``try``."""
+        monkeypatch.delenv("SIBYL_CLAUDE_CLI_TIMEOUT", raising=False)
+        pack = _real_pack()
+        calls, _ = _patch_client_init(monkeypatch)
+
+        def boom(*args: object, **kwargs: object) -> str:
+            raise OSError("[Errno 28] No space left on device: '/tmp'")
+
+        monkeypatch.setattr("tempfile.mkdtemp", boom)
+
+        with pytest.raises(OSError, match="No space left"):
+            draft_memo(pack)
+
+        assert "SIBYL_CLAUDE_CLI_TIMEOUT" not in os.environ
+        assert calls == []  # ClaudeCliClient never reached construction
+
+    def test_mkdtemp_failure_restores_pre_existing_env_var(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Same failure mode with a PRE-EXISTING env var value — confirms
+        RESTORATION, not merely absence, survives a `mkdtemp` failure."""
+        monkeypatch.setenv("SIBYL_CLAUDE_CLI_TIMEOUT", "42")
+        pack = _real_pack()
+
+        def boom(*args: object, **kwargs: object) -> str:
+            raise OSError("boom")
+
+        monkeypatch.setattr("tempfile.mkdtemp", boom)
+
+        with pytest.raises(OSError, match="boom"):
+            draft_memo(pack)
+
+        assert os.environ["SIBYL_CLAUDE_CLI_TIMEOUT"] == "42"
