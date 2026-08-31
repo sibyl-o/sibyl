@@ -30,7 +30,18 @@ from sibyl.research.rsi_experiment.a8_bias_gate import (
 )
 
 BAR = 0.0
-CONSTS = {"bar_m": BAR, "bias_budget": 0.004931, "bias_bound_z": 1.645}
+# The bootstrap parameters are REGISTERED here rather than passed as call
+# arguments: since #2031 `check_g1_bias` has no n_boot/seed seam, because a
+# signature bypass on a pre-registered gate is a loophole however it is
+# described. Tests that want a faster or different run register it, via
+# `dict(CONSTS, bootstrap_draws=...)` — the mapping IS the seam.
+CONSTS = {
+    "bar_m": BAR,
+    "bias_budget": 0.004931,
+    "bias_bound_z": 1.645,
+    "bootstrap_draws": 4000,
+    "bootstrap_seed": 20260828,
+}
 
 
 def _slot(world, stream, *, score=None, status="gated_scored", ci=0):
@@ -73,7 +84,7 @@ def test_gate_passes_a_corpus_built_to_have_no_bias():
     have nothing wrong with it is broken, whatever its threshold says.
     """
     clean = _corpus(40, own_pass=16, null_pass=4)  # no unobserved mass at all
-    r = check_g1_bias(clean, CONSTS, n_boot=400, seed=1)
+    r = check_g1_bias(clean, dict(CONSTS, bootstrap_draws=400, bootstrap_seed=1))
     assert r.ok, f"clean corpus rejected: {r.detail}"
     assert r.measured["worst_bound"] == pytest.approx(0.0, abs=1e-12)
 
@@ -83,7 +94,7 @@ def test_gate_fails_a_corpus_built_to_exceed_the_budget():
     useless as one that fails everything, and only running both directions
     distinguishes them."""
     dirty = _corpus(40, own_pass=16, null_pass=4, own_unscored=4, null_unscored=4)
-    r = check_g1_bias(dirty, CONSTS, n_boot=400, seed=1)
+    r = check_g1_bias(dirty, dict(CONSTS, bootstrap_draws=400, bootstrap_seed=1))
     assert not r.ok
     assert r.measured["worst_over_budget"] > 1.0
 
@@ -119,7 +130,7 @@ def test_every_mechanism_claim_appears_as_a_runtime_count():
     rows = _corpus(
         6, own_pass=16, null_pass=4, own_unscored=2, null_unscored=2, status="ineligible_tail_floor"
     )
-    r = check_g1_bias(rows, CONSTS, n_boot=200, seed=1)
+    r = check_g1_bias(rows, dict(CONSTS, bootstrap_draws=200, bootstrap_seed=1))
     for stream in ("a_own", "a_null"):
         assert f"inel_share:{stream}" in r.measured
         assert f"unscored_other_share:{stream}" in r.measured

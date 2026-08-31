@@ -110,23 +110,52 @@ def test_gate_failing_closed_exits_3_not_1(tool, tmp_path, capsys):
     assert "STALE" not in out
 
 
-def test_the_registered_bootstrap_parameters_are_honoured(tool, monkeypatch, tmp_path):
-    """`check_g1_bias` reads only bar_m/bias_budget/bias_bound_z from the mapping
-    and takes n_boot/seed from its own keyword defaults, so the registered
-    `bootstrap_seed`/`bootstrap_draws` are values no consumer reads. This script
-    passes them explicitly; if that regresses, the registration stops binding.
+def test_the_script_passes_ONLY_the_registration(tool, monkeypatch, tmp_path):
+    """The script must not re-supply the bootstrap parameters at the call site.
+
+    Until #2031 it had to: `check_g1_bias` took n_boot/seed from its own keyword
+    defaults, so the script spelled them out from A8_CONSTANTS. That made the
+    registration binding at that ONE call site while every other caller silently
+    got the defaults — and an earlier version of THIS test asserted the
+    workaround, so it broke (KeyError: 'seed') the moment the workaround was
+    correctly removed.
+
+    The contract now is the opposite: the script passes the mapping and NOTHING
+    else, so it reads the registration through the code under audit. Re-adding a
+    kwarg here would be a bypass of a pre-registered gate.
     """
     seen: dict[str, object] = {}
     real = tool.check_g1_bias
 
     def spy(rows, constants, **kw):
-        seen.update(kw)
+        seen["kwargs"] = kw
+        seen["constants"] = constants
         return real(rows, constants, **kw)
 
     monkeypatch.setattr(tool, "check_g1_bias", spy)
-    tool.main(["prog", str(_corpus(tmp_path / "c.jsonl"))])
-    assert seen["seed"] == int(tool.A8_CONSTANTS["bootstrap_seed"])
-    assert seen["n_boot"] == int(tool.A8_CONSTANTS["bootstrap_draws"])
+    tool.main(["prog", str(_corpus(tmp_path / "c.jsonl", register=(tool, monkeypatch)))])
+
+    assert seen["kwargs"] == {}, "the script must not override the registration"
+    assert seen["constants"] is tool.A8_CONSTANTS
+
+
+def test_the_result_reports_the_registered_pair_that_actually_ran(tool, monkeypatch, tmp_path):
+    """A call site can lie about the parameters — this module's own script used
+    to. A resolved value in the result cannot."""
+    captured: dict[str, object] = {}
+    real = tool.check_g1_bias
+
+    def spy(rows, constants, **kw):
+        res = real(rows, constants, **kw)
+        captured["measured"] = res.measured
+        return res
+
+    monkeypatch.setattr(tool, "check_g1_bias", spy)
+    tool.main(["prog", str(_corpus(tmp_path / "c.jsonl", register=(tool, monkeypatch)))])
+
+    m = captured["measured"]
+    assert m["resolved_n_boot"] == tool.A8_CONSTANTS["bootstrap_draws"]
+    assert m["resolved_seed"] == tool.A8_CONSTANTS["bootstrap_seed"]
 
 
 # --- panel #2029: findings I had not caught -------------------------------
