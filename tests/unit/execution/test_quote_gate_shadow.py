@@ -143,3 +143,21 @@ def test_enforcement_off_still_blocks_nothing_outside_shadow():
     """The master switch keeps its meaning for non-shadow domains."""
     t = _trader(domains=["weather"], shadow_domains=[], require=False, quote=BAD)
     assert t._quote_quality_rejects(_sig()) is None
+
+
+def test_both_lists_with_enforcement_OFF_still_shadows(caplog):
+    """The mid-transition config: an operator has added the domain to `domains`
+    in preparation but has not flipped `require_real` yet, and left it in
+    `shadow_domains`.
+
+    That produced SILENCE — no enforcement (correct, the switch is off) and no
+    shadow observation either (surprising, since shadow was explicitly asked
+    for). Shadow now yields only to ACTIVE enforcement, so the informative
+    behaviour is the default and silence requires asking for neither.
+    """
+    import logging
+
+    t = _trader(domains=["weather"], shadow_domains=["weather"], require=False, quote=BAD)
+    with caplog.at_level(logging.INFO):
+        assert t._quote_quality_rejects(_sig()) is None
+    assert any("quote_quality shadow" in r.message for r in caplog.records)

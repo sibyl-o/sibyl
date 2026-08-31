@@ -5598,7 +5598,12 @@ class LiveTrader:
         domains = getattr(self._config, "quote_quality_domains", None) or []
         shadow = getattr(self._config, "quote_quality_shadow_domains", None) or []
         domain = self._resolve_signal_domain(signal)
-        shadowed = domain in shadow and domain not in domains
+        # Shadow yields only to ACTIVE enforcement, not to mere membership in
+        # `domains`. Keying on membership alone made the mid-transition config —
+        # domain added to `domains` in preparation, still in `shadow_domains`,
+        # `require_real` not yet flipped — produce nothing at all: no gate and no
+        # observation, in the exact window where the promotion data is wanted.
+        shadowed = domain in shadow and not (require_real and domain in domains)
 
         # Shadow is evaluated INDEPENDENTLY of the enforcement master switch.
         # Gating it behind `require_real` made the natural operator action —
