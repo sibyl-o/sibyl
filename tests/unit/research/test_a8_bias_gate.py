@@ -180,12 +180,46 @@ def test_budget_is_derived_from_its_stated_fraction():
 
 
 def test_the_sealed_corpus_is_disqualified_on_identification_alone():
-    """The finding, pinned. 35.8x the budget, and B is not the lever."""
+    """The finding, pinned. 44.84x the budget, and B is not the lever."""
     from sibyl.research.rsi_experiment import a8_constants as C
 
     exceeds, multiple = C.identified_width_exceeds_budget()
-    assert exceeds and multiple > 30
+    assert exceeds
+    # PIN THE VALUE, not an inequality. The previous assertion was
+    # `multiple > 30`, which is satisfied by the stale 35.8x AND the correct
+    # 44.84x alike — so it stood green across the whole three days the constant
+    # disagreed with its own pre-registration (#2024). An inequality cannot
+    # detect drift in the direction it points.
+    assert multiple == pytest.approx(44.84, abs=0.01)
     assert C.B_WORLDS is None, "no corpus size can be registered against a logical bound"
+
+
+def test_the_recorded_figures_are_mutually_consistent():
+    """Cross-checks that need no corpus, so they run in CI where it is absent.
+
+    The sealed ledger is ~11 MB and lives only on the collection host, so CI
+    cannot recompute. These pin the ARITHMETIC RELATIONSHIPS between the
+    recorded figures instead: any single one edited by hand breaks at least one
+    of them.
+    """
+    from sibyl.research.rsi_experiment import a8_constants as C
+
+    lo, hi = C.SHARP_INTERVAL_MEASURED
+    assert lo < 0 < hi, "the interval straddles zero; a magnitude would not"
+    assert C.SHARP_BOUND_MEASURED == pytest.approx(max(abs(lo), abs(hi)))
+    assert C.SHARP_BOUND_MEASURED == pytest.approx(hi), "the upper limit binds here"
+
+    exceeds, multiple = C.identified_width_exceeds_budget()
+    assert multiple == pytest.approx(C.SHARP_BOUND_MEASURED / C.BIAS_BUDGET)
+
+    # the width identity, verified on the real corpus to six decimals:
+    # u(a_own) 0.076042 + u(a_null) 0.152083. It carries no sample-size term,
+    # which is precisely why B_WORLDS is None.
+    assert C.IDENTIFIED_WIDTH_MEASURED == pytest.approx(0.076042 + 0.152083, abs=1e-6)
+
+    # the point interval is the width; the reported one is wider by the margins
+    assert (hi - lo) > C.IDENTIFIED_WIDTH_MEASURED
+    assert len(C.SEALED_CORPUS_SHA256) == 64
 
 
 # ─────────── panel-review fixes, 2026-08-28 (each was a live defect) ───────────
