@@ -78,9 +78,25 @@ or the abstention treatment. Their prices are now known, in both directions.
 The strongest move is to stop the censoring happening at all, so these stop being
 analysis choices:
 
-- **Fix the parser (#2027).** Not an estimand decision. A parser that rejects
-  fenced JSON is broken; there is no defensible alternative reading, so it
-  carries no researcher degree of freedom. Worth ~3.3 points of the 9.49%.
+- **Fix the parser (#2027).** Worth ~3.3 points of the 9.49%.
+
+  An earlier draft of this section claimed the fix "carries no researcher degree
+  of freedom," on the ground that a parser rejecting fenced JSON is simply broken
+  with no defensible alternative reading. **That claim is withdrawn.** The
+  degree of freedom is not *how* the bug is fixed — that part really is forced.
+  It is the **asymmetric decision to audit the pipeline at all**, which was taken
+  after seeing the bound fail. Had the bound passed, nobody would have gone
+  hunting for 492 discarded artifacts, and the same bug would still be sitting
+  there uncounted. Searching for recoverable data only in the direction that
+  helps is a researcher degree of freedom no matter how deterministic the repair
+  is, and writing the opposite into a pre-registration would license exactly the
+  behaviour this document exists to constrain.
+
+  The fix is still right, and the bug is still real and independently verifiable
+  from `invalid_text`. What does not follow is that it is *epistemically free*.
+  It is therefore listed here as a **collection-protocol change binding a future
+  corpus**, on the same footing as every other item in this section — not as a
+  repair that licenses re-reading the sealed one.
 - **Retry `error` slots.** All 24 are `claude CLI retries exhausted` — pure
   infrastructure. Raise the retry budget.
 - **Decide `abstain` in the PROTOCOL, not the analysis.** Either re-prompt until
