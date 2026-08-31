@@ -38,25 +38,31 @@ ticket, launch an experiment, or edit a pre-registration.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from sibyl.claude_cli import ClaudeCliClient
 from sibyl.monitoring.shepherd_memo import (
+    DecisionBlock,
     MemoLintError,
+    ParseError,
     build_prompt,
     lint_memo,
+    parse_decision_block,
     verdict_outcome_from_pack,
 )
 from sibyl.monitoring.shepherd_pack import Pack
-from sibyl.monitoring.shepherd_store import Identity, ShepherdJob
+from sibyl.monitoring.shepherd_store import Adjudication, Identity, ShepherdJob, ShepherdStore
 from sibyl.monitoring.verdict_ledger import Verdict
 from sibyl.monitoring.verdict_scan import ack_key
 from sibyl.monitoring.verdict_transport import TelegramTransport
@@ -112,6 +118,20 @@ _GH_SUBPROC_TIMEOUT_S = 180
 #: `docs/adjudications/<campaign>/<slug>.md` — the ONLY path this module's
 #: PR ever touches (design §3.3/§3.6 authority boundary).
 _ADJUDICATIONS_DIR = "docs/adjudications"
+
+#: `docs/adjudications/` with a trailing slash — the prefix `poll_merged_
+#: adjudications` filters `gh pr list`'s (path-filter-less) results against,
+#: client-side (task-9 brief).
+_ADJUDICATIONS_PREFIX = f"{_ADJUDICATIONS_DIR}/"
+
+#: `owner/repo` slug for `read_merged_memo`'s `gh api repos/{owner}/{repo}/
+#: contents/...` call (task-9 brief). Matches the established
+#: hardcoded-slug convention already used elsewhere in this repo
+#: (`monitoring/incident_github.py::_DEFAULT_REPO`,
+#: `monitoring/incident_slack.py::_REPO`, `dispatch/worker.py::GH_REPO_SLUG`)
+#: rather than re-deriving it from a git remote URL, which would need its
+#: own subprocess round-trip this module has no other reason to make.
+_REPO_SLUG = "sibyl-o/sibyl"
 
 #: The refresh_pr coalescing marker (design §3.1). `gh pr comment --edit-last
 #: --create-if-none` (verified against the real `gh 2.98` installed on this
@@ -606,15 +626,425 @@ def maybe_repage(
     return bool(transport.send(headline, body))
 
 
-def poll_merged_adjudications(*args: Any, **kwargs: Any) -> Any:
-    """``gh pr list --state merged`` scoped to ``docs/adjudications/``;
-    parse each newly merged PR's fenced decision block and append an
-    :class:`~sibyl.monitoring.shepherd_store.Adjudication` row (design §3.5).
-    A malformed block appends a ``decision="parse_error"`` row and pages —
-    never a silent skip. A PR closed without merging appends a
-    ``decision="withdrawn"`` row. Filled by Task 9.
+#: `list_prs`/`read_merged_memo`'s pinned shapes (task-9 brief) — kept as
+#: named aliases so `poll_merged_adjudications`'s own signature stays
+#: readable and so `make_real_list_prs`/`make_real_read_merged_memo` below
+#: type-check against exactly what callers (Task 10a's `tick`) must supply.
+ListPrs = Callable[[str], list[dict[str, Any]]]
+ReadMergedMemo = Callable[[str, str, str], str]
+
+
+def _memo_paths(pr: dict[str, Any]) -> list[str]:
+    """Every file this PR touches under `docs/adjudications/` — `gh pr
+    list` has no path filter of its own (task-9 brief), so this is the
+    client-side filter every caller below applies before doing anything
+    else with a PR row."""
+    files = pr.get("files") or []
+    return [
+        str(f["path"]) for f in files if str(f.get("path", "")).startswith(_ADJUDICATIONS_PREFIX)
+    ]
+
+
+def _only_memo_path(pr: dict[str, Any]) -> str:
+    """The ONE memo path this PR is allowed to touch. Two (or zero, which
+    should be unreachable given callers only ever pass PRs `_memo_paths`
+    already proved non-empty) is refused loudly — never a guess at which
+    file is "the real one" (task-9 brief: "two memo files in one PR →
+    refused loudly"; the same never-guess posture `shepherd_memo`'s fence-
+    collision guard takes, Ruling 10)."""
+    paths = _memo_paths(pr)
+    if len(paths) != 1:
+        raise RuntimeError(
+            f"PR {pr.get('url')!r} touches {len(paths)} file(s) under "
+            f"{_ADJUDICATIONS_PREFIX!r}, expected exactly one: {paths}"
+        )
+    return paths[0]
+
+
+def _campaign_from_memo_path(path: str) -> str:
+    """`docs/adjudications/<campaign>/<slug>.md` -> `<campaign>` — the
+    single source of truth for a polled PR's campaign (rather than trusting
+    a job lookup, which a malformed block or a job the store lost track of
+    could leave unavailable)."""
+    parts = path.split("/")
+    if len(parts) != 4 or parts[0] != "docs" or parts[1] != "adjudications" or not parts[3]:
+        raise RuntimeError(
+            f"memo path {path!r} does not match docs/adjudications/<campaign>/<id>.md"
+        )
+    return parts[2]
+
+
+def _parse_decided_at(raw: str) -> float:
+    """The operator's raw `decided_at` text (or a PR's `closedAt`, same
+    ISO-8601 shape) -> epoch seconds. `datetime.fromisoformat` (Python
+    3.11+) accepts a trailing ``Z`` directly, matching both the golden-memo
+    fixture format (``"2026-09-01T10:00:00Z"``) and real `gh` `closedAt`
+    output. A naive (no-tzinfo) timestamp is assumed UTC rather than the
+    host's local zone, so this function's result never depends on where it
+    runs. Raises `ValueError` on unparseable text — callers decide what
+    that means for THEIR row (a merged PR's `decided_at` degrades the whole
+    row to `parse_error`; `closedAt` is GitHub's own field and is never
+    expected to fail this)."""
+    text = raw.strip()
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
+
+
+def _already_recorded(store: ShepherdStore, identity: Identity, merge_commit_sha: str) -> bool:
+    """Whether `store.append_adjudication` would treat `(identity,
+    merge_commit_sha)` as a duplicate. Checked BEFORE any work for a PR
+    (job closure, paging) — not just before the store write itself — so a
+    duplicate poll of an already-recorded PR is a full no-op: re-running
+    job closure is merely wasteful (folding makes it idempotent), but
+    re-running the parse-error page would burn the durable ≤2-page cap on
+    every repeat tick for no reason."""
+    return any(
+        (a.identity, a.merge_commit_sha) == (identity, merge_commit_sha)
+        for a in store.adjudications()
+    )
+
+
+def _close_jobs_for_pr(store: ShepherdStore, *, pr_url: str, status: str) -> None:
+    """F7 #4: every job this PR was ever opened OR coalesced onto (there
+    can be more than one identity per `pr_url` — see `refresh_pr`'s
+    coalescing) gets a fresh closing row. A job already at `status` is
+    skipped rather than re-appended — harmless either way (folding keeps
+    the same result), but avoids padding the ledger with no-op rows on a
+    duplicate poll that still reached this far for some OTHER identity's
+    row."""
+    for job in store.jobs_for_pr(pr_url):
+        if job.status == status:
+            continue
+        store.append_job(
+            ShepherdJob(
+                identity=job.identity,
+                campaign=job.campaign,
+                outcome=job.outcome,
+                pr_url=job.pr_url,
+                created_at=job.created_at,
+                paged_at=job.paged_at,
+                repaged_at=job.repaged_at,
+                status=status,
+            )
+        )
+
+
+def _page_parse_error(
+    store: ShepherdStore,
+    *,
+    job: ShepherdJob,
+    pr_url: str,
+    reason: str,
+    transport: TelegramTransport,
+) -> None:
+    """ "malformed -> ... AND one page via store.append_page (same ≤2 cap)"
+    (task-9 brief). Mirrors `page`'s `parse_mode=None` Telegram send, but
+    can't call `page()` itself — that function needs a fresh `Verdict` for
+    its headline, and there is none here (this fires at merge/poll time,
+    not at draft time). `kind` is derived the same way `maybe_repage`'s
+    caller derives it (task-8 report): `job.paged_at is None` means the
+    send about to happen is this identity's initial page; otherwise it's a
+    repage. If BOTH slots are already spent, the parse-error ADJUDICATION
+    row still gets written (never silent) but no further page is attempted
+    — the store's own cap is the authority here, not a reason to raise and
+    abort the whole poll.
     """
-    raise NotImplementedError
+    kind: Literal["initial", "repage"] | None
+    if job.paged_at is None:
+        kind = "initial"
+    elif job.repaged_at is None:
+        kind = "repage"
+    else:
+        kind = None
+    if kind is None:
+        return
+    headline = f"{job.campaign} {job.outcome} — adjudication PR merged but could not be parsed"
+    body = (
+        f"PR: {pr_url}\n"
+        f"Parse error: {reason}\n"
+        f"The decision block in the merged memo file could not be read. Fix it "
+        f"in a follow-up PR touching the same file."
+    )
+    if bool(transport.send(headline, body)):
+        store.append_page(job.identity, at=time.time(), kind=kind)
+
+
+def _poll_merged(
+    store: ShepherdStore,
+    *,
+    list_prs: ListPrs,
+    read_merged_memo: ReadMergedMemo,
+    transport: TelegramTransport,
+) -> list[Adjudication]:
+    out: list[Adjudication] = []
+    for pr in list_prs("merged"):
+        if not _memo_paths(pr):
+            continue
+        path = _only_memo_path(pr)
+        campaign = _campaign_from_memo_path(path)
+        pr_url = str(pr["url"])
+        merge = pr.get("mergeCommit") or {}
+        sha = str(merge.get("oid") or "")
+        if not sha:
+            raise RuntimeError(f"merged PR {pr_url!r} has no mergeCommit.oid")
+
+        # F7 Critical #1: the FILE at the merge SHA is the ONLY parse
+        # source — the PR body mirror is empty by construction (lint
+        # enforces it) and is NEVER read here.
+        text = read_merged_memo(_REPO_SLUG, path, sha)
+        parsed: DecisionBlock | ParseError = parse_decision_block(text)
+
+        decided_at: float | None = None
+        if isinstance(parsed, DecisionBlock):
+            try:
+                decided_at = _parse_decided_at(parsed.decided_at)
+            except ValueError:
+                parsed = ParseError(
+                    f"decided_at {parsed.decided_at!r} could not be parsed as a timestamp"
+                )
+
+        if isinstance(parsed, DecisionBlock):
+            assert decided_at is not None
+            identity = parsed.identity
+            if _already_recorded(store, identity, sha):
+                continue
+            row = Adjudication(
+                identity=identity,
+                campaign=campaign,
+                decided_at=decided_at,
+                decision=parsed.decision,
+                chosen_option=parsed.chosen_option,
+                pr_url=pr_url,
+                merge_commit_sha=sha,
+                operator_note=parsed.operator_note,
+            )
+            store.append_adjudication(row)
+            out.append(row)
+            _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+            continue
+
+        # Malformed: identity can't be trusted from the text (that's what
+        # "malformed" means here), so it comes from the job(s) this PR was
+        # opened/coalesced for instead. Sorted for a deterministic pick
+        # among coalesced identities sharing one `pr_url`.
+        jobs = sorted(store.jobs_for_pr(pr_url), key=lambda j: j.identity)
+        if not jobs:
+            raise RuntimeError(
+                f"merged PR {pr_url!r} under {path!r} has a malformed decision "
+                f"block ({parsed.reason}) and no matching shepherd job to "
+                "recover an identity from"
+            )
+        primary = jobs[0]
+        identity = primary.identity
+        if _already_recorded(store, identity, sha):
+            continue
+        closed_raw = str(pr.get("closedAt") or "")
+        row_decided_at = _parse_decided_at(closed_raw) if closed_raw else time.time()
+        row = Adjudication(
+            identity=identity,
+            campaign=campaign,
+            decided_at=row_decided_at,
+            decision="parse_error",
+            chosen_option=None,
+            pr_url=pr_url,
+            merge_commit_sha=sha,
+            operator_note=parsed.reason,
+        )
+        store.append_adjudication(row)
+        out.append(row)
+        _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+        _page_parse_error(
+            store, job=primary, pr_url=pr_url, reason=parsed.reason, transport=transport
+        )
+    return out
+
+
+def _poll_withdrawn(store: ShepherdStore, *, list_prs: ListPrs) -> list[Adjudication]:
+    out: list[Adjudication] = []
+    for pr in list_prs("closed"):
+        if not _memo_paths(pr):
+            continue
+        path = _only_memo_path(pr)
+        campaign = _campaign_from_memo_path(path)
+        pr_url = str(pr["url"])
+        jobs = store.jobs_for_pr(pr_url)
+        if not jobs:
+            raise RuntimeError(
+                f"closed (unmerged) PR {pr_url!r} under {path!r} has no matching "
+                "shepherd job to withdraw"
+            )
+        closed_raw = str(pr.get("closedAt") or "")
+        decided_at = _parse_decided_at(closed_raw) if closed_raw else time.time()
+
+        any_new = False
+        for job in sorted(jobs, key=lambda j: j.identity):
+            # `merge_commit_sha` has no real value here (nothing was ever
+            # merged) — the PR's own URL stands in, giving `(identity,
+            # merge_commit_sha)` a stable, PR-specific dedup key exactly
+            # like the merged branches above use the real merge sha.
+            if _already_recorded(store, job.identity, pr_url):
+                continue
+            row = Adjudication(
+                identity=job.identity,
+                campaign=campaign,
+                decided_at=decided_at,
+                decision="withdrawn",
+                chosen_option=None,
+                pr_url=pr_url,
+                merge_commit_sha=pr_url,
+                operator_note="PR closed without merging.",
+            )
+            store.append_adjudication(row)
+            out.append(row)
+            any_new = True
+
+        if any_new:
+            _close_jobs_for_pr(store, pr_url=pr_url, status="withdrawn")
+    return out
+
+
+def poll_merged_adjudications(
+    store: ShepherdStore,
+    *,
+    list_prs: ListPrs,
+    read_merged_memo: ReadMergedMemo,
+    transport: TelegramTransport,
+) -> list[Adjudication]:
+    """Close the loop (design §3.5, F7 Critical #1): read the operator's
+    decision back out of a merged adjudication PR and append it to
+    :attr:`~sibyl.monitoring.shepherd_store.ShepherdStore.adjudications_path`.
+
+    **The PR body is NEVER read.** T6 lints the draft's decision block
+    empty, and the operator fills it in the memo FILE via the GitHub UI
+    before merging — the body stays an empty-by-construction summary
+    forever. Reading it here would either see nothing (if it never carried
+    the block) or, worse, a stale mirror that silently diverges from the
+    file the operator actually edited — the exact deadlock F7 Critical #1
+    named. So the merged FILE, fetched via ``read_merged_memo`` at the
+    PR's own merge commit, is the ONLY parse source.
+
+    ``list_prs(state)`` -> parsed ``gh pr list --state <state> --json
+    number,url,mergeCommit,files,body,closedAt --limit 100`` rows (fields
+    verified on real ``gh 2.98`` output — see :func:`make_real_list_prs`).
+    ``gh pr list`` has no path filter of its own, so every PR this function
+    considers is filtered client-side to ones touching
+    ``docs/adjudications/`` (:func:`_memo_paths`), and each such PR is
+    asserted to touch EXACTLY ONE memo file (:func:`_only_memo_path`) — two
+    is refused loudly, never guessed at.
+
+    ``read_merged_memo(owner_repo, path, sha) -> str`` -> the memo file's
+    text AT THE MERGE COMMIT, backed by ``gh api
+    repos/{owner}/{repo}/contents/{path}?ref={sha}`` (base64-decoded — see
+    :func:`make_real_read_merged_memo`); no checkout.
+
+    Three outcomes per PR:
+
+    * **A valid, filled decision block on a MERGED PR** -> one
+      :class:`~sibyl.monitoring.shepherd_store.Adjudication` row whose
+      ``identity`` comes FROM THE BLOCK's own four fields (never from a job
+      lookup) — this is what makes the memo file a complete, self-contained
+      record even with no side channel back to the original ``Verdict``.
+      ``decided_at`` is the operator's raw text, parsed to epoch seconds
+      (:func:`_parse_decided_at`); an unparseable ``decided_at`` downgrades
+      the row to the malformed branch below rather than crash or silently
+      accept an unusable timestamp.
+    * **A malformed decision block on a MERGED PR** (missing/duplicate
+      fence, missing field, blank identity field, bad ``decision``/
+      ``chosen_option``, blank or unparseable ``decided_at``) -> one
+      ``decision="parse_error"`` row (identity recovered from the shepherd
+      job(s) this PR was opened for — the block itself can't be trusted for
+      that) AND one page via :func:`_page_parse_error` (same durable ≤2-cap
+      the store enforces everywhere else) — never a silent skip.
+    * **A PR closed WITHOUT merging** (``gh pr list --state closed``, which
+      already excludes merged PRs in GitHub's own state model) -> one
+      ``decision="withdrawn"`` row per identity the PR was ever opened or
+      coalesced for (plural, unlike the two branches above: coalescing can
+      tie more than one identity to a single ``pr_url``) — no page, no
+      block to parse.
+
+    **Job closure (F7 #4).** For every row this function actually appends,
+    it also appends a fresh
+    :class:`~sibyl.monitoring.shepherd_store.ShepherdJob` snapshot with
+    ``status="done"`` (merged, valid-or-malformed) or ``status="withdrawn"``
+    (closed unmerged) for EVERY job tied to that ``pr_url`` — not just the
+    one identity a merged row's Adjudication carries. This is what releases
+    the ``(campaign, outcome)`` coalescing key: once closed,
+    ``store.open_job_for(campaign, outcome)`` returns ``None`` again, so the
+    next eligible verdict of that pair takes the pack -> new-PR path instead
+    of being folded into an already-decided question.
+
+    **Duplicate polls are a full no-op** (:func:`_already_recorded`, checked
+    before any work): re-polling an already-recorded PR neither re-closes
+    jobs (harmless but wasteful) nor re-pages (NOT harmless — it would burn
+    the durable ≤2-page cap on every repeat tick).
+    """
+    out: list[Adjudication] = []
+    out.extend(
+        _poll_merged(
+            store, list_prs=list_prs, read_merged_memo=read_merged_memo, transport=transport
+        )
+    )
+    out.extend(_poll_withdrawn(store, list_prs=list_prs))
+    return out
+
+
+def make_real_list_prs(run_gh: RunProc) -> ListPrs:
+    """Production ``list_prs`` backing (task-9 brief): ``gh pr list --state
+    <state> --json number,url,mergeCommit,files,body,closedAt --limit 100``
+    (fields verified against the real ``gh 2.98`` binary on this box — see
+    the task-9 report). Returns the parsed JSON array UNFILTERED —
+    ``poll_merged_adjudications`` itself does the ``docs/adjudications/``
+    client-side filtering and the exactly-one-memo-file assertion; this
+    factory's only job is running the command and parsing its JSON.
+    """
+
+    def _list_prs(state: str) -> list[dict[str, Any]]:
+        proc = _run_ok(
+            run_gh,
+            [
+                "gh",
+                "pr",
+                "list",
+                "--state",
+                state,
+                "--json",
+                "number,url,mergeCommit,files,body,closedAt",
+                "--limit",
+                "100",
+            ],
+            cwd=_REPO_ROOT,
+            timeout_s=_GH_SUBPROC_TIMEOUT_S,
+        )
+        rows = json.loads(proc.stdout or "[]")
+        return list(rows)
+
+    return _list_prs
+
+
+def make_real_read_merged_memo(run_gh: RunProc) -> ReadMergedMemo:
+    """Production ``read_merged_memo`` backing (task-9 brief, F7 Critical
+    #1): ``gh api repos/{owner}/{repo}/contents/{path}?ref={sha}`` — no
+    checkout, so the plan's original "read the file, not the body" rationale
+    survives without needing a working tree at the merge commit. Real ``gh
+    api contents`` output wraps the file bytes as base64 in a ``"content"``
+    JSON field (GitHub line-wraps it internally; ``base64.b64decode``
+    tolerates the embedded newlines) — this is the ONLY place in this module
+    that decodes it.
+    """
+
+    def _read_merged_memo(owner_repo: str, path: str, sha: str) -> str:
+        proc = _run_ok(
+            run_gh,
+            ["gh", "api", f"repos/{owner_repo}/contents/{path}?ref={sha}"],
+            cwd=_REPO_ROOT,
+            timeout_s=_GH_SUBPROC_TIMEOUT_S,
+        )
+        doc = json.loads(proc.stdout)
+        return base64.b64decode(doc["content"]).decode("utf-8")
+
+    return _read_merged_memo
 
 
 def tick(*args: Any, **kwargs: Any) -> Any:
