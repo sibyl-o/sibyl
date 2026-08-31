@@ -25,7 +25,11 @@ UNVERIFIABLE, never PASS / FAIL, so that no output of this script can be quoted
 as a gate result — see B5, whose defect is "parallel green metrics", not a wrong
 number.
 
-Exit codes::
+Exit codes. NOTE FOR ANYONE WIRING THIS INTO CI: 0 asserts CONSTRUCTION only —
+that every integrity audit which could run, ran and found nothing wrong. It is
+never a statement about the instrument's fitness, which remains DISQUALIFIED and
+whose registration is VOID. Name any such job "integrity (non-gate)" so a green
+check cannot be read as a cleared experiment::
 
     0  every audit SOUND
     1  a structural DEFECT was found
@@ -212,8 +216,9 @@ def main(argv: list[str]) -> int:
     rate = _f_stream_rate(rows)
     if rate is not None:
         print(
-            f"  MEASURED     f_ineligible_rate          {rate:.6f} "
-            f"(G2 withheld: its baseline IS this corpus; B2)"
+            f"  MEASURED     f_ineligible_rate          {rate:.6f} = "
+            f"{round(rate * 3840)}/3840 — IDENTICAL to the VOID baseline 0.0216 "
+            f"BY CONSTRUCTION, not by agreement; no comparison is registrable (B2)"
         )
 
     print()

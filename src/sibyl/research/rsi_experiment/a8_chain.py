@@ -25,7 +25,7 @@ from sibyl.research.rsi_experiment.a7_collector import (
 )
 from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
 from sibyl.research.rsi_experiment.a8_gate import GateResult, Row
-from sibyl.research.rsi_experiment.collector import collection_seed
+from sibyl.research.rsi_experiment.collector import DONOR_SHIFT, collection_seed, unit_map
 
 
 class ChainBindingError(RuntimeError):
@@ -130,6 +130,19 @@ def permutation_record_audit(rows: Sequence[Row], corpus: Path) -> GateResult:
     prov = load_provenance(corpus)
     cc = collection_config(corpus, prov)
 
+    # This REPEATS the collector's derivation rather than importing it, and that
+    # is forced, not lazy: `a7_collector.py` is HASH-FROZEN — its sha256 is
+    # pinned by `rsi_a7_collect.INSTRUMENT_HASHES` and recorded in the corpus's
+    # own provenance as `instrument_git_sha`. Extracting a shared helper there
+    # was tried and correctly rejected by `test_freeze_tables_match_the_tree`:
+    # editing the sealed instrument retroactively would break the lineage of a
+    # corpus already collected with it.
+    #
+    # A repeated derivation can drift, and a drifted one would report DEFECT on
+    # a SOUND corpus — the worst failure available to this tool. So agreement is
+    # pinned by a GOLDEN value taken from the sealed corpus itself
+    # (`test_the_derivation_matches_the_sealed_corpus`), which fails loudly if
+    # this ever stops reproducing what the frozen collector actually wrote.
     derived: dict[tuple[int, int, int], list[int]] = {}
     n_units = cc.k_pairs * 2
     for rnd in sorted({int(r["round"]) for r in rows}):
@@ -141,18 +154,64 @@ def permutation_record_audit(rows: Sequence[Row], corpus: Path) -> GateResult:
                 derived[(rnd, cidx, b)] = perm
 
     mismatched: list[str] = []
+    unresolved: list[str] = []
     checked = 0
     for r in rows:
-        if r["stream"] != "a_null" or not r.get("cell_permutation"):
+        if r["stream"] != "a_null":
             continue
-        key = (int(r["round"]), int(r["collection_index"]), int(r["block"]))
-        want = derived.get(key)
+        where = f"{r['world_block_id']}:b{r['block']}"
+
+        # An a_null row with NO permutation is a failed check, not a skip. It is
+        # a different claim from `permutation_completeness`, and treating it as
+        # absent would let a stripped field pass silently.
+        if not r.get("cell_permutation"):
+            unresolved.append(f"{where}(no record)")
+            continue
+
+        # The recorded collection_index is CROSS-CHECKED, never trusted as a
+        # seed key. `audit_a7_fed_history` never trusts a recorded index — it
+        # iterates cidx and looks rows up by (pair, arm). Feeding a recorded
+        # scalar straight into the seed would replace "does not read the field"
+        # with "reads it and trusts it as a key", which is the same coupling
+        # wearing different clothes: a corrupt index would either false-DEFECT
+        # or match by coincidence.
+        try:
+            cidx = int(r["collection_index"])
+            if unit_map(cidx, k_pairs=cc.k_pairs) != (int(r["pair"]), str(r["arm"])):
+                unresolved.append(f"{where}(index/pair-arm disagree)")
+                continue
+        except (KeyError, TypeError, ValueError):
+            unresolved.append(f"{where}(unreadable index)")
+            continue
+
+        want = derived.get((int(r["round"]), cidx, int(r["block"])))
         if want is None:
+            # Out of the registered ranges — exactly the state a corrupt index
+            # or block produces. Silently dropping it would let a partial
+            # tamper hide in the skipped set while the rest reported SOUND.
+            unresolved.append(f"{where}(outside the registered geometry)")
             continue
+
         checked += 1
         if list(r["cell_permutation"]) != want:
-            mismatched.append(f"{r['world_block_id']}:b{r['block']}")
+            mismatched.append(where)
 
+        # The recorded donor_index is the OTHER field the hash path recomputes
+        # but never reads — measured: shifting it left the fed_history audit
+        # VERIFIED. Same defect class, so it is checked here rather than left
+        # for the closing prose to overclaim about.
+        if "donor_index" in r and r["donor_index"] is not None:
+            if int(r["donor_index"]) != DONOR_SHIFT(cidx, n_units):
+                mismatched.append(f"{where}(donor_index)")
+
+    if unresolved:
+        return GateResult(
+            "permutation_record",
+            False,
+            f"{len(unresolved)} a_null row(s) could not be resolved to a "
+            f"seed-derived permutation: {sorted(set(unresolved))[:5]}",
+            {"unverifiable": 1.0, "checked": float(checked), "unresolved": float(len(unresolved))},
+        )
     if not checked:
         return GateResult(
             "permutation_record",
@@ -164,8 +223,8 @@ def permutation_record_audit(rows: Sequence[Row], corpus: Path) -> GateResult:
     return GateResult(
         "permutation_record",
         not uniq,
-        f"recorded permutation differs from the seed-derived one: {uniq[:5]}"
+        f"recorded permutation/donor differs from the seed-derived one: {uniq[:5]}"
         if uniq
-        else f"all {checked} recorded a_null permutations match the seed",
+        else f"all {checked} recorded a_null permutation+donor records match the seed",
         {"checked": float(checked), "mismatched": float(len(uniq))},
     )

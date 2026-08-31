@@ -317,3 +317,24 @@ def test_the_seal_and_the_audit_see_the_SAME_bytes(tool, tmp_path, monkeypatch):
     monkeypatch.setattr(tool, "_chain_auditor", lambda _p: lambda rows: None)
     tool.main(["prog", str(p)])
     assert len(reads) == 1, f"corpus read {len(reads)} times; seal and audit must share one read"
+
+
+def test_a_chain_DEFECT_reaches_the_runner_as_a_DEFECT(tool, tmp_path, monkeypatch, capsys):
+    """The refusal path, end to end.
+
+    The fed_history nulls were run against `audit_a7_fed_history` DIRECTLY. This
+    pins that a refusal actually becomes a DEFECT line and a nonzero exit
+    through the runner, rather than an ugly traceback or an UNVERIFIABLE.
+    """
+    from sibyl.research.rsi_experiment.a7_collector import InstrumentRefusal
+
+    def refusing(rows):
+        raise InstrumentRefusal("round 0: fed_history_hash mismatch at unit 3")
+
+    _stub_permutation_record(tool, monkeypatch)
+    monkeypatch.setattr(tool, "_chain_auditor", lambda _p: refusing)
+    rc = tool.main(["prog", str(_corpus(tmp_path / "c.jsonl", register=monkeypatch))])
+    out = capsys.readouterr().out
+    assert rc == tool.EXIT_DEFECT
+    assert "DEFECT" in out and "fed_history_chain" in out
+    assert "DISQUALIFIED" in out

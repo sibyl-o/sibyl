@@ -23,7 +23,7 @@ from sibyl.research.rsi_experiment.a8_chain import (
     load_provenance,
     permutation_record_audit,
 )
-from sibyl.research.rsi_experiment.collector import collection_seed
+from sibyl.research.rsi_experiment.collector import DONOR_SHIFT, collection_seed, unit_map
 
 _PROV = {
     "model": "claude-sonnet-5",
@@ -54,6 +54,7 @@ def _rows(*, tamper: bool = False) -> list[dict]:
             perm = _seeded_perm(0, cidx, block)
             if tamper:
                 perm = list(reversed(perm))
+            pair, arm = unit_map(cidx, k_pairs=int(A7_CONSTANTS["canary_k"]))
             for slot in range(int(A7_CONSTANTS["block_slots"])):
                 out.append(
                     {
@@ -61,6 +62,9 @@ def _rows(*, tamper: bool = False) -> list[dict]:
                         "stream": "a_null",
                         "round": 0,
                         "collection_index": cidx,
+                        "pair": pair,
+                        "arm": arm,
+                        "donor_index": DONOR_SHIFT(cidx, int(A7_CONSTANTS["canary_k"]) * 2),
                         "block": block,
                         "slot": slot,
                         "cell_permutation": perm,
@@ -138,3 +142,132 @@ def test_no_records_to_check_is_UNVERIFIABLE_not_sound(tmp_path):
     r = permutation_record_audit([], tmp_path / "c.jsonl")
     assert not r.ok
     assert r.measured.get("unverifiable")
+
+
+def test_the_derivation_matches_the_SEALED_CORPUS(tmp_path):
+    """The golden that makes a repeated derivation safe.
+
+    `a8_chain` repeats the collector's permutation derivation rather than
+    importing it, and that is forced: `a7_collector.py` is HASH-FROZEN — its
+    sha256 is pinned by `rsi_a7_collect.INSTRUMENT_HASHES` and recorded in the
+    corpus provenance as `instrument_git_sha`. Extracting a shared helper there
+    was tried and correctly rejected by `test_freeze_tables_match_the_tree`:
+    editing the sealed instrument retroactively would break the lineage of a
+    corpus already collected with it.
+
+    A repeated derivation can drift, and a drifted one reports DEFECT on a SOUND
+    corpus — the worst failure this tool has. This pins it to a permutation the
+    FROZEN collector actually wrote: the recorded `cell_permutation` at
+    (round 0, collection_index 0, block 0) of the sealed corpus, seal
+    0b342b411e1e. If this ever stops reproducing, the audit has desynchronised
+    from the instrument and must not be trusted until it is reconciled.
+    """
+    _write_provenance(tmp_path)
+    assert _seeded_perm(0, 0, 0) == [
+        8,
+        18,
+        6,
+        3,
+        5,
+        11,
+        15,
+        10,
+        17,
+        2,
+        12,
+        0,
+        4,
+        13,
+        14,
+        7,
+        16,
+        19,
+        9,
+        1,
+    ]
+
+    # and the audit built on it agrees with that same recorded value
+    pair, arm = unit_map(0, k_pairs=int(A7_CONSTANTS["canary_k"]))
+    rows = [
+        {
+            "world_block_id": "r0-u0-b0",
+            "stream": "a_null",
+            "round": 0,
+            "collection_index": 0,
+            "pair": pair,
+            "arm": arm,
+            "donor_index": DONOR_SHIFT(0, int(A7_CONSTANTS["canary_k"]) * 2),
+            "block": 0,
+            "slot": s,
+            "cell_permutation": [
+                8,
+                18,
+                6,
+                3,
+                5,
+                11,
+                15,
+                10,
+                17,
+                2,
+                12,
+                0,
+                4,
+                13,
+                14,
+                7,
+                16,
+                19,
+                9,
+                1,
+            ],
+            "status": "gated_scored",
+        }
+        for s in range(20)
+    ]
+    assert permutation_record_audit(rows, tmp_path / "c.jsonl").ok
+
+
+def test_a_TAMPERED_donor_index_is_caught(tmp_path):
+    """The OTHER field the hash path recomputes but never reads.
+
+    Measured on the sealed corpus: shifting `donor_index` left the fed_history
+    audit VERIFIED. Same defect class as the permutation record, so the closing
+    "built as claimed" would have overclaimed without this.
+    """
+    _write_provenance(tmp_path)
+    rows = _rows()
+    for r in rows:
+        r["donor_index"] = (int(r["donor_index"]) + 1) % (int(A7_CONSTANTS["canary_k"]) * 2)
+    r = permutation_record_audit(rows, tmp_path / "c.jsonl")
+    assert not r.ok
+    assert "donor_index" in r.detail
+
+
+def test_an_UNRESOLVABLE_row_is_not_silently_skipped(tmp_path):
+    """A partial tamper must not hide in the skipped set.
+
+    `derived.get(key) -> None` was a `continue`, so a row whose
+    collection_index or block fell outside the registered geometry simply did
+    not count — and `checked > 0` with skips still reported SOUND.
+    """
+    _write_provenance(tmp_path)
+    rows = _rows()
+    rows[0]["collection_index"] = 999  # outside the registered range
+    res = permutation_record_audit(rows, tmp_path / "c.jsonl")
+    assert not res.ok
+    assert res.measured.get("unverifiable")
+    assert "could not be resolved" in res.detail
+
+
+def test_the_recorded_index_is_CROSS_CHECKED_not_trusted_as_a_seed_key(tmp_path):
+    """`audit_a7_fed_history` never trusts a recorded index; it derives (pair,
+    arm) from cidx. Feeding a recorded scalar straight into the seed would swap
+    "never reads the field" for "reads it and trusts it as a key"."""
+    _write_provenance(tmp_path)
+    rows = _rows()
+    for r in rows:
+        r["pair"] = 7  # disagrees with unit_map(collection_index)
+    res = permutation_record_audit(rows, tmp_path / "c.jsonl")
+    assert not res.ok
+    assert "disagree" in res.detail
