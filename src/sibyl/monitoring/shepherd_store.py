@@ -51,6 +51,7 @@ is written against the REAL observed strings, not the assumption:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -68,18 +69,33 @@ ELIGIBLE_OUTCOMES = frozenset({"TERMINAL", "HALT", "VOID"})
 #: exist on `Verdict`.
 Identity = tuple[str, str, str, str]
 
+#: Splits `run/attempt` into delimiter-bounded tokens for `campaign_of`.
+#: Ruling 7 (Task 4 fix round 1): a BARE substring match on "a7"/"a8" also
+#: matched `"rsi_run4_beta7"`/`"rsi_run4_delta8"` — neither is the RSI-A7/A8
+#: campaign, they just happen to end in the same two characters. Anchoring to
+#: a delimiter-bounded token (start/end of string, or `_`/`-`/`/` on both
+#: sides) closes that: "a7" must be its OWN token, not a suffix of a longer
+#: one.
+_CAMPAIGN_TOKEN_SPLIT = re.compile(r"[_\-/]+")
+
 
 def campaign_of(v: Verdict) -> str | None:
     """Map a verdict's lineage to its RSI campaign — ONE vocabulary.
 
     Matches case-insensitively against ``run`` and ``attempt`` for an
-    "a7"/"a8" substring, scoped to the ``rsi_run4`` family (``run`` must
-    start with ``"rsi_run4"``) so an unrelated lineage that happens to
-    contain those two characters is never misclassified. This is written
-    against gmk's OBSERVED layout (module docstring above): the sealed A7 row
-    carries the suffix on ``run`` itself (``"rsi_run4_a7"``), not on
-    ``attempt`` — the brief's assumed layout was checked against the real
-    ledger and corrected here, not carried through unverified.
+    "a7"/"a8" DELIMITED TOKEN — split on ``_``/``-``/``/`` boundaries, so
+    ``"a7"`` must be its own token, never a bare substring — scoped to the
+    ``rsi_run4`` family (``run`` must start with ``"rsi_run4"``). This is
+    written against gmk's OBSERVED layout (module docstring above): the
+    sealed A7 row carries the suffix on ``run`` itself (``"rsi_run4_a7"``),
+    not on ``attempt`` — the brief's assumed layout was checked against the
+    real ledger and corrected here, not carried through unverified.
+
+    Two negative classes this guards against, both real risks once more RSI
+    sub-experiments accumulate hyphen/underscore-joined codenames:
+    ``"rsi_run4_beta7"`` and ``"rsi_run4_delta8"`` must map to ``None`` — a
+    bare substring match on "a7"/"a8" would have wrongly classified both as
+    RSI-A7/RSI-A8.
 
     `rsi_run4`'s OWN un-suffixed lineage (e.g. ``attempt="attempt2"``, the A6
     campaign) deliberately maps to ``None`` — A6 is not in the RSI-A7/RSI-A8
@@ -89,9 +105,10 @@ def campaign_of(v: Verdict) -> str | None:
     if not run_l.startswith("rsi_run4"):
         return None
     haystack = f"{run_l}/{v.attempt.lower()}"
-    if "a8" in haystack:
+    tokens = set(_CAMPAIGN_TOKEN_SPLIT.split(haystack))
+    if "a8" in tokens:
         return "RSI-A8"
-    if "a7" in haystack:
+    if "a7" in tokens:
         return "RSI-A7"
     return None
 
@@ -218,6 +235,17 @@ class ShepherdStore:
     constructor shape differs from `VerdictStore`'s two explicit paths, and
     for the store-discipline invariant this class must never violate: it
     never opens either of those two files.
+
+    **Read strictness is the OPPOSITE of the collector's ack log, on
+    purpose** (Ruling 8, Task 4 fix round 1): `jobs()`/`adjudications()` read
+    with `strict=True`, so a COMMITTED-but-unreadable row raises
+    `verdict_store.LedgerCorruption` instead of being silently dropped.
+    `VerdictStore.read_acks()`'s drop-tolerance is safe there only because
+    losing an ack merely causes a duplicate send — the safe direction. Losing
+    a job row here is not safe: a silently dropped `"open"` row would let
+    `eligible()` re-fire on an identity that already has a live PR, opening a
+    duplicate one. A torn TAIL line (our own crash mid-append) is still
+    tolerated either way — see `verdict_store._read_records`.
     """
 
     def __init__(self, store_dir: Path) -> None:
@@ -288,9 +316,10 @@ class ShepherdStore:
 
     def jobs(self) -> list[ShepherdJob]:
         """All current jobs, folded: a later row for an identity overrides
-        every earlier one (this is how closure works — see `append_job`)."""
+        every earlier one (this is how closure works — see `append_job`).
+        Reads `strict=True` — see the class docstring's asymmetry note."""
         folded: dict[Identity, ShepherdJob] = {}
-        for row in _read_records(self.jobs_path, strict=False):
+        for row in _read_records(self.jobs_path, strict=True):
             job = _row_to_job(row)
             folded[job.identity] = job
         return list(folded.values())
@@ -299,7 +328,8 @@ class ShepherdStore:
         return [j for j in self.jobs() if j.pr_url == pr_url]
 
     def adjudications(self, campaign: str | None = None) -> list[Adjudication]:
-        rows = [_row_to_adj(r) for r in _read_records(self.adjudications_path, strict=False)]
+        """Reads `strict=True` — see the class docstring's asymmetry note."""
+        rows = [_row_to_adj(r) for r in _read_records(self.adjudications_path, strict=True)]
         if campaign is not None:
             rows = [r for r in rows if r.campaign == campaign]
         return rows

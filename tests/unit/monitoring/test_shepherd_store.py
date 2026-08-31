@@ -34,7 +34,7 @@ from sibyl.monitoring.shepherd_store import (
 )
 from sibyl.monitoring.verdict_ledger import Verdict
 from sibyl.monitoring.verdict_scan import ack_key
-from sibyl.monitoring.verdict_store import VerdictStore
+from sibyl.monitoring.verdict_store import LedgerCorruption, VerdictStore
 
 
 def _v(**kw: object) -> Verdict:
@@ -85,19 +85,64 @@ def _adj(**kw: object) -> Adjudication:
     return Adjudication(**base)  # type: ignore[arg-type]
 
 
+def _sentinel_verdict() -> Verdict:
+    """A distinct, real, round-trippable `Verdict` — never the `_v()` default
+    identity used everywhere else — seeded into the store-discipline
+    fixture's `verdicts.log`/`acks.log` below."""
+    return Verdict(
+        source="data/research/_fixture_sentinel/outcome.json",
+        run="_fixture_sentinel",
+        attempt="-",
+        kind="outcome",
+        outcome="VIABLE",
+        actionable=False,
+        headline="fixture sentinel row — proves ShepherdStore never touches this file",
+        content_sha256="sentinel00000000000000000000000000000000000000000000000000000",
+        provenance={},
+    )
+
+
 @pytest.fixture(autouse=True)
 def _store_never_touches_verdict_files(tmp_path: Path):
-    """Spec §3.1 MUST: the shepherd never writes `verdicts.log`/`acks.log`.
-    Snapshots their mtime (if they exist at test start — some tests create
-    them deliberately as fixtures) and asserts it is unchanged after every
-    ShepherdStore operation the test performs."""
+    """Spec §3.1 MUST: `ShepherdStore` never opens, reads, or writes
+    `verdicts.log`/`acks.log` — those are the collector's own outbox.
+
+    Fix round 1 / finding 1: `tmp_path` is fresh per test, so an
+    existence-gated "if it exists, remember its mtime" snapshot is always
+    `{}` at fixture setup and the post-test loop never runs — vacuous. Proven
+    vacuous by a controller-directed mutation: injecting a stray
+    `_append_line(store.store_dir / "acks.log", ...)` into `eligible()`
+    still passed the full 32-test suite (see task-4-report.md "Fix round 1").
+
+    Fixed by seeding BOTH files unconditionally with a real
+    `VerdictStore.append_verdict`/`append_ack` round trip (not placeholder
+    bytes) before `yield`, then asserting both mtime AND byte content are
+    unchanged after. One test (`test_acked_actionable_row_still_qualifies`)
+    legitimately needs its OWN verdict/ack pair as fixture setup for a
+    different `VerdictStore`; it uses a separate `tmp_path/collector/`
+    subdirectory so that setup never touches the two sentinel files this
+    fixture is watching — `eligible()` takes a `ShepherdStore` and a raw
+    verdict list, never a verdicts/acks path, so the physical location of
+    that second store is immaterial to what the test verifies.
+    """
     verdicts_path = tmp_path / "verdicts.log"
     acks_path = tmp_path / "acks.log"
-    before = {p: p.stat().st_mtime_ns for p in (verdicts_path, acks_path) if p.exists()}
+    seed = _sentinel_verdict()
+    VerdictStore(verdicts_path, acks_path).append_verdict(seed)
+    VerdictStore(verdicts_path, acks_path).append_ack(seed)
+
+    before_mtime = {p: p.stat().st_mtime_ns for p in (verdicts_path, acks_path)}
+    before_bytes = {p: p.read_bytes() for p in (verdicts_path, acks_path)}
+
     yield
-    after = {p: p.stat().st_mtime_ns for p in (verdicts_path, acks_path) if p.exists()}
-    for p, mtime in before.items():
-        assert after.get(p) == mtime, f"{p} mtime changed — ShepherdStore must never write it"
+
+    for p in (verdicts_path, acks_path):
+        assert p.stat().st_mtime_ns == before_mtime[p], (
+            f"{p} mtime changed — ShepherdStore must never touch this file"
+        )
+        assert p.read_bytes() == before_bytes[p], (
+            f"{p} content changed — ShepherdStore must never touch this file"
+        )
 
 
 class TestPilotIdentities:
@@ -139,6 +184,26 @@ class TestCampaignOf:
         """A6's rsi_run4/attempt2 lineage is a DIFFERENT campaign — not in
         the RSI-A7/RSI-A8 vocabulary this pilot covers."""
         v = _v(run="rsi_run4", attempt="attempt2", source="data/research/rsi_run4/attempt2/x.json")
+        assert campaign_of(v) is None
+
+    def test_beta7_suffix_is_not_a7(self) -> None:
+        """Ruling 7 (Task 4 fix round 1): a BARE substring match on "a7"
+        also matched "rsi_run4_beta7" — wrong. "a7" must be its own
+        delimiter-bounded token."""
+        v = _v(
+            run="rsi_run4_beta7",
+            attempt="-",
+            source="data/research/rsi_run4_beta7/outcome.json",
+        )
+        assert campaign_of(v) is None
+
+    def test_delta8_suffix_is_not_a8(self) -> None:
+        """Same class as `test_beta7_suffix_is_not_a7`, for "a8"."""
+        v = _v(
+            run="rsi_run4_delta8",
+            attempt="-",
+            source="data/research/rsi_run4_delta8/outcome.json",
+        )
         assert campaign_of(v) is None
 
 
@@ -209,6 +274,30 @@ class TestAppendAndFoldJobs:
 
         assert s.open_job_for("RSI-A7", "TERMINAL") is None
 
+    def test_a_committed_mid_file_corruption_in_jobs_log_raises_not_silently_drops(
+        self, tmp_path: Path
+    ) -> None:
+        """Ruling 8 (Task 4 fix round 1): `jobs()` reads `strict=True` — the
+        OPPOSITE of `VerdictStore.read_acks()`'s drop-tolerance. A silently
+        dropped "open" row here would let `eligible()` re-fire on an
+        identity that already has a live PR and open a duplicate one; a lost
+        ack merely causes a duplicate SEND, the safe direction. This
+        corrupts the FIRST (non-tail) record — a committed row that is now
+        unreadable, never our own crash mid-write (a torn TAIL line is still
+        tolerated either way, per `verdict_store._read_records`)."""
+        s = ShepherdStore(tmp_path)
+        s.append_job(_job(status="open"))
+        s.append_job(_job(status="done"))
+
+        raw = s.jobs_path.read_text()
+        non_blank = [ln for ln in raw.split("\n") if ln.strip()]
+        assert len(non_blank) == 2, "test assumption: two committed records"
+        corrupted_first = non_blank[0][:-1] + "BROKEN}"  # syntactically invalid JSON
+        s.jobs_path.write_text(raw.replace(non_blank[0], corrupted_first, 1))
+
+        with pytest.raises(LedgerCorruption):
+            s.jobs()
+
 
 class TestAppendPage:
     def test_initial_then_repage_ok(self, tmp_path: Path) -> None:
@@ -238,6 +327,14 @@ class TestAppendPage:
 
         with pytest.raises(PageCapExceeded):
             s.append_page(PILOT_IDENTITIES["a7"], at=150.0, kind="initial")
+
+    def test_append_page_without_a_prior_job_raises_value_error(self, tmp_path: Path) -> None:
+        """shepherd_store.py's `append_page`: a page must always follow
+        `append_job` — there is nothing to update."""
+        s = ShepherdStore(tmp_path)
+
+        with pytest.raises(ValueError):
+            s.append_page(PILOT_IDENTITIES["a7"], at=100.0, kind="initial")
 
 
 class TestAppendAdjudication:
@@ -288,8 +385,12 @@ class TestEligible:
 
     def test_acked_actionable_row_still_qualifies(self, tmp_path: Path) -> None:
         """`acks.log` MUST NOT gate eligibility (design §3.1) — the A7 live
-        state was acked-and-unadjudicated."""
-        vstore = VerdictStore(tmp_path / "verdicts.log", tmp_path / "acks.log")
+        state was acked-and-unadjudicated. Uses its OWN `collector/`
+        subdirectory for this verdict/ack pair — see the store-discipline
+        fixture's docstring for why a separate directory, not
+        `tmp_path` itself, is used here."""
+        collector_dir = tmp_path / "collector"
+        vstore = VerdictStore(collector_dir / "verdicts.log", collector_dir / "acks.log")
         v = _v()
         vstore.append_verdict(v)
         vstore.append_ack(v)

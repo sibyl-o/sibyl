@@ -18,8 +18,12 @@ Composes:
   ``sibyl.learning.claude_print_invoker.call_llm``.
 * the draft-PR writer touching only ``docs/adjudications/<campaign>/
   <verdict-id>.md`` (design §3.3, Task 7).
-* :func:`sibyl.chat_ops.telegram_sender.send_telegram_text` for paging
-  (design §3.4, Task 8) — ``parse_mode=None``, informational only, never the
+* :class:`sibyl.monitoring.verdict_transport.TelegramTransport` for paging
+  (design §3.4, Task 8) — the sanctioned wrapper around
+  :func:`sibyl.chat_ops.telegram_sender.send_telegram_text` (``parse_mode=None``;
+  bare ``send_telegram_text`` defaults Markdown ON and REJECTS
+  underscore-bearing headlines like ``terminal_non_powerable`` — the
+  transport module documents this), informational only, never the
   inline-keyboard path.
 * the merged-PR adjudication poll writing
   :class:`sibyl.monitoring.shepherd_store.Adjudication` rows (design §3.5,
@@ -69,9 +73,12 @@ def refresh_pr(*args: Any, **kwargs: Any) -> Any:
 
 def page(*args: Any, **kwargs: Any) -> Any:
     """One informational Telegram page (design §3.4) via
-    ``verdict_transport``'s ``send_telegram_text`` path — PR link + option
-    labels as plain text, ``parse_mode=None``. The page counter in the job
-    row increments ONLY on a confirmed send. Filled by Task 8.
+    ``verdict_transport.TelegramTransport`` — the sanctioned wrapper around
+    ``send_telegram_text`` (``parse_mode=None``; bare ``send_telegram_text``
+    defaults Markdown ON and REJECTS underscore-bearing headlines like
+    ``terminal_non_powerable``) — PR link + option labels as plain text. The
+    page counter in the job row increments ONLY on a confirmed send. Filled
+    by Task 8.
     """
     raise NotImplementedError
 
