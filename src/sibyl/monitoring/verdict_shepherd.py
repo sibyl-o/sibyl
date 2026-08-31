@@ -17,7 +17,7 @@ Composes:
   the ONLY sanctioned runtime; never
   ``sibyl.learning.claude_print_invoker.call_llm``.
 * the draft-PR writer touching only ``docs/adjudications/<campaign>/
-  <verdict-id>.md`` (design §3.3, Task 7).
+  <verdict-id>.md`` (design §3.3, Task 8).
 * :class:`sibyl.monitoring.verdict_transport.TelegramTransport` for paging
   (design §3.4, Task 8) — the sanctioned wrapper around
   :func:`sibyl.chat_ops.telegram_sender.send_telegram_text` (``parse_mode=None``;
@@ -38,10 +38,14 @@ ticket, launch an experiment, or edit a pre-registration.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from sibyl.claude_cli import ClaudeCliClient
@@ -52,6 +56,11 @@ from sibyl.monitoring.shepherd_memo import (
     verdict_outcome_from_pack,
 )
 from sibyl.monitoring.shepherd_pack import Pack
+from sibyl.monitoring.shepherd_store import Identity, ShepherdJob
+from sibyl.monitoring.verdict_ledger import Verdict
+from sibyl.monitoring.verdict_scan import ack_key
+from sibyl.monitoring.verdict_transport import TelegramTransport
+from sibyl.optim.pr_writer import extract_pr_url, scrubbed_env
 
 #: Model handed to `ClaudeCliClient.messages.create(model=...)` for the
 #: bare drafting turn. `_CliResponse.model` (see `claude_cli.py`) simply
@@ -77,6 +86,158 @@ _DRAFT_MAX_TOKENS = 8192
 #: and the real `ClaudeCliClient.messages.create(...)` path both produce
 #: objects of that shape, but neither is obligated to BE that exact class.
 _Invoke = Callable[[str], Any]
+
+#: Repo root, resolved from this file's own location — matches the
+#: established house pattern (`monitoring/scoreboard.py`,
+#: `monitoring/measurement_health.py` in this SAME directory both do
+#: `Path(__file__).resolve().parents[3]`). `open_adjudication_pr` needs a
+#: base for `git rev-parse`/`gh pr list`/the throwaway worktree; the task-8
+#: brief's pinned signature carries no `root`/`cwd` param, so this module
+#: resolves its own, exactly like its neighbors do.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+#: `open_adjudication_pr`/`refresh_pr`'s injected subprocess seam. Same
+#: shape as `sibyl.optim.pr_writer.SubprocessRunner` / `subprocess.run`
+#: (`argv` INCLUDES the binary name, e.g. `["git", "add", path]` or
+#: `["gh", "pr", "create", ...]`) — kept as a separate alias rather than
+#: importing pr_writer's private one so this module's public seam has its
+#: own name; `extract_pr_url`/`scrubbed_env` ARE reused from `pr_writer`
+#: (identical need: parse a PR URL out of `gh pr create` stdout, and never
+#: leak an `ANTHROPIC_API_KEY` into a `git`/`gh` child process).
+RunProc = Callable[..., "subprocess.CompletedProcess[str]"]
+
+_GIT_SUBPROC_TIMEOUT_S = 120
+_GH_SUBPROC_TIMEOUT_S = 180
+
+#: `docs/adjudications/<campaign>/<slug>.md` — the ONLY path this module's
+#: PR ever touches (design §3.3/§3.6 authority boundary).
+_ADJUDICATIONS_DIR = "docs/adjudications"
+
+#: The refresh_pr coalescing marker (design §3.1). `gh pr comment --edit-last
+#: --create-if-none` (verified against the real `gh 2.98` installed on this
+#: box) upserts against the AUTHENTICATED USER's own last comment on the PR
+#: — which is always this marker comment, because this module is the only
+#: thing that ever posts a PR *comment* (the decision itself lives in the
+#: memo FILE, never a comment or the PR body) — so "edit our last comment"
+#: and "edit the marker comment" coincide without needing to list and
+#: pattern-match comments first.
+_COALESCE_MARKER = "<!-- shepherd-coalesce -->"
+
+#: 24h — both the repage threshold (paged, unrepaged, >24h) and the
+#: stranded-initial threshold (never confirmed-paged, job >24h old) share
+#: this one constant (task-8 brief's truth table).
+_PAGE_DUE_AFTER_S = 24.0 * 3600.0
+
+
+def _identity_slug(identity: Identity) -> str:
+    """8-hex-char digest of the FULL identity tuple — never just
+    `content_sha256` alone, so two verdicts that happened to share a content
+    hash under different (run, attempt, kind) would still get distinct
+    branches/filenames. `json.dumps` (not a joined string) avoids any
+    delimiter-collision ambiguity between fields. Deterministic: the same
+    identity always maps to the same branch/filename, so a crash-recovery
+    `gh pr list --head` re-derives the exact branch a prior, interrupted
+    attempt would have pushed.
+    """
+    payload = json.dumps(list(identity), sort_keys=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:8]
+
+
+def _run_ok(
+    run: RunProc, argv: list[str], *, cwd: Path | str, timeout_s: int
+) -> subprocess.CompletedProcess[str]:
+    """Run one `git`/`gh` argv through the injected seam and raise loudly on
+    a non-zero exit — this module never swallows a failed mutation step (a
+    silently-dropped `git push` or `gh pr create` would strand a memo file
+    nobody can find)."""
+    proc = run(
+        argv,
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        env=scrubbed_env(),
+        timeout=timeout_s,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"{' '.join(argv)!r} failed: {(proc.stderr or '')[-300:].strip()}")
+    return proc
+
+
+def _existing_pr_url(run_git: RunProc, branch: str) -> str | None:
+    """`gh pr list --head <branch> --state open --json url` — the
+    CRASH-RECOVERY check `open_adjudication_pr` runs FIRST, before writing
+    anything: if a prior attempt already got as far as `gh pr create` (and
+    only crashed/died after), this finds that PR so it is adopted rather
+    than duplicated. Real `gh pr list` output for `--json url` is a JSON
+    array of `{"url": ...}` objects (`gh 2.98`, verified on this box);
+    empty list -> no adoption candidate.
+    """
+    proc = _run_ok(
+        run_git,
+        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url"],
+        cwd=_REPO_ROOT,
+        timeout_s=_GH_SUBPROC_TIMEOUT_S,
+    )
+    rows = json.loads(proc.stdout or "[]")
+    if not rows:
+        return None
+    return str(rows[0]["url"])
+
+
+def _remove_worktree(run_git: RunProc, tmp: str) -> None:
+    """Best-effort worktree teardown — never lets cleanup itself raise, and
+    never trusts a test-injected `run_git` fake's reported success as proof
+    the directory is actually gone. `git worktree remove` is attempted first
+    (keeps git's own worktree registry consistent when `run_git` really is
+    `subprocess.run`); `shutil.rmtree` then runs UNCONDITIONALLY — a fake
+    `run_git` never touches the filesystem, so skipping this would leak a
+    real tmpdir on every test. `git worktree prune` mops up the registry
+    entry after a manual `rmtree`.
+    """
+    try:
+        run_git(
+            ["git", "worktree", "remove", "--force", tmp],
+            cwd=str(_REPO_ROOT),
+            capture_output=True,
+            text=True,
+            env=scrubbed_env(),
+            timeout=_GIT_SUBPROC_TIMEOUT_S,
+        )
+    except Exception:  # noqa: BLE001 — cleanup must never raise past this point
+        pass
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run_git(
+            ["git", "worktree", "prune"],
+            cwd=str(_REPO_ROOT),
+            capture_output=True,
+            text=True,
+            env=scrubbed_env(),
+            timeout=_GIT_SUBPROC_TIMEOUT_S,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _pr_body(*, campaign: str, outcome: str, memo_path: str) -> str:
+    """Short summary + memo path + page hint — NEVER the memo (design §3.3):
+    the body is not the parse source (T9's ledger writer reads the merged
+    memo FILE, never the PR body — F7 Critical #1), and GitHub caps PR
+    bodies at 64KB, well under a six-section memo. Deliberately never quotes
+    the decision-block fence syntax itself (only describes it in prose) so
+    this body can never be mistaken for a second, PR-body copy of the
+    decision block.
+    """
+    return (
+        f"Draft adjudication PR for one {campaign} {outcome} verdict.\n\n"
+        f"The full memo — six required sections plus the fenced decision "
+        f"block the operator fills in before merging — lives at "
+        f"`{memo_path}`. This PR body is a short summary only; it is never "
+        f"parsed, and it never carries the decision itself.\n\n"
+        f"A Telegram page has been (or will be) sent with this PR's link. "
+        f"Fill in the decision block in the file above, then mark this PR "
+        f"ready for review and merge it to record the decision."
+    )
 
 
 def _real_invoke(pack: Pack) -> tuple[str, str]:
@@ -212,45 +373,219 @@ def draft_memo(pack: Pack, *, invoke: _Invoke | None = None) -> tuple[str, str]:
     return _real_invoke(pack)
 
 
-def open_adjudication_pr(*args: Any, **kwargs: Any) -> Any:
+def open_adjudication_pr(
+    memo_text: str,
+    *,
+    identity: Identity,
+    campaign: str,
+    outcome: str,
+    run_git: RunProc,
+) -> str:
     """Open the draft PR touching ``docs/adjudications/<campaign>/
-    <verdict-id>.md`` and nothing else (design §3.3), then append the
-    :class:`~sibyl.monitoring.shepherd_store.ShepherdJob` row that records it
-    (crash-between-create-and-append is recovered by a deterministic
-    branch/path existence check, never a second PR). Filled by Task 7.
+    <verdict-id>.md`` and nothing else (design §3.3), returning its URL.
+
+    This function OWNS the file write — :func:`draft_memo` (Task 7) only
+    returns memo text, never touches disk. Sequence, all mutation via the
+    injected ``run_git`` (never a bare ``subprocess`` import — see
+    :data:`RunProc`):
+
+    1. **Crash recovery FIRST** (:func:`_existing_pr_url`): ``gh pr list
+       --head adjudication/<campaign>/<slug> --state open`` — a prior,
+       interrupted attempt that already reached ``gh pr create`` is ADOPTED
+       here, creating nothing further (no worktree, no file write, no
+       second PR). ``slug`` is :func:`_identity_slug` — deterministic, so a
+       retried tick always re-derives the SAME branch name a prior attempt
+       used.
+    2. Otherwise: a THROWAWAY ``git worktree`` off the current HEAD (never
+       the live checkout's own branch/working tree — mirrors
+       :mod:`sibyl.optim.pr_writer`'s rationale: a daemon checkout on gmk is
+       ``git pull``ed on a cron/post-merge hook, and must never be found
+       mid-tick sitting on a feature branch or with staged changes).
+    3. ``memo_text`` is written verbatim to the worktree's copy of the
+       target path — byte-identical, no reformatting.
+    4. ``git add <path>`` — this ONE path, never a directory or ``-A`` (a
+       second staged path would silently widen the PR past
+       ``docs/adjudications/<campaign>/<id>.md``, the authority boundary's
+       one exception — design §3.6/global constraints).
+    5. ``git commit`` + ``git push -u origin <branch>``.
+    6. ``gh pr create --draft`` — ``--draft`` always present, ``--ready``
+       never passed anywhere in this module (the authority boundary: only
+       the OPERATOR marks a PR ready). ``--body`` is
+       :func:`_pr_body` — a short summary + the memo path + a page hint,
+       NEVER ``memo_text`` itself (the body is not T9's parse source, and
+       GitHub caps bodies at 64KB well under a six-section memo).
+
+    The throwaway worktree is removed in a ``finally`` (:func:`_remove_worktree`)
+    on every path, including a raised failure partway through.
     """
-    raise NotImplementedError
+    slug = _identity_slug(identity)
+    branch = f"adjudication/{campaign}/{slug}"
+    rel_path = f"{_ADJUDICATIONS_DIR}/{campaign}/{slug}.md"
+
+    existing = _existing_pr_url(run_git, branch)
+    if existing is not None:
+        return existing
+
+    tmp = tempfile.mkdtemp(prefix="shepherd-pr-")
+    try:
+        head = _run_ok(
+            run_git,
+            ["git", "rev-parse", "HEAD"],
+            cwd=_REPO_ROOT,
+            timeout_s=_GIT_SUBPROC_TIMEOUT_S,
+        ).stdout.strip()
+        _run_ok(
+            run_git,
+            ["git", "worktree", "add", "-B", branch, tmp, head],
+            cwd=_REPO_ROOT,
+            timeout_s=_GIT_SUBPROC_TIMEOUT_S,
+        )
+
+        memo_path = Path(tmp) / rel_path
+        memo_path.parent.mkdir(parents=True, exist_ok=True)
+        memo_path.write_text(memo_text)
+
+        _run_ok(run_git, ["git", "add", rel_path], cwd=tmp, timeout_s=_GIT_SUBPROC_TIMEOUT_S)
+        commit_msg = f"adjudication draft: {campaign} {outcome} ({slug})"
+        _run_ok(
+            run_git, ["git", "commit", "-m", commit_msg], cwd=tmp, timeout_s=_GIT_SUBPROC_TIMEOUT_S
+        )
+        _run_ok(
+            run_git,
+            ["git", "push", "-u", "origin", branch],
+            cwd=tmp,
+            timeout_s=_GIT_SUBPROC_TIMEOUT_S,
+        )
+
+        title = f"[draft] {campaign} adjudication — {outcome} ({slug})"
+        body = _pr_body(campaign=campaign, outcome=outcome, memo_path=rel_path)
+        create = _run_ok(
+            run_git,
+            ["gh", "pr", "create", "--draft", "--title", title, "--head", branch, "--body", body],
+            cwd=tmp,
+            timeout_s=_GH_SUBPROC_TIMEOUT_S,
+        )
+        pr_url = extract_pr_url(create.stdout)
+        if pr_url is not None:
+            return pr_url
+        # A race: `gh pr create` reported success but printed no URL, or the
+        # PR was created by a concurrent attempt between our check and our
+        # create. Re-check rather than fabricate a URL or silently fail.
+        adopted = _existing_pr_url(run_git, branch)
+        if adopted is not None:
+            return adopted
+        raise RuntimeError(f"gh pr create did not emit a URL; stdout:\n{create.stdout}")
+    finally:
+        _remove_worktree(run_git, tmp)
 
 
-def refresh_pr(*args: Any, **kwargs: Any) -> Any:
-    """Per-question coalescing (design §3.1): while a job for a
-    ``(campaign, outcome)`` pair is OPEN, a new eligible verdict of the same
-    pair updates that PR (comment + memo refresh) instead of opening a
-    second one. Filled by Task 7/8.
+def refresh_pr(job: ShepherdJob, verdict: Verdict, *, run_gh: RunProc) -> None:
+    """Per-``(campaign, outcome)`` coalescing (design §3.1): while a job for
+    that pair is OPEN, a new eligible verdict of the same pair updates the
+    existing PR instead of opening a second one — by upserting ONE marker
+    comment (:data:`_COALESCE_MARKER` + the new verdict's identity fields)
+    rather than touching the memo file or the PR itself.
+
+    Implemented as a single ``gh pr comment <pr_url> --edit-last
+    --create-if-none --body <text>`` call: the FIRST ``refresh_pr`` for a
+    job creates the marker comment (no prior comment from this module's own
+    identity exists); every subsequent call edits that same comment in
+    place. Never a second comment, never a page — a coalesced verdict is
+    explicitly NOT a new adjudication event.
     """
-    raise NotImplementedError
+    new_identity = ack_key(verdict)
+    body = (
+        f"{_COALESCE_MARKER}\n"
+        f"Another {job.campaign} {job.outcome} verdict landed for this open "
+        f"question:\n"
+        f"- run: {new_identity[0]}\n"
+        f"- attempt: {new_identity[1]}\n"
+        f"- kind: {new_identity[2]}\n"
+        f"- content_sha256: {new_identity[3]}\n"
+    )
+    _run_ok(
+        run_gh,
+        ["gh", "pr", "comment", job.pr_url, "--edit-last", "--create-if-none", "--body", body],
+        cwd=_REPO_ROOT,
+        timeout_s=_GH_SUBPROC_TIMEOUT_S,
+    )
 
 
-def page(*args: Any, **kwargs: Any) -> Any:
+def page(
+    job: ShepherdJob,
+    verdict: Verdict,
+    *,
+    transport: TelegramTransport | None = None,
+) -> bool:
     """One informational Telegram page (design §3.4) via
-    ``verdict_transport.TelegramTransport`` — the sanctioned wrapper around
-    ``send_telegram_text`` (``parse_mode=None``; bare ``send_telegram_text``
-    defaults Markdown ON and REJECTS underscore-bearing headlines like
-    ``terminal_non_powerable``) — PR link + option labels as plain text. The
-    page counter in the job row increments ONLY on a confirmed send. Filled
-    by Task 8.
+    :class:`~sibyl.monitoring.verdict_transport.TelegramTransport` —
+    ``transport=None`` (the production default) constructs a real one.
+    ``TelegramTransport.send`` always calls the underlying primitive with
+    ``parse_mode=None`` (bare ``send_telegram_text`` defaults Markdown ON
+    and REJECTS underscore-bearing headlines like
+    ``terminal_non_powerable`` — this function relies on that transport
+    invariant rather than re-implementing it).
+
+    Returns the confirmed-send bool. This function does NOT touch the
+    store: incrementing the page counter (``store.append_page``) is the
+    CALLER's job, and must happen ONLY when this returns ``True`` — a
+    failed send must leave the job exactly as pageable as it was before.
     """
-    raise NotImplementedError
+    if transport is None:
+        transport = TelegramTransport()
+    headline = f"{job.campaign} {job.outcome} — {verdict.headline}"
+    body = (
+        f"PR: {job.pr_url}\n"
+        f"Adjudication needed — fill the decision block in the memo file "
+        f"linked from that PR, then merge to close this loop."
+    )
+    return bool(transport.send(headline, body))
 
 
-def maybe_repage(*args: Any, **kwargs: Any) -> Any:
-    """Exactly one re-page at the 24h mark for a still-unadjudicated job,
-    coalesced on verdict identity — never a third
-    (:class:`sibyl.monitoring.shepherd_store.PageCapExceeded` enforces the
-    cap in the store; this is the caller that respects it). Filled by
-    Task 8.
+def maybe_repage(
+    job: ShepherdJob,
+    *,
+    now: float,
+    transport: TelegramTransport | None = None,
+) -> bool:
+    """Truth table (task-8 brief, tested verbatim):
+
+    * ``paged_at`` set, ``repaged_at`` ``None``, ``now - paged_at > 24h`` ->
+      repage.
+    * ``paged_at`` ``None``, ``now - created_at > 24h`` -> the INITIAL page
+      is still due (a failed first send must not strand the verdict
+      forever) — this counts as ``kind="initial"`` when the caller stamps
+      the store, not ``"repage"``.
+    * Anything else (already repaged once, or neither threshold crossed) ->
+      ``False``, nothing sent.
+
+    Like :func:`page`, this function never touches the store — it only
+    sends and reports whether the send was confirmed. The caller determines
+    which ``kind`` to stamp via ``store.append_page`` by re-inspecting the
+    SAME (immutable) ``job`` it passed in: ``job.paged_at is None`` means
+    the send just made was the initial one; otherwise it was a repage. The
+    store's own ``append_page`` still enforces the durable ≤2-page cap
+    regardless of what this function decides.
     """
-    raise NotImplementedError
+    if job.status != "open":
+        return False
+    if transport is None:
+        transport = TelegramTransport()
+
+    if job.paged_at is None:
+        if now - job.created_at <= _PAGE_DUE_AFTER_S:
+            return False
+        headline = f"{job.campaign} {job.outcome} — adjudication needed"
+        body = f"PR: {job.pr_url}\n(initial page — the first send attempt did not land)"
+        return bool(transport.send(headline, body))
+
+    if job.repaged_at is not None:
+        return False
+    if now - job.paged_at <= _PAGE_DUE_AFTER_S:
+        return False
+    headline = f"{job.campaign} {job.outcome} — still awaiting adjudication"
+    body = f"PR: {job.pr_url}\n(24h reminder — still open, no decision recorded yet)"
+    return bool(transport.send(headline, body))
 
 
 def poll_merged_adjudications(*args: Any, **kwargs: Any) -> Any:
