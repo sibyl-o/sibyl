@@ -38,18 +38,163 @@ ticket, launch an experiment, or edit a pre-registration.
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
+from collections.abc import Callable
 from typing import Any
 
+from sibyl.claude_cli import ClaudeCliClient
+from sibyl.monitoring.shepherd_memo import (
+    MemoLintError,
+    build_prompt,
+    lint_memo,
+    verdict_outcome_from_pack,
+)
+from sibyl.monitoring.shepherd_pack import Pack
 
-def draft_memo(*args: Any, **kwargs: Any) -> Any:
-    """Assemble the deterministic context pack (design §3.2: verdict row +
-    artifact JSON(s) + governing pre-registration docs + prior adjudication
-    ledger rows for the campaign, sha256/byte-logged, byte-budgeted) and
-    draft the adjudication memo via a bare ``ClaudeCliClient`` turn. Runs the
-    post-assembly marker tripwire and the memo lint (design §3.3.5) before
-    returning. Filled by Task 5/6.
+#: Model handed to `ClaudeCliClient.messages.create(model=...)` for the
+#: bare drafting turn. `_CliResponse.model` (see `claude_cli.py`) simply
+#: echoes this back — it is not the CLI's own self-reported identity — so
+#: this constant IS `draft_memo`'s "model_id" for the production path.
+#: Matches the default already used by another bare-mode caller in this
+#: repo (`research/rsi_experiment/generators.py`'s `model: str =
+#: "claude-sonnet-5"`).
+_DRAFT_MODEL = "claude-sonnet-5"
+
+#: A full adjudication memo carries six required sections (Fired Criterion,
+#: Failure Analysis, 2-4 Options each with a diff block + §9 status line,
+#: a Consequences table, a Recommendation) plus the reproduced decision
+#: block — comfortably larger than the short structured-output replies
+#: elsewhere in this codebase. No spec value is pinned; chosen with
+#: headroom rather than reusing a budget sized for a one-line reply.
+_DRAFT_MAX_TOKENS = 8192
+
+#: Signature of the drafting call `draft_memo` needs: a prompt string in,
+#: an object with `.content[0].text` and `.model` out — the exact shape of
+#: `sibyl.claude_cli._CliResponse`/`_CliTextBlock`. Kept as `Any` rather than
+#: importing the private dataclass as a type: the injected-fake seam (tests)
+#: and the real `ClaudeCliClient.messages.create(...)` path both produce
+#: objects of that shape, but neither is obligated to BE that exact class.
+_Invoke = Callable[[str], Any]
+
+
+def _real_invoke(pack: Pack) -> tuple[str, str]:
+    """The `invoke=None` production path (design §3.2/§3.3, Task 7):
+    extend the CLI timeout to 600s for the duration of ONE bare-mode
+    ``ClaudeCliClient`` turn (initial draft + at most one lint retry share
+    the SAME client/tmpdir — a fresh client per attempt would be wasteful
+    and is not what the brief describes), in a fresh empty non-repo tmpdir,
+    then draft + lint + retry via `_draft_with`.
+
+    Env var save/restore and tmpdir removal both happen in ``finally`` —
+    on the success path AND on any exception (a lint-retry exhaustion
+    raising :class:`~sibyl.monitoring.shepherd_memo.MemoLintError`, or a
+    ``ClaudeCliClient`` runtime failure propagating un-caught — M1 has no
+    Ollama fallback, so a runtime failure RAISES).
+
+    **Residual, not fixed here (frozen artifact):** ``ClaudeCliClient``'s
+    own bare-mode turn guarantee only fires when the CLI's JSON envelope
+    reports ``num_turns`` and it is ``!= 1``; a MISSING ``num_turns`` key
+    does not raise. This function inherits that gap as-is — recorded per
+    the brief, `src/sibyl/claude_cli.py` is a sha-pinned RSI instrument
+    this task may not edit.
     """
-    raise NotImplementedError
+    old_timeout = os.environ.get("SIBYL_CLAUDE_CLI_TIMEOUT")
+    os.environ["SIBYL_CLAUDE_CLI_TIMEOUT"] = "600"
+    tmpdir = tempfile.mkdtemp(prefix="shepherd-")
+    try:
+        client = ClaudeCliClient(bare=True, cwd=tmpdir)
+
+        def _call(prompt: str) -> Any:
+            return client.messages.create(
+                model=_DRAFT_MODEL,
+                max_tokens=_DRAFT_MAX_TOKENS,
+                messages=[{"role": "user", "content": prompt}],
+            )
+
+        return _draft_with(_call, pack)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        if old_timeout is None:
+            os.environ.pop("SIBYL_CLAUDE_CLI_TIMEOUT", None)
+        else:
+            os.environ["SIBYL_CLAUDE_CLI_TIMEOUT"] = old_timeout
+
+
+def _append_violations(prompt: str, violations: list[str]) -> str:
+    lines = [
+        prompt,
+        "",
+        "## Lint violations in your previous draft",
+        "",
+        "The memo above failed the following checks. Redraft the FULL memo "
+        "(all required sections plus the decision block, reproduced "
+        "verbatim) fixing every one of these:",
+        "",
+    ]
+    lines.extend(f"- {v}" for v in violations)
+    return "\n".join(lines)
+
+
+def _draft_with(call: _Invoke, pack: Pack) -> tuple[str, str]:
+    """Draft, lint, and — on a lint failure — retry exactly once with the
+    first pass's violations appended to the prompt (design §3.3.5: "Lint
+    failure -> one retry -> ERROR"). `call` is never wrapped in a
+    try/except: a runtime failure from either attempt propagates as-is
+    (M1: no Ollama fallback)."""
+    outcome = verdict_outcome_from_pack(pack)
+    prompt = build_prompt(pack)
+
+    resp = call(prompt)
+    text = resp.content[0].text
+    model_id = resp.model
+    violations = lint_memo(text, verdict_outcome=outcome)
+    if not violations:
+        return text, model_id
+
+    retry_prompt = _append_violations(prompt, violations)
+    resp2 = call(retry_prompt)
+    text2 = resp2.content[0].text
+    model_id2 = resp2.model
+    violations2 = lint_memo(text2, verdict_outcome=outcome)
+    if violations2:
+        raise MemoLintError(violations2)
+    return text2, model_id2
+
+
+def draft_memo(pack: Pack, *, invoke: _Invoke | None = None) -> tuple[str, str]:
+    """Draft one verdict's adjudication memo and return ``(memo_text,
+    model_id)`` (design §3.2/§3.3).
+
+    Builds the deterministic prompt via
+    :func:`~sibyl.monitoring.shepherd_memo.build_prompt` (the context pack
+    itself — verdict row, artifact JSON(s), governing pre-registration
+    docs, prior adjudication ledger rows — was already assembled,
+    byte-budgeted, and tripwire-scanned by
+    :func:`~sibyl.monitoring.shepherd_pack.assemble`; nothing here
+    re-reads or re-scans it), calls the drafting turn, and lints the reply
+    via :func:`~sibyl.monitoring.shepherd_memo.lint_memo` (design §3.3.5)
+    with ONE retry (violations appended to the prompt) before raising
+    :class:`~sibyl.monitoring.shepherd_memo.MemoLintError`.
+
+    ``invoke`` is the test seam: ``None`` (the production default) drafts
+    via a REAL bare-mode ``ClaudeCliClient`` turn — see `_real_invoke` for
+    the exact env/tmpdir lifecycle (env var set to extend the CLI timeout
+    to 600s, a fresh empty non-repo tmpdir via ``cwd``, both restored in a
+    ``finally``). A caller-supplied ``invoke`` bypasses all of that and is
+    called directly with the prompt string, standing in for
+    ``client.messages.create(...)`` — it must return an object shaped like
+    ``sibyl.claude_cli._CliResponse`` (``.content[0].text``, ``.model``),
+    the same shape the production path consumes.
+
+    A runtime failure — from either the initial call or the retry — is
+    never caught here: M1 has no Ollama (or any other) fallback, so it
+    RAISES straight through to the caller.
+    """
+    if invoke is not None:
+        return _draft_with(invoke, pack)
+    return _real_invoke(pack)
 
 
 def open_adjudication_pr(*args: Any, **kwargs: Any) -> Any:
