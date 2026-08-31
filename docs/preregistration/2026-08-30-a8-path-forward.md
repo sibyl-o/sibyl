@@ -50,9 +50,13 @@ corpus. The identity `width = u_own + u_null` had until now been verified only
 on synthetic data.
 
 It also exposes an asymmetry the earlier analysis missed: **`a_null` carries
-twice `a_own`'s censoring** (15.2% vs 7.6%), because the 7 wholly-unscored worlds
-are `a_null` worlds. Any closed form assuming a common `u` understates this
-corpus.
+exactly twice `a_own`'s censoring** (584 vs 292 slots), because the 7
+wholly-unscored worlds are `a_null` worlds. A common-`u` closed form is still
+exact if `u` is the *pooled* rate (876/7680 = 0.1140625, and 2u = 0.228125 on
+the nose); it understates by a third only if calibrated on the less-censored
+stream alone (2 × 0.076042 = 0.152084). An earlier draft of this line said
+"any closed form assuming a common `u` understates this corpus" — that is
+false, and panel review caught it.
 
 ⚠ **Consequence for `2026-08-27-a7-tail-floor-replay-spike.md`.** That document's
 cumulative-effect table is computed on the same dropped-worlds basis — its stage 0

@@ -9,6 +9,7 @@ here, including the two that must NOT be confused: "measured and stale" (1) and
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import random
@@ -32,8 +33,23 @@ def tool():
     return _load()
 
 
-def _corpus(path: Path, *, worlds: int = 40, u: float = 0.10, n: int = 30, drop_null=()) -> Path:
-    """A synthetic ledger in the sealed corpus's row shape."""
+def _corpus(
+    path: Path,
+    *,
+    worlds: int = 40,
+    u: float = 0.10,
+    n: int = 30,
+    drop_null=(),
+    register: tuple = (),
+) -> Path:
+    """A synthetic ledger in the sealed corpus's row shape.
+
+    ``register=(tool, monkeypatch)`` points ``SEALED_CORPUS_SHA256`` at this
+    file, so the tool treats it as the corpus the constants describe. Without
+    it the tool refuses to render a staleness verdict (EXIT_WRONG_CORPUS) —
+    correctly, since comparing a recompute of one corpus against a constant
+    measured on another answers no question.
+    """
     rng = random.Random(11)
     rows = []
     for w in range(worlds):
@@ -52,6 +68,9 @@ def _corpus(path: Path, *, worlds: int = 40, u: float = 0.10, n: int = 30, drop_
                     }
                 )
     path.write_text("\n".join(json.dumps(r) for r in rows))
+    if register:
+        tool_mod, mp = register
+        mp.setattr(tool_mod, "SEALED_CORPUS_SHA256", hashlib.sha256(path.read_bytes()).hexdigest())
     return path
 
 
@@ -60,10 +79,10 @@ def test_missing_corpus_exits_2(tool, tmp_path, capsys):
     assert "not found" in capsys.readouterr().err
 
 
-def test_a_stale_constant_exits_1(tool, tmp_path, capsys):
+def test_a_stale_constant_exits_1(tool, tmp_path, monkeypatch, capsys):
     """The real corpus disagrees with the recorded constant; so must a synthetic
     one whose bound is nowhere near it."""
-    p = _corpus(tmp_path / "c.jsonl")
+    p = _corpus(tmp_path / "c.jsonl", register=(tool, monkeypatch))
     assert tool.main(["prog", str(p)]) == 1
     assert "STALE" in capsys.readouterr().out
 
@@ -71,7 +90,7 @@ def test_a_stale_constant_exits_1(tool, tmp_path, capsys):
 def test_agreement_exits_0(tool, tmp_path, monkeypatch, capsys):
     """Pin the SUCCESS path too — a checker that can only ever fail is not a
     checker. Point the constant at whatever this corpus actually measures."""
-    p = _corpus(tmp_path / "c.jsonl")
+    p = _corpus(tmp_path / "c.jsonl", register=(tool, monkeypatch))
     tool.main(["prog", str(p)])
     line = [x for x in capsys.readouterr().out.splitlines() if "recomputed" in x][-1]
     actual = float(line.split()[1])
@@ -155,11 +174,9 @@ def test_a_tampered_corpus_is_REFUSED_not_measured(tool, tmp_path, capsys):
     assert "SEAL MISMATCH" in capsys.readouterr().out
 
 
-def test_a_matching_seal_verifies_and_proceeds(tool, tmp_path, capsys):
+def test_a_matching_seal_verifies_and_proceeds(tool, tmp_path, monkeypatch, capsys):
     """The control: seal checking must not refuse a corpus that IS sealed."""
-    import hashlib
-
-    p = _corpus(tmp_path / "c.jsonl")
+    p = _corpus(tmp_path / "c.jsonl", register=(tool, monkeypatch))
     digest = hashlib.sha256(p.read_bytes()).hexdigest()
     (tmp_path / "outcome.json").write_text(json.dumps({"detail": f"seal={digest}"}))
     assert tool.main(["prog", str(p)]) == tool.EXIT_STALE  # proceeds to measure
@@ -175,7 +192,9 @@ def test_a_matching_seal_verifies_and_proceeds(tool, tmp_path, capsys):
     ],
     ids=["absent", "no_seal_field", "unreadable"],
 )
-def test_no_recorded_seal_is_not_the_same_as_seal_verified(tool, tmp_path, capsys, outcome_text):
+def test_no_recorded_seal_is_not_the_same_as_seal_verified(
+    tool, tmp_path, monkeypatch, capsys, outcome_text
+):
     """Three-valued on purpose: absence of a seal must never read as a pass.
 
     All THREE ways a seal can be unavailable are covered. An earlier version of
@@ -183,7 +202,7 @@ def test_no_recorded_seal_is_not_the_same_as_seal_verified(tool, tmp_path, capsy
     file-absent branch — mutation testing caught it passing while the
     ``records no seal=`` branch was rewritten to claim "verified".
     """
-    p = _corpus(tmp_path / "c.jsonl")
+    p = _corpus(tmp_path / "c.jsonl", register=(tool, monkeypatch))
     if outcome_text is not None:
         (tmp_path / "outcome.json").write_text(outcome_text)
     ok, detail = tool.verify_seal(p)
@@ -191,3 +210,19 @@ def test_no_recorded_seal_is_not_the_same_as_seal_verified(tool, tmp_path, capsy
     assert "unverifiable" in detail
     assert tool.main(["prog", str(p)]) == tool.EXIT_STALE  # measures, but says so
     assert "unverifiable" in capsys.readouterr().out
+
+
+def test_a_corpus_the_constants_do_not_describe_gets_NO_staleness_verdict(tool, tmp_path, capsys):
+    """`SEALED_CORPUS_SHA256` must be READ, not merely recorded.
+
+    The seal check proves "this file is what that run sealed". It does NOT prove
+    "this is the corpus the constants were measured on" — different guarantees.
+    Without this, the recorded hash would be a registered value nothing consumes,
+    which is precisely the defect filed as #2031, reintroduced by the very commit
+    that records it.
+    """
+    p = _corpus(tmp_path / "c.jsonl")  # deliberately NOT registered
+    assert tool.main(["prog", str(p)]) == tool.EXIT_WRONG_CORPUS
+    out = capsys.readouterr().out
+    assert "NOT the corpus the constants describe" in out
+    assert "STALE" not in out and "agrees" not in out

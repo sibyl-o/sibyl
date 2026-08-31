@@ -19,7 +19,9 @@ declared requirement. None was chosen because the observed data would clear it.
 
 ⚠ THE CORPUS IS DISQUALIFIED ON IDENTIFICATION. Censoring is only partially
 identified, and the SHARP identified bound measured on the sealed corpus is
-``SHARP_BOUND_MEASURED`` = 0.2211 against a budget of 0.0049 — **44.84x over**.
+``SHARP_BOUND_MEASURED`` = 0.221116 against a budget of 0.004931 — **44.84x
+over**. (Quoted unrounded on purpose: 0.2211/0.0049 is 45.12, not 44.84, so a
+reader checking the rounded figures could not reproduce the ratio.)
 ``identified_width_exceeds_budget()`` returns True, so no collection run can
 support the primary claim at the declared precision: the width is a LOGICAL
 bound, so more worlds shrink the SE and leave it untouched. ``B_WORLDS`` is
@@ -33,9 +35,13 @@ look less censored than it is. ``sharp_bias_interval_per_world`` was fixed to
 retain those at full [0, 1] width, and the constant was never recomputed, so the
 code and the pre-registration quoting it disagreed for three days, in the
 optimistic direction, about the one number that says whether the experiment can
-run at all. Every figure in this module is now reproducible by
-``scripts/rsi_a8_recompute.py``, which re-derives it from the sealed ledger and
-EXITS NONZERO while the two disagree. Do not hand-edit these; recompute them.
+run at all. ``scripts/rsi_a8_recompute.py`` re-derives SHARP_BOUND_MEASURED from
+the sealed ledger and EXITS NONZERO while the two disagree — but only that one
+figure, and only where the ~11 MB ledger is present, which excludes CI. The
+others below are pinned against each other by
+``test_the_recorded_figures_are_mutually_consistent``, which is weaker: it
+cannot catch a coordinated edit of several at once. Do not hand-edit these;
+recompute them.
 
 This paragraph previously described an ``EXCLUDED_IMPUTATIONS`` exclusion as
 "the load-bearing claim in this registration", needing an operator signature on
@@ -68,14 +74,15 @@ PRIMARY_SEPARATION = 0.4931
 #: three different measurable quantities and identifying it required computing
 #: all three.
 #:
-#: ⚠ The sharp bound's own SEs are ~10x larger (SHARP_HI_SE_MEASURED below), and
-#: B scales as SE², so feeding this into ``worlds_needed_for_power`` understates
-#: the required B by ~100x. Harmless TODAY only because
-#: ``identified_width_exceeds_budget()`` is True, which makes that function
-#: meaningless by its own docstring — i.e. a guard is doing the work, not a
-#: correct input. Anyone who fixes the width problem must revisit this pairing
-#: FIRST, or the power calculation will silently under-demand data at exactly
-#: the moment it starts being consulted.
+#: ⚠ The BINDING endpoint's SE is 10.4x larger (SHARP_HI_SE_MEASURED below; the
+#: lower endpoint's is only 3.1x, but ``hi`` is what binds). B scales as SE², so
+#: feeding this into ``worlds_needed_for_power`` understates the required B by
+#: ~108x. Note ``worlds_needed_for_power`` contains no branch that stops this —
+#: nothing guards it in code. It is inert today only because
+#: ``identified_width_exceeds_budget()`` is True, so no B is registrable and its
+#: output is not consulted. Anyone who fixes the width problem must revisit this
+#: pairing FIRST, or the power calculation will silently under-demand data at
+#: exactly the moment it starts being believed.
 REFERENCE_BIAS_SE = 0.001728
 REFERENCE_B = 192
 
@@ -107,9 +114,17 @@ EXCLUDED_IMPUTATIONS = ()
 SEALED_CORPUS_SHA256 = "0b342b411e1e0a8d123e9618c7ef49490eaccc96ef60f947efa4883f99f61152"
 SEALED_CORPUS_PATH = "data/research/rsi_run4_a7/corpus_sealed.jsonl"
 
-#: MEASURED on the sealed corpus: the one-sided 95% bound on the SHARP
+#: MEASURED on the sealed corpus: the TWO-SIDED 95% bound on the SHARP
 #: identified bias interval, counting every unscored slot and taking opposite
 #: corners per stream. Reproduce with ``scripts/rsi_a8_recompute.py``.
+#:
+#: This said "one-sided 95%" until 2026-08-31, contradicting ``BIAS_BOUND_Z``
+#: twenty lines above, which says TWO-SIDED and is set to 1.96. The recorded
+#: figures settle it: the margin the interval carries over the identified width
+#: is 0.045837, and 1.96 x (0.005420 + 0.017966) = 0.045837, agreeing to 4e-7,
+#: where a one-sided 1.645 would give 0.038470. A reader recomputing per the old
+#: prose would have got a bound ~0.0074 tighter and concluded the constant was
+#: wrong — the exact confusion this module exists to prevent.
 SHARP_BOUND_MEASURED = 0.221116
 
 #: The interval itself, BOTH endpoints. Recorded because the magnitude alone
@@ -128,8 +143,11 @@ SHARP_HI_SE_MEASURED = 0.017966
 #: not a lever: the width carries no sample-size term, so more worlds shrink the
 #: SEs above and leave this untouched.
 #:
-#: Note the streams are NOT symmetric — a_null carries twice a_own's censoring —
-#: so any closed form assuming a common ``u`` understates this corpus.
+#: Note the streams are NOT symmetric: a_null carries EXACTLY twice a_own's
+#: censoring (584 vs 292 slots). A common-``u`` closed form is still exact if
+#: ``u`` is the POOLED rate (876/7680 = 0.1140625, and 2u = 0.228125 on the
+#: nose); it understates by a third only if calibrated on the less-censored
+#: stream alone (2 x 0.076042 = 0.152084).
 IDENTIFIED_WIDTH_MEASURED = 0.228125
 
 #: No B is registered, and none can be: see the width identity above. B is not
