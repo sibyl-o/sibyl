@@ -49,7 +49,12 @@ from sibyl.research.rsi_experiment.a8_constants import (
     SEALED_CORPUS_PATH,
     SEALED_CORPUS_SHA256,
 )
-from sibyl.research.rsi_experiment.a8_gate import structural_audits
+from sibyl.research.rsi_experiment.a8_chain import (
+    ChainBindingError,
+    chain_auditor,
+    permutation_record_audit,
+)
+from sibyl.research.rsi_experiment.a8_gate import GateResult, structural_audits
 
 EXIT_SOUND, EXIT_DEFECT, EXIT_NO_CORPUS = 0, 1, 2
 EXIT_UNVERIFIABLE, EXIT_TOOL_FAILED, EXIT_WRONG_CORPUS = 3, 4, 5
@@ -100,14 +105,45 @@ def _classify(finding: Any) -> str:
     return "SOUND" if finding.ok else "DEFECT"
 
 
-def _chain_auditor() -> Any | None:
-    """The real fed_history verifier, if it can be bound.
+def _chain_auditor(corpus: Path) -> Any | None:
+    """The real fed_history verifier, bound — or None if it cannot be.
 
-    ``a7_collector.audit_a7_fed_history`` recomputes every rendering, and takes
-    a collection config this script does not have. Returning None means the
-    chain reports UNVERIFIABLE, which is the honest answer — not a pass.
+    ``a7_collector.audit_a7_fed_history`` recomputes every rendering from the
+    seed and compares it to the recorded hashes. ``a8_chain`` rebuilds the
+    ``A7CollectionConfig`` it needs from the REGISTERED A7 table plus the run's
+    provenance, so the geometry comes from the signed constants rather than from
+    the data under test.
+
+    A binding FAILURE returns None, which the caller renders UNVERIFIABLE: "we
+    could not look" must never be reported as "we looked and it is clean".
     """
-    return None
+    try:
+        return chain_auditor(corpus)
+    except ChainBindingError as exc:
+        print(f"chain  auditor could not be bound: {exc}", file=sys.stderr)
+        return None
+
+
+def _f_stream_rate(rows: list[dict]) -> float | None:
+    """The f-stream ineligible rate — REPORTED, never compared. This is G2.
+
+    G2 exists to detect the generator running off-spec, by comparing this rate
+    against a registered baseline. That comparison is deliberately NOT rendered
+    here, and would be worthless if it were: ``f_baseline_rate = 0.0216`` is
+    ``83/3840`` — the f-stream row count of THIS corpus. Comparing the corpus
+    against a baseline computed from it tests whether it equals itself, and
+    duly passes at a difference of 0.000015 inside a +/-0.02 band. That is
+    blocker B2, and a check with no discriminatory power is worse than no check
+    because it prints a green light.
+
+    So the rate is surfaced as a measurement. G2 becomes a real check only
+    against a corpus the baseline did not come from, which is a question for
+    the next registration, not for this runner.
+    """
+    f = [r for r in rows if r.get("stream") == "f"]
+    if not f:
+        return None
+    return sum(1 for r in f if r.get("status", "").startswith("ineligible")) / len(f)
 
 
 def main(argv: list[str]) -> int:
@@ -141,7 +177,21 @@ def main(argv: list[str]) -> int:
         print(f"rows    {len(rows)}   worlds {len(worlds)}")
         print(f"status  {dict(Counter(r['status'] for r in rows))}")
         print()
-        findings = structural_audits(rows, A8_CONSTANTS, chain_audit=_chain_auditor())
+        findings = list(structural_audits(rows, A8_CONSTANTS, chain_audit=_chain_auditor(path)))
+        # A binding failure here is "we could not look", not a defect and not a
+        # crash. Letting ChainBindingError escape would take the whole run to
+        # EXIT_TOOL_FAILED and report nothing about the audits that DID run.
+        try:
+            findings.append(permutation_record_audit(rows, path))
+        except ChainBindingError as exc:
+            findings.append(
+                GateResult(
+                    "permutation_record",
+                    False,
+                    f"NOT VERIFIED — {exc}",
+                    {"unverifiable": 1.0},
+                )
+            )
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         print(f"tool failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_TOOL_FAILED
@@ -159,6 +209,12 @@ def main(argv: list[str]) -> int:
     # tested against. A measurement with no verdict attached is the honest form.
     print()
     print(f"  MEASURED     world_count                {len(worlds)} (no registrable floor; B4)")
+    rate = _f_stream_rate(rows)
+    if rate is not None:
+        print(
+            f"  MEASURED     f_ineligible_rate          {rate:.6f} "
+            f"(G2 withheld: its baseline IS this corpus; B2)"
+        )
 
     print()
     if "DEFECT" in verdicts:
