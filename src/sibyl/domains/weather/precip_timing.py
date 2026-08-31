@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.weather.touchable import touchable_entry
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
@@ -107,6 +108,9 @@ class PrecipTimingScanner(TradingStrategy):
         if market_data.yes_bid_cents is not None and market_data.yes_ask_cents is not None:
             market_cents = (market_data.yes_bid_cents + market_data.yes_ask_cents) // 2
         elif market_data.last_price_cents is not None:
+            # Kept only for the diagnostic `base_edge_cents`. It must NOT reach
+            # sizing: a last trade is not a price you can take, and `touchable_entry`
+            # refuses it, so a signal can never be emitted from this branch.
             market_cents = market_data.last_price_cents
         else:
             return []
@@ -152,17 +156,29 @@ class PrecipTimingScanner(TradingStrategy):
             return []
 
         # Kelly sizing
-        c = market_cents / 100.0
-        if side == Side.YES and adjusted_prob > c:
-            kelly_raw = (adjusted_prob - c) / (1.0 - c)
-        elif side == Side.NO and adjusted_prob < c:
-            kelly_raw = (c - adjusted_prob) / c
-        else:
+        # Price against the touch, not the mid: a YES buy pays the ask and a NO
+        # buy costs `100 - bid`. See `weather/touchable.py` — harmless while the
+        # spread was synthetic, wrong now the book carries a real quote.
+        entry = touchable_entry(
+            model_prob=adjusted_prob,
+            bid_cents=market_data.yes_bid_cents,
+            ask_cents=market_data.yes_ask_cents,
+        )
+        if entry is None:
+            return []
+        side = Side.YES if entry.side_yes else Side.NO
+
+        # Gate and record the edge the trade ACTUALLY has. Recording the
+        # mid-based figure while sizing against the touch would put an edge in
+        # the ledger that no order could ever have captured — the exact
+        # measurement inconsistency this work exists to remove.
+        total_edge = entry.edge_cents
+        if total_edge < self._config.min_edge_cents:
             return []
 
-        kelly = min(kelly_raw, self._config.kelly_fraction_cap)
+        kelly = min(entry.kelly_fraction, self._config.kelly_fraction_cap)
         bankroll_dollars = self._config.bankroll_cents / 100.0
-        price = c if side == Side.YES else (1.0 - c)
+        price = entry.price_cents / 100.0
         quantity = int(kelly * bankroll_dollars / max(price, 0.01))
         quantity = max(0, min(quantity, 50))
         if quantity <= 0:
@@ -175,7 +191,7 @@ class PrecipTimingScanner(TradingStrategy):
                 contract_id=contract_id,
                 side=side,
                 quantity=quantity,
-                price_cents=market_cents,
+                price_cents=entry.price_cents,
                 edge_cents=edge,
                 model_prob=adjusted_prob,
                 confidence=prediction.get("confidence", 0.5),

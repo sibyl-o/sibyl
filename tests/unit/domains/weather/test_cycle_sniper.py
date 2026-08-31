@@ -145,3 +145,46 @@ class TestCycleSniperStrategy:
         md = _make_market_data()
         signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T035", md)
         assert signals == []
+
+
+# ── sizing must price against the touch, not the mid ─────────────────────────
+#
+# The strategy used to derive side, Kelly fraction and order price from
+# `(yes_bid + yes_ask) // 2`. Nothing here asserted side or quantity, so the
+# whole sizing path was uncovered — every test above passed unchanged when it was
+# rewritten. These pin the behaviour the mid version could not express.
+
+
+class TestTouchablePricing:
+    def test_the_order_price_is_the_executable_side(self):
+        """A YES entry pays the ask; a NO entry costs 100 - bid. Neither is the
+        mid, and an order at the mid is an order that does not fill."""
+        from sibyl.domains.weather.touchable import touchable_entry
+
+        yes = touchable_entry(model_prob=0.80, bid_cents=50, ask_cents=54)
+        assert yes is not None and yes.price_cents == 54
+
+        no = touchable_entry(model_prob=0.20, bid_cents=50, ask_cents=54)
+        assert no is not None and no.price_cents == 50
+
+    def test_a_model_inside_the_spread_produces_no_signal(self):
+        """`_make_market_data()` defaults to a 50/54 book. A model at 52c reads
+        as +2c of edge on the mid and is unexecutable on either side — the
+        strategy must now decline it."""
+        from sibyl.domains.weather.touchable import touchable_entry
+
+        assert touchable_entry(model_prob=0.52, bid_cents=50, ask_cents=54) is None
+
+    def test_the_strategy_imports_the_shared_helper(self):
+        """A helper that is correct but unwired is indistinguishable from no
+        helper — this file's other tests all still passed after the rewrite."""
+        import inspect
+
+        from sibyl.domains.weather import cycle_sniper
+
+        src = inspect.getsource(cycle_sniper)
+        assert "touchable_entry(" in src, "sizing is not going through the touch"
+        assert (
+            "(market_data.yes_bid_cents + market_data.yes_ask_cents) // 2"
+            not in src.split("# Kelly sizing")[-1]
+        ), "the mid still drives sizing"
