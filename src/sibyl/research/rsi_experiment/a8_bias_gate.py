@@ -222,51 +222,97 @@ def ineligibility_mix(rows: Sequence[Row]) -> dict[str, float]:
     return out
 
 
-#: Fallbacks used ONLY when a mapping omits the key entirely. They are not the
-#: registration — ``A8_CONSTANTS`` is — and they exist so a caller may pass a
-#: minimal mapping (several tests build one) without a KeyError.
-_DEFAULT_N_BOOT = 4000
-_DEFAULT_SEED = 20260828
+#: ``_world_bound`` divides by ``n_boot - 1``, so 2 is the smallest value that
+#: yields an SE at all.
+_MIN_N_BOOT = 2
 
 
-def check_g1_bias(
-    rows: Sequence[Row],
-    constants: Mapping[str, Any],
-    *,
-    n_boot: int | None = None,
-    seed: int | None = None,
-) -> GateResult:
+def _registered_int(constants: Mapping[str, Any], key: str, *, minimum: int) -> int:
+    """The registered value, or a loud failure. There is NO fallback, by design.
+
+    An earlier draft of this fix kept module-level ``_DEFAULT_N_BOOT``/
+    ``_DEFAULT_SEED`` for mappings that omit the keys. Panel review showed that
+    merely RELOCATED #2031 rather than closing it: with the keys dropped from
+    the registration, production resolved to the same hard-coded numbers, the
+    sealed corpus still returned 0.221116, the recompute still exited 0, and the
+    new binding tests still passed — because they INJECT the keys. Measured, not
+    argued: with and without the keys the bound was identical to nine decimals.
+    A duplicate that is correct by coincidence and watched by nothing is the
+    exact shape of the original defect. So a missing key is now a ``KeyError``,
+    matching ``constants["bar_m"]`` and ``constants["bias_budget"]`` above —
+    this module's own convention for a registered value.
+
+    Validation is likewise a consequence of binding rather than defensive
+    habit. While these came from keyword defaults only a programmer could set, a
+    bad one was barely reachable; now they come from a mapping a scientist
+    edits, so binding necessarily widened the blast radius of a wrong entry —
+    and the failure was silent in the worst direction: a negative
+    ``bootstrap_draws`` made ``_world_bound`` iterate an empty range, giving
+    mean 0.0 and **SE exactly 0.0**, so the gate returned a bound with NO
+    uncertainty margin. Tighter. Easier to pass. Measured: ``-5`` returned
+    0.2125 with no error raised.
+
+    ``bool`` is rejected explicitly because ``isinstance(True, int)`` is True in
+    Python and ``int(True)`` is 1 — which for ``n_boot`` is a ZeroDivisionError
+    two frames from anything naming the offending key.
+    """
+    value = constants[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(
+            f"{key!r} must be an int, got {type(value).__name__} {value!r}. "
+            "A registered parameter is not coerced: a silently truncated float "
+            "or a parsed string would change the measurement with nothing to review."
+        )
+    if value < minimum:
+        raise ValueError(f"{key!r} must be >= {minimum}, got {value}")
+    return value
+
+
+def check_g1_bias(rows: Sequence[Row], constants: Mapping[str, Any]) -> GateResult:
     """G1' — the SHARP identified bias interval must sit inside the budget.
 
     The gate is the partial-identification bound, not an imputation. The corner
     imputations are computed and reported as DIAGNOSTICS; none gates, because
     none is licensed.
 
-    ``n_boot``/``seed`` resolve EXPLICIT ARGUMENT → REGISTERED CONSTANT →
-    fallback. They were plain keyword defaults (4000 / 20260828) until #2031,
-    which meant ``bootstrap_draws`` and ``bootstrap_seed`` — values written into
-    a PRE-REGISTRATION precisely so they would bind the analysis — were read by
-    nothing. Editing the registration moved no number; editing these defaults
+    The bootstrap draw count and seed come from ``constants`` and NOWHERE else.
+    Until #2031 they were keyword defaults (4000 / 20260828), so
+    ``bootstrap_draws``/``bootstrap_seed`` — values written into a
+    PRE-REGISTRATION precisely so they would bind the analysis — were read by
+    nothing. Editing the registration moved no number; editing the defaults
     would have moved every future number with no registration edit and nothing
     to review. That is exactly backwards, and the registered values were correct
     only by coincidence, being equal to the defaults.
 
-    The explicit argument still wins, because it is a real seam rather than a
-    loophole: every test passes a smaller ``n_boot`` for speed and a fixed
-    ``seed`` for determinism. Making the registration unconditionally win would
-    not make it more binding, only the suite slower. What is closed is the
-    SILENT path — a caller that passes nothing now gets the registered value
-    instead of a duplicate hidden in this signature.
+    There is deliberately NO ``n_boot``/``seed`` parameter. An earlier draft kept
+    them as an override "seam", justified as necessary because every test passes
+    a smaller draw count for speed. Panel review was near-unanimous that this was
+    self-serving, and it was: the tests do not need a SIGNATURE seam, because the
+    mapping is already the seam — pass ``dict(CONSTS, bootstrap_draws=200)`` and
+    the run is both fast and auditable, since the mapping is the object the
+    registration lives in. Keeping the parameter would have left a bypass in the
+    production signature of a pre-registered gate, which is a loophole however it
+    is described. Binding is now STRUCTURAL: a caller cannot deviate from the
+    registration without editing a registration.
+
+    The resolved pair is recorded in ``measured`` so every result states what
+    actually ran, rather than leaving it to be inferred from a call site.
     """
     bar_m = float(constants["bar_m"])
     budget = float(constants["bias_budget"])
     z = float(constants.get("bias_bound_z", 1.96))
-    if n_boot is None:
-        n_boot = int(constants.get("bootstrap_draws", _DEFAULT_N_BOOT))
-    if seed is None:
-        seed = int(constants.get("bootstrap_seed", _DEFAULT_SEED))
+    n_boot = _registered_int(constants, "bootstrap_draws", minimum=_MIN_N_BOOT)
+    # a seed may legitimately be 0; only its TYPE is constrained
+    seed = _registered_int(constants, "bootstrap_seed", minimum=0)
 
-    measured: dict[str, float] = {"budget": budget}
+    # record WHAT RAN. A call site can lie about the parameters (this module's
+    # own recompute script used to, before #2031); a resolved value in the
+    # result cannot.
+    measured: dict[str, float] = {
+        "budget": budget,
+        "resolved_n_boot": float(n_boot),
+        "resolved_seed": float(seed),
+    }
     measured.update(ineligibility_mix(rows))
 
     intervals, census = sharp_bias_interval_per_world(rows, bar_m=bar_m)
