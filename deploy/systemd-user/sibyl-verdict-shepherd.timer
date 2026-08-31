@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl RSI verdict shepherd timer
+
+[Timer]
+# House 15-minute cadence (sibyl-anomaly-triage.timer et al.).
+OnCalendar=*:0/15
+# Deliberately NO Persistent=true: a missed fire (box asleep/rebooted) is
+# caught by the very next scheduled tick 15 minutes later — the store's
+# single-runner lock (T10a step 0) already makes ticks idempotent, so there is
+# no state a catch-up run would recover that the next regular tick wouldn't.
+Unit=sibyl-verdict-shepherd.service
+
+[Install]
+WantedBy=timers.target
