@@ -12,6 +12,10 @@
 name = "PaperMarketClient.quote_quality"
 producer = "update_quote"
 domains = ["crypto", "weather"]
+# The static walk can say "not domain-gated"; it cannot say "weather is served"
+# once the gate becomes a data lookup. This names the routing decision itself, so
+# deleting a domain from it fails the census rather than passing silently.
+attested_by = "sibyl.execution.quote_feed:quote_feed_prefixes"
 consumers = [
   "LiveTrader._quote_quality_info -> _stamp_quote_metadata (the ledger's two-sided touch)",
   "LiveTrader._quote_quality_rejects (the quote-quality TRADING gate)",

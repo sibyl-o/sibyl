@@ -141,11 +141,20 @@ class TestCheck:
         assert v.uncovered == {"weather"}
         assert "weather" in v.message
 
-    def test_an_unscoped_call_site_covers_every_declared_domain(self):
-        """A call site with no visible domain restriction genuinely can serve
-        any domain; claiming otherwise would make the check cry wolf."""
+    def test_an_unscoped_call_site_does_NOT_confer_coverage(self):
+        """This test previously asserted the opposite, and that assertion is what
+        made the whole check un-failable.
+
+        The reasoning was "an unrestricted site genuinely can serve any domain,
+        so claiming otherwise would cry wolf." True of the SITE, wrong as a
+        verdict: it means the moment anyone replaces a literal domain guard with
+        a data lookup — i.e. the moment the original defect is FIXED — every site
+        reads as unscoped and the entry can never fail again. Coverage now needs
+        positive evidence: a guard that plainly selects the domain, or an
+        attestation naming the routing decision.
+        """
         trees = _parsed("def seed(client, cid):\n    client.update_quote(cid, 1, 2)\n")
-        assert check_entry(self._entry(), trees).ok
+        assert not check_entry(self._entry(), trees).ok
 
     def test_a_producer_with_NO_call_sites_fails_loudly(self):
         """The degenerate case of the same defect: nothing writes this at all.
@@ -182,3 +191,85 @@ class TestRegistry:
     def test_every_entry_declares_the_load_bearing_fields(self, field):
         for e in load_registry():
             assert getattr(e, field), f"{e.name} is missing {field}"
+
+
+# ── the two ways this check was found to pass when it should not ─────────────
+
+
+class TestNotVacuous:
+    """Panel review, 7/7: the first cut was un-failable.
+
+    Both defects here were *discovered by my own mutation test and then explained
+    away* as a design property. A gate that cannot fail is worse than no gate,
+    because it also carries the authority of having passed.
+    """
+
+    def _entry(self, **kw):
+        base = dict(
+            name="s",
+            producer="update_quote",
+            domains={"crypto", "weather"},
+            consumers=["c"],
+        )
+        base.update(kw)
+        return CensusEntry(**base)
+
+    def test_a_negated_guard_is_not_coverage(self):
+        """`if "weather" not in domain_names:` credited as SERVING weather — the
+        census passing precisely because the domain is excluded. One line, no
+        exotic structure."""
+        trees = _parsed(
+            "def build(client, domain_names):\n"
+            "    if 'weather' not in domain_names:\n"
+            "        client.update_quote('x', 1, 2)\n"
+        )
+        assert [s.domains for s in call_site_domains(trees, "update_quote")] == [set()]
+
+    def test_an_inequality_guard_is_not_coverage(self):
+        trees = _parsed(
+            "def build(client, domain):\n"
+            "    if domain != 'weather':\n"
+            "        client.update_quote('x', 1, 2)\n"
+        )
+        assert [s.domains for s in call_site_domains(trees, "update_quote")] == [set()]
+
+    def test_a_positive_guard_still_counts(self):
+        trees = _parsed(
+            "def build(client, domain_names):\n"
+            "    if 'weather' in domain_names:\n"
+            "        client.update_quote('x', 1, 2)\n"
+        )
+        assert [s.domains for s in call_site_domains(trees, "update_quote")] == [{"weather"}]
+
+    def test_an_unscoped_site_is_unverifiable_not_universal_coverage(self):
+        """The rule that made it un-failable: any site the walk could not scope
+        was read as serving EVERY declared domain, so removing a domain guard
+        made the entry permanently green."""
+        trees = _parsed("def build(client):\n    client.update_quote('x', 1, 2)\n")
+        v = check_entry(self._entry(), trees)
+        assert not v.ok
+        assert v.uncovered == {"crypto", "weather"}
+
+    def test_an_attestation_supplies_the_positive_evidence(self):
+        """Once the gate becomes a data lookup, the static walk can only say
+        'not domain-gated'. The attestation is what can still say 'served'."""
+        entry = self._entry(attested_by="sibyl.execution.quote_feed:quote_feed_prefixes")
+        trees = _parsed("def build(client):\n    client.update_quote('x', 1, 2)\n")
+        assert check_entry(entry, trees).ok
+
+    def test_an_attestation_that_stops_serving_a_domain_fails(self):
+        """The mutation the static walk cannot see: deleting a domain from the
+        producer's own registry."""
+        entry = self._entry(
+            domains={"crypto", "weather", "nfl"},  # nfl has no quote source
+            attested_by="sibyl.execution.quote_feed:quote_feed_prefixes",
+        )
+        trees = _parsed("def build(client):\n    client.update_quote('x', 1, 2)\n")
+        v = check_entry(entry, trees)
+        assert not v.ok
+        assert v.uncovered == {"nfl"}
+
+    def test_a_broken_attestation_does_not_silently_confer_coverage(self):
+        entry = self._entry(attested_by="no.such.module:missing")
+        trees = _parsed("def build(client):\n    client.update_quote('x', 1, 2)\n")
+        assert not check_entry(entry, trees).ok

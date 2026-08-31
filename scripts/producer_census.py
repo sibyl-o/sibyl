@@ -65,6 +65,10 @@ class CensusEntry:
     domains: set[str]
     consumers: list[str]
     note: str = ""
+    #: ``module:callable`` that IS the routing decision for this state. Called
+    #: with ``[domain]``; a truthy result is positive evidence the domain is
+    #: wired. Without one, an entry can only ever be checked for domain-GATING.
+    attested_by: str = ""
 
 
 @dataclass
@@ -104,9 +108,71 @@ def _guard_domains(tree: ast.AST, line: int, domains: set[str]) -> set[str]:
         if not inside:
             continue
         for sub in ast.walk(node.test):
-            if isinstance(sub, ast.Constant) and sub.value in domains:
+            if not isinstance(sub, ast.Constant) or sub.value not in domains:
+                continue
+            # POLARITY MATTERS. Crediting every mention as coverage means
+            # `if "weather" not in domain_names:` reads as "serves weather" — the
+            # census passing BECAUSE the domain is excluded. One line, no exotic
+            # structure, and a false pass in the exact class this exists to catch.
+            if _positively_selects(node.test, str(sub.value)):
                 found.add(str(sub.value))
     return found
+
+
+def _positively_selects(test: ast.AST, domain: str) -> bool:
+    """True only for a test that plainly SELECTS ``domain``.
+
+    Recognised: ``"d" in xs`` and ``x == "d"``. Everything else — ``not in``,
+    ``!=``, a ``not`` wrapper — is UNVERIFIABLE and returns False, so the site
+    contributes no coverage rather than false coverage.
+    """
+    for node in ast.walk(test):
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            if any(isinstance(c, ast.Constant) and c.value == domain for c in ast.walk(node)):
+                return False
+    for node in ast.walk(test):
+        if not isinstance(node, ast.Compare):
+            continue
+        if not any(isinstance(c, ast.Constant) and c.value == domain for c in ast.walk(node)):
+            continue
+        if any(isinstance(op, (ast.NotIn, ast.NotEq)) for op in node.ops):
+            return False
+        if any(isinstance(op, (ast.In, ast.Eq)) for op in node.ops):
+            return True
+    return False
+
+
+def _attested_domains(entry: "CensusEntry") -> set[str]:
+    """Domains a declared registry symbol positively resolves for.
+
+    The static walk can only ever say "this site is not domain-GATED". It cannot
+    say "weather is served" once the gate is replaced by a data lookup — which is
+    exactly what fixing the original defect does, and why the check went
+    un-failable the moment it passed.
+
+    So an entry may name a callable that IS the routing decision, e.g.
+    ``sibyl.execution.quote_feed:quote_feed_prefixes``. The census imports it and
+    calls it with each declared domain; a non-empty result is positive evidence
+    that the domain is wired. That restores failability against the mutation the
+    static walk misses — deleting a domain from the producer's own registry.
+    """
+    if not entry.attested_by:
+        return set()
+    module_name, _, attr = entry.attested_by.partition(":")
+    try:
+        import importlib
+
+        fn = getattr(importlib.import_module(module_name), attr)
+    except Exception:
+        return set()
+    served: set[str] = set()
+    for domain in entry.domains:
+        try:
+            if fn([domain]):
+                served.add(domain)
+        except Exception:
+            continue
+    return served
 
 
 def _innermost_function(tree: ast.AST, line: int) -> ast.AST | None:
@@ -215,11 +281,17 @@ def check_entry(entry: CensusEntry, trees: dict[str, ast.AST]) -> Verdict:
             f"Consumers: {', '.join(entry.consumers)}",
         )
 
-    # An unrestricted site can serve anything, so it covers every declared domain.
-    if any(not s.domains for s in sites):
-        return Verdict(entry, True, sites, set(), f"{entry.name}: OK")
-
-    covered: set[str] = set()
+    # NOT "an unrestricted site serves everything". That rule made this check
+    # vacuous: after any refactor removing a literal domain guard, every site
+    # reads as unscoped and the entry becomes UN-FAILABLE. It was verified
+    # vacuous by mutation — dropping a domain from the producer's own registry
+    # left the census green — and then explained away as a design property
+    # rather than treated as the gate failing open.
+    #
+    # A site the analysis cannot scope is UNVERIFIABLE: it contributes no
+    # coverage. Coverage must come from POSITIVE evidence — a guard that plainly
+    # selects the domain, or an attestation the entry names.
+    covered: set[str] = set(_attested_domains(entry))
     for s in sites:
         covered |= s.domains
     uncovered = set(entry.domains) - covered
@@ -249,6 +321,7 @@ def load_registry(path: Path | None = None) -> list[CensusEntry]:
             domains=set(e["domains"]),
             consumers=list(e["consumers"]),
             note=e.get("note", ""),
+            attested_by=e.get("attested_by", ""),
         )
         for e in raw.get("shared_state", [])
     ]

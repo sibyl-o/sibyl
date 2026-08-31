@@ -100,3 +100,71 @@ class TestProducerCensus:
         for entry in entries:
             verdict = check_entry(entry, trees)
             assert verdict.ok, verdict.message
+
+
+# ── a quote that stops arriving must stop being authoritative ────────────────
+#
+# Panel review, CRITICAL. `update_quote` installs `quote_bid_cents` and sets
+# `quote_source = kalshi_live`. Two things then hold FOREVER, because nothing
+# expires a quote:
+#
+#   * `best_bid_cents` returns the installed touch rather than the synthetic one;
+#   * `set_price` returns EARLY on a kalshi_live contract, so the mid stops
+#     tracking the venue's last trade.
+#
+# So one successful quote freezes the whole book for that contract at that
+# instant. `KalshiQuoteFeed` deliberately refuses to degrade an installed quote
+# on a failed fetch, and only calls `update_quote` on sane two-sided data —
+# routine for crypto, but weather books are frequently one-sided near
+# resolution, so the freeze is reachable on a HEALTHY sweep, not just a dead one.
+#
+# Crypto survives this because its quote-quality gate reads the age and refuses
+# to trade. Weather's gate is inert (`require_real_quotes` False, domains
+# ["crypto"]) — which is exactly why the wire cannot rely on it. Pre-wire, an
+# inert gate was harmless because there was no touch to go stale. Post-wire it is
+# the whole exposure.
+
+
+class TestStaleQuoteDoesNotFreezeTheBook:
+    def _mkt(self, monkeypatch, age_s: float):
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.markets.paper_client import PaperMarketClient
+
+        c = PaperMarketClient()
+        c.register_contract("KXHIGHNY-26AUG27-B84.5", mid_price_cents=50)
+        # A WIDE quote on purpose. `update_quote` sets mid from the quote, so a
+        # 4c-wide quote makes the synthetic fallback (mid ± half_spread, 2c)
+        # numerically identical to the frozen touch — a fixture that cannot tell
+        # the two outcomes apart. 30/60 gives mid 45 and a 43/47 fallback.
+        c.update_quote("KXHIGHNY-26AUG27-B84.5", 30, 60, source="kalshi_live")
+        m = c._markets["KXHIGHNY-26AUG27-B84.5"]
+        m.quote_updated_at = datetime.now(UTC) - timedelta(seconds=age_s)
+        return c, m
+
+    def test_a_fresh_quote_is_authoritative(self):
+        _, m = self._mkt(None, age_s=1.0)
+        assert (m.best_bid_cents, m.best_ask_cents) == (30, 60)
+
+    def test_a_stale_quote_falls_back_to_the_synthetic_touch(self):
+        """Not 'keep the last good touch forever'. A touch nobody refreshed is
+        not a market — the synthetic spread around a live mid is at least
+        honest about being derived."""
+        _, m = self._mkt(None, age_s=10_000.0)
+        assert (m.best_bid_cents, m.best_ask_cents) != (30, 60), "still frozen"
+        assert m.best_bid_cents == max(1, m.mid_price_cents - m.half_spread_cents)
+        assert m.best_ask_cents == min(m._ceiling_cents, m.mid_price_cents + m.half_spread_cents)
+
+    def test_a_stale_quote_stops_blocking_set_price(self):
+        """The freeze's other half: the mid must resume tracking last trade."""
+        c, m = self._mkt(None, age_s=10_000.0)
+        c.set_price("KXHIGHNY-26AUG27-B84.5", 77)
+        assert m.mid_price_cents == 77
+
+    def test_a_fresh_quote_still_protects_the_mid(self):
+        """The kalshi_live protection is correct while the quote is fresh — a
+        last trade must not displace a live two-sided touch."""
+        c, m = self._mkt(None, age_s=1.0)
+        before = m.mid_price_cents
+        c.set_price("KXHIGHNY-26AUG27-B84.5", 77)
+        assert m.mid_price_cents == before
