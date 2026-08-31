@@ -61,6 +61,19 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | `NHLPredictionModel` | `domains/nhl/model.py` | XGBoost win/puck_line/total |
 | `NHLFeatureExtractor` | `domains/nhl/features/extractor.py` | 7 sub-extractors (~80+ features) |
 
+## NFL Props Observer (`domains/nfl_props/`) — RECORD-ONLY, not a plugin domain (no plugin.py/model.py by design; 2026-08-30, PR #2013)
+
+| Symbol | File | Notes |
+|--------|------|-------|
+| `NFLPropsContractParser`, `parse_prop_ticker`, `PropTicker` | `domains/nfl_props/parser.py` | `KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350` grammar; Jan/Feb = previous season |
+| `PropSeries`, `load_series`, `series_for_season` | `domains/nfl_props/series.py` | TOML allow-list (`configs/nfl_props_series.toml`), fail-closed |
+| `PlayerResolver`, `match_roster_rows` | `domains/nfl_props/players.py` | jersey+surname vs rosters_weekly, fail-closed None |
+| `Ladder`, `market_ladder_from_quotes`, `ladder_from_probs`, `eligible`, `mean_threshold_brier`, `ladder_crps` | `domains/nfl_props/ladder.py` | PAVA exceedance ladder math |
+| `LadderSnapshot`, `MarketResult`, `write_snapshots`, `write_results` | `domains/nfl_props/store.py` | two stamps (captured_at bucket / observed_at instant); guarded upsert; intra-batch dedupe |
+| `ensure_player_game_stats`, `refresh_player_game_stats` | `domains/nfl_props/box_score_ddl.py` | frozen 065 DDL twin, creates matview on first ingest |
+| baselines | `domains/nfl_props/baselines.py` | empirical_player/empirical_count/sportsbook_anchor (parameter-free) |
+| scripts | `scripts/{capture,backfill,score}_nfl_prop_*.py` | hourly capture+sweep / weekly backfill / operator paired read |
+
 ## Weather Domain (`domains/weather/`)
 
 | Symbol | File | Notes |
