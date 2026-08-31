@@ -122,20 +122,15 @@ def main(argv: list[str]) -> int:
         print(f"rows    {len(rows)}   worlds {len(worlds)}")
         print(f"status  {dict(Counter(r['status'] for r in rows))}")
         print()
-        # Pass the REGISTERED bootstrap parameters explicitly. `check_g1_bias`
-        # reads only bar_m/bias_budget/bias_bound_z from the mapping and
-        # otherwise falls back to its own keyword defaults, so
-        # `bootstrap_seed`/`bootstrap_draws` are pre-registered values that no
-        # consumer reads (verified by mutation: editing them in the registration
-        # does not move the number). They equal the defaults today, so this
-        # changes no result — it makes the registration BINDING here, so a
-        # future edit to either cannot silently diverge from the other.
-        measured = check_g1_bias(
-            rows,
-            A8_CONSTANTS,
-            n_boot=int(A8_CONSTANTS["bootstrap_draws"]),
-            seed=int(A8_CONSTANTS["bootstrap_seed"]),
-        ).measured
+        # Pass NOTHING but the registration. Until #2031 this call had to spell
+        # out `n_boot=`/`seed=` from A8_CONSTANTS, because `check_g1_bias` took
+        # them from its own keyword defaults and the registered values bound
+        # nothing. That workaround made the registration binding HERE while
+        # leaving the library unbound, so every other caller still silently got
+        # the defaults. The library now resolves them from the mapping itself,
+        # which is where it belongs, and this call reads the registration
+        # THROUGH the code under audit rather than around it.
+        measured = check_g1_bias(rows, A8_CONSTANTS).measured
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         # the TOOL failed; that is not a finding about the constant
         print(f"tool failed: {type(exc).__name__}: {exc}", file=sys.stderr)

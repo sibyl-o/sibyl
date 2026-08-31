@@ -222,22 +222,49 @@ def ineligibility_mix(rows: Sequence[Row]) -> dict[str, float]:
     return out
 
 
+#: Fallbacks used ONLY when a mapping omits the key entirely. They are not the
+#: registration — ``A8_CONSTANTS`` is — and they exist so a caller may pass a
+#: minimal mapping (several tests build one) without a KeyError.
+_DEFAULT_N_BOOT = 4000
+_DEFAULT_SEED = 20260828
+
+
 def check_g1_bias(
     rows: Sequence[Row],
     constants: Mapping[str, Any],
     *,
-    n_boot: int = 4000,
-    seed: int = 20260828,
+    n_boot: int | None = None,
+    seed: int | None = None,
 ) -> GateResult:
     """G1' — the SHARP identified bias interval must sit inside the budget.
 
     The gate is the partial-identification bound, not an imputation. The corner
     imputations are computed and reported as DIAGNOSTICS; none gates, because
     none is licensed.
+
+    ``n_boot``/``seed`` resolve EXPLICIT ARGUMENT → REGISTERED CONSTANT →
+    fallback. They were plain keyword defaults (4000 / 20260828) until #2031,
+    which meant ``bootstrap_draws`` and ``bootstrap_seed`` — values written into
+    a PRE-REGISTRATION precisely so they would bind the analysis — were read by
+    nothing. Editing the registration moved no number; editing these defaults
+    would have moved every future number with no registration edit and nothing
+    to review. That is exactly backwards, and the registered values were correct
+    only by coincidence, being equal to the defaults.
+
+    The explicit argument still wins, because it is a real seam rather than a
+    loophole: every test passes a smaller ``n_boot`` for speed and a fixed
+    ``seed`` for determinism. Making the registration unconditionally win would
+    not make it more binding, only the suite slower. What is closed is the
+    SILENT path — a caller that passes nothing now gets the registered value
+    instead of a duplicate hidden in this signature.
     """
     bar_m = float(constants["bar_m"])
     budget = float(constants["bias_budget"])
     z = float(constants.get("bias_bound_z", 1.96))
+    if n_boot is None:
+        n_boot = int(constants.get("bootstrap_draws", _DEFAULT_N_BOOT))
+    if seed is None:
+        seed = int(constants.get("bootstrap_seed", _DEFAULT_SEED))
 
     measured: dict[str, float] = {"budget": budget}
     measured.update(ineligibility_mix(rows))

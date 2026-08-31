@@ -300,3 +300,68 @@ def test_b_worlds_is_not_shipped_in_the_indexable_mapping():
 
     assert "b_worlds" not in A8_CONSTANTS
     assert all(v is not None for v in A8_CONSTANTS.values())
+
+
+# ─────────── #2031: the registration must BIND, not merely be recorded ───────────
+
+
+def _tiny_corpus():
+    """A corpus with enough censoring that the bootstrap SE is nonzero, so a
+    different seed/draw count produces a visibly different bound."""
+    rows = []
+    for w in range(24):
+        for stream, p in (("a_own", 0.6), ("a_null", 0.1)):
+            for i in range(20):
+                miss = (i + w) % 7 == 0
+                rows.append(
+                    {
+                        "world_block_id": f"w{w}",
+                        "stream": stream,
+                        "status": "error" if miss else "gated_scored",
+                        "score_s_bits": None if miss else (1.0 if i % 10 < p * 10 else -1.0),
+                    }
+                )
+    return rows
+
+
+def test_the_registered_bootstrap_params_actually_move_the_number():
+    """The NULL TEST for #2031, and the one that was missing.
+
+    `bootstrap_seed`/`bootstrap_draws` were written into the pre-registration so
+    they would bind the analysis, but `check_g1_bias` took them from its own
+    keyword defaults — so editing the registration moved nothing, and the values
+    were correct only by coincidence (they equalled the defaults).
+
+    Forcing the registration to DISAGREE with the old defaults is the only way
+    to prove it binds: assert the result CHANGES. A test that merely checked the
+    happy path would have passed against the defective code.
+    """
+    rows = _tiny_corpus()
+    base = check_g1_bias(rows, CONSTS).measured["worst_bound"]
+
+    moved = dict(CONSTS)
+    moved["bootstrap_seed"] = 12345
+    moved["bootstrap_draws"] = 137
+    other = check_g1_bias(rows, moved).measured["worst_bound"]
+
+    assert other != base, (
+        "editing the REGISTERED bootstrap parameters did not move the bound — "
+        "the registration is decorative again (#2031)"
+    )
+
+
+def test_an_explicit_argument_still_overrides_the_registration():
+    """The seam must survive: every test passes a smaller n_boot for speed and a
+    fixed seed for determinism. If the registration won unconditionally, the
+    suite would be slow and this seam would be gone."""
+    rows = _tiny_corpus()
+    from_registration = check_g1_bias(rows, CONSTS).measured["worst_bound"]
+    from_argument = check_g1_bias(rows, CONSTS, n_boot=137, seed=12345).measured["worst_bound"]
+    assert from_argument != from_registration
+
+
+def test_a_mapping_without_the_keys_still_works():
+    """A minimal mapping must not KeyError — several tests build one."""
+    rows = _tiny_corpus()
+    minimal = {"bar_m": CONSTS["bar_m"], "bias_budget": CONSTS["bias_budget"]}
+    assert "worst_bound" in check_g1_bias(rows, minimal, n_boot=50, seed=1).measured
