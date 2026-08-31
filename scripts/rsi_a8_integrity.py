@@ -54,6 +54,13 @@ from sibyl.research.rsi_experiment.a8_gate import structural_audits
 EXIT_SOUND, EXIT_DEFECT, EXIT_NO_CORPUS = 0, 1, 2
 EXIT_UNVERIFIABLE, EXIT_TOOL_FAILED, EXIT_WRONG_CORPUS = 3, 4, 5
 
+#: Printed on EVERY terminal path, including the one the sealed corpus actually
+#: takes. A disclaimer that appears only on the paths nobody hits is decoration.
+_DISQUALIFIED_NOTE = (
+    "This is not a gate result. The instrument remains DISQUALIFIED on\n"
+    "identification (44.84x the bias budget) and the registration VOID."
+)
+
 #: WHY IT IS LEGITIMATE TO READ A VOID REGISTRATION AT ALL.
 #: Reading ``A8_CONSTANTS`` here looks like it should trip B5, and would if this
 #: script consumed the registration's DECISION parameters. It does not.
@@ -68,16 +75,29 @@ EXIT_UNVERIFIABLE, EXIT_TOOL_FAILED, EXIT_WRONG_CORPUS = 3, 4, 5
 #: violation and this comment is the record that it was deliberate before.
 _DESIGN_KEYS_ONLY = ("streams", "block_slots")
 
-#: An audit that reports not-ok because it could not LOOK is a different finding
-#: from one that looked and found a defect. Collapsing them would repeat the
-#: mistake the recompute script's exit codes were split to avoid.
-_UNVERIFIABLE_MARKERS = ("NOT VERIFIED", "refused")
 
+def _classify(finding: Any) -> str:
+    """SOUND / DEFECT / UNVERIFIABLE, from a STRUCTURAL marker, never prose.
 
-def _classify(detail: str, ok: bool) -> str:
-    if ok:
-        return "SOUND"
-    return "UNVERIFIABLE" if any(m in detail for m in _UNVERIFIABLE_MARKERS) else "DEFECT"
+    An audit that reports not-ok because it could not LOOK is a different
+    finding from one that looked and found a defect, and collapsing them would
+    repeat the mistake the recompute script's exit codes were split to avoid.
+
+    An earlier version classified by substring, treating any detail containing
+    "refused" as unverifiable. That was backwards for the case that matters
+    most: the real fed_history auditor RAISES on a genuine hash mismatch — a
+    spliced or edited history — and `structural_audits` renders that as "chain
+    audit refused: …". So an actual integrity DEFECT would have been reported
+    UNVERIFIABLE and exited 3, inverting the one distinction this runner exists
+    to make. The marker is now set by the code that knows which case it is.
+
+    The unverifiable test comes FIRST, before `ok`: an auditor that returns
+    ok=True while declaring it could not verify must not be laundered into
+    SOUND.
+    """
+    if finding.measured.get("unverifiable"):
+        return "UNVERIFIABLE"
+    return "SOUND" if finding.ok else "DEFECT"
 
 
 def _chain_auditor() -> Any | None:
@@ -96,7 +116,15 @@ def main(argv: list[str]) -> int:
         print(f"corpus not found: {path}", file=sys.stderr)
         return EXIT_NO_CORPUS
 
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    # Read ONCE. Hashing one read and auditing a second would let the tool print
+    # "seal verified" about bytes it never audited — a race an integrity runner
+    # least of all may carry.
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        print(f"tool failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return EXIT_TOOL_FAILED
+    digest = hashlib.sha256(raw).hexdigest()
     print(f"corpus  {path}")
     if digest != SEALED_CORPUS_SHA256:
         print(
@@ -108,7 +136,7 @@ def main(argv: list[str]) -> int:
     print(f"seal    verified {digest[:12]}…")
 
     try:
-        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        rows = [json.loads(x) for x in raw.decode().splitlines() if x.strip()]
         worlds = sorted({str(r["world_block_id"]) for r in rows})
         print(f"rows    {len(rows)}   worlds {len(worlds)}")
         print(f"status  {dict(Counter(r['status'] for r in rows))}")
@@ -121,7 +149,7 @@ def main(argv: list[str]) -> int:
     print("=== CORPUS INTEGRITY (construction, NOT a gate verdict) ===")
     verdicts = []
     for f in findings:
-        v = _classify(f.detail, f.ok)
+        v = _classify(f)
         verdicts.append(v)
         print(f"  {v:12s} {f.name:26s} {f.detail[:78]}")
 
@@ -136,15 +164,17 @@ def main(argv: list[str]) -> int:
     if "DEFECT" in verdicts:
         n = verdicts.count("DEFECT")
         print(f"{n} structural DEFECT(s). This says the corpus is not built as claimed.")
-        print("It says NOTHING about the instrument's verdict, which remains DISQUALIFIED.")
+        print(_DISQUALIFIED_NOTE)
         return EXIT_DEFECT
     if "UNVERIFIABLE" in verdicts:
         n = verdicts.count("UNVERIFIABLE")
         print(f"{n} audit(s) UNVERIFIABLE — no defect proven, and none ruled out.")
+        # This is the path the sealed corpus actually takes, so it is the path
+        # most likely to be quoted. It gets the disclaimer for that reason.
+        print(_DISQUALIFIED_NOTE)
         return EXIT_UNVERIFIABLE
     print("Every audit SOUND: the corpus is built as claimed.")
-    print("This is not a gate result. The instrument remains DISQUALIFIED on")
-    print("identification (44.84x the bias budget) and the registration VOID.")
+    print(_DISQUALIFIED_NOTE)
     return EXIT_SOUND
 
 

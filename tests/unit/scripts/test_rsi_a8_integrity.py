@@ -219,3 +219,83 @@ def test_the_runner_reads_DESIGN_constants_only_not_decision_parameters(tool, tm
     # and the declared list is exhaustive, not aspirational
     for decision_key in ("bias_budget", "alpha_pass", "bar_m", "g2_band", "bias_bound_z"):
         assert decision_key not in tool._DESIGN_KEYS_ONLY
+
+
+# ────────── panel #2041: findings I had not caught ──────────
+
+
+def test_a_REFUSING_chain_auditor_is_a_DEFECT_not_unverifiable(tool, tmp_path, monkeypatch, capsys):
+    """The inversion the panel found, pinned.
+
+    The real `audit_a7_fed_history` RAISES on a genuine hash mismatch — a
+    spliced or edited history — and `structural_audits` renders that as "chain
+    audit refused: …". An earlier classifier matched the substring "refused" and
+    called it UNVERIFIABLE, so a proven integrity DEFECT would have exited 3
+    instead of 1: the exact distinction this runner exists to make, inverted.
+    """
+
+    def refusing(rows):
+        raise RuntimeError("fed_history_hash mismatch at w3 slot 7")
+
+    monkeypatch.setattr(tool, "_chain_auditor", lambda: refusing)
+    rc = tool.main(["prog", str(_corpus(tmp_path / "c.jsonl", register=monkeypatch))])
+    out = capsys.readouterr().out
+    assert rc == tool.EXIT_DEFECT, "a refused chain audit is a proven defect, not an unknown"
+    assert "DEFECT" in out and "fed_history_chain" in out
+
+
+def test_an_ok_finding_that_declares_itself_unverified_is_not_laundered(tool):
+    """The unverifiable marker is checked BEFORE `ok`.
+
+    An auditor that returns ok=True while declaring it could not verify must not
+    become SOUND — "innocent until proven guilty" is the wrong default for an
+    integrity claim.
+    """
+
+    class _F:
+        name, ok, detail = "x", True, "NOT VERIFIED"
+        measured = {"unverifiable": 1.0}
+
+    assert tool._classify(_F()) == "UNVERIFIABLE"
+
+
+def test_every_terminal_path_states_the_instrument_is_disqualified(
+    tool, tmp_path, monkeypatch, capsys
+):
+    """Including exit 3 — the path the sealed corpus actually takes, and so the
+    one most likely to be quoted. A disclaimer only on paths nobody hits is
+    decoration."""
+    # exit 3 (no auditor)
+    tool.main(["prog", str(_corpus(tmp_path / "a.jsonl", register=monkeypatch))])
+    assert "DISQUALIFIED" in capsys.readouterr().out
+
+    # exit 0 (auditor supplied, clean corpus)
+    monkeypatch.setattr(tool, "_chain_auditor", lambda: lambda rows: None)
+    tool.main(["prog", str(_corpus(tmp_path / "b.jsonl", register=monkeypatch))])
+    assert "DISQUALIFIED" in capsys.readouterr().out
+
+    # exit 1 (a real defect)
+    tool.main(["prog", str(_corpus(tmp_path / "c.jsonl", register=monkeypatch, reuse_world=2))])
+    assert "DISQUALIFIED" in capsys.readouterr().out
+
+
+def test_the_seal_and_the_audit_see_the_SAME_bytes(tool, tmp_path, monkeypatch):
+    """TOCTOU. Hashing one read and auditing a second would let the runner print
+    'seal verified' about bytes it never audited — a race an integrity tool
+    least of all may carry. One `read_bytes`, reused."""
+    p = _corpus(tmp_path / "c.jsonl", register=monkeypatch)
+    reads = []
+    real = Path.read_bytes
+
+    def counting(self, *a, **k):
+        if self == p:
+            reads.append(1)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    monkeypatch.setattr(
+        Path, "read_text", lambda self, *a, **k: pytest.fail("second read of corpus")
+    )
+    monkeypatch.setattr(tool, "_chain_auditor", lambda: lambda rows: None)
+    tool.main(["prog", str(p)])
+    assert len(reads) == 1, f"corpus read {len(reads)} times; seal and audit must share one read"

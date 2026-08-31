@@ -338,6 +338,12 @@ def structural_audits(
                 False,
                 "NOT VERIFIED — no chain auditor supplied; the recorded hashes were "
                 "not recomputed. An unverifiable chain is not a clean chain.",
+                # STRUCTURAL marker, not prose. "We could not look" and "we
+                # looked and it is wrong" are different findings, and a consumer
+                # must not have to parse English to tell them apart: the real
+                # auditor RAISES on a genuine hash mismatch, so a spliced
+                # history and a missing config both arrive here as ok=False.
+                {"unverifiable": 1.0},
             )
         )
     else:
