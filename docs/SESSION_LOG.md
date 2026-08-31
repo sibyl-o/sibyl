@@ -3804,7 +3804,7 @@ Sep 10).
 
 The Phase-0 branch went through the full gauntlet before merge: a fable
 whole-branch review found two Critical cross-task defects every scoped review
-had passed (the capture-sweep × `--resume` × candlestick-only-scorer interlock
+had MISSED (the capture-sweep × `--resume` × candlestick-only-scorer interlock
 that would have scored the in-season read as ZERO ladders silently, and
 `MARKET_TO_STAT` missing the exact `_alternate` market the funded pull buys);
 CI's fresh-DB `integration` job caught migration 065 depending on the R-owned
@@ -3817,11 +3817,11 @@ formula and none the aggregate's SIGN), the ladder-wide anchor `max()` that
 shredded mixed-grid ladders, and the hour-truncated `captured_at` admitting
 post-anchor quotes for :00/:05 kickoffs (fixed at the schema with
 `observed_at` while 064 was unshipped, sampled per API response). Rulings
-1-36; merged as `abd424d5` after tree-identity verification, #2019 as
-`95c01682`.
+1-36 stood at that merge (37-39 landed with #2028's prereg work below);
+merged as `abd424d5` after tree-identity verification, #2019 as `95c01682`.
 
 Same evening, the operator's "1 then 2 then 3 then 4 then 5": gmk deployed
-(alembic 065 built `player_game_stats` with 86,301 rows; dup-key pre-check 0;
+(on gmk `plays`/`games` exist, so alembic 065 built `player_game_stats` with 86,301 rows; dup-key pre-check 0;
 both timers live; acceptance capture 325/325 markets, exit 0), the preseason
 read came back STRUCTURALLY unmeasurable (nflverse has no preseason schedule
 or pbp — recorded with full censuses, exit 2, the honest §1 result), and the
@@ -3830,7 +3830,8 @@ OVER-ONLY at every book, so the planned per-line devig was impossible.
 Ruling 38: main-pair devig × multiplicative anchor at the nearest point
 (median factor 0.939 — alt Overs shaded ~6% high), exact-complementary
 synthetic pairs under `bookmaker='<book>:anchored'`, stride-2 sample 143/285
-games, spend 2,943 of the 3,000 cap. The program's first measurable paired
+games (142 yielded measurable clusters — one game's rows all fell to the
+unresolved-player census), spend 2,943 of the 3,000 cap. The program's first measurable paired
 read followed: **sportsbook-2025 T-2h, n=275 ladders / 142 game clusters,
 `empirical_player` excess −0.01471 with the whole 95% game-cluster CI below
 zero** — the books beat the cheap baseline decisively, a STOP-direction prior
