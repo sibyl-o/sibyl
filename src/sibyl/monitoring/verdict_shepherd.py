@@ -39,14 +39,18 @@ ticket, launch an experiment, or edit a pre-registration.
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import hashlib
 import json
+import logging
 import os
 import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -61,12 +65,23 @@ from sibyl.monitoring.shepherd_memo import (
     parse_decision_block,
     verdict_outcome_from_pack,
 )
-from sibyl.monitoring.shepherd_pack import Pack
-from sibyl.monitoring.shepherd_store import Adjudication, Identity, ShepherdJob, ShepherdStore
+from sibyl.monitoring.shepherd_pack import Pack, assemble
+from sibyl.monitoring.shepherd_store import (
+    Adjudication,
+    Identity,
+    PageCapExceeded,
+    ShepherdJob,
+    ShepherdStore,
+    campaign_of,
+    eligible,
+)
 from sibyl.monitoring.verdict_ledger import Verdict
-from sibyl.monitoring.verdict_scan import ack_key
+from sibyl.monitoring.verdict_scan import ack_key, row_to_verdict
+from sibyl.monitoring.verdict_store import _read_records
 from sibyl.monitoring.verdict_transport import TelegramTransport
 from sibyl.optim.pr_writer import extract_pr_url, scrubbed_env
+
+logger = logging.getLogger(__name__)
 
 #: Model handed to `ClaudeCliClient.messages.create(model=...)` for the
 #: bare drafting turn. `_CliResponse.model` (see `claude_cli.py`) simply
@@ -1175,21 +1190,463 @@ def make_real_read_merged_memo(run_gh: RunProc) -> ReadMergedMemo:
     return _read_merged_memo
 
 
-def tick(*args: Any, **kwargs: Any) -> Any:
-    """One shepherd cycle: read eligible verdicts -> draft/open/refresh PRs
-    -> page/repage -> poll merged adjudications. The exit-contract truth
-    table (0 clean / 42 detection / 1 breakage) lives on the CLI wrapper
-    (Task 10a/10b), not in this function's return value. Filled by
-    Task 10a.
-    """
-    raise NotImplementedError
+#: The single-runner claim (design §3.1: "`VerdictCollector`'s `try_lock`/
+#: `exclusive` for the single-runner claim"). Deliberately a SEPARATE lock
+#: file from the collector's `.collector.lock`: the two components share a
+#: store directory but not a critical section — a shepherd tick that took the
+#: collector's lock would stall verdict INGESTION for up to a full drafting
+#: turn (600s), which is the one thing the collector's own lock exists to
+#: keep short.
+_LOCK_NAME = ".shepherd.lock"
 
 
-def pending_summary(*args: Any, **kwargs: Any) -> Any:
-    """Read-only projection of pending unadjudicated verdicts for the
-    touchpoint annotation (design §7): the launch tooling prints this
-    inline before launching anything. Must be fail-open — on any error,
-    callers print "verdict annotation unavailable" and proceed; a launch
-    must never be blocked by this function. Filled by Task 11.
+@dataclass(frozen=True)
+class TickStats:
+    """What one :func:`tick` did — the CLI's (Task 10b) sole input for the
+    0/42/1 exit contract.
+
+    The mapping is deliberately total and ordered, so the wrapper never has
+    to interpret::
+
+        errors  > 0                      -> 1   (breakage outranks detection)
+        else `detected`                  -> 42  (something needs the operator)
+        else                             -> 0   (clean, quiet tick)
+
+    Field notes where the name alone is ambiguous:
+
+    * ``polled_rows`` — :class:`~sibyl.monitoring.shepherd_store.Adjudication`
+      rows :func:`poll_merged_adjudications` APPENDED this tick (its return
+      value). A conflict-skip (Ruling 14) writes no row and is deliberately
+      not counted here.
+    * ``eligible`` — how many verdicts passed :func:`shepherd_store.eligible`,
+      not how many were acted on (at most one may be DRAFTED per tick).
+    * ``prs`` — adjudication PRs STAGED: opened, or ADOPTED on crash recovery
+      (a prior attempt that died between ``gh pr create`` and the job append).
+      Either way this tick produced a job row pointing at a live PR, which is
+      what "a PR staged" means in the exit contract.
+    * ``pages``/``repages`` — CONFIRMED sends only (global constraint), split
+      by the ``kind`` stamped in the store. ``pages`` also counts a per-
+      identity DRAFT-FAILURE alarm, which is a confirmed send but has no job
+      row to be stamped against (see :func:`_page_draft_failure`).
+    * ``parse_errors`` — ``decision == "parse_error"`` rows among
+      ``polled_rows`` (Ruling 14 carry, task-9 review Important #2). A parse
+      error is a DETECTION, never a breakage: the row was written correctly;
+      it is the operator's memo that needs fixing. It forces `42` even when
+      the accompanying page was skipped because the identity's durable ≤2-page
+      cap was already spent — the row is then the only trace there is.
+    * ``errors`` — contained per-phase/per-identity failures. Each one was
+      logged at ERROR (spec §3.4) and left its verdict eligible; the tick
+      still ran every OTHER phase. Nonzero maps to `1`, which fires the unit's
+      ``OnFailure=sibyl-alert@%N.service``.
+    * ``max_stage_latency_s`` — the largest ``now - <ledger _at>`` over the
+      identities this tick attached to a PR (opened, adopted, or coalesced
+      onto an existing one), from ``verdicts.log``'s own raw ``_at`` stamps.
+      ``None`` when nothing was staged, or when the ledger row carried no
+      stamp (unmeasurable is never reported as zero).
     """
-    raise NotImplementedError
+
+    polled_rows: int
+    eligible: int
+    prs: int
+    refreshed: int
+    pages: int
+    repages: int
+    parse_errors: int
+    errors: int
+    max_stage_latency_s: float | None
+
+    @property
+    def detected(self) -> bool:
+        """Did this tick produce something the operator must look at?
+
+        Exactly the exit contract's `42` clause, verbatim: "a PR staged, a
+        confirmed page, or a parse-error row written". A ``refreshed`` count
+        is deliberately NOT a detection — coalescing onto an already-open
+        question mints no new decision surface and, by design, no page.
+        """
+        return bool(self.prs or self.pages or self.repages or self.parse_errors)
+
+
+#: What a tick that did nothing reports. A lock-out (another runner holds the
+#: lock) and a genuinely empty tick are the SAME shape: they are distinguished
+#: in the log, not in the stats. The exit contract reads both as `0` — nothing
+#: staged, nothing broken — which is the honest call, because a lock-out is a
+#: normal outcome of a 15-minute timer overlapping a slow tick, not a fault.
+_IDLE_STATS = TickStats(0, 0, 0, 0, 0, 0, 0, 0, None)
+
+
+@contextlib.contextmanager
+def _exclusive(lock_path: Path) -> Iterator[None]:
+    """Hold the shepherd's single-runner lock, releasing it even if the body
+    raises. ``flock`` is released by the kernel when the fd closes, so a
+    hard-killed tick cannot wedge the timer — an advisory lock left behind by
+    a dead process is a classic way to silence a channel permanently
+    (`verdict_collector.Collector.exclusive`, the idiom this mirrors)."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _verdicts_with_stamps(store_dir: Path) -> tuple[list[Verdict], dict[Identity, float]]:
+    """Read the collector's `verdicts.log` — the shepherd's ONLY input — and
+    keep each identity's raw ``_at`` stamp alongside the parsed row.
+
+    Two reasons this does not just call ``VerdictStore.read_verdicts()``:
+    ``row_to_verdict`` drops ``_at`` (it is not a ``Verdict`` field), and
+    that is the exact number ``max_stage_latency_s`` is defined against; and
+    constructing a ``VerdictStore`` would name ``acks.log``, a file this
+    module must never open (§3.1 store discipline, path-asserted in tests).
+    ``strict=True`` matches `ShepherdStore`'s own asymmetry (Ruling 8): a
+    silently dropped verdict row is a missed adjudication, not a duplicate
+    page, so corruption must raise rather than shrink the input set.
+
+    The EARLIEST stamp wins for a repeated identity, so a re-appended row
+    (the collector's `conflict` path) can never reset the waiting clock.
+    """
+    rows = _read_records(store_dir / "verdicts.log", strict=True)
+    verdicts: list[Verdict] = []
+    stamps: dict[Identity, float] = {}
+    for row in rows:
+        v = row_to_verdict(row)
+        verdicts.append(v)
+        raw = row.get("_at")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            ident = ack_key(v)
+            prior = stamps.get(ident)
+            if prior is None or float(raw) < prior:
+                stamps[ident] = float(raw)
+    return verdicts, stamps
+
+
+def _page_draft_failure(
+    *,
+    identity: Identity,
+    campaign: str,
+    outcome: str,
+    reason: str,
+    transport: TelegramTransport,
+) -> bool:
+    """One Telegram alarm for a verdict whose draft could not be produced
+    (`PackContaminated`, `PackTooLarge`, `MemoLintError`, a `gh` failure).
+
+    **Deliberately does NOT touch the store.** A job row is written only
+    AFTER a successful ``gh pr create`` (spec §3.1), so a failed draft has no
+    row for `append_page` to stamp and no durable ≤2 cap to share. The
+    bounding argument is the one the spec already accepted for this class of
+    failure: the tick also reports ``errors > 0``, so the unit exits `1` and
+    its ``OnFailure=sibyl-alert@%N.service`` alarm fires at exactly the same
+    cadence — this page adds detail to an alarm that was going to fire
+    anyway, not a new flood axis. Recorded as a residual in the task-10a
+    report.
+    """
+    headline = f"{campaign} {outcome} — adjudication draft failed"
+    body = (
+        f"run={identity[0]} attempt={identity[1]} kind={identity[2]}\n"
+        f"Reason: {reason}\n"
+        f"No PR was opened and no job was recorded; the verdict stays eligible "
+        f"and the next tick retries it."
+    )
+    return bool(transport.send(headline, body))
+
+
+def _stage_latency(stamps: dict[Identity, float], identity: Identity, now: float) -> float | None:
+    at = stamps.get(identity)
+    return None if at is None else now - at
+
+
+def tick(
+    root: Path,
+    store_dir: Path,
+    *,
+    allowlist: set[Identity] | None,
+    now: float | None = None,
+    transport: TelegramTransport | None = None,
+    list_prs: ListPrs | None = None,
+    read_merged_memo: ReadMergedMemo | None = None,
+    run_git: RunProc,
+    run_gh: RunProc,
+    invoke: _Invoke | None = None,
+) -> TickStats:
+    """One shepherd cycle — the single entry the systemd timer runs.
+
+    Phases, in the order the design pins them:
+
+    0. **Single-runner lock** (``store_dir/.shepherd.lock``). Held for the
+       WHOLE tick. If another runner holds it this returns all-zero stats
+       having made ZERO ``gh``/``claude``/Telegram calls — the seams are not
+       even resolved until the lock is taken.
+    1. **Poll merged adjudications — WRITER FIRST.** A PR merged since the
+       last tick must close its job BEFORE eligibility is computed, or the
+       next verdict of that same ``(campaign, outcome)`` gets coalesced onto
+       a question the operator already answered instead of opening its own
+       PR. This is the ordering `TestWriterFirst` discriminates.
+    2. **Eligibility** (:func:`shepherd_store.eligible`) over the collector's
+       ``verdicts.log``. Never consults ``acks.log``.
+    3. **Coalesce**: a verdict whose ``(campaign, outcome)`` already has an
+       OPEN job refreshes that PR (one marker comment) — no new PR, no page.
+    4. **Draft — AT MOST ONE per tick.** A drafting turn is 600s and may
+       retry once, so two in one tick would blow any sane systemd timeout;
+       the 15-minute cadence picks up the next identity. Order is oldest
+       ledger stamp first, so the longest-waiting question is never starved.
+       The ATTEMPT consumes the tick's draft budget whether or not it
+       succeeds — a failure is contained per-identity (logged at ERROR,
+       ``errors += 1``, one alarm page, the identity stays eligible), never
+       propagated, and never allowed to skip ahead to another identity's
+       LLM turn inside the same timeout window.
+    5. **Repage sweep** over open jobs (:func:`maybe_repage`'s 24h truth
+       table), stamping the store only on a confirmed send.
+
+    Containment is per phase and per identity, in both directions: a poll
+    failure does not stop the draft phase (it runs first, so it cannot), and
+    a draft failure does not stop the repage sweep. Nothing is swallowed —
+    every contained failure is logged at ERROR and counted in
+    :attr:`TickStats.errors`, which the CLI maps to exit `1`.
+
+    ``run_git``/``run_gh`` are REQUIRED and have no in-module production
+    default on purpose: this module must never itself reference
+    ``subprocess.run`` (asserted by a module-source scan), so the process
+    boundary is always the caller's explicit choice. Every other seam accepts
+    ``None`` and resolves to its real backing (``TelegramTransport()``,
+    :func:`make_real_list_prs`, :func:`make_real_read_merged_memo`, and
+    :func:`draft_memo`'s own bare-``ClaudeCliClient`` path).
+    """
+    root = Path(root)
+    store_dir = Path(store_dir)
+    try:
+        held = _exclusive(store_dir / _LOCK_NAME)
+        held.__enter__()
+    except OSError:
+        logger.info("another shepherd tick holds %s; skipping this one", _LOCK_NAME)
+        return _IDLE_STATS
+    try:
+        return _tick_locked(
+            root,
+            store_dir,
+            allowlist=allowlist,
+            now=time.time() if now is None else now,
+            transport=TelegramTransport() if transport is None else transport,
+            list_prs=make_real_list_prs(run_gh) if list_prs is None else list_prs,
+            read_merged_memo=(
+                make_real_read_merged_memo(run_gh) if read_merged_memo is None else read_merged_memo
+            ),
+            run_git=run_git,
+            run_gh=run_gh,
+            invoke=invoke,
+        )
+    finally:
+        held.__exit__(None, None, None)
+
+
+def _tick_locked(
+    root: Path,
+    store_dir: Path,
+    *,
+    allowlist: set[Identity] | None,
+    now: float,
+    transport: TelegramTransport,
+    list_prs: ListPrs,
+    read_merged_memo: ReadMergedMemo,
+    run_git: RunProc,
+    run_gh: RunProc,
+    invoke: _Invoke | None,
+) -> TickStats:
+    """:func:`tick`'s body, with the lock already held and every seam already
+    resolved to a concrete callable. Split out so the lock's acquire/release
+    is one unbroken ``try/finally`` with nothing else in it."""
+    store = ShepherdStore(store_dir)
+    polled_rows = parse_errors = errors = 0
+    prs = refreshed = pages = repages = 0
+    latencies: list[float] = []
+
+    # --- 1. poll (WRITER FIRST) ------------------------------------------
+    try:
+        rows = poll_merged_adjudications(
+            store,
+            list_prs=list_prs,
+            read_merged_memo=read_merged_memo,
+            transport=transport,
+        )
+    except Exception:
+        # Contained, not swallowed: the draft phase must still run (a broken
+        # `gh` must not also freeze drafting), and `eligible()` still excludes
+        # anything with an open job, so nothing can be double-staged because
+        # of a poll that failed.
+        logger.exception("shepherd poll phase failed; the remaining phases still run")
+        errors += 1
+    else:
+        polled_rows = len(rows)
+        parse_errors = sum(1 for r in rows if r.decision == "parse_error")
+
+    # --- 2. eligibility ---------------------------------------------------
+    stamps: dict[Identity, float] = {}
+    candidates: list[Verdict] = []
+    try:
+        verdicts, stamps = _verdicts_with_stamps(store_dir)
+        candidates = eligible(verdicts, store=store, allowlist=allowlist)
+        candidates.sort(key=lambda v: (stamps.get(ack_key(v), 0.0), ack_key(v)))
+    except Exception:
+        logger.exception("shepherd eligibility phase failed; the repage sweep still runs")
+        errors += 1
+
+    # --- 3/4. coalesce, then AT MOST ONE draft ---------------------------
+    drafted = False
+    for v in candidates:
+        campaign = campaign_of(v)
+        if campaign is None:  # pragma: no cover - `eligible` already excludes these
+            continue
+        identity = ack_key(v)
+        open_job = store.open_job_for(campaign, v.outcome)
+        if open_job is not None:
+            try:
+                refresh_pr(open_job, v, run_gh=run_gh)
+            except Exception:
+                logger.exception("shepherd refresh failed for %r", identity)
+                errors += 1
+                continue
+            refreshed += 1
+            latency = _stage_latency(stamps, identity, now)
+            if latency is not None:
+                latencies.append(latency)
+            continue
+
+        if drafted:
+            continue
+        drafted = True
+        try:
+            pack = assemble(
+                campaign,
+                v,
+                [root / v.source],
+                store.adjudications(campaign),
+                root=root,
+            )
+            memo_text, _model_id = draft_memo(pack, invoke=invoke)
+            pr_url = open_adjudication_pr(
+                memo_text,
+                identity=identity,
+                campaign=campaign,
+                outcome=v.outcome,
+                run_git=run_git,
+            )
+        except Exception as exc:
+            logger.exception("shepherd draft failed for %r; it stays eligible", identity)
+            errors += 1
+            if _page_draft_failure(
+                identity=identity,
+                campaign=campaign,
+                outcome=v.outcome,
+                reason=f"{type(exc).__name__}: {exc}",
+                transport=transport,
+            ):
+                pages += 1
+            continue
+
+        job = ShepherdJob(
+            identity=identity,
+            campaign=campaign,
+            outcome=v.outcome,
+            pr_url=pr_url,
+            created_at=now,
+            paged_at=None,
+            repaged_at=None,
+            status="open",
+        )
+        store.append_job(job)
+        prs += 1
+        latency = _stage_latency(stamps, identity, now)
+        if latency is not None:
+            latencies.append(latency)
+
+        if page(job, v, transport=transport):
+            try:
+                store.append_page(identity, at=now, kind="initial")
+            except (PageCapExceeded, ValueError):
+                # Unreachable via a job appended one statement ago; if it ever
+                # fires, the send already happened and the ledger disagrees —
+                # exactly the kind of thing that must be loud, not absorbed.
+                logger.exception("could not stamp the initial page for %r", identity)
+                errors += 1
+            else:
+                pages += 1
+
+    # --- 5. repage sweep --------------------------------------------------
+    for job in sorted(store.jobs(), key=lambda j: j.identity):
+        if job.status != "open":
+            continue
+        # Same inference `maybe_repage`'s docstring pins for its caller, read
+        # off the SAME immutable job object that was passed in.
+        kind: Literal["initial", "repage"] = "initial" if job.paged_at is None else "repage"
+        try:
+            sent = maybe_repage(job, now=now, transport=transport)
+        except Exception:
+            logger.exception("repage sweep failed for %r", job.identity)
+            errors += 1
+            continue
+        if not sent:
+            continue
+        try:
+            store.append_page(job.identity, at=now, kind=kind)
+        except (PageCapExceeded, ValueError):
+            logger.exception("confirmed repage for %r could not be stamped", job.identity)
+            errors += 1
+            continue
+        if kind == "initial":
+            pages += 1
+        else:
+            repages += 1
+
+    return TickStats(
+        polled_rows=polled_rows,
+        eligible=len(candidates),
+        prs=prs,
+        refreshed=refreshed,
+        pages=pages,
+        repages=repages,
+        parse_errors=parse_errors,
+        errors=errors,
+        max_stage_latency_s=max(latencies) if latencies else None,
+    )
+
+
+def pending_summary(*, store_dir: Path, allowlist: set[Identity] | None = None) -> str | None:
+    """Read-only projection of unadjudicated verdicts for the launch
+    touchpoint annotation (design §7), or ``None`` when there is nothing
+    pending::
+
+        2 unadjudicated verdict(s): RSI-A7 TERMINAL (PR <url>), RSI-A8 VOID (no PR yet)
+
+    Two populations, deliberately both: verdicts with an OPEN job (a decision
+    surface exists and is waiting on the operator) and eligible verdicts with
+    no job yet (the shepherd has not drafted them — a pending launch should
+    still see them). They cannot overlap: :func:`shepherd_store.eligible`
+    already excludes identities holding an open job.
+
+    Writes nothing and takes no lock — it is safe to call while a tick runs.
+    It MAY raise (a corrupt ledger is not something to paper over); being
+    fail-open is the CALLER's contract, and `scripts/rsi_launch_preflight.py`
+    (Task 11) owns it: on any error it prints "verdict annotation
+    unavailable" and the launch proceeds.
+    """
+    store_dir = Path(store_dir)
+    store = ShepherdStore(store_dir)
+    entries: list[tuple[str, str, str]] = [
+        (j.campaign, j.outcome, f"PR {j.pr_url}") for j in store.jobs() if j.status == "open"
+    ]
+    verdicts, _stamps = _verdicts_with_stamps(store_dir)
+    for v in eligible(verdicts, store=store, allowlist=allowlist):
+        campaign = campaign_of(v)
+        if campaign is None:  # pragma: no cover - `eligible` already excludes these
+            continue
+        entries.append((campaign, v.outcome, "no PR yet"))
+    if not entries:
+        return None
+    entries.sort()
+    body = ", ".join(f"{campaign} {outcome} ({detail})" for campaign, outcome, detail in entries)
+    return f"{len(entries)} unadjudicated verdict(s): {body}"
