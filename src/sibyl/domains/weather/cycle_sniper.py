@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sibyl.domains.weather.data.staleness import forecast_cycle_advantage
+from sibyl.domains.weather.touchable import touchable_entry
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
@@ -137,20 +138,30 @@ class CycleSniperStrategy(TradingStrategy):
         if total_edge < self._config.min_edge_cents:
             return []
 
-        # Kelly sizing
-        c = market_cents / 100.0
-        if prob > c and 0 < prob < 1 and 0 < c < 1:
-            side = Side.YES
-            kelly_raw = (prob - c) / (1.0 - c)
-        elif prob < c and 0 < prob < 1 and 0 < c < 1:
-            side = Side.NO
-            kelly_raw = (c - prob) / c
-        else:
+        # Kelly sizing against the EXECUTABLE price, not the mid.
+        #
+        # A YES buy pays the ask and a NO buy costs `100 - bid`, so sizing off the
+        # mid overstates edge by half the spread on every entry. That cost
+        # nothing while the spread was synthetic (`mid ± half_spread` around a
+        # model-derived mid — the spread was invented), but weather books carry a
+        # real two-sided quote now and are routinely 10-15c wide near resolution,
+        # where half the spread can be the entire "edge".
+        #
+        # `touchable_entry` also returns None for the case the mid version
+        # invents: a model INSIDE the spread, profitable against a price neither
+        # side can trade.
+        entry = touchable_entry(
+            model_prob=prob,
+            bid_cents=market_data.yes_bid_cents,
+            ask_cents=market_data.yes_ask_cents,
+        )
+        if entry is None:
             return []
+        side = Side.YES if entry.side_yes else Side.NO
 
-        kelly = min(kelly_raw, self._config.kelly_fraction_cap)
+        kelly = min(entry.kelly_fraction, self._config.kelly_fraction_cap)
         bankroll_dollars = self._config.bankroll_cents / 100.0
-        price = c if side == Side.YES else (1.0 - c)
+        price = entry.price_cents / 100.0
         quantity = int(kelly * bankroll_dollars / max(price, 0.01))
         quantity = max(0, min(quantity, 50))
 
@@ -164,7 +175,7 @@ class CycleSniperStrategy(TradingStrategy):
                 contract_id=contract_id,
                 side=side,
                 quantity=quantity,
-                price_cents=market_cents,
+                price_cents=entry.price_cents,
                 edge_cents=int(total_edge),
                 model_prob=prob,
                 confidence=prediction.get("confidence", 0.5),

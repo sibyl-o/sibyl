@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sibyl.domains.weather.model import _safe_clamp
+from sibyl.domains.weather.touchable import touchable_entry
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
@@ -161,19 +162,21 @@ class HRRROverrideStrategy(TradingStrategy):
             return []
 
         # Kelly sizing
-        c = market_cents / 100.0
-        if blended_prob > c:
-            side = Side.YES
-            kelly_raw = (blended_prob - c) / (1.0 - c)
-        elif blended_prob < c:
-            side = Side.NO
-            kelly_raw = (c - blended_prob) / c
-        else:
+        # Price against the touch, not the mid: a YES buy pays the ask and a NO
+        # buy costs `100 - bid`. See `weather/touchable.py` — harmless while the
+        # spread was synthetic, wrong now the book carries a real quote.
+        entry = touchable_entry(
+            model_prob=blended_prob,
+            bid_cents=market_data.yes_bid_cents,
+            ask_cents=market_data.yes_ask_cents,
+        )
+        if entry is None:
             return []
+        side = Side.YES if entry.side_yes else Side.NO
 
-        kelly = min(kelly_raw, self._config.kelly_fraction_cap)
+        kelly = min(entry.kelly_fraction, self._config.kelly_fraction_cap)
         bankroll_dollars = self._config.bankroll_cents / 100.0
-        price = c if side == Side.YES else (1.0 - c)
+        price = entry.price_cents / 100.0
         quantity = int(kelly * bankroll_dollars / max(price, 0.01))
         quantity = max(0, min(quantity, 50))
         if quantity <= 0:
@@ -186,7 +189,7 @@ class HRRROverrideStrategy(TradingStrategy):
                 contract_id=contract_id,
                 side=side,
                 quantity=quantity,
-                price_cents=market_cents,
+                price_cents=entry.price_cents,
                 edge_cents=edge,
                 model_prob=blended_prob,
                 confidence=prediction.get("confidence", 0.5),
