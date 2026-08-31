@@ -198,10 +198,12 @@ class TestValidBlock:
         read_memo = _FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo})
         transport = _FakeTransport()
 
-        result = poll_merged_adjudications(
+        outcome = poll_merged_adjudications(
             store, list_prs=list_prs, read_merged_memo=read_memo, transport=transport
         )
+        result = outcome.rows
 
+        assert outcome.conflict_pages == 0
         assert result == [
             Adjudication(
                 identity=_IDENTITY,
@@ -261,10 +263,10 @@ class TestValidBlock:
 
         first = poll_merged_adjudications(
             store, list_prs=list_prs, read_merged_memo=read_memo, transport=_FakeTransport()
-        )
+        ).rows
         second = poll_merged_adjudications(
             store, list_prs=list_prs, read_merged_memo=read_memo, transport=_FakeTransport()
-        )
+        ).rows
 
         assert len(first) == 1
         assert second == []
@@ -281,7 +283,7 @@ class TestValidBlock:
             list_prs=_FakeListPrs(merged=[_pr()]),
             read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo}),
             transport=_FakeTransport(),
-        )
+        ).rows
         assert row.decision == "park"
         assert row.chosen_option is None
 
@@ -294,7 +296,7 @@ class TestValidBlock:
             list_prs=_FakeListPrs(merged=[_pr()]),
             read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo}),
             transport=_FakeTransport(),
-        )
+        ).rows
         assert row.decision == "parse_error"
         assert "decided_at" in row.operator_note
 
@@ -311,7 +313,7 @@ class TestMalformedBlock:
             list_prs=_FakeListPrs(merged=[_pr()]),
             read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo}),
             transport=transport,
-        )
+        ).rows
 
         assert row.decision == "parse_error"
         assert row.identity == _IDENTITY  # recovered from the job, not the text
@@ -341,7 +343,7 @@ class TestMalformedBlock:
             list_prs=_FakeListPrs(merged=[_pr()]),
             read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo}),
             transport=transport,
-        )
+        ).rows
 
         assert row.decision == "parse_error"
         assert transport.sent == []  # cap already spent; row is still written, never silently
@@ -360,7 +362,7 @@ class TestMalformedBlock:
         t2 = _FakeTransport()
         second = poll_merged_adjudications(
             store, list_prs=list_prs, read_merged_memo=read_memo, transport=t2
-        )
+        ).rows
 
         assert len(t1.sent) == 1
         assert second == []
@@ -392,7 +394,7 @@ class TestWithdrawn:
             list_prs=_FakeListPrs(closed=[pr]),
             read_merged_memo=_FakeReadMergedMemo({}),
             transport=_FakeTransport(),
-        )
+        ).rows
 
         assert row.decision == "withdrawn"
         assert row.identity == _IDENTITY
@@ -426,7 +428,7 @@ class TestWithdrawn:
             list_prs=_FakeListPrs(closed=[_pr(sha=None)]),
             read_merged_memo=_FakeReadMergedMemo({}),
             transport=_FakeTransport(),
-        )
+        ).rows
 
         assert {r.identity for r in rows} == {_IDENTITY, other}
         assert all(r.decision == "withdrawn" for r in rows)
@@ -466,7 +468,7 @@ class TestConflictingAdjudication:
             list_prs=_FakeListPrs(merged=[_pr()]),
             read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo_a}),
             transport=_FakeTransport(),
-        )
+        ).rows
         assert [r.decision for r in first] == ["adopt"]
 
         # A SECOND PR for the SAME identity now also merges a (syntactically
@@ -487,7 +489,11 @@ class TestConflictingAdjudication:
             transport=transport,
         )
 
-        assert second == []  # no second row written
+        assert second.rows == []  # no second row written
+        # Ruling 18: the row list cannot represent this event (nothing is
+        # written by design), so the CONFIRMED page is counted out separately
+        # — that count is what makes the tick report a detection.
+        assert second.conflict_pages == 1
         assert [a.decision for a in store.adjudications()] == ["adopt"]  # first decision kept
         [job_b] = [j for j in store.jobs() if j.pr_url == self._PR_URL_B]
         assert job_b.status == "done"  # the second PR's job still closes
@@ -523,13 +529,46 @@ class TestConflictingAdjudication:
             transport=transport,
         )
 
-        assert second == []
+        assert second.rows == []
+        assert second.conflict_pages == 1
         assert [a.decision for a in store.adjudications()] == ["adopt"]
         [job_b] = [j for j in store.jobs() if j.pr_url == self._PR_URL_B]
         assert job_b.status == "done"  # NOT "withdrawn" — a real decision exists elsewhere
         assert len(transport.sent) == 1
         headline, body = transport.sent[0]
         assert "conflicting" in (headline + body).lower()
+
+    def test_an_unconfirmed_conflict_page_is_not_counted(self, tmp_path: Path) -> None:
+        """`conflict_pages` is a CONFIRMED-send counter, like every other page
+        counter here (global constraints). A transport that refused delivered
+        nothing to the operator, so it must not report a detection to the
+        tick — counting the attempt would make exit 42 mean "we tried"."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))
+        memo_a = _memo_with_block(_filled_block(decision="adopt"))
+        poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo_a}),
+            transport=_FakeTransport(),
+        )
+        store.append_job(
+            _job(identity=_IDENTITY, pr_url=self._PR_URL_B, status="open", paged_at=None)
+        )
+        memo_b = _memo_with_block(_filled_block(decision="reject"))
+        transport = _FakeTransport(ok=False)
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(
+                merged=[_pr(url=self._PR_URL_B, path=self._MEMO_PATH_B, sha=self._MERGE_SHA_B)]
+            ),
+            read_merged_memo=_FakeReadMergedMemo({(self._MEMO_PATH_B, self._MERGE_SHA_B): memo_b}),
+            transport=transport,
+        )
+
+        assert len(transport.sent) == 1, "the send was attempted"
+        assert outcome.conflict_pages == 0, "...but never confirmed"
 
     def test_duplicate_poll_of_the_conflicting_pr_does_not_repage(self, tmp_path: Path) -> None:
         store = ShepherdStore(tmp_path)
@@ -551,16 +590,20 @@ class TestConflictingAdjudication:
         read_memo_b = _FakeReadMergedMemo({(self._MEMO_PATH_B, self._MERGE_SHA_B): memo_b})
 
         t1 = _FakeTransport()
-        poll_merged_adjudications(
+        first = poll_merged_adjudications(
             store, list_prs=list_prs_b, read_merged_memo=read_memo_b, transport=t1
         )
         t2 = _FakeTransport()
-        poll_merged_adjudications(
+        second = poll_merged_adjudications(
             store, list_prs=list_prs_b, read_merged_memo=read_memo_b, transport=t2
         )
 
         assert len(t1.sent) == 1
         assert t2.sent == []
+        # `conflict_pages` counts CONFIRMED sends, so it must track the
+        # transport exactly — a repeat poll that (correctly) sends nothing
+        # must not report a phantom detection to the tick.
+        assert (first.conflict_pages, second.conflict_pages) == (1, 0)
 
 
 class TestStructuralGuards:
@@ -592,7 +635,7 @@ class TestStructuralGuards:
             list_prs=_FakeListPrs(merged=[pr]),
             read_merged_memo=_FakeReadMergedMemo({}),
             transport=_FakeTransport(),
-        )
+        ).rows
         assert result == []
 
     def test_merged_pr_with_no_merge_commit_oid_raises_loudly(self, tmp_path: Path) -> None:

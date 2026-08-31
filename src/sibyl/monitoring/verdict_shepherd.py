@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -772,7 +773,7 @@ def _page_best_effort(
     headline: str,
     body: str,
     transport: TelegramTransport,
-) -> None:
+) -> bool:
     """Shared kind-selection + cap-respecting send for the two "something
     needs the operator's attention but there's no fresh `Verdict` to build
     a normal `page()` call from" cases (`_page_parse_error`,
@@ -785,6 +786,12 @@ def _page_best_effort(
     matters for data integrity) is written or skipped before this ever
     runs, and the store's ≤2 cap is a deliberate ceiling, not a bug to
     route around by raising here.
+
+    Returns whether a page was actually CONFIRMED — `False` for both the
+    cap-exhausted no-op and a transport that refused. Ruling 18: a confirmed
+    page here is a DETECTION under the exit contract, so it has to be
+    reportable all the way back up to `TickStats`; the earlier `-> None`
+    made a real Telegram send invisible to the tick that caused it.
     """
     kind: Literal["initial", "repage"] | None
     if job.paged_at is None:
@@ -794,9 +801,11 @@ def _page_best_effort(
     else:
         kind = None
     if kind is None:
-        return
-    if bool(transport.send(headline, body)):
-        store.append_page(job.identity, at=time.time(), kind=kind)
+        return False
+    if not bool(transport.send(headline, body)):
+        return False
+    store.append_page(job.identity, at=time.time(), kind=kind)
+    return True
 
 
 def _page_parse_error(
@@ -827,7 +836,7 @@ def _page_parse_error(
 
 def _page_conflicting_adjudication(
     store: ShepherdStore, *, job: ShepherdJob, pr_url: str, transport: TelegramTransport
-) -> None:
+) -> bool:
     """Ruling 14 (task-9 fix round 1): a SECOND PR merged or closed an
     "answer" for an identity that already carries a TERMINAL adjudication
     from elsewhere. Reachable path: a `parse_error` re-enters eligibility
@@ -839,6 +848,11 @@ def _page_conflicting_adjudication(
     reverse it; this second one is dropped (see the call sites in
     `_poll_merged`/`_poll_withdrawn`), and this page is the only trace that
     a conflict happened at all.
+
+    Returns whether that page was CONFIRMED (Ruling 18). Unlike the
+    parse-error branch — whose row is itself a detection via
+    `TickStats.parse_errors` — a conflict skip writes NO row at all, so this
+    bool is the ONLY thing that can carry the event into the exit contract.
     """
     headline = f"{job.campaign} {job.outcome} — conflicting adjudication ignored"
     body = (
@@ -846,7 +860,29 @@ def _page_conflicting_adjudication(
         f"This identity already has a terminal adjudication on record. The "
         f"ledger keeps the FIRST decision — this conflicting one was ignored."
     )
-    _page_best_effort(store, job=job, headline=headline, body=body, transport=transport)
+    return _page_best_effort(store, job=job, headline=headline, body=body, transport=transport)
+
+
+@dataclass(frozen=True)
+class PollOutcome:
+    """What one :func:`poll_merged_adjudications` pass produced.
+
+    Replaces the F7-pinned bare ``list[Adjudication]`` return (Ruling 18).
+    That list could only describe writes, and a Ruling-14 **conflict skip
+    deliberately writes no row** — so a real "conflicting adjudication
+    ignored" Telegram page went out while the tick reported
+    ``TickStats(0, …)``/``detected=False``, contradicting the exit
+    contract's "a confirmed page" clause. The conflict guard postdates the
+    F7 pin, and the exit truth table is the higher authority, so the return
+    type yields.
+
+    ``conflict_pages`` counts CONFIRMED sends only — a cap-exhausted no-op
+    or a refused transport contributes nothing, exactly like every other
+    page counter in this module.
+    """
+
+    rows: list[Adjudication]
+    conflict_pages: int
 
 
 def _poll_merged(
@@ -855,8 +891,9 @@ def _poll_merged(
     list_prs: ListPrs,
     read_merged_memo: ReadMergedMemo,
     transport: TelegramTransport,
-) -> list[Adjudication]:
+) -> PollOutcome:
     out: list[Adjudication] = []
+    conflict_pages = 0
     for pr in list_prs("merged"):
         if not _memo_paths(pr):
             continue
@@ -914,9 +951,10 @@ def _poll_merged(
                     # every future tick forever).
                     continue
                 _close_jobs_for_pr(store, pr_url=pr_url, status="done")
-                _page_conflicting_adjudication(
+                if _page_conflicting_adjudication(
                     store, job=primary, pr_url=pr_url, transport=transport
-                )
+                ):
+                    conflict_pages += 1
                 continue
             row = Adjudication(
                 identity=identity,
@@ -969,13 +1007,14 @@ def _poll_merged(
         _page_parse_error(
             store, job=primary, pr_url=pr_url, reason=parsed.reason, transport=transport
         )
-    return out
+    return PollOutcome(rows=out, conflict_pages=conflict_pages)
 
 
 def _poll_withdrawn(
     store: ShepherdStore, *, list_prs: ListPrs, transport: TelegramTransport
-) -> list[Adjudication]:
+) -> PollOutcome:
     out: list[Adjudication] = []
+    conflict_pages = 0
     for pr in list_prs("closed"):
         if not _memo_paths(pr):
             continue
@@ -1013,7 +1052,10 @@ def _poll_withdrawn(
                     # poll already closed and paged this one.
                     continue
                 _close_job(store, job, status="done")
-                _page_conflicting_adjudication(store, job=job, pr_url=pr_url, transport=transport)
+                if _page_conflicting_adjudication(
+                    store, job=job, pr_url=pr_url, transport=transport
+                ):
+                    conflict_pages += 1
                 continue
             row = Adjudication(
                 identity=job.identity,
@@ -1028,7 +1070,7 @@ def _poll_withdrawn(
             store.append_adjudication(row)
             out.append(row)
             _close_job(store, job, status="withdrawn")
-    return out
+    return PollOutcome(rows=out, conflict_pages=conflict_pages)
 
 
 def poll_merged_adjudications(
@@ -1037,7 +1079,7 @@ def poll_merged_adjudications(
     list_prs: ListPrs,
     read_merged_memo: ReadMergedMemo,
     transport: TelegramTransport,
-) -> list[Adjudication]:
+) -> PollOutcome:
     """Close the loop (design §3.5, F7 Critical #1): read the operator's
     decision back out of a merged adjudication PR and append it to
     :attr:`~sibyl.monitoring.shepherd_store.ShepherdStore.adjudications_path`.
@@ -1122,15 +1164,21 @@ def poll_merged_adjudications(
     itself refuses a second terminal row for an already-adjudicated
     identity too (unreachable from this function after the check above,
     but a belt for any OTHER writer).
+
+    **Returns a :class:`PollOutcome`, not a bare list (Ruling 18).** A
+    conflict skip writes no row by design, so a list of appended rows
+    cannot represent it — and the page it DOES send is a detection under
+    the exit contract. ``conflict_pages`` carries that count out so
+    :func:`tick` can fold it into ``TickStats.pages``.
     """
-    out: list[Adjudication] = []
-    out.extend(
-        _poll_merged(
-            store, list_prs=list_prs, read_merged_memo=read_merged_memo, transport=transport
-        )
+    merged = _poll_merged(
+        store, list_prs=list_prs, read_merged_memo=read_merged_memo, transport=transport
     )
-    out.extend(_poll_withdrawn(store, list_prs=list_prs, transport=transport))
-    return out
+    withdrawn = _poll_withdrawn(store, list_prs=list_prs, transport=transport)
+    return PollOutcome(
+        rows=merged.rows + withdrawn.rows,
+        conflict_pages=merged.conflict_pages + withdrawn.conflict_pages,
+    )
 
 
 def make_real_list_prs(run_gh: RunProc) -> ListPrs:
@@ -1266,6 +1314,14 @@ class TickStats:
         """
         return bool(self.prs or self.pages or self.repages or self.parse_errors)
 
+
+#: A tick that could not even take its lock for a reason that is NOT
+#: contention — a permissions problem, a read-only or missing store
+#: directory, an I/O error. Deliberately NOT the idle shape: idle means
+#: "nothing to do", and reporting a broken instrument as "nothing to do" is
+#: the exact class of silence this whole component exists to remove. Maps to
+#: exit `1` through `errors`, which fires the unit's OnFailure alarm.
+_LOCK_FAILURE_STATS = TickStats(0, 0, 0, 0, 0, 0, 0, 1, None)
 
 #: What a tick that did nothing reports. A lock-out (another runner holds the
 #: lock) and a genuinely empty tick are the SAME shape: they are distinguished
@@ -1422,9 +1478,15 @@ def tick(
     try:
         held = _exclusive(store_dir / _LOCK_NAME)
         held.__enter__()
-    except OSError:
-        logger.info("another shepherd tick holds %s; skipping this one", _LOCK_NAME)
-        return _IDLE_STATS
+    except OSError as exc:
+        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+            # Contention only: another runner has it. Normal, quiet, exit 0.
+            logger.info("another shepherd tick holds %s; skipping this one", _LOCK_NAME)
+            return _IDLE_STATS
+        # Anything else (EACCES, ENOTDIR, EIO, …) is a broken instrument, not
+        # an idle tick — surface it rather than reporting a clean skip.
+        logger.exception("shepherd could not take %s; this tick is BROKEN", _LOCK_NAME)
+        return _LOCK_FAILURE_STATS
     try:
         return _tick_locked(
             root,
@@ -1467,7 +1529,7 @@ def _tick_locked(
 
     # --- 1. poll (WRITER FIRST) ------------------------------------------
     try:
-        rows = poll_merged_adjudications(
+        polled = poll_merged_adjudications(
             store,
             list_prs=list_prs,
             read_merged_memo=read_merged_memo,
@@ -1481,8 +1543,13 @@ def _tick_locked(
         logger.exception("shepherd poll phase failed; the remaining phases still run")
         errors += 1
     else:
-        polled_rows = len(rows)
-        parse_errors = sum(1 for r in rows if r.decision == "parse_error")
+        polled_rows = len(polled.rows)
+        parse_errors = sum(1 for r in polled.rows if r.decision == "parse_error")
+        # Ruling 18: a Ruling-14 conflict skip writes NO row, so without this
+        # fold a real, confirmed "conflicting adjudication ignored" page went
+        # out while the tick reported all-zero stats and `detected=False` —
+        # a confirmed page is a detection, always.
+        pages += polled.conflict_pages
 
     # --- 2. eligibility ---------------------------------------------------
     stamps: dict[Identity, float] = {}
@@ -1490,6 +1557,10 @@ def _tick_locked(
     try:
         verdicts, stamps = _verdicts_with_stamps(store_dir)
         candidates = eligible(verdicts, store=store, allowlist=allowlist)
+        # `0.0` default = "treat an unstamped row as the oldest". Unreachable
+        # in practice (`VerdictStore.append_verdict` always writes `_at`); if
+        # a hand-edited row ever lacked one, drafting it FIRST is the safe
+        # direction — it can only be starved, never duplicated.
         candidates.sort(key=lambda v: (stamps.get(ack_key(v), 0.0), ack_key(v)))
     except Exception:
         logger.exception("shepherd eligibility phase failed; the repage sweep still runs")
@@ -1502,7 +1573,17 @@ def _tick_locked(
         if campaign is None:  # pragma: no cover - `eligible` already excludes these
             continue
         identity = ack_key(v)
-        open_job = store.open_job_for(campaign, v.outcome)
+        try:
+            open_job = store.open_job_for(campaign, v.outcome)
+        except Exception:
+            # A corrupt/unreadable jobs ledger must not take the whole tick
+            # down: the repage sweep and the already-completed poll still
+            # stand. Skipping the identity is the fail-CLOSED direction —
+            # without a trustworthy coalescing answer, drafting could open a
+            # duplicate PR for a question that already has one.
+            logger.exception("could not read the coalescing state for %r", identity)
+            errors += 1
+            continue
         if open_job is not None:
             try:
                 refresh_pr(open_job, v, run_gh=run_gh)
@@ -1558,8 +1639,20 @@ def _tick_locked(
             repaged_at=None,
             status="open",
         )
-        store.append_job(job)
         prs += 1
+        try:
+            store.append_job(job)
+        except Exception:
+            # The PR is real and already on GitHub; only its job row failed.
+            # Recovery is automatic and already tested: the next tick finds
+            # the identity still eligible (no open job), re-derives the SAME
+            # deterministic branch, and `open_adjudication_pr` ADOPTS the
+            # existing PR rather than opening a second one
+            # (`TestRestartDrill::…adopts_the_pr`). Paging is skipped here
+            # because `append_page` would have nothing to stamp.
+            logger.exception("PR %s staged but its job row could not be written", pr_url)
+            errors += 1
+            continue
         latency = _stage_latency(stamps, identity, now)
         if latency is not None:
             latencies.append(latency)
@@ -1577,7 +1670,13 @@ def _tick_locked(
                 pages += 1
 
     # --- 5. repage sweep --------------------------------------------------
-    for job in sorted(store.jobs(), key=lambda j: j.identity):
+    try:
+        open_jobs = sorted(store.jobs(), key=lambda j: j.identity)
+    except Exception:
+        logger.exception("could not read the jobs ledger for the repage sweep")
+        errors += 1
+        open_jobs = []
+    for job in open_jobs:
         if job.status != "open":
             continue
         # Same inference `maybe_repage`'s docstring pins for its caller, read

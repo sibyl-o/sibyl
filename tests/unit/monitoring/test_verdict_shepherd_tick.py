@@ -307,6 +307,17 @@ def _filled_block(
     )
 
 
+def _merged_memo(block: str) -> str:
+    """A merged memo file the poll can really parse. The `## Option
+    (option-1)` heading is load-bearing: `parse_decision_block` refuses a
+    non-blank `chosen_option` that is not among the memo's own option ids,
+    so a bare "prose + block" fixture would silently come back as a
+    `parse_error` row and quietly weaken every assertion built on it."""
+    return (
+        "# Adjudication Memo — RSI-A7\n\n## Option (option-1): Do the thing\n\nprose.\n\n" + block
+    )
+
+
 def _merged_pr(
     *,
     url: str = _PR_URL,
@@ -435,7 +446,7 @@ class TestWriterFirst:
         _seed_verdict(store_dir, b)
 
         memo_path = "docs/adjudications/RSI-A7/abc12345.md"
-        memo = "prose\n\n" + _filled_block(identity=_IDENTITY)
+        memo = _merged_memo(_filled_block(identity=_IDENTITY))
         recorder = _Recorder()
         runner = _FakeRunner(recorder)
         list_prs = _FakeListPrs(recorder, merged=[_merged_pr(path=memo_path)])
@@ -466,6 +477,7 @@ class TestWriterFirst:
         # The load-bearing edge is poll-before-ACTION — see the task-10a
         # report's mutation table.)
         assert (stats.polled_rows, stats.prs, stats.refreshed) == (1, 1, 0)
+        assert stats.parse_errors == 0, "the merged block really parsed — a real adopt row"
         assert len(runner.argvs_starting("gh", "pr", "create")) == 1
         assert runner.argvs_starting("gh", "pr", "comment") == []
 
@@ -725,6 +737,81 @@ class TestPerIdentityContainment:
         assert (stats.errors, stats.prs, stats.polled_rows) == (1, 1, 0)
 
 
+class TestStoreFailureContainment:
+    """Ruling 19: the three store calls that used to sit outside the
+    per-phase try/except. A ledger read/write failure must be SURFACED
+    (`errors`, hence exit 1) and must never propagate out of `tick` — a
+    crash there would skip the phases that had not run yet."""
+
+    def test_an_unreadable_jobs_ledger_skips_the_identity_instead_of_crashing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        _seed_verdict(store_dir, _v())
+        recorder = _Recorder()
+        runner = _FakeRunner(recorder)
+
+        def _boom(self: ShepherdStore, campaign: str, outcome: str) -> ShepherdJob | None:
+            raise RuntimeError("jobs ledger unreadable")
+
+        monkeypatch.setattr(ShepherdStore, "open_job_for", _boom)
+        stats = _tick(root, store_dir, recorder=recorder, runner=runner)
+
+        assert (stats.errors, stats.prs, stats.refreshed) == (1, 0, 0)
+        assert runner.argvs_starting("gh", "pr", "create") == [], (
+            "fail CLOSED: without a trustworthy coalescing answer, drafting "
+            "could open a duplicate PR for a question that already has one"
+        )
+
+    def test_a_failed_job_append_leaves_the_pr_for_next_tick_adoption(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        _seed_verdict(store_dir, _v())
+        recorder = _Recorder()
+        runner = _FakeRunner(recorder)
+        transport = _FakeTransport(recorder)
+
+        def _boom(self: ShepherdStore, job: ShepherdJob) -> None:
+            raise RuntimeError("jobs ledger not writable")
+
+        monkeypatch.setattr(ShepherdStore, "append_job", _boom)
+        stats = _tick(root, store_dir, recorder=recorder, runner=runner, transport=transport)
+
+        assert (stats.errors, stats.prs, stats.pages) == (1, 1, 0)
+        assert len(runner.argvs_starting("gh", "pr", "create")) == 1
+        assert transport.sent == [], "no page: append_page would have nothing to stamp"
+        # The orphan is recovered automatically — the identity is still
+        # eligible (no open job) and the next tick's deterministic branch
+        # lookup ADOPTS this PR rather than opening a second one, exactly as
+        # `TestRestartDrill::…adopts_the_pr` proves.
+
+    def test_a_failing_jobs_read_never_propagates_out_of_tick(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both `eligible()` and the repage sweep read `store.jobs()`; with
+        the ledger unreadable BOTH are contained, so the tick returns
+        `errors=2` rather than raising. Remove either try/except and this
+        raises instead."""
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        recorder = _Recorder()
+
+        def _boom(self: ShepherdStore) -> list[ShepherdJob]:
+            raise RuntimeError("jobs ledger corrupt")
+
+        monkeypatch.setattr(ShepherdStore, "jobs", _boom)
+        stats = _tick(root, store_dir, recorder=recorder)
+
+        assert stats.errors == 2
+        assert stats.detected is False
+
+
 class TestParseErrorDetection:
     def test_a_parse_error_row_is_a_detection_even_with_the_page_cap_spent(
         self, tmp_path: Path
@@ -759,6 +846,64 @@ class TestParseErrorDetection:
         assert transport.sent == []
         assert stats.detected is True, "a parse-error row is a detection on its own"
         assert stats.errors == 0, "a parse error is a detection, not a breakage"
+
+    def test_a_conflict_page_with_no_row_is_still_a_detection(self, tmp_path: Path) -> None:
+        """Ruling 18 (task-10a review CRITICAL), the reviewer's reproduction.
+
+        A SECOND PR merges an answer for an identity that already carries a
+        terminal decision. Ruling 14 writes NO adjudication row (first-wins)
+        but DOES send a "conflicting adjudication ignored" page. Before the
+        fix that page was invisible: the tick reported
+        `TickStats(0, 0, 0, 0, 0, 0, 0, 0, None)` / `detected=False` while a
+        real Telegram message had gone out — a confirmed page that mapped to
+        exit 0.
+        """
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        store = ShepherdStore(store_dir)
+        store.append_adjudication(
+            Adjudication(
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                decided_at=_VERDICT_AT,
+                decision="adopt",
+                chosen_option="option-1",
+                pr_url=_PR_URL,
+                merge_commit_sha="sha-one",
+                operator_note="the FIRST decision, which stands",
+            )
+        )
+        pr_b_url = "https://github.com/sibyl-o/sibyl/pull/9002"
+        memo_path_b = "docs/adjudications/RSI-A7/def67890.md"
+        sha_b = "cafebabefeed0000"
+        store.append_job(_job(pr_url=pr_b_url, paged_at=None))
+        recorder = _Recorder()
+        transport = _FakeTransport(recorder)
+
+        stats = _tick(
+            root,
+            store_dir,
+            recorder=recorder,
+            transport=transport,
+            list_prs=_FakeListPrs(
+                recorder, merged=[_merged_pr(url=pr_b_url, path=memo_path_b, sha=sha_b)]
+            ),
+            read_merged_memo=_FakeReadMergedMemo(
+                {
+                    (memo_path_b, sha_b): _merged_memo(
+                        _filled_block(identity=_IDENTITY, decision="reject")
+                    )
+                }
+            ),
+        )
+
+        assert len(transport.sent) == 1
+        assert "conflicting" in transport.sent[0][0].lower()
+        assert stats.polled_rows == 0, "first-wins: no second row is ever written"
+        assert stats.pages == 1, "the confirmed conflict page must reach TickStats"
+        assert stats.detected is True
+        assert stats.errors == 0, "a conflict is a detection, not a breakage"
 
     def test_a_clean_tick_is_not_a_detection(self, tmp_path: Path) -> None:
         root = tmp_path / "repo"
@@ -831,6 +976,59 @@ class TestLock:
         assert recorder.events == [], "zero gh / claude / telegram calls under a held lock"
         assert (runner.calls, transport.sent, list_prs.calls, invoke.prompts) == ([], [], [], [])
         assert not (store_dir / "shepherd_jobs.log").exists()
+
+    def test_a_lock_that_cannot_be_taken_at_all_is_a_breakage_not_an_idle_tick(
+        self, tmp_path: Path
+    ) -> None:
+        """Contention is `EAGAIN` and means "nothing to do"; anything else
+        (here `ENOTDIR` — the store path's parent is a FILE) means the
+        instrument is broken. Reporting a broken instrument as a clean skip
+        is exactly the silence this component exists to remove."""
+        root = tmp_path / "repo"
+        _seed_repo(root)
+        blocker = tmp_path / "not-a-dir"
+        blocker.write_text("this is a file, not a directory\n")
+        recorder = _Recorder()
+        runner = _FakeRunner(recorder)
+
+        stats = tick(root, blocker / "ledger", allowlist=None, run_git=runner, run_gh=runner)
+
+        assert stats == TickStats(0, 0, 0, 0, 0, 0, 0, 1, None)
+        assert stats.errors == 1, "surfaced as a breakage -> exit 1"
+        assert stats.detected is False
+        assert runner.calls == []
+
+    def test_the_lock_is_released_when_the_tick_body_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A crashed tick must not wedge the timer forever."""
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        recorder = _Recorder()
+        runner = _FakeRunner(recorder)
+
+        def _boom(*args: object, **kwargs: object) -> TickStats:
+            raise RuntimeError("boom, mid-tick")
+
+        monkeypatch.setattr(vs, "_tick_locked", _boom)
+        # Keeping the traceback alive deliberately keeps `tick`'s frame — and
+        # therefore its `held` context manager — reachable, so CPython's
+        # refcounting cannot quietly release the flock via generator GC. Only
+        # the explicit `finally` can, which is what this test is for.
+        traceback = None
+        try:
+            tick(root, store_dir, allowlist=None, run_git=runner, run_gh=runner)
+        except RuntimeError as exc:
+            traceback = exc.__traceback__
+        assert traceback is not None, "the tick body's failure must still propagate"
+
+        fd = os.open(store_dir / ".shepherd.lock", os.O_WRONLY | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        assert traceback is not None
 
     def test_the_lock_is_released_after_a_normal_tick(self, tmp_path: Path) -> None:
         root = tmp_path / "repo"
