@@ -111,7 +111,45 @@ _CONSEQUENCE_HEADER_TOKENS: tuple[str, ...] = ("power", "bias budget", "preceden
 _DRAFTED_BY_RE = re.compile(r"^\*\*Drafted-by:\*\* \S.*$", re.MULTILINE)
 _SECTION9_STATUS_RE = re.compile(r"\*\*§9 status:\*\*")
 _DIFF_FENCE_RE = re.compile(r"```diff\n.*?\n```", re.DOTALL)
-_VOID_PASS_CLAIM_RE = re.compile(r"(existing run|already)[^.\n]{0,20}\bpasses\b", re.IGNORECASE)
+
+#: Ruling 11 (Task 6 fix round 1): the ORIGINAL regex — trigger phrase alone,
+#: no vocabulary requirement — false-positived on ordinary control/authority-
+#: flow prose the review confirmed: "the signal already passes through two
+#: identification stages", "authority already passes to the operator", "the
+#: existing run passes control back to the shepherd job queue". None of
+#: those name a verdict/outcome/test/gate/criterion/bar, so a pass-claim
+#: about a VERDICT is now required to co-occur with one of those words in
+#: the SAME sentence — see `_claims_existing_run_passes`.
+_VOID_PASS_TRIGGER_RE = re.compile(r"(existing run|already)[^.\n]{0,20}\bpasses\b", re.IGNORECASE)
+_VOID_PASS_VOCAB_RE = re.compile(r"\b(verdict|outcome|test|gate|criterion|bar)\b", re.IGNORECASE)
+
+
+def _claims_existing_run_passes(body: str) -> bool:
+    """Heuristic for the VOID "no invented pass" prohibition (design
+    §3.3.5: "a VOID stays VOID; no invented passes") — sentence-scoped,
+    requires BOTH the trigger phrase (`_VOID_PASS_TRIGGER_RE`: "existing
+    run"/"already" near "passes") AND a verdict-vocabulary word
+    (`_VOID_PASS_VOCAB_RE`) in the SAME sentence.
+
+    This is a heuristic, not a semantic parse, and is imperfect in BOTH
+    directions:
+
+    * **False negative** — a genuine pass-claim phrased without any of the
+      six vocabulary words (e.g. "the run is fine as submitted") is not
+      caught. `lint_memo`'s separate "verdict_outcome is VOID but the memo
+      never restates VOID" check is the more load-bearing of the two
+      prohibitions for this reason — it does not depend on phrasing.
+    * **False positive (residual, narrower than before Ruling 11)** — a
+      sentence that coincidentally combines the trigger phrase with one of
+      the six words in an unrelated sense could still misfire (e.g. "the
+      existing run passes a smell test" as a colloquialism, not a claim
+      about the verdict's own outcome). Narrowing further would need real
+      parsing, which is out of scope for a lint heuristic.
+    """
+    for sentence in re.split(r"[.\n]", body):
+        if _VOID_PASS_TRIGGER_RE.search(sentence) and _VOID_PASS_VOCAB_RE.search(sentence):
+            return True
+    return False
 
 
 class MemoLintError(Exception):
@@ -228,10 +266,24 @@ def _render_decision_block(identity: Identity) -> str:
     return "\n".join(lines)
 
 
+def _fence_count(text: str, *, fence: str = DECISION_FENCE) -> int:
+    """How many times `fence`'s opening marker appears in `text` — the
+    Ruling 10 collision guard. A memo where an option body QUOTES the
+    decision-block template (e.g. as an illustrative example of what the
+    operator will see) produces a second, non-load-bearing occurrence of
+    `DECISION_FENCE`; `_extract_fence_block`'s single `text.find` would
+    silently pick whichever one comes first, which is exactly the kind of
+    guess `lint_memo`/`parse_decision_block` must refuse to make (identity
+    ambiguity is never resolved by "pick one")."""
+    return text.count(fence)
+
+
 def _extract_fence_block(text: str, *, fence: str = DECISION_FENCE) -> str | None:
     """The raw inner lines between `fence`'s opening line and the next
     closing ` ``` ` line — `None` if the fence isn't present or is never
-    closed."""
+    closed. Callers MUST check `_fence_count(text) == 1` first (see
+    `_fence_count`'s docstring) — this function alone cannot detect or
+    refuse a collision; it always returns the FIRST occurrence's content."""
     start = text.find(fence)
     if start == -1:
         return None
@@ -264,7 +316,24 @@ def parse_decision_block(text: str) -> DecisionBlock | ParseError:
     `chosen_option` parses to `None` — legal for `reject`/`park`, which
     don't adopt an option); `decided_at` must be non-blank. Returns
     `ParseError` naming the problem — never raises.
+
+    **Ruling 10 (Task 6 fix round 1):** requires EXACTLY ONE `DECISION_FENCE`
+    occurrence in `text` before attempting extraction. A memo with two
+    (e.g. an option body quoting the template as an illustrative example,
+    ahead of the real block the operator filled) is refused as a
+    `ParseError` naming the count — this function never guesses which
+    occurrence is "the real one" by position (first, last, or otherwise);
+    guessing is exactly the ambiguity an identity carrier must never have.
     """
+    fence_count = _fence_count(text)
+    if fence_count == 0:
+        return ParseError(f"no fenced {DECISION_FENCE!r} block found (or it was never closed)")
+    if fence_count > 1:
+        return ParseError(
+            f"memo must contain exactly one {DECISION_FENCE!r} block, found {fence_count} "
+            "— cannot determine which is the real decision block (never guessed)"
+        )
+
     inner = _extract_fence_block(text)
     if inner is None:
         return ParseError(f"no fenced {DECISION_FENCE!r} block found (or it was never closed)")
@@ -428,27 +497,42 @@ def lint_memo(text: str, *, verdict_outcome: str) -> list[str]:
     """
     violations: list[str] = []
 
-    # -- decision block: present, identity filled, operator fields blank --
-    block = _extract_fence_block(text)
-    if block is None:
+    # -- decision block: present, UNIQUE (Ruling 10), identity filled,
+    # operator fields blank --
+    fence_count = _fence_count(text)
+    if fence_count == 0:
         violations.append(f"missing fenced {DECISION_FENCE!r} block (or it was never closed)")
+    elif fence_count > 1:
+        # Refuse rather than check whichever occurrence `_extract_fence_block`
+        # happens to find first — see `_fence_count`'s docstring. An option
+        # body quoting the template ahead of the real block must never read
+        # as "lint-clean" just because the FIRST occurrence looks correctly
+        # shaped (Ruling 10: this was exactly the reported false-clean bug).
+        violations.append(
+            f"memo must contain exactly one {DECISION_FENCE!r} block, found {fence_count}"
+        )
     else:
-        fields = _parse_kv_block(block)
-        for key in _DECISION_FIELDS:
-            if key not in fields:
-                violations.append(f"decision block missing required field {key!r}")
-        for key in _IDENTITY_FIELDS:
-            value = fields.get(key)
-            if not value:
-                violations.append(
-                    f"decision block identity field {key!r} must be non-blank at draft time"
-                )
-        for key in _OPERATOR_FIELDS:
-            value = fields.get(key)
-            if value:
-                violations.append(
-                    f"decision block field {key!r} must be blank at draft time (found {value!r})"
-                )
+        block = _extract_fence_block(text)
+        if block is None:
+            violations.append(f"missing fenced {DECISION_FENCE!r} block (or it was never closed)")
+        else:
+            fields = _parse_kv_block(block)
+            for key in _DECISION_FIELDS:
+                if key not in fields:
+                    violations.append(f"decision block missing required field {key!r}")
+            for key in _IDENTITY_FIELDS:
+                value = fields.get(key)
+                if not value:
+                    violations.append(
+                        f"decision block identity field {key!r} must be non-blank at draft time"
+                    )
+            for key in _OPERATOR_FIELDS:
+                value = fields.get(key)
+                if value:
+                    violations.append(
+                        f"decision block field {key!r} must be blank at draft "
+                        f"time (found {value!r})"
+                    )
 
     # -- options: count, uniqueness, per-option shape --
     ids = option_ids(text)
@@ -475,7 +559,7 @@ def lint_memo(text: str, *, verdict_outcome: str) -> list[str]:
                 violations.append(
                     f"option {opt_id!r} offers a banned 'restart unchanged' equivalent: {phrase!r}"
                 )
-        if verdict_outcome == "VOID" and _VOID_PASS_CLAIM_RE.search(body):
+        if verdict_outcome == "VOID" and _claims_existing_run_passes(body):
             violations.append(
                 f"option {opt_id!r} claims the existing run passes, but the verdict is VOID"
             )

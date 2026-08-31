@@ -212,6 +212,42 @@ def _golden_filled_memo(**kw: object) -> str:
     return draft[:idx] + _filled_block(**kw)  # type: ignore[arg-type]
 
 
+_OPTION1_ANCHOR = (
+    "**§9 status:** forward-only amendment; appended as a new dated "
+    "section after filing per protocol §9, never an in-place edit.\n"
+)
+
+
+def _two_block_memo(*, real_filled: bool) -> str:
+    """Ruling 10's reviewer-reported adversarial case: an option body
+    QUOTES the decision-block template verbatim (e.g. "for reference, the
+    operator will see a block shaped like...") — a second, illustrative,
+    non-load-bearing occurrence of `DECISION_FENCE`, positioned BEFORE the
+    real block near the end of the memo.
+
+    `real_filled=True` simulates the reported post-merge failure mode: the
+    illustrative first block stays blank (nobody fills prose quoted inside
+    an option), while the REAL second block has been filled by the
+    operator. `real_filled=False` is the draft-time shape (both blank).
+    """
+    quoted_example = (
+        "\nFor reference, the operator will see a block shaped like:\n\n"
+        f"{DECISION_FENCE}\n"
+        f"run: {_IDENTITY[0]}\n"
+        f"attempt: {_IDENTITY[1]}\n"
+        f"kind: {_IDENTITY[2]}\n"
+        f"content_sha256: {_IDENTITY[3]}\n"
+        "decision:\n"
+        "chosen_option:\n"
+        "operator_note:\n"
+        "decided_at:\n"
+        "```\n"
+    )
+    base = _golden_filled_memo() if real_filled else _golden_memo()
+    assert base.count(_OPTION1_ANCHOR) == 1
+    return base.replace(_OPTION1_ANCHOR, _OPTION1_ANCHOR + quoted_example, 1)
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -372,6 +408,20 @@ class TestLintMemoDecisionBlock:
         }
         assert flagged == {"decision", "chosen_option", "operator_note", "decided_at"}
 
+    def test_two_decision_fence_occurrences_flagged_not_silently_clean(self) -> None:
+        # Ruling 10 (Task 6 fix round 1): before the fix, lint_memo checked
+        # only the FIRST `DECISION_FENCE` occurrence — an option body
+        # quoting the (correctly blank-shaped) template ahead of the real
+        # block made this return [] (falsely clean) on a memo that in fact
+        # carries two blocks.
+        text = _two_block_memo(real_filled=False)
+        assert text.count(DECISION_FENCE) == 2
+        violations = lint_memo(text, verdict_outcome="TERMINAL")
+        assert violations != []
+        assert any(
+            "exactly one" in v and DECISION_FENCE in v and "found 2" in v for v in violations
+        )
+
 
 class TestLintMemoOptions:
     def test_too_few_options_flagged(self) -> None:
@@ -455,12 +505,47 @@ class TestLintMemoVoid:
         assert any("never restates VOID" in v for v in violations)
 
     def test_void_outcome_pass_claim_flagged(self) -> None:
+        # Ruling 11 (Task 6 fix round 1): the trigger phrase alone no
+        # longer trips the check — a verdict-vocabulary word ("bar" here)
+        # must co-occur in the same sentence, so the fixture now names one.
         text = _golden_memo(void=True).replace(
             "**§9 status:** forward-only amendment",
-            "the existing run passes anyway.\n\n**§9 status:** forward-only amendment",
+            "the existing run passes the registered bar anyway.\n\n**§9 status:** forward-only amendment",
         )
         violations = lint_memo(text, verdict_outcome="VOID")
         assert any("claims the existing run passes" in v and "option-1" in v for v in violations)
+
+    def test_void_pass_claim_prose_signal_passes_stages_not_flagged(self) -> None:
+        # Ruling 11: confirmed false positive from review — ordinary
+        # control-flow prose with no verdict-vocabulary word must not trip
+        # the "no invented pass" heuristic, even though it matches the bare
+        # trigger phrase ("already" ... "passes").
+        text = _golden_memo(void=True).replace(
+            "**§9 status:** forward-only amendment",
+            "the signal already passes through two identification stages.\n\n"
+            "**§9 status:** forward-only amendment",
+        )
+        violations = lint_memo(text, verdict_outcome="VOID")
+        assert not any("claims the existing run passes" in v for v in violations)
+
+    def test_void_pass_claim_prose_authority_passes_to_operator_not_flagged(self) -> None:
+        # Ruling 11: confirmed false positive from review.
+        text = _golden_memo(void=True).replace(
+            "**§9 status:** forward-only amendment",
+            "authority already passes to the operator.\n\n**§9 status:** forward-only amendment",
+        )
+        violations = lint_memo(text, verdict_outcome="VOID")
+        assert not any("claims the existing run passes" in v for v in violations)
+
+    def test_void_pass_claim_prose_run_passes_control_to_queue_not_flagged(self) -> None:
+        # Ruling 11: confirmed false positive from review.
+        text = _golden_memo(void=True).replace(
+            "**§9 status:** forward-only amendment",
+            "the existing run passes control back to the shepherd job queue.\n\n"
+            "**§9 status:** forward-only amendment",
+        )
+        violations = lint_memo(text, verdict_outcome="VOID")
+        assert not any("claims the existing run passes" in v for v in violations)
 
     def test_non_void_outcome_never_checks_pass_claim(self) -> None:
         text = _golden_memo().replace(
@@ -597,6 +682,25 @@ class TestParseDecisionBlockErrors:
         result = parse_decision_block(text)
         assert isinstance(result, ParseError)
         assert "decided_at" in result.reason
+
+    def test_two_decision_fence_occurrences_is_parse_error_never_guesses(self) -> None:
+        # Ruling 10 (Task 6 fix round 1): the reviewer's exact reported
+        # failure — an option body quotes the (blank) template ahead of the
+        # REAL, operator-filled block. Before the fix, `parse_decision_block`
+        # extracted the FIRST occurrence (the illustrative blank one) and
+        # returned a false ParseError about blank identity/decided_at,
+        # never reaching the real filled block at all. The fix refuses
+        # outright rather than guessing which of the two is "real" —
+        # anchoring to the LAST occurrence would silently "fix" this one
+        # fixture while still being a guess in general, which the ruling
+        # explicitly forbids.
+        text = _two_block_memo(real_filled=True)
+        assert text.count(DECISION_FENCE) == 2
+        result = parse_decision_block(text)
+        assert isinstance(result, ParseError)
+        assert "exactly one" in result.reason
+        assert DECISION_FENCE in result.reason
+        assert "found 2" in result.reason
 
     def test_unclosed_fence_is_parse_error(self) -> None:
         # Strip only the decision block's OWN closing fence (its LAST
