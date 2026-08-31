@@ -649,6 +649,8 @@ class LiveTraderConfig:
     # filter). Defaults OFF; the crypto paper book enables it in its TOML.
     quote_quality_require_real: bool = False
     quote_quality_domains: list[str] = field(default_factory=lambda: ["crypto"])
+    #: Evaluated and logged, never blocking. See QuoteQualityConfig.shadow_domains.
+    quote_quality_shadow_domains: list[str] = field(default_factory=list)
     quote_quality_max_age_s: float = 240.0
     quote_quality_max_spread_cents: int = 20
     # In-process shadow forecaster (Phase 1, ADR-023) — mirrors
@@ -5524,6 +5526,42 @@ class LiveTrader:
             signal.metadata["quote_age_s"] = round(age, 1) if age is not None else None
             if info.get("spread_cents") is not None:
                 signal.metadata.setdefault("spread_cents", info.get("spread_cents"))
+
+            # The RAW two-sided touch, for every domain (migration 061 columns) —
+            # but ONLY when it is the touch the decision actually used.
+            #
+            # `quote_quality` reports whatever quote is INSTALLED, regardless of
+            # age, while `best_bid_cents`/`best_ask_cents` fall back to a
+            # synthetic `mid ± half_spread` once it goes stale. Stamping the
+            # stale quote would attribute the decision to a market nobody
+            # consulted — worse than recording nothing, because a NULL is
+            # honestly unknown while a stale touch looks authoritative and would
+            # justify an edge that was never available.
+            #
+            # Recording only the used touch makes the persisted columns a clean
+            # biconditional, and needs no migration to separate the populations:
+            #
+            #   quote_bid_cents IS NOT NULL  <=>  real fresh two-sided quote used
+            #   quote_bid_cents IS NULL      <=>  synthetic fallback used
+            #
+            # Both sides or neither, matching the reader: half a quote stored as
+            # a whole one is the fabrication these columns exist to end.
+            bid, ask = info.get("bid_cents"), info.get("ask_cents")
+            fresh = bool(info.get("fresh"))
+            if (
+                fresh
+                and isinstance(bid, int)
+                and not isinstance(bid, bool)
+                and isinstance(ask, int)
+                and not isinstance(ask, bool)
+            ):
+                signal.metadata.setdefault("quote_bid_cents", bid)
+                signal.metadata.setdefault("quote_ask_cents", ask)
+                signal.metadata.setdefault("quote_observed_at", info.get("updated_at"))
+            elif bid is not None or ask is not None:
+                # A quote exists but was not used. Say so, rather than letting
+                # `quote_source` keep naming the venue that supplied it.
+                signal.metadata["quote_source"] = "synthetic_stale"
             if age is not None:
                 prev = self._cycle_max_quote_age_s
                 self._cycle_max_quote_age_s = age if prev is None else max(prev, age)
@@ -5551,7 +5589,10 @@ class LiveTrader:
         if not getattr(self._config, "quote_quality_require_real", False):
             return None
         domains = getattr(self._config, "quote_quality_domains", None) or []
-        if self._resolve_signal_domain(signal) not in domains:
+        shadow = getattr(self._config, "quote_quality_shadow_domains", None) or []
+        domain = self._resolve_signal_domain(signal)
+        shadowed = domain in shadow
+        if domain not in domains and not shadowed:
             return None
         # Exit/stop-loss exemption: opposite-side signal against a held position.
         signal_side = getattr(signal, "side", None)
@@ -5563,6 +5604,30 @@ class LiveTrader:
                 and getattr(pos, "side", None) != signal_side
             ):
                 return None
+        verdict = self._quote_quality_verdict(signal)
+
+        if shadowed and domain not in domains:
+            # SHADOW: evaluate and report, never block. A shadow gate that does
+            # not report is just a disabled gate — the would-have-blocked rate is
+            # the entire deliverable, and BOTH verdicts are logged or the rate has
+            # no denominator.
+            logger.info(
+                "quote_quality shadow [%s] %s: %s",
+                domain,
+                signal.contract_id,
+                "pass" if verdict is None else f"would-block ({verdict})",
+            )
+            return None
+        return verdict
+
+    def _quote_quality_verdict(self, signal: Any) -> str | None:
+        """The gate's finding, independent of whether it is enforced.
+
+        Split from :meth:`_quote_quality_rejects` so shadow mode is a POLICY
+        decision at one place rather than a condition threaded through every
+        check — which is how a gate ends up enforcing on one path and not
+        another.
+        """
         qq = getattr(self._client, "quote_quality", None)
         if qq is None:
             return None  # real exchange — quotes are real by construction

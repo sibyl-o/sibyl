@@ -437,6 +437,11 @@ class PaperMarketClient(MarketClient):
             "bid_cents": market.quote_bid_cents,
             "ask_cents": market.quote_ask_cents,
             "spread_cents": spread,
+            # Whether this quote is still authoritative. Consumers that record
+            # provenance need it: the bid/ask above are the INSTALLED quote,
+            # which stops being what `best_bid_cents`/`best_ask_cents` return
+            # once it ages past QUOTE_MAX_AGE_S.
+            "fresh": market.quote_is_fresh,
         }
 
     def set_fill_listener(self, listener: Callable[[Fill, Order], None] | None) -> None:

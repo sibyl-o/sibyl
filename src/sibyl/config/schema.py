@@ -850,6 +850,14 @@ class QuoteQualityConfig:
 
     require_real_quotes: bool = False
     domains: list[str] = field(default_factory=lambda: ["crypto"])
+    #: Domains where the gate is EVALUATED and LOGGED but never blocks.
+    #:
+    #: Arming this gate on a domain that has never faced it is a behaviour change
+    #: wearing a plumbing costume: the would-have-blocked rate is unknown, and on
+    #: a book whose real-quote availability is unmeasured, enforcing immediately
+    #: is indistinguishable from a broken wire. Shadow first, read the rate, then
+    #: move the domain into `domains` with a threshold justified by it.
+    shadow_domains: list[str] = field(default_factory=list)
     max_quote_age_s: float = 240.0
     max_spread_cents: int = 20
     use_touchable_edge: bool = False

@@ -3647,6 +3647,7 @@ def create_live_trader(
         # trader gate.
         quote_quality_require_real=bool(getattr(_qq, "require_real_quotes", False)),
         quote_quality_domains=list(getattr(_qq, "domains", None) or ["crypto"]),
+        quote_quality_shadow_domains=list(getattr(_qq, "shadow_domains", None) or []),
         quote_quality_max_age_s=float(getattr(_qq, "max_quote_age_s", 240.0)),
         quote_quality_max_spread_cents=int(getattr(_qq, "max_spread_cents", 20)),
         # Shadow forecaster plumb-through ([trader.shadow_predictor] →
