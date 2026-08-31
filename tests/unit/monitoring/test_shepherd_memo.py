@@ -1,0 +1,618 @@
+"""Task 6: shepherd memo — prompt contract, completeness lint,
+identity-bearing decision block.
+
+Lifecycle pinned by design §3.3/§3.5 (plan Task 6): the fenced
+``adjudication-decision`` block is linted EMPTY at DRAFT time (its four
+identity fields — ``run``/``attempt``/``kind``/``content_sha256`` — filled by
+Python from the verdict; its four operator fields blank) and parsed FILLED
+at MERGE time (all eight fields present, operator fields now written by a
+human). ``build_prompt`` produces the former; ``parse_decision_block``
+consumes the latter.
+
+``verdict_identity_from_pack``/``verdict_outcome_from_pack`` read the
+``"## Verdict"`` section `shepherd_pack._verdict_block` renders into
+``Pack.text`` — a coupling Task 5's own report flagged as unverified
+end-to-end ("Task 6 coupling not yet verified end-to-end"). This file closes
+that: ``TestRealPackIntegration`` builds a REAL ``Pack`` via
+``shepherd_pack.assemble()`` against the real repo docs and asserts the
+identity round-trips against ``verdict_scan.ack_key`` directly, so a future
+`shepherd_pack` render-format change reddens here instead of drifting
+silently.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from sibyl.monitoring.shepherd_memo import (
+    DECISION_FENCE,
+    DecisionBlock,
+    MemoLintError,
+    ParseError,
+    build_prompt,
+    lint_memo,
+    option_ids,
+    parse_decision_block,
+    verdict_identity_from_pack,
+    verdict_outcome_from_pack,
+)
+from sibyl.monitoring.shepherd_pack import CAMPAIGN_DOCS, Pack
+from sibyl.monitoring.shepherd_pack import assemble as pack_assemble
+from sibyl.monitoring.verdict_ledger import Verdict
+from sibyl.monitoring.verdict_scan import ack_key
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+_IDENTITY = (
+    "rsi_run4_a7",
+    "-",
+    "derivation_report",
+    "3963bfcc03f94e51ba68f8c21d452bce1e72041eb12d23a4d06c6afb46a3d89a",
+)
+
+
+def _v(**kw: object) -> Verdict:
+    base: dict[str, object] = dict(
+        source="data/research/rsi_run4_a7/derivation_report.json",
+        run="rsi_run4_a7",
+        attempt="-",
+        kind="derivation_report",
+        outcome="TERMINAL",
+        actionable=True,
+        headline="derivation TERMINAL — terminal_non_powerable",
+        content_sha256=_IDENTITY[3],
+        provenance={"base_seed": 20260828},
+    )
+    base.update(kw)
+    return Verdict(**base)  # type: ignore[arg-type]
+
+
+def _fake_pack_text(*, campaign: str = "RSI-A7", **verdict_kw: object) -> str:
+    """A hand-built stand-in for `Pack.text`, mirroring
+    `shepherd_pack._verdict_block`/`_render`'s pinned format (module
+    docstring) without importing that module's private helpers."""
+    fields: dict[str, object] = dict(
+        source="data/research/rsi_run4_a7/derivation_report.json",
+        run=_IDENTITY[0],
+        attempt=_IDENTITY[1],
+        kind=_IDENTITY[2],
+        outcome="TERMINAL",
+        actionable=True,
+        content_sha256=_IDENTITY[3],
+        headline="derivation TERMINAL — terminal_non_powerable",
+        provenance="{}",
+    )
+    fields.update(verdict_kw)
+    verdict_block = (
+        "## Verdict\n"
+        f"source: {fields['source']}\n"
+        f"run: {fields['run']}\n"
+        f"attempt: {fields['attempt']}\n"
+        f"kind: {fields['kind']}\n"
+        f"outcome: {fields['outcome']}\n"
+        f"actionable: {fields['actionable']}\n"
+        f"content_sha256: {fields['content_sha256']}\n"
+        f"headline: {fields['headline']}\n"
+        f"provenance: {fields['provenance']}\n"
+    )
+    parts = [
+        f"# Verdict Shepherd context pack — {campaign}\n",
+        verdict_block,
+        "## Prior adjudications (n=0)\n",
+        "(none)\n",
+        "## Manifest\n",
+        "## Documents\n",
+        "### fixture-doc.md\n\nrun: this line must never shadow the real field\n",
+    ]
+    return "\n".join(parts)
+
+
+def _fake_pack(*, campaign: str = "RSI-A7", **verdict_kw: object) -> Pack:
+    return Pack(
+        campaign=campaign,
+        entries=(),
+        text=_fake_pack_text(campaign=campaign, **verdict_kw),
+    )
+
+
+def _golden_memo(*, identity: tuple[str, str, str, str] = _IDENTITY, void: bool = False) -> str:
+    void_line = (
+        "**Measured:** identification bound 44.84x vs the bias budget "
+        "(VOID: both signatures failed power)\n"
+        if void
+        else "**Measured:** composition split-half delta |Δ|=0.068 vs 0.108\n"
+    )
+    return (
+        "# Adjudication Memo — RSI-A7\n"
+        "\n"
+        "## Fired Criterion\n"
+        "\n"
+        f"{void_line}"
+        "**Registered bar:** ≤ 0.030 (`2026-08-07-rsi-kernel-v1.1.md` §5)\n"
+        "\n"
+        "The measured value exceeds the registered bar.\n"
+        "\n"
+        "## Failure Analysis\n"
+        "\n"
+        "No BarCertificate was produced across 6 rounds / 11,520 calls.\n"
+        "\n"
+        "## Option (option-1): Amend the composition criterion\n"
+        "\n"
+        "```diff\n"
+        "- composition_split_half_bar = 0.030\n"
+        "+ composition_split_half_bar = 0.045\n"
+        "```\n"
+        "\n"
+        "**§9 status:** forward-only amendment; appended as a new dated "
+        "section after filing per protocol §9, never an in-place edit.\n"
+        "\n"
+        "## Option (option-2): Change the instrument\n"
+        "\n"
+        "```diff\n"
+        "- instrument: rsi_a7_collect.py\n"
+        "+ instrument: rsi_a7_collect_v2.py\n"
+        "```\n"
+        "\n"
+        "**§9 status:** forward-only; a new instrument requires a fresh "
+        "freeze and re-registration.\n"
+        "\n"
+        "## Consequences\n"
+        "\n"
+        "| Option | power | bias budget | precedent | cost |\n"
+        "|---|---|---|---|---|\n"
+        "| option-1 | restores power | ~0.015 spent | none direct | ~1 day |\n"
+        "| option-2 | unknown | none consumed | none | ~1 week |\n"
+        "\n"
+        "## Recommendation\n"
+        "\n"
+        "Option 2 is the more conservative path. Non-binding.\n"
+        "\n"
+        "**Drafted-by:** claude-sonnet-5\n"
+        "\n"
+        f"{DECISION_FENCE}\n"
+        f"run: {identity[0]}\n"
+        f"attempt: {identity[1]}\n"
+        f"kind: {identity[2]}\n"
+        f"content_sha256: {identity[3]}\n"
+        "decision:\n"
+        "chosen_option:\n"
+        "operator_note:\n"
+        "decided_at:\n"
+        "```\n"
+    )
+
+
+def _filled_block(
+    *,
+    identity: tuple[str, str, str, str] = _IDENTITY,
+    decision: str = "adopt",
+    chosen_option: str = "option-1",
+    operator_note: str = "going with option 1",
+    decided_at: str = "2026-09-01T10:00:00Z",
+) -> str:
+    return (
+        f"{DECISION_FENCE}\n"
+        f"run: {identity[0]}\n"
+        f"attempt: {identity[1]}\n"
+        f"kind: {identity[2]}\n"
+        f"content_sha256: {identity[3]}\n"
+        f"decision: {decision}\n"
+        f"chosen_option: {chosen_option}\n"
+        f"operator_note: {operator_note}\n"
+        f"decided_at: {decided_at}\n"
+        "```\n"
+    )
+
+
+def _golden_filled_memo(**kw: object) -> str:
+    """The golden memo with a FILLED decision block spliced in — the merge-
+    time shape `parse_decision_block` consumes."""
+    draft = _golden_memo()
+    idx = draft.index(DECISION_FENCE)
+    return draft[:idx] + _filled_block(**kw)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+
+
+class TestPinnedConstants:
+    def test_decision_fence_pinned(self) -> None:
+        assert DECISION_FENCE == "```adjudication-decision"
+
+
+class TestVerdictFieldsFromPack:
+    def test_identity_extracted_from_fake_pack(self) -> None:
+        pack = _fake_pack()
+        assert verdict_identity_from_pack(pack) == _IDENTITY
+
+    def test_outcome_extracted_from_fake_pack(self) -> None:
+        pack = _fake_pack(outcome="VOID")
+        assert verdict_outcome_from_pack(pack) == "VOID"
+
+    def test_documents_section_run_line_never_shadows_real_field(self) -> None:
+        # `_fake_pack_text` deliberately plants a `run:`-shaped line inside
+        # "## Documents", after "## Verdict" — confirms the section-scoped
+        # parse doesn't pick it up.
+        pack = _fake_pack()
+        run, _, _, _ = verdict_identity_from_pack(pack)
+        assert run == "rsi_run4_a7"
+        assert "shadow" not in run
+
+    def test_missing_verdict_section_raises_value_error(self) -> None:
+        pack = Pack(campaign="RSI-A7", entries=(), text="# no verdict section here\n")
+        try:
+            verdict_identity_from_pack(pack)
+        except ValueError as exc:
+            assert "## Verdict" in str(exc)
+        else:
+            raise AssertionError("expected ValueError")
+
+
+class TestRealPackIntegration:
+    """Closes Task 5's own "Task 6 coupling not yet verified end-to-end"
+    residual: a REAL `Pack` from `shepherd_pack.assemble()` against the real
+    repo docs round-trips through `verdict_identity_from_pack`."""
+
+    def test_real_assembled_pack_identity_matches_ack_key(self) -> None:
+        verdict = _v()
+        pack = pack_assemble("RSI-A7", verdict, [], [], root=_REPO_ROOT)
+        assert verdict_identity_from_pack(pack) == ack_key(verdict)
+
+    def test_real_assembled_pack_outcome_matches_verdict(self) -> None:
+        verdict = _v(outcome="HALT", actionable=True)
+        pack = pack_assemble("RSI-A7", verdict, [], [], root=_REPO_ROOT)
+        assert verdict_outcome_from_pack(pack) == "HALT"
+
+    def test_campaign_docs_still_has_rsi_a7_key(self) -> None:
+        # Guards the fixture above: if this ever renames, the two tests
+        # just above would raise KeyError from `assemble` for an unrelated
+        # reason.
+        assert "RSI-A7" in CAMPAIGN_DOCS
+
+
+class TestBuildPrompt:
+    def test_embeds_pack_text_verbatim(self) -> None:
+        pack = _fake_pack()
+        prompt = build_prompt(pack)
+        assert pack.text in prompt
+
+    def test_contains_decision_fence(self) -> None:
+        prompt = build_prompt(_fake_pack())
+        assert DECISION_FENCE in prompt
+
+    def test_decision_block_identity_lines_filled(self) -> None:
+        prompt = build_prompt(_fake_pack())
+        assert f"run: {_IDENTITY[0]}" in prompt
+        assert f"attempt: {_IDENTITY[1]}" in prompt
+        assert f"kind: {_IDENTITY[2]}" in prompt
+        assert f"content_sha256: {_IDENTITY[3]}" in prompt
+
+    def test_decision_block_operator_fields_blank(self) -> None:
+        prompt = build_prompt(_fake_pack())
+        assert "decision:\n" in prompt
+        assert "chosen_option:\n" in prompt
+        assert "operator_note:\n" in prompt
+        assert "decided_at:\n" in prompt
+
+    def test_deterministic_same_pack_byte_identical(self) -> None:
+        pack = _fake_pack()
+        assert build_prompt(pack) == build_prompt(pack)
+
+    def test_void_outcome_instructs_void_preservation(self) -> None:
+        prompt = build_prompt(_fake_pack(outcome="VOID"))
+        assert "VOID" in prompt
+        assert "existing run passes" in prompt
+
+    def test_non_void_outcome_omits_void_clause(self) -> None:
+        prompt = build_prompt(_fake_pack(outcome="TERMINAL"))
+        assert "existing run passes" not in prompt
+
+    def test_mentions_required_section_headings(self) -> None:
+        prompt = build_prompt(_fake_pack())
+        for heading in (
+            "Fired Criterion",
+            "Failure Analysis",
+            "Consequences",
+            "Recommendation",
+        ):
+            assert heading in prompt
+
+    def test_mentions_restart_unchanged_prohibition(self) -> None:
+        prompt = build_prompt(_fake_pack())
+        assert "restart unchanged" in prompt.lower()
+
+
+class TestOptionIds:
+    def test_parses_ids_in_order(self) -> None:
+        assert option_ids(_golden_memo()) == ["option-1", "option-2"]
+
+    def test_no_options_returns_empty_list(self) -> None:
+        assert option_ids("# no options here\n") == []
+
+
+class TestLintMemoCleanMemo:
+    def test_golden_memo_lints_clean(self) -> None:
+        assert lint_memo(_golden_memo(), verdict_outcome="TERMINAL") == []
+
+    def test_golden_void_memo_lints_clean(self) -> None:
+        assert lint_memo(_golden_memo(void=True), verdict_outcome="VOID") == []
+
+
+class TestLintMemoDecisionBlock:
+    def test_missing_block_flagged(self) -> None:
+        text = _golden_memo()
+        idx = text.index(DECISION_FENCE)
+        broken = text[:idx] + "(no decision block here)\n"
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("missing fenced" in v for v in violations)
+
+    def test_blank_identity_field_flagged(self) -> None:
+        broken = _golden_memo().replace(f"run: {_IDENTITY[0]}", "run:")
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("identity field 'run' must be non-blank" in v for v in violations)
+
+    def test_non_blank_operator_field_flagged(self) -> None:
+        broken = _golden_memo().replace("decision:\n", "decision: adopt\n")
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("field 'decision' must be blank at draft time" in v for v in violations)
+
+    def test_all_four_operator_fields_checked_independently(self) -> None:
+        broken = (
+            _golden_memo()
+            .replace("decision:\n", "decision: adopt\n")
+            .replace("chosen_option:\n", "chosen_option: option-1\n")
+            .replace("operator_note:\n", "operator_note: filled\n")
+            .replace("decided_at:\n", "decided_at: 2026-09-01\n")
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        flagged = {
+            f
+            for f in ("decision", "chosen_option", "operator_note", "decided_at")
+            if any(f"field '{f}' must be blank" in v for v in violations)
+        }
+        assert flagged == {"decision", "chosen_option", "operator_note", "decided_at"}
+
+
+class TestLintMemoOptions:
+    def test_too_few_options_flagged(self) -> None:
+        text = _golden_memo()
+        one_opt_end = text.index("## Consequences")
+        opt2_start = text.index("## Option (option-2)")
+        text = text[:opt2_start] + text[one_opt_end:]
+        violations = lint_memo(text, verdict_outcome="TERMINAL")
+        assert any("2-4 '## Option'" in v and "found 1" in v for v in violations)
+
+    def test_too_many_options_flagged(self) -> None:
+        text = _golden_memo()
+        extra = text[text.index("## Option (option-2)") : text.index("## Consequences")]
+        extra5 = extra.replace("option-2", "option-3")
+        extra6 = extra.replace("option-2", "option-4")
+        extra7 = extra.replace("option-2", "option-5")
+        insert_at = text.index("## Consequences")
+        text = text[:insert_at] + extra5 + extra6 + extra7 + text[insert_at:]
+        violations = lint_memo(text, verdict_outcome="TERMINAL")
+        assert any("2-4 '## Option'" in v and "found 5" in v for v in violations)
+
+    def test_duplicate_option_ids_flagged(self) -> None:
+        broken = _golden_memo().replace(
+            "## Option (option-2): Change the instrument",
+            "## Option (option-1): Change the instrument",
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("must be unique" in v and "option-1" in v for v in violations)
+
+    def test_option_missing_diff_block_flagged(self) -> None:
+        text = _golden_memo()
+        diff_block = (
+            "```diff\n"
+            "- composition_split_half_bar = 0.030\n"
+            "+ composition_split_half_bar = 0.045\n"
+            "```\n"
+        )
+        broken = text.replace(diff_block, "(no diff here)\n", 1)
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("option-1" in v and "fenced ```diff" in v for v in violations)
+
+    def test_option_missing_section9_status_flagged(self) -> None:
+        text = _golden_memo()
+        status_line = (
+            "**§9 status:** forward-only amendment; appended as a new dated "
+            "section after filing per protocol §9, never an in-place edit.\n"
+        )
+        broken = text.replace(status_line, "", 1)
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("option-1" in v and "§9 status" in v for v in violations)
+
+    def test_restart_unchanged_literal_phrase_flagged(self) -> None:
+        broken = _golden_memo().replace(
+            "**§9 status:** forward-only amendment",
+            "restart unchanged is also viable.\n\n**§9 status:** forward-only amendment",
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("restart unchanged" in v and "option-1" in v for v in violations)
+
+    def test_restart_unchanged_canned_equivalent_same_parameters_flagged(self) -> None:
+        broken = _golden_memo().replace(
+            "**§9 status:** forward-only amendment",
+            "same parameters, effectively.\n\n**§9 status:** forward-only amendment",
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("same parameters" in v and "option-1" in v for v in violations)
+
+    def test_restart_unchanged_canned_equivalent_rerun_as_registered_flagged(self) -> None:
+        broken = _golden_memo().replace(
+            "**§9 status:** forward-only amendment",
+            "re-run as registered would also work.\n\n**§9 status:** forward-only amendment",
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("re-run as registered" in v and "option-1" in v for v in violations)
+
+
+class TestLintMemoVoid:
+    def test_void_outcome_without_void_word_flagged(self) -> None:
+        text = _golden_memo(void=True).replace("VOID", "NOT-A-VERDICT-WORD")
+        violations = lint_memo(text, verdict_outcome="VOID")
+        assert any("never restates VOID" in v for v in violations)
+
+    def test_void_outcome_pass_claim_flagged(self) -> None:
+        text = _golden_memo(void=True).replace(
+            "**§9 status:** forward-only amendment",
+            "the existing run passes anyway.\n\n**§9 status:** forward-only amendment",
+        )
+        violations = lint_memo(text, verdict_outcome="VOID")
+        assert any("claims the existing run passes" in v and "option-1" in v for v in violations)
+
+    def test_non_void_outcome_never_checks_pass_claim(self) -> None:
+        text = _golden_memo().replace(
+            "**§9 status:** forward-only amendment",
+            "the existing run passes anyway.\n\n**§9 status:** forward-only amendment",
+        )
+        violations = lint_memo(text, verdict_outcome="TERMINAL")
+        assert not any("claims the existing run passes" in v for v in violations)
+
+
+class TestLintMemoAttribution:
+    def test_missing_drafted_by_flagged(self) -> None:
+        broken = _golden_memo().replace("**Drafted-by:** claude-sonnet-5\n", "")
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("Drafted-by" in v for v in violations)
+
+
+class TestLintMemoCompletenessSetF7:
+    def test_missing_fired_criterion_section_flagged(self) -> None:
+        text = _golden_memo()
+        start = text.index("## Fired Criterion")
+        end = text.index("## Failure Analysis")
+        broken = text[:start] + text[end:]
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("Fired Criterion" in v for v in violations)
+
+    def test_missing_measured_line_flagged(self) -> None:
+        broken = _golden_memo().replace(
+            "**Measured:** composition split-half delta |Δ|=0.068 vs 0.108\n", ""
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("'**Measured:**'" in v for v in violations)
+
+    def test_missing_registered_bar_line_flagged(self) -> None:
+        broken = _golden_memo().replace(
+            "**Registered bar:** ≤ 0.030 (`2026-08-07-rsi-kernel-v1.1.md` §5)\n", ""
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("'**Registered bar:**'" in v for v in violations)
+
+    def test_missing_consequence_table_header_flagged(self) -> None:
+        broken = _golden_memo().replace(
+            "| Option | power | bias budget | precedent | cost |\n", "(table removed)\n"
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("consequence table header" in v for v in violations)
+
+    def test_consequence_table_missing_one_column_flagged(self) -> None:
+        broken = _golden_memo().replace(
+            "| Option | power | bias budget | precedent | cost |\n",
+            "| Option | power | bias budget | precedent |\n",
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("consequence table header" in v for v in violations)
+
+    def test_missing_recommendation_section_flagged(self) -> None:
+        text = _golden_memo()
+        start = text.index("## Recommendation")
+        end = text.index("**Drafted-by:**")
+        broken = text[:start] + text[end:]
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("Recommendation" in v for v in violations)
+
+    def test_empty_recommendation_section_flagged(self) -> None:
+        broken = _golden_memo().replace(
+            "Option 2 is the more conservative path. Non-binding.\n", ""
+        )
+        violations = lint_memo(broken, verdict_outcome="TERMINAL")
+        assert any("'## Recommendation' section is empty" in v for v in violations)
+
+
+class TestParseDecisionBlockValidBlock:
+    def test_valid_filled_block_round_trips(self) -> None:
+        text = _golden_filled_memo()
+        result = parse_decision_block(text)
+        assert isinstance(result, DecisionBlock)
+        assert result == DecisionBlock(
+            identity=_IDENTITY,
+            decision="adopt",
+            chosen_option="option-1",
+            operator_note="going with option 1",
+            decided_at="2026-09-01T10:00:00Z",
+        )
+
+    def test_blank_chosen_option_parses_to_none(self) -> None:
+        text = _golden_filled_memo(decision="reject", chosen_option="")
+        result = parse_decision_block(text)
+        assert isinstance(result, DecisionBlock)
+        assert result.chosen_option is None
+        assert result.decision == "reject"
+
+    def test_park_decision_accepted(self) -> None:
+        text = _golden_filled_memo(decision="park", chosen_option="")
+        result = parse_decision_block(text)
+        assert isinstance(result, DecisionBlock)
+        assert result.decision == "park"
+
+
+class TestParseDecisionBlockErrors:
+    def test_missing_block_is_parse_error(self) -> None:
+        result = parse_decision_block("no fenced block anywhere\n")
+        assert isinstance(result, ParseError)
+        assert "no fenced" in result.reason
+
+    def test_missing_field_named_in_parse_error(self) -> None:
+        block = _filled_block().replace("operator_note: going with option 1\n", "")
+        text = _golden_memo()
+        text = text[: text.index(DECISION_FENCE)] + block
+        result = parse_decision_block(text)
+        assert isinstance(result, ParseError)
+        assert "operator_note" in result.reason
+
+    def test_blank_identity_field_is_parse_error(self) -> None:
+        block = _filled_block().replace(f"kind: {_IDENTITY[2]}", "kind:")
+        text = _golden_memo()[: _golden_memo().index(DECISION_FENCE)] + block
+        result = parse_decision_block(text)
+        assert isinstance(result, ParseError)
+        assert "kind" in result.reason
+
+    def test_decision_outside_allowed_set_is_parse_error(self) -> None:
+        text = _golden_filled_memo(decision="restart")
+        result = parse_decision_block(text)
+        assert isinstance(result, ParseError)
+        assert "restart" in result.reason
+
+    def test_chosen_option_not_in_memo_options_is_parse_error(self) -> None:
+        text = _golden_filled_memo(chosen_option="option-99")
+        result = parse_decision_block(text)
+        assert isinstance(result, ParseError)
+        assert "option-99" in result.reason
+
+    def test_decided_at_blank_is_parse_error(self) -> None:
+        text = _golden_filled_memo(decided_at="")
+        result = parse_decision_block(text)
+        assert isinstance(result, ParseError)
+        assert "decided_at" in result.reason
+
+    def test_unclosed_fence_is_parse_error(self) -> None:
+        # Strip only the decision block's OWN closing fence (its LAST
+        # ```-line — the memo's options each carry an earlier ```diff
+        # block, so a plain first-occurrence replace would hit those
+        # instead).
+        text = _golden_filled_memo()
+        idx = text.rindex("```\n")
+        broken = text[:idx] + text[idx + len("```\n") :]
+        result = parse_decision_block(broken)
+        assert isinstance(result, ParseError)
+
+
+class TestMemoLintError:
+    def test_carries_violations_and_message(self) -> None:
+        err = MemoLintError(["violation one", "violation two"])
+        assert err.violations == ["violation one", "violation two"]
+        assert "violation one" in str(err)
+        assert "violation two" in str(err)
