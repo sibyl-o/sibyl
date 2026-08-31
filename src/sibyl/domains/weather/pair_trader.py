@@ -267,7 +267,10 @@ class CrossCityPairTrader(TradingStrategy):
             contract_id=contract_id,
             side=side,
             quantity=quantity,
-            price_cents=market_price_cents,
+            # The EXECUTABLE limit, not the mid. Sizing was converted and this
+            # was missed: a NO order limited at the mid cannot fill, because the
+            # paper client requires `price_cents >= 100 - bid`.
+            price_cents=entry.price_cents,
             edge_cents=total_edge_cents,
             model_prob=model_prob,
             confidence=prediction.get("confidence", 0.5),

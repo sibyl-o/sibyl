@@ -103,3 +103,19 @@ class TestSpatialEdgeCountedOnce:
 
         src = inspect.getsource(pair_trader.CrossCityPairTrader.on_market_data)
         assert "if not used_spatial_bump:" in src, "spatial edge is double-counted"
+
+
+def test_pair_trader_submits_the_executable_limit_not_the_mid():
+    """Converted sizing but left `price_cents=market_price_cents` on the Signal.
+
+    A NO order limited at the mid cannot fill: the paper client requires
+    `order.price_cents >= 100 - best_bid`. Same defect the other three
+    strategies had, missed on the one converted last.
+    """
+    import inspect
+
+    from sibyl.domains.weather import pair_trader
+
+    src = inspect.getsource(pair_trader.CrossCityPairTrader.on_market_data)
+    assert "price_cents=entry.price_cents" in src
+    assert "price_cents=market_price_cents" not in src
