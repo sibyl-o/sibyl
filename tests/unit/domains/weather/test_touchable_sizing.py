@@ -90,6 +90,59 @@ class TestGuards:
         assert touchable_entry(model_prob=0.99, bid_cents=1, ask_cents=100) is None
         assert touchable_entry(model_prob=0.01, bid_cents=0, ask_cents=99) is None
 
-    def test_a_missing_quote_yields_nothing(self):
-        assert touchable_entry(model_prob=0.7, bid_cents=None, ask_cents=45) is None
-        assert touchable_entry(model_prob=0.7, bid_cents=40, ask_cents=None) is None
+    def test_no_quote_at_all_yields_nothing(self):
+        assert touchable_entry(model_prob=0.7, bid_cents=None, ask_cents=None) is None
+
+    def test_a_one_sided_book_still_trades_the_side_that_exists(self):
+        """This previously required BOTH sides and refused a take that was
+        actually available. Weather books go one-sided routinely near expiry and
+        off-hours, so both-or-nothing goes quiet exactly when forecast edge is
+        largest."""
+        yes = touchable_entry(model_prob=0.90, bid_cents=None, ask_cents=45)
+        assert yes is not None and yes.side_yes and yes.price_cents == 45
+
+        no = touchable_entry(model_prob=0.10, bid_cents=40, ask_cents=None)
+        assert no is not None and not no.side_yes and no.price_cents == 60
+
+    def test_a_one_sided_book_still_declines_the_side_that_does_not_exist(self):
+        """No ask means no YES take, however bullish the model."""
+        assert touchable_entry(model_prob=0.90, bid_cents=40, ask_cents=None) is None
+        assert touchable_entry(model_prob=0.10, bid_cents=None, ask_cents=45) is None
+
+    def test_a_degenerate_probability_does_not_max_size(self):
+        """Kelly at p=1 is 1.0 before any cap. The mid-based code guarded
+        `0 < prob < 1`; dropping that would let a model that dumps 0/1 take the
+        largest position it is allowed."""
+        assert touchable_entry(model_prob=1.0, bid_cents=40, ask_cents=45) is None
+        assert touchable_entry(model_prob=0.0, bid_cents=40, ask_cents=45) is None
+
+
+class TestPriceDenomination:
+    """`Signal.price_cents` is the premium of the SIDE YOU BUY, not a YES price.
+
+    Verified against the consumer rather than assumed — the paper client's NO
+    branch reads:
+
+        fill_price = 100 - market.best_bid_cents
+        can_fill = order.price_cents >= fill_price
+
+    so a NO limit is compared against `100 - bid`. The mid-based code sent
+    `market_cents` — the YES mid — for BOTH sides, which means its NO orders
+    required `mid >= 100 - bid`, i.e. `3*bid + ask >= 200`. On a 40/60 book that
+    is a limit of 50 against a required 60: the order could not fill at all.
+    """
+
+    def test_a_no_entry_is_priced_as_the_no_premium(self):
+        e = touchable_entry(model_prob=0.20, bid_cents=40, ask_cents=60)
+        assert e is not None and not e.side_yes
+        assert e.price_cents == 60, "100 - bid, the price a NO buy pays"
+
+    def test_the_no_limit_clears_the_paper_clients_fill_rule(self):
+        """The regression that matters: the emitted limit must actually fill."""
+        bid, ask = 40, 60
+        e = touchable_entry(model_prob=0.20, bid_cents=bid, ask_cents=ask)
+        required = 100 - bid
+        assert e.price_cents >= required
+
+        mid = (bid + ask) // 2
+        assert mid < required, "the old YES-mid limit could not fill this NO"

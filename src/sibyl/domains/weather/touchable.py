@@ -57,18 +57,40 @@ def touchable_entry(
     version invents, where the model sits INSIDE the spread and looks profitable
     against a price neither side can trade.
     """
-    if bid_cents is None or ask_cents is None:
+    # A probability of exactly 0 or 1 is a degenerate model output, not a
+    # certainty worth max-sizing on: Kelly at p=1 is 1.0 before any cap. The
+    # mid-based code guarded `0 < prob < 1` and dropping that guard would have
+    # let a model that dumps 0/1 take the largest position it is allowed.
+    if not 0.0 < float(model_prob) < 1.0:
         return None
-    bid, ask = int(bid_cents), int(ask_cents)
-    if bid > ask:
+
+    bid = None if bid_cents is None else int(bid_cents)
+    ask = None if ask_cents is None else int(ask_cents)
+    if bid is not None and ask is not None and bid > ask:
+        return None
+    if bid is None and ask is None:
         return None
 
     model_cents = round(float(model_prob) * 100)
-    signed = compute_touchable_edge(model_cents, bid, ask)
+
+    # ONE-SIDED BOOKS ARE STILL TRADEABLE ON THE SIDE THAT EXISTS. Requiring both
+    # sides refused a take that was actually available — bid 50, no ask, model
+    # 0.30 can hit the bid — and weather books go one-sided routinely near
+    # expiry and off-hours, so a both-or-nothing rule goes quiet exactly when the
+    # forecast edge is largest.
+    if bid is not None and ask is not None:
+        signed = compute_touchable_edge(model_cents, bid, ask)
+    elif ask is not None:
+        signed = model_cents - ask if model_cents > ask else 0
+    elif bid is not None:
+        signed = -(bid - model_cents) if model_cents < bid else 0
+    else:  # pragma: no cover - both-None is rejected above
+        return None
     if signed == 0:
         return None
 
     if signed > 0:
+        assert ask is not None
         # YES entry pays the ask. A 100c ask has no upside left and would make
         # the Kelly denominator zero.
         c = ask / 100.0
@@ -83,6 +105,9 @@ def touchable_entry(
 
     # NO entry costs `100 - bid` and is worth `100 - model`. Its Kelly reduces to
     # the YES form with c = bid/100: ((1-p) - (100-bid)/100) / (1 - (100-bid)/100).
+    assert bid is not None
+    # The mirror of the YES `ask >= 100` rejection: a 0 bid leaves no downside to
+    # win, and would divide by zero.
     c = bid / 100.0
     if c <= 0.0:
         return None

@@ -108,6 +108,9 @@ class PrecipTimingScanner(TradingStrategy):
         if market_data.yes_bid_cents is not None and market_data.yes_ask_cents is not None:
             market_cents = (market_data.yes_bid_cents + market_data.yes_ask_cents) // 2
         elif market_data.last_price_cents is not None:
+            # Kept only for the diagnostic `base_edge_cents`. It must NOT reach
+            # sizing: a last trade is not a price you can take, and `touchable_entry`
+            # refuses it, so a signal can never be emitted from this branch.
             market_cents = market_data.last_price_cents
         else:
             return []
