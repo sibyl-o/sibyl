@@ -201,6 +201,7 @@ class CrossCityPairTrader(TradingStrategy):
         # ONLY as a directional reference for the spatial bump below and for the
         # diagnostic `base_edge_cents` — it is not a price anyone can trade.
         base_edge_cents = abs(model_prob_cents - market_price_cents)
+        used_spatial_bump = False
 
         entry = touchable_entry(
             model_prob=model_prob,
@@ -228,10 +229,20 @@ class CrossCityPairTrader(TradingStrategy):
             )
             if entry is None:
                 return []
+            used_spatial_bump = True
 
-        # Gate and record the edge the trade ACTUALLY has, spatial component
-        # included. The mid-based figure survives as diagnostic metadata.
-        total_edge_cents = entry.edge_cents + best_edge.estimated_edge_cents
+        # Gate and record the edge the trade ACTUALLY has — counting the spatial
+        # component EXACTLY ONCE.
+        #
+        # The old gate was computed before the bump, so the spatial term was
+        # added once on either path. Computing it after the bump is what makes
+        # the executable edge real, but on the bumped path that edge was CREATED
+        # by the bump: `entry.edge_cents` already embeds the spatial estimate, and
+        # adding it again would double-count it into the threshold and into the
+        # ledger — inflating exactly the number this work exists to make honest.
+        total_edge_cents = entry.edge_cents
+        if not used_spatial_bump:
+            total_edge_cents += best_edge.estimated_edge_cents
         if total_edge_cents < self._config.min_edge_cents:
             return []
 
@@ -275,6 +286,7 @@ class CrossCityPairTrader(TradingStrategy):
                 # the gap between a tradeable price and an untradeable mid
                 # measurable once rows accrue, instead of an argument.
                 "base_edge_cents": base_edge_cents,
+                "used_spatial_bump": used_spatial_bump,
                 "market_mid_cents": market_price_cents,
             },
         )

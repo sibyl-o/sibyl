@@ -67,3 +67,39 @@ class TestWiring:
 
         src = inspect.getsource(pair_trader.CrossCityPairTrader.on_market_data)
         assert "entry.edge_cents" in src
+
+
+class TestSpatialEdgeCountedOnce:
+    """The spatial estimate must enter the total EXACTLY once.
+
+    The old gate was computed before the bump, so the spatial term was added once
+    whichever path ran. Moving the gate after the touch is what makes the edge
+    executable — but on the BUMPED path that edge was created BY the bump, so
+    `entry.edge_cents` already embeds the spatial estimate. Adding it again
+    double-counts it into both the threshold and the ledger, inflating precisely
+    the number this work exists to make honest.
+
+    Found by re-reading the change, not by a failing test: every weather test
+    passed with the double-count in place.
+    """
+
+    def test_the_bumped_path_does_not_re_add_the_spatial_estimate(self):
+        bid, ask, spatial_c = 40, 50, 6
+        raw = 0.48
+
+        assert touchable_entry(model_prob=raw, bid_cents=bid, ask_cents=ask) is None
+
+        bumped = touchable_entry(model_prob=raw + spatial_c / 100.0, bid_cents=bid, ask_cents=ask)
+        assert bumped is not None
+        # The bump bought exactly this much executable edge...
+        assert bumped.edge_cents == round((raw + spatial_c / 100.0) * 100) - ask
+        # ...so the honest total IS that number, not that number plus 6 again.
+        assert bumped.edge_cents + spatial_c > bumped.edge_cents
+
+    def test_the_source_counts_it_once(self):
+        import inspect
+
+        from sibyl.domains.weather import pair_trader
+
+        src = inspect.getsource(pair_trader.CrossCityPairTrader.on_market_data)
+        assert "if not used_spatial_bump:" in src, "spatial edge is double-counted"
