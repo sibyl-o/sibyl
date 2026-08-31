@@ -250,33 +250,31 @@ def check_g2(
 # ------------------------------------------------------------------------ G3
 
 
-def check_g3(
+def structural_audits(
     rows: Sequence[Row],
     constants: Mapping[str, Any],
     *,
     chain_audit: Any | None = None,
 ) -> list[GateResult]:
-    """G3 — deterministic structural audits.
+    """The G3 audits that depend on NOTHING the registration cannot supply.
 
-    Exact, free, and able to catch construction defects the split-half could
-    not see. ``chain_audit`` is the ``fed_history`` verifier
-    (``a7_collector.audit_a7_fed_history``, already bound to its config): the
-    real check recomputes every rendering, so this module DELEGATES rather
-    than reimplementing a weaker string comparison. When it is not supplied
-    the chain reports NOT VERIFIED and ``ok=False`` — an unverifiable chain is
-    not a clean one.
+    Split out of :func:`check_g3` for blocker **B4**
+    (``docs/preregistration/2026-08-31-a8-registration-blockers.md``): a check
+    must not require a quantity its own registration cannot provide. G3's
+    ``world_count_floor`` needs ``b_worlds``, and no B is registrable for A8 —
+    the identified width equals total contrast-stream missingness and carries no
+    sample-size term, so ``B_WORLDS`` is None and the key is deliberately absent
+    from ``A8_CONSTANTS``. The consequence was that ``check_g3(rows,
+    A8_CONSTANTS)`` raised ``KeyError('b_worlds')``: it could not run against
+    the registration it was written for.
+
+    These audits are exact, free, and answer questions about how the CORPUS was
+    built — uniqueness, completeness, permutation coverage, instrument
+    constancy, chain integrity. None of them is a statement about the
+    instrument's verdict, which is why they may be run while a registration is
+    VOID (blocker B5) provided the caller does not present them as gate results.
     """
     out: list[GateResult] = []
-    worlds = {str(r["world_block_id"]) for r in rows}
-    floor = int(constants["b_worlds"])
-    out.append(
-        GateResult(
-            "world_count_floor",
-            len(worlds) >= floor,
-            f"{len(worlds)} worlds vs registered floor {floor}",
-            {"worlds": float(len(worlds)), "floor": float(floor)},
-        )
-    )
 
     rounds_per_world: dict[str, set[int]] = defaultdict(set)
     for r in rows:
@@ -356,4 +354,32 @@ def check_g3(
             # records ok=False WITH the exception text; it never coerces a
             # failure to a pass.
             out.append(GateResult("fed_history_chain", False, f"chain audit refused: {exc}"))
+    return out
+
+
+def check_g3(
+    rows: Sequence[Row],
+    constants: Mapping[str, Any],
+    *,
+    chain_audit: Any | None = None,
+) -> list[GateResult]:
+    """G3 — the world-count floor plus :func:`structural_audits`.
+
+    UNCHANGED in behaviour, including that it raises ``KeyError('b_worlds')``
+    against ``A8_CONSTANTS``. That is deliberate: the floor check is the part
+    blocker B4 names, and silently dropping it here would hide the defect rather
+    than record it. Callers who want the audits that CAN run against the
+    registration should call :func:`structural_audits` directly.
+    """
+    worlds = {str(r["world_block_id"]) for r in rows}
+    floor = int(constants["b_worlds"])
+    out = [
+        GateResult(
+            "world_count_floor",
+            len(worlds) >= floor,
+            f"{len(worlds)} worlds vs registered floor {floor}",
+            {"worlds": float(len(worlds)), "floor": float(floor)},
+        )
+    ]
+    out.extend(structural_audits(rows, constants, chain_audit=chain_audit))
     return out
