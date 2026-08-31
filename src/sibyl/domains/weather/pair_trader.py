@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from sibyl.domains.weather.spatial_correlation import SpatialEdge, SpatialEdgeScanner
+from sibyl.domains.weather.touchable import touchable_entry
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
@@ -195,42 +196,57 @@ class CrossCityPairTrader(TradingStrategy):
         # whether target city should move up or down
         shift_direction = "cooling" if best_edge.source_shift_f < 0 else "warming"
 
-        # Total edge includes spatial component
+        # Sizing prices against the TOUCH, not the mid: a YES buy pays the ask
+        # and a NO buy costs `100 - bid`. `market_price_cents` (the mid) stays
+        # ONLY as a directional reference for the spatial bump below and for the
+        # diagnostic `base_edge_cents` — it is not a price anyone can trade.
         base_edge_cents = abs(model_prob_cents - market_price_cents)
-        total_edge_cents = base_edge_cents + best_edge.estimated_edge_cents
 
+        entry = touchable_entry(
+            model_prob=model_prob,
+            bid_cents=market_data.yes_bid_cents,
+            ask_cents=market_data.yes_ask_cents,
+        )
+        if entry is None:
+            # Spatial edge may justify a take the raw model does not. Bump the
+            # probability in the direction the model already leans (mid used as a
+            # LEAN, never as a price) and re-price against the touch.
+            #
+            # The old code did the NO case by flipping `c = 1-c; p = 1-p` — the
+            # transformation `touchable_entry` performs internally — so the flip
+            # is gone rather than reimplemented, and the bumped probability now
+            # has to clear a real ask or bid instead of the mid.
+            spatial_bump = best_edge.estimated_edge_cents / 100.0
+            if model_prob_cents >= market_price_cents:
+                bumped = min(0.99, model_prob + spatial_bump)
+            else:
+                bumped = max(0.01, model_prob - spatial_bump)
+            entry = touchable_entry(
+                model_prob=bumped,
+                bid_cents=market_data.yes_bid_cents,
+                ask_cents=market_data.yes_ask_cents,
+            )
+            if entry is None:
+                return []
+
+        # Gate and record the edge the trade ACTUALLY has, spatial component
+        # included. The mid-based figure survives as diagnostic metadata.
+        total_edge_cents = entry.edge_cents + best_edge.estimated_edge_cents
         if total_edge_cents < self._config.min_edge_cents:
             return []
 
-        # Kelly sizing
-        p = model_prob
-        c = market_price_cents / 100.0
-        kelly_raw = _bounded_kelly(p, c)
-        if kelly_raw <= 0:
-            # Even without pure model edge, spatial edge may justify trade
-            # Use spatial edge as synthetic probability bump
-            spatial_bump = best_edge.estimated_edge_cents / 100.0
-            if model_prob_cents >= market_price_cents:
-                p = min(0.99, model_prob + spatial_bump)
-            else:
-                p = max(0.01, model_prob - spatial_bump)
-                c = 1.0 - c  # flip for NO side
-                p = 1.0 - p
-            kelly_raw = _bounded_kelly(p, c)
-            if kelly_raw <= 0:
-                return []
-
-        kelly_capped = min(kelly_raw, self._config.kelly_fraction_cap)
+        kelly_capped = min(entry.kelly_fraction, self._config.kelly_fraction_cap)
         bankroll_dollars = self._bankroll_cents / 100.0
-        quantity = int(kelly_capped * bankroll_dollars / max(c, 0.01))
+        quantity = int(kelly_capped * bankroll_dollars / max(entry.price_cents / 100.0, 0.01))
         quantity = min(quantity, self._config.max_contracts_per_signal)
         quantity = max(0, quantity)
 
         if quantity <= 0:
             return []
 
-        # Side: direction from model probability vs market price
-        side = Side.YES if model_prob_cents > market_price_cents else Side.NO
+        # Side comes from which touch the model actually clears, not from which
+        # way it leans against an untradeable mid.
+        side = Side.YES if entry.side_yes else Side.NO
 
         # Record signal and pair
         self._open_pairs.add(pair_key)
@@ -254,6 +270,12 @@ class CrossCityPairTrader(TradingStrategy):
                 "source_shift_f": round(best_edge.source_shift_f, 2),
                 "spatial_edge_cents": best_edge.estimated_edge_cents,
                 "pair_key": pair_key,
+                # The mid-based edge, kept as a labelled DIAGNOSTIC beside the
+                # executable one in `edge_cents`. Recording both is what makes
+                # the gap between a tradeable price and an untradeable mid
+                # measurable once rows accrue, instead of an argument.
+                "base_edge_cents": base_edge_cents,
+                "market_mid_cents": market_price_cents,
             },
         )
 
@@ -286,13 +308,3 @@ def _get_market_price(md: MarketData) -> int | None:
     if md.yes_bid_cents is not None and md.yes_ask_cents is not None:
         return (md.yes_bid_cents + md.yes_ask_cents) // 2
     return md.last_price_cents
-
-
-def _bounded_kelly(p: float, c: float) -> float:
-    """Bounded Kelly for binary contracts in [0, 1]."""
-    if p <= 0 or p >= 1 or c <= 0 or c >= 1:
-        return 0.0
-    if p <= c:
-        return 0.0
-    # Standard Kelly: f = (p - c) / (1 - c)
-    return (p - c) / (1.0 - c)
