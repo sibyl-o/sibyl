@@ -54,6 +54,20 @@ from sibyl.research.rsi_experiment.a8_gate import structural_audits
 EXIT_SOUND, EXIT_DEFECT, EXIT_NO_CORPUS = 0, 1, 2
 EXIT_UNVERIFIABLE, EXIT_TOOL_FAILED, EXIT_WRONG_CORPUS = 3, 4, 5
 
+#: WHY IT IS LEGITIMATE TO READ A VOID REGISTRATION AT ALL.
+#: Reading ``A8_CONSTANTS`` here looks like it should trip B5, and would if this
+#: script consumed the registration's DECISION parameters. It does not.
+#: ``structural_audits`` reads exactly two keys — ``streams`` and
+#: ``block_slots`` — which describe how the corpus was CONSTRUCTED, not what
+#: verdict to reach about it. It touches no ``bias_budget``, no ``alpha_pass``,
+#: no ``bar_m``: none of the values whose authority the void registration
+#: forfeited. The design facts remain true regardless of whether the gate
+#: parameters were ever defensible, which is exactly why the integrity question
+#: is still answerable while the confirmatory one is not.
+#: If a future edit makes this script read a decision parameter, that is a B5
+#: violation and this comment is the record that it was deliberate before.
+_DESIGN_KEYS_ONLY = ("streams", "block_slots")
+
 #: An audit that reports not-ok because it could not LOOK is a different finding
 #: from one that looked and found a defect. Collapsing them would repeat the
 #: mistake the recompute script's exit codes were split to avoid.

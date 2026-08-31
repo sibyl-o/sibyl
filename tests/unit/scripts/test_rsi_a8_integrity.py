@@ -198,3 +198,24 @@ def test_a_malformed_corpus_is_TOOL_FAILED(tool, tmp_path, monkeypatch, capsys):
     p.write_text('{"world_block_id": "w0", NOT JSON\n')
     monkeypatch.setattr(tool, "SEALED_CORPUS_SHA256", hashlib.sha256(p.read_bytes()).hexdigest())
     assert tool.main(["prog", str(p)]) == tool.EXIT_TOOL_FAILED
+
+
+def test_the_runner_reads_DESIGN_constants_only_not_decision_parameters(tool, tmp_path):
+    """B5, at the level of which constants are consumed.
+
+    Reading `A8_CONSTANTS` at all looks like it should trip B5 — the
+    registration is VOID. It does not, because `structural_audits` consumes only
+    keys describing how the corpus was CONSTRUCTED, never the decision
+    parameters whose authority the void registration forfeited. Proven by
+    passing a mapping that contains ONLY the design keys: if any decision
+    parameter (`bias_budget`, `alpha_pass`, `bar_m`, …) were read, this raises.
+    """
+    rows = [json.loads(x) for x in _corpus(tmp_path / "c.jsonl").read_text().splitlines()]
+    design_only = {k: A8_CONSTANTS[k] for k in tool._DESIGN_KEYS_ONLY}
+    findings = structural_audits(rows, design_only)
+    assert findings, "the audits did not run against a design-only mapping"
+    assert all(f.ok for f in findings if f.name != "fed_history_chain")
+
+    # and the declared list is exhaustive, not aspirational
+    for decision_key in ("bias_budget", "alpha_pass", "bar_m", "g2_band", "bias_bound_z"):
+        assert decision_key not in tool._DESIGN_KEYS_ONLY
