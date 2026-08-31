@@ -153,13 +153,25 @@ def quote_provenance(market_data: object, entry: TouchableEntry) -> dict[str, ob
 
     The timestamp comes from the same snapshot as the prices, so a later re-read
     cannot splice a fresh `quote_observed_at` onto a stale touch.
+
+    ``quote_basis`` is always present and states the verdict outright. Omitting
+    keys is not enough on its own: the trader's fallback stamp runs afterwards
+    and cannot distinguish "this strategy declined to stamp" from "this strategy
+    does not stamp", so it filled the gap from a second read and recorded a
+    synthetic-priced decision as real. A decision-time basis is FINAL, and saying
+    so explicitly gives the trader something to respect instead of a hole.
     """
     fresh = bool(getattr(market_data, "quote_fresh", False))
     if entry.bid_cents is None or entry.ask_cents is None:
-        return {"quote_source": "one_sided"}
+        return {"quote_basis": "one_sided", "quote_source": "one_sided"}
     if not fresh:
-        return {"quote_source": "synthetic_stale"}
+        return {"quote_basis": "synthetic_stale", "quote_source": "synthetic_stale"}
     return {
+        "quote_basis": "real_fresh",
+        # Every branch names a source, so "has a source" uniformly means "a
+        # decision was rendered" rather than the caller inferring it from which
+        # keys happen to be absent.
+        "quote_source": "real_fresh",
         "quote_bid_cents": entry.bid_cents,
         "quote_ask_cents": entry.ask_cents,
         "quote_observed_at": getattr(market_data, "quote_observed_at", None),

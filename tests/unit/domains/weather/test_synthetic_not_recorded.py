@@ -119,3 +119,129 @@ class TestStrategiesOnlyStampRealTouches:
         meta = quote_provenance(md, entry)
         assert "quote_bid_cents" not in meta
         assert meta.get("quote_source") == "one_sided"
+
+
+class TestTheTraderRespectsADecidedBasis:
+    """A decision-time provenance verdict is FINAL; the trader must not revise it.
+
+    `quote_provenance` deliberately OMITS bid/ask when the decision priced
+    against a synthetic touch. But `_stamp_quote_metadata` still runs afterwards
+    and cannot tell "the strategy declined to stamp" from "this strategy does not
+    stamp at all", so its `setdefault` filled the omitted keys from a SECOND read
+    and its `quote_source` assignment erased the marker:
+
+        T0 strategy : {'quote_source': 'synthetic_stale'}
+        T1 sweep installs a fresh quote
+        after stamp : {'quote_source': 'kalshi_live', 'quote_bid_cents': 30, ...}
+        ledger      : (30, 60)   <- a synthetic-priced decision recorded as real
+
+    That is the same contract violation as the previous round, arriving through
+    the fallback path instead of the stamping path. `quote_basis` states plainly
+    that provenance was already decided, so the trader has something to respect
+    rather than a gap to fill.
+    """
+
+    def _replay(self, *, stale_at_t0: bool, fresh_at_t1: bool):
+        from datetime import UTC, datetime, timedelta
+        from types import SimpleNamespace
+
+        from sibyl.domains.weather.touchable import quote_provenance, touchable_entry
+        from sibyl.execution import live_trader as lt
+
+        c = PaperMarketClient()
+        c.register_contract(CID, mid_price_cents=50)
+        c.update_quote(CID, 30, 60, source="kalshi_live")
+        m = c._markets[CID]
+
+        m.quote_updated_at = datetime.now(UTC) - timedelta(
+            seconds=(QUOTE_MAX_AGE_S + 60) if stale_at_t0 else 1
+        )
+        md = m.to_market_data()
+        entry = touchable_entry(
+            model_prob=0.90, bid_cents=md.yes_bid_cents, ask_cents=md.yes_ask_cents
+        )
+        meta = dict(quote_provenance(md, entry))
+
+        m.quote_updated_at = datetime.now(UTC) - timedelta(
+            seconds=1 if fresh_at_t1 else (QUOTE_MAX_AGE_S + 60)
+        )
+        sig = SimpleNamespace(contract_id=CID, metadata=meta)
+        t = lt.LiveTrader.__new__(lt.LiveTrader)
+        t._cycle_max_quote_age_s = None
+        t._client = c
+        t._stamp_quote_metadata(sig)
+        return sig, lt._ledger_quote_fields(sig)
+
+    def test_synthetic_at_pricing_stays_synthetic_after_a_fresh_sweep(self):
+        """The dangerous direction, and the one live today: 16/50 contracts
+        unquoted while the sweep refreshes others mid-cycle."""
+        sig, cols = self._replay(stale_at_t0=True, fresh_at_t1=True)
+        assert cols == (None, None, None), "a synthetic-priced decision was recorded as real"
+        assert sig.metadata["quote_basis"] == "synthetic_stale"
+
+    def test_a_real_touch_at_pricing_survives_going_stale_later(self):
+        sig, cols = self._replay(stale_at_t0=False, fresh_at_t1=False)
+        assert cols[:2] == (30, 60), "a real basis was erased by a later staleness"
+        assert sig.metadata["quote_basis"] == "real_fresh"
+
+    def test_the_basis_marker_is_always_present_for_a_stamping_strategy(self):
+        from sibyl.domains.weather.touchable import quote_provenance, touchable_entry
+
+        md = _md(age_s=1.0)
+        entry = touchable_entry(
+            model_prob=0.90, bid_cents=md.yes_bid_cents, ask_cents=md.yes_ask_cents
+        )
+        assert "quote_basis" in quote_provenance(md, entry)
+
+
+class TestTheSnapshotIsAtomic:
+    """One `to_market_data()` must describe ONE instant.
+
+    `best_bid_cents`, `best_ask_cents`, `quote_fresh` and `quote_observed_at`
+    each evaluated `quote_is_fresh` independently — five `datetime.now()` calls
+    per snapshot. Two ways that diverges, and one is dangerous:
+
+      * boundary straddle: a real bid copied at 899.9s, then `quote_fresh`
+        evaluated at 900.1s -> a genuinely-quoted decision recorded as synthetic
+        (conservative, but wrong);
+      * a quote landing mid-construction: `best_bid_cents` returns the SYNTHETIC
+        fallback, then `quote_fresh` evaluates True -> `quote_provenance` stamps
+        the synthetic numbers as a real touch. That is the contract violation
+        this PR exists to prevent, reachable without the trader stamp at all.
+    """
+
+    def test_freshness_is_sampled_once_per_snapshot(self, monkeypatch):
+        c = PaperMarketClient()
+        c.register_contract(CID, mid_price_cents=50)
+        c.update_quote(CID, 30, 60, source="kalshi_live")
+        m = c._markets[CID]
+
+        calls = {"n": 0}
+        real = type(m).quote_is_fresh.fget
+
+        def counting(self):
+            calls["n"] += 1
+            return real(self)
+
+        monkeypatch.setattr(type(m), "quote_is_fresh", property(counting))
+        m.to_market_data()
+        assert calls["n"] == 1, (
+            f"freshness sampled {calls['n']} times in one snapshot — the prices "
+            "and the flag can describe different instants"
+        )
+
+    def test_a_quote_landing_mid_snapshot_cannot_stamp_synthetic_as_real(self, monkeypatch):
+        """The dangerous direction, forced: stale when the prices are read, fresh
+        when the flag is read."""
+        c = PaperMarketClient()
+        c.register_contract(CID, mid_price_cents=50)
+        c.update_quote(CID, 30, 60, source="kalshi_live")
+        m = c._markets[CID]
+
+        seq = iter([False, True, True, True, True])
+        monkeypatch.setattr(type(m), "quote_is_fresh", property(lambda self: next(seq, True)))
+        md = m.to_market_data()
+        if md.quote_fresh:
+            assert (md.yes_bid_cents, md.yes_ask_cents) == (30, 60), (
+                "flag says fresh but the prices are the synthetic fallback"
+            )

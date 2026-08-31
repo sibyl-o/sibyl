@@ -5521,8 +5521,20 @@ class LiveTrader:
         try:
             if not signal.metadata:
                 signal.metadata = {}
-            signal.metadata["quote_source"] = info.get("source")
             age = info.get("age_s")
+            # A decision-time basis is FINAL. The producer that priced this
+            # signal already recorded what it priced against; this stamp is a
+            # FALLBACK for producers that do not, and it reads the book a second
+            # time. Without this check it overwrote the verdict and back-filled
+            # the keys the producer deliberately omitted — recording a
+            # synthetic-priced decision as real whenever a sweep landed in
+            # between.
+            if signal.metadata.get("quote_basis"):
+                if age is not None:
+                    prev = self._cycle_max_quote_age_s
+                    self._cycle_max_quote_age_s = age if prev is None else max(prev, age)
+                return info
+            signal.metadata["quote_source"] = info.get("source")
             signal.metadata["quote_age_s"] = round(age, 1) if age is not None else None
             if info.get("spread_cents") is not None:
                 signal.metadata.setdefault("spread_cents", info.get("spread_cents"))
