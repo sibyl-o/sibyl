@@ -40,6 +40,28 @@ Purpose: a solo operator's cross-area timeline (infra ⇄ ops ⇄ models ⇄ mat
 be pasted into LLM conversations as context. Ask it questions like "what was I doing in
 mid-June" or "when did the equities rebaseline happen".
 
+## 2026-08-24 → 2026-08-30
+
+**areas:** nfl_props (new), research, autopilot, ledger, prereg, deploy, docs
+
+**shipped:**
+- **NFL player-prop observer, Phase 0 — designed, built, quadruple-reviewed, merged, deployed, and reading, in two days** (#2013 `abd424d5`, #2019, #2028 `0e0faf67`; closes TODOS none — NFLP-1..12 opened): new `nfl_props` package (parser/resolver/ladder/baselines/store/box_score_ddl), migrations 064/065 (065 a conditional no-op without the R-owned `plays`/`games`), hourly capture + weekly backfill units, offline paired-read scorer with fail-closed censuses, Odds-API prop module with a hard CreditBudget. Review gauntlet: per-task reviews → fable whole-branch review (2 Criticals every scoped review passed: the sweep×resume×candlestick interlock scoring the in-season read as zero ladders silently; the missing `_alternate` market key) → CI fresh-DB catch (065 vs `plays`) → panel pass 1 (exec-EV floored at 0 disarmed the pre-registered STOP; per-ticker anchor; `observed_at` column) → panel pass 2 on the fix diff (belt backfill, per-response stamps, empty-schedule = can't-answer). Rulings 1-39 in `.claude/handoff/2026-08-30/props_phase0_sdd_ledger.md`
+- gmk deploy + first readings: acceptance capture 325/325 markets exit 0; backfill 8,306 candles + 394 results; preseason read structurally unmeasurable (nflverse carries no preseason schedule/pbp) — recorded as §1's result; funded sportsbook pull (Over-only alternates → Ruling-38 anchored devig, 143/285 games, 2,943/3,000 credits) → **first measurable paired read: n=275 ladders/142 game clusters, baseline excess −0.01471, 95% CI [−0.02088, −0.00857] — books beat the cheap baseline; STOP-direction prior**; prereg §1 filled + LOCKED before the first Sep-10 settlement (#2028)
+- research_verdicts terminal-verdict archive Phases 1-2 (#1992/#1993, 08-28) + verdict-key/promotion-streak/gate-floor production fixes from its first live runs (#1999 #2001 #2003 #2009 #2011)
+- Ledger honesty fixes: refused realizations must not advance the book (#2015); equities ledger↔log gap made attributable (#2008); Kalshi team-code translation for kickoff lookups (#2004); three follow-ups shipped, one REVERTED as unsound (#2020)
+- A8: amendment №1 (the voided signature's parameters survive in the body, #2016); sealed corpus found, bound recomputed 44.84x (corpus burned for confirmation, #2029)
+
+**decisions:**
+- Props premise ruled FALSE in dollars (count caps make an 8¢ rung a $4 wager) — value re-framed as information per game; observer-first C→B under ADR-027; GO/STOP at n=19 game clusters ≈ Sep 22 (no Kalshi 2025 history exists — the venue rotates settled markets out at ~2-3 months; the observer IS the archive)
+- Ruling 26/panel: a pre-registered "≤ 0" gate must be simulated under the null once — `max(best, 0)` had made the STOP conjunct unsatisfiable and five reviews missed it (memory: feedback_floored_statistic_disarms_a_gate)
+- Ruling 38: Over-only alternates devigged via the book's own main pair (multiplicative anchor), stride-2 coverage at the real 20-credit tariff
+
+**incidents:**
+- Host slept repeatedly on battery (pmset sleep=1) killing 5 agent turns mid-review; caffeinate blocks only idle sleep — keep the Mac plugged in for long agent sessions
+- Backfill exit 2 on first run = KXNFLREC's 161 listed events all rotated out (the designed detection, not a failure); SF DSAMUEL19 unresolved (roster drift, fail-closed)
+
+**state:** observer LIVE on gmk (hourly capture + Tue backfill, OnFailure paging); prereg LOCKED; sportsbook prior says the bar is high; next event is the Sep-22 n=19 look. MLB still has no production model; A7 terminal; A8 blocked on identification.
+
 ## 2026-08-17 → 2026-08-23
 
 **areas:** research, math/stats, ops, infra, monitoring, docs, ci

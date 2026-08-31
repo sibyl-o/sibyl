@@ -3799,3 +3799,42 @@ is not actually weekly; `ingest_bulk.R:127` should call
 into the scoreboard as `crps_domains=("weather", "nfl_props")`), and
 `NFLP-4` (fill this pre-registration's §1 from the gmk preseason run before
 Sep 10).
+
+## Session 2026-08-30 — the observer survives four reviews, ships, deploys, and takes its first measurable reading (PRs #2013 #2019 #2028; prereg §1 LOCKED)
+
+The Phase-0 branch went through the full gauntlet before merge: a fable
+whole-branch review found two Critical cross-task defects every scoped review
+had passed (the capture-sweep × `--resume` × candlestick-only-scorer interlock
+that would have scored the in-season read as ZERO ladders silently, and
+`MARKET_TO_STAT` missing the exact `_alternate` market the funded pull buys);
+CI's fresh-DB `integration` job caught migration 065 depending on the R-owned
+`plays` (fixed: conditional no-op + `box_score_ddl.py` creating the matview on
+first ingest, drift-pinned byte-equal); and TWO 7-leg panel passes — the
+second on the fix diff itself, the #1600 lesson — surfaced the exec-EV floor
+that made the pre-registered STOP conjunct unsatisfiable (`max(best, 0)`; a
+zero-edge null model read +0.63¢ — five reviews had verified the per-rung fee
+formula and none the aggregate's SIGN), the ladder-wide anchor `max()` that
+shredded mixed-grid ladders, and the hour-truncated `captured_at` admitting
+post-anchor quotes for :00/:05 kickoffs (fixed at the schema with
+`observed_at` while 064 was unshipped, sampled per API response). Rulings
+1-36; merged as `abd424d5` after tree-identity verification, #2019 as
+`95c01682`.
+
+Same evening, the operator's "1 then 2 then 3 then 4 then 5": gmk deployed
+(alembic 065 built `player_game_stats` with 86,301 rows; dup-key pre-check 0;
+both timers live; acceptance capture 325/325 markets, exit 0), the preseason
+read came back STRUCTURALLY unmeasurable (nflverse has no preseason schedule
+or pbp — recorded with full censuses, exit 2, the honest §1 result), and the
+funded Odds-API pull hit venue reality: `player_pass_yds_alternate` is
+OVER-ONLY at every book, so the planned per-line devig was impossible.
+Ruling 38: main-pair devig × multiplicative anchor at the nearest point
+(median factor 0.939 — alt Overs shaded ~6% high), exact-complementary
+synthetic pairs under `bookmaker='<book>:anchored'`, stride-2 sample 143/285
+games, spend 2,943 of the 3,000 cap. The program's first measurable paired
+read followed: **sportsbook-2025 T-2h, n=275 ladders / 142 game clusters,
+`empirical_player` excess −0.01471 with the whole 95% game-cluster CI below
+zero** — the books beat the cheap baseline decisively, a STOP-direction prior
+and the difficulty bar for the Kalshi n=19 look (≈Sep 22). Prereg §1 filled
+and LOCKED via #2028 (`0e0faf67`, panel-reviewed; a leg's "sign inverted"
+CRITICAL refuted — excess = market − model, negative ⇒ market better),
+eleven days before the first settlement it governs.
