@@ -67,6 +67,19 @@ def _corpus(path: Path, *, worlds: int = 6, slots: int = 20, register=None, **de
     return path
 
 
+def _stub_permutation_record(tool, monkeypatch, *, ok: bool = True):
+    """Synthetic corpora have no `collection_provenance.json` and no
+    seed-derived permutations, so `permutation_record_audit` cannot bind. It has
+    its own tests; here it is stubbed so it does not mask the audit under test."""
+    from sibyl.research.rsi_experiment.a8_gate import GateResult
+
+    monkeypatch.setattr(
+        tool,
+        "permutation_record_audit",
+        lambda rows, path: GateResult("permutation_record", ok, "stubbed", {}),
+    )
+
+
 _MOD_UNDER_TEST: list = []
 
 
@@ -121,7 +134,8 @@ def test_the_runner_never_prints_gate_vocabulary(tool, tmp_path, monkeypatch, ca
 def test_a_clean_corpus_says_SOUND_and_still_says_disqualified(tool, tmp_path, monkeypatch, capsys):
     """Even the all-clear must restate that the instrument is disqualified —
     otherwise a green integrity run reads as a green experiment."""
-    monkeypatch.setattr(tool, "_chain_auditor", lambda: lambda rows: None)
+    _stub_permutation_record(tool, monkeypatch)
+    monkeypatch.setattr(tool, "_chain_auditor", lambda _p: lambda rows: None)
     rc = tool.main(["prog", str(_corpus(tmp_path / "c.jsonl", register=monkeypatch))])
     out = capsys.readouterr().out
     assert rc == tool.EXIT_SOUND
@@ -145,7 +159,8 @@ def test_a_real_defect_is_a_DEFECT_not_merely_unverifiable(
     """A corpus built wrongly must be distinguishable from one we could not
     check. Collapsing them is the mistake the recompute script's exit codes
     were split to avoid."""
-    monkeypatch.setattr(tool, "_chain_auditor", lambda: lambda rows: None)
+    _stub_permutation_record(tool, monkeypatch)
+    monkeypatch.setattr(tool, "_chain_auditor", lambda _p: lambda rows: None)
     rc = tool.main(["prog", str(_corpus(tmp_path / "c.jsonl", register=monkeypatch, **defect))])
     out = capsys.readouterr().out
     assert rc == tool.EXIT_DEFECT
@@ -237,7 +252,8 @@ def test_a_REFUSING_chain_auditor_is_a_DEFECT_not_unverifiable(tool, tmp_path, m
     def refusing(rows):
         raise RuntimeError("fed_history_hash mismatch at w3 slot 7")
 
-    monkeypatch.setattr(tool, "_chain_auditor", lambda: refusing)
+    _stub_permutation_record(tool, monkeypatch)
+    monkeypatch.setattr(tool, "_chain_auditor", lambda _p: refusing)
     rc = tool.main(["prog", str(_corpus(tmp_path / "c.jsonl", register=monkeypatch))])
     out = capsys.readouterr().out
     assert rc == tool.EXIT_DEFECT, "a refused chain audit is a proven defect, not an unknown"
@@ -270,7 +286,8 @@ def test_every_terminal_path_states_the_instrument_is_disqualified(
     assert "DISQUALIFIED" in capsys.readouterr().out
 
     # exit 0 (auditor supplied, clean corpus)
-    monkeypatch.setattr(tool, "_chain_auditor", lambda: lambda rows: None)
+    _stub_permutation_record(tool, monkeypatch)
+    monkeypatch.setattr(tool, "_chain_auditor", lambda _p: lambda rows: None)
     tool.main(["prog", str(_corpus(tmp_path / "b.jsonl", register=monkeypatch))])
     assert "DISQUALIFIED" in capsys.readouterr().out
 
@@ -296,6 +313,28 @@ def test_the_seal_and_the_audit_see_the_SAME_bytes(tool, tmp_path, monkeypatch):
     monkeypatch.setattr(
         Path, "read_text", lambda self, *a, **k: pytest.fail("second read of corpus")
     )
-    monkeypatch.setattr(tool, "_chain_auditor", lambda: lambda rows: None)
+    _stub_permutation_record(tool, monkeypatch)
+    monkeypatch.setattr(tool, "_chain_auditor", lambda _p: lambda rows: None)
     tool.main(["prog", str(p)])
     assert len(reads) == 1, f"corpus read {len(reads)} times; seal and audit must share one read"
+
+
+def test_a_chain_DEFECT_reaches_the_runner_as_a_DEFECT(tool, tmp_path, monkeypatch, capsys):
+    """The refusal path, end to end.
+
+    The fed_history nulls were run against `audit_a7_fed_history` DIRECTLY. This
+    pins that a refusal actually becomes a DEFECT line and a nonzero exit
+    through the runner, rather than an ugly traceback or an UNVERIFIABLE.
+    """
+    from sibyl.research.rsi_experiment.a7_collector import InstrumentRefusal
+
+    def refusing(rows):
+        raise InstrumentRefusal("round 0: fed_history_hash mismatch at unit 3")
+
+    _stub_permutation_record(tool, monkeypatch)
+    monkeypatch.setattr(tool, "_chain_auditor", lambda _p: refusing)
+    rc = tool.main(["prog", str(_corpus(tmp_path / "c.jsonl", register=monkeypatch))])
+    out = capsys.readouterr().out
+    assert rc == tool.EXIT_DEFECT
+    assert "DEFECT" in out and "fed_history_chain" in out
+    assert "DISQUALIFIED" in out
