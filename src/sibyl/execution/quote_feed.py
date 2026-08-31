@@ -14,7 +14,7 @@ Two components:
   (``PaperMarketClient.update_quote``, provenance ``kalshi_live``). Called at
   factory bootstrap and after every contract-refresh re-scan.
 - ``KalshiQuoteFeed`` — a per-cycle-invoked, internally-throttled sweep that
-  refreshes tracked crypto contracts' quotes from the read-only PUBLIC Kalshi
+  refreshes tracked contracts' quotes from the read-only PUBLIC Kalshi
   market endpoint between scans (same no-auth pattern as
   ``domains/crypto/data/kalshi_public_results.py`` — the paper unit has no
   Kalshi credentials). Full-sweep interval >= 120s, sequential requests,
@@ -164,7 +164,7 @@ async def _fetch_public_quote(
 
 
 class KalshiQuoteFeed:
-    """Throttled real-quote sweep for tracked crypto contracts (paper book).
+    """Throttled real-quote sweep for tracked contracts (paper book).
 
     Price-feed-interface compatible (``async update(contract_ids)`` +
     ``refresh_assets`` no-op) so the factory composes it into the existing
@@ -289,7 +289,7 @@ class KalshiQuoteFeed:
             await self._sleep(_INTER_REQUEST_SLEEP_S)
         if applied:
             self.quotes_applied += applied
-            logger.info("quote sweep: refreshed %d/%d crypto quotes", applied, len(targets))
+            logger.info("quote sweep: refreshed %d/%d tracked quotes", applied, len(targets))
 
     async def _register_failure(self, what: str) -> bool:
         """Book-keep a fetch failure. Returns True when the circuit opened."""

@@ -179,6 +179,7 @@ When no live Kalshi markets, paper mode generates synthetic contracts:
 | `plugin.py` | `WeatherDomainPlugin` -- forecast service integration, ensemble support, extended context fields |
 | `parser.py` | `WeatherContractParser` -- 5 regex patterns (high/low/snow/precip/wind), FX- prefix for ForecastEx |
 | `model.py` | `WeatherPredictionModel` -- XGBoost + bias-corrected GFS, normal CDF, log-normal snow/precip, logistic snow gate, PAVA monotonicity, horizon scaling, ensemble sigma |
+| `touchable.py` | Side, executable price and Kelly fraction against the price you can actually TRADE — a YES buy pays the ask, a NO buy costs `100 - bid`. Sizing off the mid overstates edge by half the spread on every entry: harmless while the spread was synthetic, wrong once the book carries a real two-sided quote. Returns nothing for a model INSIDE the spread, which the mid version scored as profitable against a price neither side can trade. |
 | `feature_extractor.py` | `WeatherFeatureExtractor` -- 42 features, ensemble uncertainty, monthly normals |
 | `trainer.py` | `WeatherTrainer` -- XGBoost training, group-aware split, Optuna tuning, learned precip sigma |
 | `market_scanner.py` | `WeatherMarketScanner` -- Kalshi KXHIGH/KXLOW/KXSNOW/KXRAIN discovery, min_edge/min_hours_to_expiry |
