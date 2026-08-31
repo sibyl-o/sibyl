@@ -74,6 +74,14 @@ def test_danger_prefix_markdown_is_denied(path: str) -> None:
     assert am.classify_diff([path]) == am.NEEDS_HUMAN
 
 
+def test_adjudication_memos_are_never_safe():
+    assert am.classify_diff(["docs/adjudications/RSI-A8/a8-void-20260830.md"]) == am.NEEDS_HUMAN
+
+
+def test_lookalike_path_outside_the_prefix_stays_safe():
+    assert am.classify_diff(["docs/adjudicationsX/y.md"]) == am.SAFE
+
+
 def test_danger_prefixes_deny_even_a_widened_allowlist(monkeypatch) -> None:
     """DENY MUST WIN over ALLOW — the invariant `_DANGER_PREFIXES` exists to
     hold, and the one a future maintainer will actually lean on.
