@@ -67,7 +67,9 @@ about whether the Kalshi ladder itself is beatable (see §4).
    empty read is on the record, distinguishable from a scorer that wrote
    nothing). The first measurable Kalshi read is therefore the n=19
    game-cluster look (≈Sep 22), exactly as §4 already gates.
-2. **Sportsbook (b) method amendment (venue reality, probed 2026-08-30):**
+2. **Sportsbook (b) method adaptation (venue reality, probed 2026-08-30 —
+   fixed after the raw-payload probe and BEFORE any pull or scoring; §5
+   carries the dated pointer):**
    `player_pass_yds_alternate` is **Over-only** at every book — no per-line
    Over/Under pair exists, so the planned line-level devig is impossible. As
    run: the MAIN `player_pass_yds` market (two-sided) was fetched in the same
@@ -77,10 +79,20 @@ about whether the Kalshi ladder itself is beatable (see §4).
    overround anchor; median factor 0.939, p10 0.829, p90 1.054, n=1,831
    ladders). The vig-free p(t) is stored as an exact synthetic american pair
    under `bookmaker='<book>:anchored'` so the scorer's read-time `devig_over`
-   reproduces it identically. At 20 credits/event the funded cap buys a
+   recovers it to within integer-american rounding (≤ ~0.13 pp absolute near
+   even odds, shrinking toward the tails; the 0.005/0.995 clip bounds are
+   exact) with no second devig — the pair is complementary by construction.
+   A median factor < 1 means raw alternate Over quotes imply ~6% HIGHER
+   probability than the devigged main at the same point (Over-shading); the
+   scaling shrinks them. At 20 credits/event the funded cap buys a
    **stride-2 sample: 143 of 285 games** (evenly spread across the season),
-   not ~285. Actual spend: 2,943 of the 3,000 cap (incl. probes and 47
-   event-listing calls; the venue-header reconcile ratchet corrected +2 mid-run).
+   not ~285. Actual spend, itemized: 22 (ALT-only probe run: 2 events × 10 +
+   2 listings — wrote 0 lines, which is what exposed Over-only) + 10 (one
+   raw-payload shape probe) + 42 (anchored dry run: 2 events × 20 + 2
+   listings) + 2,820 (141 events × 20) + 47 (event-listing calls × 1) + 2
+   (venue-header reconcile ratchet) = **2,943 of the 3,000 cap**. The two
+   dry-run events were re-pulled by the SAME anchored driver, so all stored
+   rows are method-homogeneous.
    Driver preserved at `scripts/oneoff/pull_2025_passyds_anchored.py`; raw
    census: 21,955 lines read back, 468 unresolved-player rows counted, 0
    unknown game keys; CRPS excess −3.611 yds (same direction as mtB).
@@ -90,7 +102,9 @@ about whether the Kalshi ladder itself is beatable (see §4).
    Per this document's own terms (a prior about the books, §4), this **can
    only counsel STOP, never GO**, and it sets the difficulty bar the Kalshi
    n=19 look should be read against: a cheap baseline does not beat closing
-   pass-yards ladders.
+   pass-yards ladders. (CI = the §2 game-cluster bootstrap over 142
+   clusters; 143 games were pulled — one game's rows all fell into the
+   468-row unresolved-player census, so it contributes no cluster.)
 
 (numbers landed verbatim — never rounded beyond 5 dp — from `scripts/score_nfl_prop_history.py` run on gmk against both the
 Kalshi preseason ladders and the funded sportsbook pull. The commit that
@@ -170,6 +184,14 @@ are unmeasurable at this liquidity and Phase 1 does not proceed on eligible
 volume that thin.
 
 ## §5 Amendments (forward-only)
+
+**2026-08-30 (the LOCK commit itself):** §1(b)'s sportsbook prior was
+constructed with the anchored-devig adaptation described in §1 fill note 2
+(alternate markets are Over-only at every book, discovered by a raw-payload
+probe BEFORE any spend or scoring; main-pair devig + multiplicative anchor).
+Recorded here so the forward-only amendment trail names it; the §2-§4 gate
+mechanics (PAVA, mean-threshold Brier, game clusters, n=19/50/100, +0.01/0.25)
+are untouched by it.
 
 *(none — filling the §1 table at LOCK is the transition this document
 anticipates, not an amendment; amendments are changes to §2-§4 discovered

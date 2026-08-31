@@ -13,6 +13,12 @@ devig_over() reproduces p(t) identically; bookmaker is suffixed ':anchored'
 to mark derivation. Rows are research inputs in our own DB, not venue quotes.
 
 Usage: pull_2025_passyds.py [--limit N] [--cap 3000] [--stride 2]
+
+RE-RUN CAVEATS (ARCHIVED one-off; see TODOS NFLP-12 before reuse): the resume
+set is coarse — any historical row for (event_id, stat) marks the event done,
+so a partial write is never completed and a zero-yield event is re-billed
+every run; and --cap bounds THIS PROCESS only — the campaign ledger lives in
+prereg §1(b) (2,943 of 3,000 spent as of 2026-08-30).
 """
 
 from __future__ import annotations
