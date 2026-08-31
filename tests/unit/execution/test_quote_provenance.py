@@ -97,3 +97,25 @@ def test_the_provenance_marker_rides_along_for_diagnostics():
     sig = _sig()
     t._stamp_quote_metadata(sig)
     assert sig.metadata.get("quote_source") == "synthetic_stale"
+
+
+def test_a_writers_own_touch_is_not_relabelled_synthetic():
+    """`directional.py` and the crypto ladder recorder stamp the exact touch they
+    priced against BEFORE this runs, which is why the bid/ask use `setdefault`.
+
+    The `synthetic_stale` marker used plain assignment, so a row carrying a real
+    stamped touch would be relabelled synthetic whenever the paper client's own
+    installed quote happened to be stale — mislabelling a genuine touch and
+    breaking the biconditional for exactly the domain that already works.
+    """
+    t = _trader(_client(age_s=QUOTE_MAX_AGE_S + 60))
+    sig = _sig()
+    sig.metadata.update(
+        quote_bid_cents=41, quote_ask_cents=43, quote_observed_at="2026-08-31T12:00:00+00:00"
+    )
+    t._stamp_quote_metadata(sig)
+
+    assert lt._ledger_quote_fields(sig)[:2] == (41, 43), "the writer's touch must survive"
+    assert sig.metadata["quote_source"] != "synthetic_stale", (
+        "a row with a real stamped touch must not be labelled synthetic"
+    )

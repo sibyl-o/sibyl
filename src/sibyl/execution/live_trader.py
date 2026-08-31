@@ -5558,9 +5558,20 @@ class LiveTrader:
                 signal.metadata.setdefault("quote_bid_cents", bid)
                 signal.metadata.setdefault("quote_ask_cents", ask)
                 signal.metadata.setdefault("quote_observed_at", info.get("updated_at"))
-            elif bid is not None or ask is not None:
+            elif (
+                (bid is not None or ask is not None)
+                and "quote_bid_cents" not in signal.metadata
+            ):
                 # A quote exists but was not used. Say so, rather than letting
                 # `quote_source` keep naming the venue that supplied it.
+                #
+                # ONLY when nobody else stamped a touch. `directional.py` and the
+                # crypto ladder recorder write the exact touch they priced
+                # against before this runs — that is why the bid/ask above use
+                # `setdefault` — and relabelling such a row `synthetic_stale`
+                # because THIS client's installed quote happens to be stale would
+                # mislabel a genuine touch, breaking the biconditional for the
+                # one domain that already had it right.
                 signal.metadata["quote_source"] = "synthetic_stale"
             if age is not None:
                 prev = self._cycle_max_quote_age_s
