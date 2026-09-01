@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from sibyl.autopilot.retrain_loop import (
+    _VALID_DOMAINS,
     AutopilotConfig,
     _append_audit,
     _backtest_metrics_from_result,
@@ -2946,3 +2947,87 @@ def test_run_once_uses_config_train_timeout(
         backtest_runner=lambda *_: {},
     )
     assert recorded == [900], f"Expected timeout=900, got {recorded}"
+
+
+def test_train_timeout_seconds_defaults_to_none_and_inherits_kwarg(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """Omitting the key means INHERIT run_once's timeout_seconds kwarg — not 0, not 3600.
+
+    ``None`` is the sentinel: a config that says nothing about training budget
+    must not silently override a caller that passed one explicitly.
+    """
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    assert cfg.train_timeout_seconds is None
+    assert cfg.for_domain("crypto").train_timeout_seconds is None
+
+    recorded: list[int] = []
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        recorded.append(kwargs.get("timeout", -1))
+        tmp_registry.register(_entry("crypto_v99", "crypto", 99, tmp_path / "crypto_v99"))
+        return _make_completed(returncode=0, stdout="crypto_v99 ok")
+
+    run_once(
+        "crypto",
+        cfg,
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *_: {},
+        timeout_seconds=1234,
+    )
+    assert recorded == [1234], f"Expected the kwarg to be inherited, got {recorded}"
+
+
+def test_train_timeout_seconds_zero_rejected_at_load(tmp_path: Path) -> None:
+    """0 is REJECTED at config load — it must never silently mean "no cap"."""
+    toml = tmp_path / "ap.toml"
+    toml.write_text("[defaults]\ntrain_timeout_seconds = 0\n")
+    with pytest.raises(ValueError, match="train_timeout_seconds must be > 0"):
+        AutopilotConfig.load(toml)
+
+
+def test_train_timeout_seconds_negative_rejected_at_load(tmp_path: Path) -> None:
+    """Negatives are rejected at config load, same as 0."""
+    toml = tmp_path / "ap.toml"
+    toml.write_text("[defaults]\ntrain_timeout_seconds = -1\n")
+    with pytest.raises(ValueError, match="train_timeout_seconds must be > 0"):
+        AutopilotConfig.load(toml)
+
+
+def test_train_timeout_seconds_zero_rejected_in_domain_override(tmp_path: Path) -> None:
+    """A per-domain 0 is rejected too, and the error names the offending section."""
+    toml = tmp_path / "ap.toml"
+    toml.write_text(
+        "[defaults]\ntrain_timeout_seconds = 900\n\n[domains.nfl]\ntrain_timeout_seconds = 0\n"
+    )
+    with pytest.raises(ValueError, match=r"\[domains\.nfl\].*train_timeout_seconds must be > 0"):
+        AutopilotConfig.load(toml)
+
+
+def test_shipped_autopilot_toml_train_caps_fit_the_systemd_budget() -> None:
+    """The shipped config's per-domain caps must hold the arithmetic in its own comment.
+
+    Regression guard for the OPS #2967 hole: nfl/mlb/nhl/weather originally had
+    NO override, so they inherited [defaults] 3600 and the sweep's expected
+    total was ~12.2h against a 12h TimeoutStartSec — the comment claimed 10.2h.
+    """
+    cfg = AutopilotConfig.load(Path(__file__).parents[3] / "configs" / "autopilot.toml")
+    caps = {d: cfg.for_domain(d).train_timeout_seconds for d in ("nfl", "mlb", "nhl", "weather")}
+    assert caps == {"nfl": 1800, "mlb": 1800, "nhl": 1800, "weather": 1800}
+    assert cfg.for_domain("equities").train_timeout_seconds == 7200
+    assert cfg.for_domain("economics").train_timeout_seconds == 3600
+
+    backtest = {d: cfg.for_domain(d).backtest_timeout_seconds for d in _VALID_DOMAINS}
+    assert set(backtest.values()) == {1800}, backtest
+
+    # Expected budget, as documented in configs/autopilot.toml (2 backtests per
+    # domain: candidate + production baseline; crypto trains nothing).
+    expected = (
+        4 * (1800 + 2 * 1800)  # nfl/mlb/nhl/weather = 21600
+        + 2 * 1800  # crypto: evaluate_newest, no train = 3600
+        + (3600 + 2 * 60)  # economics ~= 3720
+        + (7200 + 2 * 300)  # equities ~= 7800
+    )
+    assert expected == 36720
+    assert expected < 43200, "expected sweep budget must stay under TimeoutStartSec=43200"

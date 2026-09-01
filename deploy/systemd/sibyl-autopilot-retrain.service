@@ -27,8 +27,11 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl autopilot retrain --all --config con
 # was hit again on 2026-08-16 (OPS #2967): equities (15-fold CPCV via
 # --pbo) and economics (R/Stan MCMC) each claimed up to 6h, so any run with
 # two slow domains exceeded the budget. Fixed by adding `train_timeout_seconds`
-# per domain in configs/autopilot.toml (equities: 7200s, economics: 3600s,
-# sports: 3600s default) — worst-case total is now ~10.2h with 1.8h buffer.
+# per domain in configs/autopilot.toml (equities 7200s, economics 3600s,
+# nfl/mlb/nhl/weather 1800s each) — EXPECTED total is now ~10.2h. The hard
+# ceiling if every leg burns its full cap is exactly 43200s, so the margin
+# comes from the economics/equities backtests finishing in minutes, not from
+# the caps. See the train_timeout_seconds block in configs/autopilot.toml.
 TimeoutStartSec=43200
 MemoryMax=12G
 Nice=10

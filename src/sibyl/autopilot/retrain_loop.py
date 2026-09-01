@@ -322,6 +322,26 @@ _PBO_VERDICT_REQUIRED_DOMAINS: frozenset[str] = frozenset({"equities"})
 _VALID_LIVE_GATE_MODES: tuple[str, ...] = ("advisory", "mandatory")
 
 
+def _parse_train_timeout(raw: Any, *, where: str) -> int | None:
+    """Validate a ``train_timeout_seconds`` TOML value.
+
+    ``None`` (key omitted) is the INHERIT sentinel — run_once falls back to its
+    ``timeout_seconds`` kwarg. Anything present must be a positive integer:
+    ``0`` and negatives are rejected at LOAD time rather than silently meaning
+    "no cap", because the whole point of the field is that a missing cap
+    SIGTERMs the 12h sweep (OPS #2967). Fail-closed at config parse beats
+    discovering the disarmed budget 12 hours into a retrain.
+    """
+    if raw is None:
+        return None
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(
+            f"{where}: train_timeout_seconds must be > 0; omit the key to inherit (got {value})"
+        )
+    return value
+
+
 @dataclass
 class _DomainConfig:
     min_improvement_pct: float = 0.05
@@ -339,14 +359,16 @@ class _DomainConfig:
     # ``TimeoutError`` → run_once records a distinct ``backtest_timeout``
     # decision (production left in place, retried next weekly run).
     backtest_timeout_seconds: int = 1800
-    # Wall-clock budget (seconds) for the training subprocess. ``<= 0``
-    # disables the cap (falls back to the run_once() default). Without this cap
-    # the heavy trainers (equities 15-fold CPCV via --pbo, economics R/Stan
-    # MCMC) each claimed up to 6h, so any run with two slow domains exceeded
-    # the 12h systemd TimeoutStartSec and was SIGTERM'd (OPS #2967). A capped
-    # training run records ``train_failed`` (production stays in place, retried
-    # next week) rather than killing the whole 7-domain sweep.
-    train_timeout_seconds: int = 3600
+    # Wall-clock budget (seconds) for the training subprocess. ``None`` means
+    # INHERIT the ``timeout_seconds`` kwarg run_once() was called with — it is
+    # not "no cap" and it is not zero; the config loader rejects 0 and negatives
+    # outright so a typo can never silently disarm the budget. Without a cap the
+    # heavy trainers (equities 15-fold CPCV via --pbo, economics R/Stan MCMC)
+    # each claimed up to 6h, so any run with two slow domains exceeded the 12h
+    # systemd TimeoutStartSec and was SIGTERM'd (OPS #2967). A capped training
+    # run records ``train_failed`` (production stays in place, retried next
+    # week) rather than killing the whole 7-domain sweep.
+    train_timeout_seconds: int | None = None
     # When True, run_once does NOT train its own candidate — it evaluates the
     # newest un-evaluated registry model the domain already produced elsewhere
     # (e.g. crypto's ~6-hourly on-freshness retrain registers experimental
@@ -404,7 +426,8 @@ class AutopilotConfig:
     retrain_cadence_days: int = 7
     backtest_window_days: int = 180
     backtest_timeout_seconds: int = 1800
-    train_timeout_seconds: int = 3600
+    # ``None`` = inherit run_once()'s ``timeout_seconds`` kwarg. See _DomainConfig.
+    train_timeout_seconds: int | None = None
     dry_run: bool = False
     audit_path: str = _DEFAULT_AUDIT_PATH
     # ── ADR-021 PR-C: Layer-1 live-gate defaults (per-domain overridable) ────
@@ -450,8 +473,9 @@ class AutopilotConfig:
         cfg.backtest_timeout_seconds = int(
             defaults.get("backtest_timeout_seconds", cfg.backtest_timeout_seconds)
         )
-        cfg.train_timeout_seconds = int(
-            defaults.get("train_timeout_seconds", cfg.train_timeout_seconds)
+        cfg.train_timeout_seconds = _parse_train_timeout(
+            defaults.get("train_timeout_seconds", cfg.train_timeout_seconds),
+            where="[defaults]",
         )
         cfg.dry_run = bool(defaults.get("dry_run", cfg.dry_run))
         cfg.audit_path = str(defaults.get("audit_path", cfg.audit_path))
@@ -486,8 +510,9 @@ class AutopilotConfig:
                 backtest_timeout_seconds=int(
                     overrides.get("backtest_timeout_seconds", cfg.backtest_timeout_seconds)
                 ),
-                train_timeout_seconds=int(
-                    overrides.get("train_timeout_seconds", cfg.train_timeout_seconds)
+                train_timeout_seconds=_parse_train_timeout(
+                    overrides.get("train_timeout_seconds", cfg.train_timeout_seconds),
+                    where=f"[domains.{dname}]",
                 ),
                 evaluate_newest=bool(overrides.get("evaluate_newest", False)),
                 live_gate_mode=str(overrides.get("live_gate_mode", cfg.live_gate_mode)),
@@ -1559,12 +1584,19 @@ def run_once(
             output_dir = (
                 Path(tempfile.gettempdir()) / f"sibyl_autopilot_{domain}_{int(now.timestamp())}"
             )
-        # Use the config-driven per-domain cap when set; fall back to the
-        # timeout_seconds kwarg (kept for test/script callers that pre-date the
-        # config field and may pass their own budget). Without a cap the heavy
-        # trainers (equities CPCV, economics R/Stan MCMC) each claimed up to
-        # 6h, which trips the 12h systemd TimeoutStartSec (OPS #2967).
-        effective_train_timeout = domain_cfg.train_timeout_seconds or timeout_seconds
+        # Use the config-driven per-domain cap when set; ``None`` (key omitted)
+        # inherits the timeout_seconds kwarg, kept for test/script callers that
+        # pre-date the config field and pass their own budget. The check is
+        # ``is not None``, NOT ``or`` — the loader already rejects 0/negatives,
+        # and an ``or`` would additionally treat any future falsy-but-valid
+        # value as "unset". Without a cap the heavy trainers (equities CPCV,
+        # economics R/Stan MCMC) each claimed up to 6h, which trips the 12h
+        # systemd TimeoutStartSec (OPS #2967).
+        effective_train_timeout = (
+            domain_cfg.train_timeout_seconds
+            if domain_cfg.train_timeout_seconds is not None
+            else timeout_seconds
+        )
         train_result = _run_training_subprocess(
             domain,
             output_dir,

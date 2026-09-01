@@ -49,15 +49,28 @@ backtest_timeout_seconds = 1800
 # MCMC) each claimed up to 6h; any run where two slow domains overlapped exceeded
 # the 12h TimeoutStartSec and was SIGTERM'd (OPS #2967). A capped training run
 # records `train_failed` (production left in place, retried next week) instead
-# of killing the whole sweep. 0 disables the cap. Per-domain overrides below
-# for the slow legs. 3600s (1h) is the safe default for fast XGBoost trainers.
+# of killing the whole sweep.
 #
-# Worst-case budget with current per-domain caps (sequential, 7 domains):
+# OMIT the key to inherit the caller's budget. 0 and negatives are REJECTED at
+# load (ValueError) — a disarmed cap is the exact failure this field exists to
+# prevent, so it must not be reachable by typo. Every domain sets its own value
+# below, so this [defaults] entry is a backstop for a domain added later.
+#
+# Expected budget with the current per-domain caps (sequential, 7 domains;
+# backtest legs run twice — candidate + production baseline):
 #   nfl/mlb/nhl/weather: 4 × (1800 train + 2×1800 backtest) = 21600s
 #   crypto:              0 train (evaluate_newest) + 2×1800 backtest = 3600s
-#   economics:           3600 train + 2×~60 backtest ≈ 3720s
-#   equities:            7200 train + 2×~300 backtest ≈ 7800s
-#   Total worst case:    36720s ≈ 10.2h  (1.8h buffer under the 12h systemd cap)
+#   economics:           3600 train + 2×~60 observed backtest  ≈  3720s
+#   equities:            7200 train + 2×~300 observed backtest ≈  7800s
+#   Expected total:      36720s ≈ 10.2h  (1.8h under the 12h systemd cap)
+#
+# Read that as EXPECTED, not worst case: the economics/equities backtest figures
+# are observed runtimes, not caps. If every leg burned its full cap the hard
+# ceiling is 4×5400 + 3600 + 7200 + 10800 = 43200s = exactly the 12h
+# TimeoutStartSec, i.e. zero margin. The 1.8h buffer comes from those two
+# backtests finishing in minutes, so a regression that makes EITHER of them
+# approach backtest_timeout_seconds re-opens OPS #2967 — cut a cap here, do not
+# raise TimeoutStartSec again.
 train_timeout_seconds = 3600
 
 # Default: always actually mutate registry. Set to true to dry-run from
@@ -188,6 +201,9 @@ min_improvement_pct = 0.05
 min_shadow_weeks = 4
 canary_metric = "hit_rate"
 backtest_window_days = 180
+# XGBoost + Elo trains in minutes; 30min is generous and keeps the four fast
+# legs inside the 21600s line in the [defaults] budget above.
+train_timeout_seconds = 1800
 # WS1 PR-3 binary live gate — see docs/preregistration/2026-07-binary-domains-live-gate.md.
 # NFL is WEEKLY (~16 games/wk, ~285 regular-season games). Panel review raised
 # the floors from 30/60 (a 2-week NFL sample is dominated by one weather
@@ -204,6 +220,8 @@ min_improvement_pct = 0.05
 min_shadow_weeks = 4
 canary_metric = "hit_rate"
 backtest_window_days = 180
+# XGBoost trains in minutes — see [domains.nfl].
+train_timeout_seconds = 1800
 # WS1 PR-3 binary live gate — see docs/preregistration/2026-07-binary-domains-live-gate.md.
 # MLB is DAILY in season (~12-15 games/day, event-deduped to one contract/game):
 # crypto-class floors are reachable in ~1-2wk.
@@ -219,6 +237,8 @@ min_improvement_pct = 0.05
 min_shadow_weeks = 4
 canary_metric = "hit_rate"
 backtest_window_days = 180
+# XGBoost trains in minutes — see [domains.nfl].
+train_timeout_seconds = 1800
 # WS1 PR-3 binary live gate — see docs/preregistration/2026-07-binary-domains-live-gate.md.
 # NHL cadence ≈ MLB in season.
 live_gate_mode = "advisory"
@@ -234,3 +254,5 @@ min_improvement_pct = 0.05
 min_shadow_weeks = 3
 canary_metric = "ic"
 backtest_window_days = 90
+# GFS-Ensemble bias correction trains in minutes — see [domains.nfl].
+train_timeout_seconds = 1800
