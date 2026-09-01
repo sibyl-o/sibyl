@@ -64,11 +64,15 @@ DEFAULT_UNITS = (
 #: is the class that had to be read in July.
 RETIRED_UNITS: dict[str, str] = {
     "sibyl-paper-crypto": (
-        "retired 2026-08-29: decision-row recording stopped 2026-07-15 and the "
-        "book traded six more weeks writing only record_only=true rows; ladder is "
-        "model-independent with v18 off so shadow-vs-production pairing is vacuous; "
-        "sibyl-crypto-rv-soak is the domain's research vehicle. Unit files are "
-        "retained pending the 07-15 postmortem — this entry only stops the alarm."
+        "retired 2026-08-29: commit d296a135 (PR #1353, 2026-07-15) wrapped every "
+        "_record_alpha_prediction call site in a crypto guard and replaced them with "
+        "an end-of-cycle writer that hardcodes record_only=True, on the stated "
+        "premise that 'crypto paper is observe-only ($0 live), so every row is a "
+        "forecast, not a trade'. The book's own journal falsifies that premise "
+        "(Approved: 40, Fills: 12), and it wrote zero record_only=false rows for its "
+        "final six weeks. Whether the book retained standalone measurement value is "
+        "OPEN — settle it in the 07-15 postmortem before deleting unit files or "
+        "rows. This entry only stops the alarm."
     ),
 }
 
@@ -79,11 +83,24 @@ RETIRED_UNITS: dict[str, str] = {
 STATUS_PATH = Path(os.environ.get("SIBYL_PAPER_WATCHDOG_STATUS", "data/paper_watchdog_status.json"))
 
 
-def _expected_units() -> list[str]:
+def _expected_units(rearmed: set[str] | None = None) -> list[str]:
+    rearmed = rearmed or set()
     raw = os.environ.get("SIBYL_PAPER_WATCHDOG_UNITS", "")
     if raw.strip():
         units = [u.strip() for u in raw.split(",") if u.strip()]
         if units:
+            # FULL REPLACEMENT, not an addition — it replaces the defaults AND the
+            # retirement filter. Listing one unit here monitors ONLY that unit and
+            # silently drops the other six, which is the opposite of what "re-arm
+            # crypto without a deploy" sounds like. Say so where it takes effect.
+            rearmed = sorted(set(units) & set(RETIRED_UNITS))
+            if rearmed:
+                logger.warning(
+                    "SIBYL_PAPER_WATCHDOG_UNITS re-arms retired unit(s) %s and is a "
+                    "FULL override — only %d unit(s) are now watched",
+                    rearmed,
+                    len(units),
+                )
             return units
         # A malformed env var (",", whitespace) must not silently disable
         # ALL monitoring — fall back loudly to the defaults.
@@ -91,7 +108,39 @@ def _expected_units() -> list[str]:
     # An explicit env list wins over retirement, so an operator can re-arm a
     # retired unit without a deploy — resurrecting a book must not require a code
     # change to become monitored again.
-    return [u for u in DEFAULT_UNITS if u not in RETIRED_UNITS]
+    return [u for u in DEFAULT_UNITS if u not in RETIRED_UNITS or u in rearmed]
+
+
+def _detect_resurrected(rearmed: set[str]) -> set[str]:
+    """Retired units observed RUNNING — they must be watched again.
+
+    Retiring a unit while its files are retained creates the mirror of the
+    2026-07-07 blind spot: `systemctl enable --now` produces a book that trades
+    while the watchdog no longer expects it, so its next crash is silent. Before
+    retirement that crash alarmed.
+
+    This is NOT the rejected `is-enabled` design. systemd state is read as
+    positive evidence to ADD a unit, never as grounds to drop one, so it cannot
+    silence the disabled-but-expected alarm this file exists for.
+
+    The result LATCHES (persisted in the status JSON) and that is the load-bearing
+    part: re-arming from live state alone would evaporate at the exact moment it
+    matters — the book dies, is no longer active, is therefore no longer expected,
+    and the crash goes unreported.
+    """
+    found = set(rearmed)
+    for unit in RETIRED_UNITS:
+        if unit in found:
+            continue
+        if _unit_state(unit) == "active":
+            logger.warning(
+                "retired unit %s is RUNNING — re-arming monitoring for it. Either "
+                "stop it, or remove it from RETIRED_UNITS to make the return "
+                "deliberate.",
+                unit,
+            )
+            found.add(unit)
+    return found
 
 
 def _probe(unit: str, *scope_args: str) -> str:
@@ -212,7 +261,9 @@ def _notify_recovery(recovered: list[str]) -> bool:
 
 
 def main() -> int:
-    units = _expected_units()
+    prev = _previous_status()
+    rearmed = _detect_resurrected(set(prev.get("rearmed") or []))
+    units = _expected_units(rearmed)
     states = {u: _unit_state(u) for u in units}
     unhealthy = {u: s for u, s in states.items() if s != "active"}
 
@@ -220,7 +271,6 @@ def main() -> int:
     # re-alert while still down — not every 10-minute tick. Recovery gets one
     # notification. State lives in the status JSON (/tmp = tmpfs on gmk, so a
     # reboot re-alerts once — acceptable).
-    prev = _previous_status()
     prev_unhealthy = {u for u, st in (prev.get("states") or {}).items() if st != "active"}
     last_alert_at = prev.get("last_alert_at")
     now = datetime.now(UTC)
@@ -254,6 +304,8 @@ def main() -> int:
     status = {
         "checked_at": now.isoformat(),
         "expected": units,
+        # Latched: a retired unit seen running stays watched even after it dies.
+        "rearmed": sorted(rearmed),
         "states": states,
         "healthy": not unhealthy,
         "last_alert_at": alerted_at,
