@@ -551,7 +551,7 @@ configs/
 
 ### Deployment
 
-496 systemd units (239 system-scope + 257 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
+498 systemd units (239 system-scope + 259 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
 deploy/systemd/        (system-scope)
@@ -579,7 +579,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1320 files, ~450K LOC |
+| Python source | ~1325 files, ~454K LOC |
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 249 files (130 lib + 119 test, ~25K + ~26K LOC) |
@@ -590,7 +590,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | Research items | 408 (across 22 categories) |
 | Trained models | 240+ registered (PG registry is source of truth, ADR-011; 6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + NHL `nhl_honest_20260711` (ADR-025 rebaseline, version 0) + Weather v2 — MLB `mlb_20260712` REVOKED 2026-08-08 on its failed ADR-025 look-1 verdict; 1 shadow: Equities v8_use_meta_features, soaking vs v7 — its registered IC=0.158/IR=1.221/PBO=0.0 was measured on the basis **ADR-028 invalidated** and has not been re-scored; v8c demoted). Under ADR-028 the equities promotion bar is Rank IC **0.0563** / IR **1.88** (v7's recipe retrained on shared-calendar cross-sections), deliberately not the deployed artifact's own 0.0474. Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist), Tradier (equities+options, sandbox/live), Ironbeam (CME futures execution), Bybit (standalone — crypto perp/LOB capture) |
-| Systemd units | 496 (239 system-scope + 257 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 498 (239 system-scope + 259 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | **v1.0.0** (2026-06-15) — v1.0 GA cut per ADR-006 (all 12 mechanical criteria met) |
 

@@ -3989,3 +3989,41 @@ path `/home/sibyl/sibyl/data/verdict_ledger/verdicts.log` verbatim (Task 4's
 deliberate, verified-real citation), which the hardcoded-path linter flags
 as 1 new unanchored absolute path; a source-code fix is out of this docs-only
 task's scope and is left for the operator/next task to anchor or allowlist.
+
+## Session 2026-08-31/09-01 — Verdict Shepherd M1 ships, deploys, and records the first operator adjudication (PRs #2054 #2064 #2067 #2068 + B-3 #1948)
+
+The shepherd went from plan to production in one arc: 12 SDD tasks with
+per-task mutation-proofed reviews, a fable whole-branch review (caught the
+re-poll job-closure wedge — a crash between the adjudication append and job
+closure would have wedged the job open forever), and a 21-leg external panel
+(F8) whose adjudicator live-probed the venue and found what every internal
+layer missed: **`gh pr list --state closed` INCLUDES merged PRs** — all the
+test fakes had modeled the two states as disjoint, so the withdrawn pass
+would have double-processed every merged PR (CN-1; 28 confirmed-new findings,
+9 fixed pre-merge, fakes corrected to model closed ⊇ merged). Merged as
+`23ebde81` (#2054) after a green 31,739-test suite.
+
+The gmk deploy's three first ticks were a compressed field test, each failure
+the designed containment doing its job: (1) claude binary not on the unit
+PATH — draft-failure page sent, OnFailure fired; fixed with a host drop-in
+pinning `SIBYL_CLAUDE_CLI_BIN`; (2) the memo drafted and linted clean, then
+died at `git push` — **gmk's deploy SSH key is read-only** — fixed by #2064
+(`_push_branch`, HTTPS-first through the gh credential helper per the
+dispatch-worker precedent; panel F9's one blocker, exception chaining through
+the fallback, folded in); (3) exit 42, Result=success: draft PR #2067 staged
+and paged, 345 MiB peak → #2068 right-sized `MemoryMax` to 768M with the
+measurement pinned by test (panel F10; ancestor cgroup chain verified
+cap-free). B-3 (#1948) merged; the six B-4 liveness-flood issues closed.
+
+Same morning, the loop earned its existence: the operator adjudicated A7
+through it — **adopt / option-1** (the C4 tolerance calibration: the F1
+forensic's remedy — τ=0.030 was mis-specified, 37% null false-fire, correct
+≈0.065 — executed the identification-safe way the A8 DQ demands, on a fresh
+pipeline-null corpus). The memo, drafted blind with only the kernel + A7
+docs in its pack, had independently converged on the forensic's remedy; its
+one blind spot (naming the amendment "A8", a taken number) is corrected in
+the operator note — the successor amendment is **A9**. PR #2067 merged
+`258e64fb`; the next tick polled the file at the merge commit and wrote the
+first `adjudications.log` row; the identity is terminally adjudicated and
+`eligible()` now excludes it. Six days from verdict to adjudicated answer —
+the previous A7 verdict sat unread for three.

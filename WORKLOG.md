@@ -40,6 +40,26 @@ Purpose: a solo operator's cross-area timeline (infra ⇄ ops ⇄ models ⇄ mat
 be pasted into LLM conversations as context. Ask it questions like "what was I doing in
 mid-June" or "when did the equities rebaseline happen".
 
+## 2026-08-31 → 2026-09-06
+
+**areas:** research (RSI agent layer, new), monitoring, deploy, cli, docs
+
+**shipped:**
+- **Verdict Shepherd M1 — built, quadruple-reviewed, merged, deployed, and proven with a real adjudication in ~36 hours** (#2054 `23ebde81`; hotfixes #2064 push-HTTPS-first + #2068 MemoryMax-768M-measured; adjudication #2067 `258e64fb`): four new monitoring modules (store/pack/memo/runtime), CLI `sibyl monitor verdict-shepherd` (0/42/1), `sibyl-verdict-shepherd.{service,timer}` in the new `sibyl-research.slice`, `scripts/rsi_launch_preflight.py`, B-4 liveness coalescing, automerge fence for `docs/adjudications/`. Review gauntlet: per-task mutation-proofed reviews → fable whole-branch (re-poll closure wedge) → 21-leg panel F8 (CN-1: gh closed ⊇ merged — every fake modeled them disjoint) → panels F9/F10 on the hotfixes. 25 controller rulings.
+- **First operator adjudication through the loop**: A7 `terminal_non_powerable` → adopt/option-1 (C4 tolerance calibration — the F1 forensic's remedy, identification-safe; successor amendment renumbered A9), recorded in `adjudications.log` by the poll tick, six days after the verdict fired.
+- B-3 #1948 merged (disabled+failed units report exit code); six B-4 flood issues closed (#2043 #2034 #2023 #2002 #1936 #1987).
+
+**decisions:**
+- Ruling 5: A8 has NO verdict-ledger row (VOID lives only in the prereg doc) — M1 live scope is A7-only; never seed a synthetic row; §6 falsifier runs at n=1 until A8's real identity pins.
+- Ruling 18: the exit truth table outranks the F7-pinned return shape — `PollOutcome` grew so a conflict page is a detection.
+- Adjudication: adopt option-1; the memo's "A8" amendment number collides with the voided re-gate campaign → **A9** (operator note records the renumber).
+
+**incidents:**
+- gmk deploy SSH key is READ-ONLY — first live push died after a successful draft; every push path must go HTTPS via the gh credential helper (#2064). Host drop-in carries `SIBYL_CLAUDE_CLI_BIN` for the unit.
+- Transient Anthropic 429s killed two parallel implementer agents mid-task (both resumed cleanly from their interruption points).
+
+**state:** shepherd timer LIVE (15-min, quiet exit-0 until a new eligible verdict); A7 pinned identity adjudicated; preflight shows only the sibling outcome-kind row. Next science: draft the A9/C4 calibration amendment. NFL props Kalshi look ≈ Sep 22. MLB still has no production model.
+
 ## 2026-08-24 → 2026-08-30
 
 **areas:** nfl_props (new), research, autopilot, ledger, prereg, deploy, docs
