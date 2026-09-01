@@ -45,6 +45,37 @@ class EnsembleConfig:
     require_unanimous_edge: bool = True  # Only emit if ALL agreeing strategies see edge > 0
 
 
+#: Keys the ensemble computes itself. Excluded from the child-carry so a child
+#: cannot pre-empt or forge them, and so `forecast_prob` keeps flowing through the
+#: ADR-021 #24 blend below rather than being carried verbatim.
+_ENSEMBLE_OWNED_KEYS = frozenset(
+    {
+        "contributing_strategies",
+        "vote_agreement",
+        "combination_method",
+        "individual_edges",
+        "individual_confidences",
+        "forecast_prob",
+        "child_metadata_conflicts",
+    }
+)
+
+
+def _values_agree(a: Any, b: Any) -> bool:
+    """Did two children stamp the same value?
+
+    Deliberately conservative: anything not definitively equal counts as a
+    conflict. A numpy array's ``==`` returns an array whose truthiness raises,
+    and NaN never equals itself. In both cases refusing to carry is the safe
+    direction -- the alternative is asserting a group verdict about a value we
+    could not actually compare.
+    """
+    try:
+        return bool(a == b)
+    except Exception:
+        return False
+
+
 class SignalEnsembleStrategy(TradingStrategy):
     """Multi-strategy signal ensemble with confidence-weighted voting.
 
@@ -203,13 +234,49 @@ class SignalEnsembleStrategy(TradingStrategy):
         model_prob = sum(w * s.model_prob for w, s in zip(weights, signals))
         confidence = (sum(s.confidence for s in signals) / len(signals)) * agreement_ratio
 
-        metadata: dict[str, Any] = {
-            "contributing_strategies": [s.strategy for s in signals],
-            "vote_agreement": agreement_ratio,
-            "combination_method": self._config.combination_method,
-            "individual_edges": [s.edge_cents for s in signals],
-            "individual_confidences": [s.confidence for s in signals],
-        }
+        # Child metadata has to survive this rebuild. The method constructs a NEW
+        # dict and returns a NEW Signal, so everything a child stamped is dropped
+        # unless carried explicitly. That has now cost two keys: ADR-021 #24
+        # (`forecast_prob`, hand-copied back below) and weather's `quote_basis`
+        # provenance verdict, whose loss re-arms LiveTrader's second-read fallback
+        # and lets a synthetic `mid +- half_spread` be recorded as a real venue
+        # touch. Carrying a whitelist would just queue up the next casualty, so
+        # carry by RULE instead.
+        #
+        # The rule: a key is a property of the GROUP only when every contributing
+        # child stamped it AND all stamped the same value. Present-in-some is not
+        # agreement -- the silent children never asserted it. A key the children
+        # DISAGREE on is dropped and named in `child_metadata_conflicts`, never
+        # resolved to one child's value: picking a winner would invent a group
+        # verdict that no member actually holds, which is the exact class of
+        # silent wrongness the provenance work exists to remove.
+        child_metas = [s.metadata or {} for s in signals]
+        shared: set[str] = set(child_metas[0]) if child_metas else set()
+        for m in child_metas[1:]:
+            shared &= set(m)
+        carried: dict[str, Any] = {}
+        conflicts: list[str] = []
+        for key in sorted(shared - _ENSEMBLE_OWNED_KEYS):
+            first = child_metas[0][key]
+            if all(_values_agree(m[key], first) for m in child_metas[1:]):
+                carried[key] = first
+            else:
+                conflicts.append(key)
+
+        metadata: dict[str, Any] = dict(carried)
+        if conflicts:
+            metadata["child_metadata_conflicts"] = conflicts
+        # Ensemble-owned keys are written LAST so a child cannot forge the vote
+        # record by stamping one of these names.
+        metadata.update(
+            {
+                "contributing_strategies": [s.strategy for s in signals],
+                "vote_agreement": agreement_ratio,
+                "combination_method": self._config.combination_method,
+                "individual_edges": [s.edge_cents for s in signals],
+                "individual_confidences": [s.confidence for s in signals],
+            }
+        )
 
         # ADR-021 #24 (crypto YES-prob coherence): stamp the calibrated P(YES)
         # FORECAST onto the combined signal, exactly as directional.py does at

@@ -761,3 +761,109 @@ class TestForecastProbStamp:
         # model_prob = .9*.9 + .1*.5 = 0.86 → forecast = 0.14.
         assert combined.model_prob == pytest.approx(0.86)
         assert combined.metadata["forecast_prob"] == pytest.approx(0.14)
+
+
+# -------------------------------------------------------------------
+# TestChildMetadataSurvivesCombination
+# -------------------------------------------------------------------
+
+
+class TestChildMetadataSurvivesCombination:
+    """`_combine_signals` must not silently drop what its children stamped.
+
+    It builds a BRAND-NEW metadata dict and returns a new `Signal` with it, so
+    every key a child stamped is discarded. One key, `forecast_prob`, was
+    hand-copied back after the ADR-021 #24 incident (crypto Brier scores computed
+    on side-relative probabilities because the child's value was lost). Patching
+    one key left the hole open, and the next thing through it was weather's
+    `quote_basis` -- the provenance verdict recording WHICH price a decision was
+    made against. With it stripped, `live_trader`'s guard never fires and the
+    trader's second-read fallback re-arms, so a decision priced against a
+    synthetic `mid +- half_spread` can be recorded as a real venue touch.
+
+    These drive the PRODUCTION path (`on_market_data`), not `_combine_signals`
+    directly. A test that hand-builds the combined signal's inputs cannot observe
+    a stage that rebuilds the carrier in between -- which is precisely how six
+    review rounds missed this.
+    """
+
+    def _child(self, name, meta, *, side=Side.YES, conf=0.7):
+        sig = make_signal(strategy=name, side=side, confidence=conf)
+        sig.metadata = dict(meta)
+        return FakeStrategy(name, [sig])
+
+    def _ens(self, *children):
+        # The ensemble requires >=2 children. A strategy that emits nothing for
+        # this contract pads the roster without joining the group, which is also
+        # how a real group of size 1 arises: orthogonal strategies rarely fire on
+        # the same contract, and that is the weather book's normal case.
+        roster = [*children, FakeStrategy("silent", [])]
+        return SignalEnsembleStrategy(roster, config=EnsembleConfig(min_agreement=0.0))
+
+    @pytest.mark.asyncio
+    async def test_a_lone_childs_provenance_survives(self):
+        """The weather case: orthogonal strategies means groups of size 1."""
+        ens = self._ens(
+            self._child("cycle_sniper", {"quote_basis": "real_fresh", "quote_bid_cents": 40})
+        )
+        out = await ens.on_market_data("TEST-1", _md())
+        assert len(out) == 1
+        assert out[0].metadata["quote_basis"] == "real_fresh"
+        assert out[0].metadata["quote_bid_cents"] == 40
+
+    @pytest.mark.asyncio
+    async def test_agreeing_children_carry_the_shared_verdict(self):
+        ens = self._ens(
+            self._child("cycle_sniper", {"quote_basis": "synthetic_stale"}),
+            self._child("hrrr_override", {"quote_basis": "synthetic_stale"}),
+        )
+        out = await ens.on_market_data("TEST-1", _md())
+        assert len(out) == 1
+        assert out[0].metadata["quote_basis"] == "synthetic_stale"
+
+    @pytest.mark.asyncio
+    async def test_children_that_DISAGREE_yield_no_value_and_are_named(self):
+        """Never invent a verdict. Picking one child's value would be the same
+        class of silent wrongness this whole exercise exists to remove."""
+        ens = self._ens(
+            self._child("cycle_sniper", {"quote_basis": "real_fresh"}),
+            self._child("hrrr_override", {"quote_basis": "synthetic_stale"}),
+        )
+        out = await ens.on_market_data("TEST-1", _md())
+        assert len(out) == 1
+        meta = out[0].metadata
+        assert "quote_basis" not in meta, "a disputed key must not resolve to one side"
+        assert "quote_basis" in meta.get("child_metadata_conflicts", [])
+
+    @pytest.mark.asyncio
+    async def test_a_key_only_ONE_child_stamped_is_not_a_group_property(self):
+        """Present-in-some is not agreement: the silent children never asserted it."""
+        ens = self._ens(
+            self._child("cycle_sniper", {"tail_type": "upper"}),
+            self._child("hrrr_override", {}),
+        )
+        out = await ens.on_market_data("TEST-1", _md())
+        assert len(out) == 1
+        assert "tail_type" not in out[0].metadata
+
+    @pytest.mark.asyncio
+    async def test_ensemble_owned_keys_beat_a_child_that_stamped_the_same_name(self):
+        """A child cannot forge the vote record by stamping those key names."""
+        ens = self._ens(
+            self._child("cycle_sniper", {"vote_agreement": 99.0, "combination_method": "LIES"})
+        )
+        out = await ens.on_market_data("TEST-1", _md())
+        meta = out[0].metadata
+        assert meta["vote_agreement"] != 99.0
+        assert meta["combination_method"] == "confidence_weighted"
+        assert meta["contributing_strategies"] == ["cycle_sniper"]
+
+    @pytest.mark.asyncio
+    async def test_forecast_prob_recomputation_still_wins(self):
+        """ADR-021 #24's fix must survive: the ensemble's blend, not a carried copy."""
+        ens = self._ens(
+            self._child("a", {"forecast_prob": 0.10}, side=Side.NO, conf=0.5),
+            self._child("b", {"forecast_prob": 0.10}, side=Side.NO, conf=0.5),
+        )
+        out = await ens.on_market_data("TEST-1", _md())
+        assert out[0].metadata["forecast_prob"] == pytest.approx(0.10)
