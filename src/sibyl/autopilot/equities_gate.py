@@ -50,7 +50,16 @@ class GateDecision:
 
 
 def _metrics(meta: dict[str, Any]) -> dict[str, Any]:
-    return meta.get("metrics") or {}
+    """The metrics block, or an empty one — never a non-dict.
+
+    `meta.get("metrics") or {}` let a truthy NON-dict (a list, a string) through,
+    and every caller then did `.get(...)` on it. `resolve_gate_bar` originally
+    guarded that at ITS entry with a comment claiming `decide()` was covered too;
+    it was not, because `decide()` reads `_metrics()` directly. Guarding here
+    makes the comment true instead of merely reassuring.
+    """
+    m = meta.get("metrics")
+    return m if isinstance(m, dict) else {}
 
 
 def _rank_ic(meta: dict[str, Any]) -> float:
@@ -105,13 +114,12 @@ def resolve_gate_bar(meta: dict[str, Any], *, source: str = "") -> BarResolution
     """
     from sibyl.domains.equities.trainer import SAMPLING_BASIS
 
+    # `_metrics` now guarantees a dict, so the isinstance check that used to sit
+    # here is gone rather than left as a branch nothing takes. A truthy non-dict
+    # `metrics` (a list, a string) is normalised to {} at the source, which is
+    # also what makes `decide()` safe — the guard was previously HERE with a
+    # comment claiming it covered `decide()`, which read `_metrics()` directly.
     m = _metrics(meta)
-    if not isinstance(m, dict):
-        # `_metrics` is `meta.get("metrics") or {}`, so a truthy NON-dict (a list,
-        # a string) passes straight through and `.get` below would raise
-        # AttributeError out of a function documented never to raise. Guarded
-        # here rather than at the caller so `decide()` is protected too.
-        return BarResolution(None, None, f"metrics is not an object: {type(m).__name__}", source)
     # `is not None`, NOT `or` — an explicit 0.0 is a real claim ("this recipe has
     # no measurable skill"), and truthiness would silently replace it.
     bar = m.get("gate_bar_rank_ic")
@@ -227,9 +235,30 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
     # "the incumbent recipe has no measurable skill" — and truthiness would silently
     # substitute the artifact's number for it, gating on precisely the value the
     # paragraph above rejects.
+    # KNOWN GAP, DELIBERATELY NOT CLOSED HERE (panel round 2, finding E1).
+    # When `gate_bar_rank_ic` is absent this falls back to `_rank_ic(prod_meta)` —
+    # the ARTIFACT — which contradicts the paragraph above. Routing this through
+    # `resolve_gate_bar()` and refusing instead is almost certainly right, but it
+    # changes what the WEEKLY RETRAIN will promote and reddens 9 existing tests
+    # that assert the fallback on purpose. That is a decision about this gate's
+    # contract, not a drive-by fix inside a PR about the tournament's bar, so it
+    # is filed rather than smuggled. What IS fixed here: the fallback value is
+    # now validated by the same numeric guards as the resolved path, so a
+    # bool/NaN/inf/negative/>1.0 artifact IC cannot reach the ratio.
     m = _metrics(prod_meta)
     gate_bar = m.get("gate_bar_rank_ic")
     prod_ic = _rank_ic(prod_meta) if gate_bar is None else gate_bar
+    if isinstance(prod_ic, bool) or not isinstance(prod_ic, (int, float)):
+        return GateDecision(
+            promote=False,
+            reason=f"incumbent bar is not a measurement: {prod_ic!r}",
+        )
+    prod_ic = float(prod_ic)
+    if not math.isfinite(prod_ic) or prod_ic > 1:
+        return GateDecision(
+            promote=False,
+            reason=f"incumbent bar is not a rank correlation: {prod_ic!r}",
+        )
 
     # THE BAR CARRIES ITS OWN BASIS, and it must be checked separately. The equality
     # test above compares the two ARTIFACTS' bases — but the number actually divided

@@ -74,6 +74,22 @@ class _InstanceOnlyFlag:
             )
         return self._func(obj)
 
+    def __set__(self, obj: Any, value: Any) -> None:
+        """Refuse assignment — and this is what makes it a DATA descriptor.
+
+        Without `__set__` this is a NON-data descriptor, so `t.FLAG = True`
+        succeeds by writing the instance `__dict__`, which then WINS over the
+        descriptor on every later read. The hand-set flag would be back, exactly
+        the thing this class exists to prevent, and silently. Defining `__set__`
+        closes the write and makes reads take precedence over `__dict__` too.
+        """
+        raise AttributeError(
+            f"{self._name} is derived and read-only — it reflects whether this "
+            "instance's bar resolved with provenance. Assigning to it would "
+            "restore the hand-set flag that vouched for a retired measurement "
+            "for four weeks. Change the BAR, not the badge."
+        )
+
 
 def _tournament_adr005_bypass() -> bool:
     """True if SIBYL_TOURNAMENT_BYPASS_ADR005_GATE is truthy (env escape hatch,
@@ -2304,6 +2320,30 @@ class Tournament:
 # ---------------------------------------------------------------------
 
 
+def _invalid_bar_reason(value: Any) -> str:
+    """Why ``value`` is not a usable IC bar, or "" if it is.
+
+    The SAME shape checks `resolve_gate_bar` applies to a resolved bar. They
+    existed only there, so the constructor-override path — the one the tests and
+    every ad-hoc caller actually use — accepted `True` (a 1.0 bar, since bool is
+    an int subclass), NaN (every comparison false, so nothing ever prunes or
+    promotes), a negative bar (inverts every `>=`), and 5.63 (prunes the whole
+    board). A guard on one branch of two is not a guard.
+    """
+    if isinstance(value, bool):
+        return "a boolean is not a measurement"
+    if not isinstance(value, (int, float)):
+        return f"not a number ({type(value).__name__})"
+    v = float(value)
+    if not math.isfinite(v):
+        return "not finite"
+    if v < 0:
+        return "negative — it would invert every comparison that consumes it"
+    if v > 1:
+        return "greater than 1.0 — not a rank correlation"
+    return ""
+
+
 def _resolve_equity_bar(path: Path | str) -> BarResolution:
     """Load the equities gate bar from model metadata, or a refusal.
 
@@ -2392,19 +2432,46 @@ class EquityTournament(Tournament):
         # bar?"). Tests legitimately pass an explicit bar, so this path is
         # exercised often; it must be honest rather than merely available.
         self._bar_overridden = baseline_ic is not None
-        if baseline_ic is None and self._bar.resolved:
+        if self._bar_overridden:
+            # VALIDATE THE OVERRIDE TOO. The numeric refusals (bool, non-finite,
+            # negative, > 1.0) were implemented on the RESOLVED path and left
+            # open on the path callers actually use, so `baseline_ic=True`
+            # became a 1.0 bar and `float("nan")` made every comparison false.
+            # Fail-closed on one branch only is not fail-closed.
+            bad = _invalid_bar_reason(baseline_ic)
+            if bad:
+                raise ValueError(
+                    f"baseline_ic={baseline_ic!r} is not a usable bar: {bad}. "
+                    "An explicit bar is still a measurement claim and is held to "
+                    "the same shape as a resolved one."
+                )
+            # An explicit argument is a DELIBERATE act at the call site; the
+            # incident was an invisible DEFAULT. So an override is honoured for
+            # prune and promotion alike — the asymmetry in the previous revision
+            # (prune refused it, promotion compared against it) meant the number
+            # the code called "never vouched for" was the live promotion bar.
+            # What it does NOT inherit is the measured bar's PROVENANCE; see
+            # `_static_bar_source`.
+            logger.warning(
+                "equities bar OVERRIDDEN to %s by the caller — resolved value was "
+                "%s (%s). Prune and promotion will both use the override; its "
+                "provenance is recorded as unverified.",
+                baseline_ic,
+                self._bar.bar,
+                self._bar.reason or "resolved",
+            )
+        elif self._bar.resolved:
             baseline_ic = self._bar.bar
-        if self._bar_overridden or (baseline_ic is None and not self._bar.resolved):
+        else:
             # Surface the refusal. `_resolve_equity_bar` records WHY it refused
             # and nothing ever read it, so an unresolvable bar was silently
             # dead-on-arrival: prune info-skips, promotion refuses, and the
             # system looks healthy while never doing either.
-            if not self._bar_overridden:
-                logger.error(
-                    "equities bar unresolved (%s) — auto-prune and promotion are "
-                    "DISABLED for this domain until the bar's provenance is fixed",
-                    self._bar.reason or "no reason recorded",
-                )
+            logger.error(
+                "equities bar unresolved (%s) — auto-prune and promotion are "
+                "DISABLED for this domain until the bar's provenance is fixed",
+                self._bar.reason or "no reason recorded",
+            )
         super().__init__(
             domain="equities",
             state_path=state_path,
@@ -2425,11 +2492,14 @@ class EquityTournament(Tournament):
         retired it. Tying the flag to the resolution makes the assertion
         re-evaluate itself every run.
 
-        A constructor override is deliberately NOT reliable: the caller's number
-        was not measured here, so nothing about it has been verified. Vouching
-        for it would rebuild the incident inside its own fix.
+        A VALIDATED constructor override counts. It is a deliberate act at the
+        call site, unlike the invisible default that caused the incident, and it
+        is held to the same numeric shape as a resolved bar. Treating it as
+        unreliable while `_baseline_reference_ic()` still returned it made prune
+        and promotion disagree about the same number — the worse failure.
+        Provenance is tracked separately, in `_static_bar_source`.
         """
-        return self._bar.resolved and not self._bar_overridden
+        return self._bar_overridden or self._bar.resolved
 
     def _static_bar_source(self) -> str:
         if self._bar_overridden:

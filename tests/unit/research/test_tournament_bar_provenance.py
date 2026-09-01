@@ -294,27 +294,57 @@ class TestTheNullsThatWereNotMeasured:
         assert t._baseline_reference_ic() is None
 
 
-class TestAnOverriddenBarIsNotVouchedFor:
-    """An explicit bar is not the measured one, and must not inherit its badge."""
+class TestAnExplicitOverrideIsHonouredButNotVouchedFor:
+    """An override is a deliberate act; the incident was an invisible default.
 
-    def test_override_is_not_reliable_and_is_not_attributed_to_metadata(
-        self, tmp_path: Path
-    ) -> None:
+    An earlier revision made an override un-prunable while
+    `_baseline_reference_ic()` still returned it, so the number the code called
+    "never vouched for" was the live PROMOTION bar and prune refused the same
+    value promotion compared against. That asymmetry was worse than either
+    consistent answer. A validated override is now used by both; what it does
+    not inherit is the measured bar's PROVENANCE.
+    """
+
+    def test_it_is_used_by_prune_and_promotion_alike(self, tmp_path: Path) -> None:
         t = EquityTournament(state_path=tmp_path / "s.json", baseline_ic=RETIRED_BAR)
         assert t.baseline_ic == pytest.approx(RETIRED_BAR)
-        assert t.STATIC_BASELINE_RELIABLE is False, (
-            "a caller-supplied number was never measured here; vouching for it "
-            "rebuilds the incident inside its own fix"
+        assert t.STATIC_BASELINE_RELIABLE is True
+        assert t._baseline_reference_ic() == pytest.approx(RETIRED_BAR), (
+            "prune and promotion must compare against the same number"
         )
+
+    def test_it_is_never_attributed_to_the_metadata(self, tmp_path: Path) -> None:
+        """The audit trail must not claim metadata supplied a caller's number.
+
+        The stamp is read to re-adjudicate past prunes after a bar is
+        invalidated; a false provenance corrupts exactly that query.
+        """
+        t = EquityTournament(state_path=tmp_path / "s.json", baseline_ic=RETIRED_BAR)
         assert "metadata.json" not in t._static_bar_source()
         assert "override" in t._static_bar_source()
+        assert "unverified" in t._static_bar_source()
 
-    def test_an_overridden_bar_cannot_prune(self, tmp_path: Path) -> None:
-        """The consequence: the fossil API stays available but inert."""
-        t = EquityTournament(state_path=tmp_path / "s.json", baseline_ic=RETIRED_BAR)
-        _seed(t, "winner", 0.30)
-        _seed(t, "between", 0.10)
-        assert t.prune_underperformers() == []
+    @pytest.mark.parametrize(
+        "bad,why",
+        [
+            (True, "a boolean is an int subclass, so it would become a 1.0 bar"),
+            (float("nan"), "every comparison against NaN is false"),
+            (float("inf"), "nothing could ever clear it"),
+            (-0.05, "a negative bar inverts every comparison"),
+            (5.63, "a decimal slip would prune the whole board"),
+        ],
+    )
+    def test_an_invalid_override_is_REFUSED_at_construction(
+        self, tmp_path: Path, bad: object, why: str
+    ) -> None:
+        """The numeric guards existed only on the resolved path.
+
+        They were written for metadata and left off the constructor — the path
+        the tests and every ad-hoc caller actually use. A guard on one branch of
+        two is not a guard.
+        """
+        with pytest.raises(ValueError, match="not a usable bar"):
+            EquityTournament(state_path=tmp_path / "s.json", baseline_ic=bad)
 
 
 class TestClassLevelAccessRefuses:

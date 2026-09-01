@@ -108,6 +108,15 @@ def _promotion_surface() -> list[Path]:
     # `strategy_tournament.py` on its first run, and naming files one at a time
     # rebuilds the gap this is closing.
     paths += sorted((_REPO / "src/sibyl/research").glob("*tournament*.py"))
+    # Found by the completeness test once it learned to see ATTRIBUTE reads.
+    # Both consume `tournament.baseline_ic` directly to gate a decision —
+    # `stacker_gate` admits cohort members, `research_cli` runs promotion Gate 2
+    # — and both were stranded by the `float | None` widening, caught only by
+    # CI's full-repo typecheck.
+    paths += [
+        _REPO / "src/sibyl/domains/crypto/stacker_gate.py",
+        _REPO / "src/sibyl/cli/research_cli.py",
+    ]
     return [p for p in paths if p.is_file()]
 
 
@@ -125,7 +134,15 @@ def test_the_surface_covers_every_decider():
         if "test" in path.parts:
             continue
         text = path.read_text(errors="ignore")
-        if "baseline_ic" in text and ("_baseline_reference_ic" in text or "prune" in text):
+        # ATTRIBUTE READS COUNT. The first version keyed on the METHOD name
+        # `_baseline_reference_ic`, which is precisely the heuristic that missed
+        # `crypto/stacker_gate.py` and `cli/research_cli.py` — both read the
+        # plain attribute `tournament.baseline_ic`, and both then failed CI's
+        # full-repo typecheck. A test written to catch a class of miss must not
+        # reproduce the miss.
+        if ".baseline_ic" in text or (
+            "baseline_ic" in text and ("_baseline_reference_ic" in text or "prune" in text)
+        ):
             deciders.append(path)
     missing = sorted(str(p.relative_to(_REPO)) for p in deciders if p.resolve() not in swept)
     assert not missing, (
