@@ -197,9 +197,12 @@ def verdict_shepherd_impl(
     does not flip this on by default (design §5): the operator must ask for
     it explicitly per invocation.
 
-    `--pending` is read-only: it prints `pending_summary` and always exits 0,
-    never calling `tick` at all (T11's launch-preflight surface, wired here
-    early per the task brief).
+    `--pending` is read-only: it prints `pending_summary` and exits 0, never
+    calling `tick` at all (T11's launch-preflight surface, wired here early
+    per the task brief). `pending_summary`'s own docstring states that being
+    fail-open is the CALLER's contract, not its own — so this wraps the call
+    the same way the tick call below is wrapped: a corrupt ledger prints one
+    line and returns `1` rather than an uncaught traceback.
     """
     import subprocess
     from pathlib import Path as _Path
@@ -224,9 +227,12 @@ def verdict_shepherd_impl(
             resolved.add(ident)
 
     if pending:
-        print(
-            pending_summary(store_dir=store_path, allowlist=resolved) or "no unadjudicated verdicts"
-        )
+        try:
+            summary = pending_summary(store_dir=store_path, allowlist=resolved)
+        except Exception as exc:  # noqa: BLE001 - the CLI is the outermost boundary
+            print(f"pending_summary failed: {type(exc).__name__}: {exc}")
+            return 1
+        print(summary or "no unadjudicated verdicts")
         return 0
 
     try:

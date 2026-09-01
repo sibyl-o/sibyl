@@ -43,6 +43,32 @@ def _directive(lines: list[str], key: str) -> list[str]:
     return [s[len(prefix) :] for line in lines if (s := line.strip()).startswith(prefix)]
 
 
+def _directive_joined(lines: list[str], key: str) -> str:
+    """The FULL logical value of the first `key=` directive, joining any
+    `\\`-continued lines the way systemd itself does.
+
+    `_directive` alone only sees the single physical line that literally
+    starts with `key=` — for `ExecStart`'s multi-line backslash-continued
+    form, that is just the binary + subcommand, and the `--root`/
+    `--store-dir`/`--allowlist` arguments on the following lines went
+    unpinned. This walks forward from that line, stripping and re-joining
+    each continued line, until a line WITHOUT a trailing `\\` is found
+    (inclusive)."""
+    prefix = f"{key}="
+    for i, raw in enumerate(lines):
+        stripped = raw.strip()
+        if not stripped.startswith(prefix):
+            continue
+        parts = [stripped[len(prefix) :]]
+        j = i
+        while parts[-1].rstrip().endswith("\\"):
+            parts[-1] = parts[-1].rstrip()[:-1].rstrip()
+            j += 1
+            parts.append(lines[j].strip())
+        return " ".join(parts)
+    return ""
+
+
 # --- existence -----------------------------------------------------------
 
 
@@ -194,6 +220,24 @@ def test_service_execstart_invokes_verdict_shepherd_cli() -> None:
     assert starts, "[Service] must set ExecStart"
     assert "sibyl monitor verdict-shepherd" in starts[0], (
         f"ExecStart must invoke the T10b CLI 'sibyl monitor verdict-shepherd', got {starts[0]!r}"
+    )
+
+
+def test_service_execstart_joined_pins_allowlist_and_store_dir() -> None:
+    """`test_service_execstart_invokes_verdict_shepherd_cli` above only sees
+    ExecStart's FIRST physical line (the binary + subcommand, ending in a
+    `\\` continuation) — the `--allowlist a7,a8` and `--store-dir` arguments
+    live on the backslash-continued lines after it and were unpinned. Join
+    the continuation the way systemd does and assert on the full command."""
+    content = SERVICE_FILE.read_text()
+    service_lines = _section_lines(content, "Service")
+    joined = _directive_joined(service_lines, "ExecStart")
+    assert "--allowlist a7,a8" in joined, (
+        f"ExecStart's joined command must pin --allowlist a7,a8 (T10b's M1 "
+        f"pilot scope), got {joined!r}"
+    )
+    assert "--store-dir" in joined, (
+        f"ExecStart's joined command must set --store-dir, got {joined!r}"
     )
 
 

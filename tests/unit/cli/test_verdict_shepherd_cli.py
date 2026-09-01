@@ -248,6 +248,37 @@ class TestAllowlistResolution:
         assert result.exit_code == 0, result.output
         assert seen["allowlist"] == set()
 
+    def test_general_wins_over_a_non_empty_allowlist(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """`--general` short-circuits allowlist resolution entirely (the `if
+        general: ... else: ...` in `verdict_shepherd_impl` never even looks
+        at `--allowlist` once `--general` is set) -- passing BOTH still
+        resolves to `None`, not the token set. The behavior already existed;
+        this pins it."""
+        seen: dict[str, Any] = {}
+
+        def _capture(*a: object, **kw: object) -> TickStats:
+            seen["allowlist"] = kw.get("allowlist")
+            return _stats()
+
+        _patched(monkeypatch, _capture)
+
+        result = _invoke(
+            [
+                "--root",
+                str(tmp_path),
+                "--store-dir",
+                str(tmp_path / "l"),
+                "--allowlist",
+                "a7,a8",
+                "--general",
+            ]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert seen["allowlist"] is None
+
 
 class TestPendingFlag:
     def test_pending_prints_the_summary_and_exits_zero_without_ticking(
@@ -286,6 +317,32 @@ class TestPendingFlag:
 
         assert result.exit_code == 0, result.output
         assert "no unadjudicated verdicts" in result.output
+
+    def test_pending_with_a_corrupted_ledger_exits_one_cleanly(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """`pending_summary`'s own docstring: "It MAY raise (a corrupt ledger
+        is not something to paper over); being fail-open is the CALLER's
+        contract" -- the CLI is that caller. Must print one line and exit 1,
+        never an uncaught traceback out of the CliRunner invocation."""
+
+        def _corrupt(*, store_dir: object, allowlist: object = None) -> str | None:
+            raise ValueError("corrupt verdicts.log at row 41")
+
+        monkeypatch.setattr("sibyl.monitoring.verdict_shepherd.pending_summary", _corrupt)
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l"), "--pending"])
+
+        assert result.exit_code == 1, result.output
+        # A clean `typer.Exit(1)` surfaces as `SystemExit` in CliRunner's own
+        # `result.exception` (that's normal exit-code plumbing, not a crash);
+        # what must NOT happen is the injected `ValueError` itself leaking
+        # past `verdict_shepherd_impl`'s try/except uncaught.
+        assert not isinstance(result.exception, ValueError), (
+            f"the ValueError must be caught inside verdict_shepherd_impl, not "
+            f"propagate to the CLI runner uncaught, got {result.exception!r}"
+        )
+        assert "corrupt verdicts.log at row 41" in result.output
 
 
 class TestCommandIsRegistered:
