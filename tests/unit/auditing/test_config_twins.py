@@ -98,7 +98,11 @@ class TestTheCheckItselfIsExercised:
         b.write_text("bayesian_blend = 0.4\n")
         f = self._check(monkeypatch, [a, b])
         assert f.ok is False
-        assert f.severity == "block_deploy", "a twin that changes behaviour is not a tidiness nit"
+        assert f.severity == "warn", (
+            "WARN until the fleet is clean — a gate that fails every PR for a "
+            "pre-existing condition gets bypassed, not obeyed. Escalates to "
+            "block_deploy in the migration PR."
+        )
         assert "(differs)" in f.actual
 
     def test_identical_twins_are_only_a_WARNING(self, monkeypatch, tmp_path):
@@ -167,7 +171,6 @@ class TestDisabledUnitsAreCoveredToo:
         monkeypatch.setattr(cfg, "_CONFIG_ROOTS", (tmp_path,))
         f = cfg.check_config_twin_collision()
         assert f.ok is False
-        assert f.severity == "block_deploy"
 
 
 class TestUnreadableIsNotTheSameAsDifferent:

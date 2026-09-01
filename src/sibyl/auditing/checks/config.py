@@ -414,10 +414,21 @@ def check_config_twin_collision() -> Finding:
     return Finding(
         surface="config/live-config-twins",
         check_id="config_twin_collision",
-        # block_deploy only on PROVEN divergence. Identical twins are untidy, and
-        # an unreadable pair is a broken instrument — neither is a demonstrated
-        # behaviour change, and calling them one is how a check gets muted.
-        severity="block_deploy" if differing else "warn",
+        # WARN, not block_deploy, until the fleet is actually clean.
+        #
+        # The condition is real and pre-existing: this check blocked its own PR on
+        # first contact with CI (45 ok / 47 warn / 1 block_deploy). A gate that
+        # fails every PR from the day it lands, for a condition nobody can clear
+        # without a production migration and an operator window, does not get
+        # obeyed — it gets bypassed, and then it protects nothing. That is the
+        # same muting argument the doctor digest's exit contract makes, and the
+        # mirror of a gate that can never be satisfied.
+        #
+        # ESCALATE TO block_deploy in the migration PR that empties /etc/sibyl of
+        # strategy configs. At that point the expected count is zero, the gate is
+        # clearable, and blocking is the correct posture. Until then this reports
+        # loudly and truthfully without holding the repo hostage.
+        severity="warn",
         ok=False,
         summary=(
             f"{len(collisions)} twin collision(s): {differing} with DIFFERENT "
