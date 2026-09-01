@@ -268,6 +268,11 @@ def test_base_of_inverts_extended_and_a_k5_verdict_must_re_derive_the_extend_rea
     assert v.branch == "INVALID" and any("without an 'extend' read" in r for r in v.reasons)
     b, t = _arms({s: 0.0 for s in ext.seeds}, base_shift=BAND_SHIFT, seeds=ext.seeds)
     assert not [f for f in validity_failures(b, t, ext) if "extend" in f]
+    # A malformed K (extension seeds present but not as the suffix) fails CLOSED —
+    # it cannot carry the extend-read re-derivation, so it is never "just a K=3 trial".
+    scrambled = replace(ext, seeds=(42, 2024, 7, 101, 3))
+    b, t = _arms({s: 0.0 for s in scrambled.seeds}, seeds=scrambled.seeds)
+    assert any("not as the pre-registered suffix" in f for f in validity_failures(b, t, scrambled))
 
 
 # --------------------------------------------------------------------------- #

@@ -183,7 +183,12 @@ reported.
   identity it trained under, and every run that enters ONE decision (the baseline arms
   at the gate; baseline + treatment at the verdict; the sensitivity pairs) must share
   ONE identity or the driver refuses — a change-and-revert between phases cannot mix
-  code. Ignored paths are outside the identity: a trial must not depend on ignored code.
+  code. The identity also carries a RUNTIME hash (interpreter + lightgbm/xgboost/pandas/
+  numpy/scipy/shap versions + `PYTHONHASHSEED`/`OMP`/`MKL`/`OPENBLAS` thread vars —
+  panel F15): LightGBM's determinism guarantee is conditioned on the stack, so a pip
+  upgrade between the determinism check and the trial retires the check. A git failure
+  is FATAL, never a best-effort "unavailable" identity that would compare equal to
+  itself. Ignored paths are outside the identity: a trial must not depend on ignored code.
 * **PG dependency:** `inject_adopted_features` reads the FeatureStore's adopted
   equities features from PG at train time. Each artifact records the injected list in
   `metadata.json:injected_adopted_features`; the trial is INVALID if it differs between
@@ -218,15 +223,24 @@ like) refuse without an amendment and are archived, never retrained in place, un
 the ledger keeps `prior_state = tampered` forever. A missing or chain-broken ledger, or a
 manifest recreated onto a live ledger, refuses. `--force` does not exist.
 
-**Determinism is measured, not assumed:** `--determinism-check` trains baseline seed 42
-twice into scratch directories and compares the sha256 of `test_predictions.parquet`,
-`rank_ic_per_period.json` and `feature_names.json`; a passing `determinism_check.json`
-bound to this manifest AND the current code identity is a precondition of EVERY training
-and scoring phase (a code change retires it). Without that proof an `incomplete` retry
-could not be told from a re-roll and every state above would be a claim. The only
-residual is a full deletion of the trial root, which is a fresh trial of the same
-`manifest_id` — byte-identical by the proven determinism, with the archived directories
-as the only lost evidence (§5-i).
+**Determinism is measured, not assumed:** `--determinism-check` trains BOTH arms of
+seed 42 twice (4 trains — the treatment's meta columns change the histogram layout, so
+one arm is not a proxy for the other) and compares the sha256 of
+`test_predictions.parquet`, `rank_ic_per_period.json` and `feature_names.json`. The
+resulting `determinism_check.json` is bound to this manifest, the current code AND
+runtime identity, the frozen store's byte hash and both checked config hashes, and it is
+ANCHORED as a record in the trial ledger whose line hash it carries — so the license
+dies with the store, the stack, the configs, or a cut ledger (panel F15). A passing,
+current license is a precondition of EVERY training and scoring phase. It is a smoke
+test under frozen conditions, not a proof — §5-g owns the residual (per-process hash
+randomisation, intermittent instability). Without it an `incomplete` retry could not be
+told from a re-roll and every state above would be a claim. Under an amendment, a BOUND
+slot is superseded only by NAME (`--supersede <slot>`), never en masse; a stale
+`extension.json` after a recorded amendment is archived, never a dead-end. Residuals,
+stated: a full deletion of the trial root is a fresh trial of the same `manifest_id`
+(byte-identical by the proven determinism, archives the only lost evidence), and a
+SURGICAL truncation of the ledger tail behind the determinism record is in the same
+deliberate-surgery class — both are §5-i territory, not accident-shaped.
 
 **Order is mechanical, in ONE invocation:** the three baseline seeds train; the driver
 writes `aa_report.json`, applies the feasibility gate (§4) and only then trains the
@@ -431,11 +445,13 @@ absolute bar, not the paired rail, decides PROCEED (compare the two PROCEED colu
   `trained_at`; 63-day superiority (n = 26) ≈ 9 months; the authoritative 252-day bucket
   reaches n = 26 ≈ 18 months. A PROCEED is permission to start that clock, nothing more.
 - **(i) No external anchor.** The ledger, manifest and archives live in one directory on
-  one host; deleting the whole trial root leaves no trace anywhere else. The design
-  answers that with MEASURED determinism (a fresh run of the same `manifest_id`
-  reproduces the same bytes — §3.3) rather than with a second system, because there is
-  no second system. The write-up must state that the artifacts of record were copied
-  into the repo (§6).
+  one host; deleting the whole trial root — or surgically truncating the ledger tail
+  while keeping the genesis and determinism records — leaves no trace anywhere else.
+  The design answers the accident-shaped versions of this with the ledger-anchored
+  determinism license (§3.3) and answers the deliberate versions with MEASURED
+  determinism (a fresh run of the same `manifest_id` reproduces the same bytes) rather
+  than with a second system, because there is no second system. The write-up must state
+  that the artifacts of record were copied into the repo (§6).
 
 ## §6 Launch protocol (gmk)
 
@@ -450,7 +466,8 @@ silently wins); overrides are exported inside the `bash -c` body after sourcing.
 OUT=/home/sibyl/ab_meta_$(date -u +%Y%m%d); mkdir -p "$OUT"
 cp -a /home/sibyl/sibyl/data/equities "$OUT/data_equities_frozen"
 
-# 0b. determinism — MEASURED on this host before anything else (seed 42 trained twice)
+# 0b. determinism — MEASURED on this host before anything else (both arms of seed 42,
+#     trained twice each: 4 trains, ~2.5 h at the observed median pace)
 systemd-run --user --unit=sibyl-vs10-determinism --working-directory=/home/sibyl/sibyl \
   --setenv=PYTHONUNBUFFERED=1 --property=MemoryMax=16G \
   bash -c "set -a; . /etc/sibyl/env; set +a; export SIBYL_REGISTRY_BACKEND=json; \
@@ -637,6 +654,42 @@ definition. Declined: an external WORM anchor (OpenAI 2) — no second system ex
 a new `manifest_id` per amendment (OpenAI 4b) — the amendment chain IS the lineage and a
 new id would sever the bound artifacts from it; cohort ⊆ store-universe cross-checks
 (Kimi) — the store is byte-hashed and cohorts are identical across runs.
+
+**F15 (fourth pass, on the F14 delta).** Adopted: the determinism license is BOUND —
+`determinism_check.json` now records the frozen store's byte hash, both arms' config
+hashes and the code+RUNTIME identity (interpreter, library versions, thread env vars —
+new 4th element of `code_identity`), runs BOTH arms of seed 42 (4 trains), and is
+anchored as a `kind: determinism` record in the trial ledger whose line hash the gate
+requires to still be present — so a stale license dies with the store, the stack, the
+configs, or a cut ledger (Grok C1, DeepSeek C1, GLM 1/5, Kimi H1/M1, OpenAI 3); an
+amendment supersedes a BOUND slot only by name (`--supersede`), never en masse
+(DeepSeek H2, Grok H2); a malformed K (extension seeds present but not the suffix)
+fails CLOSED in `validity_failures` instead of skipping the extend-read re-derivation
+(Grok M, DeepSeek M, GLM 3, Mistral 4, Kimi L5); a git-identity failure is fatal
+(Gemini 2, OpenAI 4, Kimi L6, Mistral 7); archive names are slug-safe and
+collision-proof (Gemini 1, GLM 2, Kimi L2, Mistral 6, OpenAI 6); a stale/orphan
+`extension.json` is archived under a recorded amendment instead of dead-ending the
+trial (Kimi M4); `--determinism-check` wraps its trains in a clean refusal (GLM 4,
+Kimi L1). Refuted against source: "arm_manifest edits make a ledger-valid chimera"
+(OpenAI C1, DeepSeek H3, Mistral 2) — the arm_manifest is a non-authoritative
+projection: `load_arm_run` never reads it and every decision input is byte-verified
+against the LEDGER record; "untracked-only trees read clean" (Grok H3) — porcelain
+includes untracked names, so `git_dirty` is true; "NaT in the DataFrame index"
+(Mistral 5) — `read_parquet(columns=…)` yields a RangeIndex; "`{type}` not
+`type(exc).__name__`" and "`ledger[0].kind` attr-access" (Kimi L4/nit) — excerpt
+shorthand; "vacuous `all()` on empty recomputed" (Kimi L4) — an empty recomputed set
+already fails the date-set equality and the n_periods range; "zero identities pass"
+(OpenAI 5) — completeness is enforced by the bound-count checks before every identity
+check. Declined with reasons: adopt-and-bind for a `started` record with complete
+artifacts (Kimi M2) and amendment-required retries after any historical completion
+(Grok H2b, DeepSeek H4) — with the bound, ledger-anchored determinism license a retry
+is provably a no-op, which is the design's answer to every retry-shaped re-roll;
+subprocess isolation for the determinism pair (OpenAI 2) — stated as a §5-g residual
+instead; hashing files the trainer never reads (Mistral 3) — the decision path consumes
+exactly the four REQUIRED artifacts and `metadata.json` is excluded from the
+determinism compare deliberately (timestamps); per-phase store re-hashing beyond the
+three existing points (Kimi L8) — a mutate-train-restore inside one invocation is
+deliberate surgery, not an accident.
 
 **F12 declined with reasons:** replacing the 0.0563 bar with a "blind" constant (Mistral 1,
 GLM C1) — the bar is ADR-028's standing promotion bar for every equities challenger,

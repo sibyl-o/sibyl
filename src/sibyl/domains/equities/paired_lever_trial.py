@@ -589,6 +589,12 @@ def validity_failures(
                     f"(decision {rep3['decision']!r}, floor {rep3['noise_floor']}) — the "
                     "extension is a rule that fires on the K=3 data, not a second look"
                 )
+        elif set(t.extension_seeds) & set(t.seeds):
+            fails.append(
+                "extension seeds present in the seed set but not as the pre-registered "
+                "suffix — an unrecognizable K cannot carry the extend-read re-derivation, "
+                "so it fails closed (panel F15)"
+            )
     return fails
 
 

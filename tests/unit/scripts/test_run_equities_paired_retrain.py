@@ -435,7 +435,26 @@ def test_unrecorded_artifacts_are_foreign_and_bound_dirs_need_an_amendment(wired
     assert _latest(root, "baseline_seed42")["prior_state"] == "foreign"
     calls.clear()
     assert m.main(_argv(root, frozen)) == 0 and calls == []  # bound: nothing retrains
+    # An amendment ALONE never touches a bound slot (panel F15: no en-masse re-roll);
+    # superseding is by NAME.
     assert m.main(_argv(root, frozen, "--amendment", "A-2", "--amendment-note", "retrain")) == 0
+    assert calls == []
+    assert (
+        m.main(
+            _argv(
+                root,
+                frozen,
+                "--amendment",
+                "A-2",
+                "--amendment-note",
+                "retrain seed 42",
+                "--supersede",
+                "baseline_seed42",
+            )
+        )
+        == 0
+    )
+    assert [c[:2] for c in calls] == [("baseline", 42)]
     assert _latest(root, "baseline_seed42")["prior_state"] == "bound"
     assert list(root.glob("baseline_seed42.superseded.A-2.*"))
 
@@ -490,7 +509,8 @@ def test_a_missing_or_broken_ledger_refuses_and_a_deleted_manifest_is_not_a_fres
     ledger = root / "attempts.jsonl"
     good = ledger.read_text()
     lines = good.splitlines()
-    lines[2] = lines[2].replace('"completed"', '"complete_"')  # first completed record
+    i = next(n for n, ln in enumerate(lines) if '"status": "completed"' in ln)
+    lines[i] = lines[i].replace('"completed"', '"complete_"')
     ledger.write_text("\n".join(lines) + "\n")
     assert m.main(_argv(root, frozen)) == 1  # chain broken
     ledger.unlink()
@@ -522,7 +542,9 @@ def test_the_determinism_check_gates_every_phase(tmp_path, monkeypatch) -> None:
     assert m.main(_argv(tmp_path, frozen, "--score-only")) == 1
     assert m.main(_argv(tmp_path, frozen, "--determinism-check")) == 0
     check = json.loads((tmp_path / "determinism_check.json").read_text())
-    assert check["identical"] is True and calls == [42, 42]
+    assert check["identical"] is True and calls == [42, 42, 42, 42]  # both arms, twice each
+    assert set(check["config_hashes"]) == {"baseline", "treatment"}
+    assert check["store_sha256"] == "abc" and check["ledger_sha256"]
     assert set(check["compared"]) == {
         "test_predictions.parquet",
         "rank_ic_per_period.json",
@@ -552,7 +574,7 @@ def test_non_deterministic_training_fails_the_check_and_the_trial_never_launches
     frozen.mkdir()
     assert m.main(_argv(tmp_path, frozen, "--determinism-check")) == 1
     assert json.loads((tmp_path / "determinism_check.json").read_text())["identical"] is False
-    assert m.main(_argv(tmp_path, frozen)) == 1 and n["calls"] == 2
+    assert m.main(_argv(tmp_path, frozen)) == 1 and n["calls"] == 4
 
 
 def test_runs_of_one_decision_must_share_a_code_identity(wired, monkeypatch) -> None:
@@ -568,12 +590,6 @@ def test_runs_of_one_decision_must_share_a_code_identity(wired, monkeypatch) -> 
     # The baseline stays bound (trained under "test"); the treatment trains under "other".
     assert m.main(_argv(root, frozen, "--arms", "treatment", *amend)) == 1
     assert not (root / "verdict.json").exists()
-
-
-def test_extension_record_must_match_the_read_and_cannot_exist_without_one(wired) -> None:
-    root, frozen, _, _ = wired
-    (root / "extension.json").write_text(json.dumps({"seeds": [42, 7, 101, 2024, 3]}))
-    assert m.main(_argv(root, frozen)) == 1  # feasible at K=3, yet an extension record exists
 
 
 def test_untracked_content_lines_bind_bytes_and_skip_the_trials_own_roots(tmp_path) -> None:
@@ -652,6 +668,66 @@ def test_training_failure_is_recorded_and_exits_one(wired, monkeypatch) -> None:
     am = json.loads((root / "baseline_seed42" / "arm_manifest.json").read_text())
     assert am["status"] == "failed" and "RuntimeError: store unreadable" in am["error"]
     assert _latest(root, "baseline_seed42")["status"] == "failed"
+
+
+def test_a_stale_determinism_license_dies_with_the_store_or_the_ledger(wired, monkeypatch) -> None:
+    root, frozen, calls, _ = wired
+    assert m.main(_argv(root, frozen)) == 0
+    # The store moves: the license was measured against other bytes — refused even
+    # under the amendment that records the move, until the check is re-run.
+    monkeypatch.setattr(m, "snapshot_store", _snapshot(digest="moved"))
+    monkeypatch.setattr(m, "store_content_hash", lambda d: ("moved", 3))
+    amend = ("--amendment", "A-1", "--amendment-note", "store regenerated")
+    assert m.main(_argv(root, frozen, *amend)) == 1
+    assert m.main(_argv(root, frozen, "--determinism-check", *amend)) == 0
+    assert m.main(_argv(root, frozen, *amend)) in (0, 3)
+
+
+def test_cutting_the_ledger_to_genesis_kills_the_determinism_license(wired) -> None:
+    root, frozen, calls, _ = wired
+    assert m.main(_argv(root, frozen)) == 0
+    ledger = root / "attempts.jsonl"
+    lines = ledger.read_text().splitlines()
+    ledger.write_text(lines[0] + "\n")  # genesis only: chain still verifies
+    calls.clear()
+    assert m.main(_argv(root, frozen)) == 1 and calls == []  # license gone WITH the tail
+
+
+def test_an_unavailable_git_identity_is_fatal(wired, monkeypatch) -> None:
+    root, frozen, calls, _ = wired
+    monkeypatch.setattr(
+        m,
+        "environment_manifest",
+        lambda **kw: {"git_sha": "unavailable: OSError", "git_dirty": None},
+    )
+    assert m.main(_argv(root, frozen)) == 1 and calls == []
+
+
+def test_code_identity_includes_the_runtime_hash() -> None:
+    env = m.environment_manifest()
+    assert isinstance(env.get("runtime_sha256"), str) and len(env["runtime_sha256"]) == 64
+    ident = m.code_identity(env)
+    assert len(ident) == 4 and ident[3] == env["runtime_sha256"]
+
+
+def test_archive_names_never_collide_and_amendment_tags_are_slugged(tmp_path) -> None:
+    d = tmp_path / "slot"
+    for _ in range(3):
+        d.mkdir()
+        (d / "x").write_text("x")
+        m._archive_dir(d, "a b/c")
+    archives = sorted(tmp_path.glob("slot.superseded.a_b_c.*"))
+    assert len(archives) == 3 and len({a.name for a in archives}) == 3
+
+
+def test_an_orphan_extension_record_is_archived_under_an_amendment_not_a_dead_end(
+    wired,
+) -> None:
+    root, frozen, _, _ = wired
+    (root / "extension.json").write_text(json.dumps({"seeds": [42, 7, 101, 2024, 3]}))
+    assert m.main(_argv(root, frozen)) == 1  # without an amendment: refuse
+    assert m.main(_argv(root, frozen, "--amendment", "A-1", "--amendment-note", "stale ext")) == 0
+    assert list(root.glob("extension.json.superseded.A-1.*"))
 
 
 def test_driver_never_auto_registers_or_uses_the_preset() -> None:

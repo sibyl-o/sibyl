@@ -50,6 +50,7 @@ import json
 import logging
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -341,6 +342,22 @@ def environment_manifest(*, exclude: Iterable[Path] = ()) -> dict[str, Any]:
             out[mod] = __import__(mod).__version__
         except Exception:  # noqa: BLE001
             out[mod] = None
+    runtime = {
+        "python": out["python"],
+        **{m: out.get(m) for m in ("lightgbm", "xgboost", "pandas", "numpy", "scipy", "shap")},
+        **{
+            k: os.environ.get(k)
+            for k in (
+                "PYTHONHASHSEED",
+                "OMP_NUM_THREADS",
+                "MKL_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+            )
+        },
+    }
+    out["runtime_sha256"] = hashlib.sha256(
+        json.dumps(runtime, sort_keys=True, default=str).encode()
+    ).hexdigest()
     out["env"] = {k: os.environ.get(k) for k in ENV_PINS}
     try:
         from sibyl.build import build_provenance
@@ -351,8 +368,20 @@ def environment_manifest(*, exclude: Iterable[Path] = ()) -> dict[str, Any]:
     return out
 
 
-def code_identity(env: dict[str, Any]) -> tuple[Any, Any, Any]:
-    return env.get("git_sha"), env.get("git_dirty"), env.get("git_diff_sha256")
+def code_identity(env: dict[str, Any]) -> tuple[Any, Any, Any, Any]:
+    """Git identity (sha, dirty, diff incl. untracked bytes) + the runtime hash.
+
+    The runtime hash (interpreter + library versions + thread env vars) is part of the
+    identity because LightGBM's determinism guarantee is conditioned on the stack, not
+    only on the source tree — a pip upgrade between the determinism check and the trial
+    must retire the check (panel F15).
+    """
+    return (
+        env.get("git_sha"),
+        env.get("git_dirty"),
+        env.get("git_diff_sha256"),
+        env.get("runtime_sha256"),
+    )
 
 
 def _write_json(path: Path, payload: Any, *, exclusive: bool = False) -> None:
@@ -421,14 +450,21 @@ def latest_slot_record(ledger: Iterable[dict[str, Any]], slot: str) -> dict[str,
     return found
 
 
-def bound_identities(out_root: Path, configs: Iterable[Any]) -> set[tuple[Any, Any, Any]]:
+def bound_identities(out_root: Path, configs: Iterable[Any]) -> set[tuple[Any, Any, Any, Any]]:
     """The distinct code identities the latest ledger records of these slots were trained under."""
     ledger = read_ledger(out_root)
-    idents: set[tuple[Any, Any, Any]] = set()
+    idents: set[tuple[Any, Any, Any, Any]] = set()
     for cfg in configs:
         rec = latest_slot_record(ledger, Path(cfg.output_dir).name)
         if rec is not None:
-            idents.add((rec.get("git_sha"), rec.get("git_dirty"), rec.get("git_diff_sha256")))
+            idents.add(
+                (
+                    rec.get("git_sha"),
+                    rec.get("git_dirty"),
+                    rec.get("git_diff_sha256"),
+                    rec.get("runtime_sha256"),
+                )
+            )
     return idents
 
 
@@ -502,8 +538,20 @@ def artifact_state(
     return "bound"
 
 
+def _superseded_name(d: Path, tag: str) -> Path:
+    """A destination that never exists yet: slug-safe tag, timestamp, counter on collision."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", str(tag)) or "archived"
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    dest = d.with_name(f"{d.name}.superseded.{safe}.{ts}")
+    n = 0
+    while dest.exists():
+        n += 1
+        dest = d.with_name(f"{d.name}.superseded.{safe}.{ts}.{n}")
+    return dest
+
+
 def _archive_dir(d: Path, tag: str) -> Path:
-    dest = d.with_name(f"{d.name}.superseded.{tag}.{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}")
+    dest = _superseded_name(d, tag)
     d.rename(dest)
     return dest
 
@@ -516,6 +564,7 @@ def _train_phase(
     arm: str,
     amendment: str | None,
     env: dict[str, Any],
+    supersede: tuple[str, ...] = (),
 ) -> int:
     from sibyl.domains.equities.paired_lever_trial import REQUIRED_ARTIFACTS, sha256_of
 
@@ -525,7 +574,7 @@ def _train_phase(
         state = artifact_state(
             d, expected_config_hash=chash, manifest_id=manifest_id, ledger=read_ledger(out_root)
         )
-        if state == "bound" and not amendment:
+        if state == "bound" and not (amendment and d.name in supersede):
             logger.info("bound %s seed=%s (first completed attempt binds)", arm, seed)
             continue
         if state in ("tampered", "foreign") and not amendment:
@@ -552,6 +601,7 @@ def _train_phase(
             "git_sha": env.get("git_sha"),
             "git_dirty": env.get("git_dirty"),
             "git_diff_sha256": env.get("git_diff_sha256"),
+            "runtime_sha256": env.get("runtime_sha256"),
             "amendment": amendment,
             "prior_state": state,
             "status": "started",
@@ -620,38 +670,68 @@ def load_bound_runs(
 
 
 def _determinism_check(
-    out_root: Path, *, cfg_factory: Any, seed: int, manifest_id: str, env: dict[str, Any]
+    out_root: Path,
+    *,
+    make_cfg: Any,
+    seed: int,
+    manifest_id: str,
+    env: dict[str, Any],
+    store_sha256: str,
 ) -> int:
-    """Train ONE arm-seed twice into scratch dirs and compare the decision-bearing bytes.
+    """Train BOTH arms of one seed twice and compare the decision-bearing bytes.
 
     Every state in :func:`artifact_state` assumes a retrain of a pinned slot reproduces
     the same bytes — otherwise an 'incomplete' retry is a hidden re-roll. That is a
-    property of the host + library stack, not of this script, so it is MEASURED here and
-    the result gates every training and scoring phase (see :func:`determinism_gate`).
+    property of the host + data + config + library stack, not of this script, so it is
+    MEASURED here, bound to the frozen store, the checked config hashes, the code AND
+    runtime identity, anchored as a record in the trial ledger, and the result gates
+    every training and scoring phase (:func:`determinism_gate`). It is a smoke test
+    under frozen conditions, not a proof — §5-g of the pre-registration owns the
+    residual (per-process hash randomisation, intermittent instability).
     """
     from sibyl.domains.equities.paired_lever_trial import sha256_of
 
-    hashes: dict[str, dict[str, str]] = {}
-    for tag in ("a", "b"):
-        cfg = cfg_factory(out_root / "_determinism" / tag)
-        d = Path(cfg.output_dir)
-        if d.exists() and any(d.iterdir()):
-            _archive_dir(d, "rerun")
-        logger.info("determinism check %s: training seed=%s -> %s", tag, seed, d)
-        run_arm(cfg)
-        missing = [n for n in DETERMINISM_ARTIFACTS if not (d / n).exists()]
-        if missing:
-            logger.error("determinism check %s finished without %s", tag, missing)
-            return EXIT_REFUSED
-        hashes[tag] = {n: sha256_of(d / n) for n in DETERMINISM_ARTIFACTS}
-    identical = hashes["a"] == hashes["b"]
+    hashes: dict[str, dict[str, dict[str, str]]] = {}
+    cfg_hashes: dict[str, str] = {}
+    for arm in ARMS:
+        hashes[arm] = {}
+        for tag in ("a", "b"):
+            cfg = make_cfg(arm, out_root / "_determinism" / arm / tag)
+            cfg_hashes[arm] = config_hash(cfg)
+            d = Path(cfg.output_dir)
+            if d.exists() and any(d.iterdir()):
+                _archive_dir(d, "rerun")
+            logger.info("determinism check %s/%s: training seed=%s -> %s", arm, tag, seed, d)
+            try:
+                run_arm(cfg)
+            except Exception:  # noqa: BLE001 — a clean refusal, not a traceback
+                logger.exception("determinism check %s/%s raised", arm, tag)
+                return EXIT_REFUSED
+            missing = [n for n in DETERMINISM_ARTIFACTS if not (d / n).exists()]
+            if missing:
+                logger.error("determinism check %s/%s finished without %s", arm, tag, missing)
+                return EXIT_REFUSED
+            hashes[arm][tag] = {n: sha256_of(d / n) for n in DETERMINISM_ARTIFACTS}
+    identical = all(hashes[a]["a"] == hashes[a]["b"] for a in ARMS)
+    rec_head = _append_attempt(
+        out_root,
+        {
+            "kind": "determinism",
+            "manifest_id": manifest_id,
+            "identical": identical,
+            "at": datetime.now(UTC).isoformat(),
+        },
+    )
     payload = {
         "identical": identical,
         "seed": seed,
         "manifest_id": manifest_id,
         "code_identity": list(code_identity(env)),
+        "store_sha256": store_sha256,
+        "config_hashes": cfg_hashes,
         "compared": list(DETERMINISM_ARTIFACTS),
         "hashes": hashes,
+        "ledger_sha256": rec_head,
         "checked_at": datetime.now(UTC).isoformat(),
     }
     _write_json(out_root / "determinism_check.json", payload)
@@ -665,8 +745,21 @@ def _determinism_check(
     return EXIT_OK
 
 
-def determinism_gate(out_root: Path, *, manifest_id: str, env: dict[str, Any]) -> str | None:
-    """None when a passing, current determinism check binds this manifest + code; else why not."""
+def determinism_gate(
+    out_root: Path,
+    *,
+    manifest_id: str,
+    env: dict[str, Any],
+    store_sha256: str,
+    expected_config_hashes: dict[str, str],
+    ledger: list[dict[str, Any]],
+) -> str | None:
+    """None when a passing, CURRENT determinism check licenses this exact trial; else why not.
+
+    Current means: this manifest, this code + runtime identity, this frozen store's
+    bytes, these arm configs — and the check's own record still present in the ledger
+    (a cut ledger loses the license with everything else — panel F15).
+    """
     p = out_root / "determinism_check.json"
     if not p.exists():
         return "no determinism_check.json — run --determinism-check first"
@@ -679,7 +772,16 @@ def determinism_gate(out_root: Path, *, manifest_id: str, env: dict[str, Any]) -
     if info.get("manifest_id") != manifest_id:
         return "determinism_check.json belongs to another manifest"
     if list(info.get("code_identity") or []) != list(code_identity(env)):
-        return "determinism_check.json predates a code change — re-run --determinism-check"
+        return "determinism_check.json predates a code/runtime change — re-run --determinism-check"
+    if info.get("store_sha256") != store_sha256:
+        return (
+            "determinism_check.json was measured against a different frozen store — "
+            "re-run --determinism-check"
+        )
+    if info.get("config_hashes") != expected_config_hashes:
+        return "determinism_check.json covers different arm configs — re-run --determinism-check"
+    if info.get("ledger_sha256") not in {rec.get("_sha256") for rec in ledger}:
+        return "the determinism check's ledger record is gone — the ledger was cut; refusing"
     return None
 
 
@@ -708,6 +810,14 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-live-store", action="store_true")
     parser.add_argument("--score-only", action="store_true")
     parser.add_argument(
+        "--supersede",
+        action="append",
+        default=[],
+        metavar="SLOT",
+        help="with --amendment: archive+retrain ONLY this bound slot (e.g. baseline_seed7); "
+        "repeatable. Without it an amendment never touches a bound slot",
+    )
+    parser.add_argument(
         "--determinism-check",
         action="store_true",
         help="train baseline seed[0] twice into scratch dirs; identical bytes gate every phase",
@@ -718,6 +828,8 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.amendment and not args.amendment_note:
         parser.error("--amendment requires --amendment-note")
+    if args.supersede and not args.amendment:
+        parser.error("--supersede requires --amendment")
     out_root = Path(args.out_root)
     phases = tuple(p.strip() for p in args.arms.split(",") if p.strip())
     for p in phases:
@@ -770,6 +882,13 @@ def _main(argv: list[str] | None = None) -> int:
         a: {str(s): config_hash(c) for s, c in cs.items()} for a, cs in configs.items()
     }
     env = environment_manifest(exclude=(out_root, data_dir))
+    if env.get("git_dirty") is None:
+        logger.error(
+            "code identity unavailable (%s) — a pre-registered trial cannot run without a "
+            "verifiable code identity",
+            env.get("git_sha"),
+        )
+        return EXIT_REFUSED
     created_manifest = not manifest_path.exists()
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text())
@@ -860,14 +979,22 @@ def _main(argv: list[str] | None = None) -> int:
     if args.determinism_check:
         return _determinism_check(
             out_root,
-            cfg_factory=lambda sub: build_arm_config(
-                "baseline", pinned.seeds[0], out_root=sub, data_end_date=end, data_dir=str(data_dir)
+            make_cfg=lambda arm, sub: build_arm_config(
+                arm, pinned.seeds[0], out_root=sub, data_end_date=end, data_dir=str(data_dir)
             ),
             seed=pinned.seeds[0],
             manifest_id=manifest_id,
             env=env,
+            store_sha256=snapshot["content_sha256"],
         )
-    why = determinism_gate(out_root, manifest_id=manifest_id, env=env)
+    why = determinism_gate(
+        out_root,
+        manifest_id=manifest_id,
+        env=env,
+        store_sha256=snapshot["content_sha256"],
+        expected_config_hashes={a: config_hashes[a][str(pinned.seeds[0])] for a in ARMS},
+        ledger=read_ledger(out_root),
+    )
     if why:
         logger.error("determinism gate: %s", why)
         return EXIT_REFUSED
@@ -893,6 +1020,7 @@ def _main(argv: list[str] | None = None) -> int:
             arm="baseline",
             amendment=args.amendment,
             env=env,
+            supersede=tuple(args.supersede),
         )
         if rc != EXIT_OK:
             return rc
@@ -922,11 +1050,18 @@ def _main(argv: list[str] | None = None) -> int:
         if ext_path.exists():
             prior = json.loads(ext_path.read_text())
             if {k: prior.get(k) for k in ext_record} != ext_record:
-                logger.error(
-                    "%s does not match the current K=3 read %s — refusing", ext_path, ext_record
-                )
-                return EXIT_REFUSED
-        else:
+                if not args.amendment:
+                    logger.error(
+                        "%s does not match the current K=3 read %s — an amendment must "
+                        "record what changed before the extension re-fires",
+                        ext_path,
+                        ext_record,
+                    )
+                    return EXIT_REFUSED
+                archived_ext = _superseded_name(ext_path, args.amendment)
+                ext_path.rename(archived_ext)
+                logger.warning("stale extension record archived to %s", archived_ext)
+        if not ext_path.exists():
             _write_json(
                 ext_path,
                 {"triggered_at": datetime.now(UTC).isoformat(), "k3_report": feas, **ext_record},
@@ -940,6 +1075,7 @@ def _main(argv: list[str] | None = None) -> int:
                 arm="baseline",
                 amendment=args.amendment,
                 env=env,
+                supersede=tuple(args.supersede),
             )
             if rc != EXIT_OK:
                 return rc
@@ -952,13 +1088,17 @@ def _main(argv: list[str] | None = None) -> int:
         active = ext
         feas = {"k3_report": feas, **feasibility_report(baseline, ext)}
     elif ext_path.exists():
-        logger.error(
-            "%s exists but the K=3 read is %r — an extension record without an extend read "
-            "is an inconsistent trial; refusing",
-            ext_path,
-            feas["decision"],
-        )
-        return EXIT_REFUSED
+        if not args.amendment:
+            logger.error(
+                "%s exists but the K=3 read is %r — an extension record without an extend "
+                "read is an inconsistent trial; an amendment must record what changed",
+                ext_path,
+                feas["decision"],
+            )
+            return EXIT_REFUSED
+        archived_ext = _superseded_name(ext_path, args.amendment)
+        ext_path.rename(archived_ext)
+        logger.warning("orphan extension record archived to %s", archived_ext)
     feas["scored_at"] = datetime.now(UTC).isoformat()
     _write_json(out_root / "aa_report.json", feas)
     print(json.dumps(feas, indent=2, default=str))
@@ -993,6 +1133,7 @@ def _main(argv: list[str] | None = None) -> int:
             arm="treatment",
             amendment=args.amendment,
             env=env,
+            supersede=tuple(args.supersede),
         )
         if rc != EXIT_OK:
             return rc
@@ -1079,6 +1220,7 @@ def _main(argv: list[str] | None = None) -> int:
                 arm=arm,
                 amendment=args.amendment,
                 env=env,
+                supersede=tuple(args.supersede),
             )
             if rc != EXIT_OK:
                 return rc

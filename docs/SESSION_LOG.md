@@ -110,6 +110,16 @@ mapped trainer / stats / registry / docs / gmk before a line was written):
   MEASURED by `--determinism-check` and gates every phase. Refuted against source: the
   simulator's `std(axis=1)`/`np.where` "bugs", set-vs-tuple, unused n_periods bounds,
   HOLD-before-validity ordering, "global max" trees (per seed-pair), Mistral's Bonferroni.
+  **Panel F15** (7 legs, raw in `.claude/handoff/2026-09-01/vs10_panel_F15_raw.md`) then
+  attacked the F14 delta itself: the determinism license is now BOUND (store byte hash +
+  both arms' config hashes + code+RUNTIME identity) and ANCHORED as a ledger record the
+  gate requires present — stale licenses die with the store, the stack, the configs, or
+  a cut ledger; `--supersede <slot>` replaces en-masse amendment retrains; a malformed K
+  fails closed; git-identity failures are fatal; archives are collision-proof; a stale
+  `extension.json` archives under an amendment instead of dead-ending. Refuted: the
+  "arm_manifest chimera" (a non-authoritative projection — `load_arm_run` never reads it;
+  decision inputs byte-verify against the LEDGER record). Declined with reasons: retry
+  friction beyond the determinism license (a bound license makes retries provably no-ops).
 
 **Surfaced, filed, NOT in this PR:** the live `tournament.py` 0.139 baseline (VS-14);
 `sibyl-equities-revalidate` HALT<0.08 firing 2026-10-01 (VS-15, P0); the audit/canary/
