@@ -86,14 +86,14 @@ def test_bootstrap_resamples_whole_worlds_not_rows():
     away and report a tiny CI; resampling WORLDS must preserve it.
     """
     per_world = {f"w{i}": (0.0 if i % 2 == 0 else 1.0) for i in range(20)}
-    lo, hi = world_bootstrap_ci(per_world, n_boot=2000, seed=1)
+    lo, hi = world_bootstrap_ci(per_world, n_boot=2000, seed=1, alpha=0.05)
     assert hi - lo > 0.30, f"world-level CI collapsed to {hi - lo:.4f} — rows were resampled"
 
 
 def test_bootstrap_is_deterministic_under_seed():
     per_world = {f"w{i}": i / 20 for i in range(20)}
-    assert world_bootstrap_ci(per_world, n_boot=500, seed=7) == world_bootstrap_ci(
-        per_world, n_boot=500, seed=7
+    assert world_bootstrap_ci(per_world, n_boot=500, seed=7, alpha=0.05) == world_bootstrap_ci(
+        per_world, n_boot=500, seed=7, alpha=0.05
     )
 
 
@@ -193,3 +193,157 @@ def test_g3_detects_instrument_drift_mid_corpus():
         if r["world_block_id"] == "w1":
             r["instrument_sha"] = "sha2"
     assert not _g3(rows)["instrument_constancy"].ok
+
+
+# ───────── #2041: alpha_pass must BIND, and the registration won ─────────
+
+
+def test_the_registered_alpha_actually_moves_the_interval():
+    """The null test for #2041, in B1's required form: mutate the REGISTERED
+    value and assert the number moves.
+
+    `_equivalence_result` omitted `alpha` entirely, so `world_bootstrap_ci`'s
+    own default of 0.05 won and `alpha_pass = 0.10` was read by nothing. A
+    happy-path test would have passed against that; only forcing the
+    registration to disagree with the old default can tell.
+    """
+    # HETEROGENEOUS on purpose. `[(2, 0, 0)] * 40` gives every world the same
+    # rate, so the whole-world bootstrap SE is exactly 0 and NO alpha can move a
+    # zero-width interval — the test would have been vacuous while looking fine.
+    rows = _corpus([(f, 0, 0) for f in (1, 2, 3, 4) * 10])
+    wide = check_g2(
+        rows, dict(A8_CONSTANTS, alpha_pass=0.001), baseline_rate=0.10, n_boot=400, seed=5
+    )
+    narrow = check_g2(
+        rows, dict(A8_CONSTANTS, alpha_pass=0.50), baseline_rate=0.10, n_boot=400, seed=5
+    )
+    w = wide.measured["ci_hi"] - wide.measured["ci_lo"]
+    n = narrow.measured["ci_hi"] - narrow.measured["ci_lo"]
+    assert w > n, "the registered alpha does not reach the interval (#2041)"
+
+    # Pin the AMOUNT, not merely the direction. The interval is mean +/- z*SE,
+    # so on one corpus the widths must be in exactly the z ratio — "something
+    # moved" would also pass if alpha reached the interval by some other route,
+    # or reached only part of it.
+    from statistics import NormalDist
+
+    z = NormalDist().inv_cdf
+    assert w / n == pytest.approx(z(1 - 0.001 / 2) / z(1 - 0.50 / 2), rel=1e-9)
+
+
+def test_the_PRE_EXISTING_g2_tests_are_blind_to_alpha():
+    """Why their passing unchanged proves nothing, recorded so nobody cites it.
+
+    `[(2, 0, 0)] * 40` gives every world an identical rate, so the whole-world
+    bootstrap SE is exactly 0.0 and the interval is [shift, shift] for ANY
+    alpha. The two older `check_g2` tests therefore cannot detect this change at
+    all — they survived it because they are structurally blind, not because it
+    is safe. That distinction is the whole reason the binding test above needed
+    a heterogeneous corpus.
+    """
+    rows = _corpus([(2, 0, 0)] * 40)
+    widths = {
+        a: (lambda m: m["ci_hi"] - m["ci_lo"])(
+            check_g2(
+                rows, dict(A8_CONSTANTS, alpha_pass=a), baseline_rate=0.10, n_boot=400, seed=5
+            ).measured
+        )
+        for a in (0.001, 0.50)
+    }
+    assert set(widths.values()) == {0.0}
+
+
+def test_a_missing_registered_alpha_is_LOUD():
+    """No `.get` fallback. A fallback holding the same value is how #2031 hid
+    and how #2040's first draft relocated it."""
+    cfg = {k: v for k, v in A8_CONSTANTS.items() if k != "alpha_pass"}
+    with pytest.raises(KeyError, match="alpha_pass"):
+        check_g2(_corpus([(2, 0, 0)] * 40), cfg, baseline_rate=0.10, n_boot=400, seed=5)
+
+
+def test_the_registration_won_not_the_code():
+    """Direction of the resolution, pinned.
+
+    Registered 0.10 -> z=1.645 (narrower CI); the code's old 0.05 -> z=1.960.
+    Under B3's 0.85 bar a design is viable while SE <= m/(z + 1.4396), so 0.10
+    tolerates ~10% more noise. If someone "fixes" this back toward 0.05 they
+    are re-opening the adjudication, not correcting a bug.
+    """
+    from statistics import NormalDist
+
+    assert A8_CONSTANTS["alpha_pass"] == 0.10
+    k = NormalDist().inv_cdf((1 + 0.85) / 2)
+    m = float(A8_CONSTANTS["g2_band"])
+    tol = {a: m / (NormalDist().inv_cdf(1 - a / 2) + k) for a in (0.05, 0.10)}
+    assert tol[0.10] > tol[0.05]
+    assert tol[0.10] / tol[0.05] == pytest.approx(1.102, abs=0.002)
+
+
+def test_the_resolution_changes_the_VERDICT_not_just_the_width():
+    """The capstone: pin the adjudication at the gate's OUTPUT.
+
+    Everything else here checks interval geometry. This checks the thing the
+    decision was actually about — that on a corpus sitting between the two
+    tolerances, the registered alpha=0.10 PASSES where the code's old 0.05
+    FAILS. Without it, nothing shows the resolution can change `ok` at all, and
+    "the registration won" would be a claim about widths rather than verdicts.
+    """
+    from statistics import NormalDist
+
+    z = NormalDist().inv_cdf
+    band = float(A8_CONSTANTS["g2_band"])
+    rows = _corpus([(f, 0, 0) for f in (2, 2, 2, 3) * 10])
+
+    # SELF-CALIBRATING. The window is narrow (band - z(.05)*se, band - z(.10)*se),
+    # so a hardcoded baseline silently drifts out of it the moment the fixture
+    # or n_boot changes — and a test that no longer straddles proves nothing
+    # while still looking green. Probe the SE, then place the shift in the
+    # middle of the window it implies.
+    probe0 = check_g2(
+        rows, dict(A8_CONSTANTS, alpha_pass=0.10), baseline_rate=0.0, n_boot=400, seed=5
+    ).measured
+    se = (probe0["ci_hi"] - probe0["ci_lo"]) / (2 * z(1 - 0.10 / 2))
+    target = ((band - z(1 - 0.05 / 2) * se) + (band - z(1 - 0.10 / 2) * se)) / 2
+    base = probe0["observed"] - target
+
+    probe = check_g2(
+        rows, dict(A8_CONSTANTS, alpha_pass=0.10), baseline_rate=base, n_boot=400, seed=5
+    ).measured
+    shift = abs(probe["shift"])
+    # the corpus must actually straddle the two tolerances, or this proves nothing
+    assert shift + z(1 - 0.10 / 2) * se < band < shift + z(1 - 0.05 / 2) * se, (
+        f"fixture does not straddle: shift={shift:.5f} se={se:.5f} band={band}"
+    )
+
+    assert check_g2(
+        rows, dict(A8_CONSTANTS, alpha_pass=0.10), baseline_rate=base, n_boot=400, seed=5
+    ).ok
+    assert not check_g2(
+        rows, dict(A8_CONSTANTS, alpha_pass=0.05), baseline_rate=base, n_boot=400, seed=5
+    ).ok
+
+
+def test_the_emitted_result_records_which_alpha_ran():
+    """Auditable from the artifact, not only from the suite."""
+    m = check_g2(
+        _corpus([(2, 0, 0)] * 40), A8_CONSTANTS, baseline_rate=0.10, n_boot=400, seed=5
+    ).measured
+    assert m["alpha"] == A8_CONSTANTS["alpha_pass"] == 0.10
+
+
+def test_the_primitive_has_NO_alpha_default():
+    """Removing a default is invisible unless something pins its absence.
+
+    Every caller now passes `alpha` explicitly, so restoring
+    `alpha: float = 0.05` on `world_bootstrap_ci` changes nothing observable —
+    mutation-tested, and the whole suite stayed green. That silence is the
+    latent re-entry point: the default would sit under the registered flow
+    holding a value that DISAGREES with `alpha_pass`, one forgetful caller away
+    from recreating #2041.
+    """
+    import inspect
+
+    param = inspect.signature(world_bootstrap_ci).parameters["alpha"]
+    assert param.default is inspect.Parameter.empty, (
+        "world_bootstrap_ci regained an alpha default — that is the #2041 mechanism"
+    )

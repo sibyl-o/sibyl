@@ -109,9 +109,17 @@ def world_bootstrap_ci(
     *,
     n_boot: int = 4000,
     seed: int = 20260828,
-    alpha: float = 0.05,
+    alpha: float,
 ) -> tuple[float, float]:
     """CI for the mean, resampling WHOLE WORLDS with replacement.
+
+    ``alpha`` has NO DEFAULT. It carried ``0.05`` until #2041, and that default
+    is the whole mechanism of the defect: ``_equivalence_result`` omitted the
+    argument, so this value silently won over the registered
+    ``alpha_pass = 0.10``. Requiring it one layer up would have left the
+    mechanism intact one layer down — a default holding a value that DISAGREES
+    with the registration, sitting directly underneath the registered flow, is
+    the defect class rather than a convenience.
 
     The cluster is the unit. Resampling rows here would average between-world
     variance away and report an interval far narrower than the design supports
@@ -188,13 +196,41 @@ def _equivalence_result(
     *,
     expected: float,
     margin: float,
+    alpha: float,
     n_boot: int,
     seed: int,
     detail_noun: str,
 ) -> GateResult:
+    """``alpha`` is REQUIRED, deliberately — there is no default to fall back to.
+
+    Until #2041 this function omitted ``alpha`` entirely, so
+    ``world_bootstrap_ci``'s own default of 0.05 won and the registered
+    ``alpha_pass = 0.10`` was read by nothing. The code was STRICTER than the
+    document it claimed to implement (z=1.960 vs 1.645) — the conservative
+    direction, and therefore the easy kind of wrong to leave alone.
+
+    It was resolved in favour of the REGISTRATION, not the code. Under B3's
+    ``defect-free pass >= 0.85`` bar a design stays viable while
+    ``SE <= m/(z + 1.4396)``: 0.005883 at alpha=0.05 against 0.006484 at 0.10,
+    so the registered value tolerates ~10% more noise; equivalently
+    alpha=0.05 needs 1.21x AS MANY worlds (1.102^2), i.e. 0.10 needs ~18%
+    fewer. The direction of the risk agrees — G2 exists to detect the
+    generator drifting off-spec, and in the low-rate regime this gate lives in
+    (p ~ 0.02) a higher ineligible rate means a larger binomial SE — that is
+    exactly where alpha=0.05 fails B3 first. (Only in that regime: past p=0.5
+    a higher rate REDUCES variance, and the whole-world SE also depends on
+    cross-world heterogeneity, not the mean alone.)
+
+    Saturated power at the pilot rate (1.000000 either way) argued for neither;
+    reading it as a tie-break toward the code's own value was the mistake this
+    docstring exists to record.
+
+    A no-default parameter is the point: a default here is what let the
+    registration go unread for the life of the document.
+    """
     observed = sum(per_world.values()) / len(per_world)
     lo, hi = world_bootstrap_ci(
-        {w: v - expected for w, v in per_world.items()}, n_boot=n_boot, seed=seed
+        {w: v - expected for w, v in per_world.items()}, n_boot=n_boot, seed=seed, alpha=alpha
     )
     ok = lo > -margin and hi < margin
     return GateResult(
@@ -212,6 +248,10 @@ def _equivalence_result(
             "ci_lo": lo,
             "ci_hi": hi,
             "margin": margin,
+            # Record WHICH alpha ran. For a parameter whose entire history is
+            # "the registered value was read by nothing", an emitted result
+            # that cannot say what it used is not auditable from the artifact.
+            "alpha": alpha,
             "worlds": float(len(per_world)),
         },
     )
@@ -238,6 +278,11 @@ def check_g2(
         rates,
         expected=baseline_rate,
         margin=float(constants["g2_band"]),
+        # HARD lookup, no `.get` fallback: a missing registered alpha must be a
+        # loud KeyError, matching `constants["g2_band"]` on the line above. A
+        # fallback holding the same value is how #2031 hid, and how #2040's
+        # first draft relocated that defect rather than removing it.
+        alpha=float(constants["alpha_pass"]),
         n_boot=n_boot,
         seed=seed,
         detail_noun="f-stream ineligible rate",
