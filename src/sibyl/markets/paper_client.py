@@ -178,13 +178,32 @@ class SimulatedMarket:
         )
 
     def to_market_data(self) -> MarketData:
+        # Sample freshness ONCE. `best_bid_cents`, `best_ask_cents` and the two
+        # provenance fields each consulted `quote_is_fresh` independently — five
+        # `datetime.now()` calls describing up to five different instants. The
+        # dangerous divergence is a quote landing mid-construction: the prices
+        # come back as the synthetic fallback while the flag reads fresh, and the
+        # consumer then stamps invented numbers as a real touch. One snapshot has
+        # to mean one instant.
+        fresh = self.quote_is_fresh
+        if fresh and self.quote_bid_cents is not None and self.quote_ask_cents is not None:
+            bid, ask = self.quote_bid_cents, self.quote_ask_cents
+        else:
+            bid = max(1, self.mid_price_cents - self.half_spread_cents)
+            ask = min(self._ceiling_cents, self.mid_price_cents + self.half_spread_cents)
         return MarketData(
             contract_id=self.contract_id,
             last_price_cents=self.mid_price_cents,
-            yes_bid_cents=self.best_bid_cents,
-            yes_ask_cents=self.best_ask_cents,
+            yes_bid_cents=bid,
+            yes_ask_cents=ask,
             volume_24h=self.volume,
             open_interest=self.open_interest,
+            # Provenance travels WITH the prices. `best_bid_cents` silently
+            # substitutes a synthetic touch once the quote is stale, so a
+            # consumer that reads the prices without this flag cannot tell a
+            # market from an invention.
+            quote_fresh=fresh,
+            quote_observed_at=self.quote_updated_at if fresh else None,
         )
 
 
@@ -437,6 +456,11 @@ class PaperMarketClient(MarketClient):
             "bid_cents": market.quote_bid_cents,
             "ask_cents": market.quote_ask_cents,
             "spread_cents": spread,
+            # Whether this quote is still authoritative. Consumers that record
+            # provenance need it: the bid/ask above are the INSTALLED quote,
+            # which stops being what `best_bid_cents`/`best_ask_cents` return
+            # once it ages past QUOTE_MAX_AGE_S.
+            "fresh": market.quote_is_fresh,
         }
 
     def set_fill_listener(self, listener: Callable[[Fill, Order], None] | None) -> None:
