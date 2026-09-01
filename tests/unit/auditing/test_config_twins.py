@@ -81,6 +81,9 @@ class TestTheCheckItselfIsExercised:
         from sibyl.auditing.checks import config as cfg
 
         monkeypatch.setattr(cfg, "_candidate_paths", lambda: paths)
+        # Default to "units exist" so the empty-candidate branch under test is the
+        # instrument-failure one unless a test says otherwise.
+        monkeypatch.setattr(cfg, "_unit_names", lambda: ["sibyl-paper-mlb.service"])
         return cfg.check_config_twin_collision()
 
     def test_a_clean_host_passes_and_builds_a_real_Finding(self, monkeypatch):
@@ -96,7 +99,7 @@ class TestTheCheckItselfIsExercised:
         f = self._check(monkeypatch, [a, b])
         assert f.ok is False
         assert f.severity == "block_deploy", "a twin that changes behaviour is not a tidiness nit"
-        assert "DIFFERENT CONTENT" in f.actual
+        assert "(differs)" in f.actual
 
     def test_identical_twins_are_only_a_WARNING(self, monkeypatch, tmp_path):
         """Untidy, but it cannot change behaviour whichever one is read."""
@@ -107,10 +110,86 @@ class TestTheCheckItselfIsExercised:
         assert f.ok is False
         assert f.severity == "warn"
 
-    def test_an_unresolvable_host_does_not_report_a_false_pass(self, monkeypatch):
-        """Off gmk nothing resolves. That must read as 'not applicable', never as
-        'checked and clean' — an unrun check and a passing check must not render
-        the same way."""
-        f = self._check(monkeypatch, [])
+    def test_no_units_at_all_is_NOT_APPLICABLE(self, monkeypatch):
+        """Off gmk there are no sibyl units. Nothing to check, and saying so is
+        honest. Called directly rather than through the helper, which seeds a unit
+        so the instrument-failure branch is the default."""
+        from sibyl.auditing.checks import config as cfg
+
+        monkeypatch.setattr(cfg, "_candidate_paths", lambda: [])
+        monkeypatch.setattr(cfg, "_unit_names", lambda: [])
+        f = cfg.check_config_twin_collision()
         assert f.ok is True
-        assert "no live config paths resolved" in f.summary
+        assert "no sibyl units" in f.summary
+
+    def test_units_EXIST_but_none_resolve_is_an_INSTRUMENT_FAILURE(self, monkeypatch):
+        """The one that matters, and the one I first pinned backwards.
+
+        On gmk a transient systemctl failure, a permissions change, or a systemd
+        restart yields zero candidates — identical to 'off gmk'. Reporting ok=True
+        there is a false all-clear from a check whose whole purpose is preventing
+        one, and my original test asserted exactly that behaviour as correct.
+
+        Units present + zero configs resolved means the instrument is broken, not
+        that the fleet is clean.
+        """
+        from sibyl.auditing.checks import config as cfg
+
+        monkeypatch.setattr(cfg, "_unit_names", lambda: ["sibyl-paper-mlb.service"])
+        f = self._check(monkeypatch, [])
+        assert f.ok is False, "an unrun check must never render as a passing one"
+        assert f.severity == "block_deploy"
+        assert "could not resolve" in f.summary
+
+
+class TestDisabledUnitsAreCoveredToo:
+    """The check missed the very pair that caused it.
+
+    The crypto twins differ by 188 lines — a v11-era config with no
+    touchable-edge, no require_real_quotes and no VPIN gates — and reading the
+    wrong one is what produced my false "flag is off fleet-wide" claim. The first
+    version enumerated eleven ENABLED units, so crypto (deliberately disabled) was
+    invisible to it.
+
+    A disabled unit's config is not harmless: re-enabling reads it, and the whole
+    hazard is that a name resolves to more than one file.
+    """
+
+    def test_a_disabled_units_config_is_still_scanned(self, monkeypatch, tmp_path):
+        from sibyl.auditing.checks import config as cfg
+
+        live = tmp_path / "paper-crypto.toml"
+        twin = tmp_path / "paper_crypto.toml"
+        live.write_text("use_touchable_edge = true\n")
+        twin.write_text("# v11 era, no touchable edge\n")
+        monkeypatch.setattr(cfg, "_unit_names", lambda: ["sibyl-paper-crypto.service"])
+        monkeypatch.setattr(cfg, "_config_for_unit", lambda u: live)
+        monkeypatch.setattr(cfg, "_CONFIG_ROOTS", (tmp_path,))
+        f = cfg.check_config_twin_collision()
+        assert f.ok is False
+        assert f.severity == "block_deploy"
+
+
+class TestUnreadableIsNotTheSameAsDifferent:
+    """An unreadable file is an instrument failure, not a config defect.
+
+    `_same_bytes` returning False on OSError silently upgrades a permissions
+    problem to block_deploy under the label "DIFFERENT CONTENT" — a claim about
+    the config that was never actually measured.
+    """
+
+    def test_an_unreadable_pair_is_reported_as_unreadable(self, monkeypatch, tmp_path):
+        from sibyl.auditing.checks import config as cfg
+
+        a, b = tmp_path / "x-y.toml", tmp_path / "x_y.toml"
+        a.write_text("k = 1\n")
+        b.write_text("k = 2\n")
+        monkeypatch.setattr(cfg, "_unit_names", lambda: ["u.service"])
+        monkeypatch.setattr(cfg, "_config_for_unit", lambda u: a)
+        monkeypatch.setattr(cfg, "_CONFIG_ROOTS", (tmp_path,))
+        monkeypatch.setattr(cfg, "_compare", lambda x, y: "unreadable")
+        f = cfg.check_config_twin_collision()
+        assert "unreadable" in f.actual
+        assert f.severity != "block_deploy", (
+            "a file we could not read is a broken instrument, not a proven config divergence"
+        )

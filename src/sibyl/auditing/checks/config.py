@@ -223,22 +223,57 @@ def check_openclaw_auth_state() -> Finding:
 # Config twin collisions
 # ---------------------------------------------------------------------------
 
-#: Units whose live config this check resolves. Enumerated rather than globbed
-#: so a unit that stops existing is a visible edit, not a silent shrink in
-#: coverage.
-_LIVE_UNITS = (
-    "sibyl-paper-mlb.service",
-    "sibyl-paper-nfl.service",
-    "sibyl-paper-nhl.service",
-    "sibyl-paper-weather.service",
-    "sibyl-paper-weather-ensemble.service",
-    "sibyl-paper-economics.service",
-    "sibyl-paper-equities.service",
-    "sibyl-paper-mlb-cohort.service",
-    "sibyl-paper-nfl-cohort.service",
-    "sibyl-paper-nhl-cohort.service",
-    "sibyl-paper-copy-trader.service",
-)
+#: Suffixes that make a file a copy rather than a config. A `.toml.bak` beside a
+#: live `.toml` is the same hazard wearing a different disguise.
+_COPY_SUFFIXES = (".bak", ".old", ".orig", ".save", ".dpkg-dist", ".rpmnew")
+
+
+def _unit_names() -> list[str]:
+    """Every sibyl unit FILE, enabled or not, in both scopes.
+
+    Deliberately not a hardcoded roster. The first version enumerated eleven
+    ENABLED units, which meant a new paper book got zero twin protection until
+    someone remembered to edit this file — and, worse, that the check could not
+    see the pair that caused it: crypto's units are disabled, and its twins differ
+    by 188 lines. A disabled unit's config is not harmless, because re-enabling
+    reads it.
+    """
+    import subprocess
+
+    names: list[str] = []
+    for scope in (["--user"], []):
+        try:
+            proc = subprocess.run(
+                ["systemctl", *scope, "list-unit-files", "sibyl-*.service", "--no-legend"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except Exception:  # noqa: BLE001 — a missing systemd is "no units", handled by the caller
+            continue
+        if proc.returncode != 0:
+            continue
+        names.extend(line.split()[0] for line in proc.stdout.splitlines() if line.strip())
+    return sorted(set(names))
+
+
+def _config_for_unit(unit: str) -> Path | None:
+    r"""The config a unit names, with shell quoting stripped.
+
+    `_live_config_path` regexes `--config[= ]+(\S+)` out of ExecStart, so a unit
+    that quotes its path yields `configs/autopilot.toml'` — a distinct string from
+    the same file unquoted. On gmk that produced a twin pair of one file with
+    itself, reported "unreadable" because the quoted name does not exist. Found by
+    running the check on the real host; no test would have shown it, because the
+    tests supply paths directly.
+    """
+    from sibyl.auditing.checks.models import _live_config_path
+
+    path = _live_config_path(unit)
+    if path is None:
+        return None
+    cleaned = str(path).strip().strip("\"'")
+    return Path(cleaned) if cleaned else None
 
 
 def _twin_key(path: Path) -> str:
@@ -248,7 +283,12 @@ def _twin_key(path: Path) -> str:
     two names to the filesystem. Only ExecStart distinguishes them, and it is not
     what anyone reads first.
     """
-    return path.stem.replace("-", "_").lower()
+    stem = path.name
+    for suffix in _COPY_SUFFIXES:
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+    stem = stem[:-5] if stem.endswith(".toml") else Path(stem).stem
+    return stem.replace("-", "_").lower()
 
 
 def twin_collisions(paths: Iterable[Path]) -> list[tuple[Path, Path]]:
@@ -289,16 +329,9 @@ _CONFIG_ROOTS = (Path("/etc/sibyl"), Path("configs"))
 
 
 def _candidate_paths() -> list[Path]:
-    """Live config paths, plus every twin-named file in ANY known root.
-
-    Resolving the LIVE path from ExecStart and scanning outward from it is the
-    point: a twin is only dangerous relative to a file something actually reads.
-    A bare glob of /etc/sibyl would also flag retired experiments that happen to
-    be near-namesakes, which is noise.
-    """
-    from sibyl.auditing.checks.models import _live_config_path
-
-    live = [p for u in _LIVE_UNITS if (p := _live_config_path(u)) is not None]
+    """Every config a sibyl unit names, plus every twin-named file in any root."""
+    units = _unit_names()
+    live = [p for u in units if (p := _config_for_unit(u)) is not None]
     candidates: list[Path] = []
     for path in live:
         candidates.append(path)
@@ -306,7 +339,9 @@ def _candidate_paths() -> list[Path]:
         for root in (*_CONFIG_ROOTS, path.parent):
             if not root.is_dir():
                 continue
-            for sibling in sorted(root.glob("*.toml")):
+            for sibling in sorted(root.iterdir()):
+                if not sibling.is_file():
+                    continue
                 if _twin_key(sibling) == key and sibling.resolve() != path.resolve():
                     candidates.append(sibling)
     return candidates
@@ -325,15 +360,40 @@ def _candidate_paths() -> list[Path]:
 )
 def check_config_twin_collision() -> Finding:
     candidates = _candidate_paths()
+
     if not candidates:
+        # An unrun check and a passing check must not render the same way. Zero
+        # candidates has two causes with opposite meanings: no sibyl units exist
+        # (off gmk — genuinely not applicable), or units DO exist and not one
+        # config resolved (systemctl failed, permissions changed, systemd
+        # restarted mid-run — the instrument is broken). The first version
+        # reported ok=True for both, and a test of mine pinned that as correct.
+        units = _unit_names()
+        if not units:
+            return Finding(
+                surface="config/live-config-twins",
+                check_id="config_twin_collision",
+                severity="info",
+                ok=True,
+                summary="no sibyl units on this host — not applicable",
+                expected="sibyl units present",
+                actual="none",
+            )
         return Finding(
             surface="config/live-config-twins",
             check_id="config_twin_collision",
-            severity="info",
-            ok=True,
-            summary="no live config paths resolved (expected off gmk)",
-            expected="each audited unit resolves a --config path",
+            severity="block_deploy",
+            ok=False,
+            summary=(
+                f"{len(units)} sibyl unit(s) present but could not resolve a single "
+                "config path — the check could not run"
+            ),
+            expected="at least one unit resolves a --config path",
             actual="none resolved",
+            remediation=(
+                "Check systemctl availability and permissions. Do NOT read this as "
+                "a clean fleet; nothing was examined."
+            ),
         )
 
     collisions = twin_collisions(candidates)
@@ -343,38 +403,29 @@ def check_config_twin_collision() -> Finding:
             check_id="config_twin_collision",
             severity="info",
             ok=True,
-            summary=f"{len(candidates)} live config path(s), no twins",
+            summary=f"{len(candidates)} config path(s) examined, no twins",
             expected="every config name resolves to exactly one file",
             actual="it does",
         )
 
-    pairs = [
-        {
-            "a": str(a),
-            "b": str(b),
-            "identical": _same_bytes(a, b),
-        }
-        for a, b in collisions
-    ]
-    differing = sum(1 for pair in pairs if not pair["identical"])
+    pairs = [{"a": str(a), "b": str(b), "state": _compare(a, b)} for a, b in collisions]
+    differing = sum(1 for pair in pairs if pair["state"] == "differs")
+    unreadable = sum(1 for pair in pairs if pair["state"] == "unreadable")
     return Finding(
         surface="config/live-config-twins",
         check_id="config_twin_collision",
-        # block_deploy only when the twins DIFFER: identical twins are untidy,
-        # but a differing twin silently changes behaviour if the wrong one is
-        # read or copied — which is exactly what happened.
+        # block_deploy only on PROVEN divergence. Identical twins are untidy, and
+        # an unreadable pair is a broken instrument — neither is a demonstrated
+        # behaviour change, and calling them one is how a check gets muted.
         severity="block_deploy" if differing else "warn",
         ok=False,
         summary=(
-            f"{len(collisions)} twin collision(s), {differing} with DIFFERENT "
-            "content — a config name that resolves to more than one file"
+            f"{len(collisions)} twin collision(s): {differing} with DIFFERENT "
+            f"content, {unreadable} unreadable — a config name that resolves to "
+            "more than one file"
         ),
-        expected="every live config name resolves to exactly one file",
-        actual="; ".join(
-            f"{pair['a']} vs {pair['b']} "
-            f"({'identical' if pair['identical'] else 'DIFFERENT CONTENT'})"
-            for pair in pairs
-        ),
+        expected="every config name resolves to exactly one file",
+        actual="; ".join(f"{pair['a']} vs {pair['b']} ({pair['state']})" for pair in pairs),
         detail={"pairs": pairs},
         remediation=(
             "Delete or rename the twin that no ExecStart names. Diff it first — "
@@ -383,8 +434,15 @@ def check_config_twin_collision() -> Finding:
     )
 
 
-def _same_bytes(a: Path, b: Path) -> bool:
+def _compare(a: Path, b: Path) -> str:
+    """ "identical" | "differs" | "unreadable".
+
+    Tri-state on purpose. Collapsing OSError into "differs" silently upgrades a
+    permissions problem to block_deploy under the label "DIFFERENT CONTENT" — a
+    claim about the config that was never measured. An unreadable file is a broken
+    instrument, and this framework already ranks that separately.
+    """
     try:
-        return a.read_bytes() == b.read_bytes()
+        return "identical" if a.read_bytes() == b.read_bytes() else "differs"
     except OSError:
-        return False
+        return "unreadable"
