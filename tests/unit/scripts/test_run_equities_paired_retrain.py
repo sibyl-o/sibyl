@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import sys
 from collections import Counter
 from dataclasses import asdict
@@ -256,9 +257,12 @@ def wired(tmp_path, monkeypatch):
     monkeypatch.setattr(
         m,
         "environment_manifest",
-        lambda: {"git_sha": "test", "git_dirty": False, "git_diff_sha256": None},
+        lambda **kw: {"git_sha": "test", "git_dirty": False, "git_diff_sha256": None},
     )
     (tmp_path / "frozen").mkdir()
+    # Every phase is gated on a PASSING determinism check bound to this manifest + code.
+    assert m.main(_argv(tmp_path, tmp_path / "frozen", "--determinism-check")) == 0
+    calls.clear()
     return tmp_path, tmp_path / "frozen", calls, levels
 
 
@@ -268,6 +272,7 @@ def _argv(root, frozen, *extra):
 
 def test_dry_run_trains_nothing(wired, monkeypatch, capsys) -> None:
     root, frozen, _, _ = wired
+    root = root / "dry"  # a root no earlier invocation touched
     monkeypatch.setattr(m, "run_arm", lambda cfg: pytest.fail("dry-run must not train"))
     assert m.main(_argv(root, frozen, "--dry-run")) == 0
     out = capsys.readouterr().out
@@ -313,11 +318,16 @@ def test_full_run_orders_baseline_first_gates_then_scores(wired) -> None:
         and verdict["k"] == 3
     )
     assert verdict["promotion_prerequisites"]["shadow_ic_log_repair_closed"] is False
-    attempts = [json.loads(line) for line in (root / "attempts.jsonl").read_text().splitlines()]
-    assert len(attempts) == 6 and all(a["status"] == "completed" for a in attempts)
-    assert attempts[0]["prev_sha256"] is None and attempts[1]["prev_sha256"] is not None
+    ledger = [json.loads(line) for line in (root / "attempts.jsonl").read_text().splitlines()]
+    assert ledger[0]["kind"] == "genesis" and ledger[0]["manifest_id"] == manifest["manifest_id"]
+    assert ledger[0]["prev_sha256"] is None and ledger[1]["prev_sha256"] is not None
+    attempts = [a for a in ledger if a["kind"] == "attempt"]
+    assert [a["status"] for a in attempts] == ["started", "completed"] * 6
+    assert {a["git_sha"] for a in attempts} == {"test"} and all(
+        "git_diff_sha256" in a for a in attempts
+    )
     am = json.loads((root / "baseline_seed42" / "arm_manifest.json").read_text())
-    assert am["status"] == "completed"
+    assert am["status"] == "completed" and am["slot"] == "baseline_seed42"
     assert set(am["artifact_sha256"]) == {
         "metadata.json",
         "feature_names.json",
@@ -387,14 +397,15 @@ def test_manifest_is_immutable_and_a_store_or_code_change_is_refused(wired, monk
     monkeypatch.setattr(
         m,
         "environment_manifest",
-        lambda: {"git_sha": "other", "git_dirty": True, "git_diff_sha256": "x"},
+        lambda **kw: {"git_sha": "other", "git_dirty": True, "git_diff_sha256": "x"},
     )
     assert m.main(_argv(root, frozen)) == 1
     assert not (root / "manifest_amendments.json").exists()
-    assert m.main(_argv(root, frozen, "--amendment", "A-1", "--amendment-note", "code moved")) in (
-        0,
-        3,
-    )
+    amend = ("--amendment", "A-1", "--amendment-note", "code moved")
+    # A code change also retires the determinism check — it must be re-run under the new code.
+    assert m.main(_argv(root, frozen, *amend)) == 1
+    assert m.main(_argv(root, frozen, "--determinism-check", *amend)) == 0
+    assert m.main(_argv(root, frozen, *amend)) in (0, 3)
     amendments = json.loads((root / "manifest_amendments.json").read_text())
     assert (
         amendments[0]["id"] == "A-1"
@@ -408,29 +419,174 @@ def test_supplied_end_date_must_match_the_derived_one(wired) -> None:
     assert m.main(_argv(root, frozen, "--data-end-date", END)) == 0
 
 
-def test_incomplete_dirs_retry_freely_but_tampered_ones_refuse_and_bound_ones_need_an_amendment(
-    wired, monkeypatch
-) -> None:
+def _latest(root, slot):
+    recs = [json.loads(line) for line in (root / "attempts.jsonl").read_text().splitlines()]
+    return [r for r in recs if r.get("kind") == "attempt" and r.get("slot") == slot][-1]
+
+
+def test_unrecorded_artifacts_are_foreign_and_bound_dirs_need_an_amendment(wired) -> None:
     root, frozen, calls, levels = wired
     cfg = _cfg("baseline", 42, root)
-    _fake_train(cfg, level_by_arm_seed=lambda a, s: 0.0)  # artifacts, no arm_manifest → incomplete
-    assert m.main(_argv(root, frozen)) == 0 and calls[0][:2] == (
-        "baseline",
-        42,
-    )  # retried without amendment
-    # Tamper a bound artifact: refused outright, even with an amendment.
+    _fake_train(cfg, level_by_arm_seed=lambda a, s: 0.0)  # artifacts the ledger never recorded
+    assert m.main(_argv(root, frozen)) == 1  # FOREIGN: not a free retry
+    assert calls == []
+    assert m.main(_argv(root, frozen, "--amendment", "A-1", "--amendment-note", "hand-placed")) == 0
+    assert list(root.glob("baseline_seed42.superseded.A-1.*"))
+    assert _latest(root, "baseline_seed42")["prior_state"] == "foreign"
+    calls.clear()
+    assert m.main(_argv(root, frozen)) == 0 and calls == []  # bound: nothing retrains
+    assert m.main(_argv(root, frozen, "--amendment", "A-2", "--amendment-note", "retrain")) == 0
+    assert _latest(root, "baseline_seed42")["prior_state"] == "bound"
+    assert list(root.glob("baseline_seed42.superseded.A-2.*"))
+
+
+def test_deleting_a_manifest_or_a_directory_is_tampered_not_a_retry(wired) -> None:
+    """Panel F14: `rm arm_manifest.json` used to read as 'incomplete' and retrain for free."""
+    root, frozen, calls, _ = wired
+    assert m.main(_argv(root, frozen)) == 0
+    (root / "baseline_seed42" / "arm_manifest.json").unlink()
+    calls.clear()
+    assert m.main(_argv(root, frozen)) == 1 and calls == []
     (root / "baseline_seed7" / "feature_names.json").write_text(json.dumps(["a", "b", "c"]))
     assert m.main(_argv(root, frozen)) == 1
-    assert m.main(_argv(root, frozen, "--amendment", "A-9", "--amendment-note", "x")) == 1
-    (root / "baseline_seed7").rename(root / "baseline_seed7.gone")
+    shutil.rmtree(root / "treatment_seed101")
+    assert m.main(_argv(root, frozen)) == 1
+    # Tampered slots are never retrained in place: an amendment archives what is left and
+    # the ledger carries prior_state=tampered forever.
+    amend = ("--amendment", "A-3", "--amendment-note", "restore three tampered slots")
+    assert m.main(_argv(root, frozen, *amend)) == 0
+    for slot in ("baseline_seed42", "baseline_seed7", "treatment_seed101"):
+        assert _latest(root, slot)["prior_state"] == "tampered"
+    assert list(root.glob("baseline_seed42.superseded.A-3.*"))
+    assert list(root.glob("baseline_seed7.superseded.A-3.*"))
+    assert not list(root.glob("treatment_seed101.superseded.*"))  # nothing was left to archive
+
+
+def test_a_failed_attempt_is_incomplete_and_its_leftovers_are_archived_before_the_retry(
+    wired, monkeypatch
+) -> None:
+    root, frozen, calls, _ = wired
+    real = m.run_arm
+
+    def crash_after_writing(cfg):
+        real(cfg)
+        raise RuntimeError("killed after the artifacts landed")
+
+    monkeypatch.setattr(m, "run_arm", crash_after_writing)
+    assert m.main(_argv(root, frozen)) == 1
+    assert _latest(root, "baseline_seed42")["status"] == "failed"
+    monkeypatch.setattr(m, "run_arm", real)
     calls.clear()
-    # A bound dir is superseded (archived) only under an amendment, and the retrain is logged as such.
-    assert (
-        m.main(_argv(root, frozen, "--amendment", "A-2", "--amendment-note", "retrain seed 7")) == 0
+    assert m.main(_argv(root, frozen)) == 0 and calls[0][:2] == ("baseline", 42)
+    assert _latest(root, "baseline_seed42")["prior_state"] == "incomplete"
+    assert list(root.glob("baseline_seed42.superseded.incomplete.*"))
+
+
+def test_a_missing_or_broken_ledger_refuses_and_a_deleted_manifest_is_not_a_fresh_trial(
+    wired,
+) -> None:
+    root, frozen, calls, _ = wired
+    assert m.main(_argv(root, frozen)) == 0
+    ledger = root / "attempts.jsonl"
+    good = ledger.read_text()
+    lines = good.splitlines()
+    lines[2] = lines[2].replace('"completed"', '"complete_"')  # first completed record
+    ledger.write_text("\n".join(lines) + "\n")
+    assert m.main(_argv(root, frozen)) == 1  # chain broken
+    ledger.unlink()
+    assert m.main(_argv(root, frozen)) == 1  # no ledger, no judgement
+    ledger.write_text(good)
+    (root / "manifest.json").unlink()
+    assert m.main(_argv(root, frozen)) == 1  # a recreated manifest onto a live ledger
+    calls.clear()
+
+
+def test_the_determinism_check_gates_every_phase(tmp_path, monkeypatch) -> None:
+    calls: list = []
+
+    def fake(cfg):
+        calls.append(cfg.random_state)
+        return _fake_train(cfg, level_by_arm_seed=lambda a, s: 0.0)
+
+    monkeypatch.setattr(m, "run_arm", fake)
+    monkeypatch.setattr(m, "snapshot_store", _snapshot())
+    monkeypatch.setattr(m, "store_content_hash", lambda d: ("abc", 3))
+    monkeypatch.setattr(
+        m,
+        "environment_manifest",
+        lambda **kw: {"git_sha": "test", "git_dirty": False, "git_diff_sha256": None},
     )
-    attempts = [json.loads(line) for line in (root / "attempts.jsonl").read_text().splitlines()]
-    assert any(a["amendment"] == "A-2" for a in attempts)
-    assert list(root.glob("baseline_seed42.superseded.A-2.*"))
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    assert m.main(_argv(tmp_path, frozen)) == 1 and calls == []
+    assert m.main(_argv(tmp_path, frozen, "--score-only")) == 1
+    assert m.main(_argv(tmp_path, frozen, "--determinism-check")) == 0
+    check = json.loads((tmp_path / "determinism_check.json").read_text())
+    assert check["identical"] is True and calls == [42, 42]
+    assert set(check["compared"]) == {
+        "test_predictions.parquet",
+        "rank_ic_per_period.json",
+        "feature_names.json",
+    }
+    assert m.main(_argv(tmp_path, frozen)) == 0
+
+
+def test_non_deterministic_training_fails_the_check_and_the_trial_never_launches(
+    tmp_path, monkeypatch
+) -> None:
+    n = {"calls": 0}
+
+    def drifting(cfg):
+        n["calls"] += 1
+        return _fake_train(cfg, level_by_arm_seed=lambda a, s: 0.001 * n["calls"])
+
+    monkeypatch.setattr(m, "run_arm", drifting)
+    monkeypatch.setattr(m, "snapshot_store", _snapshot())
+    monkeypatch.setattr(m, "store_content_hash", lambda d: ("abc", 3))
+    monkeypatch.setattr(
+        m,
+        "environment_manifest",
+        lambda **kw: {"git_sha": "test", "git_dirty": False, "git_diff_sha256": None},
+    )
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    assert m.main(_argv(tmp_path, frozen, "--determinism-check")) == 1
+    assert json.loads((tmp_path / "determinism_check.json").read_text())["identical"] is False
+    assert m.main(_argv(tmp_path, frozen)) == 1 and n["calls"] == 2
+
+
+def test_runs_of_one_decision_must_share_a_code_identity(wired, monkeypatch) -> None:
+    root, frozen, _, _ = wired
+    assert m.main(_argv(root, frozen, "--arms", "baseline")) == 3
+    monkeypatch.setattr(
+        m,
+        "environment_manifest",
+        lambda **kw: {"git_sha": "other", "git_dirty": False, "git_diff_sha256": None},
+    )
+    amend = ("--amendment", "A-1", "--amendment-note", "code moved between phases")
+    assert m.main(_argv(root, frozen, "--determinism-check", *amend)) == 0
+    # The baseline stays bound (trained under "test"); the treatment trains under "other".
+    assert m.main(_argv(root, frozen, "--arms", "treatment", *amend)) == 1
+    assert not (root / "verdict.json").exists()
+
+
+def test_extension_record_must_match_the_read_and_cannot_exist_without_one(wired) -> None:
+    root, frozen, _, _ = wired
+    (root / "extension.json").write_text(json.dumps({"seeds": [42, 7, 101, 2024, 3]}))
+    assert m.main(_argv(root, frozen)) == 1  # feasible at K=3, yet an extension record exists
+
+
+def test_untracked_content_lines_bind_bytes_and_skip_the_trials_own_roots(tmp_path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.txt").write_text("b")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "artifact").write_text("big")
+    rels = ["a.py", "sub/b.txt", "out/artifact", "missing.py", ""]
+    lines = m.untracked_content_lines(tmp_path, rels, exclude=[tmp_path / "out"])
+    assert [ln.split(":")[0] for ln in lines] == ["a.py", "sub/b.txt"]
+    (tmp_path / "a.py").write_text("x = 2\n")  # same name, different bytes → different identity
+    assert m.untracked_content_lines(tmp_path, rels, exclude=[tmp_path / "out"]) != lines
 
 
 def test_leak_tripwire_is_invalid_and_exits_two(wired) -> None:
@@ -495,6 +651,7 @@ def test_training_failure_is_recorded_and_exits_one(wired, monkeypatch) -> None:
     assert m.main(_argv(root, frozen)) == 1
     am = json.loads((root / "baseline_seed42" / "arm_manifest.json").read_text())
     assert am["status"] == "failed" and "RuntimeError: store unreadable" in am["error"]
+    assert _latest(root, "baseline_seed42")["status"] == "failed"
 
 
 def test_driver_never_auto_registers_or_uses_the_preset() -> None:

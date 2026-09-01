@@ -99,6 +99,17 @@ mapped trainer / stats / registry / docs / gmk before a line was written):
   row as the sd-0.03 row (the rows are symmetric), the leak column is defined among trials
   that passed the noise gate, and DeepSeek's "per-period tripwire" misread per-seed
   aggregates as per-period ICs.
+  **Panel F14** (7 legs, raw in `.claude/handoff/2026-09-01/vs10_panel_F14_raw.md`) attacked
+  the F13 deltas: six legs found that `rm arm_manifest.json` read as `incomplete` and
+  retrained a slot for free — the hash-chained `attempts.jsonl` is now the AUTHORITY for
+  artifact state (started/completed records; a completed record whose dir/manifest is gone
+  is `tampered`; unrecorded artifacts are `foreign`; retries archive, never overwrite);
+  untracked file BYTES enter the code identity; every run of one decision must share one
+  identity; a K=5 verdict must re-derive its K=3 `extend` read; NaT/non-finite predictions
+  are named INVALID reasons; and training determinism — which every state rests on — is
+  MEASURED by `--determinism-check` and gates every phase. Refuted against source: the
+  simulator's `std(axis=1)`/`np.where` "bugs", set-vs-tuple, unused n_periods bounds,
+  HOLD-before-validity ordering, "global max" trees (per seed-pair), Mistral's Bonferroni.
 
 **Surfaced, filed, NOT in this PR:** the live `tournament.py` 0.139 baseline (VS-14);
 `sibyl-equities-revalidate` HALT<0.08 firing 2026-10-01 (VS-15, P0); the audit/canary/

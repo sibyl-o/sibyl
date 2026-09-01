@@ -113,6 +113,22 @@ def extended(thresholds: TrialThresholds = PINNED) -> TrialThresholds:
     return replace(thresholds, seeds=(*thresholds.seeds, *thresholds.extension_seeds))
 
 
+def base_of(thresholds: TrialThresholds) -> TrialThresholds | None:
+    """Invert :func:`extended`: the pre-extension thresholds, or None if not extended.
+
+    A K=5 verdict must be able to re-derive, from the bound K=3 artifacts alone, that the
+    extension RULE fired — otherwise "train two more seeds and decide again" is a second
+    look, not a rule.
+    """
+    from dataclasses import replace
+
+    ext = tuple(thresholds.extension_seeds)
+    seeds = tuple(thresholds.seeds)
+    if ext and len(seeds) > len(ext) and seeds[-len(ext) :] == ext:
+        return replace(thresholds, seeds=seeds[: -len(ext)])
+    return None
+
+
 @dataclass(frozen=True)
 class ArmRun:
     """One trained arm-seed, as read back from its artifact directory.
@@ -148,6 +164,7 @@ class ArmRun:
     recomputed_ics: dict[str, float] | None
     duplicate_rows: int
     artifact_sha256: dict[str, str] = field(default_factory=dict)
+    predictions_error: str | None = None
 
     @property
     def n_meta_features(self) -> int:
@@ -195,32 +212,38 @@ def _finite(x: Any) -> float:
 
 def load_predictions(
     predictions_path: str | Path,
-) -> tuple[dict[str, tuple[str, ...]] | None, dict[str, float] | None, int]:
-    """``(cohorts, recomputed per-date ICs, duplicate (date, ticker) rows)`` from the parquet.
+) -> tuple[dict[str, tuple[str, ...]] | None, dict[str, float] | None, int, str | None]:
+    """``(cohorts, recomputed per-date ICs, duplicate (date, ticker) rows, error)``.
 
     Keys use :func:`period_key` — the SAME rule the trainer's IC series used — and the
     ICs are recomputed with the same :func:`compute_rank_ic` the trainer used, so the
-    persisted series can be VERIFIED rather than trusted. A malformed file yields
-    ``(None, None, 0)``; the caller records that as an INVALID reason.
+    persisted series can be VERIFIED rather than trusted. A malformed file (unreadable,
+    empty, NaT dates, non-finite predictions or returns) yields ``(None, None, 0, why)``;
+    the caller records ``why`` as an INVALID reason — never a traceback, never a pass.
     """
     import pandas as pd
 
     try:
         df = pd.read_parquet(predictions_path, columns=["ticker", "date", "pred", "actual"])
-    except Exception:  # noqa: BLE001 — a malformed artifact is an INVALID reason, not a crash
-        return None, None, 0
-    if df.empty:
-        return None, None, 0
-    keys = [period_key(d) for d in df["date"].to_numpy()]
+        if df.empty:
+            return None, None, 0, "empty"
+        if df["date"].isna().any():
+            return None, None, 0, f"{int(df['date'].isna().sum())} NaT date(s)"
+        pred = df["pred"].to_numpy(dtype=float)
+        actual = df["actual"].to_numpy(dtype=float)
+        bad = int((~np.isfinite(pred)).sum() + (~np.isfinite(actual)).sum())
+        if bad:
+            return None, None, 0, f"{bad} non-finite pred/actual value(s)"
+        keys = [period_key(d) for d in df["date"].to_numpy()]
+    except Exception as exc:  # noqa: BLE001 — a malformed artifact is an INVALID reason
+        return None, None, 0, f"{type(exc).__name__}: {exc}"
     cohorts: dict[str, list[str]] = {}
     for k, t in zip(keys, df["ticker"].to_numpy(), strict=True):
         cohorts.setdefault(k, []).append(str(t))
     dup = int(sum(len(v) - len(set(v)) for v in cohorts.values()))
-    res = compute_rank_ic(
-        df["pred"].to_numpy(dtype=float), df["actual"].to_numpy(dtype=float), np.array(keys)
-    )
+    res = compute_rank_ic(pred, actual, np.array(keys))
     recomputed = dict(zip(res.period_keys, res.ics, strict=True))
-    return {k: tuple(sorted(v)) for k, v in cohorts.items()}, recomputed, dup
+    return {k: tuple(sorted(v)) for k, v in cohorts.items()}, recomputed, dup, None
 
 
 def load_arm_run(output_dir: str | Path, *, arm: str, seed: int) -> ArmRun:
@@ -256,7 +279,7 @@ def load_arm_run(output_dir: str | Path, *, arm: str, seed: int) -> ArmRun:
     umf = metrics.get("use_meta_features", meta.get("use_meta_features"))
     mfc = meta.get("meta_feature_columns")
     iaf = meta.get("injected_adopted_features")
-    cohorts, recomputed, dup = load_predictions(root / "test_predictions.parquet")
+    cohorts, recomputed, dup, perr = load_predictions(root / "test_predictions.parquet")
     return ArmRun(
         arm=arm,
         seed=int(seed),
@@ -287,6 +310,7 @@ def load_arm_run(output_dir: str | Path, *, arm: str, seed: int) -> ArmRun:
         recomputed_ics=recomputed,
         duplicate_rows=dup,
         artifact_sha256={n: sha256_of(root / n) for n in REQUIRED_ARTIFACTS},
+        predictions_error=perr,
     )
 
 
@@ -495,7 +519,11 @@ def validity_failures(
             )
         # ---- the predictions are authoritative --------------------------------
         if run.cohorts is None or run.recomputed_ics is None:
-            fails.append(f"{tag}: test_predictions.parquet unreadable or empty")
+            fails.append(
+                f"{tag}: test_predictions.parquet unusable ({run.predictions_error or 'unknown'})"
+            )
+        elif not all(math.isfinite(v) for v in run.recomputed_ics.values()):
+            fails.append(f"{tag}: non-finite IC recomputed from the predictions")
         else:
             if run.duplicate_rows:
                 fails.append(f"{tag}: {run.duplicate_rows} duplicate (date, ticker) rows")
@@ -544,7 +572,7 @@ def validity_failures(
                     f"{ref.arm}/seed={ref.seed} (live dependency moved between arms)"
                 )
 
-    # ---- feasibility, re-applied at scoring -----------------------------------------
+    # ---- feasibility, re-applied at scoring (and the extension's own provenance) ------
     if set(b) == want:
         rep = feasibility_report([b[s] for s in sorted(b)], t)
         if rep["decision"] != "feasible":
@@ -552,6 +580,15 @@ def validity_failures(
                 f"feasibility gate: noise floor {rep['noise_floor']} (sd_AA {rep['sd_AA']} × "
                 f"sqrt(2/{rep['k']})) > {t.noise_floor_max} — decision {rep['decision']!r}"
             )
+        base = base_of(t)
+        if base is not None:
+            rep3 = feasibility_report([b[s] for s in base.seeds], base)
+            if rep3["decision"] != "extend":
+                fails.append(
+                    f"K={len(t.seeds)} verdict without an 'extend' read at K={len(base.seeds)} "
+                    f"(decision {rep3['decision']!r}, floor {rep3['noise_floor']}) — the "
+                    "extension is a rule that fires on the K=3 data, not a second look"
+                )
     return fails
 
 

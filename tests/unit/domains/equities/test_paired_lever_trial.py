@@ -23,6 +23,7 @@ from sibyl.domains.equities.paired_lever_trial import (
     SHARED_CALENDAR_BASIS,
     ArmRun,
     TrialThresholds,
+    base_of,
     classify,
     count_meta_features,
     decide,
@@ -248,11 +249,25 @@ def test_kept_zero_meta_is_hold_but_appended_zero_meta_is_invalid() -> None:
     assert v.branch == "INVALID" and any("APPENDED 0 meta" in r for r in v.reasons)
 
 
+BAND_SHIFT = {42: -0.015, 7: 0.0, 101: 0.015, 2024: 0.0, 3: 0.0}  # K=3 floor 0.0122, K=5 0.0067
+
+
 def test_extended_trial_decides_at_k5() -> None:
     ext = extended()
-    v = decide(*_arms({s: 0.03 for s in ext.seeds}, seeds=ext.seeds), ext)
+    v = decide(*_arms({s: 0.03 for s in ext.seeds}, base_shift=BAND_SHIFT, seeds=ext.seeds), ext)
     assert v.branch == "PROCEED" and v.stats["k"] == 5
     assert set(v.stats["D_per_seed"]) == {"42", "7", "101", "2024", "3"}
+
+
+def test_base_of_inverts_extended_and_a_k5_verdict_must_re_derive_the_extend_read() -> None:
+    ext = extended()
+    assert base_of(ext) == PINNED and base_of(PINNED) is None
+    # Panel F14: without this, "K=3 said feasible → decide → train two more → decide again"
+    # is a second look. A K=5 verdict whose K=3 subset was already feasible is INVALID.
+    v = decide(*_arms({s: 0.0 for s in ext.seeds}, seeds=ext.seeds), ext)
+    assert v.branch == "INVALID" and any("without an 'extend' read" in r for r in v.reasons)
+    b, t = _arms({s: 0.0 for s in ext.seeds}, base_shift=BAND_SHIFT, seeds=ext.seeds)
+    assert not [f for f in validity_failures(b, t, ext) if "extend" in f]
 
 
 # --------------------------------------------------------------------------- #
@@ -325,7 +340,7 @@ def test_valid_design_has_no_validity_failures() -> None:
             ),
             "ticker cohort differs",
         ),
-        (lambda b, t: (b, [replace(t[0], cohorts=None), *t[1:]]), "unreadable or empty"),
+        (lambda b, t: (b, [replace(t[0], cohorts=None), *t[1:]]), "unusable"),
         (lambda b, t: (b, [replace(t[0], duplicate_rows=3), *t[1:]]), "duplicate (date, ticker)"),
         (
             lambda b, t: ([replace(b[0], rank_ic=b[0].rank_ic + 0.01), *b[1:]], t),
@@ -615,6 +630,28 @@ def test_a_tampered_series_is_caught_by_the_recompute(tmp_path) -> None:
     assert any("recomputed from the predictions" in f for f in validity_failures([], [run]))
 
 
+def test_nat_dates_and_non_finite_predictions_are_an_invalid_reason_not_a_pass(tmp_path) -> None:
+    d = tmp_path / "treatment_seed42"
+    _write_artifacts(d)
+    df = pd.read_parquet(d / "test_predictions.parquet")
+    df.loc[df.index[0], "pred"] = float("nan")
+    df.to_parquet(d / "test_predictions.parquet", index=False)
+    run = load_arm_run(d, arm="treatment", seed=42)
+    assert run.cohorts is None and "non-finite" in (run.predictions_error or "")
+    df = pd.read_parquet(d / "test_predictions.parquet")
+    df.loc[df.index[0], "pred"] = 0.0
+    df.loc[df.index[0], "date"] = pd.NaT
+    df.to_parquet(d / "test_predictions.parquet", index=False)
+    run = load_arm_run(d, arm="treatment", seed=42)
+    assert run.cohorts is None and "NaT" in (run.predictions_error or "")
+    b, t = _arms({42: 0.0, 7: 0.0, 101: 0.0})
+    t[0] = replace(t[0], cohorts=None, recomputed_ics=None, predictions_error="1 NaT date(s)")
+    assert any("unusable (1 NaT date(s))" in f for f in validity_failures(b, t))
+    b, t = _arms({42: 0.0, 7: 0.0, 101: 0.0})
+    t[0] = replace(t[0], recomputed_ics={**t[0].recomputed_ics, KEYS[0]: float("nan")})
+    assert any("non-finite IC recomputed" in f for f in validity_failures(b, t))
+
+
 def test_load_arm_run_refuses_without_the_predictions_sidecar(tmp_path) -> None:
     _write_artifacts(tmp_path / "baseline_seed42", arm="baseline", with_preds=False)
     with pytest.raises(FileNotFoundError, match="test_predictions.parquet"):
@@ -634,7 +671,7 @@ def test_malformed_predictions_become_an_invalid_reason_not_a_crash(tmp_path) ->
     (tmp_path / "baseline_seed42" / "test_predictions.parquet").write_bytes(b"not a parquet")
     run = load_arm_run(tmp_path / "baseline_seed42", arm="baseline", seed=42)
     assert run.cohorts is None and run.recomputed_ics is None
-    assert any("unreadable or empty" in f for f in validity_failures([run], []))
+    assert any("unusable (" in f for f in validity_failures([run], []))
 
 
 def test_loaded_run_in_the_wrong_slot_is_invalid_not_a_traceback(tmp_path) -> None:

@@ -174,10 +174,16 @@ reported.
   back to a stale date; the value is recorded and identical on every arm-seed. (With a
   252-trading-day label the last labelled row is ~1 year earlier, so the scored test
   window is roughly `[data_end − 2y, data_end − 1y]` — §5-h.)
-* **Code:** one git SHA for every train, with a dirty-tree flag (untracked files
-  included) and a diff hash in the manifest; the code identity is RE-VALIDATED on every
-  invocation and is part of `manifest_id` — a trainer edit between phases refuses to run
-  without a recorded amendment.
+* **Code:** one git SHA for every train, with a dirty-tree flag and a diff hash that
+  covers tracked modifications AND the BYTES of every untracked, non-ignored file
+  (`git status --porcelain` names untracked files; it does not bind their contents —
+  panel F14), excluding the trial's own out-root and frozen store; the identity is
+  RE-VALIDATED on every invocation and is part of `manifest_id` — a trainer edit between
+  phases refuses to run without a recorded amendment. Every ledger record carries the
+  identity it trained under, and every run that enters ONE decision (the baseline arms
+  at the gate; baseline + treatment at the verdict; the sensitivity pairs) must share
+  ONE identity or the driver refuses — a change-and-revert between phases cannot mix
+  code. Ignored paths are outside the identity: a trial must not depend on ignored code.
 * **PG dependency:** `inject_adopted_features` reads the FeatureStore's adopted
   equities features from PG at train time. Each artifact records the injected list in
   `metadata.json:injected_adopted_features`; the trial is INVALID if it differs between
@@ -193,14 +199,34 @@ reported.
 `seeds = (42, 7, 101)`, K = 3 per arm, the k-th baseline seed paired with the k-th
 treatment seed (`random_state` reaches LGBMRanker, the XGB estimators and
 `BorutaSHAPSelector`; Boruta still consumes its RNG stream differently when the
-treatment has extra columns — §5-g). Every train appends a hash-chained record to
-`attempts.jsonl` (timestamps, config hash, manifest id, git SHA, artifact sha256s,
-outcome, amendment). An arm-seed is **bound** when every required artifact's BYTES match
-its completed record: a bound directory is never retrained without an amendment (which
-archives it as `<dir>.superseded.<id>.<ts>` first — nothing is overwritten); an
-`incomplete` or failed directory retries freely (crash recovery is not an amendment); a
-completed record whose bytes no longer match is **tampered** and the driver refuses
-outright — such a trial root is abandoned, not amended. `--force` does not exist.
+treatment has extra columns — §5-g). Every train appends hash-chained records to
+`attempts.jsonl` — the trial LEDGER, opened with a genesis record naming `manifest_id`
+when the manifest is created, and the AUTHORITY for every artifact state (a directory
+can be deleted; a record cannot be un-appended without breaking the chain every later
+record hashes — panel F14). A slot's attempt is logged as `started` (config hash,
+manifest id, code identity, prior state) BEFORE training and `completed` (artifact
+sha256s) after. States, judged from the ledger: **absent** (no record, nothing on disk)
+and **incomplete** (latest record started/failed — crash recovery, retried without an
+amendment, but whatever is on disk is ARCHIVED as `<dir>.superseded.incomplete.<ts>`
+first, never overwritten) train; **bound** (latest record completed for this config +
+manifest, the `arm_manifest` points at that record, every artifact's BYTES match it) is
+never retrained without an amendment, which archives it as `<dir>.superseded.<id>.<ts>`;
+**foreign** (artifacts the ledger never recorded, or a completed record for another
+config/manifest) and **tampered** (a completed record whose directory, `arm_manifest` or
+bytes no longer match — a deleted manifest or directory is exactly what a re-roll looks
+like) refuse without an amendment and are archived, never retrained in place, under one;
+the ledger keeps `prior_state = tampered` forever. A missing or chain-broken ledger, or a
+manifest recreated onto a live ledger, refuses. `--force` does not exist.
+
+**Determinism is measured, not assumed:** `--determinism-check` trains baseline seed 42
+twice into scratch directories and compares the sha256 of `test_predictions.parquet`,
+`rank_ic_per_period.json` and `feature_names.json`; a passing `determinism_check.json`
+bound to this manifest AND the current code identity is a precondition of EVERY training
+and scoring phase (a code change retires it). Without that proof an `incomplete` retry
+could not be told from a re-roll and every state above would be a claim. The only
+residual is a full deletion of the trial root, which is a fresh trial of the same
+`manifest_id` — byte-identical by the proven determinism, with the archived directories
+as the only lost evidence (§5-i).
 
 **Order is mechanical, in ONE invocation:** the three baseline seeds train; the driver
 writes `aa_report.json`, applies the feasibility gate (§4) and only then trains the
@@ -215,7 +241,15 @@ trial — treatment, decision, sensitivity — runs at K = 5 with the same rails
 trial is INVALID. There is no second extension and no other route to K > 3. This
 converts "an amendment may raise K" from a post-hoc choice into a rule that fires on the
 data before any treatment number exists; the two extra seeds are pre-registered here so
-they cannot be chosen after the fact.
+they cannot be chosen after the fact. Two consequences are enforced at SCORING, not only
+at run time (panel F14): a K = 5 verdict must re-derive, from the bound K = 3 artifacts
+alone, that the K = 3 read WAS `extend` (`base_of(thresholds)` inside `validity_failures`
+— otherwise "K = 3 feasible → decide → train two more → decide again" is a second look),
+and a K = 3 verdict is INVALID if its read was `extend` (the trial had to extend).
+`extension.json` must match the current K = 3 read and the manifest, and cannot exist
+without an `extend` read. The floor is compared after the same 4-dp round-half-even as
+every other statistic (§4): a raw 0.01004 reads 0.0100 and is feasible; 0.01005 reads
+0.0101 and extends.
 
 Budget at the observed median (~38 min/train): ≈ 4 h for six trains (≈ 5.3 h at K = 5);
 worst observed pace (2 h 57 m on 08-15, at the weekly unit's 8 G MemoryMax) ≈ 18 h. Run
@@ -315,8 +349,10 @@ definitions: `P(EXTEND)` = the K = 3 read fell in the extension band; `P(INVALID
 = failed the gate at K = 3 without extension, or at K = 5 after it; `P(INVALID leak)` =
 tripwire among trials that passed the noise gate; the `| valid` columns are conditional
 on neither; `PROCEED w/o bar` is the paired rule alone (not part of the partition) and
-is shown to expose what the absolute bar contributes. Monte-Carlo error ≤ ±0.3 pp.
-ρ = 0 unless noted:
+is shown to expose what the absolute bar contributes. `P(EXTEND)` and `P(INVALID noise)`
+are OVERLAPPING marginals, not a partition — an extension that then fails at K = 5 counts
+in both; the remainder to 1 is the mass that passed at K = 3. Monte-Carlo error
+≤ ±0.3 pp. ρ = 0 unless noted:
 
 | sd_draw | μ_B | true Δ | P(EXTEND) | P(INVALID noise) | P(INVALID leak) | KILL \| valid | PROCEED \| valid | PROCEED w/o bar \| valid | HOLD \| valid |
 |---|---|---|---|---|---|---|---|---|---|
@@ -394,6 +430,12 @@ absolute bar, not the paired rail, decides PROCEED (compare the two PROCEED colu
   first 63-day non-inferiority read ≈ 5–6 months after a shadow artifact's
   `trained_at`; 63-day superiority (n = 26) ≈ 9 months; the authoritative 252-day bucket
   reaches n = 26 ≈ 18 months. A PROCEED is permission to start that clock, nothing more.
+- **(i) No external anchor.** The ledger, manifest and archives live in one directory on
+  one host; deleting the whole trial root leaves no trace anywhere else. The design
+  answers that with MEASURED determinism (a fresh run of the same `manifest_id`
+  reproduces the same bytes — §3.3) rather than with a second system, because there is
+  no second system. The write-up must state that the artifacts of record were copied
+  into the repo (§6).
 
 ## §6 Launch protocol (gmk)
 
@@ -407,6 +449,16 @@ silently wins); overrides are exported inside the `bash -c` body after sourcing.
 # 0. freeze the store (the driver derives data_end_date from this copy and records it)
 OUT=/home/sibyl/ab_meta_$(date -u +%Y%m%d); mkdir -p "$OUT"
 cp -a /home/sibyl/sibyl/data/equities "$OUT/data_equities_frozen"
+
+# 0b. determinism — MEASURED on this host before anything else (seed 42 trained twice)
+systemd-run --user --unit=sibyl-vs10-determinism --working-directory=/home/sibyl/sibyl \
+  --setenv=PYTHONUNBUFFERED=1 --property=MemoryMax=16G \
+  bash -c "set -a; . /etc/sibyl/env; set +a; export SIBYL_REGISTRY_BACKEND=json; \
+    /home/sibyl/sibyl/.venv/bin/python scripts/run_equities_paired_retrain.py \
+      --out-root $OUT --data-dir $OUT/data_equities_frozen \
+      --determinism-check 2>&1 | tee $OUT/determinism.log"
+# exit 0 = identical bytes (determinism_check.json binds manifest + code identity);
+# 1 = NOT deterministic on this host — do not launch: every artifact state would be a claim.
 
 # 1. the trial — one invocation: baseline arms → feasibility gate → treatment arms → verdict
 systemd-run --user --unit=sibyl-vs10-trial --working-directory=/home/sibyl/sibyl \
@@ -429,14 +481,15 @@ systemd-run --user --unit=sibyl-vs10-sensitivity --working-directory=/home/sibyl
 ```
 
 `$OUT/verdict.json` (with `manifest_id` and every artifact's sha256) is the artifact of
-record; copy it, `manifest.json`, `aa_report.json`, `attempts.jsonl` and
-`sensitivity_report.json` into the repo under `docs/adjudications/vs10/`.
+record; copy it, `manifest.json`, `determinism_check.json`, `aa_report.json`,
+`attempts.jsonl` and `sensitivity_report.json` into the repo under
+`docs/adjudications/vs10/`.
 
 ## §7 What each branch licenses — and nothing more
 
 | branch | recorded as | consequence |
 |---|---|---|
-| **INVALID** | no verdict row; the reasons + `aa_report.json` (+ `extension.json`) filed under `docs/adjudications/vs10/` | a §8 amendment stating what changed before any re-run (feasibility: a wider rail / further determinism pins — the K-extension has already been spent; tripwire: the leakage audit's finding, with an owner and a 14-day timebox, and a negative-side trip that finds no defect may be reclassified KILL; identity/cohort/recompute: the pipeline defect fixed). Every attempt stays on disk and in the hash-chained `attempts.jsonl`; a tampered directory ends the trial root |
+| **INVALID** | no verdict row; the reasons + `aa_report.json` (+ `extension.json`) filed under `docs/adjudications/vs10/` | a §8 amendment stating what changed before any re-run (feasibility: a wider rail / further determinism pins — the K-extension has already been spent; tripwire: the leakage audit's finding, with an owner and a 14-day timebox, and a negative-side trip that finds no defect may be reclassified KILL; identity/cohort/recompute: the pipeline defect fixed). Every attempt stays on disk and in the hash-chained `attempts.jsonl`; a tampered slot is never retrained in place — it is archived under a named amendment and the ledger carries `prior_state = tampered` forever |
 | **KILL** | `research_verdicts` FAIL, stage `paired_trial`, reason `meta_recipe_underperformed_frozen_panel`, bar = §4 | the meta-enabled recipe is closed **on this frozen panel** as a pre-declared operational policy; `use_meta_features` default stays False; no new calendar evidence is claimed. Reopening needs new independent calendar evidence via amendment |
 | **HOLD** | `research_verdicts` INSUFFICIENT, stage `paired_trial`, reason `meta_recipe_within_pipeline_noise` (or `_degenerate_no_meta_kept`) | default stays False as a pending-retest policy; no further retrain of this lever without an amendment that changes the design (more seeds, the allowlist contrast, a fixed-iteration primary) |
 | **PROCEED** | `research_verdicts` PASS, stage `paired_trial`, reason `meta_recipe_screen_cleared_frozen_panel` | write a **promotion pre-registration** (a NEW document, template fixed here: the shadow artifact is a **FRESH train of the treatment recipe at seed 42 on the then-current store by the weekly recipe path** — never one of this trial's six artifacts, whose test scores were used to select them; the frozen incumbent `equities_v7` id + version; metric EQUITIES_COMPOSITE; `live_min_n 12` / `superiority_n 26` / `epsilon 0.01` / `margin 0.005`; the 63d bucket interim, the 252d bucket authoritative); insert the `promotion_trial_registry` row (a manual `sibyl model promote --to-status shadow_production` never pre-registers). **Prerequisite, not consequence:** the shadow-ic-log / canary blind spots (TODOS VS-16) must be closed BEFORE the promotion pre-registration is filed — a research verdict does not license a live-system change; `verdict.json` carries a `promotion_prerequisites` block whose flags must all read closed, and the §3.5 `sensitivity_report.json` (`agrees_with_primary`) must be cited beside it. **Never promote, never touch `live_gate_mode`, never re-resolve the incumbent.** |
@@ -548,6 +601,42 @@ six-run gate (Kimi — punishes a real but seed-unstable effect); a per-period t
 gate (GLM L3, Mistral 5 — reported as `max_abs_period_ic_per_run`; a 0.3 per-date
 Spearman over 431 names is possible in a strong month); an automated amendment cap (GLM L1,
 Kimi — procedural: every amendment is a reviewed PR against §8).
+
+**F14 (third pass, on the F13 revision).** Adopted: the hash-chained `attempts.jsonl`
+is now the AUTHORITY for artifact state — `artifact_state` reads the slot's latest ledger
+record, a `started` record is written before training, and a completed record whose
+directory or `arm_manifest` is simply gone is `tampered`, not `incomplete` (Grok H1, GLM
+H1, Kimi 2, OpenAI 1, Mistral 2, DeepSeek 8 — a `rm arm_manifest.json` used to be a free
+re-roll); artifacts the ledger never recorded are `foreign`; an `incomplete` retry ARCHIVES
+what is on disk instead of overwriting it (OpenAI 1, DeepSeek 8); `tampered` is archived
+under a named amendment rather than "refused outright" (an un-remediable state only
+invites deletion); a missing / chain-broken ledger or a manifest recreated onto a live
+ledger refuses; the code identity hashes untracked file BYTES, not names (OpenAI 4,
+DeepSeek 2, Kimi 3), and every run entering one decision must share one identity (Kimi 5);
+a K = 5 verdict must re-derive the K = 3 `extend` read at scoring and `extension.json`
+must match the read and cannot exist without one (Kimi 1); NaT dates and non-finite
+predictions are caught inside the guard and named in the INVALID reason (OpenAI 3, Kimi,
+DeepSeek 9); recomputed ICs must be finite (OpenAI 3); the sensitivity pair requires a
+tree count on BOTH arms (Kimi) and re-hashes the store after its own training (GLM L3);
+the 4-dp rounding of the floor is now stated as part of the rule (OpenAI 6, DeepSeek 5,
+Grok L1); the §4 columns are labelled overlapping marginals (OpenAI, Kimi); and —
+because every state above rests on it — training determinism is MEASURED by
+`--determinism-check` and gates every phase (Kimi 2). Refuted against source: `std`
+without `axis=1`, `use_k` as an array truth value and hard-coded gate literals (DeepSeek 1,
+OpenAI 5, Kimi L) — the simulator uses `std(axis=1)`, `np.where(feasible1, 5, 3)` and the
+threshold fields; `set(seeds) not in (base_k, ext_k)` (DeepSeek 4) — both are sets;
+`n_periods_min/max` unused (GLM L4) — enforced; `decide` HOLDs before validity (DeepSeek 3,
+Kimi 4) — `validity_failures` runs first, so appended-0 is INVALID and kept-0 is HOLD, and
+a phantom declared column would have to be written into a byte-bound, trainer-written
+`metadata.json`; the sensitivity tree count as a "global max" (GLM M2, DeepSeek 7,
+OpenAI) — it is per seed-pair; "Bonferroni at K = 5" and "20 % unaccounted" (Mistral 1) —
+the extension conditions on baseline dispersion only (mean ⊥ variance under normality)
+and the columns overlap; a `compute_rank_ic` source hash (Mistral 3) — the code identity
+already binds it; "baseline-empty asymmetry unjustified" (Mistral 4) — that is the arm
+definition. Declined: an external WORM anchor (OpenAI 2) — no second system exists (§5-i);
+a new `manifest_id` per amendment (OpenAI 4b) — the amendment chain IS the lineage and a
+new id would sever the bound artifacts from it; cohort ⊆ store-universe cross-checks
+(Kimi) — the store is byte-hashed and cohorts are identical across runs.
 
 **F12 declined with reasons:** replacing the 0.0563 bar with a "blind" constant (Mistral 1,
 GLM C1) — the bar is ADR-028's standing promotion bar for every equities challenger,

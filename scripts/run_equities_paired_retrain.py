@@ -54,6 +54,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -129,6 +130,22 @@ PHASES: tuple[str, ...] = ("baseline", "treatment", "sensitivity")
 COVERAGE_FRAC = 0.90
 ENV_PINS: tuple[str, ...] = ("SIBYL_EQUITY_PRICE_FEED", "SIBYL_REGISTRY_BACKEND")
 EXIT_OK, EXIT_REFUSED, EXIT_INVALID, EXIT_INCOMPLETE = 0, 1, 2, 3
+LEDGER = "attempts.jsonl"
+DETERMINISM_ARTIFACTS: tuple[str, ...] = (
+    "test_predictions.parquet",
+    "rank_ic_per_period.json",
+    "feature_names.json",
+)
+_STATE_HELP = {
+    "tampered": (
+        "the ledger records a COMPLETED attempt for this slot but the directory, its "
+        "arm_manifest or the artifact bytes no longer match that record"
+    ),
+    "foreign": (
+        "artifacts this trial's ledger never recorded — another config, another "
+        "manifest, or hand-placed files"
+    ),
+}
 
 
 def _pinned():
@@ -271,7 +288,30 @@ def derive_data_end_date(coverage: Counter[str], n_files: int, frac: float) -> s
     return max(ok) if ok else None
 
 
-def environment_manifest() -> dict[str, Any]:
+def untracked_content_lines(
+    root: Path, rel_paths: Iterable[str], *, exclude: Iterable[Path] = ()
+) -> list[str]:
+    """``relpath:sha256(bytes)`` for every untracked REGULAR file, sorted by path.
+
+    ``git status --porcelain`` names untracked files; it does not bind their BYTES, so an
+    untracked module could change under a bound artifact without moving the identity.
+    Paths under an excluded root (the trial's own out_root / frozen store) are skipped
+    so the trial's own outputs cannot churn its code identity.
+    """
+    ex = [Path(p).resolve() for p in exclude]
+    lines: list[str] = []
+    for rel in sorted(p for p in rel_paths if p):
+        ap = root / rel
+        if not ap.is_file():
+            continue
+        rp = ap.resolve()
+        if any(rp == e or e in rp.parents for e in ex):
+            continue
+        lines.append(f"{rel}:{sha256_file(ap)}")
+    return lines
+
+
+def environment_manifest(*, exclude: Iterable[Path] = ()) -> dict[str, Any]:
     out: dict[str, Any] = {"python": platform.python_version()}
 
     def _git(*args: str) -> str:
@@ -282,15 +322,19 @@ def environment_manifest() -> dict[str, Any]:
     try:
         out["git_sha"] = _git("rev-parse", "HEAD")
         dirty = _git("status", "--porcelain", "--untracked-files=normal")
+        untracked = _git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+        lines = untracked_content_lines(PROJECT_ROOT, untracked, exclude=exclude)
         out["git_dirty"] = bool(dirty)
+        out["git_untracked_files"] = len(lines)
         out["git_diff_sha256"] = (
-            hashlib.sha256((_git("diff", "HEAD") + "\n" + dirty).encode()).hexdigest()
-            if dirty
+            hashlib.sha256("\n".join([_git("diff", "HEAD"), dirty, *lines]).encode()).hexdigest()
+            if (dirty or lines)
             else None
         )
     except Exception as exc:  # noqa: BLE001 — provenance is best-effort, never fatal
         out["git_sha"] = f"unavailable: {type(exc).__name__}"
         out["git_dirty"] = None
+        out["git_untracked_files"] = None
         out["git_diff_sha256"] = None
     for mod in ("lightgbm", "xgboost", "pandas", "numpy", "scipy", "shap"):
         try:
@@ -323,9 +367,13 @@ def _write_json(path: Path, payload: Any, *, exclusive: bool = False) -> None:
     tmp.replace(path)
 
 
+class LedgerError(RuntimeError):
+    """The trial ledger is missing, unparsable, or its hash chain is broken."""
+
+
 def _append_attempt(out_root: Path, record: dict[str, Any]) -> str:
     """Append one hash-chained record; returns the new head hash."""
-    path = out_root / "attempts.jsonl"
+    path = out_root / LEDGER
     prev = None
     if path.exists():
         lines = path.read_text().splitlines()
@@ -338,6 +386,66 @@ def _append_attempt(out_root: Path, record: dict[str, Any]) -> str:
     return hashlib.sha256(line.encode()).hexdigest()
 
 
+def read_ledger(out_root: Path) -> list[dict[str, Any]]:
+    """Every record, chain-verified; each carries its own line hash under ``_sha256``.
+
+    The ledger — not the per-arm directory — is the authority for what this trial has
+    done: a directory can be deleted, a record cannot be un-appended without breaking
+    the chain that every later record hashes.
+    """
+    path = out_root / LEDGER
+    if not path.exists():
+        return []
+    records: list[dict[str, Any]] = []
+    prev: str | None = None
+    for i, line in enumerate(path.read_text().splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError as exc:
+            raise LedgerError(f"{path}: line {i} unparsable ({exc})") from exc
+        if rec.get("prev_sha256") != prev:
+            raise LedgerError(f"{path}: hash chain broken at line {i}")
+        prev = hashlib.sha256(line.encode()).hexdigest()
+        records.append({**rec, "_sha256": prev})
+    return records
+
+
+def latest_slot_record(ledger: Iterable[dict[str, Any]], slot: str) -> dict[str, Any] | None:
+    """The most recent attempt record for a slot (an arm-seed output directory name)."""
+    found = None
+    for rec in ledger:
+        if rec.get("kind") == "attempt" and rec.get("slot") == slot:
+            found = rec
+    return found
+
+
+def bound_identities(out_root: Path, configs: Iterable[Any]) -> set[tuple[Any, Any, Any]]:
+    """The distinct code identities the latest ledger records of these slots were trained under."""
+    ledger = read_ledger(out_root)
+    idents: set[tuple[Any, Any, Any]] = set()
+    for cfg in configs:
+        rec = latest_slot_record(ledger, Path(cfg.output_dir).name)
+        if rec is not None:
+            idents.add((rec.get("git_sha"), rec.get("git_dirty"), rec.get("git_diff_sha256")))
+    return idents
+
+
+def _one_code_identity(out_root: Path, configs: Iterable[Any], what: str) -> int:
+    idents = bound_identities(out_root, configs)
+    if len(idents) > 1:
+        logger.error(
+            "%s were trained under %d different code identities %s — one decision, one "
+            "code; supersede the odd runs under --amendment",
+            what,
+            len(idents),
+            sorted(str(i) for i in idents),
+        )
+        return EXIT_REFUSED
+    return EXIT_OK
+
+
 def run_arm(config: Any) -> dict[str, Any]:
     from sibyl.domains.equities.trainer import EquitiesModelTrainer
 
@@ -346,35 +454,47 @@ def run_arm(config: Any) -> dict[str, Any]:
     return {"metrics": metrics, "seconds": round(time.time() - started, 1)}
 
 
-def artifact_state(out_dir: Path, *, expected_config_hash: str, manifest_id: str) -> str:
-    """'absent' | 'incomplete' | 'bound' | 'tampered' | 'foreign'.
+def artifact_state(
+    out_dir: Path,
+    *,
+    expected_config_hash: str,
+    manifest_id: str,
+    ledger: Iterable[dict[str, Any]],
+) -> str:
+    """'absent' | 'incomplete' | 'bound' | 'tampered' | 'foreign' — judged from the LEDGER.
 
-    bound     = every required artifact present AND a completed arm_manifest for THIS
-                trial (config hash + manifest id) AND every artifact's bytes hash to
-                what that record says.
-    tampered  = a completed record for this trial whose bytes no longer match — refused
-                outright, never amendable in place.
-    foreign   = a completed record for a different config/manifest.
-    incomplete= anything else with something on disk (failed / partial) — retrainable.
+    absent    = the ledger has no attempt for this slot and nothing is on disk.
+    foreign   = artifacts the ledger never recorded (another config/manifest, or files
+                placed by hand), or a completed record for a different config/manifest.
+    incomplete= the latest record is started/failed/incomplete — retrainable; whatever is
+                on disk is ARCHIVED first, never overwritten.
+    bound     = the latest record is completed for THIS config + manifest, the arm_manifest
+                points at that record, and every artifact's bytes hash to what the record
+                says. Never retrained without an amendment.
+    tampered  = a completed record whose directory, arm_manifest or bytes no longer match
+                — including a directory or manifest that has simply been deleted, which
+                is what a re-roll looks like. Never retrained in place; archived under an
+                amendment that names it.
     """
     from sibyl.domains.equities.paired_lever_trial import REQUIRED_ARTIFACTS
 
+    rec = latest_slot_record(ledger, out_dir.name)
     am = out_dir / "arm_manifest.json"
     present = [n for n in REQUIRED_ARTIFACTS if (out_dir / n).exists()]
-    if not present and not am.exists():
-        return "absent"
-    if not am.exists():
+    if rec is None:
+        return "absent" if not present and not am.exists() else "foreign"
+    if rec.get("status") != "completed":
         return "incomplete"
+    if rec.get("config_hash") != expected_config_hash or rec.get("manifest_id") != manifest_id:
+        return "foreign"
     try:
         info = json.loads(am.read_text())
     except (OSError, ValueError):
-        return "incomplete"
-    if info.get("status") != "completed":
-        return "incomplete"
-    if info.get("config_hash") != expected_config_hash or info.get("manifest_id") != manifest_id:
-        return "foreign"
-    recorded = info.get("artifact_sha256") or {}
-    if len(present) != len(REQUIRED_ARTIFACTS) or set(recorded) != set(REQUIRED_ARTIFACTS):
+        return "tampered"
+    if info.get("attempts_head") != rec.get("_sha256") or info.get("status") != "completed":
+        return "tampered"
+    recorded = rec.get("artifact_sha256") or {}
+    if set(recorded) != set(REQUIRED_ARTIFACTS) or len(present) != len(REQUIRED_ARTIFACTS):
         return "tampered"
     for name in REQUIRED_ARTIFACTS:
         if sha256_file(out_dir / name) != recorded.get(name):
@@ -395,53 +515,60 @@ def _train_phase(
     configs: dict[int, Any],
     arm: str,
     amendment: str | None,
-    git_sha: Any,
+    env: dict[str, Any],
 ) -> int:
     from sibyl.domains.equities.paired_lever_trial import REQUIRED_ARTIFACTS, sha256_of
 
     for seed, cfg in configs.items():
         d = Path(cfg.output_dir)
         chash = config_hash(cfg)
-        state = artifact_state(d, expected_config_hash=chash, manifest_id=manifest_id)
-        if state == "tampered":
-            logger.error(
-                "%s: completed artifacts no longer match their record — TAMPERED; "
-                "start a new trial root",
-                d,
-            )
-            return EXIT_REFUSED
+        state = artifact_state(
+            d, expected_config_hash=chash, manifest_id=manifest_id, ledger=read_ledger(out_root)
+        )
         if state == "bound" and not amendment:
             logger.info("bound %s seed=%s (first completed attempt binds)", arm, seed)
             continue
-        if state == "foreign" and not amendment:
+        if state in ("tampered", "foreign") and not amendment:
             logger.error(
-                "%s: completed artifacts belong to another config/manifest — pass "
-                "--amendment to supersede",
+                "%s is %s: %s — pass --amendment <id> --amendment-note to supersede it "
+                "(the directory is archived, never retrained in place)",
                 d,
+                state.upper(),
+                _STATE_HELP[state],
             )
             return EXIT_REFUSED
-        if state in ("bound", "foreign") and amendment:
-            archived = _archive_dir(d, amendment)
-            logger.warning(
-                "superseding %s seed=%s under amendment %s → %s", arm, seed, amendment, archived
-            )
-        started_at = datetime.now(UTC).isoformat()
+        if d.exists() and any(d.iterdir()):
+            archived = _archive_dir(d, amendment or state)
+            logger.warning("%s seed=%s was %s → archived to %s", arm, seed, state, archived)
         record: dict[str, Any] = {
+            "kind": "attempt",
+            "slot": d.name,
             "arm": arm,
             "seed": seed,
             "fixed": cfg.use_early_stopping is False,
-            "started_at": started_at,
+            "started_at": datetime.now(UTC).isoformat(),
             "config_hash": chash,
             "manifest_id": manifest_id,
-            "git_sha": git_sha,
+            "git_sha": env.get("git_sha"),
+            "git_dirty": env.get("git_dirty"),
+            "git_diff_sha256": env.get("git_diff_sha256"),
             "amendment": amendment,
             "prior_state": state,
+            "status": "started",
         }
+        head = _append_attempt(out_root, record)
+        _write_json(d / "arm_manifest.json", {**record, "attempts_head": head})
         logger.info("train %s seed=%s -> %s", arm, seed, d)
         try:
             result = run_arm(cfg)
         except Exception as exc:  # noqa: BLE001 — record, then stop the run
-            record.update({"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
+            record.update(
+                {
+                    "status": "failed",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "finished_at": datetime.now(UTC).isoformat(),
+                }
+            )
             head = _append_attempt(out_root, record)
             _write_json(d / "arm_manifest.json", {**record, "attempts_head": head})
             logger.exception("training failed for %s seed=%s", arm, seed)
@@ -473,18 +600,98 @@ def load_bound_runs(
 ) -> list[Any]:
     from sibyl.domains.equities.paired_lever_trial import load_arm_run
 
+    ledger = read_ledger(out_root)
     runs = []
     for seed, cfg in configs.items():
         d = Path(cfg.output_dir)
-        if (
-            artifact_state(d, expected_config_hash=config_hash(cfg), manifest_id=manifest_id)
-            == "bound"
-        ):
-            runs.append(load_arm_run(d, arm=arm, seed=seed))
+        state = artifact_state(
+            d, expected_config_hash=config_hash(cfg), manifest_id=manifest_id, ledger=ledger
+        )
+        if state != "bound":
+            continue
+        run = load_arm_run(d, arm=arm, seed=seed)
+        if run.configured_n_estimators != cfg.n_estimators:
+            raise LedgerError(
+                f"{d}: metadata n_estimators={run.configured_n_estimators} != the bound "
+                f"config's {cfg.n_estimators}"
+            )
+        runs.append(run)
     return runs
 
 
+def _determinism_check(
+    out_root: Path, *, cfg_factory: Any, seed: int, manifest_id: str, env: dict[str, Any]
+) -> int:
+    """Train ONE arm-seed twice into scratch dirs and compare the decision-bearing bytes.
+
+    Every state in :func:`artifact_state` assumes a retrain of a pinned slot reproduces
+    the same bytes — otherwise an 'incomplete' retry is a hidden re-roll. That is a
+    property of the host + library stack, not of this script, so it is MEASURED here and
+    the result gates every training and scoring phase (see :func:`determinism_gate`).
+    """
+    from sibyl.domains.equities.paired_lever_trial import sha256_of
+
+    hashes: dict[str, dict[str, str]] = {}
+    for tag in ("a", "b"):
+        cfg = cfg_factory(out_root / "_determinism" / tag)
+        d = Path(cfg.output_dir)
+        if d.exists() and any(d.iterdir()):
+            _archive_dir(d, "rerun")
+        logger.info("determinism check %s: training seed=%s -> %s", tag, seed, d)
+        run_arm(cfg)
+        missing = [n for n in DETERMINISM_ARTIFACTS if not (d / n).exists()]
+        if missing:
+            logger.error("determinism check %s finished without %s", tag, missing)
+            return EXIT_REFUSED
+        hashes[tag] = {n: sha256_of(d / n) for n in DETERMINISM_ARTIFACTS}
+    identical = hashes["a"] == hashes["b"]
+    payload = {
+        "identical": identical,
+        "seed": seed,
+        "manifest_id": manifest_id,
+        "code_identity": list(code_identity(env)),
+        "compared": list(DETERMINISM_ARTIFACTS),
+        "hashes": hashes,
+        "checked_at": datetime.now(UTC).isoformat(),
+    }
+    _write_json(out_root / "determinism_check.json", payload)
+    print(json.dumps(payload, indent=2, default=str))
+    if not identical:
+        logger.error(
+            "training is NOT byte-deterministic on this host — a retry cannot be told from "
+            "a re-roll, so the trial must not launch here"
+        )
+        return EXIT_REFUSED
+    return EXIT_OK
+
+
+def determinism_gate(out_root: Path, *, manifest_id: str, env: dict[str, Any]) -> str | None:
+    """None when a passing, current determinism check binds this manifest + code; else why not."""
+    p = out_root / "determinism_check.json"
+    if not p.exists():
+        return "no determinism_check.json — run --determinism-check first"
+    try:
+        info = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return "determinism_check.json unreadable"
+    if info.get("identical") is not True:
+        return "the determinism check FAILED on this host"
+    if info.get("manifest_id") != manifest_id:
+        return "determinism_check.json belongs to another manifest"
+    if list(info.get("code_identity") or []) != list(code_identity(env)):
+        return "determinism_check.json predates a code change — re-run --determinism-check"
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except LedgerError as exc:
+        logger.error("trial ledger: %s — refusing", exc)
+        return EXIT_REFUSED
+
+
+def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -500,6 +707,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--amendment-note", default=None, help="required with --amendment")
     parser.add_argument("--allow-live-store", action="store_true")
     parser.add_argument("--score-only", action="store_true")
+    parser.add_argument(
+        "--determinism-check",
+        action="store_true",
+        help="train baseline seed[0] twice into scratch dirs; identical bytes gate every phase",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -557,7 +769,8 @@ def main(argv: list[str] | None = None) -> int:
     config_hashes = {
         a: {str(s): config_hash(c) for s, c in cs.items()} for a, cs in configs.items()
     }
-    env = environment_manifest()
+    env = environment_manifest(exclude=(out_root, data_dir))
+    created_manifest = not manifest_path.exists()
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text())
         mismatches = []
@@ -616,6 +829,49 @@ def main(argv: list[str] | None = None) -> int:
     manifest_id = manifest["manifest_id"]
     git_sha = env.get("git_sha")
 
+    # ---- the ledger: the authority for every artifact state ------------------------
+    ledger = read_ledger(out_root)
+    if created_manifest:
+        if ledger:
+            logger.error(
+                "%s already holds %d record(s) but no manifest existed — a deleted manifest "
+                "is not a fresh trial; refusing",
+                out_root / LEDGER,
+                len(ledger),
+            )
+            return EXIT_REFUSED
+        _append_attempt(
+            out_root,
+            {"kind": "genesis", "manifest_id": manifest_id, "at": datetime.now(UTC).isoformat()},
+        )
+    elif (
+        not ledger
+        or ledger[0].get("kind") != "genesis"
+        or ledger[0].get("manifest_id") != manifest_id
+    ):
+        logger.error(
+            "%s is missing or does not open with this manifest's genesis record — without "
+            "the ledger no artifact state can be judged; refusing",
+            out_root / LEDGER,
+        )
+        return EXIT_REFUSED
+
+    # ---- determinism: measured on this host, gating everything after -----------------
+    if args.determinism_check:
+        return _determinism_check(
+            out_root,
+            cfg_factory=lambda sub: build_arm_config(
+                "baseline", pinned.seeds[0], out_root=sub, data_end_date=end, data_dir=str(data_dir)
+            ),
+            seed=pinned.seeds[0],
+            manifest_id=manifest_id,
+            env=env,
+        )
+    why = determinism_gate(out_root, manifest_id=manifest_id, env=env)
+    if why:
+        logger.error("determinism gate: %s", why)
+        return EXIT_REFUSED
+
     from sibyl.domains.equities.paired_lever_trial import (
         classify,
         decide,
@@ -636,7 +892,7 @@ def main(argv: list[str] | None = None) -> int:
             configs=_cfgs("baseline", pinned.seeds),
             arm="baseline",
             amendment=args.amendment,
-            git_sha=git_sha,
+            env=env,
         )
         if rc != EXIT_OK:
             return rc
@@ -645,23 +901,35 @@ def main(argv: list[str] | None = None) -> int:
         logger.warning("baseline incomplete (%d/%d bound)", len(baseline), len(pinned.seeds))
         return EXIT_INCOMPLETE
 
+    rc = _one_code_identity(out_root, _cfgs("baseline", pinned.seeds).values(), "baseline runs")
+    if rc != EXIT_OK:
+        return rc
+
     # ---- feasibility gate, with the ONE pre-registered extension -----------------
     feas = feasibility_report(baseline, pinned)
+    ext_path = out_root / "extension.json"
     if feas["decision"] == "extend":
         logger.warning(
             "feasibility in the extension band (floor %s) — training %s",
             feas["noise_floor"],
             pinned.extension_seeds,
         )
-        ext_path = out_root / "extension.json"
-        if not ext_path.exists():
+        ext_record = {
+            "manifest_id": manifest_id,
+            "k3_noise_floor": feas["noise_floor"],
+            "seeds": list(ext.seeds),
+        }
+        if ext_path.exists():
+            prior = json.loads(ext_path.read_text())
+            if {k: prior.get(k) for k in ext_record} != ext_record:
+                logger.error(
+                    "%s does not match the current K=3 read %s — refusing", ext_path, ext_record
+                )
+                return EXIT_REFUSED
+        else:
             _write_json(
                 ext_path,
-                {
-                    "triggered_at": datetime.now(UTC).isoformat(),
-                    "k3_report": feas,
-                    "seeds": list(ext.seeds),
-                },
+                {"triggered_at": datetime.now(UTC).isoformat(), "k3_report": feas, **ext_record},
                 exclusive=True,
             )
         if "baseline" in phases and not args.score_only:
@@ -671,15 +939,26 @@ def main(argv: list[str] | None = None) -> int:
                 configs=_cfgs("baseline", pinned.extension_seeds),
                 arm="baseline",
                 amendment=args.amendment,
-                git_sha=git_sha,
+                env=env,
             )
             if rc != EXIT_OK:
                 return rc
         baseline = load_bound_runs(out_root, "baseline", _cfgs("baseline", ext.seeds), manifest_id)
         if len(baseline) != len(ext.seeds):
             return EXIT_INCOMPLETE
+        rc = _one_code_identity(out_root, _cfgs("baseline", ext.seeds).values(), "baseline runs")
+        if rc != EXIT_OK:
+            return rc
         active = ext
         feas = {"k3_report": feas, **feasibility_report(baseline, ext)}
+    elif ext_path.exists():
+        logger.error(
+            "%s exists but the K=3 read is %r — an extension record without an extend read "
+            "is an inconsistent trial; refusing",
+            ext_path,
+            feas["decision"],
+        )
+        return EXIT_REFUSED
     feas["scored_at"] = datetime.now(UTC).isoformat()
     _write_json(out_root / "aa_report.json", feas)
     print(json.dumps(feas, indent=2, default=str))
@@ -713,7 +992,7 @@ def main(argv: list[str] | None = None) -> int:
             configs=_cfgs("treatment", seeds),
             arm="treatment",
             amendment=args.amendment,
-            git_sha=git_sha,
+            env=env,
         )
         if rc != EXIT_OK:
             return rc
@@ -732,6 +1011,13 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(verdict_path.read_text())
         print(json.dumps(payload, indent=2, default=str))
     else:
+        rc = _one_code_identity(
+            out_root,
+            [*_cfgs("baseline", seeds).values(), *_cfgs("treatment", seeds).values()],
+            "the runs of this decision",
+        )
+        if rc != EXIT_OK:
+            return rc
         v = decide(baseline, treatment, active)
         payload = json.loads(v.to_json())
         payload.update(
@@ -766,13 +1052,15 @@ def main(argv: list[str] | None = None) -> int:
     b_by, t_by = {r.seed: r for r in baseline}, {r.seed: r for r in treatment}
     fixed_cfgs: dict[str, dict[int, Any]] = {"baseline": {}, "treatment": {}}
     for s in seeds:
-        trees = [x for x in (b_by[s].effective_trees, t_by[s].effective_trees) if x is not None]
-        if not trees:
+        trees = [b_by[s].effective_trees, t_by[s].effective_trees]
+        if any(x is None for x in trees):
             logger.error(
-                "seed %s: no tree count recorded on either arm (best_iteration or n_estimators)", s
+                "seed %s: an arm has no tree count (best_iteration or n_estimators) — the "
+                "sensitivity pair cannot be sized",
+                s,
             )
             return EXIT_REFUSED
-        n_fixed = max(1, max(trees))
+        n_fixed = max(1, max(int(x) for x in trees if x is not None))
         for arm in ARMS:
             fixed_cfgs[arm][s] = build_arm_config(
                 arm,
@@ -790,7 +1078,7 @@ def main(argv: list[str] | None = None) -> int:
                 configs=fixed_cfgs[arm],
                 arm=arm,
                 amendment=args.amendment,
-                git_sha=git_sha,
+                env=env,
             )
             if rc != EXIT_OK:
                 return rc
@@ -804,6 +1092,17 @@ def main(argv: list[str] | None = None) -> int:
     }
     if set(fb) != set(seeds) or set(ft) != set(seeds):
         return EXIT_INCOMPLETE
+    digest_now, _ = store_content_hash(data_dir)
+    if digest_now != snapshot["content_sha256"]:
+        logger.error("the store changed during the sensitivity phase — refusing to score")
+        return EXIT_REFUSED
+    rc = _one_code_identity(
+        out_root,
+        [*fixed_cfgs["baseline"].values(), *fixed_cfgs["treatment"].values()],
+        "the sensitivity runs",
+    )
+    if rc != EXIT_OK:
+        return rc
     fixed_thr = replace(active, seeds=tuple(seeds))
     checks_fail = validity_failures([fb[s] for s in seeds], [ft[s] for s in seeds], fixed_thr)
     deltas = [pair_runs(ft[s], fb[s]).mean_delta for s in sorted(seeds)]
