@@ -1,0 +1,297 @@
+"""Task 10b: `sibyl monitor verdict-shepherd` — the CLI entry + the 0/42/1
+exit-contract mapping.
+
+`verdict_shepherd_impl` is a thin wrapper: the tick's own semantics (writer-
+first ordering, containment, one-draft-per-tick, ...) are Task 10a's
+`test_verdict_shepherd_tick.py`. This file tests exactly the CLI's job —
+mapping a `TickStats` (or an exception `tick` itself did not contain) onto
+the exit code the systemd unit blesses — the same way `test_doctor_cli.py`
+substitutes `all_probes` at the CLI's own call-time reference instead of
+re-running real probes.
+
+`tick` is imported LOCALLY inside `verdict_shepherd_impl` (matching
+`verdict_collect_impl`'s existing style), so it must be patched at its
+SOURCE — `sibyl.monitoring.verdict_shepherd.tick` — not at
+`sibyl.cli.monitor_cli`; the local `from ... import tick` re-reads the
+module attribute at call time, so a patch applied before `_invoke` takes
+effect.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from sibyl.cli import app as root_app
+from sibyl.monitoring.verdict_shepherd import TickStats
+
+# All-zero stats sans the one field a test cares about, so every truth-table
+# case only has to spell out what actually differs.
+_ZERO = dict(
+    polled_rows=0,
+    eligible=0,
+    prs=0,
+    refreshed=0,
+    pages=0,
+    repages=0,
+    parse_errors=0,
+    errors=0,
+    max_stage_latency_s=None,
+)
+
+
+def _stats(**overrides: Any) -> TickStats:
+    return TickStats(**{**_ZERO, **overrides})
+
+
+def _invoke(args: list[str]):
+    return CliRunner().invoke(root_app, ["monitor", "verdict-shepherd", *args])
+
+
+def _patched(monkeypatch: pytest.MonkeyPatch, fn):
+    """Substitute `tick` at its own module — the CLI's patchable reference,
+    same idiom `test_doctor_cli.py` uses for `all_probes`."""
+    monkeypatch.setattr("sibyl.monitoring.verdict_shepherd.tick", fn)
+
+
+class TestExitContractTruthTable:
+    """The global-constraints truth table, pinned one row per test:
+
+    0  = clean tick, nothing staged
+    42 = detection -- a PR staged, a confirmed page, or a parse-error row
+    1  = breakage -- contained errors, OR an exception `tick` propagates
+    """
+
+    def test_clean_tick_exits_zero(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats())
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 0, result.output
+
+    def test_a_staged_pr_exits_42(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats(prs=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 42, result.output
+
+    def test_a_confirmed_page_exits_42(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats(pages=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 42, result.output
+
+    def test_a_confirmed_repage_exits_42(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats(repages=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 42, result.output
+
+    def test_a_parse_error_row_exits_42(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats(parse_errors=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 42, result.output
+
+    def test_contained_errors_alone_exit_one(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats(errors=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 1, result.output
+
+    def test_errors_and_detection_together_exit_one_not_42(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Breakage outranks detection (`TickStats.detected`'s own docstring,
+        quoted verbatim in the exit contract): a tick that BOTH staged a PR
+        AND hit a contained error must still exit 1, not 42."""
+        _patched(monkeypatch, lambda *a, **kw: _stats(prs=1, pages=1, errors=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 1, result.output
+
+    def test_an_uncaught_tick_exception_exits_one(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """`tick`'s own body can still raise past its internal containment
+        (see `TestLock::test_the_lock_is_released_when_the_tick_body_raises`
+        in `test_verdict_shepherd_tick.py`) -- e.g. a pack/gh/transport call
+        that escapes every per-phase `try/except`. The CLI is the outermost
+        boundary and must map that to 1, not crash uncaught."""
+
+        def _boom(*a: object, **kw: object) -> TickStats:
+            raise RuntimeError("injected pack/gh/transport failure")
+
+        _patched(monkeypatch, _boom)
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 1, result.output
+
+    def test_mutation_return_zero_on_a_detection_would_redden_this_suite(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Not a real code path -- a literal enactment of the brief's named
+        mutation ('return 0 on a detection -> reddens'), so the claim is
+        checked rather than asserted. If `verdict_shepherd_impl` collapsed
+        its branch to an unconditional `return 0`, THIS assertion (and
+        `test_a_staged_pr_exits_42` etc. above) would fail."""
+        _patched(monkeypatch, lambda *a, **kw: _stats(prs=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code != 0
+
+
+class TestAllowlistResolution:
+    def test_allowlist_tokens_resolve_via_pilot_identities(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from sibyl.monitoring.shepherd_store import PILOT_IDENTITIES
+
+        seen: dict[str, Any] = {}
+
+        def _capture(*a: object, **kw: object) -> TickStats:
+            seen["allowlist"] = kw.get("allowlist")
+            return _stats()
+
+        _patched(monkeypatch, _capture)
+
+        result = _invoke(
+            [
+                "--root",
+                str(tmp_path),
+                "--store-dir",
+                str(tmp_path / "l"),
+                "--allowlist",
+                "a7,a8",
+            ]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert seen["allowlist"] == {PILOT_IDENTITIES["a7"], PILOT_IDENTITIES["a8"]}
+
+    def test_an_unknown_allowlist_token_fails_loud_without_ticking(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        called = False
+
+        def _should_not_run(*a: object, **kw: object) -> TickStats:
+            nonlocal called
+            called = True
+            return _stats()
+
+        _patched(monkeypatch, _should_not_run)
+
+        result = _invoke(
+            [
+                "--root",
+                str(tmp_path),
+                "--store-dir",
+                str(tmp_path / "l"),
+                "--allowlist",
+                "a7,not-a-real-identity",
+            ]
+        )
+
+        assert result.exit_code == 1, result.output
+        assert not called, "an unresolvable token must fail before tick is ever called"
+
+    def test_general_passes_an_unrestricted_allowlist(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        seen: dict[str, Any] = {}
+
+        def _capture(*a: object, **kw: object) -> TickStats:
+            seen["allowlist"] = kw.get("allowlist")
+            return _stats()
+
+        _patched(monkeypatch, _capture)
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l"), "--general"])
+
+        assert result.exit_code == 0, result.output
+        assert seen["allowlist"] is None
+
+    def test_no_flags_at_all_admits_nothing_and_never_calls_tick_with_none(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The safe default: no `--allowlist`, no `--general` -> an EMPTY
+        allowlist (admits nothing), never `None` (unrestricted)."""
+        seen: dict[str, Any] = {}
+
+        def _capture(*a: object, **kw: object) -> TickStats:
+            seen["allowlist"] = kw.get("allowlist")
+            return _stats()
+
+        _patched(monkeypatch, _capture)
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 0, result.output
+        assert seen["allowlist"] == set()
+
+
+class TestPendingFlag:
+    def test_pending_prints_the_summary_and_exits_zero_without_ticking(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        called = False
+
+        def _should_not_run(*a: object, **kw: object) -> TickStats:
+            nonlocal called
+            called = True
+            return _stats(prs=1)  # would be 42 if this ever ran
+
+        _patched(monkeypatch, _should_not_run)
+        monkeypatch.setattr(
+            "sibyl.monitoring.verdict_shepherd.pending_summary",
+            lambda *, store_dir, allowlist=None: (
+                "1 unadjudicated verdict(s): RSI-A7 TERMINAL (no PR yet)"
+            ),
+        )
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l"), "--pending"])
+
+        assert result.exit_code == 0, result.output
+        assert "RSI-A7 TERMINAL" in result.output
+        assert not called
+
+    def test_pending_with_nothing_outstanding_prints_the_clean_placeholder(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(
+            "sibyl.monitoring.verdict_shepherd.pending_summary",
+            lambda *, store_dir, allowlist=None: None,
+        )
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l"), "--pending"])
+
+        assert result.exit_code == 0, result.output
+        assert "no unadjudicated verdicts" in result.output
+
+
+class TestCommandIsRegistered:
+    def test_verdict_shepherd_appears_in_the_monitor_app(self) -> None:
+        from sibyl.cli import monitor_app
+
+        names = {c.name for c in monitor_app.registered_commands}
+
+        assert "verdict-shepherd" in names

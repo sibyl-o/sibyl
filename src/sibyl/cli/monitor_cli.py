@@ -171,3 +171,84 @@ def verdict_collect_impl(*, root: str, store_dir: str, dry_run: bool) -> int:
     if pending:
         log.warning("%d verdict(s) still undelivered", len(pending))
     return 0
+
+
+def verdict_shepherd_impl(
+    *, root: str, store_dir: str, allowlist: str, general: bool, pending: bool
+) -> int:
+    """One Verdict Shepherd tick. Returns the CLI's 0/42/1 exit contract
+    (design doc §3.6 / the M1 plan's global constraints):
+
+        errors  > 0   -> 1    (breakage outranks detection)
+        else `detected` -> 42 (a PR staged, a confirmed page, or a
+                                parse-error row written — something needs
+                                the operator)
+        else          -> 0    (clean, quiet tick)
+
+    An exception `tick` itself does not contain (its own body can still
+    raise — see `TestLock::test_the_lock_is_released_when_the_tick_body_raises`
+    in `test_verdict_shepherd_tick.py`) is caught HERE and also mapped to `1`;
+    the CLI is the outermost boundary, so nothing may escape it uncaught.
+
+    `--allowlist` resolves comma-separated tokens through `PILOT_IDENTITIES`;
+    an unresolvable token fails loud (`1`) BEFORE `tick` is even called —
+    silently admitting nothing would be worse than refusing to run. `--general`
+    passes `allowlist=None` (unrestricted eligibility) instead — Milestone 1
+    does not flip this on by default (design §5): the operator must ask for
+    it explicitly per invocation.
+
+    `--pending` is read-only: it prints `pending_summary` and always exits 0,
+    never calling `tick` at all (T11's launch-preflight surface, wired here
+    early per the task brief).
+    """
+    import subprocess
+    from pathlib import Path as _Path
+
+    from sibyl.monitoring.shepherd_store import PILOT_IDENTITIES, Identity
+    from sibyl.monitoring.verdict_shepherd import pending_summary, tick
+
+    store_path = _Path(store_dir)
+
+    resolved: set[Identity] | None
+    if general:
+        resolved = None
+    else:
+        resolved = set()
+        for tok in (t.strip() for t in allowlist.split(",")):
+            if not tok:
+                continue
+            ident = PILOT_IDENTITIES.get(tok)
+            if ident is None:
+                print(f"unknown --allowlist identity {tok!r}; known: {sorted(PILOT_IDENTITIES)}")
+                return 1
+            resolved.add(ident)
+
+    if pending:
+        print(
+            pending_summary(store_dir=store_path, allowlist=resolved) or "no unadjudicated verdicts"
+        )
+        return 0
+
+    try:
+        stats = tick(
+            _Path(root),
+            store_path,
+            allowlist=resolved,
+            run_git=subprocess.run,
+            run_gh=subprocess.run,
+        )
+    except Exception as exc:  # noqa: BLE001 - the CLI is the outermost boundary
+        print(f"shepherd tick failed: {type(exc).__name__}: {exc}")
+        return 1
+
+    print(
+        f"polled_rows={stats.polled_rows} eligible={stats.eligible} prs={stats.prs} "
+        f"refreshed={stats.refreshed} pages={stats.pages} repages={stats.repages} "
+        f"parse_errors={stats.parse_errors} errors={stats.errors}"
+    )
+
+    if stats.errors > 0:
+        return 1
+    if stats.detected:
+        return 42
+    return 0
