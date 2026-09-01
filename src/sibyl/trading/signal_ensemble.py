@@ -24,6 +24,7 @@ Pipeline:
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
@@ -61,15 +62,53 @@ _ENSEMBLE_OWNED_KEYS = frozenset(
 )
 
 
+#: Keys that identify WHOSE prediction this is. Never carried, under any amount
+#: of agreement. `alpha_event_ledger` ties a settlement back to the
+#: `(model_id, model_version)` that produced the prediction, and the combined
+#: signal is a prediction NO child made -- its `model_prob` is a blend none of
+#: them emitted and its `confidence` is scaled by the agreement ratio. Forwarding
+#: a child's identity onto it is forgery, and unanimity does not launder it:
+#: agreement about whose prediction it WAS does not transfer authorship of the
+#: blend. The old drop-everything behaviour was a crude firewall against exactly
+#: this -- lossy, but never MIS-attributed -- and carrying by rule would have
+#: dismantled it, since a rule that future-proofs the safe direction
+#: future-proofs this one identically.
+#:
+#: Nothing stamps these onto `Signal.metadata` today (`prediction_id` and
+#: `feature_set_id` are minted by the ledger AFTER combination), so this is a
+#: latent trap, not a live corruption. It is closed anyway: the argument for a
+#: rule over a whitelist was that the next key must not depend on someone
+#: remembering it.
+_NEVER_CARRIED_KEYS = frozenset(
+    {
+        "prediction_id",
+        "feature_set_id",
+        "model_id",
+        "model_version",
+        "model_dir",
+        "challenger_name",
+        "regime_id",
+        "trace_id",
+    }
+)
+
+
 def _values_agree(a: Any, b: Any) -> bool:
     """Did two children stamp the same value?
 
     Deliberately conservative: anything not definitively equal counts as a
-    conflict. A numpy array's ``==`` returns an array whose truthiness raises,
-    and NaN never equals itself. In both cases refusing to carry is the safe
-    direction -- the alternative is asserting a group verdict about a value we
-    could not actually compare.
+    conflict, because the alternative is asserting a group verdict about a value
+    we could not actually compare. A numpy array's ``==`` returns an array whose
+    truthiness raises, and NaN never equals itself; both land as conflicts.
+
+    Types must match exactly. Python would otherwise report `2 == 2.0` and
+    `0 == False` as agreement, and the value CARRIED is child 0's -- so the same
+    set of contributors would record an int or a float purely according to
+    iteration order, which is order-dependent output in a ledger that is supposed
+    to be reproducible.
     """
+    if type(a) is not type(b):
+        return False
     try:
         return bool(a == b)
     except Exception:
@@ -256,16 +295,30 @@ class SignalEnsembleStrategy(TradingStrategy):
             shared &= set(m)
         carried: dict[str, Any] = {}
         conflicts: list[str] = []
-        for key in sorted(shared - _ENSEMBLE_OWNED_KEYS):
+        for key in sorted(shared - _ENSEMBLE_OWNED_KEYS - _NEVER_CARRIED_KEYS):
             first = child_metas[0][key]
             if all(_values_agree(m[key], first) for m in child_metas[1:]):
-                carried[key] = first
+                # Deep-copied, not aliased: the child Signal outlives this call
+                # (the caller still holds it), so sharing a list or dict would let
+                # a later in-place mutation through the combined signal reach back
+                # and edit a decision that has already been made.
+                carried[key] = copy.deepcopy(first)
             else:
                 conflicts.append(key)
 
         metadata: dict[str, Any] = dict(carried)
         if conflicts:
             metadata["child_metadata_conflicts"] = conflicts
+            # A dropped key silently reverts to the pre-fix behaviour, so the
+            # drop needs a voice. Without this the only trace is a metadata field
+            # nothing reads -- which is how the `forecast_prob` loss went
+            # unnoticed in the first place.
+            logger.warning(
+                "%s: child metadata conflict on %s across %s — key(s) dropped",
+                signals[0].contract_id,
+                ", ".join(conflicts),
+                [s.strategy for s in signals],
+            )
         # Ensemble-owned keys are written LAST so a child cannot forge the vote
         # record by stamping one of these names.
         metadata.update(
