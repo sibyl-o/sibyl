@@ -283,6 +283,36 @@ class TestRelevanceGateSeesUnitFilesAndOcaml:
         marker = root / "data" / "deploy" / "pending-restart.json"
         assert marker.exists() and "ocaml_changed" in marker.read_text()
 
+    def test_a_config_change_defers_instead_of_going_live_silently(self, root, stub_bin):
+        """A config change is a behaviour change, and this repo pre-registers those.
+
+        Nine live paper books read their config straight out of the checkout, so a
+        pull that touched configs/ has already staged new parameters for them —
+        and this script would make them live, fleet-wide, with no per-file review.
+        The autonomous dev loop pushes to main, so the author of that change is
+        not necessarily a human.
+
+        The file still lands. It just must not become live silently.
+        """
+        self._git_with_diff(stub_bin, root, "configs/paper_equities.toml")
+        log = root / "stub.log"
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_LOG": str(log)})
+        assert "configs/ changed" in r.stdout
+        assert "RESTARTED" not in (log.read_text() if log.exists() else "")
+        marker = root / "data" / "deploy" / "pending-restart.json"
+        assert marker.exists() and "configs_changed" in marker.read_text(), (
+            "a deferral must be a tracked state, not a memory — otherwise "
+            "'why is this box stale?' is unanswerable an hour later"
+        )
+
+    def test_a_code_change_still_restarts(self, root, stub_bin):
+        """The gate must stay narrow. Deferring on configs/ must not defer on
+        ordinary code, or the hook stops doing its job entirely."""
+        self._git_with_diff(stub_bin, root, "src/sibyl/execution/live_trader.py")
+        log = root / "stub.log"
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_LOG": str(log)})
+        assert "configs/ changed" not in r.stdout
+
     def test_a_docs_only_change_still_restarts_nothing(self, root, stub_bin):
         """The gate must stay a gate — widening it to unit files must not
         widen it to everything."""

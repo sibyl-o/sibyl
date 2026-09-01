@@ -96,6 +96,27 @@ if [ "$FORCE" -eq 0 ]; then
             defer_marker "migrations_changed" "$SINCE..HEAD"
             exit 0
         fi
+        # CONFIG SAFETY: a config change is a BEHAVIOUR change, and this repo
+        # pre-registers those. Nine live paper books read their config straight
+        # out of the checkout (configs/*.toml in their ExecStart), so a pull that
+        # touched configs/ has already staged new parameters for them — and this
+        # script would then make those parameters live, fleet-wide, with no
+        # per-file review and no operator decision.
+        #
+        # That matters more here than elsewhere: the autonomous dev loop pushes to
+        # main, so the author of a config change is not necessarily a human. An
+        # unregistered parameter change reaching a live book by way of an
+        # unrelated pull is the pre-registration contract broken by accident.
+        #
+        # The file still lands. It just does not become live silently — which is
+        # the whole distinction between a source of truth and a deploy.
+        if printf '%s\n' "$changed" | grep -qE '^configs/'; then
+            log "configs/ changed — NOT auto-restarting (a config change is a behaviour change)."
+            log "  review the diff, then restart deliberately:"
+            log "    git diff $SINCE..HEAD -- configs/"
+            defer_marker "configs_changed" "$SINCE..HEAD"
+            exit 0
+        fi
         # OCAML SAFETY: the dx engines exec a COMPILED binary, and nothing here
         # rebuilds it — only deploy-local.sh runs `dune build`. Restarting after
         # an ocaml/ change re-execs the SAME stale binary, so the restart looks
