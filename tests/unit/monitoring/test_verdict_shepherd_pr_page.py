@@ -640,3 +640,21 @@ class TestPushTransport:
         assert fake.calls_matching("git", "push", self._HTTPS_URL)
         assert fake.calls_matching("git", "push", "-u", "origin")
         assert fake.calls_matching("git", "worktree", "remove")
+
+    def test_dual_failure_chains_the_https_diagnostic(self) -> None:
+        """Panel F9: on a read-only-key host the ssh error alone misleads —
+        the raised (ssh) error must carry the HTTPS failure as its
+        __context__ so both appear in one traceback."""
+        fake = _FakeRunner(fail_prefix=("git", "push"))
+        with pytest.raises(RuntimeError) as excinfo:
+            open_adjudication_pr(
+                "memo body",
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                outcome="TERMINAL",
+                run_git=fake,
+            )
+        assert "-u" in str(excinfo.value)  # the ssh attempt is the raised one
+        ctx = excinfo.value.__context__
+        assert isinstance(ctx, RuntimeError)
+        assert self._HTTPS_URL in str(ctx)  # ...and the HTTPS one rides along

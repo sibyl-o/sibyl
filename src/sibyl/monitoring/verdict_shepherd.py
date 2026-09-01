@@ -308,14 +308,22 @@ def _push_branch(run_git: RunProc, branch: str, *, cwd: Path | str) -> None:
             timeout_s=_GIT_SUBPROC_TIMEOUT_S,
         )
         return
-    except RuntimeError:
-        logger.warning("HTTPS push of %s failed; falling back to ssh origin", branch)
-    _run_ok(
-        run_git,
-        ["git", "push", "-u", "origin", branch],
-        cwd=cwd,
-        timeout_s=_GIT_SUBPROC_TIMEOUT_S,
-    )
+    except RuntimeError as https_exc:
+        # Panel F9 (7/7 legs): the HTTPS failure is the DIAGNOSTIC one — on a
+        # read-only-key host the ssh fallback always fails the same way, so a
+        # content failure (the non-fast-forward retry race) would otherwise
+        # present as a key problem. Log the real error AND run the fallback
+        # inside this except block so a second failure implicitly chains
+        # (`__context__`) and both appear in one traceback.
+        logger.warning(
+            "HTTPS push of %s failed (%s); falling back to ssh origin", branch, https_exc
+        )
+        _run_ok(
+            run_git,
+            ["git", "push", "-u", "origin", branch],
+            cwd=cwd,
+            timeout_s=_GIT_SUBPROC_TIMEOUT_S,
+        )
 
 
 def _pr_body(*, campaign: str, outcome: str, memo_path: str) -> str:
