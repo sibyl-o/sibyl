@@ -1,0 +1,47 @@
+# Out-of-band census of the self-hosted runner pool.
+#
+# EVERY OTHER FLEET CHECK RUNS ON THE FLEET. `nightly.yml`'s `runner-roll-call`
+# occupies all 8 shards so each runner reports in — a mechanism that requires the
+# runners to be working. On 2026-09-01 all 8 were still registered to the
+# pre-migration repo, `total_count` was 0, and every self-hosted job queued
+# forever, the roll-call included. It did not fail; it never ran. 20 of 26 jobs
+# are self-hosted, and the 6 on `ubuntu-latest` were the only ones still
+# reporting.
+#
+# So this job runs GitHub-hosted, on purpose. It is the one check that still
+# works when the fleet is the thing that is broken.
+name: runner-census
+
+on:
+  schedule:
+    # Every 2 hours. Detection LATENCY was never the problem — the pool sat
+    # orphaned for an unknown number of days — and GitHub-hosted minutes are
+    # billed, so a tighter cadence buys little and costs real money.
+    - cron: "0 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-census
+  cancel-in-progress: false
+
+jobs:
+  census:
+    # NEVER `self-hosted`. That is the entire point of this file; a census that
+    # runs on the pool it counts reports nothing exactly when it matters.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # SEC-4
+
+      - name: Census the runner pool
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Exit 1 = the census itself is broken; exit 2 = the pool is deficient.
+          # Both fail the job; the codes tell a reader which happened.
+          python3 scripts/check_runner_census.py --repo "${GITHUB_REPOSITORY}"
