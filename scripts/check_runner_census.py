@@ -102,20 +102,56 @@ def poll_runners(repo: str) -> list[dict]:
     except subprocess.TimeoutExpired as exc:
         raise CensusBroken("gh api timed out") from exc
     if out.returncode != 0:
-        raise CensusBroken(f"gh api failed ({out.returncode}): {out.stderr.strip()[:300]}")
+        stderr = out.stderr.strip()
+        if "403" in stderr or "Resource not accessible" in stderr or "404" in stderr:
+            # THE TOKEN PROBLEM, NAMED. `GITHUB_TOKEN` cannot list self-hosted
+            # runners: the endpoint needs repository **Administration: read**,
+            # which is not an available `permissions:` scope for a workflow
+            # token at all. This was written and verified with a local `gh`
+            # login that HAS admin — green on an over-privileged client proves
+            # nothing about the one production will use.
+            raise CensusBroken(
+                f"gh api was denied ({stderr[:200]}). Listing self-hosted runners "
+                "requires repository Administration:read, which GITHUB_TOKEN "
+                "cannot hold. Set a fine-grained PAT with that permission as the "
+                "GH_TOKEN secret for this workflow. Reporting BROKEN rather than "
+                "healthy: a census that cannot see the pool has not counted it."
+            )
+        raise CensusBroken(f"gh api failed ({out.returncode}): {stderr[:300]}")
     try:
         payload = json.loads(out.stdout)
     except ValueError as exc:
         raise CensusBroken(f"gh api returned non-JSON: {exc}") from exc
-    return list(payload.get("runners") or [])
+    if not isinstance(payload, dict) or "runners" not in payload:
+        # A DRIFTED PAYLOAD IS A BROKEN INSTRUMENT, NOT AN EMPTY FLEET.
+        # `payload.get("runners") or []` would turn a schema change into "zero
+        # runners registered" — the loudest possible WRONG diagnosis, in the one
+        # file whose whole thesis is that those are different things.
+        raise CensusBroken(
+            f"gh api returned no `runners` key (got {sorted(payload)[:6] if isinstance(payload, dict) else type(payload).__name__}) "
+            "— the response shape changed; refusing to read that as an empty pool"
+        )
+    return list(payload["runners"] or [])
 
 
-def roll_call_age_hours(repo: str, workflow: str, job_prefix: str) -> float | None:
-    """Hours since the roll-call workflow last COMPLETED, or None if unknown.
+def roll_call_age_hours(repo: str, workflow: str) -> float:
+    """Hours since the roll-call workflow last COMPLETED SUCCESSFULLY.
 
-    GLM's find: nothing verified the fleet health check was still executing. A
-    roll-call that silently stops running looks exactly like one that keeps
-    passing, because both produce no alert.
+    Nothing verified the fleet health check was still executing: a roll-call
+    that silently stops running looks exactly like one that keeps passing,
+    because both produce no alert.
+
+    RAISES rather than returning None. The first draft mapped every failure —
+    no `gh`, timeout, non-zero, non-JSON, empty list, missing stamp — to None,
+    and the caller then printed "UNKNOWN" and left the verdict untouched. One of
+    the three advertised assertions could therefore never turn the job red, which
+    is the same silence that hid the original outage.
+
+    `--status completed` is load-bearing. A QUEUED run has a recent `updatedAt`,
+    so under the exact 2026-09-01 condition — self-hosted jobs queued forever —
+    a recency check on the newest run of any status reports "fresh" while the
+    roll-call never completes. It would pass in precisely the state it exists to
+    detect.
     """
     try:
         out = subprocess.run(
@@ -127,6 +163,8 @@ def roll_call_age_hours(repo: str, workflow: str, job_prefix: str) -> float | No
                 repo,
                 "--workflow",
                 workflow,
+                "--status",
+                "completed",
                 "--limit",
                 "1",
                 "--json",
@@ -136,21 +174,32 @@ def roll_call_age_hours(repo: str, workflow: str, job_prefix: str) -> float | No
             text=True,
             timeout=60,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
+    except FileNotFoundError as exc:
+        raise CensusBroken("gh CLI not found — cannot check roll-call recency") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise CensusBroken("gh run list timed out") from exc
     if out.returncode != 0:
-        return None
+        stderr = out.stderr.strip()
+        raise CensusBroken(
+            f"gh run list failed ({out.returncode}): {stderr[:200]}. Note this "
+            "call needs `actions: read`, which a `permissions:` block sets to "
+            "none unless listed."
+        )
     try:
         runs = json.loads(out.stdout)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        raise CensusBroken(f"gh run list returned non-JSON: {exc}") from exc
     if not runs:
-        return None
+        raise CensusBroken(
+            f"{workflow} has NEVER completed a run — that is either a brand-new "
+            "workflow or one that has not executed since the retention window; "
+            "either way it is not evidence of a healthy fleet"
+        )
     from datetime import UTC, datetime
 
     stamp = runs[0].get("updatedAt")
     if not stamp:
-        return None
+        raise CensusBroken("gh run list returned a run with no updatedAt")
     when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     return (datetime.now(UTC) - when).total_seconds() / 3600.0
 
@@ -166,24 +215,30 @@ def census(repo: str, *, grace_seconds: int, setup_script: str) -> tuple[int, li
     expected_n, expected_names = expected_pool(setup_script)
     lines: list[str] = []
 
-    def sample() -> tuple[list[str], list[str], list[str]]:
+    def sample() -> tuple[list[str], list[str], list[str], list[str]]:
         runners = poll_runners(repo)
         names = [str(r.get("name")) for r in runners]
-        online = [str(r.get("name")) for r in runners if r.get("status") == "online"]
+        online_set = {str(r.get("name")) for r in runners if r.get("status") == "online"}
         missing = [n for n in expected_names if n not in names]
-        return names, online, missing
+        # MATCH PER NAME, NEVER COUNT. `len(online) >= expected_n` passes when an
+        # expected runner is offline and an UNEXPECTED one is online — 8 stale
+        # `gmk-nucbox*` registrations sitting offline while 8 `ephemeral-*` come
+        # up reads perfectly green, and that is exactly the pool-rebuild case
+        # this file claims to catch.
+        offline = [n for n in expected_names if n in names and n not in online_set]
+        return names, sorted(online_set), missing, offline
 
-    names, online, missing = sample()
-    deficient = bool(missing) or len(online) < expected_n
+    names, online, missing, offline = sample()
+    deficient = bool(missing) or bool(offline)
     if deficient and grace_seconds > 0:
         lines.append(
             f"first sample deficient (registered={len(names)} online={len(online)} "
-            f"missing={missing or 'none'}); re-polling in {grace_seconds}s before "
-            "reporting — a reboot mimics an outage"
+            f"missing={missing or 'none'} offline={offline or 'none'}); re-polling "
+            f"in {grace_seconds}s before reporting — a reboot mimics an outage"
         )
         time.sleep(grace_seconds)
-        names, online, missing = sample()
-        deficient = bool(missing) or len(online) < expected_n
+        names, online, missing, offline = sample()
+        deficient = bool(missing) or bool(offline)
 
     lines.append(f"expected {expected_n} runners: {', '.join(expected_names)}")
     lines.append(f"registered {len(names)}: {', '.join(names) or '(none)'}")
@@ -199,8 +254,8 @@ def census(repo: str, *, grace_seconds: int, setup_script: str) -> tuple[int, li
         )
     if missing:
         lines.append(f"MISSING: {', '.join(missing)}")
-    if len(online) < expected_n:
-        lines.append(f"ONLINE {len(online)} < expected {expected_n}")
+    if offline:
+        lines.append(f"REGISTERED BUT OFFLINE: {', '.join(offline)}")
 
     extra = [n for n in names if n not in expected_names]
     if extra:
@@ -237,18 +292,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"CENSUS BROKEN: {exc}", file=sys.stderr)
         return EXIT_BROKEN
 
-    age = roll_call_age_hours(args.repo, args.roll_call_workflow, "runner-roll-call")
-    if age is None:
-        lines.append(f"roll-call recency: UNKNOWN for {args.roll_call_workflow}")
-    else:
-        lines.append(f"roll-call last completed {age:.1f}h ago")
-        if age > args.roll_call_max_age_hours:
-            lines.append(
-                f"ROLL-CALL STALE: {age:.1f}h > {args.roll_call_max_age_hours}h — the "
-                "fleet health check has stopped running, which produces no alert "
-                "of its own"
-            )
-            code = EXIT_DETECTED
+    # An UNANSWERABLE recency question is a broken instrument, not a pass. The
+    # first draft swallowed every failure here into "UNKNOWN" and left the
+    # verdict untouched, so this assertion could never turn the job red.
+    try:
+        age = roll_call_age_hours(args.repo, args.roll_call_workflow)
+    except CensusBroken as exc:
+        for line in lines:
+            print(line)
+        print(f"CENSUS BROKEN (roll-call recency): {exc}", file=sys.stderr)
+        return EXIT_BROKEN
+    lines.append(f"roll-call last COMPLETED {age:.1f}h ago")
+    if age > args.roll_call_max_age_hours:
+        lines.append(
+            f"ROLL-CALL STALE: {age:.1f}h > {args.roll_call_max_age_hours}h — the "
+            "fleet health check has stopped completing, which produces no alert "
+            "of its own"
+        )
+        code = EXIT_DETECTED
 
     for line in lines:
         print(line)

@@ -14,14 +14,19 @@ name: runner-census
 
 on:
   schedule:
-    # Every 2 hours. Detection LATENCY was never the problem — the pool sat
-    # orphaned for an unknown number of days — and GitHub-hosted minutes are
-    # billed, so a tighter cadence buys little and costs real money.
-    - cron: "0 */2 * * *"
+    # Every 6 hours, off the hour. Detection LATENCY was never the problem —
+    # the pool sat orphaned for an unknown number of days — and GitHub bills a
+    # whole minute per partial job, so `0 */2` is ~365 runs/month, ~12% of the
+    # Team plan's 3,000 included Linux minutes, for latency nobody needs. The
+    # offset avoids the top of the hour, GitHub's documented high-load window
+    # where scheduled runs are delayed or dropped.
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read      # `gh run list` for roll-call recency; a permissions block
+                     # sets every unlisted scope to none, so this must be named.
 
 concurrency:
   group: runner-census
@@ -40,7 +45,14 @@ jobs:
 
       - name: Census the runner pool
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # NOT `secrets.GITHUB_TOKEN`. Listing self-hosted runners requires
+          # repository Administration:read, which is not an available workflow
+          # `permissions:` scope — a workflow token CANNOT do it, and the script
+          # reports BROKEN (exit 1) rather than healthy when denied. Set
+          # RUNNER_CENSUS_TOKEN to a fine-grained PAT with Administration:read.
+          # Falls back to GITHUB_TOKEN so the failure is a loud BROKEN rather
+          # than a silent misconfiguration.
+          GH_TOKEN: ${{ secrets.RUNNER_CENSUS_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           # Exit 1 = the census itself is broken; exit 2 = the pool is deficient.
           # Both fail the job; the codes tell a reader which happened.

@@ -136,7 +136,100 @@ class TestCensusVerdicts:
             "o/r", grace_seconds=0, setup_script=str(_REPO / "scripts/setup_gh_runner_pool.sh")
         )
         assert code == census_mod.EXIT_DETECTED
-        assert any("ONLINE 3 < expected 8" in ln for ln in lines)
+        assert any("REGISTERED BUT OFFLINE" in ln for ln in lines)
+
+    def test_a_stray_online_runner_cannot_mask_a_dead_expected_one(self, monkeypatch) -> None:
+        """The count-masking hole: 8 online, but the wrong 8.
+
+        `len(online) >= expected_n` passes here — an expected runner is offline
+        and an unexpected one is online, so the total still reaches 8. That is
+        the pool-rebuild case this file claims to catch, reported green.
+        """
+        expected = ["gmk-nucbox"] + [f"gmk-nucbox-{n}" for n in range(2, 9)]
+        registered = expected + ["ephemeral-1"]
+        online = [n for n in expected if n != "gmk-nucbox-8"] + ["ephemeral-1"]
+        assert len(online) == 8, "precondition: a COUNT check would see 8 and pass"
+        self._patch(monkeypatch, _api(registered, online=online))
+        code, lines = census_mod.census(
+            "o/r", grace_seconds=0, setup_script=str(_REPO / "scripts/setup_gh_runner_pool.sh")
+        )
+        assert code == census_mod.EXIT_DETECTED
+        assert any("gmk-nucbox-8" in ln and "OFFLINE" in ln for ln in lines)
+
+    def test_a_denied_token_is_BROKEN_not_an_empty_fleet(self, monkeypatch) -> None:
+        """The DOA case. GITHUB_TOKEN cannot list self-hosted runners.
+
+        This was written and verified against a local `gh` login that HAS admin
+        rights; the production token does not. A 403 must read as "the census
+        could not count" and never as "there are no runners".
+        """
+
+        class _Denied:
+            returncode = 1
+            stdout = ""
+            stderr = "gh: Resource not accessible by integration (HTTP 403)"
+
+        monkeypatch.setattr(census_mod.subprocess, "run", lambda *a, **k: _Denied())
+        with pytest.raises(census_mod.CensusBroken, match="Administration:read"):
+            census_mod.poll_runners("o/r")
+
+    def test_a_drifted_payload_is_BROKEN_not_an_empty_fleet(self, monkeypatch) -> None:
+        """`payload.get("runners") or []` would call a schema change an outage."""
+
+        class _Drifted:
+            returncode = 0
+            stdout = '{"total_count": 8, "self_hosted_runners": []}'
+            stderr = ""
+
+        monkeypatch.setattr(census_mod.subprocess, "run", lambda *a, **k: _Drifted())
+        with pytest.raises(census_mod.CensusBroken, match="runners"):
+            census_mod.poll_runners("o/r")
+
+
+class TestRollCallRecencyCannotShrug:
+    """The fail-open path: every failure became None, and None left the verdict alone."""
+
+    def test_an_unanswerable_recency_question_raises(self, monkeypatch) -> None:
+        class _Failed:
+            returncode = 1
+            stdout = ""
+            stderr = "gh: not accessible"
+
+        monkeypatch.setattr(census_mod.subprocess, "run", lambda *a, **k: _Failed())
+        with pytest.raises(census_mod.CensusBroken):
+            census_mod.roll_call_age_hours("o/r", "nightly.yml")
+
+    def test_a_workflow_that_never_completed_is_not_evidence_of_health(self, monkeypatch) -> None:
+        class _Empty:
+            returncode = 0
+            stdout = "[]"
+            stderr = ""
+
+        monkeypatch.setattr(census_mod.subprocess, "run", lambda *a, **k: _Empty())
+        with pytest.raises(census_mod.CensusBroken, match="NEVER completed"):
+            census_mod.roll_call_age_hours("o/r", "nightly.yml")
+
+    def test_it_asks_only_for_COMPLETED_runs(self, monkeypatch) -> None:
+        """A QUEUED run has a fresh updatedAt.
+
+        Under the 2026-09-01 condition — self-hosted jobs queued forever — a
+        recency check over runs of ANY status reports "fresh" while the
+        roll-call never completes: it passes in the state it exists to detect.
+        """
+        seen: dict = {}
+
+        class _One:
+            returncode = 0
+            stdout = '[{"updatedAt": "2026-09-01T00:00:00Z", "conclusion": "success"}]'
+            stderr = ""
+
+        def _capture(cmd, *a, **k):
+            seen["cmd"] = cmd
+            return _One()
+
+        monkeypatch.setattr(census_mod.subprocess, "run", _capture)
+        census_mod.roll_call_age_hours("o/r", "nightly.yml")
+        assert "--status" in seen["cmd"] and "completed" in seen["cmd"]
 
 
 class TestTheCensusRunsOffTheFleet:
