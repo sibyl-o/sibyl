@@ -288,31 +288,70 @@ class TestOpenAdjudicationPr:
 
 
 class _FakeGhComments:
-    """Models the real `gh pr comment --edit-last --create-if-none` upsert
-    semantics (`gh 2.98`, verified on this box): the FIRST call with no
-    prior own-authored comment creates one; every subsequent call edits
-    that same comment. `refresh_pr` never needs to distinguish these two
-    cases itself — it always issues the identical flag combination.
+    """Models a PR's comment THREAD, not just this module's own upserts
+    (panel F8, CN-7).
+
+    The old double modelled `gh pr comment --edit-last --create-if-none` as
+    "creates once, then edits that same comment" — which is what the flags do
+    only when the module is the sole author. `gh pr comment --help` is
+    explicit that `--edit-last` edits *"the last comment of the CURRENT
+    USER"*, i.e. the ACCOUNT, and on gmk that token is the operator's own
+    GitHub identity. So this double holds a real thread that OTHER authors can
+    post into, serves it through `gh pr view --json comments`, and PATCHes by
+    comment id — the shape `refresh_pr` now targets.
     """
 
-    def __init__(self) -> None:
+    _ID = 1000
+
+    def __init__(self, *, comments: list[dict[str, object]] | None = None) -> None:
         self.calls: list[list[str]] = []
-        self.own_comment_body: str | None = None
+        self.comments: list[dict[str, object]] = list(comments or [])
         self.create_count = 0
         self.edit_count = 0
 
+    def add_comment(self, *, body: str, author: str) -> dict[str, object]:
+        _FakeGhComments._ID += 1
+        cid = _FakeGhComments._ID
+        row: dict[str, object] = {
+            "id": f"IC_kwDO{cid}",
+            "author": {"login": author},
+            "body": body,
+            "url": f"https://github.com/sibyl-o/sibyl/pull/9001#issuecomment-{cid}",
+        }
+        self.comments.append(row)
+        return row
+
+    @property
+    def own_comment_body(self) -> str | None:
+        for row in reversed(self.comments):
+            if str(row["body"]).startswith("<!-- shepherd-coalesce -->"):
+                return str(row["body"])
+        return None
+
     def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
-        assert argv[:3] == ["gh", "pr", "comment"]
-        assert "--edit-last" in argv
-        assert "--create-if-none" in argv
-        body = argv[argv.index("--body") + 1]
-        if self.own_comment_body is None:
+        if argv[:3] == ["gh", "pr", "view"]:
+            assert argv[-2:] == ["--json", "comments"]
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps({"comments": self.comments}), stderr=""
+            )
+        if argv[:3] == ["gh", "pr", "comment"]:
+            assert "--edit-last" not in argv, "edit-last edits by AUTHOR, never by marker"
+            body = argv[argv.index("--body") + 1]
+            self.add_comment(body=body, author="shepherd")
             self.create_count += 1
-        else:
-            self.edit_count += 1
-        self.own_comment_body = body
-        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[:4] == ["gh", "api", "--method", "PATCH"]:
+            target = argv[4]
+            body = argv[argv.index("-f") + 1].removeprefix("body=")
+            cid = target.rsplit("/", 1)[-1]
+            for row in self.comments:
+                if str(row["url"]).endswith(f"#issuecomment-{cid}"):
+                    row["body"] = body
+                    self.edit_count += 1
+                    return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            raise AssertionError(f"PATCH targeted comment {cid!r}, which does not exist")
+        raise AssertionError(f"unexpected argv {argv}")
 
 
 class TestRefreshPr:
@@ -327,9 +366,17 @@ class TestRefreshPr:
 
         assert fake.create_count == 1
         assert fake.edit_count == 1
-        assert len(fake.calls) == 2
+        # Every call names THIS PR: the two lookups plus the create and the
+        # PATCH (which addresses the comment by id, under this repo's slug).
+        assert [c[:3] for c in fake.calls] == [
+            ["gh", "pr", "view"],
+            ["gh", "pr", "comment"],
+            ["gh", "pr", "view"],
+            ["gh", "api", "--method"],
+        ]
         assert fake.calls[0][3] == job.pr_url
         assert fake.calls[1][3] == job.pr_url
+        assert fake.calls[3][4].startswith("repos/sibyl-o/sibyl/issues/comments/")
 
     def test_body_carries_the_marker_and_new_identity_never_a_page(self) -> None:
         fake = _FakeGhComments()
@@ -342,6 +389,53 @@ class TestRefreshPr:
         assert "c" * 64 in body
         assert job.campaign in body
         assert job.outcome in body
+
+    def test_an_operator_comment_posted_last_is_never_overwritten(self) -> None:
+        """CN-7 (Important). `--edit-last` edits the last comment of the
+        CURRENT USER, and the shepherd authenticates as the operator on gmk —
+        so an operator note posted AFTER the marker comment was the one the
+        next coalesced verdict rewrote. Silent destruction of operator input,
+        with no error anywhere."""
+        fake = _FakeGhComments()
+        job = _job()
+        refresh_pr(job, _v(content_sha256="a" * 64), run_gh=fake)
+        operator = fake.add_comment(body="holding this until Friday", author="raold")
+
+        refresh_pr(job, _v(content_sha256="b" * 64), run_gh=fake)
+
+        assert operator["body"] == "holding this until Friday"
+        assert (fake.create_count, fake.edit_count) == (1, 1)
+        assert "b" * 64 in (fake.own_comment_body or "")
+
+    def test_the_marker_comment_is_found_even_when_it_is_not_last(self) -> None:
+        fake = _FakeGhComments()
+        job = _job()
+        refresh_pr(job, _v(content_sha256="a" * 64), run_gh=fake)
+        fake.add_comment(body="unrelated review note", author="raold")
+        fake.add_comment(body="another one", author="someone-else")
+
+        refresh_pr(job, _v(content_sha256="b" * 64), run_gh=fake)
+
+        markers = [c for c in fake.comments if str(c["body"]).startswith("<!-- shepherd-")]
+        assert len(markers) == 1, "never a second marker comment"
+        assert "b" * 64 in str(markers[0]["body"])
+
+    def test_an_unreadable_comment_list_creates_rather_than_overwrites(self) -> None:
+        """Fail toward a duplicate NOTICE, never toward editing a comment we
+        could not positively identify as ours."""
+
+        class _Garbage(_FakeGhComments):
+            def __call__(
+                self, argv: list[str], **kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                if argv[:3] == ["gh", "pr", "view"]:
+                    self.calls.append(list(argv))
+                    return subprocess.CompletedProcess(argv, 0, stdout="not json", stderr="")
+                return super().__call__(argv, **kwargs)
+
+        fake = _Garbage()
+        refresh_pr(_job(), _v(content_sha256="a" * 64), run_gh=fake)
+        assert (fake.create_count, fake.edit_count) == (1, 0)
 
 
 # ---------------------------------------------------------------------------

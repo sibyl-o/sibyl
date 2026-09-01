@@ -152,7 +152,10 @@ class Adjudication:
     identity: Identity
     campaign: str
     decided_at: float
-    decision: str  # "adopt" | "reject" | "park" | "withdrawn" | "parse_error"
+    #: "adopt" | "reject" | "park" | "withdrawn" | "parse_error" |
+    #: "conflict_ignored" — the last two are NON-terminal (absent from
+    #: `EXCLUDING_DECISIONS`), so neither closes an identity's loop.
+    decision: str
     chosen_option: str | None
     pr_url: str
     merge_commit_sha: str
@@ -162,8 +165,21 @@ class Adjudication:
 #: Decisions that close the loop for an identity — it must never be re-drafted.
 #: `parse_error` is deliberately absent: a malformed decision block pages the
 #: operator (§3.5) and a corrected memo must be able to re-enter eligibility,
-#: so it can never be treated as a terminal decision.
+#: so it can never be treated as a terminal decision. `CONFLICT_IGNORED` is
+#: absent for the same reason — it records that a SECOND answer was dropped,
+#: never a decision of its own.
 EXCLUDING_DECISIONS = frozenset({"adopt", "reject", "park", "withdrawn"})
+
+#: The non-terminal row a Ruling-14 conflict skip writes (panel F8, CN-3).
+#: Before it existed, a conflict skip wrote NOTHING and deduped repeat polls
+#: on `job.status != "open"` — which conflates "already paged for this
+#: conflict" with "closed by some OTHER path", so a REAL merged operator
+#: decision arriving on a job some other branch had already closed was
+#: `continue`d with no row, no page and no trace. This row gives the skip a
+#: durable `(identity, merge_commit_sha)` dedup key of its own, so the
+#: `_already_recorded` check every other branch uses covers it too — and the
+#: event now survives a Telegram send that failed.
+CONFLICT_IGNORED = "conflict_ignored"
 
 
 class PageCapExceeded(RuntimeError):
@@ -246,6 +262,18 @@ class ShepherdStore:
     `eligible()` re-fire on an identity that already has a live PR, opening a
     duplicate one. A torn TAIL line (our own crash mid-append) is still
     tolerated either way — see `verdict_store._read_records`.
+
+    **Single-writer by the tick's lock — this class is NOT concurrency
+    control** (panel F8, K-9: six review legs read the guards below as a
+    concurrency claim). Every write path runs inside
+    `verdict_shepherd.tick`, which holds `store_dir/.shepherd.lock` (flock)
+    for the WHOLE tick, and the CLI is the only caller. The read-then-append
+    guards here — `append_page`'s `PageCapExceeded` and
+    `append_adjudication`'s one-terminal-decision refusal — are therefore
+    belts against a FORGETFUL CALLER (a future writer that skips the
+    pre-check), not against a concurrent one: each is a plain
+    read-check-then-append with a real TOCTOU window that only the flock
+    closes. A second writer outside that lock would race them.
     """
 
     def __init__(self, store_dir: Path) -> None:
@@ -390,10 +418,21 @@ def eligible(
     note. A `"done"`/`"withdrawn"` job does not block re-entry; only an
     `"open"` one does, because it already has a live PR for the same
     question.
+
+    **At most ONE candidate per identity (panel F8, CN-16).** `verdicts.log`
+    is append-only and CAN repeat a row — the collector's own `conflict` path
+    re-appends one (see `verdict_shepherd._verdicts_with_stamps`). Two rows
+    folding to one `ack_key` used to yield two candidates, and the tick
+    processes candidates in order: the first drafts and appends the job, the
+    second then FINDS that job via `open_job_for` and `refresh_pr`s it,
+    posting "another verdict landed for this open question" about the very
+    identity that just opened it, and inflating `eligible`/`refreshed`.
+    First-wins, matching the ledger's first-wins posture everywhere else.
     """
     adjudicated = store.adjudicated_identities()
     open_identities = {j.identity for j in store.jobs() if j.status == "open"}
 
+    seen: set[Identity] = set()
     out: list[Verdict] = []
     for v in verdicts:
         if not v.actionable:
@@ -409,5 +448,8 @@ def eligible(
             continue
         if allowlist is not None and ident not in allowlist:
             continue
+        if ident in seen:
+            continue
+        seen.add(ident)
         out.append(v)
     return out

@@ -345,6 +345,183 @@ class TestPendingFlag:
         assert "corrupt verdicts.log at row 41" in result.output
 
 
+class TestPendingIsNotSilentlyFilteredByTheActingDefault:
+    """Panel F8, CN-8 (Ruling 24). `--allowlist`'s default is `""`, which
+    resolves to the EMPTY SET — fail-closed, and right for ACTING. The
+    read-only report inherited it, so `eligible()` excluded every identity and
+    a bare `--pending` printed "no unadjudicated verdicts" on a store holding
+    a live A7 TERMINAL row (probed: E10). A preflight that reports nothing
+    pending when something IS pending is the #2010 silence class this whole
+    component exists to remove — and it disagreed with its own sibling,
+    `scripts/rsi_launch_preflight.py`, which calls `pending_summary` with the
+    `allowlist=None` default.
+    """
+
+    @staticmethod
+    def _seed_a7(store_dir: Path) -> None:
+        from sibyl.monitoring.shepherd_store import PILOT_IDENTITIES
+        from sibyl.monitoring.verdict_ledger import Verdict
+        from sibyl.monitoring.verdict_store import VerdictStore
+
+        run, attempt, kind, sha = PILOT_IDENTITIES["a7"]
+        store_dir.mkdir(parents=True, exist_ok=True)
+        VerdictStore(store_dir / "verdicts.log", store_dir / "acks.log").append_verdict(
+            Verdict(
+                source="data/research/rsi_run4_a7/derivation_report.json",
+                run=run,
+                attempt=attempt,
+                kind=kind,
+                outcome="TERMINAL",
+                actionable=True,
+                headline="derivation TERMINAL — terminal_non_powerable",
+                content_sha256=sha,
+            ),
+            at=1_000_000.0,
+        )
+
+    def test_bare_pending_reports_the_live_a7_row(self, tmp_path: Path) -> None:
+        store_dir = tmp_path / "ledger"
+        self._seed_a7(store_dir)
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(store_dir), "--pending"])
+
+        assert result.exit_code == 0, result.output
+        assert "no unadjudicated verdicts" not in result.output
+        assert "RSI-A7 TERMINAL" in result.output
+
+    def test_bare_pending_names_the_acting_filter_so_the_two_are_never_confused(
+        self, tmp_path: Path
+    ) -> None:
+        store_dir = tmp_path / "ledger"
+        self._seed_a7(store_dir)
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(store_dir), "--pending"])
+
+        assert "acting filter" in result.output
+        assert "would act on NOTHING" in result.output
+
+    def test_an_explicit_allowlist_still_filters_the_report(self, tmp_path: Path) -> None:
+        """The fix widens the DEFAULT, never the explicit request: an operator
+        who names tokens gets a report scoped to them."""
+        store_dir = tmp_path / "ledger"
+        self._seed_a7(store_dir)
+
+        listed = _invoke(
+            [
+                "--root",
+                str(tmp_path),
+                "--store-dir",
+                str(store_dir),
+                "--allowlist",
+                "a7",
+                "--pending",
+            ]
+        )
+        filtered_out = _invoke(
+            [
+                "--root",
+                str(tmp_path),
+                "--store-dir",
+                str(store_dir),
+                "--allowlist",
+                "a8",
+                "--pending",
+            ]
+        )
+
+        assert "RSI-A7 TERMINAL" in listed.output
+        assert "acting filter: --allowlist a7" in listed.output
+        assert "no unadjudicated verdicts" in filtered_out.output
+        assert filtered_out.exit_code == 0
+
+    def test_general_pending_is_unrestricted_and_says_so(self, tmp_path: Path) -> None:
+        store_dir = tmp_path / "ledger"
+        self._seed_a7(store_dir)
+
+        result = _invoke(
+            ["--root", str(tmp_path), "--store-dir", str(store_dir), "--general", "--pending"]
+        )
+
+        assert "RSI-A7 TERMINAL" in result.output
+        assert "acting filter: none (--general)" in result.output
+
+    def test_the_report_allowlist_is_none_unless_tokens_are_named(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The plumbing behind the observable above: `None` means "report
+        everything", and an empty SET means "report nothing" — the two are one
+        keystroke apart and were silently swapped."""
+        seen: list[object] = []
+
+        def _spy(*, store_dir: object, allowlist: object = None) -> str | None:
+            seen.append(allowlist)
+            return None
+
+        monkeypatch.setattr("sibyl.monitoring.verdict_shepherd.pending_summary", _spy)
+
+        _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l"), "--pending"])
+        _invoke(
+            [
+                "--root",
+                str(tmp_path),
+                "--store-dir",
+                str(tmp_path / "l"),
+                "--allowlist",
+                "a7",
+                "--pending",
+            ]
+        )
+
+        assert seen[0] is None, "a bare --pending must not inherit the acting fail-closed set"
+        assert seen[1] is not None and len(seen[1]) == 1  # type: ignore[arg-type]
+
+
+class TestUndeliveredDetectionIsVisible:
+    """Panel F8, CN-9. `page()` returns False when the transport declines
+    (`TelegramTransport.send` swallows every failure and never raises), and
+    that path stamps nothing, counts no page, and counts no ERROR. With
+    `prs=1` the tick is still `detected`, so it exits 42 — which the unit
+    BLESSES (`SuccessExitStatus=42`), so `OnFailure` never fires. The stats
+    line reads `prs=1 pages=0 errors=0` every 15 minutes for the length of a
+    Telegram outage, with every unit green."""
+
+    def test_a_staged_pr_with_no_page_says_so_on_stdout(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats(prs=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 42, result.output
+        assert "DETECTION NOT DELIVERED" in result.output
+
+    def test_a_parse_error_with_no_page_says_so_too(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats(parse_errors=1, polled_rows=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert "DETECTION NOT DELIVERED" in result.output
+
+    def test_a_delivered_detection_is_quiet(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats(prs=1, pages=1))
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert result.exit_code == 42, result.output
+        assert "DETECTION NOT DELIVERED" not in result.output
+
+    def test_a_clean_tick_is_quiet(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        _patched(monkeypatch, lambda *a, **kw: _stats())
+
+        result = _invoke(["--root", str(tmp_path), "--store-dir", str(tmp_path / "l")])
+
+        assert "DETECTION NOT DELIVERED" not in result.output
+
+
 class TestCommandIsRegistered:
     def test_verdict_shepherd_appears_in_the_monitor_app(self) -> None:
         from sibyl.cli import monitor_app

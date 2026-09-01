@@ -203,12 +203,29 @@ def verdict_shepherd_impl(
     fail-open is the CALLER's contract, not its own — so this wraps the call
     the same way the tick call below is wrapped: a corrupt ledger prints one
     line and returns `1` rather than an uncaught traceback.
+
+    **`--pending` with no EXPLICIT `--allowlist` reports EVERYTHING (panel
+    F8, CN-8 / Ruling 24).** The `--allowlist` default is `""`, which resolves
+    to the empty set — fail-closed, and correct for ACTING. Inherited by the
+    read-only report it meant `eligible()` excluded every identity, so a bare
+    `--pending` printed "no unadjudicated verdicts" on a store holding a live
+    A7 TERMINAL row: a preflight that reports nothing pending when something
+    IS pending is precisely the #2010 silence class this component exists to
+    remove. It also disagreed with its own sibling — `scripts/
+    rsi_launch_preflight.py` calls `pending_summary` with the `allowlist=None`
+    default. So the report is unfiltered unless the operator NAMES tokens, and
+    it prints the acting filter alongside so "shown" and "would be acted on"
+    are never confused. An EXPLICIT `--allowlist` still filters the report.
     """
     import subprocess
     from pathlib import Path as _Path
 
     from sibyl.monitoring.shepherd_store import PILOT_IDENTITIES, Identity
-    from sibyl.monitoring.verdict_shepherd import pending_summary, tick
+    from sibyl.monitoring.verdict_shepherd import (
+        pending_summary,
+        tick,
+        undelivered_detection,
+    )
 
     store_path = _Path(store_dir)
 
@@ -227,12 +244,25 @@ def verdict_shepherd_impl(
             resolved.add(ident)
 
     if pending:
+        # CN-8: an EXPLICIT `--allowlist` filters the report; the empty
+        # default does not (see the docstring). `--general` is already None.
+        explicit = bool(allowlist.strip())
+        report_allowlist = resolved if explicit else None
         try:
-            summary = pending_summary(store_dir=store_path, allowlist=resolved)
+            summary = pending_summary(store_dir=store_path, allowlist=report_allowlist)
         except Exception as exc:  # noqa: BLE001 - the CLI is the outermost boundary
             print(f"pending_summary failed: {type(exc).__name__}: {exc}")
             return 1
         print(summary or "no unadjudicated verdicts")
+        if general:
+            print("acting filter: none (--general)")
+        elif explicit:
+            print(f"acting filter: --allowlist {allowlist.strip()} (report filtered to match)")
+        else:
+            print(
+                "acting filter: none set — a tick invoked without --allowlist/--general "
+                "would act on NOTHING (report above is unfiltered)"
+            )
         return 0
 
     try:
@@ -252,6 +282,13 @@ def verdict_shepherd_impl(
         f"refreshed={stats.refreshed} pages={stats.pages} repages={stats.repages} "
         f"parse_errors={stats.parse_errors} errors={stats.errors}"
     )
+    if undelivered_detection(stats):
+        # CN-9: exit 42 is blessed (`SuccessExitStatus=42`), so a detection
+        # that delivered NO page leaves every unit green and the operator
+        # unaware. The stats line alone reads `prs=1 pages=0 errors=0`, which
+        # looks like a healthy staging tick. Say it in words, on stdout, so
+        # the journal carries the sentence and not just the arithmetic.
+        print("DETECTION NOT DELIVERED: something needs the operator, but no page was sent")
 
     if stats.errors > 0:
         return 1

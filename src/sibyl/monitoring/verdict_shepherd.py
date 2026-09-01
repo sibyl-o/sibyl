@@ -46,6 +46,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -64,10 +65,12 @@ from sibyl.monitoring.shepherd_memo import (
     build_prompt,
     lint_memo,
     parse_decision_block,
+    verdict_identity_from_pack,
     verdict_outcome_from_pack,
 )
 from sibyl.monitoring.shepherd_pack import Pack, assemble
 from sibyl.monitoring.shepherd_store import (
+    CONFLICT_IGNORED,
     Adjudication,
     Identity,
     PageCapExceeded,
@@ -149,20 +152,45 @@ _ADJUDICATIONS_PREFIX = f"{_ADJUDICATIONS_DIR}/"
 #: own subprocess round-trip this module has no other reason to make.
 _REPO_SLUG = "sibyl-o/sibyl"
 
-#: The refresh_pr coalescing marker (design §3.1). `gh pr comment --edit-last
-#: --create-if-none` (verified against the real `gh 2.98` installed on this
-#: box) upserts against the AUTHENTICATED USER's own last comment on the PR
-#: — which is always this marker comment, because this module is the only
-#: thing that ever posts a PR *comment* (the decision itself lives in the
-#: memo FILE, never a comment or the PR body) — so "edit our last comment"
-#: and "edit the marker comment" coincide without needing to list and
-#: pattern-match comments first.
+#: The refresh_pr coalescing marker (design §3.1) — and, since panel F8's
+#: CN-7, the thing `refresh_pr` actually LOCATES its comment by. The prior
+#: reasoning ("`--edit-last` upserts against our own last comment, which is
+#: always this marker because this module is the only thing that ever posts a
+#: PR comment") argued about the MODULE when `gh`'s flag is scoped to the
+#: ACCOUNT: `gh pr comment --help` says *"Edit the last comment of the current
+#: user"*, and on gmk that user is the operator. An operator comment posted
+#: after the marker was therefore the one being rewritten. See
+#: :func:`_marker_comment_id`.
 _COALESCE_MARKER = "<!-- shepherd-coalesce -->"
 
 #: 24h — both the repage threshold (paged, unrepaged, >24h) and the
 #: stranded-initial threshold (never confirmed-paged, job >24h old) share
 #: this one constant (task-8 brief's truth table).
 _PAGE_DUE_AFTER_S = 24.0 * 3600.0
+
+#: Any run of newlines/carriage returns/tabs/spaces — see `_one_line`.
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+
+
+def _one_line(text: str) -> str:
+    """Collapse free text to ONE line before interpolating it into a page
+    (panel F8, CN-6).
+
+    Page bodies are line-oriented `key: value`-ish records an operator reads
+    under alarm, and every free-text value on that surface comes from
+    somewhere the shepherd does not control: `Verdict.headline` is built by
+    `verdict_ledger`'s adapters out of artifact-JSON strings (`doc["reason"]`,
+    `doc["terminal_finding"]`, `doc["detail"]`), a `ParseError.reason` quotes
+    the operator's own memo, and a draft-failure reason carries an exception's
+    text. A newline in any of them forges additional lines — a fake `PR: …`
+    or `run=…` line reading exactly like the real ones. Collapsing whitespace
+    runs to a single space makes that structurally impossible while keeping
+    the message readable (the sibling structural fix, where the text IS
+    parsed back into fields, is `shepherd_pack._verdict_block`'s
+    `json.dumps`). Not a sanitizer for anything else: it neither escapes
+    Markdown (the transport pins `parse_mode=None`) nor truncates.
+    """
+    return _WHITESPACE_RUN_RE.sub(" ", text).strip()
 
 
 def _identity_slug(identity: Identity) -> str:
@@ -356,12 +384,16 @@ def _draft_with(call: _Invoke, pack: Pack) -> tuple[str, str]:
     try/except: a runtime failure from either attempt propagates as-is
     (M1: no Ollama fallback)."""
     outcome = verdict_outcome_from_pack(pack)
+    # Panel F8, CN-5: the identity the prompt STAMPS is the identity the memo
+    # must carry back, checked field-for-field — read from the same pack the
+    # prompt is built from, never re-derived from anywhere else.
+    identity = verdict_identity_from_pack(pack)
     prompt = build_prompt(pack)
 
     resp = call(prompt)
     text = resp.content[0].text
     model_id = resp.model
-    violations = lint_memo(text, verdict_outcome=outcome)
+    violations = lint_memo(text, verdict_outcome=outcome, expected_identity=identity)
     if not violations:
         return text, model_id
 
@@ -369,7 +401,7 @@ def _draft_with(call: _Invoke, pack: Pack) -> tuple[str, str]:
     resp2 = call(retry_prompt)
     text2 = resp2.content[0].text
     model_id2 = resp2.model
-    violations2 = lint_memo(text2, verdict_outcome=outcome)
+    violations2 = lint_memo(text2, verdict_outcome=outcome, expected_identity=identity)
     if violations2:
         raise MemoLintError(violations2)
     return text2, model_id2
@@ -533,6 +565,50 @@ def open_adjudication_pr(
         _remove_worktree(run_git, tmp)
 
 
+#: `https://github.com/o/r/pull/1#issuecomment-123456789` -> `123456789`.
+#: `gh pr view --json comments` reports each comment's GraphQL node id
+#: (`IC_kwDO…`), which the REST comments endpoint does not accept — the
+#: numeric id it DOES accept is only recoverable from the comment's own URL.
+_ISSUECOMMENT_ID_RE = re.compile(r"#issuecomment-(\d+)$")
+
+
+def _marker_comment_id(run_gh: RunProc, pr_url: str) -> str | None:
+    """The numeric id of this PR's :data:`_COALESCE_MARKER` comment, or
+    ``None`` when there is none yet (panel F8, CN-7 — see :func:`refresh_pr`).
+
+    Reads ``gh pr view <pr_url> --json comments``, whose payload is an OBJECT
+    (``{"comments": [...]}``), not the bare array ``gh pr list`` returns.
+    Takes the LAST marker comment if somehow more than one exists: it is the
+    freshest, and picking the newest is the same direction the fold-latest
+    ledgers take. Never raises on a shape it does not recognise — an
+    unparseable payload returns ``None``, which degrades to CREATING a marker
+    comment (a duplicate notice at worst), never to overwriting a comment
+    this function could not positively identify as ours.
+    """
+    proc = _run_ok(
+        run_gh,
+        ["gh", "pr", "view", pr_url, "--json", "comments"],
+        cwd=_REPO_ROOT,
+        timeout_s=_GH_SUBPROC_TIMEOUT_S,
+    )
+    try:
+        payload = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    found: str | None = None
+    for comment in payload.get("comments") or []:
+        if not isinstance(comment, dict):
+            continue
+        if _COALESCE_MARKER not in str(comment.get("body") or ""):
+            continue
+        m = _ISSUECOMMENT_ID_RE.search(str(comment.get("url") or ""))
+        if m is not None:
+            found = m.group(1)
+    return found
+
+
 def refresh_pr(job: ShepherdJob, verdict: Verdict, *, run_gh: RunProc) -> None:
     """Per-``(campaign, outcome)`` coalescing (design §3.1): while a job for
     that pair is OPEN, a new eligible verdict of the same pair updates the
@@ -540,11 +616,19 @@ def refresh_pr(job: ShepherdJob, verdict: Verdict, *, run_gh: RunProc) -> None:
     comment (:data:`_COALESCE_MARKER` + the new verdict's identity fields)
     rather than touching the memo file or the PR itself.
 
-    Implemented as a single ``gh pr comment <pr_url> --edit-last
-    --create-if-none --body <text>`` call: the FIRST ``refresh_pr`` for a
-    job creates the marker comment (no prior comment from this module's own
-    identity exists); every subsequent call edits that same comment in
-    place. Never a second comment, never a page — a coalesced verdict is
+    **Upserts by MARKER, not by author (panel F8, CN-7).** This used to be a
+    single ``gh pr comment <pr_url> --edit-last --create-if-none`` call,
+    justified by "this module is the only thing that ever posts a PR comment".
+    ``gh pr comment --help`` settles the operative scope: *"--edit-last: Edit
+    the last comment of **the current user**"* — the ACCOUNT, not the module.
+    The shepherd authenticates with the token in ``/etc/sibyl/env``, which on
+    gmk is the operator's own GitHub identity, so an operator comment on the
+    draft PR ("holding this until Friday") IS the current user's last comment
+    and the next coalesced verdict silently rewrote it into the coalesce
+    notice — destruction of operator input, with no error. So: list the PR's
+    comments, find the one carrying :data:`_COALESCE_MARKER`, and PATCH that
+    comment by id; create a new comment only when no marker comment exists.
+    Still never a second marker comment, never a page — a coalesced verdict is
     explicitly NOT a new adjudication event.
     """
     new_identity = ack_key(verdict)
@@ -557,9 +641,26 @@ def refresh_pr(job: ShepherdJob, verdict: Verdict, *, run_gh: RunProc) -> None:
         f"- kind: {new_identity[2]}\n"
         f"- content_sha256: {new_identity[3]}\n"
     )
+    comment_id = _marker_comment_id(run_gh, job.pr_url)
+    if comment_id is None:
+        _run_ok(
+            run_gh,
+            ["gh", "pr", "comment", job.pr_url, "--body", body],
+            cwd=_REPO_ROOT,
+            timeout_s=_GH_SUBPROC_TIMEOUT_S,
+        )
+        return
     _run_ok(
         run_gh,
-        ["gh", "pr", "comment", job.pr_url, "--edit-last", "--create-if-none", "--body", body],
+        [
+            "gh",
+            "api",
+            "--method",
+            "PATCH",
+            f"repos/{_REPO_SLUG}/issues/comments/{comment_id}",
+            "-f",
+            f"body={body}",
+        ],
         cwd=_REPO_ROOT,
         timeout_s=_GH_SUBPROC_TIMEOUT_S,
     )
@@ -587,9 +688,9 @@ def page(
     """
     if transport is None:
         transport = TelegramTransport()
-    headline = f"{job.campaign} {job.outcome} — {verdict.headline}"
+    headline = f"{job.campaign} {job.outcome} — {_one_line(verdict.headline)}"
     body = (
-        f"PR: {job.pr_url}\n"
+        f"PR: {_one_line(job.pr_url)}\n"
         f"Adjudication needed — fill the decision block in the memo file "
         f"linked from that PR, then merge to close this loop."
     )
@@ -730,7 +831,26 @@ def _close_job(store: ShepherdStore, job: ShepherdJob, *, status: str) -> None:
     skipped rather than re-appended — harmless either way (folding keeps
     the same result), but avoids padding the ledger with no-op rows on a
     duplicate poll that still reached this far for some OTHER identity's
-    row."""
+    row.
+
+    **`done` never regresses to `withdrawn` (panel F8, CN-1 defence).** A job
+    reaches `"done"` only because a PR carrying it MERGED; nothing that
+    happens afterwards can make that PR unmerged, so a later `"withdrawn"`
+    close is always a bug upstream — and folding it in would rewrite the
+    job's story into a factual lie on an append-only ledger. Refused here
+    rather than trusted, because this is the exact shape CN-1's missing merge
+    guard produced (a merged PR handed to the withdrawn pass). Logged, never
+    raised: the caller's own row is the load-bearing write, and a wedge is
+    not an improvement over a stale status.
+    """
+    if job.status == "done" and status == "withdrawn":
+        logger.error(
+            "refusing to regress job %r from 'done' to 'withdrawn' (PR %s); "
+            "a merged PR cannot become unmerged",
+            job.identity,
+            job.pr_url,
+        )
+        return
     if job.status == status:
         return
     store.append_job(
@@ -829,8 +949,8 @@ def _page_parse_error(
     """
     headline = f"{job.campaign} {job.outcome} — adjudication PR merged but could not be parsed"
     body = (
-        f"PR: {pr_url}\n"
-        f"Parse error: {reason}\n"
+        f"PR: {_one_line(pr_url)}\n"
+        f"Parse error: {_one_line(reason)}\n"
         f"The decision block in the merged memo file could not be read. Fix it "
         f"in a follow-up PR touching the same file."
     )
@@ -852,14 +972,16 @@ def _page_conflicting_adjudication(
     `_poll_merged`/`_poll_withdrawn`), and this page is the only trace that
     a conflict happened at all.
 
-    Returns whether that page was CONFIRMED (Ruling 18). Unlike the
-    parse-error branch — whose row is itself a detection via
-    `TickStats.parse_errors` — a conflict skip writes NO row at all, so this
-    bool is the ONLY thing that can carry the event into the exit contract.
+    Returns whether that page was CONFIRMED (Ruling 18) so the tick can fold
+    it into `TickStats.pages`. It is no longer the only trace: panel F8's
+    CN-3 pairs every conflict skip with a durable non-terminal
+    `conflict_ignored` row (`_record_conflict_ignored`), written BEFORE this
+    send, so a Telegram outage can no longer erase the fact that a second
+    answer was dropped.
     """
     headline = f"{job.campaign} {job.outcome} — conflicting adjudication ignored"
     body = (
-        f"PR: {pr_url}\n"
+        f"PR: {_one_line(pr_url)}\n"
         f"This identity already has a terminal adjudication on record. The "
         f"ledger keeps the FIRST decision — this conflicting one was ignored."
     )
@@ -877,15 +999,260 @@ class PollOutcome:
     ``TickStats(0, …)``/``detected=False``, contradicting the exit
     contract's "a confirmed page" clause. The conflict guard postdates the
     F7 pin, and the exit truth table is the higher authority, so the return
-    type yields.
+    type yields. (A conflict skip now DOES write a row — a non-terminal
+    ``conflict_ignored`` one, panel F8 CN-3 — but ``conflict_pages`` stays,
+    because the page and the row are separately observable and only the page
+    is a delivery.)
 
     ``conflict_pages`` counts CONFIRMED sends only — a cap-exhausted no-op
     or a refused transport contributes nothing, exactly like every other
     page counter in this module.
+
+    ``errors``/``skipped`` are the panel-F8 CN-2 per-PR containment counters,
+    deliberately SEPARATE:
+
+    * ``errors`` — a PR whose processing raised. Logged at ERROR and folded
+      into :attr:`TickStats.errors`, so the tick exits `1` and the unit's
+      ``OnFailure`` alarm fires. A malformed memo PATH (``docs/adjudications/
+      README.md``, a batch PR touching two memo files) lands here.
+    * ``skipped`` — a PR under ``docs/adjudications/`` with NO matching
+      shepherd job. NOT an error: the parse-error page's own body invites the
+      operator to "fix it in a follow-up PR touching the same file", and that
+      human PR has no job by construction. Counting it as an error would exit
+      `1` on every tick for as long as the PR stays inside the ``--limit 100``
+      window — punishing the operator for following the printed remedy.
     """
 
     rows: list[Adjudication]
     conflict_pages: int
+    errors: int = 0
+    skipped: int = 0
+
+
+class _SkipPr(Exception):
+    """This PR has no matching shepherd job, so there is nothing to
+    adjudicate, withdraw, or page through (panel F8, CN-2). Benign by
+    construction — raised where the code previously raised ``RuntimeError``
+    and wedged the entire poll, every tick, for both passes."""
+
+
+def _record_conflict_ignored(
+    store: ShepherdStore,
+    *,
+    job: ShepherdJob,
+    campaign: str,
+    pr_url: str,
+    dedup_key: str,
+    decided_at: float,
+    transport: TelegramTransport,
+) -> tuple[Adjudication, int]:
+    """Ruling 14's conflict skip, made durable (panel F8, CN-3).
+
+    The skip used to be deduped on ``primary.status != "open"``, justified as
+    "an EARLIER poll already closed it and paged once". That conflates
+    *already paged* with *closed by some other path*, and three reachable
+    states make the difference load-bearing: CN-1's false ``withdrawn`` closing
+    the job first; a reopen-then-merge of an accidentally-closed PR; and a
+    ``_page_conflicting_adjudication`` that returned ``False`` (Telegram down)
+    after the jobs were already closed — in which case the page was the ONLY
+    carrier and the conflict became unreportable forever. In all three, a REAL
+    merged operator decision hit the conflict branch and was ``continue``d with
+    no row, no page and no trace.
+
+    A non-terminal ``conflict_ignored`` row fixes all three at once: it gives
+    the skip the same durable ``(identity, merge_commit_sha)`` dedup key every
+    other branch uses (so repeat polls are caught by ``_already_recorded``
+    rather than by job status), and it survives a failed send. It is absent
+    from ``EXCLUDING_DECISIONS``, so it never closes an identity's loop and
+    never competes with the FIRST terminal decision the ledger keeps.
+    """
+    row = Adjudication(
+        identity=job.identity,
+        campaign=campaign,
+        decided_at=decided_at,
+        decision=CONFLICT_IGNORED,
+        chosen_option=None,
+        pr_url=pr_url,
+        merge_commit_sha=dedup_key,
+        operator_note=(
+            "A terminal adjudication for this identity already exists on another "
+            "PR; this second answer was ignored (first-wins)."
+        ),
+    )
+    store.append_adjudication(row)
+    paged = _page_conflicting_adjudication(store, job=job, pr_url=pr_url, transport=transport)
+    return row, int(paged)
+
+
+def _poll_one_merged(
+    store: ShepherdStore,
+    *,
+    pr: dict[str, Any],
+    read_merged_memo: ReadMergedMemo,
+    transport: TelegramTransport,
+) -> tuple[list[Adjudication], int]:
+    """One merged PR's whole story — split out of :func:`_poll_merged` so the
+    loop body can be wrapped in ONE ``try`` (panel F8, CN-2) without burying
+    the branch logic inside it. Returns ``(rows appended, confirmed conflict
+    pages)``; raises :class:`_SkipPr` when the PR has no shepherd job to
+    recover an identity from."""
+    path = _only_memo_path(pr)
+    campaign = _campaign_from_memo_path(path)
+    pr_url = str(pr["url"])
+    merge = pr.get("mergeCommit") or {}
+    sha = str(merge.get("oid") or "")
+    if not sha:
+        raise RuntimeError(f"merged PR {pr_url!r} has no mergeCommit.oid")
+
+    # F7 Critical #1: the FILE at the merge SHA is the ONLY parse
+    # source — the PR body mirror is empty by construction (lint
+    # enforces it) and is NEVER read here.
+    text = read_merged_memo(_REPO_SLUG, path, sha)
+    parsed: DecisionBlock | ParseError = parse_decision_block(text)
+
+    decided_at: float | None = None
+    if isinstance(parsed, DecisionBlock):
+        try:
+            decided_at = _parse_decided_at(parsed.decided_at)
+        except ValueError:
+            parsed = ParseError(
+                f"decided_at {parsed.decided_at!r} could not be parsed as a timestamp"
+            )
+
+    if isinstance(parsed, DecisionBlock):
+        # Panel F8, CN-4: the block's identity must be one this PR's OWN jobs
+        # carry. The malformed branch below is already careful to recover
+        # identity from the job precisely because memo TEXT can't be trusted;
+        # the valid branch extended that trust with no check at all, so an
+        # operator adjudicating two draft PRs in one sitting and pasting B's
+        # block into A's memo recorded a TERMINAL decision for B with A's
+        # PR/sha as provenance — permanent, on an append-only ledger — and
+        # closed A "done" with no row of its own. Sourcing identity FROM THE
+        # BLOCK (design line: never from a job lookup) is about where the
+        # value comes from; a membership check is compatible with that.
+        #
+        # Scoped to PRs that HAVE jobs: a PR with none is the operator's own
+        # follow-up fix-PR (the parse-error page's printed remedy), whose
+        # self-contained block is the only identity there is — the design's
+        # "the memo file is a complete record with no side channel" property.
+        pr_identities = {j.identity for j in store.jobs_for_pr(pr_url)}
+        if pr_identities and parsed.identity not in pr_identities:
+            parsed = ParseError(
+                f"decision block identity {parsed.identity!r} is not one this PR's "
+                f"shepherd job(s) carry ({sorted(pr_identities)!r}) — the block "
+                "belongs to a different question"
+            )
+
+    if isinstance(parsed, DecisionBlock):
+        assert decided_at is not None
+        identity = parsed.identity
+        if _already_recorded(store, identity, sha):
+            # The adjudication row is already on the ledger, but a
+            # crash between `store.append_adjudication` and this same
+            # `_close_jobs_for_pr` call in an EARLIER poll can leave
+            # the job(s) still "open" — closure is the only thing this
+            # branch still owes. Idempotent either way (`_close_job`
+            # skips a job already at `status`), and deliberately no
+            # new adjudication row / no page: the ledger and the
+            # operator were already told about this PR once.
+            _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+            return [], 0
+        if identity in store.adjudicated_identities():
+            # Ruling 14 (task-9 fix round 1): a SECOND PR merging an
+            # answer for an identity that already has a terminal
+            # decision elsewhere. `_already_recorded` above already
+            # ruled out "same (identity, merge_commit_sha)" — reaching
+            # here means a DIFFERENT merge sha answers the same
+            # question. First-wins: no second TERMINAL row, jobs still
+            # close (their story is over either way), operator paged,
+            # and a durable non-terminal `conflict_ignored` row records
+            # that this happened (CN-3).
+            primary = _primary_job_for_pr(store, pr_url)
+            if primary is None:
+                raise _SkipPr(
+                    f"merged PR {pr_url!r} answers already-adjudicated identity "
+                    f"{identity!r} and has no matching shepherd job"
+                )
+            _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+            row, paged = _record_conflict_ignored(
+                store,
+                job=primary,
+                campaign=campaign,
+                pr_url=pr_url,
+                dedup_key=sha,
+                decided_at=decided_at,
+                transport=transport,
+            )
+            return [row], paged
+        row = Adjudication(
+            identity=identity,
+            campaign=campaign,
+            decided_at=decided_at,
+            decision=parsed.decision,
+            chosen_option=parsed.chosen_option,
+            pr_url=pr_url,
+            merge_commit_sha=sha,
+            operator_note=parsed.operator_note,
+        )
+        store.append_adjudication(row)
+        _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+        return [row], 0
+
+    # Malformed: identity can't be trusted from the text (that's what
+    # "malformed" means here), so it comes from the job(s) this PR was
+    # opened/coalesced for instead (deterministic pick among coalesced
+    # identities sharing one `pr_url`).
+    primary = _primary_job_for_pr(store, pr_url)
+    if primary is None:
+        raise _SkipPr(
+            f"merged PR {pr_url!r} under {path!r} has a malformed decision block "
+            f"({parsed.reason}) and no matching shepherd job to recover an identity from"
+        )
+    identity = primary.identity
+    if _already_recorded(store, identity, sha):
+        # Same crash-window wedge as the valid-block branch above: the
+        # row is already recorded but an earlier poll may have died
+        # before closing the job(s). Close (idempotent) and stop —
+        # no new row, no re-page.
+        _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+        return [], 0
+    if identity in store.adjudicated_identities():
+        # Panel F8, CN-27: the parse-error branch was the only one missing
+        # the first-wins guard, and because `parse_error` is absent from
+        # `EXCLUDING_DECISIONS` the store's own belt does not refuse it
+        # either — so an already-terminal identity could still collect an
+        # extra parse_error row plus a page. Treated as the conflict it is.
+        _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+        row, paged = _record_conflict_ignored(
+            store,
+            job=primary,
+            campaign=campaign,
+            pr_url=pr_url,
+            dedup_key=sha,
+            decided_at=time.time(),
+            transport=transport,
+        )
+        return [row], paged
+    closed_raw = str(pr.get("closedAt") or "")
+    row_decided_at = _parse_decided_at(closed_raw) if closed_raw else time.time()
+    row = Adjudication(
+        identity=identity,
+        campaign=campaign,
+        decided_at=row_decided_at,
+        decision="parse_error",
+        chosen_option=None,
+        pr_url=pr_url,
+        merge_commit_sha=sha,
+        operator_note=parsed.reason,
+    )
+    store.append_adjudication(row)
+    # Close BEFORE paging: `append_page` (inside `_page_parse_error`)
+    # re-appends a job snapshot copying `current.status` off the
+    # freshest fold — closing first means that fold already sees
+    # "done", so the page's own re-append can never resurrect "open".
+    _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+    _page_parse_error(store, job=primary, pr_url=pr_url, reason=parsed.reason, transport=transport)
+    return [row], 0
 
 
 def _poll_merged(
@@ -896,203 +1263,158 @@ def _poll_merged(
     transport: TelegramTransport,
 ) -> PollOutcome:
     out: list[Adjudication] = []
-    conflict_pages = 0
+    conflict_pages = errors = skipped = 0
     for pr in list_prs("merged"):
         if not _memo_paths(pr):
             continue
-        path = _only_memo_path(pr)
-        campaign = _campaign_from_memo_path(path)
-        pr_url = str(pr["url"])
-        merge = pr.get("mergeCommit") or {}
-        sha = str(merge.get("oid") or "")
-        if not sha:
-            raise RuntimeError(f"merged PR {pr_url!r} has no mergeCommit.oid")
+        # Panel F8, CN-2: ONE non-conforming PR used to raise straight out of
+        # this loop and take the whole poll with it — including the withdrawn
+        # pass, which never ran at all. Per-PR containment: every other PR in
+        # the window is still processed.
+        try:
+            rows, paged = _poll_one_merged(
+                store, pr=pr, read_merged_memo=read_merged_memo, transport=transport
+            )
+        except _SkipPr as skip:
+            logger.warning("shepherd poll skipping merged PR: %s", skip)
+            skipped += 1
+            continue
+        except Exception:
+            logger.exception(
+                "shepherd poll failed on merged PR %r; the rest of the poll still runs",
+                pr.get("url"),
+            )
+            errors += 1
+            continue
+        out.extend(rows)
+        conflict_pages += paged
+    return PollOutcome(rows=out, conflict_pages=conflict_pages, errors=errors, skipped=skipped)
 
-        # F7 Critical #1: the FILE at the merge SHA is the ONLY parse
-        # source — the PR body mirror is empty by construction (lint
-        # enforces it) and is NEVER read here.
-        text = read_merged_memo(_REPO_SLUG, path, sha)
-        parsed: DecisionBlock | ParseError = parse_decision_block(text)
 
-        decided_at: float | None = None
-        if isinstance(parsed, DecisionBlock):
-            try:
-                decided_at = _parse_decided_at(parsed.decided_at)
-            except ValueError:
-                parsed = ParseError(
-                    f"decided_at {parsed.decided_at!r} could not be parsed as a timestamp"
-                )
+def _poll_one_withdrawn(
+    store: ShepherdStore, *, pr: dict[str, Any], transport: TelegramTransport
+) -> tuple[list[Adjudication], int]:
+    """One closed-WITHOUT-merging PR's story (see :func:`_poll_one_merged` for
+    why the loop body is a function). Raises :class:`_SkipPr` when the PR has
+    no shepherd job — which, for a foreign PR under ``docs/adjudications/``,
+    is the normal case."""
+    path = _only_memo_path(pr)
+    campaign = _campaign_from_memo_path(path)
+    pr_url = str(pr["url"])
+    jobs = sorted(store.jobs_for_pr(pr_url), key=lambda j: j.identity)
+    if not jobs:
+        raise _SkipPr(
+            f"closed PR {pr_url!r} under {path!r} has no matching shepherd job to withdraw"
+        )
+    closed_raw = str(pr.get("closedAt") or "")
+    decided_at = _parse_decided_at(closed_raw) if closed_raw else time.time()
 
-        if isinstance(parsed, DecisionBlock):
-            assert decided_at is not None
-            identity = parsed.identity
-            if _already_recorded(store, identity, sha):
-                # The adjudication row is already on the ledger, but a
-                # crash between `store.append_adjudication` and this same
-                # `_close_jobs_for_pr` call in an EARLIER poll can leave
-                # the job(s) still "open" — closure is the only thing this
-                # branch still owes. Idempotent either way (`_close_job`
-                # skips a job already at `status`), and deliberately no
-                # new adjudication row / no page: the ledger and the
-                # operator were already told about this PR once.
-                _close_jobs_for_pr(store, pr_url=pr_url, status="done")
-                continue
-            if identity in store.adjudicated_identities():
-                # Ruling 14 (task-9 fix round 1): a SECOND PR merging an
-                # answer for an identity that already has a terminal
-                # decision elsewhere. `_already_recorded` above already
-                # ruled out "same (identity, merge_commit_sha)" — reaching
-                # here means a DIFFERENT merge sha answers the same
-                # question. First-wins: no second row, jobs still close
-                # (their story is over either way), operator paged.
-                primary = _primary_job_for_pr(store, pr_url)
-                if primary is None:
-                    raise RuntimeError(
-                        f"merged PR {pr_url!r} answers already-adjudicated "
-                        f"identity {identity!r} and has no matching shepherd "
-                        "job to page through"
-                    )
-                if primary.status != "open":
-                    # No adjudication row is ever written for a conflict
-                    # (that's the whole point), so there's nothing in the
-                    # ledger for `_already_recorded` to dedup a REPEAT poll
-                    # of this PR against. Job status stands in instead: a
-                    # non-"open" job here means an EARLIER poll already
-                    # closed it and paged once — skip entirely rather than
-                    # re-close (harmless) and re-page (burns the cap on
-                    # every future tick forever).
-                    continue
-                _close_jobs_for_pr(store, pr_url=pr_url, status="done")
-                if _page_conflicting_adjudication(
-                    store, job=primary, pr_url=pr_url, transport=transport
-                ):
-                    conflict_pages += 1
-                continue
-            row = Adjudication(
-                identity=identity,
+    out: list[Adjudication] = []
+    conflict_pages = 0
+    # Closed per-job, not per-PR (unlike `_poll_merged`'s uniform
+    # `_close_jobs_for_pr`): a withdrawn PR can carry a MIX of genuine
+    # withdrawals ("withdrawn") and Ruling-14 conflict-skips ("done"),
+    # coalesced onto the same `pr_url` under different identities.
+    for job in jobs:
+        # `merge_commit_sha` has no real value here (nothing was ever
+        # merged) — the PR's own URL stands in, giving `(identity,
+        # merge_commit_sha)` a stable, PR-specific dedup key exactly
+        # like the merged branches above use the real merge sha.
+        if _already_recorded(store, job.identity, pr_url):
+            # Same crash-window wedge as `_poll_merged`: the row is
+            # already recorded but an earlier poll may have died
+            # before closing this job. Close (idempotent) and stop —
+            # no new row, no re-page. `_close_job` refuses a
+            # `done -> withdrawn` regression, so a job this PR's
+            # conflict branch already closed "done" stays "done".
+            _close_job(store, job, status="withdrawn")
+            continue
+        if job.identity in store.adjudicated_identities():
+            # Ruling 14: this identity's real decision already lives
+            # on a different PR — a withdrawal can never supersede it.
+            # CN-3: recorded as a durable `conflict_ignored` row rather
+            # than deduped on job status, so a repeat poll is caught by
+            # `_already_recorded` above and the event outlives a send
+            # that failed.
+            _close_job(store, job, status="done")
+            row, paged = _record_conflict_ignored(
+                store,
+                job=job,
                 campaign=campaign,
-                decided_at=decided_at,
-                decision=parsed.decision,
-                chosen_option=parsed.chosen_option,
                 pr_url=pr_url,
-                merge_commit_sha=sha,
-                operator_note=parsed.operator_note,
+                dedup_key=pr_url,
+                decided_at=decided_at,
+                transport=transport,
             )
-            store.append_adjudication(row)
             out.append(row)
-            _close_jobs_for_pr(store, pr_url=pr_url, status="done")
+            conflict_pages += paged
             continue
-
-        # Malformed: identity can't be trusted from the text (that's what
-        # "malformed" means here), so it comes from the job(s) this PR was
-        # opened/coalesced for instead (deterministic pick among coalesced
-        # identities sharing one `pr_url`).
-        primary = _primary_job_for_pr(store, pr_url)
-        if primary is None:
-            raise RuntimeError(
-                f"merged PR {pr_url!r} under {path!r} has a malformed decision "
-                f"block ({parsed.reason}) and no matching shepherd job to "
-                "recover an identity from"
-            )
-        identity = primary.identity
-        if _already_recorded(store, identity, sha):
-            # Same crash-window wedge as the valid-block branch above: the
-            # row is already recorded but an earlier poll may have died
-            # before closing the job(s). Close (idempotent) and stop —
-            # no new row, no re-page.
-            _close_jobs_for_pr(store, pr_url=pr_url, status="done")
-            continue
-        closed_raw = str(pr.get("closedAt") or "")
-        row_decided_at = _parse_decided_at(closed_raw) if closed_raw else time.time()
         row = Adjudication(
-            identity=identity,
+            identity=job.identity,
             campaign=campaign,
-            decided_at=row_decided_at,
-            decision="parse_error",
+            decided_at=decided_at,
+            decision="withdrawn",
             chosen_option=None,
             pr_url=pr_url,
-            merge_commit_sha=sha,
-            operator_note=parsed.reason,
+            merge_commit_sha=pr_url,
+            operator_note="PR closed without merging.",
         )
         store.append_adjudication(row)
         out.append(row)
-        # Close BEFORE paging: `append_page` (inside `_page_parse_error`)
-        # re-appends a job snapshot copying `current.status` off the
-        # freshest fold — closing first means that fold already sees
-        # "done", so the page's own re-append can never resurrect "open".
-        _close_jobs_for_pr(store, pr_url=pr_url, status="done")
-        _page_parse_error(
-            store, job=primary, pr_url=pr_url, reason=parsed.reason, transport=transport
-        )
-    return PollOutcome(rows=out, conflict_pages=conflict_pages)
+        _close_job(store, job, status="withdrawn")
+    return out, conflict_pages
 
 
 def _poll_withdrawn(
     store: ShepherdStore, *, list_prs: ListPrs, transport: TelegramTransport
 ) -> PollOutcome:
     out: list[Adjudication] = []
-    conflict_pages = 0
+    conflict_pages = errors = skipped = 0
     for pr in list_prs("closed"):
+        # ------------------------------------------------------------------
+        # Panel F8, CN-1 (Critical). `gh pr list --state closed` INCLUDES
+        # MERGED PRs — probed on the real binary against the real repo, where
+        # 6/6 rows came back `state: MERGED`. GitHub's state model treats
+        # "closed" as the superset; only `--state open` is disjoint from it.
+        # So `poll_merged_adjudications` hands the SAME adjudication PR to
+        # `_poll_merged` and then to this pass inside one call, and the two
+        # dedup namespaces cannot see each other by construction (merged rows
+        # key on the merge `oid`, withdrawn rows key on the `pr_url`), so
+        # `_already_recorded` below is always False for a row the merged pass
+        # just wrote. Two branches then fell through and appended
+        # `decision="withdrawn", operator_note="PR closed without merging."`
+        # for a PR that MERGED — a factual lie on an append-only ledger, and
+        # a TERMINAL one, which permanently excluded the identity:
+        #   * a `parse_error` PR (parse_error is deliberately NOT terminal, so
+        #     the identity is not in `adjudicated_identities()`) — this killed
+        #     the design's own documented remedy, "a corrected memo must be
+        #     able to re-enter eligibility";
+        #   * a COALESCED second identity, which never got a merged row of its
+        #     own (only `parsed.identity` does).
+        # The 251 green tests missed it because the poll double stored
+        # `{"merged": merged, "closed": closed}` — disjoint by construction.
+        # The fake did not model the API.
+        # ------------------------------------------------------------------
+        if pr.get("mergeCommit"):
+            continue
         if not _memo_paths(pr):
             continue
-        path = _only_memo_path(pr)
-        campaign = _campaign_from_memo_path(path)
-        pr_url = str(pr["url"])
-        jobs = sorted(store.jobs_for_pr(pr_url), key=lambda j: j.identity)
-        if not jobs:
-            raise RuntimeError(
-                f"closed (unmerged) PR {pr_url!r} under {path!r} has no matching "
-                "shepherd job to withdraw"
+        try:
+            rows, paged = _poll_one_withdrawn(store, pr=pr, transport=transport)
+        except _SkipPr as skip:
+            logger.warning("shepherd poll skipping closed PR: %s", skip)
+            skipped += 1
+            continue
+        except Exception:
+            logger.exception(
+                "shepherd poll failed on closed PR %r; the rest of the poll still runs",
+                pr.get("url"),
             )
-        closed_raw = str(pr.get("closedAt") or "")
-        decided_at = _parse_decided_at(closed_raw) if closed_raw else time.time()
-
-        # Closed per-job, not per-PR (unlike `_poll_merged`'s uniform
-        # `_close_jobs_for_pr`): a withdrawn PR can carry a MIX of genuine
-        # withdrawals ("withdrawn") and Ruling-14 conflict-skips ("done"),
-        # coalesced onto the same `pr_url` under different identities.
-        for job in jobs:
-            # `merge_commit_sha` has no real value here (nothing was ever
-            # merged) — the PR's own URL stands in, giving `(identity,
-            # merge_commit_sha)` a stable, PR-specific dedup key exactly
-            # like the merged branches above use the real merge sha.
-            if _already_recorded(store, job.identity, pr_url):
-                # Same crash-window wedge as `_poll_merged`: the row is
-                # already recorded but an earlier poll may have died
-                # before closing this job. Close (idempotent) and stop —
-                # no new row, no re-page.
-                _close_job(store, job, status="withdrawn")
-                continue
-            if job.identity in store.adjudicated_identities():
-                # Ruling 14: this identity's real decision already lives
-                # on a different PR — a withdrawal can never supersede it.
-                if job.status != "open":
-                    # Same idempotency reasoning as `_poll_merged`'s
-                    # conflict branch: no adjudication row is ever written
-                    # here for `_already_recorded` to dedup a repeat poll
-                    # against, so job status is the signal that an EARLIER
-                    # poll already closed and paged this one.
-                    continue
-                _close_job(store, job, status="done")
-                if _page_conflicting_adjudication(
-                    store, job=job, pr_url=pr_url, transport=transport
-                ):
-                    conflict_pages += 1
-                continue
-            row = Adjudication(
-                identity=job.identity,
-                campaign=campaign,
-                decided_at=decided_at,
-                decision="withdrawn",
-                chosen_option=None,
-                pr_url=pr_url,
-                merge_commit_sha=pr_url,
-                operator_note="PR closed without merging.",
-            )
-            store.append_adjudication(row)
-            out.append(row)
-            _close_job(store, job, status="withdrawn")
-    return PollOutcome(rows=out, conflict_pages=conflict_pages)
+            errors += 1
+            continue
+        out.extend(rows)
+        conflict_pages += paged
+    return PollOutcome(rows=out, conflict_pages=conflict_pages, errors=errors, skipped=skipped)
 
 
 def poll_merged_adjudications(
@@ -1147,12 +1469,14 @@ def poll_merged_adjudications(
       job(s) this PR was opened for — the block itself can't be trusted for
       that) AND one page via :func:`_page_parse_error` (same durable ≤2-cap
       the store enforces everywhere else) — never a silent skip.
-    * **A PR closed WITHOUT merging** (``gh pr list --state closed``, which
-      already excludes merged PRs in GitHub's own state model) -> one
-      ``decision="withdrawn"`` row per identity the PR was ever opened or
-      coalesced for (plural, unlike the two branches above: coalescing can
-      tie more than one identity to a single ``pr_url``) — no page, no
-      block to parse.
+    * **A PR closed WITHOUT merging** -> one ``decision="withdrawn"`` row per
+      identity the PR was ever opened or coalesced for (plural, unlike the two
+      branches above: coalescing can tie more than one identity to a single
+      ``pr_url``) — no page, no block to parse. **``gh pr list --state closed``
+      does NOT exclude merged PRs** (panel F8, CN-1 — probed on the real
+      binary: 6/6 rows came back MERGED); the withdrawn pass filters them out
+      itself on ``mergeCommit``, and an earlier version of this very docstring
+      asserting otherwise is what let the bug live.
 
     **Job closure (F7 #4).** For every row this function actually appends,
     it also appends a fresh
@@ -1193,10 +1517,19 @@ def poll_merged_adjudications(
     but a belt for any OTHER writer).
 
     **Returns a :class:`PollOutcome`, not a bare list (Ruling 18).** A
-    conflict skip writes no row by design, so a list of appended rows
-    cannot represent it — and the page it DOES send is a detection under
-    the exit contract. ``conflict_pages`` carries that count out so
-    :func:`tick` can fold it into ``TickStats.pages``.
+    conflict skip's PAGE is a detection under the exit contract that no list
+    of rows can represent, so ``conflict_pages`` carries that count out for
+    :func:`tick` to fold into ``TickStats.pages``. ``errors``/``skipped``
+    carry CN-2's per-PR containment out the same way.
+
+    **No single PR can wedge the poll (panel F8, CN-2).** Each PR is
+    processed inside its own ``try``: a raise is logged at ERROR, counted in
+    ``errors`` (which maps to exit `1`), and the loop continues; a PR with no
+    matching shepherd job — the operator's own follow-up fix-PR, which
+    :func:`_page_parse_error`'s body explicitly asks for — is SKIPPED with a
+    warning, never raised. Before this, one such PR raised out of the merged
+    pass, so the withdrawn pass never ran at all, on every tick, until the PR
+    aged past ``--limit 100``.
     """
     merged = _poll_merged(
         store, list_prs=list_prs, read_merged_memo=read_merged_memo, transport=transport
@@ -1205,6 +1538,8 @@ def poll_merged_adjudications(
     return PollOutcome(
         rows=merged.rows + withdrawn.rows,
         conflict_pages=merged.conflict_pages + withdrawn.conflict_pages,
+        errors=merged.errors + withdrawn.errors,
+        skipped=merged.skipped + withdrawn.skipped,
     )
 
 
@@ -1291,8 +1626,9 @@ class TickStats:
 
     * ``polled_rows`` — :class:`~sibyl.monitoring.shepherd_store.Adjudication`
       rows :func:`poll_merged_adjudications` APPENDED this tick (its return
-      value). A conflict-skip (Ruling 14) writes no row and is deliberately
-      not counted here.
+      value). Since panel F8's CN-3 a Ruling-14 conflict skip appends a
+      non-terminal ``conflict_ignored`` row, so it IS counted here — the
+      counter's contract is "rows appended", and the skip now appends one.
     * ``eligible`` — how many verdicts passed :func:`shepherd_store.eligible`,
       not how many were acted on (at most one may be DRAFTED per tick).
     * ``prs`` — adjudication PRs STAGED: opened, or ADOPTED on crash recovery
@@ -1431,8 +1767,9 @@ def _page_draft_failure(
     """
     headline = f"{campaign} {outcome} — adjudication draft failed"
     body = (
-        f"run={identity[0]} attempt={identity[1]} kind={identity[2]}\n"
-        f"Reason: {reason}\n"
+        f"run={_one_line(identity[0])} attempt={_one_line(identity[1])} "
+        f"kind={_one_line(identity[2])}\n"
+        f"Reason: {_one_line(reason)}\n"
         f"No PR was opened and no job was recorded; the verdict stays eligible "
         f"and the next tick retries it."
     )
@@ -1572,6 +1909,18 @@ def _tick_locked(
     else:
         polled_rows = len(polled.rows)
         parse_errors = sum(1 for r in polled.rows if r.decision == "parse_error")
+        # Panel F8, CN-2: a PR the poll could not process is contained to
+        # that PR, but it is still a failure and must reach the exit contract
+        # — `errors` maps to exit 1 and fires the unit's OnFailure alarm. A
+        # `skipped` PR (no matching job) is deliberately NOT folded in: it is
+        # the operator following the parse-error page's own printed remedy.
+        errors += polled.errors
+        if polled.skipped:
+            logger.warning(
+                "shepherd poll skipped %d PR(s) under %s with no matching job",
+                polled.skipped,
+                _ADJUDICATIONS_PREFIX,
+            )
         # Ruling 18: a Ruling-14 conflict skip writes NO row, so without this
         # fold a real, confirmed "conflicting adjudication ignored" page went
         # out while the tick reported all-zero stats and `detected=False` —
@@ -1728,7 +2077,7 @@ def _tick_locked(
         else:
             repages += 1
 
-    return TickStats(
+    stats = TickStats(
         polled_rows=polled_rows,
         eligible=len(candidates),
         prs=prs,
@@ -1739,6 +2088,35 @@ def _tick_locked(
         errors=errors,
         max_stage_latency_s=max(latencies) if latencies else None,
     )
+    if undelivered_detection(stats):
+        # Panel F8, CN-9. `page()` returns False when the transport declined
+        # (`TelegramTransport.send` swallows every failure and returns False —
+        # it never raises), and that path stamps nothing, counts no page, and
+        # counts no ERROR. With `prs=1` the tick is still `detected`, so it
+        # exits 42 -> `SuccessExitStatus=42` -> `Result=success` -> OnFailure
+        # never fires: `prs=1 pages=0 errors=0`, every 15 minutes, for the
+        # length of a Telegram outage, with every unit green. Note the
+        # asymmetry that makes it a defect rather than a posture — the
+        # draft-FAILURE path increments `errors` regardless of its page
+        # outcome, so during the SAME outage a broken draft alerts and a
+        # successful draft with a broken pager does not. This warning (and
+        # the CLI's matching stdout line) makes `detected ∧ nothing delivered`
+        # greppable in the journal instead of invisible.
+        logger.warning(
+            "shepherd DETECTED something (prs=%d parse_errors=%d) but delivered NO page "
+            "(pages=0 repages=0) — the operator has not been told; check the transport",
+            stats.prs,
+            stats.parse_errors,
+        )
+    return stats
+
+
+def undelivered_detection(stats: TickStats) -> bool:
+    """Did this tick detect something the operator must look at and deliver
+    NOTHING? (Panel F8, CN-9 — see the warning at the end of `_tick_locked`
+    for the failure mode.) Shared by the tick's journal warning and the CLI's
+    stdout line so the two can never disagree about what counts."""
+    return bool(stats.detected and (stats.pages + stats.repages) == 0)
 
 
 def pending_summary(*, store_dir: Path, allowlist: set[Identity] | None = None) -> str | None:

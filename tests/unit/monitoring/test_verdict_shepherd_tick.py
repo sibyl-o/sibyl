@@ -204,6 +204,10 @@ class _FakeTransport:
 
 
 class _FakeListPrs:
+    """`--state closed` INCLUDES merged rows on the real binary (panel F8,
+    CN-1) — the same correction `test_verdict_shepherd_poll.py`'s double
+    carries, made here too so the tick exercises the real double-pass shape."""
+
     def __init__(
         self,
         recorder: _Recorder,
@@ -212,7 +216,11 @@ class _FakeListPrs:
         closed: list[dict[str, Any]] | None = None,
     ) -> None:
         self.recorder = recorder
-        self._rows = {"merged": merged or [], "closed": closed or []}
+        merged_rows = list(merged or [])
+        closed_rows = list(closed or [])
+        seen = {str(r.get("url")) for r in closed_rows}
+        closed_rows.extend(r for r in merged_rows if str(r.get("url")) not in seen)
+        self._rows = {"merged": merged_rows, "closed": closed_rows}
         self.calls: list[str] = []
 
     def __call__(self, state: str) -> list[dict[str, Any]]:
@@ -900,7 +908,15 @@ class TestParseErrorDetection:
 
         assert len(transport.sent) == 1
         assert "conflicting" in transport.sent[0][0].lower()
-        assert stats.polled_rows == 0, "first-wins: no second row is ever written"
+        # Panel F8, CN-3: first-wins still means no second TERMINAL row, but
+        # the skip now writes a durable non-terminal `conflict_ignored` row so
+        # the event outlives a Telegram outage. `polled_rows` counts rows
+        # APPENDED, so it follows.
+        assert stats.polled_rows == 1
+        assert [a.decision for a in ShepherdStore(store_dir).adjudications()] == [
+            "adopt",
+            "conflict_ignored",
+        ], "first-wins: the terminal decision on record is still the FIRST one"
         assert stats.pages == 1, "the confirmed conflict page must reach TickStats"
         assert stats.detected is True
         assert stats.errors == 0, "a conflict is a detection, not a breakage"
@@ -912,6 +928,126 @@ class TestParseErrorDetection:
         recorder = _Recorder()
 
         assert _tick(root, store_dir, recorder=recorder).detected is False
+
+
+class TestPollContainmentReachesTheExitContract:
+    """Panel F8, CN-2, at the tick level. Per-PR containment is only half the
+    fix — a contained failure that never reaches `TickStats.errors` would exit
+    42 (blessed) or 0 instead of 1, so `OnFailure` would never fire."""
+
+    def test_a_poll_error_is_folded_into_tickstats_errors(self, tmp_path: Path) -> None:
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        ShepherdStore(store_dir).append_job(_job(status="open"))
+        recorder = _Recorder()
+        # Two memo files in one PR -> `_only_memo_path` refuses.
+        bad = _merged_pr(path="docs/adjudications/RSI-A7/abc12345.md")
+        bad["files"].append({"path": "docs/adjudications/RSI-A7/second.md", "additions": 1})
+
+        stats = _tick(
+            root,
+            store_dir,
+            recorder=recorder,
+            list_prs=_FakeListPrs(recorder, merged=[bad]),
+        )
+
+        assert stats.errors == 1
+        assert stats.polled_rows == 0
+
+    def test_a_skipped_foreign_pr_is_not_an_error(self, tmp_path: Path) -> None:
+        """The operator's own follow-up fix-PR — which `_page_parse_error`'s
+        body explicitly asks them to open — has no shepherd job. Counting that
+        as an error would exit 1 on every tick for as long as the PR stayed in
+        the `--limit 100` window: punishing the operator for following the
+        printed remedy."""
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        recorder = _Recorder()
+        memo_path = "docs/adjudications/RSI-A7/abc12345.md"
+
+        stats = _tick(
+            root,
+            store_dir,
+            recorder=recorder,
+            list_prs=_FakeListPrs(recorder, merged=[_merged_pr(path=memo_path)]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(memo_path, "deadbeefcafe1234"): "no decision block here at all\n"}
+            ),
+        )
+
+        assert stats.errors == 0
+        assert stats.polled_rows == 0
+        assert stats.detected is False
+
+    def test_a_merged_pr_never_produces_a_withdrawn_row_through_the_tick(
+        self, tmp_path: Path
+    ) -> None:
+        """CN-1 end to end: one merged PR, one tick, both passes."""
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        store = ShepherdStore(store_dir)
+        store.append_job(_job(status="open"))
+        recorder = _Recorder()
+        memo_path = "docs/adjudications/RSI-A7/abc12345.md"
+
+        stats = _tick(
+            root,
+            store_dir,
+            recorder=recorder,
+            list_prs=_FakeListPrs(recorder, merged=[_merged_pr(path=memo_path)]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(memo_path, "deadbeefcafe1234"): "prose with no decision block at all\n"}
+            ),
+        )
+
+        assert stats.parse_errors == 1
+        assert [a.decision for a in store.adjudications()] == ["parse_error"]
+        assert [j.status for j in store.jobs()] == ["done"]
+
+
+class TestUndeliveredDetection:
+    """Panel F8, CN-9. A detection whose page was declined by the transport
+    leaves `pages=0 errors=0` and exit 42 — which the unit blesses, so every
+    surface reads green while the operator was never told."""
+
+    def test_a_staged_pr_whose_page_was_refused_is_flagged(self, tmp_path: Path) -> None:
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        _seed_verdict(store_dir, _v())
+        recorder = _Recorder()
+        transport = _FakeTransport(recorder, ok=False)
+
+        stats = _tick(root, store_dir, recorder=recorder, transport=transport)
+
+        assert (stats.prs, stats.pages, stats.repages) == (1, 0, 0)
+        assert stats.detected is True
+        assert vs.undelivered_detection(stats) is True
+
+    def test_a_delivered_page_is_not_flagged(self, tmp_path: Path) -> None:
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        _seed_verdict(store_dir, _v())
+        recorder = _Recorder()
+
+        stats = _tick(root, store_dir, recorder=recorder)
+
+        assert (stats.prs, stats.pages) == (1, 1)
+        assert vs.undelivered_detection(stats) is False
+
+    def test_a_clean_tick_is_not_flagged(self, tmp_path: Path) -> None:
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+
+        stats = _tick(root, store_dir, recorder=_Recorder())
+
+        assert stats.detected is False
+        assert vs.undelivered_detection(stats) is False
 
 
 class TestRepage:

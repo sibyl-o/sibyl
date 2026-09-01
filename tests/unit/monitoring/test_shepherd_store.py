@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from sibyl.monitoring.shepherd_store import (
+    CONFLICT_IGNORED,
     ELIGIBLE_OUTCOMES,
     EXCLUDING_DECISIONS,
     PILOT_IDENTITIES,
@@ -502,6 +503,52 @@ class TestEligible:
         assert campaign_of(v) is None
 
         assert eligible([v], store=s, allowlist=None) == []
+
+
+class TestEligibleDedupesIdenticalIdentities:
+    """Panel F8, CN-16. `verdicts.log` is append-only and CAN repeat a row —
+    the collector's own `conflict` path re-appends one. Two rows folding to
+    ONE `ack_key` yielded two candidates, and `_tick_locked` processes
+    candidates in order: the first drafts and appends the job, the second then
+    FINDS that job via `open_job_for` and `refresh_pr`s it, posting "another
+    verdict landed for this open question" about the identity that just opened
+    it — and inflating `eligible`/`refreshed` while it does."""
+
+    def test_a_repeated_ledger_row_yields_one_candidate(self, tmp_path: Path) -> None:
+        s = ShepherdStore(tmp_path)
+        v = _v()
+
+        got = eligible([v, v], store=s, allowlist=None)
+
+        assert got == [v]
+
+    def test_two_rows_with_the_same_identity_but_different_prose_still_dedupe(
+        self, tmp_path: Path
+    ) -> None:
+        """`ack_key` is lineage PLUS content, so a re-appended row differing
+        only in a non-identity field is the SAME question."""
+        s = ShepherdStore(tmp_path)
+        first = _v(headline="first phrasing")
+        second = _v(headline="a re-emitted phrasing")
+        assert ack_key(first) == ack_key(second)
+
+        got = eligible([first, second], store=s, allowlist=None)
+
+        assert got == [first], "first-wins, matching the ledger's posture everywhere else"
+
+    def test_distinct_identities_are_all_kept(self, tmp_path: Path) -> None:
+        s = ShepherdStore(tmp_path)
+        a = _v()
+        b = _v(content_sha256="d" * 64)
+        assert ack_key(a) != ack_key(b)
+
+        assert eligible([a, b], store=s, allowlist=None) == [a, b]
+
+
+def test_conflict_ignored_is_not_a_terminal_decision() -> None:
+    """Panel F8, CN-3: the conflict row records a DROPPED answer, never a
+    decision — so it must never close an identity's loop."""
+    assert CONFLICT_IGNORED not in EXCLUDING_DECISIONS
 
 
 def test_eligible_outcomes_is_the_closed_v1_set() -> None:

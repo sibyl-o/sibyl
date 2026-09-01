@@ -30,8 +30,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from sibyl.monitoring.shepherd_memo import DECISION_FENCE
 from sibyl.monitoring.shepherd_store import (
     PILOT_IDENTITIES,
@@ -131,13 +129,32 @@ class _FakeTransport:
 
 
 class _FakeListPrs:
+    """`gh pr list --state <state>`, modelled the way the REAL binary behaves.
+
+    **`--state closed` INCLUDES merged PRs** — probed against the real repo
+    with the real `gh`: 6/6 rows returned by `--state closed` came back
+    `state: MERGED`. GitHub's state model makes "closed" the superset; only
+    `--state open` is disjoint from it.
+
+    The original double stored two DISJOINT lists
+    (`{"merged": merged, "closed": closed}`), which is exactly why 251 green
+    tests could not see CN-1: handing ONE merged PR to both passes — what
+    production does on every single poll — was UNREPRESENTABLE in the fake. So
+    `closed` is now built as the union GitHub actually returns, and any test
+    that seeds `merged=[...]` automatically exercises the double-pass path.
+    """
+
     def __init__(
         self,
         *,
         merged: list[dict[str, Any]] | None = None,
         closed: list[dict[str, Any]] | None = None,
     ) -> None:
-        self._rows = {"merged": merged or [], "closed": closed or []}
+        merged_rows = list(merged or [])
+        closed_rows = list(closed or [])
+        seen = {str(r.get("url")) for r in closed_rows}
+        closed_rows.extend(r for r in merged_rows if str(r.get("url")) not in seen)
+        self._rows = {"merged": merged_rows, "closed": closed_rows}
         self.calls: list[str] = []
 
     def __call__(self, state: str) -> list[dict[str, Any]]:
@@ -368,17 +385,29 @@ class TestMalformedBlock:
         assert second == []
         assert t2.sent == []  # duplicate poll of an already-recorded PR pages nobody again
 
-    def test_no_matching_job_raises_loudly(self, tmp_path: Path) -> None:
+    def test_no_matching_job_is_skipped_never_raised(self, tmp_path: Path) -> None:
+        """Panel F8, CN-2. This used to raise `RuntimeError` straight out of
+        the poll, taking the withdrawn pass with it on every tick until the PR
+        aged past `--limit 100`. A PR under `docs/adjudications/` with no
+        shepherd job is a FOREIGN PR — most often the operator's own follow-up
+        fix-PR, which `_page_parse_error`'s body explicitly asks them to open —
+        so it is skipped with a log line and counted as `skipped`, never as an
+        error (an error would exit 1 every tick for following the printed
+        remedy)."""
         store = ShepherdStore(tmp_path)  # no job on record at all
         memo = "no fence here\n"
 
-        with pytest.raises(RuntimeError):
-            poll_merged_adjudications(
-                store,
-                list_prs=_FakeListPrs(merged=[_pr()]),
-                read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo}),
-                transport=_FakeTransport(),
-            )
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo}),
+            transport=_FakeTransport(),
+        )
+
+        assert outcome.rows == []
+        assert outcome.skipped == 1
+        assert outcome.errors == 0
+        assert store.adjudications() == []
 
 
 class TestWithdrawn:
@@ -434,15 +463,18 @@ class TestWithdrawn:
         assert all(r.decision == "withdrawn" for r in rows)
         assert {j.status for j in store.jobs()} == {"withdrawn"}
 
-    def test_no_matching_job_raises_loudly(self, tmp_path: Path) -> None:
+    def test_no_matching_job_is_skipped_never_raised(self, tmp_path: Path) -> None:
+        """Panel F8, CN-2 — the withdrawn pass's twin of the merged pass's
+        skip. Same reasoning; same non-error counter."""
         store = ShepherdStore(tmp_path)
-        with pytest.raises(RuntimeError):
-            poll_merged_adjudications(
-                store,
-                list_prs=_FakeListPrs(closed=[_pr(sha=None)]),
-                read_merged_memo=_FakeReadMergedMemo({}),
-                transport=_FakeTransport(),
-            )
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(closed=[_pr(sha=None)]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=_FakeTransport(),
+        )
+        assert (outcome.rows, outcome.skipped, outcome.errors) == ([], 1, 0)
+        assert store.adjudications() == []
 
 
 class TestConflictingAdjudication:
@@ -489,12 +521,17 @@ class TestConflictingAdjudication:
             transport=transport,
         )
 
-        assert second.rows == []  # no second row written
-        # Ruling 18: the row list cannot represent this event (nothing is
-        # written by design), so the CONFIRMED page is counted out separately
-        # — that count is what makes the tick report a detection.
+        # Panel F8, CN-3: no second TERMINAL row — but no longer NO row. The
+        # skip writes a durable non-terminal `conflict_ignored` row so the
+        # event survives a failed send and repeat polls dedup on the ledger
+        # rather than on job status.
+        assert [r.decision for r in second.rows] == ["conflict_ignored"]
+        assert second.rows[0].merge_commit_sha == self._MERGE_SHA_B
         assert second.conflict_pages == 1
-        assert [a.decision for a in store.adjudications()] == ["adopt"]  # first decision kept
+        assert [a.decision for a in store.adjudications()] == [
+            "adopt",
+            "conflict_ignored",
+        ]  # the FIRST terminal decision is still the only terminal one
         [job_b] = [j for j in store.jobs() if j.pr_url == self._PR_URL_B]
         assert job_b.status == "done"  # the second PR's job still closes
         assert len(transport.sent) == 1  # best-effort page, same cap semantics
@@ -529,9 +566,9 @@ class TestConflictingAdjudication:
             transport=transport,
         )
 
-        assert second.rows == []
+        assert [r.decision for r in second.rows] == ["conflict_ignored"]
         assert second.conflict_pages == 1
-        assert [a.decision for a in store.adjudications()] == ["adopt"]
+        assert [a.decision for a in store.adjudications()] == ["adopt", "conflict_ignored"]
         [job_b] = [j for j in store.jobs() if j.pr_url == self._PR_URL_B]
         assert job_b.status == "done"  # NOT "withdrawn" — a real decision exists elsewhere
         assert len(transport.sent) == 1
@@ -569,6 +606,11 @@ class TestConflictingAdjudication:
 
         assert len(transport.sent) == 1, "the send was attempted"
         assert outcome.conflict_pages == 0, "...but never confirmed"
+        # Panel F8, CN-3: the page was the ONLY carrier of this event, so a
+        # refused transport erased it entirely. The row is written BEFORE the
+        # send and does not depend on it.
+        assert [r.decision for r in outcome.rows] == ["conflict_ignored"]
+        assert "conflict_ignored" in {a.decision for a in store.adjudications()}
 
     def test_duplicate_poll_of_the_conflicting_pr_does_not_repage(self, tmp_path: Path) -> None:
         store = ShepherdStore(tmp_path)
@@ -604,6 +646,12 @@ class TestConflictingAdjudication:
         # transport exactly — a repeat poll that (correctly) sends nothing
         # must not report a phantom detection to the tick.
         assert (first.conflict_pages, second.conflict_pages) == (1, 0)
+        # CN-3: the repeat poll is deduped by the durable
+        # `(identity, merge_commit_sha)` row, not by job status — exactly one
+        # `conflict_ignored` row exists no matter how many times we poll.
+        assert [r.decision for r in first.rows] == ["conflict_ignored"]
+        assert second.rows == []
+        assert [a.decision for a in store.adjudications()].count("conflict_ignored") == 1
 
 
 class TestClosureSurvivesACrashBetweenAppendAndClose:
@@ -720,18 +768,27 @@ class TestClosureSurvivesACrashBetweenAppendAndClose:
 
 
 class TestStructuralGuards:
-    def test_two_memo_files_in_one_pr_refused_loudly(self, tmp_path: Path) -> None:
+    def test_two_memo_files_in_one_pr_refused_loudly_but_contained(self, tmp_path: Path) -> None:
+        """Still refused — never a guess at which file is "the real one" —
+        but per-PR now (panel F8, CN-2): the refusal is an `errors` count that
+        maps to exit 1, not an exception that ends the whole poll."""
         store = ShepherdStore(tmp_path)
         store.append_job(_job(status="open"))
         pr = _pr(extra_files=[{"path": "docs/adjudications/RSI-A7/second.md", "additions": 1}])
 
-        with pytest.raises(RuntimeError):
-            poll_merged_adjudications(
-                store,
-                list_prs=_FakeListPrs(merged=[pr]),
-                read_merged_memo=_FakeReadMergedMemo({}),
-                transport=_FakeTransport(),
-            )
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[pr]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=_FakeTransport(),
+        )
+
+        assert outcome.rows == []
+        # Both passes see this PR (`--state closed` includes merged rows), but
+        # the withdrawn pass drops it on the merge guard, so exactly one
+        # error is reported, not two.
+        assert (outcome.errors, outcome.skipped) == (1, 0)
+        assert store.adjudications() == []
 
     def test_pr_not_touching_adjudications_is_ignored(self, tmp_path: Path) -> None:
         store = ShepherdStore(tmp_path)
@@ -751,18 +808,24 @@ class TestStructuralGuards:
         ).rows
         assert result == []
 
-    def test_merged_pr_with_no_merge_commit_oid_raises_loudly(self, tmp_path: Path) -> None:
+    def test_merged_pr_with_no_merge_commit_oid_is_an_error_not_a_wedge(
+        self, tmp_path: Path
+    ) -> None:
         store = ShepherdStore(tmp_path)
         store.append_job(_job(status="open"))
         pr = _pr()
         pr["mergeCommit"] = {"oid": ""}
-        with pytest.raises(RuntimeError):
-            poll_merged_adjudications(
-                store,
-                list_prs=_FakeListPrs(merged=[pr]),
-                read_merged_memo=_FakeReadMergedMemo({}),
-                transport=_FakeTransport(),
-            )
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[pr]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=_FakeTransport(),
+        )
+        assert (outcome.rows, outcome.errors) == ([], 1)
+        # A PR carrying a `mergeCommit` key is MERGED whatever its oid says,
+        # so the withdrawn pass must not "rescue" it into a withdrawn row.
+        assert store.adjudications() == []
+        assert [j.status for j in store.jobs()] == ["open"]
 
     def test_owner_repo_passed_to_read_merged_memo_looks_like_a_real_slug(
         self, tmp_path: Path
@@ -781,6 +844,379 @@ class TestStructuralGuards:
         assert "/" in owner_repo
         assert path == _MEMO_PATH
         assert sha == _MERGE_SHA
+
+
+# ---------------------------------------------------------------------------
+# Panel F8 — CN-1/CN-2/CN-3/CN-4. Every test in this section exists because a
+# 251-green suite could not see the defect it pins.
+# ---------------------------------------------------------------------------
+
+
+class TestMergedPrIsNeverTreatedAsWithdrawn:
+    """CN-1 (Critical). `gh pr list --state closed` INCLUDES merged PRs (real
+    binary, real repo: 6/6 rows `state: MERGED`), so `poll_merged_adjudications`
+    hands the SAME PR to `_poll_merged` and then to `_poll_withdrawn` on every
+    single poll. The two dedup namespaces cannot see each other by construction
+    — merged rows key on the merge `oid`, withdrawn rows key on the `pr_url` —
+    so `_already_recorded` never catches it, and two branches fell through and
+    appended a TERMINAL `withdrawn` row asserting "PR closed without merging."
+    about a PR that MERGED.
+
+    These tests only bite because `_FakeListPrs` now models that overlap; the
+    old disjoint double made the bug unrepresentable.
+    """
+
+    def test_a_parse_error_pr_gets_the_merged_outcome_and_nothing_else(
+        self, tmp_path: Path
+    ) -> None:
+        """THE regression test for the wave. `parse_error` is deliberately
+        NOT terminal, so the identity stays out of `adjudicated_identities()`
+        — which is exactly what let the withdrawn pass write a terminal
+        `withdrawn` row over it and kill the design's own documented remedy
+        ("a corrected memo must be able to re-enter eligibility").
+
+        One merged PR, both passes, in ONE call: the outcome must be
+        byte-for-byte the merged pass's outcome alone."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(_MEMO_PATH, _MERGE_SHA): _memo_with_block("no fence at all\n")}
+            ),
+            transport=transport,
+        )
+
+        assert [r.decision for r in outcome.rows] == ["parse_error"]
+        rows = store.adjudications()
+        assert [r.decision for r in rows] == ["parse_error"]
+        assert "withdrawn" not in {r.decision for r in rows}
+        # The job folds to "done" (merged), never regressing to "withdrawn".
+        assert [j.status for j in store.jobs()] == ["done"]
+        # ONE page — the parse-error one. A second (conflict) page would mean
+        # the withdrawn pass also processed this PR.
+        assert len(transport.sent) == 1
+        assert "could not be parsed" in transport.sent[0][0]
+        # And the whole point: the identity is still re-eligible, so the
+        # operator's corrected memo can land.
+        assert _IDENTITY not in store.adjudicated_identities()
+        assert (
+            eligible(
+                [
+                    _v(
+                        **dict(
+                            zip(
+                                ("run", "attempt", "kind", "content_sha256"), _IDENTITY, strict=True
+                            )
+                        )
+                    )
+                ],
+                store=store,
+                allowlist=None,
+            )
+            != []
+        )
+
+    def test_a_coalesced_second_identity_gets_no_withdrawn_row(self, tmp_path: Path) -> None:
+        """The other CN-1 branch: only `parsed.identity` gets a merged row, so
+        a SECOND identity coalesced onto the same PR was not in
+        `adjudicated_identities()` either — and collected a false terminal
+        `withdrawn` row, permanently excluding a question nobody answered."""
+        other = ("rsi_run4_a7", "-", "outcome", "e" * 64)
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(identity=_IDENTITY, status="open"))
+        store.append_job(_job(identity=other, status="open"))
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(_MEMO_PATH, _MERGE_SHA): _memo_with_block(_filled_block())}
+            ),
+            transport=_FakeTransport(),
+        )
+
+        assert [r.decision for r in outcome.rows] == ["adopt"]
+        assert {r.identity for r in store.adjudications()} == {_IDENTITY}
+        assert other not in store.adjudicated_identities()
+        assert {j.status for j in store.jobs()} == {"done"}
+
+    def test_a_genuinely_unmerged_pr_still_withdraws(self, tmp_path: Path) -> None:
+        """The merge guard must be a MERGE guard, not a "skip the closed pass"
+        guard — a real closed-without-merging PR still produces its withdrawn
+        row."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(closed=[_pr(sha=None)]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=_FakeTransport(),
+        )
+
+        assert [r.decision for r in outcome.rows] == ["withdrawn"]
+        assert [j.status for j in store.jobs()] == ["withdrawn"]
+
+    def test_a_valid_merged_pr_is_not_double_processed(self, tmp_path: Path) -> None:
+        """The happy path through both passes: one adopt row, one job closure,
+        no page at all."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(_MEMO_PATH, _MERGE_SHA): _memo_with_block(_filled_block())}
+            ),
+            transport=transport,
+        )
+
+        assert [r.decision for r in outcome.rows] == ["adopt"]
+        assert len(store.adjudications()) == 1
+        assert transport.sent == []
+        assert outcome.conflict_pages == 0
+
+
+class TestOneBadPrDoesNotWedgeThePoll:
+    """CN-2 (Critical). Five uncaught `raise` sites sat inside the per-PR
+    loops, and `poll_merged_adjudications` runs the two passes sequentially
+    with no guard — so a raise in the merged pass meant the withdrawn pass
+    never ran AT ALL, on every tick, until the offending PR aged past
+    `--limit 100`."""
+
+    _GOOD_URL = "https://github.com/sibyl-o/sibyl/pull/9500"
+    _GOOD_PATH = "docs/adjudications/RSI-A7/ffff0000.md"
+    _GOOD_SHA = "0123456789abcdef"
+
+    def test_a_foreign_fix_pr_does_not_stop_the_real_one(self, tmp_path: Path) -> None:
+        """E4's scenario, which the component INVITES: `_page_parse_error`'s
+        body tells the operator to "fix it in a follow-up PR touching the same
+        file", and that human PR has no shepherd job."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=self._GOOD_URL, status="open"))
+        foreign = _pr(url=_PR_URL, path=_MEMO_PATH, sha=_MERGE_SHA)
+        good = _pr(url=self._GOOD_URL, path=self._GOOD_PATH, sha=self._GOOD_SHA)
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[foreign, good]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {
+                    (_MEMO_PATH, _MERGE_SHA): _memo_with_block(_filled_block()),
+                    (self._GOOD_PATH, self._GOOD_SHA): _memo_with_block(_filled_block()),
+                }
+            ),
+            transport=_FakeTransport(),
+        )
+
+        # The foreign PR carries a VALID block for an identity it has no job
+        # for; that is the design's self-contained-memo property, so it is
+        # recorded — and either way it must not stop `good`.
+        assert self._GOOD_URL in {r.pr_url for r in outcome.rows}
+        assert outcome.errors == 0
+
+    def test_a_raising_pr_is_contained_and_the_next_pr_still_runs(self, tmp_path: Path) -> None:
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=self._GOOD_URL, status="open"))
+        # Two memo files in one PR -> `_only_memo_path` refuses (loudly).
+        bad = _pr(
+            url=_PR_URL,
+            path=_MEMO_PATH,
+            extra_files=[{"path": "docs/adjudications/RSI-A7/second.md", "additions": 1}],
+        )
+        good = _pr(url=self._GOOD_URL, path=self._GOOD_PATH, sha=self._GOOD_SHA)
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[bad, good]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(self._GOOD_PATH, self._GOOD_SHA): _memo_with_block(_filled_block())}
+            ),
+            transport=_FakeTransport(),
+        )
+
+        assert [r.decision for r in outcome.rows] == ["adopt"]
+        assert outcome.errors == 1
+        assert [j.status for j in store.jobs()] == ["done"]
+
+    def test_the_withdrawn_pass_still_runs_after_a_merged_pass_failure(
+        self, tmp_path: Path
+    ) -> None:
+        """The compounding half of CN-2: a raise in the merged pass used to
+        skip the withdrawn pass entirely."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=self._GOOD_URL, status="open"))
+        bad = _pr(
+            url=_PR_URL,
+            path=_MEMO_PATH,
+            extra_files=[{"path": "docs/adjudications/RSI-A7/second.md", "additions": 1}],
+        )
+        withdrawn = _pr(url=self._GOOD_URL, path=self._GOOD_PATH, sha=None)
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[bad], closed=[withdrawn]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=_FakeTransport(),
+        )
+
+        assert [r.decision for r in outcome.rows] == ["withdrawn"]
+        assert outcome.errors == 1
+
+
+class TestConflictSkipIsDurable:
+    """CN-3. The conflict skip was deduped on `primary.status != "open"`,
+    which conflates "already paged for this conflict" with "closed by some
+    OTHER path" — so a REAL merged operator decision arriving on an
+    already-closed job was `continue`d with no row, no page and no trace."""
+
+    def test_a_real_decision_on_a_closed_job_still_surfaces(self, tmp_path: Path) -> None:
+        """Reopen-then-merge of an accidentally-closed PR: the job is already
+        "withdrawn" and the identity already carries that terminal row, so the
+        merged decision hits the conflict branch with a NON-open job — the
+        exact state the old status-based skip discarded silently."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="withdrawn"))
+        store.append_adjudication(
+            Adjudication(
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                decided_at=1.0,
+                decision="withdrawn",
+                chosen_option=None,
+                pr_url=_PR_URL,
+                merge_commit_sha=_PR_URL,
+                operator_note="PR closed without merging.",
+            )
+        )
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(_MEMO_PATH, _MERGE_SHA): _memo_with_block(_filled_block())}
+            ),
+            transport=transport,
+        )
+
+        assert [r.decision for r in outcome.rows] == ["conflict_ignored"]
+        assert outcome.conflict_pages == 1
+        assert len(transport.sent) == 1
+        # First-wins is still absolute: the terminal decision on record is
+        # the ORIGINAL one, never the second answer.
+        assert [
+            a.decision for a in store.adjudications() if a.decision in {"withdrawn", "adopt"}
+        ] == ["withdrawn"]
+
+    def test_a_repeat_poll_never_regresses_a_done_job_to_withdrawn(self, tmp_path: Path) -> None:
+        """CN-1's defensive half. The withdrawn pass keys its dedup on
+        `pr_url`, which is now also the `conflict_ignored` row's key — so a
+        repeat poll of a closed PR whose job the conflict branch already
+        closed "done" reaches `_close_job(..., "withdrawn")`. A job reaches
+        "done" only because a PR MERGED, and nothing afterwards can unmerge
+        it, so folding that in would rewrite the job's story into a factual
+        lie on an append-only ledger."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="done"))
+        store.append_adjudication(
+            Adjudication(
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                decided_at=1.0,
+                decision="conflict_ignored",
+                chosen_option=None,
+                pr_url=_PR_URL,
+                merge_commit_sha=_PR_URL,
+                operator_note="",
+            )
+        )
+
+        poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(closed=[_pr(sha=None)]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=_FakeTransport(),
+        )
+
+        assert [j.status for j in store.jobs()] == ["done"]
+
+    def test_the_conflict_row_never_closes_the_identity(self, tmp_path: Path) -> None:
+        """`conflict_ignored` is deliberately absent from EXCLUDING_DECISIONS:
+        it records a dropped answer, never a decision."""
+        store = ShepherdStore(tmp_path)
+        store.append_adjudication(
+            Adjudication(
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                decided_at=1.0,
+                decision="conflict_ignored",
+                chosen_option=None,
+                pr_url=_PR_URL,
+                merge_commit_sha="sha-x",
+                operator_note="",
+            )
+        )
+        assert store.adjudicated_identities() == set()
+
+
+class TestBlockIdentityMustBelongToThisPr:
+    """CN-4. The valid branch recorded whatever identity the memo TEXT named
+    and then closed THIS PR's jobs — so an operator adjudicating two draft PRs
+    in one sitting and pasting B's block into A's memo recorded a terminal
+    decision for B with A's PR/sha as provenance, permanently, and closed A
+    "done" with no row of its own."""
+
+    def test_a_foreign_identity_downgrades_to_parse_error(self, tmp_path: Path) -> None:
+        other = ("rsi_run4_a7", "-", "outcome", "e" * 64)
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(identity=_IDENTITY, status="open"))
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(_MEMO_PATH, _MERGE_SHA): _memo_with_block(_filled_block(identity=other))}
+            ),
+            transport=transport,
+        )
+
+        [row] = outcome.rows
+        assert row.decision == "parse_error"
+        # Identity comes from the JOB on the recoverable branch, never from
+        # the block that could not be bound.
+        assert row.identity == _IDENTITY
+        assert other not in store.adjudicated_identities()
+        # `parse_error` is not terminal, so the operator can still fix it.
+        assert _IDENTITY not in store.adjudicated_identities()
+        assert len(transport.sent) == 1
+        assert "could not be parsed" in transport.sent[0][0]
+
+    def test_a_pr_with_no_jobs_still_records_its_self_contained_block(self, tmp_path: Path) -> None:
+        """The check is scoped to PRs that HAVE jobs. A PR with none is the
+        operator's own follow-up fix-PR, whose block is the only identity
+        there is — the design's "the memo file is a complete record with no
+        side channel" property, which CN-4 must not break."""
+        store = ShepherdStore(tmp_path)
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(_MEMO_PATH, _MERGE_SHA): _memo_with_block(_filled_block())}
+            ),
+            transport=_FakeTransport(),
+        )
+
+        assert [r.decision for r in outcome.rows] == ["adopt"]
+        assert [r.identity for r in outcome.rows] == [_IDENTITY]
 
 
 # ---------------------------------------------------------------------------

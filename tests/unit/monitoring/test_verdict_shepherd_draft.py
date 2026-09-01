@@ -41,6 +41,7 @@ from sibyl.monitoring.shepherd_memo import (
     MemoLintError,
     build_prompt,
     lint_memo,
+    verdict_identity_from_pack,
     verdict_outcome_from_pack,
 )
 from sibyl.monitoring.shepherd_pack import Pack
@@ -166,11 +167,22 @@ class TestFixtureSanity:
 
     def test_valid_memo_lints_clean(self) -> None:
         pack = _real_pack()
-        assert lint_memo(_valid_memo(pack), verdict_outcome=verdict_outcome_from_pack(pack)) == []
+        assert (
+            lint_memo(
+                _valid_memo(pack),
+                verdict_outcome=verdict_outcome_from_pack(pack),
+                expected_identity=verdict_identity_from_pack(pack),
+            )
+            == []
+        )
 
     def test_broken_memo_has_exactly_the_expected_violation(self) -> None:
         pack = _real_pack()
-        violations = lint_memo(_broken_memo(pack), verdict_outcome=verdict_outcome_from_pack(pack))
+        violations = lint_memo(
+            _broken_memo(pack),
+            verdict_outcome=verdict_outcome_from_pack(pack),
+            expected_identity=verdict_identity_from_pack(pack),
+        )
         assert violations == [_EXPECTED_OPTION_COUNT_VIOLATION]
 
 
@@ -238,7 +250,11 @@ class TestInjectedInvokeRaiseAfterRetry:
             return _CliResponse(content=[_CliTextBlock(text=broken)], model="m")
 
         outcome = verdict_outcome_from_pack(pack)
-        expected_second_pass = lint_memo(broken, verdict_outcome=outcome)
+        expected_second_pass = lint_memo(
+            broken,
+            verdict_outcome=outcome,
+            expected_identity=verdict_identity_from_pack(pack),
+        )
 
         with pytest.raises(MemoLintError) as excinfo:
             draft_memo(pack, invoke=fake_invoke)

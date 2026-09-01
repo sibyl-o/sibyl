@@ -297,14 +297,30 @@ def _extract_fence_block(text: str, *, fence: str = DECISION_FENCE) -> str | Non
     return text[body_start:close]
 
 
-def _parse_kv_block(inner: str) -> dict[str, str]:
+def _parse_kv_block(inner: str) -> tuple[dict[str, str], list[str]]:
+    """The fence's `key: value` lines, plus the `_DECISION_FIELDS` keys that
+    appeared MORE THAN ONCE (panel F8, CN-12).
+
+    Duplicates used to last-win silently. That is reachable without an
+    adversary: `operator_note` is free text typed into the GitHub UI and is
+    rendered ABOVE `decided_at` in the template, so a note whose second line
+    happens to read `decision: reject` (quoting the option they rejected, say)
+    silently rewrote the recorded decision and dropped the rest of the note.
+    Returning the duplicates lets callers REFUSE, which is the same
+    never-guess posture `_fence_count` already takes for a second fence
+    (Ruling 10) — identity/decision ambiguity is never resolved by "pick one".
+    """
     fields: dict[str, str] = {}
+    dupes: list[str] = []
     for line in inner.splitlines():
         if ":" not in line:
             continue
         key, _, value = line.partition(":")
-        fields[key.strip()] = value.strip()
-    return fields
+        key = key.strip()
+        if key in fields and key in _DECISION_FIELDS and key not in dupes:
+            dupes.append(key)
+        fields[key] = value.strip()
+    return fields, dupes
 
 
 def parse_decision_block(text: str) -> DecisionBlock | ParseError:
@@ -338,7 +354,12 @@ def parse_decision_block(text: str) -> DecisionBlock | ParseError:
     if inner is None:
         return ParseError(f"no fenced {DECISION_FENCE!r} block found (or it was never closed)")
 
-    fields = _parse_kv_block(inner)
+    fields, dupes = _parse_kv_block(inner)
+    if dupes:
+        return ParseError(
+            f"decision block has duplicate field(s) {sorted(dupes)} — refusing to "
+            "guess which occurrence is the operator's real answer (never guessed)"
+        )
     for key in _DECISION_FIELDS:
         if key not in fields:
             return ParseError(f"decision block missing required field {key!r}")
@@ -488,12 +509,26 @@ def build_prompt(pack: Pack) -> str:
 # --------------------------------------------------------------------------
 
 
-def lint_memo(text: str, *, verdict_outcome: str) -> list[str]:
+def lint_memo(text: str, *, verdict_outcome: str, expected_identity: Identity) -> list[str]:
     """Lint a drafted memo against design §3.3 (v1's set) plus the §3.3
     completeness set (F7). Returns `[]` when clean; otherwise a
     human-readable violation per problem — never raises, and never stops at
     the first violation, so a retry prompt (Task 7) can carry all of them at
     once.
+
+    **`expected_identity` is the check this module's own docstring says it
+    exists to perform (panel F8, CN-5).** The four identity lines were
+    previously required only to be NON-BLANK — nothing compared them to the
+    verdict `build_prompt` stamped, and there was no format check either. That
+    defeats the stated raison d'être ("asking a drafting LLM to transcribe it
+    verbatim into the decision block risks a silent transposition an operator
+    would never notice"): ONE transposed hex character passed lint, shipped a
+    PR, and the merged-PR poll then recorded an identity matching no ledger
+    row — while the real verdict stayed unadjudicated, its job closed "done",
+    and `eligible()` re-fired it into a second PR. It is keyword-only and
+    REQUIRED, not defaulted: a default would let a caller silently skip the
+    one check the identity carrier depends on. `draft_memo` already holds the
+    `Pack`, so `verdict_identity_from_pack(pack)` is the value to pass.
     """
     violations: list[str] = []
 
@@ -516,15 +551,24 @@ def lint_memo(text: str, *, verdict_outcome: str) -> list[str]:
         if block is None:
             violations.append(f"missing fenced {DECISION_FENCE!r} block (or it was never closed)")
         else:
-            fields = _parse_kv_block(block)
+            fields, dupe_fields = _parse_kv_block(block)
+            if dupe_fields:
+                violations.append(f"decision block has duplicate field(s) {sorted(dupe_fields)}")
             for key in _DECISION_FIELDS:
                 if key not in fields:
                     violations.append(f"decision block missing required field {key!r}")
-            for key in _IDENTITY_FIELDS:
+            for key, want in zip(_IDENTITY_FIELDS, expected_identity, strict=True):
                 value = fields.get(key)
                 if not value:
                     violations.append(
                         f"decision block identity field {key!r} must be non-blank at draft time"
+                    )
+                elif value != want:
+                    # Exact equality on all four, never a prefix/fuzzy match:
+                    # the whole point is catching a SILENT transposition.
+                    violations.append(
+                        f"decision block identity field {key!r} is {value!r}, but this "
+                        f"verdict's identity says {want!r} — reproduce the block verbatim"
                     )
             for key in _OPERATOR_FIELDS:
                 value = fields.get(key)
@@ -605,7 +649,13 @@ def _has_consequence_table_header(text: str) -> bool:
     return False
 
 
-_RECOMMENDATION_HEADING_RE = re.compile(r"^## Recommendation\s*$", re.MULTILINE)
+#: Panel F8, CN-14: `^## Recommendation\s*$` failed to match a SUFFIXED
+#: heading (`## Recommendation: adopt option-2`), while `lint_memo`'s presence
+#: test is a bare substring — so a suffixed heading was "present" with an
+#: EMPTY body, producing a false "the section is empty" violation that can
+#: burn the one retry and raise `MemoLintError` on an otherwise valid memo.
+#: `\b.*$` makes the two agree; `\b` still refuses `## Recommendations`.
+_RECOMMENDATION_HEADING_RE = re.compile(r"^## Recommendation\b.*$", re.MULTILINE)
 
 
 def _recommendation_body(text: str) -> str:
