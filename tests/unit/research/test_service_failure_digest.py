@@ -125,8 +125,9 @@ class TestExtractCauseHint:
         # entry the digest would label it "Unhandled exception: OllamaError",
         # which is misleading (it IS caught) and not actionable.
         # OPS_TICKET #2908: the specific "Ollama read timeout after N" pattern now
-        # wins over the generic OllamaError pattern, giving a read-timeout-specific
-        # hint (not "restart Ollama").
+        # wins over the generic OllamaError pattern, so the hint LEADS with the
+        # read-timeout advice rather than "restart Ollama" — which survives only
+        # as a conditional wedge escape hatch at the end.
         lines = [
             "Traceback (most recent call last):",
             "  File '.../httpx/_client.py', line 942, in _send_handling_auth",
@@ -142,6 +143,8 @@ class TestExtractCauseHint:
         hint = extract_cause_hint(lines)
         assert "Ollama" in hint
         assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint  # read-timeout-specific hint
+        assert hint.index("SIBYL_OLLAMA_READ_TIMEOUT") < hint.index("systemctl")
+        assert "wedged" in hint
         assert "Unhandled exception" not in hint
 
     def test_concise_backend_error_line_matches_too(self) -> None:
@@ -157,8 +160,11 @@ class TestExtractCauseHint:
         ]
         hint = extract_cause_hint(lines)
         assert "Ollama" in hint
-        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint  # actionable for timeouts
-        assert "systemctl" not in hint  # "restart Ollama" is wrong for a timeout
+        # LEADS with the timeout-specific advice: a restart is the wrong FIRST
+        # move for a timeout, so it may only appear later and conditionally.
+        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint
+        assert hint.index("SIBYL_OLLAMA_READ_TIMEOUT") < hint.index("systemctl")
+        assert "wedged" in hint  # the conditional escape hatch is still offered
 
     def test_ollama_connection_refused_still_gives_restart_hint(self) -> None:
         # OPS_TICKET #2908: connection-refused errors are NOT read timeouts —
@@ -210,7 +216,12 @@ class TestExtractCauseHint:
         lines = ["Ollama read timeout after 300.0s: timed out"]
         hint = extract_cause_hint(lines)
         assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint
-        assert "systemctl" not in hint
+        # The load/timeout advice must come FIRST; `systemctl restart ollama`
+        # survives only as the explicitly conditional wedge escape hatch, so an
+        # operator whose every item times out is not dead-ended.
+        assert hint.index("SIBYL_OLLAMA_READ_TIMEOUT") < hint.index("systemctl")
+        assert "wedged" in hint
+        assert "if EVERY item times out" in hint
 
     def test_first_match_wins(self) -> None:
         # ModuleNotFoundError pattern comes first; status code shouldn't override.
