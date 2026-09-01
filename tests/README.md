@@ -1,6 +1,6 @@
 # Tests
 
-Test suite for Sibyl. 1771 `.py` files under `tests/` (1671 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1874 `.py` files under `tests/` (1769 `test_*.py`; snapshot 2026-08-31) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 

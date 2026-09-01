@@ -38,6 +38,7 @@ import enum
 import logging
 import os
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -292,6 +293,73 @@ def append_event(event: LedgerEvent, *, db: object | None = None) -> AppendOutco
             return AppendOutcome.DUPLICATE
     except Exception:
         logger.debug("paper_ledger append failed (shadow, fail-soft)", exc_info=True)
+        return AppendOutcome.ERROR
+
+
+def append_events_atomic(
+    events: Sequence[LedgerEvent], *, db: object | None = None
+) -> AppendOutcome:
+    """Append a whole cycle's events in ONE transaction: all land, or none do.
+
+    Why this exists (#1845). ``append_event`` opens its own transaction per
+    call, so a producer that emits several events across a cycle and then
+    refuses to advance its checkpoint on failure does NOT roll back cleanly:
+    the emits that already succeeded are COMMITTED. The next cycle recomputes
+    from fresh market data and may not reproduce those realizations at all,
+    leaving the log holding events the book never took — fold ABOVE checkpoint.
+
+    That is the DUPLICATE direction, and it is strictly worse than the shortfall
+    it would be replacing: a shortfall can be closed with a stamped correction
+    (#2007), while an over-count cannot be undone in an append-only log.
+
+    Returns ``INSERTED`` if every event landed or deduped, ``ERROR`` if the
+    transaction failed (in which case NOTHING was written). ``DUPLICATE`` is
+    returned when every event was already present — a clean replay.
+
+    Fail-soft like its single-event sibling: the shadow producer must never
+    break the trading path. An empty sequence is ``DUPLICATE`` (nothing to do).
+    """
+    _forbid_ambient_db_under_test(db)
+    if not events:
+        return AppendOutcome.DUPLICATE
+    try:
+        if db is None:
+            from sibyl.db import get_db
+
+            db = get_db()
+        inserted = 0
+        with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+            for event in events:
+                cur.execute(
+                    """
+                    INSERT INTO paper_ledger_events (
+                        domain, account, event_type, contract_id, side, quantity,
+                        price_cents, fee_cents, multiplier, realized_pnl_cents,
+                        occurred_at, trace_id, idempotency_key
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (domain, account, idempotency_key) DO NOTHING
+                    """,
+                    (
+                        event.domain,
+                        event.account,
+                        event.event_type,
+                        event.contract_id,
+                        event.side,
+                        event.quantity,
+                        event.price_cents,
+                        event.fee_cents,
+                        event.multiplier,
+                        event.realized_pnl_cents,
+                        event.occurred_at,
+                        event.trace_id,
+                        event.idempotency_key,
+                    ),
+                )
+                if cur.rowcount and cur.rowcount > 0:
+                    inserted += 1
+        return AppendOutcome.INSERTED if inserted else AppendOutcome.DUPLICATE
+    except Exception:
+        logger.debug("paper_ledger atomic append failed (shadow, fail-soft)", exc_info=True)
         return AppendOutcome.ERROR
 
 
@@ -796,6 +864,13 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
                 ev.contract_id, side, ev.price_cents, ev.quantity, fee_cents=ev.fee_cents
             )
         elif ev.event_type == "settlement":
+            # #2018 NOTE — do NOT "skip zero-valued settlements" here. It looks
+            # safe and is not: `price_cents == 0` is MEANINGFUL, it encodes
+            # "resolved NO" (see the line below). An all-zero settlement is
+            # therefore ambiguous between a NO resolution and a genuine no-op,
+            # and skipping it silently drops real money from the fold. Tried and
+            # reverted 2026-08-29; `test_fold_settlement_no_side_loss_matches_live`
+            # is the test that catches it.
             market_outcome_yes = ev.price_cents >= 100
             # No-op when the position isn't folded in (settle_contract returns
             # None on missing/closed position) — keeps the fold robust to a

@@ -29,6 +29,7 @@ import statistics
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +91,23 @@ MAX_ACTIVE_CHALLENGERS = 10
 # departed-challenger over-count + registration-proxy ambiguity).
 DSR_TRIALS_CAP = 500
 
+#: Spec field value marking a roster entry as the BAR rather than a candidate.
+BASELINE_ROLE = "baseline"
+
+#: Archived reason for a bar reference. Deliberately NOT phrased as a failure: a
+#: bar reading is telemetry (what production scored this round), not failed
+#: research, and the verdict archive exists to accumulate the latter. Recording
+#: these under an IC-failure verdict made 100% of the first live run's IC
+#: rejections phantom — and phantom rejections that look MARGINAL ("tied the
+#: bar, missed delta") are exactly the kind that invite a wrong tuning response.
+BASELINE_REASON = "bar_reference_not_a_candidate"
+
+#: Legacy naming convention for baseline entries, kept as a FALLBACK so the
+#: already-seeded rosters keep working with no migration. New specs should set
+#: ``role`` explicitly: keying behaviour on a name string is how the
+#: self-comparison bug survived in the first place.
+_BASELINE_NAME_SUFFIX = "_baseline"
+
 
 # A domain must be a safe single path component: it is interpolated straight
 # into a ``data/research/tournament_*_{domain}.json`` filename. All real domains
@@ -132,6 +150,92 @@ def default_leaderboard_path(domain: str) -> Path:
     if domain == "equities":
         return DEFAULT_LEADERBOARD_PATH
     return Path(f"data/research/tournament_leaderboard_{domain}.json")
+
+
+class ReasonCode(StrEnum):
+    """Stable identity for a rejection/promotion rule (#2005).
+
+    The archive keys idempotency on the REASON, and until now that meant
+    normalising a human-readable f-string: a prefix allowlist plus a
+    numeric-collapsing regex inferring identity from display text. That
+    inference missed four families across three review passes --
+    ``backtest_gate_error`` (round 1), the SIGN on ``mean_ic``/``ci_low`` and
+    the categorical tail of ``backtest_gate_hold`` (round 2), then
+    ``degenerate: pred_std`` and the ADR-016 posterior floor, found only by
+    reading source. Enumerating by hand does not converge.
+
+    A code is declared AT the emission site, so a new rule cannot silently
+    inherit another's identity, and rewording a message cannot change a key.
+    """
+
+    NO_MEAN_IC = "no_mean_ic"
+    MEAN_IC_BELOW_BAR = "mean_ic_below_bar"
+    STREAK_BELOW_REQUIRED = "streak_below_required"
+    DSR_BELOW_FLOOR = "dsr_below_floor"
+    DSR_UNCOMPUTABLE = "dsr_uncomputable"
+    PRED_STD_DEGENERATE = "pred_std_degenerate"
+    POSTERIOR_FLOOR = "posterior_floor"
+    LOST_TO_BASELINE = "lost_to_baseline"
+    BASELINE_NOT_A_CANDIDATE = "baseline_not_a_candidate"
+    INCUMBENT_SELF_PROMOTION = "incumbent_self_promotion"
+    ALREADY_SHADOW = "already_shadow"
+    STRICT_GATES_PASS = "strict_gates_pass"
+    BACKTEST_GATE_HOLD = "backtest_gate_hold"
+    BACKTEST_GATE_PASS = "backtest_gate_pass"
+    BACKTEST_GATE_ERROR = "backtest_gate_error"
+    BACKTEST_GATE_SKIPPED = "backtest_gate_skipped"
+    ADR005_HOLD = "adr005_hold"
+    ADR005_EVAL_ERROR = "adr005_eval_error"
+    SPEC_ERROR = "spec_error"
+    REGISTER_ERROR = "register_error"
+    REGISTRY_PROMOTE_FAILED = "registry_promote_failed"
+    ARTIFACT_REGISTERED = "artifact_registered"
+    ARTIFACT_ALREADY_REGISTERED = "artifact_already_registered"
+
+
+class Reason(str):
+    """A reason string that CARRIES its stable code.
+
+    Deliberately a ``str`` subclass. Every existing consumer -- logs, the
+    ``reason_code`` column, ``AutoPromoteDecision.reason`` comparisons, the
+    ``== BASELINE_REASON`` check -- keeps working untouched, so this is not a
+    breaking refactor of ~20 emission sites and their readers. What it adds is
+    ``.code``: an identity declared where the rejection is decided rather than
+    reverse-engineered from display text downstream.
+
+    ``DSR_UNCOMPUTABLE`` is a SEPARATE code from ``DSR_BELOW_FLOOR`` on purpose:
+    "could not be computed" and "computed and too low" are different causal
+    stories, and collapsing them would destroy a distinction the archive exists
+    to record. That was decided by argument in an earlier review; here it is
+    decided by construction.
+
+    TWO TRAPS, both deliberate, both load-bearing on the ``str`` inheritance
+    that makes this non-breaking (panel #2020 flagged both; neither is fixed by
+    overriding, because the override would destroy the compatibility that is
+    this class's entire reason to exist):
+
+    1. ``==`` and ``hash`` are ``str``'s, so two DIFFERENT codes sharing detail
+       text compare equal and collapse to one entry in a ``set``/``dict``.
+       Overriding ``__eq__`` would break ``decision.reason == BASELINE_REASON``.
+       So: NEVER key a container on a ``Reason``. Key on ``reason.code``.
+    2. Every ``str`` operation returning a new object -- ``.strip()``, ``+``,
+       slicing, an f-string -- yields a plain ``str`` and DROPS ``.code``,
+       after which the key path silently falls back to the legacy normaliser
+       and produces a DIFFERENT key for the same rule, forking the archive.
+       No live path does this today (emission goes straight to ``_verdict_key``
+       with no string op between), and ``test_reason_code_survives_to_the_key``
+       pins that. Do not insert one.
+
+    ``.code`` DOES survive ``pickle``, ``copy`` and ``deepcopy`` (3.11+ restores
+    slot state after ``__getnewargs__``); that was measured, not assumed.
+    """
+
+    __slots__ = ("code",)
+
+    def __new__(cls, code: ReasonCode, detail: str = "") -> Reason:
+        obj = super().__new__(cls, detail or code.value)
+        obj.code = code  # type: ignore[attr-defined]
+        return obj
 
 
 @dataclass
@@ -278,11 +382,22 @@ def deflated_sharpe_ratio(
     var_sr = (1.0 - skew * sample_sharpe + (kurtosis - 1) / 4.0 * sample_sharpe**2) / (
         n_observations - 1
     )
-    if var_sr <= 0:
+    # NaN-BLIND GUARDS (panel #2020, confirmed reachable). `var_sr <= 0` is
+    # False for NaN, so a non-finite sample_sharpe used to fall through to
+    # erfc and return NaN -- and NaN then PASSED the promotion gate, because
+    # `nan < dsr_floor` is also False. The fail direction was OPEN on a gate
+    # whose entire job is to refuse. Reachable: one NaN daily return makes
+    # statistics.stdev NaN, `std <= 0` is NaN-blind too, so per_period_sharpe
+    # returns NaN and it arrives here. Refuse non-finite input up front and
+    # never emit a non-finite DSR -- 0.0 is the conservative pole (reject).
+    if not math.isfinite(sample_sharpe):
+        return 0.0
+    if not math.isfinite(var_sr) or var_sr <= 0:
         return 1.0 if sample_sharpe > sr_zero else 0.0
     z = (sample_sharpe - sr_zero) / math.sqrt(var_sr)
     # Standard normal CDF via erfc (no scipy needed)
-    return 0.5 * math.erfc(-z / math.sqrt(2.0))
+    result = 0.5 * math.erfc(-z / math.sqrt(2.0))
+    return result if math.isfinite(result) else 0.0
 
 
 def compute_round_ic(predictions: list[float], realized: list[float]) -> tuple[float | None, int]:
@@ -500,12 +615,49 @@ class Tournament:
         self.state.save(self.state_path)
         logger.info("registered challenger %s (active=%d)", spec.name, active + 1)
 
-    def deactivate_challenger(self, name: str) -> None:
+    def deactivate_challenger(
+        self,
+        name: str,
+        *,
+        reason: str = "pruned",
+        registry: Any = None,
+        _db: Any = None,
+    ) -> None:
+        """Deactivate a challenger and archive WHY and WHEN.
+
+        Until now this flipped ``active`` and recorded neither, so a pruned loser
+        left no trace of the reason or the date — the single most common way a
+        negative result vanished.
+
+        ``registry`` is how the archive reaches a database. It is NOT optional in
+        practice: the archive refuses the ambient pool, so with neither
+        ``registry`` nor ``_db`` the write silently no-ops. An earlier revision
+        omitted it here and the deactivation archive was dead on arrival in
+        production — a producer that could never fire. ``test_deactivation_
+        without_a_registry_or_db_archives_nothing`` pins that failure mode so it
+        cannot return silently.
+
+        The flip is the contract; the archive write happens AFTER it and is
+        best-effort, so an archive outage can never leave a loser active. Every
+        keyword defaults, so existing callers still work.
+        """
         if name not in self.state.challengers:
             raise KeyError(name)
         self.state.challengers[name]["active"] = False
         self.state.save(self.state_path)
-        logger.info("deactivated challenger %s", name)
+        logger.info("deactivated challenger %s (%s)", name, reason)
+        self._record_verdicts(
+            [
+                AutoPromoteDecision(
+                    challenger_name=name, model_id=None, promoted=False, reason=reason
+                )
+            ],
+            [],
+            _db=_db,
+            _registry=registry,
+            _stage="deactivation",
+            _outcome="ABANDONED",
+        )
 
     # Auto-deactivation: a challenger scored in at least this many rounds that
     # is still losing to baseline (no leading streak, mean IC below baseline)
@@ -521,6 +673,7 @@ class Tournament:
         *,
         min_rounds: int | None = None,
         protect_names: Iterable[str] = (),
+        registry: Any = None,
     ) -> list[str]:
         """Deactivate active challengers that have had a fair shot and lost.
 
@@ -564,7 +717,12 @@ class Tournament:
                 continue  # currently leading — keep
             if entry.mean_ic is None or entry.mean_ic >= self._baseline_reference_ic():
                 continue  # beating (or matching) baseline — keep
-            self.deactivate_challenger(entry.challenger_name)
+            # `registry` is forwarded so the deactivation actually reaches the
+            # archive; without it the write silently no-ops (see
+            # deactivate_challenger's docstring).
+            self.deactivate_challenger(
+                entry.challenger_name, reason=Reason(ReasonCode.LOST_TO_BASELINE), registry=registry
+            )
             pruned.append(entry.challenger_name)
         if pruned:
             logger.info("pruned %d underperforming challenger(s): %s", len(pruned), pruned)
@@ -627,7 +785,9 @@ class Tournament:
     def compute_leaderboard(self) -> list[LeaderboardEntry]:
         """Aggregate metrics per active challenger; sort by mean IC desc."""
         entries: list[LeaderboardEntry] = []
-        n_active = sum(1 for c in self.state.challengers.values() if c.get("active", True))
+        # Bar references excluded: they cannot be promoted, so they are not
+        # hypotheses and must not deflate every real challenger.
+        n_active = self._promotable_active_count()
         for spec in self.list_challengers(active_only=True):
             rounds = self.rounds_for(spec.name)
             mean_ic, std_ic, ic_ir = aggregate_rounds(rounds)
@@ -716,6 +876,71 @@ class Tournament:
 
     # ---- internal ----------------------------------------------------
 
+    #: Minimum days between two rounds for BOTH to count toward a promotion
+    #: streak. ADR-005's bar is "≥4 consecutive WEEKS of sustained
+    #: out-performance"; this function counts ROUNDS, and until #2006 nothing
+    #: tied the two together — the weekly cadence lived only in the systemd
+    #: timer. Four `tournament_round.py --all-active` runs in one morning
+    #: therefore satisfied a month-long gate.
+    #:
+    #: 6, not 7: the timer has jitter and DST moves an hour, so a strict 7 would
+    #: reject legitimately-weekly rounds. 6 admits weekly cadence and rejects
+    #: anything that could plausibly be a same-week re-run.
+    #:
+    #: This is a MINIMUM only. Whether a LONG gap (a skipped week) should reset
+    #: the streak is a separate policy question for ADR-005 and is deliberately
+    #: NOT decided here — a minimum leaves that behaviour exactly as it was.
+    #:
+    #: PER-CLASS, and 0 disables it. Verified against the live state files
+    #: rather than assumed: the binary/equities domains stamp ``round_at`` with
+    #: a full aware TIMESTAMP and run weekly, so two runs in one morning make
+    #: two distinct cohorts — that is where the bug lives. The sleeve boards
+    #: (``tournament_state_options``/``_options_python``/``_rstrat``) stamp a
+    #: DATE and run Mon–Fri by design, so two runs on one day already collapse
+    #: into one ``rounds_by_at`` key with no spacing rule at all.
+    #: ``StrategyTournament`` therefore overrides this to 0 — see its own note.
+    MIN_ROUND_SPACING_DAYS: int = 6
+
+    @classmethod
+    def _rounds_are_spaced(cls, newer_at: str, older_at: str) -> bool:
+        """True when two ``round_at`` stamps are far enough apart to count as
+        separate evidence.
+
+        The spacing is the statistical content of the claim, not decoration:
+        four rounds in one morning are four correlated draws from ONE regime;
+        four weekly rounds are four semi-independent observations. Counting the
+        former as "4 consecutive weeks" is self-deception, and the realistic
+        trigger is benign — a missed cron, then a hand-run catch-up round.
+
+        An unparseable stamp returns False (does not count). Refusing to credit
+        a round we cannot place in time is the conservative direction.
+        """
+        if cls.MIN_ROUND_SPACING_DAYS <= 0:
+            # Rule disabled for this board. Short-circuit BEFORE parsing: with a
+            # 0 minimum every gap qualifies anyway, and falling through would
+            # let the unparseable-stamp guard below skip rounds that a board
+            # with no spacing rule should still count.
+            return True
+        try:
+            newer = datetime.fromisoformat(str(newer_at))
+            older = datetime.fromisoformat(str(older_at))
+        except (TypeError, ValueError):
+            return False
+        # PANEL-FOUND: an earlier revision refused a naive/aware MIX outright,
+        # reasoning that a promotion gate should not guess a timezone. But with
+        # the ordering above a refusal skips a WIN, silently truncating a real
+        # streak -- and every writer in this codebase stamps UTC (the domain
+        # boards carry explicit `+00:00`; the sleeve boards carry a bare date).
+        # Assuming UTC for a naive stamp is therefore reading the data as
+        # written, not guessing. A worst-case error is hours; the threshold is
+        # days.
+        newer = newer.replace(tzinfo=UTC) if newer.tzinfo is None else newer
+        older = older.replace(tzinfo=UTC) if older.tzinfo is None else older
+        # total_seconds(), not `.days`: timedelta.days floors toward negative
+        # infinity, so abs((-6.9 days).days) is 7 -- a 6.9-day gap would read as
+        # 7 in one direction and 6 in the other.
+        return abs((newer - older).total_seconds()) >= cls.MIN_ROUND_SPACING_DAYS * 86400
+
     def _consecutive_lead_streak(self, challenger_name: str) -> int:
         """How many of the most-recent rounds did this challenger lead by ≥promotion_ic_delta?"""
         # Walk rounds chronologically newest-first per round_at timestamp.
@@ -725,6 +950,7 @@ class Tournament:
             rounds_by_at.setdefault(r.round_at, {})[r.challenger_name] = r
         sorted_ats = sorted(rounds_by_at.keys(), reverse=True)
         streak = 0
+        last_counted_at: str | None = None
         for at in sorted_ats:
             cohort = rounds_by_at[at]
             this_r = cohort.get(challenger_name)
@@ -735,13 +961,87 @@ class Tournament:
                 default=None,
             )
             # Lead iff IC > baseline + delta AND > all other challengers
-            if this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta and (
-                best_other is None or this_r.ic > best_other
+            if not (
+                this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta
+                and (best_other is None or this_r.ic > best_other)
             ):
-                streak += 1
-            else:
                 break
+            # PANEL-FOUND (7/7): the spacing check MUST come after the win/lose
+            # decision above. An earlier revision skipped a too-close round
+            # BEFORE evaluating it, so a LOSING round sitting within the window
+            # of a counted win was never examined -- it was laundered, and the
+            # streak sailed past it. That made the gate LOOSER, the exact
+            # opposite of this fix's purpose, and it was reachable through the
+            # same benign trigger the fix cites: a missed cron, then a catch-up
+            # round that happens to lose.
+            #
+            # Ordered this way a loss ALWAYS breaks the streak, and spacing only
+            # decides whether a WIN is fresh evidence or a re-run of evidence
+            # already counted.
+            if last_counted_at is not None and not self._rounds_are_spaced(last_counted_at, at):
+                continue
+            streak += 1
+            last_counted_at = at
         return streak
+
+    @staticmethod
+    def _outcome_for(decision: AutoPromoteDecision) -> str:
+        """Archive outcome for one decision.
+
+        A bar reference is **INSUFFICIENT, not FAIL**. Refusing it structurally
+        while still filing it under FAIL would only RELABEL the phantom failure,
+        not remove it: the archive's reader selects
+        ``WHERE outcome IN ('FAIL','ABANDONED')``, so the bar would still surface
+        in the synthesizer's "already tried and failed" evidence — telling the
+        model that production's own baseline is a dead idea. INSUFFICIENT is the
+        honest verdict: no judgement was rendered, because it was never a
+        candidate. The row is still written, so bar drift stays auditable.
+        """
+        if decision.reason == BASELINE_REASON:
+            return "INSUFFICIENT"
+        return "PASS" if decision.promoted else "FAIL"
+
+    @staticmethod
+    def _is_baseline(name: str, spec: Any) -> bool:
+        """True when this roster entry IS the bar, not a candidate for it.
+
+        Prefers an explicit ``role``; falls back to the historical ``_baseline``
+        suffix so already-seeded rosters keep working without a migration. An
+        explicit role always wins, so an entry can opt out of the convention.
+        """
+        role = spec.get("role") if isinstance(spec, dict) else None
+        declared = str(role).strip().lower() if role is not None else ""
+        if declared:
+            # A NON-EMPTY role is an assertion and wins, so an entry can opt out
+            # of the naming convention. Case-normalised so a `role: "Baseline"`
+            # typo cannot silently draft the bar into candidacy while also
+            # removing it from the bar lookup.
+            return declared == BASELINE_ROLE
+        # PANEL-FOUND (7/7). An earlier revision keyed on `"role" in spec`, so
+        # `role: ""` or `role: "   "` read as "explicitly not a baseline" and
+        # DISABLED the suffix fallback. That fails in the dangerous direction:
+        # a `*_baseline` entry with a blank role became a candidate, and with
+        # `ic_delta_required <= 0` it is promotable — the precise hole this
+        # method exists to close. Blank is MISSING DATA, not an assertion.
+        return name.endswith(_BASELINE_NAME_SUFFIX)
+
+    def _promotable_active_count(self) -> int:
+        """Active challengers that could actually be promoted — the honest
+        multiple-testing family.
+
+        A bar reference cannot be selected, so its false-positive probability is
+        ZERO and it does not belong in a FWER family. Counting it made both the
+        DSR deflation and the Sidak correction over-strict for every genuine
+        challenger in the round: a one-sided, systematic Type-II tax (33% on a
+        4-entry board). Floored at 1 so a roster of only baselines still yields
+        a valid trial count.
+        """
+        n = sum(
+            1
+            for name, spec in self.state.challengers.items()
+            if spec.get("active", True) and not self._is_baseline(name, spec)
+        )
+        return max(n, 1)
 
     def _measured_baseline_ic(self) -> float | None:
         """Mean IC of the in-roster ``<parent>_baseline`` challenger over its
@@ -750,9 +1050,32 @@ class Tournament:
         This is the *measured* live-production bar (vs the static constructor
         constant). ``None`` means there is no trustworthy bar to compare against.
         """
-        for name in self.state.challengers:
-            if not name.endswith("_baseline"):
-                continue
+        # SORTED, not dict-insertion order. The old scan returned the first
+        # `*_baseline` it happened to encounter, so which model defined the bar
+        # depended on roster insertion order — correct today only because each
+        # domain has its own state file, i.e. one roster merge away from taking
+        # one domain's bar from another domain's IC.
+        names = sorted(
+            name for name, spec in self.state.challengers.items() if self._is_baseline(name, spec)
+        )
+        if len(names) > 1:
+            # FAIL CLOSED, not warn-and-guess. An ambiguous bar is chosen
+            # alphabetically, which has no statistical meaning, and it sets the
+            # threshold for EVERY genuine challenger. Returning None falls back
+            # to the static constructor constant — the older, more conservative
+            # bar — rather than promoting anyone against a bar picked by sort
+            # order. (An earlier revision logged `names[0]` while the loop below
+            # could return a LATER name's IC, so the warning could also lie.)
+            logger.error(
+                "tournament[%s]: %d baseline entries on one roster (%s) — the bar is "
+                "AMBIGUOUS. Refusing to guess; falling back to the static baseline_ic. "
+                "Exactly one baseline per roster is required.",
+                self.domain,
+                len(names),
+                ", ".join(names),
+            )
+            return None
+        for name in names:
             ics = [r.ic for r in self.rounds_for(name) if r.ic is not None]
             if ics:
                 return sum(ics) / len(ics)
@@ -801,6 +1124,11 @@ class Tournament:
     AUTO_PROMOTE_DSR_FLOOR = 0.6
     AUTO_PROMOTE_STREAK_REQUIRED = 4
     AUTO_PROMOTE_IC_DELTA_REQUIRED = 0.02
+
+    #: Process-wide latch so the verdict-archive suppression notice is emitted
+    #: ONCE rather than on every call (the unit suite reaches it thousands of
+    #: times). See ``_record_verdicts``.
+    _test_mode_suppression_logged: bool = False
     # D2-guard floor: minimum prediction std for auto-promotion. A hollow
     # expert (validation showed std ~0.012-0.015 when saturated) scores a
     # deceptively-good Brier IC of ~0.75; a healthy expert spans std
@@ -846,6 +1174,21 @@ class Tournament:
         and any DL expert that has actually been scored carries a measured
         std, so None never masks a live degenerate.
         """
+        # THE safety boundary, and it lives HERE rather than in the caller.
+        # A bar reference is never a candidate for itself. Putting this check in
+        # `auto_promote_eligible`'s loop alone would leave the invariant one
+        # refactor from vanishing: a subclass that reimplements that loop, a
+        # dry-run tool, or any direct caller of this predicate would bypass it,
+        # and with `ic_delta_required <= 0` the IC comparison below stops
+        # rejecting the bar while the later `model_id == parent_model_id` guard
+        # cannot match a `<parent>_baseline` name — so production would be
+        # shadow-promoted under a second name. Enforced at the gate, every
+        # caller inherits it for free.
+        if self._is_baseline(
+            entry.challenger_name, self.state.challengers.get(entry.challenger_name)
+        ):
+            return False, Reason(ReasonCode.BASELINE_NOT_A_CANDIDATE, BASELINE_REASON)
+
         dsr_floor = dsr_floor if dsr_floor is not None else self.AUTO_PROMOTE_DSR_FLOOR
         streak_required = (
             streak_required if streak_required is not None else self.AUTO_PROMOTE_STREAK_REQUIRED
@@ -858,13 +1201,16 @@ class Tournament:
         min_pred_std = min_pred_std if min_pred_std is not None else self.AUTO_PROMOTE_MIN_PRED_STD
 
         if entry.mean_ic is None:
-            return False, "no_mean_ic"
+            return False, Reason(ReasonCode.NO_MEAN_IC)
         baseline_ref = self._baseline_reference_ic()
         if entry.mean_ic < baseline_ref + ic_delta_required:
             return (
                 False,
-                f"mean_ic {entry.mean_ic:.4f} below baseline+delta "
-                f"({baseline_ref:.4f}+{ic_delta_required:.4f})",
+                Reason(
+                    ReasonCode.MEAN_IC_BELOW_BAR,
+                    f"mean_ic {entry.mean_ic:.4f} below baseline+delta "
+                    f"({baseline_ref:.4f}+{ic_delta_required:.4f})",
+                ),
             )
         # ADR-016 conjunctive posterior floor (dark by default). ADDS a
         # confidence requirement on top of the IC point check above — never
@@ -879,19 +1225,46 @@ class Tournament:
         if entry.consecutive_lead_rounds < streak_required:
             return (
                 False,
-                f"streak {entry.consecutive_lead_rounds} below required {streak_required}",
+                Reason(
+                    ReasonCode.STREAK_BELOW_REQUIRED,
+                    f"streak {entry.consecutive_lead_rounds} below required {streak_required}",
+                ),
             )
-        if entry.deflated_sharpe is None or entry.deflated_sharpe < dsr_floor:
-            dsr_str = "None" if entry.deflated_sharpe is None else f"{entry.deflated_sharpe:.3f}"
-            return False, f"DSR {dsr_str} below floor {dsr_floor:.3f}"
+        # Defence in depth: deflated_sharpe_ratio no longer emits a non-finite
+        # value, but this gate must not depend on its caller for a fail-CLOSED
+        # property. `nan < floor` is False, so an unguarded comparison would
+        # let a NaN through the one check meant to stop it.
+        # Bound to a local so the narrowing is LOCAL: a `_dsr_uncomputable`
+        # boolean left the `<` comparison resting on a non-local invariant that
+        # the type checker could not see and a reader had to reconstruct.
+        dsr_value = entry.deflated_sharpe
+        if dsr_value is None or not math.isfinite(dsr_value):
+            dsr_str = "None" if dsr_value is None else f"{dsr_value:.3f}"
+            # Prose says UNCOMPUTABLE, not "below floor" -- NaN is neither
+            # computed nor below anything. Saying "below floor" for a value
+            # that was never computed is the review-corrupting kind of wrong
+            # comment. Safe to word honestly now: since #2005 the archive key
+            # comes from the CODE, so message text no longer moves it.
+            return False, Reason(
+                ReasonCode.DSR_UNCOMPUTABLE,
+                f"DSR {dsr_str} uncomputable (floor {dsr_floor:.3f})",
+            )
+        if dsr_value < dsr_floor:
+            return False, Reason(
+                ReasonCode.DSR_BELOW_FLOOR,
+                f"DSR {dsr_value:.3f} below floor {dsr_floor:.3f}",
+            )
         # D2 degeneracy-guard — fail-open on None (see docstring).
         if entry.pred_std is not None and entry.pred_std < min_pred_std:
             return (
                 False,
-                f"degenerate: pred_std {entry.pred_std:.4f} below floor "
-                f"{min_pred_std:.4f} (hollow expert — pinned predictions)",
+                Reason(
+                    ReasonCode.PRED_STD_DEGENERATE,
+                    f"degenerate: pred_std {entry.pred_std:.4f} below floor "
+                    f"{min_pred_std:.4f} (hollow expert — pinned predictions)",
+                ),
             )
-        return True, "auto:strict_gates"
+        return True, Reason(ReasonCode.STRICT_GATES_PASS, "auto:strict_gates")
 
     def _posterior_floor(
         self, entry: LeaderboardEntry, bar: float, n_active: int | None
@@ -955,13 +1328,19 @@ class Tournament:
                 incumbent = spec.parent_model_id or "crypto_v16b"
                 report = gate_fn(spec.name, incumbent, as_of_end=today, domain="crypto")
             else:
-                return True, "backtest_gate:skipped_ungated_domain"
+                return True, Reason(
+                    ReasonCode.BACKTEST_GATE_SKIPPED, "backtest_gate:skipped_ungated_domain"
+                )
         except Exception as exc:  # noqa: BLE001 — fail-closed: gate error ⇒ hold
             logger.warning("backtest gate errored for %s — holding: %s", spec.name, exc)
-            return False, f"backtest_gate_error:{exc}"
+            return False, Reason(ReasonCode.BACKTEST_GATE_ERROR, f"backtest_gate_error:{exc}")
         if report.promote_to_shadow:
-            return True, f"backtest_gate_pass:{report.verdict.reason}"
-        return False, f"backtest_gate_hold:{report.verdict.reason}"
+            return True, Reason(
+                ReasonCode.BACKTEST_GATE_PASS, f"backtest_gate_pass:{report.verdict.reason}"
+            )
+        return False, Reason(
+            ReasonCode.BACKTEST_GATE_HOLD, f"backtest_gate_hold:{report.verdict.reason}"
+        )
 
     def _ensure_shadow_artifact(
         self, spec: ChallengerSpec, model_id: str, registry: Any, *, _register_fn: Any = None
@@ -977,7 +1356,7 @@ class Tournament:
         if hasattr(registry, "get"):
             try:
                 if registry.get(model_id) is not None:
-                    return True, "artifact_already_registered"
+                    return True, Reason(ReasonCode.ARTIFACT_ALREADY_REGISTERED)
             except Exception:  # noqa: BLE001 — infra hiccup: let register/backstop handle
                 logger.debug("registry.get(%s) errored; attempting register", model_id)
         # The full-data retrain path (_train_and_register_full_data) is equities-specific
@@ -993,8 +1372,8 @@ class Tournament:
             register_fn(spec, model_id, registry)
         except Exception as exc:  # noqa: BLE001 — fail-closed: never promote unregistered
             logger.warning("T3 registration failed for %s — holding: %s", model_id, exc)
-            return False, f"register_error:{exc}"
-        return True, "artifact_registered"
+            return False, Reason(ReasonCode.REGISTER_ERROR, f"register_error:{exc}")
+        return True, Reason(ReasonCode.ARTIFACT_REGISTERED)
 
     def _pre_register_live_trial(
         self, model_id: str, spec: dict[str, Any], registry: Any, *, _db: Any = None
@@ -1062,6 +1441,364 @@ class Tournament:
                 exc_info=True,
             )
 
+    def _record_verdicts(
+        self,
+        decisions: list[AutoPromoteDecision],
+        leaderboard: list[LeaderboardEntry],
+        *,
+        _db: Any = None,
+        _registry: Any = None,
+        _stage: str = "auto_promote",
+        _outcome: str | None = None,
+    ) -> None:
+        """Archive one terminal verdict per decision (migration 063).
+
+        Recorded at ONE seam over the completed decision list rather than at each
+        rejection branch: ``auto_promote_eligible`` already builds a decision for
+        every inspected entry, so a future rejection rule is captured
+        automatically instead of being silently dropped the way all ten of
+        today's ``promoted=False`` reasons are.
+
+        Fail-soft: returns None on every path and never raises into the caller,
+        so it cannot change WHICH challenger is promoted. This is an archive
+        write, not a gate — the store must never reach one (spec §6.1).
+
+        **It is NOT free of latency.** An earlier docstring called this
+        "control-flow-free", which is true only in the exception dimension: the
+        write is synchronous, so a slow or hanging database DOES block the
+        caller. Panel review flagged the overclaim. Two mitigations are in
+        place — the regime is computed once per batch rather than per row, and
+        one bad row can no longer abandon the rest — but making the write truly
+        off-path (a queue, or a thread) is deliberately NOT attempted here: it
+        would add a failure mode of its own to a promotion path, and the honest
+        move is to state the cost rather than hide it behind async machinery.
+        Callers that cannot tolerate archive latency should pass ``_db=None``
+        and archive out of band.
+        """
+        # Under SIBYL_TEST_MODE, skip only when NOTHING was injected. An injected
+        # `_db` or `_registry` is a test double by definition, so honouring it is
+        # what lets a test exercise the real production resolution path — an
+        # `_db is None` check alone short-circuited before the registry was ever
+        # consulted, which hid the fact that the archive was dead on arrival for
+        # deactivations.
+        if _db is None and _registry is None and os.environ.get("SIBYL_TEST_MODE") == "1":
+            # Logged, not silent: a SIBYL_TEST_MODE leak into a production
+            # environment would otherwise disable all archiving with no trace,
+            # and "the archive is empty" would read as "nothing failed".
+            # ONCE per process, not per call — the unit suite reaches this
+            # thousands of times and a per-call INFO would bury the signal it
+            # exists to give.
+            if not Tournament._test_mode_suppression_logged:
+                Tournament._test_mode_suppression_logged = True
+                logger.info(
+                    "verdict archive: SUPPRESSED for this process (SIBYL_TEST_MODE=1 and no "
+                    "db/registry injected). If this appears in production, archiving is OFF.",
+                )
+            logger.debug(
+                "verdict archive: suppressed under SIBYL_TEST_MODE (%d verdicts not recorded)",
+                len(decisions),
+            )
+            return
+        # NEVER the ambient pool. `db.get_db()` wraps its singleton under pytest
+        # and raises AmbientDbWriteUnderTest — a BaseException chosen precisely
+        # so a fail-soft `except Exception` writer like this one CANNOT swallow
+        # it. Resolving from the registry the caller already owns is the
+        # established pattern (`_pre_register_live_trial`) and never connects in
+        # a test: a JSON-backed registry simply yields None.
+        try:
+            from sibyl.autopilot.retrain_loop import _resolve_registry_db
+
+            db = _resolve_registry_db(_registry, _db)
+        except Exception:  # noqa: BLE001 — never break the promotion path
+            logger.debug("verdict archive: could not resolve a DB", exc_info=True)
+            return
+        if db is None:
+            logger.debug("verdict archive: no DB handle; skipping %d verdicts", len(decisions))
+            return
+
+        try:
+            from sibyl.research.verdicts import record_verdict
+
+            by_name = {e.challenger_name: e for e in leaderboard}
+            regime = self._current_regime()
+
+            for decision in decisions:
+                # EVERYTHING per-row is inside this try, key construction
+                # included. An earlier revision built the key OUTSIDE it, so a
+                # decision with a None reason raised from `.split(...)` and
+                # aborted the batch anyway — the "one bad row" claim was false
+                # for the most likely caller bug.
+                try:
+                    spec = self.state.challengers.get(decision.challenger_name) or {}
+                    entry = by_name.get(decision.challenger_name)
+                    key = self._verdict_key(decision, entry, spec, _stage)
+                    record_verdict(
+                        db,
+                        subject_kind="challenger",
+                        subject_id=decision.challenger_name,
+                        domain=self.domain,
+                        definition={
+                            "parent_model_id": spec.get("parent_model_id"),
+                            "feature_subset": spec.get("feature_subset"),
+                            "feature_additions": spec.get("feature_additions") or [],
+                            "hyperparams": spec.get("hyperparams") or {},
+                        },
+                        outcome=_outcome or self._outcome_for(decision),
+                        stage=_stage,
+                        reason_code=decision.reason,
+                        reason_detail={
+                            "model_id": decision.model_id,
+                            "mean_ic": getattr(entry, "mean_ic", None),
+                            "deflated_sharpe": getattr(entry, "deflated_sharpe", None),
+                            "streak": getattr(entry, "streak", None),
+                            "n_rounds": getattr(entry, "n_rounds", None),
+                        },
+                        bar={
+                            "dsr_floor": self.AUTO_PROMOTE_DSR_FLOOR,
+                            "streak_required": self.AUTO_PROMOTE_STREAK_REQUIRED,
+                            "ic_delta_required": self.AUTO_PROMOTE_IC_DELTA_REQUIRED,
+                            "baseline_ic": self._baseline_reference_ic(),
+                        },
+                        n_observations=getattr(entry, "n_observations", None),
+                        regime=regime,
+                        idempotency_key=key,
+                        source="tournament",
+                        written_by="auto:tournament",
+                        write_trigger=f"tournament.py:{_stage}",
+                    )
+                except ValueError:
+                    # A CALL-SITE BUG, not a transient failure. `record_verdict`
+                    # raises this only for an invalid `outcome`, and documents it
+                    # as something fail-soft must not swallow. It is not
+                    # re-raised — the outer try would catch it, abandon the rest
+                    # of the batch, and still log quietly, which is strictly
+                    # worse — but it is logged at ERROR so an entire class of
+                    # verdicts cannot vanish with no operator-visible signal.
+                    logger.error(
+                        "verdict archive: INVALID OUTCOME for %s/%s (stage=%s) — call-site bug; "
+                        "this verdict was NOT recorded",
+                        self.domain,
+                        decision.challenger_name,
+                        _stage,
+                        exc_info=True,
+                    )
+                except Exception:  # noqa: BLE001 — one bad row, not the batch
+                    logger.debug(
+                        "verdict archive: row failed for %s",
+                        decision.challenger_name,
+                        exc_info=True,
+                    )
+        except Exception:  # noqa: BLE001 — archive failures never break a cycle
+            logger.debug("verdict archive: write pass failed", exc_info=True)
+
+    #: Reason families whose TAIL interpolates an exception or a computed value
+    #: and therefore varies between otherwise-identical runs. ONLY these are
+    #: truncated for keying; every other reason is stable and is keyed whole.
+    #: Verified against the source, not assumed:
+    #:
+    #:   spec_error:{exc}                       — exception text
+    #:   register_error:{exc}                   — exception text
+    #:   registry.promote failed: {exc}         — exception text
+    #:   adr005_gate:eval_error:{gate_exc}      — exception text
+    #:
+    #: ``backtest_gate_hold`` was here and was REMOVED (panel-found, 3 legs).
+    #: Its tail is not one rule with a varying float — ``verdict.reason`` is
+    #: built at three sites in ``backtest_gate.py`` and is CATEGORICAL:
+    #:
+    #:   "hold: Δ-IC lower bound {ci_low:.4f} <= margin {margin:.3f}"
+    #:   "insufficient_folds ({n} < {min_folds})"
+    #:   "insufficient_folds:{n}<{min_folds}"
+    #:
+    #: Truncating to the bare prefix mapped an insufficient-data hold and a
+    #: statistical-margin hold onto ONE key, so the second was eaten by
+    #: ON CONFLICT DO NOTHING — a LOST verdict, the opposite failure from the
+    #: duplicate this class of bug usually causes. It now falls through to the
+    #: numeric rule, which keeps the category and drops only the measurement.
+    #:
+    #: ``adr005_gate`` is deliberately ABSENT for the same reason. Its tail
+    #: ``pre.reason`` is a FINITE
+    #: stable set (insufficient_dl_experts | insufficient_diversity |
+    #: insufficient_settlement_signal), so truncating it would collapse three
+    #: genuinely different hold reasons into one key and lose two of them to
+    #: ON CONFLICT DO NOTHING. Only the eval_error variant is truncated.
+    #:
+    #: LONGEST FIRST, so ``adr005_gate:eval_error`` is reached before any shorter
+    #: entry could shadow it.
+    _VARIABLE_REASON_PREFIXES: tuple[str, ...] = (
+        "adr005_gate:eval_error",
+        "registry.promote failed",
+        "backtest_gate_error",
+        "register_error",
+        "spec_error",
+    )
+
+    #: Any run of digits (with optional decimal part) collapses to a placeholder
+    #: for keying. This is the GENERIC half of the rule and exists because the
+    #: allowlist above is not sufficient on its own: SIX reason families
+    #: interpolate MEASURED VALUES rather than exception text and carry no colon
+    #: prefix at all —
+    #:
+    #:   f"mean_ic {entry.mean_ic:.4f} below baseline+delta ({base}+{delta})"
+    #:   f"streak {entry.consecutive_lead_rounds} below required {required}"
+    #:   f"DSR {dsr_str} below floor {dsr_floor:.3f}"
+    #:   f"degenerate: pred_std {entry.pred_std:.4f} below floor {min_pred_std:.4f} …"
+    #:   f"backtest_gate_hold:{report.verdict.reason}"   (categorical + floats)
+    #:   the ADR-016 posterior-floor reason
+    #:
+    #: The count went 4 → 6 during review: ``pred_std`` and the posterior floor
+    #: were BOTH missed when the families were enumerated by hand, for the third
+    #: time. That is the argument for the generic rule rather than a longer list.
+    #:
+    #: The optional ``[+-]`` is load-bearing, not decoration. ``mean_ic`` is a
+    #: rank IC and ``ci_low`` a confidence bound — both are routinely NEGATIVE,
+    #: and a bare ``\d+`` leaves the sign behind, so ``mean_ic -0.01 …`` and
+    #: ``mean_ic 0.01 …`` keyed differently and admitted a duplicate on any
+    #: re-run where the measurement crossed zero. The sign is NOT added to the
+    #: lookbehind: that would break ``2026-08-29`` into ``#-08-29``.
+    #:
+    #: They were missed by two review rounds because they are returned as tuples
+    #: from ``is_auto_promotable``, not written as ``reason=f"..."``, and the
+    #: miss only surfaced when the FIRST production round wrote 18 rows whose
+    #: keys would all have changed on the next run. Enumerating families clearly
+    #: does not scale; normalising the numbers does, and it needs no maintenance
+    #: when a new numeric reason is added.
+    #:
+    #: Bounded to STANDALONE numeric tokens. A bare ``\\d+`` also rewrites digits
+    #: embedded in identifiers — ``adr005_gate`` would become ``adr#_gate`` and
+    #: collide with a future ``adr006_gate``, and ``adr005_gate_v2`` would lose
+    #: the ``v2`` that distinguishes it. Digits inside a NAME are identity;
+    #: digits standing alone are measurement.
+    _NUMERIC_RUN = re.compile(r"(?<![A-Za-z0-9_])[+-]?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+
+    @classmethod
+    def _stable_reason(cls, reason: str) -> str:
+        """The run-invariant part of a rejection reason, for idempotency keying.
+
+        Matching is SEGMENT-anchored, not a bare ``startswith``: a future reason
+        such as ``spec_error_recovered`` or ``adr005_gate_v2`` would otherwise
+        silently collapse into an existing family. Every variable reason above is
+        colon-delimited, so this is behaviour-preserving today and closes the trap
+        for tomorrow.
+
+        Two rules, in order:
+
+        1. **Prefix**, for families whose tail is exception text. Segment-anchored,
+           not a bare ``startswith``, so a future ``spec_error_recovered`` cannot
+           silently collapse into ``spec_error``.
+        2. **Numeric normalisation**, for families that interpolate MEASURED
+           VALUES and carry no prefix at all. Collapsing to a placeholder rather
+           than deleting keeps the token shape, so ``streak 0 below required 4``
+           and ``streak 2 below required 4`` agree while remaining clearly
+           distinct from ``DSR # below floor #``.
+
+        The FULL reason is always stored in ``reason_code``; this is only the key
+        component. Two runs of the same RULE therefore archive ONE verdict, and
+        the exact measurement that round is preserved in the row.
+        """
+        # #2005: a Reason DECLARES its code at the emission site, so no
+        # inference is needed. The string normalisation below is now the LEGACY
+        # path -- it serves reasons that predate the enum (rows already in the
+        # archive, and any producer not yet converted). It is kept rather than
+        # deleted precisely because it must keep resolving those, but nothing
+        # new should depend on it: four families escaped it across three
+        # review passes.
+        code = getattr(reason, "code", None)
+        if code is not None:
+            # `.value`, never `str(code)`: this IS the archive key, and
+            # `str()` on a plain Enum yields "ReasonCode.NO_MEAN_IC". One
+            # base-class edit would silently re-key the whole archive with
+            # no type error to catch it.
+            return str(code.value)
+        text = (reason or "").strip() or "unknown"
+        for prefix in cls._VARIABLE_REASON_PREFIXES:
+            if text == prefix or text.startswith(prefix + ":"):
+                return prefix
+        return cls._NUMERIC_RUN.sub("#", text)
+
+    def _verdict_key(
+        self, decision: AutoPromoteDecision, entry: Any, spec: dict[str, Any], stage: str
+    ) -> str:
+        """Idempotency key: stable across a re-run, distinct per real event.
+
+        The discriminator is the challenger's round count when it is on the
+        leaderboard — ``is None``, NOT truthiness, because ``n_rounds == 0`` is a
+        real round count and 0 is falsy, so an ``or`` chain silently sent every
+        zero-round challenger down the fallback.
+
+        Deactivations pass an EMPTY leaderboard and fall back to the challenger's
+        ``created_at`` rather than today's date, because a date fallback made a
+        deactivation retried the next day look like a second event and made a
+        batch straddling UTC midnight self-inconsistent.
+
+        NOTE on the rationale, corrected after checking the code rather than
+        assuming: an earlier comment justified ``created_at`` by "a challenger
+        pruned, re-registered and pruned again gets a new key". **That scenario
+        cannot occur.** ``register_challenger`` RAISES on a duplicate name, so a
+        deactivated entry persists and its ``created_at`` never changes. The real
+        justification is narrower and still sound: ``created_at`` is invariant for
+        a given challenger, so a deactivation is archived exactly once per
+        (challenger, reason) no matter how often the prune is retried — which is
+        correct, since ``prune_underperformers`` only ever considers ACTIVE
+        challengers and cannot re-deactivate one.
+        """
+        # A bar reference is a STRUCTURAL invariant, not a per-round verdict:
+        # "baselines are never candidates" never changes. Keying it on the round
+        # count would append an identical row every round forever — the same
+        # unbounded noise the phantom IC rejections produced, just honestly
+        # labelled. One row per (stage, domain, baseline) is the whole signal.
+        if decision.reason == BASELINE_REASON:
+            return "|".join([stage, self.domain, decision.challenger_name, BASELINE_REASON])
+
+        n_rounds = getattr(entry, "n_rounds", None)
+        if n_rounds is not None:
+            discriminator = str(n_rounds)
+        else:
+            created_at = spec.get("created_at")
+            if created_at:
+                discriminator = str(created_at)
+            else:
+                # Degraded: with no round count AND no registration epoch, every
+                # verdict for this (challenger, reason) shares one key forever, so
+                # only the first is ever recorded. That is the silent-vanishing
+                # failure this whole revision exists to prevent, so it is LOUD.
+                discriminator = "no-epoch"
+                logger.warning(
+                    "verdict archive: DEGRADED key for %s/%s (stage=%s) — no n_rounds and no "
+                    "created_at, so only the FIRST verdict for this reason will ever persist",
+                    self.domain,
+                    decision.challenger_name,
+                    stage,
+                )
+        return "|".join(
+            [
+                stage,
+                self.domain,
+                decision.challenger_name,
+                discriminator,
+                self._stable_reason(decision.reason),
+            ]
+        )
+
+    def _current_regime(self) -> Any:
+        """The macro regime as of now, or None if unavailable.
+
+        A None regime is a perfectly valid row — the archive records NULL with a
+        reason rather than defaulting to a bucket — so every failure here is
+        swallowed rather than propagated.
+        """
+        try:
+            from sibyl.domains.shared.macro_provider import MacroDataProvider
+            from sibyl.research.regime_label import compute_macro_v1
+
+            return compute_macro_v1(
+                MacroDataProvider().load(),
+                decision_date=datetime.now(UTC).date(),
+                domain=self.domain,
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("verdict archive: regime unavailable", exc_info=True)
+            return None
+
     def auto_promote_eligible(
         self,
         leaderboard: list[LeaderboardEntry],
@@ -1074,6 +1811,11 @@ class Tournament:
         _gate_fn: Any = None,
         _register_fn: Any = None,
         _prereg_db: Any = None,
+        # A SEPARATE seam from _prereg_db on purpose. Reusing the
+        # pre-registration handle made the verdict archive write into it, which
+        # broke tests that legitimately assert "the equities path pre-registers
+        # nothing". Two unrelated stores must not share one test double.
+        _verdict_db: Any = None,
     ) -> list[AutoPromoteDecision]:
         """Promote each leaderboard entry that meets the strict gates.
 
@@ -1101,8 +1843,37 @@ class Tournament:
             if ic_delta_required is not None
             else self.AUTO_PROMOTE_IC_DELTA_REQUIRED
         )
-        effective_n_active = self._effective_n_trials(len(leaderboard))
+        # Count only entries that could actually be promoted (see
+        # _promotable_active_count) — the leaderboard includes the bar.
+        n_candidates = sum(
+            1
+            for e in leaderboard
+            if not self._is_baseline(
+                e.challenger_name, self.state.challengers.get(e.challenger_name)
+            )
+        )
+        effective_n_active = self._effective_n_trials(max(n_candidates, 1))
         for entry in leaderboard:
+            # STRUCTURAL refusal, before any arithmetic. The bar is not a
+            # candidate for itself, and saying so by ROLE — rather than relying
+            # on `mean_ic < baseline + delta` being tautologically true — closes
+            # a latent safety bug: with `ic_delta_required <= 0` that comparison
+            # stops rejecting, the incumbent guard below cannot match a
+            # `<parent>_baseline` name, and production would be shadow-promoted
+            # under a second name. A safety property must not rest on the sign
+            # of a tunable constant.
+            if self._is_baseline(
+                entry.challenger_name, self.state.challengers.get(entry.challenger_name)
+            ):
+                decisions.append(
+                    AutoPromoteDecision(
+                        challenger_name=entry.challenger_name,
+                        model_id=None,
+                        promoted=False,
+                        reason=BASELINE_REASON,
+                    )
+                )
+                continue
             eligible, reason = self.is_auto_promotable(
                 entry,
                 dsr_floor=effective_dsr_floor,
@@ -1171,7 +1942,7 @@ class Tournament:
                                 challenger_name=entry.challenger_name,
                                 model_id=model_id,
                                 promoted=False,
-                                reason=f"adr005_gate:{pre.reason}",
+                                reason=Reason(ReasonCode.ADR005_HOLD, f"adr005_gate:{pre.reason}"),
                             )
                         )
                         continue
@@ -1186,7 +1957,9 @@ class Tournament:
                             challenger_name=entry.challenger_name,
                             model_id=model_id,
                             promoted=False,
-                            reason=f"adr005_gate:eval_error:{gate_exc}",
+                            reason=Reason(
+                                ReasonCode.ADR005_EVAL_ERROR, f"adr005_gate:eval_error:{gate_exc}"
+                            ),
                         )
                     )
                     continue
@@ -1208,7 +1981,7 @@ class Tournament:
                             challenger_name=entry.challenger_name,
                             model_id=model_id,
                             promoted=False,
-                            reason=f"spec_error:{exc}",
+                            reason=Reason(ReasonCode.SPEC_ERROR, f"spec_error:{exc}"),
                         )
                     )
                     continue
@@ -1400,6 +2173,10 @@ class Tournament:
                     )
                 )
                 logger.warning("auto-promote of %s failed: %s", entry.challenger_name, exc)
+        # Archive every terminal decision, INCLUDING the rejections this method
+        # has always computed and every caller has always discarded. Fail-soft
+        # and control-flow-free: it cannot change what was promoted above.
+        self._record_verdicts(decisions, leaderboard, _db=_verdict_db, _registry=registry)
         return decisions
 
 

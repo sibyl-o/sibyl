@@ -150,6 +150,8 @@ ssh gmk
 # Launch one arch — repeat with --arch mamba/itransformer/kan/wavenet
 # as each completes (the registry is idempotent, so re-running a
 # completed arch is a no-op).
+# sibyl: no-exit-contract (trainer, not a detector — plain 0/non-zero semantics;
+# see src/sibyl/monitoring/exit_contract.py)
 systemd-run --user --unit=v17-train-tft.service \
   --working-directory=/home/sibyl/sibyl \
   --setenv=PYTHONUNBUFFERED=1 \

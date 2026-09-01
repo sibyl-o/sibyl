@@ -133,14 +133,21 @@ def test_unit_liveness_enumeration_is_order_and_count_independent():
     assert a == b
 
 
-def test_unit_liveness_distinct_failed_sets_stay_distinct():
+def test_unit_liveness_distinct_failed_sets_now_coalesce():
+    # B-4 (2026-08-31): membership churn — including a DIFFERENT failed-unit
+    # set entirely — must no longer fork the signature. This inverts the
+    # pre-B-4 assertion here (distinct sets used to stay distinct, which was
+    # exactly the defect: the live 6-issue flood was one incident's set
+    # forking a new signature every audit run). See
+    # test_incident_signature_liveness.py for the full B-4 coverage
+    # (canonical_liveness, the wildcard family key, the supersede-sweep guard).
     a = template_reason(
         "unit liveness: 1 critical finding(s) user-scope unit sibyl-db-backup.service is in failed state"
     )
     c = template_reason(
         "unit liveness: 1 critical finding(s) user-scope unit sibyl-anomaly-triage.service is in failed state"
     )
-    assert a != c
+    assert a == c == "unit liveness failed_units=*"
 
 
 def test_unit_liveness_dedupes_repeated_unit_mentions():
@@ -175,18 +182,31 @@ def test_non_liveness_message_mentioning_a_service_is_not_rewritten():
     assert "failed_units=" not in b
 
 
-def test_liveness_units_with_digits_are_not_corrupted_by_the_number_rule():
+def test_liveness_units_with_digits_are_not_corrupted_in_the_detail_payload():
     """Digit-bearing unit names must survive canonicalization distinctly.
 
-    The set key is built from raw unit names, but the volatile-token rules used
-    to run AFTER it — so `redis-6379.service` templated to `redis-<n>.service`
-    and two genuinely different units collapsed into one signature. The
-    canonical set key must be returned as-is.
+    Pre-B-4 this asserted the SIGNATURE KEY stayed distinct per digit-bearing
+    unit name (`redis-6379.service` vs `redis-6380.service`). B-4 makes the
+    key membership-free for the whole family — both now collapse to the same
+    wildcard key, by design (test_incident_signature_liveness.py covers that).
+    What must NOT regress here: the volatile-token number rule still must not
+    reach into `canonical_liveness`'s `detail` payload and corrupt a
+    digit-bearing unit name — that's the "not corrupted by the number rule"
+    guarantee, now checked on `detail` rather than the key it used to live in.
     """
+    from sibyl.monitoring.incident_signature import canonical_liveness
+
     a = template_reason("unit liveness: 1 finding(s) unit redis-6379.service is in failed state")
     b = template_reason("unit liveness: 1 finding(s) unit redis-6380.service is in failed state")
-    assert a != b, "distinct digit-bearing units must not collapse"
-    assert "6379" in a and "6380" in b, "unit names must not be number-redacted"
+    assert a == b == "unit liveness failed_units=*", "B-4: the key is membership-free"
+    _, detail_a = canonical_liveness(
+        "unit liveness: 1 finding(s) unit redis-6379.service is in failed state"
+    )
+    _, detail_b = canonical_liveness(
+        "unit liveness: 1 finding(s) unit redis-6380.service is in failed state"
+    )
+    assert detail_a != detail_b, "distinct digit-bearing units must not collapse in the detail"
+    assert "6379" in detail_a and "6380" in detail_b, "unit names must not be number-redacted"
 
 
 def test_kalshi_ticker_with_dot_or_underscore_separator_collapses():
@@ -202,7 +222,18 @@ def test_kalshi_ticker_with_dot_or_underscore_separator_collapses():
 # --- Follow-up: parse the failed-unit set back out of a liveness signature ---
 
 
-def test_parse_failed_units_roundtrips_the_canonical_set():
+def test_parse_failed_units_returns_none_for_the_new_wildcard_signature():
+    """B-4: compute_signature on a liveness reason now yields a WILDCARD tail
+    (the family key is membership-free), so parse_failed_units — the
+    supersede sweep's inverse — must return None rather than mis-parsing the
+    literal `*` as a one-member unit set. Pre-B-4 this asserted a real
+    round-trip through compute_signature; that round-trip no longer exists
+    because the signature itself no longer carries the set (it carries a
+    wildcard — see test_incident_signature_liveness.py for the B-4 coverage,
+    and test_parse_failed_units_tolerates_padding_and_empties below for a
+    LEGACY row, constructed directly rather than through compute_signature,
+    which still round-trips a real set).
+    """
     from sibyl.monitoring.incident_signature import compute_signature, parse_failed_units
 
     _, dbg = compute_signature(
@@ -211,7 +242,8 @@ def test_parse_failed_units_roundtrips_the_canonical_set():
         None,
         "unit liveness: 2 finding(s) unit b.service failed unit a.service failed",
     )
-    assert parse_failed_units(dbg) == frozenset({"a.service", "b.service"})
+    assert dbg.endswith("unit liveness failed_units=*")
+    assert parse_failed_units(dbg) is None
 
 
 def test_parse_failed_units_is_none_for_non_liveness_signatures():

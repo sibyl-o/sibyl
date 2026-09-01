@@ -13,7 +13,7 @@ WorkingDirectory=/home/sibyl/sibyl
 # SuccessExitStatus=2 keeps the READY flip from painting the unit failed;
 # it surfaces via the journal line + the JSON status instead.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/seed_crypto_llm_challenger.py --check
-SuccessExitStatus=0 2
+SuccessExitStatus=0 42
 TimeoutStartSec=300
 MemoryMax=512M
 NoNewPrivileges=yes

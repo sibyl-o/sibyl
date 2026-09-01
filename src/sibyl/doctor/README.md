@@ -8,6 +8,8 @@ Answers "what is actually true right now?" cheaply enough that you check instead
 | `probes/units.py` | Systemd unit memory versus declared cap; flags uncapped daemons. |
 | `probes/capacity.py` | Data files that outgrew what their consumer was designed for. |
 | `probes/ledger.py` | `alpha_event_ledger` measurement integrity — side skew, placeholders, freshness. |
+| `digest.py` | Renders a day's probe results for an operator (#1996). Guards against SILENCE, not just failure: `worst_severity` of NOTHING is `ERROR`, and a probe that did not report is NAMED as missing — an empty run must never render like a clean one. |
+| `../../../scripts/doctor_digest.py` | Runs the digest on a timer and maps severity onto the house exit contract: OK/NOTE → 0, WARN/CRITICAL → 42 (detected), ERROR → 1 (broken). |
 | `../cli/doctor_cli.py` | `sibyl doctor list` / `sibyl doctor run [--probe X] [--json]`. |
 
 ## Why this exists

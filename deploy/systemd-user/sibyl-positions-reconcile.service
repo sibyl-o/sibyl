@@ -26,7 +26,12 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/positions
 # errors (audit H8) — those also fire a CRITICAL webhook, the primary signal.
 # Accept exit 1 at the systemd level so a real reconciliation finding isn't
 # indistinguishable from a crash; exit 2+ remains a genuine failure.
-SuccessExitStatus=0 1
+# MIGRATED 2026-08-26 off the inverse convention (0=clean, 1=DETECTED, 2+=broke).
+# Blessing 1 also blessed the DEFAULT crash status — Python's uncaught-exception
+# exit, and bash's `set -u` death — so a crashed run was indistinguishable from a
+# finding, and rendered as success. Detection is now 42; 1 means the script broke
+# and is NOT blessed, so a crash fails the unit on its own.
+SuccessExitStatus=0 42
 
 TimeoutStartSec=600
 MemoryMax=512M

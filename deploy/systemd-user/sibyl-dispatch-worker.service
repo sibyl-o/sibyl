@@ -37,4 +37,4 @@ TimeoutStartSec=3600
 # Both are expected, neither is a failure. Pre-fix, only `2` was listed
 # here so every fire while the opt-in stayed default-off (the typical
 # case) reported `failed` on the live page (audit 2026-05-24 §1.1).
-SuccessExitStatus=2 3
+SuccessExitStatus=42 3

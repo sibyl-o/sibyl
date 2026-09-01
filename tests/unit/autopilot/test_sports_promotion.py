@@ -121,6 +121,13 @@ def test_metric_key_fallbacks() -> None:
 # --- impure: auto_promote_domain end-to-end ----------------------------------
 
 
+# NOTE: fixture `registered_at` values must post-date the ADR-025 rebaseline
+# epoch for mlb/nhl (2026-07-11). `gate_floor_metrics` refuses to build a floor
+# from models registered before it — their metrics were fitted on leaked
+# features — so a pre-epoch fixture makes every promotion here fail closed with
+# "no comparable gate floor" rather than exercising the gate under test.
+
+
 def _make_entry(
     tmp_path,
     model_id: str,
@@ -141,8 +148,8 @@ def _make_entry(
         version=1,
         path=str(mdir),
         status=status,
-        trained_at="2026-06-21T00:00:00Z",
-        registered_at="2026-06-21T00:00:00Z",
+        trained_at="2026-08-01T00:00:00Z",
+        registered_at="2026-08-01T00:00:00Z",
         n_features=len(features or {}),
         n_val=n_val,
         metrics=metrics,
@@ -241,7 +248,7 @@ def test_auto_promote_resolves_newest_candidate(tmp_path, registry) -> None:
         "experimental",
         {"win_accuracy": 0.591, "win_auc": 0.594, "win_brier": 0.244},
     )
-    old.registered_at = "2026-06-01T00:00:00Z"
+    old.registered_at = "2026-07-21T00:00:00Z"
     new = _make_entry(
         tmp_path,
         "mlb_20260621",
@@ -249,7 +256,7 @@ def test_auto_promote_resolves_newest_candidate(tmp_path, registry) -> None:
         "experimental",
         {"win_accuracy": 0.60, "win_auc": 0.60, "win_brier": 0.243},
     )
-    new.registered_at = "2026-06-21T00:00:00Z"
+    new.registered_at = "2026-08-01T00:00:00Z"
     registry.register(old)
     registry.register(new)
 

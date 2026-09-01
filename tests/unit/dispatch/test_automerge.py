@@ -74,6 +74,14 @@ def test_danger_prefix_markdown_is_denied(path: str) -> None:
     assert am.classify_diff([path]) == am.NEEDS_HUMAN
 
 
+def test_adjudication_memos_are_never_safe():
+    assert am.classify_diff(["docs/adjudications/RSI-A8/a8-void-20260830.md"]) == am.NEEDS_HUMAN
+
+
+def test_lookalike_path_outside_the_prefix_stays_safe():
+    assert am.classify_diff(["docs/adjudicationsX/y.md"]) == am.SAFE
+
+
 def test_danger_prefixes_deny_even_a_widened_allowlist(monkeypatch) -> None:
     """DENY MUST WIN over ALLOW — the invariant `_DANGER_PREFIXES` exists to
     hold, and the one a future maintainer will actually lean on.
@@ -248,3 +256,52 @@ def test_gives_up_if_checks_never_register(unsuspended) -> None:
 
     dec = am.maybe_automerge("123", ["docs/x.md"], gh_runner=run, sleep_fn=lambda s: None)
     assert dec.action == "ci_failed"
+
+
+class TestBranchProtectionRationaleNotStale:
+    """B-5: the module docstring must not resurrect the struck §C8 waiver.
+
+    `automerge.py`'s safety rationale cited "no GitHub-side branch protection
+    on the free tier (TODOS.md §C8 waiver)". That waiver was STRUCK on
+    2026-07-24 when the repo moved to `sibyl-o` on GitHub Enterprise and
+    protection was enabled — `TODOS.md` recorded the disposition correctly,
+    but this docstring kept citing it for a month.
+
+    A comment that justifies a security posture is load-bearing on review:
+    anyone reasoning about widening the allowlist would have reasoned from a
+    premise that stopped being true. These are cheap, offline pins so the
+    false premise cannot come back silently.
+    """
+
+    def test_docstring_does_not_claim_absent_branch_protection(self) -> None:
+        from sibyl.dispatch import automerge
+
+        doc = (automerge.__doc__ or "").lower()
+        # The phrase may appear ONLY inside the correction that quotes it.
+        assert "corrected 2026-08-23" in doc, (
+            "the B-5 correction block is missing — if this docstring was "
+            "rewritten, re-state the branch-protection status or delete this test"
+        )
+        stale_claim = "the repo has **no github-side branch protection**"
+        before_correction = doc.split("corrected 2026-08-23")[0]
+        assert stale_claim not in before_correction, (
+            "docstring asserts branch protection is absent OUTSIDE the "
+            "correction block. It has been enabled since 2026-07-24; verify "
+            "with: gh api repos/sibyl-o/sibyl/branches/main/protection"
+        )
+
+    def test_todos_records_the_waiver_as_struck(self) -> None:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[3]
+        todos = root / "TODOS.md"
+        if not todos.exists():  # pragma: no cover - layout guard
+            import pytest
+
+            pytest.skip("TODOS.md not present in this checkout")
+        text = todos.read_text()
+        assert "WAIVER STRUCK" in text, (
+            "TODOS.md no longer records the §C8 branch-protection waiver as "
+            "struck — automerge.py's docstring cites that disposition, so the "
+            "two must not drift apart again"
+        )

@@ -37,6 +37,15 @@ Both modes run ``auto_promote_eligible`` afterward (unless
 Designed for **weekly** systemd-timer execution — the tournament's
 promotion semantics are "≥4 consecutive *weeks* of sustained lead" (see
 ``Tournament`` docstring), so the canonical cadence is weekly, not daily.
+
+Until #2006 that sentence was only true because of the timer:
+``_consecutive_lead_streak`` counted ROUNDS with no elapsed-time check, so
+four runs of this script in one morning satisfied a month-long gate. The
+spacing is now enforced in the gate itself
+(``Tournament.MIN_ROUND_SPACING_DAYS``), so running this off-schedule can no
+longer manufacture streak. Note ADR-005 §1 states the bar as "≥4 consecutive
+walk-forward *rounds*"; with the spacing rule those two readings finally
+agree.
 A templated unit covers every domain::
 
     sibyl-tournament-round@crypto.timer    →  --domain crypto --all-active
@@ -730,7 +739,19 @@ def main() -> int:
     # can register fresh challengers next converter run (audit 2026-06-09 #2).
     if not args.dry_run:
         try:
-            pruned = tournament.prune_underperformers()
+            # The registry is how the deactivation archive reaches a database:
+            # the archive refuses the ambient pool, so WITHOUT one every prune
+            # would be recorded nowhere and the producer would be dead on
+            # arrival. Resolved best-effort — a registry failure must still
+            # leave pruning itself working.
+            prune_registry = None
+            try:
+                from sibyl.models.registry import ModelRegistry
+
+                prune_registry = ModelRegistry()
+            except Exception:  # noqa: BLE001 — archive-only; pruning proceeds
+                logger.debug("prune: no registry for the verdict archive", exc_info=True)
+            pruned = tournament.prune_underperformers(registry=prune_registry)
             for name in pruned:
                 print(f"[tour-round] PRUNED underperformer challenger={name}")
         except Exception as exc:  # noqa: BLE001 — pruning must never break scoring

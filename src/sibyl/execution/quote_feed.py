@@ -14,7 +14,7 @@ Two components:
   (``PaperMarketClient.update_quote``, provenance ``kalshi_live``). Called at
   factory bootstrap and after every contract-refresh re-scan.
 - ``KalshiQuoteFeed`` — a per-cycle-invoked, internally-throttled sweep that
-  refreshes tracked crypto contracts' quotes from the read-only PUBLIC Kalshi
+  refreshes tracked contracts' quotes from the read-only PUBLIC Kalshi
   market endpoint between scans (same no-auth pattern as
   ``domains/crypto/data/kalshi_public_results.py`` — the paper unit has no
   Kalshi credentials). Full-sweep interval >= 120s, sequential requests,
@@ -63,6 +63,39 @@ _DEFAULT_COOLDOWN_S = 900.0
 #: Contract-id prefixes treated as crypto scalar-bracket tickers (the series
 #: the bracket scan tracks: KX{ASSET}...).
 _CRYPTO_TICKER_PREFIXES: tuple[str, ...] = ("KXBTC", "KXETH")
+
+#: Weather's tracked universe is every `KXHIGH*` series (factory `_WEATHER_SERIES`),
+#: so one prefix covers it. Pinned by a test against that list — a prefix that
+#: misses a series drops it from the sweep silently, which is the failure mode
+#: this whole wire exists to end.
+_WEATHER_TICKER_PREFIXES: tuple[str, ...] = ("KXHIGH",)
+
+#: Which ticker families a domain needs swept for real two-sided quotes. A domain
+#: absent here has no venue quote source and gets no sweep — deliberately empty
+#: rather than "everything", so adding a domain is a decision someone makes.
+_DOMAIN_QUOTE_PREFIXES: dict[str, tuple[str, ...]] = {
+    "crypto": _CRYPTO_TICKER_PREFIXES,
+    "weather": _WEATHER_TICKER_PREFIXES,
+}
+
+
+def quote_feed_prefixes(domain_names: Iterable[str]) -> tuple[str, ...]:
+    """Ticker prefixes one shared sweep must cover for ``domain_names``.
+
+    Returns ``()`` when no enabled domain has a venue quote source, which the
+    caller reads as "do not build the feed at all".
+
+    ONE sweep serves every domain rather than one feed per domain: a second venue
+    caller means two notions of "now" and two rate-limit budgets, and the quote
+    has to be contemporaneous with the model snapshot it will be compared
+    against.
+    """
+    out: list[str] = []
+    for domain in domain_names:
+        for prefix in _DOMAIN_QUOTE_PREFIXES.get(domain, ()):
+            if prefix not in out:
+                out.append(prefix)
+    return tuple(out)
 
 
 class QuoteFetchRateLimited(Exception):
@@ -131,7 +164,7 @@ async def _fetch_public_quote(
 
 
 class KalshiQuoteFeed:
-    """Throttled real-quote sweep for tracked crypto contracts (paper book).
+    """Throttled real-quote sweep for tracked contracts (paper book).
 
     Price-feed-interface compatible (``async update(contract_ids)`` +
     ``refresh_assets`` no-op) so the factory composes it into the existing
@@ -185,11 +218,17 @@ class KalshiQuoteFeed:
     async def refresh_assets(self, assets: list[str] | None = None) -> None:
         """No-op — quotes come from the public market endpoint, not an asset feed."""
 
-    def _is_crypto(self, contract_id: str) -> bool:
+    def _tracked(self, contract_id: str) -> bool:
+        """Is this contract in the sweep's universe?
+
+        Named for what it asks, not for one domain: this was `_is_crypto` while
+        crypto was the only domain with a quote source, and a name that encodes
+        that assumption is how the assumption survives being wrong.
+        """
         return contract_id.upper().startswith(self._prefixes)
 
     async def update(self, contract_ids: list[str]) -> None:
-        """Sweep tracked crypto contracts' quotes — internally throttled."""
+        """Sweep tracked contracts' quotes — internally throttled."""
         now = self._clock()
         if self._cooldown_until is not None:
             if now < self._cooldown_until:
@@ -200,7 +239,7 @@ class KalshiQuoteFeed:
             self._backoff_s = _BACKOFF_START_S
         if self._last_sweep_at is not None and (now - self._last_sweep_at) < self._sweep_interval_s:
             return
-        targets = [cid for cid in contract_ids if self._is_crypto(cid)]
+        targets = [cid for cid in contract_ids if self._tracked(cid)]
         if not targets:
             return
         self._last_sweep_at = now
@@ -250,7 +289,7 @@ class KalshiQuoteFeed:
             await self._sleep(_INTER_REQUEST_SLEEP_S)
         if applied:
             self.quotes_applied += applied
-            logger.info("quote sweep: refreshed %d/%d crypto quotes", applied, len(targets))
+            logger.info("quote sweep: refreshed %d/%d tracked quotes", applied, len(targets))
 
     async def _register_failure(self, what: str) -> bool:
         """Book-keep a fetch failure. Returns True when the circuit opened."""

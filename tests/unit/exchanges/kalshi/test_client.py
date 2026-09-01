@@ -339,6 +339,98 @@ class TestGetMarketData:
 
 
 # ============================================================
+# Get candlesticks
+# ============================================================
+
+
+class TestGetCandlesticks:
+    """Historical OHLC candles (raw Kalshi dicts, unparsed)."""
+
+    async def test_get_candlesticks_path_and_params(self, client_and_transport) -> None:
+        """Path is /series/{series}/markets/{ticker}/candlesticks; params start_ts/end_ts/period_interval."""
+        client, transport = client_and_transport
+        transport._default = _mock_response(
+            200,
+            {
+                "candlesticks": [
+                    {
+                        "end_period_ts": 1787878800,
+                        "price": {"close_dollars": "0.06"},
+                        "yes_bid": {"close_dollars": "0.03"},
+                        "yes_ask": {"close_dollars": "0.04"},
+                        "volume_fp": "725.92",
+                        "open_interest_fp": "734.60",
+                    }
+                ]
+            },
+        )
+        rows = await client.get_candlesticks(
+            "KXNFLPASSYDS",
+            "KXNFLPASSYDS-26AUG27PITBUF-BUFSBUECHELE6-250",
+            start_ts=1787800000,
+            end_ts=1787900000,
+            period_interval=60,
+        )
+        req = transport.requests[-1]
+        assert req.url.path.endswith(
+            "/series/KXNFLPASSYDS/markets/KXNFLPASSYDS-26AUG27PITBUF-BUFSBUECHELE6-250/candlesticks"
+        )
+        assert dict(req.url.params) == {
+            "start_ts": "1787800000",
+            "end_ts": "1787900000",
+            "period_interval": "60",
+        }
+        assert rows[0]["volume_fp"] == "725.92"
+
+    async def test_get_candlesticks_missing_key_raises_value_error(
+        self, client_and_transport
+    ) -> None:
+        """A response with no 'candlesticks' key is a loud shape error, never an
+        empty-list silent backfill."""
+        client, transport = client_and_transport
+        transport._default = _mock_response(200, {"cursor": "unrelated"})
+
+        with pytest.raises(ValueError, match="candlesticks"):
+            await client.get_candlesticks(
+                "KXNFLPASSYDS",
+                "KXNFLPASSYDS-26AUG27PITBUF-BUFSBUECHELE6-250",
+                start_ts=1787800000,
+                end_ts=1787900000,
+            )
+
+
+# ============================================================
+# Get market
+# ============================================================
+
+
+class TestGetMarket:
+    """Single-market fetch returning the parse_market_listing dict."""
+
+    async def test_get_market_path_and_settlement_fields(self, client_and_transport) -> None:
+        client, transport = client_and_transport
+        transport._default = _mock_response(
+            200,
+            {
+                "market": {
+                    "ticker": "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350",
+                    "event_ticker": "KXNFLPASSYDS-26SEP10SFLAR",
+                    "status": "settled",
+                    "settlement_ts": 1789999999,
+                    "settlement_value_dollars": "1.00",
+                }
+            },
+        )
+
+        listing = await client.get_market("KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350")
+
+        req = transport.requests[-1]
+        assert req.url.path.endswith("/markets/KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350")
+        assert listing["settlement_ts"] == 1789999999
+        assert listing["settlement_value"] == "1.00"
+
+
+# ============================================================
 # Error handling
 # ============================================================
 

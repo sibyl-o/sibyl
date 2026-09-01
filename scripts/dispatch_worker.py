@@ -71,7 +71,10 @@ def main() -> int:
         )
 
     if processed == 0:
-        return 2
+        # 42, not 2: this unit blesses its idle code, and 2 is the getopt
+        # usage-error status, so argparse rejecting a bad flag was laundered
+        # into "idle, all fine". 3 (disabled) keeps its meaning.
+        return 42
     return 0
 
 

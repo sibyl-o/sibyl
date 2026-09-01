@@ -278,11 +278,111 @@ def build_divergence_block(prior: list[Candidate]) -> str:
     )
 
 
+MAX_FAILED_BLOCK_ROWS = 25
+
+#: Longest archive field rendered into a prompt line.
+_MAX_FIELD_CHARS = 160
+
+
+def _sanitise(value: Any) -> str:
+    """Flatten an archive field for safe inclusion in a prompt line.
+
+    These strings come from the database, and `reason_code` in particular
+    interpolates exception text (``spec_error:{exc}``). A newline would break
+    the block's bullet structure and let one row's text read as a new
+    instruction; an unbounded exception could swamp the block. Neither is an
+    attack in a single-operator system — it is ordinary malformed data — but the
+    block is model-facing input and is treated as such.
+    """
+    text = " ".join(str(value or "").split())
+    if len(text) > _MAX_FIELD_CHARS:
+        # The marker matters more than the budget: a silent cut can invert a
+        # meaning ("expected A to diverge, not converge" -> "expected A to
+        # diverge") and reads as a complete claim.
+        return text[: _MAX_FIELD_CHARS - 1] + "…"
+    return text
+
+
+def build_failed_block(
+    failures: list[Any],
+    stats: dict[str, int] | None = None,
+    *,
+    anti_list_present: bool = False,
+) -> str:
+    """Prior TRIED-AND-FAILED evidence from ``research_verdicts``; '' when none.
+
+    Deliberately ADVISORY. The sibling :func:`build_anti_list_block` says "do not
+    re-propose", which is right for something already proposed this month. This
+    block must not: a verdict is frequently regime-conditional, and forbidding a
+    re-proposal on one failure would permanently retire an idea that fails only
+    in one regime — precisely the error the regime key exists to prevent. The
+    model is told what happened and left to judge.
+
+    Rows with no regime carry "regime unknown" rather than being dropped or left
+    blank, so "failed, conditions unrecorded" cannot be read as "failed
+    everywhere". The ``stats`` tail reports how much of the corpus that covers,
+    because a silently-narrowed corpus looks exactly like a complete one.
+    """
+    if not failures:
+        return ""
+    total = len(failures)
+    shown = failures[:MAX_FAILED_BLOCK_ROWS]
+    lines = []
+    for f in shown:
+        regime = f.regime_label or "regime unknown"
+        # `x3` read as "failed 3 times FOR THIS REASON IN THIS REGIME", which is
+        # not what the count is. Postgres evaluates the window function before
+        # DISTINCT ON, so n_seen is EVERY failure of this idea in the window —
+        # possibly under other reasons and other regimes — while the reason and
+        # regime shown belong to the latest one. Spelled out rather than
+        # abbreviated, so the number cannot be silently mis-bound.
+        seen = f"; {f.n_seen} failures total, latest shown" if f.n_seen > 1 else ""
+        lines.append(
+            f"- {_sanitise(f.subject_id)} [{_sanitise(f.domain)}] — "
+            f"{_sanitise(f.reason_code)} ({_sanitise(regime)}{seen})"
+        )
+    body = "\n".join(lines)
+
+    notes = []
+    if total > len(shown):
+        # Silent truncation would understate the corpus while looking complete —
+        # the same failure the regime stat below exists to prevent.
+        notes.append(f"{total - len(shown)} further prior failures are not listed here")
+    if stats and stats.get("no_regime"):
+        notes.append(
+            f"{stats['no_regime']} of these carry no regime label (regime is recorded only for "
+            "financial domains, so its absence is not evidence of failing everywhere)"
+        )
+    tail = f"\n({'; '.join(notes)}.)" if notes else ""
+
+    # The header opens by DISTINGUISHING this block from the ALREADY-PROPOSED
+    # block. Both are "HEADER:\n- bullets", and this one previously sat directly
+    # after a block ending "do not re-propose:", so a reader could take the two
+    # as one instruction and silently omit these ideas. The contrast is stated
+    # explicitly, and `build_lens_prompt` now places this block BEFORE the
+    # prohibitive one so the last instruction in view is the correct scope.
+    # The contrast is only drawn when the block being contrasted actually
+    # EXISTS. `build_anti_list_block` returns "" with no titles and empty parts
+    # are filtered out, so an unconditional "unlike the block below" would point
+    # at nothing — a self-contradiction on the very block whose job is to
+    # clarify advisory-vs-prohibitive status.
+    contrast = ", unlike the ALREADY-PROPOSED block below" if anti_list_present else ""
+    return (
+        f"PRIOR EVIDENCE — this is NOT a prohibition list{contrast}. These ideas "
+        "were tried and did not clear their bar. Weigh the evidence: a failure "
+        "under one set of conditions does not settle an idea, and re-proposing "
+        "one WITH a reason it would now behave differently is legitimate and "
+        "welcome.\n" + body + tail
+    )
+
+
 def build_lens_prompt(
     lens: str,
     base_prompt: str,
     prior: list[Candidate],
     anti_titles: list[str],
+    failed: list[Any] | None = None,
+    failed_stats: dict[str, int] | None = None,
 ) -> str:
     """Assemble one ideation-leg prompt: lens preamble blocks + legacy body.
 
@@ -296,6 +396,11 @@ def build_lens_prompt(
         EXTENSION_INSTRUCTION,
         DATA_FRAMING,
         build_divergence_block(prior),
+        # Advisory evidence BEFORE the prohibition list, deliberately. Both
+        # blocks are "HEADER:\n- bullets"; with the advisory one second, its
+        # bullets sat directly under "…do not re-propose:" and could be read as
+        # continuing that instruction — silently turning evidence into a denylist.
+        build_failed_block(failed or [], failed_stats, anti_list_present=bool(anti_titles)),
         build_anti_list_block(anti_titles),
         base_prompt,
     ]

@@ -3625,3 +3625,367 @@ New artifacts: `src/sibyl/claude_classify.py`,
 `tests/unit/research/rsi_experiment/test_canary_instrument.py`,
 `docs/preregistration/2026-08-20-run3-canary-instrument-amendment.md`,
 `data/research/rsi_run3/canary_run3_slots.jsonl` (gmk, live).
+
+## Session 2026-08-21/22 — A6 dies honestly, A7 is born signed, and twenty-four panel rounds forge a launch-ready instrument (PRs #1930–#1935, #1940–#1957; A7 amendment IN FORCE)
+
+The densest arc of the campaign. The A6 criteria lane completed its
+collection overnight (3 rounds, 3,840 real calibration calls, zero
+errors), crashed at the round-3 boundary on a latent
+`zip(strict=True)`-on-monotone bug in frozen `corpus_sufficiency`, was
+repaired under an operator-signed §4 ruling (#1935, the provenance
+identity split: collection identity refuses, derivation-surface drift
+supersedes only under a recorded ruling), relaunched, and returned the
+verdict the instrument was built to be able to give: **TERMINAL —
+`pass_fraction_endpoint_inviable_at_feasible_scale`** (0 collection
+passes in 3,840 calls against a floor of 5; ~88% duplicates). Run 4
+does not launch on the A6 instrument; the sanctioned forward path was
+an instrument-lane amendment.
+
+That amendment became **A7**
+(`docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md`,
+v2.1): the measurement lane moves from the bootstrapped pass/fail gate
+to a continuous signed score S = min over the 11 legs of mean signed
+log-score delta (bits/event), with PASS = S > bar_M where the bar is
+the (1−α_pass)-quantile of the f-stream reference (α_pass = 0.10); a
+5-token associative feedback channel (MRG1/MRG2/MRG3/DUPE/INEL, NONE
+sentinel, fixed-width envelopes); three calibration streams — f
+(sentinel), a_own (the coherent-feedback null, Kimi's catch), a_null
+(donor-permuted canary); per-block worlds; the deploy-lane strict gate
+retained verbatim and digest-pinned. Designed by a 9-agent workflow
+seeded with the margin probe (all 801 gated fails at exactly
+min_leg_lb == 0.0 — the statistic was floored on an atom), adjudicated
+by two 7-leg panel rounds, and operator-signed 2026-08-21 12:12 EDT.
+
+Implementation ran phases P-A7-1 through P-A7-7b as eighteen merged
+PRs (#1941–#1957), each TDD-red-first and each panel-reviewed (rounds
+12–24). The rounds kept earning their cost: round 20 (OpenAI, with a
+numerical probe) proved identity and the proximity ring evaluate at
+REALIZED cells — overturning three other legs and the module's own
+docstring, and converting the replay-consistency contract to the
+two-class A6 form; round 21 (four legs) caught the certified sweep's
+self-referenced quantile bars as tautological — `non_powerable`, the
+branch that encodes the A6 lesson, had been dead code in production
+configuration; round 22 caught a null-injection knob that was provably
+inert against the real trigger (its mutation test passed only via a
+patched trigger); round 23 made verification and its marker
+inseparable (verify returns the digest of the exact snapshot verified;
+a marker mismatch refuses outright — the re-verify-and-re-mark path
+was a verification bypass); round 24 (five legs convergent) forced the
+freeze tables dependency-closed — 27 files including
+`sibyl/claude_cli.py`, the transport seam the A6 tables omitted — and
+bound precondition 0 to the artifacts' provenance. The CI
+freeze-ratchet test caught its own first stale hash during that very
+fix.
+
+The session closed with the pre-launch artifact generator running on
+gmk against the pinned run-3 geometry (the certified sweep at
+production scale is a 10–20 CPU-hour job) and the freeze-record
+generator staged. What remains is ceremony, not code: fetch the
+artifact JSONs, append the machine-derived §5.3 freeze record to the
+amendment doc, and hand the launch decision to the operator. Zero
+calibration calls run before that sign-off.
+
+New artifacts: `src/sibyl/research/rsi_experiment/a7_{constants,channel,collector,bar,corpus,sufficiency,derive,criteria,replicates,sweep,prelaunch}.py`,
+`scripts/{rsi_a7_collect,rsi_derive_criteria_a7,rsi_a7_prelaunch_artifacts}.py`,
+eleven `tests/unit/research/rsi_experiment/test_a7_*.py` suites (~180 tests),
+`docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md`,
+`docs/superpowers/plans/2026-08-21-a7-instrument-implementation.md`,
+gmk:`data/research/rsi_run4/attempt2/` (sealed A6 terminal corpus + derivation_report.json).
+
+## Session 2026-08-23 — the §2.1 gate earns its keep: pre-freeze re-adjudication №1 (PR #1967)
+
+The 23-hour serial sweep finished overnight and the pre-launch gate did
+exactly what it was built to do: it refused. Verdict `ridge_regime`,
+`launch_blocked_by` naming two findings — the τ=1.0 leg binding at ~98%
+of eligible evaluations (over the 25% cap), and no robust witness at
+the 0.0 anchor. Both findings survived scrutiny as MEASUREMENTS and
+died as BLOCKERS: the raw incumbent is the only leg of the eleven that
+never recalibrates, so under gate-null worlds — where recalibration
+helps every other leg by construction — the min lands on it
+structurally; flagging that as degeneracy misreads the design. And the
+0.0 anchor was this session's own round-21 over-correction: under the
+null, E[S] < 0 strictly throughout the eligible region, so demanding a
+robust 0.0 witness demands the instrument certify something the null
+world cannot produce. The gate was right to fire and wrong to block —
+which is a RULES problem, and rules problems go to the operator.
+
+Operator ruling (option A, "yes go" 13:39 EDT), implemented as PR
+#1967: the over-binding cap is scoped by an `overbinding_exempt_legs`
+constant — `("1.0",)`, validated as a subset of the frozen τ-grid, the
+exempt leg's share still published; and the plausible-bar decision
+family becomes the bucket edges (−0.10, −0.01), single-sourced from
+`A7_CONSTANTS` with a span validation, 0.0 demoted to a published
+diagnostic that can never again be a bar. The sweep was parallelized in
+the same PR (ProcessPoolExecutor with per-worker gate construction;
+the artifact is value-identical for any worker count, pinned by
+frozen-dataclass equality), turning the 23-hour re-run into ~2–3
+hours at 12 workers. Panel round 26 (all seven legs) adjudicated the
+change; Kimi's golden-comparison demand became the session's best
+artifact: applying the two rulings to the OLD sweep's raw measurements
+flips the verdict to `satisfiable` on observed data alone — that golden
+check is the fact in hand; the re-run is expected to confirm it, and
+the freeze record waits on that confirmation. The amendment doc gained a
+"PRE-FREEZE RE-ADJUDICATION №1" section recording both rulings, their
+rationale, and the measured shares they rest on.
+
+Session closed with the parallel re-run in flight on gmk (12 workers,
+launched 14:25 EDT), 22 merged session branches deleted, and the
+freeze-record tooling preserved to `.claude/handoff/2026-08-23/`
+(`gen_freeze_record.py`, `golden_check.py`, both old artifact JSONs).
+What remains unchanged from yesterday's close: fetch the fresh
+artifacts, cross-check their raw measurements against the 23-hour
+originals (the true golden equality — same seeds, same grid, only the
+rules differ), append the machine-derived §5.3 freeze record, and hand
+the launch to the operator. Zero calibration calls before that
+sign-off.
+
+## Session 2026-08-29 — NFL player-prop observer, Phase 0 shipped (design approved same day)
+
+Design approved and implemented same-day:
+`docs/superpowers/specs/2026-08-29-nfl-player-props-design.md` (9-component
+Phase 0 spec, 7-leg panel adjudication) went from draft to a merged Phase-0
+observer in one session — parser, player resolver, ladder math, baselines,
+migrations 064 (`nfl_prop_ladder_snapshots`/`nfl_prop_market_results`/
+`nfl_props_unresolved_players`/`nfl_prop_odds_lines`) and 065
+(`player_game_stats` view + matview), the hourly capture timer
+(`sibyl-nfl-props-capture.{service,timer}`) and the resumable window
+backfill (`scripts/backfill_nfl_prop_history.py` +
+`sibyl-nfl-props-backfill.{service,timer}`, weekly, `--resume` required),
+The Odds API player-prop ingestion with a hard credit cap
+(`domains/nfl/ingestion/odds_props.py::CreditBudget`), and this
+pre-registration (`docs/preregistration/2026-09-nfl-props-observer.md`).
+
+**The review's most valuable outcome was a correction to the design's own
+premise, not a code finding.** Re-verifying "freeze the 2025 prop odds as
+§1" during the panel round exposed that **Kalshi rotates settled markets out
+of its public API ~2-3 months after settlement** — a Dec-2025 prop event
+still lists but every one of `/events/{t}` (nested), `/markets?event_ticker=`,
+and direct `/markets/{ticker}` returns nothing for its markets, while a
+May-24-2026 crypto ticker 404s and a Jun-28 one is fine. **There is no
+Kalshi 2025 prop-price history to freeze — none exists to retrieve.** The
+spec was corrected in place (§6, §8, Appendix A.1) and the pre-registration
+reflects the corrected premise: §1 freezes only what the observer itself can
+produce (the Aug-2026 preseason paired read, plus an operator-funded
+sportsbook 2025 read from The Odds API, hard-capped at 3,000 credits) — the
+`nfl_props` observer and its weekly backfill **are** the archive going
+forward, not a consumer of one that already existed.
+
+Also corrected: the design's Task 1 (`KXNFLGAME` missing from
+`NFL_SERIES_TICKERS`) was believed to be a live scanner defect requiring a
+production fix. It had already been fixed upstream by #2000 (`511139f5`,
+merged 2026-08-29 06:42, a separate session) before this spec was written;
+the corresponding plan task was reduced to test hygiene (stale positional
+mocks + a scan-level discovery test, shipped as PR #2019) rather than a
+production change.
+
+**GO/STOP:** per §4 of the pre-registration, the decision point is the FIRST
+Kalshi paired read at n = 19 game clusters — expected **≈ Sep 22, 2026**. A
+strongest-cheap-baseline CI lower bound ≤ 0 AND executable taker-EV ≤ 0 at
+that look keeps the observer running as pure measurement for the season
+(Phases 1-2 not built); the operator-funded sportsbook 2025 read may STOP
+early on the same rule but can never GO early. §1's table is PENDING —
+Kalshi credentials and play data exist only on gmk, not on this Mac
+checkout — and this document's Status flips DRAFT → LOCKED at the follow-up
+commit that runs `scripts/score_nfl_prop_history.py` on gmk against the
+preseason and sportsbook reads, before the first Sep 10, 2026 settlement.
+
+Zero orders placed or planned this phase — `nfl_props` is deliberately not
+registered as a trading domain (no `plugin.py`, no `cli/factory.py` entry, no
+paper book, no ledger wiring). Follow-ups tracked in TODOS.md as `NFLP-1`
+(the shared `"crypto" in domain_names` real-quote gate, `cli/factory.py:3525`,
+also starves the NFL game-book of real quotes), `NFLP-2` (`rosters_weekly`
+is not actually weekly; `ingest_bulk.R:127` should call
+`nflreadr::load_rosters_weekly`), `NFLP-3` (wire the weather CRPS prototype
+into the scoreboard as `crps_domains=("weather", "nfl_props")`), and
+`NFLP-4` (fill this pre-registration's §1 from the gmk preseason run before
+Sep 10).
+
+## Session 2026-08-30 — the observer survives four reviews, ships, deploys, and takes its first measurable reading (PRs #2013 #2019 #2028; prereg §1 LOCKED)
+
+The Phase-0 branch went through the full gauntlet before merge: a fable
+whole-branch review found two Critical cross-task defects every scoped review
+had MISSED (the capture-sweep × `--resume` × candlestick-only-scorer interlock
+that would have scored the in-season read as ZERO ladders silently, and
+`MARKET_TO_STAT` missing the exact `_alternate` market the funded pull buys);
+CI's fresh-DB `integration` job caught migration 065 depending on the R-owned
+`plays` (fixed: conditional no-op + `box_score_ddl.py` creating the matview on
+first ingest, drift-pinned byte-equal); and TWO 7-leg panel passes — the
+second on the fix diff itself, the #1600 lesson — surfaced the exec-EV floor
+that made the pre-registered STOP conjunct unsatisfiable (`max(best, 0)`; a
+zero-edge null model read +0.63¢ — five reviews had verified the per-rung fee
+formula and none the aggregate's SIGN), the ladder-wide anchor `max()` that
+shredded mixed-grid ladders, and the hour-truncated `captured_at` admitting
+post-anchor quotes for :00/:05 kickoffs (fixed at the schema with
+`observed_at` while 064 was unshipped, sampled per API response). Rulings
+1-36 stood at that merge (37-39 landed with #2028's prereg work below);
+merged as `abd424d5` after tree-identity verification, #2019 as `95c01682`.
+
+Same evening, the operator's "1 then 2 then 3 then 4 then 5": gmk deployed
+(on gmk `plays`/`games` exist, so alembic 065 built `player_game_stats` with 86,301 rows; dup-key pre-check 0;
+both timers live; acceptance capture 325/325 markets, exit 0), the preseason
+read came back STRUCTURALLY unmeasurable (nflverse has no preseason schedule
+or pbp — recorded with full censuses, exit 2, the honest §1 result), and the
+funded Odds-API pull hit venue reality: `player_pass_yds_alternate` is
+OVER-ONLY at every book, so the planned per-line devig was impossible.
+Ruling 38: main-pair devig × multiplicative anchor at the nearest point
+(median factor 0.939 — alt Overs shaded ~6% high), exact-complementary
+synthetic pairs under `bookmaker='<book>:anchored'`, stride-2 sample 143/285
+games (142 yielded measurable clusters — one game's rows all fell to the
+unresolved-player census), spend 2,943 of the 3,000 cap. The program's first measurable paired
+read followed: **sportsbook-2025 T-2h, n=275 ladders / 142 game clusters,
+`empirical_player` excess −0.01471 with the whole 95% game-cluster CI below
+zero** — the books beat the cheap baseline decisively, a STOP-direction prior
+and the difficulty bar for the Kalshi n=19 look (≈Sep 22). Prereg §1 filled
+and LOCKED via #2028 (`0e0faf67`, panel-reviewed; a leg's "sign inverted"
+CRITICAL refuted — excess = market − model, negative ⇒ market better),
+eleven days before the first settlement it governs.
+
+## Session 2026-08-31 — Verdict Shepherd M1 ships: the agent layer's first loop (12-task plan, `docs/superpowers/specs/2026-08-31-verdict-shepherd-design.md` v2 F6; branch `claude/verdict-shepherd-2026-08-31`, commit chain `df63e5fb..66002a98`, pushed, PR not yet opened)
+
+**The problem this closes was measured, not argued.** `rsi-canary` HALT sat
+unread 3 days (written Aug 20, read Aug 23); `a6-collect` TERMINAL sat 2 days;
+A7's `terminal_non_powerable` TERMINAL sat 3 days — AFTER the exit-contract +
+verdict-collector bootstrap had already shipped (`2026-08-23-rsi-unblocking-
+bootstrap.md`: exit contract on 42, verdict collector B-7, stale-rationale
+B-5). The collector substrate works (verified live on gmk: `sibyl-verdict-
+collect.timer` every 5 min, 81 verdicts recorded, actionable ones paged), but
+delivery is a headline, not a decision surface — the read-the-artifact /
+re-derive-the-criterion / weigh-options work still landed entirely on the
+operator, every time, for verdicts whose compute had taken hours. A daily
+digest does not fix a pull failure; a decision has to be staged, not summarized.
+
+**What shipped.** Seven-leg `panel_consult` (F5) ranked seven candidate shapes
+7/7 for this one; a seven-leg spec review (F6) fixed four localized Criticals
+before build. Twelve tasks across six waves (W0 parallel T1-T3; W1 T4 alone;
+W2 T5→T6; W3 T7→T8→T9→T10a strictly sequential — one shared file; W4 T10b∥T10c
+parallel; W5 T11→T12), every task reviewed and most needing one fix round
+before Approved:
+
+- `shepherd_store.py` — `ShepherdStore`/`ShepherdJob`/`Adjudication`/`eligible()`/
+  `campaign_of()`/`PILOT_IDENTITIES`, the two append-only ledgers, page cap and
+  one-terminal-decision-per-identity enforced IN the store.
+- `shepherd_pack.py` — deterministic, 256 KiB-budgeted, tripwire-scanned bare-
+  mode context pack; a hardcoded per-campaign document allowlist, never agent
+  search.
+- `shepherd_memo.py` — the drafting prompt, memo lint, and identity-bearing
+  decision-fence parse; exactly one fence occurrence enforced at both ends.
+- `verdict_shepherd.py` — `draft_memo` (bare `ClaudeCliClient`, `strict_budget=
+  True`) → `open_adjudication_pr` (throwaway worktree, draft-only, empty body)
+  → `page`/`maybe_repage` (`parse_mode=None`) → `poll_merged_adjudications`
+  (→ `PollOutcome(rows, conflict_pages)`) composed by `tick()` (`.shepherd.lock`,
+  one draft per tick, per-phase containment) → `TickStats`.
+- CLI `sibyl monitor verdict-shepherd` — the 0 clean / **42** detected (a PR
+  staged, a confirmed page, or a parse-error row) / 1 broken exit contract,
+  `--allowlist`/`--general`/`--pending`.
+- `sibyl-verdict-shepherd.{service,timer}` — 15-min cadence, `sibyl-research.
+  slice`, `SuccessExitStatus=42` blessed (deliberately distinct from clean `0`,
+  the inverse of the A7/#2010 lesson where a hidden `SuccessExitStatus=2` let a
+  real TERMINAL verdict look clean for 3 days).
+- `scripts/rsi_launch_preflight.py` — read-only, fail-open, always-exit-0
+  pending-verdict annotation for the launch path; frozen `claude_cli.py`/
+  `rsi_a7_collect.py` untouched throughout (verified byte-identical at every
+  review).
+
+**M1's live scope is effectively RSI-A7 only — this corrects the plan's own
+assumption, not just an implementation detail.** `PILOT_IDENTITIES` was
+read-then-pinned against gmk's real 162-row verdict ledger (read-only ssh,
+2026-08-31), not the brief's assumed layout. A7 is real, sealed under
+`run="rsi_run4_a7"`. **A8 has zero rows in the ledger** — zero `VOID`
+outcomes, zero rows whose `run`/`attempt` mention "a8" — because its VOID
+determination lives only in `docs/preregistration/2026-08-30-a8-path-
+forward.md`, a document no collector adapter watches, not a `data/research/`
+artifact. `PILOT_IDENTITIES["a8"]` is therefore a four-`"UNVERIFIED"` string
+placeholder — structurally unmatchable by `eligible()`/`ack_key`, by design,
+never a guessed tuple. **The first manual tick against `--allowlist a7,a8`
+will produce ONE draft PR (A7), not two** — A8 activates only when a real A8
+verdict artifact exists for the collector to ingest, or the campaign is
+seeded another way; never by writing a synthetic row into gmk's production
+verdict ledger, which would falsify collector provenance.
+
+**Operational residuals, carried forward explicitly rather than silently:**
+a hard process kill (SIGKILL/OOM/reboot) mid-PR-creation can leak the
+`open_adjudication_pr` throwaway git worktree and block all future retries
+for that identity — recover with `git worktree remove --force <path> &&
+git worktree prune` (see the deploy checklist below). `MemoryMax=512M` on
+`sibyl-verdict-shepherd.service` is an explicit **UNMEASURED** placeholder —
+the `TimeoutStartSec=1500` budget is reasoned (one 600s Claude CLI call + one
+600s lint-retry call + overhead), but nothing has yet measured the `claude`
+child process's real RSS; the checklist below records it on the first live
+tick. This checkout also carries no `data/research/rsi_run4_a7/` artifact
+directory, so **the first live gmk tick is the first real exercise of the
+pack-assembly path end to end** — a missing artifact there is a *contained*
+failure (per-phase error → `errors=1` → exit `1` → `OnFailure` page), not a
+crash, by construction (`shepherd_pack.assemble`'s `KeyError`/`ValueError`
+paths + `tick`'s per-phase containment), but it is untested against the real
+file until that tick runs.
+
+**DEPLOY CHECKLIST (controller/operator on gmk):**
+
+1. `ssh gmk && cd /home/sibyl/sibyl && git pull && scripts/sync_user_units.sh
+   && systemctl --user daemon-reload`.
+2. `systemctl --user enable --now sibyl-verdict-shepherd.timer`; verify BOTH
+   `sibyl-verdict-collect.service` and `sibyl-verdict-shepherd.service` report
+   `Slice=sibyl-research.slice` (`systemctl --user show sibyl-verdict-collect
+   .service sibyl-verdict-shepherd.service -p Slice`).
+3. **Ledger-writer fixtures green BEFORE any adjudication PR is merged** —
+   this is an ordering constraint, not a suggestion (design §3.5's own
+   ordering gate + plan §5's "ledger-writer fixture test precedes any
+   merge"). Run: `pytest tests/unit/monitoring/test_verdict_shepherd_poll.py
+   -q` (**correction to the plan's assumed path** — the brief pinned
+   `tests/unit/monitoring/test_verdict_shepherd.py -k poll -q`, but the
+   shipped test suite split `verdict_shepherd.py`'s coverage across four
+   files by task — `_draft`/`_poll`/`_pr_page`/`_tick` — so no single
+   `test_verdict_shepherd.py` exists; `_poll` is the ledger-writer file this
+   step means, 24 tests, verified green on this checkout).
+4. One manual tick: `sibyl monitor verdict-shepherd --allowlist a7,a8`.
+   Expect **ONE** draft PR + one confirmed page on tick 1 (A7 only — see the
+   A8-dormancy note above), not two; a second identity result, if any,
+   surfaces no earlier than tick 2. Record the service's peak RSS
+   (`systemctl --user show sibyl-verdict-shepherd.service -p MemoryPeak`)
+   into a comment on `deploy/systemd-user/sibyl-verdict-shepherd.service`'s
+   `MemoryMax=512M` line, and right-size the cap if the measurement is not
+   comfortably under it. **Note:** spec §6's falsifier is pre-registered
+   against BOTH pilot PRs at n≈2 (A7 + A8); with A8 dormant, this tick can
+   only evaluate it at n=1 (A7 alone) — the falsifier's intended n=2 read
+   waits on A8's real identity being pinned, not on this deploy.
+5. **Known failure modes (read before assuming a break):**
+   a. A stray merged/closed PR under `docs/adjudications/` with no matching
+      job (or a malformed path under that prefix) reds the shepherd's poll
+      phase every tick until it's closed or relocated — this is the
+      intended fail-loud behavior (§3.5/§6 Authority), not a bug; the
+      symptom is `errors=1`/exit `1` from `RuntimeError: ... has no
+      matching shepherd job`.
+   b. If the shepherd is masked/stopped while ~100+ PRs merge, an
+      adjudication PR can age out of `gh pr list --limit 100` before a tick
+      ever sees it, and its decision never records — the job wedges
+      "open" forever. Symptom: the pending annotation
+      (`rsi_launch_preflight.py`) never clears for that identity. Recovery:
+      re-merge (or re-open/re-close) the PR to put it back inside the
+      window, or hand-append a ledger row per `shepherd_store.Adjudication`'s
+      format.
+6. Operator B-3 alongside: mark PR #1948 ready for review, `just safe-merge
+   1948`.
+7. Close flood issues #2044, #2043, #2034, #2023, #2002, #1936, #1987,
+   referencing the B-4 liveness-coalescing PR (`b9259245`) as the retro-
+   coalescence fix — explicit, not auto-closed by the merge.
+8. `scripts/rsi_launch_preflight.py` smoke: run it and confirm it prints the
+   two pending adjudications (both A7 rows, or whatever the ledger holds at
+   that point) — read-only, fail-open, always exit 0.
+
+**Doc sync (this task, Task 12):** CLAUDE.md monitoring-row sentence,
+`docs/KEY_CLASSES.md` entries, `deploy/README.md` (slice + shepherd pair +
+collector `OnFailure`/`Slice` change), this entry, and four new
+`src/sibyl/monitoring/README.md` table rows. `just stats` (`--check`) shows
+real drift as of this session — 4 new `src/` files (`shepherd_store.py`/
+`shepherd_pack.py`/`shepherd_memo.py`/`verdict_shepherd.py`; the plan's "+5"
+counted `scripts/rsi_launch_preflight.py` too, but that file lives outside
+`src/` and the stat tracks `src/` only) and 2 new deploy units (496→498) —
+left for `just stats-fix` to apply rather than hand-edited, per the
+Documentation Sync convention that these lines are generated. Pre-existing,
+out-of-scope-for-this-task finding: `tests/unit/scripts/
+test_check_hardcoded_paths.py::test_real_repo_exits_clean` fails on this
+branch — `shepherd_store.py`'s own provenance docstring cites the real gmk
+path `/home/sibyl/sibyl/data/verdict_ledger/verdicts.log` verbatim (Task 4's
+deliberate, verified-real citation), which the hardcoded-path linter flags
+as 1 new unanchored absolute path; a source-code fix is out of this docs-only
+task's scope and is left for the operator/next task to anchor or allowlist.

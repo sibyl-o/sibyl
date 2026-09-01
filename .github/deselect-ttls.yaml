@@ -21,17 +21,28 @@
 #
 # Tier-2 audit follow-up (2026-05-21).
 
-ignores:
-  - path: tests/integration/execution/test_copy_trade_e2e.py
-    ttl: 2026-08-31
-    reason: >
-      F13 (2026-05-21): under full CI surface 7 additional tests hit
-      "RuntimeError: There is no current event loop in thread 'MainThread'"
-      — pytest-asyncio + xdist scope problem. Tracked as F13 in TODOS.md.
-      First fix attempt: serial-only pass with -n 0. If that doesn't
-      resolve, fixture scope rewrite is needed.
-      TTL bumped 2026-07-01 (prev 2026-06-30, expired -> CI red on every PR):
-      still unblockable — F13 only PARTIALLY addressed (6 of the 15 tests now
-      carry @pytest.mark.xfail(strict=False); the remaining 9 would fail under
-      xdist), so the file-level deselect stays until the serial-lane /
-      event-loop fixture rewrite lands. Do NOT delete this entry before then.
+# RESOLVED 2026-09-01 — the list is empty, and that is the point of the file.
+#
+# The last entry (tests/integration/execution/test_copy_trade_e2e.py, F13) was
+# deleted rather than bumped a second time. Measured on 2026-09-01 against the
+# integration lane's own command:
+#
+#   pytest tests/integration -m "integration and not serial" -n 2 -p no:randomly
+#   WITHOUT the --ignore  ->  4 failed, 424 passed
+#
+# and none of the four is in that file, nor is any of them the
+# "RuntimeError: There is no current event loop in thread 'MainThread'" the
+# entry existed for; all four need a live dashboard or a live economics API.
+# The file itself: 9 passed / 6 xfailed under -n 2, alone and inside the full
+# 424-test surface. The F13 condition does not reproduce.
+#
+# The entry's own instruction was "Do NOT delete this entry before [the
+# serial-lane / event-loop fixture rewrite] lands", and that rewrite is tracked
+# nowhere (its "F13 in TODOS.md" pointer resolves to a different, shipped item
+# — see #2050). Deleting is nonetheless the action this file's header
+# prescribes when the underlying issue no longer bites, and it is the reversible
+# one: CI is the adjudicator. If the event-loop error returns, restore the entry
+# with a fresh reason and the CI evidence — which is strictly better than the
+# blind bump this entry received on 2026-07-01.
+
+ignores: []

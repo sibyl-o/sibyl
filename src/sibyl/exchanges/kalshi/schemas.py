@@ -478,6 +478,18 @@ def parse_market_listing(data: dict) -> dict:
         except (ValueError, TypeError):
             pass
 
+    def _fp_size(field: str) -> int:
+        raw = data.get(field)
+        if raw is None or raw == "":
+            return 0
+        try:
+            return int(float(raw))
+        except (ValueError, TypeError):
+            return 0
+
+    yes_bid_size = _fp_size("yes_bid_size_fp")
+    yes_ask_size = _fp_size("yes_ask_size_fp")
+
     return {
         "ticker": ticker,
         "event_ticker": data.get("event_ticker", ""),
@@ -486,6 +498,8 @@ def parse_market_listing(data: dict) -> dict:
         "market_type": data.get("market_type", ""),
         "yes_bid": yes_bid,
         "yes_ask": yes_ask,
+        "yes_bid_size": yes_bid_size,
+        "yes_ask_size": yes_ask_size,
         "last_price": last_price,
         "volume": volume,
         "open_interest": oi,
@@ -498,6 +512,13 @@ def parse_market_listing(data: dict) -> dict:
         "floor_strike": _opt_float(data, "floor_strike"),
         "cap_strike": _opt_float(data, "cap_strike"),
         "result": data.get("result") or None,
+        # Settlement/lifecycle passthroughs (live-verified field names; there
+        # is NO settled_time field on Kalshi markets — do not add one).
+        "open_time": data.get("open_time"),
+        "close_time": data.get("close_time"),
+        "expiration_value": data.get("expiration_value"),
+        "settlement_ts": data.get("settlement_ts"),
+        "settlement_value": data.get("settlement_value_dollars"),
     }
 
 

@@ -1490,6 +1490,73 @@ def status(
     status_impl(config)
 
 
+@monitor_app.command("verdict-collect")
+def verdict_collect(
+    root: str = typer.Option(".", help="Repo root containing data/research"),
+    store_dir: str = typer.Option(
+        "data/verdict_ledger", "--store-dir", help="Where the append-only ledger lives"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Record verdicts but never deliver them"),
+) -> None:
+    """Collect RSI research verdicts and deliver the actionable ones.
+
+    On systemd 257.13 a blessed exit status is PRESERVED —
+    ``(Result, ExecMainStatus)`` reads ``success|0`` clean, ``success|42``
+    detected — but nothing here consumes it: this deployment's exit-status
+    consumers are all failure-triggered and nothing is wired to ``OnSuccess=``
+    (which does exist, and would not distinguish clean from blessed anyway, since
+    both are successful exits). A transient on the production launch path is also
+    unloaded once it exits, after which ``systemctl show`` answers with defaults.
+    And a single code is at most a label, never the evidence. So the artifact is
+    the durable, payload-bearing channel. This reads those artifacts, records them
+    to an append-only ledger, and pages on the ones that need a human.
+    """
+    from sibyl.cli.monitor_cli import verdict_collect_impl
+
+    raise typer.Exit(verdict_collect_impl(root=root, store_dir=store_dir, dry_run=dry_run))
+
+
+@monitor_app.command("verdict-shepherd")
+def verdict_shepherd(
+    root: str = typer.Option(".", help="Repo root containing data/research"),
+    store_dir: str = typer.Option(
+        "data/verdict_ledger", "--store-dir", help="Where the collector/shepherd ledgers live"
+    ),
+    allowlist: str = typer.Option(
+        "", "--allowlist", help="Comma-separated PILOT_IDENTITIES tokens, e.g. a7,a8"
+    ),
+    general: bool = typer.Option(
+        False,
+        "--general",
+        help="Unrestricted eligibility (allowlist=None) instead of --allowlist. "
+        "Not the M1 default (design §5, gated VS-2).",
+    ),
+    pending: bool = typer.Option(
+        False, "--pending", help="Print pending_summary (read-only) and exit 0."
+    ),
+) -> None:
+    """One Verdict Shepherd tick: draft/stage/page adjudication PRs for eligible
+    RSI verdicts (design doc `2026-08-31-verdict-shepherd-design.md`).
+
+    Exit contract, blessed by the shepherd's systemd unit
+    (``SuccessExitStatus=42``): ``0`` clean tick, nothing staged · ``42``
+    detection — a PR staged, a confirmed page, or a parse-error row written ·
+    ``1`` breakage — contained per-phase errors, an unresolvable
+    ``--allowlist`` token, or an exception ``tick`` itself did not contain.
+    """
+    from sibyl.cli.monitor_cli import verdict_shepherd_impl
+
+    raise typer.Exit(
+        verdict_shepherd_impl(
+            root=root,
+            store_dir=store_dir,
+            allowlist=allowlist,
+            general=general,
+            pending=pending,
+        )
+    )
+
+
 @monitor_app.command()
 def reset(
     config: str | None = typer.Option(None, help="Path to config file"),

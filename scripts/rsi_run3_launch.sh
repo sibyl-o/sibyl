@@ -14,6 +14,8 @@
 #
 # Run under a transient systemd unit so it survives ssh disconnects
 # (requires loginctl lingering for the user — verify before launch):
+#   sibyl: no-exit-contract (shard orchestrator, exits 0/1 only — the DETECTOR
+#   is rsi_run_canary.py, launched separately)
 #   systemd-run --user --unit=sibyl-rsi-run3 \
 #     --property=WorkingDirectory=/home/sibyl/sibyl \
 #     bash scripts/rsi_run3_launch.sh

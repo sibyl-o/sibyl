@@ -39,7 +39,12 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/price_cac
 # detection is not indistinguishable from a crash, which is how operators learn
 # to ignore a unit. Exit 2+ remains a real failure. Same convention as
 # sibyl-positions-reconcile.service.
-SuccessExitStatus=0 1
+# MIGRATED 2026-08-26 off the inverse convention (0=clean, 1=DETECTED, 2+=broke).
+# Blessing 1 also blessed the DEFAULT crash status — Python's uncaught-exception
+# exit, and bash's `set -u` death — so a crashed run was indistinguishable from a
+# finding, and rendered as success. Detection is now 42; 1 means the script broke
+# and is NOT blessed, so a crash fails the unit on its own.
+SuccessExitStatus=0 42
 
 # Whole-universe parquet scan: ~455 tickers x ~1300 rows. Seconds in practice;
 # 900s is generous headroom for a cold page cache on spinning storage.

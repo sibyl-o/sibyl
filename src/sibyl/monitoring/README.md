@@ -322,3 +322,97 @@ Middleware registration order is load-bearing and is the REVERSE of request orde
 | `incident_projector_dryrun.py` | `DryRunProjector`: the default projector `incident_hook._select_projector` falls back to when neither `SIBYL_INCIDENTS_GITHUB` nor `SIBYL_INCIDENTS_SLACK` is configured — it logs the action it WOULD take and appends it as a JSON line to `data/incidents/dryrun_projection.jsonl` (override via `sink_path`) for offline inspection, writing NOTHING off-box. Built for the P0 shadow soak so the whole ingress→signature→projection path could be exercised against real alert traffic before any GitHub write was armed; the live projectors are drop-in replacements behind the same `.project(action)` interface. Sink writes are best-effort (parent dirs created on demand, write failures logged and swallowed) and `.project()` returns `None`, which `IncidentIngress._project` normalizes to success. |
 | `ops_dashboard.py` | `create_app()` (default port 8271): the ops-portal FastAPI app factory — `DashboardDataReader` (file-first, fail-soft-PG reads, mtime+TTL cache) + `SettlementToLiveBridge` (settlement → `/ws/live` adapter), two independent fail-closed auth layers, CSP/CSRF middleware, and the lifespan's PG listeners + background push loops. Full breakdown in "Ops dashboard (`ops_dashboard.py`)" below. |
 | `portal_routes.py` | `build_router()` / `register_ws_routes()`: the portal's entire HTTP surface (9,386 lines, 90 routes) — page fragments, the `/api/portal/*` reader fleet, `Role.ADMIN` mutators, the boot-composite endpoints (`/live`, `/tomorrow`, `/chatops/overview`, `/festina`), and `/ws/live`. Full breakdown in "Portal routes (`portal_routes.py`)" below. |
+
+## The detector exit contract (`exit_contract.py`)
+
+Detectors answer two questions with one integer: `0` ran clean, `1` the detector
+broke, `DETECTED_EXIT_CODE` found something. systemd calls any non-zero exit
+`failed` unless the unit sets `SuccessExitStatus`, and **transient** units
+(`systemd-run`) inherit nothing — a gap that rendered three real RSI verdicts as
+crashes.
+
+`build_launch_argv` / `render_launch_block` generate a launch command instead of
+requiring one to be remembered; `lint_launch_text` flags launch sites that omit
+the contract, and is registered as CI check
+`repo/launch-sites::exit_contract_launch_sites`.
+
+**Detection is exit 42, not 2.** Exit 2 is the getopt *usage-error* convention —
+argparse, click, CPython on a bad script path, bash parse errors (raised before
+any ERR trap can exist), grep/diff/sed/tar/make, and `gzip` on a mere warning all
+emit it. Blessing 2 launders every one of those into "a scientific detection".
+
+**Measured, gmk systemd 257.13:** `SuccessExitStatus` flips `Result` to `success`
+and *preserves* `ExecMainStatus`, so `(Result, ExecMainStatus)` does encode three
+states — `success|0` clean, `success|42` detected, and any non-`success` `Result`
+(`exit-code` with an unblessed status, plus `signal`, `timeout`, `core-dump`)
+broken. (An
+earlier note here claimed the status collapsed to 0. That was a measurement
+artifact of the transient launch path: a `Type=simple` unit is `active` at fork,
+and an unloaded unit answers `systemctl show` with defaults — both read `0/0`.
+See `scripts/systemd_exit_contract_null_battery.sh`.)
+
+The verdict is nonetheless **unconsumed** (this deployment's exit-status
+consumers are all failure-triggered; `OnSuccess=` exists on 257.13 — verified by
+probe — but nothing is wired to it, and it would not separate clean from blessed
+anyway, both being successful exits), **unpersisted** on the *transient*
+production launch path (the unit is unloaded after it exits, and `systemctl show`
+then answers with defaults), and **unelaborated** (one code per detection is a
+bit, never the evidence). That is why the verdict collector below exists.
+
+Three declaration markers, each meaning something different: `sibyl:
+no-exit-contract` (not a detector), `sibyl: exit-contract-legacy` (a lineage that
+cannot be remapped yet), `sibyl: exit-contract-superseded` (a signed historical
+record).
+
+## RSI verdict collector (B-7)
+
+Because a blessed exit status is never surfaced and does not persist, the
+artifact is the durable channel — and a canary `HALT`, a `TERMINAL` derivation
+and an `INSTRUMENT_REFUSAL` each sat unread for days while their artifacts were
+on disk. Run via
+`sibyl monitor verdict-collect [--dry-run]`.
+
+| File | Purpose |
+|------|---------|
+| `verdict_ledger.py` | Per-artifact adapters for the five verdict shapes, which genuinely disagree. Malformed or unrecognised is an actionable row, never silence. `reconcile_run` makes **absence a row** (`NO_ARTIFACT`); `ingest` separates `duplicate` from `conflict`. |
+| `verdict_scan.py` | Row serialization, `ack_key`, the `unacked` fold, a `(size, mtime)` scan cursor, and `classify_parse_failure` — mid-write is a retry, byte-stable is an alarm. |
+| `verdict_store.py` | Append-only `verdicts.log` + `acks.log`. Un-acked is a fold, never an UPDATE. One record = one `os.write` on `O_APPEND` + fsync, with a leading newline so a torn write can only corrupt itself. A torn **tail** is tolerated; a corrupt line with a complete record after it raises `LedgerCorruption`, because that was a committed verdict. |
+| `verdict_collector.py` | The tick: scan → ingest → persist → deliver → ack, under an `flock` single-writer lock. Ordering is the correctness argument — the verdict is durable before any send, so an outage costs a retry, not a verdict. |
+| `verdict_expectations.py` | Launch-time registration (D3) — the only absence oracle that survives, because a transient unit goes active → *gone* and polling loses that race. Two deadlines, because a7's envelope is 11–22h while a canary is minutes: **soft** is "mention it", **hard** is "this verdict is not coming". Attempt supersession is load-bearing — without it a 3–6 round runner pages on every retry. |
+| `auditing/checks/verdict_collector.py` | The independent liveness checker — heartbeat freshness plus oldest-undelivered. Registered as `monitoring/verdict-collector::verdict_collector_liveness`. A missing heartbeat is not-ok, never "fresh": never-started is the failure mode. |
+| `verdict_transport.py` | Telegram delivery. `parse_mode` is disabled because verdict headlines are statistics full of `_` and `*`, and Telegram rejects unparseable entities — Markdown would fail permanently on exactly the verdicts that matter most. |
+
+## Verdict Shepherd — the agent layer's first loop (design doc `2026-08-31-verdict-shepherd-design.md`, M1)
+
+The collector above turns a rotting artifact into a durable, delivered row — but
+delivery is a headline, not a decision surface. Three real verdicts (`rsi-canary`
+HALT, `a6-collect` TERMINAL, A7's `terminal_non_powerable` TERMINAL) each sat
+unread 2-3 days after being paged because the decision work — read the artifact,
+re-derive the criterion, weigh amendments — still landed entirely on the operator.
+The shepherd closes that joint: for each eligible verdict it drafts a deterministic
+context pack, runs one bare-mode Claude turn to produce an adjudication memo, opens
+a DRAFT-ONLY PR touching only `docs/adjudications/<campaign>/<id>.md`, pages the
+operator, and polls merged PRs back into its own ledger. Authority is unchanged and
+testable: draft, stage, page, refresh are the agent's; marking a PR ready, filling
+the decision block, and merging are the OPERATOR's, always — nothing in this
+package may call `gh pr merge`, pass `--ready`, create a research ticket, launch an
+experiment, or edit a pre-registration. Run via `sibyl monitor verdict-shepherd
+[--allowlist a7,a8 | --general] [--pending]` (0 clean / **42** detected — a PR
+staged, a confirmed page, or a parse-error row / 1 broken).
+
+**M1's live scope is effectively RSI-A7 only.** `PILOT_IDENTITIES` was read-then-
+pinned from gmk's real 162-row verdict ledger (2026-08-31), not the design's
+assumed layout: A7 sealed under `run="rsi_run4_a7"`; **A8 has zero rows** — its
+VOID determination lives only in `docs/preregistration/2026-08-30-a8-path-
+forward.md`, a document no collector adapter watches — so `PILOT_IDENTITIES["a8"]`
+is a four-`"UNVERIFIED"` placeholder, structurally unmatchable by
+`eligible()`/`ack_key` rather than a guessed tuple. A real A8 identity gets pinned
+only when an A8 verdict artifact actually exists for the collector to ingest; never
+seed a synthetic row into gmk's production ledger to make it shepherdable.
+
+| File | Purpose |
+|------|---------|
+| `shepherd_store.py` | `ShepherdStore` / `ShepherdJob` / `Adjudication` / `eligible()` / `campaign_of()` / `PILOT_IDENTITIES`. Two append-only ledgers (`shepherd_jobs.log`/`adjudications.log`) the shepherd owns; NEVER opens `verdicts.log`/`acks.log` — the collector's own outbox. Reads `strict=True` (the opposite of the collector's ack-log tolerance): a silently-dropped `"open"` row would re-open a duplicate PR, so a torn committed row raises rather than vanishing. Page cap (≤2/identity) and the one-terminal-decision-per-identity guard both live IN THE STORE, not only in the caller. |
+| `shepherd_pack.py` | `assemble()` → `Pack`. Deterministic, byte-budgeted (256 KiB, checked against raw file bytes only, never truncated — `PackTooLarge` on overflow), bare-mode context pack: a hardcoded per-campaign document allowlist (`CAMPAIGN_DOCS`) is Python-as-allowlist, never agent search. Every source is scanned for `TRADING_MARKERS` before assembly completes — a hit is `PackContaminated`, never a silent drop. |
+| `shepherd_memo.py` | `build_prompt()` / `lint_memo()` / `parse_decision_block()`. One decision-block schema, two moments: linted EMPTY at draft time (only the four identity fields pre-filled, stamped by Python from the verdict — never the LLM, so identity survives a transcription risk) and parsed FILLED at merge time (the four operator fields, filled via the GitHub UI before merging). The fence must occur exactly once — enforced at both the lint and the parse end, never anchor-to-last. |
+| `verdict_shepherd.py` | `draft_memo()` (the ONLY sanctioned bare-mode caller — `ClaudeCliClient(bare=True, cwd=<fresh tmpdir>)`, never `claude_print_invoker.call_llm`) → `open_adjudication_pr()` (throwaway git worktree, draft-only PR, empty body) → `page()`/`maybe_repage()` (Telegram, `parse_mode=None`) → `poll_merged_adjudications()` (`PollOutcome(rows, conflict_pages)`, one-terminal-decision-per-identity) composed by `tick()` (`flock`-exclusive `.shepherd.lock`, at most one draft per tick, per-phase containment) → `TickStats`. `pending_summary()` backs `scripts/rsi_launch_preflight.py` (read-only launch-time annotation, fail-open, always exits 0). |

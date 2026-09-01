@@ -24,7 +24,7 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/run_sleev
 # be logged as a unit failure — only exit 1, the runner itself being unable to
 # run, is an outage. Collapsing the two is how "the service is active" came to
 # mean nothing.
-SuccessExitStatus=0 2
+SuccessExitStatus=0 42
 
 # Comfortably over the 30-poll x 2s worst case plus chain/quote fetches, and
 # well under a session. A producer still polling after 5 minutes has a problem

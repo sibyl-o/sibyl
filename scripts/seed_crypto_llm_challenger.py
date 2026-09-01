@@ -142,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
             }
         )
     )
-    return 2 if status.ready else 0
+    return 42 if status.ready else 0
 
 
 if __name__ == "__main__":

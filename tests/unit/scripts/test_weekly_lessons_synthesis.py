@@ -394,7 +394,9 @@ def _run_main_panel(synth_module, argv_extra, llm_side_effect):
     written = {}
     enqueued = []
 
-    def fake_write(parsed, *, source_lesson_ids, panel=None):
+    # **kwargs so a new writer kwarg (e.g. source_verdict_ids) does not break
+    # every panel test that stubs this.
+    def fake_write(parsed, *, source_lesson_ids, panel=None, **kwargs):
         written.update({"parsed": parsed, "panel": panel})
         return 77
 

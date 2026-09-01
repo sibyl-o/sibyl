@@ -12,14 +12,17 @@ from sibyl.auditing.checks import (  # noqa: F401
     dashboard,
     data,
     domains,
+    exit_contract,
     festina,
     flywheel,
     models,
+    outbox_tripwires,
     r_deps,
     routines,
     runtime,
     scripts,
     systemd,
+    verdict_collector,
 )
 
 __all__ = [
@@ -29,12 +32,15 @@ __all__ = [
     "dashboard",
     "data",
     "domains",
+    "exit_contract",
     "festina",
     "flywheel",
     "models",
+    "outbox_tripwires",
     "r_deps",
     "routines",
     "runtime",
     "scripts",
     "systemd",
+    "verdict_collector",
 ]

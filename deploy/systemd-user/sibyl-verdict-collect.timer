@@ -1,0 +1,33 @@
+[Unit]
+# Five minutes is chosen against the incident, not against load. The verdicts
+# that motivated B-7 sat unread for two and three DAYS; the ad-hoc watcher that
+# replaced it delivered in five MINUTES. This makes that structural.
+#
+# Cost is a directory walk over data/research plus a FULL READ of every
+# recognised artifact, ~844ms CPU / 83M peak per tick. That is deliberate.
+#
+# A stat-keyed skip (ScanCursor) was built, measured and REMOVED on 2026-08-26.
+# Measured on this box (Linux, tmpfs): a same-size rewrite plus `os.utime`
+# inside one coarse-timestamp granule (jiffy, ~1-4ms) leaves size, mtime_ns,
+# ctime_ns AND inode byte-identical — so a changed verdict would be skipped
+# forever. A bulk `cp -p` / `rsync -a` restore does exactly that. It passed on
+# macOS and failed on Linux.
+#
+# 844ms per 5 minutes is a 0.28% duty cycle. The cost of being wrong is a
+# silently skipped verdict, which is the incident this unit exists to prevent.
+# Do not re-introduce a stat-keyed skip.
+#
+# The ack fold is what keeps a delivered verdict from re-paging on the next tick.
+Description=Poll for RSI research verdicts every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+# Persistent so a verdict that lands while the box is down is picked up on the
+# next boot rather than waiting for the following interval — a reboot is exactly
+# when a long research run is most likely to have ended.
+Persistent=true
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target

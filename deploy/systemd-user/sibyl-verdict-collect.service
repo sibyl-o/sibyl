@@ -1,0 +1,43 @@
+[Unit]
+# B-7: the RSI research-verdict collector.
+#
+# Exists because a blessed exit status is carried but never surfaced.
+# `SuccessExitStatus=42` PRESERVES ExecMainStatus=42 (re-measured on gmk,
+# systemd 257.13; the earlier "collapses to 0" claim was a measurement artifact
+# of the transient launch path). But every consumer is failure-triggered,
+# `list-units --failed` never lists a unit whose Result is success, systemd has
+# no OnSuccess=, and a plain transient loses the property to GC once it exits.
+# The artifact is the durable, payload-bearing channel —
+# and a canary HALT, a TERMINAL derivation and an INSTRUMENT_REFUSAL each sat
+# unread for days while their artifacts were on disk.
+#
+# sibyl: no-exit-contract (collector, not a detector — plain 0/non-zero)
+#
+# PERMANENT, not transient. Transients were the original footgun: they inherit
+# no SuccessExitStatus and vanish when they go inactive.
+Description=Sibyl RSI verdict collector (B-7) — reads research verdicts, pages the actionable ones
+After=network-online.target
+Wants=network-online.target
+# B-9: the collector's own failure must page — it is the fail-open layer everything else assumes
+OnFailure=sibyl-alert@%N.service
+
+[Service]
+Type=oneshot
+Slice=sibyl-research.slice
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# --root is the repo, so data/research resolves the same way the launchers write it.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl monitor verdict-collect \
+    --root /home/sibyl/sibyl \
+    --store-dir /home/sibyl/sibyl/data/verdict_ledger
+# A slow tick that overlaps the next timer fire exits 0 (CollectorBusy), so this
+# only needs to bound a genuinely stuck run.
+TimeoutStartSec=300
+MemoryMax=256M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-verdict-collect
+
+[Install]
+WantedBy=default.target

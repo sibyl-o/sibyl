@@ -161,9 +161,11 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         _alert(record)
-    # Exit 1 = FOUND (not crashed). The unit's SuccessExitStatus=0 1 keeps this
-    # distinguishable from a genuine failure at exit 2+.
-    return 1
+    # Exit 42 = FOUND (not crashed). The unit's SuccessExitStatus=0 42 keeps
+    # this distinguishable from a genuine failure. It was 1 until 2026-08-26,
+    # and the unit blessed 1 — which also blessed Python's default exit status
+    # for an uncaught exception, so a crash rendered as a finding.
+    return 42
 
 
 if __name__ == "__main__":

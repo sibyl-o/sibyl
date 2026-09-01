@@ -608,6 +608,49 @@ class KalshiClient(MarketClient):
 
         return markets
 
+    async def get_market(self, ticker: str) -> dict:
+        """Fetch a single market and return the parsed listing dict.
+
+        Unlike `get_market_data`/`get_contract`, this surfaces the full
+        `parse_market_listing` shape (bid/ask sizes, scalar-bracket geometry,
+        settlement passthroughs) rather than the narrower MarketData/Contract
+        dataclasses.
+        """
+        data = await self._request("GET", f"/markets/{ticker}")
+        return parse_market_listing(data.get("market", data))
+
+    async def get_candlesticks(
+        self,
+        series_ticker: str,
+        market_ticker: str,
+        *,
+        start_ts: int,
+        end_ts: int,
+        period_interval: int = 60,
+    ) -> list[dict]:
+        """Historical OHLC candles for one market (raw Kalshi dicts).
+
+        ``period_interval`` is minutes (1, 60, 1440). Each candle carries
+        ``end_period_ts`` plus ``price``/``yes_bid``/``yes_ask`` sub-dicts with
+        ``*_dollars`` strings and ``volume_fp``/``open_interest_fp`` strings — the
+        caller converts (``int(float(x) * 100)`` for prices). Returned unparsed
+        so the observer can persist the venue's own numbers verbatim.
+        """
+        data = await self._request(
+            "GET",
+            f"/series/{series_ticker}/markets/{market_ticker}/candlesticks",
+            params={
+                "start_ts": int(start_ts),
+                "end_ts": int(end_ts),
+                "period_interval": int(period_interval),
+            },
+        )
+        if "candlesticks" not in data:
+            # Fail closed: an empty ladder history must be a loud shape error, not
+            # a silent zero-row backfill (the repo's cardinal sin).
+            raise ValueError(f"candlesticks payload missing 'candlesticks' key for {market_ticker}")
+        return list(data["candlesticks"])
+
     # -------------------------------------------------------------------
     # Exchange status
     # -------------------------------------------------------------------

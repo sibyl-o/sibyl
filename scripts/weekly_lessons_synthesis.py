@@ -37,6 +37,7 @@ from sibyl.domains.equities.feature_catalog import parent_features, under_used_f
 from sibyl.learning.synthesis_panel import (
     EXTENSION_INSTRUCTION,
     FINAL_HYPOTHESIS_CAP,
+    MAX_FAILED_BLOCK_ROWS,
     LENS_OLLAMA_TEMPS,
     LENS_ORDER,
     Candidate,
@@ -150,6 +151,80 @@ def _gather_recent_synthesis_titles(days: int = 28) -> list[str]:
         if len(titles) >= MAX_ANTI_LIST_TITLES:
             break
     return titles[:MAX_ANTI_LIST_TITLES]
+
+
+def _gather_failed_verdicts(
+    domain: str | None = None,
+) -> tuple[list[Any], dict[str, int]]:
+    """TRIED-AND-FAILED evidence from ``research_verdicts`` for the panel prompt.
+
+    Mirrors :func:`_gather_recent_synthesis_titles` exactly in shape and in
+    failure policy: best-effort, never fatal. The synthesizer has run without
+    this since it existed, so an unreachable archive must leave it working
+    precisely as before rather than aborting a weekly run.
+
+    The archive refuses the ambient pool under pytest, so the DB is resolved via
+    a seam a test can replace (``_verdict_db``).
+    """
+    try:
+        from sibyl.research.verdicts import recent_failures
+
+        db = _verdict_db()
+        if db is None:
+            return [], {"rows": 0, "no_regime": 0, "distinct_subjects": 0}
+        return recent_failures(db, domain=domain)
+    except Exception as exc:  # noqa: BLE001 — failure evidence is best-effort
+        logger.warning("failed-verdict gather failed (%s); proceeding without", exc)
+        return [], {"rows": 0, "no_regime": 0, "distinct_subjects": 0}
+
+
+def _verdict_db() -> Any:
+    """DB handle for the verdict archive, or None. Replaceable seam for tests.
+
+    Returns None under SIBYL_TEST_MODE. This is a READ, so the ambient pool's
+    write guard would not fire — but a unit test has no business opening a real
+    TCP connection, and without this every panel test paid a connection timeout
+    before the fail-soft path swallowed it.
+    """
+    import os
+
+    if os.environ.get("SIBYL_TEST_MODE") == "1":
+        return None
+    from sibyl.db import get_db
+
+    return get_db()
+
+
+def _provenance(detail: dict[str, Any], context_fingerprints: list[str]) -> dict[str, Any]:
+    """Record WHICH archived failures were shown to the panel.
+
+    Named for what it actually holds, after review. An earlier version called
+    this ``source_verdict_ids`` and set ``proposal_origin="verdict_archive"``,
+    both of which over-claimed:
+
+    * the values are ``subject_fingerprint``s — hashes of a hypothesis
+      DEFINITION — not verdict row ids. One fingerprint stands behind many
+      verdicts, so anyone querying ``research_verdicts`` by these "ids" would
+      get nothing, or every verdict for those subjects including PASSes.
+    * they are what was PUT IN FRONT of the panel, not what demonstrably
+      influenced any proposal. The synthesis also draws on lessons, the
+      tournament state, and the conditioning eval. Claiming the archive as the
+      proposal's ORIGIN asserts a causal link that was never measured.
+
+    Recording what was presented is the honest, achievable bar; real
+    proposal-level attribution would need the model to cite its evidence and is
+    not worth the complexity for an advisory feed.
+
+    Spec §6.1.1: the archive is NOT gate-contained — it changes which hypotheses
+    are proposed, and therefore the tested population, even though no gate reads
+    it. Recording the provenance is the mitigation: a research-derived proposal
+    is identifiable downstream and still has to pre-register before evidence
+    collection. Absent when the archive contributed nothing, so the stamp always
+    means something.
+    """
+    if not context_fingerprints:
+        return detail
+    return {**detail, "context_subject_fingerprints": list(context_fingerprints)}
 
 
 def _build_synthesis_prompt(
@@ -517,6 +592,7 @@ def _write_synthesis_lesson(
     *,
     source_lesson_ids: list[int],
     panel: dict[str, Any] | None = None,
+    context_fingerprints: list[str] | None = None,
 ) -> int | None:
     """Persist the synthesis as one lesson row + supersede source rows."""
     from sibyl.learning.lessons import LessonsStore
@@ -531,13 +607,16 @@ def _write_synthesis_lesson(
             source="auto:weekly_synthesizer",
             kind="synthesis",
             summary=summary[:120],
-            detail={
-                "patterns": patterns,
-                "hypotheses": hypotheses,
-                "n_source_lessons": len(source_lesson_ids),
-                "synthesized_at": datetime.now(UTC).isoformat(),
-                **({"panel": panel} if panel is not None else {}),
-            },
+            detail=_provenance(
+                {
+                    "patterns": patterns,
+                    "hypotheses": hypotheses,
+                    "n_source_lessons": len(source_lesson_ids),
+                    "synthesized_at": datetime.now(UTC).isoformat(),
+                    **({"panel": panel} if panel is not None else {}),
+                },
+                context_fingerprints or [],
+            ),
             domain="meta",
             links={"source_lesson_ids": source_lesson_ids[:200]},
         )
@@ -619,6 +698,8 @@ def _run_panel(
     conditioning: dict[str, Any],
     anti_titles: list[str],
     run_date: str,
+    failed: list[Any] | None = None,
+    failed_stats: dict[str, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any]] | None:
     """WS2-B panel orchestration. Returns (final legacy dict, ticket extras,
     panel provenance) or None when 0 legs parsed (caller exits 1).
@@ -640,7 +721,9 @@ def _run_panel(
     n_parsed = 0
 
     for lens in LENS_ORDER[: args.panel]:
-        prompt = build_lens_prompt(lens, base_prompt, prior, anti_titles)
+        prompt = build_lens_prompt(
+            lens, base_prompt, prior, anti_titles, failed=failed, failed_stats=failed_stats
+        )
         temp = LENS_OLLAMA_TEMPS.get(lens)
         raw, provider = _call_llm(prompt, ollama_temp=temp)
         meta = {
@@ -886,6 +969,11 @@ def main() -> int:
     parsed: dict[str, Any] | None = None
     ticket_extras: dict[str, dict[str, Any]] | None = None
     panel_provenance: dict[str, Any] | None = None
+    # Bound HERE, not only inside the panel branch: the legacy (--panel 0) and
+    # inject paths never gather failures, and the lesson writer below reads this
+    # on every path. Binding it in the branch alone would NameError on exactly
+    # the path that must stay byte-identical.
+    failed: list[Any] = []
     if args.inject_synthesis_json:
         from pathlib import Path
 
@@ -905,7 +993,22 @@ def main() -> int:
             panel_kinds = sorted(VALID_KINDS - {"synthesis"})
             lessons = _gather_lessons(args.days, kinds=panel_kinds)
             anti_titles = _gather_recent_synthesis_titles()
-            result = _run_panel(args, lessons, tournament, conditioning, anti_titles, run_date)
+            failed, failed_stats = _gather_failed_verdicts()
+            if failed:
+                print(
+                    f"[synthesis] verdict archive: {failed_stats['rows']} prior failures "
+                    f"({failed_stats['no_regime']} without a regime label)"
+                )
+            result = _run_panel(
+                args,
+                lessons,
+                tournament,
+                conditioning,
+                anti_titles,
+                run_date,
+                failed=failed,
+                failed_stats=failed_stats,
+            )
             if result is None:
                 print(json.dumps({"synthesis_lesson_id": None, "error": "panel_abort"}))
                 return 1
@@ -953,7 +1056,19 @@ def main() -> int:
         )
         return 0
 
-    synth_id = _write_synthesis_lesson(parsed, source_lesson_ids=source_ids, panel=panel_provenance)
+    synth_id = _write_synthesis_lesson(
+        parsed,
+        source_lesson_ids=source_ids,
+        panel=panel_provenance,
+        # §6.1.1: the archive is NOT gate-contained -- it changes WHICH
+        # hypotheses are proposed. Recording what was SHOWN is the mitigation.
+        # Sliced to MAX_FAILED_BLOCK_ROWS so this matches the block exactly: the
+        # reader fetches up to 40 and the block renders 25, so recording the
+        # full fetch would claim as context rows the panel never saw.
+        context_fingerprints=[
+            f.subject_fingerprint for f in (failed or [])[:MAX_FAILED_BLOCK_ROWS]
+        ],
+    )
     if synth_id is not None:
         print(f"[synthesis] wrote lesson_id={synth_id}")
 

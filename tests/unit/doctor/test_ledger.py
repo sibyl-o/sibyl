@@ -197,7 +197,8 @@ class TestNeverSilentlyClear:
             _row(d) for d in ("crypto", "economics", "equities", "mlb", "nfl", "nhl", "weather")
         ]
         findings = LedgerProbe(db=FakeDB(rows=rows)).run()
-        assert len(findings) == 4
+        # 5 since 2026-08-29: the shadow-masking check joins the four originals.
+        assert len(findings) == 5
         assert all(f.measured for f in findings)
 
 
@@ -469,3 +470,164 @@ class TestProbeContract:
         """A finding an operator cannot act on is noise at 3am."""
         findings = LedgerProbe(db=FakeDB(rows=[_crypto_incident_row()])).run()
         assert all(f.remedy for f in findings)
+
+
+# ── shadow-masked freshness (2026-08-29) ─────────────────────────────────────
+#
+# Crypto's REAL production stopped 2026-07-15 and its shadow forecaster kept
+# emitting for six more weeks. Row counts, settlement freshness and 1,590
+# scoreboard series all stayed green on shadow output alone, so the domain that
+# looked healthiest in the system had been dead for six weeks.
+#
+# nfl died loudly — zero rows, immediately visible. Crypto died INVISIBLY. The
+# probe could not tell the difference, because it never asked which rows were
+# record_only.
+
+
+def _dom(name, *, settled, real, newest, newest_real):
+    return DomainStats(
+        name,
+        settled,
+        0,
+        0,
+        settled,
+        0,
+        0,
+        0,
+        newest_settled_at=newest,
+        real_rows=real,
+        newest_real_settled_at=newest_real,
+    )
+
+
+def test_a_domain_fresh_only_on_shadow_rows_is_not_fresh():
+    """The crypto case, exactly: settlements arriving today, but the newest
+    REAL one six weeks old."""
+    now = datetime(2026, 8, 29, tzinfo=UTC)
+    f = LedgerProbe()._shadow_masking_finding(
+        [
+            _dom(
+                "crypto",
+                settled=1_850_000,
+                real=29_260,
+                newest=datetime(2026, 8, 28, tzinfo=UTC),
+                newest_real=datetime(2026, 7, 15, tzinfo=UTC),
+            ),
+            _dom(
+                "weather",
+                settled=4_500,
+                real=4_500,
+                newest=datetime(2026, 8, 28, tzinfo=UTC),
+                newest_real=datetime(2026, 8, 28, tzinfo=UTC),
+            ),
+        ],
+        now,
+    )
+    assert f.severity is not Severity.OK
+    assert "crypto" in f.headline
+    assert "weather" not in f.headline
+    assert f.measured["crypto_real_rows"] == 29_260
+    assert f.measured["crypto_shadow_rows"] == 1_850_000 - 29_260
+
+
+def test_a_domain_with_no_shadow_gap_passes():
+    now = datetime(2026, 8, 29, tzinfo=UTC)
+    f = LedgerProbe()._shadow_masking_finding(
+        [
+            _dom(
+                "weather",
+                settled=4_500,
+                real=4_500,
+                newest=datetime(2026, 8, 28, tzinfo=UTC),
+                newest_real=datetime(2026, 8, 28, tzinfo=UTC),
+            )
+        ],
+        now,
+    )
+    assert f.severity is Severity.OK
+
+
+def test_a_domain_that_is_entirely_shadow_by_design_is_named_not_hidden():
+    """equities writes record_only BY DESIGN — zero real rows ever. That is a
+    different statement from 'it stopped', and the verdict must distinguish
+    them rather than reporting the same thing for both."""
+    now = datetime(2026, 8, 29, tzinfo=UTC)
+    f = LedgerProbe()._shadow_masking_finding(
+        [
+            _dom(
+                "equities",
+                settled=1_210,
+                real=0,
+                newest=datetime(2026, 8, 25, tzinfo=UTC),
+                newest_real=None,
+            )
+        ],
+        now,
+    )
+    assert f.severity is not Severity.OK
+    assert "equities" in f.headline
+    assert "never" in f.inferred.lower()
+
+
+def test_the_finding_carries_both_timestamps_it_compared():
+    """A verdict must publish the numbers it divided."""
+    now = datetime(2026, 8, 29, tzinfo=UTC)
+    f = LedgerProbe()._shadow_masking_finding(
+        [
+            _dom(
+                "crypto",
+                settled=100,
+                real=10,
+                newest=datetime(2026, 8, 28, tzinfo=UTC),
+                newest_real=datetime(2026, 7, 15, tzinfo=UTC),
+            )
+        ],
+        now,
+    )
+    assert "2026-08-28" in str(f.measured["crypto_newest_settled_at"])
+    assert "2026-07-15" in str(f.measured["crypto_newest_real_settled_at"])
+
+
+def test_the_shadow_check_is_actually_WIRED_into_the_probe_run():
+    """A finding nobody calls is the defect this whole workstream keeps finding.
+    Assert the run assembles it, not merely that it exists."""
+    import inspect as _inspect
+
+    src = _inspect.getsource(LedgerProbe.run)
+    assert "_shadow_masking_finding" in src
+
+
+def test_parse_domain_row_carries_the_real_row_census():
+    """Mutation testing found this gap: setting `real_rows=0` in the row mapper
+    broke no test, so the parser could silently drop the column the whole check
+    depends on and everything would still be green."""
+    row = {
+        "domain": "crypto",
+        "settled_rows": 100,
+        "side_no_rows": 90,
+        "side_yes_rows": 10,
+        "side_null_rows": 0,
+        "side_unrecognized_rows": 0,
+        "placeholder_price_rows": 0,
+        "null_price_rows": 0,
+        "newest_settled_at": datetime(2026, 8, 28, tzinfo=UTC),
+        "real_rows": 7,
+        "newest_real_settled_at": datetime(2026, 7, 15, tzinfo=UTC),
+    }
+    s = parse_domain_row(row)
+    assert s.real_rows == 7
+    assert s.newest_real_settled_at == datetime(2026, 7, 15, tzinfo=UTC)
+
+
+def test_the_census_sql_actually_selects_the_real_row_columns():
+    """And the SQL must emit them, or the mapper reads a key that is never there."""
+    from sibyl.doctor.probes.ledger import _LEDGER_AGGREGATE_SQL
+
+    # assert the FILTER, not just the alias — `0 AS real_rows` satisfies an
+    # alias check while measuring nothing, which mutation testing demonstrated.
+    sql = " ".join(_LEDGER_AGGREGATE_SQL.split())
+    assert "COUNT(*) FILTER (WHERE COALESCE(record_only, FALSE) = FALSE) AS real_rows" in sql
+    assert (
+        "MAX(settled_at) FILTER ( WHERE COALESCE(record_only, FALSE) = FALSE ) AS newest_real_settled_at"
+        in sql
+    )

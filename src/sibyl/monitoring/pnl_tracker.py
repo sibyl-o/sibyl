@@ -423,11 +423,27 @@ class PnLTracker:
         """
         pos = self._positions.get(contract_id)
         if pos is not None and pos.side in (Side.BUY, Side.SELL):
-            logger.error(
-                "record_settlement called on equity position %s (side=%s) — "
-                "equities do not settle; close via record_fill instead",
+            # The predicate is DIRECTIONAL (BUY/SELL), not "equity". Futures
+            # match it identically, and the old wording claimed otherwise --
+            # which is how three replayed VXQ26 (a VIX future) settlements in
+            # the FUTURES book got read as "a futures contract contaminating an
+            # equities book" during a 2026-08-29 investigation. The message now
+            # names the real predicate.
+            #
+            # Severity tracks CONSEQUENCE. A settlement carrying no quantity and
+            # no cost basis cannot move realized or cash, so booking it would be
+            # a no-op; those exist in append-only ledgers and REPLAY FOREVER, so
+            # logging them at ERROR every fold is how an operator learns to
+            # ignore ERROR. One that WOULD have moved money is a real caller bug
+            # and stays loud.
+            harmless = quantity == 0 and not cost_basis_cents and not avg_entry_cents
+            (logger.debug if harmless else logger.error)(
+                "record_settlement called on DIRECTIONAL position %s (side=%s) — "
+                "equities and futures do not settle like binary contracts; close "
+                "via record_fill instead%s",
                 contract_id,
                 pos.side.value,
+                " [no-op: zero quantity and zero basis]" if harmless else "",
             )
             return
 

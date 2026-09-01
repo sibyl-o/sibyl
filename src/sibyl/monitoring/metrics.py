@@ -781,6 +781,7 @@ def _collect_timer_status(metrics: dict[str, Any], project_root: Path) -> None:
                     "systemctl",
                     "show",
                     unit,
+                    "--property=Result",
                     "--property=ExecMainStatus",
                 ],
                 capture_output=True,
@@ -792,16 +793,25 @@ def _collect_timer_status(metrics: dict[str, Any], project_root: Path) -> None:
             logger.debug("metrics: systemctl show failed for %s: %s", unit, exc)
             continue
 
-        out = (proc.stdout or "").strip()
-        if "=" not in out:
+        props: dict[str, str] = {}
+        for line in (proc.stdout or "").splitlines():
+            key, sep, val = line.partition("=")
+            if sep:
+                props[key.strip()] = val.strip()
+        # Judge health on ``Result``, not on the exit integer. B-1 gives research
+        # units ``SuccessExitStatus=42`` so a completed-and-detected run stops
+        # being rendered as a crash — but that leaves ``Result=success`` with
+        # ``ExecMainStatus`` still 42 (measured, gmk systemd 257.13). Reading the
+        # integer alone would re-raise the exact false alarm B-1 removes, one
+        # surface over. ``Result`` is systemd's own verdict and already honours
+        # every blessed code, so it needs no list of them here.
+        result = props.get("Result", "")
+        if not result:
+            # Unknown unit, or systemctl emitted nothing parseable — stay silent
+            # rather than guess a health value.
             continue
-        _, _, val = out.partition("=")
         try:
-            exit_code = int(val.strip())
-        except (TypeError, ValueError):
-            continue
-        try:
-            metrics["timer_last_run_status"].labels(unit=unit).set(0 if exit_code == 0 else 1)
+            metrics["timer_last_run_status"].labels(unit=unit).set(0 if result == "success" else 1)
         except Exception:
             continue
 

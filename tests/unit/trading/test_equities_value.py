@@ -215,6 +215,8 @@ async def test_same_day_reexit_reaches_ledger_with_distinct_keys(tmp_path, monke
     monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
     store = _ConflictStore()
     monkeypatch.setattr(pl, "append_event", store.append)
+    # #1845: the producer now writes a cycle's events in ONE atomic batch.
+    monkeypatch.setattr(pl, "append_events_atomic", store.append_batch)
 
     cfg = _cfg(tmp_path, top_n=1, max_holding_days=30)
     strat = EquitiesValueRebalanceStrategy(cfg)
@@ -275,6 +277,8 @@ async def test_crash_between_emit_and_save_replays_to_equality(tmp_path, monkeyp
     monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
     store = _ConflictStore()
     monkeypatch.setattr(pl, "append_event", store.append)
+    # #1845: the producer now writes a cycle's events in ONE atomic batch.
+    monkeypatch.setattr(pl, "append_events_atomic", store.append_batch)
 
     cfg = _cfg(tmp_path, top_n=1, max_holding_days=250)
     s1 = EquitiesValueRebalanceStrategy(cfg)
@@ -295,7 +299,7 @@ async def test_crash_between_emit_and_save_replays_to_equality(tmp_path, monkeyp
     )
 
     def _die() -> None:
-        raise RuntimeError("simulated SIGKILL between append_event and _save_ledger")
+        raise RuntimeError("simulated SIGKILL between the atomic flush and _save_ledger")
 
     monkeypatch.setattr(s1, "_save_ledger", _die)
     with pytest.raises(RuntimeError):

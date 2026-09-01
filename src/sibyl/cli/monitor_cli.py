@@ -122,3 +122,176 @@ def history_impl(config: str | None, last: int) -> None:
             f"pnl={reading.get('daily_pnl_cents', 0) / 100:+.2f}  "
             f"{'-> ' + ', '.join(actions) if actions else '[dim]no action[/]'}"
         )
+
+
+def verdict_collect_impl(*, root: str, store_dir: str, dry_run: bool) -> int:
+    """One pass of the B-7 research-verdict collector. Returns an exit code.
+
+    The run path for :mod:`sibyl.monitoring.verdict_collector`. CI's wiring
+    ratchet caught that module as tested-but-unwired, which was correct: without
+    a caller, B-7 is a library nothing runs.
+
+    NOT a detector — plain 0/non-zero semantics, and its unit carries
+    ``sibyl: no-exit-contract``. In particular a concurrent run exits **0**: a
+    timer firing while a slow tick is still going is routine, and painting that
+    red would be the false-alarm shape this whole spec exists to remove.
+    """
+    import logging as _logging
+    from pathlib import Path as _Path
+
+    from sibyl.monitoring.verdict_collector import Collector, CollectorBusy
+    from sibyl.monitoring.verdict_transport import TelegramTransport
+
+    log = _logging.getLogger(__name__)
+
+    class _DryRun:
+        """Records what WOULD be delivered. The operator needs to see that
+        before arming a channel that pages a phone."""
+
+        def send(self, headline: str, body: str) -> bool:  # noqa: ARG002
+            print(f"  [dry-run] would deliver: {headline}")
+            return False  # not delivered, so not acked — stays pending
+
+    transport = _DryRun() if dry_run else TelegramTransport()
+    collector = Collector(root=_Path(root), store_dir=_Path(store_dir), transport=transport)
+
+    try:
+        delivered = collector.tick()
+    except CollectorBusy:
+        print("another collector holds the lock; skipping this tick")
+        return 0
+
+    pending = collector.store.pending()
+    age = collector.store.oldest_pending_age()
+    print(
+        f"verdicts recorded={len(collector.store.read_verdicts())} "
+        f"delivered={delivered} pending={len(pending)}"
+        + (f" oldest_pending={age:.0f}s" if age is not None else "")
+    )
+    if pending:
+        log.warning("%d verdict(s) still undelivered", len(pending))
+    return 0
+
+
+def verdict_shepherd_impl(
+    *, root: str, store_dir: str, allowlist: str, general: bool, pending: bool
+) -> int:
+    """One Verdict Shepherd tick. Returns the CLI's 0/42/1 exit contract
+    (design doc §3.6 / the M1 plan's global constraints):
+
+        errors  > 0   -> 1    (breakage outranks detection)
+        else `detected` -> 42 (a PR staged, a confirmed page, or a
+                                parse-error row written — something needs
+                                the operator)
+        else          -> 0    (clean, quiet tick)
+
+    An exception `tick` itself does not contain (its own body can still
+    raise — see `TestLock::test_the_lock_is_released_when_the_tick_body_raises`
+    in `test_verdict_shepherd_tick.py`) is caught HERE and also mapped to `1`;
+    the CLI is the outermost boundary, so nothing may escape it uncaught.
+
+    `--allowlist` resolves comma-separated tokens through `PILOT_IDENTITIES`;
+    an unresolvable token fails loud (`1`) BEFORE `tick` is even called —
+    silently admitting nothing would be worse than refusing to run. `--general`
+    passes `allowlist=None` (unrestricted eligibility) instead — Milestone 1
+    does not flip this on by default (design §5): the operator must ask for
+    it explicitly per invocation.
+
+    `--pending` is read-only: it prints `pending_summary` and exits 0, never
+    calling `tick` at all (T11's launch-preflight surface, wired here early
+    per the task brief). `pending_summary`'s own docstring states that being
+    fail-open is the CALLER's contract, not its own — so this wraps the call
+    the same way the tick call below is wrapped: a corrupt ledger prints one
+    line and returns `1` rather than an uncaught traceback.
+
+    **`--pending` with no EXPLICIT `--allowlist` reports EVERYTHING (panel
+    F8, CN-8 / Ruling 24).** The `--allowlist` default is `""`, which resolves
+    to the empty set — fail-closed, and correct for ACTING. Inherited by the
+    read-only report it meant `eligible()` excluded every identity, so a bare
+    `--pending` printed "no unadjudicated verdicts" on a store holding a live
+    A7 TERMINAL row: a preflight that reports nothing pending when something
+    IS pending is precisely the #2010 silence class this component exists to
+    remove. It also disagreed with its own sibling — `scripts/
+    rsi_launch_preflight.py` calls `pending_summary` with the `allowlist=None`
+    default. So the report is unfiltered unless the operator NAMES tokens, and
+    it prints the acting filter alongside so "shown" and "would be acted on"
+    are never confused. An EXPLICIT `--allowlist` still filters the report.
+    """
+    import subprocess
+    from pathlib import Path as _Path
+
+    from sibyl.monitoring.shepherd_store import PILOT_IDENTITIES, Identity
+    from sibyl.monitoring.verdict_shepherd import (
+        pending_summary,
+        tick,
+        undelivered_detection,
+    )
+
+    store_path = _Path(store_dir)
+
+    resolved: set[Identity] | None
+    if general:
+        resolved = None
+    else:
+        resolved = set()
+        for tok in (t.strip() for t in allowlist.split(",")):
+            if not tok:
+                continue
+            ident = PILOT_IDENTITIES.get(tok)
+            if ident is None:
+                print(f"unknown --allowlist identity {tok!r}; known: {sorted(PILOT_IDENTITIES)}")
+                return 1
+            resolved.add(ident)
+
+    if pending:
+        # CN-8: an EXPLICIT `--allowlist` filters the report; the empty
+        # default does not (see the docstring). `--general` is already None.
+        explicit = bool(allowlist.strip())
+        report_allowlist = resolved if explicit else None
+        try:
+            summary = pending_summary(store_dir=store_path, allowlist=report_allowlist)
+        except Exception as exc:  # noqa: BLE001 - the CLI is the outermost boundary
+            print(f"pending_summary failed: {type(exc).__name__}: {exc}")
+            return 1
+        print(summary or "no unadjudicated verdicts")
+        if general:
+            print("acting filter: none (--general)")
+        elif explicit:
+            print(f"acting filter: --allowlist {allowlist.strip()} (report filtered to match)")
+        else:
+            print(
+                "acting filter: none set — a tick invoked without --allowlist/--general "
+                "would act on NOTHING (report above is unfiltered)"
+            )
+        return 0
+
+    try:
+        stats = tick(
+            _Path(root),
+            store_path,
+            allowlist=resolved,
+            run_git=subprocess.run,
+            run_gh=subprocess.run,
+        )
+    except Exception as exc:  # noqa: BLE001 - the CLI is the outermost boundary
+        print(f"shepherd tick failed: {type(exc).__name__}: {exc}")
+        return 1
+
+    print(
+        f"polled_rows={stats.polled_rows} eligible={stats.eligible} prs={stats.prs} "
+        f"refreshed={stats.refreshed} pages={stats.pages} repages={stats.repages} "
+        f"parse_errors={stats.parse_errors} errors={stats.errors}"
+    )
+    if undelivered_detection(stats):
+        # CN-9: exit 42 is blessed (`SuccessExitStatus=42`), so a detection
+        # that delivered NO page leaves every unit green and the operator
+        # unaware. The stats line alone reads `prs=1 pages=0 errors=0`, which
+        # looks like a healthy staging tick. Say it in words, on stdout, so
+        # the journal carries the sentence and not just the arithmetic.
+        print("DETECTION NOT DELIVERED: something needs the operator, but no page was sent")
+
+    if stats.errors > 0:
+        return 1
+    if stats.detected:
+        return 42
+    return 0

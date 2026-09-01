@@ -1,0 +1,26 @@
+[Unit]
+Description=Sibyl daily doctor digest (renders the probes where a human will look)
+Documentation=https://github.com/sibyl-o/sibyl/blob/main/scripts/doctor_digest.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/doctor_digest.py
+
+# House exit contract (monitoring/exit_contract.py): 0 = clean, 42 = ran to
+# completion and DETECTED something, 1 = the script itself broke.
+#
+# 42 is blessed because detection is not failure. This system carries a standing
+# population of WARNs (14 uncapped units, a starved domain), and a unit that goes
+# red every time it does its job gets muted — which would recreate the exact
+# silence this digest was built to break. An ERROR still exits 1 and fails the
+# unit, because a probe that could not run means the instrument is broken and
+# nothing has been ruled out.
+SuccessExitStatus=42
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

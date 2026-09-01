@@ -172,3 +172,31 @@ def test_all_run_invokes_every_listed_script_in_declared_order(
     ingest_cli._ingest_all(_INGESTION_DIR, 2026, _quiet_console())
 
     assert calls == list(ingest_cli.NFL_ALL_INGEST_SCRIPTS)
+
+
+def test_player_game_stats_refresh_runs_after_pbp_and_before_bulk(monkeypatch, tmp_path) -> None:
+    """plays is delete-then-insert every Tuesday; the matview must be rebuilt AFTER
+    ingest_pbp.R and before bulk (participation cascades off plays)."""
+    order: list[str] = []
+
+    class _R:  # subprocess.run stand-in
+        returncode = 0
+
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **kw: order.append(Path(cmd[1]).name) or _R()
+    )
+    monkeypatch.setattr(
+        ingest_cli,
+        "refresh_player_game_stats",
+        lambda db=None: order.append("REFRESH player_game_stats"),
+    )
+    for s in ingest_cli.NFL_ALL_INGEST_SCRIPTS:
+        (tmp_path / s).write_text("")
+
+    ingest_cli._ingest_all(tmp_path, None, _quiet_console())
+
+    assert (
+        order.index("ingest_pbp.R")
+        < order.index("REFRESH player_game_stats")
+        < order.index("ingest_bulk.R")
+    )

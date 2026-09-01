@@ -55,6 +55,8 @@ data/sibyl.db
 # A6 run-4 collection artifacts — the collector's clean-tree guard would
 # otherwise see its own sidecars as drift and refuse resume (PR #1929)
 data/research/rsi_run4/
+# A7 fresh-lineage out-dir (P-A7-7) — same rationale
+data/research/rsi_run4_a7/
 .claude/scheduled_tasks.lock
 
 # Paper trading state (regenerated at runtime)

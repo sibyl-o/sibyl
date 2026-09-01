@@ -400,7 +400,11 @@ def main(argv: list[str] | None = None) -> int:
     n_mismatches = asyncio.run(reconcile_all(targets))
     if n_mismatches:
         logger.warning("Reconciliation: %d/%d mismatches", n_mismatches, len(targets))
-        return 1
+        # 42 = ran to completion AND detected. This returned 1 until 2026-08-26,
+        # and the unit blessed 1 — so an uncaught exception (Python's default
+        # exit 1) was ALSO rendered "success", i.e. a crash was indistinguishable
+        # from a finding. 1 is now reserved for "the script broke".
+        return 42
     logger.info("All %d reconciliations clean", len(targets))
     return 0
 

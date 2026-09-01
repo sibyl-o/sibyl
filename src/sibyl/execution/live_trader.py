@@ -249,6 +249,32 @@ _PRE_GATE_RECORD_DOMAINS = _CRPS_FORECAST_DOMAINS | frozenset({"crypto"})
 # path would only re-record the same forecast, which record-once rightly suppresses.
 _RECORD_ONCE_DOMAINS = _PRE_GATE_RECORD_DOMAINS | frozenset({"economics", "mlb", "nfl", "nhl"})
 
+#: Kalshi NFL ticker team code -> the code the `games` table uses (nflfastR
+#: convention). The two disagree on exactly two teams, and the game-start guard
+#: looks kickoffs up BY TEAM PAIR, so every contract involving them resolved to
+#: no kickoff and the guard — correctly fail-closed — dropped the alpha record.
+#: NFL traded without recording a single measurable prediction.
+#:
+#: Measured 2026-08-29 by running the real `generate_nfl_contracts` against the
+#: live KXNFLGAME slate: 34 contracts, 32 distinct codes, exactly these two
+#: absent from `games`. Kept MINIMAL — an alias for a code the DB already has is
+#: a rewrite waiting to go wrong, and a test asserts the map stays that way.
+NFL_TICKER_TEAM_TO_DB: dict[str, str] = {
+    "JAC": "JAX",  # Jaguars
+    "LAR": "LA",  # Rams
+}
+
+
+def nfl_db_team_code(ticker_code: str) -> str:
+    """Translate a Kalshi ticker team code to the `games` table's code.
+
+    Unknown codes pass through UNCHANGED rather than raising or returning None:
+    an unrecognised team should miss in the query, where the guard's
+    transient-vs-terminal logic can reason about it, not vanish here.
+    """
+    return NFL_TICKER_TEAM_TO_DB.get(ticker_code, ticker_code)
+
+
 # Domains whose alpha-ledger recording is GUARDED against lookahead: a prediction
 # whose decision time is at/after the game's scheduled start is a non-forecast and
 # is dropped (fail-closed) rather than recorded (the MLB 07-11/12 burst root fix,
@@ -5716,12 +5742,16 @@ class LiveTrader:
             # playoff game. A (home, away) pair plays at most once in any 3-day window
             # across all seasons, so team + date-window is already unique; a late
             # (SNF/MNF) kickoff that rolls into the next UTC day still lands in it.
+            # Kalshi ticker codes are not the DB's codes for two teams; translate
+            # before the lookup or those games never resolve a kickoff.
+            db_home = nfl_db_team_code(home)
+            db_away = nfl_db_team_code(away)
             row = db.fetch_one(
                 "SELECT kickoff FROM games WHERE home_team = %s AND away_team = %s "
                 "AND kickoff IS NOT NULL AND kickoff::date "
                 "BETWEEN %s::date - INTERVAL '1 day' AND %s::date + INTERVAL '1 day' "
                 "ORDER BY kickoff LIMIT 1",
-                (home, away, game_date, game_date),
+                (db_home, db_away, game_date, game_date),
             )
         except Exception as exc:  # noqa: BLE001 — fail-soft, never block recording
             logger.warning("nfl kickoff lookup failed for %s: %s", contract_id, exc)

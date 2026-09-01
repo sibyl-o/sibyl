@@ -251,6 +251,7 @@ class TestScan:
                 [],
                 [],
                 [],
+                [],
             ],
         )
 
@@ -329,3 +330,41 @@ class TestScanSummary:
 
         summary = await scanner.scan()
         assert len(summary.active) == 2
+
+
+# ============================================================
+# Series discovery
+# ============================================================
+
+
+class TestSeriesDiscovery:
+    """Live API 2026-08-29: get_events(series_ticker='KXNFL') returns ZERO open
+    events; KXNFLGAME is its own series (34 events). The scanner must query it."""
+
+    def test_kxnflgame_is_a_listed_series(self) -> None:
+        from sibyl.domains.nfl.market_scanner import NFL_SERIES_TICKERS
+
+        assert "KXNFLGAME" in NFL_SERIES_TICKERS
+
+    @pytest.mark.asyncio
+    async def test_scan_queries_kxnflgame_series(self, mock_client: MagicMock) -> None:
+        async def _events(*, series_ticker: str, status: str | None = None, **_kw):
+            if series_ticker == "KXNFLGAME":
+                return [_make_event("KXNFLGAME-26SEP10SFLAR", series_ticker="KXNFLGAME")]
+            return []
+
+        mock_client.get_events = AsyncMock(side_effect=_events)
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXNFLGAME-26SEP10SFLAR-SF", event_ticker="KXNFLGAME-26SEP10SFLAR"),
+                _make_market("KXNFLGAME-26SEP10SFLAR-LAR", event_ticker="KXNFLGAME-26SEP10SFLAR"),
+            ]
+        )
+        scanner = NFLMarketScanner(mock_client)
+        summary = await scanner.scan(status="open")
+        queried = {c.kwargs["series_ticker"] for c in mock_client.get_events.call_args_list}
+        assert "KXNFLGAME" in queried
+        assert {m.ticker for m in summary.markets} == {
+            "KXNFLGAME-26SEP10SFLAR-SF",
+            "KXNFLGAME-26SEP10SFLAR-LAR",
+        }
