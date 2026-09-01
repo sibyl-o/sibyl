@@ -162,6 +162,34 @@ class TestExtractCauseHint:
         assert "Ollama" in hint
         assert "systemctl" in hint
 
+    def test_preflight_backend_down_matches_ollama_hint(self) -> None:
+        # OPS_TICKET #2876: run_batch's pre-flight fast-abort path ("run_batch:
+        # Ollama pre-flight failed (backend_down) — ...") was the only Ollama
+        # failure format NOT matched by the pattern. A clean pre-flight abort is
+        # the BEST failure mode (one log line, no 5×timeout grind), yet it
+        # produced the least actionable hint — "Exited with status 2" — instead
+        # of the Ollama restart/pull advice.
+        lines = [
+            "run_batch: Ollama pre-flight failed (backend_down) — "
+            "Ollama not reachable at http://localhost:11434 (connection refused)",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "Ollama" in hint
+        assert "systemctl" in hint
+        assert "Exited with status" not in hint
+
+    def test_preflight_model_missing_matches_ollama_hint(self) -> None:
+        # The model_missing pre-flight path emits the same prefix format and
+        # must receive the same actionable pull hint (OPS_TICKET #2876).
+        lines = [
+            "run_batch: Ollama pre-flight failed (model_missing) — "
+            "model 'llama3.1:8b' not available in Ollama (run: ollama pull llama3.1:8b)",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "Ollama" in hint
+        assert "systemctl" in hint
+        assert "Exited with status" not in hint
+
     def test_first_match_wins(self) -> None:
         # ModuleNotFoundError pattern comes first; status code shouldn't override.
         lines = [
