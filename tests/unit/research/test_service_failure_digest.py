@@ -223,6 +223,24 @@ class TestExtractCauseHint:
         assert "wedged" in hint
         assert "if EVERY item times out" in hint
 
+    def test_read_timeout_hint_wins_over_preflight_failed_hint(self) -> None:
+        # Precedence artifact for the #1897 x #1872 rebase (panel F12): #1872
+        # extended the generic Ollama pattern to a THIRD alternative,
+        # "run_batch: Ollama pre-flight failed", and #1897 added the
+        # timeout-specific pattern as a separate, earlier tuple entry. A journal
+        # tail carrying BOTH a timeout-specific line AND a generic-pattern line
+        # (here, the new pre-flight alternative) must still resolve to the
+        # timeout-specific hint — proving the rebase kept the timeout pattern
+        # ordered ahead of the full 3-alternative generic pattern, not just the
+        # pre-#1872 2-alternative one.
+        lines = [
+            "Ollama read timeout after 300.0s: timed out",
+            "run_batch: Ollama pre-flight failed (backend_down) — "
+            "Ollama not reachable at http://localhost:11434 (connection refused)",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint
+
     def test_first_match_wins(self) -> None:
         # ModuleNotFoundError pattern comes first; status code shouldn't override.
         lines = [
