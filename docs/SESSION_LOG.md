@@ -3944,13 +3944,31 @@ file until that tick runs.
    (`systemctl --user show sibyl-verdict-shepherd.service -p MemoryPeak`)
    into a comment on `deploy/systemd-user/sibyl-verdict-shepherd.service`'s
    `MemoryMax=512M` line, and right-size the cap if the measurement is not
-   comfortably under it.
-5. Operator B-3 alongside: mark PR #1948 ready for review, `just safe-merge
+   comfortably under it. **Note:** spec §6's falsifier is pre-registered
+   against BOTH pilot PRs at n≈2 (A7 + A8); with A8 dormant, this tick can
+   only evaluate it at n=1 (A7 alone) — the falsifier's intended n=2 read
+   waits on A8's real identity being pinned, not on this deploy.
+5. **Known failure modes (read before assuming a break):**
+   a. A stray merged/closed PR under `docs/adjudications/` with no matching
+      job (or a malformed path under that prefix) reds the shepherd's poll
+      phase every tick until it's closed or relocated — this is the
+      intended fail-loud behavior (§3.5/§6 Authority), not a bug; the
+      symptom is `errors=1`/exit `1` from `RuntimeError: ... has no
+      matching shepherd job`.
+   b. If the shepherd is masked/stopped while ~100+ PRs merge, an
+      adjudication PR can age out of `gh pr list --limit 100` before a tick
+      ever sees it, and its decision never records — the job wedges
+      "open" forever. Symptom: the pending annotation
+      (`rsi_launch_preflight.py`) never clears for that identity. Recovery:
+      re-merge (or re-open/re-close) the PR to put it back inside the
+      window, or hand-append a ledger row per `shepherd_store.Adjudication`'s
+      format.
+6. Operator B-3 alongside: mark PR #1948 ready for review, `just safe-merge
    1948`.
-6. Close flood issues #2044, #2043, #2034, #2023, #2002, #1936, #1987,
+7. Close flood issues #2044, #2043, #2034, #2023, #2002, #1936, #1987,
    referencing the B-4 liveness-coalescing PR (`b9259245`) as the retro-
    coalescence fix — explicit, not auto-closed by the merge.
-7. `scripts/rsi_launch_preflight.py` smoke: run it and confirm it prints the
+8. `scripts/rsi_launch_preflight.py` smoke: run it and confirm it prints the
    two pending adjudications (both A7 rows, or whatever the ledger holds at
    that point) — read-only, fail-open, always exit 0.
 

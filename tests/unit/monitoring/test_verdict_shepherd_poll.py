@@ -606,6 +606,119 @@ class TestConflictingAdjudication:
         assert (first.conflict_pages, second.conflict_pages) == (1, 0)
 
 
+class TestClosureSurvivesACrashBetweenAppendAndClose:
+    """The Important fix (whole-branch review): `_already_recorded`'s
+    early-`continue` used to skip job closure entirely at all three sites
+    (`_poll_merged`'s valid branch, its malformed branch, `_poll_withdrawn`).
+    If a crash landed between `store.append_adjudication` and the matching
+    close call, the row was on the ledger but the job stayed "open"
+    forever — every later poll would hit `_already_recorded` and `continue`
+    right past closure again (preflight lies, spurious 24h repage, and
+    under `--general` the held coalescing key folds future same-pair
+    verdicts onto an already-answered PR).
+
+    Each test simulates the crash window directly — seed the adjudication
+    row via `store.append_adjudication` but leave the job `"open"` (as if
+    `_close_jobs_for_pr`/`_close_job` never ran) — then re-polls the same
+    PR and asserts the job folds closed, with no new row and no page."""
+
+    def test_valid_merged_branch_closes_the_orphaned_job(self, tmp_path: Path) -> None:
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))  # crash window: never closed
+        store.append_adjudication(
+            Adjudication(
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                decided_at=_epoch("2026-09-01T10:00:00Z"),
+                decision="adopt",
+                chosen_option="option-1",
+                pr_url=_PR_URL,
+                merge_commit_sha=_MERGE_SHA,
+                operator_note="going with option 1",
+            )
+        )
+        memo = _memo_with_block(_filled_block(decided_at="2026-09-01T10:00:00Z"))
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo}),
+            transport=transport,
+        )
+
+        assert outcome.rows == []  # the ledger already had this row
+        assert len(store.adjudications()) == 1  # still exactly one — no duplicate
+        assert store.open_job_for("RSI-A7", "TERMINAL") is None  # no longer wedged open
+        [got] = store.jobs()
+        assert got.status == "done"
+        assert transport.sent == []  # a closure-only pass never pages
+
+    def test_malformed_merged_branch_closes_the_orphaned_job(self, tmp_path: Path) -> None:
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))  # crash window: never closed
+        store.append_adjudication(
+            Adjudication(
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                decided_at=_epoch("2026-09-01T10:05:00Z"),
+                decision="parse_error",
+                chosen_option=None,
+                pr_url=_PR_URL,
+                merge_commit_sha=_MERGE_SHA,
+                operator_note="no fence here",
+            )
+        )
+        memo = "no fence here\n"
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[_pr()]),
+            read_merged_memo=_FakeReadMergedMemo({(_MEMO_PATH, _MERGE_SHA): memo}),
+            transport=transport,
+        )
+
+        assert outcome.rows == []
+        assert len(store.adjudications()) == 1
+        assert store.open_job_for("RSI-A7", "TERMINAL") is None
+        [got] = store.jobs()
+        assert got.status == "done"
+        assert transport.sent == []  # a re-page would burn the durable cap for nothing
+
+    def test_withdrawn_branch_closes_the_orphaned_job(self, tmp_path: Path) -> None:
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(status="open"))  # crash window: never closed
+        pr = _pr(sha=None, closed_at="2026-09-02T08:00:00Z")
+        store.append_adjudication(
+            Adjudication(
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                decided_at=_epoch("2026-09-02T08:00:00Z"),
+                decision="withdrawn",
+                chosen_option=None,
+                pr_url=_PR_URL,
+                merge_commit_sha=_PR_URL,
+                operator_note="PR closed without merging.",
+            )
+        )
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(closed=[pr]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=transport,
+        )
+
+        assert outcome.rows == []
+        assert len(store.adjudications()) == 1
+        assert store.open_job_for("RSI-A7", "TERMINAL") is None
+        [got] = store.jobs()
+        assert got.status == "withdrawn"
+        assert transport.sent == []
+
+
 class TestStructuralGuards:
     def test_two_memo_files_in_one_pr_refused_loudly(self, tmp_path: Path) -> None:
         store = ShepherdStore(tmp_path)

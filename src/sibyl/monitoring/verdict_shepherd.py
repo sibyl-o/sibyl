@@ -710,12 +710,15 @@ def _parse_decided_at(raw: str) -> float:
 
 def _already_recorded(store: ShepherdStore, identity: Identity, merge_commit_sha: str) -> bool:
     """Whether `store.append_adjudication` would treat `(identity,
-    merge_commit_sha)` as a duplicate. Checked BEFORE any work for a PR
-    (job closure, paging) — not just before the store write itself — so a
-    duplicate poll of an already-recorded PR is a full no-op: re-running
-    job closure is merely wasteful (folding makes it idempotent), but
-    re-running the parse-error page would burn the durable ≤2-page cap on
-    every repeat tick for no reason."""
+    merge_commit_sha)` as a duplicate. Checked BEFORE the store write and
+    before any PAGING for a PR — but NOT before job closure. A crash
+    between `store.append_adjudication` and the matching `_close_jobs_for_
+    pr`/`_close_job` call in an earlier poll can leave the row recorded
+    but the job(s) still "open"; every call site re-closes (idempotent —
+    `_close_job` skips a job already at `status`) before its `continue` so
+    that window can't wedge a job open forever. Never re-append a row and
+    never re-page on this path — the ledger and the operator were already
+    told once; only the closure was missed."""
     return any(
         (a.identity, a.merge_commit_sha) == (identity, merge_commit_sha)
         for a in store.adjudications()
@@ -924,6 +927,15 @@ def _poll_merged(
             assert decided_at is not None
             identity = parsed.identity
             if _already_recorded(store, identity, sha):
+                # The adjudication row is already on the ledger, but a
+                # crash between `store.append_adjudication` and this same
+                # `_close_jobs_for_pr` call in an EARLIER poll can leave
+                # the job(s) still "open" — closure is the only thing this
+                # branch still owes. Idempotent either way (`_close_job`
+                # skips a job already at `status`), and deliberately no
+                # new adjudication row / no page: the ledger and the
+                # operator were already told about this PR once.
+                _close_jobs_for_pr(store, pr_url=pr_url, status="done")
                 continue
             if identity in store.adjudicated_identities():
                 # Ruling 14 (task-9 fix round 1): a SECOND PR merging an
@@ -984,6 +996,11 @@ def _poll_merged(
             )
         identity = primary.identity
         if _already_recorded(store, identity, sha):
+            # Same crash-window wedge as the valid-block branch above: the
+            # row is already recorded but an earlier poll may have died
+            # before closing the job(s). Close (idempotent) and stop —
+            # no new row, no re-page.
+            _close_jobs_for_pr(store, pr_url=pr_url, status="done")
             continue
         closed_raw = str(pr.get("closedAt") or "")
         row_decided_at = _parse_decided_at(closed_raw) if closed_raw else time.time()
@@ -1040,6 +1057,11 @@ def _poll_withdrawn(
             # merge_commit_sha)` a stable, PR-specific dedup key exactly
             # like the merged branches above use the real merge sha.
             if _already_recorded(store, job.identity, pr_url):
+                # Same crash-window wedge as `_poll_merged`: the row is
+                # already recorded but an earlier poll may have died
+                # before closing this job. Close (idempotent) and stop —
+                # no new row, no re-page.
+                _close_job(store, job, status="withdrawn")
                 continue
             if job.identity in store.adjudicated_identities():
                 # Ruling 14: this identity's real decision already lives
@@ -1143,10 +1165,15 @@ def poll_merged_adjudications(
     next eligible verdict of that pair takes the pack -> new-PR path instead
     of being folded into an already-decided question.
 
-    **Duplicate polls are a full no-op** (:func:`_already_recorded`, checked
-    before any work): re-polling an already-recorded PR neither re-closes
-    jobs (harmless but wasteful) nor re-pages (NOT harmless — it would burn
-    the durable ≤2-page cap on every repeat tick).
+    **Duplicate polls never re-append or re-page** (:func:`_already_recorded`,
+    checked before the write and before paging): re-polling an
+    already-recorded PR never writes a second row and never re-pages (NOT
+    harmless — it would burn the durable ≤2-page cap on every repeat tick).
+    It DOES still re-close jobs for that PR — idempotent when an earlier
+    poll already closed them, and load-bearing when it didn't: a crash
+    between ``append_adjudication`` and the matching closure call in an
+    earlier poll leaves the row recorded but the job(s) "open" forever
+    unless a later poll closes them here.
 
     **One terminal decision per identity (Ruling 14, task-9 fix round 1).**
     A valid MERGED decision and a WITHDRAWN closure both check
