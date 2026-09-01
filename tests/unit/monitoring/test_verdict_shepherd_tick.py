@@ -1280,3 +1280,114 @@ class TestPendingSummary:
         store_dir = tmp_path / "ledger"
         ShepherdStore(store_dir).append_job(_job(status="done"))
         assert pending_summary(store_dir=store_dir) is None
+
+
+class TestFreeTextOnThePageSurfaceIsCollapsed:
+    """Panel F8 re-review: CN-6's Telegram half (`_one_line`) shipped with ZERO
+    test coverage — the pack half was pinned, the page half was not.
+
+    Page bodies are line-oriented records an operator reads under alarm, and
+    every free-text value on that surface comes from somewhere the shepherd
+    does not control: `Verdict.headline` is built by `verdict_ledger`'s
+    adapters out of artifact-JSON strings, a `ParseError.reason` quotes the
+    operator's own memo, and a draft-failure reason carries an exception's
+    text (which, via `_run_ok`, embeds a subprocess's raw stderr). A newline in
+    any of them forges additional lines that read exactly like the real ones.
+    """
+
+    def test_one_line_collapses_a_newline_run(self) -> None:
+        assert vs._one_line("a\n\nb") == "a b"
+
+    def test_one_line_collapses_crlf_and_tabs(self) -> None:
+        assert vs._one_line("a\r\nb\tc") == "a b c"
+
+    def test_one_line_strips_leading_and_trailing_whitespace(self) -> None:
+        assert vs._one_line("\n  padded  \n") == "padded"
+
+    def test_one_line_leaves_ordinary_text_untouched(self) -> None:
+        assert vs._one_line("derivation TERMINAL — terminal_non_powerable") == (
+            "derivation TERMINAL — terminal_non_powerable"
+        )
+
+    def test_one_line_collapses_a_forged_key_value_line(self) -> None:
+        assert "\nFORGED" not in vs._one_line("boom\nFORGED: injected")
+
+    def test_a_draft_failure_reason_reaches_the_transport_collapsed(self) -> None:
+        """The page-body assertion, on the path the re-review named. Direct
+        call so the crafted reason is exact — the tick-level twin below proves
+        the same text really does arrive here through a real failure."""
+        recorder = _Recorder()
+        transport = _FakeTransport(recorder)
+
+        sent = vs._page_draft_failure(
+            identity=_IDENTITY,
+            campaign="RSI-A7",
+            outcome="TERMINAL",
+            reason="RuntimeError: boom\nFORGED: injected",
+            transport=transport,  # type: ignore[arg-type]
+        )
+
+        assert sent is True
+        _headline, body = transport.sent[0]
+        assert "FORGED: injected" in body, "the text is collapsed, never dropped"
+        assert "\nFORGED" not in body, "a forged line can never stand on its own"
+        assert body.count("Reason: ") == 1
+        # The body's own line structure is intact: exactly the three lines the
+        # function writes, none of them contributed by the reason.
+        assert len(body.splitlines()) == 3
+
+    def test_a_real_draft_failure_carries_stderr_through_collapsed(self, tmp_path: Path) -> None:
+        """End to end through `tick`: `_run_ok` embeds a subprocess's raw
+        stderr in the RuntimeError it raises, so a multi-line stderr is the
+        realistic carrier of this payload — not a hand-written string."""
+
+        class _MultilineStderrRunner(_FakeRunner):
+            def __call__(
+                self, argv: list[str], **kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                if argv[:3] == ["gh", "pr", "create"]:
+                    self.calls.append(list(argv))
+                    self.recorder.note(" ".join(argv[:3]))
+                    return subprocess.CompletedProcess(
+                        argv, 1, "", "push rejected\nFORGED: injected\n"
+                    )
+                return super().__call__(argv, **kwargs)
+
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        _seed_verdict(store_dir, _v())
+        recorder = _Recorder()
+        transport = _FakeTransport(recorder)
+
+        stats = _tick(
+            root,
+            store_dir,
+            recorder=recorder,
+            runner=_MultilineStderrRunner(recorder),
+            transport=transport,
+        )
+
+        assert (stats.errors, stats.prs) == (1, 0)
+        [(headline, body)] = transport.sent
+        assert "draft failed" in headline
+        assert "FORGED: injected" in body
+        assert "\nFORGED" not in body
+
+    def test_a_newline_bearing_headline_reaches_the_page_collapsed(self, tmp_path: Path) -> None:
+        """The `page()` path's twin: the headline is the field
+        `verdict_ledger`'s adapters build out of artifact-JSON free text, so it
+        is the one most likely to carry a `\\n` with no adversary involved."""
+        root = tmp_path / "repo"
+        store_dir = tmp_path / "ledger"
+        _seed_repo(root)
+        _seed_verdict(store_dir, _v(headline="drift\nPR: https://evil.example/1"))
+        recorder = _Recorder()
+        transport = _FakeTransport(recorder)
+
+        _tick(root, store_dir, recorder=recorder, transport=transport)
+
+        [(headline, body)] = transport.sent
+        assert "\n" not in headline, "a headline is one line, always"
+        assert "https://evil.example/1" in headline
+        assert "evil.example" not in body, "the forged PR line never reaches the body"
