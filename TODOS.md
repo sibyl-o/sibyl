@@ -8,6 +8,14 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-08-31 (Verdict Shepherd M1, launch preflight)
+
+Provenance: `docs/superpowers/specs/2026-08-31-verdict-shepherd-design.md` §5/§6/§7 + Task 7's recorded residual (`.superpowers/sdd/2026-08-31-verdict-shepherd-m1/task-7-report.md`). Task 11 shipped `scripts/rsi_launch_preflight.py` (the §7 read-only, fail-open touchpoint annotation) this session; these are its named-but-deferred follow-ups, none of which gates Milestone 1.
+
+- [ ] **VS-1 (P3) — Weekly pull-failure audit agent.** §7's second "cheap adjacency": grep for verdict-like artifacts (a collector row, a shepherd job) with no push subscriber that ever fired for them — i.e. a verdict that should have produced a page or a PR and did not — and file fix-PRs for the gap. Deferred at design time as recorded, not built with Milestone 1. (spec §7)
+- [ ] **VS-2 (P3) — General eligibility flag flip, gated on the §6 system bars.** Milestone 1 runs the shepherd against the explicit identity allowlist `{A7, A8}` only (`--allowlist`, the CLI's default; `--general` exists but is not the M1 default). Flipping to unrestricted eligibility over the 81-row backlog is "a separate, later flag flip gated on the fidelity bar" — do not sweep history until §6's pre-registered acceptance bars (N1 null-test, coverage/dedup, latency, isolation, authority, fidelity lint) are observed to pass. (spec §5, §6)
+- [ ] **VS-3 (P3) — `num_turns`-missing NULL hole in the frozen `claude_cli.py`.** Bare-mode's turn guarantee raises only when the CLI envelope's `num_turns` key is present and `!= 1`; a MISSING key does not raise at all (recorded residual since Task 7, pinned by `test_missing_num_turns_key_does_not_raise_documented_residual`, accepted on review — Task 7 Ruling: "the fix belongs to a deliberate sha-pinned re-freeze of claude_cli, out of M1 scope"). `src/sibyl/claude_cli.py` is a FROZEN artifact (sha-pinned by `rsi_a7_collect.INSTRUMENT_HASHES`) — close this at the next deliberate re-freeze of the A7/A8 instrument, never by editing it out of band. (global-constraints.md; task-7-report.md)
+
 ## Open — Session 2026-08-29 (NFL player-prop observer, Phase 0)
 
 Provenance: `docs/superpowers/specs/2026-08-29-nfl-player-props-design.md` §9 risks/open-verification-items + pre-registration follow-up. Phase 0 (observer, record-only) shipped this session; these are the tracked non-blocking follow-ups, none of which gates the Phase-0 observer itself.
