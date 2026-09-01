@@ -3839,3 +3839,153 @@ and the difficulty bar for the Kalshi n=19 look (≈Sep 22). Prereg §1 filled
 and LOCKED via #2028 (`0e0faf67`, panel-reviewed; a leg's "sign inverted"
 CRITICAL refuted — excess = market − model, negative ⇒ market better),
 eleven days before the first settlement it governs.
+
+## Session 2026-08-31 — Verdict Shepherd M1 ships: the agent layer's first loop (12-task plan, `docs/superpowers/specs/2026-08-31-verdict-shepherd-design.md` v2 F6; branch `claude/verdict-shepherd-2026-08-31`, commit chain `df63e5fb..66002a98`, pushed, PR not yet opened)
+
+**The problem this closes was measured, not argued.** `rsi-canary` HALT sat
+unread 3 days (written Aug 20, read Aug 23); `a6-collect` TERMINAL sat 2 days;
+A7's `terminal_non_powerable` TERMINAL sat 3 days — AFTER the exit-contract +
+verdict-collector bootstrap had already shipped (`2026-08-23-rsi-unblocking-
+bootstrap.md`: exit contract on 42, verdict collector B-7, stale-rationale
+B-5). The collector substrate works (verified live on gmk: `sibyl-verdict-
+collect.timer` every 5 min, 81 verdicts recorded, actionable ones paged), but
+delivery is a headline, not a decision surface — the read-the-artifact /
+re-derive-the-criterion / weigh-options work still landed entirely on the
+operator, every time, for verdicts whose compute had taken hours. A daily
+digest does not fix a pull failure; a decision has to be staged, not summarized.
+
+**What shipped.** Seven-leg `panel_consult` (F5) ranked seven candidate shapes
+7/7 for this one; a seven-leg spec review (F6) fixed four localized Criticals
+before build. Twelve tasks across six waves (W0 parallel T1-T3; W1 T4 alone;
+W2 T5→T6; W3 T7→T8→T9→T10a strictly sequential — one shared file; W4 T10b∥T10c
+parallel; W5 T11→T12), every task reviewed and most needing one fix round
+before Approved:
+
+- `shepherd_store.py` — `ShepherdStore`/`ShepherdJob`/`Adjudication`/`eligible()`/
+  `campaign_of()`/`PILOT_IDENTITIES`, the two append-only ledgers, page cap and
+  one-terminal-decision-per-identity enforced IN the store.
+- `shepherd_pack.py` — deterministic, 256 KiB-budgeted, tripwire-scanned bare-
+  mode context pack; a hardcoded per-campaign document allowlist, never agent
+  search.
+- `shepherd_memo.py` — the drafting prompt, memo lint, and identity-bearing
+  decision-fence parse; exactly one fence occurrence enforced at both ends.
+- `verdict_shepherd.py` — `draft_memo` (bare `ClaudeCliClient`, `strict_budget=
+  True`) → `open_adjudication_pr` (throwaway worktree, draft-only, empty body)
+  → `page`/`maybe_repage` (`parse_mode=None`) → `poll_merged_adjudications`
+  (→ `PollOutcome(rows, conflict_pages)`) composed by `tick()` (`.shepherd.lock`,
+  one draft per tick, per-phase containment) → `TickStats`.
+- CLI `sibyl monitor verdict-shepherd` — the 0 clean / **42** detected (a PR
+  staged, a confirmed page, or a parse-error row) / 1 broken exit contract,
+  `--allowlist`/`--general`/`--pending`.
+- `sibyl-verdict-shepherd.{service,timer}` — 15-min cadence, `sibyl-research.
+  slice`, `SuccessExitStatus=42` blessed (deliberately distinct from clean `0`,
+  the inverse of the A7/#2010 lesson where a hidden `SuccessExitStatus=2` let a
+  real TERMINAL verdict look clean for 3 days).
+- `scripts/rsi_launch_preflight.py` — read-only, fail-open, always-exit-0
+  pending-verdict annotation for the launch path; frozen `claude_cli.py`/
+  `rsi_a7_collect.py` untouched throughout (verified byte-identical at every
+  review).
+
+**M1's live scope is effectively RSI-A7 only — this corrects the plan's own
+assumption, not just an implementation detail.** `PILOT_IDENTITIES` was
+read-then-pinned against gmk's real 162-row verdict ledger (read-only ssh,
+2026-08-31), not the brief's assumed layout. A7 is real, sealed under
+`run="rsi_run4_a7"`. **A8 has zero rows in the ledger** — zero `VOID`
+outcomes, zero rows whose `run`/`attempt` mention "a8" — because its VOID
+determination lives only in `docs/preregistration/2026-08-30-a8-path-
+forward.md`, a document no collector adapter watches, not a `data/research/`
+artifact. `PILOT_IDENTITIES["a8"]` is therefore a four-`"UNVERIFIED"` string
+placeholder — structurally unmatchable by `eligible()`/`ack_key`, by design,
+never a guessed tuple. **The first manual tick against `--allowlist a7,a8`
+will produce ONE draft PR (A7), not two** — A8 activates only when a real A8
+verdict artifact exists for the collector to ingest, or the campaign is
+seeded another way; never by writing a synthetic row into gmk's production
+verdict ledger, which would falsify collector provenance.
+
+**Operational residuals, carried forward explicitly rather than silently:**
+a hard process kill (SIGKILL/OOM/reboot) mid-PR-creation can leak the
+`open_adjudication_pr` throwaway git worktree and block all future retries
+for that identity — recover with `git worktree remove --force <path> &&
+git worktree prune` (see the deploy checklist below). `MemoryMax=512M` on
+`sibyl-verdict-shepherd.service` is an explicit **UNMEASURED** placeholder —
+the `TimeoutStartSec=1500` budget is reasoned (one 600s Claude CLI call + one
+600s lint-retry call + overhead), but nothing has yet measured the `claude`
+child process's real RSS; the checklist below records it on the first live
+tick. This checkout also carries no `data/research/rsi_run4_a7/` artifact
+directory, so **the first live gmk tick is the first real exercise of the
+pack-assembly path end to end** — a missing artifact there is a *contained*
+failure (per-phase error → `errors=1` → exit `1` → `OnFailure` page), not a
+crash, by construction (`shepherd_pack.assemble`'s `KeyError`/`ValueError`
+paths + `tick`'s per-phase containment), but it is untested against the real
+file until that tick runs.
+
+**DEPLOY CHECKLIST (controller/operator on gmk):**
+
+1. `ssh gmk && cd /home/sibyl/sibyl && git pull && scripts/sync_user_units.sh
+   && systemctl --user daemon-reload`.
+2. `systemctl --user enable --now sibyl-verdict-shepherd.timer`; verify BOTH
+   `sibyl-verdict-collect.service` and `sibyl-verdict-shepherd.service` report
+   `Slice=sibyl-research.slice` (`systemctl --user show sibyl-verdict-collect
+   .service sibyl-verdict-shepherd.service -p Slice`).
+3. **Ledger-writer fixtures green BEFORE any adjudication PR is merged** —
+   this is an ordering constraint, not a suggestion (design §3.5's own
+   ordering gate + plan §5's "ledger-writer fixture test precedes any
+   merge"). Run: `pytest tests/unit/monitoring/test_verdict_shepherd_poll.py
+   -q` (**correction to the plan's assumed path** — the brief pinned
+   `tests/unit/monitoring/test_verdict_shepherd.py -k poll -q`, but the
+   shipped test suite split `verdict_shepherd.py`'s coverage across four
+   files by task — `_draft`/`_poll`/`_pr_page`/`_tick` — so no single
+   `test_verdict_shepherd.py` exists; `_poll` is the ledger-writer file this
+   step means, 24 tests, verified green on this checkout).
+4. One manual tick: `sibyl monitor verdict-shepherd --allowlist a7,a8`.
+   Expect **ONE** draft PR + one confirmed page on tick 1 (A7 only — see the
+   A8-dormancy note above), not two; a second identity result, if any,
+   surfaces no earlier than tick 2. Record the service's peak RSS
+   (`systemctl --user show sibyl-verdict-shepherd.service -p MemoryPeak`)
+   into a comment on `deploy/systemd-user/sibyl-verdict-shepherd.service`'s
+   `MemoryMax=512M` line, and right-size the cap if the measurement is not
+   comfortably under it. **Note:** spec §6's falsifier is pre-registered
+   against BOTH pilot PRs at n≈2 (A7 + A8); with A8 dormant, this tick can
+   only evaluate it at n=1 (A7 alone) — the falsifier's intended n=2 read
+   waits on A8's real identity being pinned, not on this deploy.
+5. **Known failure modes (read before assuming a break):**
+   a. A stray merged/closed PR under `docs/adjudications/` with no matching
+      job (or a malformed path under that prefix) reds the shepherd's poll
+      phase every tick until it's closed or relocated — this is the
+      intended fail-loud behavior (§3.5/§6 Authority), not a bug; the
+      symptom is `errors=1`/exit `1` from `RuntimeError: ... has no
+      matching shepherd job`.
+   b. If the shepherd is masked/stopped while ~100+ PRs merge, an
+      adjudication PR can age out of `gh pr list --limit 100` before a tick
+      ever sees it, and its decision never records — the job wedges
+      "open" forever. Symptom: the pending annotation
+      (`rsi_launch_preflight.py`) never clears for that identity. Recovery:
+      re-merge (or re-open/re-close) the PR to put it back inside the
+      window, or hand-append a ledger row per `shepherd_store.Adjudication`'s
+      format.
+6. Operator B-3 alongside: mark PR #1948 ready for review, `just safe-merge
+   1948`.
+7. Close flood issues #2044, #2043, #2034, #2023, #2002, #1936, #1987,
+   referencing the B-4 liveness-coalescing PR (`b9259245`) as the retro-
+   coalescence fix — explicit, not auto-closed by the merge.
+8. `scripts/rsi_launch_preflight.py` smoke: run it and confirm it prints the
+   two pending adjudications (both A7 rows, or whatever the ledger holds at
+   that point) — read-only, fail-open, always exit 0.
+
+**Doc sync (this task, Task 12):** CLAUDE.md monitoring-row sentence,
+`docs/KEY_CLASSES.md` entries, `deploy/README.md` (slice + shepherd pair +
+collector `OnFailure`/`Slice` change), this entry, and four new
+`src/sibyl/monitoring/README.md` table rows. `just stats` (`--check`) shows
+real drift as of this session — 4 new `src/` files (`shepherd_store.py`/
+`shepherd_pack.py`/`shepherd_memo.py`/`verdict_shepherd.py`; the plan's "+5"
+counted `scripts/rsi_launch_preflight.py` too, but that file lives outside
+`src/` and the stat tracks `src/` only) and 2 new deploy units (496→498) —
+left for `just stats-fix` to apply rather than hand-edited, per the
+Documentation Sync convention that these lines are generated. Pre-existing,
+out-of-scope-for-this-task finding: `tests/unit/scripts/
+test_check_hardcoded_paths.py::test_real_repo_exits_clean` fails on this
+branch — `shepherd_store.py`'s own provenance docstring cites the real gmk
+path `/home/sibyl/sibyl/data/verdict_ledger/verdicts.log` verbatim (Task 4's
+deliberate, verified-real citation), which the hardcoded-path linter flags
+as 1 new unanchored absolute path; a source-code fix is out of this docs-only
+task's scope and is left for the operator/next task to anchor or allowlist.

@@ -133,6 +133,8 @@ _MACHINE_READ_PREFIXES = (
     ".github/",
     "skills/",
     "docs/adr/",
+    # adjudication memos: machine-parsed decision blocks (verdict-shepherd spec §3.3/§3.5)
+    "docs/adjudications/",
     "docs/api/",
     "docs/preregistration/",
     "docs/superpowers/",

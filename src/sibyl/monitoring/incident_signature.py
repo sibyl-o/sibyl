@@ -55,6 +55,29 @@ _LIVENESS_KEY_PREFIX = "unit liveness " + _FAILED_UNITS_MARKER
 _LIVENESS_SIG_ANCHOR = "|" + _LIVENESS_KEY_PREFIX
 LIVENESS_SIG_LIKE = "%" + _LIVENESS_SIG_ANCHOR + "%"
 
+# --- B-4 (2026-08-31): membership-free family keys for BOTH liveness shapes.
+#
+# The CRITICAL family above still forked one signature per DISTINCT failed-unit
+# SET — membership churn (a unit joining/leaving the failing set) minted a fresh
+# incident every audit run (the live 6-issue flood: #2044/#2043/#2034/#1987).
+# The WARNING family (`unit liveness: N warning finding(s), ...`) carries no
+# `.service` token at all, so it fell through the set-key rule entirely and
+# forked on the volatile TIMER NAME via the generic volatile-token path instead
+# (#2023/#2002/#1936). Both are now ONE incident per family, permanently: the
+# family key is a fixed wildcard string that never varies with membership, and
+# the full membership payload survives as `detail` for the occurrence record
+# (coalescing groups, never drops — see `canonical_liveness`).
+_LIVENESS_WILDCARD_TAIL = "*"
+_LIVENESS_CRITICAL_KEY = _LIVENESS_KEY_PREFIX + _LIVENESS_WILDCARD_TAIL
+# Anchored the same way `_LIVENESS_PREFIX_RE` is: the marker must sit right at
+# the start of the reason so a message merely quoting "N warning finding(s)"
+# elsewhere in free text (a digest/summary alert) is not misread as this shape.
+_LIVENESS_WARNING_PREFIX_RE = re.compile(
+    r"^\s*unit liveness:\s*\d+\s+warning finding\(s\)", re.IGNORECASE
+)
+_LIVENESS_WARNING_KEY_PREFIX = "unit liveness warnings="
+_LIVENESS_WARNING_KEY = _LIVENESS_WARNING_KEY_PREFIX + _LIVENESS_WILDCARD_TAIL
+
 # The paper-daemon watchdog's alert family ("Paper daemon(s) not active:
 # unit=state, ..."). Same anchored-prefix discipline as unit liveness above —
 # the rewrite is destructive, so it must fire only when the reason IS a
@@ -70,28 +93,49 @@ def canonical_scope(entity: str | None) -> str:
     return entity.strip().lower()
 
 
-def _canonicalize_service_enumeration(reason: str) -> str | None:
-    """Stable set key for a unit-liveness enumeration, or None if not one.
+def canonical_liveness(reason: str) -> tuple[str, str] | None:
+    """Membership-free ``(family_key, detail)`` for a unit-liveness alert.
 
-    The unit-liveness alert embeds the CURRENT set of failed systemd units as a
-    free-text list whose order AND length change every audit run, so each run
-    minted a fresh signature (10 issues for ~8 failed units — the growing-tail
-    bug). Key purely on the SORTED, DEDUPED set of unit names so the same set in
-    any order — and regardless of the leading finding-count — yields ONE
-    signature.
+    Two liveness alert shapes exist, and BOTH forked a signature per instance
+    before B-4 (the live 6-issue flood):
 
-    Returns None (leave the message alone) unless the reason IS a unit-liveness
-    alert. This rewrite discards every non-unit token, so firing it on any
-    message that merely MENTIONS a `.service` would collapse unrelated faults
-    naming the same unit into one incident, hiding a genuine one.
+    * CRITICAL — ``unit liveness failed_units=a.service,b.service,...`` — used
+      to key on the sorted, deduped failed-unit SET, so a set that grows or
+      shrinks (a unit joining/leaving the failing set) minted a fresh
+      signature every audit run.
+    * WARNING — ``unit liveness: N warning finding(s), ... timer NAME ...`` —
+      carries no ``.service`` token at all, so it fell through the set-key
+      rule entirely and forked on the volatile TIMER NAME via the generic
+      volatile-token path instead.
+
+    Both now return a FIXED wildcard ``family_key`` per family — stable across
+    any membership churn — while ``detail`` carries the full membership
+    payload (the failed-unit set, or the warning tail) for the occurrence
+    record. The membership is never dropped, only moved out of the signature
+    (coalescing groups, never drops).
+
+    Returns None unless ``reason`` IS a unit-liveness alert. The CRITICAL
+    rewrite discards every non-unit token when building ``detail``, so gating
+    on more than "mentions a `.service`" matters here too — a message that
+    merely MENTIONS one without being an actual unit-liveness alert must not
+    be rewritten (panel review, #1544).
     """
     if not _LIVENESS_PREFIX_RE.match(reason):
         return None
+    if _LIVENESS_WARNING_PREFIX_RE.match(reason):
+        _, _, tail = reason.partition("unit liveness")
+        return _LIVENESS_WARNING_KEY, tail.strip()
     services = _SERVICE_RE.findall(reason)
     if not services:
         return None
     uniq = sorted({svc.lower() for svc in services})
-    return _LIVENESS_KEY_PREFIX + ",".join(uniq)
+    return _LIVENESS_CRITICAL_KEY, _FAILED_UNITS_MARKER + ",".join(uniq)
+
+
+def canonical_liveness_key(reason: str) -> str | None:
+    """The family key alone — see :func:`canonical_liveness`."""
+    result = canonical_liveness(reason)
+    return result[0] if result is not None else None
 
 
 def _canonicalize_paper_daemon_enumeration(reason: str) -> str | None:
@@ -125,9 +169,10 @@ def _canonicalize_paper_daemon_enumeration(reason: str) -> str | None:
 def parse_liveness_signature(signature_debug: str) -> tuple[str, frozenset[str]] | None:
     """Split a liveness ``signature_debug`` into (family, failed-unit set).
 
-    Inverse of :func:`_canonicalize_service_enumeration`, so the supersede sweep
-    can compare unit sets with no schema change — the set is already durably
-    encoded in ``incidents.signature_debug`` (``event_type|domain|entity|tmpl``).
+    Inverse of the CRITICAL branch of :func:`canonical_liveness`, so the
+    supersede sweep can compare unit sets with no schema change — the set is
+    already durably encoded in ``incidents.signature_debug``
+    (``event_type|domain|entity|tmpl``).
 
     ``family`` is the ``event_type|domain|entity`` prefix. Unit sets are only
     comparable WITHIN one family: comparing across families would close a live
@@ -141,9 +186,16 @@ def parse_liveness_signature(signature_debug: str) -> tuple[str, frozenset[str]]
     genuine unrelated incident. ``event_type`` is a free-text AlertManager title
     under fail-open ingress, so this field is untrusted by construction.
 
-    Returns None for anything unparseable, INCLUDING a marker with no units. That
-    None is load-bearing: the empty set is a subset of every other set, so
-    treating a malformed row as "empty" would supersede the whole family.
+    Returns None for anything unparseable, INCLUDING a marker with no units, and
+    INCLUDING a wildcard tail (B-4: `canonical_liveness` now emits
+    ``failed_units=*`` — a literal `*`, not a unit). None on those is
+    load-bearing: an empty set is a subset of every other set (would supersede
+    the whole family), and a wildcard parsed as the one-member set ``{"*"}``
+    would compare a literal asterisk against real unit names. The family-key
+    collapse already coalesces every row written after this fix onto one
+    incident, so the sweep has nothing left to do for them; only pre-fix rows
+    with a real set still parse here, and age out via the TTL sweep once
+    superseded by nothing new.
     """
     if not signature_debug:
         return None
@@ -152,6 +204,8 @@ def parse_liveness_signature(signature_debug: str) -> tuple[str, frozenset[str]]
         return None
     family = signature_debug[:idx]
     tail = signature_debug[idx + len(_LIVENESS_SIG_ANCHOR) :]
+    if tail.strip() == _LIVENESS_WILDCARD_TAIL:
+        return None
     units = {tok.strip().lower() for tok in tail.split(",") if tok.strip()}
     if not units:
         return None
@@ -167,11 +221,12 @@ def parse_failed_units(signature_debug: str) -> frozenset[str] | None:
 def template_reason(reason: str) -> str:
     """Replace volatile tokens with placeholders so recurrences collapse."""
     s = reason or ""
-    # A unit-liveness enumeration is keyed ONLY on its sorted failed-unit set and
-    # returned AS-IS — deliberately BEFORE/instead of the volatile-token rules,
-    # which would rewrite digit-bearing unit names (`redis-6379.service` ->
-    # `redis-<n>.service`) and collapse two genuinely distinct units.
-    liveness_key = _canonicalize_service_enumeration(s)
+    # A unit-liveness alert (either family) is keyed on its membership-free
+    # wildcard family key and returned AS-IS — deliberately BEFORE/instead of
+    # the volatile-token rules, which would rewrite digit-bearing unit names
+    # (`redis-6379.service` -> `redis-<n>.service`) and collapse two genuinely
+    # distinct units, or fork on a WARNING alert's volatile timer name (B-4).
+    liveness_key = canonical_liveness_key(s)
     if liveness_key is not None:
         return liveness_key
     # Paper-daemon watchdog alerts: same set-key treatment (volatile per-unit
