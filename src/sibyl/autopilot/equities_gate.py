@@ -19,6 +19,7 @@ REFUSE when the two sides are not the same measurement.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -55,6 +56,101 @@ def _metrics(meta: dict[str, Any]) -> dict[str, Any]:
 def _rank_ic(meta: dict[str, Any]) -> float:
     m = _metrics(meta)
     return m.get("rank_ic") or m.get("ic") or meta.get("rank_ic") or meta.get("ic") or 0.0
+
+
+@dataclass(frozen=True)
+class BarResolution:
+    """A gate bar together with its provenance, or the reason there is none.
+
+    There is deliberately no way to get the number without the provenance:
+    ``bar`` is ``None`` whenever ``reason`` is set. Every consumer therefore has
+    to decide what to do when the bar cannot be resolved, which is precisely the
+    decision that did not exist while ``tournament.py`` carried
+    ``baseline_ic = 0.139`` as a bare default — a literal needs no provenance, so
+    nothing noticed when ADR-028 retired the measurement it was copied from.
+    """
+
+    bar: float | None
+    basis: str | None
+    reason: str
+    source: str
+
+    @property
+    def resolved(self) -> bool:
+        return self.bar is not None
+
+
+def resolve_gate_bar(meta: dict[str, Any], *, source: str = "") -> BarResolution:
+    """The bar a challenger must clear, or a refusal — never a fallback number.
+
+    GATES ON THE RECIPE, like :func:`decide`. ``gate_bar_rank_ic`` is the
+    incumbent's recipe retrained on the current basis; ``metrics.rank_ic`` is
+    what the deployed weights score. Falling back to the artifact would install
+    the mirror image of the bug this function exists to prevent — a bar that is
+    too LOW promotes worse models exactly as reliably as one that is too high
+    promotes nothing.
+
+    Fails closed on:
+
+    * a missing ``gate_bar_rank_ic`` — there is no bar, and inventing one is how
+      ``0.139`` outlived the measurement it was copied from;
+    * a missing or foreign ``gate_bar_basis`` — an unlabelled bar is a claim
+      whose measurement is unknown, so clearing it is not evidence;
+    * a non-finite or negative bar — a negative bar inverts every ``>=`` that
+      consumes it.
+
+    ``invalidated_metrics_pre_2026_08_04`` is never read. The retired and the
+    current figures live in the SAME metadata file, so a consumer that walks it
+    loosely will eventually find the retired one again.
+    """
+    from sibyl.domains.equities.trainer import SAMPLING_BASIS
+
+    m = _metrics(meta)
+    # `is not None`, NOT `or` — an explicit 0.0 is a real claim ("this recipe has
+    # no measurable skill"), and truthiness would silently replace it.
+    bar = m.get("gate_bar_rank_ic")
+    if bar is None:
+        return BarResolution(
+            None,
+            None,
+            "metrics.gate_bar_rank_ic is absent — the incumbent recipe has no bar "
+            "recorded on the current basis (ADR-028)",
+            source,
+        )
+    basis = m.get("gate_bar_basis")
+    if not basis:
+        return BarResolution(
+            None,
+            None,
+            "metrics.gate_bar_rank_ic is present but gate_bar_basis is not — the "
+            "bar's own measurement is unrecorded, so it cannot be shown to be a "
+            "like-for-like comparison (ADR-028)",
+            source,
+        )
+    if basis != SAMPLING_BASIS:
+        return BarResolution(
+            None,
+            str(basis),
+            f"GATE BAR BASIS MISMATCH bar={basis!r} current={SAMPLING_BASIS!r} — "
+            "the bar was measured another way; retrain the incumbent's recipe on "
+            "the current basis",
+            source,
+        )
+    try:
+        value = float(bar)
+    except (TypeError, ValueError):
+        return BarResolution(None, str(basis), f"gate_bar_rank_ic is not a number: {bar!r}", source)
+    if not math.isfinite(value):
+        return BarResolution(None, str(basis), f"gate_bar_rank_ic is not finite: {value!r}", source)
+    if value < 0:
+        return BarResolution(
+            None,
+            str(basis),
+            f"gate_bar_rank_ic is negative ({value}) — a negative bar inverts every "
+            "comparison that consumes it",
+            source,
+        )
+    return BarResolution(value, str(basis), "", source)
 
 
 def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:

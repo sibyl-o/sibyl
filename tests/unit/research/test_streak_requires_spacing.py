@@ -34,7 +34,12 @@ _BASE = datetime(2026, 8, 1, 9, 0, tzinfo=UTC)
 
 @pytest.fixture
 def tourney(tmp_path):
-    t = Tournament(domain="equities", state_path=tmp_path / "s.json")
+    # Explicit bar. The base class used to default to 0.139 — v7's
+    # pre-ADR-028 rank IC — so this suite silently inherited a retired
+    # production measurement as its threshold. The rounds below score 0.99,
+    # so the exact value is irrelevant here; what matters is that the bar a
+    # test asserts against is visible in the test.
+    t = Tournament(domain="equities", state_path=tmp_path / "s.json", baseline_ic=0.10)
     t.state.challengers["cand"] = {"name": "cand", "parent_model_id": "equities_v7", "active": True}
     return t
 
@@ -81,7 +86,9 @@ def test_six_days_counts_and_five_does_not(tourney):
     reject genuinely-weekly rounds."""
     assert _winning(tourney, [0, 6]) == 2
 
-    t2 = Tournament(domain="equities", state_path=tourney.state_path.parent / "b.json")
+    t2 = Tournament(
+        domain="equities", state_path=tourney.state_path.parent / "b.json", baseline_ic=0.10
+    )
     t2.state.challengers["cand"] = {"name": "cand", "active": True}
     for d in (0, 5):
         _add_round(t2, at=_BASE - timedelta(days=d), ic=0.99)
