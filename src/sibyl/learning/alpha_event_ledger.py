@@ -690,6 +690,74 @@ class AlphaEventLedger:
             return 0
         return int(row[0]) if row else 0
 
+    def record_approval(
+        self,
+        *,
+        contract_id: str,
+        model_id: str,
+        model_version: int | None,
+        approved_at: datetime,
+    ) -> int:
+        """Mark that an existing forecast was APPROVED for trading. Returns rows touched.
+
+        A decision is a counter on the forecast row, never a new row. Inserting one
+        per approval is unbounded — approvals are not rare, only rare on the day we
+        measured (crypto: 40 of 1007 signals in 101 cycles). A mispricing that
+        outlives its order TTL re-approves the same contract every cycle: ~200
+        contracts × ~100 cycles/day is ~20k rows/day expressing ONE economic
+        decision, and re-quote loops, retry storms and a restart re-approving a
+        resting book all do the same.
+
+        Counting instead is bounded by construction, and that is also what keeps
+        every reader's cohort intact. The binary series takes
+        ``DISTINCT ON (contract_id)`` and would be unmoved either way, but the crypto
+        RPS reader (``_SCALAR_LEDGER_SELECT``) selects EVERY row for an event's
+        ticker without filtering ``record_only`` — a second row for a traded bracket
+        would join that partition as an extra leg with a different
+        ``predicted_prob``, so it would stop telescoping to Σp≈1 and RPS would be
+        scored over a corrupted ladder. The repair would have broken the measurement
+        it exists to enable.
+
+        Keyed on (contract_id, model_id, model_version) rather than
+        ``prediction_id``: crypto's traded signal never carries one, because its
+        pre-gate write is suppressed and the ladder pass mints ids for synthesized
+        per-bracket signals instead. Updates every OPEN row for the contract, the
+        same choice ``mark_settled_forecasts`` makes and for the same reason — a
+        restart can mint a second open row, and touching one would leave the rest
+        looking unacted.
+
+        ``first_approved_at`` is only set once (COALESCE), so it keeps meaning
+        "first" across any number of later approvals. Fail-soft: 0 on no DB, no open
+        row, or error — recording a decision must never break the decision.
+        """
+        db = self._db
+        if db is None or model_version is None:
+            return 0
+        try:
+            row = db.execute_returning(
+                "WITH upd AS ("
+                "UPDATE alpha_event_ledger SET "
+                "approval_count = approval_count + 1, "
+                "first_approved_at = COALESCE(first_approved_at, %s), "
+                "last_approved_at = %s "
+                "WHERE contract_id=%s AND model_id=%s AND model_version=%s "
+                "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE)=FALSE "
+                "RETURNING 1) SELECT count(*) FROM upd",
+                (
+                    approved_at,
+                    approved_at,
+                    str(contract_id),
+                    str(model_id),
+                    int(model_version),
+                ),
+            )
+        except Exception:
+            logger.warning(
+                "AlphaEventLedger.record_approval failed for %s", contract_id, exc_info=True
+            )
+            return 0
+        return int(row[0]) if row else 0
+
     def event_has_settled_bracket(
         self, *, event_ticker: str, model_id: str, model_version: int | None
     ) -> bool:
