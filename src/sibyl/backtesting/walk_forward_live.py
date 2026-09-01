@@ -48,6 +48,7 @@ from sibyl.markets.paper_client import PaperMarketClient
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.risk.kill_switch import KillSwitchConfig
 from sibyl.risk.position_limits import LimitConfig
+from sibyl.risk.prediction_quality_gate import PredictionQualityConfig, PredictionQualityGate
 from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
 from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
 
@@ -821,7 +822,21 @@ class WalkForwardLiveBacktester:
         self._plugin = plugin
         registry.register(plugin)
 
-        # 3. Strategy (same as production DirectionalStrategy)
+        # 3. Strategy (same as production DirectionalStrategy).
+        # Backtesting uses a permissive prediction quality gate: options-chain
+        # features are structurally NaN in historical replay (Deribit data was
+        # not captured at that point in time), so the 30% NaN-ratio threshold
+        # would silence every prediction.  Expert-failure rate is similarly
+        # N/A — DL experts are intentionally absent from the candidate artifact
+        # under evaluation.  All other checks (confidence floor, should_trade,
+        # dead zone) remain active.  This mirrors the RiskManager relaxations
+        # in step 4 below (enforce_feature_health=False, etc.).
+        _bt_quality_gate = PredictionQualityGate(
+            PredictionQualityConfig(
+                max_nan_ratio=1.0,  # options features always NaN in BT — don't block
+                max_expert_failure_ratio=1.0,  # DL experts absent by design in BT
+            )
+        )
         strategy = DirectionalStrategy(
             config=DirectionalConfig(
                 min_edge_cents=cfg.min_edge_cents,
@@ -830,6 +845,7 @@ class WalkForwardLiveBacktester:
                 max_contracts_per_signal=cfg.max_contracts_per_signal,
             ),
             registry=registry,
+            quality_gate=_bt_quality_gate,
         )
 
         # 4. Risk manager (production 6-layer hierarchy)
