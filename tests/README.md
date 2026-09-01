@@ -1,6 +1,6 @@
 # Tests
 
-Test suite for Sibyl. 1874 `.py` files under `tests/` (1769 `test_*.py`; snapshot 2026-08-31) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1891 `.py` files under `tests/` (1786 `test_*.py`; snapshot 2026-09-01) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
@@ -43,7 +43,7 @@ the module table, which is recursive).
   │
   └── unit/                        1608 files — self-contained, no external deps
       ├── scripts/            172     Script-level guards, audits, sync/roster tooling
-      ├── monitoring/         173     PnL, alerts, calibration, portal routes, incidents, scoreboard
+      ├── monitoring/         190     PnL, alerts, calibration, portal routes, incidents, scoreboard
       │   └── opportunities/    9
       ├── learning/           116     Calibration, drift, stacking, alpha ledger, playbooks
       ├── domains/              2     (registry + routing health) + the 8 plugin dirs below
@@ -66,12 +66,12 @@ the module table, which is recursive).
       │   └── csp_executor/    13
       ├── research/            56     Registry, scout, tournament, digest
       │   └── rsi_experiment/   2     RSI run-3 pooled verdict / null-shard replay
-      ├── cli/                 47     Factory, CLI sub-modules, soak tests
+      ├── cli/                 49     Factory, CLI sub-modules, soak tests
       ├── risk/                38     6-layer risk hierarchy + Greeks/multi-leg limits
       ├── exchanges/           28     kalshi · polymarket · alpaca · kraken · ibkr ·
       │                               ironbeam · public · tradier · bybit
       ├── autopilot/ 19 · optim/ 16 · positions/ 16 · markets/ 14 · ipc/ 12
-      ├── backtesting/ 11 · supervisor/ 11 · architect/ 10 · deploy/ 10 · dispatch/ 10
+      ├── backtesting/ 11 · supervisor/ 11 · architect/ 10 · deploy/ 12 · dispatch/ 10
       ├── config/ 8 · models/ 7 · chat_ops/ 7 · ingestion/ 6 · doctor/ 5 · agents/ 4
       ├── llm/ 4 · security/ 4 · integrations/ 3 · pricing/ 3 · auditing/ 2 · ci/ 1
       ├── compat/ 1 · orchestration/ 1 · push/ 1 · serving/ 1 · tracking/ 1

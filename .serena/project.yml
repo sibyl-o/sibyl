@@ -129,7 +129,7 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   falsified explicitly block FALSIFIED). The successor campaign is authorized instead by
   a section-9 amendment, forward-only, and does NOT wait on that look. See
   docs/audits/2026-08-16-aug19-look-packet.md and TODOS RSI-2.
-  Self-improving flywheel + cross-side lessons store live
+  Verdict Shepherd M1 LIVE since 2026-09-01 (src/sibyl/monitoring/shepherd_*.py + verdict_shepherd.py, sibyl-verdict-shepherd.timer 15-min on gmk): RSI verdicts -> bare-mode drafted adjudication draft-PRs -> Telegram page -> operator merges -> adjudications.log; A7-only live scope (A8 has no ledger row); first operator adjudication recorded 2026-09-01 (A7 adopt/option-1 -> successor amendment A9). Self-improving flywheel + cross-side lessons store live
   as of 2026-04-26: PG-backed lessons table (migration 011), AnomalyToTicketSubscriber,
   tournament auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC)
   closes the loop end-to-end. Online-learning flywheel completed 2026-05-09 for paper-mode
