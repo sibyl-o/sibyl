@@ -84,6 +84,50 @@ class TestItCannotPassWithoutVerifying:
         # And no branch may turn a non-zero code into success.
         assert not re.search(r"\b2\)\s*(echo[^\n]*)?exit 0", step)
 
+    def test_the_diagnostics_are_REACHABLE_under_bash_e(self) -> None:
+        """The case block must actually run — syntax presence is not execution.
+
+        GitHub's default `run:` shell on Linux is `bash -e {0}`, and
+        `set -uo pipefail` does NOT cancel that `-e`. A bare failing invocation
+        therefore aborts the step on the spot, making every `::error::` line
+        below it dead code. The first draft asserted the presence of text that
+        could never execute.
+
+        This runs the actual shell to prove the pattern survives `-e`.
+        """
+        import subprocess
+
+        step = _run_step()
+        assert re.search(r"^\s*if uv run", step, re.MULTILINE), (
+            "the invocation must sit in an `if` condition, which is exempt from -e"
+        )
+        # The structural pattern, exercised for real.
+        probe = 'if false; then rc=0; else rc=$?; fi\ncase "$rc" in 1) echo REACHED ;; esac\n'
+        out = subprocess.run(["bash", "-e", "-c", probe], capture_output=True, text=True)
+        assert "REACHED" in out.stdout, "the if-guard must survive bash -e"
+        # And the shape the first draft used, proven dead.
+        naive = "false\nrc=$?\necho REACHED\n"
+        dead = subprocess.run(["bash", "-e", "-c", naive], capture_output=True, text=True)
+        assert "REACHED" not in dead.stdout, (
+            "precondition: a bare call under -e never reaches the next line"
+        )
+
+    def test_the_script_really_exits_2_on_a_missing_corpus(self, tmp_path: Path) -> None:
+        """Behaviour, not text. The workflow's NO CORPUS arm assumes this code."""
+        import subprocess
+        import sys
+
+        out = subprocess.run(
+            [sys.executable, str(_SCRIPT), str(tmp_path / "absent.jsonl")],
+            capture_output=True,
+            text=True,
+            cwd=_REPO,
+        )
+        assert out.returncode == 2, (
+            f"expected EXIT_NO_CORPUS=2, got {out.returncode} — the workflow's "
+            "case arms are keyed to these numbers"
+        )
+
     def test_every_documented_exit_code_is_handled(self) -> None:
         """A code the workflow does not name would print nothing useful."""
         src = _SCRIPT.read_text()

@@ -60,10 +60,28 @@ jobs:
           CORPUS: /home/sibyl/sibyl/data/research/rsi_run4_a7/corpus_sealed.jsonl
         run: |
           set -uo pipefail
-          uv run python scripts/rsi_a8_recompute.py "$CORPUS"
-          rc=$?
+          # `if`, NOT a bare call. GitHub's default `run:` shell on Linux is
+          # `bash -e {0}`, and `set -uo pipefail` does not cancel that `-e` —
+          # so a bare failing invocation aborts the step immediately and every
+          # line below it, the whole `case` block included, is unreachable. The
+          # step still failed and the code still propagated, so this was never
+          # fail-open; what it was is a diagnostic that could never print.
+          # A command in an `if` condition is exempt from `-e`.
+          if uv run python scripts/rsi_a8_recompute.py "$CORPUS"; then
+            rc=0
+          else
+            rc=$?
+          fi
           # The script's own exit vocabulary. Each case is named so a reader
           # learns WHICH thing broke instead of "the job failed".
+          #
+          # NOTE THE INVERSION, deliberately not silently reconciled. Elsewhere
+          # in this repo 1 = the instrument is BROKEN and 2 = it DETECTED
+          # something (runner-census, inhibitor-referents). `rsi_a8_recompute.py`
+          # predates that convention and uses 1 = STALE (a detection) and
+          # 2 = NO_CORPUS (a broken instrument) — the exact opposite. Renumbering
+          # a tool cited by a pre-registered protocol is not a drive-by change,
+          # so the mapping is spelled out here instead of assumed.
           case "$rc" in
             0) echo "::notice::recorded constants agree with the re-derivation" ;;
             1) echo "::error::STALE — a recorded constant no longer matches what the code produces" ;;
