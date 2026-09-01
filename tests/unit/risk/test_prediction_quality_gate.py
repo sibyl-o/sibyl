@@ -150,10 +150,10 @@ class TestPredictionQualityGate:
         """When expert_failures_unexpected=0 and active_experts=[], total_experts=0
         and the expert check is skipped entirely (does not block).
 
-        This is the post-fix state for a backtest prediction where:
-        - all DL experts are unavailable (no artifacts → in _unavailable_experts)
-        - options data is absent (options_prob is None → 'options' not in _expert_results)
-        The model emits expert_failures_unexpected=0 and active_experts=[].
+        This is the designed-empty configuration: every DL expert is unavailable
+        (no artifact → counted in expert_failures but filtered out of the
+        *unexpected* set), and nothing else reported a failure. total_experts=0
+        means there is no ratio to compute, so the check never runs.
         """
         gate = self._gate()
         result = gate.check(
@@ -169,11 +169,17 @@ class TestPredictionQualityGate:
         assert "expert_health" not in result.details  # gate was not run
 
     def test_expert_gate_blocked_when_options_unexpectedly_fails(self):
-        """Pre-fix behaviour: options in _expert_results as None → unexpected failure.
+        """The PRODUCTION gate blocks a lone unexpected options failure.
 
-        When options_prob=None is included as {"options": None} in _expert_results,
-        expert_failures_unexpected=1 and active_experts=[], so total_experts=1
-        and failure_ratio=100% > 50% threshold → blocked.
+        The model records ``{"options": options_prob}`` unconditionally, so an
+        absent chain lands as ``{"options": None}`` → expert_failures_unexpected=1
+        with active_experts=[], i.e. total_experts=1 and failure_ratio=100%.
+        Against the production 50% cap that is > threshold → blocked.
+
+        This is exactly why backtesting injects a gate with
+        max_expert_failure_ratio=1.0 (OPS #2924): the comparison is a strict
+        ``>``, so a 1.0 cap tolerates the same 100% ratio instead of silencing
+        every BT prediction. See tests/unit/backtesting/test_bt_quality_gate.py.
         """
         gate = self._gate(max_expert_failure_ratio=0.5)
         result = gate.check(

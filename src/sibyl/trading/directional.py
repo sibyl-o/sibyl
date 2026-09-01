@@ -52,6 +52,7 @@ from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
 if TYPE_CHECKING:
     from sibyl.domains.registry import DomainRegistry
+    from sibyl.risk.prediction_quality_gate import PredictionQualityGate
 
 logger = logging.getLogger(__name__)
 
@@ -570,10 +571,11 @@ class DirectionalStrategy(TradingStrategy):
         # Allow dependency injection for testing (legacy interface)
         model: Any | None = None,
         meta_classifier: Any | None = None,
-        # Optional quality gate override — pass a permissive gate for backtesting
-        # where options-chain NaN ratios and absent DL experts are expected and
-        # should not suppress predictions (see walk_forward_live._build_trading_stack).
-        quality_gate: Any | None = None,
+        # Optional PredictionQualityGate override — pass a permissive gate for
+        # backtesting where options-chain NaN ratios and absent DL experts are
+        # expected and should not suppress predictions
+        # (see walk_forward_live._build_trading_stack).
+        quality_gate: PredictionQualityGate | None = None,
     ):
         cfg = config or DirectionalConfig()
         super().__init__(cfg)

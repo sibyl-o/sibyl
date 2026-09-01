@@ -1,22 +1,28 @@
 """Regression tests for OPS #2924: BT walk-forward quality gate.
 
-During autopilot retrain the crypto walk-forward was timing out because:
-  1. The 'options' pseudo-expert was always recorded as an unexpected failure
-     when options chain data was absent in BT context (1/1 = 100% failure).
-  2. 28/71 options-derived model features are structurally NaN in historical
+During autopilot retrain the crypto walk-forward was timing out because the
+production PredictionQualityGate blocked every BT prediction:
+  1. 28/71 options-derived model features are structurally NaN in historical
      replay (no Deribit options chain captured at BT time), exceeding the
      default 30% NaN-ratio threshold.
+  2. In BT the 'options' pseudo-expert has no chain data, so the model records
+     ``{"options": None}`` and reports expert_failures_unexpected=1 with no
+     active experts — a 1/1 = 100% failure ratio against the default 50% cap.
 
-Both caused the quality gate to block every BT prediction, silencing the
-walk-forward and eventually consuming the full 12h systemd budget.
+Both silenced the walk-forward, which then consumed the full 12h systemd budget.
 
-Fix:
-  1. model.py: 'options' is omitted from _expert_results when options_prob
-     is None (absence ≠ unexpected failure).
-  2. directional.py: DirectionalStrategy accepts an injected quality_gate.
-  3. walk_forward_live.py: _build_trading_stack installs a permissive gate
-     (max_nan_ratio=1.0, max_expert_failure_ratio=1.0) so BT predictions
-     are scored by the model rather than silenced.
+Fix (injection only — LIVE model semantics are unchanged):
+  1. directional.py: DirectionalStrategy accepts an injected quality_gate.
+  2. walk_forward_live.py: _build_trading_stack installs a permissive gate
+     (max_nan_ratio=1.0, max_expert_failure_ratio=1.0) so BT predictions are
+     scored by the model rather than silenced.
+
+Note the model still records ``{"options": options_prob}`` unconditionally, so
+a BT run really does report a 1/1 unexpected-failure ratio. That is fine: the
+gate compares ``failure_ratio > max_expert_failure_ratio`` (STRICT), so the
+BT cap of 1.0 tolerates exactly 100% and the check passes. Likewise
+max_nan_ratio=1.0 short-circuits the NaN check entirely
+(``if features and self.config.max_nan_ratio < 1.0``).
 """
 
 from __future__ import annotations
@@ -103,7 +109,14 @@ class TestBTWalkForwardUsesPermissiveGate:
         assert strategy._quality_gate.config.max_expert_failure_ratio == 1.0
 
     def test_bt_gate_does_not_block_high_nan_prediction(self):
-        """A BT prediction with 39% NaN features (the OPS #2924 scenario) passes."""
+        """The full OPS #2924 BT prediction shape passes the permissive gate.
+
+        39% NaN features AND a 1/1 (100%) unexpected expert-failure ratio — the
+        latter is what a real BT run emits, because the model unconditionally
+        records ``{"options": None}`` when no chain data is in context. Both
+        thresholds are 1.0 here, and the expert check is a STRICT ``>``, so
+        100% is tolerated.
+        """
         from sibyl.backtesting.walk_forward_live import (
             LiveBacktestConfig,
             WalkForwardLiveBacktester,
@@ -130,8 +143,8 @@ class TestBTWalkForwardUsesPermissiveGate:
             "confidence": 0.8,
             "_features": features,
             "_model_feature_names": tuple(model_features),
-            "expert_failures": 13,
-            "expert_failures_unexpected": 0,  # fix 1: options not counted
+            "expert_failures": 14,  # 13 unavailable DL experts + options
+            "expert_failures_unexpected": 1,  # options recorded as None in BT
             "active_experts": [],
         }
         result = strategy._quality_gate.check(prediction)
