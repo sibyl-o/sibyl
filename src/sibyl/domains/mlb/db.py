@@ -24,6 +24,7 @@ from typing import Any
 
 import pandas as pd
 import psycopg2
+import psycopg2.errors
 import psycopg2.pool
 
 logger = logging.getLogger(__name__)
@@ -168,7 +169,26 @@ class MLBDatabase:
                     cols = [desc[0] for desc in cur.description] if cur.description else []
                     rows = cur.fetchall()
                 self._return_connection(conn)
-                return pd.DataFrame(rows, columns=cols)
+                # pandas' own DBAPI2 fallback (which pd.read_sql_query used
+                # before OPS #2878 replaced it) builds the frame exactly this
+                # way. coerce_float is what turns NUMERIC -> Decimal objects
+                # back into float64; a plain pd.DataFrame(rows) leaves them as
+                # dtype=object, silently changing every downstream dtype.
+                return pd.DataFrame.from_records(rows, columns=cols, coerce_float=True)
+            except psycopg2.errors.QueryCanceled as exc:
+                # MUST be caught BEFORE _TRANSIENT_ERRORS: QueryCanceled
+                # subclasses OperationalError, so the transient handler below
+                # would happily re-run a query the server already killed for
+                # exceeding statement_timeout -- three attempts x 120s = six
+                # wasted minutes, then the same failure. A statement-timeout
+                # kill is deterministic, not transient: the fix is a faster
+                # query or a larger budget, never a retry.
+                self._return_connection(conn, close=True)
+                raise RuntimeError(
+                    f"MLB fetch_dataframe exceeded the "
+                    f"{_STATEMENT_TIMEOUT_MS}ms statement_timeout "
+                    f"(not retried -- a statement-timeout kill is deterministic): {exc}"
+                ) from exc
             except _TRANSIENT_ERRORS as exc:
                 self._return_connection(conn, close=True)
                 if attempt < _MAX_RETRIES - 1:
