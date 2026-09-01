@@ -24,8 +24,8 @@ never a writer into it. In particular `eligible()` below never consults
 acked-and-unadjudicated, and a shepherd gated on `VerdictStore.pending()`
 (unacked ∧ actionable) would never have fired on it.
 
-**PILOT_IDENTITIES provenance (read-only ssh, gmk, 2026-08-31,
-`/home/sibyl/sibyl/data/verdict_ledger/verdicts.log`, 162 rows).** The task
+**PILOT_IDENTITIES provenance (read-only ssh, gmk, 2026-08-31, the gmk
+checkout's `data/verdict_ledger/verdicts.log`, 162 rows).** The task
 brief's assumed sealed layout — ``run="rsi_run4"`` with an "a7"/"a8"-bearing
 ``attempt`` — does NOT match what is actually on disk, so `campaign_of` below
 is written against the REAL observed strings, not the assumption:
