@@ -1,0 +1,95 @@
+# Re-derive the recorded measurements and fail on drift.
+#
+# `SHARP_BOUND_MEASURED` sat stale for three days at 0.176673 when the true
+# value was 0.221116 — a 25% error in a PRE-REGISTERED bound — because nothing
+# compared the number written down against the number the code produces.
+# `scripts/rsi_a8_recompute.py` was written in response, and then ran only when
+# someone remembered to run it.
+#
+# WHY SELF-HOSTED, WHEN THE REST OF THE FLEET LESSONS SAY OTHERWISE. The
+# re-derivation's input is an ~11 MB sealed corpus that is gitignored and so
+# absent from a GitHub-hosted runner. That was taken to mean "this cannot run in
+# CI", which is only true of the HOSTED lane: the corpus lives at
+# ~/sibyl/data/research/rsi_run4_a7/ on the runner host itself, owned by the
+# same user the runners run as. The check that supposedly could not run in CI
+# could always run here. (Verified 2026-09-01: the re-derivation reproduces
+# 0.221116 / 44.84x over 185 worlds on that host.)
+#
+# THE FAILURE MODE THIS FILE MUST NOT HAVE: treating a missing corpus as a pass.
+# A verification that skips when it cannot verify is worse than none, because it
+# reports green. `EXIT_NO_CORPUS` is therefore a FAILURE here, not a skip — on
+# this lane the corpus is supposed to exist, so its absence is a real finding
+# about the host rather than a reason to say nothing.
+name: measured-constants
+
+on:
+  schedule:
+    - cron: "40 5 * * 1" # weekly, Monday 05:40 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/sibyl/research/rsi_experiment/a8_constants.py"
+      - "src/sibyl/research/rsi_experiment/a8_bias_gate.py"
+      - "scripts/rsi_a8_recompute.py"
+      - ".github/workflows/measured-constants.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measured-constants-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rederive:
+    # Deliberately ON the fleet: this is the one job whose input only exists
+    # there. Contrast `runner-census.yml`, which must never be self-hosted.
+    runs-on: self-hosted
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # SEC-4
+      - uses: ./.github/actions/clean-runner-tmp
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+
+      - name: Re-derive the A8 sharp bound from the sealed corpus
+        env:
+          # The corpus is gitignored, so it is NOT in the runner's checkout. It
+          # lives in the operator's working tree on this same host.
+          CORPUS: /home/sibyl/sibyl/data/research/rsi_run4_a7/corpus_sealed.jsonl
+        run: |
+          set -uo pipefail
+          # `if`, NOT a bare call. GitHub's default `run:` shell on Linux is
+          # `bash -e {0}`, and `set -uo pipefail` does not cancel that `-e` —
+          # so a bare failing invocation aborts the step immediately and every
+          # line below it, the whole `case` block included, is unreachable. The
+          # step still failed and the code still propagated, so this was never
+          # fail-open; what it was is a diagnostic that could never print.
+          # A command in an `if` condition is exempt from `-e`.
+          if uv run python scripts/rsi_a8_recompute.py "$CORPUS"; then
+            rc=0
+          else
+            rc=$?
+          fi
+          # The script's own exit vocabulary. Each case is named so a reader
+          # learns WHICH thing broke instead of "the job failed".
+          #
+          # NOTE THE INVERSION, deliberately not silently reconciled. Elsewhere
+          # in this repo 1 = the instrument is BROKEN and 2 = it DETECTED
+          # something (runner-census, inhibitor-referents). `rsi_a8_recompute.py`
+          # predates that convention and uses 1 = STALE (a detection) and
+          # 2 = NO_CORPUS (a broken instrument) — the exact opposite. Renumbering
+          # a tool cited by a pre-registered protocol is not a drive-by change,
+          # so the mapping is spelled out here instead of assumed.
+          case "$rc" in
+            0) echo "::notice::recorded constants agree with the re-derivation" ;;
+            1) echo "::error::STALE — a recorded constant no longer matches what the code produces" ;;
+            2) echo "::error::NO CORPUS at $CORPUS — the re-derivation could not run. This is a FAILURE, not a skip: a verification that passes when it cannot verify is the defect this job exists to prevent." ;;
+            3) echo "::error::NO MEASUREMENT — the tool ran but emitted nothing to compare" ;;
+            4) echo "::error::TOOL FAILED — the re-derivation itself errored" ;;
+            5) echo "::error::SEAL MISMATCH — refusing to measure an unsealed corpus" ;;
+            6) echo "::error::WRONG CORPUS — the input does not match the registered manifest" ;;
+            *) echo "::error::unrecognised exit $rc" ;;
+          esac
+          exit "$rc"
