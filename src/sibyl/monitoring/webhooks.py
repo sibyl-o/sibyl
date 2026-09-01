@@ -73,6 +73,15 @@ EVENT_FESTINA_EXECUTION_GAP = "festina_execution_gap"
 # closeable incident rather than a journal line nobody reads.
 EVENT_PRICE_CACHE_SEAM = "price_cache_seam"
 
+# A CRITICAL/ERROR finding from the daily doctor digest
+# (scripts/doctor_digest.py). The digest deliberately exits 42 on a finding —
+# "detection is not failure", because a unit that reddens whenever it does its
+# job gets muted — so the systemd unit stays green and journald is the only
+# surface. That is a consumption gap of exactly the kind the digest itself was
+# built to close: on 2026-09-01 it reported CRITICAL for crypto's dead decision
+# path while `Result=success`, as it had every day since 2026-07-15.
+EVENT_DOCTOR_FINDING = "doctor_finding"
+
 ALL_EVENT_TYPES = frozenset(
     {
         EVENT_KILL_SWITCH,
@@ -93,6 +102,7 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_FESTINA_DORMANT,
         EVENT_FESTINA_EXECUTION_GAP,
         EVENT_PRICE_CACHE_SEAM,
+        EVENT_DOCTOR_FINDING,
     }
 )
 
@@ -126,6 +136,9 @@ DEFAULT_SEVERITY: dict[str, str] = {
     # A dormant Festina book is the production strategy placing NOTHING — the
     # same "it's quietly not working" class as paper_daemon_down, hence
     # critical. An execution gap is a narrower downstream failure: warning.
+    # Only CRITICAL/ERROR findings are emitted at all (the digest keeps WARN in
+    # the printed report), so every event of this type is already actionable.
+    EVENT_DOCTOR_FINDING: SEVERITY_CRITICAL,
     EVENT_FESTINA_DORMANT: SEVERITY_CRITICAL,
     EVENT_FESTINA_EXECUTION_GAP: SEVERITY_WARNING,
     # Warning, not critical: the seam corrupts research/paper panels, never the

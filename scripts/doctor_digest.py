@@ -34,6 +34,7 @@ exit code only says whether the tool worked.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -41,6 +42,7 @@ from pathlib import Path
 
 from sibyl.doctor.digest import render_digest, worst_severity
 from sibyl.monitoring.exit_contract import BROKEN_EXIT_CODE, DETECTED_EXIT_CODE
+from sibyl.monitoring.webhooks import EVENT_DOCTOR_FINDING
 
 #: every probe expected to report. A probe absent from a run is NAMED in the
 #: digest rather than omitted — an unrun check and a passing check must never
@@ -48,6 +50,90 @@ from sibyl.monitoring.exit_contract import BROKEN_EXIT_CODE, DETECTED_EXIT_CODE
 EXPECTED_PROBES = ("units", "capacity", "ledger", "parity")
 
 ARTIFACT_DIR = Path("data/doctor")
+
+#: Findings at or above this rank are queued as incidents. WARN and NOTE stay in
+#: the printed report on purpose: the incident channel is only useful while it is
+#: clearable, and filling it with routine output recreates the muting this exists
+#: to break (the 2026-07 incident-tracker flood is the precedent). It also matches
+#: the doctor CLI's own default, which fails only on CRITICAL/ERROR.
+_QUEUEABLE = frozenset({"CRITICAL", "ERROR"})
+
+
+def _notifier():
+    """Seam so tests can drive the queueing without a live notifier."""
+    from sibyl.monitoring.webhooks import WebhookNotifier
+
+    return WebhookNotifier.from_env()
+
+
+def _queue_findings(results: list[dict]) -> None:
+    """Put actionable findings where the operator actually looks.
+
+    The digest already renders everything, and that is not the same as anyone
+    reading it. This script's own docstring records the lesson — nfl went dark for
+    seven weeks while the detector said so — and the digest inherited the same gap
+    one level up: it exits 42 by design, so the unit stays green and journald is
+    the only surface. Verified on the live host 2026-09-01: "CRITICAL — 4 probe(s)
+    reported" alongside `Result=success`, every day since 2026-07-15.
+
+    So findings are routed into the incident store, which mints GitHub issues —
+    the surface this operator demonstrably reads and acts on. The exit contract is
+    deliberately NOT changed: a unit that reddens whenever it does its job gets
+    muted, and that reasoning still holds.
+
+    The payload is built only from the probe name, the finding's headline and its
+    severity — deliberately nothing that varies run to run. The incident store
+    coalesces on a signature derived from it, so a finding that persists updates
+    ONE issue instead of minting one per day. A timestamp or a row count in here
+    would defeat that and rebuild the flood.
+
+    Fail-soft throughout: a digest that crashes while trying to report is worse
+    than one that only prints.
+    """
+    actionable = [
+        (str(probe.get("probe") or "?"), finding)
+        for probe in results
+        for finding in (probe.get("findings") or [])
+        if str(finding.get("severity")) in _QUEUEABLE
+    ]
+    if not actionable:
+        return
+
+    try:
+        notifier = _notifier()
+    except Exception:  # noqa: BLE001 — SAFETY: reporting must never break the digest
+        logging.warning("doctor digest: notifier unavailable", exc_info=True)
+        return
+
+    if not getattr(getattr(notifier, "config", None), "enabled", False):
+        # Say it loudly. A digest that "queued" into a disabled notifier is the
+        # exact silence it exists to break — the paper watchdog learned this too.
+        logging.error(
+            "SIBYL_WEBHOOK_URLS not configured — %d actionable doctor finding(s) "
+            "but no incident can be raised: %s",
+            len(actionable),
+            [f"{p}: {f.get('headline')}" for p, f in actionable],
+        )
+        return
+
+    for probe_name, finding in actionable:
+        try:
+            notifier.notify_sync(
+                EVENT_DOCTOR_FINDING,
+                f"doctor {probe_name}: {finding.get('headline')}",
+                details={
+                    "probe": probe_name,
+                    "severity": str(finding.get("severity")),
+                    "headline": str(finding.get("headline")),
+                    "inferred": str(finding.get("inferred") or ""),
+                    "remedy": str(finding.get("remedy") or ""),
+                },
+                severity="critical",
+            )
+        except Exception:  # noqa: BLE001 — SAFETY: one bad finding must not stop the rest
+            logging.warning(
+                "doctor digest: could not queue finding from %s", probe_name, exc_info=True
+            )
 
 
 def main() -> int:
@@ -73,6 +159,9 @@ def main() -> int:
     stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     digest = render_digest(results, expected_probes=EXPECTED_PROBES, header=f"  as of {stamp}")
     print(digest)
+
+    # Render AND route: printing is necessary, not sufficient.
+    _queue_findings(results)
 
     try:
         ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)

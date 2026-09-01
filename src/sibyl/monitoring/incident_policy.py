@@ -35,6 +35,11 @@ INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
         # ticker is flagged) and each finding needs a tracked repair, so it
         # belongs on the positive allowlist rather than riding the fail-open path.
         "price_cache_seam",
+        # Daily doctor digest findings (CRITICAL/ERROR only). Low-volume by
+        # construction and signature-coalesced, so a finding that persists
+        # updates ONE issue rather than minting one per day — the flood
+        # control that makes a daily producer safe on this allowlist.
+        "doctor_finding",
     }
 )
 
