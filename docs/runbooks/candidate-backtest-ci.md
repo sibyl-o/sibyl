@@ -30,7 +30,8 @@ git commit -m "data(backtests): freeze production baselines (F4)"
 git push
 ```
 
-Each baseline JSON looks like:
+Each baseline JSON looks like (the `ic` / `sharpe` values are illustrative and
+pre-ADR-028 — v7's rebaselined figures are 0.0474 / IR 1.331):
 
 ```json
 {
@@ -71,13 +72,13 @@ Only `BACKTEST_FAILED` blocks CI — `NO_GO` / `NO_BASELINE` are *informational*
 
 ## Manual verification
 
-Open a test PR that flips `equities_v8c` `shadow_production` → `candidate` (revert before merge). CI should:
+Open a test PR that flips `equities_v8c` `shadow_production` → `candidate` (revert before merge) (v8c was demoted 2026-05-31 and the successor shadow label is VOID — use a synthetic candidate id for this walkthrough). CI should:
 
 1. Detect 1 modified model in domain `equities`.
 2. Load `data/backtests/equities_production_baseline.json`.
 3. Run walk-forward for the v8c candidate.
 4. Comment a delta table comparing v8c vs v7.
-5. Verdict should be `GO` (since v8c is the known-good challenger soaking against v7).
+5. Verdict should be `GO` (historical claim — v8c was the challenger soaking against v7 at the time; see the note above).
 
 ## Force a deliberate `BACKTEST_FAILED`
 

@@ -111,7 +111,9 @@ def build_challenger_trainer_config(
     ``<output_dir>/feature_allowlist.txt`` (the trainer reads a file). Cheap
     knobs (small ``n_estimators``, no Boruta / PBO / multi-horizon) keep it fast;
     the LambdaRank / 252d shape mirrors v7 so the round IC is comparable, and the
-    v8 alpha levers stay OFF (they empirically degrade vs v7 — see CLAUDE.md).
+    v8 alpha levers stay OFF (the 2026-05 "degrade vs v7" result was on the
+    per-ticker-phase basis ADR-028 invalidated; OFF is a pending-retest policy, not
+    a supported conclusion — see CLAUDE.md).
     Pure assembly: writes the allowlist file but does NOT train.
     """
     from sibyl.domains.equities.trainer import EquitiesTrainerConfig

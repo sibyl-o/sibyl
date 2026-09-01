@@ -76,7 +76,8 @@ OUT_FULL = REPO_ROOT / "docs" / "llms-full.txt"
 
 PROJECT_BLURB = (
     "Sibyl is a domain-agnostic prediction-market and cross-sectional equities "
-    "trading system. Equities v7 (LightGBM LambdaRank, Rank IC=0.139) is the "
+    "trading system. Equities v7 (LightGBM LambdaRank, Rank IC 0.0474 / IR 1.331 on "
+    "the ADR-028 shared-calendar basis; gate bar 0.0563) is the "
     "canonical production strategy under the Festina weekly operating mode; seven "
     "domains (NFL, MLB, NHL, Weather, Economics, Crypto, Equities) run autonomous "
     "paper-trading flywheels, with a parallel CME futures overlay and an OCaml "

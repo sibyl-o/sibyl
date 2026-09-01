@@ -194,6 +194,15 @@ class EquitiesTrainerConfig:
 
     n_estimators: int = 500
     early_stopping_rounds: int = 50
+    # Seed for EVERY stochastic fit in the pipeline: the LGBMRanker / XGB estimators
+    # and the Boruta-SHAP shadow shuffles. 42 was hard-coded at all three sites, so it
+    # is the value every registered artifact (v7, the weekly retrains, the ADR-028
+    # gate-bar run) was trained with — the default keeps them byte-identical. The knob
+    # exists for the VS-10 paired-lever trial, which pairs a baseline and a treatment
+    # arm BY SEED and draws K seeds per arm so training-process noise is measured
+    # rather than assumed. Boruta still consumes its RNG stream differently when an
+    # arm has extra columns, so a shared seed pairs the estimators, not the selection.
+    random_state: int = 42
     xgb_params: dict[str, Any] = field(
         default_factory=lambda: {
             "max_depth": 6,
@@ -281,6 +290,26 @@ class EquitiesTrainerConfig:
         return cls(**defaults)  # type: ignore[arg-type]
 
 
+def _best_iteration_of(model: Any) -> int | None:
+    """Early-stopping iteration of a fitted estimator, or None.
+
+    LightGBM's sklearn API exposes ``best_iteration_``; XGBoost's exposes
+    ``best_iteration``. Recorded per artifact because on the shared-calendar basis the
+    v7 recipe stops at 2-16 trees, so a candidate-vs-incumbent ΔIC can be a
+    ``best_iteration`` artifact rather than a feature effect — a paired trial must
+    read this before it reads ΔIC (VS-10 pre-registration).
+    """
+    for attr in ("best_iteration_", "best_iteration"):
+        value = getattr(model, attr, None)
+        if value is None:
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 class EquitiesModelTrainer:
     """Train XGBoost model for stock outperformance prediction.
 
@@ -298,6 +327,12 @@ class EquitiesModelTrainer:
     def __init__(self, config: EquitiesTrainerConfig | None = None) -> None:
         self.config = config or EquitiesTrainerConfig()
         self.output_dir = Path(self.config.output_dir)
+        # VS-10 sidecar stash — filled by `_evaluate_cross_sectional`, persisted by
+        # `_save_artifacts`. Reset here so a reused instance cannot carry one run's
+        # series into another's artifact directory.
+        self._rank_ic_series: dict[str, list[Any]] | None = None
+        self._test_predictions: pd.DataFrame | None = None
+        self._best_iteration: int | None = None
 
     def train(self, *, progress_cb: Any = None) -> dict[str, Any]:
         """Run the full training pipeline.
@@ -625,6 +660,7 @@ class EquitiesModelTrainer:
                 selector = BorutaSHAPSelector(
                     n_iterations=20,
                     mode="regression" if is_cross_sectional else "classification",
+                    random_state=cfg.random_state,
                 )
                 boruta_result = selector.run(
                     X_train.values,
@@ -733,7 +769,7 @@ class EquitiesModelTrainer:
                 model = xgb.XGBRegressor(
                     **params,
                     early_stopping_rounds=cfg.early_stopping_rounds,
-                    random_state=42,
+                    random_state=cfg.random_state,
                     eval_metric="rmse",
                     objective="reg:squarederror",
                 )
@@ -742,7 +778,7 @@ class EquitiesModelTrainer:
                 model = xgb.XGBClassifier(
                     **params,
                     early_stopping_rounds=cfg.early_stopping_rounds,
-                    random_state=42,
+                    random_state=cfg.random_state,
                     eval_metric="logloss",
                 )
 
@@ -1671,7 +1707,7 @@ class EquitiesModelTrainer:
             "colsample_bytree": cfg.xgb_params.get("colsample_bytree", 0.8),
             "reg_alpha": cfg.xgb_params.get("reg_alpha", 0.1),
             "reg_lambda": cfg.xgb_params.get("reg_lambda", 1.5),
-            "random_state": 42,
+            "random_state": cfg.random_state,
             "verbose": -1,
             "num_leaves": 63,
             "min_child_samples": 50,
@@ -1807,6 +1843,32 @@ class EquitiesModelTrainer:
         actual = y_test.values
 
         ic_result = compute_rank_ic(predicted, actual, dates)
+
+        # VS-10 — KEEP WHAT THE AGGREGATE DISCARDS. `rank_ic` is the mean of a ~50-entry
+        # per-period series that `compute_rank_ic` built and, until now, threw away
+        # along with the test predictions. A paired comparison of two arms trained on
+        # the identical calendar (the pre-registered use_meta_features trial) is a
+        # statement about per-date DIFFERENCES, which cannot be recovered from two
+        # means. Stashed on self; `_save_artifacts` writes the sidecars. Fail-soft: a
+        # sidecar that cannot be assembled must never fail a training run.
+        self._rank_ic_series = {
+            "period_keys": list(ic_result.period_keys),
+            "ics": list(ic_result.ics),
+            "n_per_period": list(ic_result.n_per_period),
+        }
+        self._best_iteration = _best_iteration_of(model)
+        try:
+            self._test_predictions = pd.DataFrame(
+                {
+                    "ticker": X_test.index.get_level_values("ticker").astype(str).to_numpy(),
+                    "date": dates,
+                    "pred": np.asarray(predicted, dtype=float),
+                    "actual": np.asarray(actual, dtype=float),
+                }
+            )
+        except Exception:  # noqa: BLE001 — a diagnostic sidecar never fails training
+            logger.debug("test_predictions sidecar not assembled", exc_info=True)
+            self._test_predictions = None
 
         # NDCG: convert actual percentile ranks to relevance labels (0-4)
         # and compute NDCG per date, then average
@@ -2215,6 +2277,12 @@ class EquitiesModelTrainer:
             "regime_weight_alpha": self.config.regime_weight_alpha,
             "training_time_seconds": round(training_time, 1),
             "trained_at": datetime.now(UTC).isoformat(),
+            # VS-10 provenance: the seed every stochastic fit used, and where early
+            # stopping halted. On the corrected basis the recipe trains 2-16 trees, so
+            # two artifacts that differ in best_iteration are not comparable on
+            # features alone; a paired trial reads this before it reads ΔIC.
+            "random_state": self.config.random_state,
+            "best_iteration": self._best_iteration,
         }
 
         if boruta_result is not None:
@@ -2228,6 +2296,30 @@ class EquitiesModelTrainer:
 
         with open(self.output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
+
+        # VS-10 sidecars — the per-period IC series and the test predictions the
+        # aggregate metrics are computed FROM. Written only for cross-sectional runs
+        # that stashed them (binary mode has no per-date IC). The series carries the
+        # basis stamp so a consumer can refuse to pair series from different calendars.
+        if self._rank_ic_series is not None:
+            with open(self.output_dir / "rank_ic_per_period.json", "w") as f:
+                json.dump(
+                    {
+                        **self._rank_ic_series,
+                        "basis": SAMPLING_BASIS,
+                        "best_iteration": self._best_iteration,
+                        "random_state": self.config.random_state,
+                    },
+                    f,
+                    indent=2,
+                )
+        if self._test_predictions is not None:
+            try:
+                self._test_predictions.to_parquet(
+                    self.output_dir / "test_predictions.parquet", index=False
+                )
+            except Exception:  # noqa: BLE001 — a diagnostic sidecar never fails training
+                logger.warning("test_predictions.parquet not written", exc_info=True)
 
         # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
         # Equities trainer post-prunes features (Boruta + NaN threshold), so the

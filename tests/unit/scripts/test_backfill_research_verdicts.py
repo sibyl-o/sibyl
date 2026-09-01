@@ -127,3 +127,29 @@ def test_cli_defaults_to_dry_run(capsys):
     rc = b.main([])
     assert rc == 0
     assert "DRY RUN" in capsys.readouterr().err
+
+
+def test_shadow_void_entry_is_insufficient_and_names_the_exact_model():
+    """VS-10: the lost 2026-05-31 shadow is archived as UNSCOREABLE, not as a FAIL.
+
+    INSUFFICIENT is the honest outcome (no VOID exists; FAIL would over-claim a result
+    that was never shown wrong on its own terms), and the definition must name the
+    model_id so its fingerprint cannot collide with the feature-level v8-levers row.
+    """
+    rows = [e for e in b.CORPUS if e["subject_id"] == "equities_v8_use_meta_features_2026-05-31"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["outcome"] == "INSUFFICIENT"
+    assert row["stage"] == "revocation"
+    assert row["reason_code"] == "artifact_missing_unscoreable"
+    assert row["subject_version"] == 8
+    assert row["definition"]["model_id"] == row["subject_id"]
+    assert row["definition"]["use_meta_features"] is True
+    assert row["bar"]["basis"] == "shared_calendar_cross_section"
+    assert row["bar"]["rank_ic_min"] == 0.0563
+    assert row["n_observations"] == 0
+    levers = [e for e in b.CORPUS if e["subject_id"] == "equities_v8_levers"]
+    assert levers and levers[0]["definition"] != row["definition"]
+    assert b._idempotency_key(row) == (
+        "backfill:manual|equities|equities_v8_use_meta_features_2026-05-31|artifact_missing_unscoreable"
+    )
