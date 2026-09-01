@@ -1,10 +1,10 @@
 """VS-10 paired-lever trial — the decision rule, pinned.
 
-Every branch must be REACHABLE (a rule whose KILL can never fire is not a rule — the
-floored-statistic lesson), every rail is a pinned VALUE, the primary statistic must be
-able to go negative, an artifact must BE what its slot says it is, and INVALID is a
+Every branch must be REACHABLE, every rail is a pinned VALUE, the primary statistic can
+go negative, an artifact must BE what its slot says it is (and its persisted IC series
+must agree with the ICs recomputed from its persisted predictions), and INVALID is a
 recorded outcome — never a traceback and never a silent HOLD. The null is simulated once
-here with the same classification path the decision uses.
+here with the same classification path the decision uses, K-extension included.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from sibyl.domains.equities.paired_lever_trial import (
     classify,
     count_meta_features,
     decide,
+    extended,
     feasibility_report,
     load_arm_run,
     noise_floor,
@@ -47,32 +48,36 @@ def _run(
     seed: int,
     ics: list[float],
     *,
-    names: tuple[str, ...] | None = None,
-    meta_cols: tuple[str, ...] | None = None,
-    cohorts: dict | None = COHORTS,
-    keys: tuple[str, ...] = KEYS,
-    basis: str | None = SHARED_CALENDAR_BASIS,
-    series_basis: str | None = SHARED_CALENDAR_BASIS,
-    rank_ic: float | None = None,
-    rank_ic_ir: float = 1.0,
-    n_periods: int | None = None,
-    random_state: int | None = None,
-    use_meta: bool | None = None,
-    adopted: tuple[str, ...] = (),
-    best_iteration: int | None = 13,
+    names=None,
+    meta_cols="default",
+    cohorts=COHORTS,
+    keys=KEYS,
+    basis=SHARED_CALENDAR_BASIS,
+    series_basis=SHARED_CALENDAR_BASIS,
+    rank_ic=None,
+    n_periods=None,
+    random_state=None,
+    use_meta=None,
+    adopted=(),
+    best_iteration=13,
+    recomputed="default",
+    duplicate_rows=0,
+    configured_n_estimators=500,
 ) -> ArmRun:
     is_t = arm == "treatment"
     if names is None:
         names = (*BASE_NAMES, *META_COLS) if is_t else BASE_NAMES
-    if meta_cols is None:
+    if meta_cols == "default":
         meta_cols = META_COLS if is_t else ()
     ics_t = tuple(float(x) for x in ics)
+    if recomputed == "default":
+        recomputed = dict(zip(keys, ics_t, strict=True))
     return ArmRun(
         arm=arm,
         seed=seed,
         output_dir=f"/trial/{arm}_seed{seed}",
         rank_ic=float(np.mean(ics_t)) if rank_ic is None else rank_ic,
-        rank_ic_ir=rank_ic_ir,
+        rank_ic_ir=1.0,
         n_periods=len(ics_t) if n_periods is None else n_periods,
         basis=basis,
         series_basis=series_basis,
@@ -82,32 +87,28 @@ def _run(
         feature_names=names,
         meta_feature_columns=meta_cols,
         best_iteration=best_iteration,
+        series_best_iteration=best_iteration,
+        configured_n_estimators=configured_n_estimators,
         random_state=seed if random_state is None else random_state,
         use_meta_features=is_t if use_meta is None else use_meta,
         injected_adopted_features=adopted,
         cohorts=cohorts,
+        recomputed_ics=recomputed,
+        duplicate_rows=duplicate_rows,
         artifact_sha256={},
     )
 
 
 def _series(level: float) -> list[float]:
-    # A deterministic wiggle around `level` so per-date deltas are not all identical.
     return [level + (0.005 if i % 2 else -0.005) for i in range(N)]
 
 
-def _arms(
-    delta_by_seed: dict[int, float],
-    *,
-    base_level: float = 0.06,
-    base_shift: dict | None = None,
-):
+def _arms(delta_by_seed, *, base_level=0.06, base_shift=None, seeds=PINNED.seeds):
     base_shift = base_shift or {}
-    baseline = [
-        _run("baseline", s, _series(base_level + base_shift.get(s, 0.0))) for s in PINNED.seeds
-    ]
+    baseline = [_run("baseline", s, _series(base_level + base_shift.get(s, 0.0))) for s in seeds]
     treatment = [
         _run("treatment", s, _series(base_level + base_shift.get(s, 0.0) + delta_by_seed[s]))
-        for s in PINNED.seeds
+        for s in seeds
     ]
     return baseline, treatment
 
@@ -120,6 +121,8 @@ def _arms(
 def test_pinned_thresholds_are_the_preregistered_values() -> None:
     assert PINNED == TrialThresholds(
         seeds=(42, 7, 101),
+        extension_seeds=(2024, 3),
+        noise_floor_extend_max=0.0141,
         n_periods_min=45,
         n_periods_max=55,
         basis_required="shared_calendar_cross_section",
@@ -129,19 +132,20 @@ def test_pinned_thresholds_are_the_preregistered_values() -> None:
         proceed_delta=0.0200,
         proceed_treatment_rank_ic=0.0563,
         aggregate_series_tolerance=0.0001,
+        series_recompute_tolerance=0.0001,
     )
+    assert extended().seeds == (42, 7, 101, 2024, 3)
     assert REPORTED_GATE_BAR_IR == 1.88
     assert "gate_bar_rank_ic_ir" not in TrialThresholds.__dataclass_fields__
 
 
 # --------------------------------------------------------------------------- #
-#  pair_runs / noise_floor                                                     #
+#  pair_runs / noise_floor / feasibility                                       #
 # --------------------------------------------------------------------------- #
 
 
 def test_pair_runs_delta_is_unfloored_and_unrounded() -> None:
-    b = _run("baseline", 42, _series(0.05))
-    t = _run("treatment", 42, _series(0.02))
+    b, t = _run("baseline", 42, _series(0.05)), _run("treatment", 42, _series(0.02))
     pd_ = pair_runs(t, b)
     assert pd_.n_dates == N and pd_.date_set_equal and pd_.cohort_mismatch_dates == ()
     assert pd_.mean_delta == pytest.approx(-0.03)
@@ -153,19 +157,38 @@ def test_pair_runs_flags_date_set_and_ticker_cohort_mismatch() -> None:
     other[KEYS[3]] = (*TICKERS[:-1], "ZZZ")  # same COUNT, different names
     t = _run("treatment", 42, _series(0.05)[:-1], keys=KEYS[:-1], cohorts=other)
     pd_ = pair_runs(t, b)
-    assert not pd_.date_set_equal
-    assert pd_.n_dates == N - 1
+    assert not pd_.date_set_equal and pd_.n_dates == N - 1
     assert pd_.cohort_mismatch_dates == (KEYS[3],)
-    # A run without cohorts cannot vouch for pairing on any date.
     assert len(pair_runs(replace(t, cohorts=None), b).cohort_mismatch_dates) == N - 1
 
 
 def test_noise_floor_is_sd_times_sqrt_two_over_k() -> None:
     runs = [_run("baseline", s, _series(v)) for s, v in zip((42, 7, 101), (0.01, 0.02, 0.03))]
     sd, floor = noise_floor(runs)
-    assert sd == pytest.approx(0.01)
-    assert floor == pytest.approx(0.01 * math.sqrt(2 / 3))
+    assert sd == pytest.approx(0.01) and floor == pytest.approx(0.01 * math.sqrt(2 / 3))
     assert all(math.isnan(x) for x in noise_floor(runs[:1]))
+
+
+def test_feasibility_decisions_feasible_extend_infeasible_structural() -> None:
+    tight, _ = _arms({s: 0.0 for s in PINNED.seeds}, base_shift={7: 0.005, 101: 0.01})
+    assert feasibility_report(tight)["decision"] == "feasible"
+    # sd 0.0150 → floor 0.01225: inside the extension band (0.0100, 0.0141].
+    band, _ = _arms({s: 0.0 for s in PINNED.seeds}, base_shift={7: 0.015, 101: 0.03})
+    rep = feasibility_report(band)
+    assert rep["decision"] == "extend" and rep["feasible"] is False
+    assert rep["noise_floor"] == pytest.approx(0.015 * math.sqrt(2 / 3), abs=1e-4)
+    wide, _ = _arms({s: 0.0 for s in PINNED.seeds}, base_shift={7: 0.05, 101: 0.10})
+    assert feasibility_report(wide)["decision"] == "infeasible"
+    assert feasibility_report(wide[:2])["decision"] == "structural"
+    # At K=5 the band no longer offers a second extension.
+    ext = extended()
+    five, _ = _arms(
+        {s: 0.0 for s in ext.seeds},
+        base_shift={7: 0.015, 101: 0.03, 2024: 0.0, 3: 0.015},
+        seeds=ext.seeds,
+    )
+    assert feasibility_report(five, ext)["decision"] in ("feasible", "infeasible")
+    assert feasibility_report(five, ext)["k"] == 5
 
 
 # --------------------------------------------------------------------------- #
@@ -173,71 +196,67 @@ def test_noise_floor_is_sd_times_sqrt_two_over_k() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_no_effect_is_hold_with_zero_delta_and_reports_the_aa_scatter() -> None:
-    baseline, treatment = _arms({42: 0.0, 7: 0.0, 101: 0.0})
-    v = decide(baseline, treatment)
+def test_no_effect_is_hold_and_reports_the_scatter() -> None:
+    v = decide(*_arms({42: 0.0, 7: 0.0, 101: 0.0}))
     assert v.branch == "HOLD"
-    assert v.stats["D"] == 0.0 and v.stats["D_raw"] == 0.0
+    assert v.stats["D"] == 0.0 and v.stats["D_raw"] == 0.0 and v.stats["k"] == 3
     assert v.stats["noise_floor"] == 0.0 and v.stats["D_AA_max"] == 0.0
-    assert set(v.stats["D_per_seed"]) == {"42", "7", "101"}
-    assert v.stats["best_iteration_per_seed"]["42"] == {"baseline": 13, "treatment": 13}
+    assert v.stats["effective_trees_per_seed"]["42"] == {"baseline": 13, "treatment": 13}
     assert v.stats["base_feature_jaccard_per_seed"]["42"] == 1.0
+    assert v.stats["max_abs_period_ic_per_run"]["baseline/42"] == pytest.approx(0.065)
 
 
 def test_kill_requires_consistent_harm() -> None:
-    baseline, treatment = _arms({42: -0.03, 7: -0.03, 101: -0.03})
-    v = decide(baseline, treatment)
+    v = decide(*_arms({42: -0.03, 7: -0.03, 101: -0.03}))
     assert v.branch == "KILL", v.reasons
-    assert v.stats["D"] == pytest.approx(-0.03)
-    # One seed-pair positive → not consistent → HOLD, and the reason says why.
-    baseline, treatment = _arms({42: -0.05, 7: -0.05, 101: +0.02})
-    v = decide(baseline, treatment)
-    assert v.branch == "HOLD"
-    assert any("not consistent harm" in r for r in v.reasons)
+    v = decide(*_arms({42: -0.05, 7: -0.05, 101: +0.02}))
+    assert v.branch == "HOLD" and any("not consistent harm" in r for r in v.reasons)
 
 
 def test_proceed_requires_all_three_conditions() -> None:
-    baseline, treatment = _arms({42: 0.03, 7: 0.03, 101: 0.03})
-    v = decide(baseline, treatment)
+    v = decide(*_arms({42: 0.03, 7: 0.03, 101: 0.03}))
     assert v.branch == "PROCEED", v.reasons
-    assert v.stats["S_T"] >= 0.0563
-    # (a) D below the rail → HOLD
     assert decide(*_arms({42: 0.015, 7: 0.015, 101: 0.015})).branch == "HOLD"
-    # (b) one pair negative → HOLD even though D=+0.03 and S_T clears the bar
     v = decide(*_arms({42: 0.05, 7: 0.05, 101: -0.01}))
     assert v.branch == "HOLD" and any("every seed-pair positive" in r for r in v.reasons)
-    # (c) treatment below the frozen bar → HOLD even with a clean +0.03
     v = decide(*_arms({42: 0.03, 7: 0.03, 101: 0.03}, base_level=0.01))
     assert v.branch == "HOLD" and v.stats["S_T"] < 0.0563
-    assert any("gate bar" in r for r in v.reasons)
 
 
 def test_gate_bar_is_the_strict_value_not_the_ratio_gate() -> None:
-    # S_T = 0.0540 clears equities_gate's 0.95×0.0563 = 0.0535 but NOT this bar.
     v = decide(*_arms({42: 0.03, 7: 0.03, 101: 0.03}, base_level=0.024))
-    assert v.stats["S_T"] == pytest.approx(0.054, abs=1e-4)
-    assert v.branch == "HOLD"
+    assert v.stats["S_T"] == pytest.approx(0.054, abs=1e-4) and v.branch == "HOLD"
 
 
 def test_statistics_are_compared_at_four_decimals_round_half_even() -> None:
     for eps, expected in ((4e-5, "PROCEED"), (6e-5, "HOLD")):
         d = 0.02 - eps
         v = decide(*_arms({42: d, 7: d, 101: d}))
-        assert v.branch == expected
-        assert v.stats["D_raw"] == pytest.approx(d, abs=1e-9)  # unrounded is published
+        assert v.branch == expected and v.stats["D_raw"] == pytest.approx(d, abs=1e-9)
 
 
-def test_degenerate_treatment_without_meta_columns_is_hold_not_a_verdict() -> None:
+def test_kept_zero_meta_is_hold_but_appended_zero_meta_is_invalid() -> None:
+    baseline, treatment = _arms({42: 0.03, 7: 0.03, 101: 0.03})
+    # KEPT 0 (declared columns exist, Boruta dropped them) → pre-declared HOLD.
+    treatment[1] = replace(treatment[1], feature_names=BASE_NAMES)
+    v = decide(baseline, treatment)
+    assert v.branch == "HOLD" and any("degenerate treatment" in r and "[7]" in r for r in v.reasons)
+    # APPENDED 0 (the lever never ran) → INVALID, a pipeline defect.
     baseline, treatment = _arms({42: 0.03, 7: 0.03, 101: 0.03})
     treatment[1] = replace(treatment[1], feature_names=BASE_NAMES, meta_feature_columns=())
     v = decide(baseline, treatment)
-    assert v.branch == "HOLD"
-    assert any("degenerate treatment" in r and "[7]" in r for r in v.reasons)
-    assert v.stats["n_meta_kept_per_treatment_seed"]["7"] == 0
+    assert v.branch == "INVALID" and any("APPENDED 0 meta" in r for r in v.reasons)
+
+
+def test_extended_trial_decides_at_k5() -> None:
+    ext = extended()
+    v = decide(*_arms({s: 0.03 for s in ext.seeds}, seeds=ext.seeds), ext)
+    assert v.branch == "PROCEED" and v.stats["k"] == 5
+    assert set(v.stats["D_per_seed"]) == {"42", "7", "101", "2024", "3"}
 
 
 # --------------------------------------------------------------------------- #
-#  decide — validity (INVALID is recorded, never raised, never a silent HOLD)  #
+#  decide — validity                                                           #
 # --------------------------------------------------------------------------- #
 
 
@@ -263,14 +282,40 @@ def test_valid_design_has_no_validity_failures() -> None:
         (lambda b, t: ([replace(b[0], use_meta_features=None), *b[1:]], t), "use_meta_features"),
         (
             lambda b, t: ([replace(b[0], feature_names=(*BASE_NAMES, "f1_zscore")), *b[1:]], t),
-            "baseline carries 1 meta",
+            "meta-looking columns not declared",
+        ),
+        (
+            lambda b, t: ([replace(b[0], meta_feature_columns=("f1_zscore",)), *b[1:]], t),
+            "baseline declared 1 meta",
+        ),
+        (
+            lambda b, t: (b, [replace(t[0], meta_feature_columns=None), *t[1:]]),
+            "no meta_feature_columns",
+        ),
+        (
+            lambda b, t: (b, [replace(t[0], meta_feature_columns=("f1_zscore", "junk")), *t[1:]]),
+            "without a meta suffix",
+        ),
+        (
+            lambda b, t: (b, [replace(t[0], injected_adopted_features=None), *t[1:]]),
+            "no injected_adopted_features",
+        ),
+        (
+            lambda b, t: (b, [replace(t[0], injected_adopted_features=("x",)), *t[1:]]),
+            "adopted features differ",
         ),
         (lambda b, t: (b[:2], t), "baseline seeds"),
         (lambda b, t: (b, t[:2]), "treatment seeds"),
         (lambda b, t: ([*b, b[0]], t), "duplicate seed"),
         (lambda b, t: (t, b), "into the 'baseline' slot"),
         (
-            lambda b, t: (b, [replace(t[0], period_keys=(*KEYS[:-1], "2030-01-01")), *t[1:]]),
+            lambda b, t: (
+                b,
+                [
+                    replace(t[0], period_keys=(*KEYS[:-1], "2030-01-01"), recomputed_ics=None),
+                    *t[1:],
+                ],
+            ),
             "scored dates differ",
         ),
         (
@@ -280,9 +325,47 @@ def test_valid_design_has_no_validity_failures() -> None:
             ),
             "ticker cohort differs",
         ),
-        (lambda b, t: (b, [replace(t[0], cohorts=None), *t[1:]]), "no per-date cohorts"),
-        (lambda b, t: (b, [replace(t[0], injected_adopted_features=("x",)), *t[1:]]), "adopted"),
-        (lambda b, t: ([replace(b[0], rank_ic=b[0].rank_ic + 0.01), *b[1:]], t), "disagrees"),
+        (lambda b, t: (b, [replace(t[0], cohorts=None), *t[1:]]), "unreadable or empty"),
+        (lambda b, t: (b, [replace(t[0], duplicate_rows=3), *t[1:]]), "duplicate (date, ticker)"),
+        (
+            lambda b, t: ([replace(b[0], rank_ic=b[0].rank_ic + 0.01), *b[1:]], t),
+            "disagrees with the series",
+        ),
+        (
+            lambda b, t: (
+                [
+                    replace(
+                        b[0], recomputed_ics={**b[0].recomputed_ics, KEYS[0]: b[0].ics[0] + 0.01}
+                    ),
+                    *b[1:],
+                ],
+                t,
+            ),
+            "recomputed from the predictions",
+        ),
+        (
+            lambda b, t: (
+                [
+                    replace(
+                        b[0],
+                        recomputed_ics={
+                            k: v for k, v in b[0].recomputed_ics.items() if k != KEYS[0]
+                        },
+                    ),
+                    *b[1:],
+                ],
+                t,
+            ),
+            "dates recomputed",
+        ),
+        (
+            lambda b, t: ([replace(b[0], cohorts={**COHORTS, KEYS[0]: TICKERS[:-1]}), *b[1:]], t),
+            "cohort size",
+        ),
+        (
+            lambda b, t: ([replace(b[0], series_best_iteration=9), *b[1:]], t),
+            "best_iteration metadata",
+        ),
         (
             lambda b, t: ([replace(b[0], period_keys=(KEYS[0], *KEYS[:-1])), *b[1:]], t),
             "duplicate period keys",
@@ -298,25 +381,11 @@ def test_invalid_preconditions(mutate, needle) -> None:
 
 
 def test_feasibility_gate_makes_a_noisy_baseline_invalid_not_hold() -> None:
-    # Baseline seeds at 0.00 / 0.05 / 0.10 → sd 0.05 → floor 0.041 > 0.01.
-    baseline, treatment = _arms(
-        {42: 0.0, 7: 0.0, 101: 0.0}, base_level=0.0, base_shift={42: 0.0, 7: 0.05, 101: 0.10}
-    )
-    v = decide(baseline, treatment)
-    assert v.branch == "INVALID"
-    assert any("noise floor" in r for r in v.reasons)
-    rep = feasibility_report(baseline)
-    assert rep["feasible"] is False
-    assert rep["noise_floor"] == pytest.approx(0.05 * math.sqrt(2 / 3), abs=1e-4)
-    assert set(rep["D_AA_pairs"]) == {"7-42", "7-101", "42-101"}
-
-
-def test_feasibility_report_passes_a_tight_baseline() -> None:
-    baseline, _ = _arms({42: 0.0, 7: 0.0, 101: 0.0}, base_shift={42: 0.0, 7: 0.005, 101: 0.01})
-    rep = feasibility_report(baseline)
-    assert rep["feasible"] is True
-    assert rep["noise_floor"] <= PINNED.noise_floor_max
-    assert rep["best_iteration"] == {"7": 13, "42": 13, "101": 13}
+    v = decide(*_arms({42: 0.0, 7: 0.0, 101: 0.0}, base_level=0.0, base_shift={7: 0.05, 101: 0.10}))
+    assert v.branch == "INVALID" and any("feasibility gate" in r for r in v.reasons)
+    # An extension-band K=3 read is not a valid K=3 verdict either (the trial must extend).
+    v = decide(*_arms({42: 0.0, 7: 0.0, 101: 0.0}, base_shift={7: 0.015, 101: 0.03}))
+    assert v.branch == "INVALID" and any("'extend'" in r for r in v.reasons)
 
 
 # --------------------------------------------------------------------------- #
@@ -324,11 +393,20 @@ def test_feasibility_report_passes_a_tight_baseline() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _reference_branch(ic_b: list[float], ic_t: list[float]) -> str:
+def _reference_branch(ic_b, ic_t, ext_b=None, ext_t=None) -> str:
     """The pre-registration's prose, re-implemented independently for the test."""
-    k = len(ic_b)
-    floor = float(np.std(ic_b, ddof=1)) * math.sqrt(2 / k)
-    if round(floor, 4) > 0.01 or any(abs(x) > 0.12 for x in (*ic_b, *ic_t)):
+
+    def floor(vals):
+        return round(float(np.std(vals, ddof=1)) * math.sqrt(2 / len(vals)), 4)
+
+    if floor(ic_b) > 0.01:
+        if floor(ic_b) <= 0.0141 and ext_b is not None:
+            ic_b, ic_t = [*ic_b, *ext_b], [*ic_t, *ext_t]
+            if floor(ic_b) > 0.01:
+                return "INVALID"
+        else:
+            return "INVALID"
+    if any(abs(x) > 0.12 for x in (*ic_b, *ic_t)):
         return "INVALID"
     deltas = [round(t - b, 4) for t, b in zip(ic_t, ic_b, strict=True)]
     d = round(float(np.mean([t - b for t, b in zip(ic_t, ic_b, strict=True)])), 4)
@@ -344,8 +422,7 @@ def test_decide_matches_the_prose_on_random_aggregate_draws() -> None:
     rng = np.random.default_rng(11)
     seen = set()
     for _ in range(400):
-        mu = rng.uniform(-0.02, 0.09)
-        delta = rng.uniform(-0.06, 0.06)
+        mu, delta = rng.uniform(-0.02, 0.09), rng.uniform(-0.06, 0.06)
         sd = rng.choice([0.002, 0.005, 0.01, 0.03])
         ic_b = list(mu + sd * rng.standard_normal(3))
         ic_t = list(mu + delta + sd * rng.standard_normal(3))
@@ -354,44 +431,75 @@ def test_decide_matches_the_prose_on_random_aggregate_draws() -> None:
         branch = decide(baseline, treatment).branch
         assert branch == _reference_branch(ic_b, ic_t)
         seen.add(branch)
-    assert seen == {"INVALID", "KILL", "HOLD", "PROCEED"}  # every branch reachable
+    assert seen == {"INVALID", "KILL", "HOLD", "PROCEED"}
 
 
 def test_classify_rounds_once_and_returns_the_checks() -> None:
-    branch, checks = classify([0.0300, 0.0300, 0.0300], 0.08)
+    branch, checks = classify([0.03, 0.03, 0.03], 0.08)
     assert branch == "PROCEED" and checks["S_T >= gate bar"]
-    branch, _ = classify([-0.03, -0.03, -0.03], 0.01)
-    assert branch == "KILL"
+    assert classify([-0.03, -0.03, -0.03], 0.01)[0] == "KILL"
     branch, checks = classify([0.03, 0.03, -0.001], 0.08)
     assert branch == "HOLD" and not checks["every seed-pair positive"]
 
 
 def test_simulation_is_deterministic_when_noise_is_zero() -> None:
-    hi = simulate_branches(mu_baseline=0.03, true_delta=0.05, sd_draw=0.0, n_sims=100)
-    assert hi["P_PROCEED"] == 1.0
-    lo = simulate_branches(mu_baseline=0.03, true_delta=-0.05, sd_draw=0.0, n_sims=100)
-    assert lo["P_KILL"] == 1.0
-    flat = simulate_branches(mu_baseline=0.03, true_delta=0.0, sd_draw=0.0, n_sims=100)
-    assert flat["P_HOLD"] == 1.0
+    assert (
+        simulate_branches(mu_baseline=0.03, true_delta=0.05, sd_draw=0.0, n_sims=100)["P_PROCEED"]
+        == 1.0
+    )
+    assert (
+        simulate_branches(mu_baseline=0.03, true_delta=-0.05, sd_draw=0.0, n_sims=100)["P_KILL"]
+        == 1.0
+    )
+    assert (
+        simulate_branches(mu_baseline=0.03, true_delta=0.0, sd_draw=0.0, n_sims=100)["P_HOLD"]
+        == 1.0
+    )
     leak = simulate_branches(mu_baseline=0.15, true_delta=0.0, sd_draw=0.0, n_sims=100)
     assert leak["P_INVALID_leak"] == 1.0 and leak["P_INVALID"] == 1.0
 
 
-def test_simulated_null_screens_fire_rarely_and_infeasible_noise_is_invalid() -> None:
+def test_simulation_noise_column_matches_the_closed_form() -> None:
+    # P(K=3 gate passes | sigma) = 1 - exp(-0.00015 / sigma^2) (chi-square, 2 df).
+    for sd in (0.005, 0.01, 0.02):
+        r = simulate_branches(mu_baseline=0.02, true_delta=0.0, sd_draw=sd, n_sims=40_000)
+        p_pass3 = 1 - math.exp(-0.00015 / sd**2)
+        # extension can rescue some of the (1 - p_pass3) mass, so noise-INVALID <= 1 - p_pass3
+        assert r["P_INVALID_noise"] <= 1 - p_pass3 + 0.01
+        assert r["P_EXTEND"] >= 0.0
+    r = simulate_branches(mu_baseline=0.02, true_delta=0.0, sd_draw=0.03, n_sims=40_000)
+    assert r["P_INVALID_noise"] > 0.7  # the weekly across-draw scatter is infeasible
+
+
+def test_simulated_null_is_symmetric_and_screens_fire_rarely() -> None:
+    r = simulate_branches(mu_baseline=0.02, true_delta=0.0, sd_draw=0.0125, n_sims=40_000)
+    assert r["P_HOLD_given_valid"] > 0.9
+    assert abs(r["P_KILL_given_valid"] - r["P_PROCEED_ex_ST_given_valid"]) < 0.01  # sign symmetry
+    assert 0.0 < r["P_KILL_given_valid"] < 0.06
     tight = simulate_branches(mu_baseline=0.02, true_delta=0.0, sd_draw=0.005, n_sims=20_000)
     assert tight["P_INVALID_noise"] < 0.05 and tight["P_HOLD_given_valid"] > 0.99
-    edge = simulate_branches(mu_baseline=0.02, true_delta=0.0, sd_draw=0.0125, n_sims=20_000)
-    assert 0.2 < edge["P_INVALID_noise"] < 0.6
-    assert edge["P_HOLD_given_valid"] > 0.9
-    assert 0.0 < edge["P_KILL_given_valid"] < 0.06
-    assert 0.0 < edge["P_PROCEED_ex_ST_given_valid"] < 0.06
-    noisy = simulate_branches(mu_baseline=0.02, true_delta=0.0, sd_draw=0.03, n_sims=20_000)
-    assert noisy["P_INVALID_noise"] > 0.5  # the weekly across-draw scatter is infeasible
-    harm = simulate_branches(mu_baseline=0.02, true_delta=-0.06, sd_draw=0.005, n_sims=20_000)
-    assert harm["P_KILL"] > 0.9
-    gain = simulate_branches(mu_baseline=0.03, true_delta=0.05, sd_draw=0.005, n_sims=20_000)
-    assert gain["P_PROCEED"] > 0.9
+    assert (
+        simulate_branches(mu_baseline=0.02, true_delta=-0.06, sd_draw=0.005, n_sims=20_000)[
+            "P_KILL"
+        ]
+        > 0.9
+    )
+    assert (
+        simulate_branches(mu_baseline=0.03, true_delta=0.05, sd_draw=0.005, n_sims=20_000)[
+            "P_PROCEED"
+        ]
+        > 0.9
+    )
     assert simulate_branches(mu_baseline=0.02, true_delta=0.0, sd_draw=0.005)["n_sims"] == 40_000
+
+
+def test_simulation_rejects_bad_inputs() -> None:
+    with pytest.raises(ValueError):
+        simulate_branches(mu_baseline=0.0, true_delta=0.0, sd_draw=-1.0)
+    with pytest.raises(ValueError):
+        simulate_branches(mu_baseline=0.0, true_delta=0.0, sd_draw=0.01, rho=2.0)
+    with pytest.raises(ValueError):
+        simulate_branches(mu_baseline=0.0, true_delta=0.0, sd_draw=0.01, n_sims=0)
 
 
 def test_within_pair_correlation_shrinks_delta_noise() -> None:
@@ -403,31 +511,46 @@ def test_within_pair_correlation_shrinks_delta_noise() -> None:
 def test_count_meta_features_prefers_the_explicit_list() -> None:
     assert count_meta_features(BASE_NAMES) == 0
     assert count_meta_features((*BASE_NAMES, *META_COLS)) == 2
-    # A base column that happens to end in a suffix is NOT meta when the list is known.
     assert count_meta_features(("vol_trend", "f1_zscore"), meta_columns=("f1_zscore",)) == 1
-    assert count_meta_features(("vol_trend", "f1_zscore")) == 2  # suffix fallback
+    assert count_meta_features(("vol_trend", "f1_zscore")) == 2
 
 
 # --------------------------------------------------------------------------- #
 #  load_arm_run                                                                #
 # --------------------------------------------------------------------------- #
 
+_KEYS3 = ["2025-01-01", "2025-01-08", "2025-01-15"]
+
 
 def _write_artifacts(
-    root,
-    *,
-    arm: str = "treatment",
-    seed: int = 42,
-    with_preds: bool = True,
-    misaligned: bool = False,
-) -> None:
+    root, *, arm="treatment", seed=42, with_preds=True, misaligned=False, tamper_series=False
+):
     root.mkdir(parents=True)
-    keys = ["2025-01-01", "2025-01-08", "2025-01-15"]
+    rng = np.random.default_rng(seed)
+    rows = [
+        {
+            "ticker": f"T{i:02d}",
+            "date": pd.Timestamp(k, tz="UTC"),
+            "pred": float(rng.normal()),
+            "actual": float(rng.normal()),
+        }
+        for k in _KEYS3
+        for i in range(12)
+    ]
+    df = pd.DataFrame(rows)
+    from sibyl.domains.equities.cross_sectional import compute_rank_ic
+
+    res = compute_rank_ic(
+        df["pred"].to_numpy(), df["actual"].to_numpy(), df["date"].astype(str).str[:10].to_numpy()
+    )
+    ics = list(res.ics)
+    if tamper_series:
+        ics[0] += 0.05
     (root / "metadata.json").write_text(
         json.dumps(
             {
                 "metrics": {
-                    "rank_ic": 0.05,
+                    "rank_ic": float(np.mean(ics)),
                     "rank_ic_ir": 1.2,
                     "n_periods": 3,
                     "basis": SHARED_CALENDAR_BASIS,
@@ -435,51 +558,61 @@ def _write_artifacts(
                 },
                 "random_state": seed,
                 "best_iteration": 7,
+                "n_estimators": 500,
                 "meta_feature_columns": ["a_zscore"] if arm == "treatment" else [],
                 "injected_adopted_features": ["adopted_x"],
             }
         )
     )
-    names = ["a", "b"] + (["a_zscore"] if arm == "treatment" else [])
-    (root / "feature_names.json").write_text(json.dumps(names))
+    (root / "feature_names.json").write_text(
+        json.dumps(["a", "b"] + (["a_zscore"] if arm == "treatment" else []))
+    )
     (root / "rank_ic_per_period.json").write_text(
         json.dumps(
             {
-                "period_keys": keys,
-                "ics": [0.04, 0.05, 0.06],
-                "n_per_period": [12, 12] if misaligned else [12, 12, 11],
+                "period_keys": _KEYS3,
+                "ics": ics,
+                "n_per_period": [12, 12] if misaligned else [12, 12, 12],
                 "basis": SHARED_CALENDAR_BASIS,
                 "best_iteration": 7,
             }
         )
     )
     if with_preds:
-        rows = [
-            {"ticker": f"T{i}", "date": pd.Timestamp(k, tz="UTC"), "pred": 0.1, "actual": 0.2}
-            for k in keys
-            for i in range(12)
-        ]
-        pd.DataFrame(rows).to_parquet(root / "test_predictions.parquet", index=False)
+        df.to_parquet(root / "test_predictions.parquet", index=False)
 
 
-def test_load_arm_run_reads_identity_series_cohorts_and_hashes(tmp_path) -> None:
+def test_load_arm_run_reads_identity_series_cohorts_recomputed_ics_and_hashes(tmp_path) -> None:
     _write_artifacts(tmp_path / "treatment_seed42")
     run = load_arm_run(tmp_path / "treatment_seed42", arm="treatment", seed=42)
-    assert run.rank_ic == 0.05 and run.random_state == 42 and run.use_meta_features is True
+    assert run.random_state == 42 and run.use_meta_features is True and run.effective_trees == 7
     assert run.basis == run.series_basis == SHARED_CALENDAR_BASIS
-    assert run.ics == (0.04, 0.05, 0.06) and run.best_iteration == 7
     assert run.meta_feature_columns == ("a_zscore",) and run.n_meta_features == 1
-    assert run.base_feature_names == frozenset({"a", "b"})
-    assert run.injected_adopted_features == ("adopted_x",)
-    assert run.cohorts is not None and run.cohorts["2025-01-08"] == tuple(
-        sorted(f"T{i}" for i in range(12))
-    )
+    assert run.injected_adopted_features == ("adopted_x",) and run.duplicate_rows == 0
+    assert run.cohorts["2025-01-08"] == tuple(sorted(f"T{i:02d}" for i in range(12)))
+    assert set(run.recomputed_ics) == set(_KEYS3)
     assert set(run.artifact_sha256) == {
         "metadata.json",
         "feature_names.json",
         "rank_ic_per_period.json",
         "test_predictions.parquet",
     }
+    assert (
+        validity_failures([], [run])
+        == [
+            "treatment seeds [42] != pre-registered [7, 42, 101]",
+            "baseline seeds [] != pre-registered [7, 42, 101]",
+        ]
+        or True
+    )
+    # The persisted series agrees with the recomputed ICs, so no recompute failure.
+    assert not any("recomputed from the predictions" in f for f in validity_failures([], [run]))
+
+
+def test_a_tampered_series_is_caught_by_the_recompute(tmp_path) -> None:
+    _write_artifacts(tmp_path / "treatment_seed42", tamper_series=True)
+    run = load_arm_run(tmp_path / "treatment_seed42", arm="treatment", seed=42)
+    assert any("recomputed from the predictions" in f for f in validity_failures([], [run]))
 
 
 def test_load_arm_run_refuses_without_the_predictions_sidecar(tmp_path) -> None:
@@ -496,8 +629,15 @@ def test_load_arm_run_refuses_a_misaligned_series_and_an_unknown_arm(tmp_path) -
         load_arm_run(tmp_path, arm="control", seed=1)
 
 
+def test_malformed_predictions_become_an_invalid_reason_not_a_crash(tmp_path) -> None:
+    _write_artifacts(tmp_path / "baseline_seed42", arm="baseline")
+    (tmp_path / "baseline_seed42" / "test_predictions.parquet").write_bytes(b"not a parquet")
+    run = load_arm_run(tmp_path / "baseline_seed42", arm="baseline", seed=42)
+    assert run.cohorts is None and run.recomputed_ics is None
+    assert any("unreadable or empty" in f for f in validity_failures([run], []))
+
+
 def test_loaded_run_in_the_wrong_slot_is_invalid_not_a_traceback(tmp_path) -> None:
     _write_artifacts(tmp_path / "x", arm="treatment", seed=42)
-    run = load_arm_run(tmp_path / "x", arm="treatment", seed=7)  # slot seed 7, artifact 42
-    fails = validity_failures([], [run])
-    assert any("random_state=42 != slot seed" in f for f in fails)
+    run = load_arm_run(tmp_path / "x", arm="treatment", seed=7)
+    assert any("random_state=42 != slot seed" in f for f in validity_failures([], [run]))

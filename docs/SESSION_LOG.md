@@ -84,7 +84,21 @@ mapped trainer / stats / registry / docs / gmk before a line was written):
   attempts log + identity validation; the store hash was shape-not-content → byte hashes;
   cohort equality was by count → by ticker set. Refuted (artifacts of the abbreviated review
   payload): the `NameError`/`TypeError`/unclosed-handle "bugs" — the real code defines
-  `failed`, uses `stats.update`, and `with open`.
+  `failed`, uses `stats.update`, and `with open`. **Panel F13** (7 legs, raw in
+  `.claude/handoff/2026-09-01/vs10_panel_F13_raw.md`) re-reviewed the revision and drove a
+  third pass: artifacts now bind by their BYTES (a completed record whose bytes changed is
+  `tampered` and refused outright; `incomplete` retries freely; `--amendment` archives a
+  bound dir instead of overwriting it and requires a note); the code identity (git SHA /
+  dirty tree) is re-validated on every invocation and folded into `manifest_id`; the store
+  hash covers EVERY file under the frozen copy and is re-checked at scoring; the persisted IC
+  series must agree with ICs RECOMPUTED from the persisted predictions (the predictions are
+  authoritative); declared meta columns are validated (appended-0 → INVALID, kept-0 → HOLD);
+  the sensitivity phase uses EFFECTIVE trees (the configured cap when early stopping never
+  fired); and the feasibility gate gained ONE pre-registered K-extension (3→5 in the band
+  (0.0100, 0.0141]), simulated. Refuted: Kimi's "table row asymmetry" misread the sd-0.02
+  row as the sd-0.03 row (the rows are symmetric), the leak column is defined among trials
+  that passed the noise gate, and DeepSeek's "per-period tripwire" misread per-seed
+  aggregates as per-period ICs.
 
 **Surfaced, filed, NOT in this PR:** the live `tournament.py` 0.139 baseline (VS-14);
 `sibyl-equities-revalidate` HALT<0.08 firing 2026-10-01 (VS-15, P0); the audit/canary/

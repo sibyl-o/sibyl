@@ -20,9 +20,9 @@ corrected-basis equities numbers the author had observed were the five weekly
 aggregates and the gate-bar run listed in §2, plus the retired 0.158. **No arm-seed of
 this trial — including smoke tests of the new driver — has been trained on any store;
 seeds 7 and 101 have never been trained on the corrected basis; no paired ΔIC between
-the two recipes has ever been computed.** A second panel review (F12, seven legs; raw
-legs in `.claude/handoff/2026-09-01/vs10_panel_F12_raw.md`) attacked the first draft of
-this document before the lock; its disposition is Appendix B.
+the two recipes has ever been computed.** Two panel reviews (F12 and F13, seven legs each; raw legs in
+`.claude/handoff/2026-09-01/vs10_panel_F1{2,3}_raw.md`) attacked the drafts of this
+document before the lock; their dispositions are Appendix B.
 
 **Authority / lineage:** ADR-028 (2026-08-04, PR #1644 — the shared-calendar
 rebaseline and the gate bar 0.0563 / IR 1.88, fixed a month before this trial was
@@ -160,8 +160,9 @@ reported.
 * **Store:** a frozen copy of `data/equities` taken on the launch day after the 06:00 ET
   ingest has finished (~07:20 ET), placed under the trial root and passed as
   `--data-dir`. The driver REFUSES the live `data/equities` without an explicit flag.
-  `manifest.json` records a byte-level sha256 of every price parquet (a same-shape,
-  different-prices store cannot pass), the max-date histogram, and the env pins
+  `manifest.json` records a byte-level sha256 of EVERY file under the frozen copy (a
+  same-shape, different-prices store cannot pass; re-checked at scoring), the max-date
+  histogram, and the env pins
   (`SIBYL_EQUITY_PRICE_FEED=iex` — the production basis; the SIP store is unfit per
   the 2026-08-06 closeout).
 * **`data_end_date`:** DERIVED by the driver from the frozen copy as the latest
@@ -173,53 +174,73 @@ reported.
   back to a stale date; the value is recorded and identical on every arm-seed. (With a
   252-trading-day label the last labelled row is ~1 year earlier, so the scored test
   window is roughly `[data_end − 2y, data_end − 1y]` — §5-h.)
-* **Code:** one git SHA for every train, with a dirty-tree flag and a diff hash in the
-  manifest (an uncommitted change cannot hide behind HEAD).
+* **Code:** one git SHA for every train, with a dirty-tree flag (untracked files
+  included) and a diff hash in the manifest; the code identity is RE-VALIDATED on every
+  invocation and is part of `manifest_id` — a trainer edit between phases refuses to run
+  without a recorded amendment.
 * **PG dependency:** `inject_adopted_features` reads the FeatureStore's adopted
   equities features from PG at train time. Each artifact records the injected list in
   `metadata.json:injected_adopted_features`; the trial is INVALID if it differs between
   any two runs. Detected, not frozen (§5-f).
 * **Manifest immutability:** `manifest.json` is created with exclusive `open(…, "x")`
   and never overwritten; every later invocation must match its store hash, derived end
-  date, seeds and every arm-seed config hash, or it refuses. `--amendment <id>` records
-  a deviation (`manifest_amendments.json`) instead of hiding it.
+  date, every arm-seed config hash and the code identity, or it refuses.
+  `--amendment <id> --amendment-note "…"` records a deviation
+  (`manifest_amendments.json`) instead of hiding it.
 
-### 3.3 Seeds, attempts, order
+### 3.3 Seeds, attempts, order — and the one pre-registered K-extension
 
 `seeds = (42, 7, 101)`, K = 3 per arm, the k-th baseline seed paired with the k-th
 treatment seed (`random_state` reaches LGBMRanker, the XGB estimators and
 `BorutaSHAPSelector`; Boruta still consumes its RNG stream differently when the
-treatment has extra columns — §5-g). Every train appends to `attempts.jsonl`
-(timestamps, config hash, manifest id, artifact hashes, outcome). **The FIRST completed
-attempt per arm-seed binds**; the driver skips a bound arm-seed and refuses a stale one;
-a re-train (including after a crash or OOM) is possible only under `--amendment <id>`,
-which is recorded. `--force` does not exist.
+treatment has extra columns — §5-g). Every train appends a hash-chained record to
+`attempts.jsonl` (timestamps, config hash, manifest id, git SHA, artifact sha256s,
+outcome, amendment). An arm-seed is **bound** when every required artifact's BYTES match
+its completed record: a bound directory is never retrained without an amendment (which
+archives it as `<dir>.superseded.<id>.<ts>` first — nothing is overwritten); an
+`incomplete` or failed directory retries freely (crash recovery is not an amendment); a
+completed record whose bytes no longer match is **tampered** and the driver refuses
+outright — such a trial root is abandoned, not amended. `--force` does not exist.
 
-**Order is mechanical, not an operator judgment:** the driver trains all three baseline
-seeds, writes `aa_report.json`, applies the feasibility gate (§4) and only then trains
-the treatment seeds — in ONE invocation. The operator reads `aa_report.json` for
-information; nothing they read there can change what runs next.
+**Order is mechanical, in ONE invocation:** the three baseline seeds train; the driver
+writes `aa_report.json`, applies the feasibility gate (§4) and only then trains the
+treatment seeds. The operator reads `aa_report.json` for information; nothing they read
+can change what runs next.
 
-Budget at the observed median (~38 min/train): ≈ 4 h for six trains; worst observed
-pace (2 h 57 m on 08-15, at the weekly unit's 8 G MemoryMax) ≈ 18 h. Run under
-`MemoryMax=16G` (host: 58 GB).
+**The one K-extension (pre-registered, mechanical, once):** if the K = 3 feasibility
+read lands in the band `0.0100 < noise_floor ≤ 0.0141`, the driver trains two more
+baseline seeds, `extension_seeds = (2024, 3)`, records `extension.json`, and re-applies
+the SAME gate formula at K = 5 (`sd_AA × √(2/5) ≤ 0.0100`). If it passes, the whole
+trial — treatment, decision, sensitivity — runs at K = 5 with the same rails; if not, the
+trial is INVALID. There is no second extension and no other route to K > 3. This
+converts "an amendment may raise K" from a post-hoc choice into a rule that fires on the
+data before any treatment number exists; the two extra seeds are pre-registered here so
+they cannot be chosen after the fact.
+
+Budget at the observed median (~38 min/train): ≈ 4 h for six trains (≈ 5.3 h at K = 5);
+worst observed pace (2 h 57 m on 08-15, at the weekly unit's 8 G MemoryMax) ≈ 18 h. Run
+under `MemoryMax=16G` (host: 58 GB).
 
 ### 3.4 What is recorded per arm-seed
 
 The trainer persists `rank_ic_per_period.json` (period keys, per-date IC, per-date
 cohort size, basis, `best_iteration`, `random_state`) and `test_predictions.parquet`
 (ticker, date, pred, actual) beside the usual artifacts — both tmp-then-rename — and
-stamps `random_state`, `best_iteration`, `use_early_stopping`, `lgbm_deterministic`,
-`meta_feature_columns` and `injected_adopted_features` into `metadata.json`. The
-driver writes `arm_manifest.json` (config, config hash, manifest id, timings, artifact
-sha256s) per arm-seed. All four sidecar/metadata files are REQUIRED for scoring; the
-per-date TICKER cohorts are read from the predictions parquet.
+stamps `random_state`, `best_iteration`, `n_estimators`, `use_early_stopping`,
+`lgbm_deterministic`, the exact `meta_feature_columns` appended and the PG
+`injected_adopted_features` into `metadata.json`. The driver writes `arm_manifest.json`
+(config, config hash, manifest id, git SHA, timings, artifact sha256s, attempts-log head)
+per arm-seed. All four artifacts are REQUIRED for scoring, and **the predictions are
+authoritative**: the per-date TICKER cohorts AND the per-date ICs are recomputed from
+`test_predictions.parquet` with the same `compute_rank_ic` the trainer used, and the
+persisted series must agree with them to 1e-4 — a series is verified, never trusted.
 
 ### 3.5 Reporting-only sensitivity phase (early stopping)
 
 After the primary verdict, `--arms sensitivity` retrains each seed-pair with
 `use_early_stopping=False` and `n_estimators` fixed to the LARGER of the pair's
-`best_iteration` values (six more trains), and writes `sensitivity_report.json` with
+EFFECTIVE trees — `best_iteration` when early stopping fired, the configured cap (500)
+when it never did (six more trains, or ten at K = 5), and writes `sensitivity_report.json` with
 `D_fixed`, per-seed deltas, `S_T_fixed` and the branch the primary rails WOULD have
 returned. It never changes `verdict.json`. It exists because on the corrected basis the
 recipe stops at 2–16 trees and a ΔIC can be a stopping-time artifact (§5-d); a
@@ -240,7 +261,7 @@ beside it in `verdict.json`.
 * `S_T = mean_k rank_ic(treatment_k)`, `S_B = mean_k rank_ic(baseline_k)`.
 * `sd_AA = sd(rank_ic over the baseline seeds, ddof = 1)`;
   **`noise_floor = sd_AA × √(2/K)`** — the null sd of D implied by the pipeline's own
-  seed scatter.
+  seed scatter (K = 3, or 5 after the one extension).
 * Reported, never gated: `D_AA_max` and every baseline pair, every treatment pair, IR,
   hit rate, monotonicity, `best_iteration` per arm-seed, n features, n meta columns
   kept per treatment seed, per-seed base-feature Jaccard, per-date cohort sizes,
@@ -251,12 +272,14 @@ recorded in `verdict.json`; re-run only under a §8 amendment that says what cha
 
 | check | value |
 |---|---|
-| identity | every artifact's `metadata.random_state` equals its slot seed; `metrics.use_meta_features` is False for baseline / True for treatment; a baseline carries 0 meta columns; seed sets are exactly `(42, 7, 101)` per arm; no duplicate seeds; no run loaded into the wrong arm |
+| identity | every artifact's `metadata.random_state` equals its slot seed; `metrics.use_meta_features` is False for baseline / True for treatment; seed sets are exactly the pre-registered ones per arm (K = 3, or the extended 5); no duplicate seeds; no run loaded into the wrong arm |
+| declared meta columns | `metadata.meta_feature_columns` present on every run; every declared name carries a meta suffix; no meta-looking column is undeclared; a baseline declares and carries 0; a treatment that APPENDED 0 is INVALID (the lever did not run — a defect), while a treatment whose Boruta KEPT 0 is the pre-declared HOLD |
 | basis | `metrics.basis` AND the series' `basis` both equal `shared_calendar_cross_section` |
-| values | aggregate metrics and every per-date IC finite; `n_periods ∈ [45, 55]`; series length = `n_periods`; no duplicate period keys; `|rank_ic − mean(series)| ≤ 0.0001` |
-| pairing | identical scored-date SETS across all six runs; identical per-date TICKER cohorts (from the predictions) across all six runs — zero tolerance; identical `injected_adopted_features` across all six runs |
-| leak tripwire | `|rank_ic| ≤ 0.1200` for every run (ADR-028's guilty-on-sight band edge, symmetric: an inverted-label defect is as suspicious as a leak). Tripping it licenses a mandatory leakage audit whose outcome is filed as an amendment; it is never a silent do-over |
-| **feasibility** | **`noise_floor ≤ 0.0100`** (half the rail). Applied by the driver after the baseline arms and BEFORE any treatment compute, and re-applied at scoring. A pipeline whose baseline seeds scatter more than that cannot be screened at ±0.02: the trial stops as INVALID and the remedy is an amendment (more seeds, a wider rail, further determinism pins) — never a re-roll |
+| values | aggregate metrics and every per-date IC finite; `n_periods ∈ [45, 55]`; series length = `n_periods`; no duplicate period keys; `|rank_ic − mean(series)| ≤ 0.0001`; metadata and series `best_iteration` agree |
+| predictions authoritative | `test_predictions.parquet` readable and non-empty; no duplicate `(date, ticker)` rows; the dates recomputed from it equal the series' dates; every recomputed per-date IC agrees with the persisted one to `0.0001`; every date's cohort size equals the series' `n_per_period` |
+| pairing | identical scored-date SETS across all runs; identical per-date TICKER cohorts across all runs — zero tolerance; identical `injected_adopted_features` (as sets) across all runs |
+| leak tripwire | `|rank_ic| ≤ 0.1200` for every run (ADR-028's guilty-on-sight band edge, symmetric: an inverted-label defect is as suspicious as a leak). Tripping it licenses a mandatory leakage audit (§7); an audit that finds no defect may reclassify a NEGATIVE trip as KILL by amendment — the negative side is never a same-recipe retry |
+| **feasibility** | **`noise_floor ≤ 0.0100`** at the trial's K (half the rail), applied by the driver after the baseline arms and BEFORE any treatment compute, with the one K-extension of §3.3, and re-applied at scoring. A pipeline that fails it cannot be screened at ±0.02: the trial stops as INVALID and the remedy is an amendment (a wider rail, further determinism pins) — never a re-roll |
 
 **Branches** (for a valid trial):
 
@@ -276,47 +299,58 @@ against a false PROCEED for a recipe whose mean sits at 0.006–0.02 — a +0.03
 there is a HOLD by design. IR is reported, never gated (no code gate applies an IR
 criterion either).
 
-**Toy-model sensitivity, simulated once through the exact classification path**
-(`paired_lever_trial.simulate_branches`, `n_sims = 40 000`, `seed = 0`; model: each
-arm-seed's aggregate rank IC = μ_arm + ε, `(ε_b, ε_t)` bivariate normal per seed-pair
-with sd `sd_draw` and within-pair correlation ρ, i.i.d. across seeds; the per-date
-structure collapsed to its mean, which is exactly what `classify` compares; the
-feasibility gate and the leak tripwire applied per draw). **This is a sensitivity of a
-stylised model, not the Type-I rate of the real procedure**: it omits the 252-day
-label overlap (n_eff ≈ 2 — §5-e), common date shocks, Boruta/early-stopping
-non-normality, and it takes `sd_draw` as the WITHIN-TRIAL seed scatter, which is
-unknown until the baseline arms run (the weekly 0.03–0.04 is an upper bound that
-contains store drift). Rates conditional on the trial being valid, ρ = 0 unless noted:
+**Gaussian seed-IC operating characteristic, simulated once through the exact
+classification path** (`paired_lever_trial.simulate_branches`, `n_sims = 40 000`,
+`seed = 0`; model: each arm-seed's aggregate rank IC = μ_arm + ε, `(ε_b, ε_t)` bivariate
+normal per seed-pair with sd `sd_draw` and within-pair correlation ρ, i.i.d. across
+seeds; the per-date structure collapsed to its mean, which is exactly what `classify`
+compares; the feasibility gate, the K-extension and the leak tripwire applied per draw).
+**This is a sensitivity of a stylised model, not the Type-I rate of the real
+procedure** — it omits the 252-day label overlap (n_eff ≈ 2, §5-e), common date shocks
+and Boruta/early-stopping non-normality, and it is NOT the §3.5 early-stopping-off
+retrain. `sd_draw` is the WITHIN-TRIAL seed scatter, unknown until the baseline arms run
+(the weekly 0.03–0.04 is an upper bound that contains store drift); after the trial the
+row whose `sd_draw` matches the realised `sd_AA` is the operative one. Column
+definitions: `P(EXTEND)` = the K = 3 read fell in the extension band; `P(INVALID noise)`
+= failed the gate at K = 3 without extension, or at K = 5 after it; `P(INVALID leak)` =
+tripwire among trials that passed the noise gate; the `| valid` columns are conditional
+on neither; `PROCEED w/o bar` is the paired rule alone (not part of the partition) and
+is shown to expose what the absolute bar contributes. Monte-Carlo error ≤ ±0.3 pp.
+ρ = 0 unless noted:
 
-| sd_draw | μ_B | true Δ | P(INVALID noise) | P(INVALID leak) | KILL \| valid | PROCEED \| valid | PROCEED w/o bar \| valid | HOLD \| valid |
-|---|---|---|---|---|---|---|---|---|
-| 0.005 | 0.020 | 0.00 | 0.003 | 0.000 | 0.000 | 0.000 | 0.000 | 1.000 |
-| 0.010 | 0.020 | 0.00 | 0.220 | 0.000 | 0.006 | 0.000 | 0.007 | 0.994 |
-| 0.0125 | 0.020 | 0.00 | 0.378 | 0.000 | 0.021 | 0.000 | 0.024 | 0.979 |
-| 0.020 | 0.020 | 0.00 | 0.688 | 0.000 | 0.087 | 0.001 | 0.086 | 0.912 |
-| 0.030 | 0.020 | 0.00 | 0.848 | 0.000 | 0.138 | 0.014 | 0.143 | 0.849 |
-| 0.030 | 0.020 | 0.00 (ρ = 0.5) | 0.848 | 0.000 | 0.090 | 0.007 | 0.088 | 0.903 |
-| 0.030 | 0.0563 | 0.00 | 0.848 | 0.007 | 0.144 | 0.121 | 0.135 | 0.735 |
-| 0.010 | 0.020 | −0.04 | 0.220 | 0.000 | 0.991 | 0.000 | 0.000 | 0.009 |
-| 0.010 | 0.020 | −0.02 | 0.220 | 0.000 | 0.489 | 0.000 | 0.000 | 0.511 |
-| 0.010 | 0.020 | +0.02 | 0.220 | 0.000 | 0.000 | 0.002 | 0.491 | 0.998 |
-| 0.010 | 0.020 | +0.04 | 0.220 | 0.000 | 0.000 | 0.741 | 0.992 | 0.259 |
-| 0.010 | 0.0474 | +0.03 | 0.220 | 0.000 | 0.000 | 0.882 | 0.882 | 0.118 |
-| 0.010 | 0.0474 | +0.06 | 0.220 | 0.221 | 0.000 | 1.000 | 1.000 | 0.000 |
-| 0.010 | 0.0563 | +0.06 | 0.220 | 0.572 | 0.000 | 1.000 | 1.000 | 0.000 |
+| sd_draw | μ_B | true Δ | P(EXTEND) | P(INVALID noise) | P(INVALID leak) | KILL \| valid | PROCEED \| valid | PROCEED w/o bar \| valid | HOLD \| valid |
+|---|---|---|---|---|---|---|---|---|---|
+| 0.005 | 0.020 | 0.00 | 0.003 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 1.000 |
+| 0.010 | 0.020 | 0.00 | 0.172 | 0.060 | 0.000 | 0.006 | 0.000 | 0.006 | 0.994 |
+| 0.0125 | 0.020 | 0.00 | 0.234 | 0.184 | 0.000 | 0.018 | 0.000 | 0.018 | 0.982 |
+| 0.0125 | 0.020 | 0.00 (ρ = 0.5) | 0.234 | 0.184 | 0.000 | 0.002 | 0.000 | 0.003 | 0.998 |
+| 0.020 | 0.020 | 0.00 | 0.214 | 0.577 | 0.000 | 0.071 | 0.001 | 0.069 | 0.929 |
+| 0.030 | 0.020 | 0.00 | 0.131 | 0.814 | 0.000 | 0.122 | 0.010 | 0.117 | 0.868 |
+| 0.030 | 0.020 | 0.00 (ρ = 0.5) | 0.131 | 0.814 | 0.000 | 0.072 | 0.006 | 0.068 | 0.923 |
+| 0.030 | 0.0563 | 0.00 | 0.131 | 0.814 | 0.011 | 0.129 | 0.101 | 0.112 | 0.770 |
+| 0.010 | 0.020 | −0.04 | 0.172 | 0.060 | 0.000 | 0.988 | 0.000 | 0.000 | 0.012 |
+| 0.010 | 0.020 | −0.02 | 0.172 | 0.060 | 0.000 | 0.475 | 0.000 | 0.000 | 0.525 |
+| 0.010 | 0.020 | +0.02 | 0.172 | 0.060 | 0.000 | 0.000 | 0.002 | 0.476 | 0.998 |
+| 0.010 | 0.020 | +0.04 | 0.172 | 0.060 | 0.000 | 0.000 | 0.752 | 0.989 | 0.248 |
+| 0.010 | 0.0474 | +0.03 | 0.172 | 0.060 | 0.000 | 0.000 | 0.877 | 0.877 | 0.123 |
+| 0.010 | 0.0474 | +0.06 | 0.172 | 0.060 | 0.288 | 0.000 | 1.000 | 1.000 | 0.000 |
+| 0.010 | 0.0563 | +0.06 | 0.172 | 0.060 | 0.717 | 0.000 | 1.000 | 1.000 | 0.000 |
 
 Read: (i) the feasibility gate is the design's real control — at the weekly scatter
-(0.03) 85 % of trials stop before treatment, at 0.01 22 % do; (ii) conditional on a
-FEASIBLE trial with true seed-sd ≤ 0.0125, a false KILL or a false paired PROCEED
-fires ≤ 2.4 %; (iii) **a trial that passes the gate despite a true sd of 0.02–0.03 did
-so by an unluckily low sample sd, and its conditional false-decisive rates rise to
-9–14 %** — the amendment that follows a HOLD must re-examine `sd_AA` against `D_AA_max`
-and the treatment-pair scatter before any re-design; (iv) a true recipe effect of
-±0.04 is read ~75–99 % of the time when feasible; ±0.02 sits on the rail (≈ 50 %); (v)
-on the positive side the leak tripwire caps what can be certified: a treatment mean
-near 0.10–0.12 trips it often (22–57 % at μ_T ≈ 0.11) — such a result is not a PROCEED,
-it is an audit; (vi) with the recipe at μ_B ≈ 0.02 the absolute bar, not the paired
-rail, decides PROCEED (compare the two PROCEED columns at Δ = +0.02/+0.04).
+(0.03) 81 % of trials stop before treatment (13 % after an extension), at 0.010 the
+extension rescues most of the K = 3 failures (6 % stop); (ii) conditional on a FEASIBLE
+trial with true seed-sd ≤ 0.0125, a false KILL or a false paired PROCEED fires ≤ 1.8 %
+(the two are symmetric, as the sign symmetry of the model requires); (iii) **a trial
+that passes the gate despite a true sd of 0.02–0.03 did so by an unluckily low sample
+sd (2–4 df), and its conditional false-decisive rates rise to 7 % + 0.1 % (sd 0.02) and
+12 % + 1 % (sd 0.03) for KILL + PROCEED** — the amendment that follows a HOLD or a
+decisive branch must state which `sd_draw` row the realised `sd_AA` matches, because that
+row, not (ii), is the operative error budget; (iv) a true recipe effect of ±0.04 is read
+75–99 % of the time when feasible; ±0.02 sits on the rail (≈ 50 %); (v) the leak tripwire
+caps positive certification: a treatment mean near 0.10–0.12 trips it 29–72 % of the time
+— such a result is an audit, not a PROCEED; (vi) with the recipe at μ_B ≈ 0.02 the
+absolute bar, not the paired rail, decides PROCEED (compare the two PROCEED columns at
+Δ = +0.02 / +0.04) — the asymmetry is a design choice, stated above.
 
 ## §5 What this trial CANNOT establish (the write-up must repeat these)
 
@@ -325,8 +359,10 @@ rail, decides PROCEED (compare the two PROCEED columns at Δ = +0.02/+0.04).
   been observed; the absolute bar is ADR-028's, fixed on 2026-08-04. This is a
   prospective decision protocol written after related baseline evidence — disclosure,
   not innocence.
-- **(b) Power.** At the feasible seed scatter (≤ 0.0125) the design reads a recipe
-  effect of ±0.04 reliably, ±0.02 as a coin flip, and nothing smaller. HOLD is the
+- **(b) Power.** At the feasible seed scatter (≤ 0.0125, at K = 3 or 5) the design reads
+  a recipe effect of ±0.04 reliably, ±0.02 as a coin flip, and nothing smaller. The
+  feasibility estimate itself rests on 2 (or 4) degrees of freedom: passing it is a
+  screen, not a certification of the error rates in §4-(ii). HOLD is the
   expected outcome for a real Δ of ±0.02; a HOLD means "not distinguishable from the
   pipeline's own noise at this design", not "no effect".
 - **(c) The contrast is recipe-vs-recipe, not base + meta.** Boruta re-selects over the
@@ -400,10 +436,10 @@ record; copy it, `manifest.json`, `aa_report.json`, `attempts.jsonl` and
 
 | branch | recorded as | consequence |
 |---|---|---|
-| **INVALID** | no verdict row; the reasons + `aa_report.json` filed under `docs/adjudications/vs10/` | a §8 amendment stating what changed before any re-run (feasibility: more seeds / a wider rail / further determinism pins; tripwire: the leakage audit's finding; identity/cohort: the pipeline defect fixed). Every attempt stays on disk and in `attempts.jsonl` |
+| **INVALID** | no verdict row; the reasons + `aa_report.json` (+ `extension.json`) filed under `docs/adjudications/vs10/` | a §8 amendment stating what changed before any re-run (feasibility: a wider rail / further determinism pins — the K-extension has already been spent; tripwire: the leakage audit's finding, with an owner and a 14-day timebox, and a negative-side trip that finds no defect may be reclassified KILL; identity/cohort/recompute: the pipeline defect fixed). Every attempt stays on disk and in the hash-chained `attempts.jsonl`; a tampered directory ends the trial root |
 | **KILL** | `research_verdicts` FAIL, stage `paired_trial`, reason `meta_recipe_underperformed_frozen_panel`, bar = §4 | the meta-enabled recipe is closed **on this frozen panel** as a pre-declared operational policy; `use_meta_features` default stays False; no new calendar evidence is claimed. Reopening needs new independent calendar evidence via amendment |
 | **HOLD** | `research_verdicts` INSUFFICIENT, stage `paired_trial`, reason `meta_recipe_within_pipeline_noise` (or `_degenerate_no_meta_kept`) | default stays False as a pending-retest policy; no further retrain of this lever without an amendment that changes the design (more seeds, the allowlist contrast, a fixed-iteration primary) |
-| **PROCEED** | `research_verdicts` PASS, stage `paired_trial`, reason `meta_recipe_screen_cleared_frozen_panel` | write a **promotion pre-registration** (a NEW document, template fixed here: the shadow artifact is a **FRESH train of the treatment recipe at seed 42 on the then-current store by the weekly recipe path** — never one of this trial's six artifacts, whose test scores were used to select them; the frozen incumbent `equities_v7` id + version; metric EQUITIES_COMPOSITE; `live_min_n 12` / `superiority_n 26` / `epsilon 0.01` / `margin 0.005`; the 63d bucket interim, the 252d bucket authoritative); insert the `promotion_trial_registry` row (a manual `sibyl model promote --to-status shadow_production` never pre-registers). **Prerequisite, not consequence:** the shadow-ic-log / canary blind spots (TODOS VS-16) must be closed BEFORE the promotion pre-registration is filed — a research verdict does not license a live-system change. **Never promote, never touch `live_gate_mode`, never re-resolve the incumbent.** |
+| **PROCEED** | `research_verdicts` PASS, stage `paired_trial`, reason `meta_recipe_screen_cleared_frozen_panel` | write a **promotion pre-registration** (a NEW document, template fixed here: the shadow artifact is a **FRESH train of the treatment recipe at seed 42 on the then-current store by the weekly recipe path** — never one of this trial's six artifacts, whose test scores were used to select them; the frozen incumbent `equities_v7` id + version; metric EQUITIES_COMPOSITE; `live_min_n 12` / `superiority_n 26` / `epsilon 0.01` / `margin 0.005`; the 63d bucket interim, the 252d bucket authoritative); insert the `promotion_trial_registry` row (a manual `sibyl model promote --to-status shadow_production` never pre-registers). **Prerequisite, not consequence:** the shadow-ic-log / canary blind spots (TODOS VS-16) must be closed BEFORE the promotion pre-registration is filed — a research verdict does not license a live-system change; `verdict.json` carries a `promotion_prerequisites` block whose flags must all read closed, and the §3.5 `sensitivity_report.json` (`agrees_with_primary`) must be cited beside it. **Never promote, never touch `live_gate_mode`, never re-resolve the incumbent.** |
 
 Every branch is also recorded in `docs/SESSION_LOG.md`, `WORKLOG.md` (week of the run)
 and TODOS VS-10, together with the §3.5 sensitivity reading.
@@ -475,7 +511,45 @@ real code defines `failed`, uses `stats.update`, and `with open`; "best_iteratio
 in the verdict" (Kimi) — it is in `_descriptives`; "`_period_key` shifts NY-session
 dates" (Grok H6) — the panel dates are midnight UTC.
 
-Declined with reasons: replacing the 0.0563 bar with a "blind" constant (Mistral 1,
+**F13 (second pass, on the revision above).** Adopted: artifacts now bind by their
+BYTES — `artifact_state` recomputes every required artifact's sha256 against the completed
+record; a mismatch is `tampered` and refused outright, never amendable in place (OpenAI 2,
+Grok 2, DeepSeek 3, GLM H1, Kimi B1); an `incomplete`/failed directory retries freely
+while a bound one is archived, never overwritten, under a noted amendment (OpenAI 1, Grok
+3/5, GLM L1, Kimi); the code identity (git SHA, dirty tree incl. untracked files, diff
+hash) is re-validated on every invocation and folded into `manifest_id` together with
+every config hash (OpenAI 3, Kimi B4, Grok 9, DeepSeek 9); the store hash covers every
+file under the frozen copy and is re-checked at scoring; coverage dates go through
+`period_key` (Grok 7/9, OpenAI 9, Kimi); the persisted IC series is VERIFIED against ICs
+recomputed from the persisted predictions, cohort dates/sizes are cross-checked with the
+series, duplicate rows are INVALID, a malformed parquet is an INVALID reason not a crash
+(Kimi, OpenAI 4, DeepSeek 4, Grok 8, GLM M2); declared meta columns are validated —
+appended-0 is INVALID, kept-0 is HOLD, undeclared meta-looking columns are INVALID, the
+adopted list is compared as a set (OpenAI 6, GLM M1, Kimi); the sensitivity phase uses
+EFFECTIVE trees — the configured cap when early stopping never fired (all legs); an
+incomplete treatment with `--arms sensitivity` is exit 3 (DeepSeek 2); the sensitivity
+report carries `manifest_id`, `agrees_with_primary` and its own validity check, and
+`verdict.json` carries `promotion_prerequisites` (Grok 11, Kimi); the §4 table now has
+EXTEND / INVALID-noise / INVALID-leak columns with definitions, the decisive-rate caveat
+is decomposed (GLM M3, OpenAI 10, Kimi) and the section is labelled a Gaussian seed-IC
+operating characteristic (Grok 10, Mistral 4); `simulate_branches` validates its inputs
+(OpenAI 10); and — the substantive design change — the feasibility gate gained ONE
+pre-registered K-extension 3→5 in the band (0.0100, 0.0141] (Kimi Area 1), which converts
+"an amendment may raise K" into a rule that fires on the data before any treatment
+number exists. Refuted: Kimi B2(a) — the sd-0.03 null row IS symmetric (0.138 vs 0.143;
+the 0.086 quoted is the sd-0.02 row); Kimi B2(b) — the leak column counts trips AMONG
+trials that passed the noise gate, which reproduces every quoted cell; DeepSeek 1/7 — the
+simulator draws per-SEED aggregates, not per-period ICs, and its `std(axis=1)` is explicit;
+Mistral 1 — the rail is the ±0.02 decision threshold, not the [−1, 1] range of a
+correlation; Mistral 2's "per-period IC consistency" would require every period to equal
+the mean; Kimi's "400/455 < 90 %" — coverage counts files that carry a bar ON the date
+(≈ 440/455 on 08-28), not files whose LAST bar is that date. Declined: a pooled
+six-run gate (Kimi — punishes a real but seed-unstable effect); a per-period tripwire as a
+gate (GLM L3, Mistral 5 — reported as `max_abs_period_ic_per_run`; a 0.3 per-date
+Spearman over 431 names is possible in a strong month); an automated amendment cap (GLM L1,
+Kimi — procedural: every amendment is a reviewed PR against §8).
+
+**F12 declined with reasons:** replacing the 0.0563 bar with a "blind" constant (Mistral 1,
 GLM C1) — the bar is ADR-028's standing promotion bar for every equities challenger,
 fixed on 2026-08-04, and the F11 panel's own instruction; its role and its asymmetry
 are now stated explicitly and the μ_B sensitivity rows show what it does; increasing K

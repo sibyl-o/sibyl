@@ -12,37 +12,29 @@ K seeds each, paired BY SEED, on one frozen panel. This module is the pure decis
 logic that reads the arms' artifacts and returns one of four pre-registered branches:
 
 * ``INVALID`` — a precondition failed: an artifact's identity does not match its slot
-  (seed, arm, basis), a value is non-finite, the arms did not score the identical
-  per-date ticker cohorts, an arm tripped the ADR-028 leak tripwire (|rank IC| above
-  the "guilty on sight" band edge), or the pipeline's own seed-to-seed noise is too
-  large for the rails to screen anything (the FEASIBILITY gate, measured on the
-  baseline arms BEFORE any treatment arm trains). No verdict; the reason is recorded.
+  (seed, arm, basis), a value is non-finite, the persisted IC series does not agree
+  with the ICs recomputed from the persisted predictions, the arms did not score the
+  identical per-date ticker cohorts, an arm tripped the ADR-028 leak tripwire, or the
+  pipeline's own seed-to-seed noise is too large for the rails to screen anything (the
+  FEASIBILITY gate, measured on the baseline arms BEFORE any treatment arm trains, with
+  one pre-registered K-extension). No verdict; the reasons are recorded.
 * ``KILL`` — the recipe consistently HURTS: the paired ΔIC is at or below the kill
   rail AND every seed-pair is negative.
 * ``PROCEED`` — the recipe consistently helps: the paired ΔIC is at or above the
   proceed rail, every seed-pair is positive, AND the treatment's mean rank IC clears
   the frozen ADR-028 gate bar. PROCEED licenses ONLY a promotion pre-registration for a
-  freshly trained artifact of the recipe, judged solely by live confirmation — never a
-  promotion, and never one of the trial's own artifacts.
+  freshly trained artifact of the recipe, judged solely by live confirmation.
 * ``HOLD`` — everything else, including the pre-declared degenerate case in which
-  Boruta kept no meta column in some treatment seed (the treatment is then the
-  baseline recipe under a different selection draw, and ΔIC is selection noise).
-  Pre-declared as the MODAL outcome.
+  Boruta KEPT no meta column in some treatment seed (the treatment is then the
+  baseline recipe under a different selection draw). Pre-declared as MODAL.
 
-Every rail is a PINNED VALUE in :class:`TrialThresholds` (never a bare inequality
-against a computed quantity), statistics are rounded to :data:`DECISION_DECIMALS`
-BEFORE comparison (round-half-even, the Python/NumPy default; the unrounded values are
-published beside them), the primary statistic is UNFLOORED (it must be able to go
-negative or KILL is unreachable), and :func:`simulate_branches` runs the EXACT
-classification path (:func:`classify`) on a stylised generating model so the null is
-simulated once per gate — including the INVALID branches, which are outcomes too.
-Pre-registration: ``docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md``.
-
-The within-baseline seed scatter (``sd_AA``, ``D_AA_max``) is REPORTED and drives the
-feasibility gate; it is not an effect-size denominator. Panel F12 showed the earlier
-"D must exceed the A/A range" rule compared a range of three draws with a mean of
-three paired differences — not commensurate — and at K = 3 a single noisy seed made
-both decisive branches unreachable while a lucky one made the guard vacuous.
+Every rail is a PINNED VALUE in :class:`TrialThresholds`, statistics are rounded to
+:data:`DECISION_DECIMALS` BEFORE comparison (round-half-even; the unrounded values are
+published beside them), the primary statistic is UNFLOORED, and
+:func:`simulate_branches` runs the EXACT classification path (:func:`classify`) on a
+stylised generating model so the null is simulated once per gate — INVALID and the
+K-extension included. Pre-registration:
+``docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md``.
 
 DECISION-SUPPORT ONLY. Nothing here promotes, registers, or touches the registry.
 """
@@ -60,30 +52,19 @@ from typing import Any
 
 import numpy as np
 
-from sibyl.domains.equities.cross_sectional import period_key
+from sibyl.domains.equities.cross_sectional import compute_rank_ic, period_key
 
-#: The basis every arm must be scored on (mirrors ``trainer.SAMPLING_BASIS`` — kept as
-#: a literal here so a trainer refactor cannot silently move the bar).
 SHARED_CALENDAR_BASIS = "shared_calendar_cross_section"
-
-#: Column-name suffixes ``EquitiesModelTrainer._add_meta_features`` appends — the
-#: FALLBACK when an artifact predates the ``meta_feature_columns`` metadata list.
 META_FEATURE_SUFFIXES: tuple[str, ...] = ("_zscore", "_trend", "_instability")
-
 ARMS: tuple[str, ...] = ("baseline", "treatment")
 BRANCHES: tuple[str, ...] = ("INVALID", "KILL", "HOLD", "PROCEED")
-
-#: Statistics are rounded to this many decimals BEFORE any comparison, so a rail is
-#: met by a real difference, never by 1e-17 of float dust. Round-half-even.
 DECISION_DECIMALS = 4
 
-#: ADR-028's gate-bar information ratio. REPORTING ONLY — no code gate applies an IR
-#: criterion (``equities_gate.decide`` has none either); kept out of
-#: :class:`TrialThresholds` so it can never be mistaken for a gated value.
+#: ADR-028's gate-bar information ratio. REPORTING ONLY — never gated.
 REPORTED_GATE_BAR_IR = 1.88
 
-#: Artifacts a scored arm-seed must carry (the predictions parquet is REQUIRED for the
-#: trial because per-date ticker-cohort equality is checked from it).
+#: Artifacts a scored arm-seed must carry. The predictions parquet is REQUIRED: the
+#: per-date ticker cohorts AND the recomputed ICs come from it.
 REQUIRED_ARTIFACTS: tuple[str, ...] = (
     "metadata.json",
     "feature_names.json",
@@ -96,34 +77,40 @@ REQUIRED_ARTIFACTS: tuple[str, ...] = (
 class TrialThresholds:
     """The pre-registered, pinned decision values (pre-registration §4)."""
 
-    #: Seeds drawn per arm; the k-th baseline seed pairs with the k-th treatment seed.
+    #: Seeds per arm; the k-th baseline seed pairs with the k-th treatment seed.
     seeds: tuple[int, ...] = (42, 7, 101)
-    #: Period-count band (12-month window on a 5-day step ≈ 50; the exact count depends
-    #: on the calendar). Identical date SETS across all runs are required separately.
+    #: Pre-registered ONE-TIME extension: if the K=3 feasibility read lands in
+    #: (noise_floor_max, noise_floor_extend_max], two more baseline seeds are trained
+    #: and the gate is re-applied ONCE at K=5 with the same formula; the whole trial
+    #: then runs at K=5. Never a second extension.
+    extension_seeds: tuple[int, ...] = (2024, 3)
+    noise_floor_extend_max: float = 0.0141
     n_periods_min: int = 45
     n_periods_max: int = 55
     basis_required: str = SHARED_CALENDAR_BASIS
-    #: ADR-028's panel: a shared-calendar rank IC in the 0.12-0.14 band is "guilty on
-    #: sight". SYMMETRIC (an inverted-label defect is as suspicious as a leak). Trips
-    #: INVALID with a mandatory leakage audit — never a silent do-over.
+    #: ADR-028's guilty-on-sight band edge, symmetric. Trips INVALID + mandatory audit.
     leak_tripwire_abs_rank_ic: float = 0.1200
-    #: FEASIBILITY: the null sd of D implied by the baseline seeds' scatter,
-    #: ``sd(rank_ic over baseline seeds, ddof=1) * sqrt(2/K)``, must not exceed half the
-    #: rail, or the rails cannot screen anything and the trial stops before treatment.
+    #: FEASIBILITY: sd(baseline seeds' rank IC, ddof=1) × sqrt(2/K) ≤ half the rail.
     noise_floor_max: float = 0.0100
-    #: KILL when the mean paired ΔIC is at/below this AND every seed-pair is negative.
     kill_delta: float = -0.0200
-    #: PROCEED requires the mean paired ΔIC at/above this, every seed-pair positive ...
     proceed_delta: float = 0.0200
-    #: ... AND the treatment's mean rank IC at/above the frozen ADR-028 gate bar
-    #: (the strict bar, NOT the 0.95-ratio 0.0535 ``equities_gate.decide`` applies).
+    #: The strict ADR-028 bar (NOT equities_gate's 0.95-ratio 0.0535).
     proceed_treatment_rank_ic: float = 0.0563
-    #: The metadata aggregate must agree with the persisted series it claims to be the
-    #: mean of; S_T reads the aggregate, Δ reads the series.
+    #: The metadata aggregate must agree with the persisted series it is the mean of,
+    #: and the persisted series must agree with the ICs recomputed from the persisted
+    #: predictions (the trainer rounds each IC to 6 dp).
     aggregate_series_tolerance: float = 0.0001
+    series_recompute_tolerance: float = 0.0001
 
 
 PINNED = TrialThresholds()
+
+
+def extended(thresholds: TrialThresholds = PINNED) -> TrialThresholds:
+    """The thresholds after the pre-registered K-extension (same rails, K=5)."""
+    from dataclasses import replace
+
+    return replace(thresholds, seeds=(*thresholds.seeds, *thresholds.extension_seeds))
 
 
 @dataclass(frozen=True)
@@ -131,9 +118,11 @@ class ArmRun:
     """One trained arm-seed, as read back from its artifact directory.
 
     ``arm``/``seed`` are the SLOT the run was loaded into; ``random_state`` and
-    ``use_meta_features`` are what the artifact SAYS it is — :func:`validity_failures`
-    refuses a mismatch. ``cohorts`` maps each period key to the sorted ticker tuple that
-    was scored on that date (from ``test_predictions.parquet``).
+    ``use_meta_features`` are what the artifact SAYS it is. ``cohorts`` maps each
+    period key to the sorted ticker tuple scored on that date and
+    ``recomputed_ics`` is the per-date Spearman IC recomputed from the persisted
+    predictions (both from ``test_predictions.parquet``); ``duplicate_rows`` counts
+    repeated ``(date, ticker)`` rows in that file.
     """
 
     arm: str
@@ -148,32 +137,40 @@ class ArmRun:
     ics: tuple[float, ...]
     n_per_period: tuple[int, ...]
     feature_names: tuple[str, ...]
-    meta_feature_columns: tuple[str, ...]
+    meta_feature_columns: tuple[str, ...] | None
     best_iteration: int | None
+    series_best_iteration: int | None
+    configured_n_estimators: int | None
     random_state: int | None
     use_meta_features: bool | None
-    injected_adopted_features: tuple[str, ...]
+    injected_adopted_features: tuple[str, ...] | None
     cohorts: dict[str, tuple[str, ...]] | None
+    recomputed_ics: dict[str, float] | None
+    duplicate_rows: int
     artifact_sha256: dict[str, str] = field(default_factory=dict)
 
     @property
     def n_meta_features(self) -> int:
-        return count_meta_features(self.feature_names, self.meta_feature_columns)
+        return count_meta_features(self.feature_names, self.meta_feature_columns or ())
 
     @property
     def base_feature_names(self) -> frozenset[str]:
-        meta = set(self.meta_feature_columns) or {
+        meta = set(self.meta_feature_columns or ()) or {
             n for n in self.feature_names if str(n).endswith(META_FEATURE_SUFFIXES)
         }
         return frozenset(n for n in self.feature_names if n not in meta)
 
+    @property
+    def effective_trees(self) -> int | None:
+        """Trees actually used: ``best_iteration`` when early stopping fired, else the
+        configured ``n_estimators`` (None means "the cap", not "unknown")."""
+        if self.best_iteration is not None and self.best_iteration > 0:
+            return self.best_iteration
+        return self.configured_n_estimators
+
 
 def count_meta_features(names: Iterable[str], meta_columns: Iterable[str] = ()) -> int:
-    """How many of ``names`` are meta-feature columns.
-
-    Prefers the trainer's explicit ``meta_feature_columns`` list (an intersection);
-    falls back to the name suffix for artifacts that predate that metadata.
-    """
+    """How many of ``names`` are meta-feature columns (explicit list wins; suffix fallback)."""
     names_t = tuple(str(n) for n in names)
     meta = {str(m) for m in meta_columns}
     if meta:
@@ -196,30 +193,43 @@ def _finite(x: Any) -> float:
         return float("nan")
 
 
-def load_cohorts(predictions_path: str | Path) -> dict[str, tuple[str, ...]]:
-    """Per-period sorted ticker cohorts from ``test_predictions.parquet``.
+def load_predictions(
+    predictions_path: str | Path,
+) -> tuple[dict[str, tuple[str, ...]] | None, dict[str, float] | None, int]:
+    """``(cohorts, recomputed per-date ICs, duplicate (date, ticker) rows)`` from the parquet.
 
-    Keys use :func:`period_key` — the SAME rule the trainer's IC series used — so a
-    cohort can be joined to its IC.
+    Keys use :func:`period_key` — the SAME rule the trainer's IC series used — and the
+    ICs are recomputed with the same :func:`compute_rank_ic` the trainer used, so the
+    persisted series can be VERIFIED rather than trusted. A malformed file yields
+    ``(None, None, 0)``; the caller records that as an INVALID reason.
     """
     import pandas as pd
 
-    df = pd.read_parquet(predictions_path, columns=["ticker", "date"])
-    out: dict[str, list[str]] = {}
-    for d, t in zip(df["date"].to_numpy(), df["ticker"].to_numpy(), strict=True):
-        out.setdefault(period_key(d), []).append(str(t))
-    return {k: tuple(sorted(v)) for k, v in out.items()}
+    try:
+        df = pd.read_parquet(predictions_path, columns=["ticker", "date", "pred", "actual"])
+    except Exception:  # noqa: BLE001 — a malformed artifact is an INVALID reason, not a crash
+        return None, None, 0
+    if df.empty:
+        return None, None, 0
+    keys = [period_key(d) for d in df["date"].to_numpy()]
+    cohorts: dict[str, list[str]] = {}
+    for k, t in zip(keys, df["ticker"].to_numpy(), strict=True):
+        cohorts.setdefault(k, []).append(str(t))
+    dup = int(sum(len(v) - len(set(v)) for v in cohorts.values()))
+    res = compute_rank_ic(
+        df["pred"].to_numpy(dtype=float), df["actual"].to_numpy(dtype=float), np.array(keys)
+    )
+    recomputed = dict(zip(res.period_keys, res.ics, strict=True))
+    return {k: tuple(sorted(v)) for k, v in cohorts.items()}, recomputed, dup
 
 
 def load_arm_run(output_dir: str | Path, *, arm: str, seed: int) -> ArmRun:
     """Read an arm-seed from the trainer's artifacts.
 
-    Raises only on STRUCTURAL problems (a required artifact is missing or unparseable —
-    including the per-period IC sidecar: silently falling back to the aggregate would
-    turn a paired design into two unpaired means). Everything about the run's IDENTITY
-    and VALUES is carried on the :class:`ArmRun` and judged by
-    :func:`validity_failures`, so a bad artifact becomes a recorded INVALID reason, not
-    a traceback.
+    Raises only on STRUCTURAL problems (a required artifact missing, or JSON that
+    cannot be parsed). Everything about the run's IDENTITY and VALUES is carried on the
+    :class:`ArmRun` and judged by :func:`validity_failures`, so a bad artifact becomes a
+    recorded INVALID reason, not a traceback.
     """
     if arm not in ARMS:
         raise ValueError(f"arm must be one of {ARMS}, got {arm!r}")
@@ -242,9 +252,11 @@ def load_arm_run(output_dir: str | Path, *, arm: str, seed: int) -> ArmRun:
             f"{root}/rank_ic_per_period.json: misaligned series "
             f"(ics={len(ics)} keys={len(keys)} n={len(n_per)})"
         )
-    best_it = series.get("best_iteration", meta.get("best_iteration"))
     rs = meta.get("random_state")
     umf = metrics.get("use_meta_features", meta.get("use_meta_features"))
+    mfc = meta.get("meta_feature_columns")
+    iaf = meta.get("injected_adopted_features")
+    cohorts, recomputed, dup = load_predictions(root / "test_predictions.parquet")
     return ArmRun(
         arm=arm,
         seed=int(seed),
@@ -258,20 +270,28 @@ def load_arm_run(output_dir: str | Path, *, arm: str, seed: int) -> ArmRun:
         ics=ics,
         n_per_period=n_per,
         feature_names=tuple(str(n) for n in names),
-        meta_feature_columns=tuple(str(n) for n in meta.get("meta_feature_columns", ())),
-        best_iteration=int(best_it) if best_it is not None else None,
+        meta_feature_columns=tuple(str(n) for n in mfc) if mfc is not None else None,
+        best_iteration=int(meta["best_iteration"])
+        if meta.get("best_iteration") is not None
+        else None,
+        series_best_iteration=(
+            int(series["best_iteration"]) if series.get("best_iteration") is not None else None
+        ),
+        configured_n_estimators=(
+            int(meta["n_estimators"]) if meta.get("n_estimators") is not None else None
+        ),
         random_state=int(rs) if rs is not None else None,
         use_meta_features=bool(umf) if umf is not None else None,
-        injected_adopted_features=tuple(str(n) for n in meta.get("injected_adopted_features", ())),
-        cohorts=load_cohorts(root / "test_predictions.parquet"),
+        injected_adopted_features=tuple(sorted(str(n) for n in iaf)) if iaf is not None else None,
+        cohorts=cohorts,
+        recomputed_ics=recomputed,
+        duplicate_rows=dup,
         artifact_sha256={n: sha256_of(root / n) for n in REQUIRED_ARTIFACTS},
     )
 
 
 @dataclass(frozen=True)
 class PairedDelta:
-    """``a − b`` per shared period, for two runs scored on (nominally) one calendar."""
-
     n_dates: int
     mean_delta: float
     deltas: tuple[float, ...]
@@ -280,15 +300,9 @@ class PairedDelta:
 
 
 def pair_runs(a: ArmRun, b: ArmRun) -> PairedDelta:
-    """Per-date IC differences ``a − b`` over the periods BOTH runs scored.
-
-    ``date_set_equal`` is False when either run scored a date the other did not.
-    ``cohort_mismatch_dates`` lists the shared dates on which the two runs scored a
-    DIFFERENT TICKER SET (from the predictions; equal counts are not enough — two arms
-    can rank 30 entirely different names on one date and match on ``n``). A run
-    without cohorts is treated as mismatching on every date. ``mean_delta`` is
-    UNFLOORED and unrounded; rounding happens once, in :func:`classify`.
-    """
+    """Per-date IC differences ``a − b`` over the periods BOTH runs scored (unrounded,
+    unfloored). ``cohort_mismatch_dates`` lists shared dates whose TICKER sets differ; a
+    run without cohorts mismatches on every date."""
     a_map = dict(zip(a.period_keys, a.ics, strict=True))
     b_map = dict(zip(b.period_keys, b.ics, strict=True))
     shared = sorted(set(a_map) & set(b_map))
@@ -298,13 +312,7 @@ def pair_runs(a: ArmRun, b: ArmRun) -> PairedDelta:
     else:
         mismatched = tuple(k for k in shared if a.cohorts.get(k) != b.cohorts.get(k))
     mean = float(np.mean(deltas)) if deltas else float("nan")
-    return PairedDelta(
-        n_dates=len(shared),
-        mean_delta=mean,
-        deltas=deltas,
-        cohort_mismatch_dates=mismatched,
-        date_set_equal=set(a_map) == set(b_map),
-    )
+    return PairedDelta(len(shared), mean, deltas, mismatched, set(a_map) == set(b_map))
 
 
 @dataclass(frozen=True)
@@ -323,7 +331,6 @@ def _r(x: float | None) -> float | None:
 
 
 def _by_seed(runs: Sequence[ArmRun], arm: str) -> tuple[dict[int, ArmRun], list[str]]:
-    """Index runs by seed; a wrong arm or a duplicate seed is an INVALID reason."""
     out: dict[int, ArmRun] = {}
     fails: list[str] = []
     for run in runs:
@@ -338,12 +345,8 @@ def _by_seed(runs: Sequence[ArmRun], arm: str) -> tuple[dict[int, ArmRun], list[
 
 
 def noise_floor(baseline: Sequence[ArmRun]) -> tuple[float, float]:
-    """``(sd_AA, implied null sd of D)`` from the baseline seeds' rank ICs.
-
-    With K seeds per arm, D is a mean of K paired differences of two draws, so under
-    no effect ``sd(D) = sd_seed * sqrt(2/K)``; ``sd_seed`` is estimated by the sample sd
-    (ddof=1) of the baseline seeds' aggregate rank ICs. NaN when K < 2.
-    """
+    """``(sd_AA, implied null sd of D)``: sd(ddof=1) of the baseline seeds' rank ICs and
+    that times sqrt(2/K). NaN when K < 2 or any value is non-finite."""
     vals = [r.rank_ic for r in baseline]
     if len(vals) < 2 or any(math.isnan(v) for v in vals):
         return float("nan"), float("nan")
@@ -354,28 +357,41 @@ def noise_floor(baseline: Sequence[ArmRun]) -> tuple[float, float]:
 def feasibility_report(
     baseline: Sequence[ArmRun], thresholds: TrialThresholds = PINNED
 ) -> dict[str, Any]:
-    """The pre-treatment go/no-go: is the pipeline stable enough for the rails?"""
+    """The pre-treatment go/no-go, with the pre-registered one-time K-extension.
+
+    ``decision`` is ``feasible`` / ``extend`` (only from the base K, only once) /
+    ``infeasible`` / ``structural`` (wrong seed set or non-finite floor).
+    """
+    t = thresholds
     b, fails = _by_seed(baseline, "baseline")
     seeds = sorted(b)
     sd_aa, floor = noise_floor([b[s] for s in seeds])
     pairs = {f"{i}-{j}": _r(pair_runs(b[i], b[j]).mean_delta) for i, j in combinations(seeds, 2)}
-    aa_max = max((abs(v) for v in pairs.values() if v is not None), default=float("nan"))
-    feasible = (
-        not fails
-        and set(seeds) == set(thresholds.seeds)
-        and not math.isnan(floor)
-        and round(floor, DECISION_DECIMALS) <= thresholds.noise_floor_max
-    )
+    aa_abs = [abs(v) for v in pairs.values() if v is not None]
+    base_k = set(t.seeds)
+    ext_k = set(extended(t).seeds)
+    floor4 = round(floor, DECISION_DECIMALS) if not math.isnan(floor) else float("nan")
+    if fails or math.isnan(floor) or set(seeds) not in (base_k, ext_k):
+        decision = "structural"
+    elif floor4 <= t.noise_floor_max:
+        decision = "feasible"
+    elif set(seeds) == base_k and floor4 <= t.noise_floor_extend_max:
+        decision = "extend"
+    else:
+        decision = "infeasible"
     return {
+        "k": len(seeds),
         "seeds": seeds,
         "baseline_rank_ic": {str(s): _r(b[s].rank_ic) for s in seeds},
         "best_iteration": {str(s): b[s].best_iteration for s in seeds},
         "sd_AA": _r(sd_aa),
         "noise_floor": _r(floor),
-        "noise_floor_max": thresholds.noise_floor_max,
+        "noise_floor_max": t.noise_floor_max,
+        "noise_floor_extend_max": t.noise_floor_extend_max,
         "D_AA_pairs": pairs,
-        "D_AA_max": _r(aa_max),
-        "feasible": bool(feasible),
+        "D_AA_max": _r(max(aa_abs)) if aa_abs else None,
+        "decision": decision,
+        "feasible": decision == "feasible",
         "structural_failures": fails,
     }
 
@@ -399,7 +415,7 @@ def validity_failures(
     runs = [*b.values(), *tr.values()]
     for run in runs:
         tag = f"{run.arm}/seed={run.seed}"
-        # Identity: the artifact must BE what its slot says it is.
+        # ---- identity ---------------------------------------------------------
         if run.random_state != run.seed:
             fails.append(f"{tag}: metadata random_state={run.random_state} != slot seed")
         expect_meta = run.arm == "treatment"
@@ -407,14 +423,48 @@ def validity_failures(
             fails.append(
                 f"{tag}: metadata use_meta_features={run.use_meta_features} != {expect_meta}"
             )
+        declared = run.meta_feature_columns
+        if declared is None:
+            fails.append(f"{tag}: metadata carries no meta_feature_columns list")
+        else:
+            bad = [c for c in declared if not str(c).endswith(META_FEATURE_SUFFIXES)]
+            if bad:
+                fails.append(f"{tag}: declared meta columns without a meta suffix: {bad[:5]}")
+            if len(set(declared)) != len(declared):
+                fails.append(f"{tag}: duplicate declared meta columns")
+            undeclared = [
+                n
+                for n in run.feature_names
+                if str(n).endswith(META_FEATURE_SUFFIXES) and n not in declared
+            ]
+            if undeclared:
+                fails.append(f"{tag}: meta-looking columns not declared: {undeclared[:5]}")
+            if expect_meta and not declared:
+                fails.append(
+                    f"{tag}: treatment APPENDED 0 meta columns (the lever did not run — a "
+                    "pipeline defect, not a degenerate selection)"
+                )
+            if not expect_meta and declared:
+                fails.append(f"{tag}: baseline declared {len(declared)} meta columns")
         if run.arm == "baseline" and run.n_meta_features != 0:
             fails.append(f"{tag}: baseline carries {run.n_meta_features} meta columns")
+        if run.injected_adopted_features is None:
+            fails.append(f"{tag}: metadata carries no injected_adopted_features list")
         if run.basis != t.basis_required or run.series_basis != t.basis_required:
             fails.append(
                 f"{tag}: basis metadata={run.basis!r} series={run.series_basis!r} "
                 f"!= {t.basis_required!r}"
             )
-        # Values: finite, in-band, self-consistent.
+        if (
+            run.best_iteration is not None
+            and run.series_best_iteration is not None
+            and run.best_iteration != run.series_best_iteration
+        ):
+            fails.append(
+                f"{tag}: best_iteration metadata={run.best_iteration} != "
+                f"series={run.series_best_iteration}"
+            )
+        # ---- values -----------------------------------------------------------
         if math.isnan(run.rank_ic) or math.isnan(run.rank_ic_ir):
             fails.append(f"{tag}: non-finite aggregate metrics")
         if any(math.isnan(x) or math.isinf(x) for x in run.ics):
@@ -423,8 +473,11 @@ def validity_failures(
             fails.append(
                 f"{tag}: n_periods {run.n_periods} outside [{t.n_periods_min}, {t.n_periods_max}]"
             )
-        if len(run.ics) != run.n_periods:
-            fails.append(f"{tag}: series length {len(run.ics)} != n_periods {run.n_periods}")
+        if len(run.ics) != run.n_periods or len(run.period_keys) != run.n_periods:
+            fails.append(
+                f"{tag}: series length {len(run.ics)}/{len(run.period_keys)} != "
+                f"n_periods {run.n_periods}"
+            )
         if len(set(run.period_keys)) != len(run.period_keys):
             fails.append(f"{tag}: duplicate period keys")
         if run.ics and not math.isnan(run.rank_ic):
@@ -440,12 +493,30 @@ def validity_failures(
                 f"{t.leak_tripwire_abs_rank_ic} (ADR-028 guilty-on-sight band — mandatory "
                 "leakage audit before any verdict)"
             )
-        if run.cohorts is None:
-            fails.append(f"{tag}: no per-date cohorts (test_predictions.parquet unreadable)")
+        # ---- the predictions are authoritative --------------------------------
+        if run.cohorts is None or run.recomputed_ics is None:
+            fails.append(f"{tag}: test_predictions.parquet unreadable or empty")
+        else:
+            if run.duplicate_rows:
+                fails.append(f"{tag}: {run.duplicate_rows} duplicate (date, ticker) rows")
+            if set(run.recomputed_ics) != set(run.period_keys):
+                fails.append(f"{tag}: dates recomputed from predictions != persisted series dates")
+            else:
+                worst = max(
+                    abs(run.recomputed_ics[k] - ic)
+                    for k, ic in zip(run.period_keys, run.ics, strict=True)
+                )
+                if worst > t.series_recompute_tolerance:
+                    fails.append(
+                        f"{tag}: persisted IC series disagrees with ICs recomputed from the "
+                        f"predictions by up to {worst:.6f} > {t.series_recompute_tolerance}"
+                    )
+            for k, n in zip(run.period_keys, run.n_per_period, strict=True):
+                if len(run.cohorts.get(k, ())) != n:
+                    fails.append(f"{tag}: cohort size on {k} != series n_per_period")
+                    break
 
-    # Pairing preconditions: identical date sets and identical per-date ticker cohorts
-    # across ALL runs (baseline and treatment share the panel, so any difference is a
-    # pipeline defect, not a tolerance).
+    # ---- pairing: identical dates, tickers and PG injections across ALL runs ------
     if runs:
         ref = runs[0]
         for run in runs[1:]:
@@ -463,38 +534,32 @@ def validity_failures(
                     f"{ref.arm}/seed={ref.seed} on {len(pd_.cohort_mismatch_dates)} "
                     f"date(s) [{shown}{more}]"
                 )
-            if run.injected_adopted_features != ref.injected_adopted_features:
+            if (
+                run.injected_adopted_features is not None
+                and ref.injected_adopted_features is not None
+                and set(run.injected_adopted_features) != set(ref.injected_adopted_features)
+            ):
                 fails.append(
                     f"{run.arm}/seed={run.seed}: PG-injected adopted features differ from "
                     f"{ref.arm}/seed={ref.seed} (live dependency moved between arms)"
                 )
 
-    # Feasibility: measured on the baseline arms; the driver applies it BEFORE any
-    # treatment arm trains, and it is re-applied here so a verdict can never be
-    # computed on an infeasible trial.
+    # ---- feasibility, re-applied at scoring -----------------------------------------
     if set(b) == want:
-        sd_aa, floor = noise_floor([b[s] for s in sorted(b)])
-        if math.isnan(floor):
-            fails.append("noise floor unmeasurable (non-finite baseline rank_ic)")
-        elif round(floor, DECISION_DECIMALS) > t.noise_floor_max:
+        rep = feasibility_report([b[s] for s in sorted(b)], t)
+        if rep["decision"] != "feasible":
             fails.append(
-                f"noise floor {floor:.4f} (sd_AA {sd_aa:.4f} × sqrt(2/K)) > "
-                f"{t.noise_floor_max} — the baseline seeds scatter more than the rails can "
-                "screen; determinism/seed-count amendment required"
+                f"feasibility gate: noise floor {rep['noise_floor']} (sd_AA {rep['sd_AA']} × "
+                f"sqrt(2/{rep['k']})) > {t.noise_floor_max} — decision {rep['decision']!r}"
             )
     return fails
 
 
 def classify(
-    deltas: Sequence[float],
-    s_t: float,
-    thresholds: TrialThresholds = PINNED,
+    deltas: Sequence[float], s_t: float, thresholds: TrialThresholds = PINNED
 ) -> tuple[str, dict[str, bool]]:
-    """The branch for a VALID trial, from the unrounded per-seed paired ΔICs and S_T.
-
-    The single implementation both :func:`decide` and :func:`simulate_branches` use.
-    Rounds each input once, then compares against the pinned rails.
-    """
+    """The branch for a VALID trial from the unrounded per-seed paired ΔICs and S_T —
+    the single implementation :func:`decide` and :func:`simulate_branches` share."""
     t = thresholds
     d4 = round(float(np.mean(deltas)), DECISION_DECIMALS)
     d_k4 = [round(float(x), DECISION_DECIMALS) for x in deltas]
@@ -600,6 +665,7 @@ def _paired_stats(
         jaccard[str(s)] = round(len(base_b & base_t) / union, 4) if union else None
     aa_abs = [abs(v) for v in aa_pairs.values() if v is not None]
     return {
+        "k": len(seeds),
         "D": round(d_mean, DECISION_DECIMALS),
         "D_raw": d_mean,
         "D_per_seed": {str(s): _r(per_seed[s].mean_delta) for s in seeds},
@@ -614,9 +680,13 @@ def _paired_stats(
         "D_TT_pairs": tt_pairs,
         "base_feature_jaccard_per_seed": jaccard,
         "n_meta_kept_per_treatment_seed": {str(s): tr[s].n_meta_features for s in seeds},
-        "best_iteration_per_seed": {
-            str(s): {"baseline": b[s].best_iteration, "treatment": tr[s].best_iteration}
+        "effective_trees_per_seed": {
+            str(s): {"baseline": b[s].effective_trees, "treatment": tr[s].effective_trees}
             for s in seeds
+        },
+        "max_abs_period_ic_per_run": {
+            f"{r.arm}/{r.seed}": _r(max((abs(x) for x in r.ics), default=float("nan")))
+            for r in [*b.values(), *tr.values()]
         },
         "n_dates_paired": {str(s): per_seed[s].n_dates for s in seeds},
         "reported_gate_bar_ir": REPORTED_GATE_BAR_IR,
@@ -634,17 +704,16 @@ def _descriptives(baseline: Sequence[ArmRun], treatment: Sequence[ArmRun]) -> di
             "basis": run.basis,
             "n_features": len(run.feature_names),
             "n_meta_features": run.n_meta_features,
+            "n_meta_declared": len(run.meta_feature_columns or ()),
             "best_iteration": run.best_iteration,
+            "effective_trees": run.effective_trees,
             "random_state": run.random_state,
             "use_meta_features": run.use_meta_features,
             "output_dir": run.output_dir,
             "artifact_sha256": dict(run.artifact_sha256),
         }
 
-    return {
-        "baseline": [one(r) for r in baseline],
-        "treatment": [one(r) for r in treatment],
-    }
+    return {"baseline": [one(r) for r in baseline], "treatment": [one(r) for r in treatment]}
 
 
 def simulate_branches(
@@ -659,49 +728,63 @@ def simulate_branches(
 ) -> dict[str, float]:
     """Branch frequencies under a stylised generating model — the null, simulated once.
 
-    A TOY-MODEL SENSITIVITY, not the Type-I rate of the real procedure: each arm-seed's
-    aggregate rank IC is ``mu_arm + ε`` with ``(ε_b, ε_t)`` bivariate normal per
-    seed-pair (sd ``sd_draw``, within-pair correlation ``rho``), i.i.d. across seeds;
-    the per-date structure is collapsed to its mean, which is what :func:`classify`
-    compares. It applies the SAME rails, rounding and feasibility/leak preconditions as
-    the real decision (INVALID is an outcome and is counted). ``sd_draw`` is the
-    WITHIN-TRIAL seed scatter, which is unknown before the baseline arms run; the
-    weekly across-draw scatter (≈0.03-0.04) is an upper bound that also contains store
-    drift. Returns unconditional branch probabilities plus the rates conditional on
-    the trial being valid.
+    A Gaussian seed-IC operating characteristic, NOT the Type-I rate of the real
+    procedure: each arm-seed's aggregate rank IC is ``mu_arm + ε`` with ``(ε_b, ε_t)``
+    bivariate normal per seed-pair (sd ``sd_draw``, within-pair correlation ``rho``),
+    i.i.d. across seeds; the per-date structure is collapsed to its mean, which is what
+    :func:`classify` compares. It applies the SAME rails, rounding, feasibility gate
+    (including the one-time K-extension) and leak tripwire as the real decision.
+    ``sd_draw`` is the WITHIN-TRIAL seed scatter, unknown until the baseline arms run.
+    Returns unconditional branch probabilities plus rates conditional on validity.
     """
+    if not (math.isfinite(sd_draw) and sd_draw >= 0.0):
+        raise ValueError("sd_draw must be finite and >= 0")
+    if not (-1.0 <= rho <= 1.0):
+        raise ValueError("rho must be in [-1, 1]")
+    if n_sims <= 0:
+        raise ValueError("n_sims must be positive")
     t = thresholds
-    k = len(t.seeds)
+    k0, k1 = len(t.seeds), len(extended(t).seeds)
     rng = np.random.default_rng(seed)
-    z_b = rng.standard_normal((n_sims, k))
-    z_t = rho * z_b + math.sqrt(max(0.0, 1.0 - rho * rho)) * rng.standard_normal((n_sims, k))
+    z_b = rng.standard_normal((n_sims, k1))
+    z_t = rho * z_b + math.sqrt(max(0.0, 1.0 - rho * rho)) * rng.standard_normal((n_sims, k1))
     ic_b = mu_baseline + sd_draw * z_b
     ic_t = mu_baseline + true_delta + sd_draw * z_t
 
-    sd_aa = ic_b.std(axis=1, ddof=1)
-    floor = np.round(sd_aa * math.sqrt(2.0 / k), DECISION_DECIMALS)
-    invalid_noise = floor > t.noise_floor_max
-    invalid_leak = (np.abs(ic_b) > t.leak_tripwire_abs_rank_ic).any(axis=1) | (
-        np.abs(ic_t) > t.leak_tripwire_abs_rank_ic
-    ).any(axis=1)
+    floor0 = np.round(ic_b[:, :k0].std(axis=1, ddof=1) * math.sqrt(2.0 / k0), DECISION_DECIMALS)
+    feasible0 = floor0 <= t.noise_floor_max
+    extend = ~feasible0 & (floor0 <= t.noise_floor_extend_max)
+    floor1 = np.round(ic_b.std(axis=1, ddof=1) * math.sqrt(2.0 / k1), DECISION_DECIMALS)
+    feasible1 = extend & (floor1 <= t.noise_floor_max)
+    invalid_noise = ~feasible0 & ~feasible1
+    use_k = np.where(feasible1, k1, k0)
+
+    # Leak tripwire over the seeds that actually took part.
+    mask = np.arange(k1)[None, :] < use_k[:, None]
+    leak_b = (np.abs(ic_b) > t.leak_tripwire_abs_rank_ic) & mask
+    leak_t = (np.abs(ic_t) > t.leak_tripwire_abs_rank_ic) & mask
+    invalid_leak = (leak_b | leak_t).any(axis=1)
     invalid = invalid_noise | invalid_leak
 
-    deltas = ic_t - ic_b
-    d4 = np.round(deltas.mean(axis=1), DECISION_DECIMALS)
+    deltas = np.where(mask, ic_t - ic_b, 0.0)
+    d4 = np.round(deltas.sum(axis=1) / use_k, DECISION_DECIMALS)
     d_k4 = np.round(deltas, DECISION_DECIMALS)
-    st4 = np.round(ic_t.mean(axis=1), DECISION_DECIMALS)
-    kill = (d4 <= t.kill_delta) & np.all(d_k4 < 0, axis=1)
-    proceed_ex_st = (d4 >= t.proceed_delta) & np.all(d_k4 > 0, axis=1)
+    all_neg = np.all(np.where(mask, d_k4 < 0, True), axis=1)
+    all_pos = np.all(np.where(mask, d_k4 > 0, True), axis=1)
+    st4 = np.round(np.where(mask, ic_t, 0.0).sum(axis=1) / use_k, DECISION_DECIMALS)
+    kill = (d4 <= t.kill_delta) & all_neg
+    proceed_ex_st = (d4 >= t.proceed_delta) & all_pos
     proceed = proceed_ex_st & (st4 >= t.proceed_treatment_rank_ic)
     valid = ~invalid
     kill_v, proceed_v, proceed_ex_v = kill & valid, proceed & valid, proceed_ex_st & valid
     hold_v = valid & ~kill_v & ~proceed_v
     n_valid = int(valid.sum())
 
-    def cond(mask: np.ndarray) -> float:
-        return float(mask.sum() / n_valid) if n_valid else float("nan")
+    def cond(m: np.ndarray) -> float:
+        return float(m.sum() / n_valid) if n_valid else float("nan")
 
     return {
+        "P_EXTEND": float(extend.mean()),
         "P_INVALID_noise": float(invalid_noise.mean()),
         "P_INVALID_leak": float((invalid_leak & ~invalid_noise).mean()),
         "P_INVALID": float(invalid.mean()),
