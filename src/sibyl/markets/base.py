@@ -349,7 +349,16 @@ class MarketData:
     #: consumer cannot tell the two apart, and one that records the touch as
     #: provenance would stamp invented numbers into columns whose whole contract
     #: is "this decision priced against a real market".
-    quote_fresh: bool = False
+    #:
+    #: Tri-state, and the `None` is load-bearing. `MarketData` is built in ten
+    #: places — the paper book and nine exchange adapters — and only the paper
+    #: book has any notion of quote freshness to report. A `False` default would
+    #: put the words "synthetic, stale" in the mouth of an adapter that never
+    #: spoke: a real venue quote from a real client would be recorded as invented.
+    #: `None` means "this producer asserts nothing", which a consumer must treat
+    #: as un-provenanced (it is still not a real-touch claim) but must not report
+    #: as a positive finding of staleness.
+    quote_fresh: bool | None = None
     #: When that touch was observed — from the SAME snapshot as the prices, so a
     #: later re-read cannot splice a fresh timestamp onto stale cents.
     quote_observed_at: datetime | None = None

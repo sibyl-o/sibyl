@@ -161,9 +161,20 @@ def quote_provenance(market_data: object, entry: TouchableEntry) -> dict[str, ob
     synthetic-priced decision as real. A decision-time basis is FINAL, and saying
     so explicitly gives the trader something to respect instead of a hole.
     """
-    fresh = bool(getattr(market_data, "quote_fresh", False))
+    fresh = getattr(market_data, "quote_fresh", None)
     if entry.bid_cents is None or entry.ask_cents is None:
         return {"quote_basis": "one_sided", "quote_source": "one_sided"}
+    if fresh is None:
+        # The producer asserted nothing. Nine of the ten `MarketData` construction
+        # sites are exchange adapters with no notion of quote freshness to report,
+        # so reading their silence as `synthetic_stale` would put a specific,
+        # false claim in the mouth of a producer that handed over a genuine venue
+        # quote. Non-recording either way — the touch is still not stamped — but
+        # the row says "unknown" instead of asserting a staleness nobody measured.
+        return {
+            "quote_basis": "provenance_unknown",
+            "quote_source": "provenance_unknown",
+        }
     if not fresh:
         return {"quote_basis": "synthetic_stale", "quote_source": "synthetic_stale"}
     return {

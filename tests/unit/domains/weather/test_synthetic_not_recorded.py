@@ -245,3 +245,73 @@ class TestTheSnapshotIsAtomic:
             assert (md.yes_bid_cents, md.yes_ask_cents) == (30, 60), (
                 "flag says fresh but the prices are the synthetic fallback"
             )
+
+
+class TestUnassertedProvenanceIsNotAClaim:
+    """A producer that says nothing must not be read as saying "synthetic".
+
+    `MarketData` is built in ten places — the paper client and nine exchange
+    adapters — and only the paper client sets the provenance fields. With a
+    `False` default, a genuine venue quote from any real-exchange client would be
+    labelled `synthetic_stale`: fail-safe in direction (it under-claims) but
+    factually a lie, and it would silently produce zero real-quote rows for the
+    first domain that runs against a real client.
+
+    Unreachable today, since weather is paper-only — which is precisely the shape
+    of the five wiring incidents this repo has already had. A tri-state costs
+    nothing and makes the silence honest.
+    """
+
+    def _md(self, **kw):
+        from sibyl.markets.base import MarketData
+
+        base = dict(
+            contract_id=CID,
+            last_price_cents=50,
+            yes_bid_cents=40,
+            yes_ask_cents=44,
+            volume_24h=0,
+            open_interest=0,
+        )
+        base.update(kw)
+        return MarketData(**base)
+
+    def _entry(self, md):
+        from sibyl.domains.weather.touchable import touchable_entry
+
+        return touchable_entry(
+            model_prob=0.90, bid_cents=md.yes_bid_cents, ask_cents=md.yes_ask_cents
+        )
+
+    def test_a_producer_that_asserts_nothing_reads_as_unknown(self):
+        from sibyl.domains.weather.touchable import quote_provenance
+
+        md = self._md()  # every exchange adapter's MarketData looks like this
+        meta = quote_provenance(md, self._entry(md))
+        assert meta["quote_basis"] == "provenance_unknown"
+        assert "quote_bid_cents" not in meta, "an unasserted touch is still not recorded"
+
+    def test_an_explicit_false_still_means_synthetic(self):
+        from sibyl.domains.weather.touchable import quote_provenance
+
+        md = self._md(quote_fresh=False)
+        meta = quote_provenance(md, self._entry(md))
+        assert meta["quote_basis"] == "synthetic_stale"
+
+    def test_an_explicit_true_still_records_the_touch(self):
+        from datetime import UTC, datetime
+
+        from sibyl.domains.weather.touchable import quote_provenance
+
+        seen = datetime.now(UTC)
+        md = self._md(quote_fresh=True, quote_observed_at=seen)
+        meta = quote_provenance(md, self._entry(md))
+        assert meta["quote_basis"] == "real_fresh"
+        assert (meta["quote_bid_cents"], meta["quote_ask_cents"]) == (40, 44)
+
+    def test_the_paper_client_always_asserts(self):
+        """The one producer weather actually uses must never leave it unknown."""
+        md = _md(age_s=1.0)
+        assert md.quote_fresh is True
+        md = _md(age_s=QUOTE_MAX_AGE_S + 60)
+        assert md.quote_fresh is False
