@@ -867,3 +867,28 @@ class TestChildMetadataSurvivesCombination:
         )
         out = await ens.on_market_data("TEST-1", _md())
         assert out[0].metadata["forecast_prob"] == pytest.approx(0.10)
+
+    @pytest.mark.asyncio
+    async def test_owned_key_set_does_not_drift_from_what_the_ensemble_writes(self):
+        """`_ENSEMBLE_OWNED_KEYS` sits 20 lines above the dict it describes.
+
+        Its real job is the CONDITIONAL keys: the five in the literal dict are
+        overwritten by `update()` regardless, but `forecast_prob` is only set when
+        the side is yes/no, so without the exclusion a unanimous child value would
+        survive on any other side. A new conditional key added to the method and
+        not to the frozenset would inherit that same hole silently.
+
+        So pin the invariant structurally: with children that stamp NOTHING, every
+        key the ensemble emits is one it declares it owns.
+        """
+        from sibyl.trading.signal_ensemble import _ENSEMBLE_OWNED_KEYS
+
+        ens = self._ens(self._child("a", {}), self._child("b", {}))
+        out = await ens.on_market_data("TEST-1", _md())
+        assert len(out) == 1
+        undeclared = set(out[0].metadata) - _ENSEMBLE_OWNED_KEYS
+        assert not undeclared, (
+            f"ensemble writes {sorted(undeclared)} but does not declare them owned — "
+            "a child stamping that name could survive on a code path where the "
+            "ensemble's own write is conditional"
+        )
