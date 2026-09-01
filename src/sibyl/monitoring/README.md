@@ -381,3 +381,38 @@ on disk. Run via
 | `verdict_expectations.py` | Launch-time registration (D3) — the only absence oracle that survives, because a transient unit goes active → *gone* and polling loses that race. Two deadlines, because a7's envelope is 11–22h while a canary is minutes: **soft** is "mention it", **hard** is "this verdict is not coming". Attempt supersession is load-bearing — without it a 3–6 round runner pages on every retry. |
 | `auditing/checks/verdict_collector.py` | The independent liveness checker — heartbeat freshness plus oldest-undelivered. Registered as `monitoring/verdict-collector::verdict_collector_liveness`. A missing heartbeat is not-ok, never "fresh": never-started is the failure mode. |
 | `verdict_transport.py` | Telegram delivery. `parse_mode` is disabled because verdict headlines are statistics full of `_` and `*`, and Telegram rejects unparseable entities — Markdown would fail permanently on exactly the verdicts that matter most. |
+
+## Verdict Shepherd — the agent layer's first loop (design doc `2026-08-31-verdict-shepherd-design.md`, M1)
+
+The collector above turns a rotting artifact into a durable, delivered row — but
+delivery is a headline, not a decision surface. Three real verdicts (`rsi-canary`
+HALT, `a6-collect` TERMINAL, A7's `terminal_non_powerable` TERMINAL) each sat
+unread 2-3 days after being paged because the decision work — read the artifact,
+re-derive the criterion, weigh amendments — still landed entirely on the operator.
+The shepherd closes that joint: for each eligible verdict it drafts a deterministic
+context pack, runs one bare-mode Claude turn to produce an adjudication memo, opens
+a DRAFT-ONLY PR touching only `docs/adjudications/<campaign>/<id>.md`, pages the
+operator, and polls merged PRs back into its own ledger. Authority is unchanged and
+testable: draft, stage, page, refresh are the agent's; marking a PR ready, filling
+the decision block, and merging are the OPERATOR's, always — nothing in this
+package may call `gh pr merge`, pass `--ready`, create a research ticket, launch an
+experiment, or edit a pre-registration. Run via `sibyl monitor verdict-shepherd
+[--allowlist a7,a8 | --general] [--pending]` (0 clean / **42** detected — a PR
+staged, a confirmed page, or a parse-error row / 1 broken).
+
+**M1's live scope is effectively RSI-A7 only.** `PILOT_IDENTITIES` was read-then-
+pinned from gmk's real 162-row verdict ledger (2026-08-31), not the design's
+assumed layout: A7 sealed under `run="rsi_run4_a7"`; **A8 has zero rows** — its
+VOID determination lives only in `docs/preregistration/2026-08-30-a8-path-
+forward.md`, a document no collector adapter watches — so `PILOT_IDENTITIES["a8"]`
+is a four-`"UNVERIFIED"` placeholder, structurally unmatchable by
+`eligible()`/`ack_key` rather than a guessed tuple. A real A8 identity gets pinned
+only when an A8 verdict artifact actually exists for the collector to ingest; never
+seed a synthetic row into gmk's production ledger to make it shepherdable.
+
+| File | Purpose |
+|------|---------|
+| `shepherd_store.py` | `ShepherdStore` / `ShepherdJob` / `Adjudication` / `eligible()` / `campaign_of()` / `PILOT_IDENTITIES`. Two append-only ledgers (`shepherd_jobs.log`/`adjudications.log`) the shepherd owns; NEVER opens `verdicts.log`/`acks.log` — the collector's own outbox. Reads `strict=True` (the opposite of the collector's ack-log tolerance): a silently-dropped `"open"` row would re-open a duplicate PR, so a torn committed row raises rather than vanishing. Page cap (≤2/identity) and the one-terminal-decision-per-identity guard both live IN THE STORE, not only in the caller. |
+| `shepherd_pack.py` | `assemble()` → `Pack`. Deterministic, byte-budgeted (256 KiB, checked against raw file bytes only, never truncated — `PackTooLarge` on overflow), bare-mode context pack: a hardcoded per-campaign document allowlist (`CAMPAIGN_DOCS`) is Python-as-allowlist, never agent search. Every source is scanned for `TRADING_MARKERS` before assembly completes — a hit is `PackContaminated`, never a silent drop. |
+| `shepherd_memo.py` | `build_prompt()` / `lint_memo()` / `parse_decision_block()`. One decision-block schema, two moments: linted EMPTY at draft time (only the four identity fields pre-filled, stamped by Python from the verdict — never the LLM, so identity survives a transcription risk) and parsed FILLED at merge time (the four operator fields, filled via the GitHub UI before merging). The fence must occur exactly once — enforced at both the lint and the parse end, never anchor-to-last. |
+| `verdict_shepherd.py` | `draft_memo()` (the ONLY sanctioned bare-mode caller — `ClaudeCliClient(bare=True, cwd=<fresh tmpdir>)`, never `claude_print_invoker.call_llm`) → `open_adjudication_pr()` (throwaway git worktree, draft-only PR, empty body) → `page()`/`maybe_repage()` (Telegram, `parse_mode=None`) → `poll_merged_adjudications()` (`PollOutcome(rows, conflict_pages)`, one-terminal-decision-per-identity) composed by `tick()` (`flock`-exclusive `.shepherd.lock`, at most one draft per tick, per-phase containment) → `TickStats`. `pending_summary()` backs `scripts/rsi_launch_preflight.py` (read-only launch-time annotation, fail-open, always exits 0). |
