@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -216,3 +217,174 @@ def check_openclaw_auth_state() -> Finding:
         summary="no auth profiles in disabled state",
         actual="all profiles healthy",
     )
+
+
+# ---------------------------------------------------------------------------
+# Config twin collisions
+# ---------------------------------------------------------------------------
+
+#: Units whose live config this check resolves. Enumerated rather than globbed
+#: so a unit that stops existing is a visible edit, not a silent shrink in
+#: coverage.
+_LIVE_UNITS = (
+    "sibyl-paper-mlb.service",
+    "sibyl-paper-nfl.service",
+    "sibyl-paper-nhl.service",
+    "sibyl-paper-weather.service",
+    "sibyl-paper-weather-ensemble.service",
+    "sibyl-paper-economics.service",
+    "sibyl-paper-equities.service",
+    "sibyl-paper-mlb-cohort.service",
+    "sibyl-paper-nfl-cohort.service",
+    "sibyl-paper-nhl-cohort.service",
+    "sibyl-paper-copy-trader.service",
+)
+
+
+def _twin_key(path: Path) -> str:
+    """Collapse the separators a reader cannot see the difference between.
+
+    `paper-mlb` and `paper_mlb` are one name to a human skimming a directory and
+    two names to the filesystem. Only ExecStart distinguishes them, and it is not
+    what anyone reads first.
+    """
+    return path.stem.replace("-", "_").lower()
+
+
+def twin_collisions(paths: Iterable[Path]) -> list[tuple[Path, Path]]:
+    """Pairs of distinct files whose names differ only by separator or directory.
+
+    Two shapes, both observed on the live host:
+
+    * **Same directory, different separators** — `/etc/sibyl/paper-mlb.toml` and
+      `/etc/sibyl/paper_mlb.toml`, whose `bayesian_blend` values are 0.0 and 0.4.
+      The live one carries `# ADR-025: leak-era posterior; re-enable only via
+      honest re-fit`; its twin silently undoes exactly that.
+    * **Same name, different roots** — `/etc/sibyl/paper_equities.toml` and
+      `configs/paper_equities.toml`, where only the repo copy is live and the
+      stale one flips `exchange` from "paper" to "alpaca". Eight such pairs
+      exist; six differ in content.
+
+    Both are the same hazard — a name that resolves to more than one file — so
+    both are reported. Output is sorted for a stable failure message.
+    """
+    seen: dict[str, list[Path]] = {}
+    for p in dict.fromkeys(paths):  # de-duplicate, preserve order
+        seen.setdefault(_twin_key(p), []).append(p)
+    out: list[tuple[Path, Path]] = []
+    for group in seen.values():
+        ordered = sorted(group, key=str)
+        for i, a in enumerate(ordered):
+            out.extend((a, b) for b in ordered[i + 1 :])
+    return sorted(out, key=lambda pair: (str(pair[0]), str(pair[1])))
+
+
+#: Every root a live config has been observed to live in. Scanned SYMMETRICALLY:
+#: the first version of this check only looked in a live config's OWN directory
+#: plus the repo, so it found /etc twins of /etc-live files but missed /etc twins
+#: of REPO-live files — which is the larger class (six equities books, economics,
+#: futures). Running it against the real host is what exposed that; the unit tests
+#: could not, because they supply the candidate list directly.
+_CONFIG_ROOTS = (Path("/etc/sibyl"), Path("configs"))
+
+
+def _candidate_paths() -> list[Path]:
+    """Live config paths, plus every twin-named file in ANY known root.
+
+    Resolving the LIVE path from ExecStart and scanning outward from it is the
+    point: a twin is only dangerous relative to a file something actually reads.
+    A bare glob of /etc/sibyl would also flag retired experiments that happen to
+    be near-namesakes, which is noise.
+    """
+    from sibyl.auditing.checks.models import _live_config_path
+
+    live = [p for u in _LIVE_UNITS if (p := _live_config_path(u)) is not None]
+    candidates: list[Path] = []
+    for path in live:
+        candidates.append(path)
+        key = _twin_key(path)
+        for root in (*_CONFIG_ROOTS, path.parent):
+            if not root.is_dir():
+                continue
+            for sibling in sorted(root.glob("*.toml")):
+                if _twin_key(sibling) == key and sibling.resolve() != path.resolve():
+                    candidates.append(sibling)
+    return candidates
+
+
+@register_check(
+    surface="config/live-config-twins",
+    check_id="config_twin_collision",
+    description=(
+        "No live config may have a twin — a file whose name differs only by "
+        "hyphen/underscore, or the same name under a second root. Only ExecStart "
+        "distinguishes them, and reading the wrong one produced a false "
+        "fleet-wide claim on 2026-09-01 and nearly a false revocation-safety "
+        "conclusion on 2026-08-08."
+    ),
+)
+def check_config_twin_collision() -> Finding:
+    candidates = _candidate_paths()
+    if not candidates:
+        return Finding(
+            surface="config/live-config-twins",
+            check_id="config_twin_collision",
+            severity="info",
+            ok=True,
+            summary="no live config paths resolved (expected off gmk)",
+            expected="each audited unit resolves a --config path",
+            actual="none resolved",
+        )
+
+    collisions = twin_collisions(candidates)
+    if not collisions:
+        return Finding(
+            surface="config/live-config-twins",
+            check_id="config_twin_collision",
+            severity="info",
+            ok=True,
+            summary=f"{len(candidates)} live config path(s), no twins",
+            expected="every config name resolves to exactly one file",
+            actual="it does",
+        )
+
+    pairs = [
+        {
+            "a": str(a),
+            "b": str(b),
+            "identical": _same_bytes(a, b),
+        }
+        for a, b in collisions
+    ]
+    differing = sum(1 for pair in pairs if not pair["identical"])
+    return Finding(
+        surface="config/live-config-twins",
+        check_id="config_twin_collision",
+        # block_deploy only when the twins DIFFER: identical twins are untidy,
+        # but a differing twin silently changes behaviour if the wrong one is
+        # read or copied — which is exactly what happened.
+        severity="block_deploy" if differing else "warn",
+        ok=False,
+        summary=(
+            f"{len(collisions)} twin collision(s), {differing} with DIFFERENT "
+            "content — a config name that resolves to more than one file"
+        ),
+        expected="every live config name resolves to exactly one file",
+        actual="; ".join(
+            f"{pair['a']} vs {pair['b']} "
+            f"({'identical' if pair['identical'] else 'DIFFERENT CONTENT'})"
+            for pair in pairs
+        ),
+        detail={"pairs": pairs},
+        remediation=(
+            "Delete or rename the twin that no ExecStart names. Diff it first — "
+            "the orphan may hold an intended-but-never-deployed change."
+        ),
+    )
+
+
+def _same_bytes(a: Path, b: Path) -> bool:
+    try:
+        return a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
