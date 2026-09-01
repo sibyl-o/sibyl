@@ -43,7 +43,12 @@ class TestWatchdog:
             notify.assert_not_called()
         status = json.loads(_status_path.read_text())
         assert status["healthy"] is True
-        assert set(status["expected"]) == set(wd.DEFAULT_UNITS)
+        # Expectation is DEFAULT_UNITS minus anything explicitly retired. Asserted
+        # as the difference rather than a hardcoded set, so retiring a unit does
+        # not silently loosen this test — and so a retirement that failed to take
+        # effect still reddens here.
+        assert set(status["expected"]) == set(wd.DEFAULT_UNITS) - set(wd.RETIRED_UNITS)
+        assert set(status["expected"]), "retirement must never empty the expectation"
 
     def test_inactive_unit_alerts_and_still_exits_zero(self, _status_path, monkeypatch):
         monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb,sibyl-paper-nhl")
@@ -257,3 +262,60 @@ class TestRecoveryRetry:
         ):
             assert wd.main() == 0
             notify.assert_called_once_with({"sibyl-paper-mlb": "failed"})
+
+
+class TestRetirementIsDeclaredNotImplied:
+    """A retired book must leave the expectation; a disabled one must not.
+
+    This watchdog deliberately checks a HARDCODED expected list rather than
+    enabled-units, because a wrongly DISABLED unit is the exact failure it was
+    built for (2026-07-07: `sibyl-paper-mlb` stopped mid-season, DISABLED not
+    crashed, unnoticed for 4 days). So "skip units that are disabled" is not an
+    available fix — it reopens that incident.
+
+    What the list could not express was INTENT. When the crypto book was retired
+    on 2026-08-29 its entry stayed behind, so the watchdog correctly complained
+    every 10 minutes: 66 occurrences on one incident, still open. Alarming
+    forever about an intentional state is how an operator learns to ignore the
+    alarm class — and this is the class that had to be read in July.
+
+    Retirement is therefore an explicit declaration carrying a reason, not a
+    silent deletion from a tuple.
+    """
+
+    def test_a_retired_unit_is_not_expected(self, monkeypatch):
+        import paper_daemon_watchdog as wd
+
+        monkeypatch.delenv("SIBYL_PAPER_WATCHDOG_UNITS", raising=False)
+        monkeypatch.setattr(wd, "RETIRED_UNITS", {"sibyl-paper-gone": "retired 2026-01-01: reason"})
+        monkeypatch.setattr(wd, "DEFAULT_UNITS", ("sibyl-paper-live", "sibyl-paper-gone"))
+        assert wd._expected_units() == ["sibyl-paper-live"]
+
+    def test_every_retirement_carries_a_reason(self):
+        """A bare name would be indistinguishable from an accidental deletion."""
+        import paper_daemon_watchdog as wd
+
+        for unit, reason in wd.RETIRED_UNITS.items():
+            assert isinstance(reason, str) and len(reason.strip()) > 20, (
+                f"{unit} retired without a real reason — a future reader cannot "
+                "tell this from a mistake"
+            )
+
+    def test_a_unit_that_is_merely_DISABLED_still_alerts(self, monkeypatch):
+        """The 2026-07-07 lesson, pinned. Disabled-but-expected must still fire —
+        otherwise this fix would trade one silence for the original one."""
+        import paper_daemon_watchdog as wd
+
+        monkeypatch.delenv("SIBYL_PAPER_WATCHDOG_UNITS", raising=False)
+        monkeypatch.setattr(wd, "RETIRED_UNITS", {})
+        monkeypatch.setattr(wd, "DEFAULT_UNITS", ("sibyl-paper-mlb",))
+        assert wd._expected_units() == ["sibyl-paper-mlb"]
+
+    def test_an_explicit_env_list_still_wins_over_retirement(self, monkeypatch):
+        """The operator can always re-arm a retired unit without a code change —
+        otherwise resurrecting a book would need a deploy to become monitored."""
+        import paper_daemon_watchdog as wd
+
+        monkeypatch.setattr(wd, "RETIRED_UNITS", {"sibyl-paper-gone": "retired 2026-01-01: reason"})
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-gone")
+        assert wd._expected_units() == ["sibyl-paper-gone"]

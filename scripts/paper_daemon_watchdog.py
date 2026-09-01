@@ -45,6 +45,33 @@ DEFAULT_UNITS = (
     "sibyl-paper-weather",
 )
 
+#: Units deliberately RETIRED — removed from the expectation, with the reason
+#: recorded. Retirement is a declaration, never a silent deletion from the tuple
+#: above: a bare removal is indistinguishable from an accidental one, and this
+#: watchdog exists precisely because a book went dark and nobody could tell.
+#:
+#: NOTE what this is NOT. It does not mean "skip units that are disabled". The
+#: whole design (see the module docstring) checks a HARDCODED expectation rather
+#: than enabled-units, because a wrongly DISABLED unit is the 2026-07-07 failure
+#: this was built for — `sibyl-paper-mlb` stopped mid-season, disabled rather than
+#: crashed, unnoticed for four days. A unit still on the expected list and
+#: disabled MUST keep alerting. Only an explicit entry here leaves the set.
+#:
+#: The gap this closes: when the crypto book was retired on 2026-08-29 its entry
+#: stayed behind, so the watchdog correctly complained every ten minutes — 66
+#: occurrences on a single still-open incident. Alarming forever about an
+#: intentional state is how an operator learns to ignore an alarm class, and this
+#: is the class that had to be read in July.
+RETIRED_UNITS: dict[str, str] = {
+    "sibyl-paper-crypto": (
+        "retired 2026-08-29: decision-row recording stopped 2026-07-15 and the "
+        "book traded six more weeks writing only record_only=true rows; ladder is "
+        "model-independent with v18 off so shadow-vs-production pairing is vacuous; "
+        "sibyl-crypto-rv-soak is the domain's research vehicle. Unit files are "
+        "retained pending the 07-15 postmortem — this entry only stops the alarm."
+    ),
+}
+
 # data/ (persistent), NOT /tmp: pending_recovery must survive a reboot — a
 # recovery-send failure followed by a reboot would otherwise orphan the
 # paired incident forever (recovery-paired types are TTL-excluded). Same
@@ -61,7 +88,10 @@ def _expected_units() -> list[str]:
         # A malformed env var (",", whitespace) must not silently disable
         # ALL monitoring — fall back loudly to the defaults.
         logger.error("SIBYL_PAPER_WATCHDOG_UNITS resolved to an empty list — using defaults")
-    return list(DEFAULT_UNITS)
+    # An explicit env list wins over retirement, so an operator can re-arm a
+    # retired unit without a deploy — resurrecting a book must not require a code
+    # change to become monitored again.
+    return [u for u in DEFAULT_UNITS if u not in RETIRED_UNITS]
 
 
 def _probe(unit: str, *scope_args: str) -> str:
