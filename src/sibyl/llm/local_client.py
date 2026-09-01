@@ -71,6 +71,14 @@ class OllamaError(LLMBackendError):
     """
 
 
+class OllamaReadTimeoutError(OllamaError):
+    """Raised when Ollama accepted the request but did not respond within the
+    read timeout — the server is alive but slow (model loading, GPU/CPU
+    contention). Distinct from a connection error: callers may retry once
+    before marking the item aborted. The batch runner does this by default.
+    """
+
+
 # Callers hardcode Claude model names (e.g. ``claude-haiku-4-5-20251001``).
 # When routed through the Ollama backend those strings aren't valid model
 # tags, so translate them to local equivalents. Prefix match — longest wins.
@@ -368,7 +376,9 @@ class OllamaClient:
         except httpx.ConnectTimeout as exc:
             raise OllamaError(f"Ollama connection timeout to {self._base_url}: {exc}") from exc
         except httpx.ReadTimeout as exc:
-            raise OllamaError(f"Ollama read timeout after {self._timeout.read}s: {exc}") from exc
+            raise OllamaReadTimeoutError(
+                f"Ollama read timeout after {self._timeout.read}s: {exc}"
+            ) from exc
         except httpx.ConnectError as exc:
             raise OllamaError(f"Ollama connection refused at {self._base_url}: {exc}") from exc
         except httpx.HTTPError as exc:

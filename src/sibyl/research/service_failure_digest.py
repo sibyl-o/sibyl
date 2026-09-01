@@ -248,6 +248,30 @@ _CAUSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "Out of memory — raise MemoryMax= or shrink the workload",
     ),
     (
+        # A read timeout means Ollama accepted the TCP connection (it is
+        # ALIVE) but inference exceeded SIBYL_OLLAMA_READ_TIMEOUT. Common on
+        # the iGPU when a 20 000-char log chunk taxes the 8B model under
+        # memory pressure. run_batch retries once (OPS_TICKET #2908), so if
+        # this line appears in a FAILED run it means both attempts timed out —
+        # sustained slowness, not "Ollama is down". Restarting Ollama and
+        # pulling the model are both wrong actions here. Placed BEFORE the
+        # generic OllamaError pattern so it wins on timeout-specific lines.
+        # The hint LEADS with the load/timeout advice because that is the common
+        # case, but it must not dead-end an operator: Ollama can also wedge with
+        # the socket still accepting connections, which looks identical from
+        # here (every item times out, retry included). So the restart stays
+        # available as an explicitly CONDITIONAL last step — gated on "every
+        # item timed out even after raising the timeout" — rather than being
+        # withheld entirely.
+        re.compile(r"Ollama read timeout after \d"),
+        "Ollama read timeout — inference exceeded SIBYL_OLLAMA_READ_TIMEOUT; "
+        "check iGPU/CPU load (`radeontop`, `top`) and memory pressure on gmk; "
+        "if recurring, raise SIBYL_OLLAMA_READ_TIMEOUT in the unit env or "
+        "reduce --max-chars-per-service; if EVERY item times out even after "
+        "raising the timeout, Ollama may be wedged — then "
+        "`systemctl restart ollama` IS the right action",
+    ),
+    (
         # Ollama-backend failures surface in the journal in THREE formats:
         # (1) legacy traceback tail — "sibyl.llm.local_client.OllamaError: ..."
         #     still emitted by call sites outside run_batch;
