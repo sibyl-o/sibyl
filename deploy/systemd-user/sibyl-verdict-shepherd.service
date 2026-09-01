@@ -40,7 +40,11 @@ TimeoutStartSec=1500
 # gh pr create, the `claude` child included) peaked at 345 MiB
 # (MemoryPeak=362209280). 768M gives ~2.2x headroom over that observation —
 # a bigger memo/pack moves the peak, so re-measure if PACK_BYTE_BUDGET or
-# _DRAFT_MAX_TOKENS ever changes.
+# _DRAFT_MAX_TOKENS ever changes — or on a `claude` CLI upgrade (the node
+# baseline heap is the dominant constant). n=1: treat 345 MiB as a floor,
+# not a P99; re-pin after a week of ticks. Ancestor chain verified
+# cap-free on gmk 2026-09-01 (research slice + user slice all infinity),
+# so this value IS the effective limit.
 MemoryMax=768M
 NoNewPrivileges=yes
 StandardOutput=journal
