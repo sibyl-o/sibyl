@@ -193,3 +193,56 @@ def test_g3_detects_instrument_drift_mid_corpus():
         if r["world_block_id"] == "w1":
             r["instrument_sha"] = "sha2"
     assert not _g3(rows)["instrument_constancy"].ok
+
+
+# ───────── #2041: alpha_pass must BIND, and the registration won ─────────
+
+
+def test_the_registered_alpha_actually_moves_the_interval():
+    """The null test for #2041, in B1's required form: mutate the REGISTERED
+    value and assert the number moves.
+
+    `_equivalence_result` omitted `alpha` entirely, so `world_bootstrap_ci`'s
+    own default of 0.05 won and `alpha_pass = 0.10` was read by nothing. A
+    happy-path test would have passed against that; only forcing the
+    registration to disagree with the old default can tell.
+    """
+    # HETEROGENEOUS on purpose. `[(2, 0, 0)] * 40` gives every world the same
+    # rate, so the whole-world bootstrap SE is exactly 0 and NO alpha can move a
+    # zero-width interval — the test would have been vacuous while looking fine.
+    rows = _corpus([(f, 0, 0) for f in (1, 2, 3, 4) * 10])
+    wide = check_g2(
+        rows, dict(A8_CONSTANTS, alpha_pass=0.001), baseline_rate=0.10, n_boot=400, seed=5
+    )
+    narrow = check_g2(
+        rows, dict(A8_CONSTANTS, alpha_pass=0.50), baseline_rate=0.10, n_boot=400, seed=5
+    )
+    w = wide.measured["ci_hi"] - wide.measured["ci_lo"]
+    n = narrow.measured["ci_hi"] - narrow.measured["ci_lo"]
+    assert w > n, "the registered alpha does not reach the interval (#2041)"
+
+
+def test_a_missing_registered_alpha_is_LOUD():
+    """No `.get` fallback. A fallback holding the same value is how #2031 hid
+    and how #2040's first draft relocated it."""
+    cfg = {k: v for k, v in A8_CONSTANTS.items() if k != "alpha_pass"}
+    with pytest.raises(KeyError, match="alpha_pass"):
+        check_g2(_corpus([(2, 0, 0)] * 40), cfg, baseline_rate=0.10, n_boot=400, seed=5)
+
+
+def test_the_registration_won_not_the_code():
+    """Direction of the resolution, pinned.
+
+    Registered 0.10 -> z=1.645 (narrower CI); the code's old 0.05 -> z=1.960.
+    Under B3's 0.85 bar a design is viable while SE <= m/(z + 1.4396), so 0.10
+    tolerates ~10% more noise. If someone "fixes" this back toward 0.05 they
+    are re-opening the adjudication, not correcting a bug.
+    """
+    from statistics import NormalDist
+
+    assert A8_CONSTANTS["alpha_pass"] == 0.10
+    k = NormalDist().inv_cdf((1 + 0.85) / 2)
+    m = float(A8_CONSTANTS["g2_band"])
+    tol = {a: m / (NormalDist().inv_cdf(1 - a / 2) + k) for a in (0.05, 0.10)}
+    assert tol[0.10] > tol[0.05]
+    assert tol[0.10] / tol[0.05] == pytest.approx(1.102, abs=0.002)

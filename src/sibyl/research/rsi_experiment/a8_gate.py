@@ -188,13 +188,37 @@ def _equivalence_result(
     *,
     expected: float,
     margin: float,
+    alpha: float,
     n_boot: int,
     seed: int,
     detail_noun: str,
 ) -> GateResult:
+    """``alpha`` is REQUIRED, deliberately — there is no default to fall back to.
+
+    Until #2041 this function omitted ``alpha`` entirely, so
+    ``world_bootstrap_ci``'s own default of 0.05 won and the registered
+    ``alpha_pass = 0.10`` was read by nothing. The code was STRICTER than the
+    document it claimed to implement (z=1.960 vs 1.645) — the conservative
+    direction, and therefore the easy kind of wrong to leave alone.
+
+    It was resolved in favour of the REGISTRATION, not the code. Under B3's
+    ``defect-free pass >= 0.85`` bar a design stays viable while
+    ``SE <= m/(z + 1.4396)``: 0.005883 at alpha=0.05 against 0.006484 at 0.10,
+    so the registered value tolerates ~10% more noise and needs 1.21x fewer
+    worlds. The direction of the risk agrees — G2 exists to detect the
+    generator drifting off-spec, drift means a HIGHER ineligible rate and so a
+    larger SE, and that is exactly where alpha=0.05 fails B3 first.
+
+    Saturated power at the pilot rate (1.000000 either way) argued for neither;
+    reading it as a tie-break toward the code's own value was the mistake this
+    docstring exists to record.
+
+    A no-default parameter is the point: a default here is what let the
+    registration go unread for the life of the document.
+    """
     observed = sum(per_world.values()) / len(per_world)
     lo, hi = world_bootstrap_ci(
-        {w: v - expected for w, v in per_world.items()}, n_boot=n_boot, seed=seed
+        {w: v - expected for w, v in per_world.items()}, n_boot=n_boot, seed=seed, alpha=alpha
     )
     ok = lo > -margin and hi < margin
     return GateResult(
@@ -238,6 +262,11 @@ def check_g2(
         rates,
         expected=baseline_rate,
         margin=float(constants["g2_band"]),
+        # HARD lookup, no `.get` fallback: a missing registered alpha must be a
+        # loud KeyError, matching `constants["g2_band"]` on the line above. A
+        # fallback holding the same value is how #2031 hid, and how #2040's
+        # first draft relocated that defect rather than removing it.
+        alpha=float(constants["alpha_pass"]),
         n_boot=n_boot,
         seed=seed,
         detail_noun="f-stream ineligible rate",
