@@ -186,6 +186,43 @@ class TestCensusVerdicts:
             census_mod.poll_runners("o/r")
 
 
+class TestTheTwoCallsUseDifferentCredentials:
+    """Least privilege, and a footgun that 403s if it regresses.
+
+    Measured against the real PAT on 2026-09-01: it holds Administration:read
+    (so it CAN list runners, which GITHUB_TOKEN never can) but not Actions:read
+    (so it CANNOT list workflow runs). Handing one token to both calls fails
+    whichever way round it is pointed.
+    """
+
+    def test_the_actions_call_uses_its_own_token_when_set(self, monkeypatch) -> None:
+        monkeypatch.setenv("GH_TOKEN", "admin-scoped-pat")
+        monkeypatch.setenv("GH_TOKEN_ACTIONS", "actions-scoped")
+        env = census_mod._env_for(census_mod._ACTIONS_TOKEN_ENV)
+        assert env["GH_TOKEN"] == "actions-scoped"
+
+    def test_the_admin_pat_is_STRIPPED_rather_than_inherited(self, monkeypatch) -> None:
+        """Inheriting it 403s, and the 403 reads like a broken check.
+
+        The real cause would be that the wrong credential was handed over, so
+        removing it lets `gh` fall back to its own login instead.
+        """
+        monkeypatch.setenv("GH_TOKEN", "admin-scoped-pat")
+        monkeypatch.delenv("GH_TOKEN_ACTIONS", raising=False)
+        env = census_mod._env_for(census_mod._ACTIONS_TOKEN_ENV)
+        assert "GH_TOKEN" not in env
+
+    def test_the_workflow_supplies_both(self) -> None:
+        import yaml
+
+        wf = yaml.safe_load((_REPO / ".github/workflows/runner-census.yml").read_text())
+        env = next(
+            s["env"] for s in wf["jobs"]["census"]["steps"] if "env" in s and "GH_TOKEN" in s["env"]
+        )
+        assert "RUNNER_CENSUS_TOKEN" in env["GH_TOKEN"], "the runner list needs the PAT"
+        assert "GITHUB_TOKEN" in env["GH_TOKEN_ACTIONS"], "recency needs an Actions:read token"
+
+
 class TestRollCallRecencyCannotShrug:
     """The fail-open path: every failure became None, and None left the verdict alone."""
 

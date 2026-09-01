@@ -52,7 +52,18 @@ jobs:
           # RUNNER_CENSUS_TOKEN to a fine-grained PAT with Administration:read.
           # Falls back to GITHUB_TOKEN so the failure is a loud BROKEN rather
           # than a silent misconfiguration.
+          # TWO TOKENS, BY LEAST PRIVILEGE — the two calls need different
+          # permissions and no single cheap credential has both.
+          #   runner list  -> Administration:read. GITHUB_TOKEN can NEVER have
+          #                   this; it is not an available `permissions:` scope.
+          #   workflow runs -> Actions:read. A minimal fine-grained PAT does not
+          #                   carry it, and widening the PAT would over-scope the
+          #                   more dangerous credential to save configuring the
+          #                   safer one.
+          # Verified 2026-09-01 against the real PAT: Administration:read OK,
+          # Actions:read 403 — which is why these are separate.
           GH_TOKEN: ${{ secrets.RUNNER_CENSUS_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN_ACTIONS: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Exit 1 = the census itself is broken; exit 2 = the pool is deficient.
           # Both fail the job; the codes tell a reader which happened.

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -87,6 +88,35 @@ def expected_pool(setup_script: str = SETUP_SCRIPT) -> tuple[int, list[str]]:
     # Runner 1 is the original install and carries the bare stem; the loop in the
     # setup script starts at N=2.
     return count, [stem] + [f"{stem}-{n}" for n in range(2, count + 1)]
+
+
+#: The two calls need DIFFERENT permissions, and no single token this workflow
+#: can hold has both cheaply. Listing self-hosted runners needs repository
+#: Administration:read, which `GITHUB_TOKEN` can never have (it is not an
+#: available `permissions:` scope). Listing workflow runs needs Actions:read,
+#: which a minimal fine-grained PAT does not carry — and widening the PAT to get
+#: it would over-scope the more dangerous credential to save configuring the
+#: safer one. So each call uses the token that can actually make it: the PAT
+#: stays Administration-only, and `GITHUB_TOKEN` answers the recency question.
+_ACTIONS_TOKEN_ENV = "GH_TOKEN_ACTIONS"
+
+
+def _env_for(token_env: str) -> dict[str, str]:
+    """Environment for a `gh` call that needs a DIFFERENT token than GH_TOKEN.
+
+    If ``token_env`` is set, it becomes GH_TOKEN for that call. If it is not,
+    GH_TOKEN is REMOVED rather than inherited — otherwise the
+    Administration-scoped PAT leaks into a call it cannot make and 403s, which
+    reads as "the recency check is broken" when the real cause is that the wrong
+    credential was handed to it. Stripping it lets `gh` fall back to its own
+    stored login, which is what a local run wants; CI always sets the variable
+    explicitly.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "GH_TOKEN"}
+    token = os.environ.get(token_env)
+    if token:
+        env["GH_TOKEN"] = token
+    return env
 
 
 def poll_runners(repo: str) -> list[dict]:
@@ -173,6 +203,7 @@ def roll_call_age_hours(repo: str, workflow: str) -> float:
             capture_output=True,
             text=True,
             timeout=60,
+            env=_env_for(_ACTIONS_TOKEN_ENV),
         )
     except FileNotFoundError as exc:
         raise CensusBroken("gh CLI not found — cannot check roll-call recency") from exc
@@ -181,9 +212,11 @@ def roll_call_age_hours(repo: str, workflow: str) -> float:
     if out.returncode != 0:
         stderr = out.stderr.strip()
         raise CensusBroken(
-            f"gh run list failed ({out.returncode}): {stderr[:200]}. Note this "
-            "call needs `actions: read`, which a `permissions:` block sets to "
-            "none unless listed."
+            f"gh run list failed ({out.returncode}): {stderr[:200]}. This call "
+            f"needs Actions:read. Set ${_ACTIONS_TOKEN_ENV} to a token that has "
+            "it (GITHUB_TOKEN does, via the workflow's `actions: read`); the "
+            "Administration-scoped PAT used for the runner list does not, and "
+            "should not be widened just to cover this."
         )
     try:
         runs = json.loads(out.stdout)
