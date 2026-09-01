@@ -193,23 +193,24 @@ def test_service_timeout_has_arithmetic_comment() -> None:
     )
 
 
-def test_service_memory_max_is_512m() -> None:
+def test_service_memory_max_is_768m() -> None:
     content = SERVICE_FILE.read_text()
     service_lines = _section_lines(content, "Service")
     caps = _directive(service_lines, "MemoryMax")
-    assert caps == ["512M"], f"[Service] MemoryMax must be 512M, got {caps!r}"
+    assert caps == ["768M"], f"[Service] MemoryMax must be 768M, got {caps!r}"
 
 
-def test_service_memory_max_has_unmeasured_comment() -> None:
-    """The 512M cap is a placeholder, not a measured figure — the comment
-    must say so and point at the T12 deploy-checklist step that measures it."""
+def test_service_memory_max_has_measured_comment() -> None:
+    """The 768M cap is sized from the first live tick's observation (T12
+    checklist step, completed 2026-09-01) — the comment must carry the
+    measured figure so the next re-size starts from data, not a guess."""
     content = SERVICE_FILE.read_text()
-    assert "UNMEASURED" in content, (
-        "MemoryMax comment must say UNMEASURED — no gmk tick has run yet"
+    assert "MEASURED" in content and "UNMEASURED" not in content, (
+        "MemoryMax comment must carry the MEASURED figure (T12 step done)"
     )
+    assert "362209280" in content, "MemoryMax comment must pin the observed MemoryPeak bytes"
     assert "claude" in content.lower(), (
-        "MemoryMax comment must name the node `claude` child process as the "
-        "unknown quantity a static estimate can't bound"
+        "MemoryMax comment must name the `claude` child as the moving part"
     )
 
 
