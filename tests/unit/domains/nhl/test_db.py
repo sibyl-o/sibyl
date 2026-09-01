@@ -5,11 +5,13 @@ All tests mock out the connection pool -- no real DB connection is made.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import psycopg2
+import psycopg2.errors
 import pytest
 
 from sibyl.domains.nhl.db import NHLDatabase
@@ -138,20 +140,30 @@ class TestEnsureSchema:
 class TestFetchDataframe:
     """Tests for fetch_dataframe using a mocked connection pool."""
 
+    def _make_cursor_mock(
+        self, mock_conn: MagicMock, cols: list[str], rows: list[tuple]
+    ) -> MagicMock:
+        """Wire a mock connection so conn.cursor().__enter__ returns a cursor with data."""
+        mock_cursor = MagicMock()
+        mock_cursor.description = [(c,) for c in cols]
+        mock_cursor.fetchall.return_value = rows
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+        mock_conn.cursor.return_value.__exit__.return_value = False
+        return mock_cursor
+
     def test_fetch_dataframe_returns_dataframe(self) -> None:
         db = NHLDatabase()
         mock_pool = MagicMock()
         mock_conn = MagicMock()
         mock_pool.getconn.return_value = mock_conn
         db._pool = mock_pool
+        self._make_cursor_mock(mock_conn, ["season", "home_team"], [(2026, "BOS")])
 
-        expected_df = pd.DataFrame({"season": [2026], "home_team": ["BOS"]})
-        with patch("sibyl.domains.nhl.db.pd.read_sql_query", return_value=expected_df) as mock_read:
-            result = db.fetch_dataframe("SELECT * FROM nhl_games WHERE season = %s", (2026,))
+        result = db.fetch_dataframe("SELECT * FROM nhl_games WHERE season = %s", (2026,))
 
         assert isinstance(result, pd.DataFrame)
         assert list(result.columns) == ["season", "home_team"]
-        mock_read.assert_called_once()
+        assert len(result) == 1
         mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     def test_fetch_dataframe_passes_params(self) -> None:
@@ -160,14 +172,11 @@ class TestFetchDataframe:
         mock_conn = MagicMock()
         mock_pool.getconn.return_value = mock_conn
         db._pool = mock_pool
+        mock_cursor = self._make_cursor_mock(mock_conn, ["c"], [])
 
-        patch_target = "sibyl.domains.nhl.db.pd.read_sql_query"
-        with patch(patch_target, return_value=pd.DataFrame()) as mock_read:
-            db.fetch_dataframe("SELECT 1 WHERE season = %s", (2025,))
+        db.fetch_dataframe("SELECT 1 WHERE season = %s", (2025,))
 
-        call_kwargs = mock_read.call_args
-        assert call_kwargs is not None
-        assert (2025,) in call_kwargs.args or call_kwargs.kwargs.get("params") == (2025,)
+        mock_cursor.execute.assert_called_once_with("SELECT 1 WHERE season = %s", (2025,))
 
     def test_fetch_dataframe_no_params(self) -> None:
         db = NHLDatabase()
@@ -175,12 +184,12 @@ class TestFetchDataframe:
         mock_conn = MagicMock()
         mock_pool.getconn.return_value = mock_conn
         db._pool = mock_pool
+        mock_cursor = self._make_cursor_mock(mock_conn, [], [])
+        mock_cursor.description = None
 
-        patch_target = "sibyl.domains.nhl.db.pd.read_sql_query"
-        with patch(patch_target, return_value=pd.DataFrame()) as mock_read:
-            db.fetch_dataframe("SELECT 1")
+        db.fetch_dataframe("SELECT 1")
 
-        mock_read.assert_called_once()
+        mock_cursor.execute.assert_called_once_with("SELECT 1", None)
 
 
 class TestExecute:
@@ -407,3 +416,100 @@ class TestRetryOnTransientError:
         """Test that DSN includes connect_timeout=10."""
         db = NHLDatabase()
         assert "connect_timeout=10" in db.dsn
+
+
+class TestNHLQueryCanceledNotRetried:
+    """A statement_timeout kill must fail fast, never burn the retry budget.
+
+    ``psycopg2.errors.QueryCanceled`` subclasses ``OperationalError``, which is
+    in ``_TRANSIENT_ERRORS`` -- so without an explicit earlier handler the
+    120s-statement_timeout kill would be retried 3x (six wasted minutes) before
+    surfacing the same deterministic failure.
+    """
+
+    @patch("sibyl.domains.nhl.db.time.sleep")
+    def test_query_canceled_raises_after_exactly_one_attempt(self, mock_sleep: MagicMock) -> None:
+        db = NHLDatabase()
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_conn.cursor.side_effect = psycopg2.errors.QueryCanceled(
+            "canceling statement due to statement timeout"
+        )
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
+
+        with pytest.raises(RuntimeError, match="statement_timeout"):
+            db.fetch_dataframe("SELECT pg_sleep(600)")
+
+        # Exactly one attempt: one borrow, one return, zero backoff sleeps.
+        assert mock_pool.getconn.call_count == 1
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=True)
+        mock_sleep.assert_not_called()
+
+    def test_query_canceled_message_names_the_timeout_and_chains_cause(self) -> None:
+        db = NHLDatabase()
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        original = psycopg2.errors.QueryCanceled("canceling statement due to statement timeout")
+        mock_conn.cursor.side_effect = original
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
+
+        with pytest.raises(RuntimeError) as excinfo:
+            db.fetch_dataframe("SELECT pg_sleep(600)")
+
+        assert "120000ms statement_timeout" in str(excinfo.value)
+        assert excinfo.value.__cause__ is original
+
+    def test_plain_operational_error_is_still_retried(self) -> None:
+        """Null test: the sibling OperationalError must keep its 3 attempts."""
+        db = NHLDatabase()
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_conn.cursor.side_effect = psycopg2.OperationalError("conn reset")
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
+
+        with patch("sibyl.domains.nhl.db.time.sleep"), pytest.raises(psycopg2.OperationalError):
+            db.fetch_dataframe("SELECT 1")
+
+        assert mock_pool.getconn.call_count == 3
+
+
+class TestNHLFetchDataframeDtypes:
+    """fetch_dataframe must reproduce pd.read_sql_query's dtype coercion."""
+
+    def test_decimal_columns_become_float64_not_object(self) -> None:
+        db = NHLDatabase()
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.description = [("game_id",), ("epa",)]
+        mock_cursor.fetchall.return_value = [(1, Decimal("1.5")), (2, Decimal("2.25"))]
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+        mock_conn.cursor.return_value.__exit__.return_value = False
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
+
+        df = db.fetch_dataframe("SELECT game_id, epa FROM x")
+
+        # A plain pd.DataFrame(rows, columns=cols) leaves NUMERIC as dtype=object,
+        # which silently breaks every downstream .mean()/comparison.
+        assert str(df["epa"].dtype) == "float64", df.dtypes.to_dict()
+        assert df["epa"].tolist() == [1.5, 2.25]
+
+    def test_empty_result_keeps_column_names(self) -> None:
+        db = NHLDatabase()
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.description = [("game_id",), ("epa",)]
+        mock_cursor.fetchall.return_value = []
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+        mock_conn.cursor.return_value.__exit__.return_value = False
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
+
+        df = db.fetch_dataframe("SELECT game_id, epa FROM x WHERE false")
+        assert list(df.columns) == ["game_id", "epa"]
+        assert len(df) == 0
