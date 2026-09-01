@@ -1,0 +1,165 @@
+"""An inhibitor that names a referent must name one that resolves.
+
+`.github/deselect-ttls.yaml` suppressed a test with "Tracked as F13 in
+TODOS.md". Its checker validated the DATE and that a reason string was
+non-empty — never the pointer. F13 resolved to a different, already-shipped
+item, and the dangling reference survived two TTL expiries, because bumping the
+deadline satisfied the only thing being checked.
+
+The design decision these tests exist to protect is the CITATION MARKER. A bare
+`\\b[A-Z]\\d+\\b` scan seems obviously right and is not: this repo's equities
+quality screen discusses Piotroski components as `F5-F8`, and one of those
+collides with an unrelated real `F8` in TODOS.md — so a naive checker reports
+confident nonsense AND marks some of it resolved.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+_REPO = Path(__file__).resolve().parents[3]
+_SCRIPT = _REPO / "scripts/check_inhibitor_referents.py"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("check_inhibitor_referents", _SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    # REGISTER BEFORE EXEC. `@dataclass` resolves its own module via
+    # `sys.modules.get(cls.__module__).__dict__`, which is None for a module
+    # loaded by path and never registered — so the import dies with a bare
+    # AttributeError far from its cause.
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+mod = _load()
+
+_TODOS = """# TODOS
+- [ ] **A1 — a real open item.** Root cause: something. Target: fix it.
+- [x] **A2 — a shipped item.** Done.
+"""
+
+
+def _tree(tmp_path: Path, test_src: str, todos: str = _TODOS) -> Path:
+    (tmp_path / "tests").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "TODOS.md").write_text(todos)
+    (tmp_path / "tests" / "test_sample.py").write_text(test_src)
+    return tmp_path
+
+
+class TestResolution:
+    def test_an_open_referent_passes(self, tmp_path: Path) -> None:
+        root = _tree(
+            tmp_path,
+            'import pytest\n@pytest.mark.xfail(reason="blocked on todo:A1")\ndef test_x(): ...\n',
+        )
+        code, _ = mod.check(root)
+        assert code == mod.EXIT_OK
+
+    def test_a_SHIPPED_referent_is_detected(self, tmp_path: Path) -> None:
+        """The F13 case: the item exists, but it is done — so the inhibitor outlived it."""
+        root = _tree(
+            tmp_path,
+            'import pytest\n@pytest.mark.xfail(reason="blocked on todo:A2")\ndef test_x(): ...\n',
+        )
+        code, lines = mod.check(root)
+        assert code == mod.EXIT_DETECTED
+        assert any("is DONE" in ln and "remove this inhibitor" in ln for ln in lines)
+
+    def test_an_ABSENT_referent_is_detected_differently(self, tmp_path: Path) -> None:
+        """'Never existed' has a different fix from 'shipped'; do not collapse them."""
+        root = _tree(
+            tmp_path,
+            'import pytest\n@pytest.mark.xfail(reason="blocked on todo:Z99")\ndef test_x(): ...\n',
+        )
+        code, lines = mod.check(root)
+        assert code == mod.EXIT_DETECTED
+        assert any("does not exist" in ln and "file the item" in ln for ln in lines)
+
+
+class TestTheMarkerPreventsFalsePositives:
+    def test_domain_vocabulary_is_not_a_citation(self, tmp_path: Path) -> None:
+        """The bug a bare-code scan would have.
+
+        Piotroski F-score components read exactly like tracking codes. An earlier
+        bare-regex analysis reported F5-F8 as dangling referents and was wrong on
+        every one of them.
+        """
+        root = _tree(
+            tmp_path,
+            "import pytest\n"
+            '@pytest.mark.xfail(reason="Piotroski components F5-F8 unavailable; F1-F4 only")\n'
+            "def test_x(): ...\n",
+        )
+        code, lines = mod.check(root)
+        assert code == mod.EXIT_OK
+        assert lines[0].startswith("0 declared citation")
+
+    def test_a_bare_code_matching_an_UNRELATED_item_is_not_resolved(self, tmp_path: Path) -> None:
+        """The nastier half: a bare scan would call this resolved and green.
+
+        `A1` here is domain vocabulary, not a citation. It happens to match a
+        real open item, so an inferring checker would silently vouch for it.
+        """
+        root = _tree(
+            tmp_path,
+            "import pytest\n"
+            '@pytest.mark.xfail(reason="grade A1 steel fixture unavailable")\n'
+            "def test_x(): ...\n",
+        )
+        code, lines = mod.check(root)
+        assert code == mod.EXIT_OK
+        assert lines[0].startswith("0 declared citation"), (
+            "a bare code must not be counted as a citation at all — neither as "
+            "dangling nor as resolved"
+        )
+
+    def test_the_marker_is_case_insensitive(self, tmp_path: Path) -> None:
+        root = _tree(
+            tmp_path,
+            'import pytest\n@pytest.mark.xfail(reason="see TODOS:Z99")\ndef test_x(): ...\n',
+        )
+        assert mod.check(root)[0] == mod.EXIT_DETECTED
+
+
+class TestTheCheckerRefusesRatherThanLying:
+    def test_a_missing_todos_file_is_BROKEN(self, tmp_path: Path) -> None:
+        (tmp_path / "tests").mkdir()
+        with pytest.raises(mod.CheckerBroken):
+            mod.check(tmp_path)
+
+    def test_an_unparseable_todos_grammar_is_BROKEN_not_all_dangling(self, tmp_path: Path) -> None:
+        """If the id grammar drifts, every citation would look dangling.
+
+        Reporting a whole-repo failure because the INDEX broke is the loudest
+        possible wrong answer; refusing says which half is actually broken.
+        """
+        root = _tree(
+            tmp_path,
+            'import pytest\n@pytest.mark.xfail(reason="todo:A1")\ndef test_x(): ...\n',
+            todos="# TODOS\n\nnothing in the expected item format\n",
+        )
+        with pytest.raises(mod.CheckerBroken):
+            mod.check(root)
+
+
+class TestAgainstTheRealRepo:
+    def test_the_checker_runs_clean_on_this_repo(self) -> None:
+        """Currently vacuous — no inhibitor uses the marker yet.
+
+        Pinned deliberately: the day this starts finding things is the day
+        someone adopted the grammar, and this test documents that today's pass
+        is an EMPTY pass, not a verified one.
+        """
+        code, lines = mod.check(_REPO)
+        assert code == mod.EXIT_OK
+        assert lines[0].startswith("0 declared citation"), (
+            "citations now exist — this test's 'vacuous pass' note is stale and "
+            "the suite should assert their resolution instead"
+        )
