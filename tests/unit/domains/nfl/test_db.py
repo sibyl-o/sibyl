@@ -308,6 +308,39 @@ class TestNFLDatabase:
         mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_fetch_dataframe_list_param(self, mock_pool_class: MagicMock) -> None:
+        """fetch_dataframe passes list params directly to cursor — no pandas unwrapping.
+
+        Regression test for OPS_TICKET #2927: pd.read_sql_query's DBAPI2 fallback
+        in pandas 2.x calls _convert_params which unwraps tuple-of-list to list,
+        then passes [2021,2022,...] (5 ints) to cursor.execute for a query with one
+        %s — breaking the ANY(%s) array-binding pattern. The cursor-direct path
+        passes params as-is so psycopg2 receives ([2021,2022,...],) and adapts the
+        inner list as a PostgreSQL ARRAY.
+        """
+        import pandas as pd
+
+        seasons = [2021, 2022, 2023, 2024, 2025]
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = [(1001, 2021)]
+        mock_cursor.description = [("game_id",), ("season",)]
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+        mock_conn.cursor.return_value.__exit__.return_value = False
+        mock_pool.getconn.return_value = mock_conn
+        mock_pool_class.return_value = mock_pool
+
+        db = NFLDatabase()
+        query = "SELECT game_id, season FROM games WHERE season = ANY(%s)"
+        result = db.fetch_dataframe(query, (seasons,))
+
+        assert isinstance(result, pd.DataFrame)
+        assert len(result) == 1
+        # params must be forwarded as-is — the outer tuple must NOT be unwrapped
+        mock_cursor.execute.assert_called_once_with(query, (seasons,))
+
+    @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_pool_lazy_initialization(self, mock_pool_class: MagicMock) -> None:
         """Test that pool is not created until first use."""
         db = NFLDatabase()
