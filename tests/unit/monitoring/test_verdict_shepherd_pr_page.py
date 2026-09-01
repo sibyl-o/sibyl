@@ -590,3 +590,53 @@ class TestMaybeRepage:
         repage_due_job = _job(paged_at=_NOW - 25 * _HOUR, repaged_at=None)
         assert maybe_repage(repage_due_job, now=_NOW, transport=_FakeTransport(confirmed=True))
         assert repage_due_job.paged_at is not None  # caller infers kind="repage"
+
+
+class TestPushTransport:
+    """The push transport order (2026-09-01 first-live-tick lesson): gmk's
+    deploy SSH key is READ-ONLY, so the original ``git push -u origin``
+    died on the very first production draft. `_push_branch` now goes
+    HTTPS-first (credentials via the host's `gh` credential helper — the
+    `dispatch/worker` transport precedent) with ssh-origin as the fallback
+    for hosts where SSH works and `gh` is unauthenticated."""
+
+    _HTTPS_URL = "https://github.com/sibyl-o/sibyl.git"
+
+    def test_happy_path_pushes_https_never_ssh(self) -> None:
+        fake = _FakeRunner()
+        open_adjudication_pr(
+            "memo body", identity=_IDENTITY, campaign="RSI-A7", outcome="TERMINAL", run_git=fake
+        )
+        https = fake.calls_matching("git", "push", self._HTTPS_URL)
+        assert len(https) == 1
+        # refspec form, no --force: the push-then-crash retry race must
+        # still fail loud non-fast-forward, exactly as before.
+        assert https[0][3].startswith("HEAD:refs/heads/adjudication/RSI-A7/")
+        assert "--force" not in https[0]
+        assert not fake.calls_matching("git", "push", "-u", "origin")
+
+    def test_https_failure_falls_back_to_ssh_origin(self) -> None:
+        fake = _FakeRunner(fail_prefix=("git", "push", self._HTTPS_URL))
+        url = open_adjudication_pr(
+            "memo body", identity=_IDENTITY, campaign="RSI-A7", outcome="TERMINAL", run_git=fake
+        )
+        assert url  # the PR was still created via the fallback
+        assert fake.calls_matching("git", "push", self._HTTPS_URL)
+        ssh = fake.calls_matching("git", "push", "-u", "origin")
+        assert len(ssh) == 1
+
+    def test_both_transports_failing_raises_and_cleans_up(self) -> None:
+        fake = _FakeRunner(fail_prefix=("git", "push"))
+        with pytest.raises(RuntimeError):
+            open_adjudication_pr(
+                "memo body",
+                identity=_IDENTITY,
+                campaign="RSI-A7",
+                outcome="TERMINAL",
+                run_git=fake,
+            )
+        # Both attempts made, then fail-loud — and the throwaway worktree
+        # still tears down via the finally.
+        assert fake.calls_matching("git", "push", self._HTTPS_URL)
+        assert fake.calls_matching("git", "push", "-u", "origin")
+        assert fake.calls_matching("git", "worktree", "remove")

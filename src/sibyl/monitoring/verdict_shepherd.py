@@ -283,6 +283,41 @@ def _remove_worktree(run_git: RunProc, tmp: str) -> None:
         pass
 
 
+def _push_branch(run_git: RunProc, branch: str, *, cwd: Path | str) -> None:
+    """Push the adjudication branch, HTTPS-first — the transport order
+    `dispatch/worker._push_branch_inner` established for exactly this host
+    reality: gmk's deploy SSH key is READ-ONLY (the first live tick,
+    2026-09-01, drafted its memo successfully and then died here on
+    ``git push -u origin``), while HTTPS resolves credentials through the
+    host's `gh` credential helper, which is configured and push-authorized
+    on every box that runs the shepherd. Token material never appears in
+    argv or env — the helper is invoked by git itself.
+
+    Order: (1) ``git push <https-url> HEAD:refs/heads/<branch>`` — no
+    ``--force``, so the narrow push-then-crash retry race still fails loud
+    non-fast-forward exactly as `open_adjudication_pr`'s docstring promises;
+    (2) on failure, plain ``git push -u origin <branch>`` for hosts where
+    SSH works and `gh` is unauthenticated. Both attempts failing raises the
+    SECOND failure via `_run_ok` (fail loud, never silent)."""
+    https_url = f"https://github.com/{_REPO_SLUG}.git"
+    try:
+        _run_ok(
+            run_git,
+            ["git", "push", https_url, f"HEAD:refs/heads/{branch}"],
+            cwd=cwd,
+            timeout_s=_GIT_SUBPROC_TIMEOUT_S,
+        )
+        return
+    except RuntimeError:
+        logger.warning("HTTPS push of %s failed; falling back to ssh origin", branch)
+    _run_ok(
+        run_git,
+        ["git", "push", "-u", "origin", branch],
+        cwd=cwd,
+        timeout_s=_GIT_SUBPROC_TIMEOUT_S,
+    )
+
+
 def _pr_body(*, campaign: str, outcome: str, memo_path: str) -> str:
     """Short summary + memo path + page hint — NEVER the memo (design §3.3):
     the body is not the parse source (T9's ledger writer reads the merged
@@ -536,12 +571,7 @@ def open_adjudication_pr(
         _run_ok(
             run_git, ["git", "commit", "-m", commit_msg], cwd=tmp, timeout_s=_GIT_SUBPROC_TIMEOUT_S
         )
-        _run_ok(
-            run_git,
-            ["git", "push", "-u", "origin", branch],
-            cwd=tmp,
-            timeout_s=_GIT_SUBPROC_TIMEOUT_S,
-        )
+        _push_branch(run_git, branch, cwd=tmp)
 
         title = f"[draft] {campaign} adjudication — {outcome} ({slug})"
         body = _pr_body(campaign=campaign, outcome=outcome, memo_path=rel_path)
