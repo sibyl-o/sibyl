@@ -149,17 +149,54 @@ class TestTheCheckerRefusesRatherThanLying:
             mod.check(root)
 
 
+class TestTheIndexUnderstandsTheRealLedger:
+    def test_it_parses_the_prefixed_id_families_this_repo_uses(self) -> None:
+        """The first grammar missed 103 of 125 real ids across 11 prefixes.
+
+        `PR-`, `NFLP-`, `PROD-`, `CON-OP-`, `AU-FOLLOWUP-` … A citation to one
+        of those matched neither the citation pattern nor the index, so it was
+        invisible: not resolved, not dangling, not counted.
+        """
+        open_ids, done_ids = mod.todos_index(_REPO / "TODOS.md")
+        ids = open_ids | done_ids
+        assert len(ids) > 100, f"index understands only {len(ids)} ids"
+        assert any("-" in i for i in ids), "prefixed ids must parse"
+
+    def test_a_PARTIAL_parse_is_broken_not_merely_sloppy(self, tmp_path: Path) -> None:
+        """Refusing only at ZERO was the hole.
+
+        A grammar that understands a minority of the ledger would report every
+        citation to the rest as dangling — concluding absence from a truncated
+        search, with a confident message attached.
+        """
+        (tmp_path / "tests").mkdir()
+        lines = ["# TODOS"]
+        lines += [f"- [ ] **VALID-{i}** an item." for i in range(2)]
+        lines += [f"- [ ] no id at all, item {i}" for i in range(20)]
+        (tmp_path / "TODOS.md").write_text("\n".join(lines) + "\n")
+        with pytest.raises(mod.CheckerBroken, match="grammar has drifted"):
+            mod.check(tmp_path)
+
+
 class TestAgainstTheRealRepo:
     def test_the_checker_runs_clean_on_this_repo(self) -> None:
-        """Currently vacuous — no inhibitor uses the marker yet.
+        """Currently vacuous on DECLARED citations — nothing uses the marker yet.
 
-        Pinned deliberately: the day this starts finding things is the day
-        someone adopted the grammar, and this test documents that today's pass
-        is an EMPTY pass, not a verified one.
+        Pinned deliberately, with the undeclared count alongside it. Pinning
+        only "0 declared citations" would assert the NULL, which makes the one
+        thing this test cannot detect its own collector silently breaking: if
+        the AST walk stops finding inhibitors, the declared count stays 0 and
+        the test stays green. The undeclared count is a non-zero fact about the
+        same walk, so it moves when the instrument does.
         """
         code, lines = mod.check(_REPO)
         assert code == mod.EXIT_OK
         assert lines[0].startswith("0 declared citation"), (
             "citations now exist — this test's 'vacuous pass' note is stale and "
             "the suite should assert their resolution instead"
+        )
+        assert mod.undeclared_tokens(_REPO) > 10, (
+            "the collector should still be finding code-shaped tokens in real "
+            "inhibitor reasons; a drop to ~0 means the AST walk broke, not that "
+            "the repo got tidy"
         )

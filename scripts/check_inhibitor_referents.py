@@ -34,12 +34,27 @@ from pathlib import Path
 
 EXIT_OK, EXIT_BROKEN, EXIT_DETECTED = 0, 1, 2
 
+#: An id as this repo actually writes them: `F13`, `VS-5`, `NFLP-4`, `AU-22-OP-1`.
+#: The first draft used `[A-Z]{1,3}-?\d{1,3}`, which missed 103 of the 125 real
+#: ids — 11 whole prefix families (`PR-`, `NFLP-`, `PROD-`, `CON-OP-`,
+#: `AU-FOLLOWUP-`, …). A citation to one of those matched NEITHER the citation
+#: pattern NOR the index, so it was invisible: not resolved, not dangling, not
+#: counted. That is the first thing a real adopter would have hit.
+_ID = r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-?\d{1,4}"
 #: A citation is DECLARED, never inferred. `todo:F13` / `TODOS:F13`.
-CITATION = re.compile(r"\btodos?:([A-Z]{1,3}-?\d{1,3})\b", re.IGNORECASE)
+#: The optional space is allowed because `todo: F13` is what people type.
+CITATION = re.compile(rf"\btodos?:\s?({_ID})\b", re.IGNORECASE)
 #: A TODOS item declares its own id in bold at the head of the bullet.
-_OPEN_ITEM = re.compile(r"^- \[ \]\s+\*\*([A-Z]{1,3}-?\d{1,3})\b", re.MULTILINE)
-_DONE_ITEM = re.compile(r"^- \[x\]\s+\*\*([A-Z]{1,3}-?\d{1,3})\b", re.MULTILINE | re.IGNORECASE)
+_OPEN_ITEM = re.compile(rf"^- \[ \]\s+\*\*({_ID})\b", re.MULTILINE | re.IGNORECASE)
+_DONE_ITEM = re.compile(rf"^- \[x\]\s+\*\*({_ID})\b", re.MULTILINE | re.IGNORECASE)
+_CHECKBOX = re.compile(r"^- \[[ x]\]", re.MULTILINE | re.IGNORECASE)
 _INHIBITORS = re.compile(r"\b(xfail|skip|skipif)\b")
+
+#: Below this share of checkbox lines carrying a parsable id, the GRAMMAR is
+#: assumed broken rather than the ledger sloppy. The first draft only refused at
+#: ZERO, so a grammar resolving 40% of the ledger sailed through and would have
+#: false-dangled every citation to the other 60%.
+_MIN_INDEX_COVERAGE = 0.30
 
 
 class CheckerBroken(RuntimeError):
@@ -62,9 +77,20 @@ def todos_index(todos: Path) -> tuple[set[str], set[str]]:
         raise CheckerBroken(f"cannot read {todos}: {exc}") from exc
     open_ids = {m.upper() for m in _OPEN_ITEM.findall(text)}
     done_ids = {m.upper() for m in _DONE_ITEM.findall(text)}
+    boxes = len(_CHECKBOX.findall(text))
+    parsed = len(open_ids | done_ids)
+    # A PARTIAL parse is the dangerous case, not an empty one. Refusing only at
+    # zero lets a grammar that understands a minority of the ledger report
+    # every citation to the rest as dangling — concluding absence from a
+    # truncated search, with a confident message attached.
+    if boxes and parsed / boxes < _MIN_INDEX_COVERAGE:
+        raise CheckerBroken(
+            f"{todos}: only {parsed} ids parsed from {boxes} checkbox lines "
+            f"({parsed / boxes:.0%} < {_MIN_INDEX_COVERAGE:.0%}) — the id grammar "
+            "has drifted from the ledger. Refusing: a checker that understands a "
+            "minority of the items must not report the majority as dangling."
+        )
     if not open_ids and not done_ids:
-        # An index that resolves NOTHING would mark every citation dangling —
-        # loud nonsense rather than a silent pass, but nonsense either way.
         raise CheckerBroken(
             f"{todos} yielded no item ids — the id grammar has drifted, and a "
             "checker that cannot resolve anything must not report everything as "
@@ -73,8 +99,25 @@ def todos_index(todos: Path) -> tuple[set[str], set[str]]:
     return open_ids, done_ids
 
 
+def _reasons(tree_root: Path) -> list[Citation]:
+    """Every inhibitor reason, with the code field left empty.
+
+    Shared by `collect` (which extracts declared citations) and
+    `undeclared_tokens` (which counts what was NOT declared), so the two can
+    never disagree about which sites exist.
+    """
+    return [
+        Citation(c.file, c.line, c.kind, "", c.reason)
+        for c in _walk(tree_root, declared_only=False)
+    ]
+
+
 def collect(tree_root: Path) -> list[Citation]:
     """Citations in pytest inhibitor reasons and in the deselect TTL file."""
+    return _walk(tree_root, declared_only=True)
+
+
+def _walk(tree_root: Path, *, declared_only: bool) -> list[Citation]:
     out: list[Citation] = []
     for path in sorted((tree_root / "tests").rglob("*.py")):
         try:
@@ -92,6 +135,17 @@ def collect(tree_root: Path) -> list[Citation]:
                     continue
                 if not (isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)):
                     continue
+                if not declared_only:
+                    out.append(
+                        Citation(
+                            str(path.relative_to(tree_root)),
+                            node.lineno,
+                            fn.split(".")[-1],
+                            "",
+                            kw.value.value,
+                        )
+                    )
+                    continue
                 for code in CITATION.findall(kw.value.value):
                     out.append(
                         Citation(
@@ -104,7 +158,14 @@ def collect(tree_root: Path) -> list[Citation]:
                     )
     ttl = tree_root / ".github/deselect-ttls.yaml"
     if ttl.is_file():
-        for i, line in enumerate(ttl.read_text().splitlines(), start=1):
+        for i, raw in enumerate(ttl.read_text().splitlines(), start=1):
+            # Strip trailing comments: `# todo:F13 was the old pointer, do not
+            # re-add` is prose ABOUT a citation, not a citation.
+            line = raw.split("#", 1)[0]
+            if not declared_only:
+                if line.strip():
+                    out.append(Citation(".github/deselect-ttls.yaml", i, "deselect", "", line))
+                continue
             for code in CITATION.findall(line):
                 out.append(
                     Citation(".github/deselect-ttls.yaml", i, "deselect", code.upper(), line)
@@ -112,10 +173,37 @@ def collect(tree_root: Path) -> list[Citation]:
     return out
 
 
+#: Code-shaped tokens in a reason that are NOT declared citations. Counted,
+#: never resolved — see `undeclared_tokens`.
+_BARE_TOKEN = re.compile(rf"(?<![\w:]){_ID}(?![\w-])")
+
+
+def undeclared_tokens(tree_root: Path) -> int:
+    """How many inhibitor reasons carry a code-shaped token with no marker.
+
+    COUNTED, NEVER RESOLVED. The count is a fact about the text; resolution is
+    where inference lied — `F5-F8` in the equities quality screen are Piotroski
+    components, and one collides with a real unrelated `F8`, so a checker that
+    resolved bare tokens would vouch for a citation nobody made.
+
+    It exists so the control has a NON-ZERO signal while adoption is at zero.
+    Pinning only "0 declared citations" asserts the null, which means the one
+    thing that pin cannot detect is its own collector silently breaking.
+    """
+    total = 0
+    for c in _reasons(tree_root):
+        stripped = CITATION.sub("", c.reason)
+        total += len(_BARE_TOKEN.findall(stripped))
+    return total
+
+
 def check(tree_root: Path) -> tuple[int, list[str]]:
     open_ids, done_ids = todos_index(tree_root / "TODOS.md")
     citations = collect(tree_root)
-    lines = [f"{len(citations)} declared citation(s); {len(open_ids)} open TODOS item(s)"]
+    lines = [
+        f"{len(citations)} declared citation(s); {len(open_ids)} open TODOS item(s); "
+        f"{undeclared_tokens(tree_root)} undeclared code-shaped token(s)"
+    ]
     bad = 0
     for c in citations:
         if c.code in open_ids:

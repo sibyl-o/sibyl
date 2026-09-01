@@ -41,9 +41,24 @@ citation is something an author states, never something a regex infers.
 | `P1` | 1 | **Not an id.** `P1` is a priority label (`VS-10 (P1)`), not an item identifier. |
 
 None of the 16 uses the declared marker, so the checker reports `0 declared
-citations` today and passes **vacuously**. `TestAgainstTheRealRepo` pins that
-fact deliberately: it asserts the pass is empty, and reddens the day someone
-adopts the grammar, so today's green is never mistaken for a verified one.
+citations` today and passes **vacuously** on the resolution question.
+
+Pinning only that would be worse than useless, and a panel review said so: a
+test asserting "0 declared citations" asserts the NULL, so the one thing it
+cannot detect is its own collector silently breaking — if the AST walk stops
+finding inhibitors, the count stays 0 and the test stays green. The checker
+therefore also **counts** code-shaped tokens that are *not* declared citations
+(20 today) and the suite pins that too. The count is a fact about the text;
+resolution is where inference lied. Verified by mutation: breaking the AST walk
+reddens four tests, including that one.
+
+Two further grammar defects the same review measured, now fixed: the first id
+pattern (`[A-Z]{1,3}-?\d{1,3}`) understood **22 of 125** real ids and missed 11
+whole prefix families (`PR-`, `NFLP-`, `PROD-`, `CON-OP-`, `AU-FOLLOWUP-`, …) —
+a citation to one of those was invisible, neither resolved nor dangling. And the
+BROKEN guard fired only at *zero* parsed ids, so a grammar understanding 40% of
+the ledger sailed through and would have false-dangled the other 60%; it now
+refuses below 30% coverage of the checkbox lines.
 
 ## What needs an operator decision
 
