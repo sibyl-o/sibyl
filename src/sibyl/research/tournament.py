@@ -43,6 +43,38 @@ from sibyl.trading.festina._stats import rank_correlation
 logger = logging.getLogger(__name__)
 
 
+class _InstanceOnlyFlag:
+    """A derived boolean that REFUSES class-level access instead of lying.
+
+    ``STATIC_BASELINE_RELIABLE`` was a plain class attribute for a long time, so
+    ``Tournament.STATIC_BASELINE_RELIABLE`` was a legitimate, and False, read.
+    Turning it into a ``property`` silently changes that read to the descriptor
+    OBJECT — which is truthy, so a class-level check would flip from "do not
+    auto-prune" to "auto-prune" for every domain, including the binary ones
+    whose safety depends on it being False.
+
+    Raising is the only option that cannot be mistaken for an answer: a silent
+    truthy value re-creates, inside this fix, exactly the failure it addresses.
+    """
+
+    def __init__(self, func: Any) -> None:
+        self._func = func
+        self.__doc__ = func.__doc__
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._name = name
+
+    def __get__(self, obj: Any, objtype: type | None = None) -> Any:
+        if obj is None:
+            raise AttributeError(
+                f"{self._name} is instance-only — it is DERIVED from whether this "
+                "instance's bar resolved with provenance. Class-level access "
+                "would yield a truthy descriptor and silently enable auto-prune. "
+                "Construct the tournament and read it from the instance."
+            )
+        return self._func(obj)
+
+
 def _tournament_adr005_bypass() -> bool:
     """True if SIBYL_TOURNAMENT_BYPASS_ADR005_GATE is truthy (env escape hatch,
     mirrors hedger_gate.py / rl_deploy_gate.py)."""
@@ -585,7 +617,7 @@ class Tournament:
     # hand-set ``True`` outlive the number it vouched for.
     _STATIC_BASELINE_RELIABLE: bool = False
 
-    @property
+    @_InstanceOnlyFlag
     def STATIC_BASELINE_RELIABLE(self) -> bool:  # noqa: N802 — long-standing public name
         return self._STATIC_BASELINE_RELIABLE
 
@@ -2311,7 +2343,12 @@ class EquityTournament(Tournament):
     #: Where the bar comes from when the caller does not supply one. Read at
     #: construction, never cached across processes — a rebaseline that rewrites
     #: this file must reach the next tournament run without a code change.
-    BAR_METADATA_PATH = Path("models/equities_v7/metadata.json")
+    #:
+    #: Anchored to the REPO ROOT, not the process CWD. A relative path resolves
+    #: against wherever the daemon happens to have been started, so a timer with
+    #: a different WorkingDirectory would silently find no metadata, refuse
+    #: every bar, and go quiet — fail-closed, but dead on arrival with no signal.
+    BAR_METADATA_PATH = Path(__file__).resolve().parents[3] / "models/equities_v7/metadata.json"
 
     def __init__(
         self,
@@ -2341,9 +2378,33 @@ class EquityTournament(Tournament):
         # the ADR-024/ADR-025 fictional-bar anti-pattern in its FOURTH sighting,
         # and `autopilot/equities_gate.py` -- written to cure the third -- was
         # never wired to this caller.
+        # NOTE: `self._bar` must be assigned BEFORE `super().__init__()`, since
+        # `STATIC_BASELINE_RELIABLE` reads it. Do not reorder.
         self._bar = _resolve_equity_bar(bar_metadata_path or self.BAR_METADATA_PATH)
+        # An explicit bar OVERRIDES resolution, and the override is tracked. A
+        # caller-supplied number is not the measured one, so it must not inherit
+        # the measured one's provenance: `STATIC_BASELINE_RELIABLE` would keep
+        # vouching while `_static_bar_source()` stamped every prune with
+        # "metadata.json#gate_bar_rank_ic" for a value metadata never supplied.
+        # That is the incident's own shape — a flag still vouching after the
+        # number it vouched for was replaced — and it would corrupt the exact
+        # query the stamp exists to answer ("which deactivations used the bad
+        # bar?"). Tests legitimately pass an explicit bar, so this path is
+        # exercised often; it must be honest rather than merely available.
+        self._bar_overridden = baseline_ic is not None
         if baseline_ic is None and self._bar.resolved:
             baseline_ic = self._bar.bar
+        if self._bar_overridden or (baseline_ic is None and not self._bar.resolved):
+            # Surface the refusal. `_resolve_equity_bar` records WHY it refused
+            # and nothing ever read it, so an unresolvable bar was silently
+            # dead-on-arrival: prune info-skips, promotion refuses, and the
+            # system looks healthy while never doing either.
+            if not self._bar_overridden:
+                logger.error(
+                    "equities bar unresolved (%s) — auto-prune and promotion are "
+                    "DISABLED for this domain until the bar's provenance is fixed",
+                    self._bar.reason or "no reason recorded",
+                )
         super().__init__(
             domain="equities",
             state_path=state_path,
@@ -2353,19 +2414,29 @@ class EquityTournament(Tournament):
             max_active=max_active,
         )
 
-    @property
+    @_InstanceOnlyFlag
     def STATIC_BASELINE_RELIABLE(self) -> bool:  # noqa: N802 — overrides a class const
         """DERIVED, never hand-set.
 
-        A bar is a trustworthy prune threshold exactly when it resolved with
-        provenance on the current basis. The previous hand-set ``True`` was a
-        standing assertion about a number nobody re-checked; it kept vouching
-        for ``0.139`` for four weeks after ADR-028 retired it. Tying the flag to
-        the resolution makes the assertion re-evaluate itself every run.
+        A bar is a trustworthy prune threshold exactly when the bar IN USE is
+        the one that resolved with provenance on the current basis. The previous
+        hand-set ``True`` was a standing assertion about a number nobody
+        re-checked; it kept vouching for ``0.139`` for four weeks after ADR-028
+        retired it. Tying the flag to the resolution makes the assertion
+        re-evaluate itself every run.
+
+        A constructor override is deliberately NOT reliable: the caller's number
+        was not measured here, so nothing about it has been verified. Vouching
+        for it would rebuild the incident inside its own fix.
         """
-        return self._bar.resolved
+        return self._bar.resolved and not self._bar_overridden
 
     def _static_bar_source(self) -> str:
+        if self._bar_overridden:
+            # NEVER attribute an overridden bar to the metadata. The stamp is
+            # read to re-adjudicate past prunes after a bar is invalidated; a
+            # false provenance corrupts precisely that query.
+            return "constructor_override(unverified)"
         return f"{self._bar.source}#metrics.gate_bar_rank_ic[{self._bar.basis}]"
 
 

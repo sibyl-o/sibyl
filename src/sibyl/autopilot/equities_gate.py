@@ -106,9 +106,23 @@ def resolve_gate_bar(meta: dict[str, Any], *, source: str = "") -> BarResolution
     from sibyl.domains.equities.trainer import SAMPLING_BASIS
 
     m = _metrics(meta)
+    if not isinstance(m, dict):
+        # `_metrics` is `meta.get("metrics") or {}`, so a truthy NON-dict (a list,
+        # a string) passes straight through and `.get` below would raise
+        # AttributeError out of a function documented never to raise. Guarded
+        # here rather than at the caller so `decide()` is protected too.
+        return BarResolution(None, None, f"metrics is not an object: {type(m).__name__}", source)
     # `is not None`, NOT `or` — an explicit 0.0 is a real claim ("this recipe has
     # no measurable skill"), and truthiness would silently replace it.
     bar = m.get("gate_bar_rank_ic")
+    if isinstance(bar, bool):
+        # `bool` is an `int` subclass, so `float(True) == 1.0` and
+        # `float(False) == 0.0` — and a JSON `false` would resolve to a ZERO bar
+        # that every challenger clears. Precisely because an explicit 0.0 is
+        # honoured as a real claim, a boolean must not be able to counterfeit it.
+        return BarResolution(
+            None, None, f"gate_bar_rank_ic is a boolean, not a measurement: {bar!r}", source
+        )
     if bar is None:
         return BarResolution(
             None,
@@ -148,6 +162,17 @@ def resolve_gate_bar(meta: dict[str, Any], *, source: str = "") -> BarResolution
             str(basis),
             f"gate_bar_rank_ic is negative ({value}) — a negative bar inverts every "
             "comparison that consumes it",
+            source,
+        )
+    if value > 1:
+        # A rank correlation cannot exceed 1. A decimal slip (5.63 for 0.0563)
+        # would otherwise resolve "reliably" and auto-prune every challenger on
+        # the board — the too-HIGH direction, which is the direction that made
+        # 0.139 unclearable. Fail-closed has to mean closed at both ends.
+        return BarResolution(
+            None,
+            str(basis),
+            f"gate_bar_rank_ic exceeds 1.0 ({value}) — not a rank correlation",
             source,
         )
     return BarResolution(value, str(basis), "", source)

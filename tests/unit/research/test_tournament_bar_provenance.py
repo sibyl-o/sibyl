@@ -28,9 +28,13 @@ import pytest
 
 from sibyl.research.tournament import (
     ChallengerSpec,
+    CryptoTournament,
     EquityTournament,
+    NFLTournament,
     ReasonCode,
     RoundResult,
+    Tournament,
+    WeatherTournament,
 )
 
 RETIRED_BAR = 0.139
@@ -56,7 +60,7 @@ def _seed(t: EquityTournament, name: str, ic: float, n: int = 6) -> None:
         t.record_round(
             RoundResult(
                 challenger_name=name,
-                round_at=f"2026-02-{1 + 7 * i:02d}",
+                round_at=f"2026-{1 + i:02d}-07",  # real, distinct, monthly
                 ic=ic,
                 n_observations=100,
                 n_tickers=50,
@@ -183,9 +187,18 @@ class TestTheDefectItself:
         """
         assert DEPLOYED_ARTIFACT_IC < CORRECTED_GATE_BAR < 0.10 < RETIRED_BAR
 
-        fossil = _tourney(tmp_path / "a", baseline_ic=RETIRED_BAR)
-        (tmp_path / "a").mkdir(exist_ok=True)
-        fossil = EquityTournament(state_path=tmp_path / "fossil.json", baseline_ic=RETIRED_BAR)
+        # Reconstruct the WORLD as it was, not via the constructor override —
+        # an override is now deliberately un-vouched-for and cannot prune, so it
+        # can no longer demonstrate the defect. A metadata file carrying 0.139 on
+        # a valid basis is what the resolver actually saw before the rebaseline.
+        fossil_meta = _real_metadata()
+        fossil_meta["metrics"]["gate_bar_rank_ic"] = RETIRED_BAR
+        fossil_path = tmp_path / "fossil_metadata.json"
+        fossil_path.write_text(json.dumps(fossil_meta))
+        fossil = EquityTournament(
+            state_path=tmp_path / "fossil.json", bar_metadata_path=fossil_path
+        )
+        assert fossil.baseline_ic == pytest.approx(RETIRED_BAR)
         _seed(fossil, "winner", 0.30)
         _seed(fossil, "between", 0.10)
         assert fossil.prune_underperformers() == ["between"], "precondition: the old bar pruned it"
@@ -195,12 +208,29 @@ class TestTheDefectItself:
         _seed(fixed, "between", 0.10)
         assert fixed.prune_underperformers() == []
 
-    def test_no_numeric_literal_is_assigned_to_baseline_ic_for_equities(self) -> None:
-        """Structural: the equities bar cannot be re-hardcoded by a later edit.
+    def test_the_equities_bar_has_no_default_at_all(self) -> None:
+        """The PRIMARY check, and the one that catches the original offender.
 
-        A value check alone would pass again the moment someone reintroduces a
-        literal that happens to be current today — which is exactly how 0.139
-        survived: it was correct when written.
+        The text scrape below never looked at ``Tournament.__init__`` — where
+        ``baseline_ic: float = 0.139`` actually lived for four weeks. Asking the
+        signature instead is exact, and cannot be evaded by a module-level
+        constant, a line continuation, or a renamed intermediate.
+        """
+        import inspect
+
+        for cls in (Tournament, EquityTournament):
+            default = inspect.signature(cls.__init__).parameters["baseline_ic"].default
+            assert default is None, (
+                f"{cls.__name__}.__init__ defaults baseline_ic to {default!r} — the "
+                "equities bar must be resolved from metadata, not written down"
+            )
+
+    def test_no_numeric_literal_is_assigned_to_baseline_ic_for_equities(self) -> None:
+        """Secondary tripwire, not proof.
+
+        A text scrape has known holes (line continuations, an intermediate
+        constant, docstrings). It is kept because it is cheap and catches the
+        obvious regression; the signature check above is the real assertion.
         """
         src = Path("src/sibyl/research/tournament.py").read_text()
         cls = src.split("class EquityTournament(", 1)[1].split("\nclass ", 1)[0]
@@ -213,3 +243,101 @@ class TestTheDefectItself:
             if any(ch.isdigit() for ch in rhs):
                 offenders.append(line.strip())
         assert not offenders, f"equities bar must be resolved, not written down: {offenders}"
+
+
+class TestTheNullsThatWereNotMeasured:
+    """Branches the first draft added but never exercised.
+
+    A control whose null has never been observed is an assertion of hope. Each
+    of these reddens if its guard is deleted.
+    """
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+    def test_non_finite_bars_refuse(self, tmp_path: Path, bad: float) -> None:
+        """Reachable from a real file: json.loads accepts bare NaN/Infinity."""
+        assert json.loads('{"x": NaN}')["x"] != json.loads('{"x": NaN}')["x"]
+        meta = _real_metadata()
+        meta["metrics"]["gate_bar_rank_ic"] = bad
+        assert _tourney(tmp_path, meta)._bar.resolved is False
+
+    @pytest.mark.parametrize("bad", [True, False])
+    def test_a_boolean_cannot_counterfeit_a_bar(self, tmp_path: Path, bad: bool) -> None:
+        """`bool` is an `int` subclass, so JSON `false` would float() to a 0.0 bar.
+
+        That matters BECAUSE an explicit 0.0 is honoured as a real claim: a
+        boolean would resolve to a bar every challenger clears.
+        """
+        meta = _real_metadata()
+        meta["metrics"]["gate_bar_rank_ic"] = bad
+        assert _tourney(tmp_path, meta)._bar.resolved is False
+
+    def test_a_bar_above_one_refuses(self, tmp_path: Path) -> None:
+        """A decimal slip (5.63 for 0.0563) would prune the entire board."""
+        meta = _real_metadata()
+        meta["metrics"]["gate_bar_rank_ic"] = 5.63
+        assert _tourney(tmp_path, meta)._bar.resolved is False
+
+    def test_a_malformed_metrics_block_does_not_raise(self, tmp_path: Path) -> None:
+        """The docstring promises no exception; a truthy non-dict once broke it."""
+        for shape in ([1, 2, 3], "metrics", 7):
+            meta = _real_metadata()
+            meta["metrics"] = shape
+            t = _tourney(tmp_path, meta)  # must not raise
+            assert t._bar.resolved is False
+
+    def test_the_refusal_PROPAGATES_to_the_bar_in_use(self, tmp_path: Path) -> None:
+        """Pinning `_bar.resolved is False` alone would not prove this."""
+        meta = _real_metadata()
+        meta["metrics"].pop("gate_bar_rank_ic")
+        t = _tourney(tmp_path, meta)
+        assert t.baseline_ic is None
+        assert t._baseline_reference_ic() is None
+
+
+class TestAnOverriddenBarIsNotVouchedFor:
+    """An explicit bar is not the measured one, and must not inherit its badge."""
+
+    def test_override_is_not_reliable_and_is_not_attributed_to_metadata(
+        self, tmp_path: Path
+    ) -> None:
+        t = EquityTournament(state_path=tmp_path / "s.json", baseline_ic=RETIRED_BAR)
+        assert t.baseline_ic == pytest.approx(RETIRED_BAR)
+        assert t.STATIC_BASELINE_RELIABLE is False, (
+            "a caller-supplied number was never measured here; vouching for it "
+            "rebuilds the incident inside its own fix"
+        )
+        assert "metadata.json" not in t._static_bar_source()
+        assert "override" in t._static_bar_source()
+
+    def test_an_overridden_bar_cannot_prune(self, tmp_path: Path) -> None:
+        """The consequence: the fossil API stays available but inert."""
+        t = EquityTournament(state_path=tmp_path / "s.json", baseline_ic=RETIRED_BAR)
+        _seed(t, "winner", 0.30)
+        _seed(t, "between", 0.10)
+        assert t.prune_underperformers() == []
+
+
+class TestClassLevelAccessRefuses:
+    def test_class_access_raises_rather_than_returning_something_truthy(self) -> None:
+        """A truthy descriptor would enable auto-prune for EVERY domain."""
+        with pytest.raises(AttributeError, match="instance-only"):
+            _ = Tournament.STATIC_BASELINE_RELIABLE
+        with pytest.raises(AttributeError, match="instance-only"):
+            _ = EquityTournament.STATIC_BASELINE_RELIABLE
+
+
+class TestNonEquityDomainsAreUnaffected:
+    """Nothing proved this before; the binary bars must not move."""
+
+    @pytest.mark.parametrize(
+        "cls,expected",
+        [(CryptoTournament, 0.75), (NFLTournament, 0.636), (WeatherTournament, 0.80)],
+    )
+    def test_binary_domain_bars_are_unchanged(self, cls, expected: float) -> None:
+        t = cls()
+        assert t.baseline_ic == pytest.approx(expected)
+        assert t._baseline_reference_ic() is not None
+        assert t.STATIC_BASELINE_RELIABLE is False, (
+            "their 1-Brier constants sit far above live skill; pruning against "
+            "them would over-deactivate"
+        )
