@@ -173,7 +173,7 @@ def build_regression_target(
     return pct_ranks.astype(float)
 
 
-def _period_key(value: Any) -> str:
+def period_key(value: Any) -> str:
     """ISO calendar date for a period label; a tz-aware stamp is keyed on its UTC date.
 
     Two arms scored on the same calendar must produce byte-identical keys, so the key
@@ -231,7 +231,7 @@ def compute_rank_ic(
         if np.isnan(corr):
             continue
         ic_per_period.append(corr)
-        period_keys.append(_period_key(date_val))
+        period_keys.append(period_key(date_val))
         n_per_period.append(int(len(group)))
 
         # Portfolio quintile returns

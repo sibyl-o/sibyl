@@ -203,6 +203,15 @@ class EquitiesTrainerConfig:
     # rather than assumed. Boruta still consumes its RNG stream differently when an
     # arm has extra columns, so a shared seed pairs the estimators, not the selection.
     random_state: int = 42
+    # Early stopping is part of the production recipe (patience 50 on val_es NDCG). On
+    # the corrected basis it halts at 2-16 trees, so a ΔIC between two arms can be a
+    # stopping-time artifact. The VS-10 trial's reporting-only sensitivity pair turns it
+    # OFF and trains a fixed `n_estimators` instead; production never sets this False.
+    use_early_stopping: bool = True
+    # LightGBM `deterministic=True` (+ `force_row_wise`) makes same-data same-params fits
+    # reproducible across thread schedules. OFF for production (recipe fidelity); the
+    # VS-10 trial pins it ON so a same-seed re-run cannot be a fresh draw.
+    lgbm_deterministic: bool = False
     xgb_params: dict[str, Any] = field(
         default_factory=lambda: {
             "max_depth": 6,
@@ -333,6 +342,12 @@ class EquitiesModelTrainer:
         self._rank_ic_series: dict[str, list[Any]] | None = None
         self._test_predictions: pd.DataFrame | None = None
         self._best_iteration: int | None = None
+        # Provenance the VS-10 trial validates: the exact meta columns this run
+        # appended (so a consumer never has to guess them from a name suffix) and the
+        # FeatureStore-adopted columns injected from PG (a live dependency that must be
+        # identical across the arms of a paired trial).
+        self._meta_feature_columns: list[str] = []
+        self._injected_adopted_features: list[str] = []
 
     def train(self, *, progress_cb: Any = None) -> dict[str, Any]:
         """Run the full training pipeline.
@@ -768,7 +783,9 @@ class EquitiesModelTrainer:
                 logger.info("Step 6/8: Training XGBoost regressor (cross-sectional rank)...")
                 model = xgb.XGBRegressor(
                     **params,
-                    early_stopping_rounds=cfg.early_stopping_rounds,
+                    early_stopping_rounds=(
+                        cfg.early_stopping_rounds if cfg.use_early_stopping else None
+                    ),
                     random_state=cfg.random_state,
                     eval_metric="rmse",
                     objective="reg:squarederror",
@@ -777,7 +794,9 @@ class EquitiesModelTrainer:
                 logger.info("Step 6/8: Training XGBoost classifier (binary)...")
                 model = xgb.XGBClassifier(
                     **params,
-                    early_stopping_rounds=cfg.early_stopping_rounds,
+                    early_stopping_rounds=(
+                        cfg.early_stopping_rounds if cfg.use_early_stopping else None
+                    ),
                     random_state=cfg.random_state,
                     eval_metric="logloss",
                 )
@@ -1315,6 +1334,7 @@ class EquitiesModelTrainer:
         from sibyl.learning.feature_injection import inject_adopted_features
 
         df, _injected = inject_adopted_features(df, domain="equities")
+        self._injected_adopted_features = sorted(str(n) for n in _injected.injected)
         if _injected.injected:
             logger.info(
                 "FS-injected adopted features: %s",
@@ -1712,8 +1732,14 @@ class EquitiesModelTrainer:
             "num_leaves": 63,
             "min_child_samples": 50,
         }
+        if cfg.lgbm_deterministic:
+            lgb_params["deterministic"] = True
+            lgb_params["force_row_wise"] = True
 
         model = lgb.LGBMRanker(**lgb_params)
+        fit_callbacks = [lgb.log_evaluation(50)]
+        if cfg.use_early_stopping:
+            fit_callbacks.insert(0, lgb.early_stopping(cfg.early_stopping_rounds))
 
         try:
             model.fit(
@@ -1726,10 +1752,7 @@ class EquitiesModelTrainer:
                 eval_at=[5, 10],
                 sample_weight=sample_weights,
                 feature_name=feature_names,
-                callbacks=[
-                    lgb.early_stopping(cfg.early_stopping_rounds),
-                    lgb.log_evaluation(50),
-                ],
+                callbacks=fit_callbacks,
             )
         except Exception as e:
             logger.warning(
@@ -1867,7 +1890,7 @@ class EquitiesModelTrainer:
                 }
             )
         except Exception:  # noqa: BLE001 — a diagnostic sidecar never fails training
-            logger.debug("test_predictions sidecar not assembled", exc_info=True)
+            logger.warning("test_predictions sidecar not assembled", exc_info=True)
             self._test_predictions = None
 
         # NDCG: convert actual percentile ranks to relevance labels (0-4)
@@ -2283,6 +2306,10 @@ class EquitiesModelTrainer:
             # features alone; a paired trial reads this before it reads ΔIC.
             "random_state": self.config.random_state,
             "best_iteration": self._best_iteration,
+            "use_early_stopping": self.config.use_early_stopping,
+            "lgbm_deterministic": self.config.lgbm_deterministic,
+            "meta_feature_columns": list(self._meta_feature_columns),
+            "injected_adopted_features": list(self._injected_adopted_features),
         }
 
         if boruta_result is not None:
@@ -2301,8 +2328,12 @@ class EquitiesModelTrainer:
         # aggregate metrics are computed FROM. Written only for cross-sectional runs
         # that stashed them (binary mode has no per-date IC). The series carries the
         # basis stamp so a consumer can refuse to pair series from different calendars.
+        # Both are written tmp-then-rename so a crash mid-write leaves no truncated
+        # file that a consumer could mistake for a complete one.
         if self._rank_ic_series is not None:
-            with open(self.output_dir / "rank_ic_per_period.json", "w") as f:
+            series_path = self.output_dir / "rank_ic_per_period.json"
+            tmp = series_path.with_suffix(".json.tmp")
+            with open(tmp, "w") as f:
                 json.dump(
                     {
                         **self._rank_ic_series,
@@ -2313,11 +2344,13 @@ class EquitiesModelTrainer:
                     f,
                     indent=2,
                 )
+            tmp.replace(series_path)
         if self._test_predictions is not None:
             try:
-                self._test_predictions.to_parquet(
-                    self.output_dir / "test_predictions.parquet", index=False
-                )
+                preds_path = self.output_dir / "test_predictions.parquet"
+                tmp = preds_path.with_suffix(".parquet.tmp")
+                self._test_predictions.to_parquet(tmp, index=False)
+                tmp.replace(preds_path)
             except Exception:  # noqa: BLE001 — a diagnostic sidecar never fails training
                 logger.warning("test_predictions.parquet not written", exc_info=True)
 
@@ -2495,6 +2528,7 @@ class EquitiesModelTrainer:
             new_cols[f"{feat}_instability"] = roll_std
 
         # Add new columns to combined DataFrame
+        self._meta_feature_columns = list(new_cols)
         meta_df = pd.DataFrame(new_cols, index=combined.index)
         combined = pd.concat([combined, meta_df], axis=1)
 

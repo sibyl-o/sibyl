@@ -50,22 +50,41 @@ mapped trainer / stats / registry / docs / gmk before a line was written):
   `best_iteration` into metadata; `random_state` is a config knob (default 42 keeps every
   existing artifact byte-identical) threaded to LGBMRanker, XGB and Boruta.
 - **Decision module** `domains/equities/paired_lever_trial.py`: `TrialThresholds` pinned
-  (seeds 42/7/101; 50 periods; basis; cohort-mismatch ≤5; 0.10 guilty-on-sight ceiling;
-  `kill_delta −0.02`, `proceed_delta +0.02`, gate bar 0.0563); KILL and PROCEED mirrored
-  (sign-consistent across seeds AND beyond the within-baseline A/A spread), HOLD modal,
-  INVALID on any precondition; statistics compared at 4 dp; `simulate_branches` runs the
-  null once (each screen ≈4–5 % under no effect; 50 % power only at |Δ| ≈ 0.05–0.08).
-- **Driver** `scripts/run_equities_paired_retrain.py`: builds both arms from dataclass
-  defaults + the four recipe fields + three pins (`data_end_date`, frozen `data_dir`,
-  `random_state`), never `_auto_register_model`, refuses treatment before every baseline
-  seed exists, writes `manifest.json` (SHA, versions, store snapshot hash), `aa_report.json`,
-  `verdict.json`; exit 0/1/2. **Re-score** `scripts/rescore_equities_artifact.py`: the
-  `/tmp/rescore_v7.py` that produced 0.0474, recovered from the transcript and committed.
+  (seeds 42/7/101; 45–55 periods with identical date sets AND identical per-date ticker
+  cohorts; both basis stamps; leak tripwire |IC| > 0.12; `noise_floor_max 0.01`;
+  `kill_delta −0.02`, `proceed_delta +0.02`, gate bar 0.0563). A mechanical FEASIBILITY
+  gate — the baseline seeds' scatter × √(2/K) must be ≤ half the rail — runs before any
+  treatment compute; then KILL/PROCEED on the paired ΔIC with sign-consistency across
+  seeds (PROCEED also needs the strict bar), HOLD modal incl. the degenerate zero-meta
+  case; an artifact must BE what its slot says (seed, arm, basis) or the trial is INVALID
+  — recorded, never a traceback, never a silent HOLD. `classify` is the one path `decide`
+  and `simulate_branches` share, so the null is simulated once INCLUDING the INVALID
+  branches (a toy-model sensitivity, labelled as such).
+- **Driver** `scripts/run_equities_paired_retrain.py`: one invocation, one IMMUTABLE
+  manifest (byte-level store hash, derived `data_end_date` by the ≥90 %-coverage rule,
+  every config hash; a mismatch refuses unless `--amendment <id>` records it), an
+  append-only `attempts.jsonl` (first completed attempt binds; no `--force`),
+  `FROZEN_BASELINE_CONFIG` as a literal so a dataclass-default drift refuses to train,
+  the live store refused without a flag, the feasibility gate applied between phases, a
+  reporting-only fixed-iteration sensitivity phase; never `_auto_register_model`; exit
+  0/1/2/3. **Re-score** `scripts/rescore_equities_artifact.py`: the `/tmp/rescore_v7.py`
+  that produced 0.0474, recovered from the transcript and committed.
 - **Pre-registration** `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`
   — LOCKED at merge; §2 discloses every number known when thresholds were set; §5 lists what
   the design cannot establish (identification, MDE, Boruta-reselection confound, 2–16-tree
   early stopping, n_eff≈2, store drift, thread nondeterminism, no live skill); §6 the gmk
-  launch recipe; §7 what each branch licenses (PROCEED → promotion pre-reg + trial row only).
+  launch recipe; §7 what each branch licenses (PROCEED → a promotion pre-reg for a FRESH
+  artifact of the recipe, judged by live confirmation only — never one of the trial's own).
+  **Panel F12 (7/7 legs, raw in `.claude/handoff/2026-09-01/vs10_panel_F12_raw.md`)** drove
+  a redesign before lock: the earlier "D must exceed the within-baseline A/A range" guard
+  compared a range of three draws with a mean of three paired differences (not commensurate;
+  degenerate at K=3) → replaced by the feasibility gate; the 0.10 ceiling silently capped
+  positive-side power and was not simulated → symmetric 0.12 tripwire, simulated, with a
+  mandatory audit; artifacts were not bound to attempts/seeds → immutable manifest +
+  attempts log + identity validation; the store hash was shape-not-content → byte hashes;
+  cohort equality was by count → by ticker set. Refuted (artifacts of the abbreviated review
+  payload): the `NameError`/`TypeError`/unclosed-handle "bugs" — the real code defines
+  `failed`, uses `stats.update`, and `with open`.
 
 **Surfaced, filed, NOT in this PR:** the live `tournament.py` 0.139 baseline (VS-14);
 `sibyl-equities-revalidate` HALT<0.08 firing 2026-10-01 (VS-15, P0); the audit/canary/

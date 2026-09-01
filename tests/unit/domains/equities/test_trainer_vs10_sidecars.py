@@ -161,3 +161,44 @@ class _Junk:
 )
 def test_best_iteration_of(model, expected) -> None:
     assert _best_iteration_of(model) == expected
+
+
+# --------------------------------------------------------------------------- #
+#  panel F12 additions: provenance lists, execution knobs, atomic writes        #
+# --------------------------------------------------------------------------- #
+
+
+def test_provenance_lists_and_execution_knobs_land_in_metadata(tmp_path: Path) -> None:
+    t = _trainer(tmp_path, lgbm_deterministic=True, use_early_stopping=False)
+    t._meta_feature_columns = ["a_zscore", "a_instability"]
+    t._injected_adopted_features = ["adopted_x"]
+    out = _save(t)
+    meta = json.loads((out / "metadata.json").read_text())
+    assert meta["meta_feature_columns"] == ["a_zscore", "a_instability"]
+    assert meta["injected_adopted_features"] == ["adopted_x"]
+    assert meta["lgbm_deterministic"] is True and meta["use_early_stopping"] is False
+
+
+def test_knob_defaults_keep_the_production_recipe() -> None:
+    cfg = EquitiesTrainerConfig()
+    assert cfg.use_early_stopping is True and cfg.lgbm_deterministic is False
+
+
+def test_early_stopping_and_determinism_are_wired_at_the_fit_sites() -> None:
+    assert "if cfg.use_early_stopping:" in _TRAINER_SRC
+    assert 'lgb_params["deterministic"] = True' in _TRAINER_SRC
+    assert 'lgb_params["force_row_wise"] = True' in _TRAINER_SRC
+    assert _TRAINER_SRC.count("if cfg.use_early_stopping else None") == 2
+
+
+def test_sidecars_are_written_atomically(tmp_path: Path) -> None:
+    t = _trainer(tmp_path)
+    t._rank_ic_series = {"period_keys": ["2025-01-01"], "ics": [0.1], "n_per_period": [20]}
+    t._test_predictions = pd.DataFrame(
+        {"ticker": ["A"], "date": pd.to_datetime(["2025-01-01"]), "pred": [0.1], "actual": [0.2]}
+    )
+    out = _save(t)
+    assert not list(out.glob("*.tmp"))
+    assert (out / "rank_ic_per_period.json").exists() and (
+        out / "test_predictions.parquet"
+    ).exists()
