@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import re
 import sys
 from dataclasses import dataclass
@@ -102,22 +103,40 @@ def todos_index(todos: Path) -> tuple[set[str], set[str]]:
 def _reasons(tree_root: Path) -> list[Citation]:
     """Every inhibitor reason, with the code field left empty.
 
-    Shared by `collect` (which extracts declared citations) and
-    `undeclared_tokens` (which counts what was NOT declared), so the two can
-    never disagree about which sites exist.
+    ONE WALK, cached. Parsing every file under `tests/` is the expensive part —
+    the first version called it twice (once for declared citations, once to
+    count undeclared tokens) and the repo-wide test blew a 60s CI timeout that
+    it cleared locally in 9s. A loaded runner is the honest measurement.
     """
-    return [
-        Citation(c.file, c.line, c.kind, "", c.reason)
-        for c in _walk(tree_root, declared_only=False)
-    ]
+    return list(_walk_cached(str(tree_root)))
 
 
 def collect(tree_root: Path) -> list[Citation]:
-    """Citations in pytest inhibitor reasons and in the deselect TTL file."""
-    return _walk(tree_root, declared_only=True)
+    """Citations in pytest inhibitor reasons and in the deselect TTL file.
+
+    Derived from the same single walk as `undeclared_tokens`, so the two can
+    never disagree about which sites exist — and so the tree is parsed once.
+    """
+    out: list[Citation] = []
+    for c in _reasons(tree_root):
+        for code in CITATION.findall(c.reason):
+            out.append(Citation(c.file, c.line, c.kind, code.upper(), c.reason))
+    return out
 
 
-def _walk(tree_root: Path, *, declared_only: bool) -> list[Citation]:
+@functools.lru_cache(maxsize=4)
+def _walk_cached(tree_root: str) -> tuple[Citation, ...]:
+    return tuple(_walk(Path(tree_root)))
+
+
+def _walk(tree_root: Path) -> list[Citation]:
+    """Every inhibitor reason in the tree, code field empty.
+
+    Deliberately extracts SITES, not citations. Deciding what is a citation is a
+    separate step (`collect`) so both consumers see the same set of sites and
+    the tree is parsed exactly once — the two-pass version cleared locally in 9s
+    and timed out at 60s on a loaded CI runner.
+    """
     out: list[Citation] = []
     for path in sorted((tree_root / "tests").rglob("*.py")):
         try:
@@ -135,41 +154,23 @@ def _walk(tree_root: Path, *, declared_only: bool) -> list[Citation]:
                     continue
                 if not (isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)):
                     continue
-                if not declared_only:
-                    out.append(
-                        Citation(
-                            str(path.relative_to(tree_root)),
-                            node.lineno,
-                            fn.split(".")[-1],
-                            "",
-                            kw.value.value,
-                        )
+                out.append(
+                    Citation(
+                        str(path.relative_to(tree_root)),
+                        node.lineno,
+                        fn.split(".")[-1],
+                        "",
+                        kw.value.value,
                     )
-                    continue
-                for code in CITATION.findall(kw.value.value):
-                    out.append(
-                        Citation(
-                            str(path.relative_to(tree_root)),
-                            node.lineno,
-                            fn.split(".")[-1],
-                            code.upper(),
-                            kw.value.value,
-                        )
-                    )
+                )
     ttl = tree_root / ".github/deselect-ttls.yaml"
     if ttl.is_file():
         for i, raw in enumerate(ttl.read_text().splitlines(), start=1):
             # Strip trailing comments: `# todo:F13 was the old pointer, do not
             # re-add` is prose ABOUT a citation, not a citation.
             line = raw.split("#", 1)[0]
-            if not declared_only:
-                if line.strip():
-                    out.append(Citation(".github/deselect-ttls.yaml", i, "deselect", "", line))
-                continue
-            for code in CITATION.findall(line):
-                out.append(
-                    Citation(".github/deselect-ttls.yaml", i, "deselect", code.upper(), line)
-                )
+            if line.strip():
+                out.append(Citation(".github/deselect-ttls.yaml", i, "deselect", "", line))
     return out
 
 
