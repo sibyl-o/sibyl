@@ -150,6 +150,34 @@ class TestTheCheckerRefusesRatherThanLying:
 
 
 class TestTheIndexUnderstandsTheRealLedger:
+    def test_F13_ITSELF_resolves(self) -> None:
+        """The code the whole incident is named after must parse.
+
+        `TODOS.md` records it as `- [x] **[F13 / F14] CI flake hardening**`. The
+        first grammar required the id immediately after `**`, so `F13` was NOT
+        IN INDEX — a correct `todo:F13` citation would have been reported "does
+        not exist — file the item" when it is DONE and the right remedy is
+        "remove the inhibitor". A false detection carrying the wrong instruction
+        is worse than the vacuum it replaced.
+        """
+        open_ids, done_ids = mod.todos_index(_REPO / "TODOS.md")
+        assert "F13" in done_ids, "F13 must resolve, and resolve as DONE"
+        assert "F14" in done_ids, "both ids in `[F13 / F14]` count, not just the first"
+
+    @pytest.mark.parametrize(
+        "code,shape",
+        [
+            ("NFLP-12", "**[P2] NFLP-12** — a priority tag before the id"),
+            ("GA-FU-1", "~~**GA-FU-1 …**~~ — struck through"),
+            ("AD-1", "✓ #722 **AD-1 (P5) …** — prefixed with a checkmark and PR ref"),
+            ("866-FU-1", "**866-FU-1 …** — a leading digit"),
+        ],
+    )
+    def test_the_real_item_shapes_parse(self, code: str, shape: str) -> None:
+        """Each of these is a real line in TODOS.md that the first grammar missed."""
+        open_ids, done_ids = mod.todos_index(_REPO / "TODOS.md")
+        assert code in (open_ids | done_ids), f"{code} unparseable — shape: {shape}"
+
     def test_it_parses_the_prefixed_id_families_this_repo_uses(self) -> None:
         """The first grammar missed 103 of 125 real ids across 11 prefixes.
 
@@ -195,8 +223,18 @@ class TestAgainstTheRealRepo:
             "citations now exist — this test's 'vacuous pass' note is stale and "
             "the suite should assert their resolution instead"
         )
-        assert mod.undeclared_tokens(_REPO) > 10, (
-            "the collector should still be finding code-shaped tokens in real "
-            "inhibitor reasons; a drop to ~0 means the AST walk broke, not that "
-            "the repo got tidy"
+        # THE SUM, NOT THE UNDECLARED COUNT. Pinning `undeclared > 10` alone
+        # would fire exactly when the audit's remediation SUCCEEDS: converting
+        # the 16 legacy citations to `todo:` markers moves them from undeclared
+        # to declared, reddening a test whose cheapest fix is to leave bare
+        # tokens in place. That is the bump-the-date incentive, rebuilt inside
+        # the checker written to kill it.
+        #
+        # The sum is invariant under adoption and moves only when the collector
+        # itself breaks — which is the thing this assertion is actually for.
+        sites = len(mod.collect(_REPO)) + mod.undeclared_tokens(_REPO)
+        assert sites > 10, (
+            f"only {sites} citation-or-token sites found; the AST walk has "
+            "probably broken, since converting citations moves them between the "
+            "two counts rather than removing them"
         )

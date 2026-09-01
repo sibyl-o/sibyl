@@ -82,3 +82,38 @@ The checker reads pytest inhibitors and `deselect-ttls.yaml`. Not covered:
 survey found the sole tracking-style citation resolves), CI step names, and
 `docs/wiring_backlog.md` / `docs_coverage_baseline.json` notes. Those are
 membership baselines whose entries are paths, not referents.
+
+## Round-2 correction: the index could not parse `F13`
+
+A second panel review found the checker's own id grammar was the weakest part
+of it. `_OPEN_ITEM` / `_DONE_ITEM` required the id **immediately after `**`**,
+which none of this ledger's real shapes guarantee:
+
+```
+- [x] **[F13 / F14] CI flake hardening**    two ids, behind a bracket
+- [ ] **[P2] NFLP-12** — …                  a priority tag first
+- [x] ~~**GA-FU-1 …**~~                     struck through
+- [x] ✓ #722 **AD-1 (P5) …**                prefixed
+- [ ] **866-FU-1 …**                        leading digit
+```
+
+So **`F13` itself did not resolve** — the code this whole incident is named
+after. A correct `todo:F13` citation would have exited 2 with *"does not exist
+in TODOS.md (open or done) — fix the citation or file the item"*, when the item
+exists, is DONE, and the right remedy is the opposite one: remove the inhibitor.
+A false detection carrying the wrong instruction is worse than the vacuum it
+replaced.
+
+Fixed by scanning the leading **bold span** and taking *every* id in it (the
+first version would have read `**[P2] NFLP-12**` as `P2`). Index coverage went
+from **41.8% to 88%**, and the BROKEN floor is now anchored at half the measured
+value (0.44) rather than the guessed 0.30 that 41.8% had sailed past — the same
+"anchor the threshold to a measurement" discipline this repo applied to 0.139.
+
+The other round-2 fix worth recording: the repo-wide test pinned
+`undeclared_tokens > 10`, which would have fired exactly when this audit's
+remediation SUCCEEDED — converting the 16 citations moves them from undeclared
+to declared. Its cheapest fix would have been to leave bare tokens in place: the
+bump-the-date incentive, rebuilt inside the checker written to kill it. It now
+pins `declared + undeclared`, which is invariant under adoption and moves only
+when the collector breaks.

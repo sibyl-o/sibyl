@@ -41,21 +41,33 @@ EXIT_OK, EXIT_BROKEN, EXIT_DETECTED = 0, 1, 2
 #: `AU-FOLLOWUP-`, …). A citation to one of those matched NEITHER the citation
 #: pattern NOR the index, so it was invisible: not resolved, not dangling, not
 #: counted. That is the first thing a real adopter would have hit.
-_ID = r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-?\d{1,4}"
+_ID = r"[A-Z0-9][A-Z0-9]*(?:-[A-Z0-9]+)*-?\d{1,4}"
 #: A citation is DECLARED, never inferred. `todo:F13` / `TODOS:F13`.
 #: The optional space is allowed because `todo: F13` is what people type.
 CITATION = re.compile(rf"\btodos?:\s?({_ID})\b", re.IGNORECASE)
-#: A TODOS item declares its own id in bold at the head of the bullet.
-_OPEN_ITEM = re.compile(rf"^- \[ \]\s+\*\*({_ID})\b", re.MULTILINE | re.IGNORECASE)
-_DONE_ITEM = re.compile(rf"^- \[x\]\s+\*\*({_ID})\b", re.MULTILINE | re.IGNORECASE)
-_CHECKBOX = re.compile(r"^- \[[ x]\]", re.MULTILINE | re.IGNORECASE)
+#: A TODOS item declares its id somewhere inside its leading BOLD SPAN — not
+#: necessarily as the first token. Requiring it immediately after `**` missed
+#: every real shape this ledger uses:
+#:     - [x] **[F13 / F14] CI flake hardening**   <- two ids, behind a bracket
+#:     - [ ] **[P2] NFLP-12** — ...               <- priority tag first
+#:     - [x] ~~**GA-FU-1 …**~~                    <- struck through
+#:     - [x] ✓ #722 **AD-1 (P5) …**               <- prefixed
+#: `F13` ITSELF did not parse, so a correct `todo:F13` citation was reported
+#: "does not exist — file the item" when it is DONE. A false detection with the
+#: wrong remedy attached is worse than the vacuum it replaced.
+_ITEM_LINE = re.compile(r"^- \[([ x])\][^\n]*", re.MULTILINE | re.IGNORECASE)
+_BOLD_SPAN = re.compile(r"\*\*([^*\n]+)\*\*")
+_ANY_ID = re.compile(rf"\b({_ID})\b")
 _INHIBITORS = re.compile(r"\b(xfail|skip|skipif)\b")
 
-#: Below this share of checkbox lines carrying a parsable id, the GRAMMAR is
-#: assumed broken rather than the ledger sloppy. The first draft only refused at
-#: ZERO, so a grammar resolving 40% of the ledger sailed through and would have
-#: false-dangled every citation to the other 60%.
-_MIN_INDEX_COVERAGE = 0.30
+#: Below this share of item LINES yielding an id, the grammar is assumed broken
+#: rather than the ledger sloppy. Anchored to the measured value, not guessed:
+#: the current ledger parses ~88% (263 ids from 299 item lines), so a floor of
+#: half that catches a real grammar regression while tolerating genuinely
+#: id-less bullets. The first draft refused only at ZERO — and its own 41.8%
+#: sailed past a 30% floor while `F13`, `NFLP-12`, `GA-FU-1` and the whole `AD-*`
+#: family were unparseable, which is precisely the case a floor should catch.
+_MIN_INDEX_COVERAGE = 0.44
 
 
 class CheckerBroken(RuntimeError):
@@ -76,17 +88,33 @@ def todos_index(todos: Path) -> tuple[set[str], set[str]]:
         text = todos.read_text()
     except OSError as exc:
         raise CheckerBroken(f"cannot read {todos}: {exc}") from exc
-    open_ids = {m.upper() for m in _OPEN_ITEM.findall(text)}
-    done_ids = {m.upper() for m in _DONE_ITEM.findall(text)}
-    boxes = len(_CHECKBOX.findall(text))
-    parsed = len(open_ids | done_ids)
+    open_ids: set[str] = set()
+    done_ids: set[str] = set()
+    boxes = 0
+    lines_with_an_id = 0
+    for m in _ITEM_LINE.finditer(text):
+        boxes += 1
+        bold = _BOLD_SPAN.search(m.group(0))
+        if not bold:
+            continue
+        # EVERY id in the span, not the first. `**[P2] NFLP-12**` would otherwise
+        # yield `P2` and silently drop the real one.
+        ids = {i.upper() for i in _ANY_ID.findall(bold.group(1))}
+        if not ids:
+            continue
+        lines_with_an_id += 1
+        (done_ids if m.group(1).lower() == "x" else open_ids).update(ids)
+    # COUNT LINES, NOT UNIQUE IDS. Comparing a set of ids against a count of
+    # lines conflates two different denominators: a repeated id depresses the
+    # ratio toward BROKEN, and a line carrying three ids inflates it.
+    parsed = lines_with_an_id
     # A PARTIAL parse is the dangerous case, not an empty one. Refusing only at
     # zero lets a grammar that understands a minority of the ledger report
     # every citation to the rest as dangling — concluding absence from a
     # truncated search, with a confident message attached.
     if boxes and parsed / boxes < _MIN_INDEX_COVERAGE:
         raise CheckerBroken(
-            f"{todos}: only {parsed} ids parsed from {boxes} checkbox lines "
+            f"{todos}: only {parsed} of {boxes} item lines yielded an id "
             f"({parsed / boxes:.0%} < {_MIN_INDEX_COVERAGE:.0%}) — the id grammar "
             "has drifted from the ledger. Refusing: a checker that understands a "
             "minority of the items must not report the majority as dangling."
