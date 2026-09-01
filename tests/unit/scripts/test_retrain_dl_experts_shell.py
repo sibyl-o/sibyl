@@ -97,8 +97,11 @@ def _make_stub_py(tmp_path: Path) -> Path:
       * ``-c "..."``            → the count_dl_experts sanity call; prints
                                   ``FAKE_PY_COUNT`` (default 5), exits 0.
       * ``... --samples-only``  → the cache-warm step; exits ``FAKE_PY_WARM_RC``.
-      * ``... --arch <a> ...``  → a per-arch trainer; exits 1 when ``<a>`` equals
+      * ``... --arch <a> ...``  → a per-arch trainer; exits ``FAKE_PY_FAIL_RC``
+                                  (default 1) when ``<a>`` equals
                                   ``FAKE_PY_FAIL_ARCH``, else ``FAKE_PY_ARCH_RC``.
+                                  ``FAKE_PY_FAIL_RC`` exists so a test can
+                                  simulate `timeout`'s own 124/137 exits.
     """
     stub = tmp_path / "fake_python"
     stub.write_text(
@@ -119,7 +122,7 @@ def _make_stub_py(tmp_path: Path) -> Path:
         '  prev="$a"\n'
         "done\n"
         'if [ -n "${FAKE_PY_FAIL_ARCH:-}" ] && [ "$arch" = "${FAKE_PY_FAIL_ARCH}" ]; then\n'
-        "  exit 1\n"
+        '  exit "${FAKE_PY_FAIL_RC:-1}"\n'
         "fi\n"
         'exit "${FAKE_PY_ARCH_RC:-0}"\n'
     )
@@ -284,6 +287,42 @@ class TestFailureHandling:
         assert result.returncode == 1
         assert _arch_calls(called) == [], f"trained despite warm failure: {called}"
         assert "FATAL" in "".join(called) or True  # warm failure logged (see log test)
+
+    @pytest.mark.parametrize(
+        ("rc", "why"),
+        [
+            (124, "timeout's deadline SIGTERM"),
+            (137, "128+9, the -k grace SIGKILL"),
+        ],
+    )
+    def test_timed_out_arch_is_labelled_wedged_not_generically_failed(
+        self, tmp_path: Path, rc: int, why: str
+    ):
+        """A cut-off arch must read TIMED OUT (wedged), not FAILED.
+
+        `timeout` exits 124 at the deadline and the shell reports 137 when the
+        -k grace SIGKILL lands. Both mean we cut the arch off; the log line has
+        to say so, or an operator goes hunting for a traceback the log does not
+        contain. RC and continue semantics are unchanged either way.
+        """
+        result, called, log_text = _run(
+            tmp_path,
+            extra_env={"FAKE_PY_FAIL_ARCH": "itransformer", "FAKE_PY_FAIL_RC": str(rc)},
+        )
+        assert "arch=itransformer TIMED OUT (wedged)" in log_text, f"{why}:\n{log_text}"
+        assert f"rc={rc}" in log_text
+        assert "arch=itransformer FAILED" not in log_text, (
+            f"a wedged arch must not read as a generic failure:\n{log_text}"
+        )
+        # Unchanged: still fails overall, still trains the arches after it.
+        assert result.returncode == 1
+        assert _arch_calls(called) == _ARCHES, f"loop aborted early: {called}"
+
+    def test_genuinely_failing_arch_keeps_the_generic_failed_label(self, tmp_path: Path):
+        """Null test: a real trainer error (rc=1) must NOT be relabelled wedged."""
+        _, _, log_text = _run(tmp_path, extra_env={"FAKE_PY_FAIL_ARCH": "kan"})
+        assert "arch=kan FAILED rc=1" in log_text, log_text
+        assert "TIMED OUT" not in log_text, log_text
 
     def test_count_dl_experts_runs_even_on_failure(self, tmp_path: Path):
         """The gate-count sanity check must surface even on partial failure."""

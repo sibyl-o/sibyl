@@ -125,6 +125,9 @@ export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 NUMEXPR_NUM_THREADS=4 OPENBLAS_NUM_TH
 echo "[dl-retrain] starting $DATE (v17 cohort, CPU, per-arch isolated)" | tee -a "$LOG"
 
 RC=0
+# Arches cut off by `timeout` rather than failing on their own merits.
+# Declared before use so `set -u` is satisfied when nothing timed out.
+TIMED_OUT=()
 
 # Step 1 — generate the labeled sample frame ONCE into the cache. --samples-only
 # exits before training (and before the --max-samples trim, so the cache holds
@@ -146,7 +149,20 @@ if timeout -k 120 "$SAMPLEGEN_TIMEOUT" nice -n 10 "$PY" scripts/train_crypto_v17
             echo "[dl-retrain] arch=$arch OK" | tee -a "$LOG"
         else
             arch_rc=$?
-            echo "[dl-retrain] arch=$arch FAILED rc=$arch_rc (continuing)" | tee -a "$LOG"
+            # Distinguish "we cut it off" from "it broke". GNU timeout exits
+            # 124 when the deadline SIGTERM fires, and the shell reports 137
+            # (128+9) when the `-k` grace SIGKILL is what finally landed. Both
+            # mean the arch WEDGED — a different diagnosis and a different fix
+            # (raise ARCH_TIMEOUT / find the hang) from a trainer error, which
+            # exits with the driver's own non-zero rc. Without the label an
+            # operator reads "FAILED rc=124" and goes looking for a traceback
+            # the log does not contain. RC/continue semantics are identical.
+            if [[ $arch_rc -eq 124 || $arch_rc -eq 137 ]]; then
+                echo "[dl-retrain] arch=$arch TIMED OUT (wedged) after ${ARCH_TIMEOUT}s rc=$arch_rc (continuing)" | tee -a "$LOG"
+                TIMED_OUT+=("$arch")
+            else
+                echo "[dl-retrain] arch=$arch FAILED rc=$arch_rc (continuing)" | tee -a "$LOG"
+            fi
             RC=1
         fi
     done
@@ -165,6 +181,9 @@ echo "[dl-retrain] count_dl_experts=$N (expect 5)" | tee -a "$LOG"
 # Alert Slack on failure so a quiet regression doesn't go unnoticed.
 if [[ $RC -ne 0 && -n "${SLACK_WEBHOOK_URL:-}" ]]; then
     MSG=":warning: Sibyl DL-expert retrain failed on $(hostname) (rc=$RC). Check $LOG."
+    if [[ ${#TIMED_OUT[@]} -gt 0 ]]; then
+        MSG=":warning: Sibyl DL-expert retrain on $(hostname): ${#TIMED_OUT[@]} arch(es) TIMED OUT (wedged) after ${ARCH_TIMEOUT}s — ${TIMED_OUT[*]} (rc=$RC). Check $LOG."
+    fi
     PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':sys.stdin.read()}))" <<< "$MSG")
     curl -sS -o /dev/null -X POST -H 'Content-type: application/json' \
         --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true
