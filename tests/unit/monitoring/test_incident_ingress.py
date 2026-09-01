@@ -312,6 +312,11 @@ def test_recovery_pairs_are_full_clear_semantics():
         # paper_daemon_watchdog fires paper_daemon_recovered only in its
         # all-healthy branch (scripts/paper_daemon_watchdog.py::main).
         "paper_daemon_down",
+        # doctor_digest fires doctor_finding_recovered only when a run produced
+        # ZERO actionable findings across every probe — never per-probe, which
+        # would close a live ledger incident because the units probe came back
+        # green (scripts/doctor_digest.py::_queue_findings).
+        "doctor_finding",
     }
     assert set(policy.RECOVERY_PAIRS) == FULL_CLEAR_CONFIRMED, (
         "RECOVERY_PAIRS gained an entry whose recovery semantics have not "

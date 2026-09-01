@@ -81,6 +81,12 @@ EVENT_PRICE_CACHE_SEAM = "price_cache_seam"
 # built to close: on 2026-09-01 it reported CRITICAL for crypto's dead decision
 # path while `Result=success`, as it had every day since 2026-07-15.
 EVENT_DOCTOR_FINDING = "doctor_finding"
+# Emitted for a probe that ran and found nothing actionable. Without it the
+# finding type would rely on TTL close, and silence from "fixed" is
+# indistinguishable from silence from "the digest stopped running" — the
+# quiet-is-not-recovered doctrine, applied to the instrument that watches
+# the other instruments.
+EVENT_DOCTOR_FINDING_RECOVERED = "doctor_finding_recovered"
 
 ALL_EVENT_TYPES = frozenset(
     {
@@ -103,6 +109,7 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_FESTINA_EXECUTION_GAP,
         EVENT_PRICE_CACHE_SEAM,
         EVENT_DOCTOR_FINDING,
+        EVENT_DOCTOR_FINDING_RECOVERED,
     }
 )
 
@@ -139,6 +146,7 @@ DEFAULT_SEVERITY: dict[str, str] = {
     # Only CRITICAL/ERROR findings are emitted at all (the digest keeps WARN in
     # the printed report), so every event of this type is already actionable.
     EVENT_DOCTOR_FINDING: SEVERITY_CRITICAL,
+    EVENT_DOCTOR_FINDING_RECOVERED: SEVERITY_INFO,
     EVENT_FESTINA_DORMANT: SEVERITY_CRITICAL,
     EVENT_FESTINA_EXECUTION_GAP: SEVERITY_WARNING,
     # Warning, not critical: the seam corrupts research/paper panels, never the

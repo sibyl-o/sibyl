@@ -66,6 +66,10 @@ NON_INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
 # close fallback (spec §7.6); add a producer recovery event + a pairing here in P1.
 RECOVERY_PAIRS: dict[str, str] = {
     "paper_daemon_down": "paper_daemon_recovered",
+    # Pairing it also EXCLUDES it from TTL close, which is the point: a
+    # doctor finding must close on evidence that the probe ran and found
+    # nothing, never on the digest merely going quiet.
+    "doctor_finding": "doctor_finding_recovered",
 }
 
 # Reverse: recovery event_type -> the fault it resolves.

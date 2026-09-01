@@ -42,7 +42,7 @@ from pathlib import Path
 
 from sibyl.doctor.digest import render_digest, worst_severity
 from sibyl.monitoring.exit_contract import BROKEN_EXIT_CODE, DETECTED_EXIT_CODE
-from sibyl.monitoring.webhooks import EVENT_DOCTOR_FINDING
+from sibyl.monitoring.webhooks import EVENT_DOCTOR_FINDING, EVENT_DOCTOR_FINDING_RECOVERED
 
 #: every probe expected to report. A probe absent from a run is NAMED in the
 #: digest rather than omitted — an unrun check and a passing check must never
@@ -66,74 +66,143 @@ def _notifier():
     return WebhookNotifier.from_env()
 
 
-def _queue_findings(results: list[dict]) -> None:
+#: Most events one run may raise. A probe bug that emits one finding per market
+#: row would otherwise fire hundreds of webhooks and mint hundreds of signatures —
+#: the 2026-07 flood at several times the scale. The store has no fuse of its own
+#: (that is why `risk_breach` had to be denylisted), so the producer carries one.
+_MAX_EVENTS_PER_RUN = 10
+
+
+def _identity(probe_name: str, severity: str) -> str:
+    """The STABLE half of the event — this becomes the incident signature.
+
+    `incident_ingress` passes the message straight into
+    `compute_signature(event_type, domain, entity, message)`, so anything that
+    varies between runs mints a NEW issue while the old one is still open. The
+    headline is exactly that: it carries a count ("1 domain(s) fresh only on
+    SHADOW rows: crypto"), so a second domain joining would open a second issue
+    describing a state that no longer exists, and the first would later TTL-close
+    looking resolved.
+
+    Identity is therefore (probe, severity) — one standing issue per probe per
+    grade, whose body carries the current parameters. A second domain joining is
+    an UPDATE to that finding, not a new incident. Severity is part of identity on
+    purpose: the doctor ranks ERROR above CRITICAL (a broken instrument means the
+    fire cannot be ruled out), and collapsing them would hide the rank that
+    matters most in the only field triage sorts by.
+    """
+    return f"doctor {probe_name}: {severity} finding"
+
+
+def _queue_findings(results: list[dict]) -> int:
     """Put actionable findings where the operator actually looks.
 
-    The digest already renders everything, and that is not the same as anyone
-    reading it. This script's own docstring records the lesson — nfl went dark for
-    seven weeks while the detector said so — and the digest inherited the same gap
-    one level up: it exits 42 by design, so the unit stays green and journald is
-    the only surface. Verified on the live host 2026-09-01: "CRITICAL — 4 probe(s)
-    reported" alongside `Result=success`, every day since 2026-07-15.
+    Returns the number of actionable findings that could NOT be delivered — the
+    caller turns that into a red unit. The digest already renders everything, and
+    that is not the same as anyone reading it: this script's own docstring records
+    nfl going dark for seven weeks while the detector said so, and the digest
+    inherited the same gap one level up. Verified on the live host 2026-09-01:
+    "CRITICAL — 4 probe(s) reported" alongside `Result=success`, every day since
+    2026-07-15.
 
-    So findings are routed into the incident store, which mints GitHub issues —
-    the surface this operator demonstrably reads and acts on. The exit contract is
-    deliberately NOT changed: a unit that reddens whenever it does its job gets
-    muted, and that reasoning still holds.
+    The exit contract for DETECTION is deliberately unchanged — a unit that
+    reddens whenever it does its job gets muted. Failing to DELIVER is a different
+    fact, and it is the one that must be loud: a swallowed webhook error would
+    leave this externally indistinguishable from "no findings", reporting its own
+    failure into the channel it exists to bypass.
 
-    The payload is built only from the probe name, the finding's headline and its
-    severity — deliberately nothing that varies run to run. The incident store
-    coalesces on a signature derived from it, so a finding that persists updates
-    ONE issue instead of minting one per day. A timestamp or a row count in here
-    would defeat that and rebuild the flood.
-
-    Fail-soft throughout: a digest that crashes while trying to report is worse
-    than one that only prints.
+    An all-clear probe emits a recovery event so the paired incident closes on
+    EVIDENCE. Without it the type would rely on TTL close, and silence from
+    "fixed" is indistinguishable from silence from "the pipe broke" — which is
+    precisely the doctrine `incident_store` cites for recovery-paired types.
     """
-    actionable = [
-        (str(probe.get("probe") or "?"), finding)
-        for probe in results
-        for finding in (probe.get("findings") or [])
-        if str(finding.get("severity")) in _QUEUEABLE
-    ]
-    if not actionable:
-        return
+    by_probe: dict[str, list[dict]] = {}
+    for probe in results:
+        name = str(probe.get("probe") or "?")
+        by_probe.setdefault(name, [])
+        for finding in probe.get("findings") or []:
+            if str(finding.get("severity", "")).upper() in _QUEUEABLE:
+                by_probe[name].append(finding)
+
+    actionable = [(n, f) for n, fs in by_probe.items() for f in fs]
+    clean = sorted(n for n, fs in by_probe.items() if not fs)
+    if not actionable and not clean:
+        return 0
 
     try:
         notifier = _notifier()
     except Exception:  # noqa: BLE001 — SAFETY: reporting must never break the digest
         logging.warning("doctor digest: notifier unavailable", exc_info=True)
-        return
+        return len(actionable)
 
     if not getattr(getattr(notifier, "config", None), "enabled", False):
-        # Say it loudly. A digest that "queued" into a disabled notifier is the
-        # exact silence it exists to break — the paper watchdog learned this too.
         logging.error(
             "SIBYL_WEBHOOK_URLS not configured — %d actionable doctor finding(s) "
             "but no incident can be raised: %s",
             len(actionable),
             [f"{p}: {f.get('headline')}" for p, f in actionable],
         )
-        return
+        return len(actionable)
 
-    for probe_name, finding in actionable:
+    dropped = max(0, len(actionable) - _MAX_EVENTS_PER_RUN)
+    if dropped:
+        logging.error(
+            "doctor digest: %d actionable finding(s) exceed the per-run cap of %d "
+            "— raising the first %d and NAMING the rest rather than dropping them "
+            "silently: %s",
+            len(actionable),
+            _MAX_EVENTS_PER_RUN,
+            _MAX_EVENTS_PER_RUN,
+            [f"{p}: {f.get('headline')}" for p, f in actionable[_MAX_EVENTS_PER_RUN:]],
+        )
+
+    undelivered = dropped
+    for probe_name, finding in actionable[:_MAX_EVENTS_PER_RUN]:
+        severity = str(finding.get("severity", "")).upper()
         try:
             notifier.notify_sync(
                 EVENT_DOCTOR_FINDING,
-                f"doctor {probe_name}: {finding.get('headline')}",
+                _identity(probe_name, severity),
                 details={
+                    # `entity` scopes the signature; everything below it is
+                    # mutable evidence rendered into the issue body.
+                    "entity": probe_name,
                     "probe": probe_name,
-                    "severity": str(finding.get("severity")),
-                    "headline": str(finding.get("headline")),
+                    "doctor_severity": severity,
+                    "headline": str(finding.get("headline") or ""),
                     "inferred": str(finding.get("inferred") or ""),
                     "remedy": str(finding.get("remedy") or ""),
                 },
                 severity="critical",
             )
         except Exception:  # noqa: BLE001 — SAFETY: one bad finding must not stop the rest
+            undelivered += 1
             logging.warning(
                 "doctor digest: could not queue finding from %s", probe_name, exc_info=True
             )
+
+    # FULL-CLEAR semantics, and the distinction is load-bearing. The ingress
+    # recovery branch schedules a close on EVERY active row of the paired fault,
+    # so a recovery event may only mean "this fault type is entirely clear" — a
+    # per-probe all-clear would close the still-open ledger incident the moment
+    # the units probe came back green. `test_recovery_pairs_are_full_clear_
+    # semantics` pins that invariant and caught exactly this.
+    #
+    # The cost is that one persistent finding holds every doctor incident open.
+    # That is the safe direction: an issue lingering is visible and closable by
+    # hand, whereas a close that outran the fix is the false all-clear this whole
+    # exercise exists to eliminate.
+    if not actionable and clean:
+        try:
+            notifier.notify_sync(
+                EVENT_DOCTOR_FINDING_RECOVERED,
+                "doctor: all probes clear",
+                details={"probes": clean},
+                severity="info",
+            )
+        except Exception:  # noqa: BLE001 — SAFETY: best-effort, never fatal
+            logging.warning("doctor digest: could not send all-clear", exc_info=True)
+    return undelivered
 
 
 def main() -> int:
@@ -161,7 +230,7 @@ def main() -> int:
     print(digest)
 
     # Render AND route: printing is necessary, not sufficient.
-    _queue_findings(results)
+    undelivered = _queue_findings(results)
 
     try:
         ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
@@ -178,6 +247,20 @@ def main() -> int:
             else []
         )
     )
+    if undelivered:
+        # DETECTION is not failure — that doctrine is unchanged, and it is why
+        # CRITICAL still maps to 42. Failing to DELIVER is a different fact: an
+        # actionable finding that never reached the incident queue leaves this run
+        # externally indistinguishable from "nothing found", reporting its own
+        # failure into the journald nobody reads. That is the silence this script
+        # exists to break, so it is the one thing that reddens the unit.
+        print(
+            f"ERROR — {undelivered} actionable finding(s) could not be delivered "
+            "to the incident queue",
+            file=sys.stderr,
+        )
+        return BROKEN_EXIT_CODE
+
     return {
         "OK": 0,
         "NOTE": 0,
