@@ -210,6 +210,27 @@ and with the channel, the world cadence, the eligibility ring, the
 tail-floor envelope, the identity guard and the six-class taxonomy all
 running verbatim.
 
+**Seam correction, recorded before signature takes effect (2026-09-02):**
+the frozen collector's row invariant requires `params` on every
+non-abstain proposal (`a7_collector.py:377-378` raises `InvalidArtifact`
+when `proposal.params` is empty, and `a7_row_valid` enforces
+`(params is not None) == (status in _PARAM_STATUSES)`), while the frozen
+`NullJitterGenerator.propose` returns `Proposal(ladders, taxonomy)` with
+`params=None`. A bare binding therefore yields a degenerate all-
+`invalid_artifact` corpus — not the corpus this section describes, and
+§2.3's "invalid_artifact → never" row already presupposes otherwise. The
+binding accordingly goes through a **thin params-exposing seam wrapper**
+(A9-side code; the frozen files stay byte-untouched): it calls the frozen
+`propose`, re-derives the generator's own `(nu, scale_mult, shift_sd)`
+triple from the identical `random.Random(f"jitter:{seed}")` recipe, and
+attaches that triple as `params`. Because the recipe is duplicated rather
+than shared, the wrapper's identity is **executed, not asserted**: per
+corpus, the re-derived triple must rebuild — through the same
+`FittedGeometry` transform — ladders byte-identical to the frozen
+proposal's, else STRUCTURAL_REFUSAL. This changes no draw, no status
+path, and no gated value: the `params` are the draws the frozen generator
+already made, exposed so the frozen row invariant holds.
+
 **Why that instantiates H₀ for this statistic.** `NullJitterGenerator`'s
 docstring and signature are the argument, not an assumption:
 
