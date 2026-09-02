@@ -130,6 +130,10 @@ def _precompute_arm_counts(rows: list[dict]) -> dict[tuple[str, int], list[tuple
         for traj_rows in trajs:
             c = [0] * _N_CLASSES
             for r in traj_rows:
+                # KeyError on a non-terminal status is deliberate fail-loud:
+                # §2.7 corpora arrive through the strict A7Corpus.load, which
+                # refuses such rows — the frozen composition_rates would
+                # tolerate them silently, and this path must not.
                 c[_CLASS_INDEX[_cls(r["status"])]] += 1
             counts.append(tuple(c))
         out[arm] = counts

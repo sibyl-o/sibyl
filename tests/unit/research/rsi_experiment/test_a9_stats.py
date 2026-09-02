@@ -174,6 +174,34 @@ class TestStratifiedClusterBootstrap:
         assert expected == pytest.approx(0.5)
 
 
+class _CountingRandom(random.Random):
+    def __init__(self, seed):
+        super().__init__(seed)
+        self.randrange_calls = 0
+
+    def randrange(self, *args, **kwargs):
+        self.randrange_calls += 1
+        return super().randrange(*args, **kwargs)
+
+
+class TestBootstrapDrawBudget:
+    def test_resample_is_len_preserving_per_arm(self):
+        # Registered literal (review M8): each arm redraws EXACTLY as many
+        # trajectories as it holds — b * sum(arm sizes) randrange draws,
+        # no more, no fewer. An m-1 (or m+1) mutant changes this count.
+        from sibyl.research.rsi_experiment.a9_stats import (
+            _precompute_arm_counts,
+            stratified_cluster_bootstrap,
+        )
+
+        corpus = _heterogeneous_corpus()
+        expected_per_replicate = sum(len(v) for v in _precompute_arm_counts(corpus.rows).values())
+        b = 7
+        rng = _CountingRandom(11)
+        stratified_cluster_bootstrap(corpus, b=b, rng=rng)
+        assert rng.randrange_calls == b * expected_per_replicate
+
+
 class TestQ90:
     def test_pinned_index_convention(self):
         from sibyl.research.rsi_experiment.a9_stats import q90
@@ -329,6 +357,15 @@ class TestMonotoneAndCompositeFired:
         corpus = A7Corpus(rows, k_pairs=1, h_blocks=2, slots_per_block=2)
         assert monotone_null_fired(corpus) is False
 
+    def test_monotone_helper_blind_to_split_half_breach(self):
+        # The helper's entire point (review M12): the band is forced so wide
+        # that ONLY the monotone prong can fire. A corpus with d_max == 0.5
+        # and no monotone trend must therefore return False; a mutant that
+        # forgets to widen the band returns True here.
+        from sibyl.research.rsi_experiment.a9_stats import monotone_null_fired
+
+        assert monotone_null_fired(_split_half_f_corpus()) is False
+
     def test_composite_fired_true_at_tight_band_false_at_wide_band(self):
         from sibyl.research.rsi_experiment.a9_stats import composite_fired
 
@@ -360,6 +397,35 @@ class TestPermutationNullQ90:
         corpus = _heterogeneous_corpus()
         with pytest.raises(ValueError):
             permutation_null_q90(corpus, n_perm=0, rng=random.Random(1))
+
+
+class TestPermutationArmSizePreservation:
+    def test_relabel_preserves_per_stream_arm_sizes(self, monkeypatch):
+        # Registered "count-preserving relabel" (review M13): every
+        # permutation must hand _rates_from_counts lists whose lengths are
+        # exactly the stream's original even/odd trajectory counts.
+        import sibyl.research.rsi_experiment.a9_stats as a9_stats
+
+        corpus = _heterogeneous_corpus()
+        originals = a9_stats._precompute_arm_counts(corpus.rows)
+        expected = {arm: len(v) for arm, v in originals.items()}
+        seen: list[int] = []
+        real = a9_stats._rates_from_counts
+
+        def spy(counts):
+            seen.append(len(counts))
+            return real(counts)
+
+        monkeypatch.setattr(a9_stats, "_rates_from_counts", spy)
+        n_perm = 9
+        a9_stats.permutation_null_q90(corpus, n_perm=n_perm, rng=random.Random(5))
+        # 6 calls per permutation, in (stream even, stream odd) order per
+        # stream; the multiset of lengths per permutation must equal the
+        # multiset of original arm sizes.
+        assert len(seen) == n_perm * 6
+        expected_multiset = sorted(expected.values())
+        for k in range(n_perm):
+            assert sorted(seen[k * 6 : (k + 1) * 6]) == expected_multiset
 
 
 class TestCrossStreamClassCorr:
