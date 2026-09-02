@@ -6553,6 +6553,25 @@ class LiveTrader:
         # beside the call reports success for suppressed and failed writes alike.
         return None
 
+    def _alpha_ledger_or_none(self) -> Any:
+        """The shared AlphaEventLedger, created once. None if unavailable.
+
+        Reuses the instance `_record_signal_settle` already lazily builds rather
+        than constructing one per approval. That is not a micro-optimisation: the
+        ledger carries the health counters (`unmatched_approvals`), and a
+        fresh instance per call would reset them every time, so the very signal
+        that says "decisions are being lost" could never accumulate.
+        """
+        try:
+            if self._alpha_ledger is None:
+                from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+                self._alpha_ledger = AlphaEventLedger()
+        except Exception:  # noqa: BLE001 — SAFETY: never break the trade path
+            logger.debug("alpha ledger init failed", exc_info=True)
+            return None
+        return self._alpha_ledger
+
     def _alpha_model_identity(self, signal: Any) -> tuple[str, int | None, Any] | None:
         """(model_id, version, model_dir) for the ledger, or None if unresolvable.
 
@@ -6610,15 +6629,15 @@ class LiveTrader:
         identity = self._alpha_model_identity(signal)
         try:
             if identity is not None:
-                from sibyl.learning.alpha_event_ledger import AlphaEventLedger
-
                 model_id, version, _ = identity
-                touched = AlphaEventLedger().record_approval(
-                    contract_id=str(signal.contract_id),
-                    model_id=str(model_id),
-                    model_version=version,
-                    approved_at=datetime.now(UTC),
-                )
+                ledger = self._alpha_ledger_or_none()
+                if ledger is not None:
+                    touched = ledger.record_approval(
+                        contract_id=str(signal.contract_id),
+                        model_id=str(model_id),
+                        model_version=version,
+                        approved_at=datetime.now(UTC),
+                    )
         except Exception:  # noqa: BLE001 — SAFETY: never break the trade path
             # Deliberately OUTSIDE the fallback below. Wrapping both meant an
             # increment failure skipped the create too, and nfl recorded NOTHING —
@@ -6628,21 +6647,47 @@ class LiveTrader:
         if touched:
             return
 
-        # No forecast row to count against. Whether creating one is right depends
-        # on whether the domain HAS a forecast writer:
-        #
-        #   has one (weather pre-gate, crypto ladder) — a missing row means that
-        #     writer failed, and creating a decision row here would paper over it.
-        #     For crypto it would also join the event's partition as an extra leg
-        #     with a different predicted_prob, so the ladder would stop telescoping
-        #     to Σp≈1 and RPS would be scored over a corrupted partition. Losing one
-        #     decision is worse than nothing; corrupting the forecast series is
-        #     worse than that.
-        #   has none (nfl/mlb/nhl/economics) — this write IS their forecast row and
-        #     always has been. Creating it preserves today's behaviour exactly.
         if self._is_pre_gate_record_signal(signal):
+            # Do not synthesise a row: for crypto it would join the event's
+            # partition as an extra leg with a different predicted_prob, so the
+            # ladder would stop telescoping to Σp≈1 and RPS would score a
+            # corrupted partition.
+            #
+            # But DO NOT be quiet about it. This is not a rare edge: the crypto
+            # ladder writes at END of cycle while approvals fire DURING it, so a
+            # contract's first tracked cycle has no row to count against — and new
+            # listings are exactly where mispricings cluster, which makes the loss
+            # biased rather than random. A silent skip here is the same shape as
+            # the 48-day silence this whole repair exists to end, so it gets a
+            # greppable token and a counter rather than a debug line.
+            logger.warning(
+                "alpha_approval_unmatched: approved %s (%s) with no open forecast row "
+                "to count against — decision NOT recorded",
+                signal.contract_id,
+                self._resolve_signal_domain(signal),
+            )
             return
+
+        # No forecast writer for this domain, so this write IS the forecast row —
+        # as it has always been for nfl/mlb/nhl/economics.
         self._record_alpha_prediction(signal)
+        # ...and it is born with approval_count=0, which would make a gate reading
+        # `WHERE approval_count > 0` drop every sports decision approved exactly
+        # once. Count the approval that just created it, so one column means one
+        # thing across all six domains.
+        if identity is not None:
+            try:
+                model_id, version, _ = identity
+                ledger = self._alpha_ledger_or_none()
+                if ledger is not None:
+                    ledger.record_approval(
+                        contract_id=str(signal.contract_id),
+                        model_id=str(model_id),
+                        model_version=version,
+                        approved_at=datetime.now(UTC),
+                    )
+            except Exception:  # noqa: BLE001 — SAFETY: the row exists; the count is a bonus
+                logger.debug("alpha ledger post-create approval count failed", exc_info=True)
 
     def _crypto_records_end_of_cycle(self, signal: Any) -> bool:
         """True iff this signal is a crypto scalar-bracket forecast, which records

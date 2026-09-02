@@ -32,6 +32,7 @@ from sibyl.learning.alpha_event_ledger import AlphaEventLedger
 
 NOW = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
 EARLIER = datetime(2026, 8, 31, 12, 0, tzinfo=UTC)
+LATER = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
@@ -115,9 +116,65 @@ class TestTheContract:
         domain this repair exists for."""
         db = _RecordingDb()
         _approve(_ledger(db))
-        sql, params = db.calls[0]
-        assert "prediction_id" not in sql
+        _, params = db.calls[0]
+        # Asserted on the PARAMS, not the SQL text: the statement now selects a
+        # prediction_id internally to target exactly one row, which is fine. What
+        # must stay true is that the CALLER never has to supply one.
         assert "KXBTCD-1" in params and "crypto_v16b" in params
+
+
+class TestExactlyOneRowIsStamped:
+    """An approval is one event; settlement is a fact about the contract.
+
+    `mark_settled_forecasts` updates every open row and is right to — a forecast
+    left unsettled stays open forever. Copying that symmetry here would be wrong:
+    a live query found ONE crypto contract with 85 open rows, so incrementing all
+    would report 85 approvals for one decision and stamp `first_approved_at` onto
+    generations that predate it by weeks.
+    """
+
+    def test_it_limits_to_a_single_row(self):
+        db = _RecordingDb()
+        _approve(_ledger(db))
+        sql, _ = db.calls[0]
+        assert "LIMIT 1" in sql
+
+    def test_it_targets_the_row_the_READER_resolves(self):
+        """The binary series is DISTINCT ON (contract_id) ORDER BY predicted_at
+        ASC. Stamping the newest forecast would be better attribution and totally
+        invisible to the gate."""
+        db = _RecordingDb()
+        _approve(_ledger(db))
+        sql, _ = db.calls[0]
+        assert "ORDER BY predicted_at ASC" in sql
+
+    def test_timestamps_cannot_invert_under_out_of_order_arrival(self):
+        """Two approvals can reach the row out of order; 'first' must not become
+        later than 'last'."""
+        db = _RecordingDb()
+        _approve(_ledger(db))
+        sql, _ = db.calls[0]
+        assert "LEAST(" in sql and "GREATEST(" in sql
+
+
+class TestAnUnmatchedApprovalIsCounted:
+    """ "A measurement instrument must NEVER lose data silently" — the comment
+    already on this class's health counters. An approval with no forecast row to
+    count against is exactly that loss, and it is NOT rare: crypto's ladder writes
+    at END of cycle while approvals fire DURING it, so a contract's first tracked
+    cycle has no row yet. New listings are where mispricings cluster, so the loss
+    is biased rather than random.
+    """
+
+    def test_no_matching_row_increments_the_counter(self):
+        ledger = _ledger(_RecordingDb(result=(0,)))
+        assert _approve(ledger) == 0
+        assert ledger.unmatched_approvals == 1
+
+    def test_a_successful_increment_does_not(self):
+        ledger = _ledger(_RecordingDb(result=(1,)))
+        _approve(ledger)
+        assert ledger.unmatched_approvals == 0
 
 
 class TestFailSoft:
@@ -214,6 +271,62 @@ def test_approval_counter_against_real_pg():
 
 
 _TEST_MODEL_ID = "TEST-approval-counter-066"
+
+
+@pytest.mark.integration
+def test_duplicate_open_rows_get_exactly_one_increment_real_pg():
+    """The defect the panel blocked on, proven against Postgres.
+
+    A live query found one crypto contract with 85 open rows. Incrementing all of
+    them would report 85 approvals for a single decision. Only the earliest — the
+    row `DISTINCT ON (contract_id) ORDER BY predicted_at ASC` resolves — may be
+    stamped.
+    """
+    from sibyl.db import SibylDatabase
+
+    try:
+        db = SibylDatabase.from_env()
+        db.execute_returning("SELECT 1", ())
+    except Exception:  # noqa: BLE001
+        pytest.skip("no reachable Postgres")
+
+    ledger = AlphaEventLedger(db=db)
+    cid = "TEST-APPROVAL-DUPES-066"
+    db.execute("DELETE FROM alpha_event_ledger WHERE contract_id = %s", (cid,))
+    try:
+        model_id, model_version = _seed_open_row(db, cid)
+        # a SECOND open row for the same contract, later forecast generation
+        db.execute(
+            "INSERT INTO alpha_event_ledger "
+            "(prediction_id, model_id, model_version, domain, contract_id, predicted_prob, "
+            " predicted_at, side_known) "
+            "VALUES (gen_random_uuid(), %s, 0, 'crypto', %s, 0.6, %s, TRUE)",
+            (model_id, cid, LATER),
+        )
+
+        touched = ledger.record_approval(
+            contract_id=cid, model_id=model_id, model_version=model_version, approved_at=NOW
+        )
+        assert touched == 1, f"stamped {touched} rows for one approval"
+
+        rows = db.execute_returning(
+            "SELECT sum(approval_count), count(*) FROM alpha_event_ledger WHERE contract_id = %s",
+            (cid,),
+        )
+        assert rows[0] == 1, "one approval must total one, however many rows exist"
+        assert rows[1] == 2, "both rows must survive — only the stamp is scoped"
+
+        stamped = db.execute_returning(
+            "SELECT predicted_at FROM alpha_event_ledger "
+            "WHERE contract_id = %s AND approval_count > 0",
+            (cid,),
+        )
+        assert stamped[0] == NOW, (
+            "the EARLIEST row must be stamped — it is what the reader resolves"
+        )
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE contract_id = %s", (cid,))
+        db.execute("DELETE FROM model_registry WHERE model_id = %s", (_TEST_MODEL_ID,))
 
 
 def _seed_open_row(db: Any, contract_id: str):

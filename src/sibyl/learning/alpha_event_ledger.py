@@ -443,6 +443,12 @@ class AlphaEventLedger:
         # prediction or an unmatched settlement is visible, not invisible.
         self.skipped_missing_identity = 0  # predictions dropped: no model_id/version
         self.unmatched_settlements = 0  # settlements with no open prediction row
+        # Approvals that found no open forecast row to count against. Crypto's
+        # ladder writes at END of cycle while approvals fire DURING it, so a
+        # contract's first tracked cycle has no row yet — and new listings are
+        # exactly where mispricings cluster, making the loss biased rather than
+        # random. Surfaced so it is visible, not invisible.
+        self.unmatched_approvals = 0
 
     @property
     def _db(self) -> _DbLike | None:
@@ -721,10 +727,24 @@ class AlphaEventLedger:
         Keyed on (contract_id, model_id, model_version) rather than
         ``prediction_id``: crypto's traded signal never carries one, because its
         pre-gate write is suppressed and the ladder pass mints ids for synthesized
-        per-bracket signals instead. Updates every OPEN row for the contract, the
-        same choice ``mark_settled_forecasts`` makes and for the same reason — a
-        restart can mint a second open row, and touching one would leave the rest
-        looking unacted.
+        per-bracket signals instead.
+
+        Updates exactly ONE row, NOT every open row — the opposite of
+        ``mark_settled_forecasts``, and deliberately so. That symmetry is false:
+        settlement is a fact about the CONTRACT and is true of every forecast of
+        it, while an approval is a single EVENT. Duplicate open rows are real here
+        — a live query found one crypto contract with 85 of them — so incrementing
+        all would report 85 approvals for one decision and stamp
+        ``first_approved_at`` onto forecast generations that predate it by weeks.
+
+        The row chosen is the EARLIEST open one, because that is the row every
+        reader resolves: the binary series is
+        ``SELECT DISTINCT ON (contract_id) ... ORDER BY contract_id, predicted_at
+        ASC``. Stamping the newest forecast would be better attribution and
+        completely invisible to the gate.
+
+        LEAST/GREATEST rather than plain assignment: two approvals can reach the
+        row out of order, and "first" must not become later than "last".
 
         ``first_approved_at`` is only set once (COALESCE), so it keeps meaning
         "first" across any number of later approvals. Fail-soft: 0 on no DB, no open
@@ -735,20 +755,26 @@ class AlphaEventLedger:
             return 0
         try:
             row = db.execute_returning(
-                "WITH upd AS ("
+                "WITH target AS ("
+                "  SELECT prediction_id FROM alpha_event_ledger "
+                "  WHERE contract_id=%s AND model_id=%s AND model_version=%s "
+                "  AND settled_at IS NULL AND COALESCE(is_backtest, FALSE)=FALSE "
+                "  ORDER BY predicted_at ASC LIMIT 1"
+                "), upd AS ("
                 "UPDATE alpha_event_ledger SET "
                 "approval_count = approval_count + 1, "
-                "first_approved_at = COALESCE(first_approved_at, %s), "
-                "last_approved_at = %s "
-                "WHERE contract_id=%s AND model_id=%s AND model_version=%s "
-                "AND settled_at IS NULL AND COALESCE(is_backtest, FALSE)=FALSE "
+                "first_approved_at = LEAST(COALESCE(first_approved_at, %s), %s), "
+                "last_approved_at = GREATEST(COALESCE(last_approved_at, %s), %s) "
+                "WHERE prediction_id IN (SELECT prediction_id FROM target) "
                 "RETURNING 1) SELECT count(*) FROM upd",
                 (
-                    approved_at,
-                    approved_at,
                     str(contract_id),
                     str(model_id),
                     int(model_version),
+                    approved_at,
+                    approved_at,
+                    approved_at,
+                    approved_at,
                 ),
             )
         except Exception:
@@ -756,7 +782,10 @@ class AlphaEventLedger:
                 "AlphaEventLedger.record_approval failed for %s", contract_id, exc_info=True
             )
             return 0
-        return int(row[0]) if row else 0
+        touched = int(row[0]) if row else 0
+        if touched == 0:
+            self.unmatched_approvals += 1
+        return touched
 
     def event_has_settled_bracket(
         self, *, event_ticker: str, model_id: str, model_version: int | None

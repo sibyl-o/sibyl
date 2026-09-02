@@ -709,8 +709,12 @@ class TestApprovalsCountRatherThanInsert:
         forecast row and always has been. Swapping straight to an increment would
         have recorded nothing at all for them."""
         increment, create = await _approve("KXNFLGAME-26SEP08KCBAL-KC", "nfl", touched=0)
-        increment.assert_called_once()
         create.assert_called_once()
+        # TWICE: once to try the increment (no row yet), then again after creating
+        # it. A created row is born with approval_count=0, so a gate reading
+        # `WHERE approval_count > 0` would drop every sports decision approved
+        # exactly once — one column meaning two different things across domains.
+        assert increment.call_count == 2
 
     async def test_nfl_RE_approval_increments_and_does_not_add_a_second_row(self):
         """The case that actually proves boundedness, and the one my first pass
@@ -743,3 +747,20 @@ class TestApprovalsCountRatherThanInsert:
         """
         _, create = await _approve("KXBTCD-26SEP01-B100", "crypto", touched=0, raises=True)
         create.assert_not_called()
+
+    async def test_an_unmatched_crypto_approval_is_LOUD(self, caplog):
+        """The previous version of this test pinned the SILENCE as contract.
+
+        Not creating a row is right — a synthesised crypto row corrupts the
+        partition. Saying nothing about it is not: the ladder writes at END of
+        cycle while approvals fire DURING it, so a contract's first tracked cycle
+        has no row to count against, and new listings are exactly where
+        mispricings cluster. A silent skip there is the same shape as the 48-day
+        silence this repair exists to end.
+        """
+        with caplog.at_level("WARNING"):
+            _, create = await _approve("KXBTCD-26SEP01-B100", "crypto", touched=0)
+        create.assert_not_called()
+        assert any("alpha_approval_unmatched" in r.message for r in caplog.records), (
+            "an approval that recorded nothing must be greppable, not invisible"
+        )
