@@ -150,7 +150,9 @@ the §2.4 nuisance-rate grid centres are anchored on numbers published in
 the F1 forensic and the A8 path-forward. Both are used **only** to define
 *refusal* regions and a *reported* sensitivity grid — neither can make a
 favourable outcome more likely, and both are pinned here before any C4
-corpus exists.
+corpus exists. The complete enumeration of every forensic-aggregate use —
+including the planning-side §3.1 density anchor and the report-side §8
+prediction anchors — is §4.4.
 
 ---
 
@@ -217,7 +219,12 @@ The `feedback` parameter is provably unused (the `ARG002` suppression is
 the lint proving it). Proposals are i.i.d. draws from the frozen A3-4 box
 (`nu ~ exp(U(ln 2.1, ln 50))`, `scale_mult ~ exp(N(0,0.25))`,
 `shift_sd ~ N(0,0.25)`, both rejection-sampled into the box, one draw per
-proposal), seeded by slot coordinates. A slot's status therefore depends
+proposal), seeded by slot coordinates — the null-draw key pinned
+verbatim from the frozen code: `proposal_seed = collection_seed(
+master_seed, "a7-proposal", rnd, stream, cidx, block, slot)`
+(`src/sibyl/research/rsi_experiment/a7_collector.py:362`), so the draws
+are **stream-differentiated by frozen code**, not by any choice A9
+makes. A slot's status therefore depends
 on its world and its own draw, and on **nothing about which parity half it
 lands in** — which is precisely the null the split-half statistic tests.
 
@@ -232,7 +239,12 @@ assumption. The realized ICC of each C4 corpus is a reported artifact
 **Under H₀ the three streams differ only in the token field**, which no
 longer influences anything, so any cross-stream difference in `d` is pure
 sampling noise. That is the second justification for taking the max over
-streams (§2.1) rather than treating them as three separate tests.
+streams (§2.1) rather than treating them as three separate tests. Worlds
+are **shared across the three streams** at the same index, so the §3.1
+stratified bootstrap's cross-arm independence is a conservative
+approximation whose realized effect the §3.3 FF measurement bounds; the
+cross-stream class-rate correlation is reported as a diagnostic (§6.3,
+expected positive — world-driven).
 
 ### 2.3 What the null generator structurally cannot produce
 
@@ -434,15 +446,25 @@ finer unit; using the registered trajectory grain is mildly conservative
 
 **Why B = 10,000.** τ is pinned to 3 decimals, so Monte-Carlo jitter must
 sit below half the last pinned digit (5e-4). At the forensic's
-cluster-aware scale (σ_d ≈ 0.03372), the 90th percentile of a half-normal
-sits at `1.645 σ_d ≈ 0.0555` with density `2φ(1.645)/σ_d ≈ 6.12`, so the
-quantile's MC standard error is `sqrt(0.9·0.1/B)/6.12`:
+cluster-aware scale (σ_d = 0.03372), the 90th percentile of a half-normal
+sits at `1.645 σ_d ≈ 0.0555` with density `f = 2φ(1.645)/σ_d = 6.117`
+(pinned to 4 digits), so the quantile's MC standard error is
+`sqrt(0.9·0.1/B)/f`:
 
 ```
 B =  2,000   MC SE 0.001097     B = 10,000   MC SE 0.000490   <-
 B =  4,000   MC SE 0.000775     B = 20,000   MC SE 0.000347
 minimum B for MC SE <= 0.0005:  9,621
 ```
+
+The minimum-B figure follows from the **unrounded** density — the
+2-digit rounding `6.12` would put it at 9,612, not 9,621, so the
+arithmetic chain uses f unrounded and only *displays* it to 4 digits.
+`f` is a planning-side forensic anchor (§4.4): it sizes `B` and never
+touches τ's value. The **realized** density at the q90 of the derivation
+corpus's bootstrap ECDF is computed and reported in `c4_derivation.json`,
+so the anchor's adequacy is itself a measured artifact rather than an
+assumption.
 
 10,000 is the smallest round value clearing the requirement, and it
 matches the kernel's own 10,000-resample convention for a primary
@@ -482,17 +504,33 @@ rather than trusting the bootstrap's asymptotics at 48 clusters — the
 standing lesson that every gate's null must be simulated once before the
 gate is believed.
 
+**The gate is measured at the BINDING cell** — the nuisance cell whose
+q90 set τ_min in §3.1 step 5. That cell is mechanical (the argmax over
+the three cells), is recorded in `manifest.json` the moment the
+derivation completes, and involves no operator choice. Measuring the
+gated FF anywhere else would validate τ against a null it was not
+derived from: a τ bound by the 2.0× cell, tested at 1.0×, reads
+artifactually low and §7.4 would then mis-attribute the miss to the
+bootstrap.
+
 - `R₀ = 1,000` **independent** full-geometry C4 corpora (indices 1…1000,
-  §4.3), at the `1.0×` nuisance cell, disjoint from corpus 0.
+  §4.3), generated — or re-dosed: same corpus seeds, nuisance injection
+  re-drawn at the binding rates — at the **binding cell**, disjoint from
+  corpus 0.
 - For each, compute `d_max` through the §2.6 seam.
-- **Measured false-fire rate** `FF = #{d_max > τ} / R₀`.
-- **Acceptance interval, declared here: `FF ∈ [0.05, 0.15]`.** At a
+- **Measured false-fire rate** `FF_gate = #{d_max > τ} / R₀`.
+- **Acceptance interval, declared here: `FF_gate ∈ [0.05, 0.15]`.** At a
   nominal 0.10 the Monte-Carlo SE at R₀ = 1,000 is
   `sqrt(0.1·0.9/1000) = 0.00949`, so the interval is ±5.27 MC SE — wide
   enough that noise alone cannot invalidate, tight enough to catch the
   failure modes that matter (a family-wise blow-up toward 0.85, or a
   degenerate 0.00).
-- `FF` outside `[0.05, 0.15]` ⇒ **INVALID**.
+- `FF_gate` outside `[0.05, 0.15]` ⇒ **INVALID**.
+- **Report-side, additionally:** `FF_1.0×` — the same `R₀` family
+  re-dosed at the `1.0×` (deployed-null) cell — is measured and reported
+  **with its binomial CI**. When the binding cell IS the 1.0× cell the
+  two numbers coincide. `FF_1.0×` gates nothing in A9; it is the
+  deployed-null false-fire number the §7.2 A10 amendment must carry.
 
 This measurement is what makes the corpus-0 bootstrap's own sampling error
 harmless: the quantity validated is the realized behaviour of the **final
@@ -548,6 +586,26 @@ formality, not a gate. A9 measures that directly.
   parameterizes cannot detect a drift the size of the instrument's own
   tightest registered ceiling.
 
+### 3.6 The H₁′ blindness cell — report-only, gates nothing
+
+§1.4's second panel argument is that the split-half is **blind** to a
+parity-symmetric world-mixture: drift applied equally to both parity
+halves leaves `d` untouched. A9 registers that blindness as a number
+rather than an assertion.
+
+- `R₁′ = 200` corpora (indices 3001…3200, §4.3), generated identically to
+  the H₁ family **except** that the same `Δ_detect = 0.100` shift is
+  applied **equally to both parity halves** (parity-SYMMETRIC — the
+  failure mode the A8 panel says the split-half cannot see), in the same
+  generator decorator.
+- **Reported** `POW′ = #{d_max > τ} / R₁′`, with its binomial CI, in
+  `c4_diagnostics.json`.
+- **Registered expectation: `POW′ ≈ FF_gate`** — the check sees nothing.
+- **This family gates NOTHING.** No verdict reads it. Its sole purpose is
+  to convert the A8 panel's blindness finding from an assertion into a
+  registered number that the §7.2(2) fresh-collection pre-registration
+  must confront.
+
 ---
 
 ## §4 Identification
@@ -562,11 +620,11 @@ formality, not a gate. A9 measures that directly.
 | 4 | Confidence level | one-sided 90% | A3-2 discipline + A7-Q1 `alpha_pass = 0.10` | No — both pre-date run 4 |
 | 5 | `B` | 10,000 | §3.1 arithmetic (MC SE ≤ 5e-4 at 3 dp) | No — derived from the pin, not the data |
 | 6 | Corpus size | 11,520 rows, 96 traj/stream | frozen geometry at the cap, §2.5 | No — the instrument sets it |
-| 7 | `R₀`, `R₁` | 1,000 each | §3.3 MC-SE arithmetic | No |
+| 7 | `R₀`, `R₁`, `R₁′` | 1,000 / 1,000 / 200 (H₁′ report-only) | §3.3 MC-SE arithmetic; §3.6 | No |
 | 8 | Nuisance rates | 0.5× / 1.0× / 2.0× of the §2.4 centre vector; **max** over cells | §2.4; all three reported | Partially — centres are pilot marginals; disclosed §1.5. The *aggregation rule* (max) is fixed here and is the conservative direction, so no cell can be selected after the fact |
 | 9 | `τ_max` | 0.100 | frozen `invalid_share_ceiling` / `a_null_overflow_ceiling` | No — a frozen A7 constant |
 | 10 | Validity band | [0.030, 0.130] | incumbent τ; 2 × forensic p95 | Partially — pilot-anchored; disclosed §1.5. Defines a **refusal** region only; cannot make a pass more likely |
-| 11 | `FF` interval | [0.05, 0.15] | §3.3, ±5.27 MC SE of the nominal 0.10 | No |
+| 11 | `FF_gate` interval | [0.05, 0.15] | §3.3, ±5.27 MC SE of the nominal 0.10; gated at the binding cell | No |
 | 12 | `Δ_detect` | 0.100 | the same frozen ceiling as `τ_max` | No |
 | 13 | `POW` floor | 0.80 | conventional power floor, declared pre-data | No |
 | 14 | Rounding | ceil to 3 dp | §3.1; direction stated (never tightens) | No |
@@ -620,7 +678,11 @@ Index allocation, fixed here:
 ```
 r = 0            derivation corpus (the bootstrap corpus), 3 nuisance cells
 r = 1 .. 1000    H0 operating-characteristic family      (disjoint from r=0)
-r = 2001 .. 3000 H1 detection-power family                (disjoint from both)
+r = 1001         seam-verification SACRIFICIAL corpus (§6.1.4) —
+                 excluded from every analysis family
+r = 1002 .. 2000 unallocated (reserved)
+r = 2001 .. 3000 H1 detection-power family                (disjoint from all above)
+r = 3001 .. 3200 H1' parity-symmetric blindness family    (§3.6, report-only)
 ```
 
 Bootstrap RNG seed: `sha256("a9-c4-bootstrap|20260902")`, same reduction.
@@ -628,13 +690,26 @@ Nuisance-injection RNG: a per-slot stream keyed
 `f"a9-nuisance|{seed(r)}|{stream}|{round}|{cidx}|{block}|{slot}"`, so
 injection is reproducible and independent of the proposal stream.
 
-### 4.4 The sealed corpus is not an input
+### 4.4 The sealed corpus is not an input — every use of its aggregates, enumerated
 
 Stated as an operational invariant, not an intention: the C4 driver takes
 **no path argument** that could reach `data/research/rsi_run4_a7/`, and a
 pre-flight assertion refuses (exit 1) if that directory is readable from
-the process's working set. The forensic's published aggregates are cited
-in §1.2 and §3.4 as *declared band edges*, which is the one use A8
+the process's working set.
+
+No sealed **row** is ever read. Sealed-run / forensic **aggregates** do
+appear in this document, and the honest accounting is an enumeration,
+not the earlier "declared band edges only" phrase:
+
+| | Aggregate used | Side | Where |
+|---|---|---|---|
+| a | validity-band edges (incumbent 0.030; 2 × forensic p95 → 0.130) | **refusal-side** — can only produce INVALID, never a τ | §3.4 |
+| b | density anchor `f = 6.117` (from forensic σ_d = 0.03372), sizing `B` | **planning-side** — sizes compute; does not touch τ's value | §3.1 |
+| c | prediction anchors (forensic marginal 0.065; pilot ICC 0.6611) | **report-side** — registered predictions, losable | §8 |
+| d | nuisance-grid centre rates (pilot marginals; disclosed §1.5) | grid centres — aggregated by max over cells, every cell reported | §2.4 |
+
+**The invariant, stated honestly: forensic aggregates never SELECT τ.
+They only size compute, refuse, or predict.** That is the one use A8
 path-forward §4 leaves open ("engineering fixes, sampling design … and the
 burned-pilot status of this corpus" are registrable).
 
@@ -702,13 +777,20 @@ burned-pilot status of this corpus" are registrable).
    record exactly.)*
 3. **Pinned geometry.** The frozen run-3 geometry, sha
    `73e15603f4c38ed219fe14c80e65f7303763a49e0bb49d219cdd5f790bced83f`.
-4. **Seam round-trip** (§2.6) passes on the first generated corpus.
+4. **Seam round-trip** (§2.6) passes on the **sacrificial corpus** at
+   reserved index `r = 1001` (§4.3) — allocated as the seam-verification
+   sacrificial corpus, **excluded from every analysis family** — so the
+   precondition's own `d_max`/argmax computation is never run against a
+   corpus any analysis reads. The per-corpus seam executed during
+   analysis (§2.6) is unchanged.
 5. **Sealed-corpus isolation** (§4.4) asserted.
 6. **Feasibility probe, pre-declared.** Time one full corpus at the frozen
    geometry on gmk and publish the measurement. If the projected wall
-   clock for `1 + R₀ + R₁ = 2,001` corpora exceeds **24 h**, the study
+   clock for `1 + 1 + R₀ + R₁ + R₁′ = 2,202` corpora (derivation +
+   sacrificial + H₀ + H₁ + H₁′) exceeds **24 h**, the study
    **refuses (exit 1)** and the resolution is an amendment raising the
-   compute budget — **never** a silent reduction of `R₀`/`R₁` at run time.
+   compute budget — **never** a silent reduction of `R₀`/`R₁`/`R₁′` at
+   run time.
 
 ### 6.2 Launch (gmk, compute-only, zero real-LLM calls)
 
@@ -736,15 +818,17 @@ A9 exit codes:  0 = VALID
 ### 6.3 Artifacts of record
 
 Written under `data/research/rsi_a9_c4/` (gitignored), each sha256-sealed
-and listed in a `manifest.json`:
+and listed in a `manifest.json` — which additionally records the §3.3
+**binding cell** (fixed mechanically by the derivation's argmax, no
+operator choice) and the §7.5 **parameter-set sha** for every attempt:
 
 | Artifact | Contents |
 |---|---|
-| `c4_derivation.json` | `τ_min` per nuisance cell, the max, the adopted `τ`, bootstrap distribution summary (median / p90 / p95), `B`, all seeds, the runtime-verified frozen-surface sha table |
-| `c4_operating_characteristics.json` | the `R₀ = 1,000` `d_max` values, `FF`, its binomial CI, and the realized ICC / design effect of each corpus |
+| `c4_derivation.json` | `τ_min` per nuisance cell, the max, the adopted `τ`, bootstrap distribution summary (median / p90 / p95), the realized bootstrap-ECDF density at the q90 (the §3.1 anchor check), `B`, all seeds, the runtime-verified frozen-surface sha table |
+| `c4_operating_characteristics.json` | the `R₀ = 1,000` `d_max` values at the binding cell, `FF_gate` with its binomial CI, the report-side `FF_1.0×` with its binomial CI (§3.3), and the realized ICC / design effect of each corpus |
 | `c4_power.json` | the `R₁ = 1,000` `d_max` values under `Δ_detect`, `POW`, its CI |
 | `c4_seam_verification.json` | the per-corpus round-trip flip assertions against `check_a7_composition`, including the pinned breaching-key sets |
-| `c4_diagnostics.json` | **report-only:** the `_strictly_monotone` sub-check's null fire-rate over the H₀ family; the per-`(stream, class)` marginal `d` distributions; the spread of `τ̂` recomputed independently on the first 100 H₀ corpora; the trajectory-preserving permutation null as a cross-check on the bootstrap |
+| `c4_diagnostics.json` | **report-only:** the `_strictly_monotone` sub-check's null fire-rate over the H₀ family; the **COMPOSITE** (split-half OR strictly-monotone) null fire-rate over the H₀ family — the fire-rate of the check as actually deployed (§7.2 claim rule); the §3.6 `POW′` blindness measurement with its binomial CI; the report-only cross-stream class-rate correlation (expected positive — worlds are shared across streams at the same index, §2.2); the per-`(stream, class)` marginal `d` distributions; the spread of `τ̂` recomputed independently on the first 100 H₀ corpora; the trajectory-preserving permutation null as a cross-check on the bootstrap |
 | `verdict.json` | one of `VALID` / `VALID_BUT_VACUOUS` / `INVALID` / `STRUCTURAL_REFUSAL`, with the deciding quantity named |
 
 None of the report-only diagnostics gates any outcome. Adding a gate to
@@ -760,12 +844,12 @@ to refuse.
 ```
 VALID              <=>  tau_min in [0.030, 0.130]        (§3.4 band)
                     AND tau_min <= 0.100                 (§3.2 window non-empty)
-                    AND FF  in [0.05, 0.15]              (§3.3 measured false-fire)
+                    AND FF_gate in [0.05, 0.15]          (§3.3, at the binding cell)
                     AND POW >= 0.80                      (§3.5 measured power)
 
 VALID_BUT_VACUOUS  <=>  all of the above EXCEPT POW >= 0.80
 
-INVALID            <=>  any of: band breach, empty window, FF outside interval
+INVALID            <=>  any of: band breach, empty window, FF_gate outside interval
 
 STRUCTURAL_REFUSAL <=>  hash / seam / loader / isolation / feasibility failure
 ```
@@ -776,17 +860,31 @@ STRUCTURAL_REFUSAL <=>  hash / seam / loader / isolation / feasibility failure
    A10) replacing `A7_CONSTANTS["composition_band_pp"] = 3.0` with
    `100 × τ`, filed forward-only, panel-reviewed, and operator-signed on
    its own surface. That amendment must carry on its face: the measured
-   `FF`, the measured `POW`, the report-only monotone null fire-rate, and
-   §5.3's transfer caveat. **If the measured monotone null fire-rate
-   exceeds 0.10, the amendment may still be filed but may NOT claim a
-   ≤10% composition false-fire rate** — the split-half half would be
-   calibrated and the monotone half would not.
+   `FF_gate` **and** the deployed-null `FF_1.0×`, each with its binomial
+   CI (§3.3); the measured `POW`; the report-only monotone null
+   fire-rate **and the COMPOSITE (split-half OR strictly-monotone) null
+   fire-rate over the H₀ family** (§6.3); and §5.3's transfer caveat.
+   **A10 may not use "≤10% composition false-fire" language unless the
+   COMPOSITE null fire-rate meets it** — the deployed gate is the OR of
+   the two sub-checks, so a calibrated split-half sitting beside an
+   uncalibrated monotone half may not be quoted as a calibrated check.
 2. **Then**, and only then, a **separate fresh-corpus collection
    pre-registration** — its own document, its own sign-off — which must
    independently satisfy A8 path-forward §5a (move the contested decisions
    upstream: parser #2027, retry budget, abstention decided in the
-   protocol) and §5b (register the multiverse with per-cell predictions,
-   not a winning cell).
+   protocol), §5b (register the multiverse with per-cell predictions,
+   not a winning cell), **and a third requirement, added here: it must
+   either register a cross-stream-differential instrument check (the A8
+   re-gate's G1-style design) addressing the §1.4 world-mixture
+   blindness, or explicitly register why it does not.**
+
+**Non-rehabilitation clause.** `VALID` does **not** constitute an
+endorsement of the split-half statistic as a drift detector beyond the
+single measured axis (§3.5's parity-asymmetric shift). The §1.4
+exchangeability / world-mixture finding stands **un-overridden by any
+value of `POW`**: a high `POW` shows the check can see the one drift
+shape it was pointed at, and §3.6's registered expectation is that it
+sees nothing else.
 
 A9 licenses **no** calls, **no** re-scoring, and **no** claim about A7's
 terminal.
@@ -816,12 +914,31 @@ precision, or more blocks rather than more slots per block).
 Which sub-condition fired is itself informative and must be reported:
 a band breach implicates the null generator or the forensic; an empty
 window says the check cannot be both correctly sized and informative; an
-`FF` breach says the bootstrap does not describe this design at 48
-clusters.
+`FF_gate` breach — measured at the **binding cell**, the cell that set
+τ_min — says the bootstrap does not describe this design at 48 clusters.
+That attribution is only valid because gate and derivation share a cell
+(§3.3). A low `FF_1.0×` under a τ bound by the 2.0× cell is **not** a
+bootstrap failure and does not gate: it is the conservatism of §2.4's
+max-over-cells aggregation, and it is reported, never adjudicated.
 
-### 7.5 `STRUCTURAL_REFUSAL` is not a scientific outcome
+### 7.5 `STRUCTURAL_REFUSAL` is not a scientific outcome — and not a tuning channel
 
 Fix and re-run. It carries no information about τ.
+
+A refusal loop must not become a parameter-search loop. Therefore:
+
+- **Re-runs after a STRUCTURAL_REFUSAL must be parameter-identical.** The
+  §4.1 table values, the §3.3 FF acceptance interval, the §3.5 POW
+  floor, `Δ_detect`, every seed, and the §4.3 index allocation may not
+  change across a refusal. The only thing a re-run may change is the
+  structural defect that caused the refusal (a wrong hash pinned, a
+  broken import, a compute allocation).
+- **The manifest records, for every attempt, a sha256 over the full
+  parameter set** (the §4.1 values + FF interval + POW floor + Δ_detect
+  + seeds + index allocation), so parameter identity across attempts is
+  checkable from the artifacts rather than asserted.
+- **Any parameter change requires a new signed amendment**, filed
+  forward-only per §9 — never a re-run under this document.
 
 ---
 
@@ -833,9 +950,11 @@ credibility available after unblinding."*
 1. **`τ_min` lands in `[0.06, 0.11]`.** Above the forensic's marginal
    0.065 (family-wise max over 18 comparisons at a coarser cluster grain),
    below 2× it.
-2. **The window is empty with material probability.** `τ_max = 0.100` and
-   the predicted `τ_min` interval overlap it; an `INVALID`-by-empty-window
-   is a plausible, and honest, modal-adjacent outcome.
+2. **If the study reaches a non-adoption verdict via `INVALID`, the
+   fired sub-condition is the empty window** — not the band, and not
+   `FF_gate`. `τ_max = 0.100` sits inside the predicted `τ_min` interval
+   from (1); this prediction is lost if a band breach or an `FF_gate`
+   breach fires instead.
 3. **`POW < 0.80` is the single most likely reason for non-adoption.**
    The A8 panel was unanimous, and a null that is true by construction is
    hard to make sensitive. `VALID_BUT_VACUOUS` is predicted at higher
@@ -876,10 +995,10 @@ own signature.
   differ?
 - **A9-Q2 — `τ_max = 0.100`.** Declared from `invalid_share_ceiling` /
   `a_null_overflow_ceiling`. It is tight enough that an empty window is a
-  live outcome (§8.2). Confirm, or register a different materiality
+  live outcome (§8 prediction (2)). Confirm, or register a different materiality
   anchor — but note that *loosening* it after seeing §8's prediction would
   be the tuning §7.4 refuses.
-- **A9-Q3 — compute budget.** `2,001` full-geometry corpora, CPU-only.
+- **A9-Q3 — compute budget.** `2,202` full-geometry corpora, CPU-only.
   §6.1.6 refuses above a 24 h projection. Confirm the ceiling.
 
 ```
