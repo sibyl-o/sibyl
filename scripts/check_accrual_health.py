@@ -35,15 +35,20 @@ def _settled_count(domain: str, window_days: int) -> int | None:
     try:
         from sibyl.db import SibylDatabase
 
+        # `from_env()`, NEVER the bare `SibylDatabase()`: the bare constructor
+        # builds its config from dataclass DEFAULTS — including `password=""` —
+        # so the pool connects without auth and psycopg2 raises "no password
+        # supplied" against gmk's Postgres. The broad except below then maps
+        # that to None, i.e. a permanently UNMEASURABLE M4 gauge that reports
+        # "PG unreachable?" while PG is perfectly reachable. Shipped that way in
+        # #2084 and caught on the first live reading (2026-09-02, gmk).
         db = SibylDatabase.from_env()
         # Provenance on every read (panel F18): from_env() trusts the ambient
         # environment, and a wrong-but-reachable DB_NAME returns a PLAUSIBLE
         # count rather than failing — the exported-DB_NAME lesson. The resolved
         # identity travels with the run log so a wrong target is auditable.
         ident = db.fetch_one_dict("SELECT current_database() AS db, inet_server_addr() AS host")
-        logger.info(
-            "settled-count source: db=%s host=%s", ident.get("db"), ident.get("host")
-        )
+        logger.info("settled-count source: db=%s host=%s", ident.get("db"), ident.get("host"))
         row = db.fetch_one_dict(
             "SELECT COUNT(*) AS n FROM alpha_event_ledger "
             "WHERE domain = %s AND settled_at >= NOW() - make_interval(days => %s) "

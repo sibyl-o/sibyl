@@ -17,6 +17,47 @@
 
 ## Per-Session Changelog
 
+### 2026-09-02 — VS-13 follow-up: the M4 gauge shipped blind (bare `SibylDatabase()`)
+
+The weekly accrual check filed the day before ran its first live reading on gmk
+and reported M4 as `detected` with *"settled-row count unavailable (PG
+unreachable?)"*. PG was reachable and answering. `_settled_count` opened the
+pool with the bare `SibylDatabase()` constructor, which builds its config from
+dataclass DEFAULTS — `password = ""` (`src/sibyl/db.py`) — so psycopg2 refused
+with `fe_sendauth: no password supplied` and the function's broad `except`
+mapped that to `None`, i.e. a **permanently unmeasurable** M4 starvation gauge.
+The trap is known and carries warning comments in four sibling scripts
+(`backfill_settlement_event_orphans.py`, `write_options_sleeve_returns.py`,
+`seed_strategy_sleeves.py`, `quarantine_fabricated_ledger_prices.py`); the new
+check walked into it anyway, and the misleading `(PG unreachable?)` wording is
+exactly why it read as an infrastructure blip rather than a defect.
+
+Fixed to `SibylDatabase.from_env()`. What the gauge actually measures, taken by
+hand on gmk 2026-09-02 with a correctly-configured pool: **0 settled
+non-backtest MLB ledger rows in 14 days** (60d: 973; all-time 1,283, last
+settlement **2026-08-11 02:12 UTC**). MLB is in season, so the honest reading is
+the registered `STARVED` detection — "the forward gate cannot accrue regardless
+of unit state" — not an unmeasurable one. M4 has produced nothing since the
+2026-08-08 look-1 FAIL that revoked `mlb_20260712`; its only ADR-025 sidecar is
+that 25-day-old verdict.
+
+Tests (`tests/unit/scripts/test_check_accrual_health.py`, 6): the fake models
+the ONE asymmetry that makes this a bug — bare constructor ⇒ empty password ⇒
+the real psycopg2 error string, `from_env()` ⇒ answers — so a fake that could
+not catch the bug cannot pass. Mutation-verified: reverting the constructor
+reddens 3 of the 6. A null test pins the premise against the REAL `db.py` (bare
+config password is `""`, `from_env()` reads `DB_PASSWORD`) so the guard becomes
+visibly redundant, rather than silently pointless, if db.py ever changes. The
+`None`-vs-`0` split is pinned both ways: a broken gauge must never read as a
+starved clock, and a starved clock must never read as a broken gauge.
+
+Not swept (reported, not touched): `scripts/generate_decision_look.py:527` and
+`scripts/audits/paper_trading_audit.py:435` carry the same bare constructor.
+The look generator fails SAFE — an unreadable registry POSTPONES a look of
+record under amendment 02 §4a rather than proceeding on a pin — but it would
+postpone for a fabricated reason. It is a pre-registered instrument and is left
+for a deliberate, separately-reviewed change.
+
 ### 2026-09-01 — VS-13: Wave-3b registered (§9 amendment #2 filed) + the weekly accrual health check
 
 The filing gate was measured MET on gmk: `evaluate_registration` returned

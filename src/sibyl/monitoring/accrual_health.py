@@ -380,8 +380,9 @@ def m4_reading(
         if n is None:
             unmeasurable = True
             inferred.append(
-                "settled-row count unavailable (PG unreachable?) — starvation cannot be "
-                "ruled out, which is not the same as absent"
+                "settled-row count unavailable — DB config defect or PG unreachable; see "
+                "journal for the caught error — starvation cannot be ruled out, which is "
+                "not the same as absent"
             )
         elif n == 0 and in_season:
             detected = True
