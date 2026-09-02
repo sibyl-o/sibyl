@@ -19,10 +19,25 @@ from sibyl.autopilot.equities_gate import PROMOTE_RATIO, decide, main
 _BASIS = "shared_calendar_cross_section"
 
 
-def _meta(ic: float, basis: str | None = _BASIS) -> dict:
+def _meta(ic: float, basis: str | None = _BASIS, *, provenance: bool = True) -> dict:
+    """Metadata in the shape `equities/trainer.py` actually writes.
+
+    The artifact provenance fields are included BY DEFAULT because the trainer
+    stamps `basis`, `artifact_trained_on_basis` and `artifact_scored_on_basis`
+    from one constant, so every freshly fit book has all three. The earlier
+    fixture emitted only `basis`, which is a shape no producer creates — and
+    tests built on an impossible shape cannot tell you what the gate does to
+    real books.
+
+    `provenance=False` returns the un-stamped shape deliberately, for the tests
+    that assert what happens when provenance is missing.
+    """
     m: dict = {"rank_ic": ic}
     if basis is not None:
         m["basis"] = basis
+        if provenance:
+            m["artifact_trained_on_basis"] = basis
+            m["artifact_scored_on_basis"] = basis
     return {"metrics": m}
 
 
@@ -219,7 +234,22 @@ class TestGateOnRecipeReportArtifact:
         assert decide(_meta(0.060), prod).promote
 
     def test_without_a_gate_bar_it_falls_back_to_rank_ic(self):
-        """Books that have not been rebaselined still compare on what they have."""
+        """A FRESHLY TRAINED book compares on what the trainer stamped.
+
+        The original docstring said "books that have not been rebaselined still
+        compare on what they have", and that was wrong in a way that propagated:
+        it was cited as the justification for letting an artifact with UNKNOWN
+        provenance stand in as a bar. This test never modelled such a book —
+        `_meta` supplies a `basis`, and a genuinely un-rebaselined book has none
+        and is refused a gate earlier (17 of 18 books on disk are in that
+        state).
+
+        What it actually covers is the shape `trainer.py` produces: basis and
+        both artifact-provenance fields stamped from one constant, no
+        `gate_bar_rank_ic` (which is hand-recorded at a rebaseline). For a book
+        just fit and scored the same way, the artifact IS the recipe on the
+        current basis.
+        """
         d = decide(_meta(0.060), _meta(0.0474))
         assert d.prod_ic == pytest.approx(0.0474)
 
@@ -442,15 +472,93 @@ class TestAHandicappedArtifactIsNotABar:
         d = decide(_meta(0.060), {"metrics": self._HANDICAPPED})
         assert "gate_bar_rank_ic" in d.reason and "retrain" in d.reason.lower()
 
-    def test_an_unrebaselined_book_still_compares_on_what_it_has(self):
-        """No handicap RECORDED is not the same as a handicap.
+    def test_UNRECORDED_provenance_is_refused_not_assumed_clean(self):
+        """Corrected: absence of a recorded handicap is not evidence of none.
 
-        Refusing here would break the exact books the fallback exists for, and
-        `basis` equality has already established a like-for-like comparison.
+        The first version of this fix fell back whenever no handicap was
+        RECORDED, justified by `test_without_a_gate_bar_it_falls_back_to_rank_ic`
+        and its docstring "books that have not been rebaselined still compare on
+        what they have". That justification was inherited without checking, and
+        it is false: that test builds its incumbent WITH a `basis`, while a
+        genuinely un-rebaselined book has none and is refused one gate earlier.
+        17 of the 18 equities books on disk are in that state.
+
+        Decisive: before ADR-028, v7's own metadata carried no provenance and
+        would have passed the permissive check — while being the exact artifact
+        the doctrine was written about.
         """
         d = decide(_meta(0.060), {"metrics": {"rank_ic": 0.0474, "basis": _BASIS}})
-        assert d.promote
-        assert d.prod_ic == pytest.approx(0.0474)
+        assert not d.promote
+        assert "provenance is unknown" in d.reason
+        assert d.prod_ic is None
+
+    @pytest.mark.parametrize(
+        "prov,why",
+        [
+            ({"artifact_trained_on_basis": _BASIS}, "only trained_on recorded"),
+            ({"artifact_scored_on_basis": _BASIS}, "only scored_on recorded"),
+            ({"artifact_trained_on_basis": "", "artifact_scored_on_basis": _BASIS}, "falsy"),
+        ],
+    )
+    def test_PARTIAL_provenance_is_refused(self, prov: dict, why: str):
+        """Half a record is not a record."""
+        d = decide(_meta(0.060), {"metrics": {"rank_ic": 0.0474, "basis": _BASIS, **prov}})
+        assert not d.promote, why
+        assert "provenance is unknown" in d.reason
+
+    def test_a_STALE_but_self_consistent_record_is_refused(self):
+        """trained == scored, and neither is the basis being compared on.
+
+        The nastiest shape: internally consistent provenance that describes a
+        DIFFERENT measurement world. The first version passed it, because it
+        only ever compared the two fields to each other.
+        """
+        d = decide(
+            _meta(0.060),
+            {
+                "metrics": {
+                    "rank_ic": 0.0474,
+                    "basis": _BASIS,
+                    "artifact_trained_on_basis": "per_ticker_phase",
+                    "artifact_scored_on_basis": "per_ticker_phase",
+                }
+            },
+        )
+        assert not d.promote
+        assert "still not this basis" in d.reason
+
+    def test_a_matching_SENTINEL_does_not_read_as_clean(self):
+        d = decide(
+            _meta(0.060),
+            {
+                "metrics": {
+                    "rank_ic": 0.0474,
+                    "basis": _BASIS,
+                    "artifact_trained_on_basis": "unknown",
+                    "artifact_scored_on_basis": "unknown",
+                }
+            },
+        )
+        assert not d.promote
+
+    def test_the_discriminating_window_is_actually_exercised(self):
+        """The earlier tests all used 0.060, which clears BOTH bars.
+
+        A candidate at 0.060 promotes whether the gate uses the artifact
+        (0.0474) or the recipe (0.0563), so those tests could not tell the two
+        apart — they passed for a reason unrelated to what they claimed. The
+        window where the choice MATTERS is [0.04503, 0.05348): above the
+        artifact ratio bar, below the recipe's.
+        """
+        window = 0.050
+        assert 0.0474 < window < 0.0563, "precondition: between the two bars"
+        clean = _meta(0.0474)  # trainer-shaped: provenance present and current
+        assert decide(_meta(window), clean).promote, "artifact bar admits it"
+        with_recipe = _meta(0.0474)
+        with_recipe["metrics"]["gate_bar_rank_ic"] = 0.0563
+        with_recipe["metrics"]["gate_bar_basis"] = _BASIS
+        d = decide(_meta(window), with_recipe)
+        assert not d.promote, "the RECIPE bar rejects the same candidate"
 
     def test_an_artifact_trained_and_scored_alike_is_not_handicapped(self):
         d = decide(
@@ -486,7 +594,13 @@ class TestAHandicappedArtifactIsNotABar:
         m = json.loads((repo / "models/equities_v7/metadata.json").read_text())["metrics"]
         assert m["artifact_trained_on_basis"] != m["artifact_scored_on_basis"]
         stripped = {k: v for k, v in m.items() if k != "gate_bar_rank_ic"}
-        assert not decide(_meta(0.060), {"metrics": stripped}).promote
+        d = decide(_meta(0.060), {"metrics": stripped})
+        assert not d.promote
+        # Pin the SPECIFIC refusal: "not promoted" alone would be satisfied by
+        # any unrelated rejection, so a future refactor could green this for the
+        # wrong reason.
+        assert "HANDICAPPED" in d.reason
+        assert d.prod_ic is None
 
 
 class TestTheHandicapCheckHasAProducer:

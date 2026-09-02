@@ -62,6 +62,53 @@ def _metrics(meta: dict[str, Any]) -> dict[str, Any]:
     return m if isinstance(m, dict) else {}
 
 
+def _artifact_unusable_as_bar(m: dict[str, Any]) -> str:
+    """Why this artifact's own rank_ic may not stand in for a recipe bar, or "".
+
+    The artifact number is only an honest bar when the weights were FIT and
+    SCORED the same way, and that way is the basis being compared on. v7 is the
+    counter-example the doctrine is built from: fit on fragmented per-ticker
+    cross-sections, scored on the full shared calendar, so its 0.0474 sits below
+    its own 0.0563 recipe bar and clearing it proves nothing about the recipe.
+
+    POSITIVE EVIDENCE ONLY. Absent or half-populated provenance is `unknown`,
+    not `clean` — before ADR-028, v7's own metadata would have been silent here
+    and passed. Note the producer (`equities/trainer.py`) can only ever emit the
+    not-handicapped value, since it stamps both fields from one constant; a
+    handicap is therefore always hand-recorded, which is precisely why its
+    absence cannot be trusted.
+    """
+    basis = m.get("basis")
+    trained_on = m.get("artifact_trained_on_basis")
+    scored_on = m.get("artifact_scored_on_basis")
+    missing = [
+        name
+        for name, value in (
+            ("artifact_trained_on_basis", trained_on),
+            ("artifact_scored_on_basis", scored_on),
+        )
+        if not value
+    ]
+    if missing:
+        return (
+            f"provenance is unknown ({', '.join(missing)} not recorded) — an "
+            "unrecorded handicap is indistinguishable from none"
+        )
+    if trained_on != scored_on:
+        return (
+            f"the artifact is HANDICAPPED (trained_on={trained_on!r} "
+            f"scored_on={scored_on!r}) — its rank_ic is depressed by the basis "
+            "change"
+        )
+    if trained_on != basis:
+        return (
+            f"the artifact was fit and scored on {trained_on!r}, but the "
+            f"comparison is on {basis!r} — self-consistent, and still not this "
+            "basis"
+        )
+    return ""
+
+
 def _rank_ic(meta: dict[str, Any]) -> float:
     m = _metrics(meta)
     return m.get("rank_ic") or m.get("ic") or meta.get("rank_ic") or meta.get("ic") or 0.0
@@ -235,39 +282,44 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
     # "the incumbent recipe has no measurable skill" — and truthiness would silently
     # substitute the artifact's number for it, gating on precisely the value the
     # paragraph above rejects.
-    # THE FALLBACK IS NOW CONDITIONAL ON WHETHER THE ARTIFACT IS HANDICAPPED.
+    # THE ARTIFACT FALLBACK REQUIRES POSITIVE EVIDENCE, not absent evidence.
     #
-    # A blanket refusal was the obvious reading of the paragraph above, and it is
-    # wrong: `test_without_a_gate_bar_it_falls_back_to_rank_ic` exists because
-    # "books that have not been rebaselined still compare on what they have," and
-    # refusing outright would make every pre-`gate_bar_rank_ic` book permanently
-    # uncomparable — the unclearable-gate failure in mirror image.
+    # An earlier revision refused only when a handicap was RECORDED
+    # (`artifact_trained_on_basis != artifact_scored_on_basis`) and fell back
+    # otherwise. Six panel legs showed that fails open in four reachable shapes:
+    # one field present, the other absent; both absent; both equal to each other
+    # but NOT to the current basis (a stale-but-self-consistent record); and a
+    # matching sentinel like "unknown". Absence of a recorded handicap is not
+    # evidence of comparability — before ADR-028, v7 itself would have passed
+    # that check.
     #
-    # The doctrine's objection is narrower than "never use the artifact". It is
-    # that v7's artifact number is DEPRESSED: weights fit on fragmented
-    # cross-sections, then scored on the full field. Clearing a handicapped
-    # number is not evidence of beating the recipe. That condition is RECORDED —
-    # `artifact_trained_on_basis` vs `artifact_scored_on_basis` — so it can be
-    # asked rather than assumed.
+    # The justification for the permissive version was also wrong, and it is
+    # worth recording why, because it was inherited rather than checked:
+    # `test_without_a_gate_bar_it_falls_back_to_rank_ic` is docstringed "books
+    # that have not been rebaselined still compare on what they have", but it
+    # builds its incumbent with a `basis`. A genuinely un-rebaselined book has
+    # none and is refused one gate earlier. 17 of the 18 equities books on disk
+    # are in exactly that state, so "a blanket refusal would strand the legacy
+    # books" was false: they are already refused, for a different and correct
+    # reason.
     #
-    # Absent those fields, there is no evidence of a handicap and `basis`
-    # equality above has already established a like-for-like comparison, so the
-    # fallback stands. Refusing on their absence would break exactly the books
-    # the fallback exists for.
+    # What the fallback DOES legitimately serve is a freshly trained incumbent.
+    # `trainer.py` stamps `basis` and both artifact fields from one constant but
+    # does NOT stamp `gate_bar_rank_ic` (that is recorded by hand at a
+    # rebaseline), so every newly fit book has provenance proving it was fit and
+    # scored the same way. For such a book the artifact IS the recipe on the
+    # current basis, and comparing against it is honest.
     m = _metrics(prod_meta)
     gate_bar = m.get("gate_bar_rank_ic")
     if gate_bar is None:
-        trained_on = m.get("artifact_trained_on_basis")
-        scored_on = m.get("artifact_scored_on_basis")
-        if trained_on and scored_on and trained_on != scored_on:
+        refusal = _artifact_unusable_as_bar(m)
+        if refusal:
             return GateDecision(
                 promote=False,
                 reason=(
-                    f"NO RECIPE BAR and the artifact is HANDICAPPED "
-                    f"(trained_on={trained_on!r} scored_on={scored_on!r}) — its "
-                    f"rank_ic is depressed by the basis change, so clearing it is "
-                    f"not evidence of beating the recipe. Retrain the incumbent's "
-                    f"recipe on {scored_on!r} and record gate_bar_rank_ic (ADR-028)"
+                    f"NO RECIPE BAR and the artifact cannot stand in for one: "
+                    f"{refusal}. Retrain the incumbent's recipe on "
+                    f"{m.get('basis')!r} and record gate_bar_rank_ic (ADR-028)"
                 ),
             )
     prod_ic = _rank_ic(prod_meta) if gate_bar is None else gate_bar
