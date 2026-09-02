@@ -78,15 +78,13 @@ class A9NullSeam:
     ``propose`` calls the frozen generator to get the ladders the
     calibration study will actually see, then INDEPENDENTLY re-derives the
     (nu, scale_mult, shift_sd) triple by duplicating the frozen draw
-    recipe verbatim (:meth:`_rederive_triple` — copied from
-    ``generators.py:126-147``, frozen blob sha
-    ``b8a64cbd631c28dcb0f72cb93d66966d1ab59e6b`` at the time of writing;
-    the brief's task cited ``b340a012...`` — see the task-2 report for
-    that discrepancy) and rebuilds the ladders from it via the imported
-    frozen ``_t_family_ladder``. If the rebuild doesn't reproduce the
-    frozen ladders bit-for-bit, the two recipes have drifted and this
-    raises :class:`SeamIdentityError` rather than silently attaching a
-    triple that doesn't actually describe the ladders it rides with.
+    recipe verbatim (:meth:`_rederive_triple` — duplicated from
+    generators.py NullJitterGenerator.propose, frozen sha256
+    b340a012...) and rebuilds the ladders from it via the imported frozen
+    ``_t_family_ladder``. If the rebuild doesn't reproduce the frozen
+    ladders bit-for-bit, the two recipes have drifted and this raises
+    :class:`SeamIdentityError` rather than silently attaching a triple
+    that doesn't actually describe the ladders it rides with.
     """
 
     def __init__(self, geom: FittedGeometry) -> None:
@@ -178,14 +176,26 @@ class DriftSpec:
     already consume (abstain/error/dup/invalid take priority; drift only
     ever substitutes in place of an ordinary seam draw).
 
+    Substitution probability = delta (the FULL delta, not delta/2) on each
+    affected half (ledger Ruling 4). With base ineligible rate b common to
+    both halves: a half forced-ineligible w.p. p realizes p*1 + (1-p)*b =
+    b + p*(1-b); a half forced-eligible w.p. p realizes p*0 + (1-p)*b =
+    b - p*b. The between-half GAP is the registered binding quantity
+    (Delta_detect):
+
     ``parity_asymmetric`` (H1): odd collection-index units substitute a
-    certain-ineligible proposal w.p. delta/2; even units substitute a
-    gate-screened-eligible proposal w.p. delta/2 — a differential shift
-    between the two halves.
+    certain-ineligible proposal w.p. delta; even units substitute a
+    gate-screened-eligible proposal w.p. delta — gap =
+    [b + delta*(1-b)] - [b - delta*b] = delta*(1-b) + delta*b = delta
+    exactly, independent of the base rate b (share split is
+    +delta*(1-b) on the odd half / -delta*b on the even half —
+    deliberately probability-symmetric, not share-symmetric).
 
     ``parity_symmetric`` (H1'): the odd-half's certain-ineligible
-    substitution is applied to BOTH halves w.p. delta/2 each — raises the
-    marginal ineligible rate with no differential between halves.
+    substitution is applied to BOTH halves w.p. delta each — gap = 0
+    exactly (both halves share the identical formula), while the marginal
+    ineligible rate rises to b + delta*(1-b), i.e. by delta*(1-b) above
+    baseline.
     """
 
     kind: Literal["parity_asymmetric", "parity_symmetric"]
@@ -309,20 +319,24 @@ class _C4NuisanceDriftGenerator:
         roll = drift_rng.random()
         parity = self._cidx % 2
 
+        # substitution probability = delta: gap = p(1-b) + p*b = p exactly,
+        # independent of base rate (ledger Ruling 4); share split is
+        # +Delta(1-b)/-Delta*b, deliberately probability-symmetric not
+        # share-symmetric.
         if drift.kind == "parity_symmetric":
             # the odd-half (certain-ineligible) branch applied at BOTH
             # parities — raises the marginal, no differential between halves
-            if roll < drift.delta / 2:
+            if roll < drift.delta:
                 return self._certain_ineligible_proposal(block, slot)
             return seam_proposal
 
         if drift.kind == "parity_asymmetric":
             if parity == 1:  # odd half: certain-ineligible substitution
-                if roll < drift.delta / 2:
+                if roll < drift.delta:
                     return self._certain_ineligible_proposal(block, slot)
                 return seam_proposal
             # even half: gate-screened-eligible substitution
-            if roll < drift.delta / 2:
+            if roll < drift.delta:
                 return self._eligible_proposal(seed, feedback, block=block, slot=slot)
             return seam_proposal
 

@@ -270,8 +270,9 @@ _WIDE_H_BLOCKS = 4
 _WIDE_SLOTS_PER_BLOCK = 6
 
 #: the drift-gap tests need much larger per-parity sample counts than the
-#: injection-realization tests: at delta=0.6 the target gap is delta/2=0.3
-#: and the ±0.04 tolerance is an ABSOLUTE width, so the per-half Bernoulli
+#: injection-realization tests: at delta=0.6 the target gap is delta=0.6
+#: (ledger Ruling 4 — substitution probability = delta, not delta/2) and
+#: the ±0.04 tolerance is an ABSOLUTE width, so the per-half Bernoulli
 #: noise (SE ~ sqrt(2*p*(1-p)/n)) must be driven down via n, not effect
 #: size. ~640 realized slots per parity keeps SE comfortably under half
 #: the tolerance width.
@@ -384,21 +385,19 @@ def _ineligible_share(rows: dict, stream: str, parity: int) -> float:
 def test_drift_parity_asymmetric_gap(tmp_path):
     """§Step 5 witness (H1). parity_asymmetric substitutes a certain-
     ineligible proposal on odd collection-index units and a gate-screened-
-    eligible proposal on even units, EACH at probability delta/2 (per the
-    brief's Step 5 mechanism, stated verbatim). Nuisance rates are held at
+    eligible proposal on even units, EACH at probability delta (ledger
+    Ruling 4 — the FULL delta, not delta/2). Nuisance rates are held at
     zero here to isolate the drift effect (drift only ever substitutes on
     the nuisance decorator's "normal path" in the first place).
 
-    NOTE on the target value: with an undrifted baseline ineligible rate B
-    common to both halves (by symmetry), the realized shares are
-    odd = (1-delta/2)*B + (delta/2)*1 and even = (1-delta/2)*B + (delta/2)*0,
-    so gap = odd - even = delta/2 exactly (the B terms cancel) — NOT delta.
-    This is a discrepancy between the brief's Step 5 mechanism spec
-    (delta/2 per half, stated twice, verbatim) and its test-expectation
-    prose ("gap ~= delta ±0.04") — flagged in the task-2 report. This test
-    asserts against the mathematically-correct realized quantity for the
-    mechanism AS SPECIFIED (delta/2), at the brief's stated ±0.04
-    tolerance."""
+    Target value: with an undrifted baseline ineligible rate B common to
+    both halves (by symmetry), the realized shares are
+    odd = (1-delta)*B + delta*1 = B + delta*(1-B) and
+    even = (1-delta)*B + delta*0 = B - delta*B, so
+    gap = odd - even = delta*(1-B) + delta*B = delta exactly (the B terms
+    cancel) — independent of the base rate. This IS the registered
+    binding quantity Delta_detect (ledger Ruling 4, correcting an earlier
+    delta/2-per-half draft that produced gap=delta/2)."""
     geom = _tiny_geometry()
     delta = 0.6
     drift = DriftSpec(kind="parity_asymmetric", stream="a_own", delta=delta)
@@ -423,14 +422,15 @@ def test_drift_parity_asymmetric_gap(tmp_path):
     odd_share = _ineligible_share(rows, "a_own", 1)
     even_share = _ineligible_share(rows, "a_own", 0)
     gap = odd_share - even_share
-    assert gap == pytest.approx(delta / 2, abs=0.04)
+    assert gap == pytest.approx(delta, abs=0.04)
 
 
 def test_drift_parity_symmetric_gap_near_zero_marginal_rises(tmp_path):
     """§Step 5 witness (H1'). parity_symmetric applies the certain-
-    ineligible substitution to BOTH parities (delta/2 each) — the
-    between-half gap should be ~0 while the marginal ineligible rate rises
-    above the undrifted baseline."""
+    ineligible substitution to BOTH parities (probability delta each,
+    ledger Ruling 4) — the between-half gap should be ~0 while the
+    marginal ineligible rate rises by ~delta*(1-B) above the undrifted
+    baseline."""
     geom = _tiny_geometry()
     delta = 0.6
     drift = DriftSpec(kind="parity_symmetric", stream="a_own", delta=delta)
