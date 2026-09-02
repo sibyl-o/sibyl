@@ -77,6 +77,12 @@ fired. This filing does not claim the extension remains available to a future
 attempt: whether any §8 re-run design carries a fresh extension is for that
 amendment to state.
 
+## Disposition (2026-09-02, after this filing)
+
+The operator adopted **accept-unanswerable** per the unanimous 7-leg F20
+consult — recorded as the pre-registration's first §8 entry (with the named
+reopen trigger). No re-run is authorized.
+
 ## Ops footnote
 
 The collision (item 2) cost one extra ~3h determinism cycle and is recorded in
