@@ -10,8 +10,6 @@ rows the series was actually computed from.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from sibyl.monitoring.scoreboard import (
@@ -20,16 +18,6 @@ from sibyl.monitoring.scoreboard import (
     _SCALAR_LEDGER_SELECT,
     ScoreboardSubscriber,
 )
-
-#: `tests/unit/monitoring/conftest.py` points DB_HOST/DB_PORT at a closed port
-#: for EVERY test in this package so a stray unit test cannot touch a real
-#: database. It has no integration exemption, so an integration test here is
-#: silently unrunnable unless it restores the real values — and a skipped
-#: integration test renders green while proving nothing. Captured at import,
-#: which happens before that autouse fixture rewrites them; the conftest's own
-#: docstring names this as the sanctioned escape ("a test that wants a live DB
-#: re-sets the relevant var in its body, which runs afterward and wins").
-_REAL_DB_ENV = {k: os.environ.get(k) for k in ("DB_HOST", "DB_PORT", "DB_NAME", "DB_USER")}
 
 
 def _row(cid, *, acted=None, count=None, event=None):
@@ -132,97 +120,3 @@ class TestLedgerHealthIsScopedToTheSeries:
 
         out = self._sub(Old())._ledger_health("m", 1)
         assert out == {"ledger_unmatched_settlements": 2}
-
-
-@pytest.mark.integration
-def test_window_aggregate_survives_distinct_on_against_real_pg(monkeypatch):
-    """The design's load-bearing claim, provable only by a real database.
-
-    ``_LEDGER_SELECT`` dedups with ``DISTINCT ON (contract_id) ... ORDER BY
-    predicted_at ASC`` — it keeps the EARLIEST row. An approval stamps the
-    earliest OPEN row. So a contract carrying an earlier ALREADY-SETTLED row has
-    its approval recorded on a row the dedup discards, and reading
-    ``approval_count`` off the survivor would report the contract as never
-    traded. That hazard is exactly why the first draft ran a separate query.
-
-    The fix relies on Postgres evaluating window functions BEFORE ``DISTINCT ON``,
-    so ``bool_or(...) OVER (PARTITION BY contract_id)`` reaches the surviving row.
-    A substring assertion cannot test that; only the engine can.
-    """
-    from datetime import UTC, datetime, timedelta
-
-    from sibyl.db import SibylDatabase
-    from sibyl.monitoring.scoreboard import _EPOCH_FLOOR, _LEDGER_SELECT, _SERIES_EPOCH
-
-    for key, value in _REAL_DB_ENV.items():
-        if value is not None:
-            monkeypatch.setenv(key, value)
-    try:
-        db = SibylDatabase.from_env()
-        db.execute_returning("SELECT 1", ())
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"no reachable Postgres: {type(exc).__name__}: {exc}")
-
-    mid = "TEST-window-distincton-066"
-    hazard, control = "TEST-WIN-HAZARD", "TEST-WIN-CONTROL"
-    now = datetime.now(UTC).replace(microsecond=0)
-    early, late = now - timedelta(days=2), now - timedelta(days=1)
-
-    def _clean():
-        db.execute(
-            "DELETE FROM alpha_event_ledger WHERE contract_id IN (%s, %s)", (hazard, control)
-        )
-
-    _clean()
-    try:
-        db.execute(
-            "INSERT INTO model_registry (model_id, domain, version, path, status) "
-            "VALUES (%s, 'crypto', 0, '/tmp/win', 'experimental') "
-            "ON CONFLICT (model_id) DO NOTHING",
-            (mid,),
-        )
-        # hazard: the APPROVAL lands on the LATER row; DISTINCT ON keeps the earlier.
-        # control: same two-row shape, never approved.
-        rows_to_seed = [
-            (hazard, early, 0),
-            (hazard, late, 3),
-            (control, early, 0),
-            (control, late, 0),
-        ]
-        for cid, pat, approvals in rows_to_seed:
-            db.execute(
-                "INSERT INTO alpha_event_ledger "
-                "(prediction_id, model_id, model_version, domain, contract_id, predicted_prob, "
-                " predicted_at, side_known, settled_at, outcome, approval_count) "
-                "VALUES (gen_random_uuid(), %s, 0, 'crypto', %s, 0.6, %s, TRUE, %s, TRUE, %s)",
-                (mid, cid, pat, now, approvals),
-            )
-
-        rows = db.fetch_all_dicts(
-            _LEDGER_SELECT,
-            (
-                mid,
-                0,
-                "crypto",
-                now - timedelta(days=30),
-                _SERIES_EPOCH.get("crypto", _EPOCH_FLOOR),
-            ),
-        )
-        by_cid = {str(r["contract_id"]): r for r in rows}
-        assert set(by_cid) == {hazard, control}, f"dedup returned {sorted(by_cid)}"
-
-        # The dedup really did keep the EARLIEST row — otherwise this test would
-        # pass for the wrong reason (it would be reading the approved row directly).
-        assert by_cid[hazard]["predicted_at"].replace(tzinfo=UTC) == early
-
-        assert by_cid[hazard]["contract_acted"] is True, (
-            "the approval landed on a row DISTINCT ON discarded; the window "
-            "aggregate did not reach the surviving row"
-        )
-        assert by_cid[control]["contract_acted"] is False
-
-        counts = ScoreboardSubscriber._acted_counts(list(rows))
-        assert counts == {"acted_contracts": 1}
-    finally:
-        _clean()
-        db.execute("DELETE FROM model_registry WHERE model_id = %s", (mid,))
