@@ -35,7 +35,16 @@ with §4.4's "pre-flight assertion". A seventh precondition,
 ``parameter_identity``, runs FIRST: §7.5 registers that "re-runs after a
 STRUCTURAL_REFUSAL must be parameter-identical" and that identity must be
 "checkable from the artifacts rather than asserted", so this driver CHECKS it
-against the attempt lineage in ``manifest.json`` instead of merely recording it.
+against the attempt lineage in ``manifest.json`` instead of merely recording it
+— and seals the parameter set itself to ``c4_parameters.json`` on every
+attempt, since a sha whose bytes exist nowhere is not checkable from the
+artifacts.
+
+Ahead of even that sits :func:`validate_paths`, which is a config check rather
+than a precondition: the preconditions can only run once ``out_dir`` exists (a
+refusal outcome has to be able to persist), so the one thing that must be
+settled BEFORE any ``mkdir`` is whether ``out_dir`` — or the geometry argument
+— resolves into §4.4's sealed corpus.
 """
 
 from __future__ import annotations
@@ -90,6 +99,7 @@ from sibyl.research.rsi_experiment.a9_stats import (
     verdict,
 )
 from sibyl.research.rsi_experiment.canary import InstrumentRefusal
+from sibyl.research.rsi_experiment.state import SlotStatus
 from sibyl.research.rsi_experiment.worlds import incumbent_generated
 
 # ============================================================================
@@ -144,6 +154,20 @@ FEASIBILITY_CEILING_HOURS = 24.0
 #: §4.4 — never an input, never re-read, never pooled.
 SEALED_CORPUS_REL = "data/research/rsi_run4_a7"
 
+#: §7.5's parameter FILE of record. §7.5 requires that "the file's path and
+#: its sha256 are recorded in manifest.json for every attempt, so parameter
+#: identity across attempts is checkable from the artifacts rather than
+#: asserted" — a sha alone is not checkable; the bytes it hashes must exist.
+PARAMETER_FILE_NAME = "c4_parameters.json"
+
+#: The ONE modeled ERROR class (§2.4's ``p_error`` injection vehicle). The
+#: frozen collector renders an uncaught slot exception as
+#: ``"error: {type(exc).__name__}: {exc}"`` into the row's ``invalid_text``
+#: (a7_collector.py's ``except Exception`` arm), so an ERROR row whose text
+#: does not name this class is a PIPELINE DEFECT wearing a data row's
+#: clothing. §7.5's boundary: that is a structural refusal, never a datum.
+MODELED_ERROR_SIGNATURE = "A9InjectedError"
+
 PREREG_REL = "docs/preregistration/2026-09-02-a9-composition-tolerance-calibration.md"
 #: The §9 sign-off surface. §6.1.1's "operator signature recorded in §9" is
 #: satisfied by the merged document itself (merge-as-signature, PR #2085).
@@ -179,6 +203,7 @@ PRECONDITION_ORDER: tuple[str, ...] = (
 
 #: §6.3 artifacts of record (manifest last — it seals the others).
 ARTIFACT_NAMES: tuple[str, ...] = (
+    PARAMETER_FILE_NAME,
     "c4_derivation.json",
     "c4_operating_characteristics.json",
     "c4_power.json",
@@ -196,6 +221,11 @@ _EXIT_CODES = {
 }
 
 _MODEL_ID = "a9-c4-null-jitter"
+
+#: ``--feasibility-only`` exits 0, which is also VALID's code (§6.2). The
+#: manifest records ``mode="feasibility_only"``, but stdout is what a human
+#: and a log grep read, so the mode is announced there too.
+FEASIBILITY_ONLY_BANNER = "FEASIBILITY-ONLY MODE — exit 0 is NOT a study verdict"
 
 #: 95% two-sided normal quantile, for the report-only Wilson intervals.
 _Z95 = 1.959963984540054
@@ -727,6 +757,33 @@ def feasibility_record(*, probe_seconds: float, n_corpora: int) -> dict[str, Any
 # ============================================================================
 
 
+def assert_error_rows_are_modeled(corpus: A7Corpus, *, index: int, cell: float) -> None:
+    """Every ERROR-status row must be §2.4's INJECTED error and nothing else.
+
+    Defence-in-depth behind :class:`SeamIdentityError`'s ``InstrumentRefusal``
+    base, and the POSITIVE half of the same argument: the frozen collector's
+    per-slot ladder ends in ``except Exception -> ERROR row``, so ANY
+    unmodeled defect on the proposal path (a seam bug, an environment
+    failure, a drifted frozen surface) is silently rendered as data — a code
+    bug scored as science, which §7.5 forbids. The collector stamps
+    ``"error: {ExcName}: {msg}"`` into ``invalid_text``, so the modeled class
+    is checkable by name; anything else refuses the whole corpus.
+    """
+    for row in corpus.rows:
+        if row.get("status") != SlotStatus.ERROR.value:
+            continue
+        text = row.get("invalid_text") or ""
+        if MODELED_ERROR_SIGNATURE not in text:
+            raise StructuralRefusal(
+                f"corpus r={index} cell={cell}: ERROR row at "
+                f"{row.get('stream')}/{row.get('collection_index')}/{row.get('block')}/"
+                f"{row.get('slot')} is not the modeled {MODELED_ERROR_SIGNATURE} injection — "
+                f"invalid_text={text!r}. §7.5: an unmodeled pipeline defect rendered as an "
+                "ERROR data row would be scored as a scientific verdict",
+                precondition="unmodeled_error_row",
+            )
+
+
 def make_corpus(
     *,
     index: int,
@@ -797,13 +854,15 @@ def make_corpus(
             ),
         )
         snapshot_path.write_text("".join(json.dumps(r) + "\n" for r in ordered), encoding="utf-8")
-        return A7Corpus.load(
+        corpus = A7Corpus.load(
             str(snapshot_path),
             k_pairs=ov.k_pairs,
             h_blocks=ov.h_blocks,
             slots_per_block=ov.slots_per_block,
             expected_rounds=ov.n_rounds,
         )
+        assert_error_rows_are_modeled(corpus, index=index, cell=cell)
+        return corpus
     except InstrumentRefusal as exc:
         # A9DriftRefusal and every frozen-collector refusal land here: a
         # refusal aborts the round loudly and must never become a data row.
@@ -1068,6 +1127,35 @@ def _pre_sealed_corpus_isolation(cfg: _RunConfig, ov: _TestOverrides, st: _Prefl
         )
 
 
+def validate_paths(cfg: _RunConfig, ov: _TestOverrides) -> None:
+    """§4.4 as a PATH invariant, decided before a single directory is created.
+
+    ``_pre_sealed_corpus_isolation`` refuses when the sealed corpus is
+    READABLE; that is the reading half. This is the writing half, and it has
+    to run earlier than any precondition, because ``run()`` must ``mkdir``
+    the out-dir before the preflight (a refusal outcome has to be able to
+    persist). An ``--out-dir`` pointed at — or under — the sealed root would
+    therefore deposit ``verdict.json`` and ``manifest.json`` INSIDE
+    ``data/research/rsi_run4_a7`` on the refusal path, mutating the very
+    corpus §4.4 seals shut.
+
+    Pure path computation: ``Path.resolve()`` + ``is_relative_to``, no
+    ``exists()`` test, so an out-dir under a not-yet-created sealed root
+    refuses too (that is exactly the case that would CREATE it). Nothing is
+    written on this refusal — writing is the thing being refused.
+    """
+    sealed = (ov.resolved_sealed_root() / SEALED_CORPUS_REL).resolve()
+    for label, raw in (("out_dir", cfg.out_dir), ("geometry", cfg.geometry)):
+        path = Path(raw).resolve()
+        if path == sealed or path.is_relative_to(sealed):
+            raise StructuralRefusal(
+                f"SEALED-CORPUS ISOLATION: --{label.replace('_', '-')} {path} resolves to or "
+                f"under the sealed run-4 corpus at {sealed}. §4.4 — the sealed corpus is never "
+                "an input and is never written to; nothing has been created",
+                precondition="path_isolation",
+            )
+
+
 def _pre_seam_round_trip(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
     """§6.1.4: the SACRIFICIAL corpus at reserved index 1001, generated FIRST,
     at the FIXED 1.0× cell so the precondition cannot depend on the not-yet-
@@ -1151,12 +1239,26 @@ def launch_block() -> str:
 # ============================================================================
 
 
+def seal_parameter_file(cfg: _RunConfig, param_set: dict[str, Any]) -> dict[str, str]:
+    """Write §7.5's parameter FILE of record and return the manifest's record
+    of it (path + sha256).
+
+    ``write_sealed`` hashes exactly ``canonical_json(param_set)`` and so does
+    ``parameter_set_sha`` — the two are definitionally the same digest, which
+    is what makes the file a CHECK rather than a second, drifting claim. That
+    identity is pinned by test rather than assumed.
+    """
+    path = cfg.out_dir / PARAMETER_FILE_NAME
+    return {"path": str(path), "sha256": write_sealed(path, param_set)}
+
+
 def _write_outcome(
     cfg: _RunConfig,
     *,
     verdict_obj: dict[str, Any],
     artifacts: dict[str, str],
     binding_cell: float | None,
+    param_set: dict[str, Any],
     param_sha: str,
     attempt: int,
     prior_attempts: list[dict[str, Any]],
@@ -1164,13 +1266,15 @@ def _write_outcome(
 ) -> None:
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
     artifacts = dict(artifacts)
+    param_file = seal_parameter_file(cfg, param_set)
+    artifacts[PARAMETER_FILE_NAME] = param_file["sha256"]
     artifacts["verdict.json"] = write_sealed(cfg.out_dir / "verdict.json", verdict_obj)
     record = build_manifest(
         artifacts=artifacts,
         binding_cell=binding_cell,
         param_sha=param_sha,
         attempt=attempt,
-        metadata=metadata,
+        metadata={**metadata, "parameter_file": param_file},
     )
     write_sealed(cfg.out_dir / "manifest.json", {"attempts": [*prior_attempts, record]})
 
@@ -1188,11 +1292,20 @@ def _refusal_metadata(st: _Preflight, exc: StructuralRefusal) -> dict[str, Any]:
 
 def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
     """Execute one attempt. Returns the §6.2 exit code."""
+    # BEFORE any mkdir: a refusal outcome must be able to persist, so the
+    # out-dir is created ahead of the preflight — which means an out-dir
+    # inside the sealed root would be created before anything could object.
+    try:
+        validate_paths(cfg, ov)
+    except StructuralRefusal as exc:
+        print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
+        return 1
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
     st = _Preflight()
     try:
         _preflight(cfg, ov, st)
     except StructuralRefusal as exc:
+        param_set = st.param_set or parameter_set(ov)
         _write_outcome(
             cfg,
             verdict_obj={
@@ -1203,7 +1316,8 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
             },
             artifacts={},
             binding_cell=None,
-            param_sha=st.param_sha or parameter_set_sha(parameter_set(ov)),
+            param_set=param_set,
+            param_sha=st.param_sha or parameter_set_sha(param_set),
             attempt=st.attempt,
             prior_attempts=st.prior_attempts,
             metadata=_refusal_metadata(st, exc),
@@ -1214,15 +1328,20 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
     if cfg.feasibility_only:
         seam_sha = write_sealed(
             cfg.out_dir / "c4_seam_verification.json",
-            {"sacrificial": st.seam, "per_corpus": []},
+            {"sacrificial": st.seam, "per_corpus": [], "one_x": "not_collected"},
         )
+        param_file = seal_parameter_file(cfg, st.param_set)
         record = build_manifest(
-            artifacts={"c4_seam_verification.json": seam_sha},
+            artifacts={
+                "c4_seam_verification.json": seam_sha,
+                PARAMETER_FILE_NAME: param_file["sha256"],
+            },
             binding_cell=None,
             param_sha=st.param_sha,
             attempt=st.attempt,
             metadata={
                 "mode": "feasibility_only",
+                "parameter_file": param_file,
                 "preconditions_run": list(st.trace),
                 "frozen_surface_sha256": dict(st.frozen_sha),
                 "geometry_sha256": st.geometry_sha,
@@ -1231,6 +1350,10 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
             },
         )
         write_sealed(cfg.out_dir / "manifest.json", {"attempts": [*st.prior_attempts, record]})
+        # exit 0 here is VALID's code, and this run produced NO verdict — say
+        # so on stdout, unmistakably, so a reader (or a log grep) cannot take
+        # a clean exit for an adoption
+        print(FEASIBILITY_ONLY_BANNER)
         print(json.dumps(st.feasibility, indent=2))
         return 0
 
@@ -1247,6 +1370,7 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
             },
             artifacts={},
             binding_cell=None,
+            param_set=st.param_set,
             param_sha=st.param_sha,
             attempt=st.attempt,
             prior_attempts=st.prior_attempts,
@@ -1278,7 +1402,10 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     boot_rng = random.Random(bootstrap_seed())
     per_cell_q90: dict[float, float] = {}
     per_cell_detail: dict[str, Any] = {}
-    seam_records: list[dict[str, Any]] = [st.seam]
+    # the sacrificial record rides its OWN key in c4_seam_verification.json;
+    # duplicating it into per_corpus would silently make r=1001 look like a
+    # member of an analysis family it is asserted out of (§4.3)
+    seam_records: list[dict[str, Any]] = []
     derivation_corpora: dict[float, A7Corpus] = {}
     for cell in NUISANCE_CELLS:
         corpus = make(DERIVATION_INDEX, cell=cell, drift=None)
@@ -1327,7 +1454,15 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
         family="h1_prime",
         make=make,
     )
-    for group in (h0["binding"], h0["one_x"], h1["records"], h1p["records"]):
+    # when the binding cell IS 1.0x, h0["one_x"] holds the very same records
+    # as h0["binding"] (no re-dose happened) — writing them twice would
+    # inflate per_corpus with records no second corpus ever produced, so the
+    # aliasing is stated explicitly instead (see "one_x" below)
+    groups = [h0["binding"]]
+    if h0["re_dosed"]:
+        groups.append(h0["one_x"])
+    groups += [h1["records"], h1p["records"]]
+    for group in groups:
         seam_records.extend(rec["seam"] for rec in group)
 
     ff_gate = h0["ff_gate"]
@@ -1375,7 +1510,7 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
             "binding_cell": binding_cell,
             "tau": tau,
             "n": h0["n_binding"],
-            "d_max_binding": [rec["d_max"] for rec in h0["binding"]],
+            "d_max_binding": _keyed_d_max(h0["binding"]),
             "ff_gate": ff_gate,
             "ff_gate_ci": list(h0["ff_gate_ci"]),
             "ff_one_x": h0["ff_one_x"],
@@ -1392,7 +1527,7 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
             "cell": 1.0,
             "drift": h1["drift"],
             "n": h1["n"],
-            "d_max": [rec["d_max"] for rec in h1["records"]],
+            "d_max": _keyed_d_max(h1["records"]),
             "pow": pow_,
             "pow_ci": list(h1["ci"]),
             "pow_floor": POW_FLOOR,
@@ -1400,7 +1535,11 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     )
     artifacts["c4_seam_verification.json"] = write_sealed(
         cfg.out_dir / "c4_seam_verification.json",
-        {"sacrificial": st.seam, "per_corpus": seam_records},
+        {
+            "sacrificial": st.seam,
+            "per_corpus": seam_records,
+            "one_x": "distinct_records_in_per_corpus" if h0["re_dosed"] else "same_as_binding",
+        },
     )
     artifacts["c4_diagnostics.json"] = write_sealed(
         cfg.out_dir / "c4_diagnostics.json",
@@ -1468,6 +1607,7 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
         verdict_obj=verdict_obj,
         artifacts=artifacts,
         binding_cell=binding_cell,
+        param_set=st.param_set,
         param_sha=st.param_sha,
         attempt=st.attempt,
         prior_attempts=st.prior_attempts,
@@ -1491,6 +1631,15 @@ def _generated_count(ov: _TestOverrides, h0: dict[str, Any]) -> int:
     was not already 1.0× + H₁ + H₁′."""
     redose = int(h0["n_one_x"]) if h0["re_dosed"] else 0
     return 1 + len(NUISANCE_CELLS) + int(h0["n_binding"]) + redose + ov.r1 + ov.r1_prime
+
+
+def _keyed_d_max(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """§6.3's ``d_max`` values, each carrying the corpus index that produced
+    it. Registered §6.3 asks only for "the d_max values"; keying them is
+    additive, and it is what makes an r-to-value correspondence readable from
+    the artifact rather than inferred from list position (a positional list
+    silently re-associates if the family order ever changes)."""
+    return [{"r": rec["index"], "d_max": rec["d_max"]} for rec in records]
 
 
 def _rate(flags: Sequence[bool]) -> float | None:

@@ -29,6 +29,7 @@ Two risks:
 
 from __future__ import annotations
 
+import json
 import random
 
 import numpy as np
@@ -260,6 +261,58 @@ def test_seam_identity_error_on_recipe_drift(monkeypatch):
     monkeypatch.setattr(seam, "_rederive_triple", drifted)
     with pytest.raises(SeamIdentityError):
         seam.propose(0, [])
+
+
+class _DriftedSeamGen:
+    """An :class:`A9NullSeam` whose private re-derivation has drifted, bound
+    as a whole generator so the drift meets the FROZEN collector rather than
+    a bare ``propose`` call."""
+
+    def __init__(self, geom):
+        self._seam = A9NullSeam(geom)
+        original = self._seam._rederive_triple
+        # instance attribute shadows the bound method — same mechanism as
+        # the monkeypatch above, but it survives into the collector's call
+        self._seam._rederive_triple = lambda seed: (
+            original(seed)[0] + 1.0,
+            original(seed)[1],
+            original(seed)[2],
+        )
+
+    def propose(self, seed, feedback):
+        return self._seam.propose(seed, feedback)
+
+
+def test_seam_identity_error_is_not_swallowed_into_error_rows(tmp_path):
+    """C-1, the mirror of ``test_bare_null_generator_is_degenerate``.
+
+    The frozen collector's per-slot ladder is ``except InstrumentRefusal:
+    raise`` / ``except InvalidArtifact`` / ``except Exception -> ERROR row``.
+    A recipe-drift failure is a CODE BUG, so it must take the first arm and
+    abort the round: were :class:`SeamIdentityError` a bare ``Exception``, a
+    drifted ``_rederive_triple`` would instead produce an all-``error``
+    corpus that passes the strict loader and is scored as a scientific
+    verdict (§7.5's boundary — a code bug rendered as science).
+    """
+    geom = _tiny_geometry()
+
+    def factory(stream, cidx, batches):
+        return _DriftedSeamGen(geom)
+
+    # the BEHAVIORAL half first, so a mutation back to a bare Exception
+    # reddens on what actually goes wrong (ERROR rows) rather than only on
+    # the class-hierarchy assertion below
+    with pytest.raises(SeamIdentityError):
+        _mini_round(factory, tmp_path)
+
+    ledger = tmp_path / "a9seam_corpus.jsonl"
+    committed = (
+        [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+        if ledger.exists()
+        else []
+    )
+    assert not [r for r in committed if r.get("status") == "error"], committed
+    assert issubclass(SeamIdentityError, InstrumentRefusal)
 
 
 #: geometry shared by the nuisance/drift decorator tests below — bigger

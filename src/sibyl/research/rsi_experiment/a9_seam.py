@@ -57,10 +57,20 @@ from sibyl.research.rsi_experiment.state import A34_BOUNDS, HarnessBug, SlotStat
 _MAX_DRIFT_REDRAWS = 200
 
 
-class SeamIdentityError(Exception):
+class SeamIdentityError(InstrumentRefusal):
     """The seam's independently re-derived ladder diverged from the frozen
     generator's own — the duplicated draw recipe has drifted from
-    generators.py. Structural refusal: never silently swallowed."""
+    generators.py. Structural refusal: never silently swallowed.
+
+    InstrumentRefusal subclass (the :class:`A9DriftRefusal` precedent, and
+    the reason it is a subclass rather than a bare ``Exception``): the
+    frozen collector's per-slot ladder is ``except InstrumentRefusal: raise
+    / except InvalidArtifact / except Exception -> ERROR row``. A plain
+    ``Exception`` here would therefore be swallowed into ERROR-status DATA
+    rows — a drifted ``_rederive_triple`` would yield an all-error corpus
+    that passes the strict loader and lands as an INVALID *scientific*
+    verdict, rendering a code bug as science (the §7.5 boundary). Recipe
+    drift is instrument malfunction and must abort the round."""
 
 
 class A9InjectedError(Exception):

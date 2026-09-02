@@ -20,24 +20,30 @@ exact value (Ruling 10's unit discrimination needs d_max strictly between
 
 from __future__ import annotations
 
+import ast
 import dataclasses
+import hashlib
 import importlib.util
+import inspect
 import json
 import math
 import random
 import sys
+import textwrap
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from sibyl.monitoring.exit_contract import lint_launch_text
+from sibyl.research.rsi_experiment import a9_stats
 from sibyl.research.rsi_experiment.a7_collector import (
     A7_CORPUS_SCHEMA_VERSION,
     world_block_id,
 )
 from sibyl.research.rsi_experiment.a7_constants import TOKEN_RENDERINGS
 from sibyl.research.rsi_experiment.a7_corpus import A7Corpus
+from sibyl.research.rsi_experiment.a9_seam import A9DriftRefusal
 from sibyl.research.rsi_experiment.collector import unit_map
 from sibyl.research.rsi_experiment.gate import EventBatch
 from sibyl.research.rsi_experiment.generators import FittedGeometry
@@ -127,6 +133,24 @@ def _grid_corpus(
         for slot in range(slots_per_block)
     ]
     return A7Corpus(rows, k_pairs=k_pairs, h_blocks=h_blocks, slots_per_block=slots_per_block)
+
+
+def _error_row_corpus(text: str | None) -> A7Corpus:
+    """A grid whose ``f``/even/0/0 slot is an ERROR row carrying ``text`` as
+    its ``invalid_text`` — the field the frozen collector stamps
+    ``"error: {ExcName}: {msg}"`` into (a7_collector.py's ``except
+    Exception`` arm)."""
+
+    def status_of(stream, rnd, cidx, block, slot):
+        if stream == "f" and cidx == 0 and block == 0 and slot == 0:
+            return "error"
+        return "gated_scored"
+
+    corpus = _grid_corpus(status_of)
+    for row in corpus.rows:
+        if row["status"] == "error":
+            row["invalid_text"] = text
+    return corpus
 
 
 def _one_ineligible_corpus() -> A7Corpus:
@@ -640,6 +664,236 @@ def test_h0_family_refuses_a_short_re_dose_family():
         drv.collect_h0_family(range(1, 4), binding_cell=2.0, tau=0.5, make=make)
 
 
+# ---------------- §7.5: an ERROR row is §2.4's injection or nothing -------
+
+
+def test_error_row_scan_matches_the_frozen_collectors_text_format():
+    """The scan matches the collector's REAL rendering, not a guess: the
+    frozen ``except Exception`` arm writes ``f"error: {type(exc).__name__}:
+    {exc}"`` into ``invalid_text``, so the modeled class is checkable by
+    name."""
+    modeled = "error: A9InjectedError: a9-nuisance injected error at a_null/0/1/0"
+    drv.assert_error_rows_are_modeled(_error_row_corpus(modeled), index=1, cell=1.0)
+
+    for foreign in (
+        "error: RuntimeError: unmodeled pipeline defect",
+        "error: SeamIdentityError: recipe drift",
+        "",
+        None,
+    ):
+        with pytest.raises(drv.StructuralRefusal) as exc:
+            drv.assert_error_rows_are_modeled(_error_row_corpus(foreign), index=1, cell=1.0)
+        assert exc.value.precondition == "unmodeled_error_row"
+
+
+@pytest.mark.timeout(180)
+def test_make_corpus_accepts_the_modeled_injected_error_rows(tmp_path):
+    """The POSITIVE half: a corpus whose ERROR rows are exactly §2.4's
+    ``p_error`` injection passes, and the test is not vacuous — the amplified
+    cell really does produce ERROR rows."""
+    _cfg, ov = _mini_env(tmp_path)
+    corpus = drv.make_corpus(
+        index=1, cell=50.0, drift=None, ov=ov, geom=_tiny_geometry(), base_batch=_mini_batch(0)
+    )
+    errors = [r for r in corpus.rows if r["status"] == "error"]
+    assert errors, "amplified p_error produced no ERROR rows — the check would be vacuous"
+    assert all(drv.MODELED_ERROR_SIGNATURE in (r["invalid_text"] or "") for r in errors)
+
+
+@pytest.mark.timeout(180)
+def test_make_corpus_refuses_an_unmodeled_error_row(tmp_path, monkeypatch):
+    """C-1: an unmodeled defect on the proposal path becomes an ERROR *data*
+    row in the frozen collector, which the strict loader happily accepts. That
+    is a code bug about to be scored as science — refuse instead."""
+    _cfg, ov = _mini_env(tmp_path)
+    real_builder = drv.make_c4_generator_factory
+
+    class _ForeignErrorGen:
+        def __init__(self, inner):
+            self._inner = inner
+            self._n = 0
+
+        def propose(self, seed, feedback):
+            self._n += 1
+            if self._n % 3 == 0:
+                raise RuntimeError("unmodeled pipeline defect")
+            return self._inner.propose(seed, feedback)
+
+    def builder(geom, **kw):
+        inner = real_builder(geom, **kw)
+        return lambda stream, cidx, batches: _ForeignErrorGen(inner(stream, cidx, batches))
+
+    monkeypatch.setattr(drv, "make_c4_generator_factory", builder)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.make_corpus(
+            index=1, cell=1.0, drift=None, ov=ov, geom=_tiny_geometry(), base_batch=_mini_batch(0)
+        )
+    assert exc.value.precondition == "unmodeled_error_row"
+    assert "RuntimeError" in str(exc.value)
+
+
+@pytest.mark.timeout(180)
+def test_make_corpus_maps_an_instrument_refusal_to_a_structural_refusal(tmp_path, monkeypatch):
+    """The other arm of ``make_corpus``'s refusal mapping: an
+    ``InstrumentRefusal`` (``A9DriftRefusal``, ``SeamIdentityError``, or any
+    frozen-collector refusal) aborts the corpus loudly."""
+    _cfg, ov = _mini_env(tmp_path)
+
+    class _RefusingGen:
+        def propose(self, seed, feedback):
+            raise A9DriftRefusal("redraw budget exhausted")
+
+    monkeypatch.setattr(
+        drv, "make_c4_generator_factory", lambda geom, **kw: lambda s, c, b: _RefusingGen()
+    )
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.make_corpus(
+            index=1, cell=1.0, drift=None, ov=ov, geom=_tiny_geometry(), base_batch=_mini_batch(0)
+        )
+    assert exc.value.precondition == "corpus_generation"
+    assert "instrument refusal" in str(exc.value)
+
+
+# ---------------- §4.4 the sealed root is never WRITTEN to ----------------
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_out_dir_under_an_existing_sealed_root_refuses_and_writes_nothing(tmp_path):
+    """§4.4: ``run()`` must mkdir the out-dir before the preflight so a
+    refusal outcome can persist — which means an out-dir inside the sealed
+    root would be created, and ``verdict.json``/``manifest.json`` deposited
+    there, before any precondition could object."""
+    cfg, ov = _mini_env(tmp_path)
+    sealed = ov.resolved_sealed_root() / drv.SEALED_CORPUS_REL
+    sealed.mkdir(parents=True)
+    (sealed / "corpus_sealed.jsonl").write_text('{"sealed": true}\n')
+    before = _tree_bytes(sealed)
+
+    rc = drv.run(dataclasses.replace(cfg, out_dir=sealed / "a9_out"), ov)
+    assert rc == 1
+    assert _tree_bytes(sealed) == before
+    assert not (sealed / "a9_out").exists()
+
+
+def test_out_dir_under_a_not_yet_created_sealed_root_refuses(tmp_path):
+    """The path guard is pure path arithmetic, not an ``exists()`` test — the
+    dangerous case is precisely the one where the mkdir would CREATE the
+    sealed path."""
+    cfg, ov = _mini_env(tmp_path)
+    sealed = ov.resolved_sealed_root() / drv.SEALED_CORPUS_REL
+    assert not sealed.exists()
+
+    assert drv.run(dataclasses.replace(cfg, out_dir=sealed / "deep" / "out"), ov) == 1
+    assert not sealed.exists()
+
+    # the sealed root ITSELF, and the geometry argument, are refused too
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.validate_paths(dataclasses.replace(cfg, out_dir=sealed), ov)
+    assert exc.value.precondition == "path_isolation"
+    with pytest.raises(drv.StructuralRefusal):
+        drv.validate_paths(dataclasses.replace(cfg, geometry=sealed / "geometry.npz"), ov)
+
+
+def test_a_legitimate_out_dir_still_persists_its_refusal_outcome(tmp_path):
+    """The guard must not cost the property it is ordered around: an out-dir
+    OUTSIDE the sealed root still gets its refusal sealed to disk."""
+    cfg, ov = _mini_env(tmp_path)
+    (ov.resolved_sealed_root() / drv.SEALED_CORPUS_REL).mkdir(parents=True)
+    assert drv.run(cfg, ov) == 1
+    assert json.loads((cfg.out_dir / "verdict.json").read_text())["verdict"] == "STRUCTURAL_REFUSAL"
+
+
+# ---------------- §7.5 the parameter FILE of record -----------------------
+
+
+@pytest.mark.timeout(180)
+def test_the_parameter_file_is_written_and_its_sha_is_the_parameter_sha(tmp_path):
+    """§7.5: "the file's path and its sha256 are recorded in manifest.json for
+    every attempt, so parameter identity across attempts is checkable from the
+    artifacts rather than asserted". A sha with no file is not checkable.
+
+    ``write_sealed`` and ``parameter_set_sha`` both hash ``canonical_json`` of
+    the same dict, so the digests are definitionally equal — VERIFIED here
+    rather than assumed, because that equality is the whole reason the file
+    can serve as the check.
+    """
+    cfg, ov = _mini_env(tmp_path)
+    drv.run(cfg, ov)
+    path = cfg.out_dir / drv.PARAMETER_FILE_NAME
+    assert path.exists()
+    assert json.loads(path.read_text()) == drv.parameter_set(ov)
+
+    attempt = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]
+    recorded = attempt["metadata"]["parameter_file"]
+    assert recorded["path"] == str(path)
+    assert (
+        recorded["sha256"] == attempt["param_sha"] == drv.parameter_set_sha(drv.parameter_set(ov))
+    )
+    assert attempt["artifacts"][drv.PARAMETER_FILE_NAME] == recorded["sha256"]
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == recorded["sha256"], (
+        "the recorded sha must be of the BYTES on disk, not of a parallel encoding"
+    )
+
+
+@pytest.mark.timeout(180)
+def test_the_parameter_file_is_written_on_the_refusal_path_too(tmp_path):
+    """ "for every attempt" — a refusal is an attempt."""
+    cfg, ov = _mini_env(tmp_path)
+    (ov.resolved_sealed_root() / drv.SEALED_CORPUS_REL).mkdir(parents=True)
+    assert drv.run(cfg, ov) == 1
+    attempt = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]
+    assert attempt["metadata"]["parameter_file"]["sha256"] == attempt["param_sha"]
+    assert (cfg.out_dir / drv.PARAMETER_FILE_NAME).exists()
+
+
+# ---------------- §7.1 the gated thresholds live in TWO places ------------
+
+
+def test_a9_stats_verdict_thresholds_are_the_drivers_registered_constants():
+    """``a9_stats.verdict`` hardcodes the §7.1 predicate's bounds while the
+    driver names them as constants. Two copies of a gated literal is exactly
+    the drift §7.5 forbids, so pin them equal — by the SET of float literals
+    in the frozen predicate's source, and by boundary behaviour wherever a
+    bound is separately observable through ``verdict`` itself.
+    """
+    literals = {
+        node.value
+        for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(a9_stats.verdict))))
+        if isinstance(node, ast.Constant) and isinstance(node.value, float)
+    }
+    assert literals == {
+        drv.VALIDITY_BAND[0],
+        drv.VALIDITY_BAND[1],
+        drv.TAU_MAX,
+        drv.FF_GATE_INTERVAL[0],
+        drv.FF_GATE_INTERVAL[1],
+        drv.POW_FLOOR,
+    }
+
+    eps = 1e-9
+    ok = {"tau": 0.05, "ff_gate": 0.10, "pow_": 0.9}
+    # validity-band floor and the τ_max window: inclusive, and INVALID outside
+    assert a9_stats.verdict(tau_min=drv.VALIDITY_BAND[0], **ok) == "VALID"
+    assert a9_stats.verdict(tau_min=drv.VALIDITY_BAND[0] - eps, **ok) == "INVALID"
+    assert a9_stats.verdict(tau_min=drv.TAU_MAX, **ok) == "VALID"
+    assert a9_stats.verdict(tau_min=drv.TAU_MAX + eps, **ok) == "INVALID"
+    # FF_gate interval, both edges
+    mid = {"tau": 0.05, "tau_min": 0.05, "pow_": 0.9}
+    for edge, outside in (
+        (drv.FF_GATE_INTERVAL[0], drv.FF_GATE_INTERVAL[0] - eps),
+        (drv.FF_GATE_INTERVAL[1], drv.FF_GATE_INTERVAL[1] + eps),
+    ):
+        assert a9_stats.verdict(ff_gate=edge, **mid) == "VALID"
+        assert a9_stats.verdict(ff_gate=outside, **mid) == "INVALID"
+    # the POW floor separates VALID from VALID_BUT_VACUOUS, never INVALID
+    base = {"tau": 0.05, "tau_min": 0.05, "ff_gate": 0.10}
+    assert a9_stats.verdict(pow_=drv.POW_FLOOR, **base) == "VALID"
+    assert a9_stats.verdict(pow_=drv.POW_FLOOR - eps, **base) == "VALID_BUT_VACUOUS"
+
+
 # ---------------- §6.2 launch contract ------------------------------------
 
 
@@ -676,6 +930,70 @@ def test_miniature_run_writes_every_artifact_and_maps_its_own_exit_code(tmp_path
     assert manifest["attempts"][-1]["metadata"]["feasibility"]["probe_seconds"] >= 0.0
     assert manifest["attempts"][-1]["binding_cell"] in drv.NUISANCE_CELLS
     assert len(manifest["attempts"][-1]["metadata"]["frozen_surface_sha256"]) >= 11
+
+
+@pytest.mark.timeout(180)
+def test_seam_records_are_not_duplicated_and_exclude_the_sacrificial_corpus(tmp_path):
+    """The sacrificial corpus rides its own key — repeating it inside
+    ``per_corpus`` would make r=1001 look like a member of an analysis family
+    §4.3 asserts it out of. And when the binding cell IS 1.0×, no re-dose
+    happened, so ``h0["one_x"]`` holds the SAME records as ``h0["binding"]``:
+    writing them twice would invent corpora that were never generated."""
+    cfg, ov = _mini_env(tmp_path)
+    drv.run(cfg, ov)
+    seam = json.loads((cfg.out_dir / "c4_seam_verification.json").read_text())
+
+    assert seam["sacrificial"]["index"] == drv.SACRIFICIAL_INDEX
+    per_corpus = seam["per_corpus"]
+    assert per_corpus
+    assert drv.SACRIFICIAL_INDEX not in {rec["index"] for rec in per_corpus}
+
+    keys = [(rec["family"], rec["index"], rec["cell"]) for rec in per_corpus]
+    assert len(keys) == len(set(keys)), "a corpus is recorded twice"
+
+    binding_cell = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1][
+        "binding_cell"
+    ]
+    re_dosed = binding_cell != 1.0
+    assert seam["one_x"] == ("distinct_records_in_per_corpus" if re_dosed else "same_as_binding")
+    assert any(rec["family"] == "h0_1.0x" for rec in per_corpus) is re_dosed
+
+
+@pytest.mark.timeout(180)
+def test_h0_one_x_seam_records_are_written_once_when_the_binding_cell_is_1x(tmp_path, monkeypatch):
+    """The mini environment's derivation does not happen to bind at 1.0×, so
+    the aliasing branch needs forcing: with ``binding_cell == 1.0`` no re-dose
+    runs and ``h0["one_x"] is h0["binding"]``, and the per-corpus list must
+    still name each corpus exactly once."""
+    cfg, ov = _mini_env(tmp_path)
+    real_derive = drv.derive_tau
+    monkeypatch.setattr(drv, "derive_tau", lambda per_cell: (*real_derive(per_cell)[:2], 1.0))
+    drv.run(cfg, ov)
+
+    seam = json.loads((cfg.out_dir / "c4_seam_verification.json").read_text())
+    assert seam["one_x"] == "same_as_binding"
+    assert not [rec for rec in seam["per_corpus"] if rec["family"] == "h0_1.0x"]
+    keys = [(rec["family"], rec["index"], rec["cell"]) for rec in seam["per_corpus"]]
+    assert len(keys) == len(set(keys))
+    oc = json.loads((cfg.out_dir / "c4_operating_characteristics.json").read_text())
+    assert oc["re_dosed_at_1.0x"] is False
+
+
+@pytest.mark.timeout(180)
+def test_d_max_lists_carry_their_corpus_index(tmp_path):
+    """§6.3 asks for "the d_max values"; keying each by its ``r`` is additive
+    and makes the correspondence readable from the artifact rather than
+    inferred from list position."""
+    cfg, ov = _mini_env(tmp_path)
+    drv.run(cfg, ov)
+    oc = json.loads((cfg.out_dir / "c4_operating_characteristics.json").read_text())
+    power = json.loads((cfg.out_dir / "c4_power.json").read_text())
+    fams = drv.analysis_families(ov)
+
+    for entries, want in ((oc["d_max_binding"], fams["h0"]), (power["d_max"], fams["h1"])):
+        assert [sorted(e) for e in entries] == [["d_max", "r"]] * len(entries)
+        assert [e["r"] for e in entries] == list(want)
+        assert all(isinstance(e["d_max"], float) for e in entries)
 
 
 def test_finite_or_none_maps_undefined_correlations_to_null():
@@ -720,6 +1038,11 @@ def test_a_re_run_with_changed_parameters_refuses(tmp_path):
     verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
     assert verdict["verdict"] == "STRUCTURAL_REFUSAL"
     assert verdict["deciding_quantity"] == "precondition:parameter_identity"
+    # the refusal APPENDS to the lineage rather than rewriting it as attempt 1
+    # — the history §7.5 makes the refusal checkable against must survive it
+    manifest = json.loads((cfg.out_dir / "manifest.json").read_text())
+    assert len(manifest["attempts"]) == 2
+    assert [a["attempt"] for a in manifest["attempts"]] == [1, 2]
 
 
 @pytest.mark.timeout(180)
@@ -737,6 +1060,18 @@ def test_feasibility_only_probes_and_exits_without_families(tmp_path, monkeypatc
     assert not (cfg.out_dir / "c4_derivation.json").exists()
     manifest = json.loads((cfg.out_dir / "manifest.json").read_text())
     assert manifest["attempts"][-1]["metadata"]["mode"] == "feasibility_only"
+
+
+@pytest.mark.timeout(180)
+def test_feasibility_only_says_on_stdout_that_exit_0_is_not_a_verdict(tmp_path, capsys):
+    """Exit 0 is also VALID's code (§6.2). The manifest records the mode, but
+    stdout is what a human and a log grep read."""
+    cfg, ov = _mini_env(tmp_path)
+    assert drv.run(dataclasses.replace(cfg, feasibility_only=True), ov) == 0
+    out = capsys.readouterr().out
+    assert drv.FEASIBILITY_ONLY_BANNER in out
+    assert "NOT a study verdict" in drv.FEASIBILITY_ONLY_BANNER
+    assert json.loads(out.split("\n", 1)[1])["projected_hours"] >= 0.0
 
 
 @pytest.mark.timeout(180)
