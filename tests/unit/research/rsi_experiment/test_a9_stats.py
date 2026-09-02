@@ -181,6 +181,19 @@ class TestQ90:
         boots = [i / 1000 for i in range(1000)]
         assert q90(boots) == 900 / 1000
 
+    def test_floor_not_round_or_ceil_when_the_index_is_fractional(self):
+        """B=1000 does NOT discriminate the convention — 0.90*1000 is the
+        whole number 900, so floor/round/ceil all agree there and the pin
+        above passes under any of them (caught by mutating floor->round).
+        B=15 puts the index at 13.5, where floor=13 but round=14 (banker's)
+        and ceil=14, so this case is what actually pins ``floor``."""
+        from sibyl.research.rsi_experiment.a9_stats import q90
+
+        boots = [float(i) for i in range(15)]
+        assert math.floor(0.90 * 15) == 13
+        assert round(0.90 * 15) == 14  # the mutant this case exists to kill
+        assert q90(boots) == 13.0
+
     def test_single_element(self):
         from sibyl.research.rsi_experiment.a9_stats import q90
 
