@@ -98,15 +98,47 @@ class TestIdentityIsStableAcrossRuns:
             msgs.append(_sent(n, dd.EVENT_DOCTOR_FINDING)[0][0][1])
         assert msgs[0] == msgs[1]
 
-    def test_ERROR_and_CRITICAL_are_DIFFERENT_identities(self):
-        """The doctor ranks ERROR above CRITICAL — a broken instrument means the
-        fire cannot be ruled out. Collapsing them would hide the rank that matters
-        most in the only field triage sorts by."""
-        assert dd._identity("ledger", "ERROR") != dd._identity("ledger", "CRITICAL")
-        assert "ERROR" in dd._identity("ledger", "ERROR")
+    def test_ERROR_and_CRITICAL_are_ONE_identity(self):
+        """Severity is NOT part of the signature — reversed after panel review.
+
+        The first draft put it there to preserve the doctor's ERROR-above-CRITICAL
+        rank in the field triage sorts by. But identity is what decides whether a
+        finding UPDATES an issue or MINTS one, and a probe sitting on a threshold
+        oscillates: CRITICAL -> ERROR -> CRITICAL mints a sibling on every flip
+        while the first stays open, describing a state that no longer exists.
+        That is the 2026-07 flood arriving by a slower road.
+
+        The rank is preserved where it belongs — in the body, at worst-severity —
+        which `test_the_severity_still_travels_in_the_body` pins.
+        """
+        # Compare the identity actually SENT for the same probe at two
+        # severities. Asserting `_identity("ledger") == _identity("ledger")`
+        # would compare a call to itself — trivially true, and it passed happily
+        # with severity restored to the signature when mutation-tested.
+        sent = []
+        for sev in ("CRITICAL", "ERROR"):
+            n = _live_notifier()
+            with patch.object(dd, "_notifier", return_value=n):
+                dd._queue_findings([_probe("ledger", sev, [_finding(sev, "x")])])
+            sent.append(_sent(n, dd.EVENT_DOCTOR_FINDING)[0][0][1])  # positional message
+        assert sent[0] == sent[1], (
+            "a probe oscillating CRITICAL<->ERROR must UPDATE one incident, "
+            f"not mint a sibling on every flip: {sent}"
+        )
 
     def test_different_probes_are_different_identities(self):
-        assert dd._identity("ledger", "CRITICAL") != dd._identity("parity", "CRITICAL")
+        assert dd._identity("ledger") != dd._identity("parity")
+
+    def test_the_severity_still_travels_in_the_body(self):
+        # Dropping severity from IDENTITY must not drop it from the ISSUE, and a
+        # probe reporting both grades must surface the worse one.
+        results = [_probe("ledger", "ERROR", [_finding("CRITICAL", "a"), _finding("ERROR", "b")])]
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n):
+            dd._queue_findings(results)
+        details = _sent(n, dd.EVENT_DOCTOR_FINDING)[0][1]["details"]
+        assert details["doctor_severity"] == "ERROR"
+        assert details["finding_count"] == 2
 
     def test_the_mutable_evidence_still_travels_in_the_body(self):
         results = [_probe("ledger", "CRITICAL", [_finding("CRITICAL", "1 domain(s): crypto")])]
@@ -140,15 +172,40 @@ class TestOnlyActionableFindingsAreQueued:
             dd._queue_findings(results)
         assert _sent(n, dd.EVENT_DOCTOR_FINDING) == []
 
-    def test_a_run_is_capped_and_names_what_it_dropped(self, caplog):
-        """A probe bug emitting one finding per row must not fire hundreds of
-        webhooks. Dropped findings are NAMED, never silently truncated."""
+    def test_many_findings_from_ONE_probe_are_a_single_event(self, caplog):
+        """A probe bug emitting one finding per row is ONE issue, not hundreds.
+
+        The signature is the probe, so those findings were always going to
+        coalesce into a single incident. The first draft counted them as N events
+        and charged them against a cap sized for distinct incidents — measuring
+        the wrong thing, then reddening the unit over the miscount.
+        """
         many = [_finding("CRITICAL", f"finding {i}") for i in range(dd._MAX_EVENTS_PER_RUN + 3)]
         n = _live_notifier()
         with patch.object(dd, "_notifier", return_value=n), caplog.at_level("ERROR"):
             undelivered = dd._queue_findings([_probe("ledger", "CRITICAL", many)])
+        assert len(_sent(n, dd.EVENT_DOCTOR_FINDING)) == 1
+        assert undelivered == 0
+        details = _sent(n, dd.EVENT_DOCTOR_FINDING)[0][1]["details"]
+        assert details["finding_count"] == dd._MAX_EVENTS_PER_RUN + 3
+        assert "finding 12" in details["headline"], "no finding may vanish in the collapse"
+
+    def test_too_many_PROBES_are_capped_and_named_but_do_not_redden(self, caplog):
+        """The cap bounds distinct probes — the thing that actually mints issues.
+
+        Overflow is a deliberate suppression, NOT a delivery failure. Counting it
+        as one would leave a noisy probe reddening the unit on every run forever,
+        and a permanently red unit gets muted.
+        """
+        results = [
+            _probe(f"probe{i}", "CRITICAL", [_finding("CRITICAL", f"f{i}")])
+            for i in range(dd._MAX_EVENTS_PER_RUN + 3)
+        ]
+        n = _live_notifier()
+        with patch.object(dd, "_notifier", return_value=n), caplog.at_level("ERROR"):
+            undelivered = dd._queue_findings(results)
         assert len(_sent(n, dd.EVENT_DOCTOR_FINDING)) == dd._MAX_EVENTS_PER_RUN
-        assert undelivered == 3, "dropped findings must count as undelivered"
+        assert undelivered == 0, "suppression is not a delivery failure"
         assert any("exceed the per-run cap" in r.message for r in caplog.records)
 
 
@@ -222,10 +279,23 @@ class TestFailingToDeliverRedensTheUnit:
         n.notify_sync.side_effect = RuntimeError("boom")
         assert self._run_main(tmp_path, monkeypatch, n) == dd.BROKEN_EXIT_CODE
 
-    def test_a_DISABLED_notifier_reddens(self, tmp_path, monkeypatch):
+    def test_a_DISABLED_notifier_does_NOT_redden(self, tmp_path, monkeypatch):
+        """Reversed after panel review, and gmk is the named input.
+
+        `SIBYL_WEBHOOK_URLS` is set NOWHERE on the production host — not in
+        /etc/sibyl/env, which is the digest unit's only EnvironmentFile. The
+        first draft counted a disabled notifier as an undelivered finding, so on
+        the day this shipped the unit would have gone red and STAYED red: the
+        digest has reported CRITICAL every day since 2026-07-15. A unit that is
+        red every day gets muted, which is precisely the silence this change
+        exists to break — reached through the exit code instead of issue volume.
+
+        Not-configured is a deployment fact; a failed POST is a delivery failure.
+        Only the second may redden the unit. Detection still exits 42.
+        """
         n = MagicMock()
         n.config.enabled = False
-        assert self._run_main(tmp_path, monkeypatch, n) == dd.BROKEN_EXIT_CODE
+        assert self._run_main(tmp_path, monkeypatch, n) == dd.DETECTED_EXIT_CODE
 
     def test_a_delivered_finding_keeps_the_detection_exit_code(self, tmp_path, monkeypatch):
         """The doctrine survives: detecting is not failing."""

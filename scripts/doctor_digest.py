@@ -73,7 +73,7 @@ def _notifier():
 _MAX_EVENTS_PER_RUN = 10
 
 
-def _identity(probe_name: str, severity: str) -> str:
+def _identity(probe_name: str) -> str:
     """The STABLE half of the event — this becomes the incident signature.
 
     `incident_ingress` passes the message straight into
@@ -91,7 +91,7 @@ def _identity(probe_name: str, severity: str) -> str:
     fire cannot be ruled out), and collapsing them would hide the rank that
     matters most in the only field triage sorts by.
     """
-    return f"doctor {probe_name}: {severity} finding"
+    return f"doctor {probe_name}: finding"
 
 
 def _queue_findings(results: list[dict]) -> int:
@@ -136,46 +136,80 @@ def _queue_findings(results: list[dict]) -> int:
         return len(actionable)
 
     if not getattr(getattr(notifier, "config", None), "enabled", False):
-        logging.error(
-            "SIBYL_WEBHOOK_URLS not configured — %d actionable doctor finding(s) "
-            "but no incident can be raised: %s",
+        # NOT counted undelivered. `SIBYL_WEBHOOK_URLS` is unset on gmk today, so
+        # counting this as a delivery failure would redden the unit on the very
+        # first run — and the digest has reported CRITICAL every day since
+        # 2026-07-15. A unit that is red every day gets muted, which is the exact
+        # outcome this change exists to prevent; it would arrive at that outcome
+        # through the exit code instead of through issue volume.
+        #
+        # Not-configured is a deployment fact. A failed POST is a delivery
+        # failure. Only the second may redden the unit.
+        logging.warning(
+            "incident delivery disabled (SIBYL_WEBHOOK_URLS unset) — %d actionable "
+            "doctor finding(s) printed only: %s",
             len(actionable),
             [f"{p}: {f.get('headline')}" for p, f in actionable],
         )
-        return len(actionable)
+        return 0
 
-    dropped = max(0, len(actionable) - _MAX_EVENTS_PER_RUN)
-    if dropped:
+    # Collapse to ONE event per probe BEFORE the cap. The signature is
+    # `_identity(probe)`, so N findings from one probe were always going to
+    # coalesce into a single incident — counting them as N events measured the
+    # wrong thing entirely. A probe bug emitting 50 findings is ONE issue, not
+    # 50, and must not exhaust a cap sized for distinct incidents.
+    #
+    # Worst severity wins the event; every headline rides in the body, so
+    # nothing is hidden by the collapse.
+    _rank = {"ERROR": 2, "CRITICAL": 1}
+    per_probe: dict[str, list[dict]] = {}
+    for probe_name, finding in actionable:
+        per_probe.setdefault(probe_name, []).append(finding)
+    events = sorted(per_probe.items())
+
+    # The cap now bounds DISTINCT probes, which is the thing that mints issues.
+    # Overflow is a deliberate suppression, NOT a delivery failure: reddening the
+    # unit for it would make a noisy probe permanently red, and a permanently red
+    # unit gets muted — the outcome this change exists to prevent.
+    suppressed = events[_MAX_EVENTS_PER_RUN:]
+    if suppressed:
         logging.error(
-            "doctor digest: %d actionable finding(s) exceed the per-run cap of %d "
-            "— raising the first %d and NAMING the rest rather than dropping them "
-            "silently: %s",
-            len(actionable),
+            "doctor digest: %d probe(s) exceed the per-run cap of %d — raising the "
+            "first %d and NAMING the rest rather than dropping them silently: %s",
+            len(events),
             _MAX_EVENTS_PER_RUN,
             _MAX_EVENTS_PER_RUN,
-            [f"{p}: {f.get('headline')}" for p, f in actionable[_MAX_EVENTS_PER_RUN:]],
+            [n for n, _ in suppressed],
         )
 
-    undelivered = dropped
-    for probe_name, finding in actionable[:_MAX_EVENTS_PER_RUN]:
-        severity = str(finding.get("severity", "")).upper()
+    undelivered = 0
+    for probe_name, findings in events[:_MAX_EVENTS_PER_RUN]:
+        severity = max(
+            (str(f.get("severity", "")).upper() for f in findings),
+            key=lambda s: _rank.get(s, 0),
+        )
         try:
             notifier.notify_sync(
                 EVENT_DOCTOR_FINDING,
-                _identity(probe_name, severity),
+                _identity(probe_name),
                 details={
                     # `entity` scopes the signature; everything below it is
-                    # mutable evidence rendered into the issue body.
+                    # mutable evidence rendered into the issue body. Severity is
+                    # deliberately NOT in the identity: a probe oscillating
+                    # CRITICAL<->ERROR would otherwise mint a sibling issue on
+                    # every flip while the first stayed open, describing a state
+                    # that no longer exists.
                     "entity": probe_name,
                     "probe": probe_name,
                     "doctor_severity": severity,
-                    "headline": str(finding.get("headline") or ""),
-                    "inferred": str(finding.get("inferred") or ""),
-                    "remedy": str(finding.get("remedy") or ""),
+                    "finding_count": len(findings),
+                    "headline": " | ".join(str(f.get("headline") or "") for f in findings),
+                    "inferred": " | ".join(str(f.get("inferred") or "") for f in findings),
+                    "remedy": " | ".join(str(f.get("remedy") or "") for f in findings),
                 },
                 severity="critical",
             )
-        except Exception:  # noqa: BLE001 — SAFETY: one bad finding must not stop the rest
+        except Exception:  # noqa: BLE001 — SAFETY: one bad probe must not stop the rest
             undelivered += 1
             logging.warning(
                 "doctor digest: could not queue finding from %s", probe_name, exc_info=True
