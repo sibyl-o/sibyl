@@ -1,11 +1,11 @@
-# MLB successor training + promotion gate (DRAFT v2 — file BEFORE any training)
+# MLB successor training + promotion gate (SIGNED 2026-09-02)
 
-**Status: DRAFT pending operator sign-off. NO successor MLB fit is trained until
-this gate is signed** — a gate written after the candidate exists is written by
-someone who has seen the candidate (the A7/A8 lesson). v2 incorporates the
-7-leg panel review of 2026-09-02 (raw legs
-`.claude/handoff/2026-09-02/vs4_vs11_panel_F17_raw.md`); the sign-off blanks it
-surfaced are marked ⚠️.
+**Status: SIGNED — operator, 2026-09-02 (panel-reviewed F17, 7 legs; v2 was the
+adjudicated response; v3 records what sign-off diligence then discovered — §0b).
+NO successor MLB fit gated by this document is trained before this signature**
+— a gate written after the candidate exists is written by someone who has seen
+the candidate (the A7/A8 lesson). The former ⚠️ blanks are resolved in place
+below (§0b demotion; §2 floor re-base + waiver; §6 freeze record).
 
 ## 0. Situation being gated
 
@@ -16,6 +16,30 @@ production behavior is the market-follower fallback; `/etc/sibyl/paper-mlb.toml`
 is pinned (audit #1765 fires on the next promotion). M4 (ADR-026) is
 accrual-bound on exactly this promotion. The 2026 MLB regular season ends
 **Sunday 2026-09-27** (not "~Oct 1").
+
+## 0b. What sign-off diligence found (2026-09-02) — the hazard had already fired
+
+The draft's premise "`get_production("mlb")` is None" was TRUE when the repo's
+records last looked (2026-08-08) and FALSE within a day: the 2026-08-09 weekly
+retrain **registered `mlb_20260809` directly as `production`** — `registered_at`
+and `updated_at` one second apart (03:45:01/03:45:02 UTC), no gate decision, no
+promotion event in any journal scope. The ungated-successor event this document
+exists to prevent had already happened, silently, 24 days before sign-off.
+Facts as found: the label has ZERO live record (`live_validated=false`, no
+sidecar, no paired games); nothing serves it (the paper config remained pinned
+to the revoked artifact — the #1765 "severed wire" state, live since 08-09);
+and the weekly gate has been treating it as incumbent for Δ-comparisons with
+the REVOKED `mlb_20260712` in its floor pool (journal, 2026-08-29: "floor:
+mlb_20260712 (dominates every gated metric)" — panel F17's OpenAI finding,
+observed live).
+
+**Sign-off action, per this document's own rules:** `mlb_20260809` is DEMOTED
+to `experimental` at signature (a label flip; nothing on any serving path reads
+it, so zero behavioral change). It was never gate-passed, predates this
+signature, and is therefore ineligible as THE candidate (§1) and invalid as an
+incumbent (no live record). The registry then again matches this document's
+premise; the event is preserved here and in the registry history as the
+motivating specimen.
 
 ## 1. ONE candidate — the whole document's budget
 
@@ -70,9 +94,21 @@ promotion event). It licenses NO live routing (ADR-004 §7 + operator
 `/promote_from_shadow`, untouched).
 
 The **min-incumbent-window precondition is vacuous** for this first successor
-(no incumbent) — stated explicitly as a WAIVER this document asks the operator
-to sign, because §4's 2026-07-16 panel review assumed an incumbent existed
-(GLM: an unreviewed regime must be signed as such, not slid past).
+(no VALID incumbent — the ungated 08-09 label is demoted at signature, §0b) —
+stated explicitly as a WAIVER, **signed by the operator 2026-09-02**, with the
+F17 caveat on record: §4's 2026-07-16 panel review assumed an incumbent existed.
+
+**Floor snapshot (⚠️ resolved at sign-off, 2026-09-02):** the coded floor pool
+is DISQUALIFIED — the live gate's own journal shows the REVOKED `mlb_20260712`
+dominating it (§0b), and the only other prior production labels are the
+contaminated pre-ADR-025 lineage. Per this section's rule the offline gate is
+**re-based to the absolute legs alone, exactly as coded** (≥ 100 validation
+samples, bootstrap AUC ≥ 0.53, finite metrics, fail-closed) **plus two
+pre-declared bars where the code had none**: offline holdout Brier ≤ 0.25 (the
+ADR-025 ceiling, applied offline) and holdout accuracy ≥ 0.53 (matching the
+AUC leg's floor). The August weekly experimental cohort's holdout range
+(acc ≈ 0.517–0.558, AUC ≈ 0.503–0.577, Brier ≈ 0.246–0.250) is recorded as
+CONTEXT, never as a floor.
 
 ## 3. Live gate — ADR-025 §4 forward gate, cited not amended
 
@@ -124,12 +160,18 @@ interim look between checkpoints.
 
 ## 6. Freeze record + activation
 
-At sign-off, recorded in this file: sha256 of `retrain_sports_weekly.sh` (and
-the MLB trainer entry it invokes), `sports_promotion.py`, `live_secondary.py`,
-`check_mlb_live_secondary.py`, the forward-watch unit file; the §2 floor
-snapshot (ids + values); the sign-off timestamp the candidate's `trained_at`
-must postdate. Then: 1. panel review — DONE 2026-09-02 (this v2 is the
-response); 2. operator sign-off filling the ⚠️ blanks; 3. the next weekly
+At sign-off, recorded in this file (sha256, first 16 hex, at signature):
+`scripts/retrain_sports_weekly.sh` = `9ce7c9f3ddcf97af`;
+`src/sibyl/autopilot/sports_promotion.py` = `4110c10a148bfee6`;
+`src/sibyl/autopilot/live_secondary.py` = `78a3a923d1abd727`;
+`scripts/check_mlb_live_secondary.py` = `0b51bf15c08c30ad`.
+The forward-watch unit does not exist yet (§4 precondition): its sha is added
+by a dated note when it is authored with the minted candidate's id. **Sign-off
+timestamp: 2026-09-02 (this commit's author date); the candidate's
+`trained_at` must postdate it.** The §2 floor is the absolute-legs re-base
+above. Then: 1. panel review — DONE 2026-09-02 (v2 was the response);
+2. operator sign-off — **DONE 2026-09-02** (§0b demotion; §2 floor re-base +
+waiver; this freeze record); 3. the next weekly
 retrain mints THE candidate; 4. offline gate, mechanical; 5. forward watch
 deployed per §4-precondition; 6. accrual. Deviations = a dated amendment BEFORE
 the deviating act; this document governs until the candidate's first
