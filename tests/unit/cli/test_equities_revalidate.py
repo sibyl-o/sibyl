@@ -15,6 +15,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from sibyl.cli.equities_revalidate import (
+    EXIT_BROKEN,
+    EXIT_HALT,
+    EXIT_HALT_ADVISORY,
+    EXIT_PASS,
     HALT_THRESHOLD,
     PASS_THRESHOLD,
     _config_hash_from_metadata,
@@ -22,6 +26,27 @@ from sibyl.cli.equities_revalidate import (
     classify_verdict,
     revalidate_impl,
 )
+
+
+def _executable_source(src: str) -> str:
+    """Function source with its docstring and `#` comments removed.
+
+    An assertion over raw source cannot tell "raises EXIT_HALT" from "explains
+    why it does not raise EXIT_HALT" — the same trap `_executable_lines` in the
+    runner suite solves the same way.
+    """
+    import ast
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(src))
+    fn = tree.body[0]
+    body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body  # type: ignore[arg-type]
+    out = []
+    for node in body:
+        for line in ast.unparse(node).splitlines():
+            out.append(line.split("  #", 1)[0])
+    return "\n".join(out)
+
 
 # ---------------------------------------------------------------------------
 # Pure verdict classifier — exhaustive band coverage.
@@ -283,11 +308,33 @@ def test_the_sentinel_IS_written_when_actuation_is_enabled(mock_persist, tmp_pat
     assert f"{HALT_THRESHOLD - 0.001:.6f}" in halt_reason
 
 
-def test_missing_metadata_json_returns_halt(tmp_path):
-    """No metadata.json → CLI must NOT silently exit 0.
+# ---------------------------------------------------------------------------
+# A BROKEN INSTRUMENT IS NOT A DECAY VERDICT.
+#
+# These three paths used to exit 2 — the code that means "the model decayed"
+# and, once HALT_ACTUATES is re-armed, stops live trading. Their old docstrings
+# argued "a missing file is itself a signal and the safe action is HALT". That
+# is the repo's standing rule inverted: a DETECTION is not a FAILURE, and the
+# safe action for an unreadable instrument is to say so, not to claim a reading
+# it never took.
+#
+# It was also incoherent while it lasted. With HALT_ACTUATES False,
+# `classify_verdict` cannot return EXIT_HALT for any input, so EVERY exit 2 this
+# CLI emitted was an instrument failure wearing the actuating code. The runner
+# rescued it (exit 2 without a fresh sentinel reads as BROKEN) — by accident of
+# the sentinel check, and that accident expires the moment actuation returns.
+# ---------------------------------------------------------------------------
 
-    A missing file is itself a "we can't tell whether IC is OK" signal
-    and the safe action is HALT (operator must investigate)."""
+
+def test_missing_metadata_json_is_BROKEN_not_a_decay_verdict(tmp_path):
+    """No metadata.json → BROKEN (10), never 0 and never the HALT code.
+
+    Renamed from `test_missing_metadata_json_returns_halt`, which pinned exit 2
+    and argued for it. The two requirements are separable and both hold: it must
+    not silently pass (an unread metrics file is not a PASS), and it must not
+    claim decay (an unread metrics file is not evidence the model got worse — it
+    is evidence we cannot tell).
+    """
     project_root = tmp_path
     (project_root / "models" / "equities_v7").mkdir(parents=True)
     # Note: no metadata.json written.
@@ -300,11 +347,36 @@ def test_missing_metadata_json_returns_halt(tmp_path):
             model_dir="models/equities_v7",
             project_root=project_root,
         )
-    assert exc_info.value.exit_code == 2
+    assert exc_info.value.exit_code == EXIT_BROKEN
+    assert exc_info.value.exit_code != EXIT_HALT, "must not borrow the actuating code"
+    assert exc_info.value.exit_code != 0, "and must not silently pass"
 
 
-def test_extract_ic_failure_returns_halt(tmp_path):
-    """Metadata present but no IC field → HALT (same reasoning)."""
+def test_malformed_metadata_json_is_BROKEN_not_a_decay_verdict(tmp_path):
+    """The other half of `_load_metadata` — unparseable JSON, same contract."""
+    project_root = tmp_path
+    model_dir = project_root / "models" / "equities_v7"
+    model_dir.mkdir(parents=True)
+    (model_dir / "metadata.json").write_text("{not json at all")
+    import typer
+
+    with pytest.raises(typer.Exit) as exc_info:
+        revalidate_impl(
+            tag="testmalformed",
+            use_existing=True,
+            model_dir="models/equities_v7",
+            project_root=project_root,
+        )
+    assert exc_info.value.exit_code == EXIT_BROKEN
+
+
+def test_extract_ic_failure_is_BROKEN_not_a_decay_verdict(tmp_path):
+    """Metadata present but carrying no IC field → BROKEN, same reasoning.
+
+    Renamed from `test_extract_ic_failure_returns_halt`. A metadata file whose
+    metrics block lacks `rank_ic` tells us the training output changed shape,
+    not that the ranker lost skill.
+    """
     project_root = tmp_path
     model_dir = project_root / "models" / "equities_v7"
     model_dir.mkdir(parents=True)
@@ -315,4 +387,144 @@ def test_extract_ic_failure_returns_halt(tmp_path):
         model_dir="models/equities_v7",
         project_root=project_root,
     )
-    assert exit_code == 2
+    assert exit_code == EXIT_BROKEN
+    assert exit_code not in (0, EXIT_HALT)
+
+
+def test_a_missing_retrain_script_is_BROKEN(tmp_path):
+    """The third path: `_retrain` could not even start."""
+    import typer
+
+    with pytest.raises(typer.Exit) as exc_info:
+        revalidate_impl(
+            tag="testnoscript",
+            use_existing=False,
+            model_dir="models/equities_v7",
+            project_root=tmp_path,  # no scripts/ dir at all
+        )
+    assert exc_info.value.exit_code == EXIT_BROKEN
+
+
+def test_a_failed_retrain_is_BROKEN_not_a_decay_verdict(tmp_path):
+    """A retrain that exits non-zero produced no model, so it produced no reading.
+
+    The old code called this "treat as HALT" — a pipeline crash rendered as
+    evidence about the model's skill.
+    """
+    import typer
+
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "retrain_equities_taskflow.sh").write_text("exit 1\n")
+    with patch("sibyl.cli.equities_revalidate.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=1)
+        with pytest.raises(typer.Exit) as exc_info:
+            revalidate_impl(
+                tag="testretrainfail",
+                use_existing=False,
+                model_dir="models/equities_v7",
+                project_root=tmp_path,
+            )
+    assert exc_info.value.exit_code == EXIT_BROKEN
+
+
+def test_a_retrain_that_produces_no_model_dir_is_BROKEN(tmp_path):
+    """Taskflow returned 0 but the model directory is absent."""
+    import typer
+
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "retrain_equities_taskflow.sh").write_text("exit 0\n")
+    with patch("sibyl.cli.equities_revalidate.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0)
+        with pytest.raises(typer.Exit) as exc_info:
+            revalidate_impl(
+                tag="testnomodeldir",
+                use_existing=False,
+                model_dir="models/equities_v7",
+                project_root=tmp_path,
+            )
+    assert exc_info.value.exit_code == EXIT_BROKEN
+
+
+def test_an_unexpected_crash_is_BROKEN_not_a_WARN(tmp_path):
+    """An unhandled exception exits 1 — which the runner's `case` reads as WARN.
+
+    So a crashed instrument would have paged as ":warning: WARN <tag>": a band
+    verdict invented by a traceback, on the surface an operator reads. The Typer
+    wrapper converts anything unexpected to BROKEN.
+    """
+    from sibyl.cli.equities_revalidate import revalidate_cmd
+
+    with patch(
+        "sibyl.cli.equities_revalidate.revalidate_impl",
+        side_effect=RuntimeError("lightgbm segfaulted"),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            revalidate_cmd(tag="testcrash", use_existing=True, model_dir="models/equities_v7")
+    assert exc_info.value.code == EXIT_BROKEN
+    assert exc_info.value.code != 1, "a crash must not be reported as WARN"
+
+
+def test_the_wrapper_passes_a_real_band_code_through_unchanged(tmp_path):
+    """The crash guard must not swallow the verdicts it wraps.
+
+    A blanket try/except that turned every exit into BROKEN would be the
+    opposite bug — so pin that each band code and a deliberate typer.Exit both
+    survive the wrapper untouched.
+    """
+    from sibyl.cli.equities_revalidate import revalidate_cmd
+
+    for code in (EXIT_PASS, 1, EXIT_HALT_ADVISORY, EXIT_BROKEN):
+        with patch("sibyl.cli.equities_revalidate.revalidate_impl", return_value=code):
+            with pytest.raises(SystemExit) as exc_info:
+                revalidate_cmd(tag="t", use_existing=True, model_dir="models/equities_v7")
+        assert exc_info.value.code == code
+
+    import typer
+
+    with patch(
+        "sibyl.cli.equities_revalidate.revalidate_impl",
+        side_effect=typer.Exit(EXIT_BROKEN),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            revalidate_cmd(tag="t", use_existing=True, model_dir="models/equities_v7")
+    assert exc_info.value.code == EXIT_BROKEN
+
+
+def test_the_actuating_code_is_reserved_for_an_actuated_verdict():
+    """Nothing but a HALT-with-sentinel may emit EXIT_HALT.
+
+    While HALT_ACTUATES is False, `classify_verdict` cannot produce it for ANY
+    input — so if the CLI ever exits 2 today, something borrowed the code. Pin
+    that the module's non-verdict paths do not.
+    """
+    from sibyl.cli import equities_revalidate as mod
+
+    assert mod.EXIT_HALT == 2 and mod.EXIT_BROKEN == 10
+    assert mod.EXIT_BROKEN not in (
+        mod.EXIT_PASS,
+        mod.EXIT_WARN,
+        mod.EXIT_HALT,
+        mod.EXIT_HALT_ADVISORY,
+    )
+    # The repaired paths, by source inspection: no instrument failure may RAISE
+    # the actuating code again without this going red. Docstrings and comments
+    # are stripped first — both helpers now NAME EXIT_HALT to explain why they
+    # do not use it, and forbidding the mention rather than the use would go red
+    # against the very prose that documents the fix.
+    import ast
+    import inspect
+    import textwrap
+
+    for fn in (mod._load_metadata, mod._retrain):
+        src = inspect.getsource(fn)
+        body = _executable_source(src)
+        assert "EXIT_HALT" not in body, f"{fn.__name__} still raises the actuating code"
+        assert "EXIT_BROKEN" in body, f"{fn.__name__} does not exit BROKEN"
+        # And the docstring survives as the record of WHY.
+        doc = ast.get_docstring(ast.parse(textwrap.dedent(src)).body[0]) or ""
+        assert doc, f"{fn.__name__} lost the docstring that explains the code choice"
+
+    # The `_extract_ic` failure branch lives in revalidate_impl, not in a helper.
+    impl = _executable_source(inspect.getsource(mod.revalidate_impl))
+    assert "return EXIT_HALT" not in impl, "the IC-extraction failure still returns HALT"
+    assert "return EXIT_BROKEN" in impl

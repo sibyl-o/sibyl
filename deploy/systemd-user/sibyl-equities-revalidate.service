@@ -21,6 +21,19 @@ Wants=network-online.target
 # untested code. Evidence + re-arm condition: HALT_ACTUATION_BASIS in
 # src/sibyl/cli/equities_revalidate.py.
 #
+# WHAT RE-ARMS IT (do not shortcut this). Two admissible routes, and K repeated
+# fits on ONE FROZEN STORE satisfies NEITHER on its own: a frozen store holds
+# the data fixed, so those fits measure SEED SCATTER, while this gate samples
+# seed scatter PLUS store drift, a new data end-date, Boruta reselection and
+# early stopping. Re-deriving this single-draw band on a frozen-store sd re-arms
+# it TOO TIGHT — the same fictional-bar failure, one calibration later.
+# (A) preferred: gate the PAIRED delta IC(fresh retrain) - IC(incumbent), both
+# scored on the SAME store in one run; the shared store cancels drift, and K=30
+# frozen-store fits are then the right denominator FOR THAT statistic.
+# (B) fallback: keep the absolute band but derive it on OPERATIONAL draws
+# accumulated in HALT_ACTUATION_BASIS["recorded_draws"] (n=5 today).
+# Full text: HALT_ACTUATION_BASIS["rearm_requires"]; ADR-002 "What re-arms it".
+#
 # Operator can also fire it ad-hoc: `systemctl --user start
 # sibyl-equities-revalidate.service` or `sibyl equities revalidate
 # --tag adhoc_$(date +%Y%m%d)` directly. (There is no
@@ -39,6 +52,32 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# SuccessExitStatus=0 — WRITTEN OUT, though it is what systemd already does for
+# a oneshot, because the DECISION not to bless 1/2/3 must be visible in the file
+# rather than inferred from an absent line. (Same reason as
+# sibyl-nfl-props-{capture,backfill}.service.)
+#
+# The case FOR blessing them: with Type=oneshot every non-zero exit renders the
+# unit FAILED, so PASS / WARN / HALT-ADVISORY / BROKEN collapse into one state at
+# the service-manager layer and `systemctl --user --failed` cannot tell a routine
+# WARN from a dead gate.
+#
+# The case AGAINST, which wins here: 1, 3 and 10 are all READINGS an operator
+# must see, and blessing them is precisely how board #2010 lost three days — a
+# `SuccessExitStatus=2` on another unit made a real TERMINAL verdict render
+# clean, and nobody looked. This gate fires FOUR TIMES A YEAR. At that cadence a
+# failed unit is signal, not noise: it costs nothing in alert fatigue and buys a
+# second, independent surface (the failed-unit sweeper) on top of the Slack post
+# in ExecStart, which is the only other place the verdict appears. The advisory
+# HALT this whole design went to trouble to keep VISIBLE is exactly the reading
+# a blessing would hide.
+#
+# Nothing is lost by refusing: ExecMainStatus still carries the exact code in the
+# journal, and an OnCalendar timer with Persistent=true fires next quarter
+# regardless of how the last run ended. (Contrast sibyl-verdict-shepherd, which
+# blesses 42 — a 15-minute cadence where a permanently-failed unit WOULD be
+# noise. Cadence is what separates the two, not principle.)
+SuccessExitStatus=0
 ExecStart=/bin/bash -c '\
   TAG=quarterly_$(date -u +%%Y%%m%%d); \
   /home/sibyl/sibyl/scripts/equities_revalidate_cycle.sh "$TAG"; \
@@ -49,8 +88,8 @@ ExecStart=/bin/bash -c '\
       0) ICON=":white_check_mark:"; STATUS="PASS"; ;; \
       1) ICON=":warning:"; STATUS="WARN"; ;; \
       2) ICON=":red_circle:"; STATUS="HALT (sentinel written — trading stopped)"; ;; \
-      3) ICON=":large_orange_diamond:"; STATUS="HALT ADVISORY (classified, NOT actuated — no sentinel, trading continues)"; ;; \
-      10) ICON=":wrench:"; STATUS="BROKEN (gate did not run — NOT a verdict)"; ;; \
+      3) ICON=":large_orange_diamond:"; STATUS="HALT ADVISORY (classified, NOT actuated — this gate wrote no sentinel; check the journal for the sentinel-state line before assuming trading continues)"; ;; \
+      10) ICON=":wrench:"; STATUS="BROKEN (NOT a verdict — the gate did not run, or its state claim could not be corroborated)"; ;; \
       *) ICON=":question:"; STATUS="error"; ;; \
     esac; \
     PAYLOAD=$(printf "{\"text\":\"%%s Sibyl Equities revalidation %%s on tag %%s. See model_revalidations and dashboard.\"}" "$ICON" "$STATUS" "$TAG"); \

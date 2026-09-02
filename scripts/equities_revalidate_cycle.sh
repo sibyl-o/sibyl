@@ -21,14 +21,26 @@
 # is a broken instrument. That is the repo's standing rule applied to a runner:
 # corroborate the alarm against the state it claims to describe.
 #
-# Exit codes (this script's own, deliberately distinct from the CLI's):
+# Exit codes (this script's own):
 #     0  PASS
 #     1  WARN
 #     2  HALT     — verdict corroborated by a fresh sentinel
 #     3  ADVISORY — HALT classified but deliberately not actuated (the CLI's
 #                   HALT_ACTUATES is off; a single retrain draw is too noisy to
 #                   stop the book). Pages; writes no sentinel; expects none.
-#    10  BROKEN   — the instrument could not run, or claimed HALT without evidence
+#    10  BROKEN   — the instrument could not run, could not be believed, or
+#                   claimed HALT without evidence
+#
+# HOW THE CLI'S CODES MAP HERE:
+#     CLI  0 / 1 / 3  -> pass through, with 3's state claim verified (below)
+#     CLI  2          -> 2 only if a FRESH sentinel corroborates it, else 10
+#     CLI 10          -> 10. The CLI has its own BROKEN code now (a missing or
+#                        malformed metadata.json, a failed retrain, an unhandled
+#                        crash). Those used to exit 2 and were rescued only by
+#                        the sentinel check above — an accident that would have
+#                        evaporated the moment HALT_ACTUATES was re-armed. The
+#                        value is shared on purpose: one vocabulary, not two.
+#     anything else   -> 10
 set -uo pipefail
 
 EXIT_PASS=0
@@ -84,8 +96,59 @@ case "$rc" in
     "$EXIT_PASS") log "PASS"; exit "$EXIT_PASS" ;;
     "$EXIT_WARN") log "WARN"; exit "$EXIT_WARN" ;;
     "$EXIT_HALT_ADVISORY")
-        # Correctly expects NO sentinel — actuation is off by design, so
-        # demanding corroboration here would invert the check.
+        # Correctly does NOT demand a FRESH sentinel — actuation is off by
+        # design, so requiring corroboration here would invert the check.
+        #
+        # But "no sentinel is demanded" is not "the sentinel state was checked",
+        # and the unit renders this code to Slack. The advisory branch makes one
+        # narrow, verifiable claim: THIS RUN wrote nothing and left the executor
+        # untouched. So verify exactly that against the snapshot taken before the
+        # CLI ran — the same corroborate-the-alarm-against-the-state rule the
+        # exit-2 branch applies, pointed at the claim this branch actually makes.
+        halt_now=0
+        [[ -f "$HALT_FILE" ]] && halt_now=1
+
+        # A CHANGE falsifies the claim -> BROKEN. Not because the verdict is
+        # wrong (it is still in the journal above and in model_revalidations),
+        # but because "classified, not actuated" describes a state that no longer
+        # holds, and this script exists to refuse reports it cannot corroborate.
+        if (( halt_existed == 0 && halt_now == 1 )); then
+            log "BROKEN: HALT ADVISORY, but a sentinel APPEARED at $HALT_FILE during"
+            log "  this run. The advisory contract is 'this gate wrote nothing and the"
+            log "  executor is untouched'; that claim is now false. Not reporting it as"
+            log "  the routine advisory verdict."
+            exit "$EXIT_BROKEN"
+        fi
+        if (( halt_existed == 1 && halt_now == 0 )); then
+            log "BROKEN: HALT ADVISORY, but a pre-existing sentinel at $HALT_FILE was"
+            log "  REMOVED during this run — an unexplained change to the very state"
+            log "  this verdict claims not to touch."
+            exit "$EXIT_BROKEN"
+        fi
+        if (( halt_existed == 1 && halt_now == 1 )); then
+            if (( snap_ok == 0 )); then
+                # NOT broken, and the asymmetry with the exit-2 branch is
+                # deliberate. There, an unreadable sentinel makes a HALT CLAIM
+                # unprovable, so refusing it withholds an assertion. Here the
+                # advisory verdict stands on its own arithmetic and does not rest
+                # on this file at all; calling it BROKEN would SUPPRESS a reading
+                # — the failure mode of board #2010, where a blessed exit code
+                # made a real verdict look clean for three days.
+                log "UNVERIFIED: a sentinel pre-existed at $HALT_FILE but could not be"
+                log "  read, so 'unchanged during this run' is unprovable. The advisory"
+                log "  verdict stands. A foreign halt may be stopping Festina right now."
+            elif cmp -s "$SNAP" "$HALT_FILE"; then
+                log "NOTE: a sentinel pre-existed at $HALT_FILE and is UNCHANGED. This"
+                log "  gate did not write it and did not touch it — but TRADING IS NOT"
+                log "  CONTINUING while it is there. Clear it separately; it is not this"
+                log "  verdict's to clear."
+            else
+                log "BROKEN: HALT ADVISORY, but the pre-existing sentinel at $HALT_FILE"
+                log "  CHANGED during this run. The advisory contract is 'this gate wrote"
+                log "  nothing'; that claim is now false."
+                exit "$EXIT_BROKEN"
+            fi
+        fi
         log "HALT CLASSIFIED, not actuated (CLI HALT_ACTUATES is off). Triage manually."
         exit "$EXIT_HALT_ADVISORY"
         ;;
@@ -110,6 +173,13 @@ case "$rc" in
         log "  A real HALT writes one before returning. Exit 2 without it means the"
         log "  command failed to run (Typer uses 2 for usage errors), not that the"
         log "  model decayed. NOT reporting a trading halt on this evidence."
+        exit "$EXIT_BROKEN"
+        ;;
+    "$EXIT_BROKEN")
+        # The CLI's OWN instrument-failure code, passed through rather than
+        # falling into `*)`. Explicit so it is a contract, not a coincidence.
+        log "BROKEN: the CLI reported an instrument failure (exit $rc) — no verdict"
+        log "  was reached. This is NOT a decay reading and NOT a band."
         exit "$EXIT_BROKEN"
         ;;
     *) log "BROKEN: unexpected exit $rc"; exit "$EXIT_BROKEN" ;;

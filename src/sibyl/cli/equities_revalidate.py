@@ -21,6 +21,8 @@ Verdict bands (ADR-002 §5.1, restated 2026-09-02):
     new_ic in [0.0394, 0.0478)  WARN  (exit 1; persist row + alert webhook)
     new_ic  <  0.0394           HALT  (exit 3 ADVISORY; persist row, NO sentinel)
 
+    instrument failure          BROKEN (exit 10; no verdict — see EXIT_BROKEN)
+
     Bands are z-distances from a RECORDED reference; see THRESHOLD_BASIS.
     The previous 0.111/0.08 were derived from a measurement ADR-028 invalidated
     and would HALT a healthy book (verified 2026-09-02).
@@ -126,9 +128,32 @@ THRESHOLD_BASIS: dict[str, Any] = {
 # without re-parsing JSON output.
 EXIT_PASS: int = 0
 EXIT_WARN: int = 1
+#: A DECAY VERDICT that actuates: the model scored below the HALT band AND the
+#: sentinel was written. Reserved for that and nothing else.
 EXIT_HALT: int = 2
 #: HALT was CLASSIFIED but deliberately not ACTUATED — see HALT_ACTUATES.
 EXIT_HALT_ADVISORY: int = 3
+#: THE INSTRUMENT FAILED — no verdict was reached. Distinct from every band.
+#:
+#: A DETECTION IS NOT A FAILURE, and this repo's standing rule is that the two
+#: must not share a code. Three instrument-failure paths used to raise
+#: `typer.Exit(EXIT_HALT)`: a missing `metadata.json`, a malformed one, and a
+#: retrain that did not produce a model. Their docstrings argued "a missing file
+#: is itself a signal and the safe action is HALT" — but HALT is the code that
+#: stops live trading, and a broken instrument is not evidence the model decayed.
+#: It is evidence we cannot tell. Those paths now land here.
+#:
+#: The value 10 is the runner's own BROKEN code
+#: (`scripts/equities_revalidate_cycle.sh`), reused deliberately so the CLI and
+#: its wrapper speak one vocabulary rather than two that need translating.
+#:
+#: This was ALSO incoherent while it lasted: with HALT_ACTUATES False,
+#: `classify_verdict` can never return EXIT_HALT, so every exit 2 this CLI
+#: emitted was an instrument failure wearing the actuating code. The runner
+#: rescued it (exit 2 with no fresh sentinel reads as BROKEN) — but only as a
+#: side-effect of the sentinel check, and that rescue evaporates the moment
+#: actuation is re-armed.
+EXIT_BROKEN: int = 10
 
 #: Does a HALT verdict write the sentinel that stops the Festina executor?
 #:
@@ -152,9 +177,12 @@ EXIT_HALT_ADVISORY: int = 3
 #: stable ARTIFACT; the scheduled path retrains.
 #:
 #: So the verdict is still computed and still paged. What it may not do, until
-#: the retrain distribution is calibrated (K repeated fits on one frozen store,
-#: to separate seed scatter from store drift), is halt the book by itself.
-#: Flip this to True only with that calibration recorded beside it.
+#: the gated statistic and its denominator are matched to each other, is halt
+#: the book by itself. Flip this to True only with the measurement
+#: `HALT_ACTUATION_BASIS["rearm_requires"]` names recorded beside it — and read
+#: that string before starting, because the obvious calibration (K fits on one
+#: frozen store) measures SEED SCATTER, which is the wrong denominator for THIS
+#: band and would re-arm it too tight.
 HALT_ACTUATES: bool = False
 
 #: THE EVIDENCE FOR THAT FLAG, recorded beside the decision the way
@@ -167,7 +195,12 @@ HALT_ACTUATES: bool = False
 HALT_ACTUATION_BASIS: dict[str, Any] = {
     "actuates": False,
     "gated_quantity": "one fresh retrain's headline rank_ic (this command retrains by default)",
-    "band_se": 0.00424,  # dispersion of the MEAN across 50 periods WITHIN one fit
+    # LINKED, not retyped. This is the same SE the bands are derived from; a
+    # rebaseline that edits THRESHOLD_BASIS must not leave a stale copy here
+    # silently disagreeing with the band it is used to argue about.
+    "band_se": THRESHOLD_BASIS[
+        "se_mean"
+    ],  # dispersion of the MEAN across 50 periods WITHIN one fit
     "recorded_draws": [0.0563, -0.0503, -0.0173, 0.0256, 0.0144],
     "draw_labels": ["gate_bar", "2026-08-08", "2026-08-15", "2026-08-22", "2026-08-29"],
     "across_draw_sd_low": 0.030,
@@ -179,10 +212,68 @@ HALT_ACTUATION_BASIS: dict[str, Any] = {
         "the band's scale is a within-run SE; the gated quantity is a between-run "
         "draw whose recorded sd is 7-10x larger, so the band fires on ordinary noise"
     ),
+    # THE RE-ARM CONDITION, written so it CANNOT be satisfied by the measurement
+    # that would recreate the bug this flag exists to prevent.
+    #
+    # The previous text read: "K repeated fits of the recipe on ONE frozen store
+    # (separating seed scatter from store drift), recorded here, with the band
+    # re-derived on that sd." A future operator executes a string like that
+    # verbatim — and a frozen store holds the DATA fixed, so those fits measure
+    # seed scatter ALONE. The scheduled gate samples seed scatter PLUS store
+    # drift, a new data end-date, Boruta reselection and early stopping. The
+    # frozen-store sd is therefore strictly smaller than the operational one, and
+    # re-deriving a 4-sigma SINGLE-DRAW band on it re-arms this band too tight:
+    # the fictional-bar failure again, one calibration later, in the direction
+    # this module just finished fixing.
+    #
+    # So the condition below names WHICH sd belongs to WHICH statistic, and says
+    # out loud that the frozen-store number alone satisfies neither route.
     "rearm_requires": (
-        "K repeated fits of the recipe on ONE frozen store (separating seed scatter "
-        "from store drift), recorded here, with the band re-derived on that sd"
+        "TWO ADMISSIBLE ROUTES. A frozen-store measurement ALONE satisfies NEITHER: "
+        "a frozen store holds the data fixed, so K fits on it measure SEED SCATTER "
+        "only, while the scheduled gate samples seed scatter PLUS store drift, a new "
+        "data end-date, Boruta reselection and early stopping. Re-deriving THIS "
+        "single-draw band on a frozen-store sd re-arms it too tight. "
+        "(A) PREFERRED — change the gated statistic to the PAIRED delta "
+        "D = IC(fresh retrain) - IC(incumbent artifact), BOTH scored on the SAME "
+        "current store inside one run (`--use-existing` already computes the "
+        "incumbent term, and the cited pre-registration is itself a paired-retrain "
+        "design). A shared store cancels store drift BY CONSTRUCTION, so the residual "
+        "dispersion of D is pipeline seed scatter — and K=30 repeated fits of the "
+        "recipe on ONE frozen store is then the RIGHT denominator, for that paired "
+        "statistic and not for this absolute one. K=30 buys about +/-25% (95%) on the "
+        "sd estimate (rel. SE of a sample sd = 1/sqrt(2(K-1)) = 0.131); K=10 is "
+        "admissible ONLY if the band is derived from the sd's UPPER 95% bound "
+        "(chi-square, df=9: sigma_upper ~ 1.64x the point estimate); K>=8 is a "
+        "seed-scatter DIAGNOSTIC and never a band derivation. "
+        "(B) FALLBACK, if the absolute single-draw band is kept — derive it on "
+        "OPERATIONAL draws, not frozen-store fits: append every scheduled draw to "
+        "`recorded_draws` and re-derive the band on THEIR across-draw sd (n=5 today; "
+        "~n=9 after a year of quarterly firings, sooner off the weekly retrains in "
+        "`source`). Route (A)'s frozen-store number may be used here ONLY to "
+        "decompose sigma^2_store = sigma^2_total - sigma^2_seed — never substituted "
+        "for the operational sd."
     ),
+    #: The numeric K, pinned so the prose above cannot drift back to the letter.
+    "rearm_k": 30,
+    "rearm_k_basis": (
+        "rel. SE of a sample sd is 1/sqrt(2(K-1)); K=30 -> 0.131, i.e. ~+/-25% at 95%. "
+        "At a 10-minute fit that is ~5h; at the paired trial's observed ~38-minute "
+        "median, ~19h. One overnight job either way."
+    ),
+    #: Which statistic each dispersion measurement is the denominator FOR. The
+    #: whole defect was a denominator attached to the wrong numerator.
+    "sd_to_statistic": {
+        "within_run_se": (
+            "the MEAN IC across 50 periods inside one fit — the bands' current, WRONG scale"
+        ),
+        "frozen_store_seed_sd": (
+            "the PAIRED delta D of route (A) — valid ONLY once the gated statistic is D"
+        ),
+        "operational_across_draw_sd": (
+            "one fresh retrain's absolute headline IC — the statistic gated TODAY"
+        ),
+    },
     "tracked_as": "TODOS VS-15",
 }
 
@@ -228,20 +319,28 @@ def _config_hash_from_metadata(metadata: dict[str, Any]) -> str:
 def _load_metadata(model_dir: Path) -> dict[str, Any]:
     """Load and return ``metadata.json`` from ``model_dir``.
 
-    Raises typer.Exit(2) (HALT-equivalent) on missing/malformed metadata
-    — a missing file is itself a "we can't tell whether IC is OK" signal
-    and should not silently exit 0.
+    Raises ``typer.Exit(EXIT_BROKEN)`` on missing/malformed metadata. It must
+    not exit 0 — "we could not read the model's metrics" is not a pass. But it
+    must not exit ``EXIT_HALT`` either: that code means the model DECAYED and,
+    when actuation is armed, stops live trading. An unreadable file is evidence
+    we cannot tell, which is a different claim and gets a different code.
     """
     metadata_path = model_dir / "metadata.json"
     if not metadata_path.exists():
-        console.print(f"[red]metadata.json not found at {metadata_path}[/]")
-        raise typer.Exit(EXIT_HALT)
+        console.print(
+            f"[red]BROKEN: metadata.json not found at {metadata_path} — "
+            "no verdict was reached (this is an instrument failure, NOT decay).[/]"
+        )
+        raise typer.Exit(EXIT_BROKEN)
     try:
         loaded: dict[str, Any] = json.loads(metadata_path.read_text())
         return loaded
     except json.JSONDecodeError as exc:
-        console.print(f"[red]metadata.json is malformed: {exc}[/]")
-        raise typer.Exit(EXIT_HALT) from exc
+        console.print(
+            f"[red]BROKEN: metadata.json is malformed: {exc} — "
+            "no verdict was reached (this is an instrument failure, NOT decay).[/]"
+        )
+        raise typer.Exit(EXIT_BROKEN) from exc
 
 
 def _extract_ic(metadata: dict[str, Any]) -> tuple[float, float | None, float | None]:
@@ -276,7 +375,11 @@ def _retrain(tag: str, project_root: Path) -> Path:
     """
     script = project_root / "scripts" / "retrain_equities_taskflow.sh"
     if not script.exists():
-        raise typer.Exit(EXIT_HALT)
+        console.print(
+            f"[red]BROKEN: retrain script not found at {script} — "
+            "no verdict was reached (instrument failure, NOT decay).[/]"
+        )
+        raise typer.Exit(EXIT_BROKEN)
     env = os.environ.copy()
     env["RETRAIN_TAG"] = tag
     console.print(f"[bold]Running retrain pipeline (tag={tag})[/]")
@@ -287,13 +390,18 @@ def _retrain(tag: str, project_root: Path) -> Path:
     )
     if proc.returncode != 0:
         console.print(
-            f"[red]Retrain pipeline exited {proc.returncode}; skipping verdict (treat as HALT).[/]"
+            f"[red]BROKEN: retrain pipeline exited {proc.returncode}; no model to grade, "
+            "so no verdict was reached. A failed retrain says nothing about the model's "
+            "skill — it must not be reported as decay.[/]"
         )
-        raise typer.Exit(EXIT_HALT)
+        raise typer.Exit(EXIT_BROKEN)
     new_model_dir = project_root / "models" / f"equities_v9_{tag}"
     if not new_model_dir.exists():
-        console.print(f"[red]Retrain finished but {new_model_dir} not found[/]")
-        raise typer.Exit(EXIT_HALT)
+        console.print(
+            f"[red]BROKEN: retrain finished but {new_model_dir} not found — "
+            "no verdict was reached (instrument failure, NOT decay).[/]"
+        )
+        raise typer.Exit(EXIT_BROKEN)
     return new_model_dir
 
 
@@ -378,10 +486,12 @@ def revalidate_impl(
     model_dir: str,
     project_root: Path | None = None,
 ) -> int:
-    """Implementation. Returns the exit code (0/1/2).
+    """Implementation. Returns a band code (0/1/2/3) or ``EXIT_BROKEN``.
 
     Split from the Typer wrapper so tests can drive it without
-    spinning up the CLI.
+    spinning up the CLI. Instrument failures either return ``EXIT_BROKEN``
+    or raise ``typer.Exit(EXIT_BROKEN)``; none of them returns 0, and none
+    of them borrows ``EXIT_HALT``.
     """
     project_root = project_root or Path(__file__).resolve().parents[3]
 
@@ -397,8 +507,11 @@ def revalidate_impl(
     try:
         new_ic, new_ic_ir, new_hit_rate = _extract_ic(metadata)
     except ValueError as exc:
-        console.print(f"[red]Cannot extract IC: {exc}[/]")
-        return EXIT_HALT
+        console.print(
+            f"[red]BROKEN: cannot extract IC: {exc} — no verdict was reached "
+            "(instrument failure, NOT decay).[/]"
+        )
+        return EXIT_BROKEN
 
     verdict, exit_code = classify_verdict(new_ic)
     config_hash = _config_hash_from_metadata(metadata)
@@ -533,14 +646,33 @@ def revalidate_cmd(
     bands use; four of five recorded draws of this recipe classify HALT. See
     HALT_ACTUATES.
 
+    Exit 10 is BROKEN: the gate could not run (no metadata, malformed metadata,
+    a failed retrain, or an unexpected crash). It is NOT a verdict, and it is
+    deliberately not exit 2 — a broken instrument must never emit the code
+    reserved for "the model decayed".
+
     Nothing needs clearing after an advisory HALT — no halt file is written.
     If HALT_ACTUATES is ever re-armed, a HALT pauses the Festina executor and
     the operator MUST then clear the halt file (rm /tmp/sibyl-dx/halt.json or
     sibyl ipc clear-halt) before trading resumes.
     """
-    exit_code = revalidate_impl(
-        tag=tag,
-        use_existing=use_existing,
-        model_dir=model_dir,
-    )
+    # AN UNHANDLED EXCEPTION EXITS 1, WHICH THE RUNNER READS AS *WARN*. A
+    # crashed instrument would therefore page as ":warning: WARN <tag>" — a
+    # band verdict, invented by a traceback. Every unexpected failure lands on
+    # BROKEN instead; typer.Exit still carries its own code through untouched.
+    try:
+        exit_code = revalidate_impl(
+            tag=tag,
+            use_existing=use_existing,
+            model_dir=model_dir,
+        )
+    except typer.Exit as exc:
+        sys.exit(exc.exit_code)
+    except Exception as exc:  # noqa: BLE001 — a crash is BROKEN, never a band
+        logger.exception("revalidation gate crashed")
+        console.print(
+            f"[red]BROKEN: the revalidation gate raised {type(exc).__name__}: {exc}. "
+            "No verdict was reached; this is NOT a WARN and NOT a decay reading.[/]"
+        )
+        sys.exit(EXIT_BROKEN)
     sys.exit(exit_code)

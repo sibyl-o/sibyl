@@ -122,6 +122,73 @@ def _run(stub: Path, halt_file: Path) -> subprocess.CompletedProcess:
 _PREFLIGHT = '[[ "$3" == "--help" ]] && exit 0\n'
 
 
+def _signed_in(text: str, draw: float) -> bool:
+    """Does `text` contain `draw` WITH ITS SIGN?
+
+    `f"{abs(draw):.4f}" in text` — the retired form — cannot tell `+0.0503` from
+    `-0.0503`, and the sign is the entire content of these draws: it is what puts
+    four of five below the HALT band. Markdown writes the minus as U+2212, so
+    both dashes count; a positive draw must NOT be preceded by either.
+    """
+    digits = re.escape(f"{abs(draw):.4f}")
+    pattern = rf"[-\u2212]{digits}" if draw < 0 else rf"(?<![-\u2212]){digits}"
+    return re.search(pattern, text) is not None
+
+
+#: The re-arm condition this round replaced — kept as the null test's input.
+_RETIRED_REARM_CONDITION = (
+    "K repeated fits of the recipe on ONE frozen store (separating seed scatter "
+    "from store drift), recorded here, with the band re-derived on that sd"
+)
+
+
+def _rearm_condition_failures(text: str) -> list[str]:
+    """What is missing from a re-arm condition that lets the shortcut satisfy it.
+
+    A re-arm condition is executable prose: someone will run it verbatim. So it
+    must (a) name a statistic whose denominator the measurement it prescribes
+    actually IS, and (b) say out loud that a frozen-store sd alone is not that
+    denominator for the band as gated today. Anything less and "K fits on one
+    frozen store" reads as sufficient — which is how this defect got written.
+    """
+    lowered = text.lower()
+    missing: list[str] = []
+
+    # Route (A): the paired statistic, whose noise the frozen-store sd IS.
+    if "paired" not in lowered:
+        missing.append("does not name the PAIRED statistic (route A)")
+    if "incumbent" not in lowered:
+        missing.append("does not name the incumbent term the paired delta needs")
+
+    # Route (B): operational draws, whose sd the absolute band needs.
+    if "operational" not in lowered:
+        missing.append("does not name the OPERATIONAL-draw route (route B)")
+    if "recorded_draws" not in text:
+        missing.append("does not point at recorded_draws, where operational draws accrue")
+
+    # And the disqualifier, without which both routes are decoration.
+    if "frozen" not in lowered:
+        missing.append("does not mention the frozen store at all")
+    else:
+        disqualifiers = (
+            "alone satisfies neither",
+            "never substituted",
+            "never be substituted",
+            "too tight",
+            "not for this absolute one",
+        )
+        if not any(d in lowered for d in disqualifiers):
+            missing.append(
+                "mentions the frozen store without disqualifying it as the sole measurement"
+            )
+
+    # A number, not a variable name.
+    if not re.search(r"K\s*=\s*\d+", text):
+        missing.append("states K as a letter, not a number")
+
+    return missing
+
+
 class TestTheLiveBug:
     def test_a_nonexistent_subcommand_is_BROKEN_not_HALT(self, tmp_path: Path) -> None:
         """The shape that has been in the unit: typer's usage error is also exit 2."""
@@ -427,24 +494,77 @@ class TestHaltIsClassifiedButNotActuated:
         assert verdict == "HALT", "the reading must still be reported honestly"
         assert code == EXIT_HALT_ADVISORY, "but it must not claim actuation"
 
-    def test_no_recorded_draw_can_stop_trading(self) -> None:
-        """Replay the rule over EVERY recorded draw, from the recorded list.
+    def test_every_recorded_draw_classifies_to_its_SPECIFIC_expected_code(self) -> None:
+        """Replay the rule over EVERY recorded draw, pinning the exact outcome.
 
-        The evidence is enumerated in `HALT_ACTUATION_BASIS`, so this iterates
-        that list rather than a literal copy of it: adding a draw there without
-        re-checking it against the rule is not possible.
+        Renamed from `test_no_recorded_draw_can_stop_trading`, which asserted
+        only `code != EXIT_HALT` — and with HALT_ACTUATES False, `classify_verdict`
+        cannot return EXIT_HALT for ANY input, so that assertion would have held
+        with the draws replaced by zeros, by NaNs, or by the empty list. It
+        exercised the flag, not the draws.
+
+        The expected pair per draw is stated outright: the gate bar PASSES
+        (0.0563 >= 0.0478), and the four weekly retrains all land in the HALT
+        band and get the ADVISORY code. That is the claim the module comment,
+        the ADR and the unit header all make, and it is now the claim under test.
         """
         from sibyl.cli.equities_revalidate import (
             EXIT_HALT,
+            EXIT_HALT_ADVISORY,
+            EXIT_PASS,
             HALT_ACTUATION_BASIS,
             classify_verdict,
         )
 
+        expected = {
+            "gate_bar": ("PASS", EXIT_PASS),
+            "2026-08-08": ("HALT", EXIT_HALT_ADVISORY),
+            "2026-08-15": ("HALT", EXIT_HALT_ADVISORY),
+            "2026-08-22": ("HALT", EXIT_HALT_ADVISORY),
+            "2026-08-29": ("HALT", EXIT_HALT_ADVISORY),
+        }
         draws = HALT_ACTUATION_BASIS["recorded_draws"]
-        assert len(draws) == HALT_ACTUATION_BASIS["n_draws"] == 5
-        for draw in draws:
-            _, code = classify_verdict(draw)
+        labels = HALT_ACTUATION_BASIS["draw_labels"]
+        assert len(draws) == len(labels) == HALT_ACTUATION_BASIS["n_draws"] == 5
+        assert set(labels) == set(expected), "a draw was added or renamed without an expectation"
+
+        for draw, label in zip(draws, labels, strict=True):
+            verdict, code = classify_verdict(draw)
+            assert (verdict, code) == expected[label], (
+                f"draw {label}={draw} classified {verdict}/{code}, expected {expected[label]}"
+            )
+            # The original claim, kept — but no longer the only one.
             assert code != EXIT_HALT, f"draw {draw} would have stopped live trading"
+
+        # NON-VACUITY, stated: exactly one draw is a PASS. Zeroing the draws (or
+        # emptying them) breaks this line, which the old assertion survived.
+        passing = [d for d in draws if classify_verdict(d)[1] == EXIT_PASS]
+        assert passing == [max(draws)] == [0.0563]
+
+    def test_the_recorded_flag_and_the_live_flag_are_the_same_decision(self) -> None:
+        """`HALT_ACTUATION_BASIS["actuates"]` is a CLAIM about `HALT_ACTUATES`.
+
+        Nothing tied them. Flipping the flag without editing the evidence block
+        would leave the record asserting the opposite of the running behaviour —
+        and the record is what the ADR, the unit header and this suite all cite.
+        """
+        from sibyl.cli.equities_revalidate import HALT_ACTUATES, HALT_ACTUATION_BASIS
+
+        assert HALT_ACTUATION_BASIS["actuates"] is HALT_ACTUATES
+
+    def test_the_band_SE_in_the_evidence_is_the_band_SE_in_the_derivation(self) -> None:
+        """`band_se` argues about the bands, so it must BE the bands' SE.
+
+        It was a retyped 0.00424 sitting next to `THRESHOLD_BASIS["se_mean"]`
+        with nothing asserting they agreed; a rebaseline editing one would leave
+        the disarm argument reasoning from a number the gate no longer uses. The
+        module now aliases it, and this pins the alias.
+        """
+        from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS, THRESHOLD_BASIS
+
+        assert HALT_ACTUATION_BASIS["band_se"] == THRESHOLD_BASIS["se_mean"]
+        # And the 7-10x claim is arithmetic over THAT number, not a coincidence.
+        assert HALT_ACTUATION_BASIS["across_draw_sd_low"] / THRESHOLD_BASIS["se_mean"] > 7.0
 
     def test_four_of_the_five_draws_WOULD_have_halted_if_armed(self) -> None:
         """The null of this control, executable.
@@ -476,14 +596,23 @@ class TestHaltIsClassifiedButNotActuated:
         assert max(HALT_ACTUATION_BASIS["recorded_draws"]) not in halting
 
     def test_the_actuation_evidence_cites_a_source_that_says_so(self) -> None:
-        """A recorded number whose source does not contain it is not evidence."""
+        """A recorded number whose source does not contain it is not evidence.
+
+        SIGNED. The check was `f"{abs(draw):.4f}" in text`, so a source saying
+        `+0.0503` would have satisfied a recorded `-0.0503` — and the sign is the
+        whole content of these draws: it is what puts four of five below the
+        band. `_signed_in` requires the minus (ASCII or U+2212) for a negative
+        draw and forbids one for a positive draw.
+        """
         from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS
 
         src = _REPO / HALT_ACTUATION_BASIS["source"].split(" §")[0]
         assert src.exists(), f"cited source is missing: {src}"
         text = src.read_text()
         for draw in HALT_ACTUATION_BASIS["recorded_draws"]:
-            assert f"{abs(draw):.4f}" in text, f"draw {draw} is not in {src.name}"
+            assert _signed_in(text, draw), (
+                f"draw {draw} does not appear in {src.name} WITH ITS SIGN"
+            )
         assert "0.030" in text and "0.041" in text, "the across-draw sd is not in the source"
         assert HALT_ACTUATION_BASIS["across_draw_sd_low"] == 0.030
         assert HALT_ACTUATION_BASIS["across_draw_sd_high"] == 0.041
@@ -491,6 +620,128 @@ class TestHaltIsClassifiedButNotActuated:
         se = HALT_ACTUATION_BASIS["band_se"]
         assert HALT_ACTUATION_BASIS["across_draw_sd_low"] / se > 7.0
         assert HALT_ACTUATION_BASIS["rearm_requires"], "no re-arm condition recorded"
+
+    def test_that_citation_check_actually_REJECTS_a_flipped_sign(self) -> None:
+        """Null test — flip a sign in the source and confirm the checker reddens.
+
+        The old `abs()` form passes this; the signed form must not.
+        """
+        from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS
+
+        src = _REPO / HALT_ACTUATION_BASIS["source"].split(" §")[0]
+        text = src.read_text()
+        negative = [d for d in HALT_ACTUATION_BASIS["recorded_draws"] if d < 0]
+        assert negative, "no negative draw left to test the sign check with"
+        for draw in negative:
+            digits = f"{abs(draw):.4f}"
+            flipped = re.sub(rf"[-\u2212]{re.escape(digits)}", f"+{digits}", text)
+            assert flipped != text, f"failed to flip the sign of {draw}"
+            assert not _signed_in(flipped, draw), (
+                f"a source saying +{digits} satisfied a recorded {draw}"
+            )
+            # ...and the retired abs() form would have accepted it.
+            assert digits in flipped
+
+    # -- TASK 1: the re-arm condition must forbid its own shortcut --------------
+
+    def test_the_rearm_condition_cannot_be_satisfied_by_a_frozen_store_alone(self) -> None:
+        """The finding that opened this round, pinned as a checker.
+
+        The previous condition read "K repeated fits of the recipe on ONE frozen
+        store (separating seed scatter from store drift), recorded here, with the
+        band re-derived on that sd." A future operator executes a string like
+        that verbatim — and a frozen store measures SEED SCATTER, which is a
+        strictly smaller dispersion than the one this band's statistic actually
+        samples (seed scatter PLUS store drift, a new data end-date, Boruta
+        reselection, early stopping). Re-deriving a 4-sigma single-draw band on
+        it re-arms the band too tight: the fictional-bar failure, one calibration
+        later, in the direction opposite the one this module just fixed.
+
+        Nothing constrained it: `test_the_actuation_evidence_cites_a_source_that_says_so`
+        only asserted the string was non-empty. So the condition is now checked
+        for the two things that make it executable without recreating the bug —
+        it names which sd belongs to which statistic, and it disqualifies the
+        frozen-store-only route by name.
+        """
+        from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS
+
+        failures = _rearm_condition_failures(HALT_ACTUATION_BASIS["rearm_requires"])
+        assert failures == [], f"the re-arm condition is under-specified: {failures}"
+
+    def test_that_checker_REJECTS_the_condition_it_REPLACED(self) -> None:
+        """Null test — a checker that accepts everything also accepts the fix.
+
+        The retired wording is the exact defect. It must fail, and it must fail
+        specifically on the frozen-store clause, not merely on some incidental
+        missing word.
+        """
+        failures = _rearm_condition_failures(_RETIRED_REARM_CONDITION)
+        assert failures, "the checker accepts the very string it was written to forbid"
+        assert any("frozen" in f for f in failures), f"rejected for the wrong reason: {failures}"
+        assert any("paired" in f or "operational" in f for f in failures)
+
+    def test_the_rearm_condition_states_a_NUMBER_for_K(self) -> None:
+        """ "K repeated fits" is not an instruction; it is a variable name.
+
+        The letter K left the sample size to whoever ran it, and an sd estimated
+        on too few fits is exactly how a band gets re-derived on noise.
+        """
+        from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS
+
+        k = HALT_ACTUATION_BASIS["rearm_k"]
+        assert isinstance(k, int) and k >= 8, "K must be a number, and >= 8 to mean anything"
+        assert f"K={k}" in HALT_ACTUATION_BASIS["rearm_requires"], (
+            "the pinned K and the prose K disagree"
+        )
+        assert HALT_ACTUATION_BASIS["rearm_k_basis"], "K is stated without its derivation"
+
+    def test_each_dispersion_is_mapped_to_the_statistic_it_denominates(self) -> None:
+        """The defect in one line: a denominator attached to the wrong numerator.
+
+        Three dispersions are in play and only one of them belongs to the band as
+        it is gated today. The map makes that explicit so the next reader does
+        not have to re-derive it from prose.
+        """
+        from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS
+
+        mapping = HALT_ACTUATION_BASIS["sd_to_statistic"]
+        assert set(mapping) == {
+            "within_run_se",
+            "frozen_store_seed_sd",
+            "operational_across_draw_sd",
+        }
+        # The one that governs TODAY's gated statistic.
+        assert "headline" in mapping["operational_across_draw_sd"].lower()
+        # The frozen-store number is admissible only for the PAIRED statistic.
+        assert "paired" in mapping["frozen_store_seed_sd"].lower()
+        # And the current scale is labelled as the wrong one.
+        assert "wrong" in mapping["within_run_se"].lower()
+
+    @pytest.mark.parametrize(
+        "rel, needle",
+        [
+            ("docs/adr/002-festina-operating-discipline.md", "What re-arms it"),
+            ("deploy/systemd-user/sibyl-equities-revalidate.service", "WHAT RE-ARMS IT"),
+        ],
+    )
+    def test_the_other_two_copies_carry_the_same_disqualifier(self, rel: str, needle: str) -> None:
+        """Three surfaces state this condition; all three must forbid the shortcut.
+
+        The constants are the source of truth, but the ADR is what a reviewer
+        reads and the unit header is what an operator reads at 3am. A repaired
+        constant beside two copies still recommending the frozen-store route is
+        the same failure the retired 0.111/0.08 bands had across four surfaces.
+        """
+        text = (_REPO / rel).read_text()
+        assert needle in text, f"{rel} lost its re-arm passage"
+        lowered = text.lower()
+        assert "frozen" in lowered
+        assert "paired" in lowered, f"{rel} does not offer the paired route"
+        assert "operational" in lowered, f"{rel} does not offer the operational-draw route"
+        assert "K = 30" in text or "K=30" in text, f"{rel} does not state the numeric K"
+        assert "too tight" in lowered, (
+            f"{rel} mentions the frozen store without saying what it gets wrong"
+        )
 
     def test_no_surface_states_the_withdrawn_p_value_as_fact(self) -> None:
         """`p ~ 3e-5` was a tail probability for the WRONG distribution.
@@ -523,12 +774,237 @@ class TestHaltIsClassifiedButNotActuated:
         assert "not actuated" in r.stdout
 
 
+class TestTheAdvisoryVerdictVerifiesTheStateItDescribes:
+    """Exit 3 verified NOTHING about the sentinel, and the unit asserted a fact.
+
+    Not demanding a FRESH sentinel is correct — actuation is off by design, so
+    requiring corroboration would invert the check. But the branch also never
+    looked at the sentinel at all, while the unit rendered exit 3 as
+    "HALT ADVISORY (classified, NOT actuated - no sentinel, trading continues)".
+    If a halt file existed from any other source, or appeared mid-run, that
+    message was false: the operator was told trading continues while Festina was
+    stopped.
+
+    The advisory branch makes one narrow, checkable claim — THIS RUN wrote
+    nothing and left the executor untouched — and `halt_existed` / `snap_ok` were
+    already computed before the CLI ran. So the claim is now checked against them.
+
+    THE BROKEN-vs-LOUD-LOG SPLIT, and why it falls where it does:
+
+    * **Changed during the run** (created, mutated, or removed) -> **BROKEN**.
+      The advisory claim is falsified, and this script exists to refuse a report
+      it cannot corroborate. The verdict is not lost: it is in the journal and in
+      `model_revalidations`; what is withheld is the routine orange-diamond
+      rendering that would say the executor is untouched when something touched it.
+    * **Pre-existing and unchanged, or pre-existing and unreadable** -> **exit 3
+      with a loud log line**, NOT broken. The instrument did exactly what it
+      promised; a foreign halt is a real operational fact but not an instrument
+      failure. Calling it BROKEN would attribute someone else's halt to this gate
+      AND suppress the advisory reading — the board-#2010 direction, where a
+      blessed code made a real verdict look clean for three days. Note the
+      deliberate asymmetry with the exit-2 branch, where an unreadable sentinel
+      IS broken: there, refusing withholds a CLAIM (a halt happened); here, it
+      would withhold a READING.
+    """
+
+    def test_no_sentinel_before_or_after_is_a_clean_advisory(self, tmp_path: Path) -> None:
+        stub = _stub(tmp_path, _PREFLIGHT + "exit 3\n")
+        r = _run(stub, tmp_path / "halt.json")
+        assert r.returncode == 3
+        assert "not actuated" in r.stdout
+        # Nothing was there and nothing appeared, so nothing is reported about it.
+        assert "UNVERIFIED" not in r.stdout
+        assert "BROKEN" not in r.stdout
+
+    def test_a_preexisting_UNCHANGED_sentinel_reports_advisory_AND_says_so(
+        self, tmp_path: Path
+    ) -> None:
+        """The false-message case. Trading is NOT continuing, and it must be said."""
+        halt = tmp_path / "halt.json"
+        halt.write_text('{"halted":true,"from":"an unrelated killswitch"}')
+        stub = _stub(tmp_path, _PREFLIGHT + "exit 3\n")
+        r = _run(stub, halt)
+        assert r.returncode == 3, "a foreign halt is not this instrument failing"
+        assert "UNCHANGED" in r.stdout
+        assert "TRADING IS NOT" in r.stdout, "the operator must not be told trading continues"
+        # The content is untouched — the runner only reads it.
+        assert halt.read_text() == '{"halted":true,"from":"an unrelated killswitch"}'
+
+    def test_a_sentinel_CREATED_during_an_advisory_run_is_BROKEN(self, tmp_path: Path) -> None:
+        halt = tmp_path / "halt.json"
+        stub = _stub(tmp_path, _PREFLIGHT + f'echo \'{{"halted":true}}\' > "{halt}"\nexit 3\n')
+        r = _run(stub, halt)
+        assert r.returncode == BROKEN
+        assert "APPEARED" in r.stdout
+
+    def test_a_preexisting_sentinel_MUTATED_during_the_run_is_BROKEN(self, tmp_path: Path) -> None:
+        halt = tmp_path / "halt.json"
+        halt.write_text('{"halted":true,"from":"earlier"}')
+        stub = _stub(
+            tmp_path, _PREFLIGHT + f'echo \'{{"halted":true,"new":1}}\' > "{halt}"\nexit 3\n'
+        )
+        r = _run(stub, halt)
+        assert r.returncode == BROKEN
+        assert "CHANGED" in r.stdout
+
+    def test_a_preexisting_sentinel_REMOVED_during_the_run_is_BROKEN(self, tmp_path: Path) -> None:
+        halt = tmp_path / "halt.json"
+        halt.write_text('{"halted":true,"from":"earlier"}')
+        stub = _stub(tmp_path, _PREFLIGHT + f'rm -f "{halt}"\nexit 3\n')
+        r = _run(stub, halt)
+        assert r.returncode == BROKEN
+        assert "REMOVED" in r.stdout
+
+    @pytest.mark.skipif(
+        hasattr(os, "geteuid") and os.geteuid() == 0,
+        reason="root reads a 0o000 file, so the unreadable case cannot be staged",
+    )
+    def test_a_preexisting_UNREADABLE_sentinel_is_REPORTED_not_silently_passed(
+        self, tmp_path: Path
+    ) -> None:
+        """Unprovable, but not this instrument's fault — report, do not suppress."""
+        halt = tmp_path / "halt.json"
+        halt.write_text('{"halted":true,"from":"earlier"}')
+        halt.chmod(0o000)
+        try:
+            stub = _stub(tmp_path, _PREFLIGHT + "exit 3\n")
+            r = _run(stub, halt)
+            assert r.returncode == 3, (
+                "suppressing the advisory verdict here would be the #2010 direction"
+            )
+            assert "UNVERIFIED" in r.stdout
+            assert "unprovable" in r.stdout
+        finally:
+            halt.chmod(0o600)
+
+    def test_the_unit_no_longer_asserts_that_trading_continues(self) -> None:
+        """The Slack line the runner could not back."""
+        unit = _unit_text()
+        assert "no sentinel, trading continues" not in unit, (
+            "the unit still asserts a fact the runner never established"
+        )
+        branch = [ln for ln in unit.splitlines() if ln.strip().startswith("3) ICON=")]
+        assert branch, "the advisory Slack branch is gone"
+        line = branch[0]
+        assert "this gate wrote no sentinel" in line, (
+            "the branch must claim only what the CLI's advisory path guarantees"
+        )
+        if "trading continues" in line:
+            assert "before assuming" in line or "check the journal" in line, (
+                "'trading continues' may appear only as a hedge, never as an assertion"
+            )
+
+
+class TestTheCliHasItsOwnBrokenCode:
+    """A broken instrument must not emit the code reserved for decay.
+
+    Three CLI paths raised `typer.Exit(2)`: a missing `metadata.json`, a
+    malformed one, and a retrain that produced nothing. Exit 2 is HALT — the
+    verdict that stops live trading once actuation returns. The runner rescued
+    them (exit 2 without a fresh sentinel reads as BROKEN), but only as a
+    side-effect of the sentinel check, which evaporates the day HALT_ACTUATES
+    flips. The CLI now exits 10 on its own, and the runner passes that through
+    EXPLICITLY rather than via the `*)` catch-all.
+    """
+
+    def test_the_cli_and_the_runner_agree_on_the_BROKEN_value(self) -> None:
+        from sibyl.cli.equities_revalidate import EXIT_BROKEN
+
+        assert EXIT_BROKEN == BROKEN == 10
+        code = _executable_lines(_SCRIPT)
+        assert "EXIT_BROKEN=10" in code
+
+    def test_the_cli_BROKEN_code_is_passed_through_explicitly(self, tmp_path: Path) -> None:
+        stub = _stub(tmp_path, _PREFLIGHT + "exit 10\n")
+        r = _run(stub, tmp_path / "halt.json")
+        assert r.returncode == BROKEN
+        assert "instrument failure" in r.stdout
+        assert "unexpected exit" not in r.stdout, (
+            "exit 10 must be a contract, not a fall-through to the catch-all"
+        )
+
+    def test_a_broken_instrument_never_writes_a_sentinel_and_never_reads_as_HALT(
+        self, tmp_path: Path
+    ) -> None:
+        halt = tmp_path / "halt.json"
+        stub = _stub(tmp_path, _PREFLIGHT + "exit 10\n")
+        r = _run(stub, halt)
+        assert r.returncode != HALT
+        assert not halt.exists()
+
+    def test_the_script_documents_the_cli_to_runner_mapping(self) -> None:
+        """The mapping is a contract; an undocumented one is a coincidence."""
+        text = _SCRIPT.read_text()
+        assert "HOW THE CLI'S CODES MAP HERE" in text
+        assert "CLI 10" in text
+
+
+class TestTheUnitsSuccessExitStatusDecisionIsPinned:
+    """`Type=oneshot` + no `SuccessExitStatus=` means every non-zero exit renders
+    the unit FAILED — PASS / WARN / HALT-ADVISORY / BROKEN collapse into one
+    state at the service-manager layer.
+
+    The decision taken here is NOT to bless 1/2/3, and to write
+    `SuccessExitStatus=0` out so the decision is visible in the file rather than
+    inferred from an absent line (the pattern
+    `sibyl-nfl-props-{capture,backfill}.service` already uses).
+
+    Why not `SuccessExitStatus=1 2 3`: those are all READINGS an operator must
+    see, and blessing a verdict code is exactly how board #2010 lost three days.
+    This unit fires four times a year, so a failed unit is signal rather than
+    alert-fatigue noise, and it buys a second surface (the failed-unit sweeper)
+    on top of the one Slack post. Nothing is lost: `ExecMainStatus` still carries
+    the exact code, and an `OnCalendar` + `Persistent=true` timer fires next
+    quarter regardless of how the last run ended. Contrast
+    `sibyl-verdict-shepherd.service`, which blesses 42 at a 15-minute cadence —
+    cadence is what separates them, not principle.
+
+    Pinned so the choice cannot silently flip in either direction.
+    """
+
+    def test_only_zero_is_blessed(self) -> None:
+        directives = re.findall(r"^SuccessExitStatus=(.*)$", _unit_text(), re.M)
+        assert directives == ["0"], f"expected exactly one SuccessExitStatus=0, found {directives}"
+        blessed = set(directives[0].split())
+        assert blessed == {"0"}
+        for band in ("1", "2", "3", "10"):
+            assert band not in blessed, f"exit {band} is a reading and must stay a failed unit"
+
+    def test_the_reasoning_travels_with_the_directive(self) -> None:
+        """A pinned decision whose rationale is elsewhere gets reverted by the
+        next person who reads only the file."""
+        unit = _unit_text()
+        paras = [para for para in _comment_paragraphs(unit) if "SuccessExitStatus" in para]
+        assert paras, "the SuccessExitStatus choice is undocumented in the unit"
+        joined = "\n".join(paras)
+        assert "#2010" in joined, "the counter-precedent that decided it is not cited"
+        assert "oneshot" in joined, "the cost of the choice is not stated"
+
+    def test_the_unit_still_renders_every_code_distinctly_to_slack(self) -> None:
+        """Refusing the blessing only works if the codes stay distinguishable
+        where the operator actually reads them."""
+        unit = _unit_text()
+        for code in ("0)", "1)", "2)", "3)", "10)"):
+            assert f"      {code} ICON=" in unit, f"no Slack branch for exit {code[:-1]}"
+
+
 class TestTheUnitParses:
     """The unit had a stray closing quote — it would not have run at all.
 
     This PR exists because the unit never successfully invoked anything; a
     substring grep for the script name cannot catch a quoting error, so the
     ExecStart payload is extracted and syntax-checked as the shell it is.
+
+    REMOVED (2026-09-02): `test_the_execstart_block_quotes_are_balanced`, which
+    counted `'` inside the extracted ExecStart block and asserted the count was
+    even. It could not catch the bug it was named for — the stray quote lands on
+    its own line AFTER the block ends, so the extractor never saw it and the
+    count was two either way — and it would go red on any apostrophe in the Slack
+    payload, i.e. on ordinary English. `test_every_line_is_something_systemd_can_parse`
+    catches the real defect (and has a null test proving it), and
+    `test_the_execstart_payload_is_valid_bash` catches genuine quoting errors via
+    `bash -n`. A check that cannot fail for its stated reason but can fail for an
+    unrelated one is worse than no check.
     """
 
     def test_the_execstart_payload_is_valid_bash(self) -> None:
@@ -559,21 +1035,6 @@ class TestTheUnitParses:
         broken = unit.replace("  exit $EXIT \\\n'\n", "  exit $EXIT \\\n'\n'\n")
         assert broken != unit, "failed to reproduce the doubled quote"
         assert _stray_unit_lines(broken) == ["'"]
-
-    def test_the_execstart_block_quotes_are_balanced(self) -> None:
-        """The other half of the check: the `-c` argument must actually close."""
-        block: list[str] = []
-        continuing = False
-        for raw in _unit_text().splitlines():
-            if raw.startswith("ExecStart="):
-                block.append(raw)
-                continuing = raw.rstrip().endswith("\\")
-            elif continuing:
-                block.append(raw)
-                continuing = raw.rstrip().endswith("\\")
-        joined = "\n".join(block)
-        assert joined, "no ExecStart block found"
-        assert joined.count("'") % 2 == 0, f"unbalanced single quotes:\n{joined}"
 
 
 class TestTheCliHelpIsAnOperatorSurfaceToo:
