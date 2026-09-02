@@ -529,11 +529,16 @@ confidence interval around nothing. The operator adopted it 2026-09-02.
 
 Recorded consequences: (a) NO re-run of this trial is authorized by this
 entry; `use_meta_features = False` stands as the pending-retest policy.
-(b) **Reopen trigger, named:** the question may be re-posed only by a new
-pre-registration filed AFTER a future baseline recipe clears a pre-registered
-positive-signal floor on the corrected basis (a floor that the reopening
-document must derive and justify) — re-opening on enthusiasm alone is the
-optional-stopping channel this programme exists to close. (c) This INVALID is
+(b) **Reopen trigger, named and ordered (panel F21 — the floor must exist
+before the data that clears it):** the question may be re-posed only by a new
+7-leg-panel-reviewed pre-registration, and only after a future baseline recipe
+clears a positive-signal floor on the corrected basis that was REGISTERED, with
+its derivation, BEFORE that baseline was trained or measured — a floor derived
+in the reopening document, after the clearing baseline exists, is
+derive-after-seeing and does not count. Baselines may not be re-drawn until one
+clears. **Costume clause:** any future pre-registration containing a
+meta-features arm (or an equivalent repackaging of this lever) constitutes a
+reopening under this trigger, whatever it is named. (c) This INVALID is
 NOT evidence that meta-features "don't work": the instrument refused; it did
 not measure. (d) The trial's paired data may inform future SIZING only, as
 exploratory input, never as adjudication-grade evidence.

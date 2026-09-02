@@ -9,7 +9,10 @@
 # (ADR-028). The live composite mean actually runs at ≈ −0.003…+0.017
 # (2026-08 logs), so 0.08 paged EVERY week — training exactly the
 # ignore-the-page reflex. Interim = COLLAPSE-ONLY: page when the mean goes
-# clearly negative (< −0.02). The calibrated replacement (TODOS VS-20)
+# clearly negative (< −0.02). Basis: n=3 weekly readings (−0.0029/+0.0077/
+# +0.0165), sample sd ≈ 0.010 → −0.02 sits ≈ 2.8 sample-sd below the mean.
+# This is NOT a statistical floor — it is "worse than everything observed";
+# a slow bleed inside (−0.02, +0.01) will NOT page until VS-20's floor lands. The calibrated replacement (TODOS VS-20)
 # re-derives both this and the revalidate floor from measured dispersion.
 #
 # Invoked by sibyl-festina-ic-alert.timer (weekly, Fri 18:00 ET — after

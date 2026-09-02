@@ -301,12 +301,18 @@ def revalidate_impl(
     demoted = verdict == "HALT" and not HALT_AUTHORITY
     if demoted:
         # F20 suspension: the band is recorded honestly (the row says HALT)
-        # but the sentinel does not write and the exit is the WARN path.
+        # but the sentinel does not write and the exit is the WARN path. The
+        # row must SAY so (panel F21, five legs): a future reader of
+        # model_revalidations cannot be left to infer a sentinel that was
+        # never written.
         exit_code = EXIT_WARN
     config_hash = _config_hash_from_metadata(metadata)
     model_id = target_dir.name
     ran_at = datetime.now(UTC).isoformat()
     notes = f"tag={tag} use_existing={use_existing} ran_at={ran_at}"
+    if demoted:
+        # The row must SAY the suspension happened (panel F21, five legs).
+        notes += " halt_authority=suspended(F20-2026-09-02); no_sentinel; exit=warn"
 
     # Side-effects per band — all of these are best-effort except the
     # HALT sentinel, which is the load-bearing trigger for the Festina
@@ -342,6 +348,11 @@ def revalidate_impl(
             )
         except Exception as exc:  # noqa: BLE001
             logger.error("halt-demoted webhook failed: %s", exc)
+            console.print(
+                "[red]CRITICAL: the halt-demoted page FAILED — during the F20 "
+                "suspension the page IS the halt; fix webhooks before the next "
+                f"quarterly fire ({exc}).[/]"
+            )
     elif verdict == "HALT":
         try:
             from sibyl.ipc.bridge import DXBridge

@@ -245,7 +245,10 @@ def test_halt_authority_restored_writes_the_sentinel(mock_persist, tmp_path, mon
 
     monkeypatch.setattr(mod, "HALT_AUTHORITY", True)
     project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=0.05)
-    with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
+    with (
+        patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls,
+        patch("sibyl.monitoring.webhooks.WebhookNotifier") as mock_wh_cls,
+    ):
         mock_bridge = MagicMock()
         mock_bridge_cls.return_value = mock_bridge
         exit_code = revalidate_impl(
@@ -259,8 +262,47 @@ def test_halt_authority_restored_writes_the_sentinel(mock_persist, tmp_path, mon
     halt_reason = mock_bridge.write_halt.call_args[0][0]
     assert "IC<" in halt_reason
     assert "0.050000" in halt_reason
+    mock_wh_cls.assert_not_called()  # restored authority: sentinel, not a page
     args, _ = mock_persist.call_args
     assert args[1] == "HALT"
+
+
+@patch("sibyl.cli.equities_revalidate._persist_verdict")
+def test_demoted_page_failure_is_contained_and_escalated(mock_persist, tmp_path):
+    """During the suspension the page IS the halt — a broken notifier must
+    not change the exit contract, and must scream (panel F21, Kimi)."""
+    project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=0.05)
+    with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
+        with patch("sibyl.monitoring.webhooks.WebhookNotifier") as mock_wh_cls:
+            mock_wh_cls.return_value.notify_sync.side_effect = RuntimeError("down")
+            exit_code = revalidate_impl(
+                tag="testhalt",
+                use_existing=True,
+                model_dir="models/equities_v7",
+                project_root=project_root,
+            )
+    assert exit_code == 1  # containment: the exit contract survives
+    mock_bridge_cls.assert_not_called()
+    args, _ = mock_persist.call_args
+    assert args[1] == "HALT"
+
+
+@patch("sibyl.cli.equities_revalidate._persist_verdict")
+def test_demoted_row_notes_say_so(mock_persist, tmp_path):
+    """The persisted row must self-describe the suspension (panel F21, 5 legs):
+    verdict=HALT alone would imply a sentinel that was never written."""
+    project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=0.05)
+    with patch("sibyl.ipc.bridge.DXBridge"):
+        with patch("sibyl.monitoring.webhooks.WebhookNotifier"):
+            revalidate_impl(
+                tag="testhalt",
+                use_existing=True,
+                model_dir="models/equities_v7",
+                project_root=project_root,
+            )
+    _, kwargs = mock_persist.call_args
+    assert "halt_authority=suspended" in kwargs["notes"]
+    assert "no_sentinel" in kwargs["notes"]
 
 
 def test_missing_metadata_json_returns_halt(tmp_path):

@@ -5,8 +5,12 @@ Wants=network-online.target
 # Quarterly retrain + acceptance-gate evaluation. Triggers
 # scripts/retrain_equities_taskflow.sh under a date-stamped tag, then
 # applies the §5.1 verdict gate (PASS: IC>=0.111 ∧ IR>=0.84 ∧
-# hit>=0.85 / WARN: 0.08<=IC<0.111 / HALT: IC<0.08). On HALT, also
-# writes /tmp/sibyl-dx/halt.json so OCaml DX refuses orders.
+# hit>=0.85 / WARN: 0.08<=IC<0.111 / HALT band: IC<0.08). HALT AUTHORITY
+# SUSPENDED 2026-09-02 (panel F20; equities_revalidate.HALT_AUTHORITY=False):
+# the HALT band persists+pages but exits 1 and writes NO halt sentinel until
+# the VS-20 calibrated floor is pre-registered. (Exit 1 marks this oneshot
+# failed — pre-existing WARN behavior, kept deliberately: visible in the
+# failed-units sweep.)
 #
 # Operator can also fire it ad-hoc: `systemctl --user start
 # sibyl-equities-revalidate.service` or `sibyl revalidate-equities
