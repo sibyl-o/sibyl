@@ -1193,6 +1193,30 @@ _SERIES_EPOCH: dict[str, datetime] = {
 # The Python guard below stays as the tested backstop (FakeDbs don't run SQL).
 _EPOCH_FLOOR = datetime(1970, 1, 1, tzinfo=UTC)
 
+#: How many SETTLED contracts in this cohort were actually traded.
+#:
+#: Aggregated per contract with ``bool_or``, never ``SUM``. A contract can carry
+#: several ledger rows — one crypto contract was measured with 85 open at once —
+#: and ``approval_count`` is a per-row counter, so summing would report a multiple
+#: of the decisions actually taken. The only question a gate may ask of this
+#: column is boolean: "was this forecast acted on".
+#:
+#: Deliberately NOT folded into ``_LEDGER_SELECT``. That query's DISTINCT ON takes
+#: the earliest row per contract and the approval stamps the earliest OPEN one;
+#: those coincide today, but a contract with an earlier already-settled row would
+#: hide its own approval. Asking per contract cannot miss it.
+_ACTED_CONTRACTS_COUNT = (
+    "SELECT count(*) AS n FROM ("
+    "  SELECT contract_id FROM alpha_event_ledger "
+    "  WHERE model_id = %s AND model_version = %s AND domain = %s "
+    "  AND settled_at IS NOT NULL "
+    "  AND COALESCE(is_backtest, FALSE) = FALSE "
+    "  AND NOT COALESCE(quarantined, FALSE) "
+    "  AND settled_at >= %s "
+    "  GROUP BY contract_id HAVING bool_or(approval_count > 0)"
+    ") acted"
+)
+
 _LEDGER_SELECT = (
     "SELECT predicted_prob, outcome, side_known, side, market_price_cents, edge_cents, "
     "gross_pnl_cents, cost_cents, realized_pnl_cents, contract_id, predicted_at, "
@@ -2145,6 +2169,65 @@ class ScoreboardSubscriber:
         # paths can never diverge (the #1133 dedup must apply identically to both).
         self._recompute_binary(db, domain, str(model_id), int(model_version))
 
+    def _ledger_health(self) -> dict[str, Any]:
+        """The settlement-side ledger's own health counters, when it is wired.
+
+        The handle has been passed since factory.py:132 and the counters have
+        existed since PR-2, whose comment claims they are surfaced — but nothing
+        ever read them, and the note beside this call site said "(when wired)".
+        A biased denominator no reader can see is the same defect as none at all.
+
+        `unmatched_approvals` is the one that matters for a gate reading
+        `acted_contracts`: crypto's ladder writes at END of cycle while approvals
+        fire DURING it, so a contract's first tracked cycle has no row to count
+        against. Those losses concentrate on new listings, so an acted cohort with
+        a non-zero unmatched count is CENSORED, not merely smaller.
+        """
+        ledger = self._ledger
+        if ledger is None:
+            return {}
+        out: dict[str, Any] = {}
+        for name in ("unmatched_approvals", "unmatched_settlements", "skipped_missing_identity"):
+            value = getattr(ledger, name, None)
+            if value is not None:
+                out[f"ledger_{name}"] = value
+        return out
+
+    def _acted_contract_count(self, model_id: str, model_version: int, domain: str) -> int | None:
+        """Settled contracts in this cohort that were actually traded, or None.
+
+        None means "not measured" — no DB, or a fake that does not model this
+        query — and is deliberately distinct from 0, which means "measured, and the
+        book traded none of them". Those must never render the same way: 0 is
+        exactly the state crypto sat in for 48 days while its trader logged
+        approvals every cycle.
+        """
+        db = self._db
+        if db is None:
+            return None
+        try:
+            # fetch_all_dicts, not execute_returning: the latter is not on the
+            # `_DbLike` protocol this module is typed against, and widening the
+            # protocol for a health counter would be the tail wagging the dog.
+            rows = db.fetch_all_dicts(
+                _ACTED_CONTRACTS_COUNT,
+                (
+                    str(model_id),
+                    int(model_version),
+                    str(domain),
+                    # Same window the series itself uses, so the acted count is a
+                    # fraction OF that cohort and not of some other one.
+                    datetime.now(UTC) - timedelta(days=self._config.window_days),
+                ),
+            )
+        except Exception:  # noqa: BLE001 — health is best-effort, never load-bearing
+            logger.debug("acted-contract count failed", exc_info=True)
+            return None
+        if not rows:
+            return None
+        value = rows[0].get("n")
+        return int(value) if value is not None else None
+
     def _recompute_binary(
         self, db: _DbLike, domain: str, model_id: str, model_version: int
     ) -> bool:
@@ -2267,6 +2350,13 @@ class ScoreboardSubscriber:
         result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
+        result.health.update(self._ledger_health())
+        _acted = self._acted_contract_count(model_id, model_version, domain)
+        if _acted is not None:
+            # How many scored forecasts the book actually traded. A series whose
+            # cohort was never acted on measures forecast skill, not a working
+            # book — crypto ran 48 days in exactly that state.
+            result.health["acted_contracts"] = _acted
         if prefix:
             result.health["non_game_rows_excluded"] = n_non_game
             if excluded_sample:
@@ -2540,6 +2630,13 @@ class ScoreboardSubscriber:
         result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
+        result.health.update(self._ledger_health())
+        _acted = self._acted_contract_count(model_id, model_version, domain)
+        if _acted is not None:
+            # How many scored forecasts the book actually traded. A series whose
+            # cohort was never acted on measures forecast skill, not a working
+            # book — crypto ran 48 days in exactly that state.
+            result.health["acted_contracts"] = _acted
         if self._ledger is not None:
             result.health["ledger_skipped_missing_identity"] = getattr(
                 self._ledger, "skipped_missing_identity", None
@@ -2755,6 +2852,13 @@ class ScoreboardSubscriber:
         result.health.update(self.worker_health())
         result.health["scoreboard_skipped_no_identity"] = self.skipped_no_identity
         result.health["scoreboard_skipped_backtest"] = self.skipped_backtest
+        result.health.update(self._ledger_health())
+        _acted = self._acted_contract_count(model_id, model_version, domain)
+        if _acted is not None:
+            # How many scored forecasts the book actually traded. A series whose
+            # cohort was never acted on measures forecast skill, not a working
+            # book — crypto ran 48 days in exactly that state.
+            result.health["acted_contracts"] = _acted
         if self._ledger is not None:
             result.health["ledger_skipped_missing_identity"] = getattr(
                 self._ledger, "skipped_missing_identity", None
