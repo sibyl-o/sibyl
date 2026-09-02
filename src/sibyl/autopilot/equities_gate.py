@@ -235,18 +235,41 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
     # "the incumbent recipe has no measurable skill" — and truthiness would silently
     # substitute the artifact's number for it, gating on precisely the value the
     # paragraph above rejects.
-    # KNOWN GAP, DELIBERATELY NOT CLOSED HERE (panel round 2, finding E1).
-    # When `gate_bar_rank_ic` is absent this falls back to `_rank_ic(prod_meta)` —
-    # the ARTIFACT — which contradicts the paragraph above. Routing this through
-    # `resolve_gate_bar()` and refusing instead is almost certainly right, but it
-    # changes what the WEEKLY RETRAIN will promote and reddens 9 existing tests
-    # that assert the fallback on purpose. That is a decision about this gate's
-    # contract, not a drive-by fix inside a PR about the tournament's bar, so it
-    # is filed rather than smuggled. What IS fixed here: the fallback value is
-    # now validated by the same numeric guards as the resolved path, so a
-    # bool/NaN/inf/negative/>1.0 artifact IC cannot reach the ratio.
+    # THE FALLBACK IS NOW CONDITIONAL ON WHETHER THE ARTIFACT IS HANDICAPPED.
+    #
+    # A blanket refusal was the obvious reading of the paragraph above, and it is
+    # wrong: `test_without_a_gate_bar_it_falls_back_to_rank_ic` exists because
+    # "books that have not been rebaselined still compare on what they have," and
+    # refusing outright would make every pre-`gate_bar_rank_ic` book permanently
+    # uncomparable — the unclearable-gate failure in mirror image.
+    #
+    # The doctrine's objection is narrower than "never use the artifact". It is
+    # that v7's artifact number is DEPRESSED: weights fit on fragmented
+    # cross-sections, then scored on the full field. Clearing a handicapped
+    # number is not evidence of beating the recipe. That condition is RECORDED —
+    # `artifact_trained_on_basis` vs `artifact_scored_on_basis` — so it can be
+    # asked rather than assumed.
+    #
+    # Absent those fields, there is no evidence of a handicap and `basis`
+    # equality above has already established a like-for-like comparison, so the
+    # fallback stands. Refusing on their absence would break exactly the books
+    # the fallback exists for.
     m = _metrics(prod_meta)
     gate_bar = m.get("gate_bar_rank_ic")
+    if gate_bar is None:
+        trained_on = m.get("artifact_trained_on_basis")
+        scored_on = m.get("artifact_scored_on_basis")
+        if trained_on and scored_on and trained_on != scored_on:
+            return GateDecision(
+                promote=False,
+                reason=(
+                    f"NO RECIPE BAR and the artifact is HANDICAPPED "
+                    f"(trained_on={trained_on!r} scored_on={scored_on!r}) — its "
+                    f"rank_ic is depressed by the basis change, so clearing it is "
+                    f"not evidence of beating the recipe. Retrain the incumbent's "
+                    f"recipe on {scored_on!r} and record gate_bar_rank_ic (ADR-028)"
+                ),
+            )
     prod_ic = _rank_ic(prod_meta) if gate_bar is None else gate_bar
     if isinstance(prod_ic, bool) or not isinstance(prod_ic, (int, float)):
         return GateDecision(

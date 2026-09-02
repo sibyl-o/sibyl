@@ -393,3 +393,89 @@ class TestTheCliShimEmitsADecisionOnEveryPath:
         good.write_text(json.dumps(_meta(0.0474)))
         assert main([str(bad), str(good)]) == 1
         assert "PROMOTION_DECISION=REJECT" in capsys.readouterr().out
+
+
+class TestAHandicappedArtifactIsNotABar:
+    """The artifact fallback survives, but not when the artifact is DEPRESSED.
+
+    A panel leg (OpenAI, HIGH) found `decide()` gating on `_rank_ic(prod_meta)`
+    whenever `gate_bar_rank_ic` is absent, and reproduced a candidate promoting
+    against v7's artifact IC of 0.0474 — which is exactly what
+    `resolve_gate_bar`'s docstring calls "the mirror image of the bug this
+    function exists to prevent."
+
+    The obvious fix — refuse whenever there is no recipe bar — is wrong.
+    `test_without_a_gate_bar_it_falls_back_to_rank_ic` exists because "books
+    that have not been rebaselined still compare on what they have", and a
+    blanket refusal makes every pre-`gate_bar_rank_ic` book permanently
+    uncomparable: the unclearable-gate failure in mirror image.
+
+    The doctrine's objection is narrower. v7's artifact number is depressed
+    because its weights were fit on fragmented cross-sections and then scored on
+    the full field. That condition is RECORDED in the metadata, so the gate can
+    ask instead of assuming.
+    """
+
+    _HANDICAPPED = {
+        "rank_ic": 0.0474,
+        "basis": _BASIS,
+        "artifact_trained_on_basis": "per_ticker_phase",
+        "artifact_scored_on_basis": _BASIS,
+    }
+
+    def test_a_handicapped_artifact_is_refused_as_a_bar(self):
+        d = decide(_meta(0.060), {"metrics": self._HANDICAPPED})
+        assert not d.promote
+        assert "HANDICAPPED" in d.reason
+        assert d.prod_ic is None, "a refused bar must not be reported as one"
+
+    def test_the_refusal_names_the_remedy(self):
+        """'retrain the recipe on this basis' — not 'file a ticket'."""
+        d = decide(_meta(0.060), {"metrics": self._HANDICAPPED})
+        assert "gate_bar_rank_ic" in d.reason and "retrain" in d.reason.lower()
+
+    def test_an_unrebaselined_book_still_compares_on_what_it_has(self):
+        """No handicap RECORDED is not the same as a handicap.
+
+        Refusing here would break the exact books the fallback exists for, and
+        `basis` equality has already established a like-for-like comparison.
+        """
+        d = decide(_meta(0.060), {"metrics": {"rank_ic": 0.0474, "basis": _BASIS}})
+        assert d.promote
+        assert d.prod_ic == pytest.approx(0.0474)
+
+    def test_an_artifact_trained_and_scored_alike_is_not_handicapped(self):
+        d = decide(
+            _meta(0.060),
+            {
+                "metrics": {
+                    "rank_ic": 0.0474,
+                    "basis": _BASIS,
+                    "artifact_trained_on_basis": _BASIS,
+                    "artifact_scored_on_basis": _BASIS,
+                }
+            },
+        )
+        assert d.promote
+        assert d.prod_ic == pytest.approx(0.0474)
+
+    def test_a_present_recipe_bar_still_wins(self):
+        """The handicap check must not disturb the normal path."""
+        prod = dict(self._HANDICAPPED, gate_bar_rank_ic=0.0563, gate_bar_basis=_BASIS)
+        d = decide(_meta(0.060), {"metrics": prod})
+        assert d.promote
+        assert d.prod_ic == pytest.approx(0.0563), "gates on the RECIPE, not the artifact"
+
+    def test_the_shipped_v7_metadata_is_the_handicapped_shape(self):
+        """Not a hypothetical: this is what the real incumbent records.
+
+        If v7's `gate_bar_rank_ic` were ever dropped, the gate would now refuse
+        rather than quietly compare against the depressed 0.0474.
+        """
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        m = json.loads((repo / "models/equities_v7/metadata.json").read_text())["metrics"]
+        assert m["artifact_trained_on_basis"] != m["artifact_scored_on_basis"]
+        stripped = {k: v for k, v in m.items() if k != "gate_bar_rank_ic"}
+        assert not decide(_meta(0.060), {"metrics": stripped}).promote
