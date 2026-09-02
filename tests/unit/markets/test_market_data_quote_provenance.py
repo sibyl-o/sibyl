@@ -178,6 +178,15 @@ class TestInlinePricesMatchThePropertiesTheyReplaced:
         m = self._market()
         md = m.to_market_data()
         assert (md.yes_bid_cents, md.yes_ask_cents) == (m.best_bid_cents, m.best_ask_cents)
+        # Literal oracle. Property-equality alone is not enough: if the two ever
+        # drift TOGETHER — a staleness mask added to both the property and the
+        # inlined copy — the equality still holds and a silent re-pricing ships
+        # under a green suite, which is the exact outcome this class exists to
+        # prevent. mid 50 ± half_spread.
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (
+            max(1, 50 - m.half_spread_cents),
+            50 + m.half_spread_cents,
+        )
 
     def test_aged_out_quote_matches(self):
         m = self._market()
@@ -186,6 +195,10 @@ class TestInlinePricesMatchThePropertiesTheyReplaced:
         md = m.to_market_data()
         assert (md.yes_bid_cents, md.yes_ask_cents) == (m.best_bid_cents, m.best_ask_cents)
         assert md.yes_bid_cents != 30, "an aged quote must not be served as the touch"
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (
+            max(1, 50 - m.half_spread_cents),
+            50 + m.half_spread_cents,
+        )
 
     def test_bid_only_matches_the_properties(self):
         # The input every reviewer named. `update_quote` refuses to install it,
@@ -196,6 +209,13 @@ class TestInlinePricesMatchThePropertiesTheyReplaced:
         m.quote_updated_at = datetime.now(UTC)
         md = m.to_market_data()
         assert (md.yes_bid_cents, md.yes_ask_cents) == (m.best_bid_cents, m.best_ask_cents)
+        # Both sides synthetic: a half-quote is not a touch, so the real 30 is
+        # NOT served. Pinned as a literal so the two accessors cannot drift
+        # together into agreeing on something wrong.
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (
+            max(1, 50 - m.half_spread_cents),
+            50 + m.half_spread_cents,
+        )
 
     def test_ask_only_matches_the_properties(self):
         m = self._market()
@@ -203,6 +223,10 @@ class TestInlinePricesMatchThePropertiesTheyReplaced:
         m.quote_updated_at = datetime.now(UTC)
         md = m.to_market_data()
         assert (md.yes_bid_cents, md.yes_ask_cents) == (m.best_bid_cents, m.best_ask_cents)
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (
+            max(1, 50 - m.half_spread_cents),
+            50 + m.half_spread_cents,
+        )
 
     def test_a_one_sided_book_is_never_reported_as_a_real_touch(self):
         # The equivalence above is only SAFE because a half-invented book also
