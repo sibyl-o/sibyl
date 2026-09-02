@@ -168,6 +168,11 @@ def parse_brr_next_data(html: str, index_id: str) -> BRRValue:
     # RHAFZ (half-away-from-zero) per the house money convention — never banker's
     # round(); the BRRValue docstring documents half-up and BRR values are positive.
     value_cents = _round_half_away(float(newest["value"]) * 100)
+    # as_of is the PRINT's own timestamp, parsed from the payload's "time"
+    # field — never receipt time. This is load-bearing for the orchestrator's
+    # contemporaneous print-time comparison (#1939): a receipt-time as_of
+    # would silently reinstate the drift-since-print measurement the fix
+    # abolishes.
     as_of = datetime.fromtimestamp(int(newest["time"]) / 1000, tz=UTC)
     return BRRValue(value_cents=value_cents, as_of=as_of)
 

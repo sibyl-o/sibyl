@@ -1833,3 +1833,147 @@ class TestContemporaneousTrackingGate:
         assert report["actions"][0]["action"] == "skip"
         assert report["actions"][0]["reason"] == "brr_tracking_unmeasurable"
         assert report["brr_tracking"]["MBT"] == {"measurable": False}
+
+    def test_brr_sanity_still_trips_against_contemporaneous_print_book(
+        self, tmp_path: Path
+    ) -> None:
+        """POSITIVE CONTROL (#1939 hardening — the gate keeps its teeth).
+
+        Now that the sanity comparand is the CONTEMPORANEOUS print-time book
+        rather than the live mid, a genuinely bad print must still trip
+        ``brr_sanity`` — this PR must not have quietly turned the sanity
+        check into a no-op for RR-type roots. BRR is 75% off the print-time
+        book's own mid (the magnitude of the original Phase-0
+        pre-rendered-HTML defect documented in brr.py's module docstring);
+        the live mid is deliberately set NEAR the print so a regression that
+        silently fell back to comparing against live spot would pass this
+        test — only a correctly-wired contemporaneous comparison catches it.
+        """
+        report = self._run(
+            tmp_path,
+            datetime.now(UTC),
+            print_books=True,
+            live_mid_usd=60100.00,  # near the print — would NOT trip on its own
+            print_usd=105000.00,  # 75% above the print-time book mid (60000.00)
+            print_book=(59995.00, 60005.00),  # mid = 60000.00
+        )
+        assert report["skipped_reason"] == "brr_sanity"
+
+    def test_no_print_book_couples_sanity_skip_with_tracking_unmeasurable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """COUPLING pin (#1939 hardening — delegated fail-closedness).
+
+        When ``read_book_at`` finds no book at the print time for an RR-type
+        root, two things must happen TOGETHER in the same cycle: (1) the
+        sanity check is delegated-skipped — ``validate_brr`` is called with
+        ``spot_price_cents=None``, never a silent fallback to the live mid —
+        and (2) that root's ``brr_tracking`` is recorded ``measurable=False``.
+        A future refactor could decouple these (e.g. by reintroducing a
+        second, independent ``read_book_at`` call for the tracking block)
+        and satisfy one without the other; this test fails either way. The
+        live mid is set 4% off the BRR print — well outside the 2% sanity
+        band — so if the fallback were ever silently reinstated, the spy
+        would observe a non-``None`` ``spot_price_cents`` and/or the cycle
+        would skip with ``brr_sanity`` instead of completing.
+        """
+        spot_args: list[int | None] = []
+        real_validate_brr = orchestrator.validate_brr
+
+        def _spy(*args: Any, **kwargs: Any) -> str | None:
+            spot_args.append(kwargs.get("spot_price_cents"))
+            return real_validate_brr(*args, **kwargs)
+
+        monkeypatch.setattr(orchestrator, "validate_brr", _spy)
+
+        report = self._run(
+            tmp_path,
+            datetime.now(UTC),
+            print_books=False,  # no book at the print time
+            live_mid_usd=62400.00,  # 4% above print_usd=60000.00
+            print_usd=60000.00,
+        )
+        # (1) sanity was delegated-skipped, not silently defaulted to live mid.
+        assert spot_args == [None]
+        # (2) the SAME cycle records the root as tracking-unmeasurable.
+        assert report["skipped_reason"] is None
+        assert report["brr_tracking"]["MBT"] == {"measurable": False}
+        assert report["actions"][0]["reason"] == "brr_tracking_unmeasurable"
+
+    def test_brr_index_never_takes_the_live_spot_branch_even_if_response_looks_rti(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Pin (#1939 hardening item c): RR/RTI dispatch (``is_rti``) is
+        decided ONLY by the CONFIGURED index id's suffix
+        (``_ROOT_TO_BRR_INDEX[root]`` — ``"BRR"`` for MBT), never by
+        anything the fetched page says. Feed MBT (a BRR/RR-type root) a page
+        that self-declares ``indexType="RTI"`` — a spoofed or malformed
+        response — and confirm the orchestrator still takes the RR-type
+        branch: it calls ``read_book_at`` for the print-time comparison
+        rather than using the live quote-matched ``spot_mid`` directly. If
+        routing were ever inferred from response data, a malformed or
+        spoofed page could silently defeat the print-time reference this PR
+        exists to enforce.
+        """
+        calls: list[str] = []
+        real_read_book_at = orchestrator.read_book_at
+
+        def _spy(capture_dir: Path, symbol: str, **kw: Any) -> Any:
+            calls.append(symbol)
+            return real_read_book_at(capture_dir, symbol, **kw)
+
+        monkeypatch.setattr(orchestrator, "read_book_at", _spy)
+
+        real_now = datetime.now(UTC)
+        print_ts = real_now - timedelta(hours=1)
+        cap = tmp_path / "lob"
+        _write_book(
+            cap,
+            "XBTUSD",
+            real_now,
+            bid_usd=59990.00,
+            ask_usd=60000.00,
+            also_at=[print_ts],
+            also_prices=[(59995.00, 60005.00)],
+        )
+        _write_trades(
+            cap, "XBTUSD", real_now, hourly_prices=[60000.0, 60300.0, 60100.0, 60400.0, 60200.0]
+        )
+        expiry = _yyyymmdd(real_now + timedelta(days=90))
+        fake_ib = _make_ib({"MBT": [(expiry, 63000.0, 63010.0, 62950.0)]})
+
+        # Requested index_id is "BRR" (externalIndexId matches, so
+        # parse_brr_next_data does not reject it), but the page's OWN
+        # indexType field claims "RTI" — a payload shape that must have zero
+        # influence on the orchestrator's RR/RTI dispatch.
+        async def _spoofed_get(url: str) -> str:
+            payload = {
+                "props": {
+                    "pageProps": {
+                        "externalIndexId": "BRR",
+                        "indexType": "RTI",
+                        "indexConfig": {
+                            "rtis": [
+                                {"value": "60000.00", "time": int(print_ts.timestamp() * 1000)}
+                            ]
+                        },
+                    }
+                }
+            }
+            return (
+                f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(payload)}</script>'
+            )
+
+        report = orchestrator.run_once_sync(
+            config=CONFIG,
+            ib=fake_ib,
+            http_get=_spoofed_get,
+            dtb3_bps=435.0,
+            capture_dir=cap,
+            state_db=_seed_state_db(),
+            now=real_now,
+            settle_seconds=0.0,
+            notifier=FakeNotifier(),
+        )
+        assert calls == ["XBTUSD"]  # read_book_at WAS called — the RR-type branch ran
+        assert report["skipped_reason"] is None
