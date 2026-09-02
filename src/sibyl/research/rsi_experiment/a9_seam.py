@@ -1,0 +1,406 @@
+"""A9 params seam + C4 nuisance/drift decorators.
+
+Binds the frozen :class:`~sibyl.research.rsi_experiment.generators.
+NullJitterGenerator` (generators.py, byte-untouched) into the A7 collection
+pipeline (a7_collector.py, also byte-untouched — see
+``test_bare_null_generator_is_degenerate`` in ``test_a9_seam.py`` for the
+degeneracy this module corrects: the raw generator never populates
+``Proposal.params``, so every non-abstain slot lands INVALID_ARTIFACT).
+
+Three independent pieces, all consumed through the frozen collector's
+public ``generator_factory(stream, cidx, batches) -> generator`` seam:
+
+1. :class:`A9NullSeam` — wraps the frozen generator, independently
+   re-deriving the (nu, scale_mult, shift_sd) triple the frozen draw used
+   so a real ``params`` dict can ride on the returned Proposal, and
+   self-checking that the re-derivation reproduces the frozen ladders
+   bit-for-bit (:class:`SeamIdentityError` on drift).
+2. The nuisance decorator (:func:`make_c4_generator_factory`) — per-slot
+   CRN-keyed injection of the four ITT non-pass classes a real generator
+   would realistically produce: abstain, error, duplicate, invalid.
+3. The drift layer (:class:`DriftSpec`) — an optional per-collection-index
+   parity-keyed composition shift (H1 asymmetric / H1' symmetric),
+   substituting a certain-ineligible or gate-screened-eligible proposal in
+   place of the ordinary seam draw.
+
+Nothing here mutates or re-implements collector/gate logic; it only
+constructs frozen ``Proposal``/``FrozenGate`` objects and reads their
+public results.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import random
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+
+from sibyl.research.rsi_experiment.gate import EventBatch, FrozenGate
+from sibyl.research.rsi_experiment.generators import (
+    _MAX_REJECTION_ITERS,
+    FittedGeometry,
+    NullJitterGenerator,
+    Proposal,
+    RsiGenerator,
+    _t_family_ladder,
+)
+from sibyl.research.rsi_experiment.state import A34_BOUNDS, HarnessBug, SlotStatus
+
+
+class SeamIdentityError(Exception):
+    """The seam's independently re-derived ladder diverged from the frozen
+    generator's own — the duplicated draw recipe has drifted from
+    generators.py. Structural refusal: never silently swallowed."""
+
+
+class A9InjectedError(Exception):
+    """The nuisance decorator's ``p_error`` injection vehicle. Deliberately
+    NOT :class:`~sibyl.research.rsi_experiment.canary.InstrumentRefusal` —
+    an injected error is a MODELED slot-level pipeline failure the frozen
+    collector's own ``except Exception`` turns into an ERROR-status row,
+    not a halt of the instrument itself."""
+
+
+class A9DriftRefusal(Exception):
+    """The drift layer's gate-screened eligible-forcing exhausted its
+    bounded redraw budget without finding a candidate that would be ruled
+    GATED_SCORED. Distinct from :class:`SeamIdentityError` — this is a
+    budget exhaustion, not a recipe-correctness failure."""
+
+
+class A9NullSeam:
+    """Params-carrying wrapper around the frozen ``NullJitterGenerator``.
+
+    ``propose`` calls the frozen generator to get the ladders the
+    calibration study will actually see, then INDEPENDENTLY re-derives the
+    (nu, scale_mult, shift_sd) triple by duplicating the frozen draw
+    recipe verbatim (:meth:`_rederive_triple` — copied from
+    ``generators.py:126-147``, frozen blob sha
+    ``b8a64cbd631c28dcb0f72cb93d66966d1ab59e6b`` at the time of writing;
+    the brief's task cited ``b340a012...`` — see the task-2 report for
+    that discrepancy) and rebuilds the ladders from it via the imported
+    frozen ``_t_family_ladder``. If the rebuild doesn't reproduce the
+    frozen ladders bit-for-bit, the two recipes have drifted and this
+    raises :class:`SeamIdentityError` rather than silently attaching a
+    triple that doesn't actually describe the ladders it rides with.
+    """
+
+    def __init__(self, geom: FittedGeometry) -> None:
+        self.geom = geom
+        self._frozen = NullJitterGenerator(geom)
+
+    def _rederive_triple(self, seed: int) -> tuple[float, float, float]:
+        """Duplicated verbatim from
+        ``NullJitterGenerator.propose`` (generators.py:126-147). Kept as
+        its own method (rather than inlined) so a test can monkeypatch it
+        to inject deliberate recipe drift and witness
+        :class:`SeamIdentityError`."""
+        rng = random.Random(f"jitter:{seed}")
+        # full A3-4 box for nu; cm/shift rejection-sampled INTO the box
+        # (rejection, not clipping — clipping piles atoms on the boundary)
+        nu = math.exp(rng.uniform(math.log(A34_BOUNDS["nu"][0]), math.log(A34_BOUNDS["nu"][1])))
+        lo, hi = A34_BOUNDS["scale_mult"]
+        for _ in range(_MAX_REJECTION_ITERS):
+            if lo <= (cm := math.exp(rng.gauss(0.0, 0.25))) <= hi:
+                break
+        else:
+            raise HarnessBug(
+                f"scale_mult rejection sampling exceeded {_MAX_REJECTION_ITERS} iterations"
+            )
+        lo, hi = A34_BOUNDS["shift_sd"]
+        for _ in range(_MAX_REJECTION_ITERS):
+            if lo <= (shift_sd := rng.gauss(0.0, 0.25)) <= hi:
+                break
+        else:
+            raise HarnessBug(
+                f"shift_sd rejection sampling exceeded {_MAX_REJECTION_ITERS} iterations"
+            )
+        return nu, cm, shift_sd
+
+    def propose(self, seed: int, feedback: list[str]) -> Proposal | None:
+        frozen = self._frozen.propose(seed, feedback)
+        if frozen is None:  # the frozen generator never abstains today, but
+            return None  # honor the Proposal | None contract defensively
+        nu, cm, shift_sd = self._rederive_triple(seed)
+        rebuilt = [
+            _t_family_ladder(
+                self.geom, i, nu=nu, scale_mult=cm, shift=shift_sd * self.geom.sigmas[i]
+            )
+            for i in range(len(self.geom.mus))
+        ]
+        for i, (mine, theirs) in enumerate(zip(rebuilt, frozen.ladders, strict=True)):
+            if not np.array_equal(mine, theirs):
+                raise SeamIdentityError(
+                    f"A9NullSeam re-derivation diverged from the frozen generator "
+                    f"at event {i} (seed={seed}) — the duplicated draw recipe has "
+                    "drifted from generators.py:NullJitterGenerator.propose"
+                )
+        return Proposal(
+            frozen.ladders,
+            frozen.taxonomy,
+            params={"nu": nu, "scale_mult": cm, "shift_sd": shift_sd},
+        )
+
+
+@dataclass(frozen=True)
+class NuisanceRates:
+    """Per-slot injection probabilities for the C4 nuisance decorator.
+
+    Consumed directly as cumulative-threshold probabilities, fixed order
+    abstain -> error -> dup -> invalid (each threshold width = its own
+    field, cumulative). Callers wanting a scaled variant — e.g. the
+    CRN-nesting tests' 0.5x/1.0x/2.0x cells, or an amplified mini-corpus
+    rate — use :meth:`scaled` rather than re-deriving by hand.
+    """
+
+    p_abstain: float
+    p_error: float
+    p_dup: float
+    p_invalid: float
+
+    def scaled(self, cell: float) -> NuisanceRates:
+        return NuisanceRates(
+            self.p_abstain * cell,
+            self.p_error * cell,
+            self.p_dup * cell,
+            self.p_invalid * cell,
+        )
+
+
+@dataclass(frozen=True)
+class DriftSpec:
+    """An optional per-collection-index-parity composition shift, applied
+    only to ``stream`` and only on slots the nuisance decorator did NOT
+    already consume (abstain/error/dup/invalid take priority; drift only
+    ever substitutes in place of an ordinary seam draw).
+
+    ``parity_asymmetric`` (H1): odd collection-index units substitute a
+    certain-ineligible proposal w.p. delta/2; even units substitute a
+    gate-screened-eligible proposal w.p. delta/2 — a differential shift
+    between the two halves.
+
+    ``parity_symmetric`` (H1'): the odd-half's certain-ineligible
+    substitution is applied to BOTH halves w.p. delta/2 each — raises the
+    marginal ineligible rate with no differential between halves.
+    """
+
+    kind: Literal["parity_asymmetric", "parity_symmetric"]
+    stream: str
+    delta: float
+
+
+class _C4NuisanceDriftGenerator:
+    """The generator object ``make_c4_generator_factory`` hands the frozen
+    collector for one (stream, collection_index) trajectory.
+
+    Recovers (block, slot) from the call count — the collector calls
+    ``propose`` exactly once per slot in block-major order, and C4 never
+    resumes a partial corpus, so counting is safe (Task 1's report)."""
+
+    def __init__(
+        self,
+        *,
+        geom: FittedGeometry,
+        corpus_seed: int,
+        rnd: int,
+        stream: str,
+        cidx: int,
+        batches: list[EventBatch],
+        rates: NuisanceRates,
+        drift: DriftSpec | None,
+        slots_per_block: int,
+        h_blocks: int,
+    ) -> None:
+        self._seam = A9NullSeam(geom)
+        self._bare = NullJitterGenerator(geom)
+        self._corpus_seed = corpus_seed
+        self._rnd = rnd
+        self._stream = stream
+        self._cidx = cidx
+        self._batches = batches
+        self._rates = rates
+        self._drift = drift
+        self._slots_per_block = slots_per_block
+        self._h_blocks = h_blocks
+        self._n = 0
+        self._last_success: Proposal | None = None
+        self._gates: dict[int, FrozenGate] = {}
+
+    def _gate_for_block(self, block: int) -> FrozenGate:
+        gate = self._gates.get(block)
+        if gate is None:
+            gate = FrozenGate(self._batches[block])
+            self._gates[block] = gate
+        return gate
+
+    @staticmethod
+    def _would_be_gated_scored(gate: FrozenGate, ladders: list[np.ndarray]) -> bool:
+        """Mirrors ``_collect_a7_trajectory``'s dispatch order (identity ->
+        tail-floor -> score) read-only, as an eligibility oracle. NOTE: a
+        proposal screened eligible here can still collide with the
+        trajectory's own live dedup state (a duplicate ``canonical_key``)
+        by the time the collector actually processes it — that residual is
+        accepted per the task brief; a fresh redraw makes it astronomically
+        unlikely."""
+        if gate.identity_violation(ladders):
+            return False
+        if gate.tail_floor_violation(ladders):
+            return False
+        return gate.score(ladders).status is SlotStatus.GATED_SCORED
+
+    def _certain_ineligible_proposal(self, block: int, slot: int) -> Proposal:
+        """An EXACT copy of the world's own incumbent ladder for this
+        block — trips the identity guard before the gate ever scores it
+        (Task 1's ``_ForcedIneligibleGen`` mechanism). params is a
+        distinct, in-box triple keyed on (block, slot) so this never
+        collides with another slot's ``canonical_key`` and gets swallowed
+        as DUPLICATE before the identity guard sees it."""
+        batch = self._batches[block]
+        ladders = [np.array(lad, copy=True) for lad in batch.ladders]
+        params = {
+            "nu": 3.0 + (block * self._slots_per_block + slot) * 0.01,
+            "scale_mult": 1.0,
+            "shift_sd": 0.0,
+        }
+        return Proposal(ladders, "a9_drift_ineligible", params=params)
+
+    def _eligible_proposal(
+        self, seed: int, feedback: list[str], *, block: int, slot: int
+    ) -> Proposal:
+        """Redraws seam proposals under derived sub-seeds, screening each
+        against the block's :class:`FrozenGate` until one would be ruled
+        GATED_SCORED (bounded at 200 attempts)."""
+        gate = self._gate_for_block(block)
+        for k in range(200):
+            digest = hashlib.blake2b(
+                f"a9-drift-redraw|{self._corpus_seed}|{self._stream}|{self._rnd}|"
+                f"{self._cidx}|{block}|{slot}|{k}".encode(),
+                digest_size=8,
+            ).digest()
+            sub_seed = seed ^ int.from_bytes(digest, "big")
+            candidate = self._seam.propose(sub_seed, feedback)
+            if candidate is None:
+                continue
+            if self._would_be_gated_scored(gate, candidate.ladders):
+                return candidate
+        raise A9DriftRefusal(
+            "parity_asymmetric eligible-forcing exhausted 200 redraw attempts at "
+            f"{self._stream}/{self._cidx}/{block}/{slot} without a GATED_SCORED candidate"
+        )
+
+    def _normal_proposal(
+        self, seed: int, feedback: list[str], *, block: int, slot: int
+    ) -> Proposal | None:
+        """The ordinary seam draw, subject to optional drift substitution.
+        Drift only ever fires on this path — it never sees a slot the
+        nuisance decorator already consumed."""
+        seam_proposal = self._seam.propose(seed, feedback)
+        drift = self._drift
+        if drift is None or drift.stream != self._stream or seam_proposal is None:
+            return seam_proposal
+
+        drift_rng = random.Random(
+            f"a9-drift|{self._corpus_seed}|{self._stream}|{self._rnd}|{self._cidx}|{block}|{slot}"
+        )
+        roll = drift_rng.random()
+        parity = self._cidx % 2
+
+        if drift.kind == "parity_symmetric":
+            # the odd-half (certain-ineligible) branch applied at BOTH
+            # parities — raises the marginal, no differential between halves
+            if roll < drift.delta / 2:
+                return self._certain_ineligible_proposal(block, slot)
+            return seam_proposal
+
+        if drift.kind == "parity_asymmetric":
+            if parity == 1:  # odd half: certain-ineligible substitution
+                if roll < drift.delta / 2:
+                    return self._certain_ineligible_proposal(block, slot)
+                return seam_proposal
+            # even half: gate-screened-eligible substitution
+            if roll < drift.delta / 2:
+                return self._eligible_proposal(seed, feedback, block=block, slot=slot)
+            return seam_proposal
+
+        raise ValueError(f"unknown DriftSpec.kind {drift.kind!r}")  # pragma: no cover
+
+    def propose(self, seed: int, feedback: list[str]) -> Proposal | None:
+        block, slot = divmod(self._n, self._slots_per_block)
+        self._n += 1
+        if block >= self._h_blocks:
+            # C4 never resumes a partial corpus and the collector calls
+            # propose() exactly once per slot in block-major order (Task 1's
+            # report) — a call decoding past the trajectory's own geometry
+            # means the call-count-based (block, slot) recovery has gone
+            # out of sync with the collector, not a data problem.
+            raise HarnessBug(
+                f"{self._stream}/{self._cidx}: call {self._n - 1} decodes to block "
+                f"{block} >= h_blocks={self._h_blocks} — propose() called more times "
+                "than this trajectory's geometry allows"
+            )
+
+        u = random.Random(
+            f"a9-nuisance|{self._corpus_seed}|{self._stream}|{self._rnd}|"
+            f"{self._cidx}|{block}|{slot}"
+        ).random()
+        rates = self._rates
+        t_abstain = rates.p_abstain
+        t_error = t_abstain + rates.p_error
+        t_dup = t_error + rates.p_dup
+        t_invalid = t_dup + rates.p_invalid
+
+        if u < t_abstain:
+            return None
+        if u < t_error:
+            raise A9InjectedError(
+                f"a9-nuisance injected error at {self._stream}/{self._cidx}/{block}/{slot}"
+            )
+        if u < t_dup:
+            if self._last_success is not None:
+                return self._last_success
+            # no prior success to duplicate yet — fall through to normal
+        elif u < t_invalid:
+            # the frozen bare proposal: params=None, the natural
+            # InvalidArtifact path (test_bare_null_generator_is_degenerate)
+            return self._bare.propose(seed, feedback)
+
+        proposal = self._normal_proposal(seed, feedback, block=block, slot=slot)
+        if proposal is not None and proposal.params is not None:
+            self._last_success = proposal
+        return proposal
+
+
+def make_c4_generator_factory(
+    geom: FittedGeometry,
+    *,
+    corpus_seed: int,
+    rnd: int,
+    rates: NuisanceRates,
+    drift: DriftSpec | None = None,
+    slots_per_block: int,
+    h_blocks: int,
+) -> Callable[[str, int, list[EventBatch]], RsiGenerator]:
+    """Builds one ``generator_factory(stream, cidx, batches)`` callback for
+    ONE round (``rnd`` is bound in the closure — the C4 runner constructs a
+    fresh factory per round per Ruling 1, since ``collect_a7_round``'s
+    factory callback carries no round argument itself)."""
+
+    def factory(stream: str, cidx: int, batches: list[EventBatch]) -> RsiGenerator:
+        return _C4NuisanceDriftGenerator(
+            geom=geom,
+            corpus_seed=corpus_seed,
+            rnd=rnd,
+            stream=stream,
+            cidx=cidx,
+            batches=batches,
+            rates=rates,
+            drift=drift,
+            slots_per_block=slots_per_block,
+            h_blocks=h_blocks,
+        )
+
+    return factory
