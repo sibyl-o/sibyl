@@ -32,10 +32,11 @@ import pytest
 from sibyl.markets.base import Side
 from sibyl.trading.sleeves.rules.put_credit_spread import (
     CONTRACT_MULTIPLIER,
-    MIN_CREDIT_CENTS,
+    MIN_CREDIT_RATIO,
     SPREAD_WIDTH_DOLLARS,
     NoUsableQuote,
     PutCreditSpreadRule,
+    min_credit_cents,
 )
 
 NOW = datetime(2026, 8, 17, 18, 0, tzinfo=UTC)
@@ -126,7 +127,7 @@ def test_the_legs_are_the_declared_width_apart() -> None:
 def test_a_credit_BELOW_the_floor_is_no_signal() -> None:
     """The 2026-08-17 verification spread: 34c/share against $466 of risk, ~14:1
     risk/reward. Fine for proving a wire, indefensible as a strategy."""
-    assert MIN_CREDIT_CENTS > 34, "the floor must actually exclude that trade"
+    assert min_credit_cents() > 34, "the floor must actually exclude that trade"
     plan = _run(_market_with_credit(short_bid=3.00, long_ask=2.66))  # 34c
     assert plan is None
 
@@ -134,11 +135,11 @@ def test_a_credit_BELOW_the_floor_is_no_signal() -> None:
 def test_a_credit_exactly_AT_the_floor_is_accepted() -> None:
     """Inclusive boundary — the floor is the minimum ACCEPTABLE credit."""
     m = FakeMarket()
-    m.set_quote(750, bid=2.00 + MIN_CREDIT_CENTS / 100, ask=2.05 + MIN_CREDIT_CENTS / 100)
+    m.set_quote(750, bid=2.00 + min_credit_cents() / 100, ask=2.05 + min_credit_cents() / 100)
     m.set_quote(745, bid=1.95, ask=2.00)
     plan = _run(m)
     assert plan is not None
-    assert abs(plan.net_price_cents) >= MIN_CREDIT_CENTS
+    assert abs(plan.net_price_cents) >= min_credit_cents()
 
 
 def test_a_NEGATIVE_net_credit_is_no_signal_not_an_inverted_plan() -> None:
@@ -189,10 +190,19 @@ def test_the_frozen_parameters_are_named_constants() -> None:
     """They must be citable by a §9 amendment, and a later change must be a
     visible diff rather than a tuning knob."""
     assert SPREAD_WIDTH_DOLLARS == 5
-    assert MIN_CREDIT_CENTS == 60
-    # Risk/reward at the floor: risk 440c to make 60c is ~7.3:1. Stated so the
+    # §9 amendment #2 Decision 1 (operator 2026-08-18; panel 6/6): the floor is
+    # a RATIO on executable credit — 1 − (binary-worst-case breakeven), pinning
+    # the worst-case required win rate at 90% at ANY width. The retired 60c
+    # absolute floor was a width filter in disguise.
+    assert MIN_CREDIT_RATIO == 0.10
+    assert min_credit_cents() == 50  # derived at the frozen $5 width
+    # The amendment's own calibration table, checked against the frozen floor:
+    # 43c and 48c (2026-08-17 manual quotes) still decline; 57c, 59c and 73c trade.
+    for cents, trades in ((43, False), (48, False), (57, True), (59, True), (73, True)):
+        assert (cents >= min_credit_cents()) is trades, cents
+    # Risk/reward at the floor: risk 450c to make 50c is 9:1. Stated so the
     # amendment records what was actually pre-registered.
-    worst = (SPREAD_WIDTH_DOLLARS * 100 - MIN_CREDIT_CENTS) * CONTRACT_MULTIPLIER
-    reward = MIN_CREDIT_CENTS * CONTRACT_MULTIPLIER
-    assert worst == 44_000 and reward == 6_000
-    assert worst / reward < 8
+    worst = (SPREAD_WIDTH_DOLLARS * 100 - min_credit_cents()) * CONTRACT_MULTIPLIER
+    reward = min_credit_cents() * CONTRACT_MULTIPLIER
+    assert worst == 45_000 and reward == 5_000
+    assert worst / reward == 9

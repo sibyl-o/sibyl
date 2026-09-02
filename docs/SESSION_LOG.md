@@ -17,6 +17,38 @@
 
 ## Per-Session Changelog
 
+### 2026-09-01 — VS-13: Wave-3b registered (§9 amendment #2 filed) + the weekly accrual health check
+
+The filing gate was measured MET on gmk: `evaluate_registration` returned
+`may_register=True` — 11 consecutive green sessions and 2 verified fills as of
+2026-09-01 (the 2026-08-19 fill recovered by the §2.6a reconciler after the
+poll budget expired; recent sessions decline on `position_limit`, the §1b
+aggregate cap binding exactly as registered). Filed
+`docs/preregistration/2026-09-02-wave3b-registration-amendment-2.md`
+(DRAFT → FILED; open items 5/6 resolved — the first look is an event-derived
+RULE, the first date K ≥ 6 complete post-cutover windows exist, expected
+≈ 2027-Q2 because the VIX<30 entry filter can skip realization months:
+2026-07 had none) and appended the dated §9 entry to the frozen protocol.
+Shipping WITH the filing per Decision 1: `MIN_CREDIT_RATIO = 0.10` on
+executable credit replaces `MIN_CREDIT_CENTS = 60` (the retired absolute floor
+was a width filter in disguise; the derived floor at the frozen $5 width is
+50c — the amendment's calibration quotes 43c/48c still decline, 57c/59c/73c
+trade); the frozen `trading/sleeves/campaign.py::WAVE_3B` record (membership,
+control series, K floor, the filed doc's sha256 — re-verified by test and by
+the weekly check) that `write_options_sleeve_returns.py`'s successor-control
+computation now keys on instead of file presence; and the weekly VS-13 check —
+`monitoring/accrual_health.py` (pure, injected readers, probe-convention
+readings) + `scripts/check_accrual_health.py` + user units
+`sibyl-accrual-health.{service,timer}` (Mon 13:30 UTC, after the daily digest;
+`SuccessExitStatus=0 2`). Readings: Wave-3b (filed-doc sha, producer liveness
+with a weekly-appropriate 3-bday bound rather than registration's 1-bday one,
+member/benchmark series freshness, the K clock incl. FIRST-LOOK announcement),
+M4 (sidecar age + the settlement-starvation eyeball: settled MLB ledger rows
+in 14d, 0 = STARVED, PG-down = unmeasurable never ok), and `control_1n`
+echoed for the record, never re-alarmed. Statuses ok/detected/unmeasurable;
+a broken gauge exits 2 like a detection (a gauge that cannot read cannot rule
+the fire out). 29 tests across the three touched/new test files.
+
 ### 2026-08-02 — data-layer deploy, the SIP re-ingest that inverted equities, and the cross-section sampling root cause
 
 **#1635 merged (`abeba5a4`) and deployed.** Migration 061 added `quote_bid_cents` /

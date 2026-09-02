@@ -1,6 +1,13 @@
-# DRAFT — §9 Amendment #2: Wave-3b registration
+# §9 Amendment #2 — Wave-3b registration (filed 2026-09-02)
 
-**Status: DRAFT. Not appended to the frozen protocol. Not in effect.**
+**Status: FILED 2026-09-02 — effective on the implementing PR's merge date,
+forward-only.** The dated §9 entry in
+`docs/preregistration/2026-08-19-decision-protocol.md` points here; this
+document's sha256 is pinned in
+`src/sibyl/trading/sleeves/campaign.py::WAVE_3B.amendment_sha256` and
+re-verified by `tests/unit/trading/sleeves/test_campaign_record.py` and by the
+weekly accrual health check — an edit to this file without a re-pin (a §9
+event) is a red test AND a paged detection.
 
 Amendment #1 authorized Wave-3b's *construction*, explicitly not its verdicts:
 
@@ -8,11 +15,12 @@ Amendment #1 authorized Wave-3b's *construction*, explicitly not its verdicts:
 > pre-registered by a subsequent §9 amendment BEFORE its first observation —
 > this entry authorizes the campaign's construction, not its verdicts."*
 
-This draft is that amendment. It carries **two decisions that are the
-operator's**, marked ⚠️ below. Both are pre-registration choices, and a
-pre-registration choice made by whoever happens to be writing the code — after
-looking at the data — is exactly what the protocol exists to prevent. They are
-laid out with the evidence and left open.
+This document is that amendment. It carried two decisions that were the
+operator's; both were RESOLVED by the operator (2026-08-18/19) and are recorded
+below with their full history, including the retracted analyses — a
+pre-registration choice made by whoever happens to be writing the code, after
+looking at the data, is exactly what the protocol exists to prevent, so the
+trail of who decided what, when, and on which evidence stays in the record.
 
 ---
 
@@ -342,9 +350,10 @@ daily, or re-derive K.
 
 1. ~~Decision 1 — the floor~~ **RESOLVED**: `MIN_CREDIT_RATIO = 0.10`
    executable, width stays $5 (operator 2026-08-18; panel 6/6). The
-   implementing code change ships WITH this amendment's filing, not before —
-   the floor is a frozen parameter and `MIN_CREDIT_CENTS = 60` governs until
-   then.
+   implementing code change ships WITH this amendment's filing — this filing's
+   PR replaces `MIN_CREDIT_CENTS = 60` with `MIN_CREDIT_RATIO = 0.10`
+   (`rules/put_credit_spread.py`; the derived floor at the frozen $5 width is
+   `min_credit_cents() == 50`). Until that PR merges, 60c governs.
 2. ~~Decision 1b — aggregate cap~~ **RESOLVED**: 10% of sleeve base
    (mechanism already live via PR #1891; the value is hereby frozen).
 3. ~~Decision 2 — family composition / control construction~~ **RESOLVED
@@ -356,12 +365,55 @@ daily, or re-derive K.
    `MIN_CREDIT_RATIO = 0.10` takes effect at filing — the sessions measure
    producer liveness, not the floor, and with zero fills to date no recorded
    evidence changes meaning. The verified-fill requirement is unaffected.
-5. The arm must reach **5 green sessions AND ≥1 verified fill**
-   (`evaluate_registration` returns `may_register=True`). Not yet true: session
-   1 of 5 recorded 2026-08-18 (green, no_trade/no_signal, 57c declined under
-   the still-governing 60c floor).
-6. First look date, derived from the accrual clock once (5) is met.
+5. ~~The arm must reach **5 green sessions AND ≥1 verified fill**~~
+   **RESOLVED 2026-09-01, measured on gmk**: `evaluate_registration` returns
+   `may_register=True` — **11 consecutive green sessions and 2 verified
+   fill(s) as of 2026-09-01**. The verified fills: 2026-08-19 (order
+   `251cf714-…`, recovered by the §2.6a reconciler after the session's poll
+   budget expired — the recovery path working as registered) and 2026-08-20.
+   Session 1 of 5 was 2026-08-18 (green, no_trade/no_signal, 57c declined
+   under the then-governing 60c floor); recent sessions decline on
+   `position_limit` — the §1b aggregate cap binding as designed (open 868.00
+   + new 427.00 > 1,000.00 on 2026-09-01).
+6. ~~First look date, derived from the accrual clock once (5) is met.~~
+   **RESOLVED — event-derived, pre-registered as a RULE, not a date**: the
+   first look occurs at the first date on which **K ≥ 6 complete post-cutover
+   paired windows exist** (§2.4): `evaluate_window_gate(pair_windows(member
+   rows dated ≥ the effective date, benchmark_putwrite_v2), k_floor=6)`. The
+   weekly accrual health check (`scripts/check_accrual_health.py`,
+   `sibyl-accrual-health.timer`, Mon 13:30 UTC) computes and REPORTS K every
+   week; executing the look is an operator action, never the check's. Expected
+   calendar, stated without being binding: benchmark realizations are
+   ~monthly, but the VIX<30 entry filter can skip months (2026-07 had no
+   realization; 2026-06-22 → 2026-08-21), so K = 6 is expected ≈ 2027-Q2. A
+   calendar-pinned date would be arbitrary precision; the RULE is the
+   registration.
 7. ~~The evaluability floor~~ **RESOLVED by §2.4** (K ≥ 6 complete paired
    windows) — deliberately NOT a restatement of M2's
    "≥30 rows" — that bar is satisfiable by an arm that never traded, as the
    M2 note in ADR-026 already records.
+
+---
+
+## Filing record (2026-09-02)
+
+* **Registration evidence** (open item 5), measured on gmk 2026-09-01:
+  `RegistrationVerdict(arm='spy_put_credit_spread', as_of='2026-09-01',
+  green_streak=11, verified_fills=2, required_streak=5, may_register=True)`.
+* **Implementing PR** (this filing): `MIN_CREDIT_RATIO = 0.10` replaces
+  `MIN_CREDIT_CENTS = 60` (Decision 1); the frozen campaign record
+  `src/sibyl/trading/sleeves/campaign.py::WAVE_3B` (family, membership,
+  control series, K floor, this document's sha256) — the successor-control
+  computation in `scripts/write_options_sleeve_returns.py` now keys on that
+  RECORD, never on which series files exist (presence-selection was proved
+  forgeable by the #1871 producer findings); the weekly accrual health check
+  (`sibyl.monitoring.accrual_health` + `scripts/check_accrual_health.py` +
+  `sibyl-accrual-health.{service,timer}`) reporting the K clock, producer
+  liveness, benchmark freshness, this document's sha, and the M4
+  settlement-starvation eyeball.
+* **Panel review** (clause (d)): 7-leg `panel_review` of the implementing PR,
+  recorded on the PR per standing practice; the decision-level panels of
+  2026-08-18/19 are recorded in Decisions 1, 1b and 2 above.
+* **Freeze mechanics**: any edit to this document, to a `WAVE_3B` field, or to
+  a frozen module constant named here is a §9 event — a new dated entry first,
+  then the change and the sha re-pin in one PR.

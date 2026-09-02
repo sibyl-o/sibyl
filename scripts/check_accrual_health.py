@@ -1,0 +1,97 @@
+#!/usr/bin/env python
+"""Weekly M2/M4 accrual health check (VS-13) — observe-only, detection exits.
+
+Runs `sibyl.monitoring.accrual_health.run_checks` against the live repo data,
+prints one block per clock to journald/stdout, and writes the JSON snapshot
+`data/research/accrual_health_latest.json` (tool-owned, atomic).
+
+Exit contract (unit sets `SuccessExitStatus=0 2`):
+  0 — every clock is advancing;
+  2 — a stall or a broken gauge was DETECTED (a successful measurement);
+  1 — this checker itself failed to run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+import time
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+logger = logging.getLogger("accrual_health")
+
+
+def _settled_count(domain: str, window_days: int) -> int | None:
+    """Settled, non-backtest ledger rows for a domain in the trailing window.
+
+    None (never 0) when PG cannot answer — a broken gauge must not read as a
+    starved clock, nor as a fed one.
+    """
+    try:
+        from sibyl.db import SibylDatabase
+
+        db = SibylDatabase()
+        row = db.fetch_one_dict(
+            "SELECT COUNT(*) AS n FROM alpha_event_ledger "
+            "WHERE domain = %s AND settled_at >= NOW() - make_interval(days => %s) "
+            "AND COALESCE(is_backtest, FALSE) = FALSE",
+            (domain, window_days),
+        )
+        return int(row["n"]) if row else None
+    except Exception:  # noqa: BLE001 — unmeasurable, reported as such upstream
+        logger.warning("settled-count query failed", exc_info=True)
+        return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", default=".", help="repo root (default: cwd)")
+    parser.add_argument("--as-of", default=None, help="ISO date (default: today UTC)")
+    parser.add_argument("--no-db", action="store_true", help="skip the PG starvation count")
+    parser.add_argument(
+        "--json-out",
+        default="data/research/accrual_health_latest.json",
+        help="snapshot path, repo-relative (tool-owned)",
+    )
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    from sibyl.monitoring.accrual_health import evaluate_exit_code, run_checks
+
+    repo = Path(args.repo_root).resolve()
+    as_of = date.fromisoformat(args.as_of) if args.as_of else datetime.now(UTC).date()
+    readings = run_checks(
+        repo,
+        as_of=as_of,
+        now_ts=time.time(),
+        settled_count_fn=None if args.no_db else _settled_count,
+    )
+    for r in readings:
+        print(f"[{r.status.upper():12s}] {r.name}")
+        for line in r.inferred:
+            print(f"    {line}")
+        print(f"    measured: {json.dumps(r.measured, default=str)}")
+
+    out = repo / args.json_out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".tmp")
+    tmp.write_text(
+        json.dumps(
+            {
+                "checked_at": datetime.now(UTC).isoformat(),
+                "as_of": as_of.isoformat(),
+                "readings": [r.to_dict() for r in readings],
+            },
+            indent=2,
+            default=str,
+        )
+    )
+    tmp.replace(out)
+    return evaluate_exit_code(readings)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

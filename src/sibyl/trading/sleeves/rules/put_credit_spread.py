@@ -10,8 +10,8 @@ short-dated index put premium is systematically rich).
 
 MIN CREDIT IS THE POINT. The verification spread placed on 2026-08-17 collected
 34c/share against $466 of risk — ~14:1 against. That was fine for proving a wire
-and would be indefensible as a strategy, so anything below ``MIN_CREDIT_CENTS``
-is declined.
+and would be indefensible as a strategy, so anything below the ratio floor
+(``MIN_CREDIT_RATIO`` of the width, on EXECUTABLE credit) is declined.
 
 Every parameter below is a PRE-REGISTRATION decision that a §9 amendment must
 freeze before this arm accrues. They are module constants on purpose, so the
@@ -44,11 +44,22 @@ logger = logging.getLogger(__name__)
 # <= $500, comfortably inside a $10k sleeve's $1,000 cap.
 SPREAD_WIDTH_DOLLARS = 5
 
-# Minimum acceptable net credit, in PER-SHARE cents (the unit options are
-# quoted in). 60 per-share cents is $60 per contract against $440 of risk,
-# ~7.3:1 — poor, but defensibly so for a premium-selling structure, and it
-# EXCLUDES the 34c verification trade by construction.
-MIN_CREDIT_CENTS = 60
+# Minimum acceptable EXECUTABLE credit as a fraction of the width (§9 amendment
+# #2, Decision 1, operator 2026-08-18; panel 6/6). The retired absolute floor
+# (MIN_CREDIT_CENTS = 60) was a width filter in disguise — 60c is reachable at
+# $5 and unreachable at $2, so a width change would have silently disabled the
+# arm. The ratio is 1 − (binary-worst-case breakeven): 0.10 pins the worst-case
+# required win rate at 90% at ANY width, and at $5 it derives a 50c floor that
+# still EXCLUDES the 34c verification trade by construction. Executable means
+# ``short_bid − long_ask`` — the same conservative number the rule computes.
+MIN_CREDIT_RATIO = 0.10
+
+
+def min_credit_cents(width_dollars: int | None = None) -> int:
+    """The derived per-share floor in cents at a given width (default: the frozen one)."""
+    w = SPREAD_WIDTH_DOLLARS if width_dollars is None else width_dollars
+    return int(round(MIN_CREDIT_RATIO * w * 100))
+
 
 # OCC contract multiplier. Premium is QUOTED per share and RISKED per
 # contract, and forgetting the conversion is the single easiest way to
@@ -176,15 +187,18 @@ class PutCreditSpreadRule:
                 SPREAD_WIDTH_DOLLARS * 100,
             )
             return None
-        if credit_cents < MIN_CREDIT_CENTS:
+        floor_cents = min_credit_cents()
+        if credit_cents < floor_cents:
             # Covers the crossed/stale case too: a non-positive credit means
             # the further strike costs more than the nearer one collects, and
             # submitting it would pay a debit for a credit structure.
             logger.info(
-                "%s: credit %dc below the %dc floor — declining",
+                "%s: credit %dc below the ratio floor %dc (%.2f of the %dc width) — declining",
                 arm,
                 credit_cents,
-                MIN_CREDIT_CENTS,
+                floor_cents,
+                MIN_CREDIT_RATIO,
+                SPREAD_WIDTH_DOLLARS * 100,
             )
             return None
 
