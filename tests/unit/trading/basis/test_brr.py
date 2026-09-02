@@ -262,3 +262,30 @@ class TestValidate:
             )
             is None
         )
+
+    def test_none_spot_skips_sanity_but_still_checks_staleness(self) -> None:
+        # spot_price_cents=None: sanity check skipped even when BRR would be
+        # far outside the 2% band (75% deviation — the pre-rendered-HTML case).
+        # But staleness still fires: an old BRR is rejected regardless.
+        big_deviation_brr = self._fresh(10_821_420)  # 108_214.20 * 100 — 75% vs ~62k spot
+        assert (
+            validate_brr(
+                big_deviation_brr,
+                spot_price_cents=None,
+                now=datetime.now(UTC),
+                max_age_s=129_600,
+            )
+            is None
+        )  # sanity skipped, staleness passes (as_of == now)
+
+        stale_brr = BRRValue(
+            value_cents=6_195_000,
+            as_of=datetime.now(UTC) - timedelta(days=3),
+        )
+        reason = validate_brr(
+            stale_brr,
+            spot_price_cents=None,
+            now=datetime.now(UTC),
+            max_age_s=129_600,
+        )
+        assert reason is not None and "stale" in reason  # staleness still enforced

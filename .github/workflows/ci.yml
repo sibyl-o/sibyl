@@ -91,6 +91,13 @@ jobs:
         # 2026-05-21 Tier-2: every CI integration --ignore= entry must
         # have a non-expired TTL in .github/deselect-ttls.yaml.
         run: pip install --quiet PyYAML && python3 scripts/check_deselect_ttl.py
+      - name: check-inhibitor-referents
+        # The OTHER half of the TTL check. That one validates the DEADLINE and
+        # that a reason string exists; this validates that the reason's POINTER
+        # resolves. "Tracked as F13 in TODOS.md" pointed at a different,
+        # already-shipped item and survived two expiries, because bumping the
+        # date satisfied everything that was being checked.
+        run: python3 scripts/check_inhibitor_referents.py
       - name: check-shard-coverage
         # CI audit 2026-06-04: every tests/unit test file must be reachable by
         # some test-matrix shard. Guards against the gate silently shrinking

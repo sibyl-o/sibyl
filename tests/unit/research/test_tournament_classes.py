@@ -25,8 +25,15 @@ from sibyl.research.tournament import (
 )
 
 # (subclass, expected_domain, expected_baseline_ic, expected_state_path_suffix)
+#
+# `expected_baseline_ic` is None where the bar is RESOLVED rather than declared.
+# Equities read 0.139 here for four weeks after ADR-028 retired that measurement,
+# and this table is why it could not have been noticed: the test pinned the
+# literal, so the fossil was not merely un-checked, it was HELD IN PLACE by a
+# passing assertion. Provenance is asserted in
+# tests/unit/research/test_tournament_bar_provenance.py instead.
 DOMAIN_CASES = [
-    (EquityTournament, "equities", 0.139, "tournament_state.json"),
+    (EquityTournament, "equities", None, "tournament_state.json"),
     (CryptoTournament, "crypto", 0.75, "tournament_state_crypto.json"),
     (NFLTournament, "nfl", 0.636, "tournament_state_nfl.json"),  # ADR-024 honest LF-v4 bar
     (MLBTournament, "mlb", 0.55, "tournament_state_mlb.json"),
@@ -44,6 +51,14 @@ class TestSubclassDefaults:
 
     def test_default_baseline_ic(self, cls, domain, baseline, suffix):
         t = cls()
+        if baseline is None:
+            # Resolved from model metadata, not declared here. Pinning a number
+            # for this domain is what made the retired bar invisible; assert the
+            # PROPERTY (a bar with provenance) and leave the value to the
+            # provenance suite, which checks it against metadata.json.
+            assert t.baseline_ic is not None
+            assert t.STATIC_BASELINE_RELIABLE is True
+            return
         assert t.baseline_ic == pytest.approx(baseline)
 
     def test_default_state_path(self, cls, domain, baseline, suffix):

@@ -38,7 +38,12 @@ def _passing_entry(name: str = "chal") -> LeaderboardEntry:
 
 
 def _tournament(tmp_path: Path, name: str, ic: float, n_rounds: int) -> Tournament:
-    t = Tournament(domain="equities", state_path=tmp_path / "t.json")
+    # Explicit bar, pinned to what this suite implicitly used before the base
+    # class stopped defaulting to 0.139. These cases are CALIBRATED around it
+    # (ic=0.16 is "weak but passes the point check" only against 0.139+0.01),
+    # so it is kept as a synthetic fixture threshold — it is not a claim about
+    # equities_v7, whose corrected gate bar is 0.0563 (ADR-028).
+    t = Tournament(domain="equities", state_path=tmp_path / "t.json", baseline_ic=0.139)
     t.register_challenger(ChallengerSpec(name=name))
     for d in range(1, n_rounds + 1):
         t.record_round(

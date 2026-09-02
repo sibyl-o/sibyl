@@ -57,8 +57,9 @@ def _require_tz_aware(dt: datetime, name: str) -> None:
 # Reweighted from Festina-Lente's six-source defaults (accumulation 0.37,
 # dark pool 0.16, analyst 0.16, options flow 0.13, fundamentals 0.13, insider
 # 0.12) to accommodate a seventh source: Sibyl's Equities v7 factor model.
-# Equities v7 has measured Rank IC=0.139 and IC IR=1.056 on 252-day horizon,
-# which makes it a first-class signal alongside accumulation rather than a
+# Equities v7: Rank IC 0.0474 / IC IR 1.331 on the ADR-028 shared-calendar basis
+# (0.139 / 1.056 retired 2026-08-04; the weight rationale below rested on the
+# retired pair — flag for re-tuning; IR actually ROSE). First-class signal, not a
 # tiebreaker.
 #
 # Original 0.37 accumulation weight split ~half-and-half between accumulation
