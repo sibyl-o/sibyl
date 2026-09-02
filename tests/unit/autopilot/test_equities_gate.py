@@ -644,3 +644,84 @@ class TestTheHandicapCheckHasAProducer:
         d = decide(_meta(0.060), fresh)
         assert d.promote
         assert d.prod_ic == pytest.approx(0.0474)
+
+
+class TestTheFifthFailOpenShape:
+    """A sentinel wearing the provenance the gate asks for.
+
+    The provenance checks are all EQUALITIES — present, equal to each other,
+    equal to `basis`. So `basis == trained == scored == "unknown"` satisfies
+    every one of them and the depressed artifact becomes the bar. Internal
+    consistency is not validity.
+
+    This is the fifth shape of the four this rewrite set out to close, and two
+    panel legs certified the check as sufficient against exactly this case.
+    """
+
+    @staticmethod
+    def _all(basis: str, ic: float = 0.0474) -> dict:
+        return {
+            "metrics": {
+                "rank_ic": ic,
+                "basis": basis,
+                "artifact_trained_on_basis": basis,
+                "artifact_scored_on_basis": basis,
+            }
+        }
+
+    @pytest.mark.parametrize("sentinel", ["unknown", "n/a", "TBD", "legacy"])
+    def test_a_self_consistent_unrecognised_basis_is_refused(self, sentinel: str) -> None:
+        d = decide(self._all(sentinel, 0.060), self._all(sentinel))
+        assert not d.promote
+        assert "not the current basis" in d.reason
+        assert d.prod_ic is None
+
+    def test_the_real_basis_still_falls_back(self) -> None:
+        """The narrowing must not break the population it exists to serve."""
+        d = decide(self._all(_BASIS, 0.060), self._all(_BASIS))
+        assert d.promote
+        assert d.prod_ic == pytest.approx(0.0474)
+
+
+class TestTheCandidateSideIsValidatedToo:
+    """`prod_ic` had the ladder; `new_ic` had nothing.
+
+    So `inf` promoted with ratio=inf, and a string raised a TypeError out of
+    `decide()`. Same defect class as the incumbent side, other operand — an
+    instrumentation failure becoming a trading decision.
+    """
+
+    @staticmethod
+    def _prod() -> dict:
+        return {
+            "metrics": {
+                "rank_ic": 0.0474,
+                "basis": _BASIS,
+                "artifact_trained_on_basis": _BASIS,
+                "artifact_scored_on_basis": _BASIS,
+            }
+        }
+
+    @pytest.mark.parametrize(
+        "bad,why",
+        [
+            (float("inf"), "would promote with ratio=inf"),
+            (float("nan"), "every comparison against NaN is false"),
+            ("abc", "raised TypeError out of decide()"),
+            (True, "bool is an int subclass"),
+            (5.0, "outside [-1, 1] — not a rank correlation"),
+        ],
+    )
+    def test_an_invalid_candidate_ic_refuses(self, bad: object, why: str) -> None:
+        d = decide({"metrics": {"rank_ic": bad, "basis": _BASIS}}, self._prod())
+        assert not d.promote, why
+        assert "candidate rank_ic is not a measurement" in d.reason
+
+    def test_a_valid_candidate_still_promotes(self) -> None:
+        assert decide({"metrics": {"rank_ic": 0.060, "basis": _BASIS}}, self._prod()).promote
+
+    def test_a_negative_candidate_is_a_measurement_not_an_error(self) -> None:
+        """-0.05 is a real (bad) reading; it must be compared, not refused."""
+        d = decide({"metrics": {"rank_ic": -0.05, "basis": _BASIS}}, self._prod())
+        assert "not a measurement" not in d.reason
+        assert not d.promote

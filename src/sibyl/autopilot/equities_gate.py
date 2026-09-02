@@ -62,6 +62,26 @@ def _metrics(meta: dict[str, Any]) -> dict[str, Any]:
     return m if isinstance(m, dict) else {}
 
 
+def _invalid_ic_reason(value: Any) -> str:
+    """Why ``value`` is not a usable rank IC, or "".
+
+    The INCUMBENT side got a bool/finite/negative/>1 ladder; the candidate's
+    `new_ic` got nothing, so `inf` promoted with `ratio=inf` and a string raised
+    a TypeError out of `decide()`. Same defect class as the one already fixed,
+    on the other operand — an instrumentation failure became a trading decision.
+    """
+    if isinstance(value, bool):
+        return "a boolean is not a measurement"
+    if not isinstance(value, (int, float)):
+        return f"not a number ({type(value).__name__})"
+    v = float(value)
+    if not math.isfinite(v):
+        return "not finite"
+    if v > 1 or v < -1:
+        return f"outside [-1, 1] ({v}) — not a rank correlation"
+    return ""
+
+
 def _artifact_unusable_as_bar(m: dict[str, Any]) -> str:
     """Why this artifact's own rank_ic may not stand in for a recipe bar, or "".
 
@@ -78,6 +98,8 @@ def _artifact_unusable_as_bar(m: dict[str, Any]) -> str:
     handicap is therefore always hand-recorded, which is precisely why its
     absence cannot be trusted.
     """
+    from sibyl.domains.equities.trainer import SAMPLING_BASIS
+
     basis = m.get("basis")
     trained_on = m.get("artifact_trained_on_basis")
     scored_on = m.get("artifact_scored_on_basis")
@@ -105,6 +127,17 @@ def _artifact_unusable_as_bar(m: dict[str, Any]) -> str:
             f"the artifact was fit and scored on {trained_on!r}, but the "
             f"comparison is on {basis!r} — self-consistent, and still not this "
             "basis"
+        )
+    if basis != SAMPLING_BASIS:
+        # THE FIFTH FAIL-OPEN SHAPE. The three checks above are all EQUALITIES,
+        # so `basis == trained == scored == "unknown"` satisfies every one of
+        # them and the depressed artifact becomes the bar — a sentinel wearing
+        # the provenance the gate asks for. Internal consistency is not
+        # validity; the basis has to be the one currently being measured on.
+        return (
+            f"the artifact's basis {basis!r} is self-consistent but is not the "
+            f"current basis {SAMPLING_BASIS!r} — an unrecognised label is not "
+            "evidence of comparability"
         )
     return ""
 
@@ -383,6 +416,18 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
             ),
         )
 
+    # THE CANDIDATE SIDE GETS THE SAME LADDER. `prod_ic` was hardened against
+    # bool/non-finite/out-of-range in an earlier round and `new_ic` was not, so
+    # `inf` promoted with ratio=inf and a string raised a TypeError out of
+    # `decide()`. An instrumentation or serialization failure must produce a
+    # refusal, never a promotion.
+    new_ic_raw = _metrics(new_meta).get("rank_ic", _metrics(new_meta).get("ic"))
+    bad_new = _invalid_ic_reason(new_ic_raw)
+    if bad_new:
+        return GateDecision(
+            promote=False,
+            reason=f"candidate rank_ic is not a measurement: {bad_new} ({new_ic_raw!r})",
+        )
     new_ic = _rank_ic(new_meta)
     ratio = new_ic / prod_ic
     return GateDecision(
