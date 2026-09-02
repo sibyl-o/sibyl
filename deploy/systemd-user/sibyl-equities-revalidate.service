@@ -10,20 +10,30 @@ Wants=network-online.target
 # from v7's retired 0.139 and would HALT a healthy book. IR and hit_rate
 # are RECORDED, not gated — this comment previously claimed they were
 # conjuncts of the verdict, which classify_verdict() never implemented.
-# On HALT, also
-# writes /tmp/sibyl-dx/halt.json so OCaml DX refuses orders.
+#
+# THE HALT BAND IS ADVISORY (2026-09-02) — it stops nothing. The CLI's
+# HALT_ACTUATES is False, so a HALT is classified, recorded and paged but
+# writes NO /tmp/sibyl-dx/halt.json: this command RETRAINS, and the recorded
+# across-draw scatter of a fresh retrain is 7-10x the within-run SE the bands
+# are derived from — four of the five recorded corrected-basis draws of this
+# recipe classify HALT. Exit 3 is that advisory verdict. Exit 2 remains the
+# actuating one and stays wired here so re-arming the band is not enabling
+# untested code. Evidence + re-arm condition: HALT_ACTUATION_BASIS in
+# src/sibyl/cli/equities_revalidate.py.
 #
 # Operator can also fire it ad-hoc: `systemctl --user start
-# sibyl-equities-revalidate.service` or `sibyl revalidate-equities
-# --tag adhoc_$(date +%Y%m%d)` directly.
+# sibyl-equities-revalidate.service` or `sibyl equities revalidate
+# --tag adhoc_$(date +%Y%m%d)` directly. (There is no
+# `sibyl revalidate-equities` — that is the command this unit used to
+# invoke, and the reason it had never run.)
 #
-# NOTE: DECOUPLED from ADR-002's decay trigger (2026-09-02). That trigger
-# and this band were the same 0.08 serving two purposes; the trigger is now
-# pending restatement on the artifact basis. This band is not it.
-# Former ADR-002 revisit threshold: rolling Rank IC < 0.08 for 2 quarters →
-# strategic pivot review. The HALT verdict here corresponds to a
-# single-cohort breach; sustained breach across two consecutive
-# quarterly fires triggers the ADR-002 revisit.
+# NOTE: DECOUPLED from ADR-002's decay trigger (2026-09-02). That trigger and
+# this band were the same 0.08 serving two purposes at two cadences with two
+# consequences. ADR-002's "rolling Rank IC < 0.08 for 2 quarters -> strategic
+# pivot review" asks about the DEPLOYED ARTIFACT's realized IC, whose
+# dispersion has not been measured; it stays pending restatement on that basis
+# and is advisory until then. A verdict here does not accumulate toward it, and
+# a breach there is not this band.
 
 [Service]
 Type=oneshot
@@ -33,12 +43,13 @@ ExecStart=/bin/bash -c '\
   TAG=quarterly_$(date -u +%%Y%%m%%d); \
   /home/sibyl/sibyl/scripts/equities_revalidate_cycle.sh "$TAG"; \
   EXIT=$?; \
-  echo "[equities-revalidate] exit=$EXIT (0=PASS, 1=WARN, 2=HALT, 10=BROKEN)"; \
+  echo "[equities-revalidate] exit=$EXIT (0=PASS, 1=WARN, 2=HALT, 3=HALT-ADVISORY, 10=BROKEN)"; \
   if [[ -n "${SLACK_WEBHOOK_URL:-}" ]]; then \
     case "$EXIT" in \
       0) ICON=":white_check_mark:"; STATUS="PASS"; ;; \
       1) ICON=":warning:"; STATUS="WARN"; ;; \
-      2) ICON=":red_circle:"; STATUS="HALT"; ;; \
+      2) ICON=":red_circle:"; STATUS="HALT (sentinel written — trading stopped)"; ;; \
+      3) ICON=":large_orange_diamond:"; STATUS="HALT ADVISORY (classified, NOT actuated — no sentinel, trading continues)"; ;; \
       10) ICON=":wrench:"; STATUS="BROKEN (gate did not run — NOT a verdict)"; ;; \
       *) ICON=":question:"; STATUS="error"; ;; \
     esac; \

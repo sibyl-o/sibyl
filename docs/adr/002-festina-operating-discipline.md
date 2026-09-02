@@ -6,17 +6,25 @@
 
 **§5.1 RESTATED (2026-09-02).** The revalidation bands are now z-distances from a recorded reference rather than ratios of a retired one:
 
-| band | value | derivation |
-|---|---|---|
-| PASS | `>= 0.0478` | reference − 2 SE |
-| WARN | `[0.0394, 0.0478)` | pages; trading continues |
-| HALT | `< 0.0394` | reference − 4 SE (p ≈ 3e-5 under the null); writes the sentinel |
+| band | value | derivation | actuation |
+|---|---|---|---|
+| PASS | `>= 0.0478` | reference − 2 SE | exit 0 |
+| WARN | `[0.0394, 0.0478)` | reference − 2 SE to − 4 SE | exit 1, webhook; trading continues |
+| HALT | `< 0.0394` | reference − 4 SE | **exit 3, ADVISORY — paged and recorded, writes NO sentinel, trading continues** |
+
+No p-value is claimed for the HALT band. An earlier draft of this table annotated it "p ≈ 3e-5 under the null"; that is a normal-tail probability for a 4-SE deviation of the WITHIN-run mean, and the quantity the gate classifies is a between-run retrain draw (below). It described a null this gate never samples, and it is withdrawn.
 
 Reference = **0.0563**, v7's recipe retrained on `shared_calendar_cross_section`; IR 1.88, n = 50 periods × ~431 names, SE(mean) = 0.00424. Recorded in `cli/equities_revalidate.THRESHOLD_BASIS` beside the constants, so a future rebaseline changes one number and the tests name every band that must move with it.
 
 *Why not a rescaling.* The old bands were fixed ratios of 0.139116 (0.798 and 0.575). Transplanting those ratios would have put HALT at 4.75 SE below the reference purely because the corrected basis has a higher IR — importing strictness nobody chose. The intent behind 0.08 is unrecorded, so it was not reconstructed; the bands were re-derived from the false-alarm budget instead.
 
 *The null was measured, and it failed.* On 2026-09-02, `sibyl equities revalidate --use-existing` against the live `models/equities_v7` returned `new_ic=0.047400 verdict=HALT exit_code=2` and wrote `/tmp/sibyl-dx/halt.json` — the gate halted a healthy book at the model's own recorded performance. It had never fired only because `sibyl-equities-revalidate.service` invoked a command that does not exist (`sibyl revalidate-equities`; the real one is `sibyl equities revalidate`). Under the restated bands the same input yields WARN and no sentinel.
+
+**The HALT band is DISARMED, deliberately, until the retrain distribution is measured (2026-09-02).** The SE above (0.00424) is the standard error of the mean IC across 50 periods *within one training run*. But the scheduled unit runs without `--use-existing`: it retrains and classifies a single fresh model's headline `rank_ic`, a draw from a different and much wider distribution. That distribution is already recorded — the five corrected-basis draws of this same recipe are **0.0563** (the gate bar), **−0.0503**, **−0.0173**, **+0.0256**, **+0.0144**, with an across-draw sd of **≈0.030 to 0.041** (`docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md` §2) — 7 to 10× the SE the bands are built from. **Four of those five classify HALT**, so an armed band would have stopped live trading on ordinary retrain noise.
+
+The 2026-09-02 null check above did not catch this because it used `--use-existing`, which scores the stable deployed artifact: the right control, measured on the wrong distribution. So `cli/equities_revalidate.HALT_ACTUATES` is `False` — the verdict is still computed, persisted and paged (exit 3), but writes no `/tmp/sibyl-dx/halt.json` and stops nothing. The actuating path (exit 2 + sentinel) is retained and test-exercised rather than deleted, so re-arming is not enabling untested code.
+
+**What re-arms it:** K repeated fits of the recipe on one *frozen* store, separating seed scatter from store drift, recorded in `HALT_ACTUATION_BASIS` beside the constants, with the band re-derived on that sd. Until then this gate is an alarm, not a control — the same standing this ADR gives the decay trigger below. Tracked as TODOS VS-15.
 
 **The ADR-002 decay trigger is now DECOUPLED from this band.** §5.1's HALT and the "rolling Rank IC < 0.08 for two consecutive quarters" revisit trigger were literally the same number serving two purposes at two cadences with two consequences. The revalidation HALT is above; the strategic decay trigger remains **pending restatement on the artifact basis**, because it is a question about the deployed artifact's realized IC, whose dispersion has not been measured. It is advisory until then — an unmeasured null is not a control.
 
