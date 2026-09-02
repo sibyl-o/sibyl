@@ -35,7 +35,7 @@ def _settled_count(domain: str, window_days: int) -> int | None:
     try:
         from sibyl.db import SibylDatabase
 
-        db = SibylDatabase()
+        db = SibylDatabase.from_env()
         row = db.fetch_one_dict(
             "SELECT COUNT(*) AS n FROM alpha_event_ledger "
             "WHERE domain = %s AND settled_at >= NOW() - make_interval(days => %s) "
