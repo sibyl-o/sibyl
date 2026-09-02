@@ -45,11 +45,14 @@ from sibyl.cli.equities_revalidate import (
         (0.0477, "WARN", 1),
         (0.0474, "WARN", 1),  # the DEPLOYED artifact — warns, must never halt
         (0.0394, "WARN", 1),  # boundary — HALT_THRESHOLD itself is WARN
-        # HALT band (< 0.0394).
-        (0.0393, "HALT", 2),
-        (0.02, "HALT", 2),
-        (0.0, "HALT", 2),
-        (-0.05, "HALT", 2),
+        # HALT band (< 0.0394). Exit 3 = ADVISORY: classified, NOT actuated.
+        # HALT_ACTUATES is off because this command RETRAINS and a single draw
+        # has recorded scatter ~7-10x the SE the bands use — four of five
+        # recorded corrected-basis retrains of this recipe land in this band.
+        (0.0393, "HALT", 3),
+        (0.02, "HALT", 3),
+        (0.0, "HALT", 3),
+        (-0.05, "HALT", 3),
     ],
 )
 def test_classify_verdict_bands(ic, expected_verdict, expected_exit):
@@ -233,8 +236,12 @@ def test_warn_verdict_fires_webhook_no_halt(mock_persist, tmp_path):
 
 
 @patch("sibyl.cli.equities_revalidate._persist_verdict")
-def test_halt_verdict_writes_ipc_sentinel(mock_persist, tmp_path):
-    # DERIVED from the band; the previous 0.05 is a WARN on the corrected basis.
+def test_halt_verdict_does_NOT_write_the_sentinel_while_actuation_is_off(mock_persist, tmp_path):
+    """The verdict is honest; the actuation is withheld.
+
+    Renamed from `test_halt_verdict_writes_ipc_sentinel`, which asserted the
+    behaviour that would have stopped live trading on ordinary retrain noise.
+    """
     project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=HALT_THRESHOLD - 0.001)
     with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
         mock_bridge = MagicMock()
@@ -245,17 +252,35 @@ def test_halt_verdict_writes_ipc_sentinel(mock_persist, tmp_path):
             model_dir="models/equities_v7",
             project_root=project_root,
         )
-    assert exit_code == 2
+    from sibyl.cli.equities_revalidate import EXIT_HALT_ADVISORY
+
+    assert exit_code == EXIT_HALT_ADVISORY
+    mock_bridge.write_halt.assert_not_called()
+    args, _ = mock_persist.call_args
+    assert args[1] == "HALT", "the reading is still recorded as HALT"
+
+
+@patch("sibyl.cli.equities_revalidate._persist_verdict")
+def test_the_sentinel_IS_written_when_actuation_is_enabled(mock_persist, tmp_path):
+    """The actuation path still works — it is gated, not deleted.
+
+    Without this, turning HALT_ACTUATES on later would be unexercised code.
+    """
+    project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=HALT_THRESHOLD - 0.001)
+    with patch("sibyl.cli.equities_revalidate.HALT_ACTUATES", True):
+        with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
+            mock_bridge = MagicMock()
+            mock_bridge_cls.return_value = mock_bridge
+            revalidate_impl(
+                tag="testhalt_actuating",
+                use_existing=True,
+                model_dir="models/equities_v7",
+                project_root=project_root,
+            )
     mock_bridge.write_halt.assert_called_once()
-    # The halt reason must surface the IC value so the operator
-    # triaging the dashboard sees *why* without re-reading metadata.
     halt_reason = mock_bridge.write_halt.call_args[0][0]
     assert "IC<" in halt_reason
-    # Derived, like the input: the reason must carry the ACTUAL measured IC
-    # so a halt can be re-adjudicated later against the bar that caused it.
     assert f"{HALT_THRESHOLD - 0.001:.6f}" in halt_reason
-    args, _ = mock_persist.call_args
-    assert args[1] == "HALT"
 
 
 def test_missing_metadata_json_returns_halt(tmp_path):

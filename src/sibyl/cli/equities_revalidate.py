@@ -104,6 +104,34 @@ THRESHOLD_BASIS: dict[str, Any] = {
 EXIT_PASS: int = 0
 EXIT_WARN: int = 1
 EXIT_HALT: int = 2
+#: HALT was CLASSIFIED but deliberately not ACTUATED — see HALT_ACTUATES.
+EXIT_HALT_ADVISORY: int = 3
+
+#: Does a HALT verdict write the sentinel that stops the Festina executor?
+#:
+#: FALSE, and this is the load-bearing decision in this module.
+#:
+#: The bands are z-distances from the mean IC across 50 periods WITHIN one
+#: training run (SE 0.00424). But this command RETRAINS and reads the fresh
+#: model's headline rank_ic — a single draw from a different distribution
+#: entirely. The repo has already measured that distribution:
+#: `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`
+#: records four weekly retrains of THIS SAME recipe on the corrected basis —
+#: -0.0503, -0.0173, +0.0256, +0.0144 — and states the across-draw scatter as
+#: "sd ~ 0.030 to 0.041". That is 7-10x the SE the bands are built from.
+#:
+#: Under these bands, FOUR OF FIVE recorded draws classify HALT. Wiring the
+#: sentinel to that would stop live trading on ordinary retrain noise: the
+#: fictional-bar failure again, in the direction opposite to the one this file
+#: just fixed, and built by the same mistake — a null measured on the wrong
+#: distribution. The 2026-09-02 null used `--use-existing`, which scores the
+#: stable ARTIFACT; the scheduled path retrains.
+#:
+#: So the verdict is still computed and still paged. What it may not do, until
+#: the retrain distribution is calibrated (K repeated fits on one frozen store,
+#: to separate seed scatter from store drift), is halt the book by itself.
+#: Flip this to True only with that calibration recorded beside it.
+HALT_ACTUATES: bool = False
 
 
 def classify_verdict(new_ic: float) -> tuple[str, int]:
@@ -117,7 +145,9 @@ def classify_verdict(new_ic: float) -> tuple[str, int]:
         return "PASS", EXIT_PASS
     if new_ic >= HALT_THRESHOLD:
         return "WARN", EXIT_WARN
-    return "HALT", EXIT_HALT
+    # Classified HALT either way; only the ACTUATION is gated. Reporting a
+    # different verdict when actuation is off would hide the reading.
+    return "HALT", (EXIT_HALT if HALT_ACTUATES else EXIT_HALT_ADVISORY)
 
 
 def _config_hash_from_metadata(metadata: dict[str, Any]) -> str:
@@ -336,7 +366,19 @@ def revalidate_impl(
         notes=notes,
     )
 
-    if verdict == "HALT":
+    if verdict == "HALT" and not HALT_ACTUATES:
+        # CLASSIFIED, NOT ACTUATED. See HALT_ACTUATES for why: this reading is
+        # one retrain draw from a distribution whose recorded scatter is 7-10x
+        # the SE the bands are built from, and four of five recorded draws of
+        # this same recipe land here. Paging on that is right; stopping the book
+        # on it is not.
+        console.print(
+            f"[yellow]HALT CLASSIFIED but NOT actuated (new_ic={new_ic:.6f} < "
+            f"{HALT_THRESHOLD}). No sentinel written; the executor is untouched. "
+            "A single retrain draw does not meet the evidence bar for an "
+            "automatic trading halt — see HALT_ACTUATES. Triage manually.[/]"
+        )
+    elif verdict == "HALT":
         try:
             from sibyl.ipc.bridge import DXBridge
 
@@ -425,9 +467,18 @@ def revalidate_cmd(
     Verdict bands:
 
     \b
-        new_ic >= 0.111   PASS  exit 0
-        0.08-0.111        WARN  exit 1 + webhook
-        new_ic <  0.08    HALT  exit 2 + /tmp/sibyl-dx/halt.json sentinel
+        new_ic >= 0.0478  PASS  exit 0
+        0.0394-0.0478     WARN  exit 1 + webhook
+        new_ic <  0.0394  HALT  exit 3 (ADVISORY: classified, NOT actuated)
+
+    Bands are z-distances from a recorded reference (0.0563, SE 0.00424) —
+    see THRESHOLD_BASIS. The retired 0.111/0.08 came from v7's pre-ADR-028
+    0.139 and would HALT a healthy book.
+
+    HALT does not currently write the sentinel. This command RETRAINS, and a
+    single retrain draw has recorded across-draw scatter ~7-10x the SE these
+    bands use; four of five recorded draws of this recipe classify HALT. See
+    HALT_ACTUATES.
 
     A HALT pauses the Festina executor. After triaging the operator MUST
     clear the halt file (rm /tmp/sibyl-dx/halt.json or

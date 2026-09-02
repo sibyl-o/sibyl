@@ -273,3 +273,139 @@ class TestNothingElseStillShowsTheRetiredBands:
         assert list(sig.parameters) == ["new_ic"], "verdict is IC-only"
         unit = (_REPO / "deploy/systemd-user/sibyl-equities-revalidate.service").read_text()
         assert "IR>=0.84" not in unit and "hit>=0.85" not in unit
+
+
+class TestTheUnreadableSentinelPath:
+    """A sentinel that cannot be read must not become evidence.
+
+    `halt_existed` was gated on `cp` SUCCEEDING rather than on the file
+    existing. A present-but-unreadable sentinel therefore left it 0, and the
+    post-run `[[ -f ]]` then read as "nothing before, something now" — a HALT
+    reported for a run that wrote nothing. Exactly the false-HALT the script's
+    contract forbids, reached from the other side.
+    """
+
+    def test_an_unreadable_preexisting_sentinel_is_BROKEN(self, tmp_path: Path) -> None:
+        halt = tmp_path / "halt.json"
+        halt.write_text('{"halted":true,"from":"earlier"}')
+        halt.chmod(0o000)
+        try:
+            stub = _stub(tmp_path, _PREFLIGHT + "exit 2\n")
+            r = _run(stub, halt)
+            assert r.returncode == BROKEN, "unprovable freshness must not read as a verdict"
+            assert "unprovable" in r.stdout
+        finally:
+            halt.chmod(0o600)
+
+
+class TestHaltIsClassifiedButNotActuated:
+    """One retrain draw may not stop the book.
+
+    The bands are z-distances from the mean IC across 50 periods WITHIN one
+    training run (SE 0.00424). The scheduled path RETRAINS and reads a single
+    fresh headline IC, whose across-draw scatter the repo has already measured
+    at sd ~ 0.030-0.041 — 7-10x that SE. Four of the five recorded corrected-
+    basis retrains of this same recipe classify HALT under these bands.
+
+    So HALT is still classified and still paged; actuation is off until the
+    retrain distribution is calibrated. The 2026-09-02 null that missed this
+    used `--use-existing`, which scores the stable ARTIFACT rather than a
+    retrain — the right control measured against the wrong distribution.
+    """
+
+    def test_actuation_is_off_by_default(self) -> None:
+        from sibyl.cli.equities_revalidate import HALT_ACTUATES
+
+        assert HALT_ACTUATES is False, (
+            "turning this on requires the retrain-scatter calibration recorded "
+            "beside it; four of five recorded draws currently classify HALT"
+        )
+
+    def test_a_halt_classification_yields_the_advisory_code(self) -> None:
+        from sibyl.cli.equities_revalidate import (
+            EXIT_HALT_ADVISORY,
+            HALT_THRESHOLD,
+            classify_verdict,
+        )
+
+        verdict, code = classify_verdict(HALT_THRESHOLD - 0.001)
+        assert verdict == "HALT", "the reading must still be reported honestly"
+        assert code == EXIT_HALT_ADVISORY, "but it must not claim actuation"
+
+    @pytest.mark.parametrize("draw", [-0.0503, -0.0173, 0.0256, 0.0144])
+    def test_the_recorded_retrain_draws_do_not_stop_trading(self, draw: float) -> None:
+        """The four weekly retrains in the preregistration doc.
+
+        Every one classifies HALT under these bands. None may write a sentinel.
+        """
+        from sibyl.cli.equities_revalidate import EXIT_HALT, classify_verdict
+
+        _, code = classify_verdict(draw)
+        assert code != EXIT_HALT, f"draw {draw} would have halted live trading"
+
+    def test_the_advisory_code_expects_no_sentinel(self, tmp_path: Path) -> None:
+        """The runner must not demand corroboration for a non-actuating verdict."""
+        stub = _stub(tmp_path, _PREFLIGHT + "exit 3\n")
+        r = _run(stub, tmp_path / "halt.json")
+        assert r.returncode == 3
+        assert "not actuated" in r.stdout
+
+
+class TestTheUnitParses:
+    """The unit had a stray closing quote — it would not have run at all.
+
+    This PR exists because the unit never successfully invoked anything; a
+    substring grep for the script name cannot catch a quoting error, so the
+    ExecStart payload is extracted and syntax-checked as the shell it is.
+    """
+
+    def test_the_execstart_payload_is_valid_bash(self) -> None:
+        import re
+        import subprocess
+
+        unit = (_REPO / "deploy/systemd-user/sibyl-equities-revalidate.service").read_text()
+        m = re.search(r"^ExecStart=/bin/bash -c '(.*?)^'$", unit, re.S | re.M)
+        assert m, "could not extract a single-quoted ExecStart payload"
+        payload = m.group(1).replace("\\\n", "\n").replace("%%", "%")
+        r = subprocess.run(["bash", "-n", "-c", payload], capture_output=True, text=True)
+        assert r.returncode == 0, f"ExecStart payload is not valid bash: {r.stderr}"
+
+    def test_there_is_exactly_one_closing_quote(self) -> None:
+        unit = (_REPO / "deploy/systemd-user/sibyl-equities-revalidate.service").read_text()
+        assert "exit $EXIT \\\n'\n'\n" not in unit, "doubled closing quote breaks the unit"
+
+
+class TestTheCliHelpIsAnOperatorSurfaceToo:
+    """`--help` is what an operator reads before running it by hand.
+
+    The band list lives in `revalidate_cmd`'s docstring, which Typer renders
+    verbatim. Updating the constants, the unit and the dashboard still left
+    `--help` advertising `PASS >= 0.111 / HALT < 0.08` — a fourth copy, and the
+    one closest to the person about to type the command.
+    """
+
+    def test_help_shows_the_live_bands(self) -> None:
+        """Read the docstring Typer renders, not a subprocess.
+
+        Invoking the CLI as a module is environment-dependent; the rendered help
+        IS this docstring, so asserting on it tests the same surface without
+        depending on how the entrypoint is reachable.
+        """
+        from sibyl.cli.equities_revalidate import (
+            HALT_THRESHOLD,
+            PASS_THRESHOLD,
+            revalidate_cmd,
+        )
+
+        doc = revalidate_cmd.__doc__ or ""
+        assert str(PASS_THRESHOLD) in doc, "help must show the live PASS band"
+        assert str(HALT_THRESHOLD) in doc, "help must show the live HALT band"
+
+    def test_help_says_halt_is_not_actuated(self) -> None:
+        from sibyl.cli.equities_revalidate import revalidate_cmd
+
+        doc = revalidate_cmd.__doc__ or ""
+        assert "ADVISORY" in doc or "not actuated" in doc.lower(), (
+            "the help must not imply a HALT stops trading while HALT_ACTUATES is off"
+        )
+        assert "0.111" not in doc.split("retired")[0], "the live band list must not show 0.111"

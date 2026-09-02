@@ -17,7 +17,10 @@ Wants=network-online.target
 # sibyl-equities-revalidate.service` or `sibyl revalidate-equities
 # --tag adhoc_$(date +%Y%m%d)` directly.
 #
-# ADR-002 revisit threshold: rolling Rank IC < 0.08 for 2 quarters →
+# NOTE: DECOUPLED from ADR-002's decay trigger (2026-09-02). That trigger
+# and this band were the same 0.08 serving two purposes; the trigger is now
+# pending restatement on the artifact basis. This band is not it.
+# Former ADR-002 revisit threshold: rolling Rank IC < 0.08 for 2 quarters →
 # strategic pivot review. The HALT verdict here corresponds to a
 # single-cohort breach; sustained breach across two consecutive
 # quarterly fires triggers the ADR-002 revisit.
@@ -43,7 +46,6 @@ ExecStart=/bin/bash -c '\
     curl -sS -o /dev/null -X POST -H "Content-type: application/json" --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true; \
   fi; \
   exit $EXIT \
-'
 '
 
 # Retrain stage in retrain_equities_taskflow.sh takes ~10min; gate is

@@ -24,13 +24,17 @@
 # Exit codes (this script's own, deliberately distinct from the CLI's):
 #     0  PASS
 #     1  WARN
-#     2  HALT   — verdict corroborated by a fresh sentinel
-#    10  BROKEN — the instrument could not run, or claimed HALT without evidence
+#     2  HALT     — verdict corroborated by a fresh sentinel
+#     3  ADVISORY — HALT classified but deliberately not actuated (the CLI's
+#                   HALT_ACTUATES is off; a single retrain draw is too noisy to
+#                   stop the book). Pages; writes no sentinel; expects none.
+#    10  BROKEN   — the instrument could not run, or claimed HALT without evidence
 set -uo pipefail
 
 EXIT_PASS=0
 EXIT_WARN=1
 EXIT_HALT=2
+EXIT_HALT_ADVISORY=3
 EXIT_BROKEN=10
 
 SIBYL_BIN="${SIBYL_BIN:-/home/sibyl/sibyl/.venv/bin/sibyl}"
@@ -58,9 +62,17 @@ fi
 # POSIX, and it also catches a same-second rewrite that an mtime check would miss.
 SNAP="$(mktemp)"
 trap 'rm -f "$SNAP"' EXIT
+# THREE STATES, NOT TWO. "the file existed" and "I could snapshot it" are
+# different facts, and conflating them creates a FALSE HALT: if the file is
+# present but unreadable, `cp` fails, `halt_existed` stays 0, and a later
+# `[[ -f ]]` then reads as "nothing before, something now" — reporting a halt
+# for a run that wrote nothing. Unprovable freshness must be BROKEN, which is
+# the same rule this script applies to the exit code.
 halt_existed=0
+snap_ok=0
 if [[ -f "$HALT_FILE" ]]; then
-    cp "$HALT_FILE" "$SNAP" 2>/dev/null && halt_existed=1
+    halt_existed=1
+    cp "$HALT_FILE" "$SNAP" 2>/dev/null && snap_ok=1
 fi
 
 log "starting tag=$TAG"
@@ -71,11 +83,21 @@ log "cli exit=$rc"
 case "$rc" in
     "$EXIT_PASS") log "PASS"; exit "$EXIT_PASS" ;;
     "$EXIT_WARN") log "WARN"; exit "$EXIT_WARN" ;;
+    "$EXIT_HALT_ADVISORY")
+        # Correctly expects NO sentinel — actuation is off by design, so
+        # demanding corroboration here would invert the check.
+        log "HALT CLASSIFIED, not actuated (CLI HALT_ACTUATES is off). Triage manually."
+        exit "$EXIT_HALT_ADVISORY"
+        ;;
     "$EXIT_HALT")
         fresh=0
         if [[ -f "$HALT_FILE" ]]; then
             if (( halt_existed == 0 )); then
                 fresh=1                      # nothing there before, something now
+            elif (( snap_ok == 0 )); then
+                log "BROKEN: a sentinel pre-existed but could not be read, so"
+                log "  freshness is unprovable. Refusing to call this a verdict."
+                exit "$EXIT_BROKEN"
             elif ! cmp -s "$SNAP" "$HALT_FILE"; then
                 fresh=1                      # content changed during this run
             fi
