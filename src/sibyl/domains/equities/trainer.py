@@ -47,6 +47,20 @@ logger = logging.getLogger(__name__)
 #: exactly the defect ADR-028 exists to end.
 SAMPLING_BASIS = "shared_calendar_cross_section"
 
+#: What the weights are FIT on, and what they are SCORED on. Equal today, and
+#: named separately on purpose: `autopilot/equities_gate.py` refuses to use an
+#: artifact's rank_ic as a promotion bar when these two differ, because that is
+#: what depresses v7's 0.0474 against its own 0.0563 recipe bar.
+#:
+#: Stamped from ONE constant, the producer could only ever emit the
+#: not-handicapped value — so a future change that scores on a different basis
+#: than it fits would keep asserting "clean" and the gate would accept a
+#: handicapped artifact. That is the metadata-that-does-not-describe-reality
+#: failure the gate exists to prevent. Splitting them here makes such a change
+#: a one-line edit the gate can actually see.
+TRAINING_BASIS = SAMPLING_BASIS
+SCORING_BASIS = SAMPLING_BASIS
+
 #: Probability of Backtest Overfitting must sit below this to certify a
 #: model. Documented as a HARD REQUIREMENT (see the crypto retrain
 #: checklist) and consumed downstream by ``autopilot.overfitting_gate``.
@@ -2311,8 +2325,8 @@ class EquitiesModelTrainer:
             "metrics": {
                 **metrics,
                 "basis": SAMPLING_BASIS,
-                "artifact_trained_on_basis": SAMPLING_BASIS,
-                "artifact_scored_on_basis": SAMPLING_BASIS,
+                "artifact_trained_on_basis": TRAINING_BASIS,
+                "artifact_scored_on_basis": SCORING_BASIS,
             },
             "regime_weight_alpha": self.config.regime_weight_alpha,
             "training_time_seconds": round(training_time, 1),

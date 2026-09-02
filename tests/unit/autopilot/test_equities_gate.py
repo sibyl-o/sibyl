@@ -540,6 +540,11 @@ class TestAHandicappedArtifactIsNotABar:
             },
         )
         assert not d.promote
+        # PIN THE BRANCH. With `basis=_BASIS` and both fields "unknown", the
+        # refusal is `trained_on != basis` — the stale-basis check. Asserting
+        # only `not promote` let this stay green with no sentinel handling at
+        # all, which is how the all-three-sentinel shape survived.
+        assert "still not this basis" in d.reason
 
     def test_the_discriminating_window_is_actually_exercised(self):
         """The earlier tests all used 0.060, which clears BOTH bars.
@@ -725,3 +730,52 @@ class TestTheCandidateSideIsValidatedToo:
         d = decide({"metrics": {"rank_ic": -0.05, "basis": _BASIS}}, self._prod())
         assert "not a measurement" not in d.reason
         assert not d.promote
+
+
+class TestMissingProvenanceRefusesEvenWithAGoodBasis:
+    """The `provenance=False` fixture shape, which nothing exercised.
+
+    Changing `_meta()` to stamp provenance by default meant every pre-existing
+    test now SUPPLIES the positive evidence — so if the whole check were
+    deleted, the old suite would still pass. The parameter existed to model the
+    un-stamped shape and had no user; this is it.
+    """
+
+    def test_an_incumbent_without_provenance_cannot_be_a_bar(self):
+        d = decide(_meta(0.060), _meta(0.0474, provenance=False))
+        assert not d.promote
+        assert "provenance is unknown" in d.reason
+        assert d.prod_ic is None
+
+    def test_the_same_incumbent_WITH_provenance_falls_back(self):
+        """The pair that shows the check is doing the work."""
+        assert decide(_meta(0.060), _meta(0.0474)).promote
+
+
+class TestTheProducerCanExpressAHandicap:
+    """The trainer stamped both fields from ONE constant.
+
+    So the `trained_on != scored_on` branch was unreachable for any
+    trainer-produced book, and a future change that scores on a different basis
+    than it fits would keep asserting "clean" while the gate accepted a
+    handicapped artifact — metadata that no longer describes reality, which is
+    the failure the gate exists to prevent.
+    """
+
+    def test_the_two_bases_are_named_separately(self):
+        from sibyl.domains.equities import trainer
+
+        assert hasattr(trainer, "TRAINING_BASIS")
+        assert hasattr(trainer, "SCORING_BASIS")
+        assert trainer.TRAINING_BASIS == trainer.SCORING_BASIS, "equal today"
+
+    def test_the_stamps_read_from_those_constants(self):
+        import inspect
+
+        from sibyl.domains.equities import trainer
+
+        src = inspect.getsource(trainer)
+        assert '"artifact_trained_on_basis": TRAINING_BASIS' in src
+        assert '"artifact_scored_on_basis": SCORING_BASIS' in src, (
+            "stamping both from SAMPLING_BASIS makes a fit/score split invisible"
+        )
