@@ -449,6 +449,12 @@ class AlphaEventLedger:
         # exactly where mispricings cluster, making the loss biased rather than
         # random. Surfaced so it is visible, not invisible.
         self.unmatched_approvals = 0
+        # ...and keyed per model, because ONE ledger object serves every domain.
+        # The bare total is a process-lifetime number: stamped onto a series point
+        # it reports crypto's dropped approvals on weather's row, which turns the
+        # error bar for `acted_contracts` into a cross-domain lie. Consumers that
+        # annotate a specific series must read this map, not the total.
+        self.unmatched_approvals_by_model: dict[tuple[str, int | None], int] = {}
 
     @property
     def _db(self) -> _DbLike | None:
@@ -785,6 +791,10 @@ class AlphaEventLedger:
         touched = int(row[0]) if row else 0
         if touched == 0:
             self.unmatched_approvals += 1
+            key = (str(model_id), model_version)
+            self.unmatched_approvals_by_model[key] = (
+                self.unmatched_approvals_by_model.get(key, 0) + 1
+            )
         return touched
 
     def event_has_settled_bracket(

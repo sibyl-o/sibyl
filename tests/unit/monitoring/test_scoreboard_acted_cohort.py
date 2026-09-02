@@ -1,147 +1,122 @@
-"""A gate must be able to see WHICH scored forecasts the book actually traded.
+"""The acted cohort, and the error bar a gate must read beside it.
 
-Crypto ran 48 days with a healthy-looking series while its trader logged approvals
-every cycle and recorded none of them. Nothing in the scoreboard's output said the
-cohort had never been acted on, because nothing measured it.
-
-Two things are surfaced here, and they are only useful together:
-
-* `acted_contracts` — settled contracts in the series' own window with any
-  approval. Aggregated per contract with `bool_or`, NEVER summed: a contract can
-  carry many rows (one crypto contract was measured with 85 open at once) and
-  `approval_count` is per-row, so a SUM reports a multiple of the real decisions.
-* `ledger_unmatched_approvals` — approvals that found no row to count against.
-  Without it, `acted_contracts` is a number with no error bar. Crypto's ladder
-  writes at END of cycle while approvals fire DURING it, so a contract's first
-  tracked cycle has no row — and those losses land on new listings, where
-  mispricings cluster. A non-zero count means the cohort is CENSORED, not smaller.
+Rewritten after panel review of the first draft, which ran a SECOND query
+windowed by ``settled_at >= now() - window_days``. The scalar/CRPS paths window
+by ``scalar_window_events`` (an EVENT count), so that query described a
+different set of rows than the series it annotated — for crypto above all, the
+domain the whole repair exists for. The count is now derived from the cohort
+rows the series was actually computed from.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Any
-
 import pytest
 
-from sibyl.monitoring.scoreboard import _ACTED_CONTRACTS_COUNT, ScoreboardSubscriber
+from sibyl.monitoring.scoreboard import (
+    _CRPS_LEDGER_SELECT,
+    _LEDGER_SELECT,
+    _SCALAR_LEDGER_SELECT,
+    ScoreboardSubscriber,
+)
 
 
-class _Ledger:
-    def __init__(self, **counters: int) -> None:
-        for k, v in counters.items():
-            setattr(self, k, v)
+def _row(cid, *, acted=None, count=None, event=None):
+    r: dict = {"contract_id": cid}
+    if acted is not None:
+        r["contract_acted"] = acted
+    if count is not None:
+        r["approval_count"] = count
+    if event is not None:
+        r["scalar_bracket_event_id"] = event
+    return r
 
 
-class _Db:
-    def __init__(self, n: int | None = 7, raises: bool = False) -> None:
-        self.n, self.raises = n, raises
-        self.calls: list[tuple[str, tuple]] = []
+class TestActedCounts:
+    def test_it_counts_contracts_the_book_acted_on(self):
+        rows = [_row("A", acted=True), _row("B", acted=False), _row("C", acted=True)]
+        assert ScoreboardSubscriber._acted_counts(rows) == {"acted_contracts": 2}
 
-    def fetch_all_dicts(self, sql: str, params: tuple) -> Any:
-        self.calls.append((sql, params))
-        if self.raises:
-            raise RuntimeError("boom")
-        return [] if self.n is None else [{"n": self.n}]
+    def test_zero_is_a_measurement_not_an_absence(self):
+        # The whole point: a series whose cohort was never traded must SAY zero.
+        rows = [_row("A", acted=False), _row("B", acted=False)]
+        assert ScoreboardSubscriber._acted_counts(rows) == {"acted_contracts": 0}
 
+    def test_one_contract_with_many_rows_counts_once_never_sums(self):
+        # approval_count is a PER-ROW counter and one crypto contract was observed
+        # with 85 open rows. Summing reports a multiple of the real decisions.
+        rows = [_row("A", count=3), _row("A", count=40), _row("A", count=42)]
+        assert ScoreboardSubscriber._acted_counts(rows)["acted_contracts"] == 1
 
-class TestLedgerHealthIsSurfaced:
-    """The handle has been passed since factory.py:132 and the counters have
-    existed since PR-2 — but nothing read them, and the comment beside the call
-    site said "(when wired)". This is that wire."""
+    def test_scalar_path_also_reports_the_series_own_unit(self):
+        # The scalar/CRPS headline is an RPS/CRPS over n_events, so a contract
+        # count sitting beside it is a different denominator.
+        rows = [
+            _row("E1-B1", count=1, event="E1"),
+            _row("E1-B2", count=0, event="E1"),
+            _row("E2-B1", count=2, event="E2"),
+            _row("E3-B1", count=0, event="E3"),
+        ]
+        out = ScoreboardSubscriber._acted_counts(rows, event_key="scalar_bracket_event_id")
+        assert out == {"acted_contracts": 2, "acted_events": 2}
 
-    def test_counters_appear_when_the_ledger_is_wired(self):
-        sb = ScoreboardSubscriber(
-            ledger=_Ledger(
-                unmatched_approvals=3, unmatched_settlements=1, skipped_missing_identity=0
-            )
-        )
-        health = sb._ledger_health()
-        assert health["ledger_unmatched_approvals"] == 3
-        assert health["ledger_unmatched_settlements"] == 1
-        assert health["ledger_skipped_missing_identity"] == 0
+    def test_binary_path_reports_no_event_count(self):
+        # Binary series have no event partition; inventing one would be a fiction.
+        assert "acted_events" not in ScoreboardSubscriber._acted_counts([_row("A", acted=True)])
 
-    def test_no_ledger_means_no_keys_rather_than_zeros(self):
-        """Omission says "not measured"; a zero would claim "measured, none lost"."""
-        assert ScoreboardSubscriber(ledger=None)._ledger_health() == {}
-
-    def test_a_ledger_missing_a_counter_omits_only_that_key(self):
-        """An older ledger without the new counter must not break the wire."""
-        health = ScoreboardSubscriber(ledger=_Ledger(unmatched_settlements=2))._ledger_health()
-        assert health == {"ledger_unmatched_settlements": 2}
+    def test_a_cohort_with_neither_column_reports_zero_not_a_crash(self):
+        assert ScoreboardSubscriber._acted_counts([{"contract_id": "A"}]) == {"acted_contracts": 0}
 
 
-class TestActedCohortCount:
-    def _sb(self, db: Any) -> ScoreboardSubscriber:
-        return ScoreboardSubscriber(db=db)
+class TestCohortQueriesCarryTheFlag:
+    def test_binary_uses_a_window_aggregate_so_dedup_cannot_hide_an_approval(self):
+        # DISTINCT ON keeps the EARLIEST row while an approval stamps the earliest
+        # OPEN one. Postgres evaluates window functions before DISTINCT ON, so the
+        # surviving row must already carry the contract-level answer.
+        assert "bool_or(approval_count > 0) OVER (PARTITION BY contract_id)" in _LEDGER_SELECT
+        assert "contract_acted" in _LEDGER_SELECT
 
-    def test_it_reports_the_count(self):
-        assert self._sb(_Db(n=7))._acted_contract_count("m", 0, "crypto") == 7
+    @pytest.mark.parametrize("q", [_SCALAR_LEDGER_SELECT, _CRPS_LEDGER_SELECT])
+    def test_scalar_and_crps_carry_the_raw_counter(self, q):
+        assert "approval_count" in q
 
-    def test_zero_and_unmeasured_are_DIFFERENT(self):
-        """0 = the book traded none of them, which is crypto's 48-day state.
-        None = nobody looked. Rendering them the same is how that went unseen."""
-        assert self._sb(_Db(n=0))._acted_contract_count("m", 0, "crypto") == 0
-        assert self._sb(None)._acted_contract_count("m", 0, "crypto") is None
-
-    def test_a_query_failure_is_unmeasured_not_zero(self):
-        assert self._sb(_Db(raises=True))._acted_contract_count("m", 0, "crypto") is None
-
-    def test_it_aggregates_per_contract_and_never_sums(self):
-        db = _Db()
-        self._sb(db)._acted_contract_count("m", 0, "crypto")
-        sql, _ = db.calls[0]
-        assert "GROUP BY contract_id" in sql and "bool_or(approval_count > 0)" in sql
-        assert "sum(" not in sql.lower(), (
-            "summing a per-row counter reports a multiple of the real decisions"
-        )
-
-    def test_it_scores_the_same_population_as_the_series(self):
-        """Settled, non-backtest, non-quarantined — or the fraction is of some
-        other cohort than the one the gate is reading."""
-        assert "settled_at IS NOT NULL" in _ACTED_CONTRACTS_COUNT
-        assert "is_backtest" in _ACTED_CONTRACTS_COUNT
-        assert "quarantined" in _ACTED_CONTRACTS_COUNT
+    @pytest.mark.parametrize("q", [_LEDGER_SELECT, _SCALAR_LEDGER_SELECT, _CRPS_LEDGER_SELECT])
+    def test_no_cohort_query_sums_the_counter(self, q):
+        assert "sum(approval_count" not in q.lower().replace(" ", "")
 
 
-@pytest.mark.integration
-def test_acted_cohort_against_real_pg():
-    """Two settled contracts, one traded. The fake above cannot prove the SQL."""
-    from sibyl.db import SibylDatabase
-    from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+class TestLedgerHealthIsScopedToTheSeries:
+    class _Ledger:
+        unmatched_settlements = 4
+        skipped_missing_identity = 1
+        unmatched_approvals = 47  # process-global total across ALL domains
+        unmatched_approvals_by_model = {("crypto_v16b", 3): 47}
 
-    try:
-        db = SibylDatabase.from_env()
-        db.execute_returning("SELECT 1", ())
-    except Exception:  # noqa: BLE001
-        pytest.skip("no reachable Postgres")
+    def _sub(self, ledger):
+        s = ScoreboardSubscriber.__new__(ScoreboardSubscriber)
+        s._ledger = ledger
+        return s
 
-    mid = "TEST-acted-cohort-066"
-    acted, passed = "TEST-ACTED-A", "TEST-ACTED-B"
-    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
-    db.execute("DELETE FROM alpha_event_ledger WHERE contract_id IN (%s, %s)", (acted, passed))
-    try:
-        db.execute(
-            "INSERT INTO model_registry (model_id, domain, version, path, status) "
-            "VALUES (%s, 'crypto', 0, '/tmp/acted', 'experimental') "
-            "ON CONFLICT (model_id) DO NOTHING",
-            (mid,),
-        )
-        for cid, prob in ((acted, 0.6), (passed, 0.4)):
-            db.execute(
-                "INSERT INTO alpha_event_ledger "
-                "(prediction_id, model_id, model_version, domain, contract_id, predicted_prob, "
-                " predicted_at, side_known, settled_at, outcome, approval_count) "
-                "VALUES (gen_random_uuid(), %s, 0, 'crypto', %s, %s, %s, TRUE, %s, TRUE, %s)",
-                (mid, cid, prob, now, now, 3 if cid == acted else 0),
-            )
+    def test_it_reports_only_this_models_unmatched_approvals(self):
+        # The named defect: one ledger serves every domain, so the bare total
+        # would report crypto's 47 dropped approvals on weather's series point.
+        out = self._sub(self._Ledger())._ledger_health("weather_v2", 1)
+        assert out["ledger_unmatched_approvals_this_model"] == 0
 
-        sb = ScoreboardSubscriber(db=db, ledger=AlphaEventLedger(db=db))
-        n = sb._acted_contract_count(mid, 0, "crypto")
-        assert n == 1, (
-            f"expected exactly ONE acted contract, got {n} — approval_count=3 on one "
-            "contract must count as one traded contract, not three"
-        )
-    finally:
-        db.execute("DELETE FROM alpha_event_ledger WHERE contract_id IN (%s, %s)", (acted, passed))
-        db.execute("DELETE FROM model_registry WHERE model_id = %s", (mid,))
+    def test_the_owning_model_sees_its_own_count(self):
+        out = self._sub(self._Ledger())._ledger_health("crypto_v16b", 3)
+        assert out["ledger_unmatched_approvals_this_model"] == 47
+
+    def test_the_process_global_total_is_never_stamped_unscoped(self):
+        out = self._sub(self._Ledger())._ledger_health("crypto_v16b", 3)
+        assert "ledger_unmatched_approvals" not in out
+
+    def test_absent_ledger_yields_no_keys_rather_than_zeros(self):
+        # Absent and zero are different claims; zeros would assert a measurement.
+        assert self._sub(None)._ledger_health("m", 1) == {}
+
+    def test_a_ledger_without_the_map_omits_only_that_key(self):
+        class Old:
+            unmatched_settlements = 2
+
+        out = self._sub(Old())._ledger_health("m", 1)
+        assert out == {"ledger_unmatched_settlements": 2}
