@@ -10,6 +10,7 @@ so nobody looked at the bar (ADR-028; third sighting of the ADR-024 anti-pattern
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -343,10 +344,17 @@ class TestTheProducerSide:
         from sibyl.domains.equities import trainer as mod
 
         src = inspect.getsource(mod)
-        assert '"metrics": {**metrics, "basis": SAMPLING_BASIS}' in src, (
+        # Assert the STAMPING, not one exact source expression. The original
+        # pinned the literal string `"metrics": {**metrics, "basis": SAMPLING_BASIS}`,
+        # which broke the moment two more keys were added to the same dict and the
+        # formatter split it across lines — a red test for a reformat, while the
+        # behaviour it names was untouched. What matters is that the key is
+        # written from the module constant.
+        assert '"basis": SAMPLING_BASIS' in src, (
             "the trainer no longer stamps a basis into metadata.json — every "
             "candidate it produces will be refused by the gate with 'basis missing'"
         )
+        assert "**metrics" in src, "the measured metrics must still be carried through"
 
     def test_a_freshly_stamped_candidate_can_actually_be_compared(self):
         """The round trip that matters: what the trainer writes must be something the
@@ -479,3 +487,46 @@ class TestAHandicappedArtifactIsNotABar:
         assert m["artifact_trained_on_basis"] != m["artifact_scored_on_basis"]
         stripped = {k: v for k, v in m.items() if k != "gate_bar_rank_ic"}
         assert not decide(_meta(0.060), {"metrics": stripped}).promote
+
+
+class TestTheHandicapCheckHasAProducer:
+    """The consumer above is only alive if something WRITES the fields.
+
+    When the handicap check was first added, `artifact_trained_on_basis` and
+    `artifact_scored_on_basis` existed in exactly ONE file — v7's metadata,
+    hand-written during the ADR-028 rebaseline. Nothing produced them. So for
+    every future model the fields would be absent, the handicap unprovable, and
+    the fallback taken: a check that could only ever fire for one artifact,
+    frozen in the state it was written for.
+
+    That is the repo's own dead-on-arrival shape, and it was found by asking who
+    writes the field rather than by testing the reader.
+    """
+
+    def test_the_trainer_stamps_both_handicap_fields(self):
+        src = (
+            Path(__file__).resolve().parents[3] / "src/sibyl/domains/equities/trainer.py"
+        ).read_text()
+        assert "artifact_trained_on_basis" in src, "the consumer would be inert without this"
+        assert "artifact_scored_on_basis" in src
+
+    def test_a_freshly_stamped_model_is_provably_NOT_handicapped(self):
+        """Positive evidence, not merely absent evidence.
+
+        A model that fits and scores on the same basis is not handicapped, and
+        saying so lets the gate fall back on RECORDED grounds rather than on the
+        silence the first version relied on.
+        """
+        from sibyl.domains.equities.trainer import SAMPLING_BASIS
+
+        fresh = {
+            "metrics": {
+                "rank_ic": 0.0474,
+                "basis": SAMPLING_BASIS,
+                "artifact_trained_on_basis": SAMPLING_BASIS,
+                "artifact_scored_on_basis": SAMPLING_BASIS,
+            }
+        }
+        d = decide(_meta(0.060), fresh)
+        assert d.promote
+        assert d.prod_ic == pytest.approx(0.0474)

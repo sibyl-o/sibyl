@@ -2296,7 +2296,24 @@ class EquitiesModelTrainer:
             # Stamped from a module constant tied to the sampling CODE, not from a
             # config value, so the label cannot drift from what actually happened:
             # the shared calendar is unconditional in `_build_feature_matrix`.
-            "metrics": {**metrics, "basis": SAMPLING_BASIS},
+            # `artifact_*_on_basis` is the PRODUCER half of the handicap check in
+            # `autopilot/equities_gate.py`, which refuses to use an artifact's
+            # rank_ic as a promotion bar when the weights were FIT on one basis and
+            # SCORED on another — v7's number is depressed exactly that way, which is
+            # why its 0.0474 sits below its own 0.0563 recipe bar.
+            #
+            # Without this, those two keys existed ONLY in v7's metadata, hand-written
+            # during the ADR-028 rebaseline, so the consumer would have been inert for
+            # every future model: fields absent, handicap unprovable, fallback taken.
+            # A freshly trained model fits and scores on the same basis, so stamping
+            # both is not a formality — it is the positive evidence that this artifact
+            # is NOT handicapped, which is what lets the gate fall back honestly.
+            "metrics": {
+                **metrics,
+                "basis": SAMPLING_BASIS,
+                "artifact_trained_on_basis": SAMPLING_BASIS,
+                "artifact_scored_on_basis": SAMPLING_BASIS,
+            },
             "regime_weight_alpha": self.config.regime_weight_alpha,
             "training_time_seconds": round(training_time, 1),
             "trained_at": datetime.now(UTC).isoformat(),
