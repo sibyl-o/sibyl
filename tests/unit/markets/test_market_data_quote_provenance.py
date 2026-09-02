@@ -134,3 +134,85 @@ class TestTheSnapshotIsAtomic:
             assert (md.yes_bid_cents, md.yes_ask_cents) != (30, 60), (
                 "flag says synthetic but the real quote was copied through"
             )
+
+
+class TestInlinePricesMatchThePropertiesTheyReplaced:
+    """`to_market_data` no longer calls `best_bid_cents`/`best_ask_cents`.
+
+    Six independent reviewers read that inlining as a silent re-pricing, all
+    naming the same input: a FRESH one-sided quote. Their reasoning was right
+    for the code they were shown — the properties decide each side
+    independently, while the inline demands both sides before using either:
+
+        if fresh and self.quote_bid_cents is not None and self.quote_ask_cents is not None
+
+    The input is unreachable, but only because of an invariant living in a
+    THIRD method: `quote_is_fresh` returns False when either side is None, so
+    `fresh` already implies both are present. Equivalence therefore rests on a
+    promise made somewhere else, which is exactly the kind of coupling that
+    rots silently — relax that early return and the inline diverges from the
+    properties with nothing to catch it.
+
+    These tests pin the equivalence directly, including in the states the
+    reviewers named, so the invariant cannot be quietly withdrawn.
+    """
+
+    @staticmethod
+    def _market(**overrides):
+        c = PaperMarketClient()
+        c.register_contract(CID, mid_price_cents=50)
+        m = c._markets[CID]
+        for k, v in overrides.items():
+            setattr(m, k, v)
+        return m
+
+    def test_fresh_two_sided_quote_matches(self):
+        m = self._market()
+        m.quote_bid_cents, m.quote_ask_cents = 30, 60
+        m.quote_updated_at = datetime.now(UTC)
+        md = m.to_market_data()
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (m.best_bid_cents, m.best_ask_cents)
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (30, 60)
+
+    def test_no_quote_ever_installed_matches(self):
+        m = self._market()
+        md = m.to_market_data()
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (m.best_bid_cents, m.best_ask_cents)
+
+    def test_aged_out_quote_matches(self):
+        m = self._market()
+        m.quote_bid_cents, m.quote_ask_cents = 30, 60
+        m.quote_updated_at = datetime.now(UTC) - timedelta(seconds=QUOTE_MAX_AGE_S + 60)
+        md = m.to_market_data()
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (m.best_bid_cents, m.best_ask_cents)
+        assert md.yes_bid_cents != 30, "an aged quote must not be served as the touch"
+
+    def test_bid_only_matches_the_properties(self):
+        # The input every reviewer named. `update_quote` refuses to install it,
+        # but the fields are writable, so pin the state itself rather than
+        # trusting that no path ever reaches it.
+        m = self._market()
+        m.quote_bid_cents, m.quote_ask_cents = 30, None
+        m.quote_updated_at = datetime.now(UTC)
+        md = m.to_market_data()
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (m.best_bid_cents, m.best_ask_cents)
+
+    def test_ask_only_matches_the_properties(self):
+        m = self._market()
+        m.quote_bid_cents, m.quote_ask_cents = None, 60
+        m.quote_updated_at = datetime.now(UTC)
+        md = m.to_market_data()
+        assert (md.yes_bid_cents, md.yes_ask_cents) == (m.best_bid_cents, m.best_ask_cents)
+
+    def test_a_one_sided_book_is_never_reported_as_a_real_touch(self):
+        # The equivalence above is only SAFE because a half-invented book also
+        # declares itself invented. If `quote_is_fresh` ever stopped requiring
+        # both sides, the inline would serve a synthetic bid beside
+        # `quote_fresh=True` — the precise contract violation this PR exists to
+        # remove, reintroduced through the back door.
+        m = self._market()
+        m.quote_bid_cents, m.quote_ask_cents = 30, None
+        m.quote_updated_at = datetime.now(UTC)
+        md = m.to_market_data()
+        assert md.quote_fresh is False
+        assert md.quote_observed_at is None
