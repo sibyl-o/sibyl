@@ -1,0 +1,232 @@
+"""The revalidation runner must not report a halt it cannot evidence.
+
+`sibyl equities revalidate` exits 2 to mean HALT — a verdict that writes
+`/tmp/sibyl-dx/halt.json` and stops the Festina executor. Typer ALSO exits 2 for
+"no such command". The live unit invoked `sibyl revalidate-equities`, which does
+not exist, so every firing would have exited 2 and been rendered as
+":red_circle: HALT" in Slack — an alarm for a halt that never happened, since
+the sentinel is written by the CLI and the CLI never ran.
+
+An exit code cannot carry that distinction, so the runner corroborates it: a
+real HALT leaves a fresh sentinel behind. Exit 2 with one is a verdict; exit 2
+without one is a broken instrument (exit 10).
+
+These tests drive the real script with stub binaries, because the bug they
+address lived in a systemd `ExecStart=` string where no test could reach it.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_REPO = Path(__file__).resolve().parents[3]
+_SCRIPT = _REPO / "scripts/equities_revalidate_cycle.sh"
+
+PASS, WARN, HALT, BROKEN = 0, 1, 2, 10
+
+
+def _executable_lines(path: Path) -> str:
+    """Lines that can run — comments stripped.
+
+    Both the script and the unit NAME the nonexistent command in their comments,
+    because explaining the bug is the opposite of the bug. An assertion that
+    forbids the mention rather than the use goes red against the very prose that
+    documents the fix — the same trap `test_no_hardcoded_equities_bar` hit and
+    solved by stripping comments first.
+    """
+    out = []
+    for line in path.read_text().splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        out.append(line.split(" #", 1)[0])
+    return "\n".join(out)
+
+
+def _stub(tmp_path: Path, body: str) -> Path:
+    p = tmp_path / "sibyl_stub"
+    p.write_text("#!/usr/bin/env bash\n" + body)
+    p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    return p
+
+
+def _run(stub: Path, halt_file: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, "SIBYL_BIN": str(stub), "SIBYL_HALT_FILE": str(halt_file)}
+    return subprocess.run(
+        ["bash", str(_SCRIPT), "testtag"], capture_output=True, text=True, env=env
+    )
+
+
+#: Answers `--help` (so preflight passes) and then does what the test needs.
+_PREFLIGHT = '[[ "$3" == "--help" ]] && exit 0\n'
+
+
+class TestTheLiveBug:
+    def test_a_nonexistent_subcommand_is_BROKEN_not_HALT(self, tmp_path: Path) -> None:
+        """The shape that has been in the unit: typer's usage error is also exit 2."""
+        stub = _stub(tmp_path, "echo \"No such command 'revalidate-equities'.\" >&2\nexit 2\n")
+        r = _run(stub, tmp_path / "halt.json")
+        assert r.returncode == BROKEN
+        assert "not invocable" in r.stdout
+        assert "HALT" not in r.stdout.split("BROKEN")[0], "must not read as a verdict"
+
+    def test_preflight_runs_before_anything_can_be_believed(self, tmp_path: Path) -> None:
+        """A renamed subcommand must fail at the door, not via its exit code."""
+        stub = _stub(tmp_path, "exit 2\n")  # fails --help too
+        assert _run(stub, tmp_path / "halt.json").returncode == BROKEN
+
+
+class TestExitTwoIsCorroborated:
+    def test_a_real_halt_writes_a_sentinel_and_is_reported(self, tmp_path: Path) -> None:
+        halt = tmp_path / "halt.json"
+        stub = _stub(tmp_path, _PREFLIGHT + f'echo \'{{"halted":true}}\' > "{halt}"\nexit 2\n')
+        r = _run(stub, halt)
+        assert r.returncode == HALT
+        assert "corroborated" in r.stdout
+
+    def test_exit_two_with_NO_sentinel_is_broken(self, tmp_path: Path) -> None:
+        """The decoupling, stated as behaviour."""
+        stub = _stub(tmp_path, _PREFLIGHT + "exit 2\n")
+        r = _run(stub, tmp_path / "halt.json")
+        assert r.returncode == BROKEN
+        assert "no fresh sentinel" in r.stdout
+        assert "NOT reporting a trading halt" in r.stdout
+
+    def test_a_PREEXISTING_sentinel_is_not_this_runs_evidence(self, tmp_path: Path) -> None:
+        """A halt from any earlier source must not launder a broken run.
+
+        Content is compared, not mtime: `stat -c %Y` is GNU-only and returned
+        nothing on BSD, which reported a REAL halt as BROKEN — found by running
+        these scenarios locally before trusting the script.
+        """
+        halt = tmp_path / "halt.json"
+        halt.write_text('{"halted":true,"from":"an earlier incident"}')
+        stub = _stub(tmp_path, _PREFLIGHT + "exit 2\n")
+        r = _run(stub, halt)
+        assert r.returncode == BROKEN
+
+    def test_a_sentinel_REWRITTEN_in_the_same_second_still_counts(self, tmp_path: Path) -> None:
+        """Content compare catches what an mtime compare would miss."""
+        halt = tmp_path / "halt.json"
+        halt.write_text('{"halted":true,"from":"earlier"}')
+        stub = _stub(
+            tmp_path, _PREFLIGHT + f'echo \'{{"halted":true,"new":1}}\' > "{halt}"\nexit 2\n'
+        )
+        assert _run(stub, halt).returncode == HALT
+
+
+class TestTheHealthyBands:
+    @pytest.mark.parametrize("code,want", [(0, PASS), (1, WARN)])
+    def test_pass_and_warn_pass_through(self, tmp_path: Path, code: int, want: int) -> None:
+        stub = _stub(tmp_path, _PREFLIGHT + f"exit {code}\n")
+        assert _run(stub, tmp_path / "halt.json").returncode == want
+
+    def test_an_unexpected_code_is_broken_not_silently_ok(self, tmp_path: Path) -> None:
+        stub = _stub(tmp_path, _PREFLIGHT + "exit 7\n")
+        assert _run(stub, tmp_path / "halt.json").returncode == BROKEN
+
+
+class TestTheUnitInvokesSomethingThatExists:
+    """The assertion that could not exist while this lived in ExecStart."""
+
+    def test_the_unit_calls_the_script(self) -> None:
+        unit_path = _REPO / "deploy/systemd-user/sibyl-equities-revalidate.service"
+        code = _executable_lines(unit_path)
+        assert "equities_revalidate_cycle.sh" in code
+        assert "revalidate-equities" not in code, (
+            "the nonexistent command must not be INVOKED (naming it in a comment "
+            "to explain the incident is fine)"
+        )
+
+    def test_the_unit_renders_BROKEN_distinctly_from_HALT(self) -> None:
+        unit = (_REPO / "deploy/systemd-user/sibyl-equities-revalidate.service").read_text()
+        assert "10)" in unit and "BROKEN" in unit
+        assert "NOT a verdict" in unit
+
+    def test_the_script_invokes_a_subcommand_that_EXISTS(self) -> None:
+        """Pinned against the CLI, so a rename cannot pass unnoticed again.
+
+        This is the assertion whose absence is the entire incident: the unit
+        named a command nobody had ever resolved.
+        """
+        code = _executable_lines(_SCRIPT)
+        assert "equities revalidate" in code
+        assert "revalidate-equities" not in code, "the nonexistent name must not be invoked"
+        # The command must actually resolve in this checkout.
+        from sibyl.cli.equities_revalidate import equities_app
+
+        names = {c.name for c in equities_app.registered_commands}
+        assert "revalidate" in names, f"`equities revalidate` is gone; found {names}"
+
+
+class TestTheBandsCannotHaltAHealthyBook:
+    """The null of this control, pinned — it was measured failing.
+
+    On 2026-09-02, run against the real production model with the then-current
+    bands, `sibyl equities revalidate --use-existing` returned
+    `new_ic=0.047400 verdict=HALT exit_code=2` and WROTE the halt sentinel. The
+    thresholds (0.111 / 0.08) were derived from v7's pre-ADR-028 rank IC of
+    0.139116; on the corrected basis a healthy model scores 0.047-0.056, i.e.
+    below the old HALT band. The gate would have stopped live trading on a
+    working book the first time it ran.
+
+    It had never run, because the systemd unit invoked a command that does not
+    exist. Repairing that invocation is what made this urgent.
+    """
+
+    def test_the_deployed_artifact_does_not_halt(self) -> None:
+        from sibyl.cli.equities_revalidate import HALT_THRESHOLD, classify_verdict
+
+        artifact_ic = 0.0474  # v7's corrected rank IC, ADR-028
+        verdict, code = classify_verdict(artifact_ic)
+        assert verdict != "HALT", (
+            f"the production model's own IC ({artifact_ic}) trips HALT at "
+            f"{HALT_THRESHOLD} — this control halts a healthy book"
+        )
+        assert code != 2
+
+    def test_a_healthy_recipe_retrain_passes(self) -> None:
+        from sibyl.cli.equities_revalidate import classify_verdict
+
+        # What a retrain of the current recipe scores on the corrected basis.
+        assert classify_verdict(0.0563)[0] == "PASS"
+
+    def test_the_old_bands_would_have_halted_both(self) -> None:
+        """Pin the defect itself, so its removal is verifiable.
+
+        Both the deployed artifact and a healthy recipe retrain sat below the
+        retired HALT threshold of 0.08.
+        """
+        retired_halt = 0.08
+        assert 0.0474 < retired_halt
+        assert 0.0563 < retired_halt
+
+    def test_the_thresholds_carry_their_measurement(self) -> None:
+        """A threshold whose provenance is unrecorded cannot be rebaselined.
+
+        0.111 and 0.08 were "derived from" 0.139116 and nothing in the module
+        said so, which is why ADR-028 invalidated the anchor without anyone
+        finding the numbers that depended on it.
+        """
+        from sibyl.cli.equities_revalidate import (
+            HALT_THRESHOLD,
+            PASS_THRESHOLD,
+            THRESHOLD_BASIS,
+        )
+
+        ref = THRESHOLD_BASIS["reference_rank_ic"]
+        se = THRESHOLD_BASIS["se_mean"]
+        assert PASS_THRESHOLD == pytest.approx(ref + THRESHOLD_BASIS["pass_z"] * se, abs=5e-4)
+        assert HALT_THRESHOLD == pytest.approx(ref + THRESHOLD_BASIS["halt_z"] * se, abs=5e-4)
+        assert THRESHOLD_BASIS["reference_source"], "the reference must name where it came from"
+
+    def test_the_retired_numbers_are_gone_from_the_bands(self) -> None:
+        from sibyl.cli.equities_revalidate import HALT_THRESHOLD, PASS_THRESHOLD
+
+        assert PASS_THRESHOLD != pytest.approx(0.111)
+        assert HALT_THRESHOLD != pytest.approx(0.08)

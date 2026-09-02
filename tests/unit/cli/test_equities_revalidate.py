@@ -31,17 +31,23 @@ from sibyl.cli.equities_revalidate import (
 @pytest.mark.parametrize(
     "ic, expected_verdict, expected_exit",
     [
-        # PASS band (>= 0.111).
-        (0.111, "PASS", 0),
-        (0.139, "PASS", 0),  # actual equities_v7 IC
+        # Bands restated on the ADR-028 corrected basis: reference 0.0563
+        # (v7's recipe retrained on shared-calendar cross-sections), SE 0.00424.
+        # PASS = ref-2SE, HALT = ref-4SE. The retired 0.111/0.08 were derived
+        # from 0.139116, which ADR-028 invalidated, and would HALT a healthy
+        # book — measured 2026-09-02, verdict=HALT on the live model.
+        # PASS band (>= 0.0478).
+        (0.0478, "PASS", 0),
+        (0.0563, "PASS", 0),  # a healthy recipe retrain on the corrected basis
+        (0.139, "PASS", 0),  # the retired figure still passes; it is not a bar
         (0.50, "PASS", 0),
-        # WARN band ([0.08, 0.111)).
-        (0.110, "WARN", 1),
-        (0.10, "WARN", 1),
-        (0.08, "WARN", 1),  # boundary — HALT_THRESHOLD itself is WARN
-        # HALT band (< 0.08).
-        (0.0799, "HALT", 2),
-        (0.05, "HALT", 2),
+        # WARN band ([0.0394, 0.0478)).
+        (0.0477, "WARN", 1),
+        (0.0474, "WARN", 1),  # the DEPLOYED artifact — warns, must never halt
+        (0.0394, "WARN", 1),  # boundary — HALT_THRESHOLD itself is WARN
+        # HALT band (< 0.0394).
+        (0.0393, "HALT", 2),
+        (0.02, "HALT", 2),
         (0.0, "HALT", 2),
         (-0.05, "HALT", 2),
     ],
@@ -52,12 +58,26 @@ def test_classify_verdict_bands(ic, expected_verdict, expected_exit):
     assert exit_code == expected_exit
 
 
-def test_pass_threshold_constant_matches_adr_002():
-    """ADR-002 §5.1 specifies PASS≥0.111 and HALT<0.08. Hard-pin both
-    constants so a refactor that drifts either band fails CI before
-    reaching production."""
-    assert PASS_THRESHOLD == 0.111
-    assert HALT_THRESHOLD == 0.08
+def test_the_bands_are_derived_from_a_RECORDED_measurement():
+    """Hard-pin both constants AND the measurement they come from.
+
+    The previous version pinned 0.111/0.08 as "ADR-002 §5.1" without recording
+    what they were derived from. ADR-028 then invalidated that anchor (v7's
+    0.139116) and nothing connected the two, so the bands survived their own
+    basis — and would have halted a healthy book on the first real run.
+
+    Pinning the derivation as well as the values means a future rebaseline
+    changes ONE number and this test names every band that must move with it.
+    """
+    from sibyl.cli.equities_revalidate import THRESHOLD_BASIS
+
+    ref = THRESHOLD_BASIS["reference_rank_ic"]
+    se = THRESHOLD_BASIS["se_mean"]
+    assert PASS_THRESHOLD == pytest.approx(ref - 2 * se, abs=5e-4)
+    assert HALT_THRESHOLD == pytest.approx(ref - 4 * se, abs=5e-4)
+    # And the retired numbers must not come back.
+    assert PASS_THRESHOLD != pytest.approx(0.111)
+    assert HALT_THRESHOLD != pytest.approx(0.08)
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +207,10 @@ def test_pass_verdict_writes_no_halt_no_webhook(mock_persist, tmp_path):
 
 @patch("sibyl.cli.equities_revalidate._persist_verdict")
 def test_warn_verdict_fires_webhook_no_halt(mock_persist, tmp_path):
-    project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=0.10)
+    # DERIVED from the band, not a literal. The previous 0.10 was chosen for
+    # the retired thresholds and became a PASS when the bands were restated —
+    # the test would have silently stopped exercising the WARN path.
+    project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=PASS_THRESHOLD - 0.001)
     with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
         with patch("sibyl.monitoring.webhooks.WebhookNotifier") as mock_wh_cls:
             mock_wh = MagicMock()
@@ -211,7 +234,8 @@ def test_warn_verdict_fires_webhook_no_halt(mock_persist, tmp_path):
 
 @patch("sibyl.cli.equities_revalidate._persist_verdict")
 def test_halt_verdict_writes_ipc_sentinel(mock_persist, tmp_path):
-    project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=0.05)
+    # DERIVED from the band; the previous 0.05 is a WARN on the corrected basis.
+    project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=HALT_THRESHOLD - 0.001)
     with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
         mock_bridge = MagicMock()
         mock_bridge_cls.return_value = mock_bridge
@@ -227,7 +251,9 @@ def test_halt_verdict_writes_ipc_sentinel(mock_persist, tmp_path):
     # triaging the dashboard sees *why* without re-reading metadata.
     halt_reason = mock_bridge.write_halt.call_args[0][0]
     assert "IC<" in halt_reason
-    assert "0.050000" in halt_reason
+    # Derived, like the input: the reason must carry the ACTUAL measured IC
+    # so a halt can be re-adjudicated later against the bar that caused it.
+    assert f"{HALT_THRESHOLD - 0.001:.6f}" in halt_reason
     args, _ = mock_persist.call_args
     assert args[1] == "HALT"
 

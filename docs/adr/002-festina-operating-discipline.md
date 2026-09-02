@@ -2,7 +2,23 @@
 
 **Date:** 2026-04-18
 **Status: SUPERSEDED — read ADR-004 and ADR-005 first.**
-**Amended by ADR-028 (2026-08-04):** the Equities v7 figures 0.139 / IR 1.056 cited in §2 and the §5.1 revisit bands (0.111 / 0.08) derived from them are on a RETIRED basis (v7 rebaselined 0.0474 / IR 1.331; gate bar 0.0563 / 1.88); restatement of the §5.1 bands is pending — see CLAUDE.md "Revisit triggers".
+**Amended by ADR-028 (2026-08-04):** the Equities v7 figures 0.139 / IR 1.056 cited in §2 and the §5.1 revisit bands (0.111 / 0.08) derived from them are on a RETIRED basis (v7 rebaselined 0.0474 / IR 1.331; gate bar 0.0563 / 1.88).
+
+**§5.1 RESTATED (2026-09-02).** The revalidation bands are now z-distances from a recorded reference rather than ratios of a retired one:
+
+| band | value | derivation |
+|---|---|---|
+| PASS | `>= 0.0478` | reference − 2 SE |
+| WARN | `[0.0394, 0.0478)` | pages; trading continues |
+| HALT | `< 0.0394` | reference − 4 SE (p ≈ 3e-5 under the null); writes the sentinel |
+
+Reference = **0.0563**, v7's recipe retrained on `shared_calendar_cross_section`; IR 1.88, n = 50 periods × ~431 names, SE(mean) = 0.00424. Recorded in `cli/equities_revalidate.THRESHOLD_BASIS` beside the constants, so a future rebaseline changes one number and the tests name every band that must move with it.
+
+*Why not a rescaling.* The old bands were fixed ratios of 0.139116 (0.798 and 0.575). Transplanting those ratios would have put HALT at 4.75 SE below the reference purely because the corrected basis has a higher IR — importing strictness nobody chose. The intent behind 0.08 is unrecorded, so it was not reconstructed; the bands were re-derived from the false-alarm budget instead.
+
+*The null was measured, and it failed.* On 2026-09-02, `sibyl equities revalidate --use-existing` against the live `models/equities_v7` returned `new_ic=0.047400 verdict=HALT exit_code=2` and wrote `/tmp/sibyl-dx/halt.json` — the gate halted a healthy book at the model's own recorded performance. It had never fired only because `sibyl-equities-revalidate.service` invoked a command that does not exist (`sibyl revalidate-equities`; the real one is `sibyl equities revalidate`). Under the restated bands the same input yields WARN and no sentinel.
+
+**The ADR-002 decay trigger is now DECOUPLED from this band.** §5.1's HALT and the "rolling Rank IC < 0.08 for two consecutive quarters" revisit trigger were literally the same number serving two purposes at two cadences with two consequences. The revalidation HALT is above; the strategic decay trigger remains **pending restatement on the artifact basis**, because it is a question about the deployed artifact's realized IC, whose dispersion has not been measured. It is advisory until then — an unmeasured null is not a control.
 
 > ## ⚠️ READ THIS BEFORE THE REST OF THIS DOCUMENT
 >
