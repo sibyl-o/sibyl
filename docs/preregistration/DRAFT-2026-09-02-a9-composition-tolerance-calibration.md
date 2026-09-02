@@ -786,8 +786,10 @@ burned-pilot status of this corpus" are registrable).
 5. **Sealed-corpus isolation** (§4.4) asserted.
 6. **Feasibility probe, pre-declared.** Time one full corpus at the frozen
    geometry on gmk and publish the measurement. If the projected wall
-   clock for `1 + 1 + R₀ + R₁ + R₁′ = 2,202` corpora (derivation +
-   sacrificial + H₀ + H₁ + H₁′) exceeds **24 h**, the study
+   clock for the **worst-case** corpus count —
+   `1 + 1 + 2R₀ + R₁ + R₁′ = 3,202` (derivation + sacrificial + H₀
+   dosed at both the binding cell and 1.0×, the §3.3 worst case when the
+   binding cell ≠ 1.0× + H₁ + H₁′) — exceeds **24 h**, the study
    **refuses (exit 1)** and the resolution is an amendment raising the
    compute budget — **never** a silent reduction of `R₀`/`R₁`/`R₁′` at
    run time.
@@ -998,7 +1000,7 @@ own signature.
   live outcome (§8 prediction (2)). Confirm, or register a different materiality
   anchor — but note that *loosening* it after seeing §8's prediction would
   be the tuning §7.4 refuses.
-- **A9-Q3 — compute budget.** `2,202` full-geometry corpora, CPU-only.
+- **A9-Q3 — compute budget.** up to `3,202` full-geometry corpora at the §6.1.6 worst case (`2,202` when the binding cell is 1.0×), CPU-only.
   §6.1.6 refuses above a 24 h projection. Confirm the ceiling.
 
 ```
