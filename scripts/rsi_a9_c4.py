@@ -1,0 +1,1594 @@
+#!/usr/bin/env python
+"""A9 C4 calibration driver — the composition split-half tolerance, re-derived
+on a fresh pipeline-null corpus family.
+
+Spec (BINDING): ``docs/preregistration/2026-09-02-a9-composition-tolerance-
+calibration.md`` (REGISTERED — operator-signed §9). Every parameter this driver
+uses is a literal of that document; there is deliberately **no** seed flag, no
+R flag, and no band flag. The one seam that varies scale is
+:class:`_TestOverrides`, which the production path constructs with every field
+at its §4.1 default — it exists so a test can shrink the study without a
+parallel code path, never so an operator can shrink it at run time (§6.1.6:
+"never a silent reduction of R₀/R₁/R₁′").
+
+Exit contract (§6.2)::
+
+    0 = VALID
+    1 = structural refusal (hash / seam / loader / isolation / feasibility)
+    2 = non-adoption verdict (INVALID or VALID_BUT_VACUOUS)
+
+**No partial-corpus resume.** An interrupted corpus is discarded and
+regenerated whole on the next attempt — the §4.3 seed protocol makes the
+regenerated corpus identical, so resuming a half-written ledger buys nothing
+and would expose the run to the frozen collector's resume path (whose fed-
+history re-verification is designed for a *live* lineage, not a throwaway
+calibration corpus).
+
+Preconditions run in ONE fixed order (:data:`PRECONDITION_ORDER`) and NOTHING
+is generated before all the non-generating ones have passed. That order is not
+§6.1's list order: §6.1 numbers the seam round-trip (which generates the
+sacrificial corpus) *before* sealed-corpus isolation and the feasibility probe,
+while its own preamble requires every precondition to be "verified before any
+generation". The two cannot both hold, so the non-generating checks are hoisted
+ahead of the generating one — the only reading consistent with the preamble and
+with §4.4's "pre-flight assertion". A seventh precondition,
+``parameter_identity``, runs FIRST: §7.5 registers that "re-runs after a
+STRUCTURAL_REFUSAL must be parameter-identical" and that identity must be
+"checkable from the artifacts rather than asserted", so this driver CHECKS it
+against the attempt lineage in ``manifest.json`` instead of merely recording it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import math
+import random
+import shutil
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from sibyl.monitoring.exit_contract import lint_launch_text, render_launch_block
+from sibyl.research.rsi_experiment.a7_collector import (
+    A7_STREAMS,
+    A7CollectionConfig,
+    A7CorpusLedger,
+    collect_a7_round,
+)
+from sibyl.research.rsi_experiment.a7_constants import A7_CONSTANTS
+from sibyl.research.rsi_experiment.a7_corpus import A7_COMPOSITION_CLASSES, A7Corpus, _cls
+from sibyl.research.rsi_experiment.a7_sufficiency import check_a7_composition
+from sibyl.research.rsi_experiment.a9_artifacts import (
+    build_manifest,
+    parameter_set_sha,
+    write_sealed,
+)
+from sibyl.research.rsi_experiment.a9_seam import (
+    DriftSpec,
+    NuisanceRates,
+    make_c4_generator_factory,
+)
+from sibyl.research.rsi_experiment.a9_stats import (
+    breaching_keys,
+    composite_fired,
+    cross_stream_class_corr,
+    d_values,
+    derive_tau,
+    monotone_null_fired,
+    parity_rates,
+    permutation_null_q90,
+    q90,
+    stratified_cluster_bootstrap,
+    verdict,
+)
+from sibyl.research.rsi_experiment.canary import InstrumentRefusal
+from sibyl.research.rsi_experiment.worlds import incumbent_generated
+
+# ============================================================================
+# §4.1 / §4.3 gated literals — none of these may drift without a signed
+# amendment (§7.5). They are written ONCE here and read everywhere else.
+# ============================================================================
+
+#: §4.3, pinned. Deliberately != the A7 lineage seed 20260828.
+A9_MASTER_SEED = 20260902
+
+#: §2.4 centre rates: the pilot's measured marginals (n = 11,520), with
+#: p_invalid the POST-parser-fix residual (#2027).
+NUISANCE_CENTRES = NuisanceRates(
+    p_abstain=0.00234, p_error=0.00208, p_dup=0.00538, p_invalid=0.00946
+)
+#: §2.4 grid; §3.1 step 5 aggregates by MAX over these cells.
+NUISANCE_CELLS: tuple[float, float, float] = (0.5, 1.0, 2.0)
+
+B_RESAMPLES = 10000  # §3.1 (MC SE <= 5e-4 at the 3-dp pin)
+R0 = 1000  # §3.3 H0 operating-characteristic family
+R1 = 1000  # §3.5 H1 detection-power family
+R1_PRIME = 200  # §3.6 H1' blindness family (report-only)
+TAU_HAT_CORPORA = 100  # §6.3 tau-hat spread diagnostic
+
+TAU_MAX = 0.100  # §3.2 materiality ceiling
+VALIDITY_BAND = (0.030, 0.130)  # §3.4
+FF_GATE_INTERVAL = (0.05, 0.15)  # §3.3
+POW_FLOOR = 0.80  # §3.5
+DELTA_DETECT = 0.100  # §3.5
+DRIFT_STREAM = "a_null"  # §3.5: the a_null stream carries the injected drift
+
+#: §2.6 flip epsilon, in PERCENTAGE POINTS (1e-8 in rate units).
+EPS_PP = 1e-6
+#: Ruling 9: relative tolerance on d when forming the argmax set. Two d values
+#: within this tolerance of the max ARE the max — a float tie is not a
+#: strict-ordering fact. Rate values are ratios over a corpus arm's slot count,
+#: so genuinely distinct d's differ by >= 1/n (>> this tolerance): the window
+#: can only ever admit representation dust.
+ARGMAX_RTOL = 1e-9
+
+#: §4.3 index allocation. r = 1001 is the sacrificial seam corpus and is
+#: excluded from EVERY analysis family (asserted, not assumed).
+DERIVATION_INDEX = 0
+SACRIFICIAL_INDEX = 1001
+H0_START = 1
+H1_START = 2001
+H1_PRIME_START = 3001
+
+#: §6.1.6 / A9-Q3, unanimous panel: CPU-only, 24 h.
+FEASIBILITY_CEILING_HOURS = 24.0
+
+#: §4.4 — never an input, never re-read, never pooled.
+SEALED_CORPUS_REL = "data/research/rsi_run4_a7"
+
+PREREG_REL = "docs/preregistration/2026-09-02-a9-composition-tolerance-calibration.md"
+#: The §9 sign-off surface. §6.1.1's "operator signature recorded in §9" is
+#: satisfied by the merged document itself (merge-as-signature, PR #2085).
+PREREG_SIGNATURE_MARKER = "REGISTERED — operator-signed"
+
+#: §6.1.2 names these eleven frozen surfaces explicitly. The tripwire re-hashes
+#: the WHOLE merged A7 table (27 surfaces) and additionally asserts that all
+#: eleven are present in it, so a table that silently dropped one cannot pass.
+REQUIRED_FROZEN_SURFACES: tuple[str, ...] = (
+    "src/sibyl/research/rsi_experiment/a7_sufficiency.py",
+    "src/sibyl/research/rsi_experiment/a7_corpus.py",
+    "src/sibyl/research/rsi_experiment/a7_constants.py",
+    "src/sibyl/research/rsi_experiment/a7_collector.py",
+    "src/sibyl/research/rsi_experiment/a7_channel.py",
+    "src/sibyl/research/rsi_experiment/generators.py",
+    "src/sibyl/research/rsi_experiment/gate.py",
+    "src/sibyl/research/rsi_experiment/worlds.py",
+    "src/sibyl/research/rsi_experiment/state.py",
+    "src/sibyl/research/rsi_experiment/corpus_sufficiency.py",
+    "scripts/rsi_build_geometry.py",
+)
+
+#: §6.1, hoisted so nothing generates before the non-generating checks pass.
+PRECONDITION_ORDER: tuple[str, ...] = (
+    "parameter_identity",
+    "operator_signature",
+    "freeze_tripwire",
+    "geometry_sha",
+    "sealed_corpus_isolation",
+    "seam_round_trip_sacrificial",
+    "feasibility_probe",
+)
+
+#: §6.3 artifacts of record (manifest last — it seals the others).
+ARTIFACT_NAMES: tuple[str, ...] = (
+    "c4_derivation.json",
+    "c4_operating_characteristics.json",
+    "c4_power.json",
+    "c4_seam_verification.json",
+    "c4_diagnostics.json",
+    "verdict.json",
+    "manifest.json",
+)
+
+_EXIT_CODES = {
+    "VALID": 0,
+    "STRUCTURAL_REFUSAL": 1,
+    "INVALID": 2,
+    "VALID_BUT_VACUOUS": 2,
+}
+
+_MODEL_ID = "a9-c4-null-jitter"
+
+#: 95% two-sided normal quantile, for the report-only Wilson intervals.
+_Z95 = 1.959963984540054
+
+
+class StructuralRefusal(Exception):
+    """§7.5: not a scientific outcome and not a tuning channel. Carries the
+    precondition (or family step) that refused, so ``verdict.json`` can name
+    the deciding quantity."""
+
+    def __init__(self, message: str, *, precondition: str = "unknown") -> None:
+        super().__init__(message)
+        self.precondition = precondition
+
+
+# ============================================================================
+# Scale seam
+# ============================================================================
+
+
+@dataclass(frozen=True)
+class _TestOverrides:
+    """The ONE seam that varies study scale, plus the environment handles a
+    test must redirect (a repo root, a geometry loader, a clock).
+
+    Every field defaults to its §4.1 literal — or, for the collection geometry,
+    to the frozen ``A7_CONSTANTS`` value rather than a re-typed copy of it — so
+    ``_TestOverrides()`` IS the registered study. ``main()`` constructs exactly
+    that and offers no way to change it.
+    """
+
+    # collection geometry (frozen A7 values, read not re-typed)
+    k_pairs: int = int(A7_CONSTANTS["canary_k"])
+    h_blocks: int = int(A7_CONSTANTS["canary_h"])
+    slots_per_block: int = int(A7_CONSTANTS["block_slots"])
+    n_rounds: int = int(A7_CONSTANTS["max_rounds"])
+    # study scale
+    b_resamples: int = B_RESAMPLES
+    r0: int = R0
+    r1: int = R1
+    r1_prime: int = R1_PRIME
+    tau_hat_corpora: int = TAU_HAT_CORPORA
+    #: report-only permutation cross-check draws; ``None`` -> ``b_resamples``
+    #: (deliberately NOT an independent parameter — see §6.3).
+    n_perm: int | None = None
+    # environment handles (never CLI-reachable)
+    geometry_sha256: str | None = None
+    geometry_loader: Callable[[str], tuple[Any, Any]] | None = None
+    repo_root: Path | None = None
+    sealed_corpus_root: Path | None = None
+    prereg_path: Path | None = None
+    clock: Callable[[], float] = time.monotonic
+
+    def resolved_repo_root(self) -> Path:
+        return self.repo_root if self.repo_root is not None else repo_root()
+
+    def resolved_sealed_root(self) -> Path:
+        if self.sealed_corpus_root is not None:
+            return self.sealed_corpus_root
+        return self.resolved_repo_root()
+
+    def resolved_prereg(self) -> Path:
+        if self.prereg_path is not None:
+            return self.prereg_path
+        return self.resolved_repo_root() / PREREG_REL
+
+    def resolved_geometry_sha(self) -> str:
+        if self.geometry_sha256 is not None:
+            return self.geometry_sha256
+        return str(a7_driver().FROZEN_GEOMETRY_SHA256)
+
+    def resolved_n_perm(self) -> int:
+        return self.b_resamples if self.n_perm is None else self.n_perm
+
+
+@dataclass(frozen=True)
+class _RunConfig:
+    """The only operator-facing surface: where to write, which geometry file to
+    read, and whether to stop after the probe."""
+
+    out_dir: Path
+    geometry: Path
+    feasibility_only: bool = False
+
+
+@dataclass
+class _Preflight:
+    trace: list[str] = field(default_factory=list)
+    param_set: dict[str, Any] = field(default_factory=dict)
+    param_sha: str = ""
+    prior_attempts: list[dict[str, Any]] = field(default_factory=list)
+    attempt: int = 1
+    frozen_sha: dict[str, str] = field(default_factory=dict)
+    geometry_sha: str = ""
+    base_batch: Any = None
+    geom: Any = None
+    seam: dict[str, Any] = field(default_factory=dict)
+    feasibility: dict[str, Any] = field(default_factory=dict)
+
+
+# ============================================================================
+# Frozen-surface access (the scripts-dir import precedent, rsi_gen_freeze_record)
+# ============================================================================
+
+_A7_DRIVER: ModuleType | None = None
+_GEOMETRY_MODULE: ModuleType | None = None
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _load_script_module(name: str) -> ModuleType:
+    """Load a sibling ``scripts/`` module by path, restoring ``sys.path``
+    afterwards — ``rsi_a7_collect`` mutates it at import time (it strips ``""``
+    and the scripts dir), and a driver that is also imported by tests must not
+    leave that mutation behind."""
+    spec = importlib.util.spec_from_file_location(name, repo_root() / "scripts" / f"{name}.py")
+    if spec is None or spec.loader is None:  # pragma: no cover - unreachable in-tree
+        raise StructuralRefusal(f"cannot load scripts/{name}.py", precondition="freeze_tripwire")
+    mod = importlib.util.module_from_spec(spec)
+    saved_path = list(sys.path)
+    had = name in sys.modules
+    prior = sys.modules.get(name)
+    # registered for the duration of exec so any dataclass in the loaded module
+    # can resolve its own string annotations; restored afterwards so a
+    # by-path load never shadows a real import for the rest of the process.
+    sys.modules[name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path[:] = saved_path
+        if had:
+            sys.modules[name] = prior  # type: ignore[assignment]
+        else:
+            sys.modules.pop(name, None)
+    return mod
+
+
+def a7_driver() -> ModuleType:
+    """The frozen A7 launch driver, imported for its sha tables only. Cached:
+    a preflight re-hashes 27 files, it should not also re-exec the module."""
+    global _A7_DRIVER
+    if _A7_DRIVER is None:
+        _A7_DRIVER = _load_script_module("rsi_a7_collect")
+    return _A7_DRIVER
+
+
+def load_geometry(path: str) -> tuple[Any, Any]:
+    """``rsi_build_geometry.load_geometry``, loaded lazily — that module imports
+    ``sibyl.db`` at module scope, and a driver whose pure helpers are unit-tested
+    must not drag a database dependency into every import."""
+    global _GEOMETRY_MODULE
+    if _GEOMETRY_MODULE is None:
+        _GEOMETRY_MODULE = _load_script_module("rsi_build_geometry")
+    return _GEOMETRY_MODULE.load_geometry(path)  # type: ignore[no-any-return]
+
+
+# ============================================================================
+# §4.3 seeds and index allocation
+# ============================================================================
+
+
+def _reduce_digest(text: str) -> int:
+    return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big") % 2**32
+
+
+def seed_for(r: int) -> int:
+    """§4.3 verbatim: ``sha256("a9-c4|{master}|{r}")[:8] % 2**32``."""
+    return _reduce_digest(f"a9-c4|{A9_MASTER_SEED}|{r}")
+
+
+def bootstrap_seed() -> int:
+    """§4.3: ``sha256("a9-c4-bootstrap|20260902")``, same reduction."""
+    return _reduce_digest(f"a9-c4-bootstrap|{A9_MASTER_SEED}")
+
+
+def _diagnostic_seed(label: str, *parts: object) -> int:
+    """Report-only diagnostic RNG streams (tau-hat spread, permutation
+    cross-check). §4.3 pins the corpus and bootstrap seeds; these derive from
+    the same reduction so a diagnostic is reproducible without inventing a new
+    registered parameter."""
+    tail = "|".join(str(p) for p in parts)
+    return _reduce_digest(f"a9-c4-{label}|{A9_MASTER_SEED}|{tail}")
+
+
+def analysis_families(ov: _TestOverrides) -> dict[str, range]:
+    """The three closed integer intervals of §4.3, with the sacrificial index
+    ASSERTED out of every one of them (the spec asks for the assertion rather
+    than trust in the allocation table)."""
+    fams = {
+        "h0": range(H0_START, H0_START + ov.r0),
+        "h1": range(H1_START, H1_START + ov.r1),
+        "h1_prime": range(H1_PRIME_START, H1_PRIME_START + ov.r1_prime),
+    }
+    for name, rng in fams.items():
+        if SACRIFICIAL_INDEX in rng:
+            raise StructuralRefusal(
+                f"analysis family {name!r} = [{rng.start}, {rng.stop - 1}] contains the "
+                f"sacrificial index {SACRIFICIAL_INDEX} — §4.3 excludes it from EVERY family",
+                precondition="index_allocation",
+            )
+        if DERIVATION_INDEX in rng:
+            raise StructuralRefusal(
+                f"analysis family {name!r} contains the derivation index {DERIVATION_INDEX}",
+                precondition="index_allocation",
+            )
+    return fams
+
+
+def worst_case_corpus_count(ov: _TestOverrides) -> int:
+    """§6.1.6 worst case, in generation-equivalents: derivation + sacrificial +
+    H₀ dosed at BOTH the binding cell and 1.0× + H₁ + H₁′. A re-dose is priced
+    as a full generation (conservative)."""
+    return 1 + 1 + 2 * ov.r0 + ov.r1 + ov.r1_prime
+
+
+# ============================================================================
+# §2.6 statistic seam
+# ============================================================================
+
+
+def argmax_keys(
+    dv: dict[tuple[str, str], float], *, rtol: float = ARGMAX_RTOL
+) -> frozenset[tuple[str, str]]:
+    """The ``(stream, class)`` cells attaining ``d_max``, with ULP ties counted
+    as the max (Ruling 9). ``d_max == 0`` degenerates correctly: the tolerance
+    window collapses to exact equality, and all-zero d's are all argmax."""
+    top = max(dv.values())
+    return frozenset(k for k, v in dv.items() if abs(v - top) <= rtol * abs(top))
+
+
+def detail_split_half_keys(detail: str) -> frozenset[tuple[str, str]]:
+    """The ``(stream, class)`` cells the FROZEN check itself reports as
+    split-half breaches, read off its ``CeilingResult.detail``.
+
+    The frozen format is ``"{stream}/{class}: split-half |…| > …"`` joined by
+    ``"; "``; the monotone prong's problems share the separator but not the
+    ``": split-half"`` marker, so they are dropped here. Parsing the frozen
+    check's own output is the point: it is the second, independent witness that
+    Ruling 9 requires the driver's recomputed breaching set to agree with.
+    """
+    out: set[tuple[str, str]] = set()
+    for part in detail.split("; "):
+        head, sep, _rest = part.partition(": split-half")
+        if not sep:
+            continue
+        stream, slash, cls = head.partition("/")
+        if slash and stream in A7_STREAMS and cls in A7_COMPOSITION_CLASSES:
+            out.add((stream, cls))
+    return frozenset(out)
+
+
+def seam_round_trip(corpus: A7Corpus, *, index: int, family: str, cell: float) -> dict[str, Any]:
+    """§2.6, executed not asserted. ``d_max`` must be EXACTLY the band value at
+    which the frozen check flips, and the cells breaching just below it must be
+    exactly the argmax set — pinned twice (Ruling 9): once against the driver's
+    own recomputation and once against the frozen check's own reported set."""
+    rates = parity_rates(corpus)
+    dv = d_values(rates)
+    d_max = max(dv.values())
+    lo_pp = 100.0 * d_max - EPS_PP
+    hi_pp = 100.0 * d_max + EPS_PP
+    lo = check_a7_composition(corpus, {**A7_CONSTANTS, "composition_band_pp": lo_pp})
+    hi = check_a7_composition(corpus, {**A7_CONSTANTS, "composition_band_pp": hi_pp})
+    fires_below = "split-half" in lo.detail
+    fires_above = "split-half" in hi.detail
+    where = f"{family} r={index} cell={cell}"
+    if not fires_below:
+        raise StructuralRefusal(
+            f"seam round-trip ({where}): the frozen check reports no split-half breach at "
+            f"d_max - eps ({lo_pp} pp); detail={lo.detail!r}",
+            precondition="seam_round_trip",
+        )
+    if fires_above:
+        raise StructuralRefusal(
+            f"seam round-trip ({where}): the frozen check STILL reports a split-half breach at "
+            f"d_max + eps ({hi_pp} pp); detail={hi.detail!r}",
+            precondition="seam_round_trip",
+        )
+    wanted = argmax_keys(dv)
+    recomputed = breaching_keys(rates, lo_pp / 100.0)
+    if recomputed != wanted:
+        raise StructuralRefusal(
+            f"seam round-trip ({where}): breaching set at d_max - eps {sorted(recomputed)} != "
+            f"argmax set {sorted(wanted)}",
+            precondition="seam_round_trip",
+        )
+    frozen_set = detail_split_half_keys(lo.detail)
+    if frozen_set != wanted:
+        raise StructuralRefusal(
+            f"seam round-trip ({where}): the frozen check's own fired split-half set "
+            f"{sorted(frozen_set)} != argmax set {sorted(wanted)}",
+            precondition="seam_round_trip",
+        )
+    return {
+        "family": family,
+        "index": index,
+        "cell": cell,
+        "d_max": d_max,
+        "eps_pp": EPS_PP,
+        "fires_below": fires_below,
+        "fires_above": fires_above,
+        "argmax_keys": sorted([list(k) for k in wanted]),
+    }
+
+
+def composite_fired_at(corpus: A7Corpus, *, tau: float) -> bool:
+    """The COMPOSITE (split-half OR strictly-monotone) check at the adopted τ.
+
+    ``composite_fired`` takes PERCENTAGE POINTS — the frozen constants'
+    convention — while τ and every other quantity in this driver is a rate, so
+    the ``100.0 *`` is load-bearing (Ruling 10) and lives in exactly one place.
+    """
+    return composite_fired(corpus, band_pp=100.0 * tau)
+
+
+# ============================================================================
+# Report-only numerics
+# ============================================================================
+
+
+def wilson_ci(k: int, n: int, *, z: float = _Z95) -> tuple[float, float]:
+    """Wilson score interval — the report-side binomial CI §3.3/§3.6 attach to
+    every measured rate. An empty family returns the vacuous ``(0, 1)`` rather
+    than a fabricated point."""
+    if n <= 0:
+        return (0.0, 1.0)
+    p = k / n
+    denom = 1.0 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return (max(0.0, centre - half), min(1.0, centre + half))
+
+
+def _quantile(values: Sequence[float], p: float) -> float:
+    """The pinned floor-index convention ``a9_stats.q90`` uses, generalized to
+    an arbitrary ``p`` so the density estimate below straddles q90 with the same
+    convention it is a density AT."""
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, math.floor(p * len(ordered)))
+    return ordered[idx]
+
+
+def ecdf_density_at_q90(boots: Sequence[float]) -> float | None:
+    """The §3.1 anchor check: the REALIZED density of the bootstrap ECDF at its
+    own q90, estimated by the central difference ``0.10 / (q95 - q85)``.
+
+    Returns ``None`` — never a fabricated number — when the two quantiles
+    coincide (a degenerate bootstrap, e.g. a single-trajectory arm), which is
+    unmeasurable rather than infinite.
+    """
+    if len(boots) < 2:
+        return None
+    span = _quantile(boots, 0.95) - _quantile(boots, 0.85)
+    if span <= 0.0:
+        return None
+    return 0.10 / span
+
+
+def finite_or_none(v: float) -> float | None:
+    """Map a non-finite float to ``None``.
+
+    ``cross_stream_class_corr`` returns NaN when a correlation is undefined
+    (fewer than two corpora, or zero variance in a series) — that is
+    UNMEASURABLE, and an artifact of record must say so in a way a strict JSON
+    reader can consume. ``json.dumps`` would otherwise emit a bare ``NaN``
+    token, which is not JSON and which any non-Python reader rejects.
+    """
+    return None if not math.isfinite(v) else v
+
+
+def summarize(values: Sequence[float]) -> dict[str, float | None]:
+    if not values:
+        return {"n": 0, "mean": None, "p50": None, "p90": None, "p95": None, "max": None}
+    return {
+        "n": len(values),
+        "mean": sum(values) / len(values),
+        "p50": _quantile(values, 0.50),
+        "p90": _quantile(values, 0.90),
+        "p95": _quantile(values, 0.95),
+        "max": max(values),
+    }
+
+
+def block_icc(corpus: A7Corpus) -> dict[str, Any]:
+    """§6.3 / §8(5): the realized block-grain ICC of the ``ineligible``
+    indicator, plus its design effect.
+
+    Grouping is ``(stream, world_block_id)`` — a block WITHIN a stream, 20 slots
+    — because that is the grain at which the forensic reported ICC 0.6611 with
+    design effect 13.56 at m = 20. The class is ``ineligible`` because §2.2's
+    clustering argument is about ``ineligible_tail_floor`` being a world
+    property. Report-only: nothing reads this.
+
+    A negative ICC is returned as measured (it is the honest one-way ANOVA
+    answer when between-block variance is nil), never clamped.
+    """
+    groups: dict[tuple[str, str], list[int]] = {}
+    for row in corpus.rows:
+        key = (row["stream"], row["world_block_id"])
+        groups.setdefault(key, []).append(1 if _cls(row["status"]) == "ineligible" else 0)
+    sizes = [len(g) for g in groups.values()]
+    k = len(groups)
+    n = sum(sizes)
+    if k < 2 or n == 0:
+        return {"icc": None, "design_effect": None, "m": None, "class": "ineligible", "k": k}
+    m = n / k
+    grand = sum(sum(g) for g in groups.values()) / n
+    ss_between = sum(len(g) * (sum(g) / len(g) - grand) ** 2 for g in groups.values())
+    ss_within = sum(sum((v - sum(g) / len(g)) ** 2 for v in g) for g in groups.values())
+    df_within = n - k
+    if df_within <= 0:
+        return {"icc": None, "design_effect": None, "m": m, "class": "ineligible", "k": k}
+    ms_between = ss_between / (k - 1)
+    ms_within = ss_within / df_within
+    denom = ms_between + (m - 1) * ms_within
+    if denom <= 0:
+        return {"icc": None, "design_effect": None, "m": m, "class": "ineligible", "k": k}
+    icc = (ms_between - ms_within) / denom
+    return {
+        "icc": icc,
+        "design_effect": 1.0 + (m - 1) * icc,
+        "m": m,
+        "class": "ineligible",
+        "k": k,
+    }
+
+
+# ============================================================================
+# §7.5 parameter set
+# ============================================================================
+
+
+def parameter_set(ov: _TestOverrides) -> dict[str, Any]:
+    """The §7.5 parameter set, whose canonical-JSON sha is the attempt identity.
+
+    Constituents are exactly what §7.5 enumerates: every §4.1 table value, all
+    §4.3 seeds and the index allocation, ``Δ_detect``, the ``FF_gate``
+    acceptance interval, and the POW floor. The **binding cell is excluded** —
+    it is an output of the derivation (``a9_artifacts.parameter_set_sha``
+    enforces that independently).
+    """
+    return {
+        "statistic": "family_wise_d_max_over_18_stream_class_pairs",
+        "cluster_unit": "trajectory",
+        "split_rule": "even_odd_collection_index_parity",
+        "confidence_level_one_sided": 0.90,
+        "b_resamples": ov.b_resamples,
+        "corpus_geometry": {
+            "k_pairs": ov.k_pairs,
+            "h_blocks": ov.h_blocks,
+            "slots_per_block": ov.slots_per_block,
+            "n_rounds": ov.n_rounds,
+        },
+        "r0": ov.r0,
+        "r1": ov.r1,
+        "r1_prime": ov.r1_prime,
+        "nuisance_centres": {
+            "p_abstain": NUISANCE_CENTRES.p_abstain,
+            "p_error": NUISANCE_CENTRES.p_error,
+            "p_dup": NUISANCE_CENTRES.p_dup,
+            "p_invalid": NUISANCE_CENTRES.p_invalid,
+        },
+        "nuisance_cells": list(NUISANCE_CELLS),
+        "nuisance_aggregation": "max_over_cells",
+        "tau_max": TAU_MAX,
+        "validity_band": list(VALIDITY_BAND),
+        "ff_gate_interval": list(FF_GATE_INTERVAL),
+        "delta_detect": DELTA_DETECT,
+        "drift_stream": DRIFT_STREAM,
+        "pow_floor": POW_FLOOR,
+        "rounding": "ceil_3dp",
+        "master_seed": A9_MASTER_SEED,
+        "seed_recipe": "sha256('a9-c4|{master_seed}|{r}')[:8] % 2**32",
+        "bootstrap_seed_recipe": "sha256('a9-c4-bootstrap|{master_seed}')[:8] % 2**32",
+        "index_allocation": {
+            "derivation": DERIVATION_INDEX,
+            "sacrificial": SACRIFICIAL_INDEX,
+            "h0": [H0_START, H0_START + ov.r0 - 1],
+            "h1": [H1_START, H1_START + ov.r1 - 1],
+            "h1_prime": [H1_PRIME_START, H1_PRIME_START + ov.r1_prime - 1],
+        },
+        "feasibility_ceiling_hours": FEASIBILITY_CEILING_HOURS,
+        "eps_pp": EPS_PP,
+    }
+
+
+def exit_code_for(v: str) -> int:
+    """§6.2 exit contract. Unknown verdicts raise rather than defaulting — a
+    verdict this driver cannot map must never be rendered as a clean run."""
+    if v not in _EXIT_CODES:
+        raise ValueError(f"no exit code for verdict {v!r}")
+    return _EXIT_CODES[v]
+
+
+def feasibility_record(*, probe_seconds: float, n_corpora: int) -> dict[str, Any]:
+    """§6.1.6: time ONE full corpus, project across the worst-case count, and
+    refuse above the 24 h ceiling. The resolution to a refusal is a signed
+    amendment raising the budget — never a silent reduction of R₀/R₁/R₁′, which
+    is why this function has no knob."""
+    projected_hours = probe_seconds * n_corpora / 3600.0
+    rec = {
+        "probe_seconds": probe_seconds,
+        "n_corpora_worst_case": n_corpora,
+        "projected_hours": projected_hours,
+        "ceiling_hours": FEASIBILITY_CEILING_HOURS,
+    }
+    if projected_hours > FEASIBILITY_CEILING_HOURS:
+        raise StructuralRefusal(
+            f"feasibility: {n_corpora} corpora x {probe_seconds:.3f}s = "
+            f"{projected_hours:.2f} h exceeds the {FEASIBILITY_CEILING_HOURS} h ceiling "
+            "(§6.1.6 / A9-Q3) — the resolution is a signed amendment, never a smaller study",
+            precondition="feasibility_probe",
+        )
+    return rec
+
+
+# ============================================================================
+# §2.7 corpus runner
+# ============================================================================
+
+
+def make_corpus(
+    *,
+    index: int,
+    cell: float,
+    drift: DriftSpec | None,
+    ov: _TestOverrides,
+    geom: Any,
+    base_batch: Any,
+    persist_dir: Path | None = None,
+) -> A7Corpus:
+    """One full-geometry C4 corpus at the round cap, through the FROZEN
+    collection path with only the generator argument substituted.
+
+    The ledger lives in a throwaway directory that is deleted afterwards unless
+    ``persist_dir`` is given (§4.3's r=0 and r=1001 are the only corpora kept).
+    A fresh generator factory is built per round because ``collect_a7_round``'s
+    factory callback carries no round argument (Ruling 1).
+
+    The snapshot is written and re-read through the STRICT ``A7Corpus.load``
+    with ``expected_rounds`` pinned — §2.7's round-trip. A corpus the frozen
+    loader refuses is a structural refusal, never a calibration datum.
+    """
+    corpus_seed = seed_for(index)
+    rates = NUISANCE_CENTRES.scaled(cell)
+    keep = persist_dir is not None
+    work = Path(persist_dir) if persist_dir is not None else Path(tempfile.mkdtemp(prefix="a9c4-"))
+    work.mkdir(parents=True, exist_ok=True)
+    ledger_path = work / "corpus.jsonl"
+    snapshot_path = work / "corpus_snapshot.jsonl"
+    # no partial resume: a persisted corpus from an interrupted attempt is
+    # discarded and regenerated whole (the seed protocol makes it identical)
+    ledger_path.unlink(missing_ok=True)
+    snapshot_path.unlink(missing_ok=True)
+    cc = A7CollectionConfig(
+        master_seed=corpus_seed,
+        k_pairs=ov.k_pairs,
+        h_blocks=ov.h_blocks,
+        slots_per_block=ov.slots_per_block,
+        model_id=_MODEL_ID,
+        instrument_sha=_driver_sha()[:16],
+        ledger_path=ledger_path,
+    )
+
+    def batch_builder(seed: int) -> Any:
+        return incumbent_generated(base_batch, seed=seed)
+
+    try:
+        for rnd in range(ov.n_rounds):
+            factory = make_c4_generator_factory(
+                geom,
+                corpus_seed=corpus_seed,
+                rnd=rnd,
+                rates=rates,
+                drift=drift,
+                slots_per_block=ov.slots_per_block,
+                h_blocks=ov.h_blocks,
+            )
+            collect_a7_round(rnd, cc, batch_builder=batch_builder, generator_factory=factory)
+        rows = A7CorpusLedger(ledger_path).load()
+        ordered = sorted(
+            rows.values(),
+            key=lambda r: (
+                r["stream"],
+                r["round"],
+                r["collection_index"],
+                r["block"],
+                r["slot"],
+            ),
+        )
+        snapshot_path.write_text("".join(json.dumps(r) + "\n" for r in ordered), encoding="utf-8")
+        return A7Corpus.load(
+            str(snapshot_path),
+            k_pairs=ov.k_pairs,
+            h_blocks=ov.h_blocks,
+            slots_per_block=ov.slots_per_block,
+            expected_rounds=ov.n_rounds,
+        )
+    except InstrumentRefusal as exc:
+        # A9DriftRefusal and every frozen-collector refusal land here: a
+        # refusal aborts the round loudly and must never become a data row.
+        raise StructuralRefusal(
+            f"corpus r={index} cell={cell}: instrument refusal — {exc}",
+            precondition="corpus_generation",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — loader/IO defects are structural
+        if isinstance(exc, StructuralRefusal):
+            raise
+        raise StructuralRefusal(
+            f"corpus r={index} cell={cell}: {type(exc).__name__}: {exc}",
+            precondition="corpus_generation",
+        ) from exc
+    finally:
+        if not keep:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+_DRIVER_SHA: str | None = None
+
+
+def _driver_sha() -> str:
+    global _DRIVER_SHA
+    if _DRIVER_SHA is None:
+        _DRIVER_SHA = sha256_file(Path(__file__).resolve())
+    return _DRIVER_SHA
+
+
+# ============================================================================
+# Per-corpus reduction + families
+# ============================================================================
+
+
+def reduce_corpus(
+    corpus: A7Corpus, *, tau: float, index: int, family: str, cell: float
+) -> dict[str, Any]:
+    """Everything A9 keeps from one corpus. The corpus itself is released
+    immediately afterwards — 1,000 full corpora cannot be held in memory, and
+    every registered quantity is a reduction."""
+    seam = seam_round_trip(corpus, index=index, family=family, cell=cell)
+    rates = parity_rates(corpus)
+    return {
+        "index": index,
+        "cell": cell,
+        "d_max": seam["d_max"],
+        "fired": seam["d_max"] > tau,
+        "seam": seam,
+        "icc": block_icc(corpus),
+        "rates": rates,
+        "d_values": d_values(rates),
+        "monotone_fired": monotone_null_fired(corpus),
+        "composite_fired": composite_fired_at(corpus, tau=tau),
+    }
+
+
+def collect_h0_family(
+    indices: Iterable[int],
+    *,
+    binding_cell: float,
+    tau: float,
+    make: Callable[..., A7Corpus],
+    b_resamples: int = 0,
+    tau_hat_corpora: int = 0,
+) -> dict[str, Any]:
+    """§3.3. Every index is dosed at the BINDING cell (which gates) and — when
+    the binding cell is not 1.0× — re-dosed at the deployed-null 1.0× cell under
+    the SAME corpus seed (common random numbers), which gates nothing but is
+    the number §7.2's A10 amendment must carry.
+
+    §6.1.6 is explicit that when the binding cell != 1.0× BOTH dose families are
+    mandatory: a run that cannot produce ``FF_1.0×`` is a STRUCTURAL_REFUSAL,
+    never a silently smaller study. That is why the re-dose is not wrapped in a
+    tolerant ``try`` — a failure propagates.
+    """
+    idx = list(indices)
+    same = binding_cell == 1.0
+    binding_recs: list[dict[str, Any]] = []
+    one_x_recs: list[dict[str, Any]] = []
+    tau_hats: list[float] = []
+    for i, r in enumerate(idx):
+        corpus = make(r, cell=binding_cell, drift=None)
+        rec = reduce_corpus(corpus, tau=tau, index=r, family="h0", cell=binding_cell)
+        binding_recs.append(rec)
+        if i < tau_hat_corpora and b_resamples > 0:
+            rng = random.Random(_diagnostic_seed("tau-hat", r))
+            boots = stratified_cluster_bootstrap(corpus, b=b_resamples, rng=rng)
+            tau_hats.append(math.ceil(q90(boots) * 1000) / 1000)
+        del corpus
+        if same:
+            one_x_recs.append(rec)
+        else:
+            redose = make(r, cell=1.0, drift=None)
+            one_x_recs.append(reduce_corpus(redose, tau=tau, index=r, family="h0_1.0x", cell=1.0))
+            del redose
+    if len(one_x_recs) != len(binding_recs):  # pragma: no cover - defensive
+        raise StructuralRefusal(
+            f"H0 re-dose family is short ({len(one_x_recs)} of {len(binding_recs)}) — "
+            "§6.1.6 makes both dose families mandatory",
+            precondition="h0_re_dose",
+        )
+    n = len(binding_recs)
+    k_binding = sum(1 for rec in binding_recs if rec["fired"])
+    k_one_x = sum(1 for rec in one_x_recs if rec["fired"])
+    binding_only = sum(
+        1 for a, b in zip(binding_recs, one_x_recs, strict=True) if a["fired"] and not b["fired"]
+    )
+    one_x_only = sum(
+        1 for a, b in zip(binding_recs, one_x_recs, strict=True) if b["fired"] and not a["fired"]
+    )
+    return {
+        "n_binding": n,
+        "n_one_x": len(one_x_recs),
+        "binding_cell": binding_cell,
+        "ff_gate": (k_binding / n) if n else 0.0,
+        "ff_gate_ci": wilson_ci(k_binding, n),
+        "ff_one_x": (k_one_x / n) if n else 0.0,
+        "ff_one_x_ci": wilson_ci(k_one_x, n),
+        "discordant_pairs": {"binding_only": binding_only, "one_x_only": one_x_only},
+        "binding": binding_recs,
+        "one_x": one_x_recs,
+        "tau_hats": tau_hats,
+        "re_dosed": not same,
+    }
+
+
+def collect_drift_family(
+    indices: Iterable[int],
+    *,
+    tau: float,
+    drift: DriftSpec,
+    family: str,
+    make: Callable[..., A7Corpus],
+) -> dict[str, Any]:
+    """§3.5 (H₁, parity-asymmetric) and §3.6 (H₁′, parity-symmetric). Both are
+    pinned at the 1.0× deployed-null cell: POW is the DEPLOYED check's power,
+    and τ is the adopted constant regardless of which cell derived it."""
+    recs: list[dict[str, Any]] = []
+    for r in indices:
+        corpus = make(r, cell=1.0, drift=drift)
+        recs.append(reduce_corpus(corpus, tau=tau, index=r, family=family, cell=1.0))
+        del corpus
+    n = len(recs)
+    k = sum(1 for rec in recs if rec["fired"])
+    return {
+        "n": n,
+        "rate": (k / n) if n else 0.0,
+        "ci": wilson_ci(k, n),
+        "records": recs,
+        "drift": {"kind": drift.kind, "stream": drift.stream, "delta": drift.delta},
+    }
+
+
+# ============================================================================
+# §6.1 preconditions
+# ============================================================================
+
+
+def _pre_parameter_identity(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    st.param_set = parameter_set(ov)
+    st.param_sha = parameter_set_sha(st.param_set)
+    # §4.3's sacrificial-index exclusion is a fact about the parameter set's own
+    # index allocation, so it is asserted HERE rather than at first use — an
+    # allocation that swallowed r=1001 must refuse before a single corpus is
+    # generated, not after the sacrificial one has already been spent.
+    analysis_families(ov)
+    manifest_path = cfg.out_dir / "manifest.json"
+    if manifest_path.exists():
+        try:
+            st.prior_attempts = json.loads(manifest_path.read_text())["attempts"]
+        except (ValueError, KeyError, OSError) as exc:
+            raise StructuralRefusal(
+                f"manifest at {manifest_path} is unreadable ({exc}) — a lineage whose "
+                "attempt record cannot be read cannot be shown parameter-identical",
+                precondition="parameter_identity",
+            ) from exc
+    st.attempt = len(st.prior_attempts) + 1
+    if st.prior_attempts:
+        first = st.prior_attempts[0].get("param_sha")
+        if first != st.param_sha:
+            raise StructuralRefusal(
+                f"parameter drift across attempts: attempt 1 recorded {first}, this attempt "
+                f"computes {st.param_sha}. §7.5 — a re-run after a refusal must be "
+                "parameter-identical; a parameter change requires a new signed amendment",
+                precondition="parameter_identity",
+            )
+
+
+def _pre_operator_signature(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    path = ov.resolved_prereg()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise StructuralRefusal(
+            f"pre-registration not readable at {path} ({exc}) — §6.1.1 refuses without it",
+            precondition="operator_signature",
+        ) from exc
+    if PREREG_SIGNATURE_MARKER not in text:
+        raise StructuralRefusal(
+            f"pre-registration at {path} does not carry the §9 status line "
+            f"{PREREG_SIGNATURE_MARKER!r} — the driver refuses without the operator signature",
+            precondition="operator_signature",
+        )
+
+
+def _pre_freeze_tripwire(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    a7 = a7_driver()
+    merged: dict[str, str] = {**a7.FROZEN_HASHES, **a7.INSTRUMENT_HASHES}
+    missing = [rel for rel in REQUIRED_FROZEN_SURFACES if rel not in merged]
+    if missing:
+        raise StructuralRefusal(
+            f"freeze tripwire: §6.1.2 surfaces absent from the A7 tables: {missing}",
+            precondition="freeze_tripwire",
+        )
+    root = ov.resolved_repo_root()
+    observed: dict[str, str] = {}
+    for rel, want in merged.items():
+        path = root / rel
+        if not path.exists():
+            raise StructuralRefusal(
+                f"freeze tripwire: frozen surface missing from the tree: {rel}",
+                precondition="freeze_tripwire",
+            )
+        got = sha256_file(path)
+        if got != want:
+            raise StructuralRefusal(
+                f"freeze tripwire: {rel}\n  want {want}\n  got  {got}",
+                precondition="freeze_tripwire",
+            )
+        observed[rel] = got
+    st.frozen_sha = observed
+
+
+def _pre_geometry_sha(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    want = ov.resolved_geometry_sha()
+    path = cfg.geometry
+    if not path.exists():
+        raise StructuralRefusal(f"geometry artifact missing: {path}", precondition="geometry_sha")
+    got = sha256_file(path)
+    if got != want:
+        raise StructuralRefusal(
+            f"GEOMETRY MISMATCH: {path}\n  want {want}\n  got  {got}",
+            precondition="geometry_sha",
+        )
+    st.geometry_sha = got
+    loader = ov.geometry_loader if ov.geometry_loader is not None else load_geometry
+    st.base_batch, st.geom = loader(str(path))
+
+
+def _pre_sealed_corpus_isolation(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    """§4.4, stated as an operational invariant: the sealed run-4 corpus is
+    never an input. The driver takes no path argument that could reach it, and
+    this refuses outright if the directory is readable from the process's
+    working set."""
+    sealed = ov.resolved_sealed_root() / SEALED_CORPUS_REL
+    if sealed.exists():
+        raise StructuralRefusal(
+            f"SEALED-CORPUS ISOLATION: {sealed} is readable from this process's working set. "
+            "§4.4 — the sealed run-4 corpus is never an input, is not re-read, is not "
+            "re-scored and is not pooled. Move or unmount it before launching A9",
+            precondition="sealed_corpus_isolation",
+        )
+
+
+def _pre_seam_round_trip(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    """§6.1.4: the SACRIFICIAL corpus at reserved index 1001, generated FIRST,
+    at the FIXED 1.0× cell so the precondition cannot depend on the not-yet-
+    known binding cell. It is excluded from every analysis family and its
+    ``d_max``/argmax are never compared to τ."""
+    persist = cfg.out_dir / "corpora" / f"r{SACRIFICIAL_INDEX}_cell1.0x"
+    started = ov.clock()
+    corpus = make_corpus(
+        index=SACRIFICIAL_INDEX,
+        cell=1.0,
+        drift=None,
+        ov=ov,
+        geom=st.geom,
+        base_batch=st.base_batch,
+        persist_dir=persist,
+    )
+    elapsed = ov.clock() - started
+    st.seam = seam_round_trip(corpus, index=SACRIFICIAL_INDEX, family="sacrificial", cell=1.0)
+    st.seam["probe_seconds"] = elapsed
+    st.seam["icc"] = block_icc(corpus)
+
+
+def _pre_feasibility_probe(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    st.feasibility = feasibility_record(
+        probe_seconds=float(st.seam["probe_seconds"]), n_corpora=worst_case_corpus_count(ov)
+    )
+
+
+_PRECONDITIONS: dict[str, Callable[[_RunConfig, _TestOverrides, _Preflight], None]] = {
+    "parameter_identity": _pre_parameter_identity,
+    "operator_signature": _pre_operator_signature,
+    "freeze_tripwire": _pre_freeze_tripwire,
+    "geometry_sha": _pre_geometry_sha,
+    "sealed_corpus_isolation": _pre_sealed_corpus_isolation,
+    "seam_round_trip_sacrificial": _pre_seam_round_trip,
+    "feasibility_probe": _pre_feasibility_probe,
+}
+
+
+def _preflight(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight | None = None) -> _Preflight:
+    """Run every precondition in :data:`PRECONDITION_ORDER`, recording the ones
+    that ran. The trace is the artifact a reordering test reads: a refusal at
+    step k leaves every later name absent, and the only generating step is the
+    second-to-last.
+
+    ``st`` is filled IN PLACE (and returned) rather than constructed here, so a
+    refusal leaves the caller holding everything the ladder had already
+    established — in particular the attempt lineage read by the first
+    precondition. A caller that lost that on the exception path would rewrite
+    ``manifest.json`` with a single attempt and erase the very history §7.5
+    requires the refusal to be checkable against.
+    """
+    st = st if st is not None else _Preflight()
+    for name in PRECONDITION_ORDER:
+        st.trace.append(name)
+        _PRECONDITIONS[name](cfg, ov, st)
+    return st
+
+
+# ============================================================================
+# Launch contract (§6.2)
+# ============================================================================
+
+
+def launch_block() -> str:
+    """The launch command, GENERATED not remembered (§6.2). ``legacy_detected
+    _code=2`` is A9's exit contract: a non-adoption verdict exits 2 and a
+    transient ``systemd-run`` unit inherits no ``SuccessExitStatus``, so without
+    it a scientific verdict is rendered as a crash and buried — the recorded
+    LAUNCH DEVIATION №1 root cause, and the third occurrence in this
+    programme."""
+    return render_launch_block(
+        unit="sibyl-a9-c4",
+        command=[".venv/bin/python", "scripts/rsi_a9_c4.py"],
+        legacy_detected_code=2,
+    )
+
+
+# ============================================================================
+# Orchestration
+# ============================================================================
+
+
+def _write_outcome(
+    cfg: _RunConfig,
+    *,
+    verdict_obj: dict[str, Any],
+    artifacts: dict[str, str],
+    binding_cell: float | None,
+    param_sha: str,
+    attempt: int,
+    prior_attempts: list[dict[str, Any]],
+    metadata: dict[str, Any],
+) -> None:
+    cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    artifacts = dict(artifacts)
+    artifacts["verdict.json"] = write_sealed(cfg.out_dir / "verdict.json", verdict_obj)
+    record = build_manifest(
+        artifacts=artifacts,
+        binding_cell=binding_cell,
+        param_sha=param_sha,
+        attempt=attempt,
+        metadata=metadata,
+    )
+    write_sealed(cfg.out_dir / "manifest.json", {"attempts": [*prior_attempts, record]})
+
+
+def _refusal_metadata(st: _Preflight, exc: StructuralRefusal) -> dict[str, Any]:
+    return {
+        "refusal": {"precondition": exc.precondition, "detail": str(exc)},
+        "preconditions_run": list(st.trace),
+        "frozen_surface_sha256": dict(st.frozen_sha),
+        "geometry_sha256": st.geometry_sha,
+        "feasibility": dict(st.feasibility),
+        "driver_sha256": _driver_sha(),
+    }
+
+
+def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
+    """Execute one attempt. Returns the §6.2 exit code."""
+    cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    st = _Preflight()
+    try:
+        _preflight(cfg, ov, st)
+    except StructuralRefusal as exc:
+        _write_outcome(
+            cfg,
+            verdict_obj={
+                "verdict": "STRUCTURAL_REFUSAL",
+                "deciding_quantity": f"precondition:{exc.precondition}",
+                "detail": str(exc),
+                "preconditions_run": list(st.trace),
+            },
+            artifacts={},
+            binding_cell=None,
+            param_sha=st.param_sha or parameter_set_sha(parameter_set(ov)),
+            attempt=st.attempt,
+            prior_attempts=st.prior_attempts,
+            metadata=_refusal_metadata(st, exc),
+        )
+        print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
+        return 1
+
+    if cfg.feasibility_only:
+        seam_sha = write_sealed(
+            cfg.out_dir / "c4_seam_verification.json",
+            {"sacrificial": st.seam, "per_corpus": []},
+        )
+        record = build_manifest(
+            artifacts={"c4_seam_verification.json": seam_sha},
+            binding_cell=None,
+            param_sha=st.param_sha,
+            attempt=st.attempt,
+            metadata={
+                "mode": "feasibility_only",
+                "preconditions_run": list(st.trace),
+                "frozen_surface_sha256": dict(st.frozen_sha),
+                "geometry_sha256": st.geometry_sha,
+                "feasibility": dict(st.feasibility),
+                "driver_sha256": _driver_sha(),
+            },
+        )
+        write_sealed(cfg.out_dir / "manifest.json", {"attempts": [*st.prior_attempts, record]})
+        print(json.dumps(st.feasibility, indent=2))
+        return 0
+
+    try:
+        return _run_families(cfg, ov, st)
+    except StructuralRefusal as exc:
+        _write_outcome(
+            cfg,
+            verdict_obj={
+                "verdict": "STRUCTURAL_REFUSAL",
+                "deciding_quantity": f"precondition:{exc.precondition}",
+                "detail": str(exc),
+                "preconditions_run": list(st.trace),
+            },
+            artifacts={},
+            binding_cell=None,
+            param_sha=st.param_sha,
+            attempt=st.attempt,
+            prior_attempts=st.prior_attempts,
+            metadata=_refusal_metadata(st, exc),
+        )
+        print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
+    fams = analysis_families(ov)
+    corpora_dir = cfg.out_dir / "corpora"
+
+    def make(index: int, *, cell: float, drift: DriftSpec | None) -> A7Corpus:
+        persist = None
+        if index == DERIVATION_INDEX:
+            persist = corpora_dir / f"r{index}_cell{cell}x"
+        return make_corpus(
+            index=index,
+            cell=cell,
+            drift=drift,
+            ov=ov,
+            geom=st.geom,
+            base_batch=st.base_batch,
+            persist_dir=persist,
+        )
+
+    # ---- §3.1 derivation: r=0 re-dosed at each nuisance cell (CRN) --------
+    boot_rng = random.Random(bootstrap_seed())
+    per_cell_q90: dict[float, float] = {}
+    per_cell_detail: dict[str, Any] = {}
+    seam_records: list[dict[str, Any]] = [st.seam]
+    derivation_corpora: dict[float, A7Corpus] = {}
+    for cell in NUISANCE_CELLS:
+        corpus = make(DERIVATION_INDEX, cell=cell, drift=None)
+        seam_records.append(
+            seam_round_trip(corpus, index=DERIVATION_INDEX, family="derivation", cell=cell)
+        )
+        boots = stratified_cluster_bootstrap(corpus, b=ov.b_resamples, rng=boot_rng)
+        cell_q90 = q90(boots)
+        per_cell_q90[cell] = cell_q90
+        per_cell_detail[str(cell)] = {
+            "tau_min_cell": cell_q90,
+            "bootstrap": {
+                "b": ov.b_resamples,
+                "median": _quantile(boots, 0.50),
+                "p90": _quantile(boots, 0.90),
+                "p95": _quantile(boots, 0.95),
+            },
+            "ecdf_density_at_q90": ecdf_density_at_q90(boots),
+            "observed_d_max": seam_records[-1]["d_max"],
+            "icc": block_icc(corpus),
+        }
+        derivation_corpora[cell] = corpus
+
+    tau_min, tau, binding_cell = derive_tau(per_cell_q90)
+
+    # ---- §3.3 H0 + §3.5 H1 + §3.6 H1' -------------------------------------
+    h0 = collect_h0_family(
+        fams["h0"],
+        binding_cell=binding_cell,
+        tau=tau,
+        make=make,
+        b_resamples=ov.b_resamples,
+        tau_hat_corpora=ov.tau_hat_corpora,
+    )
+    h1 = collect_drift_family(
+        fams["h1"],
+        tau=tau,
+        drift=DriftSpec(kind="parity_asymmetric", stream=DRIFT_STREAM, delta=DELTA_DETECT),
+        family="h1",
+        make=make,
+    )
+    h1p = collect_drift_family(
+        fams["h1_prime"],
+        tau=tau,
+        drift=DriftSpec(kind="parity_symmetric", stream=DRIFT_STREAM, delta=DELTA_DETECT),
+        family="h1_prime",
+        make=make,
+    )
+    for group in (h0["binding"], h0["one_x"], h1["records"], h1p["records"]):
+        seam_records.extend(rec["seam"] for rec in group)
+
+    ff_gate = h0["ff_gate"]
+    pow_ = h1["rate"]
+    outcome = verdict(tau_min=tau_min, tau=tau, ff_gate=ff_gate, pow_=pow_)
+
+    # ---- §6.3 artifacts ---------------------------------------------------
+    perm_rng = random.Random(_diagnostic_seed("permutation", binding_cell))
+    permutation_q90 = permutation_null_q90(
+        derivation_corpora[binding_cell], n_perm=ov.resolved_n_perm(), rng=perm_rng
+    )
+
+    marginal_d: dict[str, dict[str, float | None]] = {}
+    for stream in A7_STREAMS:
+        for cls in A7_COMPOSITION_CLASSES:
+            key = (stream, cls)
+            marginal_d[f"{stream}/{cls}"] = summarize(
+                [rec["d_values"][key] for rec in h0["binding"]]
+            )
+
+    corr = cross_stream_class_corr([rec["rates"] for rec in h0["one_x"]])
+
+    artifacts: dict[str, str] = {}
+    artifacts["c4_derivation.json"] = write_sealed(
+        cfg.out_dir / "c4_derivation.json",
+        {
+            "per_cell": per_cell_detail,
+            "tau_min": tau_min,
+            "tau": tau,
+            "binding_cell": binding_cell,
+            "b_resamples": ov.b_resamples,
+            "seeds": {
+                "master": A9_MASTER_SEED,
+                "derivation_corpus": seed_for(DERIVATION_INDEX),
+                "bootstrap": bootstrap_seed(),
+                "sacrificial_corpus": seed_for(SACRIFICIAL_INDEX),
+            },
+            "frozen_surface_sha256": st.frozen_sha,
+            "geometry_sha256": st.geometry_sha,
+        },
+    )
+    artifacts["c4_operating_characteristics.json"] = write_sealed(
+        cfg.out_dir / "c4_operating_characteristics.json",
+        {
+            "binding_cell": binding_cell,
+            "tau": tau,
+            "n": h0["n_binding"],
+            "d_max_binding": [rec["d_max"] for rec in h0["binding"]],
+            "ff_gate": ff_gate,
+            "ff_gate_ci": list(h0["ff_gate_ci"]),
+            "ff_one_x": h0["ff_one_x"],
+            "ff_one_x_ci": list(h0["ff_one_x_ci"]),
+            "re_dosed_at_1.0x": h0["re_dosed"],
+            "icc_binding": [rec["icc"] for rec in h0["binding"]],
+            "icc_one_x": [rec["icc"] for rec in h0["one_x"]],
+        },
+    )
+    artifacts["c4_power.json"] = write_sealed(
+        cfg.out_dir / "c4_power.json",
+        {
+            "delta_detect": DELTA_DETECT,
+            "cell": 1.0,
+            "drift": h1["drift"],
+            "n": h1["n"],
+            "d_max": [rec["d_max"] for rec in h1["records"]],
+            "pow": pow_,
+            "pow_ci": list(h1["ci"]),
+            "pow_floor": POW_FLOOR,
+        },
+    )
+    artifacts["c4_seam_verification.json"] = write_sealed(
+        cfg.out_dir / "c4_seam_verification.json",
+        {"sacrificial": st.seam, "per_corpus": seam_records},
+    )
+    artifacts["c4_diagnostics.json"] = write_sealed(
+        cfg.out_dir / "c4_diagnostics.json",
+        {
+            "monotone_null_rate": {
+                "binding_cell": _rate([rec["monotone_fired"] for rec in h0["binding"]]),
+                "1.0x": _rate([rec["monotone_fired"] for rec in h0["one_x"]]),
+            },
+            "composite_null_rate": {
+                "1.0x_at_adopted_tau": _rate([rec["composite_fired"] for rec in h0["one_x"]]),
+                "binding_cell_at_adopted_tau": _rate(
+                    [rec["composite_fired"] for rec in h0["binding"]]
+                ),
+                "note": (
+                    "the §7.2 claim rule reads the 1.0x number: the deployed gate is the OR "
+                    "of the split-half and strictly-monotone prongs, so a calibrated "
+                    "split-half beside an uncalibrated monotone half may not be quoted as a "
+                    "calibrated check"
+                ),
+            },
+            "discordant_pairs": h0["discordant_pairs"],
+            "pow_prime": {
+                "rate": h1p["rate"],
+                "ci": list(h1p["ci"]),
+                "n": h1p["n"],
+                "drift": h1p["drift"],
+                "same_cell_comparator_ff_1.0x": h0["ff_one_x"],
+                "same_cell_comparator_ci": list(h0["ff_one_x_ci"]),
+            },
+            "cross_stream_class_corr": {
+                f"{cls}|{s1}|{s2}": finite_or_none(v) for (cls, s1, s2), v in corr.items()
+            },
+            "marginal_d_by_stream_class": marginal_d,
+            "tau_hat_spread": {
+                "n_corpora": len(h0["tau_hats"]),
+                "values": h0["tau_hats"],
+                **{f"summary_{k}": v for k, v in summarize(h0["tau_hats"]).items()},
+            },
+            "permutation_null_q90": {
+                "value": permutation_q90,
+                "n_perm": ov.resolved_n_perm(),
+                "cell": binding_cell,
+                "bootstrap_q90": per_cell_q90[binding_cell],
+            },
+        },
+    )
+
+    deciding = _deciding_quantity(outcome, tau_min=tau_min, ff_gate=ff_gate, pow_=pow_)
+    verdict_obj = {
+        "verdict": outcome,
+        "deciding_quantity": deciding["quantity"],
+        "deciding_value": deciding["value"],
+        "deciding_threshold": deciding["threshold"],
+        "fired_sub_conditions": deciding["fired"],
+        "tau_min": tau_min,
+        "tau": tau,
+        "binding_cell": binding_cell,
+        "ff_gate": ff_gate,
+        "ff_one_x": h0["ff_one_x"],
+        "pow": pow_,
+        "note": deciding["note"],
+    }
+    _write_outcome(
+        cfg,
+        verdict_obj=verdict_obj,
+        artifacts=artifacts,
+        binding_cell=binding_cell,
+        param_sha=st.param_sha,
+        attempt=st.attempt,
+        prior_attempts=st.prior_attempts,
+        metadata={
+            "mode": "full",
+            "preconditions_run": list(st.trace),
+            "frozen_surface_sha256": dict(st.frozen_sha),
+            "geometry_sha256": st.geometry_sha,
+            "feasibility": dict(st.feasibility),
+            "driver_sha256": _driver_sha(),
+            "n_corpora_generated": _generated_count(ov, h0),
+        },
+    )
+    print(json.dumps(verdict_obj, indent=2))
+    return exit_code_for(outcome)
+
+
+def _generated_count(ov: _TestOverrides, h0: dict[str, Any]) -> int:
+    """Actual generation-equivalents spent: sacrificial + derivation (one per
+    nuisance cell) + H₀ at the binding cell + the H₀ re-dose IF the binding cell
+    was not already 1.0× + H₁ + H₁′."""
+    redose = int(h0["n_one_x"]) if h0["re_dosed"] else 0
+    return 1 + len(NUISANCE_CELLS) + int(h0["n_binding"]) + redose + ov.r1 + ov.r1_prime
+
+
+def _rate(flags: Sequence[bool]) -> float | None:
+    return (sum(1 for f in flags if f) / len(flags)) if flags else None
+
+
+def _deciding_quantity(
+    outcome: str, *, tau_min: float, ff_gate: float, pow_: float
+) -> dict[str, Any]:
+    """§7.1/§7.4: name the quantity that decided, and — on INVALID — report
+    EVERY sub-condition that fired, because which one fired is itself
+    informative (a band breach implicates the null generator or the forensic;
+    an empty window says the check cannot be both correctly sized and
+    informative; an FF_gate breach says the bootstrap does not describe this
+    design at 48 clusters)."""
+    fired: list[str] = []
+    if not (VALIDITY_BAND[0] <= tau_min <= VALIDITY_BAND[1]):
+        fired.append("validity_band")
+    if tau_min > TAU_MAX:
+        fired.append("empty_window")
+    if not (FF_GATE_INTERVAL[0] <= ff_gate <= FF_GATE_INTERVAL[1]):
+        fired.append("ff_gate")
+    if outcome == "INVALID":
+        first = fired[0] if fired else "unknown"
+        value = {"validity_band": tau_min, "empty_window": tau_min, "ff_gate": ff_gate}.get(first)
+        threshold = {
+            "validity_band": list(VALIDITY_BAND),
+            "empty_window": TAU_MAX,
+            "ff_gate": list(FF_GATE_INTERVAL),
+        }.get(first)
+        return {
+            "quantity": f"tau_min ({first})" if first != "ff_gate" else "ff_gate",
+            "value": value,
+            "threshold": threshold,
+            "fired": fired,
+            "note": "§7.4 — no constant moves; the study is not re-run with new parameters",
+        }
+    note = (
+        "§7.1's POW conjunct is what separates VALID from VALID_BUT_VACUOUS; the band, "
+        "window and FF_gate conjuncts all hold. §7.2's non-rehabilitation clause stands "
+        "un-overridden by any value of POW."
+    )
+    return {
+        "quantity": "pow",
+        "value": pow_,
+        "threshold": POW_FLOOR,
+        "fired": fired,
+        "note": note,
+    }
+
+
+# ============================================================================
+# CLI
+# ============================================================================
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="rsi_a9_c4.py",
+        description=(
+            "A9 C4 calibration study: derive the composition split-half tolerance on a "
+            "fresh pipeline-null corpus family and measure the operating characteristic "
+            "of the check it parameterizes. Zero real-LLM calls; CPU only."
+        ),
+        epilog=(
+            "exit codes: 0 = VALID, 1 = structural refusal, "
+            "2 = non-adoption verdict (INVALID or VALID_BUT_VACUOUS)\n\n"
+            "launch (§6.2 — the contract is a launch PRECONDITION, not a convenience):\n\n"
+            + launch_block()
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument("--out-dir", default="data/research/rsi_a9_c4")
+    ap.add_argument("--geometry", default="data/research/rsi_run3/rsi_geometry.npz")
+    ap.add_argument(
+        "--feasibility-only",
+        action="store_true",
+        help="run the preconditions incl. the sacrificial-corpus probe, publish the "
+        "projection, and exit without collecting any analysis family",
+    )
+    return ap
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    findings = lint_launch_text(ap.epilog or "", source="rsi_a9_c4 --help")
+    if findings:  # pragma: no cover - the round-trip is pinned by test
+        for f in findings:
+            print(f"REFUSING TO LAUNCH — line {f.line}: {f.message}", file=sys.stderr)
+        return 1
+    cfg = _RunConfig(
+        out_dir=Path(args.out_dir).resolve(),
+        geometry=Path(args.geometry).resolve(),
+        feasibility_only=bool(args.feasibility_only),
+    )
+    return run(cfg, _TestOverrides())
+
+
+if __name__ == "__main__":
+    sys.exit(main())
