@@ -1,0 +1,49 @@
+{
+  "identical": true,
+  "seed": 42,
+  "manifest_id": "102a6fe8089e7b36",
+  "code_identity": [
+    "e094bf44cec08a6f79f15f36f6a8d1a7c9721584",
+    false,
+    null,
+    "fcee92658d2f5a7ef41ee51ee5b7662611344812c4dc5a3da0088eb46372883f"
+  ],
+  "store_sha256": "ff1674ac66e9f938b1ffee7bd4f3890453230a569d19c41b27684be40d2e1850",
+  "config_hashes": {
+    "baseline": "5dc47331edddd107bf4e93c016f9956edfc9539c8294e6e8f65e319a25ff439d",
+    "treatment": "31e71b74250d7efb916d5253662533c0d6977f159f9dba838f0ef9f2eae5fdc5"
+  },
+  "compared": [
+    "test_predictions.parquet",
+    "rank_ic_per_period.json",
+    "feature_names.json"
+  ],
+  "hashes": {
+    "baseline": {
+      "a": {
+        "test_predictions.parquet": "988e5c381b7ffcdaa5fa8731d327a14c1d5100980608f9304364415517a55d8e",
+        "rank_ic_per_period.json": "161ea38ed753135790edf32bbfc0b12aee3d2d4f2ed56405d246242a95eb4933",
+        "feature_names.json": "679a340373e08e2e2ea89d5ba91bd7318e716f91f07edbad495b07e3047577a1"
+      },
+      "b": {
+        "test_predictions.parquet": "988e5c381b7ffcdaa5fa8731d327a14c1d5100980608f9304364415517a55d8e",
+        "rank_ic_per_period.json": "161ea38ed753135790edf32bbfc0b12aee3d2d4f2ed56405d246242a95eb4933",
+        "feature_names.json": "679a340373e08e2e2ea89d5ba91bd7318e716f91f07edbad495b07e3047577a1"
+      }
+    },
+    "treatment": {
+      "a": {
+        "test_predictions.parquet": "bc61ce56f77d286e25c6458d2c8629ed6b627666eb05bad8632f0695bcbe9ac9",
+        "rank_ic_per_period.json": "1b27cc9b1d783617ca58c7ea5174d358454d1444e0c5c94ab8496eecb8ca0af8",
+        "feature_names.json": "ae54bb060985a49e2c3283796f7255146ce355cded9f0d90e6e0e534cb3431c1"
+      },
+      "b": {
+        "test_predictions.parquet": "bc61ce56f77d286e25c6458d2c8629ed6b627666eb05bad8632f0695bcbe9ac9",
+        "rank_ic_per_period.json": "1b27cc9b1d783617ca58c7ea5174d358454d1444e0c5c94ab8496eecb8ca0af8",
+        "feature_names.json": "ae54bb060985a49e2c3283796f7255146ce355cded9f0d90e6e0e534cb3431c1"
+      }
+    }
+  },
+  "ledger_sha256": "d6791c7382639c4c91f2d3e87a5b21e0895be2c4858204d1544221e436aff879",
+  "checked_at": "2026-09-02T13:58:21.282035+00:00"
+}
