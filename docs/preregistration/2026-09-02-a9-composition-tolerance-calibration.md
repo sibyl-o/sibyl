@@ -1,10 +1,12 @@
 # A9 — Calibration study C4: the composition split-half tolerance, re-derived on a fresh pipeline-null corpus
 
-**Status: DRAFT — proposed, NOT in force, NOT signed.** Nothing in this
-document licenses a run. No calibration corpus may be generated, and no
-constant may be changed, until an operator signature is recorded in §9.
-This is the drafting deliverable of TODOS **VS-4**; VS-4 does not complete
-at merge, it completes at sign-off.
+**Status: REGISTERED — operator-signed (§9), in force at the merge of
+PR #2093.** The §9 decisions were recorded 2026-09-02 and the signature
+is effected by the operator-authorized merge, per the merge-as-signature
+convention established by amendment PR #2085. This document was the
+drafting deliverable of TODOS **VS-4**, which completed at that
+signature. No constant changes under this document (§7.2: only A10, on
+its own signature, may move `composition_band_pp`).
 
 **Lane:** INSTRUMENT (one frozen constant, `composition_band_pp`). A9
 changes **no** estimand, **no** endpoint, **no** channel, **no** world
@@ -612,6 +614,12 @@ formality, not a gate. A9 measures that directly.
   `VALID_BUT_VACUOUS` (§7.3) — τ is derived and honest, and the check it
   parameterizes cannot detect a drift the size of the instrument's own
   tightest registered ceiling.
+- **Boundary operating characteristic, stated for the record:** the
+  floor applies to the *point estimate* of `POW` at `R₁ = 1,000`. At a
+  true power of exactly 0.80 the study passes the floor ~50% of the
+  time; at a true 0.85 it passes ≈99.9%. That harshness errs in the
+  conservative direction — the verdict it produces on a miss
+  (`VALID_BUT_VACUOUS`) licenses nothing.
 
 ### 3.6 The H₁′ blindness cell — report-only, gates nothing
 
@@ -1056,24 +1064,31 @@ A9 does not move a constant. It derives a candidate value and measures
 that value's behaviour. The constant moves only under A10 (§7.2), on its
 own signature.
 
-### Open questions requiring an operator decision before signature
+### Operator decisions, recorded 2026-09-02 (panel: F17 + F18, six legs each)
 
-- **A9-Q1 — the §1.4 tension.** The A8 panel's unanimous finding was that
-  the split-half is the wrong *instrument*, not a mis-set threshold. §3.5
-  converts that into a measurable outcome rather than overriding it. Does
-  the operator accept `POW ≥ 0.80` at `Δ_detect = 0.100` as the
-  pre-registered arbiter, or should the power floor / detect magnitude
-  differ?
-- **A9-Q2 — `τ_max = 0.100`.** Declared from `invalid_share_ceiling` /
-  `a_null_overflow_ceiling`. It is tight enough that an empty window is a
-  live outcome (§8 prediction (2)). Confirm, or register a different materiality
-  anchor — but note that *loosening* it after seeing §8's prediction would
-  be the tuning §7.4 refuses.
-- **A9-Q3 — compute budget.** up to `3,202` full-geometry corpora at the §6.1.6 worst case (`2,202` when the binding cell is 1.0×), CPU-only.
-  §6.1.6 refuses above a 24 h projection. Confirm the ceiling.
+- **A9-Q1 — ACCEPTED.** `POW ≥ 0.80` at `Δ_detect = 0.100` is the
+  pre-registered §1.4 arbiter. Adopted with the panel's scoping, folded
+  into this document: the arbiter decides `VALID` vs
+  `VALID_BUT_VACUOUS`, never "right instrument vs wrong instrument"
+  (§7.2 non-rehabilitation clause); the §3.5 boundary operating
+  characteristic is stated; and the operator accepts the registered
+  expectation that `VALID_BUT_VACUOUS` is the likelier outcome (§8(3)).
+  Panel vote 5 accept / 1 no (Grok's dissent — that POW belongs in
+  reported operating characteristics, not the license predicate — is
+  recorded here as the minority position).
+- **A9-Q2 — CONFIRMED.** `τ_max = 0.100`, as declared from the frozen
+  `invalid_share_ceiling` / `a_null_overflow_ceiling`. Unanimous panel.
+  An empty window is a live `INVALID` outcome and loosening after §8
+  prediction (2) is the refused tuning.
+- **A9-Q3 — CONFIRMED.** The 24 h compute ceiling at the §6.1.6
+  worst-case count (up to `3,202` full-geometry corpora; `2,202` when
+  the binding cell is 1.0×), CPU-only. Unanimous panel. Projection above
+  the ceiling refuses; the resolution is a signed amendment, never a
+  silent reduction of `R₀`/`R₁`/`R₁′`.
 
 ```
-STATUS: DRAFT — awaiting operator sign-off. Nothing launches.
-signed_by:
-signed_at:
+STATUS: REGISTERED — operator-signed. Launch licensed per §6 preconditions.
+signed_by: dro (operator; decisions recorded in-session 2026-09-02,
+           signature effected at the merge of PR #2093)
+signed_at: 2026-09-02 (merge of PR #2093)
 ```
