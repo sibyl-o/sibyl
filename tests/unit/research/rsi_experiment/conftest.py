@@ -23,6 +23,8 @@ set their own timeout are left untouched.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 # ~15x the slowest observed local call (16.3s), leaving room for a saturated
@@ -30,15 +32,29 @@ import pytest
 RSI_TIMEOUT_S = 240
 
 
+#: This package's directory. The filter below compares real filesystem ancestry
+#: rather than a nodeid substring, because the hook receives the WHOLE session's
+#: items and an unanchored `"research/rsi_experiment" in item.nodeid` also matches
+#: a future sibling (`rsi_experimental/`, `rsi_experiment_v2/`) and — in a repo
+#: that has path-walking tests — any parametrized id carrying this path as its
+#: PARAMETER, e.g. `test_audit_wiring.py::test_x[research/rsi_experiment/...]`.
+#: Those would silently inherit a 4-minute timeout, weakening the hang guard for
+#: an unrelated test. `tests/unit/domains/crypto/conftest.py` has the same latent
+#: weakness (`"domains/crypto"` is a prefix of `domains/cryptography`); this is
+#: deliberately NOT a copy of it.
+_PKG_DIR = Path(__file__).parent.resolve()
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Apply a generous timeout to RSI tests that don't set their own.
 
     The hook receives the whole session's item list (it's a global hook even in
-    a subpackage conftest), so it filters to this package by node id.
+    a subpackage conftest), so the filter is load-bearing, not cosmetic.
     """
     fallback = pytest.mark.timeout(RSI_TIMEOUT_S)
     for item in items:
-        if "research/rsi_experiment" not in item.nodeid:
+        path = getattr(item, "path", None)
+        if path is None or not Path(path).resolve().is_relative_to(_PKG_DIR):
             continue
         if item.get_closest_marker("timeout") is None:
             item.add_marker(fallback)
