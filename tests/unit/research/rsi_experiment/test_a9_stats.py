@@ -2,8 +2,14 @@
 bootstrap, tau derivation, and the §7.1 verdict predicate — all pure, all
 computed off an in-memory :class:`A7Corpus`.
 
-Row/corpus builders are copied+adapted from ``test_a7_corpus.py:15-72``
-(tests don't import across test modules in this package).
+Corpora are built with ``test_a7_corpus.py``'s own ``_full_round`` (which
+builds its rows with that module's ``_row``), IMPORTED rather than copied.
+A local copy of the A7 row schema would be the second-source defect class
+this lineage names explicitly (see ``A7Corpus.unique_triples``' docstring on
+the copied ``_strictly_monotone``): a future row-schema change must BREAK
+these tests, not silently leave them asserting against a stale shape. The
+``unit.<pkg>`` import path is the repo's established cross-test convention
+(cf. ``tests/unit/trading/sleeves/test_broker_seam.py``).
 """
 
 from __future__ import annotations
@@ -13,65 +19,8 @@ import random
 
 import pytest
 
-from sibyl.research.rsi_experiment.a7_constants import TOKEN_RENDERINGS, margin_bucket
 from sibyl.research.rsi_experiment.a7_corpus import A7Corpus
-
-# ---------------- builders (adapted from test_a7_corpus.py) --------------
-
-
-def _row(stream, rnd, cidx, block, slot, status="gated_scored", s_bits=-0.5, **over):
-    pair, arm = cidx // 2, "A" if cidx % 2 == 0 else "F"
-    row = {
-        "schema_version": 2,
-        "stream": stream,
-        "round": rnd,
-        "pair": pair,
-        "arm": arm,
-        "collection_index": cidx,
-        "block": block,
-        "slot": slot,
-        "status": status,
-        "params": {"nu": 3.0 + slot + 10 * cidx + 40 * rnd, "scale_mult": 1.0, "shift_sd": 0.0}
-        if status in ("gated_scored", "duplicate", "ineligible_proximity")
-        else None,
-        "invalid_text": None,
-        "fingerprint": None,
-        "score_s_bits": float(s_bits) if status == "gated_scored" else None,
-        "leg_d_bits": {str(k): float(s_bits) for k in range(11)}
-        if status == "gated_scored"
-        else None,
-        "distance_nats": 0.05 if status == "gated_scored" else None,
-        "fed_token": (
-            TOKEN_RENDERINGS[margin_bucket(float(s_bits))]
-            if status == "gated_scored"
-            else TOKEN_RENDERINGS["duplicate"]
-            if status == "duplicate"
-            else TOKEN_RENDERINGS["ineligible"]
-        ),
-        "world_block_id": f"r{rnd}-u{cidx}-b{block}",
-        "donor_index": None,
-        "cell_permutation": None,
-        "fed_history_hash": "x",
-        "payload_hash": None,
-        "model_id": "m",
-        "instrument_sha": "i",
-        "ts": "2026-08-21T00:00:00+00:00",
-    }
-    row.update(over)
-    return row
-
-
-def _full_round(rnd, *, n_units=2, blocks=2, slots=2, status_fn=None):
-    rows = []
-    for stream in ("f", "a_own", "a_null"):
-        for cidx in range(n_units):
-            for b in range(blocks):
-                for s in range(slots):
-                    status = status_fn(stream, cidx, b, s) if status_fn else "gated_scored"
-                    sb = -0.5 - 0.01 * (cidx + b + s)
-                    rows.append(_row(stream, rnd, cidx, b, s, status=status, s_bits=sb))
-    return rows
-
+from unit.research.rsi_experiment.test_a7_corpus import _full_round
 
 # ---------------- Step 1/2: parity_rates / d_values / d_max / breaching --
 
@@ -400,16 +349,16 @@ class TestPermutationNullQ90:
             permutation_null_q90(corpus, n_perm=0, rng=random.Random(1))
 
 
-class TestCrossStreamClassRateCorr:
+class TestCrossStreamClassCorr:
     def test_shape_and_nan_safety(self):
         from sibyl.research.rsi_experiment.a9_stats import (
-            cross_stream_class_rate_corr,
+            cross_stream_class_corr,
             parity_rates,
         )
 
         corpora = [_heterogeneous_corpus(), _heterogeneous_corpus(), _split_half_f_corpus()]
         rates_list = [parity_rates(c) for c in corpora]
-        result = cross_stream_class_rate_corr(rates_list)
+        result = cross_stream_class_corr(rates_list)
 
         assert ("gated_scored", "f", "a_own") in result
         for value in result.values():
@@ -419,9 +368,9 @@ class TestCrossStreamClassRateCorr:
 
     def test_fewer_than_two_corpora_is_nan(self):
         from sibyl.research.rsi_experiment.a9_stats import (
-            cross_stream_class_rate_corr,
+            cross_stream_class_corr,
             parity_rates,
         )
 
-        result = cross_stream_class_rate_corr([parity_rates(_heterogeneous_corpus())])
+        result = cross_stream_class_corr([parity_rates(_heterogeneous_corpus())])
         assert all(math.isnan(v) for v in result.values())

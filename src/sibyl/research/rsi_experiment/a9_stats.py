@@ -31,7 +31,7 @@ from sibyl.research.rsi_experiment.a7_sufficiency import check_a7_composition
 __all__ = [
     "breaching_keys",
     "composite_fired",
-    "cross_stream_class_rate_corr",
+    "cross_stream_class_corr",
     "d_max",
     "d_values",
     "derive_tau",
@@ -292,14 +292,15 @@ def _pearson(xs: list[float], ys: list[float]) -> float:
     return cov / denom
 
 
-def cross_stream_class_rate_corr(
-    list_of_parity_rates: list[dict[tuple[str, int], dict[str, float]]],
+def cross_stream_class_corr(
+    corpora_rates: list[dict[tuple[str, int], dict[str, float]]],
 ) -> dict[tuple[str, str, str], float]:
     """``(class, stream_a, stream_b) -> Pearson r`` between the two
     streams' per-corpus rate for that class, across the corpora in
-    ``list_of_parity_rates`` (each element is one :func:`parity_rates`
-    result; a corpus's per-stream rate is the mean of its even/odd
-    halves). Under shared incumbent worlds all three streams read the
+    ``corpora_rates`` (each element is one :func:`parity_rates` result; a
+    corpus's per-stream rate is the mean of its even/odd halves — the two
+    halves are equal-sized in a complete grid, so the mean IS the pooled
+    rate). Under shared incumbent worlds all three streams read the
     SAME per-slot randomness, so the expected sign is POSITIVE — a
     strongly negative r flags a broken world-sharing assumption, not
     signal. NaN-safe: fewer than 2 corpora, or zero variance in either
@@ -307,7 +308,7 @@ def cross_stream_class_rate_corr(
     series: dict[tuple[str, str], list[float]] = {
         (stream, cls): [] for stream in A7_STREAMS for cls in A7_COMPOSITION_CLASSES
     }
-    for rates in list_of_parity_rates:
+    for rates in corpora_rates:
         for stream in A7_STREAMS:
             for cls in A7_COMPOSITION_CLASSES:
                 even = rates[(stream, 0)][cls]
