@@ -35,6 +35,13 @@ def _settled_count(domain: str, window_days: int) -> int | None:
     try:
         from sibyl.db import SibylDatabase
 
+        # `from_env()`, NEVER the bare `SibylDatabase()`: the bare constructor
+        # builds its config from dataclass DEFAULTS — including `password=""` —
+        # so the pool connects without auth and psycopg2 raises "no password
+        # supplied" against gmk's Postgres. The broad except below then maps
+        # that to None, i.e. a permanently UNMEASURABLE M4 gauge that reports
+        # "PG unreachable?" while PG is perfectly reachable. Shipped that way in
+        # #2084 and caught on the first live reading (2026-09-02, gmk).
         db = SibylDatabase.from_env()
         # Provenance on every read (panel F18): from_env() trusts the ambient
         # environment, and a wrong-but-reachable DB_NAME returns a PLAUSIBLE
