@@ -1165,6 +1165,12 @@ def main() -> int:
             "strategy manifest unreadable — sleeve family falls back to traded sleeves",
             exc_info=True,
         )
+    # Wave-3b successor control: keyed on the FILED campaign record (§9 amendment
+    # #2), never on which series files happen to exist — presence-selection was
+    # proved forgeable (#1871: dormant arms scored without ever trading).
+    from sibyl.trading.sleeves.campaign import WAVE_3B
+
+    w3b_stems = list(WAVE_3B.member_series)
     snapshot_fn, settlement_fn, db = _real_ports(args.no_db, args.no_mark)
     summary = asyncio.run(
         run_once(
@@ -1179,6 +1185,7 @@ def main() -> int:
             pre_registered=pre_registered,
             family_size=family,
             control_stems=control_stems,
+            w3b_stems=w3b_stems,
             kill_rows=kill_rows,
         )
     )

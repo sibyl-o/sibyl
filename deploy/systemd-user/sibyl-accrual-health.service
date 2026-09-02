@@ -1,0 +1,35 @@
+[Unit]
+# Weekly M2/M4 accrual health (VS-13): does the evidence GROW between looks?
+# The daily digest renders the release clocks; this asks the accrual-bound two
+# (Wave-3b's K windows; M4's settled-row flow) whether anything ADVANCED, and
+# says STARVED out loud when it did not. Observe-only — reads files + PG,
+# writes only its own snapshot JSON.
+Description=Sibyl weekly M2/M4 accrual health check (VS-13)
+Documentation=file:///home/sibyl/sibyl/docs/preregistration/2026-09-02-wave3b-registration-amendment-2.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/check_accrual_health.py
+
+# Exit 42 is a DETECTION — a stalled clock or a broken gauge, measured and
+# reported (the house detection status; 2 is banned because argparse usage
+# errors exit 2 and a crashed parser must not masquerade as a detection). Only
+# exit 1 — the checker itself could not run — is an outage.
+SuccessExitStatus=0 42
+
+TimeoutStartSec=120
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-accrual-health
+
+[Install]
+WantedBy=default.target
