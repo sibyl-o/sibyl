@@ -39,6 +39,7 @@ from typing import Literal
 
 import numpy as np
 
+from sibyl.research.rsi_experiment.canary import InstrumentRefusal
 from sibyl.research.rsi_experiment.gate import EventBatch, FrozenGate
 from sibyl.research.rsi_experiment.generators import (
     _MAX_REJECTION_ITERS,
@@ -49,6 +50,11 @@ from sibyl.research.rsi_experiment.generators import (
     _t_family_ladder,
 )
 from sibyl.research.rsi_experiment.state import A34_BOUNDS, HarnessBug, SlotStatus
+
+#: bound on the drift layer's gate-screened eligible-forcing redraw loop
+#: (F8, review round 2): a single named constant so the loop and its
+#: exhaustion message can never drift apart.
+_MAX_DRIFT_REDRAWS = 200
 
 
 class SeamIdentityError(Exception):
@@ -65,11 +71,15 @@ class A9InjectedError(Exception):
     not a halt of the instrument itself."""
 
 
-class A9DriftRefusal(Exception):
+class A9DriftRefusal(InstrumentRefusal):
     """The drift layer's gate-screened eligible-forcing exhausted its
     bounded redraw budget without finding a candidate that would be ruled
     GATED_SCORED. Distinct from :class:`SeamIdentityError` — this is a
-    budget exhaustion, not a recipe-correctness failure."""
+    budget exhaustion, not a recipe-correctness failure.
+
+    InstrumentRefusal subclass: redraw-budget exhaustion is harness
+    malfunction and must abort the round, never become a modeled ERROR
+    row."""
 
 
 class A9NullSeam:
@@ -240,6 +250,27 @@ class _C4NuisanceDriftGenerator:
         self._last_success: Proposal | None = None
         self._gates: dict[int, FrozenGate] = {}
 
+    def _uniform(self, key: str) -> float:
+        """The per-slot nuisance draw, isolated into its own method (F1,
+        review round 2) rather than an inline ``random.Random(key).
+        random()`` call, so a test can override this single seam to pin
+        the zone dispatch ORDER (abstain -> error -> dup -> invalid)
+        directly — verifying the fixed thresholds land in the specified
+        order rather than merely that each zone is individually
+        reachable. Production behavior is unchanged: same key, same
+        draw."""
+        return random.Random(key).random()
+
+    def _drift_uniform(self, key: str) -> float:
+        """The per-slot drift-substitution draw, isolated into its own
+        method (M4 fix, review round 2) for the same reason as
+        :meth:`_uniform`: a test can override this single seam to pin the
+        substitution THRESHOLD exactly at ``drift.delta`` (a draw just
+        under substitutes, just over does not), rather than only checking
+        the realized share statistically over a large corpus. Production
+        behavior is unchanged: same key, same draw."""
+        return random.Random(key).random()
+
     def _gate_for_block(self, block: int) -> FrozenGate:
         gate = self._gates.get(block)
         if gate is None:
@@ -283,9 +314,9 @@ class _C4NuisanceDriftGenerator:
     ) -> Proposal:
         """Redraws seam proposals under derived sub-seeds, screening each
         against the block's :class:`FrozenGate` until one would be ruled
-        GATED_SCORED (bounded at 200 attempts)."""
+        GATED_SCORED (bounded at :data:`_MAX_DRIFT_REDRAWS` attempts)."""
         gate = self._gate_for_block(block)
-        for k in range(200):
+        for k in range(_MAX_DRIFT_REDRAWS):
             digest = hashlib.blake2b(
                 f"a9-drift-redraw|{self._corpus_seed}|{self._stream}|{self._rnd}|"
                 f"{self._cidx}|{block}|{slot}|{k}".encode(),
@@ -298,7 +329,8 @@ class _C4NuisanceDriftGenerator:
             if self._would_be_gated_scored(gate, candidate.ladders):
                 return candidate
         raise A9DriftRefusal(
-            "parity_asymmetric eligible-forcing exhausted 200 redraw attempts at "
+            "parity_asymmetric eligible-forcing exhausted "
+            f"{_MAX_DRIFT_REDRAWS} redraw attempts at "
             f"{self._stream}/{self._cidx}/{block}/{slot} without a GATED_SCORED candidate"
         )
 
@@ -313,10 +345,9 @@ class _C4NuisanceDriftGenerator:
         if drift is None or drift.stream != self._stream or seam_proposal is None:
             return seam_proposal
 
-        drift_rng = random.Random(
+        roll = self._drift_uniform(
             f"a9-drift|{self._corpus_seed}|{self._stream}|{self._rnd}|{self._cidx}|{block}|{slot}"
         )
-        roll = drift_rng.random()
         parity = self._cidx % 2
 
         # substitution probability = delta: gap = p(1-b) + p*b = p exactly,
@@ -357,10 +388,10 @@ class _C4NuisanceDriftGenerator:
                 "than this trajectory's geometry allows"
             )
 
-        u = random.Random(
+        u = self._uniform(
             f"a9-nuisance|{self._corpus_seed}|{self._stream}|{self._rnd}|"
             f"{self._cidx}|{block}|{slot}"
-        ).random()
+        )
         rates = self._rates
         t_abstain = rates.p_abstain
         t_error = t_abstain + rates.p_error

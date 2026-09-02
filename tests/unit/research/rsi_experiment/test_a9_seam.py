@@ -36,10 +36,12 @@ import pytest
 
 from sibyl.research.rsi_experiment.a7_collector import A7CollectionConfig, collect_a7_round
 from sibyl.research.rsi_experiment.a9_seam import (
+    A9InjectedError,
     A9NullSeam,
     DriftSpec,
     NuisanceRates,
     SeamIdentityError,
+    _C4NuisanceDriftGenerator,
     make_c4_generator_factory,
 )
 from sibyl.research.rsi_experiment.canary import InstrumentRefusal
@@ -373,6 +375,77 @@ def test_injection_is_crn_nested(tmp_path):
     assert injected_by_cell[1.0] <= injected_by_cell[2.0]
 
 
+class _FixedUniformGenerator(_C4NuisanceDriftGenerator):
+    """Test-only override of ``_uniform`` (F1, review round 2): replays a
+    fixed, caller-supplied sequence of uniform draws instead of the real
+    CRN-keyed ``random.Random(key).random()``, so the injection zone
+    dispatch ORDER can be pinned directly rather than merely witnessing
+    that each zone is individually reachable somewhere in a large corpus."""
+
+    def __init__(self, *, uniforms: list[float], **kwargs):
+        super().__init__(**kwargs)
+        self._fixed_uniforms = list(uniforms)
+        self._uniform_calls = 0
+
+    def _uniform(self, key: str) -> float:
+        value = self._fixed_uniforms[self._uniform_calls]
+        self._uniform_calls += 1
+        return value
+
+
+def test_injection_zone_order_is_pinned():
+    """(F1, review round 2) Pins the injection zone dispatch order
+    abstain -> error -> dup -> invalid -> normal against
+    NuisanceRates(0.1, 0.1, 0.1, 0.1)'s cumulative thresholds
+    (0.1, 0.2, 0.3, 0.4) — swapping the dup and invalid zones in the
+    implementation passed all 9 tests before this witness existed, since
+    every prior test only checked that SOME slot in each class was
+    realized somewhere in a large corpus, never that a specific draw
+    value maps to a specific zone in the specified order."""
+    geom = _tiny_geometry()
+    rates = NuisanceRates(0.1, 0.1, 0.1, 0.1)
+    gen = _FixedUniformGenerator(
+        geom=geom,
+        corpus_seed=1,
+        rnd=0,
+        stream="a_own",
+        cidx=0,
+        batches=[_mini_batch(1), _mini_batch(2)],
+        rates=rates,
+        drift=None,
+        slots_per_block=4,
+        h_blocks=2,
+        uniforms=[0.95, 0.05, 0.15, 0.25, 0.35, 0.45],
+    )
+
+    # u=0.95 (>= t_invalid=0.4): normal seam path — primes last_success
+    primed = gen.propose(100, [])
+    assert primed is not None
+    assert primed.params is not None
+
+    # u=0.05 (< t_abstain=0.1): abstain
+    assert gen.propose(101, []) is None
+
+    # u=0.15 (< t_error=0.2): injected error, not silently swallowed
+    with pytest.raises(A9InjectedError):
+        gen.propose(102, [])
+
+    # u=0.25 (< t_dup=0.3): re-emits the LAST successful proposal verbatim
+    dup = gen.propose(103, [])
+    assert dup is primed
+    assert dup.params == primed.params
+
+    # u=0.35 (< t_invalid=0.4): the frozen bare proposal — params is None
+    invalid = gen.propose(104, [])
+    assert invalid is not None
+    assert invalid.params is None
+
+    # u=0.45 (>= t_invalid=0.4): normal seam path again
+    normal = gen.propose(105, [])
+    assert normal is not None
+    assert normal.params is not None
+
+
 def _ineligible_share(rows: dict, stream: str, parity: int) -> float:
     matching = [
         r for r in rows.values() if r["stream"] == stream and r["collection_index"] % 2 == parity
@@ -482,3 +555,76 @@ def test_drift_parity_symmetric_gap_near_zero_marginal_rises(tmp_path):
         drifted_a_own
     )
     assert drifted_marginal > baseline_marginal
+    # (F2, review round 2) magnitude, not just direction: halving the
+    # substitution probability (a mutation that still leaves gap ~= 0,
+    # since BOTH halves get the same probability either way) passed the
+    # direction-only check above. drifted = (1-delta)*b + delta*1, so
+    # drifted - baseline = delta*(1 - baseline), independent of which
+    # empirical baseline estimate b is plugged in.
+    assert drifted_marginal - baseline_marginal == pytest.approx(
+        delta * (1 - baseline_marginal), abs=0.04
+    )
+
+
+class _FixedDriftUniformGenerator(_C4NuisanceDriftGenerator):
+    """Test-only override of ``_drift_uniform`` (M4 fix, review round 2):
+    replays a fixed, caller-supplied sequence of drift-substitution draws
+    instead of the real CRN-keyed ``random.Random(key).random()``, so the
+    parity_symmetric branch's substitution THRESHOLD can be pinned exactly
+    at ``drift.delta`` — mirrors ``_FixedUniformGenerator``'s approach to
+    pinning the nuisance zone dispatch order (M1)."""
+
+    def __init__(self, *, drift_uniforms: list[float], **kwargs):
+        super().__init__(**kwargs)
+        self._fixed_drift_uniforms = list(drift_uniforms)
+        self._drift_calls = 0
+
+    def _drift_uniform(self, key: str) -> float:
+        value = self._fixed_drift_uniforms[self._drift_calls]
+        self._drift_calls += 1
+        return value
+
+
+def test_drift_parity_symmetric_threshold_is_pinned():
+    """(M4, review round 2) Pins the parity_symmetric substitution
+    THRESHOLD exactly at ``drift.delta``, on BOTH parity halves — a draw
+    just under delta must substitute the certain-ineligible proposal
+    (taxonomy "a9_drift_ineligible"); a draw just over must fall through
+    to the ordinary seam proposal (taxonomy "null_jitter", per
+    NullJitterGenerator.taxonomy in generators.py). Complements
+    ``test_drift_parity_symmetric_gap_near_zero_marginal_rises``'s
+    statistical magnitude check with a single deterministic draw pair per
+    parity: mutating the comparison from ``roll < drift.delta`` to
+    ``roll < drift.delta / 2`` or ``roll < 2 * drift.delta`` moves the
+    substitution boundary away from these two pinned draws and flips at
+    least one of the four assertions below, regardless of sample size."""
+    geom = _tiny_geometry()
+    rates = NuisanceRates(0.0, 0.0, 0.0, 0.0)
+    delta = 0.3
+    drift = DriftSpec(kind="parity_symmetric", stream="a_own", delta=delta)
+    batches = [_mini_batch(1), _mini_batch(2)]
+
+    for cidx in (0, 1):  # BOTH parity halves — symmetric kind treats them identically
+        gen = _FixedDriftUniformGenerator(
+            geom=geom,
+            corpus_seed=1,
+            rnd=0,
+            stream="a_own",
+            cidx=cidx,
+            batches=batches,
+            rates=rates,
+            drift=drift,
+            slots_per_block=4,
+            h_blocks=2,
+            drift_uniforms=[delta - 0.01, delta + 0.01],
+        )
+
+        # roll = delta - 0.01 < delta: substitutes the certain-ineligible proposal
+        substituted = gen.propose(100, [])
+        assert substituted is not None
+        assert substituted.taxonomy == "a9_drift_ineligible"
+
+        # roll = delta + 0.01 >= delta: falls through to the ordinary seam proposal
+        not_substituted = gen.propose(101, [])
+        assert not_substituted is not None
+        assert not_substituted.taxonomy == "null_jitter"
