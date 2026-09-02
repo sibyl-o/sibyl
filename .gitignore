@@ -374,7 +374,9 @@ src/sibyl/domains/*/bayesian/regime_switching
 src/sibyl/domains/*/bayesian/regime_switching_distributional
 src/sibyl/domains/*/bayesian/single_regime_distributional
 
-# VS-13 accrual-health artifacts (tool-owned, host-local)
+# VS-13 accrual-health artifacts (tool-owned, host-local, STATEFUL — the
+# history is append-only and the first-look latch is unregenerable by design;
+# a `git clean -fdx` here destroys trial state. Never clean -x this path.)
 data/research/accrual_health_latest.json
 data/research/accrual_health_history.jsonl
 data/research/wave3b_first_look_latch.json
