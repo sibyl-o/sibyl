@@ -172,8 +172,9 @@ non-computable); at N=2, excess_A ≡ −excess_B on every co-evaluable date; an
 at EVERY N the per-date excesses sum to zero, so the construction can only
 rank members — it can never measure value added over an outside alternative,
 which is the question this campaign registers. A future §9 entry MAY add the
-internal mean as a SECOND, comparative control once N ≥ 3; this amendment
-does not preclude that.
+internal mean as a SECOND, comparative control once N ≥ 3 (it is persisted as
+`control_1n_w3b` — a reserved, ranking-only series, never a trial); this
+amendment does not preclude that.
 
 ### 2.2 Disclosure — what was observed before this choice
 
@@ -387,7 +388,15 @@ daily, or re-derive K.
    ~monthly, but the VIX<30 entry filter can skip months (2026-07 had no
    realization; 2026-06-22 → 2026-08-21), so K = 6 is expected ≈ 2027-Q2. A
    calendar-pinned date would be arbitrary precision; the RULE is the
-   registration.
+   registration. **The look's SAMPLE is frozen at the announcement** (panel
+   F16, five legs): the first weekly run that observes K ≥ 6 writes an
+   exclusive, never-rewritten latch (`data/research/wave3b_first_look_latch.
+   json`) recording the announcement date, the chronologically first K = 6
+   complete windows, and the member/benchmark file hashes — the operator's
+   look evaluates exactly that set, windows accruing while the look is
+   scheduled are not part of it, and there is ONE first look, its result
+   final per the §2.6 falsification sentence. Waiting cannot grow or select
+   the sample.
 7. ~~The evaluability floor~~ **RESOLVED by §2.4** (K ≥ 6 complete paired
    windows) — deliberately NOT a restatement of M2's
    "≥30 rows" — that bar is satisfiable by an arm that never traded, as the
@@ -415,5 +424,11 @@ daily, or re-derive K.
   recorded on the PR per standing practice; the decision-level panels of
   2026-08-18/19 are recorded in Decisions 1, 1b and 2 above.
 * **Freeze mechanics**: any edit to this document, to a `WAVE_3B` field, or to
-  a frozen module constant named here is a §9 event — a new dated entry first,
-  then the change and the sha re-pin in one PR.
+  a frozen module constant named here (`MIN_CREDIT_RATIO`,
+  `SPREAD_WIDTH_DOLLARS`, `AGGREGATE_OPEN_RISK_CAP_PCT`) is a §9 event — a new
+  dated entry first, then the change and the sha re-pin in one PR.
+* **Effective-date slippage**: the declared effective date is 2026-09-02
+  (`WAVE_3B.effective_date`). If the implementing PR merges later, the merge
+  date governs and the record must be re-pinned by a dated §9 follow-up BEFORE
+  the first confirmatory window closes — realizations are ~monthly, so the
+  correction window is wide by construction.

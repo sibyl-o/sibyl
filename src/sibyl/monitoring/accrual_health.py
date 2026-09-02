@@ -23,9 +23,16 @@ and is the machinery that grows it alive? Three readings:
   is the remedy, and re-alarming a corpse weekly would train the operator to
   ignore the page that matters.
 
-Observe-only: reads files and (via an injected callable) PG; never mutates,
-never pages by itself — the journald line and the JSON snapshot are the
-surface. Statuses follow the detection contract (`feedback_a_detection_is_not_
+Observe-only toward CAMPAIGN data: it reads files and (via an injected
+callable) PG, and writes exactly two artifacts of its own — the snapshot JSON
+(the script's) and the one-time FIRST-LOOK LATCH (`wave3b_first_look_latch.
+json`, exclusive-create, never rewritten): the moment K first reaches the
+floor, the latch freezes the announcement date, the chronologically first
+`k_floor` complete windows, and the input files' hashes, so the operator's
+look evaluates THAT set — windows that accrue while the operator schedules the
+look are not part of it, and waiting cannot grow the sample (panel F16, five
+legs). It never pages by itself — journald, the snapshot and the append-only
+history line are the surface. Statuses follow the detection contract (`feedback_a_detection_is_not_
 a_failure`): ``ok`` / ``detected`` (something is NOT advancing — exit 2, a
 successful measurement) / ``unmeasurable`` (the instrument broke — also never
 rendered as ok; a broken gauge cannot rule the fire out).
@@ -67,6 +74,12 @@ M4_SIDECAR_FALLBACK = "adr025_mlb_look1_latest.json"
 RETURNS_DIR = Path("data/research/options_sleeve_returns")
 SESSIONS_DIR = Path("data/sleeves")
 M2_LEGACY_CONTROL = "control_1n"
+FIRST_LOOK_LATCH = Path("data/research/wave3b_first_look_latch.json")
+#: MLB settles ~daily inside the season and not at all outside it; a starved or
+#: stale M4 reading OFF-season is expected, not a detection. Generous bounds
+#: (opening day ≈ late March; postseason settles into early November).
+MLB_SEASON_START = (3, 15)
+MLB_SEASON_END = (11, 5)
 
 
 @dataclass(frozen=True)
@@ -185,9 +198,15 @@ def wave3b_reading(repo: Path, *, as_of: date, record: CampaignRecord = WAVE_3B)
     # --- both series still being written ---------------------------------------
     member_rows, err = _read_jsonl(repo / RETURNS_DIR / f"{record.member_series[0]}.jsonl")
     bench_rows, berr = _read_jsonl(repo / RETURNS_DIR / f"{record.benchmark_series}.jsonl")
+    # The internal control (ranking-only secondary) is written by the same daily
+    # writer run — but through a FAIL-SOFT branch, so it can freeze while the
+    # member series stays current. That is the exact M2 `control_1n` failure
+    # mode, and this PR must not rebuild it unwatched (panel F16, Kimi C1).
+    ctrl_rows, cerr = _read_jsonl(repo / RETURNS_DIR / f"{record.internal_control_series}.jsonl")
     for label, rows, error, max_lag in (
         ("member_series", member_rows, err, MEMBER_SERIES_MAX_LAG_BDAYS),
         ("benchmark", bench_rows, berr, BENCHMARK_MAX_LAG_BDAYS),
+        ("internal_control", ctrl_rows, cerr, MEMBER_SERIES_MAX_LAG_BDAYS),
     ):
         if rows is None:
             unmeasurable = True
@@ -217,9 +236,57 @@ def wave3b_reading(repo: Path, *, as_of: date, record: CampaignRecord = WAVE_3B)
                 "excluded": pairing.excluded_windows,
                 "first_look_reached": verdict.evaluable,
             }
-            if verdict.evaluable:
+            latch = repo / FIRST_LOOK_LATCH
+            if latch.exists():
+                try:
+                    latched = json.loads(latch.read_text())
+                except (OSError, ValueError):
+                    unmeasurable = True
+                    inferred.append("first-look latch unreadable — the frozen look set is gone")
+                else:
+                    measured["first_look_latch"] = {
+                        "latched_as_of": latched.get("latched_as_of"),
+                        "k_at_latch": latched.get("k_at_latch"),
+                    }
+                    inferred.append(
+                        f"first look LATCHED {latched.get('latched_as_of')}: the look "
+                        f"evaluates the chronologically first {record.k_floor} windows "
+                        "frozen there — accrual since is NOT part of it (operator action)"
+                    )
+            elif verdict.evaluable:
+                windows = sorted(pairing.windows, key=lambda w: w.end)
+                payload = {
+                    "latched_as_of": as_of.isoformat(),
+                    "k_at_latch": verdict.n_windows,
+                    "k_floor": record.k_floor,
+                    "look_windows": [
+                        {"start": w.start.isoformat(), "end": w.end.isoformat()}
+                        for w in windows[: record.k_floor]
+                    ],
+                    "all_complete_windows": [
+                        {"start": w.start.isoformat(), "end": w.end.isoformat()} for w in windows
+                    ],
+                    "member_sha256": hashlib.sha256(
+                        (repo / RETURNS_DIR / f"{record.member_series[0]}.jsonl").read_bytes()
+                    ).hexdigest(),
+                    "benchmark_sha256": hashlib.sha256(
+                        (repo / RETURNS_DIR / f"{record.benchmark_series}.jsonl").read_bytes()
+                    ).hexdigest(),
+                    "amendment_sha256": record.amendment_sha256,
+                }
+                latch.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    with open(latch, "x") as fh:
+                        json.dump(payload, fh, indent=2)
+                except FileExistsError:
+                    pass  # a concurrent run latched first — next read reports it
+                measured["first_look_latch"] = {
+                    "latched_as_of": as_of.isoformat(),
+                    "k_at_latch": verdict.n_windows,
+                }
                 inferred.append(
-                    f"K={verdict.n_windows} >= {record.k_floor}: the FIRST LOOK is due — "
+                    f"K={verdict.n_windows} >= {record.k_floor}: the FIRST LOOK is due and its "
+                    f"window set is now LATCHED (chronologically first {record.k_floor}) — "
                     "an operator action, never this check's"
                 )
         except ValueError as exc:
@@ -244,8 +311,14 @@ def m4_reading(
     now_ts: float,
     settled_count_fn: Callable[[str, int], int | None] | None = None,
 ) -> ClockReading:
-    """MLB merit-promotion accrual: sidecar currency + settlement starvation."""
-    measured: dict[str, Any] = {}
+    """MLB merit-promotion accrual: sidecar currency + settlement starvation.
+
+    Season-aware: off-season nothing settles and no candidate is evaluated, so
+    a stale sidecar or zero settled rows is EXPECTED there — flagging it for
+    five months would train the operator to ignore exit 2 (panel F16, Kimi H4).
+    """
+    in_season = MLB_SEASON_START <= (as_of.month, as_of.day) <= MLB_SEASON_END
+    measured: dict[str, Any] = {"in_season": in_season}
     inferred: list[str] = []
     detected = False
     unmeasurable = False
@@ -274,11 +347,21 @@ def m4_reading(
                 "n_used": loaded.get("n_used"),
                 "n_target": loaded.get("n_target"),
             }
-            if age_days > M4_SIDECAR_MAX_AGE_DAYS:
+            if (now_ts - p.stat().st_mtime) < 0:
+                unmeasurable = True
+                inferred.append(
+                    f"sidecar {p.name} is FUTURE-dated (mtime ahead of the clock) — its "
+                    "freshness cannot be read"
+                )
+            elif age_days > M4_SIDECAR_MAX_AGE_DAYS and in_season:
                 detected = True
                 inferred.append(
                     f"newest ADR-025 sidecar ({p.name}) is {age_days:.0f} days old — no "
                     "candidate has been evaluated since; M4 is not accruing a verdict"
+                )
+            elif age_days > M4_SIDECAR_MAX_AGE_DAYS:
+                inferred.append(
+                    f"sidecar is {age_days:.0f} days old but MLB is OFF-season — expected"
                 )
             break
     if payload is None:
@@ -299,12 +382,14 @@ def m4_reading(
                 "settled-row count unavailable (PG unreachable?) — starvation cannot be "
                 "ruled out, which is not the same as absent"
             )
-        elif n == 0:
+        elif n == 0 and in_season:
             detected = True
             inferred.append(
                 f"STARVED: 0 settled MLB ledger rows in {M4_STARVATION_WINDOW_DAYS} days — "
                 "the forward gate cannot accrue regardless of unit state"
             )
+        elif n == 0:
+            inferred.append("0 settled rows, MLB off-season — expected, not starvation")
 
     status = "detected" if detected else ("unmeasurable" if unmeasurable else "ok")
     if status == "ok" and not inferred:
@@ -314,7 +399,14 @@ def m4_reading(
 
 
 def m2_legacy_reading(repo: Path) -> ClockReading:
-    """`control_1n`, echoed for the record. Known-frozen; NEVER a detection."""
+    """`control_1n`, echoed for the record. Known-frozen; NEVER a detection.
+
+    Deliberate exception to the broken-gauge rule: amendment #1 already ruled
+    the series frozen at 6 rows, the successor campaign is the remedy, and a
+    weekly re-alarm on a corpse trains the operator to ignore the page that
+    matters. A missing/corrupt file here is therefore an echo line, never a
+    status change — the wave3b reading carries the live health claims.
+    """
     rows, err = _read_jsonl(repo / RETURNS_DIR / f"{M2_LEGACY_CONTROL}.jsonl")
     if rows is None:
         return ClockReading("m2_legacy", "ok", {"error": err}, (f"not read: {err}",))
@@ -349,4 +441,6 @@ def evaluate_exit_code(readings: list[ClockReading]) -> int:
     checker itself crashing and is produced by the script's own failure, never
     returned here.
     """
+    if not readings:
+        return 2  # a checker that measured NOTHING must not read as healthy
     return 0 if all(r.status == "ok" for r in readings) else 2

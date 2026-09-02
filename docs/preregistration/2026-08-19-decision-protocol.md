@@ -487,7 +487,10 @@ control is non-computable, at every N it is ranking-only); confirmatory unit =
 complete benchmark-realization windows (never days), evaluability floor K = 6,
 exact one-sided sign-flip test; **first look = the first date on which K ≥ 6
 complete post-cutover windows exist** — an event-derived rule computed weekly
-by `scripts/check_accrual_health.py`, executed only by the operator; frozen
+by `scripts/check_accrual_health.py`, whose first qualifying run LATCHES the
+announcement date, the chronologically first K windows and the input hashes
+(exclusive-create, never rewritten) so the operator's ONE look evaluates that
+frozen set and waiting cannot grow the sample; executed only by the operator; frozen
 parameters `MIN_CREDIT_RATIO = 0.10` on executable credit (retiring
 `MIN_CREDIT_CENTS = 60`; the streak accrued under the old floor carries over —
 it measured liveness, not the floor), `SPREAD_WIDTH_DOLLARS = 5`,

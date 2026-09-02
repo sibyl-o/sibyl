@@ -47,7 +47,7 @@ M4 (sidecar age + the settlement-starvation eyeball: settled MLB ledger rows
 in 14d, 0 = STARVED, PG-down = unmeasurable never ok), and `control_1n`
 echoed for the record, never re-alarmed. Statuses ok/detected/unmeasurable;
 a broken gauge exits 2 like a detection (a gauge that cannot read cannot rule
-the fire out). 29 tests across the three touched/new test files.
+the fire out). 36 tests across the three touched/new test files after panel F16 (raw legs in `.claude/handoff/2026-09-01/vs13_panel_F16_raw.md`): the FIRST-LOOK LATCH (freeze the window set + input hashes at the first K≥6 announcement — five legs converged on optional-stopping-by-delay; one look, final), the internal-control freshness reading (control_1n_w3b is fail-soft-written — the exact M2 freeze mode, now watched), M4 season-awareness, a future-mtime guard, empty-readings→exit-2, the calibration table run through the REAL rule incl. the 49/50 boundary, and a MIN_CREDIT_CENTS retirement guard. Refuted with evidence: the benchmark writes DAILY rows (its 5-bday freshness bound is correct — only realizations are monthly/skippable); the unit's ReadWritePaths is absolute; None-settled-count already maps to unmeasurable.
 
 ### 2026-08-02 — data-layer deploy, the SIP re-ingest that inverted equities, and the cross-section sampling root cause
 

@@ -63,5 +63,5 @@ WAVE_3B = CampaignRecord(
     k_floor=6,
     amendment_doc="docs/preregistration/2026-09-02-wave3b-registration-amendment-2.md",
     # Pinned to the FILED document's bytes; recomputed by the drift test.
-    amendment_sha256="1ef9c342d8c48de4081d94a2dc7305caa295fd86457442e85784167ae982a7eb",
+    amendment_sha256="925e1dd8b445071f47492149fb1a92c15477e4773ffbef11b88dc2ac4df8edcc",
 )

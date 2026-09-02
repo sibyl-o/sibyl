@@ -90,6 +90,22 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     tmp.replace(out)
+    history = repo / "data/research/accrual_health_history.jsonl"
+    with open(history, "a") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "as_of": as_of.isoformat(),
+                    "checked_at": datetime.now(UTC).isoformat(),
+                    "statuses": {r.name: r.status for r in readings},
+                    "wave3b_k": (
+                        readings[0].measured.get("windows", {}).get("k") if readings else None
+                    ),
+                },
+                default=str,
+            )
+            + "\n"
+        )
     return evaluate_exit_code(readings)
 
 

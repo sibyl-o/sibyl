@@ -39,7 +39,21 @@ def test_the_filed_document_names_what_the_record_freezes() -> None:
     text = (REPO / WAVE_3B.amendment_doc).read_text()
     assert WAVE_3B.members[0] in text
     assert WAVE_3B.benchmark_series in text
-    assert "K ≥ 6" in text or "K = 6" in text
+    assert WAVE_3B.internal_control_series in text
+    assert WAVE_3B.effective_date in text
+    assert f"K ≥ {WAVE_3B.k_floor}" in text or f"K = {WAVE_3B.k_floor}" in text
+
+
+def test_the_retired_absolute_floor_is_gone_from_the_rule() -> None:
+    """MIN_CREDIT_CENTS = 60 governed until this filing; afterwards it may
+    survive only as history in comments/docs — never as an assignment."""
+    import re
+
+    src = (REPO / "src/sibyl/trading/sleeves/rules/put_credit_spread.py").read_text()
+    assert not re.search(r"^MIN_CREDIT_CENTS", src, re.M)
+    from sibyl.trading.sleeves.rules import put_credit_spread as mod
+
+    assert not hasattr(mod, "MIN_CREDIT_CENTS")
 
 
 def test_the_returns_writer_keys_on_the_record_not_on_file_presence() -> None:

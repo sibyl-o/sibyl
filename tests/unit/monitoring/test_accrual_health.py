@@ -89,6 +89,10 @@ def _repo(tmp_path: Path, *, member_last="2026-09-04", bench_realizations=("2026
         repo / f"data/research/options_sleeve_returns/{rec.benchmark_series}.jsonl",
         [{"date": d, "return": 0.0, "realization": d in bench_realizations} for d in days],
     )
+    _write_jsonl(
+        repo / f"data/research/options_sleeve_returns/{rec.internal_control_series}.jsonl",
+        [{"date": d, "return": 0.001} for d in days],
+    )
     return repo, rec
 
 
@@ -213,3 +217,57 @@ def test_run_checks_returns_all_three_clocks(tmp_path: Path) -> None:
     repo, rec = _repo(tmp_path)
     readings = run_checks(repo, as_of=AS_OF, now_ts=0.0, settled_count_fn=None, record=rec)
     assert [r.name for r in readings] == ["wave3b", "m4", "m2_legacy"]
+
+
+def test_a_frozen_internal_control_is_a_detection_not_the_m2_failure_rebuilt(
+    tmp_path: Path,
+) -> None:
+    """The control is written fail-soft by the same writer — it can freeze while
+    the member stays current, which is exactly how M2's control_1n died unseen."""
+    repo, rec = _repo(tmp_path)
+    ctrl = repo / f"data/research/options_sleeve_returns/{rec.internal_control_series}.jsonl"
+    _write_jsonl(ctrl, [{"date": "2026-08-25", "return": 0.0}])
+    r = wave3b_reading(repo, as_of=AS_OF, record=rec)
+    assert r.status == "detected"
+    assert any("internal_control" in x and "not being written" in x for x in r.inferred)
+
+
+def test_the_first_look_latch_freezes_the_window_set_once(tmp_path: Path) -> None:
+    repo, rec = _repo(tmp_path, bench_realizations=("2026-09-02", "2026-09-04"))
+    rec1 = replace(rec, k_floor=1)
+    r = wave3b_reading(repo, as_of=AS_OF, record=rec1)
+    latch = repo / "data/research/wave3b_first_look_latch.json"
+    assert latch.exists() and any("LATCHED" in x for x in r.inferred)
+    frozen = json.loads(latch.read_text())
+    assert frozen["latched_as_of"] == AS_OF.isoformat() and frozen["k_at_latch"] == 1
+    assert len(frozen["look_windows"]) == 1
+    assert frozen["amendment_sha256"] == rec1.amendment_sha256
+    before = latch.read_bytes()
+    # a later run with MORE accrual reports the latch and never rewrites it
+    r2 = wave3b_reading(repo, as_of=AS_OF, record=rec1)
+    assert latch.read_bytes() == before
+    assert any("accrual since is NOT part of it" in x for x in r2.inferred)
+
+
+def test_m4_off_season_stale_and_starved_are_expected_not_detections(tmp_path: Path) -> None:
+    side = tmp_path / "data/research/watch_mlb.json"
+    side.parent.mkdir(parents=True, exist_ok=True)
+    side.write_text(json.dumps({"verdict": "FAIL"}))
+    now = side.stat().st_mtime + 40 * 86400
+    r = m4_reading(tmp_path, as_of=date(2026, 12, 15), now_ts=now, settled_count_fn=lambda d, w: 0)
+    assert r.status == "ok" and r.measured["in_season"] is False
+    assert any("OFF-season" in x for x in r.inferred)
+    assert any("off-season" in x for x in r.inferred)
+
+
+def test_m4_future_dated_sidecar_is_unmeasurable(tmp_path: Path) -> None:
+    side = tmp_path / "data/research/watch_mlb.json"
+    side.parent.mkdir(parents=True, exist_ok=True)
+    side.write_text(json.dumps({"verdict": "WATCH"}))
+    now = side.stat().st_mtime - 3600  # the file claims to be from the future
+    r = m4_reading(tmp_path, as_of=AS_OF, now_ts=now, settled_count_fn=lambda d, w: 5)
+    assert r.status == "unmeasurable" and any("FUTURE-dated" in x for x in r.inferred)
+
+
+def test_a_checker_that_measured_nothing_is_not_healthy() -> None:
+    assert evaluate_exit_code([]) == 2

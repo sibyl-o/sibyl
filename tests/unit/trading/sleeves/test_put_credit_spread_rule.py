@@ -132,6 +132,15 @@ def test_a_credit_BELOW_the_floor_is_no_signal() -> None:
     assert plan is None
 
 
+def test_the_amendment_calibration_table_through_the_real_rule() -> None:
+    """§9 amendment #2's calibration quotes, run through the RULE, not arithmetic:
+    43c/48c decline, 57c trades; 49c declines and 50c trades pin the inclusive
+    boundary (panel F16 — a one-character `<` → `<=` typo must redden here)."""
+    for cents, trades in ((43, False), (48, False), (49, False), (50, True), (57, True)):
+        plan = _run(_market_with_credit(short_bid=3.00, long_ask=3.00 - cents / 100))
+        assert (plan is not None) is trades, f"{cents}c should {'trade' if trades else 'decline'}"
+
+
 def test_a_credit_exactly_AT_the_floor_is_accepted() -> None:
     """Inclusive boundary — the floor is the minimum ACCEPTABLE credit."""
     m = FakeMarket()
