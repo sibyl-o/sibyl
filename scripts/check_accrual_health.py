@@ -48,9 +48,7 @@ def _settled_count(domain: str, window_days: int) -> int | None:
         # count rather than failing — the exported-DB_NAME lesson. The resolved
         # identity travels with the run log so a wrong target is auditable.
         ident = db.fetch_one_dict("SELECT current_database() AS db, inet_server_addr() AS host")
-        logger.info(
-            "settled-count source: db=%s host=%s", ident.get("db"), ident.get("host")
-        )
+        logger.info("settled-count source: db=%s host=%s", ident.get("db"), ident.get("host"))
         row = db.fetch_one_dict(
             "SELECT COUNT(*) AS n FROM alpha_event_ledger "
             "WHERE domain = %s AND settled_at >= NOW() - make_interval(days => %s) "

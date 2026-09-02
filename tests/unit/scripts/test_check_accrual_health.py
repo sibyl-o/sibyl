@@ -54,6 +54,12 @@ class _FakeDatabase:
     ``DB_PASSWORD``. A fake that answered queries from either constructor
     could not catch this class of bug at all, which is the whole point of
     modelling it here rather than asserting on call counts.
+
+    The merged script (#2089) also issues a provenance read — ``SELECT
+    current_database(), inet_server_addr()`` — before the settled-count query,
+    on every call. This fake answers that one distinctly (``db``/``host`` keys,
+    no ``n``) so a test can tell the two queries apart instead of assuming
+    position.
     """
 
     #: (sql, params) of every query this fake was asked, for semantic pinning.
@@ -67,13 +73,15 @@ class _FakeDatabase:
     def from_env(cls) -> _FakeDatabase:
         return cls(_FakeConfig(password="pw-from-the-environment"))
 
-    def fetch_one_dict(self, sql: str, params: Any = None) -> dict[str, int]:
+    def fetch_one_dict(self, sql: str, params: Any = None) -> dict[str, Any]:
         self.seen.append((sql, params))
         if not self.config.password:
             raise RuntimeError(
                 'connection to server at "127.0.0.1", port 5432 failed: '
                 "fe_sendauth: no password supplied"
             )
+        if "current_database" in sql:
+            return {"db": "sibyl_test", "host": "127.0.0.1"}
         return {"n": 7}
 
 
@@ -104,7 +112,14 @@ def test_settled_count_asks_for_settled_non_backtest_rows_in_the_window(monkeypa
     monkeypatch.setattr("sibyl.db.SibylDatabase", _Recording)
     mod._settled_count("mlb", 14)
 
-    sql, params = captured[0].seen[0]
+    # Two reads per call now (panel F18's provenance stamp, #2089): the
+    # provenance query first, unparameterized, then the parameterized count.
+    assert len(captured[0].seen) == 2
+    prov_sql, prov_params = captured[0].seen[0]
+    assert "current_database" in prov_sql
+    assert prov_params is None
+
+    sql, params = captured[0].seen[1]
     assert params == ("mlb", 14)
     normalized = " ".join(sql.split()).lower()
     assert "from alpha_event_ledger" in normalized
