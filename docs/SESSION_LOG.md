@@ -17,6 +17,27 @@
 
 ## Per-Session Changelog
 
+### 2026-09-02 (pm) — F20 consensus executed; two gates signed; an ungated production label found and demoted
+
+Panel consult F20 (7 legs, BOTH unanimous): VS-10 §8 → accept-unanswerable
+(filed as the pre-registration's first §8 entry with a NAMED reopen trigger);
+VS-15 → replace-with-noise-aware-gate, interim halt-demotion. Executed:
+`equities_revalidate.HALT_AUTHORITY = False` (the 0.111/0.08 bands are
+retired-basis — the alert sibling's own comment records the construction, "2σ
+below v7's 0.139"; a healthy corrected-basis draw lands below 0.08 with p≈0.85,
+so the 2026-10-01 quarterly fire was a SCHEDULED false halt); the band still
+classifies/persists/pages (revalidation.halt_demoted) and the sentinel
+machinery is preserved behind a HALT_AUTHORITY=True test; `festina_ic_alert.sh`
+→ collapse-only −0.02 (live composite actually runs −0.003…+0.017 — 0.08 paged
+every week); ADR-002 §5.1 amendment note; VS-20 filed (the calibrated K-seed
+floor, due before the 2027-01 fire). Also signed: #2087 (A9, quantile=p95) and
+#2088 (MLB successor gate) — where sign-off diligence found the hazard had
+ALREADY fired: the 2026-08-09 weekly retrain registered `mlb_20260809` straight
+to `production` (registered/updated 1s apart, ungated, zero live record,
+nothing serving it, the REVOKED model dominating the gate's floor pool per the
+08-29 journal). Demoted to experimental at signature per the gate's own §0b;
+`get_production("mlb")` is None again. (closes TODOS VS-15)
+
 ### 2026-09-02 — VS-10 trial RAN and STOPPED AS DESIGNED: INVALID at the feasibility gate
 
 The full operator sequence executed same-day after the #2080 lock: backfill
