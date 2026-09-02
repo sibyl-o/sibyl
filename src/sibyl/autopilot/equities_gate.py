@@ -90,9 +90,10 @@ def _invalid_ic_reason(value: Any) -> str:
 #: number was measured. Compared case-folded and stripped.
 #:
 #: This denylist is a DIAGNOSTIC, not the safety net. It cannot be exhaustive (no
-#: denylist can be), and the thing that actually fails closed is the allowlist at
-#: the end of `_artifact_unusable_as_bar`: `basis` must BE the current
-#: `SAMPLING_BASIS`. What the denylist buys is a reason that names the defect —
+#: denylist can be), and the thing that actually fails closed is the ALLOWLIST —
+#: the basis must BE the current `SAMPLING_BASIS`, checked centrally in `decide()`
+#: for every label it compares and again at the end of `_artifact_unusable_as_bar`
+#: for its own inputs. What the denylist buys is a reason that names the defect —
 #: "this is a placeholder" rather than "this is not the current basis" — for the
 #: shapes where the provenance fields carry a placeholder while `basis` is real.
 #: A foreign-but-genuine label like `per_ticker_phase` must NOT be listed here:
@@ -149,6 +150,19 @@ def _artifact_unusable_as_bar(m: dict[str, Any]) -> str:
     waiting for. Until then a handicap is only ever hand-recorded (v7's was),
     which is precisely why its ABSENCE cannot be read as evidence of none.
     """
+    # DEFERRED ON PURPOSE, and it is not the layering inversion it looks like.
+    # A panel proposed lifting `SAMPLING_BASIS` into a dependency-free
+    # `domains/equities/basis.py` imported at module scope, on the premise that
+    # the first `decide()` call otherwise executes trainer.py's lightgbm/sklearn
+    # imports. It does not: trainer.py imports only numpy and pandas at module
+    # scope (lightgbm and sklearn are function-local). The weight is
+    # `domains/equities/__init__.py`, which imports the plugin and therefore
+    # pandas — and a submodule import runs that `__init__` too, so a new
+    # `basis.py` would not escape it. Binding at module scope would trade a
+    # deferred import for a HARD pandas dependency in a module that currently
+    # needs only `math` and `dataclasses`, in a CLI shim invoked by
+    # `retrain_equities_weekly.sh`. The producer/consumer link stays a single
+    # constant either way; only the import site moves.
     from sibyl.domains.equities.trainer import SAMPLING_BASIS
 
     basis = m.get("basis")
@@ -194,14 +208,19 @@ def _artifact_unusable_as_bar(m: dict[str, Any]) -> str:
             "basis"
         )
     if basis != SAMPLING_BASIS:
-        # THE FIFTH FAIL-OPEN SHAPE, and the check that actually closes it. Every
-        # other check here is an EQUALITY, so `basis == trained == scored` passes
-        # all of them for ANY matching label and the depressed artifact becomes
-        # the bar. The sentinel denylist above names the common placeholders, but
-        # a denylist can never be complete — `"TBD"`, `"legacy"`, a typo'd label
-        # all wear the same disguise. This ALLOWLIST is the closed end: internal
-        # consistency is not validity, and the basis has to be the one currently
-        # being measured on.
+        # THE FIFTH FAIL-OPEN SHAPE. Every other check here is an EQUALITY, so
+        # `basis == trained == scored` passes all of them for ANY matching label
+        # and the depressed artifact becomes the bar. The sentinel denylist above
+        # names the common placeholders, but a denylist can never be complete —
+        # `"TBD"`, `"legacy"`, a typo'd label all wear the same disguise. This
+        # ALLOWLIST is the closed end: internal consistency is not validity, and
+        # the basis has to be the one currently being measured on.
+        #
+        # `decide()` now applies the same allowlist to every label it compares,
+        # so this branch is unreachable THROUGH `decide()` — which is exactly why
+        # it stays. A helper that is closed only because its one caller happens
+        # to check first is closed by coincidence, and this one is called
+        # directly by a test for that reason.
         return (
             f"the artifact's basis {basis!r} is self-consistent but is not the "
             f"current basis {SAMPLING_BASIS!r} — an unrecognised label is not "
@@ -217,9 +236,34 @@ def _rank_ic(meta: dict[str, Any]) -> Any:
     `rank_ic` is a string or `inf` gets that value back unchanged. `decide()`
     puts the result through `_invalid_ic_reason` before using it, and the honest
     annotation is what makes that step visibly necessary rather than redundant.
+
+    PRESENCE, NOT TRUTHINESS. This was an `or` chain —
+    ``m.get("rank_ic") or m.get("ic") or meta.get("rank_ic") or ...`` — which
+    made the docstring above false in the one case that matters: a recorded
+    ``0.0`` is falsy, so a candidate that measured exactly ZERO skill had its
+    reading discarded and a STALE secondary key substituted for it.
+    ``{"rank_ic": 0.0, "ic": 0.4}`` resolved to 0.4 and promoted at ratio 7.10.
+    The same collapse ran on the incumbent side, where it silently moved the
+    divisor. It is the identical defect `resolve_gate_bar` already carries an
+    `is not None` comment about for `gate_bar_rank_ic`: an explicit zero is a
+    real claim ("no measurable skill"), not a missing one.
+
+    "Nothing found" still maps to 0.0, so the ZERO-divisor refusal in `decide()`
+    keeps firing on a genuinely absent incumbent IC. What no longer happens is a
+    recorded value being replaced by a different key's.
+
+    A stored ``None`` counts as absent — that is what an unpopulated JSON field
+    looks like. A stored ``False`` does NOT: it is present, so it reaches
+    `_invalid_ic_reason` and is refused as "a boolean is not a measurement"
+    rather than counterfeiting a zero reading.
     """
     m = _metrics(meta)
-    return m.get("rank_ic") or m.get("ic") or meta.get("rank_ic") or meta.get("ic") or 0.0
+    for source in (m, meta):
+        for key in ("rank_ic", "ic"):
+            value = source.get(key)
+            if value is not None:
+                return value
+    return 0.0
 
 
 @dataclass(frozen=True)
@@ -348,8 +392,15 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
 
     * either side missing a ``basis`` — an unlabelled metric is a claim whose
       measurement is unknown, and a ratio against it is not evidence;
+    * any basis LABEL that is not usable text — a non-string, a blank, or a
+      placeholder like ``"unknown"``. Checked on the candidate's basis, the
+      incumbent's, and the bar's, BEFORE any of them are compared to each other,
+      because a sentinel matches itself and would satisfy every equality below;
     * bases that differ — the ratio would span two different measurements, which
       is precisely the error that made 0.139 an unclearable bar;
+    * a basis both sides agree on that is not the CURRENT one — matching labels
+      are agreement, not validity, and no denylist of placeholders can be
+      complete (``"TBD"``, ``"legacy"``, a typo all match themselves);
     * an absent or zero incumbent IC — there is nothing to divide by, and the old
       code's ``or 0.139`` fallback silently restored the invalidated number at
       exactly the moment the read failed.
@@ -357,8 +408,12 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
     A refusal is a real answer. A ratio across two bases is a number that looks
     like one.
     """
+    from sibyl.domains.equities.trainer import SAMPLING_BASIS
+
+    m = _metrics(prod_meta)
     new_basis = _metrics(new_meta).get("basis")
-    prod_basis = _metrics(prod_meta).get("basis")
+    prod_basis = m.get("basis")
+    gate_bar = m.get("gate_bar_rank_ic")
 
     if not new_basis or not prod_basis:
         return GateDecision(
@@ -368,6 +423,41 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
                 "unlabelled metric cannot be compared; record the basis first"
             ),
         )
+
+    # VALIDITY BEFORE EQUALITY, FOR EVERY LABEL THIS FUNCTION COMPARES — and
+    # HERE, not only inside `_artifact_unusable_as_bar`.
+    #
+    # That helper is where all the sentinel/denylist/allowlist work landed, and
+    # `decide()` only calls it when `gate_bar_rank_ic` is ABSENT. When a bar IS
+    # present — the shape v7, the actual production incumbent, is in — the only
+    # basis checks were EQUALITIES (`new != prod`, `gate_bar_basis != new`), and
+    # a placeholder that matches everywhere satisfies all of them:
+    #
+    #     decide(meta(0.060, "unknown"),
+    #            meta(0.0474, "unknown", gate_bar_rank_ic=0.0563,
+    #                 gate_bar_basis="unknown"))     -> PROMOTE, ratio 1.066
+    #
+    # Same fail-open shape as the sentinel round before it, on the branch that
+    # actually matters. Validating labels centrally is what makes the equalities
+    # below mean something: two records of having not looked are not agreement
+    # about a measurement, whichever branch resolves the bar.
+    labels: list[tuple[str, Any]] = [
+        ("candidate basis", new_basis),
+        ("incumbent basis", prod_basis),
+    ]
+    gate_bar_basis = m.get("gate_bar_basis") if gate_bar is not None else None
+    if gate_bar_basis:
+        # Only a label that is actually THERE is validated here. An ABSENT
+        # `gate_bar_basis` has its own, more specific refusal further down ("the
+        # bar came from a different run and its basis is unrecorded"), and
+        # reporting it as "not a string" would replace a precise diagnosis with
+        # a generic one.
+        labels.append(("gate_bar_basis", gate_bar_basis))
+    for field, value in labels:
+        invalid = _invalid_basis_reason(value, field)
+        if invalid:
+            return GateDecision(promote=False, reason=invalid)
+
     if new_basis != prod_basis:
         return GateDecision(
             promote=False,
@@ -375,6 +465,29 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
                 f"BASIS MISMATCH new={new_basis!r} prod={prod_basis!r} — the ratio "
                 "would span two different measurements; re-baseline the incumbent "
                 "on the candidate's basis first (ADR-028)"
+            ),
+        )
+
+    # THE ALLOWLIST, CENTRALLY TOO — and deliberately AFTER the equality above.
+    #
+    # A denylist of placeholders can never be complete: `"TBD"`, `"legacy"`, a
+    # typo'd label all match themselves and wear the same disguise. The closed
+    # end is that the basis both sides agree on must BE the one currently being
+    # measured on. `_artifact_unusable_as_bar` has carried this check since the
+    # sentinel round; it was simply unreachable whenever a recipe bar existed.
+    #
+    # It runs after the mismatch check on purpose. A genuine foreign label on
+    # ONE side (`per_ticker_phase` vs the current basis) is a MISMATCH, and that
+    # is the sharper diagnosis; this fires only once both sides already agree,
+    # where "they agree" is the whole of the evidence being offered.
+    if new_basis != SAMPLING_BASIS:
+        return GateDecision(
+            promote=False,
+            reason=(
+                f"both sides record basis {new_basis!r}, which is not the current "
+                f"basis {SAMPLING_BASIS!r} — matching labels are agreement, not "
+                "validity, and an unrecognised label is not evidence that either "
+                "number is comparable (ADR-028)"
             ),
         )
 
@@ -394,13 +507,21 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
     #
     # An earlier revision refused only when a handicap was RECORDED
     # (`artifact_trained_on_basis != artifact_scored_on_basis`) and fell back
-    # otherwise. Six panel legs showed that fails open in four reachable shapes:
+    # otherwise. Six panel legs showed that fails open in FOUR reachable shapes:
     # one field present, the other absent; both absent; both equal to each other
     # but NOT to the current basis (a stale-but-self-consistent record); and a
-    # matching sentinel like "unknown" — which survived a further round, because
-    # the first cure tested only EQUALITY and a sentinel matches itself. Labels
-    # are validated before they are compared now, and `basis` must be the
-    # current one. Absence of a recorded handicap is not
+    # matching sentinel like "unknown".
+    #
+    # A FIFTH shape then survived the cure for those four, because that cure
+    # tested only EQUALITY and a sentinel matches itself: `basis == trained ==
+    # scored == "unknown"` passed every check. Hence "the fifth shape of the
+    # four" — four found in one round, a fifth in the next. It is closed by
+    # validating labels before comparing them and requiring the current basis.
+    #
+    # A SIXTH round found that same fifth shape still open, because all of that
+    # work lived in `_artifact_unusable_as_bar` and this function only calls it
+    # when there is NO recipe bar. It is now closed for both branches, up top.
+    # Absence of a recorded handicap is still not
     # evidence of comparability — before ADR-028, v7 itself would have passed
     # that check.
     #
@@ -420,8 +541,6 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
     # rebaseline), so every newly fit book has provenance proving it was fit and
     # scored the same way. For such a book the artifact IS the recipe on the
     # current basis, and comparing against it is honest.
-    m = _metrics(prod_meta)
-    gate_bar = m.get("gate_bar_rank_ic")
     if gate_bar is None:
         refusal = _artifact_unusable_as_bar(m)
         if refusal:
@@ -457,7 +576,10 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
     # anti-pattern, rebuilt behind a passing check. Prose in `gate_bar_source` is not
     # a substitute for a field a program can compare.
     if gate_bar is not None:
-        gate_bar_basis = m.get("gate_bar_basis")
+        # `gate_bar_basis` was resolved (and, when present, validated as a LABEL)
+        # up top. What is left here is the pair of checks that need the bar to
+        # exist: that it declared a basis at all, and that the basis is the
+        # candidate's.
         if not gate_bar_basis:
             return GateDecision(
                 promote=False,
