@@ -230,3 +230,46 @@ class TestTheBandsCannotHaltAHealthyBook:
 
         assert PASS_THRESHOLD != pytest.approx(0.111)
         assert HALT_THRESHOLD != pytest.approx(0.08)
+
+
+class TestNothingElseStillShowsTheRetiredBands:
+    """A threshold shown to the operator is part of the control.
+
+    The bands appeared in three places: the constants, the systemd unit's
+    header comment, and the Festina dashboard. Only the constants were changed
+    at first — leaving the operator reading `PASS >= 0.111 / HALT < 0.08` on a
+    page describing a gate that no longer uses those numbers.
+    """
+
+    @pytest.mark.parametrize(
+        "rel",
+        [
+            "src/sibyl/monitoring/static/portal/pages/festina.html",
+            "deploy/systemd-user/sibyl-equities-revalidate.service",
+        ],
+    )
+    def test_no_operator_surface_advertises_the_retired_bands(self, rel: str) -> None:
+        from sibyl.cli.equities_revalidate import HALT_THRESHOLD, PASS_THRESHOLD
+
+        text = (_REPO / rel).read_text()
+        # The retired pair may be NAMED (explaining why it changed) but must not
+        # be presented as the live band.
+        assert "PASS &ge; 0.111" not in text and "IC>=0.111" not in text
+        assert f"{PASS_THRESHOLD}" in text, f"{rel} does not show the live PASS band"
+        assert f"{HALT_THRESHOLD}" in text, f"{rel} does not show the live HALT band"
+
+    def test_the_unit_does_not_claim_criteria_the_code_lacks(self) -> None:
+        """It advertised `IC>=0.111 ∧ IR>=0.84 ∧ hit>=0.85`.
+
+        `classify_verdict` takes a single argument and has never gated on IR or
+        hit rate; they are recorded only. A comment that adds conjuncts the code
+        does not implement makes the gate look stricter than it is.
+        """
+        import inspect
+
+        from sibyl.cli import equities_revalidate as mod
+
+        sig = inspect.signature(mod.classify_verdict)
+        assert list(sig.parameters) == ["new_ic"], "verdict is IC-only"
+        unit = (_REPO / "deploy/systemd-user/sibyl-equities-revalidate.service").read_text()
+        assert "IR>=0.84" not in unit and "hit>=0.85" not in unit

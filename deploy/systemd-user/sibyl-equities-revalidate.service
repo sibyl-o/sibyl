@@ -4,8 +4,13 @@ After=network-online.target postgresql.service
 Wants=network-online.target
 # Quarterly retrain + acceptance-gate evaluation. Triggers
 # scripts/equities_revalidate_cycle.sh under a date-stamped tag, then
-# applies the §5.1 verdict gate (PASS: IC>=0.111 ∧ IR>=0.84 ∧
-# hit>=0.85 / WARN: 0.08<=IC<0.111 / HALT: IC<0.08). On HALT, also
+# applies the §5.1 verdict gate. Bands are z-distances from the ADR-028
+# corrected reference 0.0563 (SE 0.00424): PASS IC>=0.0478 / WARN
+# 0.0394<=IC<0.0478 / HALT IC<0.0394. The former 0.111/0.08 were derived
+# from v7's retired 0.139 and would HALT a healthy book. IR and hit_rate
+# are RECORDED, not gated — this comment previously claimed they were
+# conjuncts of the verdict, which classify_verdict() never implemented.
+# On HALT, also
 # writes /tmp/sibyl-dx/halt.json so OCaml DX refuses orders.
 #
 # Operator can also fire it ad-hoc: `systemctl --user start
