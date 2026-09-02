@@ -17,6 +17,24 @@
 
 ## Per-Session Changelog
 
+### 2026-09-02 — VS-10 trial RAN and STOPPED AS DESIGNED: INVALID at the feasibility gate
+
+The full operator sequence executed same-day after the #2080 lock: backfill
+`--apply`, shadow label VOIDED (`deprecated`, 699 models re-exported, no equities
+shadow row remains), store frozen (manifest `102a6fe8089e7b36`, HEAD `e094bf44`,
+porcelain 0 via `.git/info/exclude` on 55 runtime paths), determinism license
+GREEN (`identical: true`, 4 trains, ledger-anchored), trial launched 10:01 ET —
+and at 11:31 ET the feasibility gate returned **`infeasible`: noise floor 0.0227
+(sd_AA 0.0278) vs 0.0100, above the 0.0141 extension band**, so the K-extension
+never fired, zero treatment compute, verdict INVALID. Per-seed baseline IC
+−0.0425/−0.0075/+0.0124 at best_iteration 1/1/3 — near-stump on the corrected
+basis; the seed scatter is structural. The meta-features question is UNANSWERED
+by design: the instrument refused, it did not measure. Artifacts + the §8 re-run
+arithmetic (±0.045 rail, or ~16 seeds, or accept): `docs/adjudications/vs10/`.
+Mid-run a cross-session collision (a second session stopped the determinism unit
+and nested a store copy into the frozen dir) was CAUGHT by the immutable-manifest
+guard exactly as designed and recovered byte-verified. (closes TODOS VS-10)
+
 ### 2026-09-02 — VS-13 follow-up: the M4 gauge shipped blind (bare `SibylDatabase()`)
 
 The weekly accrual check filed the day before ran its first live reading on gmk

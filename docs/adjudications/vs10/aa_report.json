@@ -1,0 +1,32 @@
+{
+  "k": 3,
+  "seeds": [
+    7,
+    42,
+    101
+  ],
+  "baseline_rank_ic": {
+    "7": -0.0425,
+    "42": -0.0075,
+    "101": 0.0124
+  },
+  "best_iteration": {
+    "7": 1,
+    "42": 1,
+    "101": 3
+  },
+  "sd_AA": 0.0278,
+  "noise_floor": 0.0227,
+  "noise_floor_max": 0.01,
+  "noise_floor_extend_max": 0.0141,
+  "D_AA_pairs": {
+    "7-42": -0.035,
+    "7-101": -0.0549,
+    "42-101": -0.0199
+  },
+  "D_AA_max": 0.0549,
+  "decision": "infeasible",
+  "feasible": false,
+  "structural_failures": [],
+  "scored_at": "2026-09-02T15:31:33.071778+00:00"
+}
