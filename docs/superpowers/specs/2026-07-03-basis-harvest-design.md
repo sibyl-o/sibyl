@@ -198,6 +198,33 @@ selection.
 
 ## Amendments
 
+**2026-09-01 (operator-approved, #1939 — the "separate amendment" the #1805 scope-note
+(2) reserved; carry gate still never-passed, zero trades to date, so no realized
+measurement is affected):** `validate_brr`'s 2 % sanity band's REFERENCE is amended; the
+band value (0.02) and the check's intent (catch bad prints — unit/parse errors — before a
+cycle consumes them) are unchanged. As registered after #1805, the sanity check
+deliberately compared the once-daily 4pm-London BRR print against the LIVE Kraken mid;
+in practice that measured |market drift since the print| exactly as the pre-#1805
+tracking gate did, and it false-tripped on normal moves (4 skips in 114 cycles since
+2026-08-18, `brr_sanity`, all drift-shaped, none a bad print), feeding the skip-streak
+dead-man with measurement artifacts. Amended reference: for RR-type indices (MBT/BRR)
+the sanity comparand is the SAME contemporaneous print-time mid the tracking gate uses —
+one `read_book_at` call per cycle serves both, so the two gates can never disagree about
+what spot was. RTI-type (MET) keeps the live mid, which is already contemporaneous. No
+book within ±`brr_print_match_tolerance_s` of the print ⇒ the sanity check is SKIPPED
+(staleness still enforced) and the same root is simultaneously `brr_tracking_unmeasurable`
+— fail-closed per root, and the sanity-skip ⇔ tracking-unmeasurable coupling is pinned by
+a dedicated test so a future refactor cannot silently turn the skip into fail-open. A
+positive control is likewise pinned: with a contemporaneous book present, a 75 %-deviant
+print still trips `brr_sanity` — the gate keeps its teeth against the defect class it was
+registered for. ERRATUM annotation: the 4 historical `brr_sanity` skips (2026-08-18 →
+2026-08-29) are reclassified as measurement-artifact false trips of the pre-amendment
+reference; they are annotated, not scrubbed, and remain in the cycle record. Adjudicated
+by a unanimous 7-leg external panel (F13, 2026-09-01; raw record in the session handoff):
+the defect was the comparand, not the band; the rejected alternative — widening the band
+to 20 % against the live mid (PR #1910) — was declined because it leaves the wrong
+reference in place and reduces the integrity check to catching only catastrophes.
+
 **2026-08-14 (operator-approved, #1805 — evidence window not yet accruing; zero trades to
 date so no realized measurement is affected):** the MBT BRR tracking gate's MEASUREMENT is
 amended; its threshold (20 bps) and intent ("no entry on a phantom Kraken-specific
