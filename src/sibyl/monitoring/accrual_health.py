@@ -33,9 +33,10 @@ look evaluates THAT set — windows that accrue while the operator schedules the
 look are not part of it, and waiting cannot grow the sample (panel F16, five
 legs). It never pages by itself — journald, the snapshot and the append-only
 history line are the surface. Statuses follow the detection contract (`feedback_a_detection_is_not_
-a_failure`): ``ok`` / ``detected`` (something is NOT advancing — exit 2, a
-successful measurement) / ``unmeasurable`` (the instrument broke — also never
-rendered as ok; a broken gauge cannot rule the fire out).
+a_failure`): ``ok`` / ``detected`` (something is NOT advancing — exit 42, the
+house detection status, a successful measurement) / ``unmeasurable`` (the
+instrument broke — also never rendered ok; a broken gauge cannot rule the
+fire out).
 """
 
 from __future__ import annotations
@@ -434,13 +435,13 @@ def run_checks(
 
 
 def evaluate_exit_code(readings: list[ClockReading]) -> int:
-    """0 = every clock advancing; 2 = a stall OR a broken gauge was DETECTED.
+    """0 = every clock advancing; 42 = a stall OR a broken gauge was DETECTED.
 
-    ``unmeasurable`` maps to 2, not 0: a gauge that cannot read cannot rule the
+    ``unmeasurable`` maps to 42, not 0: a gauge that cannot read cannot rule the
     fire out (the doctor ERROR-above-CRITICAL rule). Exit 1 is reserved for the
     checker itself crashing and is produced by the script's own failure, never
     returned here.
     """
     if not readings:
-        return 2  # a checker that measured NOTHING must not read as healthy
-    return 0 if all(r.status == "ok" for r in readings) else 2
+        return 42  # a checker that measured NOTHING must not read as healthy
+    return 0 if all(r.status == "ok" for r in readings) else 42

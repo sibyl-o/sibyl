@@ -5,9 +5,11 @@ Runs `sibyl.monitoring.accrual_health.run_checks` against the live repo data,
 prints one block per clock to journald/stdout, and writes the JSON snapshot
 `data/research/accrual_health_latest.json` (tool-owned, atomic).
 
-Exit contract (unit sets `SuccessExitStatus=0 2`):
+Exit contract (unit sets `SuccessExitStatus=0 42` — the house DETECTION status;
+bare 2 is banned tree-wide because argparse usage errors also exit 2, so a
+crashed parser would masquerade as a detection):
   0 — every clock is advancing;
-  2 — a stall or a broken gauge was DETECTED (a successful measurement);
+  42 — a stall or a broken gauge was DETECTED (a successful measurement);
   1 — this checker itself failed to run.
 """
 

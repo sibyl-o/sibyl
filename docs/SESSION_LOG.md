@@ -40,14 +40,14 @@ computation now keys on instead of file presence; and the weekly VS-13 check —
 `monitoring/accrual_health.py` (pure, injected readers, probe-convention
 readings) + `scripts/check_accrual_health.py` + user units
 `sibyl-accrual-health.{service,timer}` (Mon 13:30 UTC, after the daily digest;
-`SuccessExitStatus=0 2`). Readings: Wave-3b (filed-doc sha, producer liveness
+`SuccessExitStatus=0 42`). Readings: Wave-3b (filed-doc sha, producer liveness
 with a weekly-appropriate 3-bday bound rather than registration's 1-bday one,
 member/benchmark series freshness, the K clock incl. FIRST-LOOK announcement),
 M4 (sidecar age + the settlement-starvation eyeball: settled MLB ledger rows
 in 14d, 0 = STARVED, PG-down = unmeasurable never ok), and `control_1n`
 echoed for the record, never re-alarmed. Statuses ok/detected/unmeasurable;
-a broken gauge exits 2 like a detection (a gauge that cannot read cannot rule
-the fire out). 36 tests across the three touched/new test files after panel F16 (raw legs in `.claude/handoff/2026-09-01/vs13_panel_F16_raw.md`): the FIRST-LOOK LATCH (freeze the window set + input hashes at the first K≥6 announcement — five legs converged on optional-stopping-by-delay; one look, final), the internal-control freshness reading (control_1n_w3b is fail-soft-written — the exact M2 freeze mode, now watched), M4 season-awareness, a future-mtime guard, empty-readings→exit-2, the calibration table run through the REAL rule incl. the 49/50 boundary, and a MIN_CREDIT_CENTS retirement guard. Refuted with evidence: the benchmark writes DAILY rows (its 5-bday freshness bound is correct — only realizations are monthly/skippable); the unit's ReadWritePaths is absolute; None-settled-count already maps to unmeasurable.
+a broken gauge exits 42 like a detection (a gauge that cannot read cannot rule
+the fire out). 36 tests across the three touched/new test files after panel F16 (raw legs in `.claude/handoff/2026-09-01/vs13_panel_F16_raw.md`): the FIRST-LOOK LATCH (freeze the window set + input hashes at the first K≥6 announcement — five legs converged on optional-stopping-by-delay; one look, final), the internal-control freshness reading (control_1n_w3b is fail-soft-written — the exact M2 freeze mode, now watched), M4 season-awareness, a future-mtime guard, empty-readings→exit-42, the calibration table run through the REAL rule incl. the 49/50 boundary, and a MIN_CREDIT_CENTS retirement guard. Refuted with evidence: the benchmark writes DAILY rows (its 5-bday freshness bound is correct — only realizations are monthly/skippable); the unit's ReadWritePaths is absolute; None-settled-count already maps to unmeasurable.
 
 ### 2026-08-02 — data-layer deploy, the SIP re-ingest that inverted equities, and the cross-section sampling root cause
 

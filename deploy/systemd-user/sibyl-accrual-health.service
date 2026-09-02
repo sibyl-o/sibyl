@@ -15,10 +15,11 @@ EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/check_accrual_health.py
 
-# Exit 2 is a DETECTION — a stalled clock or a broken gauge, measured and
-# reported. That is the check working, not the unit failing; only exit 1 (the
-# checker itself could not run) is an outage.
-SuccessExitStatus=0 2
+# Exit 42 is a DETECTION — a stalled clock or a broken gauge, measured and
+# reported (the house detection status; 2 is banned because argparse usage
+# errors exit 2 and a crashed parser must not masquerade as a detection). Only
+# exit 1 — the checker itself could not run — is an outage.
+SuccessExitStatus=0 42
 
 TimeoutStartSec=120
 MemoryMax=512M

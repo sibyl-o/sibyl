@@ -208,9 +208,9 @@ def test_m2_legacy_is_an_echo_never_a_detection(tmp_path: Path) -> None:
 def test_exit_code_contract(tmp_path: Path) -> None:
     ok = ClockReading("x", "ok", {})
     assert evaluate_exit_code([ok, ok]) == 0
-    assert evaluate_exit_code([ok, ClockReading("y", "detected", {})]) == 2
-    # A broken gauge cannot rule the fire out — unmeasurable is exit 2, never 0.
-    assert evaluate_exit_code([ok, ClockReading("y", "unmeasurable", {})]) == 2
+    assert evaluate_exit_code([ok, ClockReading("y", "detected", {})]) == 42
+    # A broken gauge cannot rule the fire out — unmeasurable is exit 42, never 0.
+    assert evaluate_exit_code([ok, ClockReading("y", "unmeasurable", {})]) == 42
 
 
 def test_run_checks_returns_all_three_clocks(tmp_path: Path) -> None:
@@ -270,4 +270,4 @@ def test_m4_future_dated_sidecar_is_unmeasurable(tmp_path: Path) -> None:
 
 
 def test_a_checker_that_measured_nothing_is_not_healthy() -> None:
-    assert evaluate_exit_code([]) == 2
+    assert evaluate_exit_code([]) == 42
