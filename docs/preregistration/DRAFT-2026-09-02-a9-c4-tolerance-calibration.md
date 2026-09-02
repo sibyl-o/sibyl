@@ -1,7 +1,12 @@
 # A9 — Criteria-Lane Amendment: C4 split-half tolerance calibration (DRAFT v2)
 
-**Status: DRAFT. Not signed, not in effect. Zero collection calls — synthetic or
-real — until §5's activation chain completes with operator sign-off.** v2
+**Status: SIGNED — operator, 2026-09-02 (panel-reviewed F17, 7 legs; v2 is the
+adjudicated response). ⚠️ Quantile RESOLVED at sign-off: τ = the nearest-rank
+p95 of the familywise null, per this document's recommendation — the memo's
+"90% one-sided" sketch is superseded by the forensic's own p95 arithmetic; no
+distribution has been observed. Zero collection calls — synthetic or real —
+until the REMAINING §5 steps (freeze record → affordability-at-anchor →
+calibration) complete in order.** v2
 incorporates the 7-leg panel review of 2026-09-02 (raw legs
 `.claude/handoff/2026-09-02/vs4_vs11_panel_F17_raw.md`); the one genuine
 operator decision it surfaced is marked ⚠️ in §2.
@@ -131,7 +136,8 @@ unaffordable at the derived τ, that is an F4/STOP arriving by a different route
 1. 7-leg panel review — DONE 2026-09-02 (this v2 is the response; raw legs in
    the handoff dir);
 2. operator sign-off with a dated note in this file, resolving the ⚠️ quantile
-   decision (DRAFT → signed);
+   decision (DRAFT → signed) — **DONE 2026-09-02: signed, τ quantile = p95 as
+   recommended**;
 3. freeze record BEFORE any replicate: sha256 of the generator, the derivation
    driver, `a7_sufficiency` + its transitive closure, the constants tables, the
    two seeds, the replicate count, the quantile estimator, the band, and the
