@@ -92,8 +92,11 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   the ADR-028 2026-08-04 shared-calendar rebaseline; the retired 0.139/1.056 pair is an
   artifact of per-ticker phase sampling. Compare challengers against the GATE BAR
   0.0563 / IR 1.88, never against the deployed artifact's own number),
-  Equities v8_use_meta_features shadow_production (IC=0.158, IR=1.221, PBO=0.0 — still on
-  the PRE-ADR-028 basis, not comparable to v7's 0.0474 until re-scored).
+  Equities shadow label equities_v8_use_meta_features_2026-05-31 is VOID (2026-09-01:
+  retired-basis metrics AND the artifact is lost/unrecoverable — never re-scorable); the
+  corrected-basis question goes through the pre-registered paired retrain
+  docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md; never
+  promote from it.
   NO production MLB model since 2026-08-08: mlb_20260712 was revoked after FAILING its
   pre-registered ADR-025 look-1 verdict at n=100/100 (issue #1764), so get_production('mlb')
   returns None and /etc/sibyl/paper-mlb.toml is deliberately pinned to the artifact path. Festina

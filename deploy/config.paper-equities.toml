@@ -1,7 +1,7 @@
 # Sibyl — Deploy Config for Equities Paper Trading (nucbox)
 # Installed to: /etc/sibyl/paper-equities-alpaca.toml
 #
-# v5b model: Rank IC=0.139, IC IR=1.056, 252-day horizon
+# equities_v7 ranker: Rank IC 0.0474 / IC IR 1.331 (ADR-028 basis; 0.139/1.056 retired), 252-day horizon
 # Daily rebalance, top 20 value picks, Alpaca paper mode
 
 paper_mode = true

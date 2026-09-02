@@ -2,6 +2,7 @@
 
 **Date:** 2026-04-18
 **Status: SUPERSEDED — read ADR-004 and ADR-005 first.**
+**Amended by ADR-028 (2026-08-04):** the Equities v7 figures 0.139 / IR 1.056 cited in §2 and the §5.1 revisit bands (0.111 / 0.08) derived from them are on a RETIRED basis (v7 rebaselined 0.0474 / IR 1.331; gate bar 0.0563 / 1.88); restatement of the §5.1 bands is pending — see CLAUDE.md "Revisit triggers".
 
 > ## ⚠️ READ THIS BEFORE THE REST OF THIS DOCUMENT
 >

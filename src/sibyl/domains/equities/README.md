@@ -4,17 +4,18 @@ Cross-sectional equity ranking over the S&P 500 — the **canonical primary prod
 
 ## Model Performance
 
-| Metric | v7 (production) | v8c (shadow soak) |
-|--------|:---------------:|:-----------------:|
-| Rank IC | **0.139** | 0.112 |
-| IR | **1.056** | — |
-| Horizon | 252d | 252d |
-| Total features | 434 | 434 |
-| Surviving features | 97 | 102 |
-| Model | LightGBM LambdaRank | LightGBM LambdaRank |
-| Status | **Production (frozen)** | 4-week paper soak vs v7 |
+| Metric | v7 (production) |
+|--------|:---------------:|
+| Rank IC | **0.0474** (ADR-028 rebaseline; 0.139 retired) |
+| IR | **1.331** |
+| Challenger gate bar | 0.0563 / IR 1.88 (v7's recipe retrained on shared-calendar cross-sections) |
+| Horizon | 252d |
+| Total features | 434 |
+| Surviving features | 97 |
+| Model | LightGBM LambdaRank |
+| Status | **Production (frozen)** |
 
-> **Version policy.** v7 is frozen — `LiveTrader(mode='production')` reads only v7. v8c is a shadow challenger and cannot auto-promote to live without operator approval plus the full gate (IC, IR, hit, corr-vs-v7, DSR, PBO). The v8 alpha levers (`residualize_target` + `rank_normalize` + `use_meta_features`) **empirically degrade** vs v7 when stacked — keep their defaults `False` and ablate one at a time. See [`CLAUDE.md`](../../../../CLAUDE.md) → *Equities model version policy*.
+> **Version policy.** v7 is frozen — `LiveTrader(mode='production')` reads only v7. There is NO usable shadow: the `equities_v8_use_meta_features_2026-05-31` label is label VOID (2026-09-01; artifact lost, retired-basis metrics — see `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`) (v8c was demoted 2026-05-31). The v8 alpha levers' "empirically degrade" result was pre-ADR-028 and is INVALIDATED — defaults stay `False` as a pending-retest policy, retested one lever at a time via the pre-registration above. See [`CLAUDE.md`](../../../../CLAUDE.md) → *Equities model version policy*.
 
 ### Prediction Pipeline
 
@@ -67,6 +68,7 @@ Raw data lands in Parquet (`data/`); features are assembled by `equity_feature_a
 | `bayesian_expert.py` | `EquitiesBayesianExpert` (sector-regime Stan posterior → prior) |
 | `feature_catalog.py` | Computable-feature oracle: `equities_feature_catalog()` = extractor names ∪ v7's trained names (~351); `under_used_features()` = the ~254 extractor columns v7 pruned. Grounds the synthesizer prompt, validates hypotheses at emission, seeds the deterministic proposer. |
 | `challenger_trainer.py` | Cheap abbreviated LightGBM trainer for tournament `feature_additions` challengers — the "synthesizer emits computable features" closure (the synthesizer/proposer emit catalog-grounded additions; this trains a differentiated variant the tournament can score on merit). Never auto-promotes. |
+| `paired_lever_trial.py` | VS-10 decision module for a pre-registered two-arm lever retrain: reads each arm-seed's `rank_ic_per_period.json` sidecar, pairs per-date ΔIC by seed, applies pinned `TrialThresholds` (a mechanical feasibility gate on the baseline seeds' scatter with one pre-registered K-extension, then KILL / HOLD / PROCEED on the paired ΔIC with sign-consistency across seeds; PROCEED also needs the strict 0.0563 bar; identity/cohort mismatches and a series that disagrees with the ICs recomputed from the predictions are INVALID) and simulates its own null through the same `classify` path. Decision-support only — never promotes or registers. Driver: `scripts/run_equities_paired_retrain.py`; pre-reg `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`. |
 
 ## Operating Mode
 

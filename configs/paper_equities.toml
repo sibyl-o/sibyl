@@ -2,7 +2,7 @@
 # Usage: uv run sibyl run --paper --config configs/paper_equities.toml
 #
 # Value investing: 252-day horizon, daily rebalance, conviction-weighted.
-# Top 20 stocks by v5b cross-sectional ranking model (IC=0.139).
+# Top 20 stocks by the equities_v7 cross-sectional ranker (Rank IC 0.0474 / IR 1.331, ADR-028 basis; 0.139 retired).
 
 paper_mode = true
 

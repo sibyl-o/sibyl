@@ -2,7 +2,7 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-06-10)
+## Summary Stats — SNAPSHOT as of 2026-06-10 (pre-ADR-028 basis; SUPERSEDED — CLAUDE.md "Stats" is current)
 
 - 1077 Python source + 42 R + 7 SQL + 6 Stan + 224 OCaml (lib+test) + 407 deploy units (system + user), ~349K LOC src
 - ~22,500 unit tests + integration (PR-gated + nightly on main tip per COR-9)
@@ -10,12 +10,124 @@
 - ruff src/ tests/: 0 errors; bandit SAST gated (GAP-7); Sentry error reporting (`src/sibyl/observability.py`, #814, DSN-gated)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities (+ futures plugin, ADR-003)
 - 7 exchanges + paper: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary), Bybit
-- Production models (6): NFL v3 (418 ft, 61.8% acc), Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), Equities v7 (97 ft, IC=0.139, LightGBM LambdaRank), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2; Shadow (1): Equities v8_use_meta_features (147 ft, IC=0.158, IR=1.221, PBO=0.0 — v8c demoted)
+- Production models (6): NFL v3 (418 ft, 61.8% acc), Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), Equities v7 (97 ft, IC=0.139, LightGBM LambdaRank), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2; Shadow (1): Equities v8_use_meta_features (147 ft, IC=0.158, IR=1.221, PBO=0.0 — v8c demoted) — ⚠ 2026-09-01: that shadow is label VOID (2026-09-01; artifact lost, retired-basis metrics — see `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`); Equities v7's current numbers are 0.0474 / IR 1.331 (ADR-028).
 - 37 alembic migrations · Research registry: 408 items across 22 categories
 - 134 registered models (6 production + 1 shadow + experimental/deprecated)
 - **v1.0.0 GA cut targeted 2026-06-15** (ADR-006): 11/12 gates green, C5 soak the only open gate (calendar)
 
 ## Per-Session Changelog
+
+### 2026-09-01 — VS-10: the v8 shadow was a dangling label; the re-score becomes a pre-registered paired retrain
+
+**The finding.** The task was "re-score `equities_v8_use_meta_features_2026-05-31` (IC 0.158)
+on the ADR-028 basis". It cannot be done: the registry row is `shadow_production` with
+`model_size_bytes 0`, and the directory does not exist on gmk, in `models/_archive/`, in any
+other checkout, or in ANY surviving borg archive (the 05-31 08:33 archive predates the 15:20
+training; 06-30 lists every equities dir and lacks it; June dailies pruned). Lost between
+2026-05-31 15:20Z and 06-02 (a tracked comparison JSON was reverted in the same tree at
+15:50Z 06-02); `cleanup_models.py` is ruled out by the discarded flywheel-bot commits (status
+was `shadow_production` throughout, path never re-pointed). It never wrote a live-IC row —
+`sibyl-autopilot-shadow-ic-log` fails `Opening …/model.json failed: No such file` on every
+rebalance while exiting 0, and the canary has said `hold — Cannot compare — missing ic for
+shadow` daily since 06-29. The 0.158 was also never a one-variable change from v7: the
+ablation script builds from `v8_alpha_preset` (halflife 365, `compute_pbo` True), and its
+`pbo 0.0` was on `pbo_n_splits 0`.
+
+**What shipped instead** (worktree `sibyl-vs10`, 6 parallel readers + a completeness critic
+mapped trainer / stats / registry / docs / gmk before a line was written):
+- **Quarantine**: `label VOID` boilerplate across CLAUDE.md, README, models/README +
+  CLEANUP_POLICY, ROADMAP, the equities README, `.serena/project.yml`, ADR-002/026 status
+  notes, the obsolete v9-metafeats soak runbook, llms_index + regenerated llms.txt, and the
+  forensic doc — whose committed `<<<<<<< HEAD` / `>>>>>>>` markers (since #533,
+  2026-05-31) are finally resolved with both sections kept.
+- **Verdict archive**: `scripts/backfill_research_verdicts.py` gains the shadow's row —
+  `INSUFFICIENT` (no VOID outcome exists; FAIL would over-claim), stage `revocation`,
+  `artifact_missing_unscoreable`, definition names the exact model so the fingerprint is
+  distinct from the feature-level v8-levers row.
+- **Producer side**: `compute_rank_ic` now returns the per-period IC series it always built
+  and discarded (`ics` / `period_keys` / `n_per_period`); the trainer persists
+  `rank_ic_per_period.json` + `test_predictions.parquet` and stamps `random_state` +
+  `best_iteration` into metadata; `random_state` is a config knob (default 42 keeps every
+  existing artifact byte-identical) threaded to LGBMRanker, XGB and Boruta.
+- **Decision module** `domains/equities/paired_lever_trial.py`: `TrialThresholds` pinned
+  (seeds 42/7/101; 45–55 periods with identical date sets AND identical per-date ticker
+  cohorts; both basis stamps; leak tripwire |IC| > 0.12; `noise_floor_max 0.01`;
+  `kill_delta −0.02`, `proceed_delta +0.02`, gate bar 0.0563). A mechanical FEASIBILITY
+  gate — the baseline seeds' scatter × √(2/K) must be ≤ half the rail — runs before any
+  treatment compute; then KILL/PROCEED on the paired ΔIC with sign-consistency across
+  seeds (PROCEED also needs the strict bar), HOLD modal incl. the degenerate zero-meta
+  case; an artifact must BE what its slot says (seed, arm, basis) or the trial is INVALID
+  — recorded, never a traceback, never a silent HOLD. `classify` is the one path `decide`
+  and `simulate_branches` share, so the null is simulated once INCLUDING the INVALID
+  branches (a toy-model sensitivity, labelled as such).
+- **Driver** `scripts/run_equities_paired_retrain.py`: one invocation, one IMMUTABLE
+  manifest (byte-level store hash, derived `data_end_date` by the ≥90 %-coverage rule,
+  every config hash; a mismatch refuses unless `--amendment <id>` records it), an
+  append-only `attempts.jsonl` (first completed attempt binds; no `--force`),
+  `FROZEN_BASELINE_CONFIG` as a literal so a dataclass-default drift refuses to train,
+  the live store refused without a flag, the feasibility gate applied between phases, a
+  reporting-only fixed-iteration sensitivity phase; never `_auto_register_model`; exit
+  0/1/2/3. **Re-score** `scripts/rescore_equities_artifact.py`: the `/tmp/rescore_v7.py`
+  that produced 0.0474, recovered from the transcript and committed.
+- **Pre-registration** `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`
+  — LOCKED at merge; §2 discloses every number known when thresholds were set; §5 lists what
+  the design cannot establish (identification, MDE, Boruta-reselection confound, 2–16-tree
+  early stopping, n_eff≈2, store drift, thread nondeterminism, no live skill); §6 the gmk
+  launch recipe; §7 what each branch licenses (PROCEED → a promotion pre-reg for a FRESH
+  artifact of the recipe, judged by live confirmation only — never one of the trial's own).
+  **Panel F12 (7/7 legs, raw in `.claude/handoff/2026-09-01/vs10_panel_F12_raw.md`)** drove
+  a redesign before lock: the earlier "D must exceed the within-baseline A/A range" guard
+  compared a range of three draws with a mean of three paired differences (not commensurate;
+  degenerate at K=3) → replaced by the feasibility gate; the 0.10 ceiling silently capped
+  positive-side power and was not simulated → symmetric 0.12 tripwire, simulated, with a
+  mandatory audit; artifacts were not bound to attempts/seeds → immutable manifest +
+  attempts log + identity validation; the store hash was shape-not-content → byte hashes;
+  cohort equality was by count → by ticker set. Refuted (artifacts of the abbreviated review
+  payload): the `NameError`/`TypeError`/unclosed-handle "bugs" — the real code defines
+  `failed`, uses `stats.update`, and `with open`. **Panel F13** (7 legs, raw in
+  `.claude/handoff/2026-09-01/vs10_panel_F13_raw.md`) re-reviewed the revision and drove a
+  third pass: artifacts now bind by their BYTES (a completed record whose bytes changed is
+  `tampered` and refused outright; `incomplete` retries freely; `--amendment` archives a
+  bound dir instead of overwriting it and requires a note); the code identity (git SHA /
+  dirty tree) is re-validated on every invocation and folded into `manifest_id`; the store
+  hash covers EVERY file under the frozen copy and is re-checked at scoring; the persisted IC
+  series must agree with ICs RECOMPUTED from the persisted predictions (the predictions are
+  authoritative); declared meta columns are validated (appended-0 → INVALID, kept-0 → HOLD);
+  the sensitivity phase uses EFFECTIVE trees (the configured cap when early stopping never
+  fired); and the feasibility gate gained ONE pre-registered K-extension (3→5 in the band
+  (0.0100, 0.0141]), simulated. Refuted: Kimi's "table row asymmetry" misread the sd-0.02
+  row as the sd-0.03 row (the rows are symmetric), the leak column is defined among trials
+  that passed the noise gate, and DeepSeek's "per-period tripwire" misread per-seed
+  aggregates as per-period ICs.
+  **Panel F14** (7 legs, raw in `.claude/handoff/2026-09-01/vs10_panel_F14_raw.md`) attacked
+  the F13 deltas: six legs found that `rm arm_manifest.json` read as `incomplete` and
+  retrained a slot for free — the hash-chained `attempts.jsonl` is now the AUTHORITY for
+  artifact state (started/completed records; a completed record whose dir/manifest is gone
+  is `tampered`; unrecorded artifacts are `foreign`; retries archive, never overwrite);
+  untracked file BYTES enter the code identity; every run of one decision must share one
+  identity; a K=5 verdict must re-derive its K=3 `extend` read; NaT/non-finite predictions
+  are named INVALID reasons; and training determinism — which every state rests on — is
+  MEASURED by `--determinism-check` and gates every phase. Refuted against source: the
+  simulator's `std(axis=1)`/`np.where` "bugs", set-vs-tuple, unused n_periods bounds,
+  HOLD-before-validity ordering, "global max" trees (per seed-pair), Mistral's Bonferroni.
+  **Panel F15** (7 legs, raw in `.claude/handoff/2026-09-01/vs10_panel_F15_raw.md`) then
+  attacked the F14 delta itself: the determinism license is now BOUND (store byte hash +
+  both arms' config hashes + code+RUNTIME identity) and ANCHORED as a ledger record the
+  gate requires present — stale licenses die with the store, the stack, the configs, or
+  a cut ledger; `--supersede <slot>` replaces en-masse amendment retrains; a malformed K
+  fails closed; git-identity failures are fatal; archives are collision-proof; a stale
+  `extension.json` archives under an amendment instead of dead-ending. Refuted: the
+  "arm_manifest chimera" (a non-authoritative projection — `load_arm_run` never reads it;
+  decision inputs byte-verify against the LEDGER record). Declined with reasons: retry
+  friction beyond the determinism license (a bound license makes retries provably no-ops).
+
+**Surfaced, filed, NOT in this PR:** the live `tournament.py` 0.139 baseline (VS-14);
+`sibyl-equities-revalidate` HALT<0.08 firing 2026-10-01 (VS-15, P0); the audit/canary/
+shadow-ic-log blind spots + artifact protection (VS-16); v8c/0.139 residue (VS-17); a
+conflict-marker guard (VS-18).
+
+**Operator next:** apply the backfill, void the label, then (after the lock) launch §6 —
+baseline arms → read `aa_report.json` → treatment arms — and let the number be whatever it is.
 
 ### 2026-08-02 — data-layer deploy, the SIP re-ingest that inverted equities, and the cross-section sampling root cause
 

@@ -136,7 +136,9 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
   is already survivorship-free (the trust anchor); and (c) **no free delisted-price
   source works** (yfinance returns empty for delisted names; Stooq is JS-walled), so a
   precise fix needs **paid** data (~$30–50/mo). Treat the headline `IC=0.139` as a
-  **survivor-inflated upper bound** and anchor on the live walk; the PIT-membership +
+  **survivor-inflated upper bound** (ADR-028 has since RETIRED 0.139 outright as a
+  per-ticker-phase artifact — headline is now 0.0474 / IR 1.331, gate bar 0.0563 / 1.88;
+  survivorship remains a separate, still-open bias) and anchor on the live walk; the PIT-membership +
   delisted-join fix is deferred until an absolute historical IC level is load-bearing.
 - *(Trust anchor — confirm, don't fix: `festina_ic_backtest.py` scores logged
   live predictions and is leak-free/survivorship-free by construction. Anchor
@@ -188,13 +190,7 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
   7.1G/2h13m; canary nightly). The roadmap's "absent user-timers" was cross-scope
   drift, not dormancy. Real issue: 8 cross-scope **double-fire** units (incl.
   `dx-festina-writer` one-writer-invariant + the stale v8c timers) → cleanup in flight.
-- **Conclude the `equities_v8_use_meta_features` shadow soak** — reframed (gmk
-  2026-06-16): the **live** shadow is held by the autopilot canary purely on **age**
-  (2.2wk, needs ≥4wk → matures ~early July; working correctly, no action). A
-  **separate** standalone soak scores the already-**demoted** `equities_v8c_shadow`
-  past a passed `SOAK_END_DATE`, with a 26-day-dead one-shot canary timer → **retire
-  the stale v8c machinery** (overlaps the double-fire cleanup). `MIN_PROMOTE_IC`
-  re-pin is a future step gated on ≥8 adjusted rounds, **not** the current blocker.
+- **`equities_v8_use_meta_features` shadow soak: UNCONCLUDABLE** — label VOID (2026-09-01): the registered IC 0.158 / IR 1.221 / PBO 0.0 were measured on the RETIRED per-ticker-phase basis (ADR-028; `n_periods=148` is that basis's signature, `pbo_n_splits=0` makes the PBO vacuous), and the artifact `models/equities_v8_use_meta_features_2026-05-31` is MISSING from gmk and every surviving borg archive — unrecoverable, never re-scorable. Operator action pending: demote to `deprecated`. Corrected-basis question → `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md` (pre-registered paired retrain; never a promotion). The v8c standalone soak machinery retirement (the double-fire cleanup above) stands; `MIN_PROMOTE_IC` re-pin remains a future step.
 
 **Measurement-first foundation — the July 2026 arc (ADR-021 + ADR-023).** *The
 integrity block above fixed the *scorer*; the July audit found the deeper problem —
