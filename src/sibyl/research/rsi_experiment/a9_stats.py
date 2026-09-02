@@ -103,17 +103,19 @@ def breaching_keys(
 
 
 def _trajectories_by_arm(rows: list[dict]) -> dict[tuple[str, int], list[list[dict]]]:
-    """Group rows into slot-ordered ``(round, collection_index)``
-    trajectories (the :func:`~sibyl.research.rsi_experiment.a7_replicates.
-    a7_trajectories` grouping idiom, WITHOUT its ERROR-voiding — an
-    injected ERROR row is data for A9, never a reason to drop the unit),
-    then bucket each trajectory into its ``(stream, parity)`` arm."""
+    """Group rows into ``(round, collection_index)`` trajectories (the
+    :func:`~sibyl.research.rsi_experiment.a7_replicates.a7_trajectories`
+    grouping idiom, WITHOUT its ERROR-voiding — an injected ERROR row is
+    data for A9, never a reason to drop the unit), then bucket each
+    trajectory into its ``(stream, parity)`` arm. Order within a
+    trajectory is NOT preserved or meaningful — the only consumer
+    (:func:`_precompute_arm_counts`) is an order-independent per-status
+    count tally."""
     grouped: dict[tuple[str, int, int], list[dict]] = {}
     for row in rows:
         grouped.setdefault((row["stream"], row["round"], row["collection_index"]), []).append(row)
     by_arm: dict[tuple[str, int], list[list[dict]]] = {arm: [] for arm in _ARMS}
     for (stream, _rnd, cidx), traj_rows in grouped.items():
-        traj_rows.sort(key=lambda r: (r["block"], r["slot"]))
         by_arm[(stream, cidx % 2)].append(traj_rows)
     return by_arm
 
@@ -160,17 +162,24 @@ def stratified_cluster_bootstrap(corpus: A7Corpus, *, b: int, rng: random.Random
     never move between arms; that is the "stratified" in the name, and
     the zero-variance property an all-identical-trajectories arm exhibits
     under this bootstrap is exactly the test that pins it. Deterministic
-    given ``rng`` — the only source of randomness is ``rng.randrange``."""
+    given ``rng`` — the only source of randomness is ``rng.randrange``.
+    Refuses (``ValueError``) if any arm holds zero trajectories rather
+    than fabricating an all-zero rate for it — a measurement module must
+    refuse on a structurally-impossible input, not silently substitute a
+    fictional value. Unreachable through a validated
+    :class:`A7Corpus` today: ``_validate``'s full-grid requirement
+    guarantees every ``(stream, parity)`` arm has at least
+    ``k_pairs >= 1`` trajectory."""
     counts_by_arm = _precompute_arm_counts(corpus.rows)
+    for arm, pool in counts_by_arm.items():
+        if not pool:
+            raise ValueError(f"stratified_cluster_bootstrap: empty arm {arm!r}")
     boots: list[float] = []
     for _ in range(b):
         rates: dict[tuple[str, int], dict[str, float]] = {}
         for arm in _ARMS:
             pool = counts_by_arm[arm]
             m = len(pool)
-            if m == 0:
-                rates[arm] = dict.fromkeys(A7_COMPOSITION_CLASSES, 0.0)
-                continue
             totals = [0] * _N_CLASSES
             for _draw in range(m):
                 drawn = pool[rng.randrange(m)]
@@ -242,10 +251,16 @@ def monotone_null_fired(corpus: A7Corpus) -> bool:
     return not result.ok
 
 
-def composite_fired(corpus: A7Corpus, band_pp: float) -> bool:
+def composite_fired(corpus: A7Corpus, *, band_pp: float) -> bool:
     """``True`` iff the frozen §2.4(b) composition check (verbatim — both
-    the split-half and monotone prongs live) fires at ``band_pp``
-    percentage points."""
+    the split-half and monotone prongs live) fires at ``band_pp``.
+
+    ``band_pp`` is in PERCENTAGE POINTS (e.g. ``100 * tau``) — the frozen
+    check's own convention — in deliberate contrast to every other
+    function in this module (:func:`breaching_keys` and its ``band``
+    argument included), which take rate units in ``[0, 1]``. Keyword-only
+    so a caller cannot silently pass a rate-unit ``tau`` positionally and
+    100x-tighten the check."""
     result = check_a7_composition(corpus, {**A7_CONSTANTS, "composition_band_pp": band_pp})
     return not result.ok
 

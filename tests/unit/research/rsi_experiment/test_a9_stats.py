@@ -370,8 +370,19 @@ class TestMonotoneAndCompositeFired:
         from sibyl.research.rsi_experiment.a9_stats import composite_fired
 
         corpus = _split_half_f_corpus()  # d_max == 0.5 (50pp)
-        assert composite_fired(corpus, 40.0) is True
-        assert composite_fired(corpus, 60.0) is False
+        assert composite_fired(corpus, band_pp=40.0) is True
+        assert composite_fired(corpus, band_pp=60.0) is False
+
+    def test_band_pp_is_keyword_only(self):
+        """I1: band_pp is percentage points, every other function in this
+        module takes rate units — positional call must be refused so a
+        caller cannot silently pass a rate-unit tau and 100x-tighten the
+        check."""
+        from sibyl.research.rsi_experiment.a9_stats import composite_fired
+
+        corpus = _split_half_f_corpus()
+        with pytest.raises(TypeError):
+            composite_fired(corpus, 40.0)  # type: ignore[call-arg, misc]
 
 
 class TestPermutationNullQ90:
@@ -428,7 +439,138 @@ class TestPermutationArmSizePreservation:
             assert sorted(seen[k * 6 : (k + 1) * 6]) == expected_multiset
 
 
+def _f_locked_others_vary_corpus():
+    """Stream ``f``'s trajectories are LOCKED identical: every f
+    trajectory, in BOTH parities, is the same composition (all
+    ``gated_scored``) — so under the real WITHIN-stream relabel, f's
+    per-arm rate cannot depend on which specific (identical) f
+    trajectories land in the even vs odd bucket, and ``d_f`` must be
+    exactly 0 on EVERY permutation draw. ``a_own``/``a_null`` vary
+    (heterogeneous composition, same recipe as ``_heterogeneous_corpus``)
+    so they differ from f and from each other — a mutant that pools ALL
+    THREE streams into one bag before relabeling would leak these
+    heterogeneous trajectories into f's cells and make ``d_f`` nonzero on
+    at least some draws."""
+    statuses = [
+        "gated_scored",
+        "abstained",
+        "duplicate",
+        "invalid_artifact",
+        "ineligible_identity",
+        "error",
+    ]
+
+    def status_fn(stream, cidx, b, s):
+        if stream == "f":
+            return "gated_scored"
+        idx = (cidx * 13 + b * 7 + s * 3 + len(stream)) % len(statuses)
+        return statuses[idx]
+
+    rows = _full_round(0, n_units=4, blocks=2, slots=2, status_fn=status_fn) + _full_round(
+        1, n_units=4, blocks=2, slots=2, status_fn=status_fn
+    )
+    return A7Corpus(rows, k_pairs=2, h_blocks=2, slots_per_block=2)
+
+
+class TestPermutationNullStreamLocality:
+    def test_relabel_never_pools_across_streams(self, monkeypatch):
+        """M1: pins that the relabel is WITHIN-stream only. A mutant that
+        pools all three streams into one bag before relabeling would, on
+        the fixture above, leak heterogeneous a_own/a_null trajectories
+        into f's per-permutation cells and make f's d-contribution
+        nonzero on some draws. Under the real (within-stream) relabel, f's
+        d-contribution must be exactly 0 on EVERY single draw — spying on
+        each call to ``d_max`` captures the exact per-arm rates dict the
+        permutation loop builds, before it collapses to one scalar."""
+        import sibyl.research.rsi_experiment.a9_stats as a9_stats
+        from sibyl.research.rsi_experiment.a7_corpus import A7_COMPOSITION_CLASSES
+        from sibyl.research.rsi_experiment.a9_stats import d_values
+
+        corpus = _f_locked_others_vary_corpus()
+        captured: list[dict] = []
+        real_d_max = a9_stats.d_max
+
+        def spy(rates):
+            captured.append(rates)
+            return real_d_max(rates)
+
+        monkeypatch.setattr(a9_stats, "d_max", spy)
+        n_perm = 30
+        a9_stats.permutation_null_q90(corpus, n_perm=n_perm, rng=random.Random(17))
+
+        assert len(captured) == n_perm
+        for rates in captured:
+            dv = d_values(rates)
+            for cls in A7_COMPOSITION_CLASSES:
+                assert dv[("f", cls)] == pytest.approx(0.0)
+
+
+class TestBootstrapEmptyArmRefusal:
+    def test_empty_arm_raises_naming_the_arm(self, monkeypatch):
+        """M4: the bootstrap must refuse a structurally-impossible empty
+        arm rather than fabricating an all-zero rate for it. A valid
+        A7Corpus can never actually produce an empty arm (its
+        ``_validate`` full-grid requirement guarantees every (stream,
+        parity) cell holds >=1 trajectory), so the empty arm is injected
+        by monkeypatching the precomputed counts."""
+        import sibyl.research.rsi_experiment.a9_stats as a9_stats
+
+        corpus = _heterogeneous_corpus()
+        real_counts = a9_stats._precompute_arm_counts(corpus.rows)
+        empty_arm = ("f", 0)
+        broken_counts = {**real_counts, empty_arm: []}
+        monkeypatch.setattr(a9_stats, "_precompute_arm_counts", lambda rows: broken_counts)
+
+        with pytest.raises(ValueError) as excinfo:
+            a9_stats.stratified_cluster_bootstrap(corpus, b=1, rng=random.Random(1))
+        assert repr(empty_arm) in str(excinfo.value)
+
+
+def _make_corpora_rates(f_vals, a_own_vals):
+    """Hand-built ``parity_rates()``-shaped dicts — no ``A7Corpus``
+    involved — that vary ONLY the ``gated_scored`` class for streams
+    ``f``/``a_own`` across corpora. Both parities are set equal so the
+    ``(even + odd) / 2`` series mean equals the given value exactly.
+    ``a_null`` and every other class are held constant (zero variance ->
+    NaN, excluded from the pinned assertions that use these fixtures)."""
+    from sibyl.research.rsi_experiment.a7_collector import A7_STREAMS
+    from sibyl.research.rsi_experiment.a7_corpus import A7_COMPOSITION_CLASSES
+
+    other = 0.3
+    assert set(A7_STREAMS) == {"f", "a_own", "a_null"}
+    out = []
+    for fv, av in zip(f_vals, a_own_vals, strict=True):
+        rates = {}
+        for stream, val in (("f", fv), ("a_own", av), ("a_null", other)):
+            for parity in (0, 1):
+                rates[(stream, parity)] = {
+                    cls: (val if cls == "gated_scored" else other) for cls in A7_COMPOSITION_CLASSES
+                }
+        out.append(rates)
+    return out
+
+
 class TestCrossStreamClassCorr:
+    def test_perfect_positive_correlation_pins_plus_one(self):
+        """M2: numeric pin. Kills the raw-covariance mutant (cov without
+        the ``/ denom`` normalization is 0.04, not 1.0 here) AND a
+        var_x/var_y (or mean_x/mean_y) swap — the two series are built
+        asymmetric on purpose (mean_f=0.2 vs mean_a_own=0.4, var_f=0.02 vs
+        var_a_own=0.08), so mixing up which mean/variance belongs to which
+        series changes the result away from the pinned +1.0."""
+        from sibyl.research.rsi_experiment.a9_stats import cross_stream_class_corr
+
+        corpora_rates = _make_corpora_rates([0.1, 0.2, 0.3], [0.2, 0.4, 0.6])
+        result = cross_stream_class_corr(corpora_rates)
+        assert result[("gated_scored", "f", "a_own")] == pytest.approx(1.0)
+
+    def test_perfect_negative_correlation_pins_minus_one(self):
+        from sibyl.research.rsi_experiment.a9_stats import cross_stream_class_corr
+
+        corpora_rates = _make_corpora_rates([0.1, 0.2, 0.3], [0.6, 0.4, 0.2])
+        result = cross_stream_class_corr(corpora_rates)
+        assert result[("gated_scored", "f", "a_own")] == pytest.approx(-1.0)
+
     def test_shape_and_nan_safety(self):
         from sibyl.research.rsi_experiment.a9_stats import (
             cross_stream_class_corr,
