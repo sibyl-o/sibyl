@@ -21,7 +21,7 @@ import logging
 import re
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -641,3 +641,105 @@ def test_the_failure_counters_survive_an_object_built_without_init():
     lt = LiveTrader.__new__(LiveTrader)
     assert lt._shadow_ladder_failures == 0
     assert lt._shadow_fail_logged_at == 0
+
+
+# ── approvals are COUNTED on the forecast row, never inserted as new rows ─────
+
+
+def _approval_sig(cid: str, domain: str) -> Signal:
+    return Signal(
+        contract_id=cid,
+        side=Side.YES,
+        quantity=1,
+        price_cents=50,
+        edge_cents=5,
+        model_prob=0.55,
+        confidence=0.6,
+        strategy="directional",
+        domain=domain,
+    )
+
+
+async def _approve(cid: str, domain: str, *, touched: int, raises: bool = False):
+    """Drive the real production path and report (increment_calls, create_calls)."""
+    trader, _ = _make_md_trader([cid], [_approval_sig(cid, domain)])
+    trader._record_alpha_prediction = MagicMock()
+    trader._alpha_model_identity = MagicMock(return_value=("m", 0, None))
+
+    ledger = MagicMock()
+    ledger.record_approval = MagicMock(
+        side_effect=RuntimeError("db down") if raises else MagicMock(return_value=touched)
+    )
+    if not raises:
+        ledger.record_approval.return_value = touched
+    with patch("sibyl.learning.alpha_event_ledger.AlphaEventLedger", return_value=ledger):
+        await trader._handle_market_data(cid, _md(cid), OrderBook(contract_id=cid), positions=[])
+    return ledger.record_approval, trader._record_alpha_prediction
+
+
+class TestApprovalsCountRatherThanInsert:
+    """Crypto traded six weeks recording zero decisions: 40 approvals and 12 fills
+    on its final day, zero rows. Inserting a row per approval is unbounded (a
+    mispricing outliving its order TTL re-approves every cycle) and would join a
+    crypto event's partition as an extra leg, so the ladder would stop telescoping
+    to Sigma-p ~= 1 and RPS would score a corrupted partition.
+    """
+
+    async def test_crypto_increments_and_does_NOT_create(self):
+        """The ladder already wrote this bracket's forecast."""
+        increment, create = await _approve("KXBTCD-26SEP01-B100", "crypto", touched=1)
+        increment.assert_called_once()
+        create.assert_not_called()
+
+    async def test_weather_increments_and_adds_no_SECOND_write(self):
+        """Weather's pre-gate write recorded the forecast; before this its
+        post-approval write was silently deduped by `_forecast_seen`, so weather
+        had never recorded a decision either.
+
+        Asserted as a call COUNT, not `assert_not_called`: weather legitimately
+        takes the pre-gate path in the same `_handle_market_data` pass, so exactly
+        one create is expected and the approval must not add another.
+        """
+        increment, create = await _approve("KXHIGHNY-26SEP01-B84", "weather", touched=1)
+        increment.assert_called_once()
+        assert create.call_count == 1, "the pre-gate write, and no second row"
+
+    async def test_nfl_with_no_forecast_row_still_CREATES(self):
+        """nfl/mlb/nhl/economics have no pre-gate writer — this write IS their
+        forecast row and always has been. Swapping straight to an increment would
+        have recorded nothing at all for them."""
+        increment, create = await _approve("KXNFLGAME-26SEP08KCBAL-KC", "nfl", touched=0)
+        increment.assert_called_once()
+        create.assert_called_once()
+
+    async def test_nfl_RE_approval_increments_and_does_not_add_a_second_row(self):
+        """The case that actually proves boundedness, and the one my first pass
+        missed — mutation-testing "ignore the increment result" reddened nothing
+        without it.
+
+        nfl creates its row on first approval. Every later approval on the same
+        contract must be a counter bump: this is the path a mispricing outliving
+        its order TTL takes ~100 times a day per contract, and inserting there is
+        the ~20k-rows/day flood the counter design exists to prevent.
+        """
+        increment, create = await _approve("KXNFLGAME-26SEP08KCBAL-KC", "nfl", touched=1)
+        increment.assert_called_once()
+        create.assert_not_called()
+
+    async def test_a_failed_increment_still_creates_for_nfl(self):
+        """The fallback sits OUTSIDE the try. Wrapping both meant an increment
+        failure skipped the create and nfl recorded NOTHING — caught by the
+        pre-existing test_handle_market_data_nfl_still_records_midloop."""
+        _, create = await _approve("KXNFLGAME-26SEP08KCBAL-KC", "nfl", touched=0, raises=True)
+        create.assert_called_once()
+
+    async def test_a_failed_increment_does_NOT_create_for_crypto(self):
+        """Losing one decision is bad; corrupting the forecast series is worse.
+
+        A created crypto row joins the event's partition as an extra leg with a
+        different predicted_prob. Domains WITH a forecast writer must not have one
+        synthesised here — a missing row means that writer failed, and papering
+        over it hides the real fault.
+        """
+        _, create = await _approve("KXBTCD-26SEP01-B100", "crypto", touched=0, raises=True)
+        create.assert_not_called()

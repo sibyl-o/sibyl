@@ -2429,8 +2429,7 @@ class LiveTrader:
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
                 # end-of-cycle single-writer's job — suppress the mid-loop write so
                 # the whole ladder shares ONE snapshot (single-writer, single-snapshot).
-                if not self._crypto_records_end_of_cycle(signal):
-                    self._record_alpha_prediction(signal)
+                self._record_approval(signal)
                 if self._foreign_contract_blocked(result.signal.contract_id):
                     continue
                 if not self._trade_approval_check(result.signal):
@@ -2771,8 +2770,7 @@ class LiveTrader:
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
                 # end-of-cycle single-writer's job — suppress the mid-loop write so
                 # the whole ladder shares ONE snapshot (single-writer, single-snapshot).
-                if not self._crypto_records_end_of_cycle(signal):
-                    self._record_alpha_prediction(signal)
+                self._record_approval(signal)
                 # NOTE: Signal metadata is modified below AFTER risk check approval.
                 # This is a known issue (audit C18): the risk-checked parameters
                 # may not match execution. Only metadata (execution_style) is
@@ -6447,14 +6445,13 @@ class LiveTrader:
             # the @production-resolved id (scoreboard-scoped; sports paper configs
             # use model_dir="@production" with NO [tournament] block, so this is
             # their only source), then any id the signal itself carries.
-            model_id = (
-                self._config.tournament_model_id
-                or self._config.production_model_id
-                or ((signal.metadata or {}).get("model_id") if signal.metadata else None)
-            )
-            if not model_id:
+            # Extracted into `_alpha_model_identity` so the APPROVAL path cannot
+            # drift from this RECORD path; `None` here means unresolvable, which
+            # #2014's caller reads as "no row was written" (it tests `is not None`).
+            identity = self._alpha_model_identity(signal)
+            if identity is None:
                 return None
-            version, model_dir = self._resolve_alpha_model_identity(model_id)
+            model_id, version, model_dir = identity
 
             from sibyl.learning.alpha_event_ledger import (
                 AlphaEventLedger,
@@ -6555,6 +6552,97 @@ class LiveTrader:
         # this method swallows every failure by design, so an incrementing counter
         # beside the call reports success for suppressed and failed writes alike.
         return None
+
+    def _alpha_model_identity(self, signal: Any) -> tuple[str, int | None, Any] | None:
+        """(model_id, version, model_dir) for the ledger, or None if unresolvable.
+
+        Extracted so the APPROVAL path cannot drift from the RECORD path. They must
+        resolve the same identity or an approval would increment a different
+        model's forecast row — or, more likely, no row at all, which is a silent
+        no-op of exactly the kind this repair exists to remove.
+
+        Priority: the tournament id (which also arms the validator-outcome bridge
+        — crypto/nfl set it), then the @production-resolved id (scoreboard-scoped;
+        sports paper configs use model_dir="@production" with no [tournament]
+        block, so it is their only source), then any id the signal carries.
+        """
+        model_id = (
+            self._config.tournament_model_id
+            or self._config.production_model_id
+            or ((signal.metadata or {}).get("model_id") if signal.metadata else None)
+        )
+        if not model_id:
+            return None
+        version, model_dir = self._resolve_alpha_model_identity(model_id)
+        return model_id, version, model_dir
+
+    def _record_approval(self, signal: Any) -> None:
+        """Count an approval on the forecast row, creating one only if none exists.
+
+        A decision is a counter, never a row: approvals are not rare (a mispricing
+        outliving its order TTL re-approves the same contract every cycle), and a
+        second row for a traded crypto bracket would join its event's partition as
+        an extra leg with a different predicted_prob, so the ladder would stop
+        telescoping to Σp≈1 and RPS would be scored over a corrupted partition.
+
+        Increment-if-exists, else create, because the domains differ in what they
+        have already written by this point:
+
+          crypto   the end-of-cycle ladder wrote the bracket's forecast -> increment
+                   (before this, both call sites were suppressed and NOTHING was
+                   recorded: 40 approvals and 12 fills on its final day, zero rows)
+          weather  the pre-gate write recorded the forecast -> increment (before
+                   this the post-approval write was silently deduped by
+                   `_forecast_seen`, so weather has never recorded a decision)
+          nfl/mlb/ no pre-gate write, so the first approval must still CREATE the
+          nhl/econ row exactly as before; only re-approvals increment. Swapping
+                   straight to an increment would have recorded nothing at all for
+                   them.
+
+        Bounded either way: at most one row per contract, and every later approval
+        is a counter bump. Fail-soft — recording a decision must never break it.
+        """
+        touched = 0
+        # Identity is needed to ADDRESS a row, so an unresolvable one only skips
+        # the increment — it must not skip the fallback. `_record_alpha_prediction`
+        # does its own identity handling and returns early itself, and short-
+        # circuiting ahead of it changed behaviour for signals carrying no model id.
+        identity = self._alpha_model_identity(signal)
+        try:
+            if identity is not None:
+                from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+
+                model_id, version, _ = identity
+                touched = AlphaEventLedger().record_approval(
+                    contract_id=str(signal.contract_id),
+                    model_id=str(model_id),
+                    model_version=version,
+                    approved_at=datetime.now(UTC),
+                )
+        except Exception:  # noqa: BLE001 — SAFETY: never break the trade path
+            # Deliberately OUTSIDE the fallback below. Wrapping both meant an
+            # increment failure skipped the create too, and nfl recorded NOTHING —
+            # caught by test_handle_market_data_nfl_still_records_midloop.
+            logger.debug("alpha ledger record_approval failed", exc_info=True)
+
+        if touched:
+            return
+
+        # No forecast row to count against. Whether creating one is right depends
+        # on whether the domain HAS a forecast writer:
+        #
+        #   has one (weather pre-gate, crypto ladder) — a missing row means that
+        #     writer failed, and creating a decision row here would paper over it.
+        #     For crypto it would also join the event's partition as an extra leg
+        #     with a different predicted_prob, so the ladder would stop telescoping
+        #     to Σp≈1 and RPS would be scored over a corrupted partition. Losing one
+        #     decision is worse than nothing; corrupting the forecast series is
+        #     worse than that.
+        #   has none (nfl/mlb/nhl/economics) — this write IS their forecast row and
+        #     always has been. Creating it preserves today's behaviour exactly.
+        if self._is_pre_gate_record_signal(signal):
+            return
+        self._record_alpha_prediction(signal)
 
     def _crypto_records_end_of_cycle(self, signal: Any) -> bool:
         """True iff this signal is a crypto scalar-bracket forecast, which records
