@@ -216,6 +216,13 @@ class DriftSpec:
     exactly (both halves share the identical formula), while the marginal
     ineligible rate rises to b + delta*(1-b), i.e. by delta*(1-b) above
     baseline.
+
+    Realized-dose attenuation (final-review Minor 1, panel-flagged with
+    Ruling 4): because nuisance consumption takes priority, drift only
+    reaches the ~(1 - 0.0193) of slots the 1.0x nuisance layer leaves, so
+    the realized between-half gap is (1 - p_nuis)*delta ~= 0.0981 at the
+    registered delta = 0.100 — a ~2% shortfall in the STRICTLY
+    conservative direction (POW reads lower; VACUOUS licenses nothing).
     """
 
     kind: Literal["parity_asymmetric", "parity_symmetric"]
@@ -398,6 +405,10 @@ class _C4NuisanceDriftGenerator:
                 "than this trajectory's geometry allows"
             )
 
+        # The key deliberately omits the nuisance CELL, so one uniform serves all
+        # three cells and injections NEST across them — a coupling strictly
+        # stronger than prereg §3.3's "the nuisance draws independent given the
+        # cell" (variance-reducing for the paired FF diagnostic; panel-flagged).
         u = self._uniform(
             f"a9-nuisance|{self._corpus_seed}|{self._stream}|{self._rnd}|"
             f"{self._cidx}|{block}|{slot}"
