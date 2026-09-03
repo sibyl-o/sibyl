@@ -262,6 +262,20 @@ IMPORTED_FROZEN_MODULES: tuple[str, ...] = (
     "sibyl.research.rsi_experiment.canary",
 )
 
+#: A9's OWN computing modules — not covered by the §6.1.2 freeze tripwire
+#: (that catalog is the A7 lineage's, per :data:`REQUIRED_FROZEN_SURFACES`)
+#: but responsible for every C4 number this driver produces: the seam
+#: generator, the derivation/verdict statistics, and the artifact sealer.
+#: Only the driver script's own sha rode the manifest before; these carried
+#: none. Hashed the same imported-bytes way as :func:`_assert_imported_bytes`
+#: — through each module's own resolved ``__file__``, never a guessed path —
+#: and recorded in :func:`_common_metadata` as ``a9_module_shas``.
+A9_COMPUTING_MODULES: tuple[str, ...] = (
+    "sibyl.research.rsi_experiment.a9_seam",
+    "sibyl.research.rsi_experiment.a9_stats",
+    "sibyl.research.rsi_experiment.a9_artifacts",
+)
+
 #: The freeze CATALOG's own owner. Every ``want`` the tripwire compares against
 #: is read out of this file's ``FROZEN_HASHES``/``INSTRUMENT_HASHES`` tables, so
 #: an edited catalog can declare any tree to be the frozen one and the tripwire
@@ -1084,6 +1098,43 @@ def _driver_sha() -> str:
     return _DRIVER_SHA
 
 
+_A9_MODULE_SHAS: dict[str, str] | None = None
+
+
+def _a9_module_shas() -> dict[str, str]:
+    """sha256 of every :data:`A9_COMPUTING_MODULES` file, resolved through its
+    own imported ``__file__`` — the same imported-bytes discipline
+    :func:`_assert_imported_bytes` uses for the frozen A7 surfaces, applied to
+    the modules that carry it. Only ``_driver_sha`` rode the manifest before;
+    the seam generator, the stats, and the artifact sealer did not, so an
+    artifact could not say what computed IT.
+
+    Keyed by the path relative to :func:`repo_root`, matching the convention
+    ``frozen_surface_sha256`` already uses — falling back to the absolute path
+    for the (untested-in-tree) case of a module resolving from outside the
+    repo, so that oddity is visible in the artifact rather than swallowed by
+    a ``ValueError``. Cached: nothing under ``sibyl.research.rsi_experiment``
+    is reloaded mid-process, so re-hashing it per attempt buys nothing.
+    """
+    global _A9_MODULE_SHAS
+    if _A9_MODULE_SHAS is None:
+        root = repo_root()
+        out: dict[str, str] = {}
+        for name in A9_COMPUTING_MODULES:
+            mod = importlib.import_module(name)
+            loaded = getattr(mod, "__file__", None)
+            if loaded is None:  # pragma: no cover - unreachable for a file-backed module
+                continue
+            path = Path(loaded).resolve()
+            try:
+                key = path.relative_to(root).as_posix()
+            except ValueError:
+                key = str(path)
+            out[key] = sha256_file(path)
+        _A9_MODULE_SHAS = out
+    return _A9_MODULE_SHAS
+
+
 # ============================================================================
 # Per-corpus reduction + families
 # ============================================================================
@@ -1752,6 +1803,7 @@ def _common_metadata(cfg: _RunConfig, st: _Preflight) -> dict[str, Any]:
         "prereg_sha256": st.prereg_sha,
         "feasibility": dict(st.feasibility),
         "driver_sha256": _driver_sha(),
+        "a9_module_shas": dict(_a9_module_shas()),
         "persisted_corpora": persisted_corpora_shas(cfg),
     }
 

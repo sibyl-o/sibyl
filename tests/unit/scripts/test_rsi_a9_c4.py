@@ -2024,6 +2024,45 @@ def test_a_refusal_after_the_derivation_keeps_the_derivation_and_binding_cell(
 
 
 @pytest.mark.timeout(180)
+def test_the_checkpoint_manifest_write_survives_a_death_before_finalization(tmp_path, monkeypatch):
+    """The checkpoint's whole reason to exist: a process killed between
+    ``derive_tau`` and the end-of-run finalization must still leave
+    ``manifest.json`` carrying the binding cell — because NEITHER the
+    finalization NOR the ordinary sealed-refusal path runs in that scenario.
+
+    A ``SystemExit`` raised from the first post-derivation family step is
+    ``BaseException`` and propagates through ``run()`` untouched (the same
+    shape a kill signal produces — see the ``KeyboardInterrupt`` sibling
+    above), so ``_seal_refusal``/``_write_outcome`` never execute. The ONLY
+    thing that can have put anything in ``manifest.json`` by the time this
+    assertion runs is ``_checkpoint_manifest`` itself: a mutant that guts its
+    body to a no-op (call site left intact) leaves every other test in this
+    file green while this scenario writes nothing at all.
+    """
+    cfg, ov = _mini_env(tmp_path)
+
+    def die(*a, **k):
+        raise SystemExit(9)
+
+    monkeypatch.setattr(drv, "collect_h0_family", die)
+
+    with pytest.raises(SystemExit):
+        drv.run(cfg, ov)
+
+    manifest_path = cfg.out_dir / "manifest.json"
+    assert manifest_path.exists(), "the derivation checkpoint never wrote manifest.json"
+    attempts = json.loads(manifest_path.read_text())["attempts"]
+    assert [a["attempt"] for a in attempts] == [1]
+    last = attempts[-1]
+    assert last["metadata"]["mode"] == "derivation_checkpoint"
+    assert last["binding_cell"] is not None
+    assert last["binding_cell"] in drv.NUISANCE_CELLS
+    # nothing has been decided at a checkpoint — verdict.json is the one
+    # artifact a reader is entitled to treat as an outcome
+    assert not (cfg.out_dir / "verdict.json").exists()
+
+
+@pytest.mark.timeout(180)
 def test_the_checkpoint_is_REWRITTEN_by_the_finalization_not_appended(tmp_path):
     """One attempt, one record. The checkpoint writes at the attempt's own
     number against the same prior lineage, so the completed record replaces it
@@ -2084,6 +2123,35 @@ def test_the_manifest_seals_every_retained_corpus_file(tmp_path):
         if p.is_file()
     }
     assert on_disk == set(sealed)
+
+
+# ---------------- K: a9's own computing modules are provenance-stamped ----
+
+
+def test_a9_module_shas_are_recorded_and_match_the_files(tmp_path):
+    """Only the driver script's own sha rode the manifest before — the seam
+    generator, the derivation/verdict statistics, and the artifact sealer
+    (``a9_seam.py``/``a9_stats.py``/``a9_artifacts.py``) carried none, even
+    though every C4 number runs through them. ``_common_metadata`` now stamps
+    all three, keyed by their path relative to the repo root and hashed off
+    the SAME bytes on disk — never a guessed path."""
+    cfg, ov = _mini_env(tmp_path)
+    drv.run(cfg, ov)
+
+    shas = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]["metadata"][
+        "a9_module_shas"
+    ]
+    expected_suffixes = {
+        "a9_seam.py": "sibyl.research.rsi_experiment.a9_seam",
+        "a9_stats.py": "sibyl.research.rsi_experiment.a9_stats",
+        "a9_artifacts.py": "sibyl.research.rsi_experiment.a9_artifacts",
+    }
+    assert len(shas) == 3
+    for rel, sha in shas.items():
+        assert rel.endswith(tuple(expected_suffixes))
+        path = drv.repo_root() / rel
+        assert path.is_file(), rel
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == sha, rel
 
 
 # ---------------- O: the duplicated quantile convention -------------------
