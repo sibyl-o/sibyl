@@ -160,6 +160,13 @@ SEALED_CORPUS_REL = "data/research/rsi_run4_a7"
 #: asserted" — a sha alone is not checkable; the bytes it hashes must exist.
 PARAMETER_FILE_NAME = "c4_parameters.json"
 
+#: The §7.5 attempt-lineage FILE of record. Named so ``preserve_manifest``
+#: (Ruling 19) can compare a refusal's ``preserved_path`` against THIS path
+#: explicitly rather than merely asking "was anything preserved" — a future
+#: refusal that preserves some OTHER file must still append its own attempt
+#: record here.
+MANIFEST_FILE_NAME = "manifest.json"
+
 #: The ONE modeled ERROR class (§2.4's ``p_error`` injection vehicle). The
 #: frozen collector renders an uncaught slot exception as
 #: ``"error: {type(exc).__name__}: {exc}"`` into the row's ``invalid_text``
@@ -210,7 +217,7 @@ ARTIFACT_NAMES: tuple[str, ...] = (
     "c4_seam_verification.json",
     "c4_diagnostics.json",
     "verdict.json",
-    "manifest.json",
+    MANIFEST_FILE_NAME,
 )
 
 _EXIT_CODES = {
@@ -1048,10 +1055,21 @@ def _pre_parameter_identity(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight)
     # allocation that swallowed r=1001 must refuse before a single corpus is
     # generated, not after the sacrificial one has already been spent.
     analysis_families(ov)
-    manifest_path = cfg.out_dir / "manifest.json"
+    manifest_path = cfg.out_dir / MANIFEST_FILE_NAME
     if manifest_path.exists():
         try:
-            st.prior_attempts = json.loads(manifest_path.read_text())["attempts"]
+            raw_attempts = json.loads(manifest_path.read_text())["attempts"]
+            # A manifest that PARSES but whose "attempts" is not a list of
+            # per-attempt objects (a dict, a list of scalars, ...) must be
+            # exactly as unusable for the §7.5 identity check as unreadable
+            # bytes — validated HERE, inside the try, so it becomes the SAME
+            # preserving refusal rather than an uncaught KeyError/
+            # AttributeError escaping run() from the subscript below.
+            if not isinstance(raw_attempts, list) or not all(
+                isinstance(a, dict) for a in raw_attempts
+            ):
+                raise ValueError(f"'attempts' must be a list of objects, got {raw_attempts!r}")
+            st.prior_attempts = raw_attempts
         except (ValueError, KeyError, OSError) as exc:
             raise StructuralRefusal(
                 f"manifest at {manifest_path} is unreadable ({exc}) — a lineage whose "
@@ -1329,7 +1347,7 @@ def _write_outcome(
         attempt=attempt,
         metadata={**metadata, "parameter_file": param_file},
     )
-    write_sealed(cfg.out_dir / "manifest.json", {"attempts": [*prior_attempts, record]})
+    write_sealed(cfg.out_dir / MANIFEST_FILE_NAME, {"attempts": [*prior_attempts, record]})
 
 
 def _refusal_verdict(st: _Preflight, exc: StructuralRefusal) -> dict[str, Any]:
@@ -1386,7 +1404,7 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
             attempt=st.attempt,
             prior_attempts=st.prior_attempts,
             metadata=_refusal_metadata(st, exc),
-            preserve_manifest=exc.preserved_path is not None,
+            preserve_manifest=exc.preserved_path == str(cfg.out_dir / MANIFEST_FILE_NAME),
         )
         print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
         return 1
@@ -1415,7 +1433,7 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
                 "driver_sha256": _driver_sha(),
             },
         )
-        write_sealed(cfg.out_dir / "manifest.json", {"attempts": [*st.prior_attempts, record]})
+        write_sealed(cfg.out_dir / MANIFEST_FILE_NAME, {"attempts": [*st.prior_attempts, record]})
         # exit 0 here is VALID's code, and this run produced NO verdict — say
         # so on stdout, unmistakably, so a reader (or a log grep) cannot take
         # a clean exit for an adoption
@@ -1436,7 +1454,7 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
             attempt=st.attempt,
             prior_attempts=st.prior_attempts,
             metadata=_refusal_metadata(st, exc),
-            preserve_manifest=exc.preserved_path is not None,
+            preserve_manifest=exc.preserved_path == str(cfg.out_dir / MANIFEST_FILE_NAME),
         )
         print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
         return 1

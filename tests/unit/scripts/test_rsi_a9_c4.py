@@ -1108,6 +1108,7 @@ def test_an_unreadable_manifest_is_PRESERVED_not_overwritten(tmp_path):
     assert verdict["deciding_quantity"] == "precondition:parameter_identity"
     assert verdict["preserved_path"] == str(manifest)
     assert str(manifest) in verdict["detail"]
+    assert set(verdict) == _REFUSAL_VERDICT_SCHEMA
     # the outcome is still sealed — preservation suppresses the manifest ALONE
     assert (cfg.out_dir / drv.PARAMETER_FILE_NAME).exists()
 
@@ -1123,8 +1124,93 @@ def test_an_ordinary_refusal_still_appends_to_the_manifest(tmp_path):
     assert drv.run(cfg, ov) == 1
     verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
     assert verdict["preserved_path"] is None
+    assert set(verdict) == _REFUSAL_VERDICT_SCHEMA
     attempts = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"]
     assert [a["attempt"] for a in attempts] == [1]
+
+
+@pytest.mark.timeout(180)
+def test_a_non_manifest_preservation_still_appends_to_the_manifest(tmp_path, monkeypatch):
+    """Two-site fix: ``preserve_manifest`` must be keyed on the MANIFEST path
+    specifically, not merely "was anything preserved" (``exc.preserved_path
+    is not None``). A future refusal whose evidence lives at some OTHER path
+    must still append its own attempt record to ``manifest.json`` — the old
+    derivation would have silently suppressed it because *some* file was
+    preserved, just not the manifest.
+
+    ``operator_signature`` (the second precondition) is swapped for a fake
+    that preserves a DIFFERENT file, so this exercises the real
+    ``PRECONDITION_ORDER``/``_preflight`` plumbing rather than hand-building
+    a ``StructuralRefusal``.
+    """
+    cfg, ov = _mini_env(tmp_path)
+    other = cfg.out_dir / "some_other_evidence.json"
+
+    def fake_operator_signature(cfg, ov, st):
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text("evidence this refusal is about")
+        raise drv.StructuralRefusal(
+            "refusing about a different file entirely",
+            precondition="operator_signature",
+            preserved_path=str(other),
+        )
+
+    monkeypatch.setitem(drv._PRECONDITIONS, "operator_signature", fake_operator_signature)
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["preserved_path"] == str(other)
+    assert set(verdict) == _REFUSAL_VERDICT_SCHEMA
+    # the manifest must still be written — this refusal's evidence lives at
+    # `other`, not at manifest.json, so nothing here licenses suppressing it
+    manifest = json.loads((cfg.out_dir / "manifest.json").read_text())
+    assert [a["attempt"] for a in manifest["attempts"]] == [1]
+    assert other.exists(), "the actually-preserved file should still be there too"
+
+
+# ---------------- Finding 5: manifest.attempts must be TYPE-validated -----
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"attempts": {"a": 1}},
+        {"attempts": [1, 2]},
+    ],
+    ids=["attempts_is_a_dict", "attempts_is_a_list_of_non_dicts"],
+)
+def test_a_manifest_with_wrongly_typed_attempts_is_the_same_preserving_refusal(tmp_path, payload):
+    """REPRODUCED bug: a manifest that PARSES but whose ``attempts`` is the
+    wrong type escaped the ``(ValueError, KeyError, OSError)`` catch in
+    ``_pre_parameter_identity`` — ``{"attempts": {"a": 1}}`` reached
+    ``st.prior_attempts[0]`` as an uncaught ``KeyError`` (dict keys are
+    strings, not ``0``), and ``{"attempts": [1, 2]}`` reached
+    ``st.prior_attempts[0].get(...)`` as an uncaught ``AttributeError`` (an
+    ``int`` has no ``.get``) — either way, propagating out of ``run()``
+    entirely: no sealed verdict, no preservation.
+
+    Fixed by validating ``attempts`` is a list of dicts INSIDE the try, so
+    both payloads become the exact SAME preserving refusal as the
+    unreadable-manifest case: the corrupt bytes survive byte-identical and
+    the verdict names the path.
+    """
+    cfg, ov = _mini_env(tmp_path)
+    cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    manifest = cfg.out_dir / "manifest.json"
+    corrupt = json.dumps(payload).encode()
+    manifest.write_bytes(corrupt)
+
+    assert drv.run(cfg, ov) == 1
+    assert manifest.read_bytes() == corrupt, "the malformed manifest was overwritten"
+
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["verdict"] == "STRUCTURAL_REFUSAL"
+    assert verdict["deciding_quantity"] == "precondition:parameter_identity"
+    assert verdict["preserved_path"] == str(manifest)
+    assert set(verdict) == _REFUSAL_VERDICT_SCHEMA
+    # the outcome is still sealed — preservation suppresses the manifest ALONE
+    assert (cfg.out_dir / drv.PARAMETER_FILE_NAME).exists()
 
 
 @pytest.mark.timeout(180)
@@ -1318,6 +1404,55 @@ _ARTIFACT_SCHEMA: dict[str, set[str]] = {
 #: One attempt record's key set (``a9_artifacts.build_manifest``'s shape).
 _ATTEMPT_SCHEMA = {"artifacts", "binding_cell", "param_sha", "attempt", "metadata"}
 
+#: One level down: ``c4_derivation.json["per_cell"][<cell>]``'s inner key
+#: set, pinned the same way as the top-level schema — a per-cell key added,
+#: renamed, or dropped (``ecdf_density_at_q90`` in particular, §3.1's anchor
+#: check) is a change to the file the A10 amendment reads off.
+_PER_CELL_INNER_SCHEMA: set[str] = {
+    "tau_min_cell",
+    "bootstrap",
+    "ecdf_density_at_q90",
+    "observed_d_max",
+    "icc",
+}
+
+#: ``c4_diagnostics.json``'s nested sub-dicts, one level down. The
+#: ``monotone_null_rate``/``composite_null_rate`` prongs are proven live
+#: (not merely schema-pinned) in the E2E test itself, via the independent
+#: recomputation below.
+_DIAGNOSTICS_NESTED_SCHEMA: dict[str, set[str]] = {
+    "pow_prime": {
+        "rate",
+        "ci",
+        "n",
+        "drift",
+        "same_cell_comparator_ff_1.0x",
+        "same_cell_comparator_ci",
+    },
+    "tau_hat_spread": {
+        "n_corpora",
+        "values",
+        "summary_n",
+        "summary_mean",
+        "summary_p50",
+        "summary_p90",
+        "summary_p95",
+        "summary_max",
+    },
+    "permutation_null_q90": {"value", "n_perm", "cell", "bootstrap_q90"},
+}
+
+#: The refusal-shape ``verdict.json`` (Ruling 19) is a DIFFERENT, unpinned
+#: shape from the full-run verdict in ``_ARTIFACT_SCHEMA`` — five keys, named
+#: here so both Ruling-19 tests assert it explicitly.
+_REFUSAL_VERDICT_SCHEMA: set[str] = {
+    "verdict",
+    "deciding_quantity",
+    "detail",
+    "preconditions_run",
+    "preserved_path",
+}
+
 
 def _e2e_env(tmp_path: Path):
     """The Task-6 end-to-end scale: a REAL full run of every family, shrunk
@@ -1325,12 +1460,24 @@ def _e2e_env(tmp_path: Path):
     R₀=20 (dosed twice unless the binding cell is 1.0×) + R₁=20 + R₁′=5,
     against a 2×2×2 geometry. Nothing else is stubbed: the freeze tripwire
     re-hashes the 27 genuine frozen surfaces and the collector, loader,
-    bootstrap, permutation null and verdict predicate all run for real."""
+    bootstrap, permutation null and verdict predicate all run for real.
+
+    ``n_rounds=2`` (not ``_mini_env``'s default of 1): with a single round,
+    every corpus's per-round series has length < 2 and
+    ``monotone_null_fired`` is STRUCTURALLY False everywhere (see
+    ``test_a_single_round_corpus_makes_the_monotone_prong_structurally_
+    silent``), which makes the sealed ``monotone_null_rate``/
+    ``composite_null_rate`` always 0.0 regardless of what the writer does —
+    a mutant hardcoding ``rec["monotone_fired"] = False`` would be invisible
+    to any check run at that scale. Two rounds make the OR-half of the
+    composite check EVALUABLE for every corpus in the run.
+    """
     return _mini_env(
         tmp_path,
         k_pairs=2,
         h_blocks=2,
         slots_per_block=2,
+        n_rounds=2,
         b_resamples=200,
         r0=20,
         r1=20,
@@ -1341,16 +1488,48 @@ def _e2e_env(tmp_path: Path):
 
 
 @pytest.mark.timeout(600)
-def test_end_to_end_miniature_seals_the_pinned_schemas_and_is_reproducible(tmp_path):
+def test_end_to_end_miniature_seals_the_pinned_schemas_and_is_reproducible(tmp_path, monkeypatch):
     """The full driver, end to end, at miniature scale (brief Step 1).
 
     Asserts four things a per-function test cannot: every §6.3 artifact is
-    written; each one's TOP-LEVEL key set is exactly the pinned schema; the
-    §7.5 parameter sha is byte-identical across two independent attempts in
-    the same lineage; and the process exit code is the §7.1 mapping of the
-    verdict the sealed numbers themselves imply.
+    written; each one's TOP-LEVEL (and, for the two nested structures §6.3
+    depends on most, one-level-down) key set is exactly the pinned schema;
+    the §7.5 parameter sha is byte-identical across two independent attempts
+    in the same lineage; and the process exit code is the §7.1 mapping of
+    the verdict the sealed numbers themselves imply.
+
+    It also proves the monotone/composite diagnostic WIRING rather than
+    merely its schema: ``_e2e_env`` runs at ``n_rounds=2`` so the composite's
+    monotone OR-half is evaluable for every H0 corpus (at ``n_rounds=1`` it
+    is structurally False everywhere, and the sealed rates would be 0.0
+    regardless of what the writer does — see ``_e2e_env``'s docstring). The
+    H0 corpora are captured as ``make_corpus`` produces them and the
+    ``monotone_null_rate``/``composite_null_rate`` numbers are recomputed
+    INDEPENDENTLY of ``reduce_corpus`` (calling ``a9_stats.monotone_null_
+    fired``/``drv.composite_fired_at`` directly on the captured corpora), so
+    a mutant hardcoding ``rec["monotone_fired"] = False`` — or swapping the
+    ``binding_cell``/``1.0x`` sub-keys of ``composite_null_rate`` — disagrees
+    with this recomputation even though it agrees with itself.
     """
     cfg, ov = _e2e_env(tmp_path)
+    fams = drv.analysis_families(ov)
+    h0_indices = set(fams["h0"])
+
+    # capture every H0-family corpus (both the binding-cell dose and the
+    # 1.0x re-dose, when one happens) as the driver itself generates it —
+    # BEFORE reduce_corpus ever sees it, so this recomputation cannot share
+    # a bug with reduce_corpus's own dict-building code.
+    captured_h0: dict[tuple[int, float], A7Corpus] = {}
+    real_make_corpus = drv.make_corpus
+
+    def spy_make_corpus(*, index, cell, drift, **kwargs):
+        corpus = real_make_corpus(index=index, cell=cell, drift=drift, **kwargs)
+        if index in h0_indices and drift is None:
+            captured_h0[(index, cell)] = corpus
+        return corpus
+
+    monkeypatch.setattr(drv, "make_corpus", spy_make_corpus)
+
     rc = drv.run(cfg, ov)
     out = cfg.out_dir
 
@@ -1365,6 +1544,13 @@ def test_end_to_end_miniature_seals_the_pinned_schemas_and_is_reproducible(tmp_p
     for attempt in sealed["manifest.json"]["attempts"]:
         assert set(attempt) == _ATTEMPT_SCHEMA
 
+    # one level down: the nested structures §6.3's contents most depend on
+    for cell_key, detail in sealed["c4_derivation.json"]["per_cell"].items():
+        assert set(detail) == _PER_CELL_INNER_SCHEMA, f"per_cell[{cell_key}] keys drifted"
+    diagnostics = sealed["c4_diagnostics.json"]
+    for key, want in _DIAGNOSTICS_NESTED_SCHEMA.items():
+        assert set(diagnostics[key]) == want, f"{key} keys drifted"
+
     # §7.1: the exit code is the mapping of the verdict, and the verdict is
     # what the predicate says about the numbers sealed beside it
     verdict = sealed["verdict.json"]
@@ -1378,13 +1564,44 @@ def test_end_to_end_miniature_seals_the_pinned_schemas_and_is_reproducible(tmp_p
     assert rc in (0, 2)
 
     # the families really ran at the registered sizes
-    fams = drv.analysis_families(ov)
     assert [e["r"] for e in sealed["c4_operating_characteristics.json"]["d_max_binding"]] == list(
         fams["h0"]
     )
     assert [e["r"] for e in sealed["c4_power.json"]["d_max"]] == list(fams["h1"])
     assert sealed["c4_diagnostics.json"]["pow_prime"]["n"] == ov.r1_prime
     assert set(sealed["c4_derivation.json"]["per_cell"]) == {str(c) for c in drv.NUISANCE_CELLS}
+
+    # the monotone/composite wiring, proven live: every captured H0 corpus
+    # really did collect 2 rounds, and the independently-recomputed rates
+    # equal the sealed ones EXACTLY — cell by cell, prong by prong.
+    binding_cell = verdict["binding_cell"]
+    tau = verdict["tau"]
+    assert captured_h0, "no H0 corpora were captured — the spy's filter is wrong"
+    assert all(corpus.n_rounds == 2 for corpus in captured_h0.values())
+
+    def _independent_rate(cell: float, fn) -> float:
+        keys = [k for k in captured_h0 if k[1] == cell]
+        assert keys, f"no H0 corpora captured at cell={cell}"
+        flags = [fn(captured_h0[k]) for k in keys]
+        return sum(1 for f in flags if f) / len(flags)
+
+    monotone_binding = _independent_rate(binding_cell, a9_stats.monotone_null_fired)
+    monotone_one_x = _independent_rate(1.0, a9_stats.monotone_null_fired)
+    composite_binding = _independent_rate(
+        binding_cell, lambda c: drv.composite_fired_at(c, tau=tau)
+    )
+    composite_one_x = _independent_rate(1.0, lambda c: drv.composite_fired_at(c, tau=tau))
+
+    assert diagnostics["monotone_null_rate"]["binding_cell"] == monotone_binding
+    assert diagnostics["monotone_null_rate"]["1.0x"] == monotone_one_x
+    assert diagnostics["composite_null_rate"]["binding_cell_at_adopted_tau"] == composite_binding
+    assert diagnostics["composite_null_rate"]["1.0x_at_adopted_tau"] == composite_one_x
+    # the prong must be EVALUABLE, not merely reachable: at n_rounds=2 with a
+    # real generator, at least one of the 3 streams x 5 classes trends
+    # strictly across the 2 rounds for at least one corpus. A writer that
+    # hardcoded the monotone flag False would report 0.0 here while this
+    # independent rate is > 0.0.
+    assert monotone_binding > 0.0 or monotone_one_x > 0.0
 
     # §7.5: attempt 2 in the SAME lineage is parameter-identical, bytes and all
     param_bytes = (out / drv.PARAMETER_FILE_NAME).read_bytes()
