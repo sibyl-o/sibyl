@@ -686,6 +686,28 @@ def test_error_row_scan_matches_the_frozen_collectors_text_format():
         assert exc.value.precondition == "unmodeled_error_row"
 
 
+def test_error_row_scan_matches_the_FROZEN_PREFIX_not_mere_containment():
+    """The match is ``text.startswith("error: A9InjectedError: ")``, not
+    ``MODELED_ERROR_SIGNATURE in text``. Both rows below CONTAIN the modeled
+    class name — a containment test accepts them — and neither is the modeled
+    injection: one is a different exception class whose name merely embeds it,
+    the other an unmodeled defect whose message quotes it. Exactly the case
+    §7.5 forbids: a pipeline defect scored as a datum.
+    """
+    for impostor in (
+        "error: A9InjectedErrorSomethingElse: a subclass this study never modeled",
+        "error: RuntimeError: wrapped A9InjectedError: boom",
+    ):
+        assert drv.MODELED_ERROR_SIGNATURE in impostor, "the containment test would accept this"
+        with pytest.raises(drv.StructuralRefusal) as exc:
+            drv.assert_error_rows_are_modeled(_error_row_corpus(impostor), index=1, cell=1.0)
+        assert exc.value.precondition == "unmodeled_error_row"
+
+    # the prefix the collector really emits — class name + ": " survives its
+    # own 200-char truncation, so the prefix is always checkable
+    assert f"error: {drv.MODELED_ERROR_SIGNATURE}: " == "error: A9InjectedError: "
+
+
 @pytest.mark.timeout(180)
 def test_make_corpus_accepts_the_modeled_injected_error_rows(tmp_path):
     """The POSITIVE half: a corpus whose ERROR rows are exactly §2.4's
@@ -836,6 +858,20 @@ def test_the_parameter_file_is_written_and_its_sha_is_the_parameter_sha(tmp_path
     assert hashlib.sha256(path.read_bytes()).hexdigest() == recorded["sha256"], (
         "the recorded sha must be of the BYTES on disk, not of a parallel encoding"
     )
+
+
+def test_seal_parameter_file_refuses_a_smuggled_binding_cell_and_writes_nothing(tmp_path):
+    """§7.5's binding-cell exclusion must guard the FILE, not only the sha
+    recorded beside it. ``write_sealed`` is a general-purpose sealer, so a
+    future caller routing a parameter set straight to it would put an
+    inadmissible set on disk under the name the manifest calls the attempt's
+    identity. The guard runs BEFORE the write: nothing is created."""
+    cfg, _ov = _mini_env(tmp_path)
+    cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    smuggled = {"r0": 1000, "index_allocation": {"binding_cell": 2.0}}
+    with pytest.raises(ValueError, match="binding_cell"):
+        drv.seal_parameter_file(cfg, smuggled)
+    assert not (cfg.out_dir / drv.PARAMETER_FILE_NAME).exists()
 
 
 @pytest.mark.timeout(180)
@@ -1046,6 +1082,52 @@ def test_a_re_run_with_changed_parameters_refuses(tmp_path):
 
 
 @pytest.mark.timeout(180)
+def test_an_unreadable_manifest_is_PRESERVED_not_overwritten(tmp_path):
+    """Ruling 19. ``_pre_parameter_identity`` refuses when the existing
+    manifest cannot be read — and the refusal's whole SUBJECT is those bytes.
+    The ordinary outcome path would then append to an empty lineage and
+    ``os.replace`` a fresh single-attempt manifest over them, destroying the
+    only evidence the operator has to diagnose the refusal with.
+
+    So on this one refusal the manifest write is suppressed: ``verdict.json``
+    and the parameter file are still sealed (they live at their own paths and
+    ARE the outcome), and the verdict names the preserved path so a suppressed
+    manifest is legible rather than silent.
+    """
+    cfg, ov = _mini_env(tmp_path)
+    cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    manifest = cfg.out_dir / "manifest.json"
+    corrupt = b'{"attempts": [{"attempt": 1, "param_sha": "abc"} TRUNCATED'
+    manifest.write_bytes(corrupt)
+
+    assert drv.run(cfg, ov) == 1
+    assert manifest.read_bytes() == corrupt, "the refused-on evidence was overwritten"
+
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["verdict"] == "STRUCTURAL_REFUSAL"
+    assert verdict["deciding_quantity"] == "precondition:parameter_identity"
+    assert verdict["preserved_path"] == str(manifest)
+    assert str(manifest) in verdict["detail"]
+    # the outcome is still sealed — preservation suppresses the manifest ALONE
+    assert (cfg.out_dir / drv.PARAMETER_FILE_NAME).exists()
+
+
+@pytest.mark.timeout(180)
+def test_an_ordinary_refusal_still_appends_to_the_manifest(tmp_path):
+    """The mirror of the preservation case: every OTHER refusal is not about
+    the manifest's bytes, so it must still be recorded there — otherwise
+    Ruling 19 would have bought evidence preservation by silently dropping the
+    §7.5 attempt lineage on every refusal."""
+    cfg, ov = _mini_env(tmp_path)
+    (ov.resolved_sealed_root() / drv.SEALED_CORPUS_REL).mkdir(parents=True)
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["preserved_path"] is None
+    attempts = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"]
+    assert [a["attempt"] for a in attempts] == [1]
+
+
+@pytest.mark.timeout(180)
 def test_feasibility_only_probes_and_exits_without_families(tmp_path, monkeypatch):
     cfg, ov = _mini_env(tmp_path)
     cfg = dataclasses.replace(cfg, feasibility_only=True)
@@ -1085,3 +1167,230 @@ def test_structural_refusal_exits_1_and_seals_a_verdict(tmp_path):
     assert verdict["deciding_quantity"] == "precondition:sealed_corpus_isolation"
     manifest = json.loads((cfg.out_dir / "manifest.json").read_text())
     assert manifest["attempts"][-1]["binding_cell"] is None
+
+
+# ---------------- the composite's OR-half, demonstrated live ---------------
+
+
+def _monotone_corpus() -> A7Corpus:
+    """Three rounds; ``f``'s ineligible count per (cidx, block) is the ROUND
+    index, so its per-round ineligible rate climbs 0.000 → 0.050 → 0.100 and
+    its gated rate falls in lockstep — both strictly monotone.
+
+    Every parity half is built identically (the rule reads ``slot``, never
+    ``cidx``), so EVERY split-half distance is exactly 0: the split-half prong
+    is unreachable at any positive band, and anything the composite reports is
+    the monotone prong alone.
+    """
+
+    def status_of(stream, rnd, cidx, block, slot):
+        if stream == "f" and slot < rnd:
+            return "ineligible_identity"
+        return "gated_scored"
+
+    return _grid_corpus(status_of, n_rounds=3)
+
+
+def test_the_composites_monotone_or_half_fires_where_split_half_cannot():
+    """§7.2's claim rule reads the COMPOSITE (split-half OR strictly-monotone)
+    null fire-rate, so the OR-half must be demonstrated live at least once
+    rather than assumed: a driver whose corpora are all single-round would make
+    ``monotone_null_fired`` vacuously False everywhere (``len(series) < 2``)
+    and the diagnostic would report a calibrated-looking zero for a prong that
+    was never evaluated."""
+    corpus = _monotone_corpus()
+    rates = a9_stats.parity_rates(corpus)
+
+    assert a9_stats.d_max(rates) == 0.0, "the split-half prong must be silent here"
+    assert corpus.per_round_rates("f")["ineligible"] == [0.0, 0.05, 0.10]
+
+    assert a9_stats.monotone_null_fired(corpus) is True
+    # the composite fires at the widest band the study can adopt, where the
+    # split-half prong provably cannot: that IS the OR
+    assert drv.composite_fired_at(corpus, tau=drv.TAU_MAX) is True
+    assert drv.composite_fired_at(corpus, tau=0.065) is True
+
+
+def test_a_single_round_corpus_makes_the_monotone_prong_structurally_silent():
+    """The negative control for the case above — and the reason the E2E
+    miniature's own composite numbers say nothing about the monotone prong."""
+    corpus = _one_ineligible_corpus()
+    assert corpus.n_rounds == 1
+    assert a9_stats.monotone_null_fired(corpus) is False
+
+
+# ---------------- §6.3 schema pin -----------------------------------------
+
+#: The TOP-LEVEL key set of every §6.3 artifact of record, written as a
+#: LITERAL. This is the schema regression pin: a key added, renamed or dropped
+#: from a sealed artifact is a change to a file the A10 amendment will be read
+#: off, so it must be a deliberate edit here and not a silent consequence of
+#: refactoring the writer.
+_ARTIFACT_SCHEMA: dict[str, set[str]] = {
+    "c4_parameters.json": {
+        "statistic",
+        "cluster_unit",
+        "split_rule",
+        "confidence_level_one_sided",
+        "b_resamples",
+        "corpus_geometry",
+        "r0",
+        "r1",
+        "r1_prime",
+        "nuisance_centres",
+        "nuisance_cells",
+        "nuisance_aggregation",
+        "tau_max",
+        "validity_band",
+        "ff_gate_interval",
+        "delta_detect",
+        "drift_stream",
+        "pow_floor",
+        "rounding",
+        "master_seed",
+        "seed_recipe",
+        "bootstrap_seed_recipe",
+        "index_allocation",
+        "feasibility_ceiling_hours",
+        "eps_pp",
+    },
+    "c4_derivation.json": {
+        "per_cell",
+        "tau_min",
+        "tau",
+        "binding_cell",
+        "b_resamples",
+        "seeds",
+        "frozen_surface_sha256",
+        "geometry_sha256",
+    },
+    "c4_operating_characteristics.json": {
+        "binding_cell",
+        "tau",
+        "n",
+        "d_max_binding",
+        "ff_gate",
+        "ff_gate_ci",
+        "ff_one_x",
+        "ff_one_x_ci",
+        "re_dosed_at_1.0x",
+        "icc_binding",
+        "icc_one_x",
+    },
+    "c4_power.json": {
+        "delta_detect",
+        "cell",
+        "drift",
+        "n",
+        "d_max",
+        "pow",
+        "pow_ci",
+        "pow_floor",
+    },
+    "c4_seam_verification.json": {"sacrificial", "per_corpus", "one_x"},
+    "c4_diagnostics.json": {
+        "monotone_null_rate",
+        "composite_null_rate",
+        "discordant_pairs",
+        "pow_prime",
+        "cross_stream_class_corr",
+        "marginal_d_by_stream_class",
+        "tau_hat_spread",
+        "permutation_null_q90",
+    },
+    "verdict.json": {
+        "verdict",
+        "deciding_quantity",
+        "deciding_value",
+        "deciding_threshold",
+        "fired_sub_conditions",
+        "tau_min",
+        "tau",
+        "binding_cell",
+        "ff_gate",
+        "ff_one_x",
+        "pow",
+        "note",
+    },
+    "manifest.json": {"attempts"},
+}
+
+#: One attempt record's key set (``a9_artifacts.build_manifest``'s shape).
+_ATTEMPT_SCHEMA = {"artifacts", "binding_cell", "param_sha", "attempt", "metadata"}
+
+
+def _e2e_env(tmp_path: Path):
+    """The Task-6 end-to-end scale: a REAL full run of every family, shrunk
+    only through ``_TestOverrides`` — 3 derivation corpora + 1 sacrificial +
+    R₀=20 (dosed twice unless the binding cell is 1.0×) + R₁=20 + R₁′=5,
+    against a 2×2×2 geometry. Nothing else is stubbed: the freeze tripwire
+    re-hashes the 27 genuine frozen surfaces and the collector, loader,
+    bootstrap, permutation null and verdict predicate all run for real."""
+    return _mini_env(
+        tmp_path,
+        k_pairs=2,
+        h_blocks=2,
+        slots_per_block=2,
+        b_resamples=200,
+        r0=20,
+        r1=20,
+        r1_prime=5,
+        tau_hat_corpora=5,
+        n_perm=50,
+    )
+
+
+@pytest.mark.timeout(600)
+def test_end_to_end_miniature_seals_the_pinned_schemas_and_is_reproducible(tmp_path):
+    """The full driver, end to end, at miniature scale (brief Step 1).
+
+    Asserts four things a per-function test cannot: every §6.3 artifact is
+    written; each one's TOP-LEVEL key set is exactly the pinned schema; the
+    §7.5 parameter sha is byte-identical across two independent attempts in
+    the same lineage; and the process exit code is the §7.1 mapping of the
+    verdict the sealed numbers themselves imply.
+    """
+    cfg, ov = _e2e_env(tmp_path)
+    rc = drv.run(cfg, ov)
+    out = cfg.out_dir
+
+    sealed: dict[str, dict] = {}
+    for name in drv.ARTIFACT_NAMES:
+        path = out / name
+        assert path.exists(), f"{name} was not written"
+        sealed[name] = json.loads(path.read_text())
+    assert set(sealed) == set(_ARTIFACT_SCHEMA), "ARTIFACT_NAMES and the schema pin disagree"
+    for name, want in _ARTIFACT_SCHEMA.items():
+        assert set(sealed[name]) == want, f"{name} top-level keys drifted"
+    for attempt in sealed["manifest.json"]["attempts"]:
+        assert set(attempt) == _ATTEMPT_SCHEMA
+
+    # §7.1: the exit code is the mapping of the verdict, and the verdict is
+    # what the predicate says about the numbers sealed beside it
+    verdict = sealed["verdict.json"]
+    assert verdict["verdict"] == a9_stats.verdict(
+        tau_min=verdict["tau_min"],
+        tau=verdict["tau"],
+        ff_gate=verdict["ff_gate"],
+        pow_=verdict["pow"],
+    )
+    assert rc == drv.exit_code_for(verdict["verdict"])
+    assert rc in (0, 2)
+
+    # the families really ran at the registered sizes
+    fams = drv.analysis_families(ov)
+    assert [e["r"] for e in sealed["c4_operating_characteristics.json"]["d_max_binding"]] == list(
+        fams["h0"]
+    )
+    assert [e["r"] for e in sealed["c4_power.json"]["d_max"]] == list(fams["h1"])
+    assert sealed["c4_diagnostics.json"]["pow_prime"]["n"] == ov.r1_prime
+    assert set(sealed["c4_derivation.json"]["per_cell"]) == {str(c) for c in drv.NUISANCE_CELLS}
+
+    # §7.5: attempt 2 in the SAME lineage is parameter-identical, bytes and all
+    param_bytes = (out / drv.PARAMETER_FILE_NAME).read_bytes()
+    assert drv.run(cfg, ov) == rc
+    assert (out / drv.PARAMETER_FILE_NAME).read_bytes() == param_bytes
+    attempts = json.loads((out / "manifest.json").read_text())["attempts"]
+    assert [a["attempt"] for a in attempts] == [1, 2]
+    assert len({a["param_sha"] for a in attempts}) == 1
+    assert attempts[0]["param_sha"] == drv.parameter_set_sha(drv.parameter_set(ov))

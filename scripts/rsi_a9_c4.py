@@ -234,11 +234,22 @@ _Z95 = 1.959963984540054
 class StructuralRefusal(Exception):
     """§7.5: not a scientific outcome and not a tuning channel. Carries the
     precondition (or family step) that refused, so ``verdict.json`` can name
-    the deciding quantity."""
+    the deciding quantity.
 
-    def __init__(self, message: str, *, precondition: str = "unknown") -> None:
+    ``preserved_path`` names a file this refusal is EVIDENCE ABOUT, which the
+    outcome writer must therefore leave untouched (Ruling 19). Only the
+    unreadable-manifest refusal sets it today: that refusal's whole subject is
+    the bytes at ``manifest.json``, and the ordinary outcome path would
+    overwrite them with a fresh single-attempt lineage — destroying the very
+    artifact the operator has to inspect to resolve the refusal.
+    """
+
+    def __init__(
+        self, message: str, *, precondition: str = "unknown", preserved_path: str | None = None
+    ) -> None:
         super().__init__(message)
         self.precondition = precondition
+        self.preserved_path = preserved_path
 
 
 # ============================================================================
@@ -768,12 +779,20 @@ def assert_error_rows_are_modeled(corpus: A7Corpus, *, index: int, cell: float) 
     bug scored as science, which §7.5 forbids. The collector stamps
     ``"error: {ExcName}: {msg}"`` into ``invalid_text``, so the modeled class
     is checkable by name; anything else refuses the whole corpus.
+
+    Matched as the frozen PREFIX ``"error: {MODELED_ERROR_SIGNATURE}: "``,
+    never by containment. The collector truncates its rendering at 200
+    characters, so the class name and its trailing ``": "`` always survive —
+    while a containment test would also accept a DIFFERENT class whose name
+    merely embeds the modeled one (``A9InjectedErrorSomethingElse``), or an
+    unmodeled exception whose message happens to quote it.
     """
+    wanted = f"error: {MODELED_ERROR_SIGNATURE}: "
     for row in corpus.rows:
         if row.get("status") != SlotStatus.ERROR.value:
             continue
         text = row.get("invalid_text") or ""
-        if MODELED_ERROR_SIGNATURE not in text:
+        if not text.startswith(wanted):
             raise StructuralRefusal(
                 f"corpus r={index} cell={cell}: ERROR row at "
                 f"{row.get('stream')}/{row.get('collection_index')}/{row.get('block')}/"
@@ -1036,8 +1055,11 @@ def _pre_parameter_identity(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight)
         except (ValueError, KeyError, OSError) as exc:
             raise StructuralRefusal(
                 f"manifest at {manifest_path} is unreadable ({exc}) — a lineage whose "
-                "attempt record cannot be read cannot be shown parameter-identical",
+                "attempt record cannot be read cannot be shown parameter-identical. "
+                "The unreadable bytes are PRESERVED at that path: they are the evidence "
+                "this refusal is about, and rewriting them would destroy it",
                 precondition="parameter_identity",
+                preserved_path=str(manifest_path),
             ) from exc
     st.attempt = len(st.prior_attempts) + 1
     if st.prior_attempts:
@@ -1247,9 +1269,26 @@ def seal_parameter_file(cfg: _RunConfig, param_set: dict[str, Any]) -> dict[str,
     ``parameter_set_sha`` — the two are definitionally the same digest, which
     is what makes the file a CHECK rather than a second, drifting claim. That
     identity is pinned by test rather than assumed.
+
+    The dict is routed through ``parameter_set_sha`` BEFORE the write, so the
+    §7.5 binding-cell exclusion guards the FILE too and not merely the sha
+    recorded beside it: ``write_sealed`` is a general-purpose sealer that would
+    happily put an inadmissible parameter set on disk under the name the
+    manifest records as the attempt's identity, and this is the one call site
+    where that name is claimed. The ``ValueError`` it raises is deliberately
+    not caught — a parameter set carrying an output of the derivation is a
+    programming error in the caller, not a refusal outcome to be sealed.
     """
+    guarded = parameter_set_sha(param_set)
     path = cfg.out_dir / PARAMETER_FILE_NAME
-    return {"path": str(path), "sha256": write_sealed(path, param_set)}
+    written = write_sealed(path, param_set)
+    if written != guarded:  # pragma: no cover - the two hash the same bytes
+        raise StructuralRefusal(
+            f"parameter file {path}: sealed bytes hash to {written} but the parameter-set "
+            f"sha is {guarded} — the file cannot serve as the attempt-identity check",
+            precondition="parameter_identity",
+        )
+    return {"path": str(path), "sha256": written}
 
 
 def _write_outcome(
@@ -1263,12 +1302,26 @@ def _write_outcome(
     attempt: int,
     prior_attempts: list[dict[str, Any]],
     metadata: dict[str, Any],
+    preserve_manifest: bool = False,
 ) -> None:
+    """Seal the attempt's outcome: the parameter file of record, ``verdict.json``
+    and the appended ``manifest.json`` lineage.
+
+    ``preserve_manifest`` (Ruling 19) suppresses ONLY the manifest write. It is
+    set when the refusal being sealed is a refusal ABOUT the manifest's own
+    bytes — an unreadable lineage — where the ordinary append would replace the
+    evidence with a fresh single-attempt record and leave the operator nothing
+    to diagnose. ``verdict.json`` and the parameter file are still written (they
+    are the outcome, at their own paths), and the verdict names the preserved
+    path, so a suppressed manifest is legible rather than silent.
+    """
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
     artifacts = dict(artifacts)
     param_file = seal_parameter_file(cfg, param_set)
     artifacts[PARAMETER_FILE_NAME] = param_file["sha256"]
     artifacts["verdict.json"] = write_sealed(cfg.out_dir / "verdict.json", verdict_obj)
+    if preserve_manifest:
+        return
     record = build_manifest(
         artifacts=artifacts,
         binding_cell=binding_cell,
@@ -1277,6 +1330,23 @@ def _write_outcome(
         metadata={**metadata, "parameter_file": param_file},
     )
     write_sealed(cfg.out_dir / "manifest.json", {"attempts": [*prior_attempts, record]})
+
+
+def _refusal_verdict(st: _Preflight, exc: StructuralRefusal) -> dict[str, Any]:
+    """The sealed ``verdict.json`` for a refusal.
+
+    ``preserved_path`` is always present (``None`` when nothing was preserved)
+    rather than conditionally added — a key that appears only sometimes makes
+    the artifact's schema depend on the failure mode, and a reader checking for
+    a suppressed manifest would then have to distinguish "absent" from "null".
+    """
+    return {
+        "verdict": "STRUCTURAL_REFUSAL",
+        "deciding_quantity": f"precondition:{exc.precondition}",
+        "detail": str(exc),
+        "preconditions_run": list(st.trace),
+        "preserved_path": exc.preserved_path,
+    }
 
 
 def _refusal_metadata(st: _Preflight, exc: StructuralRefusal) -> dict[str, Any]:
@@ -1308,12 +1378,7 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
         param_set = st.param_set or parameter_set(ov)
         _write_outcome(
             cfg,
-            verdict_obj={
-                "verdict": "STRUCTURAL_REFUSAL",
-                "deciding_quantity": f"precondition:{exc.precondition}",
-                "detail": str(exc),
-                "preconditions_run": list(st.trace),
-            },
+            verdict_obj=_refusal_verdict(st, exc),
             artifacts={},
             binding_cell=None,
             param_set=param_set,
@@ -1321,6 +1386,7 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
             attempt=st.attempt,
             prior_attempts=st.prior_attempts,
             metadata=_refusal_metadata(st, exc),
+            preserve_manifest=exc.preserved_path is not None,
         )
         print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
         return 1
@@ -1362,12 +1428,7 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
     except StructuralRefusal as exc:
         _write_outcome(
             cfg,
-            verdict_obj={
-                "verdict": "STRUCTURAL_REFUSAL",
-                "deciding_quantity": f"precondition:{exc.precondition}",
-                "detail": str(exc),
-                "preconditions_run": list(st.trace),
-            },
+            verdict_obj=_refusal_verdict(st, exc),
             artifacts={},
             binding_cell=None,
             param_set=st.param_set,
@@ -1375,6 +1436,7 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
             attempt=st.attempt,
             prior_attempts=st.prior_attempts,
             metadata=_refusal_metadata(st, exc),
+            preserve_manifest=exc.preserved_path is not None,
         )
         print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
         return 1
