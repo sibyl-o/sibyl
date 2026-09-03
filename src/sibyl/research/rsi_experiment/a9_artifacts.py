@@ -43,7 +43,7 @@ _BINDING_CELL_KEY = "binding_cell"
 
 def canonical_json(obj: Any) -> str:
     """The canonical JSON encoding: sorted keys, compact ``(",", ":")``
-    separators, no whitespace.
+    separators, no whitespace, ``allow_nan=False``.
 
     Floats are serialized by ``json.dumps``'s own encoder, which in CPython
     is ``float.__repr__`` (the shortest string that round-trips) — the same
@@ -53,8 +53,26 @@ def canonical_json(obj: Any) -> str:
     the pinned contract is byte-stability across dict insert orders and
     across processes, not any particular float-formatting algorithm. See
     ``test_canonical_json_float_matches_repr`` for the pin.
+
+    **§7.5's "fixed decimal formatting", reconciled.** Repr-shortest IS a
+    fixed decimal formatting: for a given double there is exactly ONE
+    shortest decimal string that round-trips, so the encoding is total,
+    deterministic and injective on floats — the same value always produces
+    the same bytes, in any process, under any dict insert order. §7.5's
+    registered PURPOSE for that clause is byte-checkable parameter identity
+    across attempts, and that is precisely what this serves; the clause
+    excludes a *variable* formatting (``%g`` at a runtime-chosen precision,
+    a locale-sensitive separator), not this one.
+
+    ``allow_nan=False`` fails CLOSED at the sealing boundary: Python's
+    default emits the bare tokens ``NaN``/``Infinity``/``-Infinity``, which
+    are not JSON and which any non-Python reader of these artifacts of
+    record rejects. The ``finite_or_none`` guards on the driver's side stay
+    — they map an UNMEASURABLE quantity to an honest ``null`` — but a
+    non-finite value that reaches here despite them must raise rather than
+    be sealed as an unparseable artifact.
     """
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def write_sealed(path: Path, obj: Any) -> str:

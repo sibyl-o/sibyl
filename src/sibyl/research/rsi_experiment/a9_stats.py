@@ -54,6 +54,34 @@ _ARMS: tuple[tuple[str, int], ...] = tuple(
 _CLASS_INDEX: dict[str, int] = {cls: i for i, cls in enumerate(A7_COMPOSITION_CLASSES)}
 _N_CLASSES = len(A7_COMPOSITION_CLASSES)
 
+#: De-dust precision, PINNED. Every quantity this module quantizes is a
+#: DIFFERENCE OF RATES over a corpus arm's slot count, so the coarsest real
+#: granularity in play is ``1 / n``; at the registered geometry that is
+#: ``1 / 1920 ~= 5.2e-4``. 1e-9 therefore sits FIVE-plus orders of magnitude
+#: below the smallest genuine step (it can never merge two distinct rate
+#: differences) and SEVEN orders above double-precision representation dust at
+#: this scale (~1e-16), so it can only ever remove the dust.
+_DEDUST_PLACES = 9
+
+
+def _dedust(x: float) -> float:
+    """Quantize away float representation dust at :data:`_DEDUST_PLACES`.
+
+    ``323/1920 - 131/1920`` is exactly ``0.1`` in rate arithmetic but floats to
+    ``0.10000000000000002``. Left alone, that dust survives into
+    :func:`derive_tau` — ``math.ceil(0.10000000000000002 * 1000) / 1000`` is
+    ``0.101``, a whole millistep above the true value — and then into
+    :func:`verdict`, whose §3.2 window compare ``tau_min <= 0.100`` flips a
+    correctly-sized instrument to INVALID on two bits of representation error.
+
+    Applied at exactly TWO points (:func:`q90`'s return and each per-cell q90
+    inside :func:`derive_tau`), never on the
+    :func:`breaching_keys` / seam round-trip path: that path is validated
+    against the FROZEN §2.4(b) check's own float comparison and must stay
+    bit-faithful to it.
+    """
+    return round(x, _DEDUST_PLACES)
+
 
 # ---------------- §2.6 reductions: abs + max ------------------------------
 
@@ -110,7 +138,15 @@ def _trajectories_by_arm(rows: list[dict]) -> dict[tuple[str, int], list[list[di
     trajectory into its ``(stream, parity)`` arm. Order within a
     trajectory is NOT preserved or meaningful — the only consumer
     (:func:`_precompute_arm_counts`) is an order-independent per-status
-    count tally."""
+    count tally.
+
+    Order ACROSS trajectories within an arm is meaningful, though, because
+    it fixes which pool index each ``rng.randrange`` draw selects. It is
+    ``dict`` insertion order over the rows as they arrive — i.e. the frozen
+    writer's own row order, which the sha-pinned strict
+    :meth:`A7Corpus.load` reproduces byte-for-byte from the snapshot. So
+    the bootstrap is reproducible from ``(corpus file, rng seed)`` alone,
+    with no sort needed and no dependence on hash randomization."""
     grouped: dict[tuple[str, int, int], list[dict]] = {}
     for row in rows:
         grouped.setdefault((row["stream"], row["round"], row["collection_index"]), []).append(row)
@@ -195,12 +231,25 @@ def q90(boots: list[float]) -> float:
     """The pinned q90 convention: sort ascending, index
     ``min(len(boots) - 1, floor(0.90 * len(boots)))``. Not
     ``statistics.quantiles`` or any interpolated convention — this exact
-    index, everywhere a q90 is taken."""
+    index, everywhere a q90 is taken. The selected order statistic is
+    returned :func:`_dedust`-ed.
+
+    **The floor index sits one rank ABOVE the inverse-ECDF convention**
+    (``ceil(0.9 * B) - 1``): at ``B = 10,000`` this reads element 9000
+    where inverse-ECDF reads 8999. That is deliberate and is the
+    CONSERVATIVE direction under §2.4's false-TERMINAL logic — a q90 that
+    is never smaller than the alternative convention's yields a τ that is
+    never tighter, so the derived tolerance cannot manufacture a false
+    fire. The choice is not free-floating either: §3.3 MEASURES the
+    realized false-fire rate at the adopted τ and gates on it
+    (``FF_gate ∈ [0.05, 0.15]``), so whichever convention is used is
+    absorbed by that measurement rather than assumed correct.
+    """
     if not boots:
         raise ValueError("q90: empty boots")
     ordered = sorted(boots)
     idx = min(len(ordered) - 1, math.floor(0.90 * len(ordered)))
-    return ordered[idx]
+    return _dedust(ordered[idx])
 
 
 # ---------------- tau derivation + verdict --------------------------------
@@ -212,11 +261,19 @@ def derive_tau(per_cell_q90: dict[float, float]) -> tuple[float, float, float]:
     max break toward the LARGER cell (pinned). ``tau`` rounds ``tau_min``
     UP to 3dp (``math.ceil(tau_min * 1000) / 1000``) — it never tightens
     the derived tolerance, only ever widens it onto the 3-decimal grid
-    ``composition_band_pp`` lives on."""
+    ``composition_band_pp`` lives on.
+
+    Every per-cell q90 is :func:`_dedust`-ed BEFORE the max, the tie
+    comparison and the ceil, so ``tau_min``, ``tau``, the selected
+    ``binding_cell`` and every downstream :func:`verdict` boundary compare
+    all see the same de-dusted values. Without it a q90 of exactly 0.1
+    that floats to ``0.10000000000000002`` ceils to ``0.101`` and then
+    breaches the §3.2 window at ``tau_min <= 0.100``."""
     if not per_cell_q90:
         raise ValueError("derive_tau: empty per_cell_q90")
-    tau_min = max(per_cell_q90.values())
-    binding_cell = max(cell for cell, v in per_cell_q90.items() if v == tau_min)
+    cleaned = {cell: _dedust(v) for cell, v in per_cell_q90.items()}
+    tau_min = max(cleaned.values())
+    binding_cell = max(cell for cell, v in cleaned.items() if v == tau_min)
     tau = math.ceil(tau_min * 1000) / 1000
     return tau_min, tau, binding_cell
 

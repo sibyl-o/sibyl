@@ -14,8 +14,35 @@ parallel code path, never so an operator can shrink it at run time (§6.1.6:
 Exit contract (§6.2)::
 
     0 = VALID
-    1 = structural refusal (hash / seam / loader / isolation / feasibility)
+    1 = structural refusal (hash / seam / loader / isolation / feasibility),
+        an INTERNAL ERROR sealed as one, or a usage error (a refusal to launch)
     2 = non-adoption verdict (INVALID or VALID_BUT_VACUOUS)
+    3 = ``--feasibility-only`` completed; NOT a study verdict, and deliberately
+        OUTSIDE the registered 0/1/2 contract so a probe run can never be
+        mistaken for VALID by a reader, a log grep, or a systemd unit
+
+Three things about that contract are easy to get wrong, so they are stated:
+
+* **A usage error exits 1, not 2.** ``argparse`` exits 2 by getopt convention,
+  which is A9's *non-adoption verdict* code — a mistyped flag would otherwise be
+  recorded as a scientific INVALID. :class:`_RefuseToLaunchParser` overrides
+  ``error()`` to exit 1: a usage error is a refusal to LAUNCH, not a verdict.
+* **An unexpected exception is sealed, not leaked.** Anything ``run()`` does not
+  expect is re-wrapped as a ``STRUCTURAL_REFUSAL`` with precondition
+  ``internal_error`` and flows through the ordinary sealed-refusal path, so it
+  leaves a ``verdict.json`` and an attempt record instead of a bare traceback
+  that merely happens to exit 1.
+* **Path-isolation refusals write NOTHING — no ``verdict.json``, no attempt
+  record, not even the out-dir.** :func:`validate_paths` is the one refusal with
+  no artifact trail, and that is the point: it fires when ``--out-dir`` or
+  ``--geometry`` resolves into §4.4's sealed run-4 corpus, and *writing* is the
+  thing being refused. Sealing an outcome would have to create the very
+  directory tree the refusal exists to protect. This holds for the
+  ``--geometry``-only offender too — a geometry path inside the sealed root
+  refuses with an untouched out-dir, even though that out-dir was legitimate —
+  because the check is a pure path computation made before any ``mkdir``, and
+  half-honouring it would mean deciding which of two isolation breaches
+  deserves a directory. The evidence for this refusal is stderr and exit 1.
 
 **No partial-corpus resume.** An interrupted corpus is discarded and
 regenerated whole on the next attempt — the §4.3 seed protocol makes the
@@ -51,6 +78,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import importlib.util
 import json
 import math
@@ -81,11 +109,13 @@ from sibyl.research.rsi_experiment.a9_artifacts import (
     write_sealed,
 )
 from sibyl.research.rsi_experiment.a9_seam import (
+    _MAX_DRIFT_REDRAWS,
     DriftSpec,
     NuisanceRates,
     make_c4_generator_factory,
 )
 from sibyl.research.rsi_experiment.a9_stats import (
+    _dedust,
     breaching_keys,
     composite_fired,
     cross_stream_class_corr,
@@ -179,6 +209,13 @@ PREREG_REL = "docs/preregistration/2026-09-02-a9-composition-tolerance-calibrati
 #: The §9 sign-off surface. §6.1.1's "operator signature recorded in §9" is
 #: satisfied by the merged document itself (merge-as-signature, PR #2085).
 PREREG_SIGNATURE_MARKER = "REGISTERED — operator-signed"
+#: §6.1.1 says the signature is recorded **in §9**, so the marker is ANCHORED to
+#: that section: it must appear after the LAST occurrence of this heading. A
+#: bare containment test matches the document's own front-matter status line —
+#: and would equally match the marker quoted inside a narrative paragraph, a
+#: diff block, or a §7.5 discussion of what the marker means, so an UNSIGNED
+#: draft that merely *discusses* being signed would satisfy it.
+PREREG_SIGNATURE_SECTION = "## §9"
 
 #: §6.1.2 names these eleven frozen surfaces explicitly. The tripwire re-hashes
 #: the WHOLE merged A7 table (27 surfaces) and additionally asserts that all
@@ -196,6 +233,44 @@ REQUIRED_FROZEN_SURFACES: tuple[str, ...] = (
     "src/sibyl/research/rsi_experiment/corpus_sufficiency.py",
     "scripts/rsi_build_geometry.py",
 )
+
+#: The frozen modules A9 actually IMPORTS and executes, as dotted names.
+#:
+#: The freeze tripwire hashes files under ``repo_root()`` — but what a run
+#: EXECUTES is whatever ``import`` resolved to, and a shadowing ``PYTHONPATH``
+#: entry, an editable install pointing elsewhere, or a stale ``sibyl`` in
+#: site-packages makes those two different sets of bytes. Hashing the tree then
+#: certifies files the process never ran. So every module here is additionally
+#: resolved through its own ``__file__`` and re-hashed AT THAT PATH, which must
+#: sit under the same resolved repo root.
+#:
+#: ``canary`` is on the list even though §6.1.2 does not name it: A9 imports
+#: ``InstrumentRefusal`` from it, and ``make_corpus``'s refusal/data boundary is
+#: an ``isinstance`` test against that class — a shadowed ``canary`` would
+#: silently reclassify instrument refusals as ERROR data rows.
+IMPORTED_FROZEN_MODULES: tuple[str, ...] = (
+    "sibyl.research.rsi_experiment.a7_collector",
+    "sibyl.research.rsi_experiment.a7_corpus",
+    "sibyl.research.rsi_experiment.a7_sufficiency",
+    "sibyl.research.rsi_experiment.a7_constants",
+    "sibyl.research.rsi_experiment.a7_channel",
+    "sibyl.research.rsi_experiment.generators",
+    "sibyl.research.rsi_experiment.gate",
+    "sibyl.research.rsi_experiment.worlds",
+    "sibyl.research.rsi_experiment.state",
+    "sibyl.research.rsi_experiment.corpus_sufficiency",
+    "sibyl.research.rsi_experiment.canary",
+)
+
+#: The freeze CATALOG's own owner. Every ``want`` the tripwire compares against
+#: is read out of this file's ``FROZEN_HASHES``/``INSTRUMENT_HASHES`` tables, so
+#: an edited catalog can declare any tree to be the frozen one and the tripwire
+#: passes by construction. It is not itself a member of those tables, so it has
+#: to be pinned here, against the A7 freeze record's registered value
+#: (``docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md``;
+#: the same digest the prereg cites by its ``de1e0718…`` prefix in §2.5/§6.1.2).
+A7_CATALOG_REL = "scripts/rsi_a7_collect.py"
+A7_CATALOG_SHA256 = "de1e07189e3a0ab5734f4bf9f291b0596575427a69ba74ed320f6af32abb03df"
 
 #: §6.1, hoisted so nothing generates before the non-generating checks pass.
 PRECONDITION_ORDER: tuple[str, ...] = (
@@ -229,10 +304,23 @@ _EXIT_CODES = {
 
 _MODEL_ID = "a9-c4-null-jitter"
 
-#: ``--feasibility-only`` exits 0, which is also VALID's code (§6.2). The
-#: manifest records ``mode="feasibility_only"``, but stdout is what a human
-#: and a log grep read, so the mode is announced there too.
-FEASIBILITY_ONLY_BANNER = "FEASIBILITY-ONLY MODE — exit 0 is NOT a study verdict"
+#: ``--feasibility-only``'s exit status. Deliberately OUTSIDE the registered
+#: §6.2 contract (0 VALID / 1 refusal / 2 non-adoption): the probe produces no
+#: verdict at all, so it must not borrow any verdict's code. It previously
+#: exited 0 — VALID's code — which made a probe run and an adoption
+#: indistinguishable to every consumer that reads only the status: a log grep, a
+#: shell ``&&``, a systemd unit's ``Result``. 3 is unassigned by A9 and is not
+#: the getopt usage-error code either (that is 2, which is why usage errors are
+#: remapped to 1 — see :class:`_RefuseToLaunchParser`).
+FEASIBILITY_ONLY_EXIT = 3
+
+#: The manifest records ``mode="feasibility_only"``, but stdout is what a human
+#: and a log grep read, so the mode — and its off-contract exit code — are
+#: announced there too.
+FEASIBILITY_ONLY_BANNER = (
+    f"FEASIBILITY-ONLY MODE — exit {FEASIBILITY_ONLY_EXIT} is NOT a study verdict "
+    "(outside the §6.2 0/1/2 contract)"
+)
 
 #: 95% two-sided normal quantile, for the report-only Wilson intervals.
 _Z95 = 1.959963984540054
@@ -338,10 +426,17 @@ class _Preflight:
     attempt: int = 1
     frozen_sha: dict[str, str] = field(default_factory=dict)
     geometry_sha: str = ""
+    prereg_sha: str = ""
     base_batch: Any = None
     geom: Any = None
     seam: dict[str, Any] = field(default_factory=dict)
     feasibility: dict[str, Any] = field(default_factory=dict)
+    #: §3.3's derivation CHECKPOINT. Set the moment ``derive_tau`` returns, so a
+    #: refusal raised anywhere AFTER the derivation still seals the binding cell
+    #: and the derivation artifact it was read off, instead of recording the
+    #: attempt as though the derivation had never happened.
+    binding_cell: float | None = None
+    artifacts: dict[str, str] = field(default_factory=dict)
 
 
 # ============================================================================
@@ -465,8 +560,33 @@ def analysis_families(ov: _TestOverrides) -> dict[str, range]:
 def worst_case_corpus_count(ov: _TestOverrides) -> int:
     """§6.1.6 worst case, in generation-equivalents: derivation + sacrificial +
     H₀ dosed at BOTH the binding cell and 1.0× + H₁ + H₁′. A re-dose is priced
-    as a full generation (conservative)."""
+    as a full generation (conservative).
+
+    This is the REGISTERED formula ``1 + 1 + 2R₀ + R₁ + R₁′ = 3,202``, and it is
+    the number the §6.1.6 ceiling gates on. It is not the number of corpora the
+    run actually generates — see :func:`actual_worst_case_corpus_count`."""
     return 1 + 1 + 2 * ov.r0 + ov.r1 + ov.r1_prime
+
+
+def actual_worst_case_corpus_count(ov: _TestOverrides) -> int:
+    """The generation plan's OWN worst case, DISCLOSED beside the registered
+    formula and never in place of it.
+
+    §6.1.6's ``1 + 1 + 2R₀ + R₁ + R₁′`` prices the derivation as ONE corpus, but
+    §3.1 step 5 re-doses ``r = 0`` at each of the three nuisance cells, so the
+    plan generates it THREE times: ``len(NUISANCE_CELLS) + 1 + 2R₀ + R₁ + R₁′ =
+    3,204``, a **+2 corpus** delta (+0.06%, ~0.9 minutes against a 24 h ceiling
+    at the registered scale).
+
+    The registered formula stays THE GATE, deliberately. §7.5 forbids moving a
+    registered parameter without a signed amendment, and the ceiling test is one
+    of them; a driver that silently substituted its own arithmetic for a
+    registered literal would be re-parameterizing the study to make it pass a
+    fraction harder — the exact failure mode §6.1.6's "never a silent reduction"
+    clause exists to block, run in reverse. The honest move is to publish both
+    numbers in the artifact of record and let an amendment reconcile them.
+    """
+    return len(NUISANCE_CELLS) + 1 + 2 * ov.r0 + ov.r1 + ov.r1_prime
 
 
 # ============================================================================
@@ -694,6 +814,29 @@ def parameter_set(ov: _TestOverrides) -> dict[str, Any]:
     acceptance interval, and the POW floor. The **binding cell is excluded** —
     it is an output of the derivation (``a9_artifacts.parameter_set_sha``
     enforces that independently).
+
+    Four entries go BEYOND that enumeration, covering three
+    verdict-affecting implementation choices §7.5's list does not name:
+
+    * ``drift_bernoulli_key_recipe`` — the H₁/H₁′ per-slot substitution key
+      (``a9_seam._C4NuisanceDriftGenerator._normal_proposal``). It selects
+      WHICH slots are dosed, hence the realized between-half gap, hence POW.
+    * ``drift_eligible_redraw_key_recipe`` + ``max_drift_redraws`` — the
+      eligible-forcing redraw stream and its bound
+      (``a9_seam._eligible_proposal`` / ``_MAX_DRIFT_REDRAWS``). A different
+      bound is a different instrument: it changes which slots reach
+      ``A9DriftRefusal`` instead of a forced-eligible substitution.
+    * ``tau_min_argmax_tie_rule`` — ``a9_stats.derive_tau``'s pinned tie-break
+      toward the LARGER cell. On an exact tie it picks which nuisance cell the
+      whole §3.3 H₀ family is dosed at. (Named for the argmax, not for its
+      output: §7.5 excludes the token ``binding_cell`` from the parameter set.)
+
+    Adding them makes attempt identity STRICTLY stricter — the sha can only
+    refuse re-runs it used to accept, never accept ones it used to refuse — so
+    it cannot launder a parameter change past §7.5. The two key templates are
+    copied verbatim from ``a9_seam.py`` as TEMPLATES (placeholders intact),
+    never as a rendered per-slot instance, so the recorded value is a property
+    of the recipe rather than of one arbitrary slot.
     """
     return {
         "statistic": "family_wise_d_max_over_18_stream_class_pairs",
@@ -723,8 +866,21 @@ def parameter_set(ov: _TestOverrides) -> dict[str, Any]:
         "ff_gate_interval": list(FF_GATE_INTERVAL),
         "delta_detect": DELTA_DETECT,
         "drift_stream": DRIFT_STREAM,
+        "drift_bernoulli_key_recipe": (
+            "a9-drift|{corpus_seed}|{stream}|{rnd}|{cidx}|{block}|{slot}"
+        ),
+        "drift_eligible_redraw_key_recipe": (
+            "a9-drift-redraw|{corpus_seed}|{stream}|{rnd}|{cidx}|{block}|{slot}|{k}"
+        ),
+        "max_drift_redraws": _MAX_DRIFT_REDRAWS,
         "pow_floor": POW_FLOOR,
         "rounding": "ceil_3dp",
+        # named for the ARGMAX rather than for its output: §7.5 forbids the
+        # token "binding_cell" anywhere in the parameter set (the cell is a
+        # derivation output), and a key merely CONTAINING that token would make
+        # every textual reading of that rule ambiguous even though the
+        # structural guard in `parameter_set_sha` matches whole keys only
+        "tau_min_argmax_tie_rule": "larger",
         "master_seed": A9_MASTER_SEED,
         "seed_recipe": "sha256('a9-c4|{master_seed}|{r}')[:8] % 2**32",
         "bootstrap_seed_recipe": "sha256('a9-c4-bootstrap|{master_seed}')[:8] % 2**32",
@@ -748,15 +904,25 @@ def exit_code_for(v: str) -> int:
     return _EXIT_CODES[v]
 
 
-def feasibility_record(*, probe_seconds: float, n_corpora: int) -> dict[str, Any]:
+def feasibility_record(
+    *, probe_seconds: float, n_corpora: int, n_corpora_actual: int
+) -> dict[str, Any]:
     """§6.1.6: time ONE full corpus, project across the worst-case count, and
     refuse above the 24 h ceiling. The resolution to a refusal is a signed
     amendment raising the budget — never a silent reduction of R₀/R₁/R₁′, which
-    is why this function has no knob."""
+    is why this function has no knob.
+
+    ``n_corpora`` is the REGISTERED count (§6.1.6's ``1 + 1 + 2R₀ + R₁ + R₁′``)
+    and is the ONLY input to the projection and the gate. ``n_corpora_actual``
+    is the generation plan's own worst case
+    (:func:`actual_worst_case_corpus_count`), recorded beside it as a disclosure
+    and reaching neither — see that function for the +2-corpus delta and why the
+    registered formula is kept as the gate."""
     projected_hours = probe_seconds * n_corpora / 3600.0
     rec = {
         "probe_seconds": probe_seconds,
         "n_corpora_worst_case": n_corpora,
+        "n_corpora_actual_worst_case": n_corpora_actual,
         "projected_hours": projected_hours,
         "ceiling_hours": FEASIBILITY_CEILING_HOURS,
     }
@@ -976,7 +1142,11 @@ def collect_h0_family(
         if i < tau_hat_corpora and b_resamples > 0:
             rng = random.Random(_diagnostic_seed("tau-hat", r))
             boots = stratified_cluster_bootstrap(corpus, b=b_resamples, rng=rng)
-            tau_hats.append(math.ceil(q90(boots) * 1000) / 1000)
+            # the same ceil-after-float-dust class `a9_stats.derive_tau`
+            # de-dusts: report-only here, but it is the SAME quantity read off
+            # the same artifact, so it must be quantized the same way or the
+            # spread diagnostic disagrees with the τ it is a spread AROUND
+            tau_hats.append(math.ceil(_dedust(q90(boots)) * 1000) / 1000)
         del corpus
         if same:
             one_x_recs.append(rec)
@@ -1047,7 +1217,33 @@ def collect_drift_family(
 # ============================================================================
 
 
+def assert_drift_stream_exists() -> None:
+    """§3.5's drift stream must NAME a stream the collector actually collects.
+
+    ``DriftSpec.stream`` is matched against the live stream name inside
+    ``a9_seam._C4NuisanceDriftGenerator._normal_proposal``
+    (``drift.stream != self._stream`` -> no substitution), so a typo does not
+    fail: it makes the drift layer a no-op on every slot. H₁ then measures the
+    NULL, POW collapses to roughly FF_gate, and the run seals
+    ``VALID_BUT_VACUOUS`` — a quiet scientific outcome produced by a spelling
+    mistake, and one §7.3 says "licenses nothing and confirms §1.4", i.e. it
+    looks exactly like the finding A9 exists to test for.
+
+    Nothing downstream can distinguish that from a genuinely blind check, so it
+    is asserted here, before any generation. Refuse-only: it can never change a
+    verdict, only prevent a fictional one.
+    """
+    if DRIFT_STREAM not in A7_STREAMS:
+        raise StructuralRefusal(
+            f"drift stream {DRIFT_STREAM!r} is not one of the collected streams "
+            f"{list(A7_STREAMS)} — §3.5's injection would silently no-op and H1 would "
+            "measure the null, sealing VALID_BUT_VACUOUS on a typo",
+            precondition="parameter_identity",
+        )
+
+
 def _pre_parameter_identity(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    assert_drift_stream_exists()
     st.param_set = parameter_set(ov)
     st.param_sha = parameter_set_sha(st.param_set)
     # §4.3's sacrificial-index exclusion is a fact about the parameter set's own
@@ -1070,7 +1266,13 @@ def _pre_parameter_identity(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight)
             ):
                 raise ValueError(f"'attempts' must be a list of objects, got {raw_attempts!r}")
             st.prior_attempts = raw_attempts
-        except (ValueError, KeyError, OSError) as exc:
+        # TypeError/AttributeError belong in this tuple as much as KeyError
+        # does: a manifest whose TOP-LEVEL value is a list, number or string
+        # parses fine and then makes `[...]["attempts"]` a TypeError (list
+        # indices must be integers) — uncaught, that propagated out of run(),
+        # so the ONE refusal whose whole job is to preserve the manifest's
+        # bytes crashed unsealed instead of preserving them.
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
             raise StructuralRefusal(
                 f"manifest at {manifest_path} is unreadable ({exc}) — a lineage whose "
                 "attempt record cannot be read cannot be shown parameter-identical. "
@@ -1092,20 +1294,137 @@ def _pre_parameter_identity(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight)
 
 
 def _pre_operator_signature(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    """§6.1.1, ANCHORED to §9 rather than merely contained in the document.
+
+    ``UnicodeDecodeError`` is caught beside ``OSError``: it is a ``ValueError``,
+    not an ``OSError``, so a pre-registration whose bytes are not UTF-8 used to
+    escape ``run()`` as a bare traceback instead of a sealed refusal.
+
+    The prereg's sha256 is recorded on the preflight for the manifest. It is an
+    ARTIFACT OF RECORD, not a tripwire: an amendment to a registered document is
+    legitimate (§7.5 requires one for a parameter change), so refusing on a
+    changed prereg would refuse the very mechanism the protocol prescribes. What
+    the sha buys is that a reader of two attempts' manifests can SEE whether the
+    document moved between them.
+    """
     path = ov.resolved_prereg()
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+        raw = path.read_bytes()
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
         raise StructuralRefusal(
             f"pre-registration not readable at {path} ({exc}) — §6.1.1 refuses without it",
             precondition="operator_signature",
         ) from exc
-    if PREREG_SIGNATURE_MARKER not in text:
+    anchor = text.rfind(PREREG_SIGNATURE_SECTION)
+    if anchor < 0:
         raise StructuralRefusal(
-            f"pre-registration at {path} does not carry the §9 status line "
-            f"{PREREG_SIGNATURE_MARKER!r} — the driver refuses without the operator signature",
+            f"pre-registration at {path} carries no {PREREG_SIGNATURE_SECTION!r} heading — "
+            "§6.1.1 records the operator signature IN §9, so a document without that "
+            "section has nowhere for the signature to be",
             precondition="operator_signature",
         )
+    if PREREG_SIGNATURE_MARKER not in text[anchor:]:
+        raise StructuralRefusal(
+            f"pre-registration at {path} does not carry the status line "
+            f"{PREREG_SIGNATURE_MARKER!r} after its last {PREREG_SIGNATURE_SECTION!r} "
+            "heading — §6.1.1 records the operator signature in §9, and a marker "
+            "appearing only earlier in the document is front-matter or prose, not a "
+            "signature",
+            precondition="operator_signature",
+        )
+    st.prereg_sha = hashlib.sha256(raw).hexdigest()
+
+
+def _assert_catalog_owner(a7: ModuleType, root: Path) -> str:
+    """The freeze CATALOG is itself pinned, against the A7 freeze record.
+
+    Every ``want`` the tripwire compares a surface against is read out of
+    ``rsi_a7_collect.py``'s own tables, so an edited catalog makes the tripwire
+    pass by construction — it would be re-verifying the tree against whatever
+    the tree currently says. The catalog is not a member of its own tables, so
+    the pin has to come from outside them: :data:`A7_CATALOG_SHA256`, the full
+    digest recorded in the A7 freeze record (the prereg cites its
+    ``de1e0718…`` prefix in §2.5/§6.1.2).
+
+    Hashes the file the module was ACTUALLY loaded from
+    (``a7.__file__``), not ``root / A7_CATALOG_REL``, for the same reason
+    :func:`_assert_imported_bytes` exists — the bytes that ran are the bytes
+    that matter.
+    """
+    loaded = getattr(a7, "__file__", None)
+    if loaded is None:  # pragma: no cover - a path-loaded module always has one
+        raise StructuralRefusal(
+            f"freeze tripwire: the loaded {A7_CATALOG_REL} has no __file__, so the "
+            "catalog owner's bytes cannot be identified",
+            precondition="freeze_tripwire",
+        )
+    path = Path(loaded).resolve()
+    if not path.is_relative_to(root):
+        raise StructuralRefusal(
+            f"freeze tripwire: the freeze catalog loaded from {path}, which is OUTSIDE "
+            f"the hashed repo root {root} — the hash table this run would verify against "
+            "is not the one in this tree",
+            precondition="freeze_tripwire",
+        )
+    got = sha256_file(path)
+    if got != A7_CATALOG_SHA256:
+        raise StructuralRefusal(
+            f"freeze tripwire: the freeze CATALOG itself has drifted: {path}\n"
+            f"  want {A7_CATALOG_SHA256}\n  got  {got}\n"
+            "Every frozen-surface hash is read out of this file, so a drifted catalog "
+            "makes the tripwire vacuous",
+            precondition="freeze_tripwire",
+        )
+    return got
+
+
+def _assert_imported_bytes(root: Path, observed: dict[str, str]) -> None:
+    """Bind the tripwire to the bytes this process actually IMPORTED.
+
+    Hashing files under ``repo_root()`` certifies a TREE. What a run executes is
+    whatever ``import`` resolved to, and a shadowing ``PYTHONPATH`` entry, an
+    editable install pointing elsewhere, or a stale ``sibyl`` in site-packages
+    makes those two different sets of bytes — the tripwire would then pass on
+    files the process never ran.
+
+    So each module in :data:`IMPORTED_FROZEN_MODULES` is resolved through its
+    own ``__file__``, required to sit under the same resolved repo root, and
+    required to be one of the surfaces just hashed. A module resolving anywhere
+    else refuses: not because the other copy is necessarily wrong, but because
+    NOTHING has verified it.
+    """
+    for name in IMPORTED_FROZEN_MODULES:
+        mod = importlib.import_module(name)
+        loaded = getattr(mod, "__file__", None)
+        if loaded is None:
+            raise StructuralRefusal(
+                f"freeze tripwire: imported module {name} has no __file__, so the bytes "
+                "this run executes cannot be identified",
+                precondition="freeze_tripwire",
+            )
+        path = Path(loaded).resolve()
+        if not path.is_relative_to(root):
+            raise StructuralRefusal(
+                f"freeze tripwire: {name} was imported from {path}, OUTSIDE the hashed "
+                f"repo root {root} — the tripwire hashed the tree while the process runs "
+                "these bytes, so the frozen-surface check certifies files nothing executed",
+                precondition="freeze_tripwire",
+            )
+        rel = path.relative_to(root).as_posix()
+        if rel not in observed:
+            raise StructuralRefusal(
+                f"freeze tripwire: {name} was imported from {rel}, which is not one of the "
+                "hashed frozen surfaces — an in-tree shadow copy is still unverified bytes",
+                precondition="freeze_tripwire",
+            )
+        got = sha256_file(path)
+        if got != observed[rel]:  # pragma: no cover - same path, hashed twice
+            raise StructuralRefusal(
+                f"freeze tripwire: {name} at {path} changed between the tree hash and the "
+                f"imported-bytes check\n  want {observed[rel]}\n  got  {got}",
+                precondition="freeze_tripwire",
+            )
 
 
 def _pre_freeze_tripwire(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
@@ -1117,7 +1436,7 @@ def _pre_freeze_tripwire(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) ->
             f"freeze tripwire: §6.1.2 surfaces absent from the A7 tables: {missing}",
             precondition="freeze_tripwire",
         )
-    root = ov.resolved_repo_root()
+    root = ov.resolved_repo_root().resolve()
     observed: dict[str, str] = {}
     for rel, want in merged.items():
         path = root / rel
@@ -1133,6 +1452,8 @@ def _pre_freeze_tripwire(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) ->
                 precondition="freeze_tripwire",
             )
         observed[rel] = got
+    observed[A7_CATALOG_REL] = _assert_catalog_owner(a7, root)
+    _assert_imported_bytes(root, observed)
     st.frozen_sha = observed
 
 
@@ -1141,7 +1462,18 @@ def _pre_geometry_sha(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> No
     path = cfg.geometry
     if not path.exists():
         raise StructuralRefusal(f"geometry artifact missing: {path}", precondition="geometry_sha")
-    got = sha256_file(path)
+    try:
+        got = sha256_file(path)
+    except OSError as exc:
+        # exists() answers a stat, not a read: a permission-denied file, a
+        # dangling symlink, a directory at that path, or an I/O error all reach
+        # here. The generic internal_error wrapper in run() would seal this
+        # too, but "geometry_sha" is the precondition the operator has to fix.
+        raise StructuralRefusal(
+            f"geometry artifact at {path} exists but is not readable ({exc}) — "
+            "§6.1.3's pinned-geometry check cannot be evaluated",
+            precondition="geometry_sha",
+        ) from exc
     if got != want:
         raise StructuralRefusal(
             f"GEOMETRY MISMATCH: {path}\n  want {want}\n  got  {got}",
@@ -1220,7 +1552,9 @@ def _pre_seam_round_trip(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) ->
 
 def _pre_feasibility_probe(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
     st.feasibility = feasibility_record(
-        probe_seconds=float(st.seam["probe_seconds"]), n_corpora=worst_case_corpus_count(ov)
+        probe_seconds=float(st.seam["probe_seconds"]),
+        n_corpora=worst_case_corpus_count(ov),
+        n_corpora_actual=actual_worst_case_corpus_count(ov),
     )
 
 
@@ -1350,6 +1684,78 @@ def _write_outcome(
     write_sealed(cfg.out_dir / MANIFEST_FILE_NAME, {"attempts": [*prior_attempts, record]})
 
 
+def _checkpoint_manifest(cfg: _RunConfig, st: _Preflight) -> None:
+    """§3.3's derivation checkpoint: the binding cell recorded in
+    ``manifest.json`` the MOMENT the derivation completes, not at end of run.
+
+    Writes an in-progress attempt record — ``mode="derivation_checkpoint"``,
+    carrying ``binding_cell`` and the derivation artifact's sha — at the
+    attempt's own number, appended to the same prior lineage the final record
+    will use. The finalization therefore REWRITES this attempt rather than
+    adding a second one, and a refusal in between leaves the checkpoint
+    standing (``_seal_refusal`` re-reads ``st.binding_cell``/``st.artifacts``,
+    so it neither loses the cell nor claims the run completed).
+
+    Deliberately does NOT write ``verdict.json``: nothing has been decided yet,
+    and a verdict file at that path is the one artifact a reader is entitled to
+    treat as an outcome.
+    """
+    param_file = seal_parameter_file(cfg, st.param_set)
+    record = build_manifest(
+        artifacts={**st.artifacts, PARAMETER_FILE_NAME: param_file["sha256"]},
+        binding_cell=st.binding_cell,
+        param_sha=st.param_sha,
+        attempt=st.attempt,
+        metadata={
+            "mode": "derivation_checkpoint",
+            "parameter_file": param_file,
+            **_common_metadata(cfg, st),
+        },
+    )
+    write_sealed(cfg.out_dir / MANIFEST_FILE_NAME, {"attempts": [*st.prior_attempts, record]})
+
+
+def persisted_corpora_shas(cfg: _RunConfig) -> dict[str, str]:
+    """sha256 of every RETAINED corpus file under ``out_dir/corpora``.
+
+    §4.3 keeps exactly two corpora on disk — the sacrificial ``r = 1001`` and
+    the derivation ``r = 0`` (at each of the three nuisance cells) — and those
+    files are the only raw evidence a re-derivation could be checked against.
+    Every other artifact of record is sealed and sha'd; these were not, so a
+    silent edit to a retained ledger left no trace anywhere. Keyed by the path
+    RELATIVE to ``out_dir`` so the record survives the tree being moved.
+
+    Best-effort by construction: it hashes what is there when the manifest is
+    written, so a run that refused before generating anything records ``{}``.
+    """
+    root = cfg.out_dir / "corpora"
+    if not root.exists():
+        return {}
+    return {
+        p.relative_to(cfg.out_dir).as_posix(): sha256_file(p)
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _common_metadata(cfg: _RunConfig, st: _Preflight) -> dict[str, Any]:
+    """The provenance block every attempt record carries, whatever its mode.
+
+    One builder rather than three copies: a field added for the full run but
+    forgotten on the refusal path is exactly the asymmetry that makes a lineage
+    unreadable at the moment it matters most.
+    """
+    return {
+        "preconditions_run": list(st.trace),
+        "frozen_surface_sha256": dict(st.frozen_sha),
+        "geometry_sha256": st.geometry_sha,
+        "prereg_sha256": st.prereg_sha,
+        "feasibility": dict(st.feasibility),
+        "driver_sha256": _driver_sha(),
+        "persisted_corpora": persisted_corpora_shas(cfg),
+    }
+
+
 def _refusal_verdict(st: _Preflight, exc: StructuralRefusal) -> dict[str, Any]:
     """The sealed ``verdict.json`` for a refusal.
 
@@ -1367,97 +1773,124 @@ def _refusal_verdict(st: _Preflight, exc: StructuralRefusal) -> dict[str, Any]:
     }
 
 
-def _refusal_metadata(st: _Preflight, exc: StructuralRefusal) -> dict[str, Any]:
+def _refusal_metadata(cfg: _RunConfig, st: _Preflight, exc: StructuralRefusal) -> dict[str, Any]:
     return {
         "refusal": {"precondition": exc.precondition, "detail": str(exc)},
-        "preconditions_run": list(st.trace),
-        "frozen_surface_sha256": dict(st.frozen_sha),
-        "geometry_sha256": st.geometry_sha,
-        "feasibility": dict(st.feasibility),
-        "driver_sha256": _driver_sha(),
+        **_common_metadata(cfg, st),
     }
 
 
+def _internal_refusal(exc: BaseException) -> StructuralRefusal:
+    """Re-wrap an UNEXPECTED exception as a sealed structural refusal.
+
+    ``run()`` used to catch ``StructuralRefusal`` alone, so anything else — an
+    ``exec_module`` failure in the by-path loader, a ``UnicodeDecodeError`` from
+    a ``read_text``, a ``ValueError`` raised inside a family phase — propagated
+    out of the process. That exits 1 *by accident*, which is indistinguishable
+    from a genuine refusal to any reader of the status, while leaving NO
+    ``verdict.json`` and NO attempt record: the one outcome §7.5 makes
+    checkable-from-the-artifacts is the one that produced no artifact.
+
+    ``precondition="internal_error"`` is deliberately not the name of any §6.1
+    precondition, so the sealed verdict says "the instrument broke here", not
+    "this check failed". ``BaseException`` is never caught by the callers —
+    ``SystemExit`` and ``KeyboardInterrupt`` must keep propagating — the wide
+    annotation only reflects that this function does not care which it is given.
+    """
+    return StructuralRefusal(
+        f"internal error: {type(exc).__name__}: {exc}",
+        precondition="internal_error",
+    )
+
+
+def _seal_refusal(
+    cfg: _RunConfig, ov: _TestOverrides, st: _Preflight, exc: StructuralRefusal
+) -> int:
+    """Persist a refusal outcome and return its §6.2 exit code.
+
+    ``binding_cell``/``artifacts`` come off the preflight state rather than
+    being hardcoded to ``None``/``{}``: a refusal raised AFTER §3.3's derivation
+    checkpoint must not erase the derivation the run really completed.
+    """
+    param_set = st.param_set or parameter_set(ov)
+    _write_outcome(
+        cfg,
+        verdict_obj=_refusal_verdict(st, exc),
+        artifacts=dict(st.artifacts),
+        binding_cell=st.binding_cell,
+        param_set=param_set,
+        param_sha=st.param_sha or parameter_set_sha(param_set),
+        attempt=st.attempt,
+        prior_attempts=st.prior_attempts,
+        metadata=_refusal_metadata(cfg, st, exc),
+        preserve_manifest=exc.preserved_path == str(cfg.out_dir / MANIFEST_FILE_NAME),
+    )
+    print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
+    return _EXIT_CODES["STRUCTURAL_REFUSAL"]
+
+
+def _feasibility_only_outcome(cfg: _RunConfig, st: _Preflight) -> int:
+    """Seal the ``--feasibility-only`` attempt and return its off-contract code."""
+    seam_sha = write_sealed(
+        cfg.out_dir / "c4_seam_verification.json",
+        {"sacrificial": st.seam, "per_corpus": [], "one_x": "not_collected"},
+    )
+    param_file = seal_parameter_file(cfg, st.param_set)
+    record = build_manifest(
+        artifacts={
+            "c4_seam_verification.json": seam_sha,
+            PARAMETER_FILE_NAME: param_file["sha256"],
+        },
+        binding_cell=None,
+        param_sha=st.param_sha,
+        attempt=st.attempt,
+        metadata={
+            "mode": "feasibility_only",
+            "parameter_file": param_file,
+            **_common_metadata(cfg, st),
+        },
+    )
+    write_sealed(cfg.out_dir / MANIFEST_FILE_NAME, {"attempts": [*st.prior_attempts, record]})
+    # this run produced NO verdict — the exit code says so (it is outside the
+    # §6.2 contract entirely), and so does stdout, because a reader or a log
+    # grep must not have to know the contract to avoid reading it as adoption
+    print(FEASIBILITY_ONLY_BANNER)
+    print(json.dumps(st.feasibility, indent=2))
+    return FEASIBILITY_ONLY_EXIT
+
+
 def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
-    """Execute one attempt. Returns the §6.2 exit code."""
+    """Execute one attempt. Returns the §6.2 exit code (or
+    :data:`FEASIBILITY_ONLY_EXIT`, which is deliberately outside it).
+
+    Everything after ``validate_paths`` runs inside ONE sealing frame: a
+    ``StructuralRefusal`` is sealed as itself, and any other ``Exception`` is
+    re-wrapped by :func:`_internal_refusal` and sealed through the same path, so
+    no failure mode leaves the process without a ``verdict.json`` and an attempt
+    record. ``SystemExit``/``KeyboardInterrupt`` are ``BaseException`` and so
+    still propagate untouched — an operator's Ctrl-C is not a scientific
+    outcome, and §7.5's no-partial-resume rule means there is nothing to seal.
+    """
     # BEFORE any mkdir: a refusal outcome must be able to persist, so the
     # out-dir is created ahead of the preflight — which means an out-dir
     # inside the sealed root would be created before anything could object.
+    # This one refusal therefore writes NOTHING (see the module docstring).
     try:
         validate_paths(cfg, ov)
     except StructuralRefusal as exc:
         print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
-        return 1
+        return _EXIT_CODES["STRUCTURAL_REFUSAL"]
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
     st = _Preflight()
     try:
         _preflight(cfg, ov, st)
-    except StructuralRefusal as exc:
-        param_set = st.param_set or parameter_set(ov)
-        _write_outcome(
-            cfg,
-            verdict_obj=_refusal_verdict(st, exc),
-            artifacts={},
-            binding_cell=None,
-            param_set=param_set,
-            param_sha=st.param_sha or parameter_set_sha(param_set),
-            attempt=st.attempt,
-            prior_attempts=st.prior_attempts,
-            metadata=_refusal_metadata(st, exc),
-            preserve_manifest=exc.preserved_path == str(cfg.out_dir / MANIFEST_FILE_NAME),
-        )
-        print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
-        return 1
-
-    if cfg.feasibility_only:
-        seam_sha = write_sealed(
-            cfg.out_dir / "c4_seam_verification.json",
-            {"sacrificial": st.seam, "per_corpus": [], "one_x": "not_collected"},
-        )
-        param_file = seal_parameter_file(cfg, st.param_set)
-        record = build_manifest(
-            artifacts={
-                "c4_seam_verification.json": seam_sha,
-                PARAMETER_FILE_NAME: param_file["sha256"],
-            },
-            binding_cell=None,
-            param_sha=st.param_sha,
-            attempt=st.attempt,
-            metadata={
-                "mode": "feasibility_only",
-                "parameter_file": param_file,
-                "preconditions_run": list(st.trace),
-                "frozen_surface_sha256": dict(st.frozen_sha),
-                "geometry_sha256": st.geometry_sha,
-                "feasibility": dict(st.feasibility),
-                "driver_sha256": _driver_sha(),
-            },
-        )
-        write_sealed(cfg.out_dir / MANIFEST_FILE_NAME, {"attempts": [*st.prior_attempts, record]})
-        # exit 0 here is VALID's code, and this run produced NO verdict — say
-        # so on stdout, unmistakably, so a reader (or a log grep) cannot take
-        # a clean exit for an adoption
-        print(FEASIBILITY_ONLY_BANNER)
-        print(json.dumps(st.feasibility, indent=2))
-        return 0
-
-    try:
+        if cfg.feasibility_only:
+            return _feasibility_only_outcome(cfg, st)
         return _run_families(cfg, ov, st)
     except StructuralRefusal as exc:
-        _write_outcome(
-            cfg,
-            verdict_obj=_refusal_verdict(st, exc),
-            artifacts={},
-            binding_cell=None,
-            param_set=st.param_set,
-            param_sha=st.param_sha,
-            attempt=st.attempt,
-            prior_attempts=st.prior_attempts,
-            metadata=_refusal_metadata(st, exc),
-            preserve_manifest=exc.preserved_path == str(cfg.out_dir / MANIFEST_FILE_NAME),
-        )
-        print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
-        return 1
+        return _seal_refusal(cfg, ov, st, exc)
+    except Exception as exc:  # noqa: BLE001 — sealed, not swallowed
+        return _seal_refusal(cfg, ov, st, _internal_refusal(exc))
 
 
 def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
@@ -1479,6 +1912,13 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
         )
 
     # ---- §3.1 derivation: r=0 re-dosed at each nuisance cell (CRN) --------
+    # ONE continuing bootstrap stream, from the single §4.3-registered
+    # bootstrap seed, consumed cell by cell in NUISANCE_CELLS' registered grid
+    # order — the three cells' resamples are therefore serially dependent
+    # draws of one stream, not independent per-cell streams and not CRN across
+    # cells. Neither of those was ever registered (§4.3 pins one bootstrap
+    # seed, not a per-cell recipe), and §3.3's winner's-curse note already
+    # anticipates that τ_min is a max over noisy cells.
     boot_rng = random.Random(bootstrap_seed())
     per_cell_q90: dict[float, float] = {}
     per_cell_detail: dict[str, Any] = {}
@@ -1510,6 +1950,37 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
         derivation_corpora[cell] = corpus
 
     tau_min, tau, binding_cell = derive_tau(per_cell_q90)
+
+    # ---- §3.3's derivation CHECKPOINT -------------------------------------
+    # §3.3 requires the binding cell "recorded in manifest.json the moment the
+    # derivation completes". Sealing it only at the end of the run makes that
+    # record conditional on the ~3,200 corpora that follow succeeding: a
+    # refusal in any later family would then report an attempt with
+    # binding_cell=null, as though the derivation had never run — and the r=0
+    # corpora on disk would have no sealed statement of what was derived from
+    # them. So the derivation artifact and an in-progress attempt record are
+    # written HERE; the end-of-run finalization rewrites the same attempt
+    # (same number, same prior lineage) with the completed record.
+    st.binding_cell = binding_cell
+    st.artifacts["c4_derivation.json"] = write_sealed(
+        cfg.out_dir / "c4_derivation.json",
+        {
+            "per_cell": per_cell_detail,
+            "tau_min": tau_min,
+            "tau": tau,
+            "binding_cell": binding_cell,
+            "b_resamples": ov.b_resamples,
+            "seeds": {
+                "master": A9_MASTER_SEED,
+                "derivation_corpus": seed_for(DERIVATION_INDEX),
+                "bootstrap": bootstrap_seed(),
+                "sacrificial_corpus": seed_for(SACRIFICIAL_INDEX),
+            },
+            "frozen_surface_sha256": st.frozen_sha,
+            "geometry_sha256": st.geometry_sha,
+        },
+    )
+    _checkpoint_manifest(cfg, st)
 
     # ---- §3.3 H0 + §3.5 H1 + §3.6 H1' -------------------------------------
     h0 = collect_h0_family(
@@ -1565,25 +2036,9 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
 
     corr = cross_stream_class_corr([rec["rates"] for rec in h0["one_x"]])
 
-    artifacts: dict[str, str] = {}
-    artifacts["c4_derivation.json"] = write_sealed(
-        cfg.out_dir / "c4_derivation.json",
-        {
-            "per_cell": per_cell_detail,
-            "tau_min": tau_min,
-            "tau": tau,
-            "binding_cell": binding_cell,
-            "b_resamples": ov.b_resamples,
-            "seeds": {
-                "master": A9_MASTER_SEED,
-                "derivation_corpus": seed_for(DERIVATION_INDEX),
-                "bootstrap": bootstrap_seed(),
-                "sacrificial_corpus": seed_for(SACRIFICIAL_INDEX),
-            },
-            "frozen_surface_sha256": st.frozen_sha,
-            "geometry_sha256": st.geometry_sha,
-        },
-    )
+    # c4_derivation.json was sealed at the checkpoint above and its sha already
+    # rides st.artifacts — re-writing it here would restate identical bytes
+    artifacts = st.artifacts
     artifacts["c4_operating_characteristics.json"] = write_sealed(
         cfg.out_dir / "c4_operating_characteristics.json",
         {
@@ -1693,11 +2148,7 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
         prior_attempts=st.prior_attempts,
         metadata={
             "mode": "full",
-            "preconditions_run": list(st.trace),
-            "frozen_surface_sha256": dict(st.frozen_sha),
-            "geometry_sha256": st.geometry_sha,
-            "feasibility": dict(st.feasibility),
-            "driver_sha256": _driver_sha(),
+            **_common_metadata(cfg, st),
             "n_corpora_generated": _generated_count(ov, h0),
         },
     )
@@ -1776,8 +2227,32 @@ def _deciding_quantity(
 # ============================================================================
 
 
+class _RefuseToLaunchParser(argparse.ArgumentParser):
+    """``argparse`` whose usage errors exit 1, not its default 2.
+
+    Exit 2 is the getopt usage-error convention — and it is also A9's
+    NON-ADOPTION VERDICT code (§6.2). Left at the default, a mistyped flag, a
+    missing value or an unknown option would be recorded by every consumer that
+    reads only the status as a scientific INVALID/VALID_BUT_VACUOUS: a study
+    that never launched, laundered into a study that ran and did not adopt.
+
+    A usage error is a refusal to LAUNCH, so it takes the refusal code. The
+    message is prefixed accordingly, because the operator reading stderr needs
+    to know the difference too.
+    """
+
+    def error(self, message: str) -> Any:  # argparse types this as NoReturn
+        self.print_usage(sys.stderr)
+        print(
+            f"REFUSING TO LAUNCH — {self.prog}: {message}\n"
+            "(usage errors exit 1: a refusal to launch, never a §6.2 verdict)",
+            file=sys.stderr,
+        )
+        raise SystemExit(_EXIT_CODES["STRUCTURAL_REFUSAL"])
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
+    ap = _RefuseToLaunchParser(
         prog="rsi_a9_c4.py",
         description=(
             "A9 C4 calibration study: derive the composition split-half tolerance on a "
@@ -1785,8 +2260,10 @@ def build_parser() -> argparse.ArgumentParser:
             "of the check it parameterizes. Zero real-LLM calls; CPU only."
         ),
         epilog=(
-            "exit codes: 0 = VALID, 1 = structural refusal, "
-            "2 = non-adoption verdict (INVALID or VALID_BUT_VACUOUS)\n\n"
+            "exit codes: 0 = VALID, 1 = structural refusal / internal error / usage "
+            "error, 2 = non-adoption verdict (INVALID or VALID_BUT_VACUOUS), "
+            f"{FEASIBILITY_ONLY_EXIT} = --feasibility-only completed (NOT a verdict; "
+            "outside the registered 0/1/2 contract)\n\n"
             "launch (§6.2 — the contract is a launch PRECONDITION, not a convenience):\n\n"
             + launch_block()
         ),
@@ -1798,7 +2275,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--feasibility-only",
         action="store_true",
         help="run the preconditions incl. the sacrificial-corpus probe, publish the "
-        "projection, and exit without collecting any analysis family",
+        f"projection, and exit {FEASIBILITY_ONLY_EXIT} without collecting any analysis "
+        "family (that code is outside the §6.2 verdict contract on purpose)",
     )
     return ap
 

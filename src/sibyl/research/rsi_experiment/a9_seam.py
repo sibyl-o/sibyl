@@ -236,7 +236,19 @@ class _C4NuisanceDriftGenerator:
 
     Recovers (block, slot) from the call count — the collector calls
     ``propose`` exactly once per slot in block-major order, and C4 never
-    resumes a partial corpus, so counting is safe (Task 1's report)."""
+    resumes a partial corpus, so counting is safe (Task 1's report).
+
+    **Dup first-slot fall-through, disclosed.** The duplicate zone can only
+    return ``self._last_success``, so a trajectory's FIRST slot has zero
+    realized duplicate probability until some earlier slot has succeeded —
+    a dup draw there falls through to the ordinary seam path instead. The
+    realized dup rate is therefore slightly BELOW its nominal centre: the
+    shortfall is on the order of ``p_dup / slots_per_trajectory`` ≈
+    ``0.00538 / 40`` ≈ **1e-4 absolute** against the 0.00538 centre. It is
+    identical by construction across the 0.5×/1.0×/2.0× nuisance cells and
+    across both collection-index parities (the rule reads neither), so no
+    cross-cell or split-half comparison is affected — only the marginal dup
+    rate, by an amount two orders below its own centre."""
 
     def __init__(
         self,
@@ -331,7 +343,17 @@ class _C4NuisanceDriftGenerator:
     ) -> Proposal:
         """Redraws seam proposals under derived sub-seeds, screening each
         against the block's :class:`FrozenGate` until one would be ruled
-        GATED_SCORED (bounded at :data:`_MAX_DRIFT_REDRAWS` attempts)."""
+        GATED_SCORED (bounded at :data:`_MAX_DRIFT_REDRAWS` attempts).
+
+        The redraw key template
+        ``"a9-drift-redraw|{corpus_seed}|{stream}|{rnd}|{cidx}|{block}|
+        {slot}|{k}"`` and the :data:`_MAX_DRIFT_REDRAWS` bound are both
+        verdict-affecting recipe choices, so they are MIRRORED into the
+        driver's §7.5 parameter set (``scripts/rsi_a9_c4.py::parameter_set``,
+        keys ``drift_eligible_redraw_key_recipe`` /
+        ``max_drift_redraws``): a change to either changes the attempt
+        identity sha, which makes it a refusal rather than a silent
+        re-parameterization."""
         gate = self._gate_for_block(block)
         for k in range(_MAX_DRIFT_REDRAWS):
             digest = hashlib.blake2b(
@@ -356,7 +378,15 @@ class _C4NuisanceDriftGenerator:
     ) -> Proposal | None:
         """The ordinary seam draw, subject to optional drift substitution.
         Drift only ever fires on this path — it never sees a slot the
-        nuisance decorator already consumed."""
+        nuisance decorator already consumed.
+
+        The Bernoulli key template
+        ``"a9-drift|{corpus_seed}|{stream}|{rnd}|{cidx}|{block}|{slot}"``
+        is verdict-affecting (it selects WHICH slots are dosed, and so the
+        realized H₁/H₁′ gap), so it is MIRRORED into the driver's §7.5
+        parameter set (``scripts/rsi_a9_c4.py::parameter_set``, key
+        ``drift_bernoulli_key_recipe``) — changing it changes the attempt
+        identity sha rather than silently re-parameterizing the study."""
         seam_proposal = self._seam.propose(seed, feedback)
         drift = self._drift
         if drift is None or drift.stream != self._stream or seam_proposal is None:

@@ -19,7 +19,8 @@ import random
 
 import pytest
 
-from sibyl.research.rsi_experiment.a7_corpus import A7Corpus
+from sibyl.research.rsi_experiment.a7_collector import A7_STREAMS
+from sibyl.research.rsi_experiment.a7_corpus import A7_COMPOSITION_CLASSES, A7Corpus
 from unit.research.rsi_experiment.test_a7_corpus import _full_round
 
 # ---------------- Step 1/2: parity_rates / d_values / d_max / breaching --
@@ -238,6 +239,114 @@ class TestQ90:
 
         with pytest.raises(ValueError):
             q90([])
+
+    def test_the_floor_convention_is_documented_as_one_rank_above_inverse_ecdf(self):
+        """F22-M. ``floor(0.9B)`` and the inverse-ECDF ``ceil(0.9B) - 1``
+        differ by one rank whenever ``0.9B`` is a whole number — which it is at
+        the registered ``B = 10,000``. The docstring must say which one this is
+        and why the difference is the conservative direction, because the two
+        conventions are otherwise indistinguishable by reading the code."""
+        from sibyl.research.rsi_experiment.a9_stats import q90
+
+        b = 10_000
+        assert math.floor(0.90 * b) == 9000
+        assert math.ceil(0.90 * b) - 1 == 8999  # the convention NOT used
+        doc = q90.__doc__ or ""
+        assert "inverse-ECDF" in doc
+        assert "CONSERVATIVE" in doc
+        assert "FF_gate" in doc
+
+    def test_the_bootstrap_pool_order_is_documented_as_the_writers_row_order(self):
+        """F22-S2. Which pool index each ``rng.randrange`` draw selects depends
+        on trajectory ORDER within an arm, so reproducibility from ``(corpus
+        file, seed)`` alone rests on that order being the frozen writer's."""
+        from sibyl.research.rsi_experiment.a9_stats import _trajectories_by_arm
+
+        doc = _trajectories_by_arm.__doc__ or ""
+        assert "insertion order" in doc
+        assert "hash randomization" in doc
+
+
+class TestDedustAtTheWindowBoundary:
+    """F22-A. A rate difference that is EXACTLY 0.1 in rate arithmetic floats
+    to ``0.10000000000000002``; ``math.ceil(x * 1000) / 1000`` then answers
+    ``0.101``, a whole millistep above the true value, and §3.2's window
+    compare ``tau_min <= 0.100`` flips a correctly-sized instrument to INVALID
+    on two bits of representation error.
+
+    The witness is the real arithmetic, not a hand-typed constant: ``323/1920``
+    and ``131/1920`` are two class shares over one arm's 1,920 slots at the
+    registered geometry, exactly the shape ``parity_rates`` produces.
+    """
+
+    #: the dusty float, built the way the statistic builds it
+    DUSTY = 323 / 1920 - 131 / 1920
+
+    def test_the_witness_really_is_dusty(self):
+        """The premise, pinned. If CPython's float arithmetic ever made this
+        exact, the tests below would pass vacuously and prove nothing."""
+        assert self.DUSTY != 0.1
+        assert repr(self.DUSTY) == "0.10000000000000002"
+        assert math.ceil(self.DUSTY * 1000) / 1000 == 0.101  # the defect
+
+    def test_q90_returns_the_dedusted_order_statistic(self):
+        from sibyl.research.rsi_experiment.a9_stats import q90
+
+        # 11 elements: floor(0.9 * 11) == 9, so index 9 is the dusty one
+        boots = [0.0] * 9 + [self.DUSTY, 0.2]
+        assert math.floor(0.90 * len(boots)) == 9
+        assert q90(boots) == 0.1
+        assert repr(q90(boots)) == "0.1"
+
+    def test_derive_tau_does_not_inflate_tau_by_a_millistep(self):
+        from sibyl.research.rsi_experiment.a9_stats import derive_tau
+
+        tau_min, tau, binding_cell = derive_tau({0.5: 0.05, 1.0: self.DUSTY, 2.0: 0.03})
+        assert tau_min == 0.1
+        assert tau == 0.100, "ceil over float dust widened tau by a full millistep"
+        assert binding_cell == 1.0
+
+    def test_the_window_leg_of_the_verdict_passes_at_the_dedusted_boundary(self):
+        """The consequence the de-dust exists to prevent, end to end: §3.2's
+        ``tau_min <= 0.100`` is INCLUSIVE, so a true 0.1 is inside the window
+        and only the dust put it outside."""
+        from sibyl.research.rsi_experiment.a9_stats import derive_tau, verdict
+
+        tau_min, tau, _ = derive_tau({1.0: self.DUSTY})
+        assert verdict(tau_min=tau_min, tau=tau, ff_gate=0.10, pow_=0.90) == "VALID"
+        # and the un-de-dusted value really would have been INVALID
+        assert verdict(tau_min=self.DUSTY, tau=0.101, ff_gate=0.10, pow_=0.90) == "INVALID"
+
+    def test_dedust_cannot_merge_two_genuinely_distinct_rate_differences(self):
+        """The tolerance is safe only if it sits far below the coarsest real
+        step. At the registered geometry that step is ``1/1920 ≈ 5.2e-4``,
+        five-plus orders above 1e-9."""
+        from sibyl.research.rsi_experiment.a9_stats import _dedust
+
+        a, b = 323 / 1920, 324 / 1920
+        assert _dedust(a) != _dedust(b)
+        assert abs(a - b) > 1e-4
+
+    def test_the_frozen_seam_path_is_NOT_dedusted(self):
+        """``breaching_keys`` is validated against the FROZEN §2.4(b) check's
+        own float comparison, so it must stay bit-faithful to it: a distance
+        that exceeds the band by dust alone IS a breach there, exactly as the
+        frozen check's strict ``>`` would rule it. De-dusting this path would
+        make the driver's recomputed set disagree with the frozen check's own
+        reported set — the second witness ``seam_round_trip`` cross-checks."""
+        from sibyl.research.rsi_experiment.a9_stats import breaching_keys
+
+        rates = {
+            (stream, parity): dict.fromkeys(A7_COMPOSITION_CLASSES, 0.0)
+            for stream in A7_STREAMS
+            for parity in (0, 1)
+        }
+        cls = A7_COMPOSITION_CLASSES[0]
+        rates[(A7_STREAMS[0], 0)][cls] = self.DUSTY  # |even - odd| == the dusty 0.1...2
+
+        assert breaching_keys(rates, 0.1) == frozenset({(A7_STREAMS[0], cls)})
+        # ...and a de-dusting implementation would have reported no breach here
+        assert self.DUSTY > 0.1 and round(self.DUSTY, 9) == 0.1
 
 
 class TestDeriveTau:

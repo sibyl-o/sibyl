@@ -65,6 +65,50 @@ class TestCanonicalJson:
         obj = {"a": 1, "b": 2.5, "c": [3, 4]}
         assert canonical_json(obj) == canonical_json(obj)
 
+    @pytest.mark.parametrize(
+        "value",
+        [float("nan"), float("inf"), float("-inf")],
+        ids=["nan", "inf", "-inf"],
+    )
+    def test_non_finite_floats_are_refused_not_sealed(self, value):
+        """F22-G. Python's default emits the bare tokens ``NaN``/``Infinity``,
+        which are not JSON: every non-Python reader of these artifacts of
+        record rejects the file, and the failure surfaces only when someone
+        tries to read the sealed evidence. ``allow_nan=False`` fails CLOSED at
+        the sealing boundary instead.
+
+        This does not replace the driver's ``finite_or_none`` guards — those
+        map an UNMEASURABLE quantity to an honest ``null``, which is a
+        different statement from "this value must never have got here".
+        """
+        with pytest.raises(ValueError):
+            canonical_json({"x": value})
+
+    def test_non_finite_is_refused_from_inside_a_nested_structure_too(self):
+        with pytest.raises(ValueError):
+            canonical_json({"a": {"b": [1, float("nan")]}})
+
+    def test_a_sealed_write_of_a_non_finite_value_leaves_no_file(self, tmp_path):
+        """Fail-closed means nothing lands: the ValueError is raised while
+        encoding, before the tmp file is opened, so there is no torn artifact
+        and no ``.tmp`` sibling to clean up."""
+        path = tmp_path / "bad.json"
+        with pytest.raises(ValueError):
+            write_sealed(path, {"x": float("nan")})
+        assert not path.exists()
+        assert list(tmp_path.iterdir()) == []
+
+    def test_the_docstring_reconciles_repr_shortest_with_7_5s_fixed_formatting(self):
+        """F22-N. §7.5 asks for "fixed decimal formatting"; this module uses
+        repr-shortest. They are the same requirement — for a given double there
+        is exactly ONE shortest round-tripping decimal string — and the
+        docstring has to say so, because a future reader comparing the code to
+        §7.5 would otherwise read a discrepancy and "fix" the convention, which
+        would sever every prior attempt's sha."""
+        doc = canonical_json.__doc__ or ""
+        assert "fixed decimal formatting" in doc
+        assert "allow_nan=False" in doc
+
 
 # ---------------- write_sealed ----------------------------------------------
 

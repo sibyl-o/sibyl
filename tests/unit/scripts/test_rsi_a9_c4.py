@@ -28,6 +28,7 @@ import inspect
 import json
 import math
 import random
+import re
 import sys
 import textwrap
 from pathlib import Path
@@ -39,6 +40,7 @@ from sibyl.monitoring.exit_contract import lint_launch_text
 from sibyl.research.rsi_experiment import a9_stats
 from sibyl.research.rsi_experiment.a7_collector import (
     A7_CORPUS_SCHEMA_VERSION,
+    A7_STREAMS,
     world_block_id,
 )
 from sibyl.research.rsi_experiment.a7_constants import TOKEN_RENDERINGS
@@ -466,16 +468,38 @@ def test_exit_code_mapping():
 
 
 def test_feasibility_records_the_probe_numbers():
-    rec = drv.feasibility_record(probe_seconds=10.0, n_corpora=3202)
+    rec = drv.feasibility_record(probe_seconds=10.0, n_corpora=3202, n_corpora_actual=3204)
     assert rec["probe_seconds"] == 10.0
     assert rec["n_corpora_worst_case"] == 3202
+    assert rec["n_corpora_actual_worst_case"] == 3204
     assert rec["projected_hours"] == pytest.approx(32020 / 3600.0)
     assert rec["ceiling_hours"] == 24.0
 
 
 def test_feasibility_refuses_above_the_24h_ceiling():
     with pytest.raises(drv.StructuralRefusal, match="feasibility"):
-        drv.feasibility_record(probe_seconds=30.0, n_corpora=3202)
+        drv.feasibility_record(probe_seconds=30.0, n_corpora=3202, n_corpora_actual=3204)
+
+
+def test_the_registered_formula_gates_and_the_actual_plan_is_disclosed_beside_it():
+    """§6.1.6's ``1 + 1 + 2R₀ + R₁ + R₁′ = 3,202`` prices the derivation as ONE
+    corpus, but §3.1 step 5 re-doses ``r = 0`` at all THREE nuisance cells, so
+    the plan really generates 3,204. Both numbers are pinned, and the GATE is
+    the registered one: the projection and the ceiling test read
+    ``n_corpora_worst_case`` alone, so a driver that quietly substituted its own
+    arithmetic for a registered literal (making the ceiling a fraction harder to
+    clear) would be re-parameterizing the study without an amendment.
+    """
+    ov = drv._TestOverrides()
+    assert drv.worst_case_corpus_count(ov) == 3202
+    assert drv.actual_worst_case_corpus_count(ov) == 3204
+    assert drv.actual_worst_case_corpus_count(ov) - drv.worst_case_corpus_count(ov) == 2
+
+    # the disclosed number reaches the record but NOT the projection or the gate
+    rec = drv.feasibility_record(probe_seconds=1.0, n_corpora=3202, n_corpora_actual=999_999)
+    assert rec["projected_hours"] == pytest.approx(3202 / 3600.0)
+    assert rec["n_corpora_actual_worst_case"] == 999_999
+    assert "generation plan" in drv.actual_worst_case_corpus_count.__doc__
 
 
 # ---------------- §7.5 parameter set --------------------------------------
@@ -485,6 +509,10 @@ def test_parameter_set_excludes_the_binding_cell_and_is_byte_stable():
     from sibyl.research.rsi_experiment.a9_artifacts import parameter_set_sha
 
     ps = drv.parameter_set(drv._TestOverrides())
+    # the token itself, not merely the key: §7.5's exclusion is easiest to read
+    # off the sealed bytes, so no key or value may even contain it (which is why
+    # the tie-break rule is keyed `tau_min_argmax_tie_rule`, not
+    # `binding_cell_tie_rule`)
     assert "binding_cell" not in json.dumps(ps)
     assert parameter_set_sha(ps) == parameter_set_sha(drv.parameter_set(drv._TestOverrides()))
     assert ps["tau_max"] == 0.100
@@ -1223,7 +1251,7 @@ def test_feasibility_only_probes_and_exits_without_families(tmp_path, monkeypatc
         drv, "make_corpus", lambda *a, **k: (made.append(k.get("index")), real_make(*a, **k))[1]
     )
     rc = drv.run(cfg, ov)
-    assert rc == 0
+    assert rc == drv.FEASIBILITY_ONLY_EXIT
     assert made == [drv.SACRIFICIAL_INDEX]
     assert not (cfg.out_dir / "c4_derivation.json").exists()
     manifest = json.loads((cfg.out_dir / "manifest.json").read_text())
@@ -1231,15 +1259,48 @@ def test_feasibility_only_probes_and_exits_without_families(tmp_path, monkeypatc
 
 
 @pytest.mark.timeout(180)
-def test_feasibility_only_says_on_stdout_that_exit_0_is_not_a_verdict(tmp_path, capsys):
-    """Exit 0 is also VALID's code (§6.2). The manifest records the mode, but
-    stdout is what a human and a log grep read."""
+def test_feasibility_only_exits_OUTSIDE_the_registered_verdict_contract(tmp_path, capsys):
+    """It used to exit 0 — VALID's code (§6.2) — for a run that produced no
+    verdict at all, so a probe and an adoption were indistinguishable to every
+    consumer that reads only the status: a log grep, a shell ``&&``, a systemd
+    unit's ``Result``. The fix is a code the contract does not assign to any
+    verdict, so no verdict can be inferred from it by mistake.
+
+    The banner stays and now names the code, because stdout is what a human
+    reads and the exit status is what a machine reads; both must say it.
+    """
     cfg, ov = _mini_env(tmp_path)
-    assert drv.run(dataclasses.replace(cfg, feasibility_only=True), ov) == 0
+    rc = drv.run(dataclasses.replace(cfg, feasibility_only=True), ov)
+
+    assert rc == drv.FEASIBILITY_ONLY_EXIT == 3
+    assert rc not in set(drv._EXIT_CODES.values()), "the probe borrowed a verdict's exit code"
+
     out = capsys.readouterr().out
     assert drv.FEASIBILITY_ONLY_BANNER in out
     assert "NOT a study verdict" in drv.FEASIBILITY_ONLY_BANNER
+    assert str(drv.FEASIBILITY_ONLY_EXIT) in drv.FEASIBILITY_ONLY_BANNER
     assert json.loads(out.split("\n", 1)[1])["projected_hours"] >= 0.0
+    # the exit contract in the module docstring names it too
+    assert f"{drv.FEASIBILITY_ONLY_EXIT} = ``--feasibility-only``" in drv.__doc__
+
+
+def test_a_usage_error_exits_1_not_argparses_2(capsys):
+    """``argparse``'s default usage-exit is 2 — which is A9's NON-ADOPTION
+    VERDICT code. A mistyped flag would be recorded by anything reading only the
+    status as a scientific INVALID/VALID_BUT_VACUOUS: a study that never
+    launched, laundered into one that ran and did not adopt.
+    """
+    for argv in (["--nope"], ["--out-dir"]):
+        with pytest.raises(SystemExit) as exc:
+            drv.main(argv)
+        assert exc.value.code == 1, argv
+        assert exc.value.code != drv._EXIT_CODES["INVALID"]
+    err = capsys.readouterr().err
+    assert "REFUSING TO LAUNCH" in err
+    # --help still exits 0: it is not an error
+    with pytest.raises(SystemExit) as ok:
+        drv.main(["--help"])
+    assert ok.value.code == 0
 
 
 @pytest.mark.timeout(180)
@@ -1339,6 +1400,11 @@ _ARTIFACT_SCHEMA: dict[str, set[str]] = {
         "index_allocation",
         "feasibility_ceiling_hours",
         "eps_pp",
+        # F22-D: verdict-affecting recipe choices §7.5's own list does not name
+        "drift_bernoulli_key_recipe",
+        "drift_eligible_redraw_key_recipe",
+        "max_drift_redraws",
+        "tau_min_argmax_tie_rule",
     },
     "c4_derivation.json": {
         "per_cell",
@@ -1611,3 +1677,581 @@ def test_end_to_end_miniature_seals_the_pinned_schemas_and_is_reproducible(tmp_p
     assert [a["attempt"] for a in attempts] == [1, 2]
     assert len({a["param_sha"] for a in attempts}) == 1
     assert attempts[0]["param_sha"] == drv.parameter_set_sha(drv.parameter_set(ov))
+
+
+# ==========================================================================
+# F22 panel fix batch
+# ==========================================================================
+
+# ---------------- B: the tripwire binds the IMPORTED bytes ----------------
+
+
+def test_the_registered_catalog_sha_is_this_trees_catalog():
+    """The pin is only a pin if it matches the file the A7 freeze record
+    signed. The full digest lives in ``DRAFT-2026-08-21-instrument-lane-
+    amendment-a7.md``; the A9 prereg cites its ``de1e0718…`` prefix."""
+    assert drv.A7_CATALOG_SHA256.startswith("de1e0718")
+    assert len(drv.A7_CATALOG_SHA256) == 64
+    assert drv.sha256_file(drv.repo_root() / drv.A7_CATALOG_REL) == drv.A7_CATALOG_SHA256
+    assert drv.A7_CATALOG_REL not in {
+        **drv.a7_driver().FROZEN_HASHES,
+        **drv.a7_driver().INSTRUMENT_HASHES,
+    }
+
+
+def test_a_drifted_freeze_CATALOG_refuses_even_though_every_surface_matches(tmp_path, monkeypatch):
+    """Every ``want`` the tripwire compares against is read out of the catalog's
+    own tables, so an edited catalog makes the check pass by construction — it
+    would be verifying the tree against whatever the tree currently says. The
+    catalog is not a member of its own tables, so it needs an outside pin."""
+    cfg, ov = _mini_env(tmp_path)
+    monkeypatch.setattr(drv, "A7_CATALOG_SHA256", "0" * 64)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._preflight(cfg, ov)
+    assert exc.value.precondition == "freeze_tripwire"
+    assert "CATALOG" in str(exc.value)
+
+
+def test_a_frozen_module_imported_from_OUTSIDE_the_repo_refuses(tmp_path, monkeypatch):
+    """Hashing files under ``repo_root()`` certifies a TREE; what the run
+    executes is whatever ``import`` resolved to. A shadowing ``PYTHONPATH``
+    entry, an editable install pointing elsewhere, or a stale ``sibyl`` in
+    site-packages makes those different sets of bytes — and the tripwire would
+    pass while certifying files the process never ran.
+    """
+    from sibyl.research.rsi_experiment import a7_channel
+
+    cfg, ov = _mini_env(tmp_path)
+    shadow = tmp_path / "shadow" / "a7_channel.py"
+    monkeypatch.setattr(a7_channel, "__file__", str(shadow))
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._preflight(cfg, ov)
+    assert exc.value.precondition == "freeze_tripwire"
+    assert "OUTSIDE the hashed repo root" in str(exc.value)
+
+
+def test_a_frozen_module_imported_from_an_IN_TREE_shadow_refuses(tmp_path, monkeypatch):
+    """The narrower half: a copy inside the repo is still bytes nothing
+    hashed. Path containment alone is not enough — the resolved file must BE
+    one of the surfaces the tripwire just verified."""
+    from sibyl.research.rsi_experiment import canary
+
+    cfg, ov = _mini_env(tmp_path)
+    in_tree_but_unhashed = drv.repo_root() / "scripts" / "rsi_a9_c4.py"
+    monkeypatch.setattr(canary, "__file__", str(in_tree_but_unhashed))
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._preflight(cfg, ov)
+    assert exc.value.precondition == "freeze_tripwire"
+    assert "not one of the hashed frozen surfaces" in str(exc.value)
+
+
+def test_every_imported_frozen_module_is_a_hashed_surface_in_the_real_tree():
+    """The positive control: in a clean checkout all eleven resolve into the
+    merged A7 tables, so the two refusals above cannot fire spuriously."""
+    root = drv.repo_root().resolve()
+    merged = {**drv.a7_driver().FROZEN_HASHES, **drv.a7_driver().INSTRUMENT_HASHES}
+    assert len(drv.IMPORTED_FROZEN_MODULES) == 11
+    for name in drv.IMPORTED_FROZEN_MODULES:
+        mod = importlib.import_module(name)
+        rel = Path(mod.__file__).resolve().relative_to(root).as_posix()
+        assert rel in merged, name
+
+
+# ---------------- C: exit-contract holes (see also the two tests above) ---
+
+
+def test_the_module_docstring_states_that_path_isolation_writes_nothing():
+    """F22-K. ``validate_paths`` is the ONE refusal with no artifact trail, and
+    that asymmetry has to be documented where a reader looking for the missing
+    ``verdict.json`` will find it — including the case where only ``--geometry``
+    is the offender and the out-dir was perfectly legitimate."""
+    doc = drv.__doc__ or ""
+    assert "write NOTHING" in doc
+    assert "no ``verdict.json``, no attempt" in doc
+    assert "``--geometry``-only offender" in doc
+    assert "*writing* is the\nthing being refused" in doc.replace("\n  ", "\n")
+
+
+@pytest.mark.timeout(180)
+def test_only_the_geometry_argument_is_sealed_and_still_nothing_is_written(tmp_path):
+    """The docstring's claim, executed: a legitimate out-dir plus a sealed-root
+    geometry refuses and creates nothing at all — not even the out-dir."""
+    fleet = tmp_path / "fleet"
+    sealed = fleet / drv.SEALED_CORPUS_REL
+    sealed.mkdir(parents=True)
+    cfg, ov = _mini_env(tmp_path)
+    cfg = dataclasses.replace(cfg, geometry=sealed / "rsi_geometry.npz")
+
+    assert drv.run(cfg, ov) == 1
+    assert not cfg.out_dir.exists(), "the path-isolation refusal created the out-dir"
+
+
+# ---------------- D: the drift recipe is part of attempt identity ---------
+
+
+def test_parameter_set_carries_the_drift_recipe_and_the_tie_rule():
+    """§7.5's enumeration does not name these, but all three are
+    verdict-affecting: the Bernoulli key selects WHICH slots are dosed (hence
+    POW), the redraw bound decides which slots refuse instead of substituting,
+    and the tie rule picks the cell the whole H₀ family is dosed at."""
+    ps = drv.parameter_set(drv._TestOverrides())
+    assert ps["drift_bernoulli_key_recipe"] == (
+        "a9-drift|{corpus_seed}|{stream}|{rnd}|{cidx}|{block}|{slot}"
+    )
+    assert ps["drift_eligible_redraw_key_recipe"] == (
+        "a9-drift-redraw|{corpus_seed}|{stream}|{rnd}|{cidx}|{block}|{slot}|{k}"
+    )
+    assert ps["max_drift_redraws"] == 200
+    assert ps["tau_min_argmax_tie_rule"] == "larger"
+    # templates, not rendered per-slot instances
+    for key in ("drift_bernoulli_key_recipe", "drift_eligible_redraw_key_recipe"):
+        assert "{slot}" in ps[key]
+
+
+def test_the_recorded_key_templates_are_the_seams_own_literals():
+    """A mirrored recipe that drifts from the code it describes is worse than
+    no record: the sha would keep certifying identity across a real change."""
+    import sibyl.research.rsi_experiment.a9_seam as seam
+
+    # every pipe-delimited key literal in the seam, with the source's `self._`
+    # attribute prefixes normalized away and whitespace/newlines from the
+    # wrapped f-strings collapsed — so this compares the KEY SHAPE (its literal
+    # head and its ordered placeholders), not the code that renders it
+    src = re.sub(r"\s*\n\s*", "", inspect.getsource(seam)).replace("self._", "")
+    ps = drv.parameter_set(drv._TestOverrides())
+
+    for key in ("drift_bernoulli_key_recipe", "drift_eligible_redraw_key_recipe"):
+        template = ps[key]
+        assert template in src, f"{key} does not match the seam's own literal: {template}"
+        # and the recorded value is the WHOLE key, not a prefix of a longer one
+        assert re.search(re.escape(template) + r'(?=["|])', src), key
+
+    # the two keys are genuinely distinct recipes, so a prefix match on one
+    # cannot be standing in for the other
+    assert not ps["drift_eligible_redraw_key_recipe"].startswith(ps["drift_bernoulli_key_recipe"])
+    assert seam._MAX_DRIFT_REDRAWS == ps["max_drift_redraws"]
+
+
+def test_the_attempt_sha_moves_when_the_redraw_bound_moves(monkeypatch):
+    """Identity gets STRICTLY stricter — the sha can only refuse re-runs it
+    used to accept, never accept ones it used to refuse — so it cannot launder
+    a parameter change past §7.5."""
+    ov = drv._TestOverrides()
+    base = drv.parameter_set_sha(drv.parameter_set(ov))
+    monkeypatch.setattr(drv, "_MAX_DRIFT_REDRAWS", 201)
+    assert drv.parameter_set_sha(drv.parameter_set(ov)) != base
+
+
+# ---------------- E: the signature is ANCHORED to §9 ----------------------
+
+
+def _prereg(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "prereg.md"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_a_marker_only_BEFORE_section_9_refuses(tmp_path):
+    """``MARKER in text`` matches anywhere: the document's own front-matter
+    status line, a narrative paragraph, a quoted diff, a §7.5 discussion of
+    what the marker means. §6.1.1 says the signature is recorded IN §9."""
+    unsigned = _prereg(
+        tmp_path,
+        f"**Status: {drv.PREREG_SIGNATURE_MARKER} (§9), pending**\n\n"
+        "## §8 Predictions\n\ntext\n\n"
+        "## §9 Sign-off surface\n\nSTATUS: DRAFT — awaiting the operator.\n",
+    )
+    cfg, ov = _mini_env(tmp_path, prereg_path=unsigned)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._preflight(cfg, ov)
+    assert exc.value.precondition == "operator_signature"
+    assert "after its last" in str(exc.value)
+
+
+def test_a_marker_AFTER_the_last_section_9_heading_passes(tmp_path):
+    signed = _prereg(
+        tmp_path,
+        "**Status: pending**\n\n## §8 Predictions\n\ntext\n\n"
+        f"## §9 Sign-off surface\n\nSTATUS: {drv.PREREG_SIGNATURE_MARKER}.\n",
+    )
+    cfg, ov = _mini_env(tmp_path, prereg_path=signed)
+    st = drv._Preflight()
+    drv._pre_parameter_identity(cfg, ov, st)
+    drv._pre_operator_signature(cfg, ov, st)  # does not raise
+    assert st.prereg_sha == hashlib.sha256(signed.read_bytes()).hexdigest()
+
+
+def test_a_document_with_no_section_9_heading_at_all_refuses(tmp_path):
+    nowhere = _prereg(tmp_path, f"# A9\n\n{drv.PREREG_SIGNATURE_MARKER}\n")
+    cfg, ov = _mini_env(tmp_path, prereg_path=nowhere)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._preflight(cfg, ov)
+    assert exc.value.precondition == "operator_signature"
+    assert "carries no" in str(exc.value)
+
+
+def test_the_real_preregistration_carries_the_signature_INSIDE_section_9():
+    """The anchored check is only meaningful if the REGISTERED document really
+    satisfies it — it carries the marker twice, in front matter and again in
+    §9, and only the second one counts."""
+    text = (drv.repo_root() / drv.PREREG_REL).read_text(encoding="utf-8")
+    anchor = text.rfind(drv.PREREG_SIGNATURE_SECTION)
+    assert anchor > 0
+    assert drv.PREREG_SIGNATURE_MARKER in text[anchor:]
+    assert drv.PREREG_SIGNATURE_MARKER in text[:anchor], "the front-matter copy is expected"
+
+
+def test_a_non_utf8_preregistration_is_a_SEALED_refusal(tmp_path):
+    """``UnicodeDecodeError`` is a ``ValueError``, not an ``OSError``, so it
+    escaped the catch and propagated out of ``run()`` as a bare traceback."""
+    bad = tmp_path / "prereg.md"
+    bad.write_bytes(b"## \xff\xfe not utf-8")
+    cfg, ov = _mini_env(tmp_path, prereg_path=bad)
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:operator_signature"
+
+
+@pytest.mark.timeout(180)
+def test_the_manifest_records_the_preregistrations_sha(tmp_path):
+    """An ARTIFACT of record, not a tripwire: an amendment to a registered
+    document is the prescribed mechanism (§7.5), so refusing on a changed
+    prereg would refuse the protocol itself. What the sha buys is that a reader
+    of two attempts' manifests can SEE whether the document moved."""
+    cfg, ov = _mini_env(tmp_path)
+    drv.run(cfg, ov)
+    meta = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]["metadata"]
+    want = hashlib.sha256((drv.repo_root() / drv.PREREG_REL).read_bytes()).hexdigest()
+    assert meta["prereg_sha256"] == want
+
+
+# ---------------- F: internal errors are SEALED, not leaked ---------------
+
+
+@pytest.mark.timeout(180)
+def test_an_unexpected_exception_in_a_family_is_sealed_as_a_refusal(tmp_path, monkeypatch):
+    """``run()`` caught ``StructuralRefusal`` alone, so anything else — an
+    ``exec_module`` failure, a decode error, a ``ValueError`` from a family
+    phase — propagated out of the process. That exits 1 BY ACCIDENT, which is
+    indistinguishable from a genuine refusal to any reader of the status, while
+    leaving no ``verdict.json`` and no attempt record: the one outcome §7.5
+    makes checkable-from-the-artifacts is the one that produced no artifact.
+    """
+    cfg, ov = _mini_env(tmp_path)
+
+    def boom(*a, **k):
+        raise ValueError("injected family-phase defect")
+
+    monkeypatch.setattr(drv, "collect_h0_family", boom)
+
+    rc = drv.run(cfg, ov)
+    assert rc == 1
+
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["verdict"] == "STRUCTURAL_REFUSAL"
+    assert verdict["deciding_quantity"] == "precondition:internal_error"
+    assert "internal error: ValueError: injected family-phase defect" in verdict["detail"]
+    assert set(verdict) == _REFUSAL_VERDICT_SCHEMA
+
+    attempts = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"]
+    assert [a["attempt"] for a in attempts] == [1]
+    assert attempts[-1]["metadata"]["refusal"]["precondition"] == "internal_error"
+
+
+@pytest.mark.timeout(180)
+def test_an_unexpected_exception_in_the_PREFLIGHT_is_sealed_too(tmp_path, monkeypatch):
+    cfg, ov = _mini_env(tmp_path)
+
+    def boom(cfg_, ov_, st_):
+        raise RuntimeError("injected preflight defect")
+
+    monkeypatch.setitem(drv._PRECONDITIONS, "geometry_sha", boom)
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:internal_error"
+    assert "RuntimeError" in verdict["detail"]
+
+
+@pytest.mark.timeout(180)
+def test_an_operator_interrupt_is_NOT_sealed_as_a_scientific_outcome(tmp_path, monkeypatch):
+    """``KeyboardInterrupt``/``SystemExit`` are ``BaseException``, so the wide
+    catch must not swallow them: a Ctrl-C is not a verdict, and §7.5's
+    no-partial-resume rule means there is nothing to seal."""
+    cfg, ov = _mini_env(tmp_path)
+
+    def interrupt(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(drv, "collect_h0_family", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        drv.run(cfg, ov)
+
+
+# ---------------- H: §3.3's derivation checkpoint -------------------------
+
+
+@pytest.mark.timeout(180)
+def test_a_refusal_after_the_derivation_keeps_the_derivation_and_binding_cell(
+    tmp_path, monkeypatch
+):
+    """§3.3 wants the binding cell "recorded in manifest.json the moment the
+    derivation completes". Sealed only at end of run, that record was
+    conditional on ~3,200 later corpora succeeding: a refusal in any later
+    family reported ``binding_cell: null``, as though the derivation had never
+    happened — and the retained ``r = 0`` corpora on disk had no sealed
+    statement of what was derived from them.
+    """
+    cfg, ov = _mini_env(tmp_path)
+
+    def refuse(*a, **k):
+        raise drv.StructuralRefusal("post-derivation boom", precondition="corpus_generation")
+
+    monkeypatch.setattr(drv, "collect_h0_family", refuse)
+
+    assert drv.run(cfg, ov) == 1
+
+    derivation_path = cfg.out_dir / "c4_derivation.json"
+    assert derivation_path.exists(), "the checkpointed derivation artifact was lost"
+    derivation = json.loads(derivation_path.read_text())
+    assert derivation["binding_cell"] in drv.NUISANCE_CELLS
+
+    attempt = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]
+    assert attempt["binding_cell"] == derivation["binding_cell"]
+    assert attempt["artifacts"]["c4_derivation.json"] == drv.sha256_file(derivation_path)
+    assert attempt["metadata"]["refusal"]["precondition"] == "corpus_generation"
+
+
+@pytest.mark.timeout(180)
+def test_the_checkpoint_is_REWRITTEN_by_the_finalization_not_appended(tmp_path):
+    """One attempt, one record. The checkpoint writes at the attempt's own
+    number against the same prior lineage, so the completed record replaces it
+    instead of inventing a second attempt."""
+    cfg, ov = _mini_env(tmp_path)
+    drv.run(cfg, ov)
+    attempts = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"]
+    assert [a["attempt"] for a in attempts] == [1]
+    assert attempts[-1]["metadata"]["mode"] == "full"
+    assert attempts[-1]["binding_cell"] in drv.NUISANCE_CELLS
+
+
+@pytest.mark.timeout(180)
+def test_the_checkpoint_writes_no_verdict(tmp_path, monkeypatch):
+    """Nothing has been decided at the checkpoint, and ``verdict.json`` is the
+    one artifact a reader is entitled to read as an outcome."""
+    cfg, ov = _mini_env(tmp_path)
+    seen: list[bool] = []
+    real = drv._checkpoint_manifest
+
+    def spy(cfg_, st_):
+        real(cfg_, st_)
+        seen.append((cfg_.out_dir / "verdict.json").exists())
+
+    monkeypatch.setattr(drv, "_checkpoint_manifest", spy)
+    drv.run(cfg, ov)
+    assert seen == [False]
+
+
+# ---------------- J: the retained corpora are sealed too ------------------
+
+
+@pytest.mark.timeout(180)
+def test_the_manifest_seals_every_retained_corpus_file(tmp_path):
+    """§4.3 keeps exactly two corpora on disk — the sacrificial ``r = 1001``
+    and the derivation ``r = 0`` at each nuisance cell — and they are the only
+    raw evidence a re-derivation could be checked against. Every other artifact
+    of record is sha'd; these were not, so a silent edit left no trace."""
+    cfg, ov = _mini_env(tmp_path)
+    drv.run(cfg, ov)
+
+    sealed = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]["metadata"][
+        "persisted_corpora"
+    ]
+    assert sealed, "no retained corpus was sealed"
+    for rel, sha in sealed.items():
+        path = cfg.out_dir / rel
+        assert path.is_file(), rel
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == sha, rel
+
+    keys = " ".join(sealed)
+    assert f"r{drv.SACRIFICIAL_INDEX}_cell1.0x" in keys
+    assert f"r{drv.DERIVATION_INDEX}_cell" in keys
+    # every file actually on disk under corpora/ is accounted for
+    on_disk = {
+        p.relative_to(cfg.out_dir).as_posix()
+        for p in (cfg.out_dir / "corpora").rglob("*")
+        if p.is_file()
+    }
+    assert on_disk == set(sealed)
+
+
+# ---------------- O: the duplicated quantile convention -------------------
+
+
+def test_the_drivers_quantile_agrees_with_a9_stats_q90_at_the_90th_point():
+    """``drv._quantile`` re-implements ``a9_stats.q90``'s floor-index rule so
+    it can straddle q90 for the density estimate. Two copies of one convention
+    can drift silently, and the artifact would then report a ``bootstrap.p90``
+    that disagrees with the ``tau_min_cell`` derived from the same draws.
+
+    Pinned on a dust-free input: exact eighths, so the one DELIBERATE
+    difference (``q90`` additionally de-dusts its return, F22-A) cannot mask a
+    real divergence in the index rule this test exists to pin.
+    """
+    values = [((i * 7) % 137) / 8 for i in range(137)]
+    assert math.floor(0.90 * len(values)) == 123
+    assert drv._quantile(values, 0.90) == a9_stats.q90(values)
+    # discriminating: floor and round disagree at this length
+    assert round(0.90 * 15) != math.floor(0.90 * 15)
+    short = [float(i) for i in range(15)]
+    assert drv._quantile(short, 0.90) == a9_stats.q90(short) == 13.0
+
+
+# ---------------- P: a top-level-array manifest is still preserving -------
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize(
+    "raw",
+    [b"[1, 2]", b'"attempts"', b"17"],
+    ids=["top_level_array", "top_level_string", "top_level_number"],
+)
+def test_a_manifest_whose_TOP_LEVEL_is_not_an_object_is_the_preserving_refusal(tmp_path, raw):
+    """``json.loads(...)["attempts"]`` on a list raises ``TypeError`` ("list
+    indices must be integers"), on a string a ``TypeError`` too — neither was
+    in the catch tuple, so the ONE refusal whose whole job is to preserve the
+    manifest's bytes crashed unsealed instead of preserving them."""
+    cfg, ov = _mini_env(tmp_path)
+    cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    manifest = cfg.out_dir / "manifest.json"
+    manifest.write_bytes(raw)
+
+    assert drv.run(cfg, ov) == 1
+    assert manifest.read_bytes() == raw, "the malformed manifest was overwritten"
+
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:parameter_identity"
+    assert verdict["preserved_path"] == str(manifest)
+    assert set(verdict) == _REFUSAL_VERDICT_SCHEMA
+
+
+# ---------------- Q: the drift stream must name a real stream -------------
+
+
+def test_a_drift_stream_typo_refuses_before_any_generation(tmp_path, monkeypatch):
+    """``DriftSpec.stream`` is matched by NAME inside the seam, so a typo does
+    not fail — it makes the drift layer a no-op on every slot. H₁ then measures
+    the null, POW collapses to roughly FF_gate, and the run seals
+    VALID_BUT_VACUOUS: a quiet scientific outcome produced by a spelling
+    mistake, and one §7.3 says confirms §1.4 — exactly the finding A9 exists to
+    test for."""
+    cfg, ov = _mini_env(tmp_path)
+    made: list = []
+    monkeypatch.setattr(drv, "make_corpus", lambda *a, **k: made.append(k) or None)
+    monkeypatch.setattr(drv, "DRIFT_STREAM", "a_nul")
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._preflight(cfg, ov)
+    assert exc.value.precondition == "parameter_identity"
+    assert "a_nul" in str(exc.value)
+    assert made == []
+
+
+def test_the_registered_drift_stream_is_a_real_stream():
+    assert drv.DRIFT_STREAM in A7_STREAMS
+    drv.assert_drift_stream_exists()  # does not raise
+
+
+# ---------------- R: the tau-hat diagnostic is de-dusted too --------------
+
+
+def test_the_tau_hat_diagnostic_is_dedusted_like_the_derivation(monkeypatch):
+    """Same float-dust class as F22-A: report-only, but it is the SAME quantity
+    read off the same artifact, so it must be quantized the same way or the
+    spread diagnostic disagrees with the τ it is a spread AROUND."""
+    dusty = 323 / 1920 - 131 / 1920
+    assert math.ceil(dusty * 1000) / 1000 == 0.101  # the defect
+
+    corpus = _one_ineligible_corpus()
+    monkeypatch.setattr(drv, "stratified_cluster_bootstrap", lambda *a, **k: [0.0])
+    monkeypatch.setattr(drv, "q90", lambda boots: dusty)
+
+    out = drv.collect_h0_family(
+        [1],
+        binding_cell=1.0,
+        tau=0.5,
+        make=lambda r, *, cell, drift: corpus,
+        b_resamples=10,
+        tau_hat_corpora=1,
+    )
+    assert out["tau_hats"] == [0.100]
+
+
+# ---------------- T: an unreadable geometry file is sealed ----------------
+
+
+def test_a_geometry_path_that_exists_but_cannot_be_read_refuses_as_geometry_sha(tmp_path):
+    """``exists()`` answers a stat, not a read: a directory at that path, a
+    dangling symlink, a permission-denied file and an I/O error all reach
+    ``sha256_file``. The generic internal-error wrapper would seal it, but
+    ``geometry_sha`` is the precondition the operator has to fix."""
+    cfg, ov = _mini_env(tmp_path)
+    unreadable = tmp_path / "geometry_as_a_directory"
+    unreadable.mkdir()
+    cfg = dataclasses.replace(cfg, geometry=unreadable)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._preflight(cfg, ov)
+    assert exc.value.precondition == "geometry_sha"
+    assert "not readable" in str(exc.value)
+
+
+# ---------------- S: disclosure docstrings --------------------------------
+
+
+def test_the_derivation_loop_documents_its_single_bootstrap_stream():
+    """S1. One continuing stream from the single §4.3 bootstrap seed, consumed
+    in the registered grid order — NOT per-cell independence and NOT CRN across
+    cells, neither of which was ever registered."""
+    src = inspect.getsource(drv._run_families)
+    assert "ONE continuing bootstrap stream" in src
+    assert "winner's-curse" in src
+
+
+def test_the_seam_documents_the_dup_first_slot_fall_through():
+    """F22-L. The duplicate zone can only return a PRIOR success, so a
+    trajectory's first slot has zero realized dup probability. ~1e-4 absolute
+    against the 0.00538 centre, and identical across cells and parities — so no
+    comparison is affected, only the marginal."""
+    from sibyl.research.rsi_experiment.a9_seam import _C4NuisanceDriftGenerator
+
+    doc = _C4NuisanceDriftGenerator.__doc__ or ""
+    assert "first slot" in doc.lower()
+    assert "0.00538" in doc
+    assert "1e-4" in doc
+
+
+# ---------------- U: the verdict names EVERY fired sub-condition ----------
+
+
+def test_the_full_run_verdict_lists_every_fired_sub_condition(tmp_path):
+    """§7.4: which sub-condition fired is itself informative, and more than one
+    can fire at once — a headline ``deciding_quantity`` alone would silently
+    drop the rest."""
+    cfg, ov = _mini_env(tmp_path)
+    drv.run(cfg, ov)
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    fired = verdict["fired_sub_conditions"]
+    assert isinstance(fired, list)
+    assert set(fired) <= {"validity_band", "empty_window", "ff_gate"}
+
+    recomputed = drv._deciding_quantity(
+        verdict["verdict"],
+        tau_min=verdict["tau_min"],
+        ff_gate=verdict["ff_gate"],
+        pow_=verdict["pow"],
+    )
+    assert fired == recomputed["fired"]
+    if verdict["verdict"] == "INVALID":
+        assert fired, "an INVALID verdict must name at least one fired sub-condition"
