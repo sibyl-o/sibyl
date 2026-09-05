@@ -153,3 +153,49 @@ class TestWavenetCrashDuringSave:
 
         loaded = WaveNetCryptoModel.load(str(save_dir))
         assert loaded.is_fitted
+
+
+class TestConfigFirstOrdering:
+    """The review's order-inversion guarantee: a crash BETWEEN the config
+    commit and the weights rename must fail loud at load — even when the
+    predecessor was a legacy hashless artifact (the config-last ordering's
+    one silent window)."""
+
+    def test_crash_between_commits_over_legacy_artifact_fails_loud(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json as _json
+        import os as _os
+
+        from sibyl.atomic_io import CheckpointIntegrityError
+
+        model, weights_name = _make_wavenet()
+        save_dir = tmp_path / "wavenet_legacy_transition"
+        model.save(str(save_dir))
+
+        # Regress the artifact to LEGACY form: strip the hash.
+        cfg_path = save_dir / "config.json"
+        meta = _json.loads(cfg_path.read_text())
+        meta.pop("weights_sha256")
+        cfg_path.write_text(_json.dumps(meta, indent=2))
+        type(model).load(str(save_dir))  # legacy loads fine
+
+        # Second save with different weights; the WEIGHTS rename is the one
+        # that fails (config's own rename passes) — the crash window between
+        # the two commits.
+        model2, _ = _make_wavenet()  # unseeded torch init: fresh random weights
+        real_replace = _os.replace
+
+        def _fail_weights_rename(src: str, dst: str) -> None:
+            if str(dst).endswith(".pt"):
+                raise OSError("simulated crash before the weights rename")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(_os, "replace", _fail_weights_rename)
+        with pytest.raises(OSError, match="simulated crash"):
+            model2.save(str(save_dir))
+        monkeypatch.undo()
+
+        # New hash-bearing config + OLD weights: must be LOUD, never legacy.
+        with pytest.raises(CheckpointIntegrityError):
+            type(model).load(str(save_dir))

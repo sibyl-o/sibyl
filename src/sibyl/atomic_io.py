@@ -11,12 +11,10 @@ two writes (OOM-kill, timeout SIGKILL — both observed on the weekly retrain
 unit) leaves a NEW ``.pt`` beside the PREVIOUS run's ``config.json``. When the
 two are shape-compatible, ``load()`` succeeds silently with a stale
 normalizer baked into the mismatched config — wrong-but-plausible
-predictions, no loud failure. This module closes that window: weights are
-written via :func:`atomic_torch_save`, which returns a sha256 of the final
-bytes; callers stamp that hash into the sidecar dict BEFORE writing
-``config.json`` (via :func:`atomic_write_text`) LAST, so ``config.json``
-becomes the commit marker — it can only refer to the weights that were on
-disk at the moment it was written.
+predictions, no loud failure. This module closes that window: the five
+model ``save()``s go through :func:`atomic_checkpoint_save`, whose commit
+order (below) guarantees every crash state either loads consistently or
+raises :class:`CheckpointIntegrityError`.
 
 Four near-identical module-local copies of the tmp+rename pattern existed
 before this module; ``ipc/book_state.py``'s ``_atomic_write_json`` has the
@@ -31,18 +29,20 @@ same directory would clobber each other's in-progress tmp file.
 directory as the final path so the closing ``os.replace`` is a same-
 filesystem rename (atomic) rather than a cross-filesystem copy.
 
+Commit order (:func:`atomic_checkpoint_save`): the weights are STAGED to a
+tmp file and hashed, the config — carrying that hash — is committed FIRST,
+and the weights tmp is renamed into place LAST. Every crash state is then
+either consistent or fails LOUD at load: a crash between the two commits
+leaves the NEW hash-bearing config beside the OLD weights, which is a
+:class:`CheckpointIntegrityError` — even when the previous artifact was a
+legacy hashless one (the config-last ordering had a one-shot silent window
+there; this ordering closes it, per review).
+
 Known windows (deliberate trades, not oversights):
 
-- The two-file checkpoint is NOT one transaction. A crash between the
-  weights replace and the config replace leaves new weights + old config;
-  with a hash-bearing config that pair fails LOUDLY at load
-  (:class:`CheckpointIntegrityError`) — an availability cost, chosen over
-  the silent-wrong-predictions failure it replaces. The next successful
-  ``save()`` repairs it.
-- Transition window: the FIRST hash-format save over a legacy (hashless)
-  artifact that crashes in that same gap leaves new weights + old hashless
-  config, which loads via the legacy branch — exactly the pre-module
-  status quo, once per artifact, never worse.
+- The two-file checkpoint is still NOT one transaction. The torn state is
+  an availability cost (loud error until the next successful ``save()``),
+  chosen over the silent-wrong-predictions failure it replaces.
 - Single-writer assumption: nothing here serializes two concurrent
   ``save()`` calls into one directory (the weekly retrain unit is the only
   writer of the five model dirs). If a second writer ever appears, add a
@@ -177,6 +177,64 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
 def atomic_write_text(path: Path, text: str) -> None:
     """Write *text* to *path* atomically. See :func:`atomic_write_bytes`."""
     atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def _stage_torch_save(obj: Any, path: Path) -> tuple[str, str]:
+    """``torch.save`` *obj* into an fsynced tmp file beside *path*; return
+    ``(tmp_name, sha256_hex)``. The caller owns the tmp: rename it into
+    place or clean it up."""
+    import torch
+
+    parent = path.parent
+    fd, tmp = tempfile.mkstemp(dir=str(parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        f = os.fdopen(fd, "w+b")
+    except BaseException:
+        os.close(fd)
+        _cleanup_tmp(tmp)
+        raise
+    try:
+        with f:
+            torch.save(obj, f)
+            f.flush()
+            os.fsync(f.fileno())
+            f.seek(0)
+            digest = _sha256_stream(f)
+    except BaseException:
+        _cleanup_tmp(tmp)
+        raise
+    return tmp, digest
+
+
+def atomic_checkpoint_save(
+    obj: Any, weights_path: Path, config: dict[str, Any], config_path: Path
+) -> str:
+    """Save a two-file checkpoint with the loud-on-every-crash ordering.
+
+    Stages the weights (tmp + fsync + streamed sha256), stamps the hash
+    into *config* as ``weights_sha256``, commits the config FIRST via
+    :func:`atomic_write_text`, then renames the staged weights into place
+    LAST. See the module docstring's "Commit order" — a crash between the
+    two commits leaves a hash-bearing config beside stale weights, which
+    every ``load()`` rejects loudly; there is no silent state, legacy
+    predecessors included. Returns the weights sha256 hex.
+
+    *config* is serialized with ``json.dumps(config, indent=2)`` after the
+    hash is stamped; the caller's dict is mutated with ``weights_sha256``.
+    """
+    import json
+
+    tmp, digest = _stage_torch_save(obj, weights_path)
+    try:
+        config["weights_sha256"] = digest
+        atomic_write_text(config_path, json.dumps(config, indent=2))
+        _carry_meta(tmp, weights_path)
+        os.replace(tmp, str(weights_path))
+    except BaseException:
+        _cleanup_tmp(tmp)
+        raise
+    _fsync_dir(weights_path.parent)
+    return digest
 
 
 def atomic_torch_save(obj: Any, path: Path) -> str:

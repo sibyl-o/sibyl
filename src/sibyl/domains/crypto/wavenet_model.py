@@ -24,12 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from sibyl.atomic_io import (
-    CheckpointIntegrityError,
-    atomic_torch_save,
-    atomic_write_text,
-    sha256_file,
-)
+from sibyl.atomic_io import CheckpointIntegrityError, atomic_checkpoint_save, sha256_file
 from sibyl.learning.sequence_expert import SequenceExpert, SequenceNormalizer
 
 logger = logging.getLogger(__name__)
@@ -342,7 +337,7 @@ class WaveNetCryptoModel(SequenceExpert):
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        weights_sha256 = atomic_torch_save(self._net.state_dict(), save_dir / "wavenet.pt")
+        state_dict = self._net.state_dict()
 
         meta = {
             "input_dim": self.input_dim,
@@ -355,11 +350,10 @@ class WaveNetCryptoModel(SequenceExpert):
             "dropout": self.config.dropout,
             "fitted": self._fitted,
             "normalizer": self._normalizer.to_dict() if self._normalizer is not None else None,
-            "weights_sha256": weights_sha256,
         }
-        # config.json written LAST, after the weights are durably in place — it is the
-        # commit marker: a reader that sees it also sees the weights it hashes.
-        atomic_write_text(save_dir / "config.json", json.dumps(meta, indent=2))
+        # Config committed FIRST (carrying the staged weights' hash), weights
+        # renamed LAST: every crash state is consistent or fails loud at load.
+        atomic_checkpoint_save(state_dict, save_dir / "wavenet.pt", meta, save_dir / "config.json")
 
     @classmethod
     def load(cls, path: str) -> WaveNetCryptoModel:
