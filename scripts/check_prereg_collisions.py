@@ -36,6 +36,14 @@ HEAD_LINES = 60
 
 ROLE_PAT = re.compile(r"amendment|pre-?registration|calibration study", re.IGNORECASE)
 NUM_PAT = re.compile(r"\bA(\d+)\b")
+# A CHILD amendment carries an ORDINAL ("A9 Amendment 1", "§9 Amendment #2").
+# The lane registrations are THEMSELVES called amendments in this program
+# (A6/A7/A9 amend the kernel), so "amendment" in the H1 cannot distinguish
+# base from child — the ordinal does. A child's identity is (lane, ordinal)
+# and it never competes for the base (lane, None) slot: the first live
+# child ("A9 Amendment 1", #2114, REGISTERED) false-collided with its own
+# base registration and blocked every open PR's lint job (2026-09-05).
+ORDINAL_PAT = re.compile(r"\bamendment\s+#?(\d{1,3})\b", re.IGNORECASE)
 # A status DECLARATION line: an (optionally blockquoted, optionally
 # warning-marked) bolded Status/SUPERSEDED/SIGNATURE opener. Matching is
 # scoped to these declarations plus the H1 — NEVER the whole head, because
@@ -91,10 +99,12 @@ def _status_windows(lines: list[str], h1: str) -> tuple[str, str, bool]:
     return "\n".join(openers), "\n".join(window), found
 
 
-def classify(path: Path) -> tuple[int, str] | None:
-    """Return ``(amendment_number, state)`` for registration-class docs, else None.
+def classify(path: Path) -> tuple[tuple[int, int | None], str] | None:
+    """Return ``((lane, ordinal), state)`` for registration-class docs, else None.
 
-    ``state`` is one of ``active`` / ``draft`` / ``inactive``.
+    ``ordinal`` is None for a base lane registration and the amendment
+    number for a child ("A9 Amendment 1" -> (9, 1)). ``state`` is one of
+    ``active`` / ``draft`` / ``inactive`` / ``unknown`` / ``ambiguous``.
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -107,11 +117,13 @@ def classify(path: Path) -> tuple[int, str] | None:
     nums = sorted({int(n) for n in NUM_PAT.findall(h1)})
     if not nums:
         return None
+    om = ORDINAL_PAT.search(h1)
+    ordinal = int(om.group(1)) if om else None
     if len(nums) > 1:
         # "Amendment to A17: ... A18" — refusing to guess which number is
         # the document's OWN identity beats silently miskeying it into a
         # false collision or past a real one (panel catch).
-        return nums[0], "ambiguous"
+        return (nums[0], ordinal), "ambiguous"
     openers, window, found = _status_windows(lines, h1)
     if not found and not INACTIVE_PAT.search(h1) and not ACTIVE_PAT.search(h1):
         # No status declaration AT ALL: fail loud. "Unlabeled = draft" hid
@@ -126,30 +138,32 @@ def classify(path: Path) -> tuple[int, str] | None:
         state = "active"
     else:
         state = "unknown"
-    return nums[0], state
+    return (nums[0], ordinal), state
 
 
 def scan(prereg_dir: Path) -> list[str]:
-    groups: dict[int, dict[str, list[str]]] = {}
+    groups: dict[tuple[int, int | None], dict[str, list[str]]] = {}
     for path in sorted(prereg_dir.glob("*.md")):
         result = classify(path)
         if result is None:
             continue
-        num, state = result
-        groups.setdefault(num, {}).setdefault(state, []).append(path.name)
+        key, state = result
+        groups.setdefault(key, {}).setdefault(state, []).append(path.name)
 
     problems: list[str] = []
-    for num in sorted(groups):
-        active = groups[num].get("active", [])
-        draft = groups[num].get("draft", [])
-        for name in groups[num].get("unknown", []):
+    for key in sorted(groups, key=lambda k: (k[0], k[1] if k[1] is not None else -1)):
+        lane, ordinal = key
+        num = f"{lane}" if ordinal is None else f"{lane} Amendment {ordinal}"
+        active = groups[key].get("active", [])
+        draft = groups[key].get("draft", [])
+        for name in groups[key].get("unknown", []):
             problems.append(
                 f"A{num}: {name} is a registration-class doc with NO"
                 " recognizable status declaration — label it (Status:"
                 " DRAFT/SIGNED/SUPERSEDED/...) so the collision check can"
                 " classify it"
             )
-        for name in groups[num].get("ambiguous", []):
+        for name in groups[key].get("ambiguous", []):
             problems.append(
                 f"A{num}: {name}'s H1 carries MULTIPLE amendment numbers —"
                 " make the document's own identity unambiguous"

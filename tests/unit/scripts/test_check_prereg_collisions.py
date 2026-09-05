@@ -93,7 +93,7 @@ class TestNarrativeImmunity:
             "The memo proposed A8; A8 is taken by the voided re-gate\n"
             "campaign, whose signature was superseded by nothing.\n"
         )
-        assert classify(tmp_path / "a.md") == (9, "active")
+        assert classify(tmp_path / "a.md") == ((9, None), "active")
 
     def test_blockquoted_superseded_banner_deactivates(self, tmp_path: Path) -> None:
         # The real #2103 banner shape: '> ⚠️ **SUPERSEDED — ...' after the H1.
@@ -103,7 +103,7 @@ class TestNarrativeImmunity:
             "> document lost the race; never cite it.\n\n"
             "**Status: SIGNED — operator, 2026-09-02.**\n"
         )
-        assert classify(tmp_path / "b.md") == (9, "inactive")
+        assert classify(tmp_path / "b.md") == ((9, None), "inactive")
 
     def test_status_flowing_into_narrative_without_blank_line(self, tmp_path: Path) -> None:
         # Second null-test catch: the status block runs WITHOUT a blank line
@@ -117,7 +117,7 @@ class TestNarrativeImmunity:
             "**Numbering:** the memo proposed A8; A8 is taken by the voided\n"
             "re-gate campaign (disqualified on identification).\n"
         )
-        assert classify(tmp_path / "c.md") == (9, "active")
+        assert classify(tmp_path / "c.md") == ((9, None), "active")
 
 
 class TestPanelFolds:
@@ -130,20 +130,20 @@ class TestPanelFolds:
             "A14 — Widget-Lane Amendment",
             "DRAFT — PROPOSED, NOT SIGNED, NOT IN FORCE",
         )
-        assert classify(tmp_path / "a.md") == (14, "draft")
+        assert classify(tmp_path / "a.md") == ((14, None), "draft")
 
     def test_unlabeled_registration_class_doc_fails_loud(self, tmp_path: Path) -> None:
         # Panel HIGH: unlabeled = draft hid misses in both directions; a
         # registration-class doc with no status declaration is now "unknown"
         # and scan() names it as a problem.
         (tmp_path / "a.md").write_text("# A15 — Widget-Lane Amendment\n\nprose only, no status.\n")
-        assert classify(tmp_path / "a.md") == (15, "unknown")
+        assert classify(tmp_path / "a.md") == ((15, None), "unknown")
         problems = scan(tmp_path)
         assert len(problems) == 1 and "NO" in problems[0]
 
     def test_multi_number_h1_is_ambiguous_and_fails(self, tmp_path: Path) -> None:
         _write(tmp_path, "a.md", "A18 — Amendment to A17: updated calibration", "SIGNED — operator")
-        num, state = classify(tmp_path / "a.md")
+        _key, state = classify(tmp_path / "a.md")
         assert state == "ambiguous"
         problems = scan(tmp_path)
         assert len(problems) == 1 and "MULTIPLE amendment numbers" in problems[0]
@@ -159,7 +159,7 @@ class TestPanelFolds:
             "**Status: SIGNED — operator, 2026-09-05; this amendment is\n"
             "not itself a pre-registration of any collection run.**\n"
         )
-        assert classify(tmp_path / "a.md") == (16, "active")
+        assert classify(tmp_path / "a.md") == ((16, None), "active")
 
     def test_second_continuation_line_is_seen(self, tmp_path: Path) -> None:
         (tmp_path / "a.md").write_text(
@@ -168,4 +168,31 @@ class TestPanelFolds:
             "carrying a full set of answers and it is hereby\n"
             "REGISTERED and in effect.**\n"
         )
-        assert classify(tmp_path / "a.md") == (19, "active")
+        assert classify(tmp_path / "a.md") == ((19, None), "active")
+
+
+class TestChildAmendments:
+    def test_child_amendment_never_collides_with_its_base(self, tmp_path: Path) -> None:
+        # The 2026-09-05 production false positive: "A9 Amendment 1"
+        # (REGISTERED) beside the operative A9 base (REGISTERED) blocked
+        # every open PR's lint job. A child's identity is (lane, ordinal).
+        _write(tmp_path, "base.md", "A9 — Calibration study C4", "REGISTERED — operator-signed")
+        _write(
+            tmp_path,
+            "amend1.md",
+            "A9 Amendment 1 — parallel corpus generation and a measured compute budget",
+            "REGISTERED — operator-signed",
+        )
+        assert classify(tmp_path / "amend1.md") == ((9, 1), "active")
+        assert scan(tmp_path) == []
+
+    def test_two_active_children_with_same_ordinal_collide(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a.md", "A9 Amendment 1 — parallel generation", "SIGNED — operator")
+        _write(tmp_path, "b.md", "A9 Amendment 1 — budget raise", "SIGNED — operator")
+        problems = scan(tmp_path)
+        assert len(problems) == 1 and "Amendment 1" in problems[0] and "2 ACTIVE" in problems[0]
+
+    def test_different_ordinals_do_not_collide(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a.md", "A9 Amendment 1 — parallel generation", "SIGNED — operator")
+        _write(tmp_path, "b.md", "A9 Amendment 2 — something else", "SIGNED — operator")
+        assert scan(tmp_path) == []
