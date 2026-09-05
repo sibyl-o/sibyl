@@ -1,10 +1,12 @@
 # A9 Amendment 1 — parallel corpus generation and a measured compute budget
 
-**Status: DRAFT — awaiting operator signature (merge-as-signature, the
-PR #2085 convention). Filed forward-only per the kernel §9 and A9 §7.5
-("any parameter change requires a new signed amendment"). No C4 corpus has
-been generated under this amendment; the §6.1.6 probe's sacrificial and
-timing corpora predate it and are refusal evidence, not data.**
+**Status: REGISTERED — operator-signed ("sign it", 2026-09-05 14:52 ET;
+signature effected at the operator-authorized merge of PR #2114, the
+PR #2085 merge-as-signature convention). Filed forward-only per the
+kernel §9 and A9 §7.5 ("any parameter change requires a new signed
+amendment"). No C4 corpus has been generated under this amendment; the
+§6.1.6 probe's sacrificial and timing corpora predate it and are refusal
+evidence, not data.**
 
 **Amends:** `2026-09-02-a9-composition-tolerance-calibration.md` (#2093,
 the operative A9 registration) — §6.1.6 only. Every other section of the
@@ -159,10 +161,11 @@ exists); the A8 winning-lever constraint is untouched.
 ## §5 Sign-off surface
 
 ```
-STATUS: DRAFT — unsigned. Signature is effected by the operator-authorized
-merge of this document's PR.
-Operator question A9-A1-Q1: confirm the 336 h (14 day) ceiling at W = 16
-  (projection ≈ 11.3 days on gmk's measured t_corpus).
-signed_by: (pending)
-signed_at: (pending)
+STATUS: REGISTERED — operator-signed. Signature effected by the
+operator-authorized merge of PR #2114.
+A9-A1-Q1 (336 h ceiling at W = 16; projection ~11.5 days on gmk's
+  measured t_corpus): CONFIRMED — operator word "sign it",
+  2026-09-05 14:52 ET, following the presented projection.
+signed_by: dro (operator)
+signed_at: 2026-09-05 (merge of PR #2114)
 ```
