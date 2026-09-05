@@ -2,14 +2,17 @@
 
 > ⚠️ **SUPERSEDED — operator adjudication, 2026-09-05: "#2093 stands, supersede
 > #2087."** This document was a parallel session's registration of the same A9
-> amendment, operator-signed 2026-09-02 four minutes after the operative
-> document merged from another session (#2093 at 18:20:13Z; this one, #2087, at
-> 18:24:44Z; neither session could see the other). Both signatures were real
+> amendment slot, operator-signed 2026-09-02 4 min 31 s after the operative
+> document (both signatures effected at merge: #2093 merged 18:20:13Z; this
+> one, #2087, merged 18:24:44Z; neither session could see the other). Both
+> signatures were real
 > operator acts — the adjudication resolves the collision, not the provenance.
 > The OPERATIVE A9 registration is
 > `docs/preregistration/2026-09-02-a9-composition-tolerance-calibration.md`
-> (#2093): its τ is the 90% one-sided family-wise bound; this document's
-> nearest-rank p95 was never implemented and licenses nothing. The merged C4
+> (#2093): its τ is the §3.1 one-sided 90% upper bound (empirical 90th
+> percentile) on the family-wise `d_max`; this document's nearest-rank p95
+> was never the bound the merged C4 driver implements, no calibration ran
+> under either document, and this file licenses no A9 action. The merged C4
 > driver (#2097) binds the operative document exclusively (`PREREG_REL`, the
 > §9-marker precondition, and the manifest's `prereg_sha256`). Kept for
 > provenance — a signed document is never deleted; never cite this file as the

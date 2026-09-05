@@ -1118,11 +1118,19 @@ signed_at: 2026-09-02 (merge of PR #2093)
 
 ### Forward-only provenance note, 2026-09-05 (adjudication of a parallel registration)
 
-A second A9 registration of the same amendment —
-`DRAFT-2026-09-02-a9-c4-tolerance-calibration.md` (#2087, τ = nearest-rank
-p95) — was operator-signed from a parallel session four minutes after this
-document merged (18:24:44Z vs 18:20:13Z; neither session could see the
-other). Operator adjudication 2026-09-05: **"#2093 stands, supersede
-#2087."** This document is the operative A9 registration; the parallel
-document carries a SUPERSEDED header and licenses nothing. No parameter of
-this document changed under this note.
+A second A9 registration of the same amendment slot — a DIFFERENT τ
+operationalization: `DRAFT-2026-09-02-a9-c4-tolerance-calibration.md`
+(#2087, τ = nearest-rank p95) — was operator-signed from a parallel session
+4 min 31 s after this document (this document/#2093 merged, signature
+effected at merge, 18:20:13Z; #2087 merged 18:24:44Z; neither session could
+see the other). Operator adjudication 2026-09-05: **"#2093 stands,
+supersede #2087."** This document is the operative A9 registration and its
+τ is the §3.1 one-sided 90% upper bound (empirical 90th percentile) on the
+family-wise `d_max`; #2087's nearest-rank p95 was never the bound the
+merged C4 driver (#2097) implements, and no calibration ran under either
+document (the §6.1.6 feasibility probe refused before any analysis). Never
+cite #2087 as the A9 registration — it licenses no A9 action. No
+registered parameter of this document changed under this note; the note
+necessarily changes the document's bytes and hence its sha256 — the driver
+records `prereg_sha256` per attempt at run time (an artifact of record,
+not a tripwire), so no stale binding arises.
