@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -265,3 +266,62 @@ class TestConfigFirstOrdering:
         # New hash-bearing config + OLD weights: must be LOUD, never legacy.
         with pytest.raises(CheckpointIntegrityError):
             type(model).load(str(save_dir))
+
+
+class TestGNNCryptoAdjInitResidual:
+    """Panel HIGH follow-up: gnn_crypto's adj_init.npy RESIDUAL is a numpy
+    (not torch) extra file, and it's OPTIONAL (only written when
+    ``_net._adj_init`` is set) -- the parametrized ``gnn_crypto`` factory
+    above never sets it, so this dedicated class covers the residual
+    specifically, with a model that has one."""
+
+    def _make_model_with_adj_init(self) -> GNNCryptoModel:
+        model, _ = _make_gnn_crypto()
+        model._net.set_adj_init(np.eye(3, dtype=np.float32))
+        return model
+
+    def test_save_load_records_matching_hash(self, tmp_path: Path) -> None:
+        model = self._make_model_with_adj_init()
+        save_dir = tmp_path / "gnn_crypto"
+        model.save(str(save_dir))
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "adj_init_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "adj_init.npy").read_bytes()).hexdigest()
+        assert config["adj_init_sha256"] == actual
+
+        loaded = GNNCryptoModel.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_residual_raises_checkpoint_integrity_error(self, tmp_path: Path) -> None:
+        """A crash between the residual write and the pair commit must fail
+        loud too, not just a torn PRIMARY. Corrupts the residual's bytes
+        directly (flip the last byte) -- guarantees a hash mismatch with
+        zero dependence on training randomness/determinism.
+        """
+        model = self._make_model_with_adj_init()
+        save_dir = tmp_path / "gnn_crypto"
+        model.save(str(save_dir))
+
+        residual_path = save_dir / "adj_init.npy"
+        original = residual_path.read_bytes()
+        residual_path.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
+
+        with pytest.raises(CheckpointIntegrityError):
+            GNNCryptoModel.load(str(save_dir))
+
+    def test_legacy_residual_without_hash_still_loads(self, tmp_path: Path) -> None:
+        """Back-compat: an artifact saved before adj_init_sha256 existed
+        (but WITH weights_sha256 for the primary) still loads."""
+        model = self._make_model_with_adj_init()
+        save_dir = tmp_path / "gnn_crypto"
+        model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["adj_init_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = GNNCryptoModel.load(str(save_dir))
+        assert loaded.is_fitted

@@ -14,6 +14,7 @@ Requires: ``torch>=2.0`` (optional dep, ``pip install 'sibyl[deep]'``).
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -657,21 +658,32 @@ class GNNCryptoModel(SequenceExpert):
         save_dir.mkdir(parents=True, exist_ok=True)
 
         # adj_init.npy is a RESIDUAL extra file (brief: multi-file sites don't
-        # force into the 2-file helper) — atomic on its own but not part of
-        # the hash-verified pair below, so a crash between these two writes
-        # can still leave adj_init.npy out of sync with an otherwise-
-        # consistent gnn_model.pt + config.json (accepted residual, see
-        # module note).
+        # force into the 2-file helper) — written FIRST, atomic on its own
+        # via atomic_write_bytes, and its hash stamped into meta as
+        # "adj_init_sha256" BEFORE the pair commit below. Ordering analysis:
+        # a crash after this write but before the config commit leaves a NEW
+        # adj_init.npy beside an OLD config still carrying the OLD adj_init
+        # hash — loud mismatch at load (below). A crash between the config
+        # commit and the gnn_model.pt rename is caught by the PRIMARY
+        # (gnn_model) hash check. So every crash state is loud-or-consistent;
+        # only a legacy config (no adj_init_sha256 key) takes the documented
+        # one-shot legacy branch, same accepted class as #2101's transition.
+        adj_init_sha256: str | None = None
         if self._net._adj_init is not None:
             buf = io.BytesIO()
             np.save(buf, self._net._adj_init.cpu().numpy())
-            atomic_write_bytes(save_dir / "adj_init.npy", buf.getvalue())
+            adj_init_bytes = buf.getvalue()
+            adj_init_sha256 = hashlib.sha256(adj_init_bytes).hexdigest()
+            atomic_write_bytes(save_dir / "adj_init.npy", adj_init_bytes)
 
         meta = {
             "input_dim": self.input_dim,
             "fitted": self._fitted,
             **asdict(self.config),
         }
+        if adj_init_sha256 is not None:
+            meta["adj_init_sha256"] = adj_init_sha256
+
         # Config committed FIRST (carrying the staged weights' hash), weights
         # renamed LAST: every crash state is consistent or fails loud at load.
         atomic_checkpoint_save(
@@ -708,6 +720,20 @@ class GNNCryptoModel(SequenceExpert):
                 )
         # else: legacy artifact saved before weights_sha256 existed — load as before.
 
+        adj_path = load_dir / "adj_init.npy"
+        expected_adj_init_sha256 = meta.get("adj_init_sha256")
+        if expected_adj_init_sha256 is not None and adj_path.exists():
+            actual_adj_init_sha256 = sha256_file(adj_path)
+            if actual_adj_init_sha256 != expected_adj_init_sha256:
+                raise CheckpointIntegrityError(
+                    f"gnn_model checkpoint at {load_dir}: adj_init_sha256 mismatch "
+                    f"(config expects {expected_adj_init_sha256}, weights file hashes "
+                    f"to {actual_adj_init_sha256}) — config.json and adj_init.npy come "
+                    "from different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before adj_init_sha256 existed, or no
+        # adjacency init was saved — load as before.
+
         config = GNNConfig(
             lookback=meta.get("lookback", 30),
             n_assets=meta.get("n_assets", 10),
@@ -728,7 +754,6 @@ class GNNCryptoModel(SequenceExpert):
         model = cls(input_dim=meta["input_dim"], config=config)
 
         # Restore adjacency init if saved
-        adj_path = load_dir / "adj_init.npy"
         if adj_path.exists():
             adj_init = np.load(str(adj_path))
             model._net.set_adj_init(adj_init)

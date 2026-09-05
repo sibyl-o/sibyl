@@ -21,6 +21,7 @@ Requires: ``torch>=2.0`` (optional dep, ``pip install 'sibyl[deep]'``).
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -383,6 +384,25 @@ class DLFactorAlphaModel:
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
+        # stats.npz is a RESIDUAL extra file (brief: multi-file sites don't
+        # force into the 2-file helper) — written FIRST, atomic on its own
+        # via atomic_write_bytes, and its hash stamped into meta as
+        # "stats_sha256" BEFORE the pair commit below. Ordering analysis: a
+        # crash after this write but before the config commit leaves a NEW
+        # stats.npz beside an OLD config still carrying the OLD stats hash —
+        # loud mismatch at load (below). A crash between the config commit
+        # and the factor_ae.pt rename is caught by the PRIMARY (factor_ae)
+        # hash check. So every crash state is loud-or-consistent; only a
+        # legacy config (no stats_sha256 key) takes the documented one-shot
+        # legacy branch, same accepted class as #2101's transition.
+        assert self._train_mean is not None
+        assert self._train_std is not None
+        buf = io.BytesIO()
+        np.savez(buf, mean=self._train_mean, std=self._train_std)
+        stats_bytes = buf.getvalue()
+        stats_sha256 = hashlib.sha256(stats_bytes).hexdigest()
+        atomic_write_bytes(save_dir / "stats.npz", stats_bytes)
+
         meta = {
             "input_dim": self._input_dim,
             "n_factors": self.config.n_factors,
@@ -392,18 +412,8 @@ class DLFactorAlphaModel:
             "n_epochs": self.config.n_epochs,
             "batch_size": self.config.batch_size,
             "fitted": self._fitted,
+            "stats_sha256": stats_sha256,
         }
-
-        # stats.npz is a RESIDUAL extra file (brief: multi-file sites don't
-        # force into the 2-file helper) — atomic on its own but not part of
-        # the hash-verified pair below, so a crash between these two writes
-        # can still leave stats.npz out of sync with an otherwise-consistent
-        # factor_ae.pt + config.json (accepted residual, see module note).
-        assert self._train_mean is not None
-        assert self._train_std is not None
-        buf = io.BytesIO()
-        np.savez(buf, mean=self._train_mean, std=self._train_std)
-        atomic_write_bytes(save_dir / "stats.npz", buf.getvalue())
 
         # Config committed FIRST (carrying the staged weights' hash), weights
         # renamed LAST: every crash state is consistent or fails loud at load.
@@ -441,6 +451,19 @@ class DLFactorAlphaModel:
                 )
         # else: legacy artifact saved before weights_sha256 existed — load as before.
 
+        stats_path = load_dir / "stats.npz"
+        expected_stats_sha256 = meta.get("stats_sha256")
+        if expected_stats_sha256 is not None:
+            actual_stats_sha256 = sha256_file(stats_path)
+            if actual_stats_sha256 != expected_stats_sha256:
+                raise CheckpointIntegrityError(
+                    f"dl_factor_alpha checkpoint at {load_dir}: stats_sha256 mismatch "
+                    f"(config expects {expected_stats_sha256}, weights file hashes to "
+                    f"{actual_stats_sha256}) — config.json and stats.npz come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before stats_sha256 existed — load as before.
+
         config = DLFactorConfig(
             n_factors=meta["n_factors"],
             hidden_dims=tuple(meta["hidden_dims"]),
@@ -462,7 +485,7 @@ class DLFactorAlphaModel:
         model._net.eval()
         model._fitted = meta.get("fitted", True)
 
-        stats = np.load(load_dir / "stats.npz")
+        stats = np.load(stats_path)
         model._train_mean = stats["mean"]
         model._train_std = stats["std"]
 

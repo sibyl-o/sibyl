@@ -750,12 +750,19 @@ class GNNMatchupModel:
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        # classifier.pt is a RESIDUAL extra file (brief: multi-file sites don't
-        # force into the 2-file helper) — atomic on its own but not part of the
-        # hash-verified pair below, so a crash between these two writes can
-        # still leave classifier.pt out of sync with an otherwise-consistent
-        # encoder.pt + config.json (accepted residual, see module note).
-        atomic_torch_save(
+        # classifier.pt is a RESIDUAL extra file (brief: multi-file sites
+        # don't force into the 2-file helper) — written FIRST, atomic on its
+        # own via atomic_torch_save, whose returned hash we stamp into meta
+        # as "classifier_sha256" BEFORE the pair commit below. Ordering
+        # analysis: a crash after this rename but before the config commit
+        # leaves a NEW classifier.pt beside an OLD config still carrying the
+        # OLD classifier hash — loud mismatch at load (below). A crash
+        # between the config commit and the encoder rename is caught by the
+        # PRIMARY (encoder) hash check. So every crash state is
+        # loud-or-consistent; only a legacy config (no classifier_sha256
+        # key) takes the documented one-shot legacy branch, same accepted
+        # class as #2101's transition.
+        classifier_sha256 = atomic_torch_save(
             self._classifier.state_dict(),  # type: ignore[union-attr]
             save_dir / "classifier.pt",
         )
@@ -763,6 +770,7 @@ class GNNMatchupModel:
         meta = {
             "input_dim": self._input_dim,
             "fitted": self._fitted,
+            "classifier_sha256": classifier_sha256,
             **asdict(self.config),
         }
         # Config committed FIRST (carrying the staged weights' hash), weights
@@ -805,6 +813,19 @@ class GNNMatchupModel:
                 )
         # else: legacy artifact saved before weights_sha256 existed — load as before.
 
+        classifier_weights_path = load_dir / "classifier.pt"
+        expected_classifier_sha256 = meta.get("classifier_sha256")
+        if expected_classifier_sha256 is not None:
+            actual_classifier_sha256 = sha256_file(classifier_weights_path)
+            if actual_classifier_sha256 != expected_classifier_sha256:
+                raise CheckpointIntegrityError(
+                    f"gnn_matchup checkpoint at {load_dir}: classifier_sha256 mismatch "
+                    f"(config expects {expected_classifier_sha256}, weights file hashes "
+                    f"to {actual_classifier_sha256}) — config.json and classifier.pt come "
+                    "from different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before classifier_sha256 existed — load as before.
+
         config = GNNMatchupConfig(
             hidden_dim=meta.get("hidden_dim", 64),
             n_layers=meta.get("n_layers", 3),
@@ -829,7 +850,7 @@ class GNNMatchupModel:
         )
         model._classifier.load_state_dict(  # type: ignore[union-attr]
             torch.load(
-                load_dir / "classifier.pt",
+                classifier_weights_path,
                 weights_only=True,
                 map_location="cpu",
             ),

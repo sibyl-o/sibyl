@@ -459,13 +459,23 @@ class ConditionalAutoencoder:
 
         if self._char_net is not None and self._factor_net is not None:
             # factor_net.pt is a RESIDUAL extra file (brief: multi-file sites
-            # don't force into the 2-file helper) — atomic on its own but not
-            # part of the hash-verified pair below, so a crash between these
-            # two writes can still leave factor_net.pt out of sync with an
-            # otherwise-consistent char_net.pt + config.json (accepted
-            # residual, see module note). _build_networks always constructs
-            # both nets together, so this branch covers every fitted model.
-            atomic_torch_save(self._factor_net.state_dict(), save_dir / "factor_net.pt")
+            # don't force into the 2-file helper) — written FIRST, atomic on
+            # its own via atomic_torch_save, whose returned hash we stamp
+            # into meta as "factor_net_sha256" BEFORE the pair commit below.
+            # Ordering analysis: a crash after this rename but before the
+            # config commit leaves a NEW factor_net.pt beside an OLD config
+            # still carrying the OLD factor_net hash — loud mismatch at load
+            # (below). A crash between the config commit and the char_net
+            # rename is caught by the PRIMARY (char_net) hash check. So every
+            # crash state is loud-or-consistent; only a legacy config (no
+            # factor_net_sha256 key) takes the documented one-shot legacy
+            # branch, same accepted class as #2101's transition.
+            # _build_networks always constructs both nets together, so this
+            # branch covers every fitted model.
+            factor_net_sha256 = atomic_torch_save(
+                self._factor_net.state_dict(), save_dir / "factor_net.pt"
+            )
+            meta["factor_net_sha256"] = factor_net_sha256
 
             # Config committed FIRST (carrying the staged weights' hash),
             # weights renamed LAST: every crash state is consistent or fails
@@ -500,6 +510,21 @@ class ConditionalAutoencoder:
         # else: legacy artifact saved before weights_sha256 existed, or an
         # unfitted model with no weights file — load as before.
 
+        factor_net_weights_path = load_dir / "factor_net.pt"
+        expected_factor_net_sha256 = meta.get("factor_net_sha256")
+        if expected_factor_net_sha256 is not None and factor_net_weights_path.exists():
+            actual_factor_net_sha256 = sha256_file(factor_net_weights_path)
+            if actual_factor_net_sha256 != expected_factor_net_sha256:
+                raise CheckpointIntegrityError(
+                    f"conditional_autoencoder checkpoint at {load_dir}: "
+                    f"factor_net_sha256 mismatch (config expects "
+                    f"{expected_factor_net_sha256}, weights file hashes to "
+                    f"{actual_factor_net_sha256}) — config.json and factor_net.pt come "
+                    "from different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before factor_net_sha256 existed, or an
+        # unfitted model with no weights file — load as before.
+
         config = ConditionalAEConfig(
             n_factors=meta["n_factors"],
             char_hidden_dims=tuple(meta["char_hidden_dims"]),
@@ -526,7 +551,7 @@ class ConditionalAutoencoder:
             )
             model._factor_net.load_state_dict(
                 torch.load(
-                    load_dir / "factor_net.pt",
+                    factor_net_weights_path,
                     weights_only=True,
                     map_location="cpu",
                 ),

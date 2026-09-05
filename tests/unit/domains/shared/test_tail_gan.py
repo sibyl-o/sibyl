@@ -233,19 +233,23 @@ class TestTailGANCheckpointIntegrity:
         assert loaded._feature_dim == gan._feature_dim
 
     def test_torn_pair_raises_checkpoint_integrity_error(self, tail_data, tmp_path) -> None:
+        """Corrupts the PRIMARY's bytes directly (flip the last byte) rather
+        than swapping in a second independently-trained model's weights --
+        observed flaky under torch's MPS backend (two fit() calls can land
+        on byte-identical generator weights depending on prior MPS RNG
+        state in the process, making the "swap" a no-op tear some runs). A
+        direct byte flip guarantees a hash mismatch deterministically.
+        """
         from sibyl.atomic_io import CheckpointIntegrityError
         from sibyl.domains.shared.tail_gan import TailGAN
 
         gan = self._make_fitted_gan(tail_data)
-        other = self._make_fitted_gan(tail_data)
-
         save_dir = tmp_path / "tail_gan"
         gan.save(str(save_dir))
-        other_dir = tmp_path / "tail_gan_other"
-        other.save(str(other_dir))
 
-        # Tear the PRIMARY (generator.pt) — the one hash-verified by the meta json.
-        (save_dir / "generator.pt").write_bytes((other_dir / "generator.pt").read_bytes())
+        primary_path = save_dir / "generator.pt"
+        original = primary_path.read_bytes()
+        primary_path.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
 
         with pytest.raises(CheckpointIntegrityError):
             TailGAN.load(str(save_dir))
@@ -260,6 +264,48 @@ class TestTailGANCheckpointIntegrity:
         meta_path = save_dir / "tail_gan_meta.json"
         meta = json.loads(meta_path.read_text())
         del meta["weights_sha256"]
+        meta_path.write_text(json.dumps(meta))
+
+        loaded = TailGAN.load(str(save_dir))
+        assert loaded._feature_dim == gan._feature_dim
+
+    def test_torn_residual_raises_checkpoint_integrity_error(self, tail_data, tmp_path) -> None:
+        """Panel HIGH: a crash between the residual write and the pair commit
+        must fail loud too, not just a torn PRIMARY.
+
+        Corrupts the residual's bytes directly (flip the last byte) rather
+        than swapping in a second independently-trained model's weights --
+        some of these models seed torch deterministically (see gnn_matchup),
+        so "train twice, hope they differ" is a no-op-tear trap. A direct
+        byte flip guarantees a hash mismatch with zero dependence on
+        training randomness.
+        """
+        from sibyl.atomic_io import CheckpointIntegrityError
+        from sibyl.domains.shared.tail_gan import TailGAN
+
+        gan = self._make_fitted_gan(tail_data)
+        save_dir = tmp_path / "tail_gan"
+        gan.save(str(save_dir))
+
+        residual_path = save_dir / "discriminator.pt"
+        original = residual_path.read_bytes()
+        residual_path.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
+
+        with pytest.raises(CheckpointIntegrityError):
+            TailGAN.load(str(save_dir))
+
+    def test_legacy_residual_without_hash_still_loads(self, tail_data, tmp_path) -> None:
+        """Back-compat: an artifact saved before discriminator_sha256 existed
+        (but WITH weights_sha256 for the primary) still loads."""
+        from sibyl.domains.shared.tail_gan import TailGAN
+
+        gan = self._make_fitted_gan(tail_data)
+        save_dir = tmp_path / "tail_gan"
+        gan.save(str(save_dir))
+
+        meta_path = save_dir / "tail_gan_meta.json"
+        meta = json.loads(meta_path.read_text())
+        del meta["discriminator_sha256"]
         meta_path.write_text(json.dumps(meta))
 
         loaded = TailGAN.load(str(save_dir))

@@ -641,3 +641,48 @@ class TestGNNMatchupCheckpointIntegrity:
 
         loaded = GNNMatchupModel.load(str(save_dir))
         assert loaded.is_fitted
+
+    def test_torn_residual_raises_checkpoint_integrity_error(
+        self, synthetic_graph, tmp_path
+    ) -> None:
+        """Panel HIGH: a crash between the residual write and the pair commit
+        must fail loud too, not just a torn PRIMARY.
+
+        Corrupts the residual's bytes directly (flip the last byte) rather
+        than swapping in a second independently-trained model's weights --
+        fit() calls a hard-coded torch.manual_seed(42), so "train twice,
+        hope they differ" is a no-op-tear trap here (confirmed: two fits on
+        identical data can produce byte-identical classifier weights). A
+        direct byte flip guarantees a hash mismatch with zero dependence on
+        training determinism.
+        """
+        from sibyl.atomic_io import CheckpointIntegrityError
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+
+        residual_path = save_dir / "classifier.pt"
+        original = residual_path.read_bytes()
+        residual_path.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
+
+        with pytest.raises(CheckpointIntegrityError):
+            GNNMatchupModel.load(str(save_dir))
+
+    def test_legacy_residual_without_hash_still_loads(self, synthetic_graph, tmp_path) -> None:
+        """Back-compat: an artifact saved before classifier_sha256 existed
+        (but WITH weights_sha256 for the primary) still loads."""
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["classifier_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = GNNMatchupModel.load(str(save_dir))
+        assert loaded.is_fitted

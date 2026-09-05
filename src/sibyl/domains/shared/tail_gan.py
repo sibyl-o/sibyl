@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -242,7 +242,7 @@ class TailGAN:
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        meta = {
+        meta: dict[str, Any] = {
             "noise_dim": self.noise_dim,
             "hidden_dim": self.hidden_dim,
             "feature_dim": self._feature_dim,
@@ -252,12 +252,22 @@ class TailGAN:
 
         if self._generator is not None and self._discriminator is not None:
             # discriminator.pt is a RESIDUAL extra file (brief: multi-file
-            # sites don't force into the 2-file helper) — atomic on its own
-            # but not part of the hash-verified pair below, so a crash
-            # between these two writes can still leave discriminator.pt out
-            # of sync with an otherwise-consistent generator.pt + meta json
-            # (accepted residual, see module note).
-            atomic_torch_save(self._discriminator.state_dict(), save_dir / "discriminator.pt")
+            # sites don't force into the 2-file helper) — written FIRST,
+            # atomic on its own via atomic_torch_save, whose returned hash we
+            # stamp into meta as "discriminator_sha256" BEFORE the pair
+            # commit below. Ordering analysis: a crash after this rename but
+            # before the config commit leaves a NEW discriminator.pt beside
+            # an OLD config still carrying the OLD discriminator hash — loud
+            # mismatch at load (below). A crash between the config commit
+            # and the generator rename is caught by the PRIMARY (generator)
+            # hash check. So every crash state is loud-or-consistent; only a
+            # legacy config (no discriminator_sha256 key) takes the
+            # documented one-shot legacy branch, same accepted class as
+            # #2101's transition.
+            discriminator_sha256 = atomic_torch_save(
+                self._discriminator.state_dict(), save_dir / "discriminator.pt"
+            )
+            meta["discriminator_sha256"] = discriminator_sha256
 
             # Config committed FIRST (carrying the staged weights' hash),
             # weights renamed LAST: every crash state is consistent or fails
@@ -306,6 +316,21 @@ class TailGAN:
         # else: legacy artifact saved before weights_sha256 existed, or the
         # generator was saved as the sole weights file under a different
         # name — load as before.
+
+        discriminator_weights_path = load_dir / "discriminator.pt"
+        expected_discriminator_sha256 = meta.get("discriminator_sha256")
+        if expected_discriminator_sha256 is not None and discriminator_weights_path.exists():
+            actual_discriminator_sha256 = sha256_file(discriminator_weights_path)
+            if actual_discriminator_sha256 != expected_discriminator_sha256:
+                raise CheckpointIntegrityError(
+                    f"tail_gan checkpoint at {load_dir}: discriminator_sha256 mismatch "
+                    f"(config expects {expected_discriminator_sha256}, weights file "
+                    f"hashes to {actual_discriminator_sha256}) — tail_gan_meta.json and "
+                    "discriminator.pt come from different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before discriminator_sha256 existed, or
+        # the discriminator was saved as the sole weights file under a
+        # different name — load as before.
 
         gan = cls(
             noise_dim=meta["noise_dim"],
