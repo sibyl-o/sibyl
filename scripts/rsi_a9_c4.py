@@ -31,7 +31,8 @@ on the generation path is keyed per corpus, so corpus bytes are invariant to
 scheduling — which is why it cannot appear in the §7.5 parameter set, and why a
 pre-amendment and a post-amendment attempt share one ``param_sha``. The regime an
 attempt ran under is recorded in ``manifest.json`` instead (``workers``,
-``workers_realized``, ``ceiling_hours``, ``amendment``).
+``workers_declared``, ``workers_available``, ``worker_pids_observed``,
+``ceiling_hours``, ``amendment``).
 
 Four things make that claim structural rather than asserted:
 
@@ -52,10 +53,14 @@ Four things make that claim structural rather than asserted:
   the two dose families POSITIONALLY, so records are collected position-keyed and
   asserted back into index order before any paired statistic touches them.
 * **Byte-identity is a launch GATE, not a promise.** At ``W > 1`` the driver
-  regenerates six pinned probe corpora — the full three-cell derivation island
-  plus one per analysis family — through the very pool the run will use, and
-  refuses unless every digest matches a baseline recorded at ``W = 1``
-  (``--record-identity-baseline``).
+  regenerates six pinned probe corpora and refuses unless every digest matches a
+  baseline recorded at ``W = 1`` (``--record-identity-baseline``). Three of the
+  six — one per analysis family — really do cross the pool, and those are the
+  serial-vs-parallel comparison. The other three are the derivation island,
+  which runs serially in the baseline AND in the gate, so their digests are a
+  serial-vs-serial REPRODUCIBILITY check: they certify that the island the
+  amendment forbids parallelizing is deterministic, which is all §2.1 asks of
+  it. They are not, and do not claim to be, evidence about parallelism.
 
 Three things about the exit contract are easy to get wrong, so they are stated:
 
@@ -498,7 +503,11 @@ class _AmendmentState:
     path: str | None = None
     signed: bool = False
     sha256: str | None = None
-    detail: str = "no Amendment 1 document found"
+    #: Deliberately NOT "not found": this default is what a refusal raised
+    #: BEFORE resolution (``parameter_identity`` fires first) seals into the
+    #: manifest, and an artifact of record must not claim the driver looked
+    #: for a document and failed to find one when it never looked at all.
+    detail: str = "amendment not resolved (a refusal preceded resolution)"
 
     @property
     def in_force(self) -> bool:
@@ -637,10 +646,17 @@ class _Preflight:
     #: W > 1, refuses rather than silently downgrading), so from that point on it
     #: is the W the attempt actually ran under.
     workers: int = 1
-    #: Distinct OS processes that returned a family record. 1 for a serial run;
-    #: recorded beside the declared W because "provisioned 16 workers" is a claim
-    #: about the machine, not about the flag.
-    workers_realized: int = 0
+    #: DISTINCT OS PROCESS IDS that returned a family record — 1 for a serial
+    #: run. Deliberately not called "realized workers": a pool that loses a child
+    #: replaces it, so this count can EXCEED the declared W, and a reader who took
+    #: it for peak concurrency would draw a false conclusion from a true number.
+    worker_pids_observed: int = 0
+    #: The W the operator declared, the concurrency this host actually offers, and
+    #: — in ``workers`` above — the effective ``min`` of the two (Amendment 1
+    #: §2.1's shortfall clause). All three ride the manifest: a run projected at a
+    #: W the machine could not provision would be projecting a fiction.
+    workers_declared: int = 1
+    workers_available: int | None = None
     ceiling_hours: float = FEASIBILITY_CEILING_HOURS
     amendment: _AmendmentState = field(default_factory=lambda: _AmendmentState())
     identity_attestation: dict[str, Any] | None = None
@@ -902,6 +918,31 @@ def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
     )
 
 
+def available_concurrency() -> int:
+    """How many worker processes this host can actually run at once.
+
+    ``sched_getaffinity`` is the honest answer wherever it exists (Linux, hence
+    gmk): it reflects cgroup and ``taskset`` restriction, which ``cpu_count``
+    does not — a 32-core box pinned to 4 CPUs reports 4 here and 32 there.
+    macOS has no affinity call, so the fallbacks are ``process_cpu_count``
+    (3.13+, itself affinity-aware where the OS exposes it) and then
+    ``cpu_count``. Never returns less than 1: a projection divided by zero
+    workers is not a smaller number, it is a crash.
+    """
+    getaffinity = getattr(os, "sched_getaffinity", None)
+    if getaffinity is not None:
+        try:
+            return max(1, len(getaffinity(0)))
+        except OSError:  # pragma: no cover - platform dependent
+            pass
+    process_cpu_count = getattr(os, "process_cpu_count", None)
+    if process_cpu_count is not None:  # pragma: no branch - present on 3.13
+        counted = process_cpu_count()
+        if counted:
+            return max(1, int(counted))
+    return max(1, os.cpu_count() or 1)  # pragma: no cover - last-resort fallback
+
+
 def _apply_amendment_1(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
     """Resolve the amendment and set the regime this attempt runs under.
 
@@ -914,6 +955,8 @@ def _apply_amendment_1(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
     told that the flag did not take.
     """
     st.amendment = resolve_amendment_1(ov)
+    st.workers_declared = st.workers
+    st.workers_available = available_concurrency()
     if cfg.record_identity_baseline and st.workers > 1:
         raise StructuralRefusal(
             f"--record-identity-baseline records the W=1 side of the Amendment 1 §2.1 "
@@ -949,6 +992,22 @@ def _apply_amendment_1(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
             "provision would make the §2.2 projection describe a run that cannot happen",
             precondition="worker_declaration",
         )
+    # Amendment 1 §2.1's shortfall clause. W is a DECLARATION, and a host that
+    # cannot provision it does not make the declaration true: 16 tasks on 4 CPUs
+    # take four times as long as the §2.2 projection says. So the EFFECTIVE W is
+    # the smaller of the two, and it is what the projection, the pool and the
+    # manifest all use. The re-projection's ceiling test happens at the probe,
+    # which is the first point t_corpus is known; what is decided here is which W
+    # that projection is computed at.
+    effective = min(st.workers_declared, st.workers_available)
+    if effective < st.workers_declared:
+        print(
+            f"WORKER SHORTFALL: --workers {st.workers_declared} declared, this host offers "
+            f"{st.workers_available} — re-projecting the §6.1.6 ceiling test at the "
+            f"EFFECTIVE W={effective}",
+            file=sys.stderr,
+        )
+    st.workers = effective
 
 
 # ============================================================================
@@ -1272,6 +1331,8 @@ def feasibility_record(
     n_corpora: int,
     n_corpora_actual: int,
     workers: int = 1,
+    workers_declared: int | None = None,
+    workers_available: int | None = None,
     serial_island: int = 0,
     contingency: float = 1.0,
     ceiling_hours: float = FEASIBILITY_CEILING_HOURS,
@@ -1312,6 +1373,8 @@ def feasibility_record(
         "n_corpora_worst_case": n_corpora,
         "n_corpora_actual_worst_case": n_corpora_actual,
         "workers": workers,
+        "workers_declared": workers if workers_declared is None else workers_declared,
+        "workers_available": workers_available,
         "serial_island_corpora": serial_island,
         "contingency": contingency,
         "projected_hours": projected_hours,
@@ -1319,12 +1382,21 @@ def feasibility_record(
         "amendment": amendment,
     }
     if projected_hours > ceiling_hours:
+        shortfall = ""
+        if workers_declared is not None and workers_declared > workers:
+            shortfall = (
+                f" This is a RE-PROJECTION at the EFFECTIVE W={workers}, not at the declared "
+                f"W={workers_declared}: this host offers {workers_available} concurrent "
+                "workers, and Amendment 1 §2.1 registers parallelism the machine can actually "
+                "provide, not a declaration it cannot honour."
+            )
         raise StructuralRefusal(
             f"feasibility: ({poolable}/{workers} + {serial_island}) corpora x {contingency} x "
             f"{probe_seconds:.3f}s = {projected_hours:.2f} h exceeds the {ceiling_hours} h "
             f"ceiling (§6.1.6 / A9-Q3"
             + (f", as amended by {amendment}" if amendment else "")
-            + ") — the resolution is a signed amendment, never a smaller study",
+            + ") — the resolution is a signed amendment, never a smaller study."
+            + shortfall,
             precondition="feasibility_probe",
         )
     return rec
@@ -1779,6 +1851,13 @@ def parallel_task_runner(ctx: _WorkerContext, workers: int) -> _TaskRunner:
       wins is the LOWEST-POSITION one — exactly the one a serial run would have
       hit first. Awaiting by completion instead would make the sealed refusal
       message depend on scheduling. Remaining futures are cancelled immediately.
+
+    One consequence worth stating because it is visible in the wall clock: a
+    refusal at position k cancels only the futures that have not STARTED. The
+    executor's ``__exit__`` then waits for the up-to-``W`` corpora already in
+    flight before the refusal is sealed, so a parallel refusal can take one
+    corpus-generation longer to appear than a serial one. Nothing those in-flight
+    corpora produce is read or recorded.
     """
 
     def run(tasks: Sequence[_CorpusTask]) -> list[dict[str, Any]]:
@@ -1999,10 +2078,12 @@ def identity_probe_plan(ov: _TestOverrides) -> tuple[list[_CorpusTask], list[_Co
     """The pinned probe corpora, split into ``(serial_island, poolable)``.
 
     The serial island is §3.1's FULL three-cell derivation block at ``r = 0``,
-    which Amendment 1 §2.1 requires the identity check to cover: it is the one
-    part of the plan that must NOT be parallelized, so the property being proven
-    there is that it still produces identical bytes when the process driving it
-    is also driving a pool. The poolable half is one corpus per analysis family
+    which Amendment 1 §2.1 requires the identity check to cover. Be precise about
+    WHAT it proves: the island is generated serially in the baseline and serially
+    again in the gate, so its three digests are a serial-vs-serial REPRODUCIBILITY
+    check — they certify the island is deterministic across runs, not that it
+    survives parallelism, which §2.1 never asks because the island is never
+    pooled. The poolable half is one corpus per analysis family
     — H₀'s first index, H₁'s first (parity-asymmetric drift), H₁′'s first
     (parity-symmetric) — so every generator configuration the run will use
     crosses a process boundary at least once before the run commits to 3,200 of
@@ -2105,8 +2186,18 @@ def identity_baseline_payload(
     }
 
 
-def _read_identity_baseline(path: Path, ov: _TestOverrides, st: _Preflight) -> dict[str, Any]:
-    """Load the baseline and refuse unless it describes THIS study."""
+def _read_identity_baseline(
+    path: Path, ov: _TestOverrides, st: _Preflight, *, require_geometry_sha: bool = True
+) -> dict[str, Any]:
+    """Load the baseline and refuse unless it describes THIS study, recorded
+    serially.
+
+    ``require_geometry_sha=False`` is the EARLY call: it runs in the
+    ``operator_signature`` precondition, where ``param_sha`` is known but the
+    geometry has not been hashed yet. Everything a missing or wrong-study
+    baseline can be caught by is caught there, so it costs no corpus; the
+    geometry comparison and the digests wait for :func:`identity_gate`.
+    """
     if not path.exists():
         raise StructuralRefusal(
             f"Amendment 1 §2.1 byte-identity gate: no W=1 baseline at {path}. A parallel run "
@@ -2124,17 +2215,30 @@ def _read_identity_baseline(path: Path, ov: _TestOverrides, st: _Preflight) -> d
             f"Amendment 1 §2.1 byte-identity gate: baseline at {path} is unreadable ({exc})",
             precondition="byte_identity",
         ) from exc
+    # A baseline recorded under parallelism is not a W=1 reference: it would
+    # compare the parallel path against itself and pass by construction. The
+    # writer stamps this field; nothing checked it on read until now.
+    recorded_at = payload.get("recorded_at_workers")
+    if recorded_at != 1:
+        raise StructuralRefusal(
+            f"Amendment 1 §2.1 byte-identity gate: the baseline at {path} records "
+            f"recorded_at_workers={recorded_at!r}, not 1 — a reference recorded under "
+            "parallelism cannot be the serial side of a serial-vs-parallel comparison",
+            precondition="byte_identity",
+        )
     want_geometry = {
         "k_pairs": ov.k_pairs,
         "h_blocks": ov.h_blocks,
         "slots_per_block": ov.slots_per_block,
         "n_rounds": ov.n_rounds,
     }
-    for field_name, got, want in (
+    checks = [
         ("param_sha", payload.get("param_sha"), st.param_sha),
-        ("geometry_sha256", payload.get("geometry_sha256"), st.geometry_sha),
         ("corpus_geometry", payload.get("corpus_geometry"), want_geometry),
-    ):
+    ]
+    if require_geometry_sha:
+        checks.append(("geometry_sha256", payload.get("geometry_sha256"), st.geometry_sha))
+    for field_name, got, want in checks:
         if got != want:
             raise StructuralRefusal(
                 f"Amendment 1 §2.1 byte-identity gate: the baseline at {path} was recorded for "
@@ -2159,8 +2263,15 @@ def identity_gate(
     path is keyed per corpus, so bytes cannot depend on scheduling — and §2.1
     nevertheless names the byte-identity harness as "the acceptance test, run
     per deploy". This is that test, promoted from a working note to a
-    precondition: the probe corpora are regenerated NOW, through the very pool
-    this attempt will use, and compared against digests recorded at W = 1.
+    precondition: the probe corpora are regenerated NOW and compared against
+    digests recorded at W = 1.
+
+    Only the THREE family corpora cross this attempt's pool; the three
+    derivation-island corpora are generated serially here exactly as they were in
+    the baseline, so they contribute a reproducibility check rather than a
+    statement about parallelism (see :func:`identity_probe_plan`). That is the
+    whole of what §2.1 asks, because the island is never pooled — but the
+    distinction matters to anyone reading this gate as evidence.
 
     A mismatch is a STRUCTURAL_REFUSAL and not a warning. The failure it guards
     against — a parallel run whose corpora differ from the serial ones — would
@@ -2346,6 +2457,12 @@ def _pre_operator_signature(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight)
     # `seam_round_trip_sacrificial`, the only generating precondition. An
     # operator who mistyped --workers is told so before spending a corpus.
     _apply_amendment_1(cfg, ov, st)
+    # The CHEAP half of the Amendment 1 §2.1 gate, hoisted here for the same
+    # reason the worker declaration is: `seam_round_trip_sacrificial` spends a
+    # full corpus (~74 minutes on gmk), and a missing or wrong-study baseline is
+    # answerable from a file read. The digests still wait for `identity_gate`.
+    if st.workers > 1 and not cfg.record_identity_baseline:
+        _read_identity_baseline(_identity_baseline_path(cfg), ov, st, require_geometry_sha=False)
 
 
 def _assert_catalog_owner(a7: ModuleType, root: Path) -> str:
@@ -2523,13 +2640,23 @@ def validate_paths(cfg: _RunConfig, ov: _TestOverrides) -> None:
     ``data/research/rsi_run4_a7`` on the refusal path, mutating the very
     corpus §4.4 seals shut.
 
+    ``--identity-baseline`` is checked for the SAME reason and is the same kind
+    of hazard: ``_identity_baseline_outcome`` does ``mkdir(parents=True)`` on it
+    and writes, so a baseline pointed under the sealed root would CREATE
+    ``data/research/rsi_run4_a7`` — and every later launch would then refuse at
+    ``sealed_corpus_isolation``, which is a readable-sealed-corpus check that
+    cannot tell a real corpus from a directory this driver made.
+
     Pure path computation: ``Path.resolve()`` + ``is_relative_to``, no
     ``exists()`` test, so an out-dir under a not-yet-created sealed root
     refuses too (that is exactly the case that would CREATE it). Nothing is
     written on this refusal — writing is the thing being refused.
     """
     sealed = (ov.resolved_sealed_root() / SEALED_CORPUS_REL).resolve()
-    for label, raw in (("out_dir", cfg.out_dir), ("geometry", cfg.geometry)):
+    targets: list[tuple[str, Path]] = [("out_dir", cfg.out_dir), ("geometry", cfg.geometry)]
+    if cfg.identity_baseline is not None:
+        targets.append(("identity_baseline", cfg.identity_baseline))
+    for label, raw in targets:
         path = Path(raw).resolve()
         if path == sealed or path.is_relative_to(sealed):
             raise StructuralRefusal(
@@ -2575,6 +2702,8 @@ def _pre_feasibility_probe(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) 
         n_corpora=gating_corpus_count(ov, amendment_in_force=in_force),
         n_corpora_actual=actual_worst_case_corpus_count(ov),
         workers=st.workers,
+        workers_declared=st.workers_declared,
+        workers_available=st.workers_available,
         serial_island=AMENDMENT_1_SERIAL_ISLAND_CORPORA if in_force else 0,
         contingency=AMENDMENT_1_CONTINGENCY if in_force else 1.0,
         ceiling_hours=st.ceiling_hours,
@@ -2784,7 +2913,13 @@ def _common_metadata(cfg: _RunConfig, st: _Preflight) -> dict[str, Any]:
         # share one param_sha. What a reader needs instead is which REGIME each
         # attempt ran under, which is exactly these four fields.
         "workers": st.workers,
-        "workers_realized": st.workers_realized,
+        "workers_declared": st.workers_declared,
+        "workers_available": st.workers_available,
+        # NOT "workers_realized": this is a count of DISTINCT PIDS that returned
+        # work, and a pool that loses a child replaces it, so the number can
+        # exceed the declared W. Named for what it measures so the artifact
+        # carries its own semantics and no reader has to infer them.
+        "worker_pids_observed": st.worker_pids_observed,
         "ceiling_hours": st.ceiling_hours,
         "amendment": st.amendment.name if st.amendment.in_force else None,
         "amendment_state": st.amendment.record(),
@@ -2920,7 +3055,12 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
         print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
         return _EXIT_CODES["STRUCTURAL_REFUSAL"]
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
-    st = _Preflight(workers=cfg.workers, clock=ov.clock, started_at=ov.clock())
+    st = _Preflight(
+        workers=cfg.workers,
+        workers_declared=cfg.workers,
+        clock=ov.clock,
+        started_at=ov.clock(),
+    )
     try:
         _preflight(cfg, ov, st)
         if cfg.feasibility_only:
@@ -3142,7 +3282,7 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     # Amendment 1 §2.1: the DECLARED W is a flag; this is how many OS processes
     # really returned work. Recorded separately so "16 workers" is never taken
     # on the flag's word alone.
-    st.workers_realized = _realized_worker_processes(
+    st.worker_pids_observed = _observed_worker_pids(
         [h0["binding"], h0["one_x"], h1["records"], h1p["records"]]
     )
     # when the binding cell IS 1.0x, h0["one_x"] holds the very same records
@@ -3296,14 +3436,19 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     return exit_code_for(outcome)
 
 
-def _realized_worker_processes(groups: Sequence[Sequence[dict[str, Any]]]) -> int:
-    """Distinct OS processes that returned a family record.
+def _observed_worker_pids(groups: Sequence[Sequence[dict[str, Any]]]) -> int:
+    """Count the DISTINCT OS process ids that returned a family record.
 
     A measurement, not an introspection of the pool's private state: each record
     carries the pid of the process that produced it. At ``W = 1`` this is 1 (the
-    parent); at ``W = 16`` it is however many workers the machine actually
-    provisioned, which is the number an operator reading the manifest wants —
-    "declared 16" and "ran on 16" are different claims.
+    parent).
+
+    It is NOT peak concurrency and must not be read as such. A
+    ``ProcessPoolExecutor`` replaces a worker that dies, so a run at ``W = 16``
+    that lost two children reports 18 — a true number that would license a false
+    conclusion if the field were named "realized workers". Declared, available
+    and effective W are recorded separately, and those three describe the
+    parallelism.
     """
     pids = {rec["worker_pid"] for group in groups for rec in group if "worker_pid" in rec}
     return len(pids)
@@ -3485,6 +3630,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         for f in findings:
             print(f"REFUSING TO LAUNCH — line {f.line}: {f.message}", file=sys.stderr)
         return 1
+    # Flag precedence, refused LOUDLY rather than resolved silently. Each of
+    # these combinations has a coherent-looking reading in which one flag is
+    # simply ignored, and an operator who typed both is entitled to be told that
+    # the run is not doing what the command line says.
+    if args.feasibility_only and args.record_identity_baseline:
+        ap.error(
+            "--feasibility-only and --record-identity-baseline are different modes with "
+            f"different off-contract exit codes ({FEASIBILITY_ONLY_EXIT} and "
+            f"{IDENTITY_BASELINE_EXIT}); run them one at a time"
+        )
+    if args.identity_baseline and int(args.workers) == 1 and not args.record_identity_baseline:
+        ap.error(
+            "--identity-baseline names the file the Amendment 1 §2.1 gate READS at "
+            "--workers > 1 and WRITES under --record-identity-baseline; at W=1 with neither "
+            "it would be silently ignored"
+        )
     cfg = _RunConfig(
         out_dir=Path(args.out_dir).resolve(),
         geometry=Path(args.geometry).resolve(),
