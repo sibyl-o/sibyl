@@ -64,6 +64,12 @@ jobs:
       - name: Risk percent-vs-fraction unit lint
         run: uv run python scripts/check_risk_pct_units.py
 
+      # PREREG-FU-1 (2026-09-05): two parallel sessions signed same-numbered
+      # A9 amendments 4.5 minutes apart with contradictory estimands. One
+      # active registration per amendment number, enforced mechanically.
+      - name: Preregistration collision check
+        run: uv run python scripts/check_prereg_collisions.py
+
       - name: Test-time API drift lint
         run: uv run python scripts/check_test_api_drift.py
 
