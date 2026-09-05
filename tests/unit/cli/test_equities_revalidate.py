@@ -56,25 +56,29 @@ def _executable_source(src: str) -> str:
 @pytest.mark.parametrize(
     "ic, expected_verdict, expected_exit",
     [
-        # Bands restated on the ADR-028 corrected basis: reference 0.0563
-        # (v7's recipe retrained on shared-calendar cross-sections), SE 0.00424.
-        # PASS = ref-2SE, HALT = ref-4SE. The retired 0.111/0.08 were derived
-        # from 0.139116, which ADR-028 invalidated, and would HALT a healthy
-        # book — measured 2026-09-02, verdict=HALT on the live model.
-        # PASS band (>= 0.0478).
-        (0.0478, "PASS", 0),
-        (0.0563, "PASS", 0),  # a healthy recipe retrain on the corrected basis
-        (0.139, "PASS", 0),  # the retired figure still passes; it is not a bar
+        # THE RETIRED BANDS ARE DELIBERATELY STILL LIVE (PASS 0.111 / HALT 0.08).
+        #
+        # A restatement onto the ADR-028 corrected reference was written and then
+        # WITHDRAWN: it needed TODOS VS-20 plus an operator-signed pre-registration
+        # ID, and it was independently mis-scaled (the SE it used is a within-run
+        # dispersion; this command retrains, and a fresh draw's scatter is 7-10x
+        # larger) and mis-centred (the anchor was the largest draw on record).
+        # Until VS-20 lands the honest state is a visibly retired band, so these
+        # cases pin the RETIRED thresholds — and that every realistic corrected-
+        # basis reading falls below them, which is why HALT_AUTHORITY is off.
+        # PASS band (>= 0.111).
+        (0.111, "PASS", 0),
+        (0.139, "PASS", 0),  # the retired figure passes its own retired bar
         (0.50, "PASS", 0),
-        # WARN band ([0.0394, 0.0478)).
-        (0.0477, "WARN", 1),
-        (0.0474, "WARN", 1),  # the DEPLOYED artifact — warns, must never halt
-        (0.0394, "WARN", 1),  # boundary — HALT_THRESHOLD itself is WARN
-        # HALT band (< 0.0394). Exit 3 = ADVISORY: classified, NOT actuated.
-        # HALT_AUTHORITY is off because this command RETRAINS and a single draw
-        # has recorded scatter ~7-10x the SE the bands use — four of five
-        # recorded corrected-basis retrains of this recipe land in this band.
-        (0.0393, "HALT", 3),
+        # WARN band ([0.08, 0.111)).
+        (0.1109, "WARN", 1),
+        (0.08, "WARN", 1),  # boundary — HALT_THRESHOLD itself is WARN
+        # HALT band (< 0.08). Exit 3 = ADVISORY: classified, NOT actuated.
+        # Every corrected-basis observation that exists lands here, including
+        # the deployed artifact and a healthy retrain of the current recipe.
+        (0.0799, "HALT", 3),
+        (0.0563, "HALT", 3),  # a healthy recipe retrain on the corrected basis
+        (0.0474, "HALT", 3),  # the DEPLOYED artifact's own corrected rank IC
         (0.02, "HALT", 3),
         (0.0, "HALT", 3),
         (-0.05, "HALT", 3),
@@ -86,26 +90,31 @@ def test_classify_verdict_bands(ic, expected_verdict, expected_exit):
     assert exit_code == expected_exit
 
 
-def test_the_bands_are_derived_from_a_RECORDED_measurement():
-    """Hard-pin both constants AND the measurement they come from.
+def test_the_bands_are_NOT_derived_from_the_recorded_measurement_and_say_so():
+    """The inverse of what this once pinned, and deliberately.
 
-    The previous version pinned 0.111/0.08 as "ADR-002 §5.1" without recording
-    what they were derived from. ADR-028 then invalidated that anchor (v7's
-    0.139116) and nothing connected the two, so the bands survived their own
-    basis — and would have halted a healthy book on the first real run.
-
-    Pinning the derivation as well as the values means a future rebaseline
-    changes ONE number and this test names every band that must move with it.
+    It used to assert PASS/HALT == reference -2SE/-4SE, pinning a restatement
+    that has since been withdrawn (ungoverned, and mis-scaled by 7-10x besides).
+    The corrected measurement is still recorded — VS-20 should not have to
+    re-derive it — but it no longer feeds the bands, and the module must SAY so
+    in a field rather than leave a reader to infer it from two numbers that
+    happen not to line up.
     """
     from sibyl.cli.equities_revalidate import THRESHOLD_BASIS
 
-    ref = THRESHOLD_BASIS["reference_rank_ic"]
-    se = THRESHOLD_BASIS["se_mean"]
-    assert PASS_THRESHOLD == pytest.approx(ref - 2 * se, abs=5e-4)
-    assert HALT_THRESHOLD == pytest.approx(ref - 4 * se, abs=5e-4)
-    # And the retired numbers must not come back.
-    assert PASS_THRESHOLD != pytest.approx(0.111)
-    assert HALT_THRESHOLD != pytest.approx(0.08)
+    assert PASS_THRESHOLD == pytest.approx(0.111)
+    assert HALT_THRESHOLD == pytest.approx(0.08)
+    assert THRESHOLD_BASIS["live_bands_are_derived_from_this"] is False
+    assert THRESHOLD_BASIS["live_pass_threshold"] == PASS_THRESHOLD
+    assert THRESHOLD_BASIS["live_halt_threshold"] == HALT_THRESHOLD
+    assert "RETIRED" in THRESHOLD_BASIS["live_band_basis"].upper()
+    # The corrected reference survives, unspent, with its governance attached.
+    ref, se = THRESHOLD_BASIS["reference_rank_ic"], THRESHOLD_BASIS["se_mean"]
+    assert ref == pytest.approx(0.0563) and se == pytest.approx(0.00424)
+    assert "VS-20" in THRESHOLD_BASIS["restatement_requires"]
+    # And the withdrawn pair must not be live.
+    assert PASS_THRESHOLD != pytest.approx(ref - 2 * se, abs=5e-4)
+    assert HALT_THRESHOLD != pytest.approx(ref - 4 * se, abs=5e-4)
 
 
 # ---------------------------------------------------------------------------

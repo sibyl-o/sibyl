@@ -4,10 +4,12 @@ After=network-online.target postgresql.service
 Wants=network-online.target
 # Quarterly retrain + acceptance-gate evaluation. Triggers
 # scripts/equities_revalidate_cycle.sh under a date-stamped tag, then
-# applies the §5.1 verdict gate. Bands are z-distances from the ADR-028
-# corrected reference 0.0563 (SE 0.00424): PASS IC>=0.0478 / WARN
-# 0.0394<=IC<0.0478 / HALT IC<0.0394. The former 0.111/0.08 were derived
-# from v7's retired 0.139 and would HALT a healthy book. IR and hit_rate
+# applies the §5.1 verdict gate. Bands are PASS IC>=0.111 / WARN
+# 0.08<=IC<0.111 / HALT IC<0.08 — RETIRED BASIS, derived from v7's
+# pre-ADR-028 0.139, so every corrected-basis reading (including the
+# deployed artifact's own 0.0474) classifies HALT. A restatement was
+# withdrawn pending TODOS VS-20 + an operator-signed prereg ID; the
+# containment is HALT_AUTHORITY=False, not the band. IR and hit_rate
 # are RECORDED, not gated — this comment previously claimed they were
 # conjuncts of the verdict, which classify_verdict() never implemented.
 #
@@ -83,25 +85,19 @@ WorkingDirectory=/home/sibyl/sibyl
 # blesses 42 — a 15-minute cadence where a permanently-failed unit WOULD be
 # noise. Cadence is what separates the two, not principle.)
 SuccessExitStatus=0
-ExecStart=/bin/bash -c '\
-  TAG=quarterly_$(date -u +%%Y%%m%%d); \
-  /home/sibyl/sibyl/scripts/equities_revalidate_cycle.sh "$TAG"; \
-  EXIT=$?; \
-  echo "[equities-revalidate] exit=$EXIT (0=PASS, 1=WARN, 2=HALT, 3=HALT-ADVISORY, 10=BROKEN)"; \
-  if [[ -n "${SLACK_WEBHOOK_URL:-}" ]]; then \
-    case "$EXIT" in \
-      0) ICON=":white_check_mark:"; STATUS="PASS"; ;; \
-      1) ICON=":warning:"; STATUS="WARN"; ;; \
-      2) ICON=":red_circle:"; STATUS="HALT (sentinel written — trading stopped)"; ;; \
-      3) ICON=":large_orange_diamond:"; STATUS="HALT ADVISORY (classified, NOT actuated — this gate wrote no sentinel; check the journal for the sentinel-state line before assuming trading continues)"; ;; \
-      10) ICON=":wrench:"; STATUS="BROKEN (NOT a verdict — the gate did not run, or its state claim could not be corroborated)"; ;; \
-      *) ICON=":question:"; STATUS="error"; ;; \
-    esac; \
-    PAYLOAD=$(printf "{\"text\":\"%%s Sibyl Equities revalidation %%s on tag %%s. See model_revalidations and dashboard.\"}" "$ICON" "$STATUS" "$TAG"); \
-    curl -sS -o /dev/null -X POST -H "Content-type: application/json" --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true; \
-  fi; \
-  exit $EXIT \
-'
+# NO SHELL, NO SPECIFIERS, NO VARIABLES. The tag defaults inside the script
+# (`TAG="${1:-quarterly_$(date -u +%Y%m%d)}"`), and the Slack post moved into
+# `notify_slack()` there, so this line has nothing left for systemd to rewrite.
+#
+# It had two rewrites, both measured against the RENDERED ExecStart on gmk
+# (`systemctl --user show -p ExecStart`) rather than read from this file:
+# `%s` became `/usr/bin/zsh` (the user-shell specifier), and `$?` was consumed
+# outright, so `EXIT=$?` became `EXIT=` and every verdict exited 0 while Slack
+# posted ":question: error". Escaping (`%%s`, `$$?`) would have worked; deleting
+# the shell is better, because nothing here is reachable by a test and that is
+# exactly how both bugs survived. `tests/unit/scripts/test_equities_revalidate_cycle.py`
+# now pins the absence. Exit legend: 0=PASS 1=WARN 2=HALT 3=HALT-ADVISORY 10=BROKEN.
+ExecStart=/home/sibyl/sibyl/scripts/equities_revalidate_cycle.sh
 
 # Retrain stage in retrain_equities_taskflow.sh takes ~10min; gate is
 # fast. Generous timeout to absorb FRED/FMP fetcher hiccups.

@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import statistics
 import subprocess
 from pathlib import Path
 
@@ -296,15 +297,15 @@ class TestTheUnitInvokesSomethingThatExists:
         The runner gained an ADVISORY code; a unit that did not learn it would
         render the most common non-PASS verdict as an unexplained failure.
         """
-        unit = _unit_text()
-        assert "3) ICON=" in unit, "no Slack branch for the advisory verdict"
-        assert "ADVISORY" in unit
-        assert "3=HALT-ADVISORY" in unit, "the exit legend must list it"
+        script = _SCRIPT.read_text()
+        assert '"$EXIT_HALT_ADVISORY") icon=' in script, "no Slack branch for the advisory verdict"
+        assert "ADVISORY" in script
+        assert "3=HALT-ADVISORY" in script, "the exit legend must list it"
 
     def test_the_unit_renders_BROKEN_distinctly_from_HALT(self) -> None:
-        unit = (_REPO / "deploy/systemd-user/sibyl-equities-revalidate.service").read_text()
-        assert "10)" in unit and "BROKEN" in unit
-        assert "NOT a verdict" in unit
+        script = _SCRIPT.read_text()
+        assert '"$EXIT_BROKEN")' in script and "BROKEN" in script
+        assert "NOT a verdict" in script
 
     def test_the_script_invokes_a_subcommand_that_EXISTS(self) -> None:
         """Pinned against the CLI, so a rename cannot pass unnoticed again.
@@ -337,22 +338,37 @@ class TestTheBandsCannotHaltAHealthyBook:
     exist. Repairing that invocation is what made this urgent.
     """
 
-    def test_the_deployed_artifact_does_not_halt(self) -> None:
-        from sibyl.cli.equities_revalidate import HALT_THRESHOLD, classify_verdict
+    def test_the_deployed_artifact_classifies_HALT_and_actuates_NOTHING(self) -> None:
+        """The defect is pinned as PRESENT, because it is.
 
-        artifact_ic = 0.0474  # v7's corrected rank IC, ADR-028
-        verdict, code = classify_verdict(artifact_ic)
-        assert verdict != "HALT", (
-            f"the production model's own IC ({artifact_ic}) trips HALT at "
-            f"{HALT_THRESHOLD} — this control halts a healthy book"
+        This test used to assert `verdict != "HALT"` — i.e. that restating the
+        bands had fixed it. The restatement was withdrawn (it was ungoverned and
+        independently mis-scaled), so the retired bands are live again and v7's
+        own corrected IC still classifies HALT. That is not a regression; it is
+        the acknowledged state, and the containment is HALT_AUTHORITY rather
+        than the band. What must stay true is that the classification actuates
+        nothing: the advisory code, never the code that writes the sentinel.
+        """
+        from sibyl.cli.equities_revalidate import (
+            EXIT_HALT,
+            EXIT_HALT_ADVISORY,
+            HALT_AUTHORITY,
+            classify_verdict,
         )
-        assert code != 2
 
-    def test_a_healthy_recipe_retrain_passes(self) -> None:
-        from sibyl.cli.equities_revalidate import classify_verdict
+        verdict, code = classify_verdict(0.0474)  # v7's corrected rank IC, ADR-028
+        assert verdict == "HALT"
+        assert HALT_AUTHORITY is False
+        assert code == EXIT_HALT_ADVISORY
+        assert code != EXIT_HALT, "a disarmed band must never emit the actuating code"
 
-        # What a retrain of the current recipe scores on the corrected basis.
-        assert classify_verdict(0.0563)[0] == "PASS"
+    def test_a_healthy_recipe_retrain_ALSO_classifies_HALT(self) -> None:
+        """0.0563 is what a retrain of the current recipe scores on the corrected
+        basis, and it too lands below the retired 0.08. Both ends of the healthy
+        range classify HALT, which is the whole argument for the disarm."""
+        from sibyl.cli.equities_revalidate import EXIT_HALT_ADVISORY, classify_verdict
+
+        assert classify_verdict(0.0563) == ("HALT", EXIT_HALT_ADVISORY)
 
     def test_the_old_bands_would_have_halted_both(self) -> None:
         """Pin the defect itself, so its removal is verifiable.
@@ -377,26 +393,46 @@ class TestTheBandsCannotHaltAHealthyBook:
             THRESHOLD_BASIS,
         )
 
-        ref = THRESHOLD_BASIS["reference_rank_ic"]
-        se = THRESHOLD_BASIS["se_mean"]
-        assert PASS_THRESHOLD == pytest.approx(ref + THRESHOLD_BASIS["pass_z"] * se, abs=5e-4)
-        assert HALT_THRESHOLD == pytest.approx(ref + THRESHOLD_BASIS["halt_z"] * se, abs=5e-4)
+        # The live bands are NOT derived from the recorded reference, and the
+        # dict has to say that in a field rather than leave a reader to infer it
+        # from two numbers that happen not to line up.
+        assert THRESHOLD_BASIS["live_bands_are_derived_from_this"] is False
+        assert THRESHOLD_BASIS["live_pass_threshold"] == PASS_THRESHOLD
+        assert THRESHOLD_BASIS["live_halt_threshold"] == HALT_THRESHOLD
+        assert "RETIRED" in THRESHOLD_BASIS["live_band_basis"].upper()
         assert THRESHOLD_BASIS["reference_source"], "the reference must name where it came from"
+        # The corrected measurement is still recorded so VS-20 need not re-derive
+        # it — but spending it on a threshold requires governance, stated here.
+        assert THRESHOLD_BASIS["reference_rank_ic"]
+        assert THRESHOLD_BASIS["se_mean"]
+        assert "VS-20" in THRESHOLD_BASIS["restatement_requires"]
 
-    def test_the_retired_numbers_are_gone_from_the_bands(self) -> None:
-        from sibyl.cli.equities_revalidate import HALT_THRESHOLD, PASS_THRESHOLD
+    def test_the_bands_are_STILL_the_retired_pair_and_the_module_says_so(self) -> None:
+        """The inverse of what this once asserted, and deliberately.
 
-        assert PASS_THRESHOLD != pytest.approx(0.111)
-        assert HALT_THRESHOLD != pytest.approx(0.08)
+        A restatement needs TODOS VS-20 plus an operator-signed pre-registration
+        ID. Until then the honest state is a visibly retired band that classifies
+        everything HALT, not a plausible-looking one that greens on its own
+        anchor. This pins BOTH halves: the values, and the module admitting it.
+        """
+        import sibyl.cli.equities_revalidate as mod
+
+        assert mod.PASS_THRESHOLD == pytest.approx(0.111)
+        assert mod.HALT_THRESHOLD == pytest.approx(0.08)
+        src = Path(mod.__file__).read_text()
+        assert "RETIRED BASIS" in src, "the bands must be labelled retired at the constant"
+        assert "WITHDRAWN" in src, "the withdrawn restatement must stay on the record"
 
 
-class TestNothingElseStillShowsTheRetiredBands:
+class TestEveryOperatorSurfaceCarriesTheSameCaveat:
     """A threshold shown to the operator is part of the control.
 
-    The bands appeared in three places: the constants, the systemd unit's
-    header comment, and the Festina dashboard. Only the constants were changed
-    at first — leaving the operator reading `PASS >= 0.111 / HALT < 0.08` on a
-    page describing a gate that no longer uses those numbers.
+    The bands appear in three places: the constants, the systemd unit's header
+    comment, and the Festina dashboard. They drifted once already — the
+    constants were restated while the unit and the dashboard still advertised
+    the old pair — so all three are pinned together. With the restatement
+    withdrawn the requirement inverted: each surface must show the live band
+    AND label it retired-basis, because the number alone reads as a verdict.
     """
 
     @pytest.mark.parametrize(
@@ -406,15 +442,27 @@ class TestNothingElseStillShowsTheRetiredBands:
             "deploy/systemd-user/sibyl-equities-revalidate.service",
         ],
     )
-    def test_no_operator_surface_advertises_the_retired_bands(self, rel: str) -> None:
+    def test_every_operator_surface_shows_the_live_band_AND_marks_it_retired(
+        self, rel: str
+    ) -> None:
+        """Retired and live are the SAME pair now, so the test changes shape.
+
+        This used to assert the retired numbers were absent and the restated
+        ones present. The restatement was withdrawn, so 0.111/0.08 are live
+        again — and a surface showing them without saying they are retired-basis
+        would tell an operator that a HALT means decay. It means uncalibrated.
+        Both halves are required: the number, and the disclaimer next to it.
+        """
         from sibyl.cli.equities_revalidate import HALT_THRESHOLD, PASS_THRESHOLD
 
         text = (_REPO / rel).read_text()
-        # The retired pair may be NAMED (explaining why it changed) but must not
-        # be presented as the live band.
-        assert "PASS &ge; 0.111" not in text and "IC>=0.111" not in text
         assert f"{PASS_THRESHOLD}" in text, f"{rel} does not show the live PASS band"
         assert f"{HALT_THRESHOLD}" in text, f"{rel} does not show the live HALT band"
+        assert "RETIRED BASIS" in text.upper(), (
+            f"{rel} shows the band without saying it is retired-basis — an "
+            "operator reading it would take a HALT for decay"
+        )
+        assert "VS-20" in text, f"{rel} does not point at what would replace it"
 
     def test_the_festina_chart_draws_the_threshold_the_alert_pages_on(self) -> None:
         """The composite-IC chart and `festina_ic_alert.sh` render the SAME
@@ -527,21 +575,25 @@ class TestHaltIsClassifiedButNotActuated:
         with the draws replaced by zeros, by NaNs, or by the empty list. It
         exercised the flag, not the draws.
 
-        The expected pair per draw is stated outright: the gate bar PASSES
-        (0.0563 >= 0.0478), and the four weekly retrains all land in the HALT
-        band and get the ADVISORY code. That is the claim the module comment,
-        the ADR and the unit header all make, and it is now the claim under test.
+        The expected pair per draw is stated outright: all four weekly retrains
+        land in the HALT band and get the ADVISORY code, against the retired
+        bands that are deliberately still live. That is the claim the module
+        comment, the ADR and the unit header all make, and it is the claim under
+        test — so if a restatement ever moves the bands, this reddens.
         """
         from sibyl.cli.equities_revalidate import (
             EXIT_HALT,
             EXIT_HALT_ADVISORY,
             EXIT_PASS,
             HALT_ACTUATION_BASIS,
+            PASS_THRESHOLD,
             classify_verdict,
         )
 
+        # NO `gate_bar` ENTRY. It was the reference the bands are measured from,
+        # so its PASS was arithmetic rather than evidence; it now lives in
+        # THRESHOLD_BASIS alone. Every remaining draw is an operational retrain.
         expected = {
-            "gate_bar": ("PASS", EXIT_PASS),
             "2026-08-08": ("HALT", EXIT_HALT_ADVISORY),
             "2026-08-15": ("HALT", EXIT_HALT_ADVISORY),
             "2026-08-22": ("HALT", EXIT_HALT_ADVISORY),
@@ -549,7 +601,7 @@ class TestHaltIsClassifiedButNotActuated:
         }
         draws = HALT_ACTUATION_BASIS["recorded_draws"]
         labels = HALT_ACTUATION_BASIS["draw_labels"]
-        assert len(draws) == len(labels) == HALT_ACTUATION_BASIS["n_draws"] == 5
+        assert len(draws) == len(labels) == HALT_ACTUATION_BASIS["n_draws"] == 4
         assert set(labels) == set(expected), "a draw was added or renamed without an expectation"
 
         for draw, label in zip(draws, labels, strict=True):
@@ -560,10 +612,17 @@ class TestHaltIsClassifiedButNotActuated:
             # The original claim, kept — but no longer the only one.
             assert code != EXIT_HALT, f"draw {draw} would have stopped live trading"
 
-        # NON-VACUITY, stated: exactly one draw is a PASS. Zeroing the draws (or
-        # emptying them) breaks this line, which the old assertion survived.
-        passing = [d for d in draws if classify_verdict(d)[1] == EXIT_PASS]
-        assert passing == [max(draws)] == [0.0563]
+        # NON-VACUITY, restated for a band that halts everything.
+        #
+        # It used to be "exactly one draw PASSes, and it is the maximum" — which
+        # only worked while the anchor was in the list. With every recorded draw
+        # below the band, "they all HALT" would also be satisfied by a rule that
+        # returned HALT unconditionally, so the discrimination is pinned
+        # directly: a value above the live PASS band must still PASS, and the
+        # draws must be distinct observations rather than a repeated constant.
+        assert classify_verdict(PASS_THRESHOLD + 0.01)[1] == EXIT_PASS
+        assert classify_verdict(PASS_THRESHOLD)[1] == EXIT_PASS
+        assert len(set(draws)) == len(draws), "the draws are not distinct observations"
 
     def test_the_recorded_flag_and_the_live_flag_are_the_same_decision(self) -> None:
         """`HALT_ACTUATION_BASIS["actuates"]` is a CLAIM about `HALT_AUTHORITY`.
@@ -588,7 +647,7 @@ class TestHaltIsClassifiedButNotActuated:
 
         assert HALT_ACTUATION_BASIS["band_se"] == THRESHOLD_BASIS["se_mean"]
         # And the 7-10x claim is arithmetic over THAT number, not a coincidence.
-        assert HALT_ACTUATION_BASIS["across_draw_sd_low"] / THRESHOLD_BASIS["se_mean"] > 7.0
+        assert HALT_ACTUATION_BASIS["across_draw_sd"] / THRESHOLD_BASIS["se_mean"] > 7.0
 
     def test_four_of_the_five_draws_WOULD_have_halted_if_armed(self) -> None:
         """The null of this control, executable.
@@ -614,10 +673,18 @@ class TestHaltIsClassifiedButNotActuated:
                 if classify_verdict(d)[1] == EXIT_HALT
             ]
         assert len(halting) == HALT_ACTUATION_BASIS["n_draws_below_halt_threshold"] == 4, (
-            f"recorded claim is 4 of 5; the bands now halt {len(halting)}"
+            f"recorded claim is 4 of 4; the bands now halt {len(halting)}"
         )
-        # The one survivor is the gate bar itself — the largest of the five.
-        assert max(HALT_ACTUATION_BASIS["recorded_draws"]) not in halting
+        # FOUR OF FOUR, not four of five. The fifth entry used to be 0.0563 —
+        # the reference a restated band is measured FROM, which clears any
+        # `reference - k*SE` band by construction and was also the maximum of
+        # the set. Scoring a calibration point against its own calibration is
+        # not evidence; dropping it makes the claim stronger, and this pins that
+        # it stays dropped.
+        assert 0.0563 not in HALT_ACTUATION_BASIS["recorded_draws"], (
+            "the band's own anchor is back in the sample used to judge the band"
+        )
+        assert len(halting) == len(HALT_ACTUATION_BASIS["recorded_draws"])
 
     def test_the_actuation_evidence_cites_a_source_that_says_so(self) -> None:
         """A recorded number whose source does not contain it is not evidence.
@@ -638,11 +705,22 @@ class TestHaltIsClassifiedButNotActuated:
                 f"draw {draw} does not appear in {src.name} WITH ITS SIGN"
             )
         assert "0.030" in text and "0.041" in text, "the across-draw sd is not in the source"
-        assert HALT_ACTUATION_BASIS["across_draw_sd_low"] == 0.030
-        assert HALT_ACTUATION_BASIS["across_draw_sd_high"] == 0.041
+        # ONE ESTIMATOR, AND IT IS RECOMPUTED HERE FROM THE DRAWS THEMSELVES.
+        # The pair (0.030, 0.041) that used to be stored mixed conventions at
+        # each end — population sd of four weeklies against sample sd of five
+        # INCLUDING the anchor — which is the widest of the four available
+        # combinations. The dict now stores one sample sd, and it must agree
+        # with the list it claims to describe.
+        assert HALT_ACTUATION_BASIS["sd_convention"].startswith("sample")
+        assert HALT_ACTUATION_BASIS["across_draw_sd"] == pytest.approx(
+            statistics.stdev(HALT_ACTUATION_BASIS["recorded_draws"]), abs=5e-5
+        )
+        assert HALT_ACTUATION_BASIS["frozen_store_seed_sd"] == pytest.approx(
+            statistics.stdev(HALT_ACTUATION_BASIS["frozen_store_seed_draws"]), abs=5e-5
+        )
         # And the scale mismatch that disarms the band, stated as arithmetic.
         se = HALT_ACTUATION_BASIS["band_se"]
-        assert HALT_ACTUATION_BASIS["across_draw_sd_low"] / se > 7.0
+        assert HALT_ACTUATION_BASIS["across_draw_sd"] / se > 7.0
         assert HALT_ACTUATION_BASIS["rearm_requires"], "no re-arm condition recorded"
 
     def test_that_citation_check_actually_REJECTS_a_flipped_sign(self) -> None:
@@ -907,7 +985,10 @@ class TestTheAdvisoryVerdictVerifiesTheStateItDescribes:
         assert "no sentinel, trading continues" not in unit, (
             "the unit still asserts a fact the runner never established"
         )
-        branch = [ln for ln in unit.splitlines() if ln.strip().startswith("3) ICON=")]
+        # The Slack case moved into the runner when the shell left ExecStart.
+        script = _SCRIPT.read_text()
+        assert "no sentinel, trading continues" not in script
+        branch = [ln for ln in script.splitlines() if '"$EXIT_HALT_ADVISORY") icon=' in ln]
         assert branch, "the advisory Slack branch is gone"
         line = branch[0]
         assert "this gate wrote no sentinel" in line, (
@@ -1007,9 +1088,12 @@ class TestTheUnitsSuccessExitStatusDecisionIsPinned:
     def test_the_unit_still_renders_every_code_distinctly_to_slack(self) -> None:
         """Refusing the blessing only works if the codes stay distinguishable
         where the operator actually reads them."""
-        unit = _unit_text()
-        for code in ("0)", "1)", "2)", "3)", "10)"):
-            assert f"      {code} ICON=" in unit, f"no Slack branch for exit {code[:-1]}"
+        script = _SCRIPT.read_text()
+        for name in ("EXIT_PASS", "EXIT_WARN", "EXIT_HALT", "EXIT_HALT_ADVISORY", "EXIT_BROKEN"):
+            assert f'"${name}") icon=' in script, f"no Slack branch for {name}"
+        # Distinct icons, or "distinguishable" is only a claim.
+        icons = re.findall(r'icon=":([a-z_]+):"', script)
+        assert len(icons) == len(set(icons)), f"two verdicts share an icon: {icons}"
 
 
 class TestTheUnitParses:
@@ -1031,13 +1115,67 @@ class TestTheUnitParses:
     unrelated one is worse than no check.
     """
 
-    def test_the_execstart_payload_is_valid_bash(self) -> None:
-        unit = _unit_text()
-        m = re.search(r"^ExecStart=/bin/bash -c '(.*?)^'$", unit, re.S | re.M)
-        assert m, "could not extract a single-quoted ExecStart payload"
-        payload = m.group(1).replace("\\\n", "\n").replace("%%", "%")
-        r = subprocess.run(["bash", "-n", "-c", payload], capture_output=True, text=True)
-        assert r.returncode == 0, f"ExecStart payload is not valid bash: {r.stderr}"
+    def test_the_execstart_has_no_shell_for_systemd_to_rewrite(self) -> None:
+        """The successor to `test_the_execstart_payload_is_valid_bash`.
+
+        That test extracted the single-quoted `/bin/bash -c '...'` payload,
+        ran `.replace("%%", "%")` on it, and handed the result to `bash -n`. It
+        proved the payload was valid BASH. It could not prove it was valid
+        SYSTEMD, and that gap is exactly where both live defects sat: `%s`
+        expanded to the user's shell, and `$?` was consumed outright. Mutating
+        `%%s` back to `%s` left all of this file green.
+
+        There is no payload to check now — the ExecStart is a bare path — so the
+        check is the stronger one: nothing there for systemd to touch.
+        """
+        line = next(ln for ln in _unit_text().splitlines() if ln.startswith("ExecStart="))
+        assert "/bin/bash" not in line, "the shell is back in ExecStart"
+        assert "$" not in line, f"a variable reference in ExecStart: {line}"
+        assert "%" not in line, f"a systemd specifier in ExecStart: {line}"
+        assert line == "ExecStart=/home/sibyl/sibyl/scripts/equities_revalidate_cycle.sh"
+
+    def test_no_directive_anywhere_carries_an_unescaped_specifier_or_dollar(self) -> None:
+        """The rule the old suite knew and never asserted.
+
+        `%` must be doubled and `$` must be doubled for systemd to pass them
+        through. This walks every directive line — not just ExecStart — so the
+        escaping cannot regress into `ExecStartPre`, `Environment`, or a future
+        `ExecStopPost` either.
+        """
+        offenders = []
+        for ln in _unit_text().splitlines():
+            if not re.match(r"^[A-Za-z][A-Za-z0-9]*=", ln):
+                continue
+            body = ln.split("=", 1)[1]
+            if re.search(r"(?<!%)%(?!%)", body):
+                offenders.append(f"unescaped % : {ln}")
+            if re.search(r"(?<!\$)\$(?!\$)", body):
+                offenders.append(f"unescaped $ : {ln}")
+        assert not offenders, "\n".join(offenders)
+
+    def test_that_escaping_check_REJECTS_the_two_bugs_it_was_written_for(self) -> None:
+        """Null test. A guard that cannot redden is a comment.
+
+        Both real defects are replayed against the checker: the `%s` that became
+        `/usr/bin/zsh`, and the `$?` that was deleted so every verdict exited 0.
+        """
+
+        def scan(text: str) -> list[str]:
+            bad = []
+            for ln in text.splitlines():
+                if not re.match(r"^[A-Za-z][A-Za-z0-9]*=", ln):
+                    continue
+                body = ln.split("=", 1)[1]
+                if re.search(r"(?<!%)%(?!%)", body):
+                    bad.append(ln)
+                if re.search(r"(?<!\$)\$(?!\$)", body):
+                    bad.append(ln)
+            return bad
+
+        assert scan(_unit_text()) == [], "the real unit must be clean"
+        assert scan("ExecStart=/bin/sh -c 'printf \"%s\" x'"), "the %s bug slipped through"
+        assert scan("ExecStart=/bin/sh -c 'EXIT=$?'"), "the $? bug slipped through"
+        assert scan("ExecStart=/bin/sh -c 'echo %%s $$?'") == [], "escaped forms must pass"
 
     def test_every_line_is_something_systemd_can_parse(self) -> None:
         """The general form of the bug, not the literal string it took.
@@ -1050,15 +1188,20 @@ class TestTheUnitParses:
         assert _stray_unit_lines(_unit_text()) == []
 
     def test_that_check_actually_REJECTS_the_bug_it_was_written_for(self) -> None:
-        """Null test — reinstate the defect and confirm the checker reddens.
+        """Null test — reinstate a defect and confirm the checker reddens.
 
-        Without this the assertion above could be vacuous: a checker that
-        accepts everything also accepts the current file.
+        RETARGETED (2026-09-05). This used to re-insert the stray closing quote
+        that the old `/bin/bash -c '...'` ExecStart could carry. That payload is
+        gone — ExecStart is a bare path now — so the defect is unreproducible
+        and a test that cannot stage its own defect proves nothing. The line
+        checker still guards every OTHER directive, so it is exercised with a
+        stray line instead.
         """
         unit = _unit_text()
-        broken = unit.replace("  exit $EXIT \\\n'\n", "  exit $EXIT \\\n'\n'\n")
-        assert broken != unit, "failed to reproduce the doubled quote"
-        assert _stray_unit_lines(broken) == ["'"]
+        assert _stray_unit_lines(unit) == [], "the real unit must be clean"
+        broken = unit.replace("[Service]\n", "[Service]\nthis is not a directive\n", 1)
+        assert broken != unit, "failed to stage the defect"
+        assert _stray_unit_lines(broken) == ["this is not a directive"]
 
 
 class TestTheCliHelpIsAnOperatorSurfaceToo:
@@ -1094,4 +1237,11 @@ class TestTheCliHelpIsAnOperatorSurfaceToo:
         assert "ADVISORY" in doc or "not actuated" in doc.lower(), (
             "the help must not imply a HALT stops trading while HALT_AUTHORITY is off"
         )
-        assert "0.111" not in doc.split("retired")[0], "the live band list must not show 0.111"
+        # The help shows 0.111/0.08 because they ARE the live bands again — the
+        # restatement was withdrawn. What this pins is that the caveat travels
+        # with them: `sibyl equities revalidate --help` is an operator surface,
+        # and a band list without "retired basis" beside it reads as a verdict.
+        assert "RETIRED-BASIS" in doc.upper() or "RETIRED BASIS" in doc.upper(), (
+            "the help lists the bands without saying they are retired-basis"
+        )
+        assert "VS-20" in doc, "the help does not name what would replace them"

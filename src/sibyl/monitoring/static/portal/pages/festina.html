@@ -157,7 +157,7 @@
         <div class="widget" data-widget-id="festina-revalidations">
           <div class="widget-header">
             <span class="title">Equities revalidation gate — latest verdicts</span>
-            <span class="muted">PASS &ge; 0.0478 · WARN [0.0394, 0.0478) · HALT &lt; 0.0394 (advisory) <abbr title="z-bands from the ADR-028 corrected reference 0.0563 (SE 0.00424). The former 0.111/0.08 came from v7's retired 0.139 and would HALT a healthy book. HALT is ADVISORY: classified and paged, but it writes no halt sentinel and stops no trading — the gate retrains, and a single retrain draw's scatter is 7-10x the SE these bands use. See HALT_ACTUATION_BASIS.">(ADR-028 basis)</abbr></span>
+            <span class="muted">PASS &ge; 0.111 · WARN [0.08, 0.111) · HALT &lt; 0.08 (advisory) <abbr title="RETIRED BASIS. These bands derive from v7's pre-ADR-028 rank IC of 0.139, which ADR-028 invalidated. Every corrected-basis reading — including the deployed model's own 0.0474 — falls below them, so HALT here means UNCALIBRATED, not decayed. A restatement onto the corrected reference was written and withdrawn: it requires TODOS VS-20 plus an operator-signed pre-registration ID. HALT is ADVISORY — it writes no halt sentinel and stops no trading.">(retired basis — VS-20)</abbr></span>
           </div>
           <div class="widget-body" id="festina-revalidations-mount"></div>
         </div>

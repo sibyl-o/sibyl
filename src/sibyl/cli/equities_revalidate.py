@@ -17,15 +17,18 @@ Two execution modes:
 
 Verdict bands (ADR-002 §5.1, restated 2026-09-02):
 
-    new_ic  >= 0.0478           PASS  (exit 0; persist row)
-    new_ic in [0.0394, 0.0478)  WARN  (exit 1; persist row + alert webhook)
-    new_ic  <  0.0394           HALT  (exit 3 ADVISORY; persist row, NO sentinel)
+    new_ic  >= 0.111            PASS  (exit 0; persist row)
+    new_ic in [0.08, 0.111)     WARN  (exit 1; persist row + alert webhook)
+    new_ic  <  0.08             HALT  (exit 3 ADVISORY; persist row, NO sentinel)
 
     instrument failure          BROKEN (exit 10; no verdict — see EXIT_BROKEN)
 
-    Bands are z-distances from a RECORDED reference; see THRESHOLD_BASIS.
-    The previous 0.111/0.08 were derived from a measurement ADR-028 invalidated
-    and would HALT a healthy book (verified 2026-09-02).
+    THE BANDS ARE RETIRED-BASIS AND KNOWN WRONG. 0.111/0.08 derive from v7's
+    pre-ADR-028 0.139116, so every corrected-basis reading — including the
+    deployed artifact's own 0.0474 — classifies HALT. A restatement was written
+    and WITHDRAWN (it needs TODOS VS-20 and an operator-signed pre-registration
+    ID, and was mis-scaled besides); see THRESHOLD_BASIS. Do not read a verdict
+    from these numbers: the containment is HALT_AUTHORITY, not the band.
 
     THE HALT BAND IS DISARMED, DELIBERATELY AND VISIBLY. ``HALT_AUTHORITY`` is
     False — suspended 2026-09-02 by operator decision on panel F20 (7/7) — so a
@@ -51,6 +54,7 @@ import hashlib
 import json
 import logging
 import os
+import statistics
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -69,61 +73,67 @@ logger = logging.getLogger(__name__)
 # Verdict thresholds (ADR-002 §5.1). Module-scope so tests + dashboards can
 # import them and keep the bands in lock-step with the gate logic.
 # ---------------------------------------------------------------------------
-# THE MEASUREMENT, RECORDED NEXT TO THE THRESHOLDS DERIVED FROM IT.
+# THE LIVE BANDS ARE RETIRED-BASIS AND ARE DELIBERATELY NOT RESTATED HERE.
 #
-#   reference : 0.0563  — v7's RECIPE retrained on the corrected basis
-#   IR        : 1.88    => per-period sd 0.02995
-#   n         : 50 periods x ~431 names  (ADR-028, 2026-08-04)
-#   SE(mean)  : 0.00424
+# 0.111 / 0.08 were derived from v7's then-measured 0.139116 (ADR-002 §5.1),
+# which ADR-028 invalidated: the trainer sampled dates positionally inside a
+# per-ticker loop, so a cross-sectional ranker was scored on cross-sections
+# holding a median ~27 names of 439. On the corrected basis a HEALTHY model
+# scores 0.047-0.056 — BELOW the old HALT band. Measured 2026-09-02 with
+# `--use-existing` on models/equities_v7: new_ic=0.0474 -> HALT, sentinel
+# written. That is a null of this control, and it failed. Which is why
+# HALT_AUTHORITY is False and this band actuates nothing.
 #
-# GATE ON WHAT THIS COMMAND MEASURES. It retrains the recipe and scores the
-# fresh model, so the reference is the recipe's own corrected figure (0.0563),
-# not the deployed artifact's 0.0474. Anchoring a retrain measurement to the
-# artifact would re-commit the cross-basis comparison that killed the old bands.
-# The artifact number is reported alongside as context, never as the bar.
+# AN EARLIER REVISION OF THIS BRANCH RESTATED THEM as 0.0478 / 0.0394
+# (reference - 2 SE / - 4 SE off 0.0563). That restatement is WITHDRAWN, for
+# two independent reasons:
 #
-# WHY THESE REPLACED 0.111 / 0.08. Those were "derived from" v7's then-measured
-# 0.139116 (ADR-002 §5.1), which ADR-028 invalidated — the trainer sampled dates
-# positionally inside a per-ticker loop, so a cross-sectional ranker was scored
-# on cross-sections holding a median ~27 names of 439. On the corrected basis a
-# HEALTHY model scores 0.047-0.056, i.e. BELOW the old HALT band: the gate would
-# have stopped live trading on a working book. Measured 2026-09-02 with
-# `--use-existing` on models/equities_v7: new_ic=0.0474 -> verdict=HALT, sentinel
-# written. That is a null of this control, and it failed.
+#   (1) GOVERNANCE. No numeric band ships before TODOS VS-20; a restatement
+#       needs an operator-signed pre-registration ID (the F20 record binds
+#       this). Correcting a factual claim about the recorded draws is in
+#       scope; moving a threshold is not.
+#   (2) IT WAS ALSO WRONG. The SE below is the dispersion of the mean IC
+#       across 50 periods WITHIN one fit. This command RETRAINS and reads a
+#       fresh model's headline rank_ic — a between-run draw whose recorded
+#       scatter is 7-10x larger (see HALT_ACTUATION_BASIS). The restated band
+#       was mis-SCALED by that factor and mis-CENTRED besides: 0.0563 is the
+#       LARGEST draw on record, ~1.8 across-draw sd above the operational
+#       mean, so PASS would have meant "matched the best draw we ever saw".
+#       Replaying it over every corrected-basis observation that exists gives
+#       0 PASS of 9. Restating a band onto a reference measured on the wrong
+#       distribution is the same error as the one it was replacing, pointed
+#       the other way.
 #
-# It is also the WRONG null for the scheduled path. `--use-existing` scores the
-# stable deployed ARTIFACT; the timer retrains and scores a fresh draw. Measuring
-# the artifact told us nothing about the retrain distribution — which is why the
-# replacement bands ALSO mis-set their scale, and why HALT_AUTHORITY is False.
-#
-# The bands are z-distances from the reference, not a rescaling of the old
-# ratios. Transplanting 0.575x would have put HALT at 4.75 SE below reference
-# purely because the corrected basis has a higher IR — importing strictness
-# nobody chose.
-PASS_THRESHOLD: float = 0.0478  # reference - 2 SE
-# NO P-VALUE IS CLAIMED FOR THE HALT BAND. An earlier revision annotated it
-# "p ~ 3e-5 under the null" — a normal-tail probability for a 4-SE deviation of
-# the WITHIN-RUN mean. The quantity actually classified is a fresh retrain's
-# headline IC, whose distribution is different and 7-10x wider (see
-# HALT_ACTUATION_BASIS), so that number described a null this gate never samples.
-HALT_THRESHOLD: float = 0.0394  # reference - 4 SE; ADVISORY only (HALT_AUTHORITY)
+# So the bands stay visibly retired rather than plausibly wrong. Every draw
+# classifies HALT against them, which is honest: this gate is an alarm, not a
+# control, until VS-20 lands. DO NOT read a verdict from these numbers.
+PASS_THRESHOLD: float = 0.111  # RETIRED BASIS — see above; not a verdict
+HALT_THRESHOLD: float = 0.08  # RETIRED BASIS — see above; ADVISORY only
 
-#: The measurement above, machine-readable, so a future rebaseline can find
-#: every number that depends on it instead of grepping for decimals.
+#: The corrected-basis measurement, recorded so VS-20 does not have to re-derive
+#: it — and explicitly NOT the basis of the bands above. Keeping the numbers
+#: without spending them on a threshold is the whole point of this dict.
 THRESHOLD_BASIS: dict[str, Any] = {
+    "live_bands_are_derived_from_this": False,
+    "live_pass_threshold": PASS_THRESHOLD,
+    "live_halt_threshold": HALT_THRESHOLD,
+    "live_band_basis": "per_ticker_phase (RETIRED by ADR-028)",
     "reference_rank_ic": 0.0563,
     "reference_source": "v7 recipe retrained on shared_calendar_cross_section (ADR-028)",
     "reference_ir": 1.88,
     "n_periods": 50,
     "se_mean": 0.00424,
-    "pass_z": -2.0,
-    "halt_z": -4.0,
+    #: The reference artifact predates PR #1644, which added `metrics.basis`, so
+    #: its corrected-basis status is attested by ADR-028's prose and NOT by the
+    #: bytes. A restatement that anchors on it inherits that weakness.
+    "reference_basis_attested_by": "prose (ADR-028); the artifact carries no basis stamp",
     "measured_at": "2026-08-04",
     # NOT "null_verified". The 2026-09-02 check scored the deployed ARTIFACT via
     # `--use-existing`; the scheduled path retrains. Naming the mode keeps the
     # limitation attached to the date.
     "null_checked_at": "2026-09-02",
     "null_check_mode": "--use-existing (deployed artifact), NOT a retrain draw",
+    "restatement_requires": "TODOS VS-20 + an operator-signed pre-registration ID",
 }
 
 # Exit codes — chosen so a systemd timer wrapper can branch on them
@@ -228,12 +238,67 @@ HALT_ACTUATION_BASIS: dict[str, Any] = {
     "band_se": THRESHOLD_BASIS[
         "se_mean"
     ],  # dispersion of the MEAN across 50 periods WITHIN one fit
-    "recorded_draws": [0.0563, -0.0503, -0.0173, 0.0256, 0.0144],
-    "draw_labels": ["gate_bar", "2026-08-08", "2026-08-15", "2026-08-22", "2026-08-29"],
-    "across_draw_sd_low": 0.030,
-    "across_draw_sd_high": 0.041,
-    "n_draws": 5,
-    "n_draws_below_halt_threshold": 4,
+    #: OPERATIONAL DRAWS ONLY — the anchor is NOT one of them.
+    #:
+    #: An earlier revision listed 0.0563 here as `gate_bar` alongside the four
+    #: weeklies and reported "4 of 5 below the HALT band". That was circular:
+    #: 0.0563 is the reference a restated band would be measured FROM, so it
+    #: clears any `reference - k*SE` band by construction, and it is also the
+    #: MAXIMUM of the set. Removing it makes the evidence STRONGER, not weaker
+    #: — every draw independent of the anchor lands below the band — and stops
+    #: a future re-arm from pooling a calibration point with the sample used to
+    #: judge it. The anchor now lives in THRESHOLD_BASIS, once.
+    "recorded_draws": [-0.0503, -0.0173, 0.0256, 0.0144],
+    "draw_labels": ["2026-08-08", "2026-08-15", "2026-08-22", "2026-08-29"],
+    #: DRAWS THAT POSTDATE `source`, kept out of `recorded_draws` on purpose.
+    #:
+    #: `source` claims the cited pre-registration vouches for every entry
+    #: above, and a test enforces that each appears there WITH ITS SIGN. That
+    #: test caught this draw being added — correctly. A number harvested from
+    #: gmk after the doc was filed has different provenance and says so here
+    #: rather than quietly inheriting the doc's authority.
+    "draws_after_source": {
+        "2026-09-05": 0.0425,
+        "_provenance": "gmk models/equities_v9_20260905/metadata.json (basis-stamped)",
+    },
+    #: SCOPED, and dated. The previous wording — "every corrected-basis draw of
+    #: THIS recipe that exists" — was false when written and staler by the day:
+    #: gmk carries nine basis-stamped artifacts, not five. What belongs HERE is
+    #: the operational population this band is gated on; the others are named
+    #: below so the omission is a decision on the record rather than a gap.
+    "population": "scheduled/weekly corrected-basis retrains (the statistic this gate reads)",
+    "as_of": "2026-09-05",
+    "excluded_from_population": {
+        "models/equities_v7 (+0.0474)": (
+            "a RE-SCORE, not a retrain: its metadata carries "
+            "artifact_trained_on_basis='per_ticker_phase' with "
+            "artifact_scored_on_basis='shared_calendar_cross_section'. It "
+            "contributes no retrain variance and is the wrong kind of statistic."
+        ),
+        "ab_meta_20260902 baseline_seed{7,42,101} (-0.0425/-0.0075/+0.0124)": (
+            "FROZEN-STORE fits. They measure SEED scatter with the data held "
+            "fixed; this gate samples seed scatter PLUS store drift, a new data "
+            "end-date, Boruta reselection and early stopping. Pooling them here "
+            "would understate the operational sd — the precise error "
+            "`rearm_requires` route (B) forbids. Recorded separately below."
+        ),
+        "ab_meta_20260902 treatment_seed42 (-0.0174)": (
+            "a different model CONFIGURATION (the VS-10 use_meta_features arm); "
+            "a treatment effect, not this recipe's noise."
+        ),
+    },
+    #: A DISTINCT POPULATION, kept so route (A) does not have to re-measure it.
+    #: NEVER pool these with `recorded_draws` — see `sd_to_statistic`.
+    "frozen_store_seed_draws": [-0.0425, -0.0075, 0.0124],
+    "frozen_store_seeds": [7, 42, 101],
+    #: ONE ESTIMATOR, STATED. The previous pair (0.030, 0.041) mixed conventions
+    #: at each end — 0.030 was the POPULATION sd (ddof=0) of the four weeklies,
+    #: 0.041 the SAMPLE sd (ddof=1) of all five INCLUDING the anchor — which is
+    #: the widest of the four available combinations and reproducible by nobody.
+    #: Sample sd (ddof=1) throughout, computed at import from the lists above.
+    "sd_convention": "sample standard deviation (ddof=1)",
+    "across_draw_sd": round(statistics.stdev([-0.0503, -0.0173, 0.0256, 0.0144]), 4),
+    "frozen_store_seed_sd": round(statistics.stdev([-0.0425, -0.0075, 0.0124]), 4),
     "source": ("docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md §2"),
     "why_disarmed": (
         "the band's scale is a within-run SE; the gated quantity is a between-run "
@@ -325,6 +390,20 @@ def classify_verdict(new_ic: float) -> tuple[str, int]:
     # Classified HALT either way; only the ACTUATION is gated. Reporting a
     # different verdict when actuation is off would hide the reading.
     return "HALT", (EXIT_HALT if HALT_AUTHORITY else EXIT_HALT_ADVISORY)
+
+
+#: COMPUTED FROM THE LIVE RULE, never stored as a literal.
+#:
+#: These two were hardcoded (`n_draws: 5`, `n_draws_below_halt_threshold: 4`)
+#: right beside the list they described, so editing the list silently left them
+#: lying — and `rearm_requires` route (B) explicitly tells a future maintainer
+#: to APPEND to that list. Deriving them through `classify_verdict` also means
+#: the count tracks whatever band is live: it is the honest answer for the
+#: retired bands today and for VS-20's replacement tomorrow, with no edit.
+HALT_ACTUATION_BASIS["n_draws"] = len(HALT_ACTUATION_BASIS["recorded_draws"])
+HALT_ACTUATION_BASIS["n_draws_below_halt_threshold"] = sum(
+    classify_verdict(draw)[0] == "HALT" for draw in HALT_ACTUATION_BASIS["recorded_draws"]
+)
 
 
 def _config_hash_from_metadata(metadata: dict[str, Any]) -> str:
@@ -709,13 +788,13 @@ def revalidate_cmd(
     Verdict bands:
 
     \b
-        new_ic >= 0.0478  PASS  exit 0
-        0.0394-0.0478     WARN  exit 1 + webhook
-        new_ic <  0.0394  HALT  exit 3 (ADVISORY: classified, NOT actuated)
+        new_ic >= 0.111   PASS  exit 0
+        0.08-0.111        WARN  exit 1 + webhook
+        new_ic <  0.08    HALT  exit 3 (ADVISORY: classified, NOT actuated)
 
-    Bands are z-distances from a recorded reference (0.0563, SE 0.00424) —
-    see THRESHOLD_BASIS. The retired 0.111/0.08 came from v7's pre-ADR-028
-    0.139 and would HALT a healthy book.
+    These bands are RETIRED-BASIS (v7's pre-ADR-028 0.139) and every
+    corrected-basis reading falls below them, so HALT is the routine outcome
+    and means "uncalibrated", not "decayed". A restatement is TODOS VS-20.
 
     HALT does not currently write the sentinel: halt authority is SUSPENDED
     (2026-09-02, panel F20). This command RETRAINS, and a single retrain draw

@@ -10,9 +10,9 @@
 
 | band | value | derivation | actuation |
 |---|---|---|---|
-| PASS | `>= 0.0478` | reference − 2 SE | exit 0 |
-| WARN | `[0.0394, 0.0478)` | reference − 2 SE to − 4 SE | exit 1, webhook; trading continues |
-| HALT | `< 0.0394` | reference − 4 SE | **exit 3, ADVISORY — paged and recorded, writes NO sentinel, trading continues** |
+| PASS | `>= 0.111` | **RETIRED BASIS** (v7's pre-ADR-028 0.139) | exit 0 |
+| WARN | `[0.08, 0.111)` | **RETIRED BASIS** | exit 1, webhook; trading continues |
+| HALT | `< 0.08` | **RETIRED BASIS** — every corrected-basis reading lands here | **exit 3, ADVISORY — paged and recorded, writes NO sentinel, trading continues** |
 
 No p-value is claimed for the HALT band. An earlier draft of this table annotated it "p ≈ 3e-5 under the null"; that is a normal-tail probability for a 4-SE deviation of the WITHIN-run mean, and the quantity the gate classifies is a between-run retrain draw (below). It described a null this gate never samples, and it is withdrawn.
 

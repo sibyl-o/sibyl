@@ -55,6 +55,75 @@ TAG="${1:-quarterly_$(date -u +%Y%m%d)}"
 
 log() { echo "[equities-revalidate] $*"; }
 
+# THE VERDICT'S ONLY OPERATOR SURFACE LIVES HERE, NOT IN `ExecStart=`.
+#
+# It used to be a case statement inside the unit, and systemd ate it. Two
+# separate expansions, both measured on gmk against the RENDERED ExecStart
+# (`systemctl --user show -p ExecStart`), not the unit file:
+#
+#   `%s`  -> `/usr/bin/zsh`   `%s` is the user-shell specifier; `%%` is the
+#                             escape. The Slack text rendered as "/usr/bin/zsh
+#                             Sibyl Equities revalidation /usr/bin/zsh on tag
+#                             /usr/bin/zsh".
+#   `$?`  -> ``               systemd's $VAR parser consumes it, because `?` is
+#                             not a valid variable-name character (`$$` is the
+#                             escape). `EXIT=$?` rendered as `EXIT=`, so the
+#                             case statement fell to `*) error` and `exit $EXIT`
+#                             became a bare `exit` -- EVERY verdict, including a
+#                             genuine actuating HALT, reported to systemd as 0.
+#
+# Of 274 user units on gmk, this was the only one that put `$?` in an ExecStart.
+# The second bug survived the first fix: the branch that corrected `%s` still
+# wrote `EXIT=$?`, so a repaired invocation would still have reported nothing.
+#
+# Escaping it (`$$?`) would have worked. Moving it here is better, because a
+# systemd `ExecStart=` string is not reachable by any test -- which is this
+# script's whole reason for existing, and the reason the escaping bug went
+# unnoticed: re-introducing `%s` leaves all of the unit-file tests green.
+# Down here `$?` is just bash, and the payload is asserted by the suite.
+_verdict_name() {
+    case "$1" in
+        "$EXIT_PASS")          echo "PASS" ;;
+        "$EXIT_WARN")          echo "WARN" ;;
+        "$EXIT_HALT")          echo "HALT" ;;
+        "$EXIT_HALT_ADVISORY") echo "HALT-ADVISORY" ;;
+        "$EXIT_BROKEN")        echo "BROKEN" ;;
+        *)                     echo "UNMAPPED" ;;
+    esac
+}
+
+notify_slack() {
+    local code="$1" icon status payload
+    case "$code" in
+        "$EXIT_PASS") icon=":white_check_mark:"; status="PASS" ;;
+        "$EXIT_WARN") icon=":warning:"; status="WARN" ;;
+        "$EXIT_HALT") icon=":red_circle:"; status="HALT (sentinel written - trading stopped)" ;;
+        "$EXIT_HALT_ADVISORY") icon=":large_orange_diamond:"; status="HALT ADVISORY (classified, NOT actuated - this gate wrote no sentinel; check the journal for the sentinel-state line before assuming trading continues)" ;;
+        "$EXIT_BROKEN") icon=":wrench:"; status="BROKEN (NOT a verdict - the gate did not run, or its state claim could not be corroborated)" ;;
+        *) icon=":question:"; status="error (unmapped exit $code)" ;;
+    esac
+    [[ -n "${SLACK_WEBHOOK_URL:-}" ]] || return 0
+    payload=$(printf '{"text":"%s Sibyl Equities revalidation %s on tag %s. See model_revalidations and dashboard."}' \
+                     "$icon" "$status" "$TAG")
+    curl -sS -o /dev/null -X POST -H "Content-type: application/json" \
+         --data "$payload" "$SLACK_WEBHOOK_URL" 2>/dev/null || true
+}
+
+# ONE EXIT POINT. Every branch below leaves through here, so the journal line,
+# the page and the process status cannot disagree about what the verdict was.
+#
+# The line names ONLY this run's verdict. The unit used to echo the whole legend
+# ("0=PASS, 1=WARN, 2=HALT, 3=HALT-ADVISORY, 10=BROKEN") on every exit, so the
+# word BROKEN appeared in the output of a perfectly clean run — which is exactly
+# the sort of thing an operator greps for at 3am. The legend lives in the header
+# comment, where it is read once.
+finish() {
+    local code="$1"
+    log "verdict exit=$code ($(_verdict_name "$code"))"
+    notify_slack "$code"
+    exit "$code"
+}
+
 # PREFLIGHT. `--help` on the exact subcommand proves the path resolves before we
 # depend on its exit code meaning anything. This is the check whose absence let a
 # nonexistent command sit in a live unit for months.
@@ -62,7 +131,7 @@ if ! "$SIBYL_BIN" equities revalidate --help >/dev/null 2>&1; then
     log "BROKEN: '$SIBYL_BIN equities revalidate' is not invocable."
     log "  A renamed or missing subcommand exits 2, which is ALSO the HALT code,"
     log "  so this is reported as BROKEN rather than allowed to look like a verdict."
-    exit "$EXIT_BROKEN"
+    finish "$EXIT_BROKEN"
 fi
 
 # Snapshot the sentinel's prior CONTENT so a PRE-EXISTING halt (from any source)
@@ -93,8 +162,8 @@ rc=$?
 log "cli exit=$rc"
 
 case "$rc" in
-    "$EXIT_PASS") log "PASS"; exit "$EXIT_PASS" ;;
-    "$EXIT_WARN") log "WARN"; exit "$EXIT_WARN" ;;
+    "$EXIT_PASS") log "PASS"; finish "$EXIT_PASS" ;;
+    "$EXIT_WARN") log "WARN"; finish "$EXIT_WARN" ;;
     "$EXIT_HALT_ADVISORY")
         # Correctly does NOT demand a FRESH sentinel — actuation is off by
         # design, so requiring corroboration here would invert the check.
@@ -117,13 +186,13 @@ case "$rc" in
             log "  this run. The advisory contract is 'this gate wrote nothing and the"
             log "  executor is untouched'; that claim is now false. Not reporting it as"
             log "  the routine advisory verdict."
-            exit "$EXIT_BROKEN"
+            finish "$EXIT_BROKEN"
         fi
         if (( halt_existed == 1 && halt_now == 0 )); then
             log "BROKEN: HALT ADVISORY, but a pre-existing sentinel at $HALT_FILE was"
             log "  REMOVED during this run — an unexplained change to the very state"
             log "  this verdict claims not to touch."
-            exit "$EXIT_BROKEN"
+            finish "$EXIT_BROKEN"
         fi
         if (( halt_existed == 1 && halt_now == 1 )); then
             if (( snap_ok == 0 )); then
@@ -146,11 +215,11 @@ case "$rc" in
                 log "BROKEN: HALT ADVISORY, but the pre-existing sentinel at $HALT_FILE"
                 log "  CHANGED during this run. The advisory contract is 'this gate wrote"
                 log "  nothing'; that claim is now false."
-                exit "$EXIT_BROKEN"
+                finish "$EXIT_BROKEN"
             fi
         fi
         log "HALT CLASSIFIED, not actuated (CLI HALT_AUTHORITY is off). Triage manually."
-        exit "$EXIT_HALT_ADVISORY"
+        finish "$EXIT_HALT_ADVISORY"
         ;;
     "$EXIT_HALT")
         fresh=0
@@ -160,27 +229,27 @@ case "$rc" in
             elif (( snap_ok == 0 )); then
                 log "BROKEN: a sentinel pre-existed but could not be read, so"
                 log "  freshness is unprovable. Refusing to call this a verdict."
-                exit "$EXIT_BROKEN"
+                finish "$EXIT_BROKEN"
             elif ! cmp -s "$SNAP" "$HALT_FILE"; then
                 fresh=1                      # content changed during this run
             fi
         fi
         if (( fresh == 1 )); then
             log "HALT: verdict corroborated by a fresh sentinel at $HALT_FILE"
-            exit "$EXIT_HALT"
+            finish "$EXIT_HALT"
         fi
         log "BROKEN: exit 2 but no fresh sentinel at $HALT_FILE."
         log "  A real HALT writes one before returning. Exit 2 without it means the"
         log "  command failed to run (Typer uses 2 for usage errors), not that the"
         log "  model decayed. NOT reporting a trading halt on this evidence."
-        exit "$EXIT_BROKEN"
+        finish "$EXIT_BROKEN"
         ;;
     "$EXIT_BROKEN")
         # The CLI's OWN instrument-failure code, passed through rather than
         # falling into `*)`. Explicit so it is a contract, not a coincidence.
         log "BROKEN: the CLI reported an instrument failure (exit $rc) — no verdict"
         log "  was reached. This is NOT a decay reading and NOT a band."
-        exit "$EXIT_BROKEN"
+        finish "$EXIT_BROKEN"
         ;;
-    *) log "BROKEN: unexpected exit $rc"; exit "$EXIT_BROKEN" ;;
+    *) log "BROKEN: unexpected exit $rc"; finish "$EXIT_BROKEN" ;;
 esac
