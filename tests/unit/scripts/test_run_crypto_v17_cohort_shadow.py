@@ -192,7 +192,9 @@ def test_build_daemon_torn_checkpoint_degrades_loudly(script_module, tmp_path, c
             "sibyl.domains.crypto.single_expert_predictor.SingleExpertPredictor",
             side_effect=_selective_predictor,
         ),
-        caplog.at_level(logging.ERROR),
+        caplog.at_level(
+            logging.WARNING
+        ),  # WARNING too — the no-duplicate-WARNING assertion must be falsifiable
     ):
         MockCfg.from_toml.return_value = _stub_config(tmp_path, predictors_spec)
 
