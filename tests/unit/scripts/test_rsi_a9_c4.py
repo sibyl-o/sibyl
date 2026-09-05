@@ -27,6 +27,7 @@ import importlib.util
 import inspect
 import json
 import math
+import os
 import random
 import re
 import sys
@@ -656,7 +657,12 @@ def test_h0_family_re_doses_at_1x_when_the_binding_cell_is_not_1x():
         asked.append((r, cell))
         return corpus
 
-    out = drv.collect_h0_family(range(1, 4), binding_cell=2.0, tau=0.5, make=make)
+    out = drv.collect_h0_family(
+        range(1, 4), binding_cell=2.0, tau=0.5, run=drv.serial_task_runner(make)
+    )
+    # the ORDER of generation is part of the contract, not an accident: the W=1
+    # runner must visit binding dose then re-dose, index by index, exactly as
+    # the pre-Amendment-1 loop did
     assert asked == [(1, 2.0), (1, 1.0), (2, 2.0), (2, 1.0), (3, 2.0), (3, 1.0)]
     assert out["n_binding"] == 3
     assert out["n_one_x"] == 3
@@ -670,7 +676,9 @@ def test_h0_family_skips_the_re_dose_when_the_binding_cell_is_1x():
         asked.append((r, cell))
         return corpus
 
-    out = drv.collect_h0_family(range(1, 4), binding_cell=1.0, tau=0.5, make=make)
+    out = drv.collect_h0_family(
+        range(1, 4), binding_cell=1.0, tau=0.5, run=drv.serial_task_runner(make)
+    )
     assert asked == [(1, 1.0), (2, 1.0), (3, 1.0)]
     assert out["ff_gate"] == out["ff_one_x"]
     assert out["discordant_pairs"] == {"binding_only": 0, "one_x_only": 0}
@@ -689,7 +697,9 @@ def test_h0_family_refuses_a_short_re_dose_family():
         return corpus
 
     with pytest.raises(drv.StructuralRefusal):
-        drv.collect_h0_family(range(1, 4), binding_cell=2.0, tau=0.5, make=make)
+        drv.collect_h0_family(
+            range(1, 4), binding_cell=2.0, tau=0.5, run=drv.serial_task_runner(make)
+        )
 
 
 # ---------------- §7.5: an ERROR row is §2.4's injection or nothing -------
@@ -2249,7 +2259,7 @@ def test_the_tau_hat_diagnostic_is_dedusted_like_the_derivation(monkeypatch):
         [1],
         binding_cell=1.0,
         tau=0.5,
-        make=lambda r, *, cell, drift: corpus,
+        run=drv.serial_task_runner(lambda r, *, cell, drift: corpus),
         b_resamples=10,
         tau_hat_corpora=1,
     )
@@ -2323,3 +2333,1560 @@ def test_the_full_run_verdict_lists_every_fired_sub_condition(tmp_path):
     assert fired == recomputed["fired"]
     if verdict["verdict"] == "INVALID":
         assert fired, "an INVALID verdict must name at least one fired sub-condition"
+
+
+# ==========================================================================
+# Amendment 1 (2026-09-05) — parallel generation, worker-aware feasibility
+# ==========================================================================
+#
+# The amendment document itself lives on another branch (PR #2114), so every
+# test here drives a FIXTURE through the `amendment_dir` override rather than
+# the real file. `test_the_amendment_fixtures_match_the_real_documents_shape`
+# pins the fixture's shape against the registration's own §9 convention, which
+# is the thing the real document is written to satisfy.
+
+_AMENDMENT_SIGNED = """# A9 Amendment 1 — parallel corpus generation
+
+**Status: REGISTERED — operator-signed (§5), in force at the merge of PR #2114.**
+
+## §2 What changes
+
+Corpus generation MAY be distributed across `W` worker processes.
+
+## §5 Sign-off surface
+
+```
+STATUS: REGISTERED — operator-signed
+signed_by: dro (operator)
+signed_at: 2026-09-05 (merge of PR #2114)
+```
+"""
+
+_AMENDMENT_UNSIGNED = """# A9 Amendment 1 — parallel corpus generation
+
+**Status: DRAFT — awaiting operator signature (merge-as-signature).**
+
+## §2 What changes
+
+Corpus generation MAY be distributed across `W` worker processes.
+
+## §5 Sign-off surface
+
+```
+STATUS: DRAFT — unsigned. Signature is effected by the operator-authorized
+merge of this document's PR.
+signed_by: (pending)
+```
+"""
+
+#: The anchoring trap: the marker appears, but only in the FRONT MATTER, ahead
+#: of the sign-off section. A bare containment test reads this as signed.
+_AMENDMENT_MARKER_BEFORE_SECTION = """# A9 Amendment 1 — parallel corpus generation
+
+This document will read "REGISTERED — operator-signed" once the operator has
+signed it. It is not signed yet.
+
+## §5 Sign-off surface
+
+```
+STATUS: DRAFT — unsigned.
+```
+"""
+
+
+def _write_amendment(tmp_path: Path, body: str, *, name: str | None = None) -> Path:
+    """Plant an amendment fixture and return the directory to point
+    ``amendment_dir`` at."""
+    directory = tmp_path / "amendment-prereg"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / (name or drv.AMENDMENT_1_NAMES[0])).write_text(body, encoding="utf-8")
+    return directory
+
+
+def _fixed_clock(step: float = 1.0):
+    """A deterministic monotonic clock: one tick per call.
+
+    The sacrificial-corpus probe measures ``clock() - clock()``, and that number
+    is sealed into ``c4_seam_verification.json``. A wall clock therefore makes
+    two runs of the same study differ in a byte that has nothing to do with the
+    study, which would defeat the whole point of a byte-identity comparison.
+    """
+    counter = {"t": 0.0}
+
+    def tick() -> float:
+        counter["t"] += step
+        return counter["t"]
+
+    return tick
+
+
+def _pin_concurrency(monkeypatch, n: int) -> None:
+    """Make a declared W host-independent.
+
+    ``available_concurrency`` is a real measurement of the machine, so a test
+    that declares W=16 on a 10-core laptop — or W=2 on a single-core CI runner —
+    would otherwise be exercising Amendment 1 §2.1's shortfall clause by
+    accident, and would pass or fail on the box rather than on the code. Every
+    test that declares W > 1 pins this; the shortfall itself is tested by
+    pinning it DELIBERATELY low.
+    """
+    monkeypatch.setattr(drv, "available_concurrency", lambda: n)
+
+
+def _parallel_env(tmp_path: Path, out: str, **over):
+    """A miniature but REAL run environment sized for the parallel tests.
+
+    Smaller than ``_e2e_env`` (this test runs the whole study three times and
+    spawns interpreters), but still ``n_rounds=2`` so the monotone prong is
+    evaluable, and still every family non-empty so each generator configuration
+    crosses a process boundary.
+    """
+    defaults = {
+        "k_pairs": 2,
+        "h_blocks": 2,
+        "slots_per_block": 2,
+        "n_rounds": 2,
+        "b_resamples": 50,
+        "r0": 3,
+        "r1": 3,
+        "r1_prime": 2,
+        "tau_hat_corpora": 1,
+        "n_perm": 20,
+        "clock": _fixed_clock(),
+    }
+    defaults.update(over)
+    cfg, ov = _mini_env(tmp_path, **defaults)
+    return dataclasses.replace(cfg, out_dir=tmp_path / out), ov
+
+
+# ---------------- the CLI surface ----------------------------------------
+
+
+def test_workers_defaults_to_one_and_a_bad_value_refuses_to_launch():
+    """``--workers`` defaults to the pre-amendment behaviour, and a value that
+    is not an integer >= 1 is a refusal to LAUNCH (exit 1), never argparse's
+    exit 2 — which is A9's non-adoption verdict code."""
+    ap = drv.build_parser()
+    assert ap.parse_args([]).workers == 1
+    assert ap.parse_args(["--workers", "16"]).workers == 16
+    for bad in ("0", "-1", "two", "1.5"):
+        with pytest.raises(SystemExit) as exc:
+            ap.parse_args(["--workers", bad])
+        assert exc.value.code == 1, bad
+
+
+def test_the_off_contract_modes_have_distinct_exit_codes():
+    """3 and 4 are both outside §6.2's 0/1/2, and distinct from each other: a
+    log grep must be able to tell a feasibility probe from a baseline
+    recording, and neither from a verdict."""
+    assert drv.FEASIBILITY_ONLY_EXIT == 3
+    assert drv.IDENTITY_BASELINE_EXIT == 4
+    assert {3, 4}.isdisjoint(set(drv._EXIT_CODES.values()))
+
+
+def test_the_run_config_defaults_are_the_pre_amendment_regime():
+    cfg = drv._RunConfig(out_dir=Path("/tmp/out"), geometry=Path("/tmp/g.npz"))
+    assert cfg.workers == 1
+    assert cfg.record_identity_baseline is False
+    assert cfg.identity_baseline is None
+
+
+# ---------------- §7.5: W is not a parameter ------------------------------
+
+
+def test_the_parameter_set_is_blind_to_the_worker_count_and_to_the_amendment():
+    """Amendment 1 §3: "the parameter set gains no key; a pre-amendment attempt
+    and a post-amendment attempt share the same ``param_sha``".
+
+    So the registered 24 h stays in the parameter file even when the attempt
+    gated on 336 h — the REGIME is recorded in the manifest instead. Moving the
+    literal would make every prior attempt in a lineage parameter-nonidentical
+    and refuse the very re-run the amendment authorizes.
+    """
+    ps = drv.parameter_set(drv._TestOverrides())
+    blob = json.dumps(ps)
+    assert "workers" not in blob
+    assert ps["feasibility_ceiling_hours"] == drv.FEASIBILITY_CEILING_HOURS == 24.0
+    assert drv.AMENDMENT_1_CEILING_HOURS == 336.0
+    assert "336" not in blob
+    # and nothing worker-shaped can reach it: parameter_set takes ONLY overrides
+    assert list(inspect.signature(drv.parameter_set).parameters) == ["ov"]
+
+
+# ---------------- resolving the amendment ---------------------------------
+
+
+def test_an_absent_amendment_is_the_quiet_pre_amendment_state(tmp_path):
+    state = drv.resolve_amendment_1(
+        dataclasses.replace(drv._TestOverrides(), amendment_dir=tmp_path / "nothing-here")
+    )
+    assert state.in_force is False
+    assert state.name is None and state.sha256 is None
+    assert "no Amendment 1 document" in state.detail
+
+
+def test_an_unsigned_draft_is_present_but_not_in_force(tmp_path):
+    directory = _write_amendment(tmp_path, _AMENDMENT_UNSIGNED, name=drv.AMENDMENT_1_NAMES[1])
+    state = drv.resolve_amendment_1(
+        dataclasses.replace(drv._TestOverrides(), amendment_dir=directory)
+    )
+    assert state.name == drv.AMENDMENT_1_NAMES[1]
+    assert state.in_force is False
+    assert state.sha256 is not None, "a present document is still provenance"
+    assert "UNSIGNED" in state.detail
+
+
+def test_a_marker_only_BEFORE_the_sign_off_section_is_NOT_signed(tmp_path):
+    """The registration's §9 anchoring discipline, applied to §5: a bare
+    containment test would read front matter, a quoted marker, or a narrative
+    paragraph as an operator signature."""
+    directory = _write_amendment(tmp_path, _AMENDMENT_MARKER_BEFORE_SECTION)
+    body = (directory / drv.AMENDMENT_1_NAMES[0]).read_text()
+    assert drv.AMENDMENT_1_SIGNATURE_MARKER in body, "the containment test would accept this"
+    state = drv.resolve_amendment_1(
+        dataclasses.replace(drv._TestOverrides(), amendment_dir=directory)
+    )
+    assert state.in_force is False
+
+
+def test_a_signed_amendment_is_in_force_under_either_filename(tmp_path):
+    """At the merge that effects the signature the ``DRAFT-`` prefix may or may
+    not drop, and a driver that knew only one name would silently keep applying
+    the pre-amendment regime after the operator had signed."""
+    for name in drv.AMENDMENT_1_NAMES:
+        directory = _write_amendment(tmp_path / name, _AMENDMENT_SIGNED, name=name)
+        state = drv.resolve_amendment_1(
+            dataclasses.replace(drv._TestOverrides(), amendment_dir=directory)
+        )
+        assert state.in_force is True, name
+        assert state.name == name
+
+
+def test_the_signed_filename_wins_over_a_stale_draft(tmp_path):
+    """Both names present: the signed one is consulted, so a stale DRAFT left
+    beside it cannot un-sign the amendment."""
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED, name=drv.AMENDMENT_1_NAMES[0])
+    (directory / drv.AMENDMENT_1_NAMES[1]).write_text(_AMENDMENT_UNSIGNED, encoding="utf-8")
+    state = drv.resolve_amendment_1(
+        dataclasses.replace(drv._TestOverrides(), amendment_dir=directory)
+    )
+    assert state.in_force is True
+    assert state.name == drv.AMENDMENT_1_NAMES[0]
+
+
+def test_a_present_but_unreadable_amendment_refuses_rather_than_reading_unsigned(tmp_path):
+    """Absence is the quiet state; unreadable PRESENCE is a broken instrument.
+    Reading it as unsigned would let a corrupt file downgrade a signed
+    amendment to W=1 without saying so."""
+    directory = tmp_path / "amendment-prereg"
+    directory.mkdir()
+    (directory / drv.AMENDMENT_1_NAMES[0]).write_bytes(b"\xff\xfe not utf-8 \x00")
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.resolve_amendment_1(dataclasses.replace(drv._TestOverrides(), amendment_dir=directory))
+    assert exc.value.precondition == "operator_signature"
+
+
+def test_the_amendment_fixture_shape_matches_the_registrations_own_convention():
+    """The fixtures are not free-form: they mirror the marker and the anchored
+    sign-off heading the REAL registration uses, which is what the real
+    amendment document is written to satisfy."""
+    assert drv.AMENDMENT_1_SIGNATURE_MARKER == drv.PREREG_SIGNATURE_MARKER
+    assert drv.AMENDMENT_1_SIGNATURE_SECTION.startswith("## §")
+    assert drv.AMENDMENT_1_SIGNATURE_SECTION in _AMENDMENT_SIGNED
+    signed_at = _AMENDMENT_SIGNED.rfind(drv.AMENDMENT_1_SIGNATURE_SECTION)
+    assert drv.AMENDMENT_1_SIGNATURE_MARKER in _AMENDMENT_SIGNED[signed_at:]
+    assert drv.AMENDMENT_1_SIGNATURE_MARKER not in _AMENDMENT_UNSIGNED
+
+
+# ---------------- the worker declaration gate -----------------------------
+
+
+def _apply_env(tmp_path: Path, body: str | None, workers: int, **cfg_over):
+    directory = None if body is None else _write_amendment(tmp_path, body)
+    ov = dataclasses.replace(drv._TestOverrides(), amendment_dir=directory or (tmp_path / "none"))
+    cfg = drv._RunConfig(
+        out_dir=tmp_path / "out", geometry=tmp_path / "g.npz", workers=workers, **cfg_over
+    )
+    st = drv._Preflight(workers=workers)
+    return cfg, ov, st
+
+
+@pytest.mark.parametrize(
+    "body",
+    [None, _AMENDMENT_UNSIGNED, _AMENDMENT_MARKER_BEFORE_SECTION],
+    ids=["absent", "unsigned", "marker-before-section"],
+)
+def test_workers_above_one_refuses_without_a_signed_amendment(tmp_path, monkeypatch, body):
+    """LOUD, not silent. An operator who declared 16 workers and quietly got 1
+    would discover it from the wall clock, days into a fourteen-day study."""
+    _pin_concurrency(monkeypatch, 8)
+    cfg, ov, st = _apply_env(tmp_path, body, workers=2)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._apply_amendment_1(cfg, ov, st)
+    assert exc.value.precondition == "worker_declaration"
+    assert "requires Amendment 1" in str(exc.value)
+
+
+@pytest.mark.parametrize("body", [None, _AMENDMENT_UNSIGNED], ids=["absent", "unsigned"])
+def test_without_the_amendment_W_is_one_and_the_registered_gate_stands(tmp_path, body):
+    cfg, ov, st = _apply_env(tmp_path, body, workers=1)
+    drv._apply_amendment_1(cfg, ov, st)
+    assert st.workers == 1
+    assert st.ceiling_hours == drv.FEASIBILITY_CEILING_HOURS == 24.0
+    assert drv.gating_corpus_count(ov, amendment_in_force=st.amendment.in_force) == 3202
+
+
+def test_a_signed_amendment_admits_W_and_raises_the_ceiling(tmp_path, monkeypatch):
+    _pin_concurrency(monkeypatch, 64)
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=16)
+    drv._apply_amendment_1(cfg, ov, st)
+    assert st.amendment.in_force
+    assert st.workers == 16
+    assert st.ceiling_hours == 336.0
+    assert drv.gating_corpus_count(ov, amendment_in_force=True) == 3204
+
+
+def test_a_W_above_the_poolable_corpus_count_refuses(tmp_path, monkeypatch):
+    """Amendment 1 §2.1: the derivation's three cells are ONE serial island, so
+    at most ``N_gen - S`` corpora are poolable. A W above that would make the
+    §2.2 projection describe a run that cannot be provisioned."""
+    _pin_concurrency(monkeypatch, 100_000)
+    n_gen = 3204
+    boundary = n_gen - drv.AMENDMENT_1_SERIAL_ISLAND_CORPORA
+    assert boundary == 3201
+
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=boundary)
+    drv._apply_amendment_1(cfg, ov, st)  # the boundary itself is allowed
+    assert st.workers == boundary
+
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=boundary + 1)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._apply_amendment_1(cfg, ov, st)
+    assert exc.value.precondition == "worker_declaration"
+    assert "poolable" in str(exc.value)
+
+
+def test_recording_the_baseline_cannot_itself_run_in_parallel(tmp_path, monkeypatch):
+    """The baseline IS the W=1 side of the comparison; recording it under
+    parallelism would compare the parallel path against itself."""
+    _pin_concurrency(monkeypatch, 8)
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=2, record_identity_baseline=True)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._apply_amendment_1(cfg, ov, st)
+    assert exc.value.precondition == "worker_declaration"
+
+
+@pytest.mark.timeout(300)
+def test_a_parallel_launch_refuses_BEFORE_the_generating_precondition(tmp_path):
+    """The whole run, end to end: --workers 2 with no amendment seals a refusal,
+    exits 1, and has generated NOTHING — the refusal lands in the
+    ``operator_signature`` precondition, which runs before the sacrificial
+    corpus that ``seam_round_trip_sacrificial`` generates."""
+    cfg, ov = _mini_env(tmp_path, amendment_dir=tmp_path / "no-amendment")
+    cfg = dataclasses.replace(cfg, workers=2)
+    rc = drv.run(cfg, ov)
+    assert rc == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["verdict"] == "STRUCTURAL_REFUSAL"
+    assert verdict["deciding_quantity"] == "precondition:worker_declaration"
+    assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
+    assert not (cfg.out_dir / "corpora").exists(), "a refused launch generated a corpus"
+    # the attempt record still says what was ASKED for, which is the number an
+    # operator reading the lineage needs
+    attempt = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]
+    assert attempt["metadata"]["workers"] == 2
+    assert attempt["metadata"]["amendment"] is None
+
+
+# ---------------- the worker-aware projection -----------------------------
+
+
+def test_the_unamended_projection_is_the_pre_amendment_formula_exactly():
+    """The defaults reduce to ``probe_seconds x n_corpora / 3600`` — which is
+    what makes a W=1 attempt byte-identical to a pre-amendment one."""
+    rec = drv.feasibility_record(probe_seconds=10.0, n_corpora=3202, n_corpora_actual=3204)
+    assert rec["projected_hours"] == 32020 / 3600.0
+    assert rec["ceiling_hours"] == 24.0
+    assert (rec["workers"], rec["serial_island_corpora"], rec["contingency"]) == (1, 0, 1.0)
+    assert rec["amendment"] is None
+
+
+def test_the_amended_projection_divides_only_the_poolable_corpora(tmp_path, monkeypatch):
+    """Amendment 1 §2.2/§2.3, all three moves at once: the 3,204 count, the
+    1.10 contingency, and the UNDIVIDED serial island.
+
+    The null test is the last assertion: a projection that divided the whole
+    count by W — pricing the derivation island as parallel — would come out
+    SMALLER, i.e. would refuse later. Under-projection is the one direction a
+    feasibility gate must never fail in.
+    """
+    _pin_concurrency(monkeypatch, 64)
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=16)
+    drv._apply_amendment_1(cfg, ov, st)
+    st.seam = {"probe_seconds": 4417.5}  # gmk's own measured t_corpus
+    drv._pre_feasibility_probe(cfg, ov, st)
+
+    f = st.feasibility
+    assert f["n_corpora_worst_case"] == 3204
+    assert f["n_corpora_actual_worst_case"] == 3204
+    assert f["workers"] == 16
+    assert f["serial_island_corpora"] == 3
+    assert f["contingency"] == 1.10
+    assert f["ceiling_hours"] == 336.0
+    assert f["amendment"] == drv.AMENDMENT_1_NAMES[0]
+
+    study = ((3204 - 3) / 16 + 3) * 1.10 * 4417.5 / 3600.0
+    probe = 6 * 1.10 * 4417.5 / 3600.0
+    assert f["study_projected_hours"] == pytest.approx(study)
+    assert f["identity_probe_corpora"] == 6
+    assert f["identity_probe_projected_hours"] == pytest.approx(probe)
+    assert f["projected_hours"] == pytest.approx(study + probe)
+    assert f["projected_hours"] < 336.0, "the amendment's own arithmetic must clear its ceiling"
+
+    naive = 3204 * 1.10 * 4417.5 / 16 / 3600.0
+    assert f["study_projected_hours"] > naive
+
+
+def test_the_amended_gate_still_refuses_a_study_that_does_not_fit(tmp_path):
+    """The ceiling raise can only convert a refusal into a run — it cannot
+    disarm the gate. At W=1 on gmk's measured corpus the registered study is
+    still ~4,300 h and still refuses."""
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=1)
+    drv._apply_amendment_1(cfg, ov, st)
+    st.seam = {"probe_seconds": 4417.5}
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._pre_feasibility_probe(cfg, ov, st)
+    assert exc.value.precondition == "feasibility_probe"
+    assert "336.0 h ceiling" in str(exc.value)
+    assert drv.AMENDMENT_1_NAMES[0] in str(exc.value)
+
+
+def test_the_serial_island_is_the_registered_grid_not_a_literal():
+    """S is DERIVED from the nuisance grid, so a grid change cannot leave the
+    projection quietly pricing three cells that no longer exist."""
+    assert drv.AMENDMENT_1_SERIAL_ISLAND_CORPORA == len(drv.NUISANCE_CELLS) == 3
+    assert drv.REGISTERED_WORST_CASE_CORPORA == 3202
+    ov = drv._TestOverrides()
+    assert drv.worst_case_corpus_count(ov) == drv.REGISTERED_WORST_CASE_CORPORA
+    assert (
+        drv.actual_worst_case_corpus_count(ov)
+        == drv.REGISTERED_WORST_CASE_CORPORA + len(drv.NUISANCE_CELLS) - 1
+        == 3204
+    )
+
+
+# ---------------- the runner: order, failure, isolation -------------------
+
+
+class _FakeFuture:
+    """The two methods :func:`parallel_task_runner` uses, and nothing else."""
+
+    def __init__(self, executor, fn, task):
+        self._executor, self._fn, self._task = executor, fn, task
+        self.done = False
+        self._value = None
+        self._exc: BaseException | None = None
+
+    def _settle(self):
+        self._executor.settled.append(self._task.index)
+        try:
+            self._value = self._fn(self._task)
+        except BaseException as exc:  # noqa: BLE001 — a future stores its exception
+            self._exc = exc
+        self.done = True
+
+    def result(self):
+        if not self.done:
+            self._executor.on_first_read(self)
+        if self._exc is not None:
+            raise self._exc
+        return self._value
+
+    def cancel(self):
+        if self.done:
+            return False
+        self._executor.cancelled.append(self._task.index)
+        return True
+
+
+class _FakeExecutor:
+    """A pool substitute with a controllable completion order.
+
+    ``mode="reverse"`` settles EVERY pending task in reverse submission order
+    the first time any result is read — so if the runner reassembled by
+    completion it would return the family backwards. ``mode="lazy"`` settles a
+    task only when its own future is read, which leaves the tail genuinely
+    pending and therefore genuinely cancellable.
+    """
+
+    def __init__(self, mode: str):
+        self.mode = mode
+        self.pending: list[_FakeFuture] = []
+        self.submitted: list[int] = []
+        self.settled: list[int] = []
+        self.cancelled: list[int] = []
+
+    def submit(self, fn, task):
+        fut = _FakeFuture(self, fn, task)
+        self.pending.append(fut)
+        self.submitted.append(task.index)
+        return fut
+
+    def on_first_read(self, fut):
+        if self.mode == "lazy":
+            fut._settle()
+            return
+        for pending in reversed(self.pending):
+            if not pending.done:
+                pending._settle()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _fake_pool(monkeypatch, mode: str, *, corpus_for) -> _FakeExecutor:
+    """Wire a fake pool in, with an in-process ``make_corpus``. The submitted
+    callable is still the REAL :func:`_worker_task`, so the task's own
+    generate → reduce → seam-round-trip path is exercised."""
+    executor = _FakeExecutor(mode)
+    ctx = drv._WorkerContext(
+        k_pairs=1, h_blocks=2, slots_per_block=20, n_rounds=1, geom=None, base_batch=None
+    )
+    monkeypatch.setattr(drv, "make_corpus", corpus_for)
+    monkeypatch.setattr(drv, "_WORKER_CONTEXT", ctx)
+    monkeypatch.setattr(drv, "_new_executor", lambda workers, ctx_: executor)
+    return executor
+
+
+def test_the_parallel_runner_reassembles_by_position_not_by_completion(monkeypatch):
+    """Amendment 1 §2.1's second serial-island clause: "family records are
+    reassembled in index order before any paired statistic (the discordant-pair
+    zip is positional)".
+
+    The null is the last assertion — completion really WAS reversed, so a
+    runner built on ``as_completed`` would have returned this family backwards.
+    """
+    corpus = _one_ineligible_corpus()
+    executor = _fake_pool(monkeypatch, "reverse", corpus_for=lambda **kw: corpus)
+    ctx = drv._WorkerContext(1, 2, 20, 1, None, None)
+
+    out = drv.collect_h0_family(
+        range(1, 6), binding_cell=1.0, tau=0.5, run=drv.parallel_task_runner(ctx, 4)
+    )
+    assert [rec["index"] for rec in out["binding"]] == [1, 2, 3, 4, 5]
+    assert executor.settled == [5, 4, 3, 2, 1], "the completion order was not actually reversed"
+
+
+def test_the_discordant_zip_sees_both_doses_in_index_order(monkeypatch):
+    """The re-dose case, which is where an ordering bug would actually bite: H0
+    submits each index TWICE (binding, then 1.0x), so the reassembly is keyed by
+    submission POSITION — an index-keyed dict would collide and silently drop
+    half the family."""
+    corpus = _one_ineligible_corpus()
+    _fake_pool(monkeypatch, "reverse", corpus_for=lambda **kw: corpus)
+    ctx = drv._WorkerContext(1, 2, 20, 1, None, None)
+
+    out = drv.collect_h0_family(
+        range(1, 5), binding_cell=2.0, tau=0.5, run=drv.parallel_task_runner(ctx, 4)
+    )
+    assert [rec["index"] for rec in out["binding"]] == [1, 2, 3, 4]
+    assert [rec["index"] for rec in out["one_x"]] == [1, 2, 3, 4]
+    assert [rec["cell"] for rec in out["binding"]] == [2.0] * 4
+    assert [rec["cell"] for rec in out["one_x"]] == [1.0] * 4
+    assert out["n_binding"] == out["n_one_x"] == 4
+
+
+def test_a_runner_that_returns_records_out_of_order_REFUSES():
+    """The null test for the reassembly assertion itself. Without it an
+    out-of-order family produces a discordant-pair count that is not the
+    registered statistic — silently, because every value involved is a
+    plausible rate."""
+    corpus = _one_ineligible_corpus()
+    serial = drv.serial_task_runner(lambda r, *, cell, drift: corpus)
+
+    def scrambled(tasks):
+        return list(reversed(serial(tasks)))
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.collect_h0_family(range(1, 4), binding_cell=1.0, tau=0.5, run=scrambled)
+    assert exc.value.precondition == "family_reassembly"
+    assert "index order" in str(exc.value)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.collect_drift_family(
+            range(2001, 2004),
+            tau=0.5,
+            drift=drv.DriftSpec(kind="parity_asymmetric", stream="a_null", delta=0.1),
+            family="h1",
+            run=scrambled,
+        )
+    assert exc.value.precondition == "family_reassembly"
+
+
+def test_the_lowest_index_failure_wins_and_the_remainder_is_cancelled(monkeypatch):
+    """Serial semantics under parallelism: the refusal that gets sealed is the
+    one a W=1 run would have hit FIRST, not whichever worker happened to fail
+    first. Awaiting by completion would make the sealed refusal message depend
+    on scheduling."""
+    corpus = _one_ineligible_corpus()
+
+    def flaky(**kw):
+        if kw["index"] in (2, 4):
+            raise drv.StructuralRefusal(
+                f"corpus r={kw['index']} cell={kw['cell']}: instrument refusal — injected",
+                precondition="corpus_generation",
+            )
+        return corpus
+
+    executor = _fake_pool(monkeypatch, "lazy", corpus_for=flaky)
+    ctx = drv._WorkerContext(1, 2, 20, 1, None, None)
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.collect_h0_family(
+            range(1, 6), binding_cell=1.0, tau=0.5, run=drv.parallel_task_runner(ctx, 4)
+        )
+    assert "r=2" in str(exc.value) and "r=4" not in str(exc.value)
+    assert exc.value.precondition == "corpus_generation"
+    assert executor.settled == [1, 2], "work continued past the deciding failure"
+    assert executor.cancelled == [3, 4, 5]
+
+
+def test_a_worker_refusal_is_BYTE_FOR_BYTE_the_refusal_a_serial_run_would_seal(monkeypatch):
+    """The parallel path must not merely refuse — it must refuse with the SAME
+    precondition and the SAME text, or a sealed ``verdict.json`` would say
+    something different depending on how the study was executed."""
+    corpus = _one_ineligible_corpus()
+
+    def flaky(**kw):
+        if kw["index"] == 3:
+            raise drv.StructuralRefusal(
+                f"corpus r={kw['index']} cell={kw['cell']}: instrument refusal — A9DriftRefusal",
+                precondition="corpus_generation",
+            )
+        return corpus
+
+    tasks = [drv._CorpusTask(index=r, cell=1.0, family="h0", tau=0.5) for r in range(1, 5)]
+
+    monkeypatch.setattr(drv, "make_corpus", flaky)
+    serial = drv.serial_task_runner(
+        lambda r, *, cell, drift: drv.make_corpus(index=r, cell=cell, drift=drift)
+    )
+    with pytest.raises(drv.StructuralRefusal) as serial_exc:
+        drv.run_task_batch(tasks, serial)
+
+    executor = _fake_pool(monkeypatch, "lazy", corpus_for=flaky)
+    ctx = drv._WorkerContext(1, 2, 20, 1, None, None)
+    with pytest.raises(drv.StructuralRefusal) as parallel_exc:
+        drv.run_task_batch(tasks, drv.parallel_task_runner(ctx, 2))
+
+    assert str(parallel_exc.value) == str(serial_exc.value)
+    assert parallel_exc.value.precondition == serial_exc.value.precondition == "corpus_generation"
+    assert executor.cancelled == [4]
+
+
+def test_a_broken_pool_becomes_a_sealed_corpus_generation_refusal(monkeypatch):
+    """A dead pool, an unpicklable payload, an OOM-killed child: the POOL is
+    part of the instrument, and an instrument failure is a refusal, never a
+    bare traceback that merely happens to exit 1.
+
+    Driven through ``parallel_task_runner`` rather than ``run_task_batch``,
+    because that is where the wrap now lives — see
+    ``test_a_serial_family_failure_still_seals_as_internal_error`` for why it
+    must not live in the shared path.
+    """
+
+    def broken(workers, ctx):
+        raise RuntimeError("A process in the process pool was terminated abruptly")
+
+    monkeypatch.setattr(drv, "_new_executor", broken)
+    ctx = drv._WorkerContext(1, 2, 20, 1, None, None)
+    tasks = [drv._CorpusTask(index=1, cell=1.0, family="h0", tau=0.5)]
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.run_task_batch(tasks, drv.parallel_task_runner(ctx, 2))
+    assert exc.value.precondition == "corpus_generation"
+    assert "terminated abruptly" in str(exc.value)
+    # the message must not call a failure "parallel" when the same wrapper text
+    # would be read by an operator diagnosing any corpus-generation failure
+    assert "parallel" not in str(exc.value)
+
+
+def test_the_parallel_environment_restores_what_it_mutated(monkeypatch):
+    """The parent's ``sys.path`` and ``OMP_NUM_THREADS`` are mutated so spawned
+    children inherit them, and both are restored — a driver that is also
+    imported by a test suite must not leak either."""
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    scripts_dir = str(Path(drv.__file__).resolve().parent)
+    before = list(sys.path)
+
+    with drv._parallel_environment():
+        assert os.environ["OMP_NUM_THREADS"] == "1"
+        assert scripts_dir in sys.path
+
+    assert "OMP_NUM_THREADS" not in os.environ
+    assert sys.path == before
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "8")
+    with drv._parallel_environment():
+        assert os.environ["OMP_NUM_THREADS"] == "1"
+    assert os.environ["OMP_NUM_THREADS"] == "8", "a pre-existing value was not restored"
+
+
+def test_a_serial_run_never_builds_a_pool(monkeypatch, tmp_path):
+    """W=1 is the ORIGINAL path, not a one-worker special case of the parallel
+    one — so no executor is ever constructed, and nothing touches sys.path."""
+    monkeypatch.setattr(
+        drv, "_new_executor", lambda *a, **k: pytest.fail("W=1 built a process pool")
+    )
+    cfg, ov = _mini_env(tmp_path)
+    assert cfg.workers == 1
+    drv.run(cfg, ov)
+
+
+# ---------------- the byte-identity gate ----------------------------------
+
+
+def test_corpus_digest_ignores_the_timestamp_and_nothing_else():
+    """``ts`` is wall-clock and is the ONLY field that legitimately differs
+    between two generations of the same corpus. A digest that ignored anything
+    else would pass a run whose bytes really had moved."""
+    corpus = _one_ineligible_corpus()
+    base = drv.corpus_digest(corpus)
+
+    for row in corpus.rows:
+        row["ts"] = "2099-01-01T00:00:00+00:00"
+    assert drv.corpus_digest(corpus) == base, "ts must not enter the digest"
+
+    corpus.rows[0]["status"] = "duplicate"
+    assert drv.corpus_digest(corpus) != base, "a status change must move the digest"
+
+
+def test_the_digest_is_order_free_and_shares_ONE_sort_key_with_the_snapshot():
+    """``make_corpus`` writes its snapshot in :func:`_row_sort_key` order and
+    the digest hashes in it, so the gate cannot drift from the thing it
+    certifies by the two growing separate sort keys."""
+    corpus = _one_ineligible_corpus()
+    base = drv.corpus_digest(corpus)
+    shuffled = A7Corpus(list(reversed(corpus.rows)), k_pairs=1, h_blocks=2, slots_per_block=20)
+    assert drv.corpus_digest(shuffled) == base
+    src = inspect.getsource(drv.make_corpus)
+    assert "key=_row_sort_key" in src
+
+
+def test_the_identity_probe_plan_covers_the_serial_island_and_every_family():
+    """Amendment 1 §2.1 names the derivation block explicitly: it is the one
+    part of the plan that must NOT be parallelized, so the property being proven
+    there is that it still produces identical bytes when the process driving it
+    is also driving a pool."""
+    serial, poolable = drv.identity_probe_plan(drv._TestOverrides())
+    assert [t.cell for t in serial] == list(drv.NUISANCE_CELLS)
+    assert {t.index for t in serial} == {drv.DERIVATION_INDEX}
+    # what the island's digests prove is REPRODUCIBILITY (it is generated
+    # serially in the baseline and serially again in the gate), never survival
+    # of parallelism — §2.1 forbids pooling it, so there is no such claim
+    assert len(serial) == drv.AMENDMENT_1_SERIAL_ISLAND_CORPORA
+    assert [t.family for t in poolable] == ["h0", "h1", "h1_prime"]
+    assert [t.index for t in poolable] == [drv.H0_START, drv.H1_START, drv.H1_PRIME_START]
+    assert [t.drift and t.drift.kind for t in poolable] == [
+        None,
+        "parity_asymmetric",
+        "parity_symmetric",
+    ]
+    assert all(t.digest for t in serial + poolable), "a probe corpus must be digested"
+    # and an ANALYSIS-family task never pays the hash
+    assert drv._CorpusTask(index=1, cell=1.0, family="h0", tau=0.1).digest is False
+
+
+@pytest.mark.timeout(600)
+def test_recording_the_baseline_seals_the_digests_and_exits_off_contract(tmp_path):
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "base", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, record_identity_baseline=True)
+
+    rc = drv.run(cfg, ov)
+    assert rc == drv.IDENTITY_BASELINE_EXIT == 4
+    assert not (cfg.out_dir / "verdict.json").exists(), "a baseline run is not a verdict"
+
+    payload = json.loads((cfg.out_dir / drv.IDENTITY_BASELINE_FILE_NAME).read_text())
+    assert payload["recorded_at_workers"] == 1
+    assert payload["param_sha"] == drv.parameter_set_sha(drv.parameter_set(ov))
+    assert len(payload["probe"]) == 6
+    assert [r["serial_island"] for r in payload["probe"]] == [True] * 3 + [False] * 3
+    assert all(len(r["digest"]) == 64 for r in payload["probe"])
+    # every probe corpus is distinct: a plan that generated one corpus six times
+    # would compare it against itself and prove nothing
+    assert len({r["digest"] for r in payload["probe"]}) == 6
+
+    attempt = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]
+    assert attempt["metadata"]["mode"] == "identity_baseline"
+    assert attempt["metadata"]["identity_attestation"]["result"] == "recorded"
+    # The probe regenerates r=0 at all three cells and must NOT persist them:
+    # §4.3's retained derivation ledgers belong to the real run, and a probe
+    # artifact sealed into `persisted_corpora` would be evidence of a
+    # derivation that never happened. The sacrificial r=1001 IS persisted —
+    # the seam-round-trip precondition owns it and runs in every mode.
+    persisted = sorted(p.name for p in (cfg.out_dir / "corpora").iterdir())
+    assert persisted == [f"r{drv.SACRIFICIAL_INDEX}_cell1.0x"]
+    assert not any(name.startswith(f"r{drv.DERIVATION_INDEX}_") for name in persisted)
+
+
+@pytest.mark.timeout(600)
+def test_a_parallel_run_refuses_without_a_recorded_baseline(tmp_path, monkeypatch):
+    """Amendment 1 §2.1's acceptance test is a LAUNCH GATE: a parallel run may
+    not begin until its output has been shown identical to a serial one."""
+    _pin_concurrency(monkeypatch, 4)
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "w2", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, workers=2)
+
+    rc = drv.run(cfg, ov)
+    assert rc == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "--record-identity-baseline" in verdict["detail"]
+
+
+@pytest.mark.timeout(900)
+def test_the_identity_gate_refuses_a_tampered_digest(tmp_path, monkeypatch):
+    """The null test for the gate: if the recorded W=1 digest and the freshly
+    measured W>1 one disagree, the run must refuse — not warn. A parallel run
+    whose corpora differed from the serial ones would otherwise produce a
+    complete, plausible, fully-sealed set of §6.3 artifacts describing a study
+    nobody registered."""
+    _pin_concurrency(monkeypatch, 4)
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+    base_cfg, base_ov = _parallel_env(tmp_path, "base", amendment_dir=directory)
+    assert drv.run(dataclasses.replace(base_cfg, record_identity_baseline=True), base_ov) == 4
+
+    baseline = base_cfg.out_dir / drv.IDENTITY_BASELINE_FILE_NAME
+    payload = json.loads(baseline.read_text())
+    # tamper with the LAST row: a poolable one, so the mismatch is produced by
+    # the pool rather than by the serial island
+    payload["probe"][-1]["digest"] = "0" * 64
+    baseline.write_text(json.dumps(payload), encoding="utf-8")
+
+    cfg, ov = _parallel_env(tmp_path, "w2", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, workers=2, identity_baseline=baseline)
+    rc = drv.run(cfg, ov)
+
+    assert rc == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "digest" in verdict["detail"] and "0000000000" in verdict["detail"]
+    assert "h1_prime" in verdict["detail"]
+
+
+@pytest.mark.timeout(600)
+def test_a_baseline_recorded_for_a_different_study_refuses(tmp_path, monkeypatch):
+    """A digest is only comparable within one parameter set and one geometry."""
+    _pin_concurrency(monkeypatch, 4)
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+    base_cfg, base_ov = _parallel_env(tmp_path, "base", amendment_dir=directory)
+    assert drv.run(dataclasses.replace(base_cfg, record_identity_baseline=True), base_ov) == 4
+
+    baseline = base_cfg.out_dir / drv.IDENTITY_BASELINE_FILE_NAME
+    payload = json.loads(baseline.read_text())
+    payload["param_sha"] = "deadbeef" * 8
+    baseline.write_text(json.dumps(payload), encoding="utf-8")
+
+    cfg, ov = _parallel_env(tmp_path, "w2", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, workers=2, identity_baseline=baseline)
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "different study" in verdict["detail"]
+
+
+def test_the_derivation_cells_are_never_handed_to_the_task_runner(tmp_path, monkeypatch):
+    """Amendment 1 §2.1's first serial-island clause, enforced structurally: the
+    task runner is the ONLY thing that can ever be parallel, so proving the
+    derivation never reaches it proves it can never be parallelized — at any W,
+    now or after a later refactor."""
+    real = drv._family_runner
+    seen: list[int] = []
+
+    def guard(cfg_, ov_, st_):
+        inner = real(cfg_, ov_, st_)
+
+        def run(tasks):
+            indices = [t.index for t in tasks]
+            assert drv.DERIVATION_INDEX not in indices, "the derivation block was pooled"
+            seen.extend(indices)
+            return inner(tasks)
+
+        return run
+
+    monkeypatch.setattr(drv, "_family_runner", guard)
+    cfg, ov = _mini_env(tmp_path)
+    drv.run(cfg, ov)
+    assert seen, "no family was collected at all — the guard proved nothing"
+    assert drv.DERIVATION_INDEX not in seen
+    assert drv.SACRIFICIAL_INDEX not in seen
+
+
+# ---------------- the acceptance test: W=2 == W=1, byte for byte ----------
+
+#: Everything §6.3 seals except the manifest. The manifest legitimately differs
+#: between a serial and a parallel attempt — it RECORDS the regime (workers,
+#: worker_pids_observed, ceiling, amendment) and the elapsed wall clock — which is
+#: exactly why the artifacts of record are the ones compared byte for byte.
+_BYTE_IDENTICAL_ARTIFACTS = tuple(
+    name for name in drv.ARTIFACT_NAMES if name != drv.MANIFEST_FILE_NAME
+)
+
+
+@pytest.mark.timeout(1800)
+def test_a_parallel_run_seals_BYTE_IDENTICAL_artifacts_to_a_serial_one(tmp_path, monkeypatch):
+    """Amendment 1 §2.1's acceptance test, at miniature scale and end to end.
+
+    This is the load-bearing test of the whole amendment. Its claim — "a corpus
+    generated at seed r under W = 16 is byte-identical to the same corpus under
+    W = 1" — is the ONLY thing that makes ``W`` an execution property rather
+    than a statistical parameter, and therefore the only thing that keeps a
+    parallel run inside the registered study.
+
+    Three real runs, no stubs beyond the usual ``_mini_env`` scale seam: the
+    W=1 baseline recording, a full W=1 study, and a full W=2 study whose
+    generation really does cross a process boundary (asserted via
+    ``worker_pids_observed``). Every §6.3 artifact except the manifest is compared
+    as RAW BYTES.
+
+    The clock is the one thing pinned rather than measured: the sacrificial
+    probe seals ``clock() - clock()`` into ``c4_seam_verification.json``, so a
+    wall clock would make two runs of the same study differ in a byte that has
+    nothing to do with the study.
+    """
+    _pin_concurrency(monkeypatch, 4)
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+
+    # ---- phase A: record the W=1 identity baseline -----------------------
+    base_cfg, base_ov = _parallel_env(tmp_path, "base", amendment_dir=directory)
+    assert drv.run(dataclasses.replace(base_cfg, record_identity_baseline=True), base_ov) == 4
+    baseline = base_cfg.out_dir / drv.IDENTITY_BASELINE_FILE_NAME
+
+    # ---- phase B: the serial study --------------------------------------
+    w1_cfg, w1_ov = _parallel_env(tmp_path, "w1", amendment_dir=directory)
+    rc1 = drv.run(w1_cfg, w1_ov)
+    assert rc1 in (0, 2), f"the serial run did not reach a verdict (rc={rc1})"
+
+    # ---- phase C: the same study, parallel ------------------------------
+    w2_cfg, w2_ov = _parallel_env(tmp_path, "w2", amendment_dir=directory)
+    w2_cfg = dataclasses.replace(w2_cfg, workers=2, identity_baseline=baseline)
+    rc2 = drv.run(w2_cfg, w2_ov)
+    assert rc2 == rc1, "the parallel run reached a DIFFERENT verdict"
+
+    # ---- the acceptance criterion ---------------------------------------
+    for name in _BYTE_IDENTICAL_ARTIFACTS:
+        serial_bytes = (w1_cfg.out_dir / name).read_bytes()
+        parallel_bytes = (w2_cfg.out_dir / name).read_bytes()
+        assert serial_bytes == parallel_bytes, f"{name} is not byte-identical at W=2"
+
+    # the test is not vacuous: the parallel run really did use more than one
+    # process, and really did gate on the byte-identity probe
+    w2_attempt = json.loads((w2_cfg.out_dir / "manifest.json").read_text())["attempts"][-1]
+    w1_attempt = json.loads((w1_cfg.out_dir / "manifest.json").read_text())["attempts"][-1]
+    assert w2_attempt["metadata"]["workers"] == 2
+    assert w2_attempt["metadata"]["worker_pids_observed"] >= 2, "no second process ever ran"
+    assert w1_attempt["metadata"]["workers"] == 1
+    assert w1_attempt["metadata"]["worker_pids_observed"] == 1
+    attestation = w2_attempt["metadata"]["identity_attestation"]
+    assert attestation["result"] == "match" and attestation["n_probe_corpora"] == 6
+    assert w1_attempt["metadata"]["identity_attestation"] is None
+
+    # §7.5: W moved neither the parameter set nor its sha
+    assert w2_attempt["param_sha"] == w1_attempt["param_sha"]
+    assert (w1_cfg.out_dir / drv.PARAMETER_FILE_NAME).read_bytes() == (
+        w2_cfg.out_dir / drv.PARAMETER_FILE_NAME
+    ).read_bytes()
+
+    # and the amendment regime is on the record in both, honestly
+    for attempt in (w1_attempt, w2_attempt):
+        assert attempt["metadata"]["ceiling_hours"] == 336.0
+        assert attempt["metadata"]["amendment"] == drv.AMENDMENT_1_NAMES[0]
+        assert attempt["metadata"]["amendment_state"]["signed"] is True
+        assert attempt["metadata"]["wall_seconds_elapsed"] >= 0.0
+
+
+@pytest.mark.timeout(600)
+def test_an_unamended_run_records_the_pre_amendment_regime(tmp_path):
+    """The other half of the merge-before-signature claim: with no amendment in
+    the tree the manifest records W=1, the 24 h ceiling and a null amendment —
+    and the feasibility record carries the registered 3,202, undivided."""
+    cfg, ov = _mini_env(tmp_path, amendment_dir=tmp_path / "no-amendment")
+    drv.run(cfg, ov)
+    metadata = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]["metadata"]
+    assert metadata["workers"] == 1
+    assert metadata["worker_pids_observed"] == 1
+    assert metadata["ceiling_hours"] == 24.0
+    assert metadata["amendment"] is None
+    assert metadata["amendment_state"]["signed"] is False
+    assert metadata["identity_attestation"] is None
+    feasibility = metadata["feasibility"]
+    assert feasibility["workers"] == 1
+    assert feasibility["serial_island_corpora"] == 0
+    assert feasibility["contingency"] == 1.0
+    assert feasibility["ceiling_hours"] == 24.0
+    assert feasibility["n_corpora_worst_case"] == drv.worst_case_corpus_count(ov)
+
+
+# ---------------- review follow-ups: shortfall, fencing, semantics ---------
+
+
+def test_available_concurrency_is_at_least_one_and_prefers_affinity():
+    """The projection divides by this number, so 0 is not a smaller answer — it
+    is a crash. Affinity is preferred where it exists because a cgroup- or
+    ``taskset``-restricted host reports its real budget there and its core count
+    everywhere else."""
+    assert drv.available_concurrency() >= 1
+    src = inspect.getsource(drv.available_concurrency)
+    assert (
+        src.index("sched_getaffinity") < src.index("process_cpu_count") < src.index("cpu_count()")
+    )
+
+
+def test_a_worker_shortfall_RE_PROJECTS_and_refuses_when_that_breaches(
+    tmp_path, monkeypatch, capsys
+):
+    """Amendment 1 §2.1's shortfall clause: ``W`` is a DECLARATION, and a host
+    that cannot provision it does not make the declaration true.
+
+    ``t_corpus`` here is gmk's own measured 4,417.5 s, which clears the 336 h
+    ceiling at W=16 (274 h) and misses it by a factor of three at W=4 (1,084 h).
+    So the refusal is produced ENTIRELY by the re-projection — a driver that
+    projected at the declared W would have launched a fourteen-day study that
+    takes forty-five days.
+    """
+    monkeypatch.setattr(drv, "available_concurrency", lambda: 4)
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=16)
+    drv._apply_amendment_1(cfg, ov, st)
+
+    assert st.workers_declared == 16
+    assert st.workers_available == 4
+    assert st.workers == 4, "the effective W is the min of declared and available"
+    assert "WORKER SHORTFALL" in capsys.readouterr().err
+
+    st.seam = {"probe_seconds": 4417.5}
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._pre_feasibility_probe(cfg, ov, st)
+    assert exc.value.precondition == "feasibility_probe"
+    detail = str(exc.value)
+    assert "RE-PROJECTION" in detail
+    assert "EFFECTIVE W=4" in detail and "declared W=16" in detail
+
+    # the null: at the DECLARED W the very same probe clears the ceiling, so the
+    # refusal is the shortfall's doing and nothing else's
+    cleared = drv.feasibility_record(
+        probe_seconds=4417.5,
+        n_corpora=3204,
+        n_corpora_actual=3204,
+        workers=16,
+        serial_island=3,
+        contingency=1.10,
+        ceiling_hours=336.0,
+    )
+    assert cleared["projected_hours"] < 336.0
+
+
+def test_a_shortfall_that_still_clears_the_ceiling_runs_at_the_effective_W(tmp_path, monkeypatch):
+    """A downgrade is not automatically a refusal — it is a refusal only if the
+    re-projection breaches. When it clears, the run proceeds at the effective W
+    and all three numbers ride the record."""
+    monkeypatch.setattr(drv, "available_concurrency", lambda: 4)
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=16)
+    drv._apply_amendment_1(cfg, ov, st)
+    st.seam = {"probe_seconds": 100.0}
+    drv._pre_feasibility_probe(cfg, ov, st)
+
+    f = st.feasibility
+    assert f["workers"] == 4 and f["workers_declared"] == 16 and f["workers_available"] == 4
+    assert f["study_projected_hours"] == pytest.approx(((3204 - 3) / 4 + 3) * 1.10 * 100.0 / 3600.0)
+    assert f["projected_hours"] == pytest.approx(
+        f["study_projected_hours"] + 6 * 1.10 * 100.0 / 3600.0
+    )
+    assert f["projected_hours"] < 336.0
+
+
+def test_no_shortfall_leaves_the_declared_W_untouched(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(drv, "available_concurrency", lambda: 64)
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=16)
+    drv._apply_amendment_1(cfg, ov, st)
+    assert (st.workers, st.workers_declared, st.workers_available) == (16, 16, 64)
+    assert "WORKER SHORTFALL" not in capsys.readouterr().err
+
+
+def test_an_identity_baseline_under_the_sealed_root_refuses_and_CREATES_NOTHING(tmp_path):
+    """§4.4's writing half, for the third operator-supplied path.
+
+    ``_identity_baseline_outcome`` does ``mkdir(parents=True)`` and writes, so a
+    baseline pointed under the sealed root would CREATE
+    ``data/research/rsi_run4_a7`` — and every later launch would then refuse at
+    ``sealed_corpus_isolation``, which cannot tell a real sealed corpus from a
+    directory this driver made. One bad flag would brick the study.
+    """
+    sealed_root = tmp_path / "fleet"
+    cfg, ov = _mini_env(tmp_path, sealed_corpus_root=sealed_root)
+    inside = sealed_root / drv.SEALED_CORPUS_REL / "baseline.json"
+    cfg = dataclasses.replace(
+        cfg, workers=1, record_identity_baseline=True, identity_baseline=inside
+    )
+    before = _tree_bytes(tmp_path)
+
+    rc = drv.run(cfg, ov)
+
+    assert rc == 1
+    assert not (sealed_root / drv.SEALED_CORPUS_REL).exists(), "the sealed root was created"
+    assert not cfg.out_dir.exists(), "path isolation must write nothing at all"
+    assert _tree_bytes(tmp_path) == before
+
+
+def test_validate_paths_covers_every_operator_supplied_path():
+    """A structural pin rather than three separate cases: the isolation check
+    must enumerate every path the operator can aim at the filesystem, and the
+    set of those paths is a property of ``_RunConfig``."""
+    src = inspect.getsource(drv.validate_paths)
+    for label in ("out_dir", "geometry", "identity_baseline"):
+        assert f'"{label}"' in src, label
+    path_fields = {f.name for f in dataclasses.fields(drv._RunConfig) if "Path" in str(f.type)}
+    assert path_fields == {"out_dir", "geometry", "identity_baseline"}
+
+
+def test_the_amendment_state_default_does_not_CLAIM_a_search_that_never_RAN(tmp_path):
+    """``parameter_identity`` fires before ``operator_signature``, so a refusal
+    there seals a manifest whose amendment block was never resolved. The default
+    detail must say that, not "no document found" — an artifact of record
+    claiming the driver looked and found nothing, when it never looked, is a
+    false statement in the one place a reader trusts."""
+    assert "not resolved" in drv._AmendmentState().detail
+    assert "no Amendment 1 document" not in drv._AmendmentState().detail
+
+    # the live path: a parameter-drift refusal, which fires in the FIRST
+    # precondition and therefore never reaches the amendment resolver
+    cfg, ov = _mini_env(tmp_path, r0=2)
+    drv.run(cfg, ov)
+    drifted = dataclasses.replace(ov, r0=3)
+    assert drv.run(cfg, drifted) == 1
+
+    attempts = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"]
+    metadata = attempts[-1]["metadata"]
+    assert metadata["refusal"]["precondition"] == "parameter_identity"
+    assert metadata["amendment_state"]["detail"] == drv._AmendmentState().detail
+    assert "no Amendment 1 document" not in json.dumps(metadata["amendment_state"])
+
+
+@pytest.mark.timeout(600)
+def test_a_baseline_recorded_under_parallelism_is_refused_on_read(tmp_path, monkeypatch):
+    """``recorded_at_workers`` was written and never checked. A baseline
+    recorded at W>1 is not a W=1 reference: it would compare the parallel path
+    against itself and pass by construction."""
+    _pin_concurrency(monkeypatch, 4)
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+    base_cfg, base_ov = _parallel_env(tmp_path, "base", amendment_dir=directory)
+    assert drv.run(dataclasses.replace(base_cfg, record_identity_baseline=True), base_ov) == 4
+
+    baseline = base_cfg.out_dir / drv.IDENTITY_BASELINE_FILE_NAME
+    payload = json.loads(baseline.read_text())
+    payload["recorded_at_workers"] = 8
+    baseline.write_text(json.dumps(payload), encoding="utf-8")
+
+    cfg, ov = _parallel_env(tmp_path, "w2", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, workers=2, identity_baseline=baseline)
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert "recorded_at_workers=8" in verdict["detail"]
+
+
+@pytest.mark.timeout(300)
+def test_a_missing_baseline_refuses_BEFORE_the_sacrificial_corpus(tmp_path, monkeypatch):
+    """The cheap half of the gate is hoisted into ``operator_signature``: a
+    missing or wrong-study baseline is answerable from a file read, and must not
+    cost the ~74-minute sacrificial corpus that
+    ``seam_round_trip_sacrificial`` spends."""
+    _pin_concurrency(monkeypatch, 4)
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "w2", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, workers=2)
+
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:byte_identity"
+    assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
+    assert not (cfg.out_dir / "corpora").exists(), "a corpus was spent on a missing file"
+
+
+@pytest.mark.timeout(600)
+def test_a_wrong_study_baseline_also_refuses_before_any_generation(tmp_path, monkeypatch):
+    """The same hoist for the header check: ``param_sha`` is known in the first
+    precondition, so a baseline from a different parameter set is caught there.
+    (``geometry_sha256`` is not yet hashed at that point and is compared later,
+    in the gate.)"""
+    _pin_concurrency(monkeypatch, 4)
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+    base_cfg, base_ov = _parallel_env(tmp_path, "base", amendment_dir=directory)
+    assert drv.run(dataclasses.replace(base_cfg, record_identity_baseline=True), base_ov) == 4
+
+    baseline = base_cfg.out_dir / drv.IDENTITY_BASELINE_FILE_NAME
+    payload = json.loads(baseline.read_text())
+    payload["param_sha"] = "deadbeef" * 8
+    baseline.write_text(json.dumps(payload), encoding="utf-8")
+
+    cfg, ov = _parallel_env(tmp_path, "w2", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, workers=2, identity_baseline=baseline)
+    assert drv.run(cfg, ov) == 1
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["preconditions_run"] == ["parameter_identity", "operator_signature"]
+    assert not (cfg.out_dir / "corpora").exists()
+
+
+def test_incoherent_flag_combinations_refuse_to_launch(capsys):
+    """Each of these has a coherent-looking reading in which one flag is simply
+    ignored. An operator who typed both is entitled to be told the run is not
+    doing what the command line says — as a refusal to LAUNCH (exit 1), never
+    argparse's exit 2."""
+    for argv in (
+        ["--feasibility-only", "--record-identity-baseline"],
+        ["--identity-baseline", "/tmp/b.json"],
+        ["--identity-baseline", "/tmp/b.json", "--workers", "1"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            drv.main(argv)
+        assert exc.value.code == 1, argv
+        assert "REFUSING TO LAUNCH" in capsys.readouterr().err
+
+    # and the coherent combinations still parse
+    ap = drv.build_parser()
+    assert ap.parse_args(["--identity-baseline", "/tmp/b.json", "--workers", "4"]).workers == 4
+    assert ap.parse_args(
+        ["--identity-baseline", "/tmp/b.json", "--record-identity-baseline"]
+    ).record_identity_baseline
+
+
+def test_a_structural_refusal_survives_pickling_with_its_precondition():
+    """The parallel path carries refusals across a process boundary by pickle,
+    and ``precondition`` is a plain attribute rather than an ``args`` member —
+    it survives only because ``BaseException.__reduce__`` carries ``__dict__``.
+    That is CPython's contract, not this driver's, so it is pinned here: if it
+    ever changed, every worker refusal would silently seal as
+    ``precondition="unknown"``."""
+    import pickle
+
+    original = drv.StructuralRefusal(
+        "corpus r=7 cell=2.0: instrument refusal — A9DriftRefusal",
+        precondition="corpus_generation",
+        preserved_path="/tmp/manifest.json",
+    )
+    restored = pickle.loads(pickle.dumps(original))
+    assert isinstance(restored, drv.StructuralRefusal)
+    assert str(restored) == str(original)
+    assert restored.precondition == "corpus_generation"
+    assert restored.preserved_path == "/tmp/manifest.json"
+
+
+# ==========================================================================
+# Panel F25 — the launch deadlock, the unpaid probe, and inert gating
+# ==========================================================================
+
+
+def _registered_scale_env(tmp_path: Path, out: str, directory: Path, **over):
+    """Miniature GEOMETRY, registered SCALE, and gmk's measured corpus cost.
+
+    The §6.1.6 projection reads ``r0``/``r1``/``r1_prime`` and the probe's
+    elapsed seconds — nothing else — so this env projects exactly as the real
+    study does (~4,300 h at W=1) while generating corpora that take
+    milliseconds. That is what makes the deadlock testable at all: my earlier
+    tests ran at miniature scale, where the projection clears, and hid it.
+    """
+    defaults = {
+        "r0": 1000,
+        "r1": 1000,
+        "r1_prime": 200,
+        "clock": _fixed_clock(step=4417.5),
+        "amendment_dir": directory,
+    }
+    defaults.update(over)
+    return _parallel_env(tmp_path, out, **defaults)
+
+
+@pytest.mark.timeout(900)
+def test_recording_a_baseline_COMPLETES_at_registered_scale(tmp_path, monkeypatch):
+    """The F25 CRITICAL, and its null in the same test.
+
+    Baseline mode is forced to W=1; the W=1 study projection at registered scale
+    always breaches the ceiling; and W>1 cannot launch without a baseline. So
+    gating baseline mode on the study projection made the one mode that must
+    precede every parallel launch impossible to complete.
+
+    The paired assertion is the null: the SAME overrides under
+    ``--feasibility-only`` really do refuse, so this test proves the skip is
+    load-bearing rather than that the projection happens to clear.
+    """
+    _pin_concurrency(monkeypatch, 4)
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+
+    # the null: at these overrides the STUDY projection refuses
+    probe_cfg, probe_ov = _registered_scale_env(tmp_path, "probe", directory)
+    assert drv.run(dataclasses.replace(probe_cfg, feasibility_only=True), probe_ov) == 1
+    refusal = json.loads((probe_cfg.out_dir / "verdict.json").read_text())
+    assert refusal["deciding_quantity"] == "precondition:feasibility_probe"
+
+    # and baseline mode nevertheless completes
+    cfg, ov = _registered_scale_env(tmp_path, "base", directory)
+    assert drv.run(dataclasses.replace(cfg, record_identity_baseline=True), ov) == 4
+
+    payload = json.loads((cfg.out_dir / drv.IDENTITY_BASELINE_FILE_NAME).read_text())
+    assert len(payload["probe"]) == 6
+    assert payload["cost"]["corpora_generated"] == 6
+    assert payload["cost"]["preconditions_skipped"] == ["feasibility_probe"]
+    assert "gates STUDIES" in payload["cost"]["why_skipped"]
+
+    metadata = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]["metadata"]
+    assert metadata["preconditions_skipped"] == ["feasibility_probe"]
+    assert "feasibility_probe" not in metadata["preconditions_run"]
+    # every OTHER precondition still ran — a baseline is only ever recorded on a
+    # verified instrument, sacrificial seam round-trip included
+    assert metadata["preconditions_run"] == [
+        name for name in drv.PRECONDITION_ORDER if name != "feasibility_probe"
+    ]
+
+
+@pytest.mark.timeout(600)
+def test_feasibility_only_does_not_demand_a_baseline_first(tmp_path, monkeypatch):
+    """``--feasibility-only`` never opens a pool and never reaches the gate, so
+    requiring a 7.4 h baseline before a 74-minute go/no-go probe would invert
+    the point of having a probe."""
+    _pin_concurrency(monkeypatch, 4)
+    directory = _write_amendment(tmp_path, _AMENDMENT_SIGNED)
+    cfg, ov = _parallel_env(tmp_path, "probe", amendment_dir=directory)
+    cfg = dataclasses.replace(cfg, workers=2, feasibility_only=True)
+    assert not (cfg.out_dir / drv.IDENTITY_BASELINE_FILE_NAME).exists()
+
+    rc = drv.run(cfg, ov)
+
+    assert rc == drv.FEASIBILITY_ONLY_EXIT == 3
+    assert not (cfg.out_dir / "verdict.json").exists()
+    metadata = json.loads((cfg.out_dir / "manifest.json").read_text())["attempts"][-1]["metadata"]
+    assert metadata["mode"] == "feasibility_only"
+    # the probe still PRICES the gate it did not run, because a go/no-go answer
+    # that omitted the gate's corpora would be answering a different question
+    assert metadata["feasibility"]["identity_probe_corpora"] == 6
+
+
+def test_baseline_mode_requires_the_amendment_in_force(tmp_path, monkeypatch):
+    """It is Amendment 1 §2.1 machinery — it records the W=1 side of a gate only
+    a parallel run consults. An unsigned tree must not acquire a new
+    corpus-generating mode."""
+    _pin_concurrency(monkeypatch, 4)
+    cfg, ov, st = _apply_env(tmp_path, None, workers=1, record_identity_baseline=True)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._apply_amendment_1(cfg, ov, st)
+    assert exc.value.precondition == "worker_declaration"
+    assert "does not acquire" in str(exc.value)
+
+
+def test_a_declared_W_that_degrades_to_ONE_worker_refuses(tmp_path, monkeypatch):
+    """The identity gate only runs at W>1, so a declared W>1 that silently
+    degraded to serial would bypass a launch precondition because of the size of
+    the machine. The command line keeps one meaning."""
+    _pin_concurrency(monkeypatch, 1)
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=4)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._apply_amendment_1(cfg, ov, st)
+    assert exc.value.precondition == "worker_declaration"
+    assert "cannot honour --workers 4" in str(exc.value)
+    assert "1 effective worker" in str(exc.value)
+
+    # and an HONEST serial declaration on the same host is fine
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=1)
+    drv._apply_amendment_1(cfg, ov, st)
+    assert st.workers == 1
+
+
+def test_the_identity_probe_is_PRICED_and_both_terms_are_disclosed():
+    """The gate's own corpora are wall clock the registered §2.2 formula does
+    not price, and under-projection is the forbidden direction.
+
+    They are added as a SEPARATE term rather than folded into ``N_gen``, so the
+    registered formula is still computed as registered and both numbers stay
+    legible. The boundary is inclusive: the refusal is strictly ``>``.
+    """
+    common = dict(
+        probe_seconds=3600.0,
+        n_corpora=10,
+        n_corpora_actual=10,
+        workers=2,
+        serial_island=3,
+        contingency=1.0,
+        probe_corpora=6,
+    )
+    study = ((10 - 3) / 2 + 3) * 1.0  # 6.5 h
+    probe = 6 * 1.0  # 6.0 h, priced fully SERIAL — stricter than registered
+
+    rec = drv.feasibility_record(**common, ceiling_hours=study + probe)
+    assert rec["study_projected_hours"] == pytest.approx(study)
+    assert rec["identity_probe_projected_hours"] == pytest.approx(probe)
+    assert rec["projected_hours"] == pytest.approx(study + probe)
+    assert rec["identity_probe_corpora"] == 6
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.feasibility_record(**common, ceiling_hours=study + probe - 1e-9)
+    assert "identity-probe corpora" in str(exc.value)
+
+    # the null: WITHOUT the probe term the same study clears a ceiling it must
+    # not clear — the probe term is doing the refusing, not the study term
+    unpriced = drv.feasibility_record(**{**common, "probe_corpora": 0}, ceiling_hours=study)
+    assert unpriced["projected_hours"] == pytest.approx(study)
+    assert unpriced["identity_probe_projected_hours"] == 0.0
+
+
+def test_a_serial_run_prices_no_probe_because_it_runs_none(tmp_path, monkeypatch):
+    """The gate runs iff the attempt is parallel, so its corpora are priced iff
+    they will actually be spent."""
+    _pin_concurrency(monkeypatch, 64)
+    cfg, ov, st = _apply_env(tmp_path, _AMENDMENT_SIGNED, workers=1)
+    drv._apply_amendment_1(cfg, ov, st)
+    st.seam = {"probe_seconds": 1.0}
+    drv._pre_feasibility_probe(cfg, ov, st)
+    assert st.feasibility["identity_probe_corpora"] == 0
+    assert st.feasibility["identity_probe_projected_hours"] == 0.0
+    assert st.feasibility["projected_hours"] == st.feasibility["study_projected_hours"]
+
+
+@pytest.mark.timeout(300)
+def test_a_serial_family_failure_still_seals_as_internal_error(tmp_path, monkeypatch):
+    """Amendment 1's machinery must be INERT when it is not gating.
+
+    Pre-amendment, an unexpected exception inside a family reached ``run()``'s
+    wrapper and sealed as ``internal_error``. If the shared batch helper wrapped
+    every exception as a ``corpus_generation`` refusal, a W=1 run — the
+    regression baseline — would have quietly acquired a different refusal
+    taxonomy than the study it is supposed to reproduce.
+    """
+    cfg, ov = _mini_env(tmp_path, amendment_dir=tmp_path / "no-amendment")
+    assert cfg.workers == 1
+
+    real = drv.make_corpus
+
+    def boom(**kwargs):
+        if kwargs["index"] in drv.analysis_families(ov)["h0"]:
+            raise ValueError("an unmodeled defect on the family path")
+        return real(**kwargs)
+
+    monkeypatch.setattr(drv, "make_corpus", boom)
+    assert drv.run(cfg, ov) == 1
+
+    verdict = json.loads((cfg.out_dir / "verdict.json").read_text())
+    assert verdict["deciding_quantity"] == "precondition:internal_error"
+    assert "ValueError" in verdict["detail"]
+    assert "corpus_generation" not in verdict["deciding_quantity"]
+
+
+def test_a_worker_BaseException_is_sealed_rather_than_escaping(monkeypatch):
+    """CPython's ``_process_worker`` catches ``BaseException`` in the child and
+    ships it back, so a worker ``SystemExit`` is re-raised out of
+    ``fut.result()`` — off the ``Exception`` tree, and under an ``except
+    Exception`` wrap it would escape unsealed and exit 1 with no
+    ``verdict.json``."""
+
+    def suicidal(**kwargs):
+        raise SystemExit(3)
+
+    _fake_pool(monkeypatch, "lazy", corpus_for=suicidal)
+    ctx = drv._WorkerContext(1, 2, 20, 1, None, None)
+    tasks = [drv._CorpusTask(index=1, cell=1.0, family="h0", tau=0.5)]
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.run_task_batch(tasks, drv.parallel_task_runner(ctx, 2))
+    assert exc.value.precondition == "corpus_generation"
+    assert "SystemExit" in str(exc.value)
+
+
+def test_a_main_process_interrupt_still_propagates(monkeypatch):
+    """The fix-F precedent: an operator's Ctrl-C is not a scientific outcome,
+    and §7.5's no-partial-resume rule leaves nothing to seal. Sealing every
+    BaseException would have swallowed it."""
+
+    def interrupted(**kwargs):
+        raise KeyboardInterrupt
+
+    _fake_pool(monkeypatch, "lazy", corpus_for=interrupted)
+    ctx = drv._WorkerContext(1, 2, 20, 1, None, None)
+    tasks = [drv._CorpusTask(index=1, cell=1.0, family="h0", tau=0.5)]
+
+    with pytest.raises(KeyboardInterrupt):
+        drv.run_task_batch(tasks, drv.parallel_task_runner(ctx, 2))
+
+
+def test_worker_pids_never_leave_the_runner_inside_a_record(monkeypatch):
+    """The pid has to ride the record to cross a process boundary at all, but no
+    §6.3 writer should be one new key away from leaking an execution detail into
+    an artifact of record. After the runner, a record simply has no pid."""
+    corpus = _one_ineligible_corpus()
+    tasks = [drv._CorpusTask(index=r, cell=1.0, family="h0", tau=0.5) for r in (1, 2)]
+
+    # the reducer DOES stamp it — otherwise this test would pass vacuously
+    assert "worker_pid" in drv.reduce_task(tasks[0], corpus)
+
+    seen: set[int] = set()
+    serial = drv.serial_task_runner(lambda r, *, cell, drift: corpus, observed_pids=seen)
+    for rec in serial(tasks):
+        assert "worker_pid" not in rec
+    assert seen == {os.getpid()}
+
+    _fake_pool(monkeypatch, "reverse", corpus_for=lambda **kw: corpus)
+    pooled: set[int] = set()
+    parallel = drv.parallel_task_runner(
+        drv._WorkerContext(1, 2, 20, 1, None, None), 2, observed_pids=pooled
+    )
+    for rec in parallel(tasks):
+        assert "worker_pid" not in rec
+    assert pooled
+
+
+def test_swapping_the_two_DOSES_within_a_pair_refuses(monkeypatch):
+    """Index order alone is not enough. H0 submits each index twice, so a family
+    whose binding and 1.0x records were swapped WITHIN each pair still has every
+    index ascending — and every discordant pair inverted."""
+    corpus = _one_ineligible_corpus()
+    serial = drv.serial_task_runner(lambda r, *, cell, drift: corpus)
+
+    def swapped(tasks):
+        out = list(serial(tasks))
+        for i in range(0, len(out) - 1, 2):
+            out[i], out[i + 1] = out[i + 1], out[i]
+        return out
+
+    # the null: the indices really are still in ascending order
+    tasks = [
+        drv._CorpusTask(index=r, cell=c, family="h0", tau=0.5)
+        for r in (1, 2, 3)
+        for c in (2.0, 1.0)
+    ]
+    assert [rec["index"] for rec in swapped(tasks)] == [1, 1, 2, 2, 3, 3]
+
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv.collect_h0_family(range(1, 4), binding_cell=2.0, tau=0.5, run=swapped)
+    assert exc.value.precondition == "family_reassembly"
+
+
+def test_available_concurrency_reads_the_affinity_mask(monkeypatch):
+    """Driven through each branch rather than asserted against the source, so
+    the test would fail if the fallbacks were reordered or a branch dropped."""
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2}, raising=False)
+    assert drv.available_concurrency() == 3
+
+    def denied(pid):
+        raise OSError("affinity unavailable")
+
+    monkeypatch.setattr(os, "sched_getaffinity", denied, raising=False)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 7, raising=False)
+    assert drv.available_concurrency() == 7
+
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: None, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 5)
+    assert drv.available_concurrency() == 5
+
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    assert drv.available_concurrency() == 1, "a projection divided by zero is not smaller"
