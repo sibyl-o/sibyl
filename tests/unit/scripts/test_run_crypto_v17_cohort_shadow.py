@@ -204,3 +204,10 @@ def test_build_daemon_torn_checkpoint_degrades_loudly(script_module, tmp_path, c
         assert survivors == ["crypto_kan_v17"]
         torn = [r for r in caplog.records if "TORN CHECKPOINT" in r.getMessage()]
         assert len(torn) == 1 and torn[0].levelno == logging.ERROR
+        # Severity contract (panel): the torn path pages via ERROR and must
+        # never ALSO take the generic WARNING skip path (double-log = double
+        # page rules; WARNING-only = no page at all).
+        tft_warnings = [
+            r for r in caplog.records if r.levelno == logging.WARNING and "tft" in r.getMessage()
+        ]
+        assert tft_warnings == []
