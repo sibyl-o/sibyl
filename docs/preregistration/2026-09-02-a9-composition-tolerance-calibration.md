@@ -1113,3 +1113,16 @@ signed_by: dro (operator; decisions recorded in-session 2026-09-02,
            signature effected at the merge of PR #2093)
 signed_at: 2026-09-02 (merge of PR #2093)
 ```
+
+---
+
+### Forward-only provenance note, 2026-09-05 (adjudication of a parallel registration)
+
+A second A9 registration of the same amendment —
+`DRAFT-2026-09-02-a9-c4-tolerance-calibration.md` (#2087, τ = nearest-rank
+p95) — was operator-signed from a parallel session four minutes after this
+document merged (18:24:44Z vs 18:20:13Z; neither session could see the
+other). Operator adjudication 2026-09-05: **"#2093 stands, supersede
+#2087."** This document is the operative A9 registration; the parallel
+document carries a SUPERSEDED header and licenses nothing. No parameter of
+this document changed under this note.

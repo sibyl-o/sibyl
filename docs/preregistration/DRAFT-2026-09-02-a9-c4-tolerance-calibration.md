@@ -1,5 +1,22 @@
 # A9 — Criteria-Lane Amendment: C4 split-half tolerance calibration (DRAFT v2)
 
+> ⚠️ **SUPERSEDED — operator adjudication, 2026-09-05: "#2093 stands, supersede
+> #2087."** This document was a parallel session's registration of the same A9
+> amendment, operator-signed 2026-09-02 four minutes after the operative
+> document merged from another session (#2093 at 18:20:13Z; this one, #2087, at
+> 18:24:44Z; neither session could see the other). Both signatures were real
+> operator acts — the adjudication resolves the collision, not the provenance.
+> The OPERATIVE A9 registration is
+> `docs/preregistration/2026-09-02-a9-composition-tolerance-calibration.md`
+> (#2093): its τ is the 90% one-sided family-wise bound; this document's
+> nearest-rank p95 was never implemented and licenses nothing. The merged C4
+> driver (#2097) binds the operative document exclusively (`PREREG_REL`, the
+> §9-marker precondition, and the manifest's `prereg_sha256`). Kept for
+> provenance — a signed document is never deleted; never cite this file as the
+> A9 registration. Note the "F17" panel record this document cites
+> (`vs4_vs11_panel_F17_raw.md`) is a distinct panel run from the operative
+> document's F17/F18 rounds — a naming collision; both records stand.
+
 **Status: SIGNED — operator, 2026-09-02 (panel-reviewed F17, 7 legs; v2 is the
 adjudicated response). ⚠️ Quantile RESOLVED at sign-off: τ = the nearest-rank
 p95 of the familywise null, per this document's recommendation — the memo's
