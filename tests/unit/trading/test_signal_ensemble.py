@@ -1009,3 +1009,92 @@ class TestCarriedValuesAreIsolatedAndTypeChecked:
         b, _ = self._child("b", {"flag": False})
         out = await self._ens(a, b).on_market_data("TEST-1", _md())
         assert "flag" not in out[0].metadata
+
+
+class TestMetadataCannotKillATick:
+    """A metadata key is decoration on this path; the decision is not.
+
+    `Signal.metadata` is typed `Any`, so a value that refuses to be copied is
+    reachable without anyone doing anything wrong. Before the guard,
+    `copy.deepcopy` raised straight out of `_combine_signals`, out of
+    `on_market_data`, and killed the tick for EVERY contract in the batch --
+    trading a whole cycle for one undecorated key.
+
+    Drives the production path, matching this file's convention: calling
+    `_combine_signals` directly would not prove the tick survives.
+    """
+
+    class _Uncopyable:
+        def __deepcopy__(self, memo):
+            raise TypeError("this value refuses to be copied")
+
+        def __eq__(self, other):
+            return isinstance(other, type(self))
+
+        def __hash__(self):
+            return 0
+
+    def _child(self, name, meta):
+        sig = make_signal(strategy=name)
+        sig.metadata = dict(meta)
+        return FakeStrategy(name, [sig])
+
+    def _ens(self, *children):
+        roster = [*children, FakeStrategy("silent", [])]
+        return SignalEnsembleStrategy(roster, config=EnsembleConfig(min_agreement=0.0))
+
+    @pytest.mark.asyncio
+    async def test_an_uncopyable_value_is_dropped_not_raised(self):
+        bad = self._Uncopyable()
+        ens = self._ens(
+            self._child("a", {"weird": bad, "ok_key": "v"}),
+            self._child("b", {"weird": bad, "ok_key": "v"}),
+        )
+        out = await ens.on_market_data("TEST-1", _md())
+
+        assert len(out) == 1, "the tick must survive an uncopyable metadata value"
+        combined = out[0]
+        assert combined.metadata["ok_key"] == "v", "a good key must still carry"
+        assert "weird" not in combined.metadata
+        assert "weird" in combined.metadata.get("child_metadata_conflicts", []), (
+            "a dropped key needs a voice — a silent drop is how forecast_prob was lost"
+        )
+
+
+class TestForecastProbIsBlendedNotCarried:
+    """ADR-021 #24: the parent's `forecast_prob` is the BLEND, never a child's.
+
+    `_ENSEMBLE_OWNED_KEYS` excludes it from the generic carry, and the hand-copy
+    that computes the blend must still run AFTER the carry builds the dict. Two
+    regressions: the hand-copy moves before the dict is built, or someone deletes
+    it believing the new rule covers it.
+
+    The existing forecast_prob coverage uses children with NO stamp of their own,
+    so it cannot tell a blend from a carry. These children stamp DIFFERENT values
+    -- which the carry rule would drop and a naive carry would forge.
+    """
+
+    def _child(self, name, prob, model_prob):
+        sig = make_signal(strategy=name, model_prob=model_prob)
+        sig.metadata = {"forecast_prob": prob}
+        return FakeStrategy(name, [sig])
+
+    @pytest.mark.asyncio
+    async def test_differing_child_probs_yield_a_blend_equal_to_neither(self):
+        ens = SignalEnsembleStrategy(
+            [self._child("a", 0.80, 0.80), self._child("b", 0.60, 0.60), FakeStrategy("s", [])],
+            config=EnsembleConfig(min_agreement=0.0),
+        )
+        out = await ens.on_market_data("TEST-1", _md())
+        assert len(out) == 1
+        combined = out[0]
+
+        fp = combined.metadata.get("forecast_prob")
+        assert fp is not None, "a dropped forecast_prob is ADR-021 #24 back"
+        assert fp not in (0.80, 0.60), (
+            f"forecast_prob={fp} equals a CHILD's value — a child's probability "
+            "was forged as the group's blend"
+        )
+        assert fp == pytest.approx(combined.model_prob), (
+            "yes-side: the ledger's P(YES) must equal the blended model_prob"
+        )

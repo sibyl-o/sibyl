@@ -302,7 +302,25 @@ class SignalEnsembleStrategy(TradingStrategy):
                 # (the caller still holds it), so sharing a list or dict would let
                 # a later in-place mutation through the combined signal reach back
                 # and edit a decision that has already been made.
-                carried[key] = copy.deepcopy(first)
+                #
+                # Guarded because `metadata` is typed `Any`: a value that refuses
+                # to be copied (an open handle, a lock, a __deepcopy__ that
+                # raises) would otherwise propagate out of `_combine_signals`,
+                # out of `on_market_data`, and kill the tick for every contract
+                # in the batch. A metadata key is decoration on this path; the
+                # decision is not. Dropping the key is the safe direction, and it
+                # is recorded as a conflict so the loss has a voice rather than
+                # being silent -- which is exactly how `forecast_prob` was lost.
+                try:
+                    carried[key] = copy.deepcopy(first)
+                except Exception:  # noqa: BLE001 — a metadata key must never kill a tick
+                    logger.warning(
+                        "%s: metadata key %r could not be copied — dropped",
+                        signals[0].contract_id,
+                        key,
+                        exc_info=True,
+                    )
+                    conflicts.append(key)
             else:
                 conflicts.append(key)
 
