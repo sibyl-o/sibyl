@@ -382,6 +382,24 @@ A7_CATALOG_REL = "scripts/rsi_a7_collect.py"
 A7_CATALOG_SHA256 = "de1e07189e3a0ab5734f4bf9f291b0596575427a69ba74ed320f6af32abb03df"
 
 #: §6.1, hoisted so nothing generates before the non-generating checks pass.
+#: Preconditions ``--record-identity-baseline`` does NOT run, and why.
+#:
+#: The deadlock this closes (panel F25, three legs convergent): baseline mode is
+#: forced to W=1; the §6.1.6 projection at W=1 and registered scale is ~4,300 h
+#: on gmk's measured corpus and therefore ALWAYS refuses; and W>1 cannot launch
+#: without a baseline. The one mode that must precede every parallel launch
+#: could never complete. My own tests hid it by running at miniature scale,
+#: where the projection clears.
+#:
+#: Skipping the probe is the correct resolution rather than a workaround: the
+#: ceiling gates STUDIES. Baseline mode collects no analysis family, produces no
+#: verdict, exits off-contract, and generates exactly
+#: :func:`identity_probe_corpus_count` corpora — a fixed, bounded, disclosed
+#: cost that needs no projection to bound it. Every other precondition still
+#: runs, the sacrificial seam round-trip included, so a baseline is only ever
+#: recorded on a verified instrument.
+BASELINE_MODE_SKIPS: tuple[str, ...] = ("feasibility_probe",)
+
 PRECONDITION_ORDER: tuple[str, ...] = (
     "parameter_identity",
     "operator_signature",
@@ -639,6 +657,13 @@ class _Preflight:
     #: attempt as though the derivation had never happened.
     binding_cell: float | None = None
     artifacts: dict[str, str] = field(default_factory=dict)
+    #: §6.1 checks deliberately NOT run this attempt (see BASELINE_MODE_SKIPS).
+    preconditions_skipped: list[str] = field(default_factory=list)
+    #: Every OS process id that returned a corpus record, collected OUT OF BAND
+    #: by the task runner so ``worker_pid`` is stripped before a record can ever
+    #: reach a §6.3 writer — an execution detail must not be one new key away
+    #: from leaking into an artifact of record.
+    worker_pids: set[int] = field(default_factory=set)
     #: Amendment 1 regime, resolved by the ``operator_signature`` precondition.
     #: ``workers`` is set to the DECLARED W in :func:`run` before any check runs,
     #: so an early refusal records what the operator asked for; the amendment
@@ -966,6 +991,14 @@ def _apply_amendment_1(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
             precondition="worker_declaration",
         )
     if not st.amendment.in_force:
+        if cfg.record_identity_baseline:
+            raise StructuralRefusal(
+                "--record-identity-baseline is Amendment 1 §2.1 machinery — it records the "
+                "W=1 side of a gate only a parallel run consults — and the amendment is not "
+                f"in force: {st.amendment.detail}. An unsigned tree does not acquire a new "
+                "corpus-generating mode",
+                precondition="worker_declaration",
+            )
         if st.workers > 1:
             raise StructuralRefusal(
                 f"--workers {st.workers} requires Amendment 1 (parallel corpus generation), "
@@ -1000,6 +1033,19 @@ def _apply_amendment_1(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> N
     # which is the first point t_corpus is known; what is decided here is which W
     # that projection is computed at.
     effective = min(st.workers_declared, st.workers_available)
+    if st.workers_declared > 1 and effective <= 1:
+        # A declared W>1 that degraded to serial would ALSO skip the §2.1
+        # identity gate, which only runs at W>1 — a launch precondition
+        # bypassed by a property of the host rather than by a decision. The
+        # command line keeps one meaning: if it cannot be honoured, it refuses.
+        raise StructuralRefusal(
+            f"cannot honour --workers {st.workers_declared} on this host: "
+            f"{st.workers_available} effective worker. Running it serially would also skip "
+            "the Amendment 1 §2.1 byte-identity gate, which only runs at W > 1 — a launch "
+            "precondition silently bypassed by the size of the machine. Declare --workers 1 "
+            "to run serially on purpose",
+            precondition="worker_declaration",
+        )
     if effective < st.workers_declared:
         print(
             f"WORKER SHORTFALL: --workers {st.workers_declared} declared, this host offers "
@@ -1335,6 +1381,7 @@ def feasibility_record(
     workers_available: int | None = None,
     serial_island: int = 0,
     contingency: float = 1.0,
+    probe_corpora: int = 0,
     ceiling_hours: float = FEASIBILITY_CEILING_HOURS,
     amendment: str | None = None,
 ) -> dict[str, Any]:
@@ -1367,7 +1414,16 @@ def feasibility_record(
     (``wall_seconds_elapsed`` in the manifest metadata).
     """
     poolable = max(0, n_corpora - serial_island)
-    projected_hours = (poolable / workers + serial_island) * contingency * probe_seconds / 3600.0
+    study_hours = (poolable / workers + serial_island) * contingency * probe_seconds / 3600.0
+    # The §2.1 byte-identity gate's own corpora are WALL CLOCK the registered
+    # formula does not price, and under-projection is the one direction a
+    # feasibility gate must never fail in. They are added as a SEPARATE term
+    # rather than folded into N_gen, so the registered formula is still computed
+    # as registered and both numbers are legible in the artifact. Priced as
+    # fully SERIAL even though half of them run in the pool — being stricter
+    # than the registered formula is the allowed direction.
+    identity_probe_hours = probe_corpora * contingency * probe_seconds / 3600.0
+    projected_hours = study_hours + identity_probe_hours
     rec = {
         "probe_seconds": probe_seconds,
         "n_corpora_worst_case": n_corpora,
@@ -1377,6 +1433,9 @@ def feasibility_record(
         "workers_available": workers_available,
         "serial_island_corpora": serial_island,
         "contingency": contingency,
+        "study_projected_hours": study_hours,
+        "identity_probe_corpora": probe_corpora,
+        "identity_probe_projected_hours": identity_probe_hours,
         "projected_hours": projected_hours,
         "ceiling_hours": ceiling_hours,
         "amendment": amendment,
@@ -1390,9 +1449,18 @@ def feasibility_record(
                 "workers, and Amendment 1 §2.1 registers parallelism the machine can actually "
                 "provide, not a declaration it cannot honour."
             )
+        # only spell out the two terms when there ARE two: "= 4324.00 h =
+        # 4324.00 h" reads like a defect to the operator diagnosing the refusal
+        total = (
+            f"{study_hours:.2f} h + {probe_corpora} identity-probe corpora "
+            f"({identity_probe_hours:.2f} h) = {projected_hours:.2f} h"
+            if probe_corpora
+            else f"{projected_hours:.2f} h"
+        )
         raise StructuralRefusal(
             f"feasibility: ({poolable}/{workers} + {serial_island}) corpora x {contingency} x "
-            f"{probe_seconds:.3f}s = {projected_hours:.2f} h exceeds the {ceiling_hours} h "
+            f"{probe_seconds:.3f}s = {total} "
+            f"exceeds the {ceiling_hours} h "
             f"ceiling (§6.1.6 / A9-Q3"
             + (f", as amended by {amendment}" if amendment else "")
             + ") — the resolution is a signed amendment, never a smaller study."
@@ -1714,7 +1782,23 @@ def reduce_task(task: _CorpusTask, corpus: A7Corpus) -> dict[str, Any]:
     return rec
 
 
-def serial_task_runner(make: Callable[..., A7Corpus]) -> _TaskRunner:
+def _take_worker_pid(rec: dict[str, Any], observed: set[int]) -> dict[str, Any]:
+    """Move ``worker_pid`` out of the record and into the runner's tally.
+
+    The pid has to ride the record to cross a process boundary at all, but no
+    §6.3 writer should be one new key away from leaking an execution detail into
+    an artifact of record. So it leaves the runner in the tally and never in the
+    record: after this, a record simply has no pid to leak.
+    """
+    pid = rec.pop("worker_pid", None)
+    if pid is not None:
+        observed.add(int(pid))
+    return rec
+
+
+def serial_task_runner(
+    make: Callable[..., A7Corpus], *, observed_pids: set[int] | None = None
+) -> _TaskRunner:
     """The W=1 runner: generate and reduce each task in the calling process, in
     task order, through the caller's own ``make``.
 
@@ -1725,11 +1809,13 @@ def serial_task_runner(make: Callable[..., A7Corpus]) -> _TaskRunner:
     parallel path, it is the original path.
     """
 
+    observed = observed_pids if observed_pids is not None else set()
+
     def run(tasks: Sequence[_CorpusTask]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for task in tasks:
             corpus = make(task.index, cell=task.cell, drift=task.drift)
-            out.append(reduce_task(task, corpus))
+            out.append(_take_worker_pid(reduce_task(task, corpus), observed))
             del corpus
         return out
 
@@ -1835,7 +1921,9 @@ def _new_executor(workers: int, ctx: _WorkerContext) -> Executor:
     )
 
 
-def parallel_task_runner(ctx: _WorkerContext, workers: int) -> _TaskRunner:
+def parallel_task_runner(
+    ctx: _WorkerContext, workers: int, *, observed_pids: set[int] | None = None
+) -> _TaskRunner:
     """The W>1 runner: one corpus per pool task, records reassembled in TASK
     order regardless of completion order.
 
@@ -1860,45 +1948,59 @@ def parallel_task_runner(ctx: _WorkerContext, workers: int) -> _TaskRunner:
     corpora produce is read or recorded.
     """
 
+    observed = observed_pids if observed_pids is not None else set()
+
     def run(tasks: Sequence[_CorpusTask]) -> list[dict[str, Any]]:
         ordered = list(tasks)
         results: dict[int, dict[str, Any]] = {}
-        with _parallel_environment(), _new_executor(workers, ctx) as ex:
-            futures: list[Future[dict[str, Any]]] = [
-                ex.submit(_worker_task, task) for task in ordered
-            ]
-            for pos, fut in enumerate(futures):
-                try:
-                    results[pos] = fut.result()
-                except BaseException:
-                    for later in futures[pos + 1 :]:
-                        later.cancel()
-                    raise
-        return [results[pos] for pos in sorted(results)]
+        try:
+            with _parallel_environment(), _new_executor(workers, ctx) as ex:
+                futures: list[Future[dict[str, Any]]] = [
+                    ex.submit(_worker_task, task) for task in ordered
+                ]
+                for pos, fut in enumerate(futures):
+                    try:
+                        results[pos] = fut.result()
+                    except BaseException:
+                        for later in futures[pos + 1 :]:
+                            later.cancel()
+                        raise
+        except StructuralRefusal:
+            # a worker's own refusal, sealed exactly as a serial run would
+            raise
+        except KeyboardInterrupt:
+            # the operator interrupting the PARENT is not a scientific outcome
+            # and §7.5's no-partial-resume rule leaves nothing to seal
+            raise
+        except BaseException as exc:
+            # Deliberately BaseException and not Exception. CPython's
+            # `_process_worker` catches BaseException in the child and ships it
+            # back, so a worker `SystemExit` — or anything else off the Exception
+            # tree — is re-raised HERE, out of `fut.result()`, and would
+            # otherwise escape unsealed and exit 1 with no verdict.json. The pool
+            # is part of the instrument; an instrument failure is a refusal.
+            raise StructuralRefusal(
+                f"corpus generation failed — {type(exc).__name__}: {exc}",
+                precondition="corpus_generation",
+            ) from exc
+        return [_take_worker_pid(results[pos], observed) for pos in sorted(results)]
 
     return run
 
 
 def run_task_batch(tasks: Sequence[_CorpusTask], run: _TaskRunner) -> list[dict[str, Any]]:
-    """Run a batch and re-wrap anything that is not already a structural refusal.
+    """Run a batch and check the runner returned one record per task.
 
-    A worker's ``StructuralRefusal`` — including the ``A9DriftRefusal`` and
-    frozen-collector refusals :func:`make_corpus` already maps to one — is
-    re-raised UNCHANGED, so it seals exactly the verdict it would have sealed
-    serially, precondition and all. Anything else (a dead pool, an unpicklable
-    payload, an OOM-killed child) becomes a ``corpus_generation`` refusal rather
-    than escaping as a bare traceback: the pool is part of the instrument, and
-    an instrument failure is a refusal, never a datum.
+    Deliberately does NOT wrap exceptions. Sealing a stray ``ValueError`` as a
+    ``corpus_generation`` refusal is right for the POOL — where a dead child or
+    an unpicklable payload really is an instrument failure — and
+    :func:`parallel_task_runner` does it there. Doing it HERE would change the
+    serial path too: pre-Amendment-1 an unexpected exception inside a family
+    reached ``run()``'s wrapper and sealed as ``internal_error``, and a W=1 run
+    must stay byte-for-byte the study it was before the amendment, refusal
+    taxonomy included. Gating machinery has to be inert when it is not gating.
     """
-    try:
-        records = run(tasks)
-    except StructuralRefusal:
-        raise
-    except Exception as exc:  # noqa: BLE001 — sealed, not swallowed
-        raise StructuralRefusal(
-            f"parallel corpus generation failed — {type(exc).__name__}: {exc}",
-            precondition="corpus_generation",
-        ) from exc
+    records = run(tasks)
     if len(records) != len(tasks):  # pragma: no cover - defensive
         raise StructuralRefusal(
             f"corpus runner returned {len(records)} records for {len(tasks)} tasks",
@@ -1907,8 +2009,8 @@ def run_task_batch(tasks: Sequence[_CorpusTask], run: _TaskRunner) -> list[dict[
     return records
 
 
-def _assert_index_order(
-    records: Sequence[dict[str, Any]], want: Sequence[int], *, what: str
+def _assert_task_alignment(
+    records: Sequence[dict[str, Any]], tasks: Sequence[_CorpusTask], *, what: str
 ) -> None:
     """Amendment 1 §2.1's reassembly invariant, ASSERTED on the reassembled
     family rather than trusted from the runner.
@@ -1919,10 +2021,11 @@ def _assert_index_order(
     since every value involved is a plausible rate. Cheap check, catastrophic
     failure mode.
     """
-    got = [int(rec["index"]) for rec in records]
-    if got != list(want):
+    got = [(int(rec["index"]), float(rec["cell"])) for rec in records]
+    want = [(task.index, float(task.cell)) for task in tasks]
+    if got != want:
         raise StructuralRefusal(
-            f"{what} came back out of index order: got {got[:8]}... want {list(want)[:8]}... "
+            f"{what} came back out of index order: got {got[:6]}... want {want[:6]}... "
             "— §3.3's discordant-pair count zips the dose families POSITIONALLY, so an "
             "out-of-order family silently pairs the wrong corpora",
             precondition="family_reassembly",
@@ -1983,9 +2086,15 @@ def collect_h0_family(
         if same
         else [rec for rec, slot in zip(records, slots, strict=True) if slot == "one_x"]
     )
-    _assert_index_order(binding_recs, idx, what="the H0 binding-cell family")
+    # index AND dose: H0 submits each index twice, so an alignment check that
+    # pinned the index alone would accept a family whose binding and 1.0x
+    # records had been swapped WITHIN each pair — every index still ascending,
+    # every discordant pair inverted.
+    binding_tasks = [t for t, slot in zip(tasks, slots, strict=True) if slot == "binding"]
+    _assert_task_alignment(binding_recs, binding_tasks, what="the H0 binding-cell family")
     if not same:
-        _assert_index_order(one_x_recs, idx, what="the H0 1.0x re-dose family")
+        one_x_tasks = [t for t, slot in zip(tasks, slots, strict=True) if slot == "one_x"]
+        _assert_task_alignment(one_x_recs, one_x_tasks, what="the H0 1.0x re-dose family")
     if len(one_x_recs) != len(binding_recs):  # pragma: no cover - defensive
         raise StructuralRefusal(
             f"H0 re-dose family is short ({len(one_x_recs)} of {len(binding_recs)}) — "
@@ -2037,7 +2146,7 @@ def collect_drift_family(
     idx = list(indices)
     tasks = [_CorpusTask(index=r, cell=1.0, family=family, tau=tau, drift=drift) for r in idx]
     recs = run_task_batch(tasks, run)
-    _assert_index_order(recs, idx, what=f"the {family} family")
+    _assert_task_alignment(recs, tasks, what=f"the {family} family")
     n = len(recs)
     k = sum(1 for rec in recs if rec["fired"])
     return {
@@ -2119,6 +2228,14 @@ def identity_probe_plan(ov: _TestOverrides) -> tuple[list[_CorpusTask], list[_Co
     return serial, poolable
 
 
+def identity_probe_corpus_count(ov: _TestOverrides) -> int:
+    """How many corpora the §2.1 gate spends. Derived from the plan, never a
+    typed literal, so a probe that grew a corpus cannot silently go unpriced in
+    the §6.1.6 projection."""
+    serial, poolable = identity_probe_plan(ov)
+    return len(serial) + len(poolable)
+
+
 def _probe_entry(task: _CorpusTask, rec: dict[str, Any], *, serial: bool) -> dict[str, Any]:
     """One comparable row of the identity probe: WHICH corpus, and its digest."""
     return {
@@ -2145,6 +2262,14 @@ def run_identity_probe(
     serial_tasks, poolable_tasks = identity_probe_plan(ov)
     serial_recs = run_task_batch(serial_tasks, serial_run)
     poolable_recs = run_task_batch(poolable_tasks, poolable_run)
+    # the probe rows are compared POSITIONALLY against the recorded baseline, so
+    # a pooled half that came back in completion order would compare corpus r
+    # against corpus r' — three mismatched digests, and a refusal blaming
+    # parallelism for what was really a reassembly bug
+    _assert_task_alignment(serial_recs, serial_tasks, what="the identity probe's serial island")
+    _assert_task_alignment(
+        poolable_recs, poolable_tasks, what="the identity probe's pooled corpora"
+    )
     rows = [
         _probe_entry(task, rec, serial=True)
         for task, rec in zip(serial_tasks, serial_recs, strict=True)
@@ -2176,6 +2301,23 @@ def identity_baseline_payload(
             "h_blocks": ov.h_blocks,
             "slots_per_block": ov.slots_per_block,
             "n_rounds": ov.n_rounds,
+        },
+        # Amendment 1 §2.1 + panel F25: this mode does NOT run the §6.1.6
+        # feasibility probe, because the ceiling gates studies and this is not
+        # one. What replaces a projection is a fixed, disclosed cost, recorded
+        # here so the skip is legible from the artifact rather than only from
+        # the code that made it.
+        "cost": {
+            "corpora_generated": len(rows),
+            "preconditions_skipped": list(BASELINE_MODE_SKIPS),
+            "why_skipped": (
+                "the §6.1.6 ceiling gates STUDIES; this mode collects no analysis family, "
+                "reaches no verdict, exits off-contract, and generates exactly the corpora "
+                "listed in 'probe' — a bounded cost that needs no projection to bound it. "
+                "Gating it on the study projection would deadlock: baseline mode is W=1, the "
+                "W=1 study projection always refuses at registered scale, and W>1 cannot "
+                "launch without this file"
+            ),
         },
         "provenance": {
             "driver_sha256": _driver_sha(),
@@ -2461,7 +2603,10 @@ def _pre_operator_signature(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight)
     # reason the worker declaration is: `seam_round_trip_sacrificial` spends a
     # full corpus (~74 minutes on gmk), and a missing or wrong-study baseline is
     # answerable from a file read. The digests still wait for `identity_gate`.
-    if st.workers > 1 and not cfg.record_identity_baseline:
+    # `--feasibility-only` is exempt: it never opens a pool and never reaches
+    # the gate, so demanding a 7.4 h baseline before a 74-minute go/no-go probe
+    # would invert the point of having a probe at all.
+    if st.workers > 1 and not cfg.record_identity_baseline and not cfg.feasibility_only:
         _read_identity_baseline(_identity_baseline_path(cfg), ov, st, require_geometry_sha=False)
 
 
@@ -2706,6 +2851,9 @@ def _pre_feasibility_probe(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) 
         workers_available=st.workers_available,
         serial_island=AMENDMENT_1_SERIAL_ISLAND_CORPORA if in_force else 0,
         contingency=AMENDMENT_1_CONTINGENCY if in_force else 1.0,
+        # the gate runs iff this attempt is parallel, so its corpora are priced
+        # iff they will actually be spent
+        probe_corpora=identity_probe_corpus_count(ov) if st.workers > 1 else 0,
         ceiling_hours=st.ceiling_hours,
         amendment=st.amendment.name if in_force else None,
     )
@@ -2736,7 +2884,14 @@ def _preflight(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight | None = None
     requires the refusal to be checkable against.
     """
     st = st if st is not None else _Preflight()
+    skip = frozenset(BASELINE_MODE_SKIPS) if cfg.record_identity_baseline else frozenset()
     for name in PRECONDITION_ORDER:
+        if name in skip:
+            # recorded, never silent: `preconditions_run` means "ran", so a
+            # skipped check must not appear there — and an artifact of record
+            # must still say which check did not run, and that it was by design
+            st.preconditions_skipped.append(name)
+            continue
         st.trace.append(name)
         _PRECONDITIONS[name](cfg, ov, st)
     return st
@@ -2900,6 +3055,7 @@ def _common_metadata(cfg: _RunConfig, st: _Preflight) -> dict[str, Any]:
     """
     return {
         "preconditions_run": list(st.trace),
+        "preconditions_skipped": list(st.preconditions_skipped),
         "frozen_surface_sha256": dict(st.frozen_sha),
         "geometry_sha256": st.geometry_sha,
         "prereg_sha256": st.prereg_sha,
@@ -3121,15 +3277,18 @@ def _family_runner(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> _Task
     itself be a new code path.
     """
     if st.workers <= 1:
-        return serial_task_runner(_make_closure(cfg, ov, st))
-    return parallel_task_runner(_worker_context(ov, st), st.workers)
+        return serial_task_runner(_make_closure(cfg, ov, st), observed_pids=st.worker_pids)
+    return parallel_task_runner(_worker_context(ov, st), st.workers, observed_pids=st.worker_pids)
 
 
 def _identity_baseline_outcome(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     """``--record-identity-baseline``: measure the W=1 probe digests, seal them,
     and exit off-contract. No family is collected and no verdict is produced."""
-    serial = serial_task_runner(_make_closure(cfg, ov, st, persist=False))
+    serial = serial_task_runner(
+        _make_closure(cfg, ov, st, persist=False), observed_pids=st.worker_pids
+    )
     rows = run_identity_probe(ov, serial_run=serial, poolable_run=serial)
+    st.worker_pids_observed = len(st.worker_pids)
     payload = identity_baseline_payload(ov, st, rows)
     path = _identity_baseline_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3280,11 +3439,10 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
         run=run_tasks,
     )
     # Amendment 1 §2.1: the DECLARED W is a flag; this is how many OS processes
-    # really returned work. Recorded separately so "16 workers" is never taken
-    # on the flag's word alone.
-    st.worker_pids_observed = _observed_worker_pids(
-        [h0["binding"], h0["one_x"], h1["records"], h1p["records"]]
-    )
+    # really returned work. The runner tallied them as the records came back and
+    # STRIPPED the pid from each one, so this is read off the tally rather than
+    # scraped out of records that no longer carry it.
+    st.worker_pids_observed = len(st.worker_pids)
     # when the binding cell IS 1.0x, h0["one_x"] holds the very same records
     # as h0["binding"] (no re-dose happened) — writing them twice would
     # inflate per_corpus with records no second corpus ever produced, so the
@@ -3434,24 +3592,6 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     )
     print(json.dumps(verdict_obj, indent=2))
     return exit_code_for(outcome)
-
-
-def _observed_worker_pids(groups: Sequence[Sequence[dict[str, Any]]]) -> int:
-    """Count the DISTINCT OS process ids that returned a family record.
-
-    A measurement, not an introspection of the pool's private state: each record
-    carries the pid of the process that produced it. At ``W = 1`` this is 1 (the
-    parent).
-
-    It is NOT peak concurrency and must not be read as such. A
-    ``ProcessPoolExecutor`` replaces a worker that dies, so a run at ``W = 16``
-    that lost two children reports 18 — a true number that would license a false
-    conclusion if the field were named "realized workers". Declared, available
-    and effective W are recorded separately, and those three describe the
-    parallelism.
-    """
-    pids = {rec["worker_pid"] for group in groups for rec in group if "worker_pid" in rec}
-    return len(pids)
 
 
 def _generated_count(ov: _TestOverrides, h0: dict[str, Any]) -> int:
