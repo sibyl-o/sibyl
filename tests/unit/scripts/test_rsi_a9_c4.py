@@ -3215,7 +3215,7 @@ def test_the_derivation_cells_are_never_handed_to_the_task_runner(tmp_path, monk
 
 #: Everything §6.3 seals except the manifest. The manifest legitimately differs
 #: between a serial and a parallel attempt — it RECORDS the regime (workers,
-#: workers_realized, ceiling, amendment) and the elapsed wall clock — which is
+#: worker_pids_observed, ceiling, amendment) and the elapsed wall clock — which is
 #: exactly why the artifacts of record are the ones compared byte for byte.
 _BYTE_IDENTICAL_ARTIFACTS = tuple(
     name for name in drv.ARTIFACT_NAMES if name != drv.MANIFEST_FILE_NAME
@@ -3235,7 +3235,7 @@ def test_a_parallel_run_seals_BYTE_IDENTICAL_artifacts_to_a_serial_one(tmp_path,
     Three real runs, no stubs beyond the usual ``_mini_env`` scale seam: the
     W=1 baseline recording, a full W=1 study, and a full W=2 study whose
     generation really does cross a process boundary (asserted via
-    ``workers_realized``). Every §6.3 artifact except the manifest is compared
+    ``worker_pids_observed``). Every §6.3 artifact except the manifest is compared
     as RAW BYTES.
 
     The clock is the one thing pinned rather than measured: the sacrificial
