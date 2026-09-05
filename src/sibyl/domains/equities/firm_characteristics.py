@@ -764,11 +764,30 @@ class FirmCharacteristicsCalculator:
         # Beta (requires aligned market returns)
         has_market = len(market_returns) > 0
         if has_market:
-            # Align by taking the last min(n, len(market)) observations
-            m = market_returns.values.astype(float)
-            overlap = min(len(r), len(m))
-            r_aligned = r[-overlap:]
-            m_aligned = m[-overlap:]
+            # Align on the INDEX, never by position.
+            #
+            # The previous version took the last `min(len(r), len(m))` observations
+            # of each series. That is correct only while the two are the same
+            # length: one extra or missing row shifts every pair by a session, and
+            # daily equity returns have near-zero autocorrelation, so beta
+            # collapses toward zero. A live market exposure then reads as absent —
+            # the silencing direction, and invisible to drift monitors because
+            # training and serving share this same function.
+            #
+            # It was reachable. `equity_feature_assembly.py` coarsened a tz-aware
+            # `as_of` to a date STRING; session stamps sit at 04:00:00+00:00 (ET
+            # midnight in UTC) and the string parses to 00:00:00+00:00, so the
+            # market frame silently lost the as_of session that the ticker frame
+            # kept. On the checked-in AAPL/SPY parquet that moved beta from 1.2474
+            # to -0.0694 — AAPL reported as a slightly NEGATIVE-beta name.
+            #
+            # Both series carry a DatetimeIndex at every production call site, so
+            # the join is available. An empty intersection yields NaN below rather
+            # than a number computed from two unrelated periods: a fabricated
+            # verdict is worse than an absent one.
+            r_s, m_s = returns.align(market_returns, join="inner")
+            r_aligned = r_s.values.astype(float)
+            m_aligned = m_s.values.astype(float)
 
             # Remove NaN pairs
             valid = ~(np.isnan(r_aligned) | np.isnan(m_aligned))
@@ -1006,7 +1025,20 @@ def compute_gkx_features(
     # when there is enough history (>20 rows) for a stable beta estimate.
     spy_rets: pd.Series | None = None
     if spy_prices is not None and not spy_prices.empty:
-        spy_pit = spy_prices[spy_prices["date"] <= as_of].sort_values("date")
+        # A date-only `as_of` means "through the END of that session", not
+        # "before its stamp". Session stamps sit at 04:00:00+00:00 (ET midnight
+        # in UTC) while the string 'YYYY-MM-DD' parses to 00:00:00+00:00, so a
+        # naive `<=` silently excluded the as_of session from the MARKET frame
+        # while the ticker frame — filtered upstream with the tz-aware value —
+        # kept it. The date join in `risk_features` now prevents that mismatch
+        # from LAGGING the pairing; this stops it losing the observation at all.
+        _cut = pd.Timestamp(as_of)
+        _d = spy_prices["date"]
+        if _cut.tzinfo is None and getattr(_d.dt, "tz", None) is not None:
+            _mask = _d.dt.tz_convert("UTC").dt.normalize() <= _cut.normalize().tz_localize("UTC")
+        else:
+            _mask = _d <= _cut
+        spy_pit = spy_prices[_mask].sort_values("date")
         if len(spy_pit) > 20:
             spy_rets = spy_pit.set_index("date")["close"].pct_change().dropna()
 
