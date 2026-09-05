@@ -41,40 +41,73 @@ reduction of `R₀`/`R₁`/`R₁′`."* This is that amendment.
 
 ### 2.1 Parallel corpus generation is registered
 
-Corpus generation MAY be distributed across `W` worker processes (one
-corpus per task). Identity argument, verified in the profiling study:
+Corpus generation MAY be distributed across `W` worker processes, one
+corpus per task — **except the two serial islands below, which are
+indivisible**. Identity argument, verified in the profiling study:
 
 - Every random draw on the generation path is derived from per-corpus
   keys (`random.Random(<derived key>)` or BLAKE2b; grep-verified across
-  all seven modules — no unseeded or global-stream RNG), so corpus bytes
-  are **invariant to scheduling and interleaving**. A corpus generated at
-  seed `r` under `W = 16` is byte-identical to the same corpus under
-  `W = 1` (the byte-identity harness from the profiling study is the
-  acceptance test, run per deploy).
+  all seven modules — no process-wide or unseeded RNG; the only shared
+  stream is the registered derivation bootstrap stream named in island
+  №1), so corpus bytes are **invariant to scheduling and interleaving**,
+  and MUST NOT depend on tmp path, PID, or wall time.
 - Each corpus uses its own `mkdtemp` ledger; no shared mutable state;
   `geom`/batches are never mutated; `OMP_NUM_THREADS=1` per worker.
-- Two serial islands are preserved verbatim: the derivation corpus's
-  three nuisance cells remain sequential on the single registered
-  bootstrap stream (§4.3, one seed, cells in registered grid order), and
-  family records are reassembled in index order before any paired
-  statistic (the discordant-pair zip is positional).
+- **Serial island №1 (MUST; violating it invalidates the run):** the
+  derivation corpus's three nuisance cells are ONE non-preemptible
+  serial task — one seed, the single registered bootstrap stream (§4.3),
+  cells in registered grid order; they MUST NOT be distributed,
+  independently seeded, retried per cell, or reordered. The pool
+  receives only the other `N_gen − 3` corpora (the sacrificial corpus
+  and the probe's timing corpus also run serially in the main process,
+  as §6.1 already requires). Task accounting: `N_gen` counts
+  generation-equivalents (3,204); the scheduler holds `N_gen − 3` pool
+  tasks plus the one island.
+- **Serial island №2 (MUST; same invalidation rule):** no paired
+  statistic or order-sensitive reduction may run until family records
+  are reassembled in registered index order (the H₀ discordant-pair zip
+  is positional); completion order is never an ordering.
+
+**The byte-identity harness is a HARD GATE, not an operational nicety.**
+Before any C4 generation at `W > 1`, the deployed driver must verify —
+against pre-recorded `W = 1` digests on pinned seeds that include the
+complete three-cell derivation island — that `W > 1` output is
+byte-identical; any mismatch ⇒ `STRUCTURAL_REFUSAL`, no corpus, no
+verdict. The harness identity (its inputs' digests, coverage, and pass
+result) is recorded in `manifest.json` for the attempt.
 
 `W` is an **execution property, not a statistical parameter**: it cannot
-appear in the §7.5 parameter set (corpus bytes do not depend on it) and
-is instead recorded per attempt in `manifest.json` metadata as an
-artifact of record.
+appear in the §7.5 parameter set (corpus bytes do not depend on it — the
+hard gate above is what keeps that true) and is instead recorded per
+attempt in `manifest.json` metadata as an artifact of record. `W` is the
+positive integer worker-process concurrency **actually provisioned** for
+the attempt, fixed before the probe: `1 ≤ W ≤ N_gen − 3`; declared and
+realized peak concurrency are both recorded, and a provisioning
+shortfall re-projects at the effective `W` (refusing if the re-projection
+breaches the ceiling). Changing `W` between attempts is execution
+metadata only and never regenerates a corpus under different keys.
 
 ### 2.2 The ceiling and its projection become worker-aware
 
-- Ceiling: **336 h (14 days) wall-clock**, replacing 24 h.
+- Ceiling: **336 h (14 days) wall-clock**, replacing 24 h. The ceiling
+  gates the PROJECTION (a refusal decision made before generation);
+  realized wall time is additionally recorded in the manifest after the
+  run, but does not retroactively kill a running study.
 - Probe projection: the probe still times ONE corpus generation serially
-  (`t_corpus`), then projects `wall = (N_gen × 1.10 × t_corpus) / W`,
-  with `W` declared at launch and echoed in the manifest. Projection
-  above 336 h ⇒ the same STRUCTURAL_REFUSAL as before.
+  (`t_corpus`), then projects, carrying serial island №1 as an explicit
+  serial tail (`S = 3`):
+  `wall = ((N_gen − S)/W + S) × 1.10 × t_corpus`,
+  with `W` declared at launch per §2.1 and echoed in the manifest. The
+  formula's floor at `S × 1.10 × t_corpus` makes an absurd `W`
+  physically honest. Projection above 336 h ⇒ the same
+  STRUCTURAL_REFUSAL as before.
 - The `1.10` contingency multiplier is registered here: the profiling
   study measured H₁'s eligible-forcing redraws adding ≲10% on the ~31%
   of the budget that carries drift; a flat 1.10 on the whole projection
-  over-counts (refuses earlier — the conservative direction).
+  over-counts (refuses earlier — the conservative direction). Parallel
+  I/O or memory contention is NOT separately modeled: the ≈2.7-day
+  margin between the §2.3 projection and the ceiling is the registered
+  allowance for it, and the recorded realized wall time is the check.
 
 ### 2.3 The worst-case count is corrected
 
@@ -82,9 +115,16 @@ artifact of record.
 + 200 = 3,204`, superseding the operative document's `3,202` (its formula
 priced the derivation as one corpus while §3.1 doses it at three cells —
 an arithmetic error in the registered text, already disclosed beside the
-gate in #2097's artifacts). At gmk's measured `t_corpus = 4,417.5 s` and
-`W = 16`: `(3,204 × 1.10 × 4,417.5 s)/16 ≈ 270 h ≈ 11.3 days` — inside
-the new ceiling with margin for the probe's own run-to-run variance.
+gate in #2097's artifacts). **Fence, stated so it cannot be misquoted:
+3,204 is the probe's `N_gen` only; the +2 are the §3.1 derivation cells
+already in the operative design; `R₀`, `R₁`, `R₁′` and every
+confirmation/calibration count are unchanged.** (The operative
+document's `3,202` appears only in its §6.1.6 arithmetic and the §9 Q3
+answer that quotes it; both are superseded together by this section.)
+At gmk's measured `t_corpus = 4,417.5 s` and `W = 16`:
+`((3,204 − 3)/16 + 3) × 1.10 × 4,417.5 s ≈ 275 h ≈ 11.5 days` — inside
+the new ceiling with ≈2.5 days of margin for probe run-to-run variance
+and parallel contention.
 
 ## §3 What does NOT change
 
@@ -103,11 +143,18 @@ pre-amendment attempt and a post-amendment attempt share the same
 ## §4 Identification
 
 Nothing registered here can influence WHICH verdict fires — only whether
-the study runs at all. Parallelism is verdict-neutral by byte-identity;
-the ceiling raise can only convert a refusal into a run; the 1.10 factor
-and the 3,204 correction only make refusal more likely, never less. The
-operator has seen no C4 corpus (none exists); the A8 winning-lever
-constraint is untouched.
+the study runs at all. Parallelism is verdict-neutral by byte-identity
+(enforced by the §2.1 hard gate, not assumed); the 1.10 factor, the
+serial-tail term, and the 3,204 correction each, in isolation, only make
+refusal more likely. The amendment's only anti-refusal provisions are
+the ceiling raise and registered parallelism themselves — and neither is
+a license to lower any `R`, retune τ, or alter a statistic if 336 h
+still cannot be met; that failure routes back to a further signed
+amendment or the memo's option-3, never to a quieter study. This is the
+§6.1.6 compute-budget amendment, not a §7.5 parameter amendment: any
+future change to `R`/τ/seeds/statistics needs its own signed amendment
+and a new `param_sha`. The operator has seen no C4 corpus (none
+exists); the A8 winning-lever constraint is untouched.
 
 ## §5 Sign-off surface
 
