@@ -84,6 +84,7 @@ def _build_daemon(config_path: Path, data_dir: Path):
     from sibyl.domains.crypto.dist_model import DIST_ARCHITECTURE
     from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
     from sibyl.domains.crypto.parser import CryptoContractParser
+    from sibyl.atomic_io import CheckpointIntegrityError
     from sibyl.domains.crypto.single_expert_predictor import SingleExpertPredictor
 
     config = CohortShadowConfig.from_toml(config_path)
@@ -168,6 +169,19 @@ def _build_daemon(config_path: Path, data_dir: Path):
                     models_root=config.models_root,
                     architecture=architecture,
                 )
+            )
+        except CheckpointIntegrityError as exc:
+            # A TORN checkpoint (weights/config from different save() calls —
+            # the #2101 mixed-write window, now loud). One torn arch must not
+            # take the other four down: skip it and keep serving. ERROR (not
+            # warning) with a stable signature so log review pages it — the
+            # artifact stays broken until the next weekly retrain re-saves it
+            # (or an operator runs train_crypto_v17_cohort.py --arch now).
+            logger.error(
+                "v17 cohort: TORN CHECKPOINT — skipping %s/%s until re-saved: %s",
+                model_id,
+                architecture,
+                exc,
             )
         except (FileNotFoundError, ValueError, RuntimeError) as exc:
             logger.warning(
