@@ -47,6 +47,20 @@ logger = logging.getLogger(__name__)
 #: exactly the defect ADR-028 exists to end.
 SAMPLING_BASIS = "shared_calendar_cross_section"
 
+#: What the weights are FIT on, and what they are SCORED on. Equal today, and
+#: named separately on purpose: `autopilot/equities_gate.py` refuses to use an
+#: artifact's rank_ic as a promotion bar when these two differ, because that is
+#: what depresses v7's 0.0474 against its own 0.0563 recipe bar.
+#:
+#: Stamped from ONE constant, the producer could only ever emit the
+#: not-handicapped value — so a future change that scores on a different basis
+#: than it fits would keep asserting "clean" and the gate would accept a
+#: handicapped artifact. That is the metadata-that-does-not-describe-reality
+#: failure the gate exists to prevent. Splitting them here makes such a change
+#: a one-line edit the gate can actually see.
+TRAINING_BASIS = SAMPLING_BASIS
+SCORING_BASIS = SAMPLING_BASIS
+
 #: Probability of Backtest Overfitting must sit below this to certify a
 #: model. Documented as a HARD REQUIREMENT (see the crypto retrain
 #: checklist) and consumed downstream by ``autopilot.overfitting_gate``.
@@ -2296,7 +2310,24 @@ class EquitiesModelTrainer:
             # Stamped from a module constant tied to the sampling CODE, not from a
             # config value, so the label cannot drift from what actually happened:
             # the shared calendar is unconditional in `_build_feature_matrix`.
-            "metrics": {**metrics, "basis": SAMPLING_BASIS},
+            # `artifact_*_on_basis` is the PRODUCER half of the handicap check in
+            # `autopilot/equities_gate.py`, which refuses to use an artifact's
+            # rank_ic as a promotion bar when the weights were FIT on one basis and
+            # SCORED on another — v7's number is depressed exactly that way, which is
+            # why its 0.0474 sits below its own 0.0563 recipe bar.
+            #
+            # Without this, those two keys existed ONLY in v7's metadata, hand-written
+            # during the ADR-028 rebaseline, so the consumer would have been inert for
+            # every future model: fields absent, handicap unprovable, fallback taken.
+            # A freshly trained model fits and scores on the same basis, so stamping
+            # both is not a formality — it is the positive evidence that this artifact
+            # is NOT handicapped, which is what lets the gate fall back honestly.
+            "metrics": {
+                **metrics,
+                "basis": SAMPLING_BASIS,
+                "artifact_trained_on_basis": TRAINING_BASIS,
+                "artifact_scored_on_basis": SCORING_BASIS,
+            },
             "regime_weight_alpha": self.config.regime_weight_alpha,
             "training_time_seconds": round(training_time, 1),
             "trained_at": datetime.now(UTC).isoformat(),
