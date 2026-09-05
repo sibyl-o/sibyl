@@ -3177,6 +3177,12 @@ def test_the_identity_gate_refuses_a_tampered_digest(tmp_path, monkeypatch):
     assert "digest" in verdict["detail"] and "0000000000" in verdict["detail"]
     assert "h1_prime" in verdict["detail"]
 
+    # GLM F26: the sealed REFUSAL manifest must record how many worker
+    # processes actually returned work — a success-only field sealed a false
+    # 0 here, masking that the pool DID engage before the gate refused.
+    manifest = json.loads((cfg.out_dir / "manifest.json").read_text())
+    assert manifest["attempts"][-1]["metadata"]["worker_pids_observed"] >= 2
+
 
 @pytest.mark.timeout(600)
 def test_a_baseline_recorded_for_a_different_study_refuses(tmp_path, monkeypatch):
@@ -3382,6 +3388,7 @@ def test_a_worker_shortfall_RE_PROJECTS_and_refuses_when_that_breaches(
         n_corpora=3204,
         n_corpora_actual=3204,
         workers=16,
+        workers_declared=16,
         serial_island=3,
         contingency=1.10,
         ceiling_hours=336.0,
@@ -3716,6 +3723,7 @@ def test_the_identity_probe_is_PRICED_and_both_terms_are_disclosed():
         n_corpora=10,
         n_corpora_actual=10,
         workers=2,
+        workers_declared=2,
         serial_island=3,
         contingency=1.0,
         probe_corpora=6,
@@ -3890,3 +3898,34 @@ def test_available_concurrency_reads_the_affinity_mask(monkeypatch):
 
     monkeypatch.setattr(os, "cpu_count", lambda: None)
     assert drv.available_concurrency() == 1, "a projection divided by zero is not smaller"
+
+
+def test_feasibility_record_refuses_an_undeclared_parallel_W():
+    """(GLM F26) workers_declared is a load-bearing disclosure field: defaulting
+    it to the EFFECTIVE W at W>1 would erase a shortfall from the record."""
+    with pytest.raises(ValueError, match="workers_declared is required"):
+        drv.feasibility_record(probe_seconds=10.0, n_corpora=3204, n_corpora_actual=3204, workers=4)
+    # W=1 stays unambiguous: declared defaults to 1 truthfully
+    rec = drv.feasibility_record(probe_seconds=10.0, n_corpora=3202, n_corpora_actual=3204)
+    assert rec["workers_declared"] == 1
+
+
+def test_identity_baseline_under_feasibility_only_refuses(tmp_path, capsys):
+    """(GLM F26) --identity-baseline is never read by --feasibility-only; a flag
+    the run ignores must refuse, not vanish."""
+    with pytest.raises(SystemExit) as exc:
+        drv.main(
+            [
+                "--out-dir",
+                str(tmp_path / "out"),
+                "--geometry",
+                str(tmp_path / "geom.npz"),
+                "--feasibility-only",
+                "--workers",
+                "4",
+                "--identity-baseline",
+                str(tmp_path / "b.json"),
+            ]
+        )
+    assert exc.value.code == 1
+    assert "never read under --feasibility-only" in capsys.readouterr().err
