@@ -244,6 +244,11 @@ def save_expert_checkpoint(
 
     save_dir = Path(path)
     save_dir.mkdir(parents=True, exist_ok=True)
+    # The pre-conversion writer used json.dumps(..., default=str) — configs
+    # here can carry numpy scalars / Paths / datetimes. atomic_checkpoint_save
+    # serializes without a default, so stringify-sanitize FIRST or a save
+    # that used to succeed raises TypeError mid-save.
+    config = json.loads(json.dumps(config, default=str))
     # Config committed FIRST (carrying the staged weights' hash), weights
     # renamed LAST: every crash state is consistent or fails loud at load.
     atomic_checkpoint_save(state_dict, save_dir / "model.pt", config, save_dir / "config.json")
