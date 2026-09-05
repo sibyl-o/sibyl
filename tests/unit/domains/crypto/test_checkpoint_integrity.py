@@ -1,8 +1,10 @@
 """Weights-hash commit-marker integrity checks for the dl-experts checkpoint blast radius.
 
-Parametrized over the five crypto sequence models that share the atomic
-checkpoint save()/load() pattern (torch weights ``.pt`` + ``config.json``
-sidecar carrying ``weights_sha256``): TFT, Mamba, iTransformer, KAN, WaveNet.
+Parametrized over the five ORIGINAL crypto sequence models (TFT, Mamba,
+iTransformer, KAN, WaveNet — PR #2101) plus five more swept onto the same
+``atomic_checkpoint_save`` pattern by CKPT-FU-2 (FinCast, Diffusion,
+ChronosLite, PatchTST, GNN): torch weights ``.pt`` + ``config.json`` sidecar
+carrying ``weights_sha256``.
 """
 
 from __future__ import annotations
@@ -17,9 +19,14 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from sibyl.atomic_io import CheckpointIntegrityError  # noqa: E402
+from sibyl.domains.crypto.chronos_lite import ChronosLiteModel  # noqa: E402
+from sibyl.domains.crypto.diffusion_model import DiffusionConfig, DiffusionForecaster  # noqa: E402
+from sibyl.domains.crypto.fincast_expert import FinCastConfig, FinCastExpert  # noqa: E402
+from sibyl.domains.crypto.gnn_model import GNNConfig, GNNCryptoModel  # noqa: E402
 from sibyl.domains.crypto.itransformer_model import ITransformerModel  # noqa: E402
 from sibyl.domains.crypto.kan_model import KANModel  # noqa: E402
 from sibyl.domains.crypto.mamba_model import MambaCryptoModel  # noqa: E402
+from sibyl.domains.crypto.patch_tst_model import PatchTSTModel  # noqa: E402
 from sibyl.domains.crypto.tft_model import TFTCryptoModel  # noqa: E402
 from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel  # noqa: E402
 
@@ -57,6 +64,60 @@ def _make_wavenet() -> tuple[Any, str]:
     return model, "wavenet.pt"
 
 
+def _make_fincast() -> tuple[Any, str]:
+    cfg = FinCastConfig(lookback=10, d_model=16, n_heads=2, n_layers=1, d_ff=32)
+    model = FinCastExpert(input_dim=5, config=cfg)
+    model._fitted = True
+    return model, "fincast.pt"
+
+
+def _make_diffusion() -> tuple[Any, str]:
+    cfg = DiffusionConfig(
+        lookback=10,
+        hidden_dim=16,
+        n_gru_layers=1,
+        n_diffusion_steps=10,
+        n_inference_steps=5,
+        n_samples=3,
+    )
+    model = DiffusionForecaster(input_dim=5, config=cfg)
+    model._fitted = True
+    return model, "diffusion.pt"
+
+
+def _make_chronos_lite() -> tuple[Any, str]:
+    model = ChronosLiteModel(
+        lookback=16, n_channels=5, d_model=32, n_heads=2, n_layers=1, dim_ff=32
+    )
+    model._fitted = True
+    return model, "chronos_lite.pt"
+
+
+def _make_patch_tst() -> tuple[Any, str]:
+    model = PatchTSTModel(
+        input_dim=10, lookback=6, patch_size=3, d_model=16, n_heads=2, n_layers=1, d_ff=32
+    )
+    model._fitted = True
+    return model, "patch_tst_model.pt"
+
+
+def _make_gnn_crypto() -> tuple[Any, str]:
+    cfg = GNNConfig(
+        lookback=10,
+        n_assets=3,
+        hidden_dim=8,
+        n_gnn_layers=1,
+        n_temporal_layers=1,
+        dropout=0.0,
+        learn_adjacency=True,
+        node_embed_dim=4,
+        asset_names=["BTC", "ETH", "SOL"],
+    )
+    model = GNNCryptoModel(input_dim=5, config=cfg)
+    model._fitted = True
+    return model, "gnn_model.pt"
+
+
 # name -> (factory, model class)
 _FACTORIES: dict[str, tuple[Any, Any]] = {
     "tft": (_make_tft, TFTCryptoModel),
@@ -64,6 +125,11 @@ _FACTORIES: dict[str, tuple[Any, Any]] = {
     "itransformer": (_make_itransformer, ITransformerModel),
     "kan": (_make_kan, KANModel),
     "wavenet": (_make_wavenet, WaveNetCryptoModel),
+    "fincast": (_make_fincast, FinCastExpert),
+    "diffusion": (_make_diffusion, DiffusionForecaster),
+    "chronos_lite": (_make_chronos_lite, ChronosLiteModel),
+    "patch_tst": (_make_patch_tst, PatchTSTModel),
+    "gnn_crypto": (_make_gnn_crypto, GNNCryptoModel),
 }
 
 

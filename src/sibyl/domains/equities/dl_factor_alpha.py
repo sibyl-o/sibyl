@@ -21,12 +21,20 @@ Requires: ``torch>=2.0`` (optional dep, ``pip install 'sibyl[deep]'``).
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from sibyl.atomic_io import (
+    CheckpointIntegrityError,
+    atomic_checkpoint_save,
+    atomic_write_bytes,
+    sha256_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -375,8 +383,6 @@ class DLFactorAlphaModel:
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        torch.save(self._net.state_dict(), save_dir / "factor_ae.pt")
-
         meta = {
             "input_dim": self._input_dim,
             "n_factors": self.config.n_factors,
@@ -387,15 +393,22 @@ class DLFactorAlphaModel:
             "batch_size": self.config.batch_size,
             "fitted": self._fitted,
         }
-        (save_dir / "config.json").write_text(json.dumps(meta, indent=2))
 
-        # Save training statistics for standardization at inference time
+        # stats.npz is a RESIDUAL extra file (brief: multi-file sites don't
+        # force into the 2-file helper) — atomic on its own but not part of
+        # the hash-verified pair below, so a crash between these two writes
+        # can still leave stats.npz out of sync with an otherwise-consistent
+        # factor_ae.pt + config.json (accepted residual, see module note).
         assert self._train_mean is not None
         assert self._train_std is not None
-        np.savez(
-            save_dir / "stats.npz",
-            mean=self._train_mean,
-            std=self._train_std,
+        buf = io.BytesIO()
+        np.savez(buf, mean=self._train_mean, std=self._train_std)
+        atomic_write_bytes(save_dir / "stats.npz", buf.getvalue())
+
+        # Config committed FIRST (carrying the staged weights' hash), weights
+        # renamed LAST: every crash state is consistent or fails loud at load.
+        atomic_checkpoint_save(
+            self._net.state_dict(), save_dir / "factor_ae.pt", meta, save_dir / "config.json"
         )
 
     @classmethod
@@ -415,6 +428,18 @@ class DLFactorAlphaModel:
         _check_torch()
         load_dir = Path(path)
         meta = json.loads((load_dir / "config.json").read_text())
+        weights_path = load_dir / "factor_ae.pt"
+        expected_sha256 = meta.get("weights_sha256")
+        if expected_sha256 is not None:
+            actual_sha256 = sha256_file(weights_path)
+            if actual_sha256 != expected_sha256:
+                raise CheckpointIntegrityError(
+                    f"dl_factor_alpha checkpoint at {load_dir}: weights_sha256 mismatch "
+                    f"(config expects {expected_sha256}, weights file hashes to "
+                    f"{actual_sha256}) — config.json and factor_ae.pt come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before weights_sha256 existed — load as before.
 
         config = DLFactorConfig(
             n_factors=meta["n_factors"],
@@ -433,9 +458,7 @@ class DLFactorAlphaModel:
             hidden_dims=config.hidden_dims,
             dropout=config.dropout,
         )
-        model._net.load_state_dict(
-            torch.load(load_dir / "factor_ae.pt", weights_only=True, map_location="cpu")
-        )
+        model._net.load_state_dict(torch.load(weights_path, weights_only=True, map_location="cpu"))
         model._net.eval()
         model._fitted = meta.get("fitted", True)
 

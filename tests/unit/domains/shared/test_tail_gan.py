@@ -197,3 +197,70 @@ class TestTailGANImportGuard:
         from sibyl.domains.shared.tail_gan import _check_torch
 
         _check_torch()  # Should not raise
+
+
+class TestTailGANCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load().
+
+    generator.pt is the hash-verified PRIMARY paired with tail_gan_meta.json;
+    discriminator.pt is an atomic-but-unverified RESIDUAL (see save()'s comment).
+    """
+
+    def _make_fitted_gan(self, tail_data):
+        from sibyl.domains.shared.tail_gan import TailGAN
+
+        X, y = tail_data
+        gan = TailGAN(n_epochs=5, random_state=42)
+        gan.fit(X, y)
+        return gan
+
+    def test_save_load_records_matching_hash(self, tail_data, tmp_path) -> None:
+        import hashlib
+
+        from sibyl.domains.shared.tail_gan import TailGAN
+
+        gan = self._make_fitted_gan(tail_data)
+        save_dir = tmp_path / "tail_gan"
+        gan.save(str(save_dir))
+
+        meta = json.loads((save_dir / "tail_gan_meta.json").read_text())
+        assert "weights_sha256" in meta
+
+        actual = hashlib.sha256((save_dir / "generator.pt").read_bytes()).hexdigest()
+        assert meta["weights_sha256"] == actual
+
+        loaded = TailGAN.load(str(save_dir))
+        assert loaded._feature_dim == gan._feature_dim
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, tail_data, tmp_path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+        from sibyl.domains.shared.tail_gan import TailGAN
+
+        gan = self._make_fitted_gan(tail_data)
+        other = self._make_fitted_gan(tail_data)
+
+        save_dir = tmp_path / "tail_gan"
+        gan.save(str(save_dir))
+        other_dir = tmp_path / "tail_gan_other"
+        other.save(str(other_dir))
+
+        # Tear the PRIMARY (generator.pt) — the one hash-verified by the meta json.
+        (save_dir / "generator.pt").write_bytes((other_dir / "generator.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            TailGAN.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, tail_data, tmp_path) -> None:
+        from sibyl.domains.shared.tail_gan import TailGAN
+
+        gan = self._make_fitted_gan(tail_data)
+        save_dir = tmp_path / "tail_gan"
+        gan.save(str(save_dir))
+
+        meta_path = save_dir / "tail_gan_meta.json"
+        meta = json.loads(meta_path.read_text())
+        del meta["weights_sha256"]
+        meta_path.write_text(json.dumps(meta))
+
+        loaded = TailGAN.load(str(save_dir))
+        assert loaded._feature_dim == gan._feature_dim

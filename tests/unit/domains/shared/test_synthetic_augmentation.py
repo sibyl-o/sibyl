@@ -108,3 +108,68 @@ class TestVAEAugmentor:
         monkeypatch.setattr(mod, "torch", None)
         with pytest.raises(ImportError, match="PyTorch"):
             mod.VAEAugmentor()
+
+
+class TestVAEAugmentorCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load()."""
+
+    def _make_fitted_aug(self, tail_data):
+        from sibyl.domains.shared.synthetic_augmentation import VAEAugmentor, VAEConfig
+
+        X, y = tail_data
+        aug = VAEAugmentor(VAEConfig(n_epochs=2))
+        aug.fit(X, y)
+        return aug
+
+    def test_save_load_records_matching_hash(self, tail_data, tmp_path) -> None:
+        import hashlib
+        import json
+
+        from sibyl.domains.shared.synthetic_augmentation import VAEAugmentor
+
+        aug = self._make_fitted_aug(tail_data)
+        save_dir = tmp_path / "vae_aug"
+        aug.save(str(save_dir))
+
+        meta = json.loads((save_dir / "vae_meta.json").read_text())
+        assert "weights_sha256" in meta
+
+        actual = hashlib.sha256((save_dir / "vae.pt").read_bytes()).hexdigest()
+        assert meta["weights_sha256"] == actual
+
+        loaded = VAEAugmentor.load(str(save_dir))
+        assert loaded._feature_dim is not None
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, tail_data, tmp_path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+        from sibyl.domains.shared.synthetic_augmentation import VAEAugmentor
+
+        aug = self._make_fitted_aug(tail_data)
+        other = self._make_fitted_aug(tail_data)
+
+        save_dir = tmp_path / "vae_aug"
+        aug.save(str(save_dir))
+        other_dir = tmp_path / "vae_aug_other"
+        other.save(str(other_dir))
+
+        (save_dir / "vae.pt").write_bytes((other_dir / "vae.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            VAEAugmentor.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, tail_data, tmp_path) -> None:
+        import json
+
+        from sibyl.domains.shared.synthetic_augmentation import VAEAugmentor
+
+        aug = self._make_fitted_aug(tail_data)
+        save_dir = tmp_path / "vae_aug"
+        aug.save(str(save_dir))
+
+        meta_path = save_dir / "vae_meta.json"
+        meta = json.loads(meta_path.read_text())
+        del meta["weights_sha256"]
+        meta_path.write_text(json.dumps(meta))
+
+        loaded = VAEAugmentor.load(str(save_dir))
+        assert loaded._feature_dim is not None

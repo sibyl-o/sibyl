@@ -432,3 +432,64 @@ class TestSaveLoad:
         np.testing.assert_allclose(pred_before, pred_after, atol=1e-6)
         np.testing.assert_allclose(loadings_before, loadings_after, atol=1e-6)
         np.testing.assert_allclose(factors_before, factors_after, atol=1e-6)
+
+
+class TestConditionalAutoencoderCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load().
+
+    char_net.pt is the hash-verified PRIMARY paired with config.json;
+    factor_net.pt is an atomic-but-unverified RESIDUAL (see save()'s comment).
+    """
+
+    def _make_fitted_model(self):
+        chars, rets = _synthetic_data(T=10, N=5, P=4, K=2)
+        cfg = ConditionalAEConfig(n_factors=2, n_epochs=2, batch_size=8)
+        model = ConditionalAutoencoder(cfg)
+        model.fit(chars, rets)
+        return model
+
+    def test_save_load_records_matching_hash(self, tmp_path) -> None:
+        import hashlib
+
+        model = self._make_fitted_model()
+        save_dir = tmp_path / "cae"
+        model.save(str(save_dir))
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "char_net.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        loaded = ConditionalAutoencoder.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, tmp_path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+
+        model = self._make_fitted_model()
+        other = self._make_fitted_model()
+
+        save_dir = tmp_path / "cae"
+        model.save(str(save_dir))
+        other_dir = tmp_path / "cae_other"
+        other.save(str(other_dir))
+
+        # Tear the PRIMARY (char_net.pt) — the one hash-verified by config.json.
+        (save_dir / "char_net.pt").write_bytes((other_dir / "char_net.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            ConditionalAutoencoder.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, tmp_path) -> None:
+        model = self._make_fitted_model()
+        save_dir = tmp_path / "cae"
+        model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = ConditionalAutoencoder.load(str(save_dir))
+        assert loaded.is_fitted

@@ -33,6 +33,14 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.atomic_io import (
+    CheckpointIntegrityError,
+    atomic_checkpoint_save,
+    atomic_torch_save,
+    atomic_write_text,
+    sha256_file,
+)
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -448,18 +456,29 @@ class ConditionalAutoencoder:
             "n_characteristics": self._n_characteristics,
             "n_assets": self._n_assets,
         }
-        (save_dir / "config.json").write_text(json.dumps(meta, indent=2))
 
-        if self._char_net is not None:
-            torch.save(
+        if self._char_net is not None and self._factor_net is not None:
+            # factor_net.pt is a RESIDUAL extra file (brief: multi-file sites
+            # don't force into the 2-file helper) — atomic on its own but not
+            # part of the hash-verified pair below, so a crash between these
+            # two writes can still leave factor_net.pt out of sync with an
+            # otherwise-consistent char_net.pt + config.json (accepted
+            # residual, see module note). _build_networks always constructs
+            # both nets together, so this branch covers every fitted model.
+            atomic_torch_save(self._factor_net.state_dict(), save_dir / "factor_net.pt")
+
+            # Config committed FIRST (carrying the staged weights' hash),
+            # weights renamed LAST: every crash state is consistent or fails
+            # loud at load.
+            atomic_checkpoint_save(
                 self._char_net.state_dict(),
                 save_dir / "char_net.pt",
+                meta,
+                save_dir / "config.json",
             )
-        if self._factor_net is not None:
-            torch.save(
-                self._factor_net.state_dict(),
-                save_dir / "factor_net.pt",
-            )
+        else:
+            # Unfitted model: no weights to save at all.
+            atomic_write_text(save_dir / "config.json", json.dumps(meta, indent=2))
 
     @classmethod
     def load(cls, path: str) -> ConditionalAutoencoder:
@@ -467,6 +486,19 @@ class ConditionalAutoencoder:
         _check_torch()
         load_dir = Path(path)
         meta = json.loads((load_dir / "config.json").read_text())
+        char_net_weights_path = load_dir / "char_net.pt"
+        expected_sha256 = meta.get("weights_sha256")
+        if expected_sha256 is not None and char_net_weights_path.exists():
+            actual_sha256 = sha256_file(char_net_weights_path)
+            if actual_sha256 != expected_sha256:
+                raise CheckpointIntegrityError(
+                    f"conditional_autoencoder checkpoint at {load_dir}: weights_sha256 "
+                    f"mismatch (config expects {expected_sha256}, weights file hashes "
+                    f"to {actual_sha256}) — config.json and char_net.pt come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before weights_sha256 existed, or an
+        # unfitted model with no weights file — load as before.
 
         config = ConditionalAEConfig(
             n_factors=meta["n_factors"],
@@ -487,7 +519,7 @@ class ConditionalAutoencoder:
             model._build_networks(meta["n_characteristics"], meta["n_assets"])
             model._char_net.load_state_dict(
                 torch.load(
-                    load_dir / "char_net.pt",
+                    char_net_weights_path,
                     weights_only=True,
                     map_location="cpu",
                 ),

@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from sibyl.atomic_io import CheckpointIntegrityError, atomic_checkpoint_save, sha256_file
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
@@ -232,6 +233,10 @@ def save_expert_checkpoint(
     (architecture + training hyperparams). Mirrors the crypto pattern at
     ``crypto/chronos_lite.py:272-290`` so the existing equities loader at
     ``equities/model.py:239-282`` can pick up the new dirs.
+
+    Shared by all 5 equities DL expert trainers (kan/mamba/tft/patch_tst/
+    chronos_lite) — one conversion to :func:`atomic_checkpoint_save` here
+    closes the crash window for every caller.
     """
     if torch is None:
         msg = "save_expert_checkpoint requires PyTorch. pip install 'sibyl[deep]'"
@@ -239,8 +244,9 @@ def save_expert_checkpoint(
 
     save_dir = Path(path)
     save_dir.mkdir(parents=True, exist_ok=True)
-    torch.save(state_dict, save_dir / "model.pt")
-    (save_dir / "config.json").write_text(json.dumps(config, indent=2, default=str))
+    # Config committed FIRST (carrying the staged weights' hash), weights
+    # renamed LAST: every crash state is consistent or fails loud at load.
+    atomic_checkpoint_save(state_dict, save_dir / "model.pt", config, save_dir / "config.json")
 
 
 def load_expert_checkpoint(path: str | Path) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -255,8 +261,22 @@ def load_expert_checkpoint(path: str | Path) -> tuple[dict[str, Any], dict[str, 
 
     load_dir = Path(path)
     config = json.loads((load_dir / "config.json").read_text())
+    weights_path = load_dir / "model.pt"
+    expected_sha256 = config.get("weights_sha256")
+    if expected_sha256 is not None:
+        actual_sha256 = sha256_file(weights_path)
+        if actual_sha256 != expected_sha256:
+            expert_name = config.get("expert", "unknown")
+            raise CheckpointIntegrityError(
+                f"equities dl-expert '{expert_name}' checkpoint at {load_dir}: "
+                f"weights_sha256 mismatch (config expects {expected_sha256}, "
+                f"weights file hashes to {actual_sha256}) — config.json and "
+                "model.pt come from different save() calls (mixed-write window)"
+            )
+    # else: legacy artifact saved before weights_sha256 existed — load as before.
+
     state_dict = torch.load(
-        load_dir / "model.pt",
+        weights_path,
         weights_only=True,
         map_location="cpu",
     )

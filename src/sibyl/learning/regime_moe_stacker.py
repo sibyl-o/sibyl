@@ -21,6 +21,8 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.atomic_io import atomic_write_text
+
 logger = logging.getLogger(__name__)
 
 # 7 features for per-regime stackers (hmm_regime removed)
@@ -210,7 +212,12 @@ class RegimeMOEStacker:
             "l2_leaf_reg": self._config.l2_leaf_reg,
             "regime_ids": sorted(self._regime_stackers.keys()),
         }
-        (base_path / "regime_moe_config.json").write_text(json.dumps(config_data, indent=2))
+        # No torch weights here — the per-specialist CatBoost saves below own
+        # their own artifacts (out of scope for this sweep; see module note).
+        # Just making THIS json write crash-safe: a truncated write here
+        # can't corrupt a specialist's model files, but it can leave the
+        # roster unreadable, so it still gets an atomic write.
+        atomic_write_text(base_path / "regime_moe_config.json", json.dumps(config_data, indent=2))
 
         # Save global stacker
         self._global_stacker.save(base_path / "global_stacker")

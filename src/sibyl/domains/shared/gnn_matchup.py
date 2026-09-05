@@ -31,6 +31,13 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.atomic_io import (
+    CheckpointIntegrityError,
+    atomic_checkpoint_save,
+    atomic_torch_save,
+    sha256_file,
+)
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -743,11 +750,12 @@ class GNNMatchupModel:
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        torch.save(
-            self._encoder.state_dict(),  # type: ignore[union-attr]
-            save_dir / "encoder.pt",
-        )
-        torch.save(
+        # classifier.pt is a RESIDUAL extra file (brief: multi-file sites don't
+        # force into the 2-file helper) — atomic on its own but not part of the
+        # hash-verified pair below, so a crash between these two writes can
+        # still leave classifier.pt out of sync with an otherwise-consistent
+        # encoder.pt + config.json (accepted residual, see module note).
+        atomic_torch_save(
             self._classifier.state_dict(),  # type: ignore[union-attr]
             save_dir / "classifier.pt",
         )
@@ -757,7 +765,14 @@ class GNNMatchupModel:
             "fitted": self._fitted,
             **asdict(self.config),
         }
-        (save_dir / "config.json").write_text(json.dumps(meta, indent=2))
+        # Config committed FIRST (carrying the staged weights' hash), weights
+        # renamed LAST: every crash state is consistent or fails loud at load.
+        atomic_checkpoint_save(
+            self._encoder.state_dict(),  # type: ignore[union-attr]
+            save_dir / "encoder.pt",
+            meta,
+            save_dir / "config.json",
+        )
 
     @classmethod
     def load(cls, path: str) -> GNNMatchupModel:
@@ -777,6 +792,18 @@ class GNNMatchupModel:
         _check_torch()
         load_dir = Path(path)
         meta = json.loads((load_dir / "config.json").read_text())
+        encoder_weights_path = load_dir / "encoder.pt"
+        expected_sha256 = meta.get("weights_sha256")
+        if expected_sha256 is not None:
+            actual_sha256 = sha256_file(encoder_weights_path)
+            if actual_sha256 != expected_sha256:
+                raise CheckpointIntegrityError(
+                    f"gnn_matchup checkpoint at {load_dir}: weights_sha256 mismatch "
+                    f"(config expects {expected_sha256}, weights file hashes to "
+                    f"{actual_sha256}) — config.json and encoder.pt come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before weights_sha256 existed — load as before.
 
         config = GNNMatchupConfig(
             hidden_dim=meta.get("hidden_dim", 64),
@@ -795,7 +822,7 @@ class GNNMatchupModel:
 
         model._encoder.load_state_dict(  # type: ignore[union-attr]
             torch.load(
-                load_dir / "encoder.pt",
+                encoder_weights_path,
                 weights_only=True,
                 map_location="cpu",
             ),

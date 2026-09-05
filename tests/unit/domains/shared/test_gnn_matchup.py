@@ -573,3 +573,71 @@ class TestSaveLoad:
         assert meta["n_heads"] == 8
         assert meta["fitted"] is True
         assert meta["input_dim"] == node_features.shape[1]
+
+
+@pytestmark_torch
+class TestGNNMatchupCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load().
+
+    encoder.pt is the hash-verified PRIMARY paired with config.json;
+    classifier.pt is an atomic-but-unverified RESIDUAL (see save()'s comment).
+    """
+
+    def _make_fitted_model(self, synthetic_graph):
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupConfig, GNNMatchupModel
+
+        node_features, edge_index, labels = synthetic_graph
+        model = GNNMatchupModel(config=GNNMatchupConfig(n_epochs=3, hidden_dim=16, n_layers=2))
+        model.fit(node_features, edge_index, labels)
+        return model
+
+    def test_save_load_records_matching_hash(self, synthetic_graph, tmp_path) -> None:
+        import hashlib
+
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "encoder.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        loaded = GNNMatchupModel.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, synthetic_graph, tmp_path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        other = self._make_fitted_model(synthetic_graph)
+
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+        other_dir = tmp_path / "gnn_matchup_other"
+        other.save(str(other_dir))
+
+        # Tear the PRIMARY (encoder.pt) — the one hash-verified by config.json.
+        (save_dir / "encoder.pt").write_bytes((other_dir / "encoder.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            GNNMatchupModel.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(self, synthetic_graph, tmp_path) -> None:
+        from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
+
+        model = self._make_fitted_model(synthetic_graph)
+        save_dir = tmp_path / "gnn_matchup"
+        model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = GNNMatchupModel.load(str(save_dir))
+        assert loaded.is_fitted

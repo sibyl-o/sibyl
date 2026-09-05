@@ -14,6 +14,7 @@ Requires: ``torch>=2.0`` (optional dep, ``pip install 'sibyl[deep]'``).
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 from dataclasses import asdict, dataclass, field
@@ -22,6 +23,12 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.atomic_io import (
+    CheckpointIntegrityError,
+    atomic_checkpoint_save,
+    atomic_write_bytes,
+    sha256_file,
+)
 from sibyl.learning.sequence_expert import SequenceExpert
 
 logger = logging.getLogger(__name__)
@@ -649,21 +656,27 @@ class GNNCryptoModel(SequenceExpert):
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        torch.save(self._net.state_dict(), save_dir / "gnn_model.pt")
-
-        # Adjacency init tensor (if set)
+        # adj_init.npy is a RESIDUAL extra file (brief: multi-file sites don't
+        # force into the 2-file helper) — atomic on its own but not part of
+        # the hash-verified pair below, so a crash between these two writes
+        # can still leave adj_init.npy out of sync with an otherwise-
+        # consistent gnn_model.pt + config.json (accepted residual, see
+        # module note).
         if self._net._adj_init is not None:
-            np.save(
-                str(save_dir / "adj_init.npy"),
-                self._net._adj_init.cpu().numpy(),
-            )
+            buf = io.BytesIO()
+            np.save(buf, self._net._adj_init.cpu().numpy())
+            atomic_write_bytes(save_dir / "adj_init.npy", buf.getvalue())
 
         meta = {
             "input_dim": self.input_dim,
             "fitted": self._fitted,
             **asdict(self.config),
         }
-        (save_dir / "config.json").write_text(json.dumps(meta, indent=2))
+        # Config committed FIRST (carrying the staged weights' hash), weights
+        # renamed LAST: every crash state is consistent or fails loud at load.
+        atomic_checkpoint_save(
+            self._net.state_dict(), save_dir / "gnn_model.pt", meta, save_dir / "config.json"
+        )
 
     @classmethod
     def load(cls, path: str) -> GNNCryptoModel:
@@ -682,6 +695,18 @@ class GNNCryptoModel(SequenceExpert):
         _check_torch()
         load_dir = Path(path)
         meta = json.loads((load_dir / "config.json").read_text())
+        weights_path = load_dir / "gnn_model.pt"
+        expected_sha256 = meta.get("weights_sha256")
+        if expected_sha256 is not None:
+            actual_sha256 = sha256_file(weights_path)
+            if actual_sha256 != expected_sha256:
+                raise CheckpointIntegrityError(
+                    f"gnn_model checkpoint at {load_dir}: weights_sha256 mismatch "
+                    f"(config expects {expected_sha256}, weights file hashes to "
+                    f"{actual_sha256}) — config.json and gnn_model.pt come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before weights_sha256 existed — load as before.
 
         config = GNNConfig(
             lookback=meta.get("lookback", 30),
@@ -710,7 +735,7 @@ class GNNCryptoModel(SequenceExpert):
 
         model._net.load_state_dict(
             torch.load(
-                load_dir / "gnn_model.pt",
+                weights_path,
                 weights_only=True,
                 map_location="cpu",
             ),
