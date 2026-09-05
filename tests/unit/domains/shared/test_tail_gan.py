@@ -199,6 +199,7 @@ class TestTailGANImportGuard:
         _check_torch()  # Should not raise
 
 
+@pytest.mark.skipif(not HAS_TORCH, reason="torch required")
 class TestTailGANCheckpointIntegrity:
     """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load().
 

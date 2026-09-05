@@ -438,6 +438,7 @@ class TestTorchUnavailable:
             MultiTaskModel({"x": 5})
 
 
+@pytest.mark.skipif(not HAS_TORCH, reason="torch required")
 class TestMultiTaskCheckpointIntegrity:
     """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load()."""
 

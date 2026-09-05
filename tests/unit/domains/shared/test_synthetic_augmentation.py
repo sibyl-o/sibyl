@@ -110,6 +110,7 @@ class TestVAEAugmentor:
             mod.VAEAugmentor()
 
 
+@pytest.mark.skipif(not HAS_TORCH, reason="torch required")
 class TestVAEAugmentorCheckpointIntegrity:
     """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load()."""
 

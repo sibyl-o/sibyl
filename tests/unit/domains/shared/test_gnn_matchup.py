@@ -576,6 +576,7 @@ class TestSaveLoad:
 
 
 @pytestmark_torch
+@pytest.mark.skipif(not HAS_TORCH, reason="torch required")
 class TestGNNMatchupCheckpointIntegrity:
     """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load().
 

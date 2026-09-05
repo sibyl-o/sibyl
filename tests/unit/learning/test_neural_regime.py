@@ -473,6 +473,7 @@ class TestNeuralRegimeTrainerIntegration:
         assert "use_neural_regime" in sig.parameters
 
 
+@pytest.mark.skipif(not HAS_TORCH, reason="torch required")
 class TestNeuralRegimeCheckpointIntegrity:
     """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load()."""
 
