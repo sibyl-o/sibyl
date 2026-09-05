@@ -416,6 +416,30 @@ class TestNothingElseStillShowsTheRetiredBands:
         assert f"{PASS_THRESHOLD}" in text, f"{rel} does not show the live PASS band"
         assert f"{HALT_THRESHOLD}" in text, f"{rel} does not show the live HALT band"
 
+    def test_the_festina_chart_draws_the_threshold_the_alert_pages_on(self) -> None:
+        """The composite-IC chart and `festina_ic_alert.sh` render the SAME
+        series; drawing a line no alert honors makes the chart lie about where
+        attention will be summoned.
+
+        The chart hardcoded the retired-basis ADR-002 0.08 while the alert was
+        recalibrated to a collapse-only interim of -0.02 (panel F20, 2026-09-02)
+        — one knob, two numbers. Pin them together.
+        """
+        import re
+
+        alert = (_REPO / "scripts/festina_ic_alert.sh").read_text()
+        m = re.search(r'THRESHOLD="\$\{FESTINA_IC_ALERT_THRESHOLD:-(-?[0-9.]+)\}"', alert)
+        assert m, "could not read the alert's default threshold"
+        default = float(m.group(1))
+
+        html = (_REPO / "src/sibyl/monitoring/static/portal/pages/festina.html").read_text()
+        drawn = re.search(r"threshold: \{ value: (-?[0-9.]+),", html)
+        assert drawn, "the composite-IC chart no longer declares a threshold line"
+        assert float(drawn.group(1)) == pytest.approx(default), (
+            "the chart's threshold line and the weekly alert's default disagree"
+        )
+        assert 'label: "ADR-002 trigger 0.08"' not in html
+
     def test_the_unit_does_not_claim_criteria_the_code_lacks(self) -> None:
         """It advertised `IC>=0.111 ∧ IR>=0.84 ∧ hit>=0.85`.
 
@@ -476,9 +500,9 @@ class TestHaltIsClassifiedButNotActuated:
     """
 
     def test_actuation_is_off_by_default(self) -> None:
-        from sibyl.cli.equities_revalidate import HALT_ACTUATES
+        from sibyl.cli.equities_revalidate import HALT_AUTHORITY
 
-        assert HALT_ACTUATES is False, (
+        assert HALT_AUTHORITY is False, (
             "turning this on requires the retrain-scatter calibration recorded "
             "beside it; four of five recorded draws currently classify HALT"
         )
@@ -498,7 +522,7 @@ class TestHaltIsClassifiedButNotActuated:
         """Replay the rule over EVERY recorded draw, pinning the exact outcome.
 
         Renamed from `test_no_recorded_draw_can_stop_trading`, which asserted
-        only `code != EXIT_HALT` — and with HALT_ACTUATES False, `classify_verdict`
+        only `code != EXIT_HALT` — and with HALT_AUTHORITY False, `classify_verdict`
         cannot return EXIT_HALT for ANY input, so that assertion would have held
         with the draws replaced by zeros, by NaNs, or by the empty list. It
         exercised the flag, not the draws.
@@ -542,15 +566,15 @@ class TestHaltIsClassifiedButNotActuated:
         assert passing == [max(draws)] == [0.0563]
 
     def test_the_recorded_flag_and_the_live_flag_are_the_same_decision(self) -> None:
-        """`HALT_ACTUATION_BASIS["actuates"]` is a CLAIM about `HALT_ACTUATES`.
+        """`HALT_ACTUATION_BASIS["actuates"]` is a CLAIM about `HALT_AUTHORITY`.
 
         Nothing tied them. Flipping the flag without editing the evidence block
         would leave the record asserting the opposite of the running behaviour —
         and the record is what the ADR, the unit header and this suite all cite.
         """
-        from sibyl.cli.equities_revalidate import HALT_ACTUATES, HALT_ACTUATION_BASIS
+        from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS, HALT_AUTHORITY
 
-        assert HALT_ACTUATION_BASIS["actuates"] is HALT_ACTUATES
+        assert HALT_ACTUATION_BASIS["actuates"] is HALT_AUTHORITY
 
     def test_the_band_SE_in_the_evidence_is_the_band_SE_in_the_derivation(self) -> None:
         """`band_se` argues about the bands, so it must BE the bands' SE.
@@ -583,7 +607,7 @@ class TestHaltIsClassifiedButNotActuated:
             classify_verdict,
         )
 
-        with patch("sibyl.cli.equities_revalidate.HALT_ACTUATES", True):
+        with patch("sibyl.cli.equities_revalidate.HALT_AUTHORITY", True):
             halting = [
                 d
                 for d in HALT_ACTUATION_BASIS["recorded_draws"]
@@ -902,7 +926,7 @@ class TestTheCliHasItsOwnBrokenCode:
     malformed one, and a retrain that produced nothing. Exit 2 is HALT — the
     verdict that stops live trading once actuation returns. The runner rescued
     them (exit 2 without a fresh sentinel reads as BROKEN), but only as a
-    side-effect of the sentinel check, which evaporates the day HALT_ACTUATES
+    side-effect of the sentinel check, which evaporates the day HALT_AUTHORITY
     flips. The CLI now exits 10 on its own, and the runner passes that through
     EXPLICITLY rather than via the `*)` catch-all.
     """
@@ -1068,6 +1092,6 @@ class TestTheCliHelpIsAnOperatorSurfaceToo:
 
         doc = revalidate_cmd.__doc__ or ""
         assert "ADVISORY" in doc or "not actuated" in doc.lower(), (
-            "the help must not imply a HALT stops trading while HALT_ACTUATES is off"
+            "the help must not imply a HALT stops trading while HALT_AUTHORITY is off"
         )
         assert "0.111" not in doc.split("retired")[0], "the live band list must not show 0.111"

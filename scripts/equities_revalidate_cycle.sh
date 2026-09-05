@@ -26,7 +26,7 @@
 #     1  WARN
 #     2  HALT     — verdict corroborated by a fresh sentinel
 #     3  ADVISORY — HALT classified but deliberately not actuated (the CLI's
-#                   HALT_ACTUATES is off; a single retrain draw is too noisy to
+#                   HALT_AUTHORITY is off; a single retrain draw is too noisy to
 #                   stop the book). Pages; writes no sentinel; expects none.
 #    10  BROKEN   — the instrument could not run, could not be believed, or
 #                   claimed HALT without evidence
@@ -38,7 +38,7 @@
 #                        malformed metadata.json, a failed retrain, an unhandled
 #                        crash). Those used to exit 2 and were rescued only by
 #                        the sentinel check above — an accident that would have
-#                        evaporated the moment HALT_ACTUATES was re-armed. The
+#                        evaporated the moment HALT_AUTHORITY was re-armed. The
 #                        value is shared on purpose: one vocabulary, not two.
 #     anything else   -> 10
 set -uo pipefail
@@ -149,7 +149,7 @@ case "$rc" in
                 exit "$EXIT_BROKEN"
             fi
         fi
-        log "HALT CLASSIFIED, not actuated (CLI HALT_ACTUATES is off). Triage manually."
+        log "HALT CLASSIFIED, not actuated (CLI HALT_AUTHORITY is off). Triage manually."
         exit "$EXIT_HALT_ADVISORY"
         ;;
     "$EXIT_HALT")

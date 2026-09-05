@@ -17,6 +17,98 @@
 
 ## Per-Session Changelog
 
+### 2026-09-05 — the parked follow-ups batch: Sunday re-stagger, atomic checkpoints, and a two-signature A9 collision surfaced
+
+Operator "do all" on the parked queue. Two panel-reviewed PRs (MERGED ≠ DEPLOYED — gmk state called out per item) plus the discoveries that fell out of the recon:
+
+**#2100 — NFL weekly retrain Sun 03:00 → 06:30 UTC** (the re-stagger parked on #2069 during the 09-01 sweep). The panel sharpened the arithmetic before merge: both retrain services verified `Type=oneshot` (so `TimeoutStartSec` genuinely bounds runtime), mlb's own 600s timer jitter folded in (worst-case end ≈ 06:12, headroom ~18 min not 30), nhl's mislabeled "default nice" corrected to its real Nice=10, a back-reference comment added to the mlb timer so the cross-unit dependency is documented on both sides, and — Kimi's catch — the deploy runbook now clears the `Persistent=true` stamp file first, because a calendar change over an old stamp fires one spurious Nice=0 retrain at deploy time. gmk deploy deferred pending merge. CORRECTION (12:13Z probe): gmk was NEVER down — 21-day uptime; the controller Mac's LAN route (192.168.1.5) broke while the Tailscale route (`gmk-ts`) worked throughout. The NFL-props accrual was verified healthy over Tailscale: hourly capture live (2,516 markets, 0 unparsed, in_season), backfill timer set, ~103K snapshot rows — the ≈Sep 22 Kalshi look is on track.
+
+**#2101 — atomic checkpoint saves for the dl-experts weekly-retrain blast radius.** Recon found the parked "~30-line tmp+rename" was understated: the weekly unit overwrites the five LIVE `models/crypto_<arch>_v17/` dirs in place, and the crash window between `torch.save` and `config.json` can load SILENTLY WRONG (the feature normalizer lives in config.json). New root-level `atomic_io.py` (mkstemp+fsync+`os.replace`, generalizing `ipc/book_state.py`'s private best-of-breed), `atomic_torch_save` returning a weights sha256 that the config — written LAST — carries as the commit marker; `load()` verifies and raises `CheckpointIntegrityError` on a torn pair, legacy hashless artifacts load unchanged. Two catches worth the record: the controller caught mkstemp's 0600 mode surviving `os.replace` while `sibyl-retrain-dl-experts.service` runs as ROOT (no `User=` line) — the first post-deploy retrain would have produced artifacts unreadable by the sibyl-user daemons (`_carry_meta` preserves mode + best-effort ownership; whether that unit should gain `User=sibyl` is flagged as a separate operator question); and the panel's unanimous streaming-hash finding plus the single-fd `w+b` restructure (the fd stays open read-write so fsync is on a writable descriptor; no fd-leak windows, no tmp TOCTOU) and directory fsyncs; a second panel round then drove the COMMIT-ORDER INVERSION (`atomic_checkpoint_save`: hash-bearing config committed first, weights renamed last) which closes the one residual silent window — the first hash-format save over a legacy artifact. The versioned-dir/flock redesign was declined with rationale — single writer, fail-loud beats silent-wrong, documented as "Known windows" in the module. ~12 save sites outside the blast radius share the pattern; deferred by name.
+
+**The morning's real finding — TWO signed A9 documents.** Ground-truthing the docs sync surfaced `DRAFT-2026-09-02-a9-c4-tolerance-calibration.md` (#2087, merged 18:24:44Z on 09-02) claiming operator signature and registering a nearest-rank **p95** tolerance — 4 min 31 s after the operative `2026-09-02-a9-composition-tolerance-calibration.md` (#2093, 18:20:13Z) registered **q90**. Both signatures were real operator acts from parallel sessions that could not see each other (the second was sibyl-61's own pre-compaction arc). Cross-session reconciliation established: the merged C4 driver (#2097) binds the #2093 document exclusively (`PREREG_REL`, §9-marker precondition, manifest `prereg_sha256`); no τ was ever derived under either quantile because the §6.1.6 feasibility probe had already STRUCTURALLY REFUSED the study on gmk 09-03 (4,417.5s/corpus → 3,929h projected vs the 24h ceiling — the A9-Q3 gate doing its job, at ~160× over budget). Operator adjudication: **"#2093 stands, supersede #2087, then profile and re-probe"** — adjudicated 09-05; the SUPERSEDED header on the #2087 document is FILING-PENDING in sibyl-61's chain (until it lands, the #2087 doc still reads as signed — the only binding guard is the driver's `prereg_sha256`), and the C4 profile/re-probe is likewise sibyl-61's. Feasibility numbers: sealed in `gmk:data/research/rsi_a9_c4/`.
+
+Also confirmed done elsewhere and checked off here: **VS-11** — the MLB successor gate was drafted, panel-reviewed, and operator-SIGNED on 09-02 (#2088); its sign-off diligence even caught and demoted an ungated `mlb_20260809` production registration. New cross-session lesson filed to memory: uncommissioned worktree changes mean CHECK OTHER SESSIONS FIRST (two SDD controllers interleaved for ~40 min on 09-02 before discovering each other; one stands down with a ledger line and a verbatim handoff).
+
+### 2026-09-02 (pm) — F20 consensus executed; two gates signed; an ungated production label found and demoted
+
+Panel consult F20 (7 legs, BOTH unanimous): VS-10 §8 → accept-unanswerable
+(filed as the pre-registration's first §8 entry with a NAMED reopen trigger);
+VS-15 → replace-with-noise-aware-gate, interim halt-demotion. Executed:
+`equities_revalidate.HALT_AUTHORITY = False` (the 0.111/0.08 bands are
+retired-basis — the alert sibling's own comment records the construction, "2σ
+below v7's 0.139"; a healthy corrected-basis draw lands below 0.08 with p≈0.85,
+so the 2026-10-01 quarterly fire was a SCHEDULED false halt); the band still
+classifies/persists/pages (revalidation.halt_demoted) and the sentinel
+machinery is preserved behind a HALT_AUTHORITY=True test; `festina_ic_alert.sh`
+→ collapse-only −0.02 (live composite actually runs −0.003…+0.017 — 0.08 paged
+every week); ADR-002 §5.1 amendment note; VS-20 filed (the calibrated K-seed
+floor, due before the 2027-01 fire). Also signed: #2087 (A9, quantile=p95) and
+#2088 (MLB successor gate) — where sign-off diligence found the hazard had
+ALREADY fired: the 2026-08-09 weekly retrain registered `mlb_20260809` straight
+to `production` (registered/updated 1s apart, ungated, zero live record,
+nothing serving it, the REVOKED model dominating the gate's floor pool per the
+08-29 journal). Demoted to experimental at signature per the gate's own §0b;
+`get_production("mlb")` is None again. (closes TODOS VS-15)
+
+### 2026-09-02 — VS-10 trial RAN and STOPPED AS DESIGNED: INVALID at the feasibility gate
+
+The full operator sequence executed same-day after the #2080 lock: backfill
+`--apply`, shadow label VOIDED (`deprecated`, 699 models re-exported, no equities
+shadow row remains), store frozen (manifest `102a6fe8089e7b36`, HEAD `e094bf44`,
+porcelain 0 via `.git/info/exclude` on 55 runtime paths), determinism license
+GREEN (`identical: true`, 4 trains, ledger-anchored), trial launched 10:01 ET —
+and at 11:31 ET the feasibility gate returned **`infeasible`: noise floor 0.0227
+(sd_AA 0.0278) vs 0.0100, above the 0.0141 extension band**, so the K-extension
+never fired, zero treatment compute, verdict INVALID. Per-seed baseline IC
+−0.0425/−0.0075/+0.0124 at best_iteration 1/1/3 — near-stump on the corrected
+basis; the seed scatter is structural. The meta-features question is UNANSWERED
+by design: the instrument refused, it did not measure. Artifacts + the §8 re-run
+arithmetic (±0.045 rail, or ~16 seeds, or accept): `docs/adjudications/vs10/`.
+Mid-run a cross-session collision (a second session stopped the determinism unit
+and nested a store copy into the frozen dir) was CAUGHT by the immutable-manifest
+guard exactly as designed and recovered byte-verified. (closes TODOS VS-10)
+
+### 2026-09-02 — VS-13 follow-up: the M4 gauge shipped blind (bare `SibylDatabase()`)
+
+The weekly accrual check filed the day before ran its first live reading on gmk
+and reported M4 as `detected` with *"settled-row count unavailable (PG
+unreachable?)"*. PG was reachable and answering. `_settled_count` opened the
+pool with the bare `SibylDatabase()` constructor, which builds its config from
+dataclass DEFAULTS — `password = ""` (`src/sibyl/db.py`) — so psycopg2 refused
+with `fe_sendauth: no password supplied` and the function's broad `except`
+mapped that to `None`, i.e. a **permanently unmeasurable** M4 starvation gauge.
+The trap is known and carries warning comments in four sibling scripts
+(`backfill_settlement_event_orphans.py`, `write_options_sleeve_returns.py`,
+`seed_strategy_sleeves.py`, `quarantine_fabricated_ledger_prices.py`); the new
+check walked into it anyway, and the misleading `(PG unreachable?)` wording is
+exactly why it read as an infrastructure blip rather than a defect.
+
+Fixed to `SibylDatabase.from_env()`. What the gauge actually measures, taken by
+hand on gmk 2026-09-02 with a correctly-configured pool: **0 settled
+non-backtest MLB ledger rows in 14 days** (60d: 973; all-time 1,283, last
+settlement **2026-08-11 02:12 UTC**). MLB is in season, so the honest reading is
+the registered `STARVED` detection — "the forward gate cannot accrue regardless
+of unit state" — not an unmeasurable one. M4 has produced nothing since the
+2026-08-08 look-1 FAIL that revoked `mlb_20260712`; its only ADR-025 sidecar is
+that 25-day-old verdict.
+
+Tests (`tests/unit/scripts/test_check_accrual_health.py`, 6): the fake models
+the ONE asymmetry that makes this a bug — bare constructor ⇒ empty password ⇒
+the real psycopg2 error string, `from_env()` ⇒ answers — so a fake that could
+not catch the bug cannot pass. Mutation-verified: reverting the constructor
+reddens 3 of the 6. A null test pins the premise against the REAL `db.py` (bare
+config password is `""`, `from_env()` reads `DB_PASSWORD`) so the guard becomes
+visibly redundant, rather than silently pointless, if db.py ever changes. The
+`None`-vs-`0` split is pinned both ways: a broken gauge must never read as a
+starved clock, and a starved clock must never read as a broken gauge.
+
+Not swept (reported, not touched): `scripts/generate_decision_look.py:527` and
+`scripts/audits/paper_trading_audit.py:435` carry the same bare constructor.
+The look generator fails SAFE — an unreadable registry POSTPONES a look of
+record under amendment 02 §4a rather than proceeding on a pin — but it would
+postpone for a fabricated reason. It is a pre-registered instrument and is left
+for a deliberate, separately-reviewed change.
+
 ### 2026-09-01 — VS-13: Wave-3b registered (§9 amendment #2 filed) + the weekly accrual health check
 
 The filing gate was measured MET on gmk: `evaluate_registration` returned
@@ -4172,3 +4264,9 @@ the operator note — the successor amendment is **A9**. PR #2067 merged
 first `adjudications.log` row; the identity is terminally adjudicated and
 `eligible()` now excludes it. Six days from verdict to adjudicated answer —
 the previous A7 verdict sat unread for three.
+
+## Session 2026-09-02/03 — A9/C4 calibration driver: the registered instrument becomes executable (branch `claude/a9c4-driver-2026-09-02`)
+
+The REGISTERED A9 pre-registration (`docs/preregistration/2026-09-02-a9-composition-tolerance-calibration.md`, signed at #2093) got its executable form: `a9_seam.py` (params-exposing seam over the frozen `NullJitterGenerator` — ladder identity executed per proposal; nuisance decorator with cell-free CRN keys; H1/H1' drift layer with the Ruling-4 gap algebra), `a9_stats.py` (family-wise `d_max`, stratified trajectory bootstrap where ERROR rows are data, pinned q90, `derive_tau`, the §7.1 verdict predicate verbatim), `a9_artifacts.py` (canonical repr-float JSON, atomic sealed writes, §7.5 parameter sha refusing `binding_cell` at any depth), and `scripts/rsi_a9_c4.py` (7 fail-closed preconditions in a pinned order, 4 corpus families, sealed §6.3 artifacts + the §7.5 parameter file of record, exit 0/1/2 with the generated `SuccessExitStatus=2` launch block). 158 tests; ~17 mutants each killed by a named test; miniature E2E runs the REAL frozen collector, prereg, and freeze tables end-to-end at n_rounds=2 with the monotone/composite wire proven against independent recomputation.
+
+Review arc: six SDD tasks × (task review + scoped re-reviews), two controllers' work reconciled after a cross-session collision (the original SDD session stood down mid-Task-3; its review evidence was adopted, its fix commits kept), and a fable whole-branch final review — APPROVED FOR MERGE, 0 Critical/Important. The two catches that mattered most: `SeamIdentityError` was a plain Exception the frozen collector would have laundered into ERROR data rows — a code bug that would have surfaced as a scientific INVALID verdict (fixed both sides: the subclass re-raises through the collector's `InstrumentRefusal` arm, and the driver refuses any ERROR row whose text is not the modeled `error: A9InjectedError: ` prefix); and `--out-dir` could deposit refusal artifacts inside the sealed run-4 directory (now refused pre-mkdir, resolve()-based). Panel flags carried on the PR: Ruling-4 drift algebra vs §3.5's wording (+ the ~2% realized-dose attenuation, conservative), the §6.1 order hoisting (Ruling 12), the checking seventh precondition (Ruling 13), the generation-only feasibility probe (Ruling 14), the stronger-than-§3.3 CRN coupling, and `--feasibility-only`'s exit-0 reading. Operational note for the launch: on gmk the §4.4 isolation gate refuses while `data/research/rsi_run4_a7` is readable — the sealed corpus is moved aside (seal-sha-verified) before the run, by design.

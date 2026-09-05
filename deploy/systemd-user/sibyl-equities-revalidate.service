@@ -11,15 +11,20 @@ Wants=network-online.target
 # are RECORDED, not gated — this comment previously claimed they were
 # conjuncts of the verdict, which classify_verdict() never implemented.
 #
-# THE HALT BAND IS ADVISORY (2026-09-02) — it stops nothing. The CLI's
-# HALT_ACTUATES is False, so a HALT is classified, recorded and paged but
-# writes NO /tmp/sibyl-dx/halt.json: this command RETRAINS, and the recorded
-# across-draw scatter of a fresh retrain is 7-10x the within-run SE the bands
-# are derived from — four of the five recorded corrected-basis draws of this
-# recipe classify HALT. Exit 3 is that advisory verdict. Exit 2 remains the
-# actuating one and stays wired here so re-arming the band is not enabling
-# untested code. Evidence + re-arm condition: HALT_ACTUATION_BASIS in
-# src/sibyl/cli/equities_revalidate.py.
+# THE HALT BAND IS ADVISORY — HALT AUTHORITY SUSPENDED 2026-09-02 (operator
+# decision on panel F20, 7/7). It stops nothing: the CLI's HALT_AUTHORITY is
+# False, so a HALT is classified, recorded and paged but writes NO
+# /tmp/sibyl-dx/halt.json. This command RETRAINS, and the recorded across-draw
+# scatter of a fresh retrain is 7-10x the within-run SE the bands are derived
+# from — four of the five recorded corrected-basis draws of this recipe classify
+# HALT. Exit 3 is that advisory verdict, and it is deliberately NOT the WARN 1:
+# an operator (and the runner) must be able to tell a genuine WARN band from a
+# withheld HALT, which one shared code makes impossible — the same "one code,
+# two meanings" defect that let a broken invocation render as a trading halt.
+# Exit 2 remains the actuating one and stays wired here so re-arming the band is
+# not enabling untested code. Evidence + re-arm condition: HALT_ACTUATION_BASIS
+# in src/sibyl/cli/equities_revalidate.py; deliverable = TODOS VS-20, due before
+# the 2027-01-02 quarterly fire.
 #
 # WHAT RE-ARMS IT (do not shortcut this). Two admissible routes, and K repeated
 # fits on ONE FROZEN STORE satisfies NEITHER on its own: a frozen store holds

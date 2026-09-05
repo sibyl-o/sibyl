@@ -4,7 +4,7 @@ ADR-002 §5.1 mandates a quarterly equities-v7 revalidation gate that
 either confirms the model still earns its keep (PASS), warns about
 emerging drift (WARN), or reports decay (HALT). This CLI implements that
 gate. The HALT band is currently ADVISORY — it is classified and paged
-but does not stop trading; see ``HALT_ACTUATES``.
+but does not stop trading; see ``HALT_AUTHORITY``.
 
 Two execution modes:
 
@@ -27,17 +27,19 @@ Verdict bands (ADR-002 §5.1, restated 2026-09-02):
     The previous 0.111/0.08 were derived from a measurement ADR-028 invalidated
     and would HALT a healthy book (verified 2026-09-02).
 
-    THE HALT BAND IS DISARMED, DELIBERATELY AND VISIBLY. ``HALT_ACTUATES`` is
-    False, so a HALT is classified, persisted and paged but writes no sentinel
-    and stops nothing. The bands' SE is dispersion WITHIN one training run; the
-    scheduled path RETRAINS, and the recorded across-draw scatter of a fresh
-    retrain is 7-10x larger — four of the five recorded corrected-basis draws of
-    this recipe classify HALT. ``HALT_ACTUATION_BASIS`` records those draws and
-    the measurement that would re-arm the band.
+    THE HALT BAND IS DISARMED, DELIBERATELY AND VISIBLY. ``HALT_AUTHORITY`` is
+    False — suspended 2026-09-02 by operator decision on panel F20 (7/7) — so a
+    HALT is classified, persisted and paged but writes no sentinel and stops
+    nothing. The bands' SE is dispersion WITHIN one training run; the scheduled
+    path RETRAINS, and the recorded across-draw scatter of a fresh retrain is
+    7-10x larger — four of the five recorded corrected-basis draws of this recipe
+    classify HALT. ``HALT_ACTUATION_BASIS`` records those draws and the
+    measurement that re-arms the band (TODOS VS-20, due before the 2027-01-02
+    quarterly fire).
 
-Operator runbook: while ``HALT_ACTUATES`` is False there is nothing to clear
+Operator runbook: while ``HALT_AUTHORITY`` is False there is nothing to clear
 after a HALT — no ``/tmp/sibyl-dx/halt.json`` is written and the executor is
-untouched. If actuation is re-armed, a HALT writes that sentinel (via
+untouched. If halt authority is restored, a HALT writes that sentinel (via
 ``DXBridge.write_halt``), the Festina executor honors it, and the operator must
 clear it manually (``rm /tmp/sibyl-dx/halt.json`` or
 ``deploy/scripts/clear_shutdown_halt.sh``) — the CLI does not auto-clear.
@@ -92,7 +94,7 @@ logger = logging.getLogger(__name__)
 # It is also the WRONG null for the scheduled path. `--use-existing` scores the
 # stable deployed ARTIFACT; the timer retrains and scores a fresh draw. Measuring
 # the artifact told us nothing about the retrain distribution — which is why the
-# replacement bands ALSO mis-set their scale, and why HALT_ACTUATES is False.
+# replacement bands ALSO mis-set their scale, and why HALT_AUTHORITY is False.
 #
 # The bands are z-distances from the reference, not a rescaling of the old
 # ratios. Transplanting 0.575x would have put HALT at 4.75 SE below reference
@@ -104,7 +106,7 @@ PASS_THRESHOLD: float = 0.0478  # reference - 2 SE
 # the WITHIN-RUN mean. The quantity actually classified is a fresh retrain's
 # headline IC, whose distribution is different and 7-10x wider (see
 # HALT_ACTUATION_BASIS), so that number described a null this gate never samples.
-HALT_THRESHOLD: float = 0.0394  # reference - 4 SE; ADVISORY only (HALT_ACTUATES)
+HALT_THRESHOLD: float = 0.0394  # reference - 4 SE; ADVISORY only (HALT_AUTHORITY)
 
 #: The measurement above, machine-readable, so a future rebaseline can find
 #: every number that depends on it instead of grepping for decimals.
@@ -131,7 +133,7 @@ EXIT_WARN: int = 1
 #: A DECAY VERDICT that actuates: the model scored below the HALT band AND the
 #: sentinel was written. Reserved for that and nothing else.
 EXIT_HALT: int = 2
-#: HALT was CLASSIFIED but deliberately not ACTUATED — see HALT_ACTUATES.
+#: HALT was CLASSIFIED but deliberately not ACTUATED — see HALT_AUTHORITY.
 EXIT_HALT_ADVISORY: int = 3
 #: THE INSTRUMENT FAILED — no verdict was reached. Distinct from every band.
 #:
@@ -147,7 +149,7 @@ EXIT_HALT_ADVISORY: int = 3
 #: (`scripts/equities_revalidate_cycle.sh`), reused deliberately so the CLI and
 #: its wrapper speak one vocabulary rather than two that need translating.
 #:
-#: This was ALSO incoherent while it lasted: with HALT_ACTUATES False,
+#: This was ALSO incoherent while it lasted: with HALT_AUTHORITY False,
 #: `classify_verdict` can never return EXIT_HALT, so every exit 2 this CLI
 #: emitted was an instrument failure wearing the actuating code. The runner
 #: rescued it (exit 2 with no fresh sentinel reads as BROKEN) — but only as a
@@ -157,33 +159,58 @@ EXIT_BROKEN: int = 10
 
 #: Does a HALT verdict write the sentinel that stops the Festina executor?
 #:
-#: FALSE, and this is the load-bearing decision in this module.
+#: FALSE — HALT AUTHORITY SUSPENDED 2026-09-02 (operator decision; panel F20,
+#: 7/7, raw legs `.claude/handoff/2026-09-02/vs10s8_vs15_panel_consult_F20.md`;
+#: panel F21 on the persisted row). This is the load-bearing decision in this
+#: module, and two independent readings arrived at it.
 #:
-#: The bands are z-distances from the mean IC across 50 periods WITHIN one
-#: training run (SE 0.00424). But this command RETRAINS and reads the fresh
-#: model's headline rank_ic — a single draw from a different distribution
-#: entirely. The repo has already measured that distribution:
-#: `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`
-#: records four weekly retrains of THIS SAME recipe on the corrected basis —
-#: -0.0503, -0.0173, +0.0256, +0.0144 — which with the gate-bar draw (0.0563)
-#: are the five that exist, and states the across-draw scatter as
-#: "sd ~ 0.030 to 0.041". That is 7-10x the SE the bands are built from.
+#: (1) THE OLD BAND WAS RETIRED-BASIS. 0.111 / 0.08 were derived from v7's
+#: pre-ADR-028 0.139 (the weekly alert sibling's own comment records the
+#: construction: "2 sigma below v7's 0.139"). ADR-028 rebaselined v7 to 0.0474
+#: and a corrected-basis retrain draw scatters at sd ~ 0.03, so a HEALTHY
+#: retrain landed below 0.08 with p ~ 0.85: the 2026-10-01 quarterly fire was a
+#: SCHEDULED false halt of the Festina executor. THRESHOLD_BASIS restates the
+#: bands on the corrected reference and removes THAT fault.
 #:
-#: Under these bands, FOUR OF FIVE recorded draws classify HALT. Wiring the
-#: sentinel to that would stop live trading on ordinary retrain noise: the
-#: fictional-bar failure again, in the direction opposite to the one this file
-#: just fixed, and built by the same mistake — a null measured on the wrong
-#: distribution. The 2026-09-02 null used `--use-existing`, which scores the
-#: stable ARTIFACT; the scheduled path retrains.
+#: (2) THE RESTATED BAND STILL HAS THE WRONG SCALE — which is why restating was
+#: not enough to re-arm. The bands are z-distances from the mean IC across 50
+#: periods WITHIN one training run (SE 0.00424). But this command RETRAINS and
+#: reads the fresh model's headline rank_ic: a single draw from a different
+#: distribution, already measured. `docs/preregistration/
+#: 2026-09-01-equities-use-meta-features-paired-retrain.md` records four weekly
+#: retrains of THIS SAME recipe on the corrected basis — -0.0503, -0.0173,
+#: +0.0256, +0.0144 — which with the gate-bar draw (0.0563) are the five that
+#: exist, at an across-draw sd of "~0.030 to 0.041": 7-10x the SE the bands are
+#: built from. FOUR OF THOSE FIVE classify HALT, so an armed band would stop
+#: live trading on ordinary retrain noise — the fictional-bar failure again, in
+#: the direction opposite the one (1) just fixed, and built by the same mistake:
+#: a null measured on the wrong distribution. The 2026-09-02 null check missed
+#: this because it used `--use-existing`, which scores the stable deployed
+#: ARTIFACT; the scheduled path retrains. HALT_ACTUATION_BASIS enumerates the
+#: draws and a test replays the rule over every one of them.
 #:
-#: So the verdict is still computed and still paged. What it may not do, until
-#: the gated statistic and its denominator are matched to each other, is halt
-#: the book by itself. Flip this to True only with the measurement
-#: `HALT_ACTUATION_BASIS["rearm_requires"]` names recorded beside it — and read
-#: that string before starting, because the obvious calibration (K fits on one
-#: frozen store) measures SEED SCATTER, which is the wrong denominator for THIS
-#: band and would re-arm it too tight.
-HALT_ACTUATES: bool = False
+#: WHILE FALSE the band still classifies, persists and pages — and exits
+#: EXIT_HALT_ADVISORY (3), NOT the WARN code. Demoting a withheld HALT to WARN
+#: would recreate, one level up, the defect this module exists to fix: Typer's
+#: exit 2 already meant both "HALT" and "no such command", which is how a
+#: broken invocation rendered as a trading halt in Slack. One code carrying two
+#: meanings leaves neither the operator nor `scripts/equities_revalidate_cycle.sh`
+#: able to tell a genuine WARN band from a suspended HALT. The persisted row
+#: says so too (panel F21, five legs): a future reader of `model_revalidations`
+#: must not be left to infer a sentinel that was never written.
+#:
+#: AUTHORITY RETURNS ONLY behind a pre-registered noise-aware floor — TODOS
+#: VS-20, DUE BEFORE THE 2027-01-02 QUARTERLY FIRE: a K-seed retrain mean against
+#: a floor derived from MEASURED dispersion, with a two-consecutive-draws rule
+#: for graded drift (the quarterly window refresh may dominate seed scatter, so
+#: sqrt(K) shrinkage cannot be assumed). Read
+#: `HALT_ACTUATION_BASIS["rearm_requires"]` BEFORE starting: the obvious
+#: calibration (K fits on one frozen store) measures SEED SCATTER, which is the
+#: wrong denominator for THIS band and would re-arm it too tight. Flipping this
+#: to True without that floor filed is the exact theater class that produced the
+#: false gate; per VS-20 the flipping commit must cite the pre-registration's
+#: doc ID.
+HALT_AUTHORITY: bool = False
 
 #: THE EVIDENCE FOR THAT FLAG, recorded beside the decision the way
 #: THRESHOLD_BASIS records the reference the bands come from. Prose can be read
@@ -274,7 +301,13 @@ HALT_ACTUATION_BASIS: dict[str, Any] = {
             "one fresh retrain's absolute headline IC — the statistic gated TODAY"
         ),
     },
-    "tracked_as": "TODOS VS-15",
+    # VS-15 was the DEFECT ticket (the retired-basis band that would have fired
+    # on 2026-10-01) and is closed. VS-20 is the open deliverable: the calibrated
+    # floor that re-arms authority, due before the 2027-01-02 fire.
+    "tracked_as": "TODOS VS-20 (successor to the closed VS-15)",
+    "suspended_by": "operator decision 2026-09-02; panel F20 (7/7), row wording panel F21",
+    "suspension_legs": ".claude/handoff/2026-09-02/vs10s8_vs15_panel_consult_F20.md",
+    "rearm_due_before": "2027-01-02 quarterly fire",
 }
 
 
@@ -291,7 +324,7 @@ def classify_verdict(new_ic: float) -> tuple[str, int]:
         return "WARN", EXIT_WARN
     # Classified HALT either way; only the ACTUATION is gated. Reporting a
     # different verdict when actuation is off would hide the reading.
-    return "HALT", (EXIT_HALT if HALT_ACTUATES else EXIT_HALT_ADVISORY)
+    return "HALT", (EXIT_HALT if HALT_AUTHORITY else EXIT_HALT_ADVISORY)
 
 
 def _config_hash_from_metadata(metadata: dict[str, Any]) -> str:
@@ -514,10 +547,20 @@ def revalidate_impl(
         return EXIT_BROKEN
 
     verdict, exit_code = classify_verdict(new_ic)
+    # The HALT band was reached but authority is withheld. `classify_verdict`
+    # has already routed the exit to EXIT_HALT_ADVISORY; this flag drives the
+    # side-effects and the row's self-description.
+    demoted = verdict == "HALT" and not HALT_AUTHORITY
     config_hash = _config_hash_from_metadata(metadata)
     model_id = target_dir.name
     ran_at = datetime.now(UTC).isoformat()
     notes = f"tag={tag} use_existing={use_existing} ran_at={ran_at}"
+    if demoted:
+        # The row must SAY the suspension happened (panel F21, five legs):
+        # verdict=HALT alone would imply a sentinel that was never written.
+        # `exit=advisory` and not `exit=warn` — the advisory HALT has its own
+        # code precisely so a reader never has to guess which band it was.
+        notes += " halt_authority=suspended(F20-2026-09-02); no_sentinel; exit=advisory"
 
     # Side-effects per band — all of these are best-effort except the
     # HALT sentinel, which is the load-bearing trigger for the Festina
@@ -532,18 +575,51 @@ def revalidate_impl(
         notes=notes,
     )
 
-    if verdict == "HALT" and not HALT_ACTUATES:
-        # CLASSIFIED, NOT ACTUATED. See HALT_ACTUATES for why: this reading is
+    if demoted:
+        # CLASSIFIED, NOT ACTUATED. See HALT_AUTHORITY for why: this reading is
         # one retrain draw from a distribution whose recorded scatter is 7-10x
         # the SE the bands are built from, and four of five recorded draws of
         # this same recipe land here. Paging on that is right; stopping the book
-        # on it is not.
-        console.print(
-            f"[yellow]HALT CLASSIFIED but NOT actuated (new_ic={new_ic:.6f} < "
-            f"{HALT_THRESHOLD}). No sentinel written; the executor is untouched. "
-            "A single retrain draw does not meet the evidence bar for an "
-            "automatic trading halt — see HALT_ACTUATES. Triage manually.[/]"
-        )
+        # on it is not — and while authority is suspended THE PAGE *IS* THE
+        # HALT, so a failed notify is escalated rather than swallowed.
+        try:
+            from sibyl.monitoring.webhooks import WebhookNotifier
+
+            WebhookNotifier().notify_sync(
+                event_type="revalidation.halt_demoted",
+                message=(
+                    f"{model_id} new_ic={new_ic:.4f} is in the HALT band "
+                    f"(<{HALT_THRESHOLD}) but halt authority is SUSPENDED per "
+                    "panel F20 2026-09-02. NO sentinel written; the executor is "
+                    "untouched and exit is 3 (HALT-ADVISORY, not WARN). A single "
+                    "retrain draw does not meet the evidence bar for an automatic "
+                    "trading halt — four of the five recorded corrected-basis "
+                    "draws of this recipe land in this band. Triage manually; "
+                    "the calibrated replacement gate is TODOS VS-20."
+                ),
+                details={
+                    "model_id": model_id,
+                    "new_ic": new_ic,
+                    "halt_threshold": HALT_THRESHOLD,
+                    "pass_threshold": PASS_THRESHOLD,
+                    "halt_authority": HALT_AUTHORITY,
+                    "sentinel_written": False,
+                },
+            )
+            console.print(
+                f"[yellow]HALT CLASSIFIED but NOT actuated (new_ic={new_ic:.6f} < "
+                f"{HALT_THRESHOLD}) — halt authority SUSPENDED (F20 2026-09-02). "
+                "No sentinel written; the executor is untouched. See "
+                "HALT_AUTHORITY and TODOS VS-20. Triage manually.[/]"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("halt-demoted webhook failed: %s", exc)
+            console.print(
+                "[red]CRITICAL: the halt-demoted page FAILED — while authority is "
+                "suspended the page IS the halt; fix webhooks before the next "
+                f"quarterly fire ({exc}). The verdict still exits 3 and wrote no "
+                "sentinel.[/]"
+            )
     elif verdict == "HALT":
         try:
             from sibyl.ipc.bridge import DXBridge
@@ -641,10 +717,12 @@ def revalidate_cmd(
     see THRESHOLD_BASIS. The retired 0.111/0.08 came from v7's pre-ADR-028
     0.139 and would HALT a healthy book.
 
-    HALT does not currently write the sentinel. This command RETRAINS, and a
-    single retrain draw has recorded across-draw scatter ~7-10x the SE these
-    bands use; four of five recorded draws of this recipe classify HALT. See
-    HALT_ACTUATES.
+    HALT does not currently write the sentinel: halt authority is SUSPENDED
+    (2026-09-02, panel F20). This command RETRAINS, and a single retrain draw
+    has recorded across-draw scatter ~7-10x the SE these bands use; four of five
+    recorded draws of this recipe classify HALT. Exit 3 is deliberately its own
+    code rather than the WARN 1, so the advisory HALT is never mistaken for a
+    genuine WARN band. See HALT_AUTHORITY; re-arm is TODOS VS-20.
 
     Exit 10 is BROKEN: the gate could not run (no metadata, malformed metadata,
     a failed retrain, or an unexpected crash). It is NOT a verdict, and it is
@@ -652,7 +730,7 @@ def revalidate_cmd(
     reserved for "the model decayed".
 
     Nothing needs clearing after an advisory HALT — no halt file is written.
-    If HALT_ACTUATES is ever re-armed, a HALT pauses the Festina executor and
+    If HALT_AUTHORITY is ever re-armed, a HALT pauses the Festina executor and
     the operator MUST then clear the halt file (rm /tmp/sibyl-dx/halt.json or
     sibyl ipc clear-halt) before trading resumes.
     """

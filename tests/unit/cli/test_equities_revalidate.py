@@ -71,7 +71,7 @@ def _executable_source(src: str) -> str:
         (0.0474, "WARN", 1),  # the DEPLOYED artifact — warns, must never halt
         (0.0394, "WARN", 1),  # boundary — HALT_THRESHOLD itself is WARN
         # HALT band (< 0.0394). Exit 3 = ADVISORY: classified, NOT actuated.
-        # HALT_ACTUATES is off because this command RETRAINS and a single draw
+        # HALT_AUTHORITY is off because this command RETRAINS and a single draw
         # has recorded scatter ~7-10x the SE the bands use — four of five
         # recorded corrected-basis retrains of this recipe land in this band.
         (0.0393, "HALT", 3),
@@ -261,64 +261,137 @@ def test_warn_verdict_fires_webhook_no_halt(mock_persist, tmp_path):
 
 
 @patch("sibyl.cli.equities_revalidate._persist_verdict")
-def test_halt_verdict_does_NOT_write_the_sentinel_while_actuation_is_off(mock_persist, tmp_path):
+def test_halt_verdict_does_NOT_write_the_sentinel_while_authority_is_suspended(
+    mock_persist, tmp_path
+):
     """The verdict is honest; the actuation is withheld.
 
     Renamed from `test_halt_verdict_writes_ipc_sentinel`, which asserted the
     behaviour that would have stopped live trading on ordinary retrain noise.
+    The band still classifies and persists as HALT, pages `halt_demoted`, and
+    exits 3 — its OWN code, not the WARN 1 (see EXIT_HALT_ADVISORY).
     """
     project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=HALT_THRESHOLD - 0.001)
     with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
-        mock_bridge = MagicMock()
-        mock_bridge_cls.return_value = mock_bridge
-        exit_code = revalidate_impl(
-            tag="testhalt",
-            use_existing=True,
-            model_dir="models/equities_v7",
-            project_root=project_root,
-        )
-    from sibyl.cli.equities_revalidate import EXIT_HALT_ADVISORY
+        with patch("sibyl.monitoring.webhooks.WebhookNotifier") as mock_wh_cls:
+            mock_bridge = MagicMock()
+            mock_bridge_cls.return_value = mock_bridge
+            mock_wh = MagicMock()
+            mock_wh_cls.return_value = mock_wh
+            exit_code = revalidate_impl(
+                tag="testhalt",
+                use_existing=True,
+                model_dir="models/equities_v7",
+                project_root=project_root,
+            )
+    from sibyl.cli.equities_revalidate import EXIT_HALT_ADVISORY, EXIT_WARN
 
     assert exit_code == EXIT_HALT_ADVISORY
+    assert exit_code != EXIT_WARN, (
+        "a suspended HALT must not wear the WARN code — one code with two "
+        "meanings is the defect this module exists to fix"
+    )
     mock_bridge.write_halt.assert_not_called()
+    # While authority is suspended the PAGE is the halt.
+    mock_wh.notify_sync.assert_called_once()
+    _, kw = mock_wh.notify_sync.call_args
+    assert kw["event_type"] == "revalidation.halt_demoted"
+    assert "SUSPENDED" in kw["message"] and "VS-20" in kw["message"]
     args, _ = mock_persist.call_args
     assert args[1] == "HALT", "the reading is still recorded as HALT"
 
 
 @patch("sibyl.cli.equities_revalidate._persist_verdict")
-def test_the_sentinel_IS_written_when_actuation_is_enabled(mock_persist, tmp_path):
-    """The actuation path still works — it is gated, not deleted.
-
-    Without this, turning HALT_ACTUATES on later would be unexercised code.
-    """
+def test_demoted_page_failure_is_contained_and_escalated(mock_persist, tmp_path):
+    """During the suspension the page IS the halt — a broken notifier must
+    not change the exit contract, and must scream (panel F21, Kimi)."""
     project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=HALT_THRESHOLD - 0.001)
-    with patch("sibyl.cli.equities_revalidate.HALT_ACTUATES", True):
-        with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
-            mock_bridge = MagicMock()
-            mock_bridge_cls.return_value = mock_bridge
-            revalidate_impl(
-                tag="testhalt_actuating",
+    with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
+        with patch("sibyl.monitoring.webhooks.WebhookNotifier") as mock_wh_cls:
+            mock_wh_cls.return_value.notify_sync.side_effect = RuntimeError("down")
+            exit_code = revalidate_impl(
+                tag="testhalt",
                 use_existing=True,
                 model_dir="models/equities_v7",
                 project_root=project_root,
             )
+    from sibyl.cli.equities_revalidate import EXIT_HALT_ADVISORY
+
+    assert exit_code == EXIT_HALT_ADVISORY  # containment: the exit contract survives
+    mock_bridge_cls.assert_not_called()
+    args, _ = mock_persist.call_args
+    assert args[1] == "HALT"
+
+
+@patch("sibyl.cli.equities_revalidate._persist_verdict")
+def test_demoted_row_notes_say_so(mock_persist, tmp_path):
+    """The persisted row must self-describe the suspension (panel F21, 5 legs):
+    verdict=HALT alone would imply a sentinel that was never written.
+
+    `exit=advisory`, not `exit=warn` — the note has to name the code the run
+    actually returned, or the row re-introduces the ambiguity exit 3 removes.
+    """
+    project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=HALT_THRESHOLD - 0.001)
+    with patch("sibyl.ipc.bridge.DXBridge"):
+        with patch("sibyl.monitoring.webhooks.WebhookNotifier"):
+            revalidate_impl(
+                tag="testhalt",
+                use_existing=True,
+                model_dir="models/equities_v7",
+                project_root=project_root,
+            )
+    _, kwargs = mock_persist.call_args
+    assert "halt_authority=suspended" in kwargs["notes"]
+    assert "no_sentinel" in kwargs["notes"]
+    assert "exit=advisory" in kwargs["notes"]
+    assert "exit=warn" not in kwargs["notes"]
+
+
+@patch("sibyl.cli.equities_revalidate._persist_verdict")
+def test_the_sentinel_IS_written_when_halt_authority_is_restored(mock_persist, tmp_path):
+    """The actuation path still works — it is gated, not deleted.
+
+    Without this, turning HALT_AUTHORITY on later would be unexercised code.
+    With authority restored the original contract holds: exit 2, sentinel
+    written, reason carries the IC, and no demotion page.
+    """
+    project_root = _write_metadata(tmp_path, "equities_v7", rank_ic=HALT_THRESHOLD - 0.001)
+    with patch("sibyl.cli.equities_revalidate.HALT_AUTHORITY", True):
+        with patch("sibyl.ipc.bridge.DXBridge") as mock_bridge_cls:
+            with patch("sibyl.monitoring.webhooks.WebhookNotifier") as mock_wh_cls:
+                mock_bridge = MagicMock()
+                mock_bridge_cls.return_value = mock_bridge
+                exit_code = revalidate_impl(
+                    tag="testhalt_actuating",
+                    use_existing=True,
+                    model_dir="models/equities_v7",
+                    project_root=project_root,
+                )
+    from sibyl.cli.equities_revalidate import EXIT_HALT
+
+    assert exit_code == EXIT_HALT
     mock_bridge.write_halt.assert_called_once()
     halt_reason = mock_bridge.write_halt.call_args[0][0]
     assert "IC<" in halt_reason
     assert f"{HALT_THRESHOLD - 0.001:.6f}" in halt_reason
+    mock_wh_cls.assert_not_called()  # restored authority: sentinel, not a page
+    args, _ = mock_persist.call_args
+    assert args[1] == "HALT"
+    _, kwargs = mock_persist.call_args
+    assert "halt_authority=suspended" not in kwargs["notes"]
 
 
 # ---------------------------------------------------------------------------
 # A BROKEN INSTRUMENT IS NOT A DECAY VERDICT.
 #
 # These three paths used to exit 2 — the code that means "the model decayed"
-# and, once HALT_ACTUATES is re-armed, stops live trading. Their old docstrings
+# and, once HALT_AUTHORITY is re-armed, stops live trading. Their old docstrings
 # argued "a missing file is itself a signal and the safe action is HALT". That
 # is the repo's standing rule inverted: a DETECTION is not a FAILURE, and the
 # safe action for an unreadable instrument is to say so, not to claim a reading
 # it never took.
 #
-# It was also incoherent while it lasted. With HALT_ACTUATES False,
+# It was also incoherent while it lasted. With HALT_AUTHORITY False,
 # `classify_verdict` cannot return EXIT_HALT for any input, so EVERY exit 2 this
 # CLI emitted was an instrument failure wearing the actuating code. The runner
 # rescued it (exit 2 without a fresh sentinel reads as BROKEN) — by accident of
@@ -493,7 +566,7 @@ def test_the_wrapper_passes_a_real_band_code_through_unchanged(tmp_path):
 def test_the_actuating_code_is_reserved_for_an_actuated_verdict():
     """Nothing but a HALT-with-sentinel may emit EXIT_HALT.
 
-    While HALT_ACTUATES is False, `classify_verdict` cannot produce it for ANY
+    While HALT_AUTHORITY is False, `classify_verdict` cannot produce it for ANY
     input — so if the CLI ever exits 2 today, something borrowed the code. Pin
     that the module's non-verdict paths do not.
     """

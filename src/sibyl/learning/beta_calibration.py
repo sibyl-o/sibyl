@@ -18,6 +18,8 @@ import logging
 import math
 from pathlib import Path
 
+from sibyl.atomic_io import atomic_write_text
+
 logger = logging.getLogger(__name__)
 
 _EPS = 1e-12  # clamp for log/pow safety
@@ -112,7 +114,7 @@ class BetaCalibrator:
 
     def save(self, path: Path) -> None:
         data = {"a": self.a, "b": self.b, "c": self.c}
-        path.write_text(json.dumps(data, indent=2))
+        atomic_write_text(path, json.dumps(data, indent=2))
 
     @classmethod
     def load(cls, path: Path) -> BetaCalibrator:
