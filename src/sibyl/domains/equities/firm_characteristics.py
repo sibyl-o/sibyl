@@ -785,6 +785,27 @@ class FirmCharacteristicsCalculator:
             # the join is available. An empty intersection yields NaN below rather
             # than a number computed from two unrelated periods: a fabricated
             # verdict is worse than an absent one.
+            # The join is only an alignment if the labels ARE dates. On a
+            # RangeIndex it intersects integer positions and quietly takes the
+            # HEAD of the longer series where the old code took the tail — a
+            # different wrong answer, not a fix. Duplicate labels are worse:
+            # pandas joins many-to-many, so one double-sent bar silently
+            # double-weights that session instead of raising.
+            #
+            # Verified DatetimeIndex/unique/UTC on both sides through the real
+            # producer, so this guard is a contract, not a workaround — and it
+            # fails loudly, which is the direction that cannot hide.
+            for _name, _s in (("returns", returns), ("market_returns", market_returns)):
+                if not isinstance(_s.index, pd.DatetimeIndex):
+                    raise TypeError(
+                        f"risk_features requires a DatetimeIndex on {_name}; got "
+                        f"{type(_s.index).__name__}. Positional labels cannot align sessions."
+                    )
+                if not _s.index.is_unique:
+                    raise ValueError(
+                        f"risk_features cannot align {_name}: duplicate session labels "
+                        "would be joined many-to-many and silently re-weighted."
+                    )
             r_s, m_s = returns.align(market_returns, join="inner")
             r_aligned = r_s.values.astype(float)
             m_aligned = m_s.values.astype(float)
@@ -1034,6 +1055,19 @@ def compute_gkx_features(
         # from LAGGING the pairing; this stops it losing the observation at all.
         _cut = pd.Timestamp(as_of)
         _d = spy_prices["date"]
+        if _cut.tzinfo is None and _cut != _cut.normalize():
+            # A NAIVE stamp carrying a time component is ambiguous, and the
+            # first version of this branch tested tz-naivety rather than
+            # date-only-ness — so `as_of = "2024-03-08 13:45"` was normalised to
+            # midnight and the mask then admitted the WHOLE session, including
+            # bars after as_of. That is lookahead, silently, on a shared
+            # train/serve path. The previous code raised on this input; refusing
+            # is the only change that does not trade a loud failure for a quiet
+            # one.
+            raise ValueError(
+                f"naive as_of with a time component is ambiguous: {as_of!r}. "
+                "Pass a tz-aware timestamp, or a date for end-of-session semantics."
+            )
         if _cut.tzinfo is None and getattr(_d.dt, "tz", None) is not None:
             _mask = _d.dt.tz_convert("UTC").dt.normalize() <= _cut.normalize().tz_localize("UTC")
         else:

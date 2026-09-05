@@ -463,17 +463,21 @@ class TestRiskFeatures:
         """Beta of the market against itself should be ~1.0."""
         calc = FirmCharacteristicsCalculator()
         rng = np.random.default_rng(42)
-        market = pd.Series(rng.normal(0.0005, 0.01, 252))
+        # Date-indexed: `risk_features` aligns on session labels, and a
+        # RangeIndex cannot express a session. Production always supplies one.
+        _idx = pd.bdate_range("2024-01-02", periods=252, tz="UTC")
+        market = pd.Series(rng.normal(0.0005, 0.01, 252), index=_idx)
         # Stock = market + small noise → beta ≈ 1
-        stock = market + pd.Series(rng.normal(0, 0.002, 252))
+        stock = market + pd.Series(rng.normal(0, 0.002, 252), index=_idx)
         risk = calc.risk_features(stock, market)
         assert risk["beta"] == pytest.approx(1.0, abs=0.15)
 
     def test_beta_squared(self):
         calc = FirmCharacteristicsCalculator()
         rng = np.random.default_rng(42)
-        market = pd.Series(rng.normal(0, 0.01, 252))
-        stock = 1.5 * market + pd.Series(rng.normal(0, 0.003, 252))
+        _idx2 = pd.bdate_range("2024-01-02", periods=252, tz="UTC")
+        market = pd.Series(rng.normal(0, 0.01, 252), index=_idx2)
+        stock = 1.5 * market + pd.Series(rng.normal(0, 0.003, 252), index=_idx2)
         risk = calc.risk_features(stock, market)
         assert risk["beta_squared"] == pytest.approx(risk["beta"] ** 2)
 
@@ -549,8 +553,17 @@ class TestComputeAll:
         pdf = _make_price_df(300)
         fund = _make_fundamentals()
         rng = np.random.default_rng(42)
-        market = pd.Series(rng.normal(0, 0.01, 299))
+        # Date-indexed and aligned to the price frame's own sessions. Before
+        # this, the market series carried a RangeIndex while `pdf` was
+        # date-indexed, so their intersection was EMPTY and the whole beta
+        # family came back NaN — and the test passed anyway, because it counts
+        # features rather than checking them. That is the vacuity this file
+        # exists to prevent.
+        market = pd.Series(rng.normal(0, 0.01, len(pdf) - 1), index=pdf.index[1:])
         result = calc.compute_all(pdf, fund, "AAPL", "2025-06-15", market_returns=market)
+        assert not np.isnan(result.characteristics["beta"]), (
+            "the market-relative features must actually be COMPUTED, not silently NaN"
+        )
         # Should have all 9 categories
         assert len(result.category_counts) == 9
         for cat in FirmCharacteristicsCalculator.CATEGORIES:
