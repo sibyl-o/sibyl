@@ -110,12 +110,23 @@ if [ "$FORCE" -eq 0 ]; then
         #
         # The file still lands. It just does not become live silently — which is
         # the whole distinction between a source of truth and a deploy.
-        if printf '%s\n' "$changed" | grep -qE '^configs/'; then
-            log "configs/ changed — NOT auto-restarting (a config change is a behaviour change)."
-            log "  review the diff, then restart deliberately:"
+        # Deferral is now PER UNIT, not fleet-wide. The first version exited 0
+        # here, which withheld the CODE restart from every daemon on the box over
+        # a config file none of them read: measured on this repo, 62 of 890
+        # commits in 90 days touched configs/, and 50 of those ALSO touched src/.
+        # So ~50 code deploys would have been silently skipped — the exact
+        # staleness this script exists to prevent, reported as exit 0 success.
+        #
+        # The protection is real but narrow: a book that reads its config at
+        # STARTUP keeps the old parameters while it is not restarted. That is
+        # worth preserving for the affected book, and worth nothing to the rest.
+        CHANGED_CONFIGS="$(printf '%s\n' "$changed" | grep -E '^configs/.*\.toml$' || true)"
+        if [ -n "$CHANGED_CONFIGS" ]; then
+            log "configs/ changed — those units are deferred, the REST still restart:"
+            printf '%s\n' "$CHANGED_CONFIGS" | while read -r c; do [ -n "$c" ] && log "    $c"; done
+            log "  review, then restart the deferred unit(s) deliberately:"
             log "    git diff $SINCE..HEAD -- configs/"
             defer_marker "configs_changed" "$SINCE..HEAD"
-            exit 0
         fi
         # OCAML SAFETY: the dx engines exec a COMPILED binary, and nothing here
         # rebuilds it — only deploy-local.sh runs `dune build`. Restarting after
@@ -296,9 +307,46 @@ fi
 
 restarted=()
 skipped=()
+deferred=()
+
+# Does this unit's ExecStart name a config that changed in this pull?
+#
+# Resolved from the unit's OWN ExecStart, never a guessed filename: this repo
+# carries twin `paper-mlb.toml`/`paper_mlb.toml` files with opposite semantics
+# and only ExecStart says which one a unit actually reads.
+unit_reads_changed_config() {
+    [ -z "${CHANGED_CONFIGS:-}" ] && return 1
+    local unit="$1" scope="$2" execstart cfg base c
+    execstart="$(systemctl $scope show "$unit" -p ExecStart --value 2>/dev/null || true)"
+    [ -z "$execstart" ] && return 1
+    cfg="$(printf '%s' "$execstart" | grep -oE -- '--config[= ]+[^ ]+' | head -1 | sed -E 's/^--config[= ]+//')"
+    # Strip shell quoting with parameter expansion. A unit that quotes its path
+    # yields `configs/autopilot.toml'` — a distinct string from the same file
+    # unquoted, which is how the twin audit once reported a file against itself.
+    cfg="${cfg%\"}"; cfg="${cfg#\"}"; cfg="${cfg%\'}"; cfg="${cfg#\'}"
+    [ -z "$cfg" ] && return 1
+    base="$(basename "$cfg")"
+    # Here-string, NOT a pipe: a piped `while` runs in a subshell, so `return 0`
+    # inside it would exit the subshell and the function would report "no match"
+    # for every unit — deferring nothing while looking like it worked.
+    #
+    # Matched on BASENAME, which is deliberately conservative: a repo
+    # `configs/paper_mlb.toml` also matches a unit reading
+    # `/etc/sibyl/paper_mlb.toml`, a different file. Deferring a unit that did
+    # not strictly need it costs one delayed restart; restarting one that did
+    # need deferring is the behaviour change this gate exists to prevent.
+    while read -r c; do
+        [ -n "$c" ] || continue
+        [ "$(basename "$c")" = "$base" ] && return 0
+    done <<< "$CHANGED_CONFIGS"
+    return 1
+}
 
 # 4. USER scope (the original behavior — no root needed).
 for u in "${user_units[@]}"; do
+    if unit_reads_changed_config "$u" "--user"; then
+        deferred+=("$u(user,config-changed)"); continue
+    fi
     if [ "$DRY_RUN" -eq 1 ]; then restarted+=("$u(user,dry)"); continue; fi
     if systemctl --user restart "$u" 2>/dev/null; then restarted+=("$u(user)")
     else skipped+=("$u(user-FAILED)"); fi
@@ -313,6 +361,9 @@ if [ "${#sys_units[@]}" -gt 0 ]; then
         for u in "${sys_units[@]}"; do restarted+=("$u(system,dry)"); done
     elif sudo -n systemctl --version >/dev/null 2>&1; then
         for u in "${sys_units[@]}"; do
+            if unit_reads_changed_config "$u" ""; then
+                deferred+=("$u(system,config-changed)"); continue
+            fi
             if sudo -n systemctl restart "$u" 2>/dev/null; then restarted+=("$u(system)")
             else skipped+=("$u(system-FAILED)"); fi
             sleep "$STAGGER"
@@ -328,13 +379,25 @@ fi
 
 log "restarted ${#restarted[@]}: ${restarted[*]:-none}"
 [ "${#skipped[@]}" -gt 0 ] && log "skipped ${#skipped[@]}: ${skipped[*]}"
+# Deferred units are NAMED, not summed. "3 deferred" tells an operator nothing
+# about which book is running old code an hour later; the whole reason this
+# script drops markers is that an unexplained early exit is unanswerable later.
+if [ "${#deferred[@]}" -gt 0 ]; then
+    log "deferred ${#deferred[@]} (config changed — restart deliberately): ${deferred[*]}"
+fi
 
 # Clear the deferral marker LAST, only now that the restarts have actually run
 # (round-7 panel: clearing it right after the stamp meant a crash mid-restart
 # left a half-converged box with NO marker — the marker is the only control
 # plane this detached script has). A restart FAILURE above is still visible in
 # `skipped`, and the marker describes deferrals, not per-unit failures.
-if [ "$DRY_RUN" -eq 0 ]; then
+#
+# ...unless something is STILL deferred. The config gate no longer exits early,
+# so this line is now reachable with deferred work outstanding — clearing the
+# marker there would erase the only record that a book is deliberately running
+# an old config, which is precisely the "why is this box stale?" question the
+# marker exists to answer.
+if [ "$DRY_RUN" -eq 0 ] && [ "${#deferred[@]}" -eq 0 ]; then
     rm -f data/deploy/pending-restart.json 2>/dev/null || true
 fi
 exit 0

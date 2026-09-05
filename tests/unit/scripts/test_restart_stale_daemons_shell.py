@@ -63,7 +63,7 @@ fi
 case "$prop" in
   Type) echo simple ;;
   MainPID) echo 4242 ;;
-  ExecStart) echo "{ path=/x/py ; argv[]=/x/py -m sibyl ; ignore_errors=no }" ;;
+  ExecStart) echo "{ path=/x/py ; argv[]=/x/py -m sibyl ${STUB_EXECSTART_CONFIG:+--config ${STUB_EXECSTART_CONFIG}} ; ignore_errors=no }" ;;
   KillSignal) echo SIGTERM ;;
 esac
 exit 0
@@ -294,15 +294,60 @@ class TestRelevanceGateSeesUnitFilesAndOcaml:
 
         The file still lands. It just must not become live silently.
         """
-        self._git_with_diff(stub_bin, root, "configs/paper_equities.toml")
+        self._git_with_diff(stub_bin, root, "configs/paper_mlb.toml")
         log = root / "stub.log"
-        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_LOG": str(log)})
+        r = _run(
+            root,
+            stub_bin,
+            "--since",
+            "OLDSHA",
+            extra_env={
+                "STUB_LOG": str(log),
+                # the one unit the stub lists reads exactly this file
+                "STUB_EXECSTART_CONFIG": "configs/paper_mlb.toml",
+            },
+        )
         assert "configs/ changed" in r.stdout
-        assert "RESTARTED" not in (log.read_text() if log.exists() else "")
+        assert "RESTARTED" not in (log.read_text() if log.exists() else ""), (
+            "the unit that READS the changed config must not be restarted into it"
+        )
+        assert "deferred 1" in r.stdout and "paper-mlb" in r.stdout, (
+            "a deferred unit must be NAMED — 'N deferred' does not tell an "
+            "operator which book is running old code an hour later"
+        )
         marker = root / "data" / "deploy" / "pending-restart.json"
         assert marker.exists() and "configs_changed" in marker.read_text(), (
             "a deferral must be a tracked state, not a memory — otherwise "
             "'why is this box stale?' is unanswerable an hour later"
+        )
+
+    def test_a_unit_that_does_NOT_read_the_changed_config_still_restarts(self, root, stub_bin):
+        """The gate is per unit, not fleet-wide.
+
+        The first version exited 0 on any `configs/` touch, withholding the CODE
+        restart from every daemon on the box over a file none of them read.
+        Measured on this repo: 62 of 890 commits in 90 days touched configs/, and
+        50 of those ALSO touched src/. So ~50 code deploys would have been
+        silently skipped — the exact staleness this script exists to prevent,
+        reported as exit 0 success.
+        """
+        self._git_with_diff(stub_bin, root, "configs/paper_weather.toml")
+        log = root / "stub.log"
+        r = _run(
+            root,
+            stub_bin,
+            "--since",
+            "OLDSHA",
+            extra_env={
+                "STUB_LOG": str(log),
+                # the listed unit reads a DIFFERENT config than the one that changed
+                "STUB_EXECSTART_CONFIG": "configs/paper_mlb.toml",
+            },
+        )
+        assert "configs/ changed" in r.stdout, "the change is still reported"
+        assert "RESTARTED" in (log.read_text() if log.exists() else ""), (
+            "a daemon that does not read the changed config must still get its "
+            "CODE restart — otherwise one config touch strands the whole fleet"
         )
 
     def test_a_code_change_still_restarts(self, root, stub_bin):
@@ -359,7 +404,7 @@ case "$prop" in
     if [ -n "${TRANS_FAIL_UNIT:-}" ] && [ "$unit" = "$TRANS_FAIL_UNIT" ]; then exit 1; fi
     if [ "$unit" = "sibyl-rsi-run3.service" ]; then echo yes; else echo no; fi ;;
   MainPID) echo 4242 ;;
-  ExecStart) echo "{ path=/x/py ; argv[]=/x/py -m sibyl ; ignore_errors=no }" ;;
+  ExecStart) echo "{ path=/x/py ; argv[]=/x/py -m sibyl ${STUB_EXECSTART_CONFIG:+--config ${STUB_EXECSTART_CONFIG}} ; ignore_errors=no }" ;;
   KillSignal) echo SIGTERM ;;
 esac
 exit 0
