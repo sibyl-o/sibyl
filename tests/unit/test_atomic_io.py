@@ -148,3 +148,24 @@ class TestAtomicTorchSave:
 
         assert not target.exists()
         assert list(tmp_path.iterdir()) == []
+
+
+class TestModeCarry:
+    def test_fresh_file_is_world_readable_not_0600(self, tmp_path):
+        # mkstemp mints 0600; a fresh artifact must land 0644 or the
+        # root-run retrain writes files the sibyl-user daemons cannot read.
+        from sibyl.atomic_io import atomic_write_bytes
+
+        p = tmp_path / "fresh.json"
+        atomic_write_bytes(p, b"{}")
+        assert p.stat().st_mode & 0o7777 == 0o644
+
+    def test_existing_mode_is_preserved(self, tmp_path):
+        from sibyl.atomic_io import atomic_write_bytes
+
+        p = tmp_path / "artifact.json"
+        p.write_bytes(b"old")
+        p.chmod(0o664)
+        atomic_write_bytes(p, b"new")
+        assert p.read_bytes() == b"new"
+        assert p.stat().st_mode & 0o7777 == 0o664

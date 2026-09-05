@@ -65,6 +65,20 @@ def _cleanup_tmp(tmp: str) -> None:
         pass
 
 
+def _carry_mode(tmp: str, path: Path) -> None:
+    """``mkstemp`` mints 0600 and ``os.replace`` carries that mode to the
+    final path — which flips artifact permissions the moment a root-run
+    writer (sibyl-retrain-dl-experts.service has no ``User=``) saves a file
+    the ``sibyl``-user daemons must read. Preserve the destination's
+    existing mode, or 0644 for a fresh file (what ``write_text`` under the
+    default umask produced before this module existed)."""
+    try:
+        mode = path.stat().st_mode & 0o7777
+    except OSError:
+        mode = 0o644
+    os.chmod(tmp, mode)
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write *data* to *path* atomically.
 
@@ -81,6 +95,7 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+        _carry_mode(tmp, path)
         os.replace(tmp, str(path))
     except BaseException:
         _cleanup_tmp(tmp)
@@ -116,6 +131,7 @@ def atomic_torch_save(obj: Any, path: Path) -> str:
             os.fsync(f.fileno())
             data = f.read()
         digest = hashlib.sha256(data).hexdigest()
+        _carry_mode(tmp, path)
         os.replace(tmp, str(path))
     except BaseException:
         _cleanup_tmp(tmp)
