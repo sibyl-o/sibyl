@@ -434,3 +434,68 @@ class TestEdgeCases:
         model.fit(data)
         alpha = model.alpha_signal(data)
         assert np.all(np.isfinite(alpha))
+
+
+class TestDLFactorAlphaCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load().
+
+    stats.npz is an atomic-but-unverified RESIDUAL extra file (see save()'s
+    comment) — factor_ae.pt is the hash-verified PRIMARY paired with config.json.
+    """
+
+    def test_save_load_records_matching_hash(
+        self, fitted_model: DLFactorAlphaModel, tmp_path: pytest.TempPathFactory
+    ) -> None:
+        import hashlib
+        import json
+
+        save_dir = tmp_path / "factor_ae"
+        fitted_model.save(str(save_dir))
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "factor_ae.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        loaded = DLFactorAlphaModel.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(
+        self,
+        small_config: DLFactorConfig,
+        synthetic_returns: np.ndarray,
+        tmp_path: pytest.TempPathFactory,
+    ) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+
+        model = DLFactorAlphaModel(config=small_config)
+        model.fit(synthetic_returns)
+        other = DLFactorAlphaModel(config=small_config)
+        other.fit(synthetic_returns)
+
+        save_dir = tmp_path / "factor_ae"
+        model.save(str(save_dir))
+        other_dir = tmp_path / "factor_ae_other"
+        other.save(str(other_dir))
+
+        (save_dir / "factor_ae.pt").write_bytes((other_dir / "factor_ae.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            DLFactorAlphaModel.load(str(save_dir))
+
+    def test_legacy_artifact_without_hash_still_loads(
+        self, fitted_model: DLFactorAlphaModel, tmp_path: pytest.TempPathFactory
+    ) -> None:
+        import json
+
+        save_dir = tmp_path / "factor_ae"
+        fitted_model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = DLFactorAlphaModel.load(str(save_dir))
+        assert loaded.is_fitted

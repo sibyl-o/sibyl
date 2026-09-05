@@ -176,6 +176,32 @@ class TestPretrainTorch:
         assert meta["lookback"] == 12
         assert meta["n_samples"] > 0
 
+    def test_pretrain_atomic_writes_no_orphan_tmp(self, tmp_path: Path):
+        """CKPT-FU-2: both the .pt and the .meta.json land via atomic writes,
+        leaving only the two final files -- no tmp siblings."""
+        df = _make_equity_df(n_tickers=4, n_days=60, n_features=4)
+        cfg = EquityPretrainConfig(
+            lookback=12,
+            patch_size=4,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
+            n_epochs=1,
+            batch_size=8,
+            min_history_rows=13,
+        )
+        pretrainer = EquityMAEPretrainer(config=cfg)
+        pretrainer.pretrain(
+            df=df,
+            feature_cols=["feat_0", "feat_1", "feat_2", "feat_3"],
+            output_dir=tmp_path,
+        )
+        assert {p.name for p in tmp_path.iterdir()} == {
+            "equities_pretrained_encoder.pt",
+            "equities_pretrained_encoder.meta.json",
+        }
+
     def test_pretrain_raises_on_empty_sequences(self, tmp_path: Path):
         # All tickers too short
         df = _make_equity_df(n_tickers=2, n_days=5, n_features=2)
