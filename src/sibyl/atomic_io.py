@@ -31,6 +31,27 @@ same directory would clobber each other's in-progress tmp file.
 directory as the final path so the closing ``os.replace`` is a same-
 filesystem rename (atomic) rather than a cross-filesystem copy.
 
+Known windows (deliberate trades, not oversights):
+
+- The two-file checkpoint is NOT one transaction. A crash between the
+  weights replace and the config replace leaves new weights + old config;
+  with a hash-bearing config that pair fails LOUDLY at load
+  (:class:`CheckpointIntegrityError`) — an availability cost, chosen over
+  the silent-wrong-predictions failure it replaces. The next successful
+  ``save()`` repairs it.
+- Transition window: the FIRST hash-format save over a legacy (hashless)
+  artifact that crashes in that same gap leaves new weights + old hashless
+  config, which loads via the legacy branch — exactly the pre-module
+  status quo, once per artifact, never worse.
+- Single-writer assumption: nothing here serializes two concurrent
+  ``save()`` calls into one directory (the weekly retrain unit is the only
+  writer of the five model dirs). If a second writer ever appears, add a
+  lock around the whole save — per-file atomicity cannot make the PAIR
+  transactional across writers.
+- Callers own ``mkdir`` of the parent directory, and target paths must not
+  be symlinks (``os.replace`` would replace the LINK, and the mode carry
+  would read the target's mode onto a file that no longer is the target).
+
 NOTE: ~12 other model save sites outside this blast radius share the same
 non-atomic two-write pattern (tabnet, neural_regime, transformer_expert,
 gnn_matchup, lstm_sports, conditional_autoencoder, multi_task,
@@ -42,9 +63,12 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
+
+_HASH_CHUNK = 1 << 20  # 1 MiB — constant-memory hashing for multi-GB weights
 
 
 class CheckpointIntegrityError(Exception):
@@ -58,6 +82,22 @@ class CheckpointIntegrityError(Exception):
     """
 
 
+def _sha256_stream(f: IO[bytes]) -> str:
+    h = hashlib.sha256()
+    for chunk in iter(lambda: f.read(_HASH_CHUNK), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    """Streamed sha256 of *path* — constant memory regardless of file size.
+
+    The load-side verifier for ``weights_sha256``; never slurps the file.
+    """
+    with open(path, "rb") as f:
+        return _sha256_stream(f)
+
+
 def _cleanup_tmp(tmp: str) -> None:
     try:
         os.unlink(tmp)
@@ -65,41 +105,73 @@ def _cleanup_tmp(tmp: str) -> None:
         pass
 
 
-def _carry_mode(tmp: str, path: Path) -> None:
+def _fsync_dir(parent: Path) -> None:
+    """Make a completed rename crash-durable: fsync the DIRECTORY.
+
+    Syncing the file's bytes does not persist the directory-entry update
+    (Linux fsync(2)); without this, power loss after ``os.replace`` can
+    lose the rename. Best-effort — a filesystem that refuses directory
+    fsync degrades to the pre-module durability, never to an error.
+    """
+    try:
+        dfd = os.open(parent, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def _carry_meta(tmp: str, path: Path) -> None:
     """``mkstemp`` mints 0600 and ``os.replace`` carries that mode to the
     final path — which flips artifact permissions the moment a root-run
     writer (sibyl-retrain-dl-experts.service has no ``User=``) saves a file
-    the ``sibyl``-user daemons must read. Preserve the destination's
-    existing mode, or 0644 for a fresh file (what ``write_text`` under the
+    the ``sibyl``-user daemons must read. Carry the destination's existing
+    permission bits (special bits deliberately dropped) and, best-effort,
+    its ownership; a fresh file gets 0644 (what ``write_text`` under the
     default umask produced before this module existed)."""
     try:
-        mode = path.stat().st_mode & 0o7777
+        st = path.stat()
     except OSError:
-        mode = 0o644
-    os.chmod(tmp, mode)
+        os.chmod(tmp, 0o644)
+        return
+    os.chmod(tmp, stat.S_IMODE(st.st_mode) & 0o777)
+    try:
+        os.chown(tmp, st.st_uid, st.st_gid)
+    except OSError:
+        pass  # non-root writer over another owner's file — mode carry suffices
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write *data* to *path* atomically.
 
     ``tempfile.mkstemp`` in *path*'s parent dir + write + fsync +
-    ``os.replace``. A concurrent reader always sees either the previous
-    file's full bytes or the new file's full bytes, never a partial write.
-    On any failure (including a failed ``os.replace``) the file at *path*
-    is left untouched and the tmp file is removed.
+    ``os.replace`` + directory fsync. A concurrent reader always sees
+    either the previous file's full bytes or the new file's full bytes,
+    never a partial write. On any failure (including a failed
+    ``os.replace``) the file at *path* is left untouched and the tmp file
+    is removed.
     """
     parent = path.parent
     fd, tmp = tempfile.mkstemp(dir=str(parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "wb") as f:
+        f = os.fdopen(fd, "wb")
+    except BaseException:
+        os.close(fd)
+        _cleanup_tmp(tmp)
+        raise
+    try:
+        with f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        _carry_mode(tmp, path)
+        _carry_meta(tmp, path)
         os.replace(tmp, str(path))
     except BaseException:
         _cleanup_tmp(tmp)
         raise
+    _fsync_dir(parent)
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -110,12 +182,13 @@ def atomic_write_text(path: Path, text: str) -> None:
 def atomic_torch_save(obj: Any, path: Path) -> str:
     """``torch.save(obj, path)`` atomically; returns the sha256 hex of the final bytes.
 
-    Saves into a ``tempfile.mkstemp`` file in *path*'s parent dir, fsyncs,
-    hashes the tmp file's bytes (identical to the final file's bytes post-
-    rename since nothing touches it in between), then ``os.replace``s into
-    place. Callers stamp the returned hash into their sidecar config dict
-    and write that config LAST — see the module docstring for why that
-    ordering is the commit marker that closes the mixed-write window.
+    One file descriptor end to end: ``torch.save`` writes into the
+    ``mkstemp`` file object (seekable ``w+b``), the SAME fd is flushed,
+    fsynced (writable — no read-only-fsync portability hole), rewound, and
+    streamed through sha256 (constant memory), then the tmp is renamed
+    into place and the directory fsynced. Callers stamp the returned hash
+    into their sidecar config dict and write that config LAST — see the
+    module docstring for why that ordering is the commit marker.
 
     torch is imported lazily so this module stays importable without the
     optional ``torch`` dependency.
@@ -124,16 +197,23 @@ def atomic_torch_save(obj: Any, path: Path) -> str:
 
     parent = path.parent
     fd, tmp = tempfile.mkstemp(dir=str(parent), prefix=f".{path.name}.", suffix=".tmp")
-    os.close(fd)  # torch.save wants a path, not our fd
     try:
-        torch.save(obj, tmp)
-        with open(tmp, "rb") as f:
+        f = os.fdopen(fd, "w+b")
+    except BaseException:
+        os.close(fd)
+        _cleanup_tmp(tmp)
+        raise
+    try:
+        with f:
+            torch.save(obj, f)
+            f.flush()
             os.fsync(f.fileno())
-            data = f.read()
-        digest = hashlib.sha256(data).hexdigest()
-        _carry_mode(tmp, path)
+            f.seek(0)
+            digest = _sha256_stream(f)
+        _carry_meta(tmp, path)
         os.replace(tmp, str(path))
     except BaseException:
         _cleanup_tmp(tmp)
         raise
+    _fsync_dir(parent)
     return digest

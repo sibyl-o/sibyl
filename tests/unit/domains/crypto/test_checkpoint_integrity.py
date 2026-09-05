@@ -136,7 +136,8 @@ class TestWavenetCrashDuringSave:
         original_config = (save_dir / "config.json").read_text()
 
         def _garbage_torch_save(_obj: object, f: object, *_a: object, **_kw: object) -> None:
-            Path(str(f)).write_bytes(b"garbage-mid-write-not-a-real-checkpoint")
+            # atomic_torch_save hands torch.save the OPEN tmp file object
+            f.write(b"garbage-mid-write-not-a-real-checkpoint")  # type: ignore[attr-defined]
             raise RuntimeError("simulated OOM-kill mid torch.save")
 
         monkeypatch.setattr(torch, "save", _garbage_torch_save)

@@ -18,14 +18,18 @@ Requires: ``torch>=2.0`` (optional dep, ``pip install 'sibyl[deep]'``).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from pathlib import Path
 
 import numpy as np
 
-from sibyl.atomic_io import CheckpointIntegrityError, atomic_torch_save, atomic_write_text
+from sibyl.atomic_io import (
+    CheckpointIntegrityError,
+    atomic_torch_save,
+    atomic_write_text,
+    sha256_file,
+)
 from sibyl.learning.sequence_expert import SequenceExpert, SequenceNormalizer
 
 logger = logging.getLogger(__name__)
@@ -410,7 +414,7 @@ class TFTCryptoModel(SequenceExpert):
         weights_path = load_dir / "tft_model.pt"
         expected_sha256 = meta.get("weights_sha256")
         if expected_sha256 is not None:
-            actual_sha256 = hashlib.sha256(weights_path.read_bytes()).hexdigest()
+            actual_sha256 = sha256_file(weights_path)
             if actual_sha256 != expected_sha256:
                 raise CheckpointIntegrityError(
                     f"tft checkpoint at {load_dir}: weights_sha256 mismatch "
