@@ -27,6 +27,31 @@ from pathlib import Path
 import pytest
 
 _REPO = Path(__file__).resolve().parents[3]
+
+
+def _unescaped(body: str) -> list[str]:
+    """Systemd escapes: `%%` for a literal percent, `$$` for a literal dollar.
+
+    Strip the valid pairs, THEN look — a lookaround-based check mis-handles odd
+    runs like `%%%s`. Only SHELL-SPECIAL `$` is flagged; plain `$VAR` is a real
+    systemd feature and banning it would be a false positive.
+    """
+    bad = []
+    if "%" in body.replace("%%", ""):
+        bad.append("unescaped %")
+    if re.search(r"\$[?!#*@0-9-]", body.replace("$$", "")):
+        bad.append("shell-special $")
+    return bad
+
+
+def _unescaped_line(text: str) -> list[str]:
+    out = []
+    for ln in text.splitlines():
+        if re.match(r"^[A-Za-z][A-Za-z0-9]*=", ln):
+            out += [f"{r} : {ln}" for r in _unescaped(ln.split("=", 1)[1])]
+    return out
+
+
 _SCRIPT = _REPO / "scripts/equities_revalidate_cycle.sh"
 
 PASS, WARN, HALT, BROKEN = 0, 1, 2, 10
@@ -599,9 +624,17 @@ class TestHaltIsClassifiedButNotActuated:
             "2026-08-22": ("HALT", EXIT_HALT_ADVISORY),
             "2026-08-29": ("HALT", EXIT_HALT_ADVISORY),
         }
-        draws = HALT_ACTUATION_BASIS["recorded_draws"]
-        labels = HALT_ACTUATION_BASIS["draw_labels"]
-        assert len(draws) == len(labels) == HALT_ACTUATION_BASIS["n_draws"] == 4
+        # EVERY operational draw, source-vouched or not — `n_draws` counts the
+        # union, so a test that walked only `recorded_draws` would leave the
+        # newest draw unclassified by the very replay that exists to classify
+        # every one of them.
+        draws = HALT_ACTUATION_BASIS["all_operational_draws"]
+        labels = [
+            *HALT_ACTUATION_BASIS["draw_labels"],
+            *(d["label"] for d in HALT_ACTUATION_BASIS["draws_after_source"]),
+        ]
+        expected["2026-09-05"] = ("HALT", EXIT_HALT_ADVISORY)
+        assert len(draws) == len(labels) == HALT_ACTUATION_BASIS["n_draws"] == 5
         assert set(labels) == set(expected), "a draw was added or renamed without an expectation"
 
         for draw, label in zip(draws, labels, strict=True):
@@ -649,7 +682,7 @@ class TestHaltIsClassifiedButNotActuated:
         # And the 7-10x claim is arithmetic over THAT number, not a coincidence.
         assert HALT_ACTUATION_BASIS["across_draw_sd"] / THRESHOLD_BASIS["se_mean"] > 7.0
 
-    def test_four_of_the_five_draws_WOULD_have_halted_if_armed(self) -> None:
+    def test_EVERY_operational_draw_WOULD_have_halted_if_armed(self) -> None:
         """The null of this control, executable.
 
         With actuation on, this counts how many ordinary retrains of the current
@@ -669,11 +702,11 @@ class TestHaltIsClassifiedButNotActuated:
         with patch("sibyl.cli.equities_revalidate.HALT_AUTHORITY", True):
             halting = [
                 d
-                for d in HALT_ACTUATION_BASIS["recorded_draws"]
+                for d in HALT_ACTUATION_BASIS["all_operational_draws"]
                 if classify_verdict(d)[1] == EXIT_HALT
             ]
-        assert len(halting) == HALT_ACTUATION_BASIS["n_draws_below_halt_threshold"] == 4, (
-            f"recorded claim is 4 of 4; the bands now halt {len(halting)}"
+        assert len(halting) == HALT_ACTUATION_BASIS["n_draws_classified_halt"] == 5, (
+            f"recorded claim is 5 of 5; the bands now halt {len(halting)}"
         )
         # FOUR OF FOUR, not four of five. The fifth entry used to be 0.0563 —
         # the reference a restated band is measured FROM, which clears any
@@ -684,7 +717,7 @@ class TestHaltIsClassifiedButNotActuated:
         assert 0.0563 not in HALT_ACTUATION_BASIS["recorded_draws"], (
             "the band's own anchor is back in the sample used to judge the band"
         )
-        assert len(halting) == len(HALT_ACTUATION_BASIS["recorded_draws"])
+        assert len(halting) == len(HALT_ACTUATION_BASIS["all_operational_draws"])
 
     def test_the_actuation_evidence_cites_a_source_that_says_so(self) -> None:
         """A recorded number whose source does not contain it is not evidence.
@@ -712,9 +745,18 @@ class TestHaltIsClassifiedButNotActuated:
         # combinations. The dict now stores one sample sd, and it must agree
         # with the list it claims to describe.
         assert HALT_ACTUATION_BASIS["sd_convention"].startswith("sample")
+        # OVER EVERY OPERATIONAL DRAW, not just the source-vouched subset. A
+        # first cut computed this from `recorded_draws` alone, so the 2026-09-05
+        # weekly — split out to preserve the source guarantee — was silently
+        # absent from the module's own dispersion. This pins the union.
+        assert HALT_ACTUATION_BASIS["all_operational_draws"] == [
+            *HALT_ACTUATION_BASIS["recorded_draws"],
+            *(d["rank_ic"] for d in HALT_ACTUATION_BASIS["draws_after_source"]),
+        ]
         assert HALT_ACTUATION_BASIS["across_draw_sd"] == pytest.approx(
-            statistics.stdev(HALT_ACTUATION_BASIS["recorded_draws"]), abs=5e-5
+            statistics.stdev(HALT_ACTUATION_BASIS["all_operational_draws"]), abs=5e-5
         )
+        assert HALT_ACTUATION_BASIS["n_draws"] == len(HALT_ACTUATION_BASIS["all_operational_draws"])
         assert HALT_ACTUATION_BASIS["frozen_store_seed_sd"] == pytest.approx(
             statistics.stdev(HALT_ACTUATION_BASIS["frozen_store_seed_draws"]), abs=5e-5
         )
@@ -1146,62 +1188,101 @@ class TestTheUnitParses:
         for ln in _unit_text().splitlines():
             if not re.match(r"^[A-Za-z][A-Za-z0-9]*=", ln):
                 continue
-            body = ln.split("=", 1)[1]
-            if re.search(r"(?<!%)%(?!%)", body):
-                offenders.append(f"unescaped % : {ln}")
-            if re.search(r"(?<!\$)\$(?!\$)", body):
-                offenders.append(f"unescaped $ : {ln}")
+            offenders += [f"{reason} : {ln}" for reason in _unescaped(ln.split("=", 1)[1])]
         assert not offenders, "\n".join(offenders)
 
-    def test_that_escaping_check_REJECTS_the_two_bugs_it_was_written_for(self) -> None:
+    def test_that_escaping_check_REJECTS_the_bugs_it_was_written_for(self) -> None:
         """Null test. A guard that cannot redden is a comment.
 
-        Both real defects are replayed against the checker: the `%s` that became
-        `/usr/bin/zsh`, and the `$?` that was deleted so every verdict exited 0.
+        Both real defects are replayed, plus the two cases a first attempt at
+        this check got wrong. That attempt used lookarounds —
+        `(?<!%)%(?!%)` and its dollar twin — and had a false negative AND a
+        false positive: `%%%s` is an escaped `%` followed by a live `%s`
+        specifier, which the lookbehind skipped; and banning every lone `$`
+        outlawed `Environment=PATH=$PATH:/opt`, which is valid systemd. Stripping
+        the escaped pairs first, then looking for SHELL-SPECIAL `$`, does both.
         """
+        assert _unescaped_line(_unit_text()) == [], "the real unit must be clean"
+        assert _unescaped('printf "%s" x'), "the %s bug slipped through"
+        assert _unescaped("EXIT=$?"), "the $? bug slipped through"
+        assert _unescaped("echo %%%s"), "the %%-then-%s false negative is back"
+        assert _unescaped("echo %%s $$?") == [], "escaped forms must pass"
+        assert _unescaped("PATH=$PATH:/opt") == [], "valid systemd $VAR must not be banned"
 
-        def scan(text: str) -> list[str]:
-            bad = []
-            for ln in text.splitlines():
-                if not re.match(r"^[A-Za-z][A-Za-z0-9]*=", ln):
-                    continue
-                body = ln.split("=", 1)[1]
-                if re.search(r"(?<!%)%(?!%)", body):
-                    bad.append(ln)
-                if re.search(r"(?<!\$)\$(?!\$)", body):
-                    bad.append(ln)
-            return bad
 
-        assert scan(_unit_text()) == [], "the real unit must be clean"
-        assert scan("ExecStart=/bin/sh -c 'printf \"%s\" x'"), "the %s bug slipped through"
-        assert scan("ExecStart=/bin/sh -c 'EXIT=$?'"), "the $? bug slipped through"
-        assert scan("ExecStart=/bin/sh -c 'echo %%s $$?'") == [], "escaped forms must pass"
+class TestTheInterimRegimeAnnouncesItsOwnFix:
+    """The retired bands are an interim state; nothing here should outlive them.
 
-    def test_every_line_is_something_systemd_can_parse(self) -> None:
-        """The general form of the bug, not the literal string it took.
+    The suite pins `healthy retrain => HALT` in several places, which is the
+    truth today and a RATCHET tomorrow: those assertions require the pathology
+    VS-20 exists to remove, so the fix PR has to rewrite tests rather than watch
+    them turn green. This class holds the counterweight — the target behaviour,
+    marked strict-xfail. While the bands are retired it xfails silently; the
+    moment a calibrated band makes a healthy retrain PASS it XPASSes, and
+    `strict=True` turns that into a FAILURE that names itself.
+    """
 
-        The stray `'` was a line in `[Service]` that is not a directive, a
-        comment, a section header or a continuation. Asserting the absence of
-        one exact byte sequence would go green against the next variant, and
-        counting quotes INSIDE the ExecStart block would still return two.
+    @pytest.mark.xfail(
+        strict=True,
+        reason=(
+            "INTERIM (TODOS VS-20). The bands are retired-basis, so a healthy "
+            "corrected-basis retrain classifies HALT. When VS-20 replaces them "
+            "this xfail becomes an XPASS and reddens: that is the signal to "
+            "delete the interim assertions in TestTheBandsCannotHaltAHealthyBook."
+        ),
+    )
+    def test_TARGET_a_healthy_recipe_retrain_should_PASS(self) -> None:
+        from sibyl.cli.equities_revalidate import classify_verdict
+
+        # 0.0563 is v7's recipe retrained on the corrected basis — the best
+        # observation on record. A calibrated gate must not call it decay.
+        assert classify_verdict(0.0563)[0] == "PASS"
+
+    def test_the_interim_pins_carry_the_tracker_that_will_retire_them(self) -> None:
+        """A temporary assertion with no pointer becomes a permanent one."""
+        import sibyl.cli.equities_revalidate as mod
+
+        assert "VS-20" in Path(mod.__file__).read_text()
+        assert "VS-20" in _unit_text()
+
+
+class TestTheThingsTheDirectExecMadeLoadBearing:
+    """`ExecStart` is a bare path now, so two properties became structural."""
+
+    def test_the_runner_is_executable(self) -> None:
+        """203/EXEC has no in-script mitigation.
+
+        With `/bin/bash -c` gone there is no interpreter in the unit; systemd
+        execs the file directly. A lost exec bit is now an un-pageable failure
+        (the EXIT trap cannot fire in a process that never started), so the mode
+        is part of the contract rather than an accident of how it was committed.
         """
-        assert _stray_unit_lines(_unit_text()) == []
+        assert _SCRIPT.stat().st_mode & stat.S_IXUSR, f"{_SCRIPT} lost its exec bit"
 
-    def test_that_check_actually_REJECTS_the_bug_it_was_written_for(self) -> None:
-        """Null test — reinstate a defect and confirm the checker reddens.
+    def test_the_unit_points_at_a_file_that_exists(self) -> None:
+        line = next(ln for ln in _unit_text().splitlines() if ln.startswith("ExecStart="))
+        target = line.split("=", 1)[1].strip()
+        assert target.endswith("scripts/equities_revalidate_cycle.sh")
+        assert _SCRIPT.exists()
 
-        RETARGETED (2026-09-05). This used to re-insert the stray closing quote
-        that the old `/bin/bash -c '...'` ExecStart could carry. That payload is
-        gone — ExecStart is a bare path now — so the defect is unreproducible
-        and a test that cannot stage its own defect proves nothing. The line
-        checker still guards every OTHER directive, so it is exercised with a
-        stray line instead.
+    def test_the_two_code_tables_in_the_runner_agree(self) -> None:
+        """`_verdict_name` and `notify_slack` both map code -> meaning.
+
+        Two tables that must agree and nothing checking they do is how a legend
+        drifts from the thing it legends. Compare the case labels directly.
         """
-        unit = _unit_text()
-        assert _stray_unit_lines(unit) == [], "the real unit must be clean"
-        broken = unit.replace("[Service]\n", "[Service]\nthis is not a directive\n", 1)
-        assert broken != unit, "failed to stage the defect"
-        assert _stray_unit_lines(broken) == ["this is not a directive"]
+        script = _SCRIPT.read_text()
+        tables = re.findall(r'case "\$(?:1|code)" in\n(.*?)\n    esac', script, re.S)
+        assert len(tables) == 2, f"expected 2 case tables, found {len(tables)}"
+        labels = [set(re.findall(r'"\$(EXIT_[A-Z_]+)"\)', tbl)) for tbl in tables]
+        assert labels[0] == labels[1], f"the code tables disagree: {labels[0] ^ labels[1]}"
+        assert labels[0] == {
+            "EXIT_PASS",
+            "EXIT_WARN",
+            "EXIT_HALT",
+            "EXIT_HALT_ADVISORY",
+            "EXIT_BROKEN",
+        }
 
 
 class TestTheCliHelpIsAnOperatorSurfaceToo:

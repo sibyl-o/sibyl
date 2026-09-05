@@ -103,10 +103,22 @@ notify_slack() {
         *) icon=":question:"; status="error (unmapped exit $code)" ;;
     esac
     [[ -n "${SLACK_WEBHOOK_URL:-}" ]] || return 0
+    # $TAG reaches us from argv and lands INSIDE a JSON string literal; a quote
+    # or backslash in it would produce malformed JSON that Slack drops silently.
+    local safe_tag=${TAG//\\/\\\\}
+    safe_tag=${safe_tag//\"/\\\"}
     payload=$(printf '{"text":"%s Sibyl Equities revalidation %s on tag %s. See model_revalidations and dashboard."}' \
-                     "$icon" "$status" "$TAG")
-    curl -sS -o /dev/null -X POST -H "Content-type: application/json" \
-         --data "$payload" "$SLACK_WEBHOOK_URL" 2>/dev/null || true
+                     "$icon" "$status" "$safe_tag")
+    # --max-time, because this runs inside a unit with TimeoutStartSec=3600 and
+    # a hung webhook would convert a finished verdict into a timeout-kill. And
+    # the failure is LOGGED rather than swallowed: while HALT_AUTHORITY is off
+    # the page IS the halt, so "posted nothing and said nothing" is the one
+    # outcome this function must never have.
+    if ! curl -sS --max-time 10 -o /dev/null -X POST \
+              -H "Content-type: application/json" \
+              --data "$payload" "$SLACK_WEBHOOK_URL" 2>/dev/null; then
+        log "WARNING: Slack post failed (rc=$?) — this verdict was not paged"
+    fi
 }
 
 # ONE EXIT POINT. Every branch below leaves through here, so the journal line,
@@ -117,8 +129,31 @@ notify_slack() {
 # word BROKEN appeared in the output of a perfectly clean run — which is exactly
 # the sort of thing an operator greps for at 3am. The legend lives in the header
 # comment, where it is read once.
+_finished=0
+
+# THE ABORT PATH ALSO HAS TO REPORT.
+#
+# Moving the page out of ExecStart bought testability and cost one thing: the
+# old `/bin/bash -c` wrapper posted on ANY outcome, because it ran after the
+# script whatever the script did. Routing every page through `finish()` means a
+# bash-level abort — `set -u` on a typo'd variable, an OOM kill, a `cp` that
+# dies under `set -o pipefail` — skips the page entirely and leaves only a
+# failed unit. That is a strictly worse operator surface than the bug this
+# commit fixes, so the EXIT trap closes it: anything that leaves without
+# reaching `finish()` pages BROKEN, which is exactly what it is.
+_on_exit() {
+    local rc=$?
+    rm -f "${SNAP:-}" 2>/dev/null || true
+    if (( _finished == 0 )); then
+        log "BROKEN: exited without reaching a verdict (rc=$rc) — the runner aborted"
+        notify_slack "$EXIT_BROKEN"
+    fi
+}
+trap _on_exit EXIT
+
 finish() {
     local code="$1"
+    _finished=1
     log "verdict exit=$code ($(_verdict_name "$code"))"
     notify_slack "$code"
     exit "$code"
@@ -141,8 +176,7 @@ fi
 # which silently emptied the "after" reading and reported a REAL halt as BROKEN —
 # caught by running this script's own scenarios locally. A content compare is
 # POSIX, and it also catches a same-second rewrite that an mtime check would miss.
-SNAP="$(mktemp)"
-trap 'rm -f "$SNAP"' EXIT
+SNAP="$(mktemp)"  # cleanup is handled by the EXIT trap above
 # THREE STATES, NOT TWO. "the file existed" and "I could snapshot it" are
 # different facts, and conflating them creates a FALSE HALT: if the file is
 # present but unreadable, `cp` fails, `halt_existed` stays 0, and a later

@@ -257,10 +257,13 @@ HALT_ACTUATION_BASIS: dict[str, Any] = {
     #: test caught this draw being added — correctly. A number harvested from
     #: gmk after the doc was filed has different provenance and says so here
     #: rather than quietly inheriting the doc's authority.
-    "draws_after_source": {
-        "2026-09-05": 0.0425,
-        "_provenance": "gmk models/equities_v9_20260905/metadata.json (basis-stamped)",
-    },
+    "draws_after_source": [
+        {
+            "label": "2026-09-05",
+            "rank_ic": 0.0425,
+            "provenance": "gmk models/equities_v9_20260905/metadata.json (basis-stamped)",
+        },
+    ],
     #: SCOPED, and dated. The previous wording — "every corrected-basis draw of
     #: THIS recipe that exists" — was false when written and staler by the day:
     #: gmk carries nine basis-stamped artifacts, not five. What belongs HERE is
@@ -296,10 +299,14 @@ HALT_ACTUATION_BASIS: dict[str, Any] = {
     #: 0.041 the SAMPLE sd (ddof=1) of all five INCLUDING the anchor — which is
     #: the widest of the four available combinations and reproducible by nobody.
     #: Sample sd (ddof=1) throughout, computed at import from the lists above.
-    "sd_convention": "sample standard deviation (ddof=1)",
-    "across_draw_sd": round(statistics.stdev([-0.0503, -0.0173, 0.0256, 0.0144]), 4),
+    "sd_convention": "sample standard deviation (ddof=1), over ALL operational draws",
     "frozen_store_seed_sd": round(statistics.stdev([-0.0425, -0.0075, 0.0124]), 4),
     "source": ("docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md §2"),
+    #: NAMED FOR WHAT IT MEASURES. This was `n_draws_below_halt_threshold`, but
+    #: it is computed by asking `classify_verdict`, not by comparing against
+    #: HALT_THRESHOLD — and if the classifier ever grows a second HALT path the
+    #: two stop being the same question. Deriving from the live rule is the
+    #: useful choice; the key now says so.
     "why_disarmed": (
         "the band's scale is a within-run SE; the gated quantity is a between-run "
         "draw whose recorded sd is 7-10x larger, so the band fires on ordinary noise"
@@ -400,9 +407,22 @@ def classify_verdict(new_ic: float) -> tuple[str, int]:
 #: to APPEND to that list. Deriving them through `classify_verdict` also means
 #: the count tracks whatever band is live: it is the honest answer for the
 #: retired bands today and for VS-20's replacement tomorrow, with no edit.
-HALT_ACTUATION_BASIS["n_draws"] = len(HALT_ACTUATION_BASIS["recorded_draws"])
-HALT_ACTUATION_BASIS["n_draws_below_halt_threshold"] = sum(
-    classify_verdict(draw)[0] == "HALT" for draw in HALT_ACTUATION_BASIS["recorded_draws"]
+#: EVERY operational draw, source-vouched or not. `recorded_draws` is only the
+#: subset the cited pre-registration vouches for; splitting the 2026-09-05
+#: weekly out to preserve that guarantee would ALSO have dropped it from the
+#: dispersion and the counts, so the module would have known about a draw its
+#: own statistics ignored — and `rearm_requires` tells a future maintainer to
+#: keep appending. Derive from the union, and name it once.
+HALT_ACTUATION_BASIS["all_operational_draws"] = [
+    *HALT_ACTUATION_BASIS["recorded_draws"],
+    *(d["rank_ic"] for d in HALT_ACTUATION_BASIS["draws_after_source"]),
+]
+HALT_ACTUATION_BASIS["across_draw_sd"] = round(
+    statistics.stdev(HALT_ACTUATION_BASIS["all_operational_draws"]), 4
+)
+HALT_ACTUATION_BASIS["n_draws"] = len(HALT_ACTUATION_BASIS["all_operational_draws"])
+HALT_ACTUATION_BASIS["n_draws_classified_halt"] = sum(
+    classify_verdict(draw)[0] == "HALT" for draw in HALT_ACTUATION_BASIS["all_operational_draws"]
 )
 
 
