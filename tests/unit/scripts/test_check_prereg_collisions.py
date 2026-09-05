@@ -61,11 +61,13 @@ class TestCollisionRules:
         _write(tmp_path, "reg.md", "A8 — Instrument-Lane Amendment", "IN FORCE — v2 signed")
         assert scan(tmp_path) == []
 
-    def test_unlabeled_head_counts_as_draft(self, tmp_path: Path) -> None:
+    def test_unlabeled_doc_sharing_a_signed_number_fails_loud(self, tmp_path: Path) -> None:
+        # Superseded contract: unlabeled used to silently count as draft;
+        # the panel fold makes it an explicit "unknown" problem instead.
         _write(tmp_path, "a.md", "A13 — Widget-Lane Amendment", "SIGNED — operator")
         (tmp_path / "b.md").write_text("# A13 — Widget-Lane Amendment take two\n\nno status here\n")
         problems = scan(tmp_path)
-        assert len(problems) == 1 and "coexists" in problems[0]
+        assert len(problems) == 1 and "NO" in problems[0] and "b.md" in problems[0]
 
     def test_classify_ignores_non_amendment_docs(self, tmp_path: Path) -> None:
         (tmp_path / "log.md").write_text("# Aug-19 campaign log — dated observations\n")
@@ -116,3 +118,54 @@ class TestNarrativeImmunity:
             "re-gate campaign (disqualified on identification).\n"
         )
         assert classify(tmp_path / "c.md") == (9, "active")
+
+
+class TestPanelFolds:
+    def test_all_caps_not_signed_is_draft_never_active(self, tmp_path: Path) -> None:
+        # Panel HIGH: "NOT SIGNED" contains \bSIGNED\b — negation/draft must
+        # be checked before active, case-insensitively.
+        _write(
+            tmp_path,
+            "a.md",
+            "A14 — Widget-Lane Amendment",
+            "DRAFT — PROPOSED, NOT SIGNED, NOT IN FORCE",
+        )
+        assert classify(tmp_path / "a.md") == (14, "draft")
+
+    def test_unlabeled_registration_class_doc_fails_loud(self, tmp_path: Path) -> None:
+        # Panel HIGH: unlabeled = draft hid misses in both directions; a
+        # registration-class doc with no status declaration is now "unknown"
+        # and scan() names it as a problem.
+        (tmp_path / "a.md").write_text("# A15 — Widget-Lane Amendment\n\nprose only, no status.\n")
+        assert classify(tmp_path / "a.md") == (15, "unknown")
+        problems = scan(tmp_path)
+        assert len(problems) == 1 and "NO" in problems[0]
+
+    def test_multi_number_h1_is_ambiguous_and_fails(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a.md", "A18 — Amendment to A17: updated calibration", "SIGNED — operator")
+        num, state = classify(tmp_path / "a.md")
+        assert state == "ambiguous"
+        problems = scan(tmp_path)
+        assert len(problems) == 1 and "MULTIPLE amendment numbers" in problems[0]
+
+    def test_inactive_token_on_continuation_of_signed_doc_stays_active(
+        self, tmp_path: Path
+    ) -> None:
+        # Panel: "this amendment is not itself a pre-registration of
+        # collection" on a signed doc's continuation must NOT deactivate it —
+        # INACTIVE is trusted only on H1/opening lines.
+        (tmp_path / "a.md").write_text(
+            "# A16 — Widget-Lane Amendment\n\n"
+            "**Status: SIGNED — operator, 2026-09-05; this amendment is\n"
+            "not itself a pre-registration of any collection run.**\n"
+        )
+        assert classify(tmp_path / "a.md") == (16, "active")
+
+    def test_second_continuation_line_is_seen(self, tmp_path: Path) -> None:
+        (tmp_path / "a.md").write_text(
+            "# A19 — Widget-Lane Amendment\n\n"
+            "**Status: the operator recorded this document as\n"
+            "carrying a full set of answers and it is hereby\n"
+            "REGISTERED and in effect.**\n"
+        )
+        assert classify(tmp_path / "a.md") == (19, "active")

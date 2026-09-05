@@ -42,32 +42,53 @@ NUM_PAT = re.compile(r"\bA(\d+)\b")
 # narrative prose legitimately mentions other documents' fates ("A8 is
 # taken by the voided re-gate campaign") and a doc-wide scan would let
 # body text deactivate a live registration (found by the null test).
-DECL_PAT = re.compile(r"^\s*(?:>\s*)?(?:⚠️?\s*)?\*\*(?:Status|SUPERSEDED|SIGNATURE)", re.IGNORECASE)
+DECL_PAT = re.compile(
+    r"^\s*(?:>\s*)?(?:⚠(?:\uFE0F)?\s*)?\*\*(?:Status|SUPERSEDED|SIGNATURE)", re.IGNORECASE
+)
+# INACTIVE tokens are only trusted on the H1 or a declaration's OPENING line
+# — a signed amendment's continuation legitimately says things like "this
+# amendment is not itself a pre-registration of collection" (panel catch).
 INACTIVE_PAT = re.compile(
     r"SUPERSEDED|SIGNATURE VOID|VOIDED|not a pre-registration|not itself a\s+pre-?registration",
     re.IGNORECASE,
 )
+# ACTIVE stays deliberately case-SENSITIVE: verdict tokens are ALL-CAPS by
+# convention in this corpus, and a case-insensitive net would match prose
+# like "operator-signed" on continuation lines. DRAFT/negation is checked
+# BEFORE active and case-insensitively, so "NOT SIGNED" in any casing can
+# never classify as active (panel: the negation inversion).
 ACTIVE_PAT = re.compile(r"\bSIGNED\b|IN FORCE|\bREGISTERED\b|\bLOCKED\b")
-DRAFT_PAT = re.compile(r"DRAFT — proposed|NOT signed|NOT in force")
+DRAFT_PAT = re.compile(
+    r"DRAFT\s*[—–-]\s*proposed|NOT\s+(?:signed|in\s+force|registered)", re.IGNORECASE
+)
 
 
-def _status_text(lines: list[str], h1: str) -> str:
-    """The H1 plus each declaration's opening line and ONE continuation line.
+def _status_windows(lines: list[str], h1: str) -> tuple[str, str, bool]:
+    """Return ``(opener_text, window_text, has_declaration)``.
 
-    Deliberately NOT the whole paragraph: real status blocks flow without
-    blank lines straight into narrative (**Numbering:** prose mentioning
-    "the voided re-gate campaign"), and a paragraph-greedy capture let that
-    narrative deactivate a live registration (second null-test catch). Every
-    real declaration puts its verdict token on its opening line; one
-    continuation line covers a mid-sentence wrap of the token itself."""
-    parts = [h1]
+    ``opener_text`` = the H1 plus each declaration's OPENING line — the only
+    text INACTIVE tokens are trusted from. ``window_text`` adds up to TWO
+    continuation lines per declaration for the active/draft verdict tokens
+    (a mid-sentence wrap). Deliberately NOT the whole paragraph: real status
+    blocks flow without blank lines straight into narrative (**Numbering:**
+    prose mentioning "the voided re-gate campaign"), and a paragraph-greedy
+    capture let that narrative deactivate a live registration (null-test
+    catch #2)."""
+    openers = [h1]
+    window = [h1]
+    found = False
     limit = min(len(lines), HEAD_LINES)
     for i in range(limit):
         if DECL_PAT.match(lines[i]):
-            parts.append(lines[i])
-            if i + 1 < len(lines) and lines[i + 1].strip():
-                parts.append(lines[i + 1])
-    return "\n".join(parts)
+            found = True
+            openers.append(lines[i])
+            window.append(lines[i])
+            for j in (i + 1, i + 2):
+                if j < len(lines) and lines[j].strip() and not DECL_PAT.match(lines[j]):
+                    window.append(lines[j])
+                else:
+                    break
+    return "\n".join(openers), "\n".join(window), found
 
 
 def classify(path: Path) -> tuple[int, str] | None:
@@ -83,22 +104,29 @@ def classify(path: Path) -> tuple[int, str] | None:
     h1 = next((ln for ln in lines if ln.startswith("# ")), "")
     if not ROLE_PAT.search(h1):
         return None
-    m = NUM_PAT.search(h1)
-    if not m:
+    nums = sorted({int(n) for n in NUM_PAT.findall(h1)})
+    if not nums:
         return None
-    status = _status_text(lines, h1)
-    if INACTIVE_PAT.search(status):
+    if len(nums) > 1:
+        # "Amendment to A17: ... A18" — refusing to guess which number is
+        # the document's OWN identity beats silently miskeying it into a
+        # false collision or past a real one (panel catch).
+        return nums[0], "ambiguous"
+    openers, window, found = _status_windows(lines, h1)
+    if not found and not INACTIVE_PAT.search(h1) and not ACTIVE_PAT.search(h1):
+        # No status declaration AT ALL: fail loud. "Unlabeled = draft" hid
+        # misses in BOTH directions (two signed docs whose declarations the
+        # grammar missed would both read draft — collision invisible).
+        state = "unknown"
+    elif INACTIVE_PAT.search(openers):
         state = "inactive"
-    elif ACTIVE_PAT.search(status):
+    elif DRAFT_PAT.search(window):
+        state = "draft"
+    elif ACTIVE_PAT.search(window):
         state = "active"
-    elif DRAFT_PAT.search(status):
-        state = "draft"
     else:
-        # No recognizable status declaration: treat as draft — the safe
-        # direction, because an unlabeled doc sharing a signed number is
-        # exactly the ambiguity this check exists to refuse.
-        state = "draft"
-    return int(m.group(1)), state
+        state = "unknown"
+    return nums[0], state
 
 
 def scan(prereg_dir: Path) -> list[str]:
@@ -114,6 +142,18 @@ def scan(prereg_dir: Path) -> list[str]:
     for num in sorted(groups):
         active = groups[num].get("active", [])
         draft = groups[num].get("draft", [])
+        for name in groups[num].get("unknown", []):
+            problems.append(
+                f"A{num}: {name} is a registration-class doc with NO"
+                " recognizable status declaration — label it (Status:"
+                " DRAFT/SIGNED/SUPERSEDED/...) so the collision check can"
+                " classify it"
+            )
+        for name in groups[num].get("ambiguous", []):
+            problems.append(
+                f"A{num}: {name}'s H1 carries MULTIPLE amendment numbers —"
+                " make the document's own identity unambiguous"
+            )
         if len(active) > 1:
             problems.append(f"A{num}: {len(active)} ACTIVE registrations — {', '.join(active)}")
         if active and draft:
