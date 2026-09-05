@@ -20,8 +20,44 @@ Exit contract (§6.2)::
     3 = ``--feasibility-only`` completed; NOT a study verdict, and deliberately
         OUTSIDE the registered 0/1/2 contract so a probe run can never be
         mistaken for VALID by a reader, a log grep, or a systemd unit
+    4 = ``--record-identity-baseline`` completed; also NOT a verdict, and given
+        its own code rather than a second use of 3 so the two off-contract modes
+        stay distinguishable to those same readers
 
-Three things about that contract are easy to get wrong, so they are stated:
+**Amendment 1 (2026-09-05) — parallel generation, and why W changes nothing.**
+``--workers W`` distributes corpus generation across ``W`` processes, one corpus
+per task. ``W`` is an EXECUTION property, not a statistical parameter: every draw
+on the generation path is keyed per corpus, so corpus bytes are invariant to
+scheduling — which is why it cannot appear in the §7.5 parameter set, and why a
+pre-amendment and a post-amendment attempt share one ``param_sha``. The regime an
+attempt ran under is recorded in ``manifest.json`` instead (``workers``,
+``workers_realized``, ``ceiling_hours``, ``amendment``).
+
+Four things make that claim structural rather than asserted:
+
+* **The amendment gates itself.** With no SIGNED amendment document in
+  ``docs/preregistration/`` the driver forces ``W = 1``, keeps the 24 h ceiling
+  and the registered 3,202 count, and behaves exactly as it did before — so this
+  code is mergeable before the signature without changing one registered
+  behaviour. ``--workers 2`` in that state REFUSES rather than silently running
+  serially: an operator who declared 16 workers and got 1 would otherwise
+  discover it from the wall clock, days later.
+* **Two serial islands are preserved verbatim.** The derivation's three nuisance
+  cells run sequentially in the parent on the single §4.3 bootstrap stream and
+  are never pool tasks at any ``W``; the sacrificial corpus that times the
+  §6.1.6 probe is generated serially by the precondition that owns it. The §2.2
+  projection therefore carries an UNDIVIDED serial term,
+  ``((N_gen − S)/W + S) × 1.10 × t_corpus``.
+* **Reassembly is by index, not by arrival.** §3.3's discordant-pair count zips
+  the two dose families POSITIONALLY, so records are collected position-keyed and
+  asserted back into index order before any paired statistic touches them.
+* **Byte-identity is a launch GATE, not a promise.** At ``W > 1`` the driver
+  regenerates six pinned probe corpora — the full three-cell derivation island
+  plus one per analysis family — through the very pool the run will use, and
+  refuses unless every digest matches a baseline recorded at ``W = 1``
+  (``--record-identity-baseline``).
+
+Three things about the exit contract are easy to get wrong, so they are stated:
 
 * **A usage error exits 1, not 2.** ``argparse`` exits 2 by getopt convention,
   which is A9's *non-adoption verdict* code — a mistyped flag would otherwise be
@@ -77,17 +113,21 @@ settled BEFORE any ``mkdir`` is whether ``out_dir`` — or the geometry argument
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib
 import importlib.util
 import json
 import math
+import multiprocessing
+import os
 import random
 import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import Executor, Future, ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -179,7 +219,57 @@ H1_START = 2001
 H1_PRIME_START = 3001
 
 #: §6.1.6 / A9-Q3, unanimous panel: CPU-only, 24 h.
+#:
+#: This stays the value the §7.5 parameter set records even when Amendment 1 is
+#: in force. That amendment's §3 requires a pre-amendment and a post-amendment
+#: attempt to share ONE ``param_sha`` ("the parameter set gains no key"), so the
+#: raised ceiling is a per-attempt REGIME recorded in ``manifest.json``, never a
+#: parameter-set edit — an edit here would make every prior attempt in a lineage
+#: parameter-nonidentical and refuse the very re-run the amendment authorizes.
 FEASIBILITY_CEILING_HOURS = 24.0
+
+#: §6.1.6's registered worst case at the registered scale — the value
+#: :func:`worst_case_corpus_count` computes from ``_TestOverrides()``. SUPERSEDED
+#: by Amendment 1 §2.3's 3,204 (``len(NUISANCE_CELLS) + 1 + 2R₀ + R₁ + R₁′``,
+#: which prices the derivation at the three cells §3.1 step 5 really doses)
+#: WHENEVER that amendment is in force; it remains the gate for any attempt run
+#: without it. Both numbers ride every feasibility record.
+REGISTERED_WORST_CASE_CORPORA = 3202
+
+# ---------------------------------------------------------------------------
+# Amendment 1 (2026-09-05) — parallel corpus generation + a measured budget
+# ---------------------------------------------------------------------------
+
+#: Where the amendment document lives, and the two names it may carry: the
+#: signed filename, and the pre-merge ``DRAFT-`` one. Both are accepted because
+#: the merge that EFFECTS the signature may or may not drop the prefix, and a
+#: driver that only knew one name would silently keep applying the pre-amendment
+#: regime after the operator had signed.
+AMENDMENT_1_DIR_REL = "docs/preregistration"
+AMENDMENT_1_NAMES: tuple[str, ...] = (
+    "2026-09-05-a9-amendment-1-parallel-generation.md",
+    "DRAFT-2026-09-05-a9-amendment-1-parallel-generation.md",
+)
+#: The same marker and the same ANCHORING discipline as the registration's §9
+#: (see :data:`PREREG_SIGNATURE_MARKER`): the marker must appear after the LAST
+#: occurrence of the amendment's own sign-off heading, so an unsigned draft that
+#: merely quotes or discusses the marker cannot satisfy it, and neither can the
+#: front-matter status line of a document still marked DRAFT.
+AMENDMENT_1_SIGNATURE_MARKER = "REGISTERED — operator-signed"
+AMENDMENT_1_SIGNATURE_SECTION = "## §5"
+
+#: Amendment 1 §2.2: the ceiling, 336 h (14 days) wall clock.
+AMENDMENT_1_CEILING_HOURS = 336.0
+#: Amendment 1 §2.2: the registered contingency multiplier. A flat 1.10 on the
+#: WHOLE projection over-counts (H₁'s eligible-forcing redraws carry ≲10% on the
+#: ~31% of the budget that drifts) — deliberately the conservative direction.
+AMENDMENT_1_CONTINGENCY = 1.10
+#: Amendment 1 §2.1/§2.2 (F24): the derivation's three nuisance cells are ONE
+#: indivisible serial island on the single registered bootstrap stream, so the
+#: projection cannot divide them by ``W``: ``wall = ((N_gen − S)/W + S) × 1.10 ×
+#: t_corpus``. S is a COUNT OF CORPORA, not of tasks — DERIVED from the
+#: registered grid rather than re-typed as a literal 3.
+AMENDMENT_1_SERIAL_ISLAND_CORPORA = len(NUISANCE_CELLS)
 
 #: §4.4 — never an input, never re-read, never pooled.
 SEALED_CORPUS_REL = "data/research/rsi_run4_a7"
@@ -336,6 +426,22 @@ FEASIBILITY_ONLY_BANNER = (
     "(outside the §6.2 0/1/2 contract)"
 )
 
+#: ``--record-identity-baseline``'s exit status, off-contract for the same
+#: reason :data:`FEASIBILITY_ONLY_EXIT` is: the mode produces no verdict, so it
+#: must not borrow one's code — and it must be distinguishable from the probe,
+#: which is why it is 4 rather than a second use of 3.
+IDENTITY_BASELINE_EXIT = 4
+
+IDENTITY_BASELINE_BANNER = (
+    f"IDENTITY-BASELINE MODE — exit {IDENTITY_BASELINE_EXIT} is NOT a study verdict "
+    "(outside the §6.2 0/1/2 contract); this run records the W=1 digests the "
+    "Amendment 1 §2.1 byte-identity gate compares a W>1 run against"
+)
+
+#: The W=1 digest file the Amendment 1 §2.1 byte-identity gate reads. Written by
+#: ``--record-identity-baseline``, consumed by every W>1 attempt.
+IDENTITY_BASELINE_FILE_NAME = "c4_identity_baseline.json"
+
 #: 95% two-sided normal quantile, for the report-only Wilson intervals.
 _Z95 = 1.959963984540054
 
@@ -359,6 +465,53 @@ class StructuralRefusal(Exception):
         super().__init__(message)
         self.precondition = precondition
         self.preserved_path = preserved_path
+
+
+# ============================================================================
+# Amendment 1 state
+# ============================================================================
+
+
+@dataclass(frozen=True)
+class _AmendmentState:
+    """What the driver found when it looked for the Amendment 1 document.
+
+    Three states, and the difference between them is the whole point:
+
+    * **absent** — no candidate filename exists under ``docs/preregistration/``.
+      The pre-amendment regime applies verbatim (24 h / 3,202 / W = 1).
+    * **present but unsigned** — the DRAFT is in the tree (it is, from the
+      moment its PR merges as a draft sign-off surface) but its §5 carries no
+      operator signature. Still the pre-amendment regime: a document is not a
+      registration until it is signed, and the driver must be mergeable BEFORE
+      the signature without changing registered behaviour.
+    * **signed** — the marker appears after the last §5 heading. Only then do
+      336 h, the 3,204 count, the 1.10 contingency, the serial-island projection
+      and ``W > 1`` apply.
+
+    ``name`` is the FILENAME rather than the full path so the manifest's
+    ``amendment`` field is stable across checkouts; ``path`` and ``sha256`` are
+    the provenance a reader needs to check which bytes were consulted.
+    """
+
+    name: str | None = None
+    path: str | None = None
+    signed: bool = False
+    sha256: str | None = None
+    detail: str = "no Amendment 1 document found"
+
+    @property
+    def in_force(self) -> bool:
+        return self.signed
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "path": self.path,
+            "signed": self.signed,
+            "sha256": self.sha256,
+            "detail": self.detail,
+        }
 
 
 # ============================================================================
@@ -397,6 +550,12 @@ class _TestOverrides:
     repo_root: Path | None = None
     sealed_corpus_root: Path | None = None
     prereg_path: Path | None = None
+    #: Where :func:`resolve_amendment_1` looks for the Amendment 1 document.
+    #: A separate handle from ``repo_root`` because the orchestration tests keep
+    #: the REAL checkout as their repo root (so the freeze tripwire re-hashes the
+    #: genuine frozen surfaces) while still needing to plant a signed — or
+    #: deliberately unsigned — amendment fixture somewhere writable.
+    amendment_dir: Path | None = None
     clock: Callable[[], float] = time.monotonic
 
     def resolved_repo_root(self) -> Path:
@@ -412,6 +571,11 @@ class _TestOverrides:
             return self.prereg_path
         return self.resolved_repo_root() / PREREG_REL
 
+    def resolved_amendment_dir(self) -> Path:
+        if self.amendment_dir is not None:
+            return self.amendment_dir
+        return self.resolved_repo_root() / AMENDMENT_1_DIR_REL
+
     def resolved_geometry_sha(self) -> str:
         if self.geometry_sha256 is not None:
             return self.geometry_sha256
@@ -424,11 +588,26 @@ class _TestOverrides:
 @dataclass(frozen=True)
 class _RunConfig:
     """The only operator-facing surface: where to write, which geometry file to
-    read, and whether to stop after the probe."""
+    read, whether to stop after the probe, and — under Amendment 1 — how many
+    worker processes generation may use.
+
+    ``workers`` is an EXECUTION property, not a statistical parameter
+    (Amendment 1 §2.1): corpus bytes do not depend on it, so it cannot appear in
+    the §7.5 parameter set and is instead recorded per attempt in
+    ``manifest.json``. It defaults to 1, which is the pre-amendment behaviour
+    exactly; any value above 1 requires the signed amendment.
+    """
 
     out_dir: Path
     geometry: Path
     feasibility_only: bool = False
+    workers: int = 1
+    record_identity_baseline: bool = False
+    #: Where the Amendment 1 §2.1 W=1 digest baseline is written and read.
+    #: ``None`` means ``out_dir / IDENTITY_BASELINE_FILE_NAME``, so the ordinary
+    #: workflow (record once into the run's own out-dir, then launch) needs no
+    #: flag at all.
+    identity_baseline: Path | None = None
 
 
 @dataclass
@@ -451,6 +630,29 @@ class _Preflight:
     #: attempt as though the derivation had never happened.
     binding_cell: float | None = None
     artifacts: dict[str, str] = field(default_factory=dict)
+    #: Amendment 1 regime, resolved by the ``operator_signature`` precondition.
+    #: ``workers`` is set to the DECLARED W in :func:`run` before any check runs,
+    #: so an early refusal records what the operator asked for; the amendment
+    #: resolver then forces it to 1 when the amendment is not in force (and, for
+    #: W > 1, refuses rather than silently downgrading), so from that point on it
+    #: is the W the attempt actually ran under.
+    workers: int = 1
+    #: Distinct OS processes that returned a family record. 1 for a serial run;
+    #: recorded beside the declared W because "provisioned 16 workers" is a claim
+    #: about the machine, not about the flag.
+    workers_realized: int = 0
+    ceiling_hours: float = FEASIBILITY_CEILING_HOURS
+    amendment: _AmendmentState = field(default_factory=lambda: _AmendmentState())
+    identity_attestation: dict[str, Any] | None = None
+    #: ``ov.clock()`` at the top of :func:`run`, and that clock. Amendment 1
+    #: §2.2 (F24): the ceiling gates the PROJECTION only, and the realized wall
+    #: clock is recorded after the fact — there is no runtime kill.
+    started_at: float | None = None
+    clock: Callable[[], float] = time.monotonic
+
+    def elapsed(self) -> float:
+        """Seconds since :func:`run` started, or 0.0 before it did."""
+        return 0.0 if self.started_at is None else max(0.0, self.clock() - self.started_at)
 
 
 # ============================================================================
@@ -576,9 +778,16 @@ def worst_case_corpus_count(ov: _TestOverrides) -> int:
     H₀ dosed at BOTH the binding cell and 1.0× + H₁ + H₁′. A re-dose is priced
     as a full generation (conservative).
 
-    This is the REGISTERED formula ``1 + 1 + 2R₀ + R₁ + R₁′ = 3,202``, and it is
-    the number the §6.1.6 ceiling gates on. It is not the number of corpora the
-    run actually generates — see :func:`actual_worst_case_corpus_count`."""
+    This is the REGISTERED formula ``1 + 1 + 2R₀ + R₁ + R₁′ = 3,202``. It is the
+    number the §6.1.6 ceiling gates on **for any attempt run WITHOUT Amendment
+    1** — which is every attempt until that amendment is signed, and is why the
+    function survives its own supersession rather than being deleted.
+
+    Amendment 1 §2.3 supersedes it with the 3,204 of
+    :func:`actual_worst_case_corpus_count`, on the ground that the 3,202 priced
+    the derivation as one corpus while §3.1 step 5 doses it at three cells (an
+    arithmetic error in the registered text). Neither number is the count of
+    corpora a completed run really generated — that is ``_generated_count``."""
     return 1 + 1 + 2 * ov.r0 + ov.r1 + ov.r1_prime
 
 
@@ -592,15 +801,154 @@ def actual_worst_case_corpus_count(ov: _TestOverrides) -> int:
     3,204``, a **+2 corpus** delta (+0.06%, ~0.9 minutes against a 24 h ceiling
     at the registered scale).
 
-    The registered formula stays THE GATE, deliberately. §7.5 forbids moving a
-    registered parameter without a signed amendment, and the ceiling test is one
-    of them; a driver that silently substituted its own arithmetic for a
-    registered literal would be re-parameterizing the study to make it pass a
-    fraction harder — the exact failure mode §6.1.6's "never a silent reduction"
-    clause exists to block, run in reverse. The honest move is to publish both
-    numbers in the artifact of record and let an amendment reconcile them.
+    The registered formula stayed THE GATE for as long as it was the only
+    registered one, deliberately: §7.5 forbids moving a registered parameter
+    without a signed amendment, and the ceiling test is one of them; a driver
+    that silently substituted its own arithmetic for a registered literal would
+    be re-parameterizing the study to make it pass a fraction harder — the exact
+    failure mode §6.1.6's "never a silent reduction" clause exists to block, run
+    in reverse. The honest move was to publish both numbers in the artifact of
+    record and let an amendment reconcile them.
+
+    **Amendment 1 §2.3 is that amendment**, and it reconciles them in this
+    direction: ``N_gen = len(NUISANCE_CELLS) + 1 + 2R₀ + R₁ + R₁′ = 3,204``
+    supersedes 3,202 as the gate's input WHENEVER the amendment is in force. The
+    correction only makes refusal MORE likely, which is why it can be registered
+    alongside a ceiling raise without opening an identification hole.
     """
     return len(NUISANCE_CELLS) + 1 + 2 * ov.r0 + ov.r1 + ov.r1_prime
+
+
+def gating_corpus_count(ov: _TestOverrides, *, amendment_in_force: bool) -> int:
+    """The ONE number the §6.1.6 projection and ceiling test read.
+
+    A single function so the regime choice is made in exactly one place and can
+    be read off in one line: the registered 3,202 without Amendment 1, its §2.3
+    correction to 3,204 with it.
+    """
+    return actual_worst_case_corpus_count(ov) if amendment_in_force else worst_case_corpus_count(ov)
+
+
+def resolve_amendment_1(ov: _TestOverrides) -> _AmendmentState:
+    """Look for the Amendment 1 document and decide whether it is IN FORCE.
+
+    Two filenames are accepted (:data:`AMENDMENT_1_NAMES`, signed name first)
+    because the merge that effects the signature may or may not drop the
+    ``DRAFT-`` prefix, and a driver that knew only one of them would keep
+    applying the pre-amendment regime after the operator had signed — a silent
+    downgrade, which is the failure direction this whole gate exists to avoid.
+
+    The signature test is the registration's own, verbatim in shape: the marker
+    must appear after the LAST occurrence of the sign-off heading. A bare
+    containment test would be satisfied by the DRAFT's own front matter, by the
+    marker quoted inside a narrative paragraph, or by a §3 discussion of what
+    the marker means — so an unsigned draft that merely *discusses* being signed
+    would license 336 h and 16-way parallelism.
+
+    A present-but-unreadable document REFUSES rather than reading as unsigned.
+    Unsigned is a legitimate, quiet state with real consequences (the whole
+    pre-amendment regime), so silently entering it because the bytes could not
+    be decoded would let a corrupt file downgrade a signed amendment. Absence is
+    the quiet state; unreadable presence is a broken instrument.
+    """
+    directory = ov.resolved_amendment_dir()
+    for name in AMENDMENT_1_NAMES:
+        path = directory / name
+        if not path.exists():
+            continue
+        try:
+            raw = path.read_bytes()
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise StructuralRefusal(
+                f"Amendment 1 document at {path} exists but is not readable ({exc}) — a "
+                "present amendment whose bytes cannot be read can neither be shown signed "
+                "nor safely assumed unsigned",
+                precondition="operator_signature",
+            ) from exc
+        sha = hashlib.sha256(raw).hexdigest()
+        anchor = text.rfind(AMENDMENT_1_SIGNATURE_SECTION)
+        if anchor < 0:
+            return _AmendmentState(
+                name=name,
+                path=str(path),
+                signed=False,
+                sha256=sha,
+                detail=(
+                    f"no {AMENDMENT_1_SIGNATURE_SECTION!r} sign-off heading — the signature "
+                    "has nowhere to be recorded"
+                ),
+            )
+        signed = AMENDMENT_1_SIGNATURE_MARKER in text[anchor:]
+        return _AmendmentState(
+            name=name,
+            path=str(path),
+            signed=signed,
+            sha256=sha,
+            detail=(
+                "operator-signed"
+                if signed
+                else (
+                    f"present but UNSIGNED: {AMENDMENT_1_SIGNATURE_MARKER!r} does not appear "
+                    f"after the last {AMENDMENT_1_SIGNATURE_SECTION!r} heading"
+                )
+            ),
+        )
+    return _AmendmentState(
+        detail=(
+            f"no Amendment 1 document at {directory} under any of "
+            f"{list(AMENDMENT_1_NAMES)} — the pre-amendment regime applies"
+        )
+    )
+
+
+def _apply_amendment_1(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    """Resolve the amendment and set the regime this attempt runs under.
+
+    Without a signed amendment nothing moves: ``W`` is forced to 1 and the 24 h
+    / 3,202 gate applies unchanged, so this driver is mergeable BEFORE the
+    signature without altering one registered behaviour. ``W > 1`` in that state
+    REFUSES rather than quietly running serially — a 14-day study silently
+    started at 1/16 of the declared parallelism would be discovered by its wall
+    clock, days later, and an operator who declared 16 workers is entitled to be
+    told that the flag did not take.
+    """
+    st.amendment = resolve_amendment_1(ov)
+    if cfg.record_identity_baseline and st.workers > 1:
+        raise StructuralRefusal(
+            f"--record-identity-baseline records the W=1 side of the Amendment 1 §2.1 "
+            f"identity check, so it cannot itself run at --workers {st.workers}: the "
+            "digests it sealed would be the very thing they are supposed to be compared "
+            "against",
+            precondition="worker_declaration",
+        )
+    if not st.amendment.in_force:
+        if st.workers > 1:
+            raise StructuralRefusal(
+                f"--workers {st.workers} requires Amendment 1 (parallel corpus generation), "
+                f"which is not in force: {st.amendment.detail}. §7.5 — an execution regime "
+                "the registration does not carry needs a signed amendment; the driver will "
+                "not silently downgrade to W=1",
+                precondition="worker_declaration",
+            )
+        st.workers = 1
+        st.ceiling_hours = FEASIBILITY_CEILING_HOURS
+        return
+    st.ceiling_hours = AMENDMENT_1_CEILING_HOURS
+    # Amendment 1 §2.1: one corpus per task, and the derivation's three cells
+    # are ONE serial island — so there are never more than N_gen − S poolable
+    # corpora, and a W above that is a declaration the study cannot honour.
+    n_gen = gating_corpus_count(ov, amendment_in_force=True)
+    max_workers = n_gen - AMENDMENT_1_SERIAL_ISLAND_CORPORA
+    if st.workers > max_workers:
+        raise StructuralRefusal(
+            f"--workers {st.workers} exceeds the poolable corpus count "
+            f"{max_workers} = N_gen {n_gen} - the {AMENDMENT_1_SERIAL_ISLAND_CORPORA}-corpus "
+            "serial island (Amendment 1 §2.1: the derivation's nuisance cells run on ONE "
+            "registered bootstrap stream and are never pool tasks). A W the plan cannot "
+            "provision would make the §2.2 projection describe a run that cannot happen",
+            precondition="worker_declaration",
+        )
 
 
 # ============================================================================
@@ -919,32 +1267,64 @@ def exit_code_for(v: str) -> int:
 
 
 def feasibility_record(
-    *, probe_seconds: float, n_corpora: int, n_corpora_actual: int
+    *,
+    probe_seconds: float,
+    n_corpora: int,
+    n_corpora_actual: int,
+    workers: int = 1,
+    serial_island: int = 0,
+    contingency: float = 1.0,
+    ceiling_hours: float = FEASIBILITY_CEILING_HOURS,
+    amendment: str | None = None,
 ) -> dict[str, Any]:
     """§6.1.6: time ONE full corpus, project across the worst-case count, and
-    refuse above the 24 h ceiling. The resolution to a refusal is a signed
-    amendment raising the budget — never a silent reduction of R₀/R₁/R₁′, which
-    is why this function has no knob.
+    refuse above the ceiling. The resolution to a refusal is a signed amendment
+    raising the budget — never a silent reduction of R₀/R₁/R₁′, which is why
+    this function still has no scale knob.
 
-    ``n_corpora`` is the REGISTERED count (§6.1.6's ``1 + 1 + 2R₀ + R₁ + R₁′``)
-    and is the ONLY input to the projection and the gate. ``n_corpora_actual``
-    is the generation plan's own worst case
-    (:func:`actual_worst_case_corpus_count`), recorded beside it as a disclosure
-    and reaching neither — see that function for the +2-corpus delta and why the
-    registered formula is kept as the gate."""
-    projected_hours = probe_seconds * n_corpora / 3600.0
+    ``n_corpora`` is the GATING count — §6.1.6's registered ``1 + 1 + 2R₀ + R₁ +
+    R₁′`` without Amendment 1, its §2.3 correction to ``len(NUISANCE_CELLS) + 1 +
+    2R₀ + R₁ + R₁′`` with it (see :func:`gating_corpus_count`).
+    ``n_corpora_actual`` is the generation plan's own worst case, recorded beside
+    it in both regimes so a reader can always see both numbers.
+
+    The projection is Amendment 1 §2.2's, and its shape is load-bearing::
+
+        wall = ((N_gen - S)/W + S) x contingency x t_corpus
+
+    ``S`` is the serial island — the derivation's three nuisance cells, which run
+    sequentially on the single §4.3-registered bootstrap stream and can never be
+    divided by ``W``. Dividing the WHOLE count by ``W`` would under-project (it
+    would price the island as parallel), and under-projection is the one
+    direction a feasibility gate must never fail in. At the defaults (``W = 1``,
+    ``S = 0``, ``contingency = 1.0``) this reduces EXACTLY to the pre-amendment
+    ``probe_seconds x n_corpora / 3600``, which is what makes a W=1 run
+    byte-identical to a pre-amendment one.
+
+    The ceiling gates this PROJECTION and nothing else: there is no runtime kill,
+    and the realized wall clock is recorded after the fact
+    (``wall_seconds_elapsed`` in the manifest metadata).
+    """
+    poolable = max(0, n_corpora - serial_island)
+    projected_hours = (poolable / workers + serial_island) * contingency * probe_seconds / 3600.0
     rec = {
         "probe_seconds": probe_seconds,
         "n_corpora_worst_case": n_corpora,
         "n_corpora_actual_worst_case": n_corpora_actual,
+        "workers": workers,
+        "serial_island_corpora": serial_island,
+        "contingency": contingency,
         "projected_hours": projected_hours,
-        "ceiling_hours": FEASIBILITY_CEILING_HOURS,
+        "ceiling_hours": ceiling_hours,
+        "amendment": amendment,
     }
-    if projected_hours > FEASIBILITY_CEILING_HOURS:
+    if projected_hours > ceiling_hours:
         raise StructuralRefusal(
-            f"feasibility: {n_corpora} corpora x {probe_seconds:.3f}s = "
-            f"{projected_hours:.2f} h exceeds the {FEASIBILITY_CEILING_HOURS} h ceiling "
-            "(§6.1.6 / A9-Q3) — the resolution is a signed amendment, never a smaller study",
+            f"feasibility: ({poolable}/{workers} + {serial_island}) corpora x {contingency} x "
+            f"{probe_seconds:.3f}s = {projected_hours:.2f} h exceeds the {ceiling_hours} h "
+            f"ceiling (§6.1.6 / A9-Q3"
+            + (f", as amended by {amendment}" if amendment else "")
+            + ") — the resolution is a signed amendment, never a smaller study",
             precondition="feasibility_probe",
         )
     return rec
@@ -988,6 +1368,16 @@ def assert_error_rows_are_modeled(corpus: A7Corpus, *, index: int, cell: float) 
                 "ERROR data row would be scored as a scientific verdict",
                 precondition="unmodeled_error_row",
             )
+
+
+def _row_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    """The canonical row ordering, defined ONCE.
+
+    :func:`make_corpus` writes its snapshot in this order and
+    :func:`corpus_digest` hashes in it, so the byte-identity gate cannot drift
+    from the thing it certifies by the two growing separate sort keys.
+    """
+    return (row["stream"], row["round"], row["collection_index"], row["block"], row["slot"])
 
 
 def make_corpus(
@@ -1049,16 +1439,7 @@ def make_corpus(
             )
             collect_a7_round(rnd, cc, batch_builder=batch_builder, generator_factory=factory)
         rows = A7CorpusLedger(ledger_path).load()
-        ordered = sorted(
-            rows.values(),
-            key=lambda r: (
-                r["stream"],
-                r["round"],
-                r["collection_index"],
-                r["block"],
-                r["slot"],
-            ),
-        )
+        ordered = sorted(rows.values(), key=_row_sort_key)
         snapshot_path.write_text("".join(json.dumps(r) + "\n" for r in ordered), encoding="utf-8")
         corpus = A7Corpus.load(
             str(snapshot_path),
@@ -1162,12 +1543,319 @@ def reduce_corpus(
     }
 
 
+# ============================================================================
+# Amendment 1 §2.1 — one corpus per task, W workers, index-ordered reassembly
+# ============================================================================
+
+
+@dataclass(frozen=True)
+class _CorpusTask:
+    """ONE corpus's worth of work: generate it, reduce it, release it.
+
+    Amendment 1 §2.1 registers parallelism at exactly this grain — "one corpus
+    per task" — and the task carries only PLAIN DATA so it can cross a process
+    boundary unchanged. Everything that varies per corpus is here; everything
+    shared (the geometry, the batch, the collection geometry) is in the
+    :class:`_WorkerContext` a worker is initialized with ONCE.
+
+    ``tau_hat_b > 0`` asks the worker to also compute the §6.3 τ̂-spread
+    diagnostic for this corpus. It is done IN the worker because the alternative
+    is shipping a full 11,520-row corpus back to the parent for a report-only
+    number, and the diagnostic's RNG is a per-corpus derived stream
+    (``_diagnostic_seed("tau-hat", r)``) so where it runs cannot change it.
+    """
+
+    index: int
+    cell: float
+    family: str
+    tau: float
+    drift: DriftSpec | None = None
+    tau_hat_b: int = 0
+    #: Amendment 1 §2.1's byte-identity probe: also return this corpus's
+    #: :func:`corpus_digest`. Set only by :func:`identity_probe_plan`; an
+    #: analysis-family task never carries it, so the ~11,520-row hash is paid
+    #: exactly six times per parallel attempt and never 3,200 times.
+    digest: bool = False
+
+
+@dataclass(frozen=True)
+class _WorkerContext:
+    """The shared, read-only inputs a corpus generation needs, as plain data.
+
+    The four collection-geometry integers rather than the whole
+    :class:`_TestOverrides`, because that dataclass carries CALLABLES
+    (``geometry_loader``, ``clock``) which a test supplies as lambdas and which
+    are not picklable — and because those four are provably the only fields
+    :func:`make_corpus` reads. Rebuilding a ``_TestOverrides`` from them inside
+    the worker keeps the call site identical to the serial one.
+
+    ``geom`` and ``base_batch`` are never mutated by the generation path
+    (``incumbent_generated`` returns a new batch; the gate only reads), so
+    shipping one copy per worker is safe as well as cheap.
+    """
+
+    k_pairs: int
+    h_blocks: int
+    slots_per_block: int
+    n_rounds: int
+    geom: Any
+    base_batch: Any
+
+    def overrides(self) -> _TestOverrides:
+        return _TestOverrides(
+            k_pairs=self.k_pairs,
+            h_blocks=self.h_blocks,
+            slots_per_block=self.slots_per_block,
+            n_rounds=self.n_rounds,
+        )
+
+
+#: A runner turns a task list into the matching record list, IN TASK ORDER.
+_TaskRunner = Callable[[Sequence[_CorpusTask]], list[dict[str, Any]]]
+
+
+def reduce_task(task: _CorpusTask, corpus: A7Corpus) -> dict[str, Any]:
+    """The per-corpus reduction a task owns, wherever it runs.
+
+    The §2.6 seam round-trip runs HERE — inside the worker, on the corpus that
+    worker generated — so a seam violation refuses at the corpus that produced
+    it rather than being deferred to a parent that no longer holds the corpus.
+
+    ``worker_pid`` rides the record so the parent can count the OS processes
+    that actually returned work (Amendment 1 §2.1 records realized concurrency
+    beside the declared ``W``: "provisioned 16 workers" is a claim about the
+    machine, not about the flag). It reaches no sealed artifact — every §6.3
+    writer reads named keys off these records, never the whole dict.
+    """
+    rec = reduce_corpus(corpus, tau=task.tau, index=task.index, family=task.family, cell=task.cell)
+    if task.tau_hat_b > 0:
+        rng = random.Random(_diagnostic_seed("tau-hat", task.index))
+        boots = stratified_cluster_bootstrap(corpus, b=task.tau_hat_b, rng=rng)
+        # the same ceil-after-float-dust class `a9_stats.derive_tau` de-dusts:
+        # report-only here, but it is the SAME quantity read off the same
+        # artifact, so it must be quantized the same way or the spread
+        # diagnostic disagrees with the τ it is a spread AROUND
+        rec["tau_hat"] = math.ceil(_dedust(q90(boots)) * 1000) / 1000
+    if task.digest:
+        rec["digest"] = corpus_digest(corpus)
+    rec["worker_pid"] = os.getpid()
+    return rec
+
+
+def serial_task_runner(make: Callable[..., A7Corpus]) -> _TaskRunner:
+    """The W=1 runner: generate and reduce each task in the calling process, in
+    task order, through the caller's own ``make``.
+
+    This is the REGRESSION BASELINE. It goes through the injected ``make``
+    closure rather than :func:`make_corpus` directly, so the persist-dir policy,
+    the ``_TestOverrides`` instance and every monkeypatchable seam are exactly
+    what they were before Amendment 1 — a W=1 run is not a special case of the
+    parallel path, it is the original path.
+    """
+
+    def run(tasks: Sequence[_CorpusTask]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for task in tasks:
+            corpus = make(task.index, cell=task.cell, drift=task.drift)
+            out.append(reduce_task(task, corpus))
+            del corpus
+        return out
+
+    return run
+
+
+_WORKER_CONTEXT: _WorkerContext | None = None
+
+
+def _worker_init(ctx: _WorkerContext) -> None:
+    """Pool-worker initializer: pin the thread pools and stash the context.
+
+    ``OMP_NUM_THREADS=1`` is also exported by the PARENT for the duration of the
+    parallel phase (:func:`_parallel_environment`), because a spawned child
+    imports numpy while UNPICKLING these very initargs — before this function's
+    body runs — and BLAS reads the variable at import. Setting it here too costs
+    nothing and documents the intent at the place a reader looks for it.
+    """
+    global _WORKER_CONTEXT
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    _WORKER_CONTEXT = ctx
+
+
+def _worker_task(task: _CorpusTask) -> dict[str, Any]:
+    """The pool entry point. Generates into the worker's OWN ``mkdtemp`` ledger
+    (``persist_dir=None``, so :func:`make_corpus` allocates and removes one) and
+    returns a plain record dict.
+
+    A worker writes NO shared artifact — not the manifest, not a persisted
+    corpus, not a sealed json. The only two persisted corpora (§4.3's r=0 and
+    r=1001) are generated in the parent's serial islands and never reach a task.
+    """
+    ctx = _WORKER_CONTEXT
+    if ctx is None:  # pragma: no cover - the initializer always runs first
+        raise StructuralRefusal(
+            "parallel worker started without a context — the pool initializer did not run",
+            precondition="corpus_generation",
+        )
+    corpus = make_corpus(
+        index=task.index,
+        cell=task.cell,
+        drift=task.drift,
+        ov=ctx.overrides(),
+        geom=ctx.geom,
+        base_batch=ctx.base_batch,
+    )
+    try:
+        return reduce_task(task, corpus)
+    finally:
+        del corpus
+
+
+@contextlib.contextmanager
+def _parallel_environment() -> Iterator[None]:
+    """Make the parent's environment safe for spawned workers, then restore it.
+
+    Two mutations, both reverted on exit:
+
+    * ``OMP_NUM_THREADS=1`` — the work is scalar-Python-bound, so BLAS
+      oversubscription (W processes x N threads) buys nothing and adds
+      contention. A spawned child inherits ``os.environ``, and it imports numpy
+      while unpickling its initargs, so the variable has to be set in the PARENT
+      to be in place early enough.
+    * this script's own directory on ``sys.path`` — ``spawn`` re-imports the
+      module that defines the submitted callable BY NAME, and this driver is a
+      ``scripts/`` file that tests load by path. ``multiprocessing`` copies the
+      parent's ``sys.path`` into every child, so adding the directory here is
+      what makes ``rsi_a9_c4`` importable there. Appended, never prepended, so
+      nothing in ``scripts/`` can shadow an installed module.
+    """
+    scripts_dir = str(Path(__file__).resolve().parent)
+    added_path = scripts_dir not in sys.path
+    prior_omp = os.environ.get("OMP_NUM_THREADS")
+    if added_path:
+        sys.path.append(scripts_dir)
+    os.environ["OMP_NUM_THREADS"] = "1"
+    try:
+        yield
+    finally:
+        if added_path and scripts_dir in sys.path:
+            sys.path.remove(scripts_dir)
+        if prior_omp is None:
+            os.environ.pop("OMP_NUM_THREADS", None)
+        else:
+            os.environ["OMP_NUM_THREADS"] = prior_omp
+
+
+def _new_executor(workers: int, ctx: _WorkerContext) -> Executor:
+    """The pool. A named seam so a test can substitute a completion-order
+    scrambler and prove the reassembly is ordered by INDEX, not by arrival.
+
+    ``spawn`` rather than ``fork``: a forked child inherits the parent's whole
+    address space including any partially-initialized module state, and this
+    parent has already imported scipy, numpy and the frozen instrument. Spawn
+    costs a fresh interpreter per worker and buys a worker whose imported bytes
+    are the ones the freeze tripwire verified.
+    """
+    return ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=_worker_init,
+        initargs=(ctx,),
+    )
+
+
+def parallel_task_runner(ctx: _WorkerContext, workers: int) -> _TaskRunner:
+    """The W>1 runner: one corpus per pool task, records reassembled in TASK
+    order regardless of completion order.
+
+    Two properties are structural rather than hoped for:
+
+    * **Order.** Results are collected into a position-keyed dict and read back
+      in sorted position order. The task list is built in index order, so this
+      is index order — which the §3.3 discordant-pair count REQUIRES, because it
+      zips the binding-cell and 1.0× records POSITIONALLY. (Position-keyed, not
+      index-keyed: H₀ submits the same index twice, once per dose, so an
+      index-keyed dict would collide and silently drop half the family.)
+    * **Failure.** Futures are awaited in that same order, so the failure that
+      wins is the LOWEST-POSITION one — exactly the one a serial run would have
+      hit first. Awaiting by completion instead would make the sealed refusal
+      message depend on scheduling. Remaining futures are cancelled immediately.
+    """
+
+    def run(tasks: Sequence[_CorpusTask]) -> list[dict[str, Any]]:
+        ordered = list(tasks)
+        results: dict[int, dict[str, Any]] = {}
+        with _parallel_environment(), _new_executor(workers, ctx) as ex:
+            futures: list[Future[dict[str, Any]]] = [
+                ex.submit(_worker_task, task) for task in ordered
+            ]
+            for pos, fut in enumerate(futures):
+                try:
+                    results[pos] = fut.result()
+                except BaseException:
+                    for later in futures[pos + 1 :]:
+                        later.cancel()
+                    raise
+        return [results[pos] for pos in sorted(results)]
+
+    return run
+
+
+def run_task_batch(tasks: Sequence[_CorpusTask], run: _TaskRunner) -> list[dict[str, Any]]:
+    """Run a batch and re-wrap anything that is not already a structural refusal.
+
+    A worker's ``StructuralRefusal`` — including the ``A9DriftRefusal`` and
+    frozen-collector refusals :func:`make_corpus` already maps to one — is
+    re-raised UNCHANGED, so it seals exactly the verdict it would have sealed
+    serially, precondition and all. Anything else (a dead pool, an unpicklable
+    payload, an OOM-killed child) becomes a ``corpus_generation`` refusal rather
+    than escaping as a bare traceback: the pool is part of the instrument, and
+    an instrument failure is a refusal, never a datum.
+    """
+    try:
+        records = run(tasks)
+    except StructuralRefusal:
+        raise
+    except Exception as exc:  # noqa: BLE001 — sealed, not swallowed
+        raise StructuralRefusal(
+            f"parallel corpus generation failed — {type(exc).__name__}: {exc}",
+            precondition="corpus_generation",
+        ) from exc
+    if len(records) != len(tasks):  # pragma: no cover - defensive
+        raise StructuralRefusal(
+            f"corpus runner returned {len(records)} records for {len(tasks)} tasks",
+            precondition="corpus_generation",
+        )
+    return records
+
+
+def _assert_index_order(
+    records: Sequence[dict[str, Any]], want: Sequence[int], *, what: str
+) -> None:
+    """Amendment 1 §2.1's reassembly invariant, ASSERTED on the reassembled
+    family rather than trusted from the runner.
+
+    The §3.3 discordant-pair statistic zips the two dose families positionally,
+    so a family that came back in completion order would pair corpus r with
+    corpus r′ and produce a number that is not the registered one — silently,
+    since every value involved is a plausible rate. Cheap check, catastrophic
+    failure mode.
+    """
+    got = [int(rec["index"]) for rec in records]
+    if got != list(want):
+        raise StructuralRefusal(
+            f"{what} came back out of index order: got {got[:8]}... want {list(want)[:8]}... "
+            "— §3.3's discordant-pair count zips the dose families POSITIONALLY, so an "
+            "out-of-order family silently pairs the wrong corpora",
+            precondition="family_reassembly",
+        )
+
+
 def collect_h0_family(
     indices: Iterable[int],
     *,
     binding_cell: float,
     tau: float,
-    make: Callable[..., A7Corpus],
+    run: _TaskRunner,
     b_resamples: int = 0,
     tau_hat_corpora: int = 0,
 ) -> dict[str, Any]:
@@ -1180,37 +1868,52 @@ def collect_h0_family(
     mandatory: a run that cannot produce ``FF_1.0×`` is a STRUCTURAL_REFUSAL,
     never a silently smaller study. That is why the re-dose is not wrapped in a
     tolerant ``try`` — a failure propagates.
+
+    The family is expressed as a TASK LIST handed to ``run`` (Amendment 1 §2.1,
+    one corpus per task) and the tasks are emitted in the order the serial
+    driver visited them — binding dose then re-dose, index by index — so the W=1
+    runner reproduces the previous order of operations exactly. The two doses
+    are then split back out by their submission slot, and BOTH are asserted to
+    be in index order before the positional discordant-pair zip.
     """
     idx = list(indices)
     same = binding_cell == 1.0
-    binding_recs: list[dict[str, Any]] = []
-    one_x_recs: list[dict[str, Any]] = []
-    tau_hats: list[float] = []
+    tasks: list[_CorpusTask] = []
+    slots: list[str] = []
     for i, r in enumerate(idx):
-        corpus = make(r, cell=binding_cell, drift=None)
-        rec = reduce_corpus(corpus, tau=tau, index=r, family="h0", cell=binding_cell)
-        binding_recs.append(rec)
-        if i < tau_hat_corpora and b_resamples > 0:
-            rng = random.Random(_diagnostic_seed("tau-hat", r))
-            boots = stratified_cluster_bootstrap(corpus, b=b_resamples, rng=rng)
-            # the same ceil-after-float-dust class `a9_stats.derive_tau`
-            # de-dusts: report-only here, but it is the SAME quantity read off
-            # the same artifact, so it must be quantized the same way or the
-            # spread diagnostic disagrees with the τ it is a spread AROUND
-            tau_hats.append(math.ceil(_dedust(q90(boots)) * 1000) / 1000)
-        del corpus
-        if same:
-            one_x_recs.append(rec)
-        else:
-            redose = make(r, cell=1.0, drift=None)
-            one_x_recs.append(reduce_corpus(redose, tau=tau, index=r, family="h0_1.0x", cell=1.0))
-            del redose
+        tasks.append(
+            _CorpusTask(
+                index=r,
+                cell=binding_cell,
+                family="h0",
+                tau=tau,
+                tau_hat_b=b_resamples if (i < tau_hat_corpora and b_resamples > 0) else 0,
+            )
+        )
+        slots.append("binding")
+        if not same:
+            tasks.append(_CorpusTask(index=r, cell=1.0, family="h0_1.0x", tau=tau))
+            slots.append("one_x")
+    records = run_task_batch(tasks, run)
+    binding_recs = [rec for rec, slot in zip(records, slots, strict=True) if slot == "binding"]
+    # when the binding cell IS 1.0x no re-dose was generated, and the 1.0x arm
+    # is the SAME record objects — the aliasing the artifact writer reads off
+    # `re_dosed` to avoid sealing them twice
+    one_x_recs = (
+        list(binding_recs)
+        if same
+        else [rec for rec, slot in zip(records, slots, strict=True) if slot == "one_x"]
+    )
+    _assert_index_order(binding_recs, idx, what="the H0 binding-cell family")
+    if not same:
+        _assert_index_order(one_x_recs, idx, what="the H0 1.0x re-dose family")
     if len(one_x_recs) != len(binding_recs):  # pragma: no cover - defensive
         raise StructuralRefusal(
             f"H0 re-dose family is short ({len(one_x_recs)} of {len(binding_recs)}) — "
             "§6.1.6 makes both dose families mandatory",
             precondition="h0_re_dose",
         )
+    tau_hats = [rec["tau_hat"] for rec in binding_recs if "tau_hat" in rec]
     n = len(binding_recs)
     k_binding = sum(1 for rec in binding_recs if rec["fired"])
     k_one_x = sum(1 for rec in one_x_recs if rec["fired"])
@@ -1242,16 +1945,20 @@ def collect_drift_family(
     tau: float,
     drift: DriftSpec,
     family: str,
-    make: Callable[..., A7Corpus],
+    run: _TaskRunner,
 ) -> dict[str, Any]:
     """§3.5 (H₁, parity-asymmetric) and §3.6 (H₁′, parity-symmetric). Both are
     pinned at the 1.0× deployed-null cell: POW is the DEPLOYED check's power,
-    and τ is the adopted constant regardless of which cell derived it."""
-    recs: list[dict[str, Any]] = []
-    for r in indices:
-        corpus = make(r, cell=1.0, drift=drift)
-        recs.append(reduce_corpus(corpus, tau=tau, index=r, family=family, cell=1.0))
-        del corpus
+    and τ is the adopted constant regardless of which cell derived it.
+
+    One task per index, reassembled and asserted in index order — the family's
+    records key ``c4_power.json``'s ``d_max`` list by corpus index, so an
+    out-of-order family would mislabel every entry in it.
+    """
+    idx = list(indices)
+    tasks = [_CorpusTask(index=r, cell=1.0, family=family, tau=tau, drift=drift) for r in idx]
+    recs = run_task_batch(tasks, run)
+    _assert_index_order(recs, idx, what=f"the {family} family")
     n = len(recs)
     k = sum(1 for rec in recs if rec["fired"])
     return {
@@ -1261,6 +1968,254 @@ def collect_drift_family(
         "records": recs,
         "drift": {"kind": drift.kind, "stream": drift.stream, "delta": drift.delta},
     }
+
+
+# ============================================================================
+# Amendment 1 §2.1 — the byte-identity gate
+# ============================================================================
+
+
+def corpus_digest(corpus: A7Corpus) -> str:
+    """sha256 over the corpus's canonical row dump with ``ts`` stripped.
+
+    ``ts`` is wall-clock and is the ONLY field that legitimately differs between
+    two generations of the same corpus, so it is excluded and everything else is
+    compared. This is the profiling study's byte-identity harness, promoted from
+    a working note to the gate Amendment 1 §2.1 makes a launch precondition.
+
+    Rows are sorted by :func:`_row_sort_key` — the same ordering
+    :func:`make_corpus` writes its snapshot in — so the digest is a property of
+    the corpus's CONTENT, not of ledger arrival order.
+    """
+    h = hashlib.sha256()
+    for row in sorted(corpus.rows, key=_row_sort_key):
+        payload = {k: v for k, v in row.items() if k != "ts"}
+        h.update(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def identity_probe_plan(ov: _TestOverrides) -> tuple[list[_CorpusTask], list[_CorpusTask]]:
+    """The pinned probe corpora, split into ``(serial_island, poolable)``.
+
+    The serial island is §3.1's FULL three-cell derivation block at ``r = 0``,
+    which Amendment 1 §2.1 requires the identity check to cover: it is the one
+    part of the plan that must NOT be parallelized, so the property being proven
+    there is that it still produces identical bytes when the process driving it
+    is also driving a pool. The poolable half is one corpus per analysis family
+    — H₀'s first index, H₁'s first (parity-asymmetric drift), H₁′'s first
+    (parity-symmetric) — so every generator configuration the run will use
+    crosses a process boundary at least once before the run commits to 3,200 of
+    them.
+
+    ``tau`` is a dummy: the probe compares corpus DIGESTS, and the reduction it
+    also performs is exercised for its own sake (a seam refusal in a worker must
+    surface here, not 200 hours in) with its numeric output discarded.
+    """
+    serial = [
+        _CorpusTask(index=DERIVATION_INDEX, cell=cell, family="derivation", tau=0.0, digest=True)
+        for cell in NUISANCE_CELLS
+    ]
+    poolable = [
+        _CorpusTask(index=H0_START, cell=1.0, family="h0", tau=0.0, digest=True),
+        _CorpusTask(
+            index=H1_START,
+            cell=1.0,
+            family="h1",
+            tau=0.0,
+            drift=DriftSpec(kind="parity_asymmetric", stream=DRIFT_STREAM, delta=DELTA_DETECT),
+            digest=True,
+        ),
+        _CorpusTask(
+            index=H1_PRIME_START,
+            cell=1.0,
+            family="h1_prime",
+            tau=0.0,
+            drift=DriftSpec(kind="parity_symmetric", stream=DRIFT_STREAM, delta=DELTA_DETECT),
+            digest=True,
+        ),
+    ]
+    return serial, poolable
+
+
+def _probe_entry(task: _CorpusTask, rec: dict[str, Any], *, serial: bool) -> dict[str, Any]:
+    """One comparable row of the identity probe: WHICH corpus, and its digest."""
+    return {
+        "family": task.family,
+        "index": task.index,
+        "cell": task.cell,
+        "drift": None if task.drift is None else task.drift.kind,
+        "serial_island": serial,
+        "digest": rec["digest"],
+    }
+
+
+def run_identity_probe(
+    ov: _TestOverrides, *, serial_run: _TaskRunner, poolable_run: _TaskRunner
+) -> list[dict[str, Any]]:
+    """Generate the probe corpora and return their digest rows.
+
+    ``serial_run`` always executes in the calling process — that is the point of
+    the serial island. ``poolable_run`` is the runner under test: the serial one
+    when recording the W=1 baseline, the real pool when gating a W>1 attempt.
+    The two halves are concatenated in a fixed order so the recorded and the
+    re-run row lists are positionally comparable.
+    """
+    serial_tasks, poolable_tasks = identity_probe_plan(ov)
+    serial_recs = run_task_batch(serial_tasks, serial_run)
+    poolable_recs = run_task_batch(poolable_tasks, poolable_run)
+    rows = [
+        _probe_entry(task, rec, serial=True)
+        for task, rec in zip(serial_tasks, serial_recs, strict=True)
+    ]
+    rows += [
+        _probe_entry(task, rec, serial=False)
+        for task, rec in zip(poolable_tasks, poolable_recs, strict=True)
+    ]
+    return rows
+
+
+def identity_baseline_payload(
+    ov: _TestOverrides, st: _Preflight, rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The sealed W=1 baseline: what was measured, and of WHICH study.
+
+    The header fields are the ones that decide whether a recorded digest is even
+    comparable to a fresh one. They are checked on read; the provenance block
+    (driver / module / frozen-surface shas) is recorded but NOT checked, because
+    the digests themselves are the test — a frozen surface that moved changes
+    the corpora, and the comparison catches that directly instead of by proxy.
+    """
+    return {
+        "recorded_at_workers": 1,
+        "param_sha": st.param_sha,
+        "geometry_sha256": st.geometry_sha,
+        "corpus_geometry": {
+            "k_pairs": ov.k_pairs,
+            "h_blocks": ov.h_blocks,
+            "slots_per_block": ov.slots_per_block,
+            "n_rounds": ov.n_rounds,
+        },
+        "provenance": {
+            "driver_sha256": _driver_sha(),
+            "a9_module_shas": dict(_a9_module_shas()),
+            "frozen_surface_sha256": dict(st.frozen_sha),
+        },
+        "probe": rows,
+    }
+
+
+def _read_identity_baseline(path: Path, ov: _TestOverrides, st: _Preflight) -> dict[str, Any]:
+    """Load the baseline and refuse unless it describes THIS study."""
+    if not path.exists():
+        raise StructuralRefusal(
+            f"Amendment 1 §2.1 byte-identity gate: no W=1 baseline at {path}. A parallel run "
+            "may not begin until its output has been shown identical to a recorded serial "
+            "one — record it with --record-identity-baseline (which runs at W=1), or point "
+            "--identity-baseline at an existing file",
+            precondition="byte_identity",
+        )
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or not isinstance(payload.get("probe"), list):
+            raise ValueError("baseline must be an object carrying a 'probe' list")
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        raise StructuralRefusal(
+            f"Amendment 1 §2.1 byte-identity gate: baseline at {path} is unreadable ({exc})",
+            precondition="byte_identity",
+        ) from exc
+    want_geometry = {
+        "k_pairs": ov.k_pairs,
+        "h_blocks": ov.h_blocks,
+        "slots_per_block": ov.slots_per_block,
+        "n_rounds": ov.n_rounds,
+    }
+    for field_name, got, want in (
+        ("param_sha", payload.get("param_sha"), st.param_sha),
+        ("geometry_sha256", payload.get("geometry_sha256"), st.geometry_sha),
+        ("corpus_geometry", payload.get("corpus_geometry"), want_geometry),
+    ):
+        if got != want:
+            raise StructuralRefusal(
+                f"Amendment 1 §2.1 byte-identity gate: the baseline at {path} was recorded for "
+                f"a different study — {field_name} {got!r} != {want!r}. A digest is only "
+                "comparable within one parameter set and one geometry; re-record",
+                precondition="byte_identity",
+            )
+    return payload
+
+
+def identity_gate(
+    cfg: _RunConfig,
+    ov: _TestOverrides,
+    st: _Preflight,
+    *,
+    serial_run: _TaskRunner,
+    poolable_run: _TaskRunner,
+) -> dict[str, Any]:
+    """Amendment 1 §2.1's acceptance test, run as a LAUNCH GATE at W > 1.
+
+    The amendment's identity argument is analytic — every draw on the generation
+    path is keyed per corpus, so bytes cannot depend on scheduling — and §2.1
+    nevertheless names the byte-identity harness as "the acceptance test, run
+    per deploy". This is that test, promoted from a working note to a
+    precondition: the probe corpora are regenerated NOW, through the very pool
+    this attempt will use, and compared against digests recorded at W = 1.
+
+    A mismatch is a STRUCTURAL_REFUSAL and not a warning. The failure it guards
+    against — a parallel run whose corpora differ from the serial ones — would
+    produce a complete, plausible, fully-sealed set of §6.3 artifacts describing
+    a study nobody registered.
+
+    Cost, stated because it is not free: six full corpora (the three-cell
+    derivation island plus one per family), i.e. roughly 2% of the registered
+    run at W = 16. The baseline costs the same six, serially, once.
+    """
+    path = _identity_baseline_path(cfg)
+    baseline = _read_identity_baseline(path, ov, st)
+    rows = run_identity_probe(ov, serial_run=serial_run, poolable_run=poolable_run)
+    recorded = baseline["probe"]
+    if len(recorded) != len(rows):
+        raise StructuralRefusal(
+            f"Amendment 1 §2.1 byte-identity gate: the baseline at {path} carries "
+            f"{len(recorded)} probe corpora, this run measured {len(rows)} — the probe plan "
+            "moved, so the two are not comparable; re-record",
+            precondition="byte_identity",
+        )
+    mismatches: list[str] = []
+    for want, got in zip(recorded, rows, strict=True):
+        subject = f"{got['family']} r={got['index']} cell={got['cell']}"
+        for key in ("family", "index", "cell", "drift", "serial_island"):
+            if want.get(key) != got[key]:
+                mismatches.append(f"{subject}: probe slot {key} {want.get(key)!r} != {got[key]!r}")
+        if want.get("digest") != got["digest"]:
+            mismatches.append(
+                f"{subject}: digest {want.get('digest')} (W=1) != {got['digest']} (W={st.workers})"
+            )
+    if mismatches:
+        raise StructuralRefusal(
+            f"Amendment 1 §2.1 byte-identity gate FAILED at W={st.workers}: "
+            + "; ".join(mismatches)
+            + ". Parallel generation is registered ONLY as an execution property that "
+            "cannot move corpus bytes; a run whose bytes moved is not the registered study",
+            precondition="byte_identity",
+        )
+    return {
+        "baseline_path": str(path),
+        "baseline_sha256": sha256_file(path),
+        "workers": st.workers,
+        "n_probe_corpora": len(rows),
+        "result": "match",
+        "probe": rows,
+    }
+
+
+def _identity_baseline_path(cfg: _RunConfig) -> Path:
+    return (
+        cfg.identity_baseline
+        if cfg.identity_baseline is not None
+        else cfg.out_dir / IDENTITY_BASELINE_FILE_NAME
+    )
 
 
 # ============================================================================
@@ -1385,6 +2340,12 @@ def _pre_operator_signature(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight)
             precondition="operator_signature",
         )
     st.prereg_sha = hashlib.sha256(raw).hexdigest()
+    # The SECOND signature this attempt depends on. Amendment 1 is an operator
+    # signature like §9's, so it is resolved by the precondition that checks
+    # operator signatures — which also puts the W > 1 refusal BEFORE
+    # `seam_round_trip_sacrificial`, the only generating precondition. An
+    # operator who mistyped --workers is told so before spending a corpus.
+    _apply_amendment_1(cfg, ov, st)
 
 
 def _assert_catalog_owner(a7: ModuleType, root: Path) -> str:
@@ -1602,10 +2563,22 @@ def _pre_seam_round_trip(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) ->
 
 
 def _pre_feasibility_probe(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> None:
+    """§6.1.6, in whichever regime :func:`_apply_amendment_1` established.
+
+    The probe still times ONE corpus SERIALLY (Amendment 1 §2.2 keeps that
+    verbatim — it is the sacrificial corpus the preceding precondition already
+    generated in this process), and only the PROJECTION learns about ``W``.
+    """
+    in_force = st.amendment.in_force
     st.feasibility = feasibility_record(
         probe_seconds=float(st.seam["probe_seconds"]),
-        n_corpora=worst_case_corpus_count(ov),
+        n_corpora=gating_corpus_count(ov, amendment_in_force=in_force),
         n_corpora_actual=actual_worst_case_corpus_count(ov),
+        workers=st.workers,
+        serial_island=AMENDMENT_1_SERIAL_ISLAND_CORPORA if in_force else 0,
+        contingency=AMENDMENT_1_CONTINGENCY if in_force else 1.0,
+        ceiling_hours=st.ceiling_hours,
+        amendment=st.amendment.name if in_force else None,
     )
 
 
@@ -1805,6 +2778,20 @@ def _common_metadata(cfg: _RunConfig, st: _Preflight) -> dict[str, Any]:
         "driver_sha256": _driver_sha(),
         "a9_module_shas": dict(_a9_module_shas()),
         "persisted_corpora": persisted_corpora_shas(cfg),
+        # ---- Amendment 1 artifacts of record (NOT §7.5 parameters) ----------
+        # W cannot enter the parameter set: corpus bytes do not depend on it, and
+        # §3 of the amendment requires a pre- and a post-amendment attempt to
+        # share one param_sha. What a reader needs instead is which REGIME each
+        # attempt ran under, which is exactly these four fields.
+        "workers": st.workers,
+        "workers_realized": st.workers_realized,
+        "ceiling_hours": st.ceiling_hours,
+        "amendment": st.amendment.name if st.amendment.in_force else None,
+        "amendment_state": st.amendment.record(),
+        "identity_attestation": st.identity_attestation,
+        # the ceiling gates the PROJECTION only; this is what the run really
+        # cost, elapsed at the moment this record was written
+        "wall_seconds_elapsed": st.elapsed(),
     }
 
 
@@ -1933,11 +2920,13 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
         print(f"STRUCTURAL REFUSAL [{exc.precondition}]: {exc}", file=sys.stderr)
         return _EXIT_CODES["STRUCTURAL_REFUSAL"]
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
-    st = _Preflight()
+    st = _Preflight(workers=cfg.workers, clock=ov.clock, started_at=ov.clock())
     try:
         _preflight(cfg, ov, st)
         if cfg.feasibility_only:
             return _feasibility_only_outcome(cfg, st)
+        if cfg.record_identity_baseline:
+            return _identity_baseline_outcome(cfg, ov, st)
         return _run_families(cfg, ov, st)
     except StructuralRefusal as exc:
         return _seal_refusal(cfg, ov, st, exc)
@@ -1945,14 +2934,20 @@ def run(cfg: _RunConfig, ov: _TestOverrides) -> int:
         return _seal_refusal(cfg, ov, st, _internal_refusal(exc))
 
 
-def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
-    fams = analysis_families(ov)
+def _make_closure(
+    cfg: _RunConfig, ov: _TestOverrides, st: _Preflight, *, persist: bool = True
+) -> Callable[..., A7Corpus]:
+    """The parent-process generator. ``persist=False`` is the identity probe's:
+    it regenerates ``r = 0`` at all three cells, and must NOT drop them into
+    ``out_dir/corpora`` where the real derivation's retained ledgers live and
+    where ``persisted_corpora_shas`` would then seal a probe artifact as
+    evidence."""
     corpora_dir = cfg.out_dir / "corpora"
 
     def make(index: int, *, cell: float, drift: DriftSpec | None) -> A7Corpus:
-        persist = None
-        if index == DERIVATION_INDEX:
-            persist = corpora_dir / f"r{index}_cell{cell}x"
+        persist_dir = None
+        if persist and index == DERIVATION_INDEX:
+            persist_dir = corpora_dir / f"r{index}_cell{cell}x"
         return make_corpus(
             index=index,
             cell=cell,
@@ -1960,10 +2955,97 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
             ov=ov,
             geom=st.geom,
             base_batch=st.base_batch,
-            persist_dir=persist,
+            persist_dir=persist_dir,
+        )
+
+    return make
+
+
+def _worker_context(ov: _TestOverrides, st: _Preflight) -> _WorkerContext:
+    return _WorkerContext(
+        k_pairs=ov.k_pairs,
+        h_blocks=ov.h_blocks,
+        slots_per_block=ov.slots_per_block,
+        n_rounds=ov.n_rounds,
+        geom=st.geom,
+        base_batch=st.base_batch,
+    )
+
+
+def _family_runner(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> _TaskRunner:
+    """The runner the three analysis families are collected through.
+
+    At ``W = 1`` this is the ORIGINAL serial path, closure and all — not a
+    one-worker special case of the pool. That is deliberate: the W=1 run is the
+    regression baseline the byte-identity gate compares against, so it must not
+    itself be a new code path.
+    """
+    if st.workers <= 1:
+        return serial_task_runner(_make_closure(cfg, ov, st))
+    return parallel_task_runner(_worker_context(ov, st), st.workers)
+
+
+def _identity_baseline_outcome(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
+    """``--record-identity-baseline``: measure the W=1 probe digests, seal them,
+    and exit off-contract. No family is collected and no verdict is produced."""
+    serial = serial_task_runner(_make_closure(cfg, ov, st, persist=False))
+    rows = run_identity_probe(ov, serial_run=serial, poolable_run=serial)
+    payload = identity_baseline_payload(ov, st, rows)
+    path = _identity_baseline_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    baseline_sha = write_sealed(path, payload)
+    param_file = seal_parameter_file(cfg, st.param_set)
+    st.identity_attestation = {
+        "baseline_path": str(path),
+        "baseline_sha256": baseline_sha,
+        "workers": 1,
+        "n_probe_corpora": len(rows),
+        "result": "recorded",
+        "probe": rows,
+    }
+    record = build_manifest(
+        artifacts={
+            IDENTITY_BASELINE_FILE_NAME: baseline_sha,
+            PARAMETER_FILE_NAME: param_file["sha256"],
+        },
+        binding_cell=None,
+        param_sha=st.param_sha,
+        attempt=st.attempt,
+        metadata={
+            "mode": "identity_baseline",
+            "parameter_file": param_file,
+            **_common_metadata(cfg, st),
+        },
+    )
+    write_sealed(cfg.out_dir / MANIFEST_FILE_NAME, {"attempts": [*st.prior_attempts, record]})
+    print(IDENTITY_BASELINE_BANNER)
+    print(json.dumps({"baseline": str(path), "probe": rows}, indent=2))
+    return IDENTITY_BASELINE_EXIT
+
+
+def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
+    fams = analysis_families(ov)
+    make = _make_closure(cfg, ov, st)
+    run_tasks = _family_runner(cfg, ov, st)
+
+    # ---- Amendment 1 §2.1 byte-identity gate, BEFORE any family -----------
+    # Only at W > 1, because at W = 1 there is nothing to prove: the run IS the
+    # baseline path. The probe regenerates its corpora without persisting them,
+    # so it can never overwrite the two §4.3-retained ledgers.
+    if st.workers > 1:
+        st.identity_attestation = identity_gate(
+            cfg,
+            ov,
+            st,
+            serial_run=serial_task_runner(_make_closure(cfg, ov, st, persist=False)),
+            poolable_run=run_tasks,
         )
 
     # ---- §3.1 derivation: r=0 re-dosed at each nuisance cell (CRN) --------
+    # SERIAL ISLAND (Amendment 1 §2.1), and never a pool task at any W: the
+    # three cells consume ONE continuing bootstrap stream in registered grid
+    # order, so dividing them across workers would change the derived τ. This
+    # loop is the reason the §2.2 projection carries an undivided S term.
     # ONE continuing bootstrap stream, from the single §4.3-registered
     # bootstrap seed, consumed cell by cell in NUISANCE_CELLS' registered grid
     # order — the three cells' resamples are therefore serially dependent
@@ -2039,7 +3121,7 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
         fams["h0"],
         binding_cell=binding_cell,
         tau=tau,
-        make=make,
+        run=run_tasks,
         b_resamples=ov.b_resamples,
         tau_hat_corpora=ov.tau_hat_corpora,
     )
@@ -2048,14 +3130,20 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
         tau=tau,
         drift=DriftSpec(kind="parity_asymmetric", stream=DRIFT_STREAM, delta=DELTA_DETECT),
         family="h1",
-        make=make,
+        run=run_tasks,
     )
     h1p = collect_drift_family(
         fams["h1_prime"],
         tau=tau,
         drift=DriftSpec(kind="parity_symmetric", stream=DRIFT_STREAM, delta=DELTA_DETECT),
         family="h1_prime",
-        make=make,
+        run=run_tasks,
+    )
+    # Amendment 1 §2.1: the DECLARED W is a flag; this is how many OS processes
+    # really returned work. Recorded separately so "16 workers" is never taken
+    # on the flag's word alone.
+    st.workers_realized = _realized_worker_processes(
+        [h0["binding"], h0["one_x"], h1["records"], h1p["records"]]
     )
     # when the binding cell IS 1.0x, h0["one_x"] holds the very same records
     # as h0["binding"] (no re-dose happened) — writing them twice would
@@ -2208,6 +3296,19 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     return exit_code_for(outcome)
 
 
+def _realized_worker_processes(groups: Sequence[Sequence[dict[str, Any]]]) -> int:
+    """Distinct OS processes that returned a family record.
+
+    A measurement, not an introspection of the pool's private state: each record
+    carries the pid of the process that produced it. At ``W = 1`` this is 1 (the
+    parent); at ``W = 16`` it is however many workers the machine actually
+    provisioned, which is the number an operator reading the manifest wants —
+    "declared 16" and "ran on 16" are different claims.
+    """
+    pids = {rec["worker_pid"] for group in groups for rec in group if "worker_pid" in rec}
+    return len(pids)
+
+
 def _generated_count(ov: _TestOverrides, h0: dict[str, Any]) -> int:
     """Actual generation-equivalents spent: sacrificial + derivation (one per
     nuisance cell) + H₀ at the binding cell + the H₀ re-dose IF the binding cell
@@ -2303,6 +3404,24 @@ class _RefuseToLaunchParser(argparse.ArgumentParser):
         raise SystemExit(_EXIT_CODES["STRUCTURAL_REFUSAL"])
 
 
+def _worker_count(raw: str) -> int:
+    """``--workers`` values. Rejects anything that is not an integer >= 1.
+
+    There is deliberately NO maximum here: the upper bound is a property of the
+    study (``N_gen`` minus the serial island) and of whether Amendment 1 is in
+    force at all, neither of which argparse can see. Those refuse in
+    :func:`_apply_amendment_1`, as sealed structural refusals with an attempt
+    record — a launch-time ``argparse`` error would leave no artifact.
+    """
+    try:
+        n = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--workers must be an integer, got {raw!r}") from None
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"--workers must be >= 1, got {n}")
+    return n
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = _RefuseToLaunchParser(
         prog="rsi_a9_c4.py",
@@ -2314,8 +3433,9 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "exit codes: 0 = VALID, 1 = structural refusal / internal error / usage "
             "error, 2 = non-adoption verdict (INVALID or VALID_BUT_VACUOUS), "
-            f"{FEASIBILITY_ONLY_EXIT} = --feasibility-only completed (NOT a verdict; "
-            "outside the registered 0/1/2 contract)\n\n"
+            f"{FEASIBILITY_ONLY_EXIT} = --feasibility-only completed, "
+            f"{IDENTITY_BASELINE_EXIT} = --record-identity-baseline completed (neither "
+            "is a verdict; both are outside the registered 0/1/2 contract)\n\n"
             "launch (§6.2 — the contract is a launch PRECONDITION, not a convenience):\n\n"
             + launch_block()
         ),
@@ -2329,6 +3449,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="run the preconditions incl. the sacrificial-corpus probe, publish the "
         f"projection, and exit {FEASIBILITY_ONLY_EXIT} without collecting any analysis "
         "family (that code is outside the §6.2 verdict contract on purpose)",
+    )
+    ap.add_argument(
+        "--workers",
+        type=_worker_count,
+        default=1,
+        metavar="W",
+        help="worker processes for corpus generation (Amendment 1 §2.1; default 1). "
+        "W is an EXECUTION property, not a §7.5 parameter: corpus bytes do not depend "
+        "on it. Any W > 1 requires the signed amendment AND a recorded W=1 byte-identity "
+        "baseline, and refuses without either",
+    )
+    ap.add_argument(
+        "--record-identity-baseline",
+        action="store_true",
+        help="generate the Amendment 1 §2.1 probe corpora at W=1, seal their digests to "
+        f"{IDENTITY_BASELINE_FILE_NAME}, and exit {IDENTITY_BASELINE_EXIT} without "
+        "collecting any analysis family (also outside the §6.2 verdict contract)",
+    )
+    ap.add_argument(
+        "--identity-baseline",
+        default=None,
+        metavar="PATH",
+        help="where the W=1 byte-identity baseline is written and read "
+        f"(default: <out-dir>/{IDENTITY_BASELINE_FILE_NAME})",
     )
     return ap
 
@@ -2345,6 +3489,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         out_dir=Path(args.out_dir).resolve(),
         geometry=Path(args.geometry).resolve(),
         feasibility_only=bool(args.feasibility_only),
+        workers=int(args.workers),
+        record_identity_baseline=bool(args.record_identity_baseline),
+        identity_baseline=(
+            Path(args.identity_baseline).resolve() if args.identity_baseline else None
+        ),
     )
     return run(cfg, _TestOverrides())
 
