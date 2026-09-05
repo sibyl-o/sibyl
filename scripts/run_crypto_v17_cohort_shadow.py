@@ -75,6 +75,7 @@ def _build_daemon(config_path: Path, data_dir: Path):
     Kept in a helper so tests can intercept the construction order
     without re-implementing main(). Returns a (daemon, config) tuple.
     """
+    from sibyl.atomic_io import CheckpointIntegrityError
     from sibyl.domains.crypto.cohort_shadow_daemon import (
         CohortShadowConfig,
         CohortShadowDaemon,
@@ -84,7 +85,6 @@ def _build_daemon(config_path: Path, data_dir: Path):
     from sibyl.domains.crypto.dist_model import DIST_ARCHITECTURE
     from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
     from sibyl.domains.crypto.parser import CryptoContractParser
-    from sibyl.atomic_io import CheckpointIntegrityError
     from sibyl.domains.crypto.single_expert_predictor import SingleExpertPredictor
 
     config = CohortShadowConfig.from_toml(config_path)
