@@ -675,7 +675,6 @@ class _Preflight:
     #: run. Deliberately not called "realized workers": a pool that loses a child
     #: replaces it, so this count can EXCEED the declared W, and a reader who took
     #: it for peak concurrency would draw a false conclusion from a true number.
-    worker_pids_observed: int = 0
     #: The W the operator declared, the concurrency this host actually offers, and
     #: — in ``workers`` above — the effective ``min`` of the two (Amendment 1
     #: §2.1's shortfall clause). All three ride the manifest: a run projected at a
@@ -1422,6 +1421,13 @@ def feasibility_record(
     # as registered and both numbers are legible in the artifact. Priced as
     # fully SERIAL even though half of them run in the pool — being stricter
     # than the registered formula is the allowed direction.
+    if workers_declared is None:
+        if workers > 1:
+            # workers_declared is a load-bearing disclosure field: defaulting
+            # it to the EFFECTIVE W would erase a shortfall from the record
+            # (GLM F26). Unambiguous only at W=1.
+            raise ValueError("feasibility_record: workers_declared is required when workers > 1")
+        workers_declared = workers
     identity_probe_hours = probe_corpora * contingency * probe_seconds / 3600.0
     projected_hours = study_hours + identity_probe_hours
     rec = {
@@ -1429,7 +1435,7 @@ def feasibility_record(
         "n_corpora_worst_case": n_corpora,
         "n_corpora_actual_worst_case": n_corpora_actual,
         "workers": workers,
-        "workers_declared": workers if workers_declared is None else workers_declared,
+        "workers_declared": workers_declared,
         "workers_available": workers_available,
         "serial_island_corpora": serial_island,
         "contingency": contingency,
@@ -1926,6 +1932,12 @@ def parallel_task_runner(
 ) -> _TaskRunner:
     """The W>1 runner: one corpus per pool task, records reassembled in TASK
     order regardless of completion order.
+
+    A FRESH ProcessPoolExecutor is constructed per run() call (gate + each
+    family) — pool reuse across families was considered and REJECTED: a shared
+    pool would couple one family's worker failures to the next family's
+    scheduling, and 4 spawns x W interpreter births are negligible against
+    3,200 x 74-minute corpora (GLM F26).
 
     Two properties are structural rather than hoped for:
 
@@ -3075,7 +3087,10 @@ def _common_metadata(cfg: _RunConfig, st: _Preflight) -> dict[str, Any]:
         # work, and a pool that loses a child replaces it, so the number can
         # exceed the declared W. Named for what it measures so the artifact
         # carries its own semantics and no reader has to infer them.
-        "worker_pids_observed": st.worker_pids_observed,
+        # Read the LIVE tally, never a success-only field: a W>1 refusal
+        # mid-family (the byte-identity gate, a sealed worker failure) must
+        # still record how many processes returned work (GLM F26).
+        "worker_pids_observed": len(st.worker_pids),
         "ceiling_hours": st.ceiling_hours,
         "amendment": st.amendment.name if st.amendment.in_force else None,
         "amendment_state": st.amendment.record(),
@@ -3288,7 +3303,6 @@ def _identity_baseline_outcome(cfg: _RunConfig, ov: _TestOverrides, st: _Preflig
         _make_closure(cfg, ov, st, persist=False), observed_pids=st.worker_pids
     )
     rows = run_identity_probe(ov, serial_run=serial, poolable_run=serial)
-    st.worker_pids_observed = len(st.worker_pids)
     payload = identity_baseline_payload(ov, st, rows)
     path = _identity_baseline_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3440,9 +3454,8 @@ def _run_families(cfg: _RunConfig, ov: _TestOverrides, st: _Preflight) -> int:
     )
     # Amendment 1 §2.1: the DECLARED W is a flag; this is how many OS processes
     # really returned work. The runner tallied them as the records came back and
-    # STRIPPED the pid from each one, so this is read off the tally rather than
-    # scraped out of records that no longer carry it.
-    st.worker_pids_observed = len(st.worker_pids)
+    # STRIPPED the pid from each one; the manifest reads the live tally
+    # (len(st.worker_pids)) directly, so nothing needs assigning here.
     # when the binding cell IS 1.0x, h0["one_x"] holds the very same records
     # as h0["binding"] (no re-dose happened) — writing them twice would
     # inflate per_corpus with records no second corpus ever produced, so the
@@ -3779,6 +3792,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--feasibility-only and --record-identity-baseline are different modes with "
             f"different off-contract exit codes ({FEASIBILITY_ONLY_EXIT} and "
             f"{IDENTITY_BASELINE_EXIT}); run them one at a time"
+        )
+    if args.identity_baseline and args.feasibility_only and not args.record_identity_baseline:
+        ap.error(
+            "--identity-baseline is never read under --feasibility-only (the probe prices "
+            "the gate but does not run it); drop the flag or run the full study"
         )
     if args.identity_baseline and int(args.workers) == 1 and not args.record_identity_baseline:
         ap.error(
