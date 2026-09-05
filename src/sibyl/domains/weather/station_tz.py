@@ -25,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+from datetime import date, datetime, time, timedelta
 from functools import cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -83,3 +84,64 @@ def city_timezone(city: str) -> ZoneInfo | None:
     except ZoneInfoNotFoundError:  # pragma: no cover — host tzdata missing
         logger.warning("Timezone %s unavailable on this host (city %s)", name, city)
         return None
+
+
+#: How long after local midnight the settlement gate waits.
+#:
+#: The last routine METAR of a local civil day is typically stamped :53 and is
+#: published after it, so opening the gate at exactly local midnight races the
+#: final observation of the day being settled. An hour is generous against that
+#: without materially delaying settlement, and it errs toward WAITING — which is
+#: the safe direction, because a day settled early writes an irreversible wrong
+#: `realized_value` while a day settled late writes the right one.
+LOCAL_DAY_CLOSE_MARGIN_MINUTES = 60
+
+
+def local_day_has_closed(
+    city: str,
+    target_date: date,
+    *,
+    now: datetime,
+    margin_minutes: int = LOCAL_DAY_CLOSE_MARGIN_MINUTES,
+) -> bool | None:
+    """Has ``city``'s local civil day for ``target_date`` finished?
+
+    ``True`` yes, ``False`` still running, ``None`` the station's timezone could
+    not be resolved. Those are three different claims and the caller must not
+    collapse them: ``False`` says the day is live, ``None`` says the instrument
+    cannot answer, and settling on either is wrong for different reasons.
+
+    This exists because the settlement sweep asked ``datetime.now(UTC).date()``
+    instead. Kalshi weather settles on the OBSERVING STATION's local civil day —
+    this module's opening docstring says exactly that — so a UTC rule opens the
+    gate |station offset| hours early: 4h Eastern under EDT, 6h Central, 7h
+    Pacific, 7h year-round for Phoenix. `_local_day_features` then aggregates a
+    truncated day, and truncation can only shrink an observed range and a
+    precipitation SUM, so a late-evening storm records as not-having-happened.
+    That value becomes CRPS ground truth in `alpha_event_ledger`, and the write
+    is irreversible.
+
+    The end of ``target_date`` is midnight at the START of the following local
+    day, resolved through the tz database rather than a fixed offset — so a
+    spring-forward day correctly ends an hour earlier in UTC and a fall-back day
+    an hour later, and Phoenix never shifts at all. A fixed-offset table gets
+    each of those wrong.
+    """
+    if now.tzinfo is None:
+        raise ValueError(
+            "local_day_has_closed requires a tz-aware `now`; a naive timestamp has "
+            "no basis, and guessing one is how this class of defect begins"
+        )
+
+    tz = city_timezone(city)
+    if tz is None:
+        return None
+
+    # Midnight starting the NEXT local day == the instant this one ends. US DST
+    # transitions occur at 02:00 local, so local midnight is never the ambiguous
+    # or non-existent wall time; `.astimezone` resolves it against the tz db.
+    closes_at = datetime.combine(target_date + timedelta(days=1), time.min, tzinfo=tz)
+    # Both sides are tz-AWARE, so this compares INSTANTS rather than wall clocks
+    # — the comparison the old gate could not make, having reduced both sides to
+    # a bare civil date first.
+    return now >= closes_at + timedelta(minutes=margin_minutes)

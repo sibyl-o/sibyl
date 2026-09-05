@@ -5306,7 +5306,17 @@ def _make_nfl_settler(db=None):
 # Open-Meteo / NWS fetchers are async. The settler runs inside
 # asyncio.to_thread (live_trader.py:_settle_expired), so a worker
 # thread has no running event loop — asyncio.run() is safe per call.
-def _make_weather_settler():
+def _make_weather_settler(now_fn=None):
+    """`now_fn` exists so the settlement gate's TIME LOGIC can be verified.
+
+    Its clock was `datetime.now(UTC)` read inline, which meant no test could
+    place the sweep at a chosen instant — and the defect this gate exists to fix
+    (settling |station offset| hours before the local day ended) is invisible at
+    any instant a test does not choose. A time gate that cannot be pinned is a
+    time gate whose logic is unverifiable, so the seam is part of the fix.
+
+    Production passes nothing and gets `datetime.now(UTC)`.
+    """
     """Settler for expired Kalshi / ForecastEx weather contracts.
 
     Resolves the four mechanically-decidable types against NWS
@@ -5379,8 +5389,11 @@ def _make_weather_settler():
     def _settle(position_ids: set[str]) -> list[tuple[str, bool, float | None]]:
         from datetime import date
 
+        from sibyl.domains.weather.station_tz import local_day_has_closed
+
+        _now = now_fn or (lambda: datetime.now(UTC))
+
         settlements: list[tuple[str, bool, float | None]] = []
-        today = datetime.now(UTC).date()
 
         # Group contracts by (city, target_date) so each (city, date)
         # incurs at most one NWS round-trip even when multiple strikes
@@ -5407,8 +5420,34 @@ def _make_weather_settler():
                 td = date.fromisoformat(target_date)
             except ValueError:
                 continue
-            if td >= today:
-                continue  # observation window not closed
+            # Gate on the STATION-LOCAL day, not the UTC one.
+            #
+            # This was `if td >= today` against `datetime.now(UTC).date()`, which
+            # opened |station offset| hours EARLY — 4h Eastern under EDT, 6h
+            # Central, 7h Pacific, 7h year-round for Phoenix. `_local_day_features`
+            # then aggregated a TRUNCATED day, and truncation can only shrink an
+            # observed range and a precipitation SUM, so a late-evening storm
+            # recorded as not-having-happened. The wrong value went into
+            # `alpha_event_ledger.realized_value` as CRPS ground truth, and that
+            # write cannot be taken back.
+            #
+            # Named case: a sweep at 2026-08-15T00:05Z for DEN/2026-08-14 passed
+            # the old gate while KDEN's clock read 18:05 MDT — 5h55m of the
+            # settlement day still to come.
+            #
+            # None (timezone unresolvable) is NOT False. Both decline to settle,
+            # but only one of them is a broken instrument, and it says so.
+            closed = local_day_has_closed(city, td, now=_now())
+            if closed is None:
+                logger.warning(
+                    "weather settle: no station timezone for %s — refusing to settle "
+                    "%s rather than aggregate a day on a guessed boundary",
+                    city,
+                    target_date,
+                )
+                continue
+            if not closed:
+                continue  # station-local observation window still open
             grouped.setdefault((city, target_date), []).append((cid, meta))
 
         if not grouped:
