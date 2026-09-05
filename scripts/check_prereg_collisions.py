@@ -44,6 +44,13 @@ NUM_PAT = re.compile(r"\bA(\d+)\b")
 # child ("A9 Amendment 1", #2114, REGISTERED) false-collided with its own
 # base registration and blocked every open PR's lint job (2026-09-05).
 ORDINAL_PAT = re.compile(r"\bamendment\s+#?(\d{1,3})\b", re.IGNORECASE)
+# The STRUCTURAL child signal (panel: H1 prose alone is bypassable in both
+# directions — a base doc merely MENTIONING "amendment 2" must not leave
+# the base group, and an ordinal-less child must not rejoin it silently).
+# A child amendment carries BOTH a machine-readable **Amends:** declaration
+# in its head AND an H1 ordinal; Amends without a parseable ordinal is a
+# loud named problem, never a silent grouping.
+AMENDS_PAT = re.compile(r"^\s*(?:>\s*)?\*\*Amends", re.IGNORECASE)
 # A status DECLARATION line: an (optionally blockquoted, optionally
 # warning-marked) bolded Status/SUPERSEDED/SIGNATURE opener. Matching is
 # scoped to these declarations plus the H1 — NEVER the whole head, because
@@ -118,7 +125,15 @@ def classify(path: Path) -> tuple[tuple[int, int | None], str] | None:
     if not nums:
         return None
     om = ORDINAL_PAT.search(h1)
-    ordinal = int(om.group(1)) if om else None
+    h1_ordinal = int(om.group(1)) if om else None
+    has_amends = any(AMENDS_PAT.match(ln) for ln in lines[:HEAD_LINES])
+    if has_amends and h1_ordinal is None:
+        # A doc that declares what it Amends but whose H1 carries no
+        # parseable ordinal cannot be keyed — refuse loudly rather than
+        # silently collapsing it into the base group (the original false
+        # positive) or a guessed child slot.
+        return (nums[0], None), "child_no_ordinal"
+    ordinal = h1_ordinal if has_amends else None
     if len(nums) > 1:
         # "Amendment to A17: ... A18" — refusing to guess which number is
         # the document's OWN identity beats silently miskeying it into a
@@ -162,6 +177,12 @@ def scan(prereg_dir: Path) -> list[str]:
                 " recognizable status declaration — label it (Status:"
                 " DRAFT/SIGNED/SUPERSEDED/...) so the collision check can"
                 " classify it"
+            )
+        for name in groups[key].get("child_no_ordinal", []):
+            problems.append(
+                f"A{num}: {name} declares **Amends:** but its H1 carries no"
+                " parseable 'Amendment <n>' ordinal — title it so the check"
+                " can key it as (lane, ordinal)"
             )
         for name in groups[key].get("ambiguous", []):
             problems.append(

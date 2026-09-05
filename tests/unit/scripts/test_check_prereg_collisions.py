@@ -177,22 +177,68 @@ class TestChildAmendments:
         # (REGISTERED) beside the operative A9 base (REGISTERED) blocked
         # every open PR's lint job. A child's identity is (lane, ordinal).
         _write(tmp_path, "base.md", "A9 — Calibration study C4", "REGISTERED — operator-signed")
-        _write(
-            tmp_path,
-            "amend1.md",
-            "A9 Amendment 1 — parallel corpus generation and a measured compute budget",
-            "REGISTERED — operator-signed",
+        (tmp_path / "amend1.md").write_text(
+            "# A9 Amendment 1 — parallel corpus generation and a measured compute budget\n\n"
+            "**Status: REGISTERED — operator-signed.**\n\n"
+            "**Amends:** `base.md` — §6.1.6 only.\n"
         )
         assert classify(tmp_path / "amend1.md") == ((9, 1), "active")
         assert scan(tmp_path) == []
 
     def test_two_active_children_with_same_ordinal_collide(self, tmp_path: Path) -> None:
-        _write(tmp_path, "a.md", "A9 Amendment 1 — parallel generation", "SIGNED — operator")
-        _write(tmp_path, "b.md", "A9 Amendment 1 — budget raise", "SIGNED — operator")
+        for name, title in (("a.md", "parallel generation"), ("b.md", "budget raise")):
+            (tmp_path / name).write_text(
+                f"# A9 Amendment 1 — {title}\n\n**Status: SIGNED — operator.**\n\n"
+                "**Amends:** `base.md`\n"
+            )
         problems = scan(tmp_path)
         assert len(problems) == 1 and "Amendment 1" in problems[0] and "2 ACTIVE" in problems[0]
 
     def test_different_ordinals_do_not_collide(self, tmp_path: Path) -> None:
-        _write(tmp_path, "a.md", "A9 Amendment 1 — parallel generation", "SIGNED — operator")
-        _write(tmp_path, "b.md", "A9 Amendment 2 — something else", "SIGNED — operator")
+        for name, h1 in (("a.md", "A9 Amendment 1 — parallel"), ("b.md", "A9 Amendment 2 — other")):
+            (tmp_path / name).write_text(
+                f"# {h1}\n\n**Status: SIGNED — operator.**\n\n**Amends:** `base.md`\n"
+            )
+        assert scan(tmp_path) == []
+
+    def test_prose_ordinal_without_amends_stays_base_and_collides(self, tmp_path: Path) -> None:
+        # Panel HIGH (bypass direction a): a competing BASE registration
+        # whose H1 merely mentions "amendment 2" must NOT escape the base
+        # group — without a structural **Amends:** line it stays (lane, None).
+        _write(tmp_path, "a.md", "A9 — Calibration study C4", "REGISTERED — operator-signed")
+        _write(
+            tmp_path,
+            "b.md",
+            "A9 — notes on amendment 2 rollout, a pre-registration",
+            "SIGNED — operator",
+        )
+        problems = scan(tmp_path)
+        assert len(problems) == 1 and "2 ACTIVE" in problems[0]
+
+    def test_amends_without_ordinal_fails_loud(self, tmp_path: Path) -> None:
+        # Panel HIGH (bypass direction b): an ordinal-less child must not
+        # silently rejoin the base group (the original false positive) —
+        # it is a named problem instead.
+        (tmp_path / "a.md").write_text(
+            "# A9 — revised budget amendment\n\n**Status: SIGNED — operator.**\n\n"
+            "**Amends:** `base.md`\n"
+        )
+        problems = scan(tmp_path)
+        assert len(problems) == 1 and "Amends" in problems[0]
+
+    def test_verbatim_production_h1_is_a_clean_child(self, tmp_path: Path) -> None:
+        # The exact shape that false-fired in production on 2026-09-05.
+        (tmp_path / "amend.md").write_text(
+            "# A9 Amendment 1 — parallel corpus generation and a measured compute budget\n\n"
+            '**Status: REGISTERED — operator-signed ("sign it", 2026-09-05 14:52 ET).**\n\n'
+            "**Amends:** `2026-09-02-a9-composition-tolerance-calibration.md` (#2093,\n"
+            "the operative A9 registration) — §6.1.6 only.\n"
+        )
+        _write(
+            tmp_path,
+            "base.md",
+            "A9 — Calibration study C4: the composition split-half tolerance",
+            "REGISTERED — operator-signed",
+        )
+        assert classify(tmp_path / "amend.md") == ((9, 1), "active")
         assert scan(tmp_path) == []
