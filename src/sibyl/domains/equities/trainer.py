@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1751,7 +1752,12 @@ class EquitiesModelTrainer:
             lgb_params["force_row_wise"] = True
 
         model = lgb.LGBMRanker(**lgb_params)
-        fit_callbacks = [lgb.log_evaluation(50)]
+        # Annotated because the inferred type is `list[_LogEvaluationCallback]`,
+        # which rejects both the early-stopping insert below and `fit`'s own
+        # `callbacks` parameter. Pre-existing on main and invisible to CI: the
+        # diff-scoped typecheck only sees this file when someone edits it, so
+        # the two errors surfaced when the draw-series hook was added far below.
+        fit_callbacks: list[Callable[..., Any]] = [lgb.log_evaluation(50)]
         if cfg.use_early_stopping:
             fit_callbacks.insert(0, lgb.early_stopping(cfg.early_stopping_rounds))
 
@@ -2352,8 +2358,36 @@ class EquitiesModelTrainer:
                 "n_iterations": boruta_result.n_iterations,
             }
 
-        with open(self.output_dir / "metadata.json", "w") as f:
+        metadata_path = self.output_dir / "metadata.json"
+        with open(metadata_path, "w") as f:
             json.dump(metadata, f, indent=2, default=str)
+
+        # THE DRAW SERIES GROWS BY ITSELF FROM HERE.
+        #
+        # Every retrain wrote its headline `rank_ic` into its own metadata and
+        # then nothing read it again, so the draws behind two live safety
+        # decisions had to be reconstructed by hand out of a pre-registration —
+        # which froze the count at whatever a human last transcribed. The
+        # harvester (`scripts/harvest_equities_draws.py`) back-fills that, but
+        # only when someone remembers to run it, which is a smaller version of
+        # the same failure.
+        #
+        # This is the other half. It reads back the file just written, through
+        # the SAME parser the harvester uses, so a live row and a later harvest
+        # of this artifact are identical by construction and collapse to ONE row
+        # rather than two. It inherits every refusal for free as well: a
+        # re-score, a NaN, the no-data sentinel and a malformed basis stamp are
+        # rejected here exactly as they are on disk.
+        #
+        # Imported at the call site, matching this module's convention of no
+        # top-level first-party imports. Fail-soft by contract:
+        # `append_live_row` never raises — a measurement writer must not be able
+        # to break the run it is measuring.
+        from sibyl.domains.equities.draw_series import append_live_row
+
+        drawn = append_live_row(metadata_path)
+        if drawn:
+            logger.info("draw series: appended %s for %s", drawn, self.output_dir.name)
 
         # VS-10 sidecars — the per-period IC series and the test predictions the
         # aggregate metrics are computed FROM. Written only for cross-sectional runs
