@@ -70,6 +70,9 @@ mid-June" or "when did the equities rebaseline happen".
 
 **state:** shepherd timer LIVE (15-min, quiet exit-0 until a new eligible verdict); A7 pinned identity adjudicated; preflight shows only the sibling outcome-kind row. Next science: draft the A9/C4 calibration amendment. NFL props Kalshi look ≈ Sep 22. MLB still has no production model. Equities has NO usable shadow (label void pending operator demotion); the corrected-basis `use_meta_features` question is pre-registered and awaits the post-merge paired run.
 
+- shipped: A9 arc registration→launch (closes TODOS VS-4): driver #2097; supersession adjudication #2103 ("#2093 stands"); Amendment 1 signed #2114 (336h @ W=16, serial islands, identity hard gate); parallel driver #2120 + GLM follow-up #2124; launch chain armed on gmk 09-05 (verdict ~09-17). Feasibility gate fired as designed (74min/corpus = 3,929h vs 24h) before the amendment answered it.
+- decisions: two parallel operator signatures (q90 #2093 vs p95 #2087, 4min31s apart) adjudicated — supersede, never rewrite; W is execution metadata, never §7.5 identity; registered 24.0 stays in the parameter file to preserve param_sha.
+
 ## 2026-08-24 → 2026-08-30
 
 **areas:** nfl_props (new), research, autopilot, ledger, prereg, deploy, docs
