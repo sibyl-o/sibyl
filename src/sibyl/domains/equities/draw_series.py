@@ -33,9 +33,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
+import os
 import socket
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -906,7 +909,38 @@ def format_report(result: HarvestResult, *, dry_run: bool) -> str:
     return "\n".join(lines)
 
 
-DEFAULT_SERIES_PATH = Path("data/equities/draw_series.jsonl")
+logger = logging.getLogger(__name__)
+
+#: ANCHORED TO THE REPO, NOT THE PROCESS CWD.
+#:
+#: This was `Path("data/equities/draw_series.jsonl")`, resolved against whatever
+#: directory the trainer happened to start in — and `append_rows` does
+#: `mkdir(parents=True)`, so a run launched from anywhere else did not fail. It
+#: SUCCEEDED, into a freshly created orphan file, and returned a draw_id. A
+#: wrong-target success is invisible to a fail-soft contract: no exception, no
+#: refusal, and the canonical series silently stops receiving live rows — the
+#: exact "only grows when someone remembers" failure this hook exists to end,
+#: re-created with no signal at all.
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+DEFAULT_SERIES_PATH = _REPO_ROOT / "data" / "equities" / "draw_series.jsonl"
+
+#: Live rows come only from artifacts under the canonical models root.
+#:
+#: The harvester was gated by WHERE IT WALKS — you pointed it at a directory.
+#: The trainer hook has no such gate: it fires on every invocation, including
+#: the VS-10 paired-trial harness and any ad-hoc experiment. Those are not draws
+#: from the population the halt floor is derived from, and in an append-only
+#: file their inclusion is permanent. So the live path requires the artifact to
+#: live under `<repo>/models/`; a paired-trial tree written outside that root
+#: is silently and correctly not a contributor.
+DEFAULT_MODELS_ROOT = _REPO_ROOT / "models"
+
+#: Above this, the dedup scan is skipped rather than run on the training path.
+#: `existing_ids` parses every line; at ~52 rows a year that is microseconds and
+#: the guard never fires, but the file is append-only and the scan is unbounded
+#: in principle. A trainer must not be the place a pathological file is
+#: discovered, so past the cap the live writer declines instead of scanning.
+MAX_SCAN_BYTES = 32 * 1024 * 1024
 
 
 def append_live_row(
@@ -915,44 +949,82 @@ def append_live_row(
     *,
     source_host: str | None = None,
     now: datetime | None = None,
+    models_root: Path | None = None,
 ) -> str | None:
     """Append ONE row for an artifact just written by a training run.
 
     Returns the ``draw_id`` if a row was appended, ``None`` if the artifact was
-    refused or already present. Never raises: the caller is a training run, and
-    a measurement writer must not be able to break the thing it measures.
+    refused, already present, or out of scope. Never raises: the caller is a
+    training run, and a measurement writer must not be able to break the thing
+    it measures.
 
     IDENTICAL BY CONSTRUCTION, not by agreement. This does not build a row from
     the trainer's in-memory metrics; it reads back the ``metadata.json`` the
     trainer just wrote, through the SAME :func:`read_artifact` the harvester
     uses. So a live row and a later harvest of the same artifact cannot disagree
-    about the measurement, the identity, or the refusal — there is one parser.
-    It also means the live path inherits every gate for free: a re-score, a
-    NaN, the no-data sentinel and a malformed basis stamp are refused here
-    exactly as they are refused on disk.
+    about the measurement, the identity, or the refusal — there is one parser,
+    and passing the in-memory dict instead would reintroduce exactly the drift
+    this exists to prevent (the dict and the serialised file are not the same
+    thing once a float has been through ``json.dump``). It also means the live
+    path inherits every gate for free: a re-score, a NaN, the no-data sentinel
+    and a malformed basis stamp are refused here exactly as they are on disk.
 
     The only difference in the emitted row is ``source_kind="live_retrain"``.
-    Because ``draw_id`` is content-derived and path-independent, harvesting the
-    same artifact afterwards is a no-op rather than a duplicate.
+    Because ``draw_id`` is content-derived and path-independent — verified
+    across four different ``source_root`` values — harvesting the same artifact
+    afterwards is a no-op rather than a duplicate.
+
+    WHAT THIS IS NOT. It is not durable against a host crash (no fsync), and it
+    is not safe on a network filesystem: the dedup is check-then-append under an
+    advisory local lock, which NFS does not honour. The series is expected on
+    local disk. Those are stated rather than engineered around, because the
+    honest failure — a missing row the harvester later back-fills — is cheap,
+    and the alternative is a lock protocol on a training critical path.
     """
+    series = series_path or DEFAULT_SERIES_PATH
     try:
-        series = series_path or DEFAULT_SERIES_PATH
+        # SCOPE. Only artifacts under the canonical models root are draws from
+        # the population the floor is derived from.
+        root = (models_root or DEFAULT_MODELS_ROOT).resolve()
+        try:
+            metadata_path.resolve().relative_to(root)
+        except ValueError:
+            logger.debug("draw series: %s is outside %s — not a live draw", metadata_path, root)
+            return None
+
+        # An unprovisioned destination is a misconfiguration, not a bootstrap.
+        # `append_rows` would happily `mkdir` one and report success.
+        if not series.parent.is_dir():
+            logger.warning(
+                "draw series: %s does not exist — not creating it from a training "
+                "run; the harvester bootstraps the series, this hook only appends",
+                series.parent,
+            )
+            return None
+
         outcome = read_artifact(metadata_path, source_root=metadata_path.parent.parent)
         stamped = (now or datetime.now(UTC)).isoformat()
         host = source_host or socket.gethostname()
-        root = str(metadata_path.parent.parent)
+        src_root = str(metadata_path.parent.parent)
 
         if not isinstance(outcome, Draw):
-            # A refusal is recorded, not swallowed. The trainer producing an
-            # artifact the series will not accept is exactly the event a reader
-            # of the skip log needs to see.
+            # A refusal is recorded, not swallowed, and it is worth a log line:
+            # the `no_measurement` sentinel means the data pipeline produced
+            # nothing scoreable this run, which an operator should see without
+            # reading a JSONL.
+            logger.warning(
+                "draw series: %s refused (%s) — no draw recorded",
+                metadata_path.parent.name,
+                outcome.reason,
+            )
             skips = skips_path_for(series)
-            if outcome.skip_id() not in existing_ids(skips, "skip_id"):
+            seen_skips = _seen_ids(skips, "skip_id")
+            if seen_skips is not None and outcome.skip_id() not in seen_skips:
                 append_rows(
                     skips,
                     [
                         outcome.to_row(
-                            source_root=root,
+                            source_root=src_root,
                             source_host=host,
                             harvested_at=stamped,
                             source_kind=SOURCE_LIVE,
@@ -961,19 +1033,91 @@ def append_live_row(
                 )
             return None
 
-        if outcome.draw_id() in existing_ids(series, "draw_id"):
+        seen = _seen_ids(series, "draw_id")
+        if seen is None:  # scan declined; see MAX_SCAN_BYTES
             return None
-        append_rows(
-            series,
-            [
-                outcome.to_row(
-                    source_root=root,
-                    source_host=host,
-                    harvested_at=stamped,
-                    source_kind=SOURCE_LIVE,
-                )
-            ],
-        )
+        if outcome.draw_id() in seen:
+            return None
+
+        with _series_lock(series):
+            # Re-check under the lock: between the scan above and here another
+            # trainer or a manual harvest could have appended the same draw.
+            # Cheap, and it turns check-then-append into check-then-append-once.
+            recheck = _seen_ids(series, "draw_id")
+            if recheck is None or outcome.draw_id() in recheck:
+                return None
+            append_rows(
+                series,
+                [
+                    outcome.to_row(
+                        source_root=src_root,
+                        source_host=host,
+                        harvested_at=stamped,
+                        source_kind=SOURCE_LIVE,
+                    )
+                ],
+            )
         return outcome.draw_id()
     except Exception:  # noqa: BLE001 - a measurement writer never breaks the run
+        # LOGGED, not swallowed. `return None` alone made a read-only remount or
+        # a full disk indistinguishable from "nothing to record", so the series
+        # could stop growing for a month with no trace anywhere.
+        logger.warning("draw series: live append failed for %s", metadata_path, exc_info=True)
         return None
+
+
+def _seen_ids(path: Path, key: str) -> set[str] | None:
+    """`existing_ids`, with a size cap. ``None`` means the scan was declined.
+
+    The scan is O(file) on a training critical path. At the real growth rate
+    (~52 rows a year) that is microseconds and this guard never fires — but the
+    file is append-only, so the cost is unbounded in principle, and a trainer is
+    the worst place to discover a pathological one. Past the cap the live writer
+    declines rather than scanning: the harvester, which is not on anyone's
+    critical path, still back-fills.
+    """
+    try:
+        if path.exists() and path.stat().st_size > MAX_SCAN_BYTES:
+            logger.warning(
+                "draw series: %s is %d bytes (cap %d) — skipping the live append "
+                "rather than scanning it during a training run",
+                path,
+                path.stat().st_size,
+                MAX_SCAN_BYTES,
+            )
+            return None
+    except OSError:
+        return None
+    return existing_ids(path, key)
+
+
+@contextmanager
+def _series_lock(series: Path) -> Iterator[None]:
+    """Advisory exclusive lock around check-then-append.
+
+    Two trainers racing, or a live append overlapping a manual harvest, could
+    both see a `draw_id` absent and both append it — two rows for one
+    observation, permanently, in the narrowing direction. `flock` is advisory
+    and local-only; on a network filesystem it is not honoured, which is one of
+    the reasons the series is expected on local disk. Failing to acquire is not
+    fatal: the re-check inside still catches the common case, and a lost row is
+    recoverable by harvest.
+    """
+    lock_path = series.with_suffix(series.suffix + ".lock")
+    handle = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass  # advisory only; the re-check below still narrows the window
+        yield
+    finally:
+        if handle is not None:
+            try:
+                os.close(handle)
+            except OSError:
+                pass

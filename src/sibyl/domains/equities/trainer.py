@@ -2362,33 +2362,6 @@ class EquitiesModelTrainer:
         with open(metadata_path, "w") as f:
             json.dump(metadata, f, indent=2, default=str)
 
-        # THE DRAW SERIES GROWS BY ITSELF FROM HERE.
-        #
-        # Every retrain wrote its headline `rank_ic` into its own metadata and
-        # then nothing read it again, so the draws behind two live safety
-        # decisions had to be reconstructed by hand out of a pre-registration —
-        # which froze the count at whatever a human last transcribed. The
-        # harvester (`scripts/harvest_equities_draws.py`) back-fills that, but
-        # only when someone remembers to run it, which is a smaller version of
-        # the same failure.
-        #
-        # This is the other half. It reads back the file just written, through
-        # the SAME parser the harvester uses, so a live row and a later harvest
-        # of this artifact are identical by construction and collapse to ONE row
-        # rather than two. It inherits every refusal for free as well: a
-        # re-score, a NaN, the no-data sentinel and a malformed basis stamp are
-        # rejected here exactly as they are on disk.
-        #
-        # Imported at the call site, matching this module's convention of no
-        # top-level first-party imports. Fail-soft by contract:
-        # `append_live_row` never raises — a measurement writer must not be able
-        # to break the run it is measuring.
-        from sibyl.domains.equities.draw_series import append_live_row
-
-        drawn = append_live_row(metadata_path)
-        if drawn:
-            logger.info("draw series: appended %s for %s", drawn, self.output_dir.name)
-
         # VS-10 sidecars — the per-period IC series and the test predictions the
         # aggregate metrics are computed FROM. Written only for cross-sectional runs
         # that stashed them (binary mode has no per-date IC). The series carries the
@@ -2442,6 +2415,37 @@ class EquitiesModelTrainer:
 
         n_artifacts = 6 + int(venn_abers is not None) + int(beta_cal is not None)
         logger.info("Saved %d artifacts to %s", n_artifacts, self.output_dir)
+
+        # THE DRAW SERIES GROWS BY ITSELF FROM HERE.
+        #
+        # Every retrain wrote its headline `rank_ic` into its own metadata and
+        # then nothing read it again, so the draws behind two live safety
+        # decisions had to be reconstructed by hand out of a pre-registration —
+        # which froze the count at whatever a human last transcribed. The
+        # harvester back-fills that, but only when someone remembers to run it,
+        # which is a smaller version of the same failure. This is the other half.
+        #
+        # PLACED LAST, deliberately. `append_live_row` reads the artifact back
+        # off disk, so it must run after everything that writes to it — the
+        # VS-10 sidecars land AFTER metadata.json, and a hook sitting between
+        # them would read a directory state the harvester will never see. Today
+        # the parser opens only metadata.json, so that would be latent rather
+        # than live; placing the call here means it cannot become live if the
+        # parser ever grows.
+        #
+        # WRAPPED, because "never raises" is a property of `append_live_row`,
+        # not of reaching it. The import can raise after a partial deploy and
+        # the log call can raise on a broken handler — both after a 10-40 minute
+        # fit has already produced its artifact. A measurement writer must not
+        # be able to fail the run it is measuring.
+        try:
+            from sibyl.domains.equities.draw_series import append_live_row
+
+            drawn = append_live_row(self.output_dir / "metadata.json")
+            if drawn:
+                logger.info("draw series: appended %s for %s", drawn, self.output_dir.name)
+        except Exception:  # noqa: BLE001 - never fail a retrain over its own bookkeeping
+            logger.warning("draw series: live append hook failed", exc_info=True)
 
     @staticmethod
     def _summarize_insider(insider_df: pd.DataFrame) -> dict[str, Any] | None:

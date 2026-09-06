@@ -63,6 +63,19 @@ def _artifact(root: Path, name: str, doc: dict[str, Any]) -> Path:
     return p
 
 
+def _live(meta: Path, series: Path) -> str | None:
+    """`append_live_row` with the two scope gates satisfied explicitly.
+
+    The live path only records artifacts under the canonical models root, and
+    refuses to create the series directory from a training run. Both gates exist
+    because a mis-scoped run used to SUCCEED into an orphan file — a wrong-target
+    success that fail-soft cannot see. Tests state their scope rather than
+    inheriting it.
+    """
+    series.parent.mkdir(parents=True, exist_ok=True)
+    return append_live_row(meta, series, models_root=meta.parent.parent)
+
+
 class TestTheTwoWritersCannotDisagree:
     def test_a_live_row_and_a_later_harvest_are_ONE_row(self, tmp_path: Path) -> None:
         """The property the whole shared-module refactor exists for."""
@@ -70,7 +83,7 @@ class TestTheTwoWritersCannotDisagree:
         meta = _artifact(models, "equities_v9_20260906", _meta())
         series = tmp_path / "series.jsonl"
 
-        drawn = append_live_row(meta, series)
+        drawn = _live(meta, series)
         assert drawn, "the trainer wrote no row"
         assert len(series.read_text().splitlines()) == 1
 
@@ -84,7 +97,7 @@ class TestTheTwoWritersCannotDisagree:
         models = tmp_path / "models"
         meta = _artifact(models, "equities_v9_20260906", _meta())
         series = tmp_path / "series.jsonl"
-        append_live_row(meta, series)
+        _live(meta, series)
         harvest(models, series)
         row = json.loads(series.read_text().splitlines()[0])
         assert row["source_kind"] == SOURCE_LIVE
@@ -96,7 +109,7 @@ class TestTheTwoWritersCannotDisagree:
         meta = _artifact(models, "equities_v9_20260906", _meta())
         series = tmp_path / "series.jsonl"
         harvest(models, series)
-        assert append_live_row(meta, series) is None
+        assert _live(meta, series) is None
         assert len(series.read_text().splitlines()) == 1
 
     def test_appending_the_same_run_twice_is_a_no_op(self, tmp_path: Path) -> None:
@@ -104,8 +117,8 @@ class TestTheTwoWritersCannotDisagree:
         models = tmp_path / "models"
         meta = _artifact(models, "equities_v9_20260906", _meta())
         series = tmp_path / "series.jsonl"
-        assert append_live_row(meta, series)
-        assert append_live_row(meta, series) is None
+        assert _live(meta, series)
+        assert _live(meta, series) is None
         assert len(series.read_text().splitlines()) == 1
 
 
@@ -130,7 +143,7 @@ class TestTheLiveWriterInheritsEveryRefusal:
     ) -> None:
         meta = _artifact(tmp_path / "models", f"equities_{label}", _meta(metrics=mutation))
         series = tmp_path / "series.jsonl"
-        assert append_live_row(meta, series) is None
+        assert _live(meta, series) is None
         assert not series.exists() or series.read_text() == ""
         skips = [json.loads(x) for x in skips_path_for(series).read_text().splitlines()]
         assert [s["reason"] for s in skips] == [reason]
@@ -141,7 +154,7 @@ class TestTheLiveWriterInheritsEveryRefusal:
 
 class TestTheWriterCannotBreakTheRunItMeasures:
     def test_a_missing_metadata_file_returns_None(self, tmp_path: Path) -> None:
-        assert append_live_row(tmp_path / "nope" / "metadata.json", tmp_path / "s.jsonl") is None
+        assert _live(tmp_path / "nope" / "metadata.json", tmp_path / "s.jsonl") is None
 
     def test_an_unwritable_series_path_returns_None(self, tmp_path: Path) -> None:
         """Fail-soft is a contract, not an aspiration: a training run that
@@ -151,7 +164,10 @@ class TestTheWriterCannotBreakTheRunItMeasures:
         blocked.mkdir()
         blocked.chmod(0o000)
         try:
-            assert append_live_row(meta, blocked / "series.jsonl") is None
+            assert (
+                append_live_row(meta, blocked / "series.jsonl", models_root=meta.parent.parent)
+                is None
+            )
         finally:
             blocked.chmod(0o755)
 
@@ -159,7 +175,7 @@ class TestTheWriterCannotBreakTheRunItMeasures:
         d = tmp_path / "models" / "equities_broken"
         d.mkdir(parents=True)
         (d / "metadata.json").write_text("{ not json ,,,", encoding="utf-8")
-        assert append_live_row(d / "metadata.json", tmp_path / "s.jsonl") is None
+        assert _live(d / "metadata.json", tmp_path / "s.jsonl") is None
 
 
 class TestTheTrainerActuallyCallsIt:
@@ -173,9 +189,14 @@ class TestTheTrainerActuallyCallsIt:
         """
         src = Path(__file__).resolve().parents[4] / "src/sibyl/domains/equities/trainer.py"
         text = src.read_text()
-        assert "append_live_row(metadata_path)" in text, "the trainer never appends a row"
+        assert "append_live_row(" in text, "the trainer never appends a row"
         write_at = text.index("json.dump(metadata, f, indent=2, default=str)")
-        call_at = text.index("append_live_row(metadata_path)")
+        call_at = text.index("append_live_row(")
+        # And after the LAST artifact write, not merely after metadata.json —
+        # the hook reads the artifact back off disk, so anything written later
+        # would be a directory state the harvester never sees.
+        last_write = text.index('"Saved %d artifacts to %s"')
+        assert last_write < call_at, "the hook runs before artifact saving finishes"
         assert write_at < call_at, "the row is appended before the metadata is written"
 
     def test_the_trainer_basis_constant_matches_the_series_gate(self) -> None:
@@ -185,3 +206,141 @@ class TestTheTrainerActuallyCallsIt:
         from sibyl.domains.equities.trainer import SAMPLING_BASIS
 
         assert CURRENT_BASIS == SAMPLING_BASIS
+
+
+class TestTheGatesAddedAfterReview:
+    """A 6-leg review found the fail-soft contract covered raising, not
+    mis-targeting, hanging, or scope. These pin the three gates that closed it."""
+
+    def test_an_artifact_outside_the_models_root_is_not_a_draw(self, tmp_path: Path) -> None:
+        """The harvester was gated by WHERE IT WALKS; the hook had no gate.
+
+        It fires on every trainer invocation — the weekly timer, the quarterly
+        gate, the VS-10 paired-trial harness, any ad-hoc experiment. Trial draws
+        are not from the population the halt floor is derived from, and in an
+        append-only file their inclusion is permanent.
+        """
+        trial = tmp_path / "ab_meta_20260902"
+        meta = _artifact(trial, "baseline_seed42", _meta())
+        series = tmp_path / "data" / "series.jsonl"
+        series.parent.mkdir(parents=True)
+        assert append_live_row(meta, series, models_root=tmp_path / "models") is None
+        assert not series.exists(), "a trial artifact reached the safety series"
+
+    def test_an_unprovisioned_series_directory_is_a_no_op_not_a_bootstrap(
+        self, tmp_path: Path
+    ) -> None:
+        """The wrong-target SUCCESS, which fail-soft could not see.
+
+        The default path was cwd-relative and `append_rows` does
+        `mkdir(parents=True)`, so a trainer launched from anywhere else did not
+        fail — it created an orphan file and returned a draw_id, while the
+        canonical series silently stopped receiving live rows.
+        """
+        models = tmp_path / "models"
+        meta = _artifact(models, "equities_v9_20260906", _meta())
+        missing = tmp_path / "nowhere" / "series.jsonl"
+        assert append_live_row(meta, missing, models_root=models) is None
+        assert not missing.parent.exists(), "the hook bootstrapped a series directory"
+
+    def test_a_pathological_series_file_is_declined_not_scanned(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`existing_ids` parses every line, on the training critical path.
+
+        At ~52 rows a year the cap never fires; the file is append-only, so the
+        cost is unbounded in principle, and a trainer is the worst place to
+        discover a pathological one.
+        """
+        import sibyl.domains.equities.draw_series as ds
+
+        models = tmp_path / "models"
+        meta = _artifact(models, "equities_v9_20260906", _meta())
+        series = tmp_path / "data" / "series.jsonl"
+        series.parent.mkdir(parents=True)
+        series.write_text("x" * 4096, encoding="utf-8")
+        monkeypatch.setattr(ds, "MAX_SCAN_BYTES", 1024)
+        assert append_live_row(meta, series, models_root=models) is None
+        assert series.read_text() == "x" * 4096, "it appended past the scan cap"
+
+    def test_the_default_series_path_is_absolute(self) -> None:
+        """Anchored to the repo, not the process CWD — the whole point of the
+        previous test's failure mode."""
+        import sibyl.domains.equities.draw_series as ds
+
+        assert ds.DEFAULT_SERIES_PATH.is_absolute()
+        assert ds.DEFAULT_MODELS_ROOT.is_absolute()
+        assert ds.DEFAULT_SERIES_PATH.parts[-3:] == ("data", "equities", "draw_series.jsonl")
+
+    def test_a_concurrent_append_of_the_same_draw_yields_one_row(self, tmp_path: Path) -> None:
+        """Check-then-append raced: two writers could both see the id absent.
+
+        Duplicating one observation biases the sample variance DOWN, which is
+        the direction that raises a `reference - k*sd` floor.
+        """
+        import concurrent.futures as cf
+
+        models = tmp_path / "models"
+        meta = _artifact(models, "equities_v9_20260906", _meta())
+        series = tmp_path / "data" / "series.jsonl"
+        series.parent.mkdir(parents=True)
+
+        with cf.ThreadPoolExecutor(max_workers=4) as pool:
+            list(
+                pool.map(
+                    lambda _: append_live_row(meta, series, models_root=models),
+                    range(4),
+                )
+            )
+        rows = [json.loads(x) for x in series.read_text().splitlines()]
+        assert len({r["draw_id"] for r in rows}) == 1
+        assert len(rows) == 1, f"{len(rows)} rows for one observation"
+
+    def test_a_failure_is_logged_not_only_swallowed(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """`except Exception: return None` made a read-only remount and "nothing
+        to record" indistinguishable — the series could stop growing for a month
+        with no trace anywhere."""
+        import logging
+
+        import sibyl.domains.equities.draw_series as ds
+
+        models = tmp_path / "models"
+        meta = _artifact(models, "equities_v9_20260906", _meta())
+        series = tmp_path / "data" / "series.jsonl"
+        series.parent.mkdir(parents=True)
+
+        def boom(*a: object, **k: object) -> None:
+            raise OSError("no space left on device")
+
+        with caplog.at_level(logging.WARNING, logger=ds.__name__):
+            import pytest as _pytest
+
+            mp = _pytest.MonkeyPatch()
+            mp.setattr(ds, "append_rows", boom)
+            try:
+                assert append_live_row(meta, series, models_root=models) is None
+            finally:
+                mp.undo()
+        assert any("live append failed" in r.message for r in caplog.records), (
+            "a write failure left no trace"
+        )
+
+    def test_a_refusal_is_logged_too(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """`no_measurement` means the data pipeline produced nothing scoreable
+        this run — an operator should see that without reading a JSONL."""
+        import logging
+
+        import sibyl.domains.equities.draw_series as ds
+
+        models = tmp_path / "models"
+        meta = _artifact(models, "equities_bad", _meta(metrics={"n_periods": 0}))
+        series = tmp_path / "data" / "series.jsonl"
+        series.parent.mkdir(parents=True)
+        with caplog.at_level(logging.WARNING, logger=ds.__name__):
+            assert append_live_row(meta, series, models_root=models) is None
+        rendered = [r.getMessage() for r in caplog.records]
+        assert any("refused (no_measurement)" in msg for msg in rendered), rendered
