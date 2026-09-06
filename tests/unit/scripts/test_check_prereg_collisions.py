@@ -81,6 +81,13 @@ class TestRealCorpus:
         assert REPO_PREREG.is_dir()
         assert scan(REPO_PREREG) == []
 
+    def test_decision_support_companions_are_not_registration_class(self) -> None:
+        # Panel 2026-09-06 (#2066) feared the Status line's "A8 registration" /
+        # "pre-registration" substrings would make the checker treat this
+        # decision-support doc as the active A8 registration. The role gate is
+        # the H1, not the Status prose — pin it against the real file.
+        assert classify(REPO_PREREG / "2026-09-01-b2-b3-b4-adjudication.md") is None
+
 
 class TestNarrativeImmunity:
     def test_prose_mentions_of_other_docs_fates_do_not_deactivate(self, tmp_path: Path) -> None:

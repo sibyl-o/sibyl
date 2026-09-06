@@ -2,8 +2,8 @@
 
 **Date:** 2026-09-01
 
-On 2026-08-31 three independent blockers were live at once and CI had been dead
-for an unknown period:
+On 2026-08-31 three independent blockers were live at once and self-hosted CI
+reporting had stopped for an unknown period (hosted jobs still ran):
 
 | | blocker | how it presented |
 |---|---|---|
@@ -53,12 +53,28 @@ measurement with no owned actuator, (3) measurement in the wrong state space
 
 ## The stacking mechanism, which is the actual question
 
-Blockers stacked because **detection concentrated in CI, and #3 took CI down**.
-Once the runner pool was orphaned, every self-hosted check stopped reporting —
-so #3 did not merely co-occur with #1 and #2, it removed the surface on which
-they would have surfaced.
+The three faults co-occurred. My first account of *why* was that detection
+concentrated in CI and #3 took CI down — that #3 "removed the surface on which
+#1 and #2 would have surfaced". That does not survive the case analysis above.
+#1 had no check to hide: nothing was going to surface it on any runner. #2's
+check, `check-deselect-ttl`, runs in the `workflow-lint` job on
+`ubuntu-latest` (`.github/workflows/ci.yml`), so it kept running while the pool
+was orphaned — it was red and visible throughout. Neither was hidden by #3.
 
-The sharpest exhibit is in the repo already:
+What #3 did do is two things, both real:
+
+- **It blinded every self-hosted check.** 18 of the 25 workflow jobs on this
+  tree are `self-hosted` (counted with
+  `git grep -c 'runs-on:' -- .github/workflows`), and that is the surface any
+  future #1-class check — a recorded-vs-recomputed gate that needs repo state —
+  would use. A prospective loss, not a retrospective one: it did not hide these
+  faults, it removed the place the next one would show.
+- **It correlated the alarms.** With every PR red or queued, one more red
+  carried no information. That is the mechanism by which #2's perfectly-working
+  check was ignored — not silence, but a signal indistinguishable from the
+  background it was sitting in.
+
+The one true failure-domain case is in the repo already:
 
 ```yaml
 # .github/workflows/nightly.yml
@@ -67,8 +83,8 @@ runner-roll-call:
 ```
 
 A roll-call that cannot run when the roll is empty reports nothing, exactly when
-its report matters. Of 26 workflow jobs, 20 are `self-hosted`; the six on
-`ubuntu-latest` were the only ones still speaking.
+its report matters. The seven jobs on `ubuntu-latest` were the only ones still
+speaking, and none of them was asking about the runners.
 
 ## What would have caught each, at the time
 
@@ -82,8 +98,8 @@ are the wrong **class**, not because there is too little of them.
 2. **#2 — referential integrity on inhibitors.** Any deadline that names a
    tracking item should fail when that referent does not resolve. The TTL
    checker validates the *date* and never the *pointer*, which is why a dangling
-   reference survived two expiries. Also: surface bump-count, so the third bump
-   cannot look like the first.
+   reference survived two expiries. Also: surface bump-count, so a repeat bump
+   cannot look like a first bump.
 3. **#3 — one out-of-band probe.** A check that runs somewhere the fault cannot
    reach, comparing `gh api .../actions/runners → total_count` against the
    expected pool size. Cheap, and it fails loudly in exactly the case where
