@@ -6,10 +6,10 @@ Description=Boot-time kick for the Sibyl equities paper trader (120d horizon)
 # (e.g. operator manually halted during an outage).
 
 [Timer]
-# 09:45 ET ≈ 14:45 UTC — matches sibyl-equities-paper.timer (the canonical
+# 09:45 America/New_York — matches sibyl-equities-paper.timer (the canonical
 # value-backbone book). Persistent=true fires the unit on user-manager
 # boot if the scheduled time was missed.
-OnCalendar=Mon..Fri *-*-* 14:45:00
+OnCalendar=Mon..Fri *-*-* 09:45:00 America/New_York
 Persistent=true
 Unit=sibyl-paper-equities-120d.service
 

@@ -1,9 +1,9 @@
 [Unit]
-Description=Sibyl equities daily dashboard snapshot (16:30 UTC = after market close)
+Description=Sibyl equities daily dashboard snapshot (16:30 America/New_York = after market close)
 
 [Timer]
-# Daily at 16:30 UTC (after market close at 16:00 ET)
-OnCalendar=Mon..Fri *-*-* 20:30:00
+# Daily at 16:30 America/New_York (after market close at 16:00 ET)
+OnCalendar=Mon..Fri *-*-* 16:30:00 America/New_York
 Persistent=true
 RandomizedDelaySec=60
 
