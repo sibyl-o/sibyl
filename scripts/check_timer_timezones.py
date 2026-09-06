@@ -37,6 +37,17 @@ WHAT COUNTS AS A CONTRADICTION
     state this branch created in 18 units — pinned host-local while their
     comments still documented UTC — and the gate went green over its own change.
 
+KNOWN LIMITATION: A QUOTED ANTI-EXAMPLE READS AS A CLAIM
+    A comment that spells out a WRONG spec in order to warn against it —
+    "re-zoning this to `Mon 22:00 America/New_York` would invert the
+    ordering" — is indistinguishable from a comment asserting that spec,
+    because both are a time stamped with a zone. This fired on
+    sibyl-festina-v7-bootstrap the first time such a warning was written.
+    Separating them would mean parsing intent out of prose, so the
+    convention is to describe the wrong configuration rather than spell it:
+    "re-zoning while keeping the same wall-clock digits". Cheaper than a
+    heuristic that would eventually mis-classify a real contradiction.
+
 DEFERRALS ARE MECHANISM, NOT PROSE
     A contradiction that is acknowledged but not yet resolvable takes
 
