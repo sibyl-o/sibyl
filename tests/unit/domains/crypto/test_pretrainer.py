@@ -173,6 +173,27 @@ class TestPretrainer:
             state = torch.load(path, weights_only=True)
             assert len(state) > 0
 
+    def test_pretrain_atomic_write_no_orphan_tmp(
+        self,
+        sample_df: pd.DataFrame,
+        feature_cols: list[str],
+    ) -> None:
+        """CKPT-FU-2: atomic_torch_save leaves only the final file, no tmp sibling."""
+        pretrainer = MaskedAutoencoderPretrainer(
+            lookback=30,
+            n_epochs=2,
+            batch_size=32,
+            patience=10,
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = pretrainer.pretrain(
+                df=sample_df,
+                feature_cols=feature_cols,
+                output_dir=Path(tmpdir),
+            )
+            assert path is not None
+            assert {p.name for p in Path(tmpdir).iterdir()} == {"pretrained_encoder.pt"}
+
     def test_pretrain_too_few_samples(
         self,
         feature_cols: list[str],

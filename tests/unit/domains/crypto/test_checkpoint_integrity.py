@@ -1,8 +1,10 @@
 """Weights-hash commit-marker integrity checks for the dl-experts checkpoint blast radius.
 
-Parametrized over the five crypto sequence models that share the atomic
-checkpoint save()/load() pattern (torch weights ``.pt`` + ``config.json``
-sidecar carrying ``weights_sha256``): TFT, Mamba, iTransformer, KAN, WaveNet.
+Parametrized over the five ORIGINAL crypto sequence models (TFT, Mamba,
+iTransformer, KAN, WaveNet — PR #2101) plus five more swept onto the same
+``atomic_checkpoint_save`` pattern by CKPT-FU-2 (FinCast, Diffusion,
+ChronosLite, PatchTST, GNN): torch weights ``.pt`` + ``config.json`` sidecar
+carrying ``weights_sha256``.
 """
 
 from __future__ import annotations
@@ -12,14 +14,20 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
 
 from sibyl.atomic_io import CheckpointIntegrityError  # noqa: E402
+from sibyl.domains.crypto.chronos_lite import ChronosLiteModel  # noqa: E402
+from sibyl.domains.crypto.diffusion_model import DiffusionConfig, DiffusionForecaster  # noqa: E402
+from sibyl.domains.crypto.fincast_expert import FinCastConfig, FinCastExpert  # noqa: E402
+from sibyl.domains.crypto.gnn_model import GNNConfig, GNNCryptoModel  # noqa: E402
 from sibyl.domains.crypto.itransformer_model import ITransformerModel  # noqa: E402
 from sibyl.domains.crypto.kan_model import KANModel  # noqa: E402
 from sibyl.domains.crypto.mamba_model import MambaCryptoModel  # noqa: E402
+from sibyl.domains.crypto.patch_tst_model import PatchTSTModel  # noqa: E402
 from sibyl.domains.crypto.tft_model import TFTCryptoModel  # noqa: E402
 from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel  # noqa: E402
 
@@ -57,6 +65,60 @@ def _make_wavenet() -> tuple[Any, str]:
     return model, "wavenet.pt"
 
 
+def _make_fincast() -> tuple[Any, str]:
+    cfg = FinCastConfig(lookback=10, d_model=16, n_heads=2, n_layers=1, d_ff=32)
+    model = FinCastExpert(input_dim=5, config=cfg)
+    model._fitted = True
+    return model, "fincast.pt"
+
+
+def _make_diffusion() -> tuple[Any, str]:
+    cfg = DiffusionConfig(
+        lookback=10,
+        hidden_dim=16,
+        n_gru_layers=1,
+        n_diffusion_steps=10,
+        n_inference_steps=5,
+        n_samples=3,
+    )
+    model = DiffusionForecaster(input_dim=5, config=cfg)
+    model._fitted = True
+    return model, "diffusion.pt"
+
+
+def _make_chronos_lite() -> tuple[Any, str]:
+    model = ChronosLiteModel(
+        lookback=16, n_channels=5, d_model=32, n_heads=2, n_layers=1, dim_ff=32
+    )
+    model._fitted = True
+    return model, "chronos_lite.pt"
+
+
+def _make_patch_tst() -> tuple[Any, str]:
+    model = PatchTSTModel(
+        input_dim=10, lookback=6, patch_size=3, d_model=16, n_heads=2, n_layers=1, d_ff=32
+    )
+    model._fitted = True
+    return model, "patch_tst_model.pt"
+
+
+def _make_gnn_crypto() -> tuple[Any, str]:
+    cfg = GNNConfig(
+        lookback=10,
+        n_assets=3,
+        hidden_dim=8,
+        n_gnn_layers=1,
+        n_temporal_layers=1,
+        dropout=0.0,
+        learn_adjacency=True,
+        node_embed_dim=4,
+        asset_names=["BTC", "ETH", "SOL"],
+    )
+    model = GNNCryptoModel(input_dim=5, config=cfg)
+    model._fitted = True
+    return model, "gnn_model.pt"
+
+
 # name -> (factory, model class)
 _FACTORIES: dict[str, tuple[Any, Any]] = {
     "tft": (_make_tft, TFTCryptoModel),
@@ -64,6 +126,11 @@ _FACTORIES: dict[str, tuple[Any, Any]] = {
     "itransformer": (_make_itransformer, ITransformerModel),
     "kan": (_make_kan, KANModel),
     "wavenet": (_make_wavenet, WaveNetCryptoModel),
+    "fincast": (_make_fincast, FinCastExpert),
+    "diffusion": (_make_diffusion, DiffusionForecaster),
+    "chronos_lite": (_make_chronos_lite, ChronosLiteModel),
+    "patch_tst": (_make_patch_tst, PatchTSTModel),
+    "gnn_crypto": (_make_gnn_crypto, GNNCryptoModel),
 }
 
 
@@ -199,3 +266,62 @@ class TestConfigFirstOrdering:
         # New hash-bearing config + OLD weights: must be LOUD, never legacy.
         with pytest.raises(CheckpointIntegrityError):
             type(model).load(str(save_dir))
+
+
+class TestGNNCryptoAdjInitResidual:
+    """Panel HIGH follow-up: gnn_crypto's adj_init.npy RESIDUAL is a numpy
+    (not torch) extra file, and it's OPTIONAL (only written when
+    ``_net._adj_init`` is set) -- the parametrized ``gnn_crypto`` factory
+    above never sets it, so this dedicated class covers the residual
+    specifically, with a model that has one."""
+
+    def _make_model_with_adj_init(self) -> GNNCryptoModel:
+        model, _ = _make_gnn_crypto()
+        model._net.set_adj_init(np.eye(3, dtype=np.float32))
+        return model
+
+    def test_save_load_records_matching_hash(self, tmp_path: Path) -> None:
+        model = self._make_model_with_adj_init()
+        save_dir = tmp_path / "gnn_crypto"
+        model.save(str(save_dir))
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "adj_init_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "adj_init.npy").read_bytes()).hexdigest()
+        assert config["adj_init_sha256"] == actual
+
+        loaded = GNNCryptoModel.load(str(save_dir))
+        assert loaded.is_fitted
+
+    def test_torn_residual_raises_checkpoint_integrity_error(self, tmp_path: Path) -> None:
+        """A crash between the residual write and the pair commit must fail
+        loud too, not just a torn PRIMARY. Corrupts the residual's bytes
+        directly (flip the last byte) -- guarantees a hash mismatch with
+        zero dependence on training randomness/determinism.
+        """
+        model = self._make_model_with_adj_init()
+        save_dir = tmp_path / "gnn_crypto"
+        model.save(str(save_dir))
+
+        residual_path = save_dir / "adj_init.npy"
+        original = residual_path.read_bytes()
+        residual_path.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
+
+        with pytest.raises(CheckpointIntegrityError):
+            GNNCryptoModel.load(str(save_dir))
+
+    def test_legacy_residual_without_hash_still_loads(self, tmp_path: Path) -> None:
+        """Back-compat: an artifact saved before adj_init_sha256 existed
+        (but WITH weights_sha256 for the primary) still loads."""
+        model = self._make_model_with_adj_init()
+        save_dir = tmp_path / "gnn_crypto"
+        model.save(str(save_dir))
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["adj_init_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = GNNCryptoModel.load(str(save_dir))
+        assert loaded.is_fitted
