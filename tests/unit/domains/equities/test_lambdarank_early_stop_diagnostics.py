@@ -93,7 +93,11 @@ class TestEvalConfigurationTraps:
         next editor: changing L1752 alone is a no-op that LightGBM reports only
         as a UserWarning. The load-bearing value is ``ndcg_at`` at L1722.
         """
-        import lightgbm as lgb
+        # importorskip, not a bare import: lightgbm lives in the `crypto-ml`
+        # EXTRA, and CI's `domains` shard installs only `--extra dev`. A local
+        # venv synced with more extras therefore passes while CI raises
+        # ModuleNotFoundError — which is exactly how these two landed red.
+        lgb = pytest.importorskip("lightgbm")
 
         rng = np.random.default_rng(0)
         X = rng.standard_normal((200, 4))
@@ -131,7 +135,11 @@ class TestEvalConfigurationTraps:
         deployed ranker trains on every row of every tree, and one of the two
         stochastic regularizers the config appears to set is absent.
         """
-        import lightgbm as lgb
+        # importorskip, not a bare import: lightgbm lives in the `crypto-ml`
+        # EXTRA, and CI's `domains` shard installs only `--extra dev`. A local
+        # venv synced with more extras therefore passes while CI raises
+        # ModuleNotFoundError — which is exactly how these two landed red.
+        lgb = pytest.importorskip("lightgbm")
 
         # n_jobs=1: LightGBM's OpenMP pool crashes a pytest-xdist worker.
         model = lgb.LGBMRanker(
