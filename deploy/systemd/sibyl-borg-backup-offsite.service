@@ -10,6 +10,7 @@ ConditionPathExists=/etc/sibyl/borg-offsite.env
 ConditionACPower=true
 
 [Service]
+# Deliberately root: borg root needs plus /etc/sibyl/borg-offsite.env and the root-only BorgBase deploy key under /etc/sibyl/.ssh-borg/
 Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
 # borg.env supplies BORG_PASSPHRASE (same key custody as the other repos);

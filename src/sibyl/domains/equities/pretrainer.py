@@ -56,6 +56,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from sibyl.atomic_io import atomic_torch_save, atomic_write_text
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -255,10 +257,13 @@ class EquityMAEPretrainer:
                 mean_loss,
             )
 
-        # Save encoder weights only (transfer-friendly)
+        # Save encoder weights only (transfer-friendly). The reconstruction
+        # config lives INSIDE this one torch payload (n_features/lookback/...),
+        # so there's no separate config file to tear against it — atomic write
+        # only, no hash-verify machinery needed.
         encoder_state = net.get_encoder_state_dict()
         encoder_path = out_dir / "equities_pretrained_encoder.pt"
-        torch.save(
+        atomic_torch_save(
             {
                 "state_dict": encoder_state,
                 "n_features": n_features,
@@ -273,7 +278,10 @@ class EquityMAEPretrainer:
         )
         logger.info("EquityMAEPretrainer: encoder saved to %s", encoder_path)
 
-        # Companion metadata for downstream consumers
+        # Companion metadata for downstream consumers — informational only,
+        # not required to reconstruct the encoder above (that config is
+        # embedded in the .pt payload itself), so this is an independent
+        # atomic write with no cross-file hash-verify pairing.
         metadata = {
             "n_samples": int(n_samples),
             "n_features": int(n_features),
@@ -284,7 +292,7 @@ class EquityMAEPretrainer:
         meta_path = out_dir / "equities_pretrained_encoder.meta.json"
         import json
 
-        meta_path.write_text(json.dumps(metadata, indent=2))
+        atomic_write_text(meta_path, json.dumps(metadata, indent=2))
 
         return encoder_path
 

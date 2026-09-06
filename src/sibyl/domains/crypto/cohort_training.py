@@ -55,6 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sibyl.atomic_io import atomic_write_text
 from sibyl.learning.beta_calibration import BetaCalibrator
 from sibyl.models.registry import ModelEntry, ModelRegistry
 
@@ -444,7 +445,7 @@ def train_and_register(
         # applies BetaCalibrator.transform after predict_single.
         "calibrator_path": calibrator_path,
     }
-    (target_dir / "train_meta.json").write_text(json.dumps(sidecar, indent=2))
+    atomic_write_text(target_dir / "train_meta.json", json.dumps(sidecar, indent=2))
 
     entry = ModelEntry(
         model_id=resolved_model_id,

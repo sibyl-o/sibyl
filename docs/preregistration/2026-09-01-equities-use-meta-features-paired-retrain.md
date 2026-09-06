@@ -516,7 +516,32 @@ and TODOS VS-10, together with the §3.5 sensitivity reading.
 
 ## §8 Amendments (forward-only, dated, panel-reviewed PRs; §§1–7 are never edited)
 
-*(none)*
+### 2026-09-02 — Closure: accept-unanswerable (no re-run authorized)
+
+The 2026-09-02 trial returned INVALID at the feasibility gate (floor 0.0227,
+above the extension band; `docs/adjudications/vs10/`). A 7-leg panel consult
+(F20, raw legs `.claude/handoff/2026-09-02/vs10s8_vs15_panel_consult_F20.md`)
+ranked the §7 options UNANIMOUSLY: accept-unanswerable > larger-K pilot >
+wider rail — the per-seed baseline IC straddles zero at 1–3 trees (a
+signal-existence problem, not a precision problem); a ±0.0454 rail is
+redundant with the 0.0563 promotion bar; a 16-seed pilot buys a precise
+confidence interval around nothing. The operator adopted it 2026-09-02.
+
+Recorded consequences: (a) NO re-run of this trial is authorized by this
+entry; `use_meta_features = False` stands as the pending-retest policy.
+(b) **Reopen trigger, named and ordered (panel F21 — the floor must exist
+before the data that clears it):** the question may be re-posed only by a new
+7-leg-panel-reviewed pre-registration, and only after a future baseline recipe
+clears a positive-signal floor on the corrected basis that was REGISTERED, with
+its derivation, BEFORE that baseline was trained or measured — a floor derived
+in the reopening document, after the clearing baseline exists, is
+derive-after-seeing and does not count. Baselines may not be re-drawn until one
+clears. **Costume clause:** any future pre-registration containing a
+meta-features arm (or an equivalent repackaging of this lever) constitutes a
+reopening under this trigger, whatever it is named. (c) This INVALID is
+NOT evidence that meta-features "don't work": the instrument refused; it did
+not measure. (d) The trial's paired data may inform future SIZING only, as
+exploratory input, never as adjudication-grade evidence.
 
 ---
 

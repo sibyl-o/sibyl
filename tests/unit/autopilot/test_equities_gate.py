@@ -10,6 +10,7 @@ so nobody looked at the bar (ADR-028; third sighting of the ADR-024 anti-pattern
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -18,11 +19,62 @@ from sibyl.autopilot.equities_gate import PROMOTE_RATIO, decide, main
 _BASIS = "shared_calendar_cross_section"
 
 
-def _meta(ic: float, basis: str | None = _BASIS) -> dict:
+def _meta(ic: float, basis: str | None = _BASIS, *, provenance: bool = True) -> dict:
+    """Metadata in the shape `equities/trainer.py` actually writes.
+
+    The artifact provenance fields are included BY DEFAULT because the trainer
+    stamps `basis`, `artifact_trained_on_basis` and `artifact_scored_on_basis`
+    from one constant, so every freshly fit book has all three. The earlier
+    fixture emitted only `basis`, which is a shape no producer creates — and
+    tests built on an impossible shape cannot tell you what the gate does to
+    real books.
+
+    `provenance=False` returns the un-stamped shape deliberately, for the tests
+    that assert what happens when provenance is missing.
+    """
     m: dict = {"rank_ic": ic}
     if basis is not None:
         m["basis"] = basis
+        if provenance:
+            m["artifact_trained_on_basis"] = basis
+            m["artifact_scored_on_basis"] = basis
     return {"metrics": m}
+
+
+class _StubClassifier:
+    """Enough of a model for `_save_artifacts` to serialize. No fit involved."""
+
+    def save_model(self, path: str) -> None:
+        Path(path).write_text("{}")
+
+
+def _write_trainer_metadata(tmp_path: Path) -> dict:
+    """Run the trainer's REAL artifact writer and read back its `metadata.json`.
+
+    The producer-side tests asserted on `inspect.getsource(trainer)` substrings,
+    justified by "building a real model here would take minutes". That premise is
+    false for the part that matters: `_save_artifacts` takes the fitted model as
+    an argument and does nothing but write files, and `__init__` loads no data.
+    So the actual serialized output is one sub-second call away, and a substring
+    search — which a mere COMMENT mentioning the key would satisfy — buys nothing.
+    """
+    from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
+
+    trainer = EquitiesModelTrainer(
+        config=EquitiesTrainerConfig(mode="cross_sectional", output_dir=str(tmp_path))
+    )
+    trainer._save_artifacts(
+        classifier=_StubClassifier(),
+        feature_names=["f1", "f2"],
+        feature_importance={"f1": 1.0, "f2": 0.5},
+        venn_abers=None,
+        beta_cal=None,
+        metrics={"rank_ic": 0.0563},
+        boruta_result=None,
+        n_features_original=2,
+        training_time=1.0,
+    )
+    return json.loads((tmp_path / "metadata.json").read_text())
 
 
 class TestTheBasisGate:
@@ -56,7 +108,12 @@ class TestTheBasisGate:
         shapes in must refuse rather than silently produce the old ratio."""
         legacy_prod = {"metrics": {"rank_ic": 0.139116, "n_periods": 148, "n_test": 17070}}
         candidate = {"metrics": {"rank_ic": 0.092, "basis": _BASIS}}
-        assert not decide(candidate, legacy_prod).promote
+        d = decide(candidate, legacy_prod)
+        assert not d.promote
+        # PIN THE BRANCH. `not promote` alone is satisfied by ANY refusal, so this
+        # would stay green if the basis gate were deleted and something unrelated
+        # rejected the pair instead — which is how the sentinel shape survived.
+        assert "basis missing" in d.reason
 
 
 class TestNoHardcodedFallback:
@@ -70,8 +127,20 @@ class TestNoHardcodedFallback:
         assert d.ratio is None
 
     def test_an_incumbent_with_no_ic_at_all_is_refused(self):
-        d = decide(_meta(0.05), {"metrics": {"basis": _BASIS}})
+        """There is nothing to divide by — and THAT must be why it refuses.
+
+        Written as `{"metrics": {"basis": _BASIS}}` this passed on a different
+        branch entirely (unrecorded provenance), so it said nothing about the
+        fallback it is named for and would have stayed green with the divide
+        guard deleted. Provenance is supplied so the incumbent actually reaches
+        the missing-IC check, and the reason is pinned so it cannot drift back.
+        """
+        prod = _meta(0.0)
+        del prod["metrics"]["rank_ic"]
+        d = decide(_meta(0.05), prod)
         assert not d.promote
+        assert "refusing to divide" in d.reason
+        assert d.ratio is None
 
     def test_no_module_hardcodes_the_invalidated_bar(self):
         """0.139 must not reappear as a DEFAULT in the decision path.
@@ -218,7 +287,22 @@ class TestGateOnRecipeReportArtifact:
         assert decide(_meta(0.060), prod).promote
 
     def test_without_a_gate_bar_it_falls_back_to_rank_ic(self):
-        """Books that have not been rebaselined still compare on what they have."""
+        """A FRESHLY TRAINED book compares on what the trainer stamped.
+
+        The original docstring said "books that have not been rebaselined still
+        compare on what they have", and that was wrong in a way that propagated:
+        it was cited as the justification for letting an artifact with UNKNOWN
+        provenance stand in as a bar. This test never modelled such a book —
+        `_meta` supplies a `basis`, and a genuinely un-rebaselined book has none
+        and is refused a gate earlier (17 of 18 books on disk are in that
+        state).
+
+        What it actually covers is the shape `trainer.py` produces: basis and
+        both artifact-provenance fields stamped from one constant, no
+        `gate_bar_rank_ic` (which is hand-recorded at a rebaseline). For a book
+        just fit and scored the same way, the artifact IS the recipe on the
+        current basis.
+        """
         d = decide(_meta(0.060), _meta(0.0474))
         assert d.prod_ic == pytest.approx(0.0474)
 
@@ -343,10 +427,17 @@ class TestTheProducerSide:
         from sibyl.domains.equities import trainer as mod
 
         src = inspect.getsource(mod)
-        assert '"metrics": {**metrics, "basis": SAMPLING_BASIS}' in src, (
+        # Assert the STAMPING, not one exact source expression. The original
+        # pinned the literal string `"metrics": {**metrics, "basis": SAMPLING_BASIS}`,
+        # which broke the moment two more keys were added to the same dict and the
+        # formatter split it across lines — a red test for a reformat, while the
+        # behaviour it names was untouched. What matters is that the key is
+        # written from the module constant.
+        assert '"basis": SAMPLING_BASIS' in src, (
             "the trainer no longer stamps a basis into metadata.json — every "
             "candidate it produces will be refused by the gate with 'basis missing'"
         )
+        assert "**metrics" in src, "the measured metrics must still be carried through"
 
     def test_a_freshly_stamped_candidate_can_actually_be_compared(self):
         """The round trip that matters: what the trainer writes must be something the
@@ -393,3 +484,842 @@ class TestTheCliShimEmitsADecisionOnEveryPath:
         good.write_text(json.dumps(_meta(0.0474)))
         assert main([str(bad), str(good)]) == 1
         assert "PROMOTION_DECISION=REJECT" in capsys.readouterr().out
+
+
+class TestAHandicappedArtifactIsNotABar:
+    """The artifact fallback survives, but not when the artifact is DEPRESSED.
+
+    A panel leg (OpenAI, HIGH) found `decide()` gating on `_rank_ic(prod_meta)`
+    whenever `gate_bar_rank_ic` is absent, and reproduced a candidate promoting
+    against v7's artifact IC of 0.0474 — which is exactly what
+    `resolve_gate_bar`'s docstring calls "the mirror image of the bug this
+    function exists to prevent."
+
+    The obvious fix — refuse whenever there is no recipe bar — is wrong.
+    `test_without_a_gate_bar_it_falls_back_to_rank_ic` exists because "books
+    that have not been rebaselined still compare on what they have", and a
+    blanket refusal makes every pre-`gate_bar_rank_ic` book permanently
+    uncomparable: the unclearable-gate failure in mirror image.
+
+    The doctrine's objection is narrower. v7's artifact number is depressed
+    because its weights were fit on fragmented cross-sections and then scored on
+    the full field. That condition is RECORDED in the metadata, so the gate can
+    ask instead of assuming.
+    """
+
+    _HANDICAPPED = {
+        "rank_ic": 0.0474,
+        "basis": _BASIS,
+        "artifact_trained_on_basis": "per_ticker_phase",
+        "artifact_scored_on_basis": _BASIS,
+    }
+
+    def test_a_handicapped_artifact_is_refused_as_a_bar(self):
+        d = decide(_meta(0.060), {"metrics": self._HANDICAPPED})
+        assert not d.promote
+        assert "HANDICAPPED" in d.reason
+        assert d.prod_ic is None, "a refused bar must not be reported as one"
+
+    def test_the_refusal_names_the_remedy(self):
+        """'retrain the recipe on this basis' — not 'file a ticket'."""
+        d = decide(_meta(0.060), {"metrics": self._HANDICAPPED})
+        assert "gate_bar_rank_ic" in d.reason and "retrain" in d.reason.lower()
+
+    def test_UNRECORDED_provenance_is_refused_not_assumed_clean(self):
+        """Corrected: absence of a recorded handicap is not evidence of none.
+
+        The first version of this fix fell back whenever no handicap was
+        RECORDED, justified by `test_without_a_gate_bar_it_falls_back_to_rank_ic`
+        and its docstring "books that have not been rebaselined still compare on
+        what they have". That justification was inherited without checking, and
+        it is false: that test builds its incumbent WITH a `basis`, while a
+        genuinely un-rebaselined book has none and is refused one gate earlier.
+        17 of the 18 equities books on disk are in that state.
+
+        Decisive: before ADR-028, v7's own metadata carried no provenance and
+        would have passed the permissive check — while being the exact artifact
+        the doctrine was written about.
+        """
+        d = decide(_meta(0.060), {"metrics": {"rank_ic": 0.0474, "basis": _BASIS}})
+        assert not d.promote
+        assert "provenance is unknown" in d.reason
+        assert d.prod_ic is None
+
+    @pytest.mark.parametrize(
+        "prov,why",
+        [
+            ({"artifact_trained_on_basis": _BASIS}, "only trained_on recorded"),
+            ({"artifact_scored_on_basis": _BASIS}, "only scored_on recorded"),
+            ({"artifact_trained_on_basis": "", "artifact_scored_on_basis": _BASIS}, "falsy"),
+        ],
+    )
+    def test_PARTIAL_provenance_is_refused(self, prov: dict, why: str):
+        """Half a record is not a record."""
+        d = decide(_meta(0.060), {"metrics": {"rank_ic": 0.0474, "basis": _BASIS, **prov}})
+        assert not d.promote, why
+        assert "provenance is unknown" in d.reason
+
+    def test_a_STALE_but_self_consistent_record_is_refused(self):
+        """trained == scored, and neither is the basis being compared on.
+
+        The nastiest shape: internally consistent provenance that describes a
+        DIFFERENT measurement world. The first version passed it, because it
+        only ever compared the two fields to each other.
+        """
+        d = decide(
+            _meta(0.060),
+            {
+                "metrics": {
+                    "rank_ic": 0.0474,
+                    "basis": _BASIS,
+                    "artifact_trained_on_basis": "per_ticker_phase",
+                    "artifact_scored_on_basis": "per_ticker_phase",
+                }
+            },
+        )
+        assert not d.promote
+        assert "still not this basis" in d.reason
+
+    def test_a_matching_SENTINEL_does_not_read_as_clean(self):
+        d = decide(
+            _meta(0.060),
+            {
+                "metrics": {
+                    "rank_ic": 0.0474,
+                    "basis": _BASIS,
+                    "artifact_trained_on_basis": "unknown",
+                    "artifact_scored_on_basis": "unknown",
+                }
+            },
+        )
+        assert not d.promote
+        # PIN THE BRANCH, and pin the RIGHT one. This asserted only `not promote`
+        # and was then pinned to "still not this basis" — the stale-basis check,
+        # which is where the refusal came from while there was no sentinel
+        # handling at all. Either way the test said nothing about sentinels,
+        # which is how the all-three-sentinel shape survived to be found by a
+        # panel. The label is now rejected as a PLACEHOLDER, before any equality
+        # is evaluated, and that is what this names.
+        assert "is a placeholder, not a basis" in d.reason
+        assert "artifact_trained_on_basis" in d.reason
+        assert d.prod_ic is None
+
+    def test_the_discriminating_window_is_actually_exercised(self):
+        """The earlier tests all used 0.060, which clears BOTH bars.
+
+        A candidate at 0.060 promotes whether the gate uses the artifact
+        (0.0474) or the recipe (0.0563), so those tests could not tell the two
+        apart — they passed for a reason unrelated to what they claimed. The
+        window where the choice MATTERS is [0.04503, 0.05348): above the
+        artifact ratio bar, below the recipe's.
+        """
+        window = 0.050
+        assert 0.0474 < window < 0.0563, "precondition: between the two bars"
+        clean = _meta(0.0474)  # trainer-shaped: provenance present and current
+        assert decide(_meta(window), clean).promote, "artifact bar admits it"
+        with_recipe = _meta(0.0474)
+        with_recipe["metrics"]["gate_bar_rank_ic"] = 0.0563
+        with_recipe["metrics"]["gate_bar_basis"] = _BASIS
+        d = decide(_meta(window), with_recipe)
+        assert not d.promote, "the RECIPE bar rejects the same candidate"
+
+    def test_an_artifact_trained_and_scored_alike_is_not_handicapped(self):
+        d = decide(
+            _meta(0.060),
+            {
+                "metrics": {
+                    "rank_ic": 0.0474,
+                    "basis": _BASIS,
+                    "artifact_trained_on_basis": _BASIS,
+                    "artifact_scored_on_basis": _BASIS,
+                }
+            },
+        )
+        assert d.promote
+        assert d.prod_ic == pytest.approx(0.0474)
+
+    def test_a_present_recipe_bar_still_wins(self):
+        """The handicap check must not disturb the normal path."""
+        prod = dict(self._HANDICAPPED, gate_bar_rank_ic=0.0563, gate_bar_basis=_BASIS)
+        d = decide(_meta(0.060), {"metrics": prod})
+        assert d.promote
+        assert d.prod_ic == pytest.approx(0.0563), "gates on the RECIPE, not the artifact"
+
+    def test_the_shipped_v7_metadata_is_the_handicapped_shape(self):
+        """Not a hypothetical: this is what the real incumbent records.
+
+        If v7's `gate_bar_rank_ic` were ever dropped, the gate would now refuse
+        rather than quietly compare against the depressed 0.0474.
+        """
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        m = json.loads((repo / "models/equities_v7/metadata.json").read_text())["metrics"]
+        assert m["artifact_trained_on_basis"] != m["artifact_scored_on_basis"]
+        stripped = {k: v for k, v in m.items() if k != "gate_bar_rank_ic"}
+        d = decide(_meta(0.060), {"metrics": stripped})
+        assert not d.promote
+        # Pin the SPECIFIC refusal: "not promoted" alone would be satisfied by
+        # any unrelated rejection, so a future refactor could green this for the
+        # wrong reason.
+        assert "HANDICAPPED" in d.reason
+        assert d.prod_ic is None
+
+
+class TestTheHandicapCheckHasAProducer:
+    """The consumer above is only alive if something WRITES the fields.
+
+    When the handicap check was first added, `artifact_trained_on_basis` and
+    `artifact_scored_on_basis` existed in exactly ONE file — v7's metadata,
+    hand-written during the ADR-028 rebaseline. Nothing produced them. So for
+    every future model the fields would be absent, the handicap unprovable, and
+    the fallback taken: a check that could only ever fire for one artifact,
+    frozen in the state it was written for.
+
+    That is the repo's own dead-on-arrival shape, and it was found by asking who
+    writes the field rather than by testing the reader.
+    """
+
+    def test_the_trainer_stamps_both_handicap_fields(self, tmp_path):
+        """Asserted on the metadata the trainer WRITES, not on its source text.
+
+        This searched trainer.py for the two key names, which a comment
+        mentioning them satisfies — so it could have gone on passing after the
+        stamping itself was deleted, which is the failure mode the class
+        docstring above is about. The real `metadata.json` is cheap to produce.
+        """
+        m = _write_trainer_metadata(tmp_path)["metrics"]
+        assert m["artifact_trained_on_basis"] == _BASIS, "the consumer is inert without this"
+        assert m["artifact_scored_on_basis"] == _BASIS
+
+    def test_what_the_trainer_writes_is_accepted_by_the_gate_as_a_bar(self, tmp_path):
+        """Producer and consumer, joined on real serialized output.
+
+        A freshly fit book has no `gate_bar_rank_ic` (that is hand-recorded at a
+        rebaseline), so it can only be a bar via the provenance fallback — which
+        is the whole reason the trainer stamps the two fields.
+        """
+        prod = _write_trainer_metadata(tmp_path)
+        d = decide(_meta(0.060), prod)
+        assert d.promote, d.reason
+        assert d.prod_ic == pytest.approx(0.0563)
+
+    def test_a_freshly_stamped_model_is_provably_NOT_handicapped(self):
+        """Positive evidence, not merely absent evidence.
+
+        A model that fits and scores on the same basis is not handicapped, and
+        saying so lets the gate fall back on RECORDED grounds rather than on the
+        silence the first version relied on.
+        """
+        from sibyl.domains.equities.trainer import SAMPLING_BASIS
+
+        fresh = {
+            "metrics": {
+                "rank_ic": 0.0474,
+                "basis": SAMPLING_BASIS,
+                "artifact_trained_on_basis": SAMPLING_BASIS,
+                "artifact_scored_on_basis": SAMPLING_BASIS,
+            }
+        }
+        d = decide(_meta(0.060), fresh)
+        assert d.promote
+        assert d.prod_ic == pytest.approx(0.0474)
+
+
+class TestTheFifthFailOpenShape:
+    """A sentinel wearing the provenance the gate asks for.
+
+    The provenance checks are all EQUALITIES — present, equal to each other,
+    equal to `basis`. So `basis == trained == scored == "unknown"` satisfies
+    every one of them and the depressed artifact becomes the bar. Internal
+    consistency is not validity.
+
+    THE NUMBERING, since it reads like a typo: a panel found FOUR fail-open
+    shapes in one round, the cure for those four was tested only on EQUALITY,
+    and a sentinel matches itself — so a FIFTH shape survived into the next
+    round. "The fifth shape of the four" is literal, and `decide()`'s comment
+    enumerates the same five.
+
+    A sixth round then found this fifth shape still open on the OTHER branch:
+    everything below reaches `_artifact_unusable_as_bar`, which `decide()` calls
+    only when there is no recipe bar. `TestTheExplicitBarPathValidatesLabelsToo`
+    covers the branch v7 actually takes.
+    """
+
+    @staticmethod
+    def _all(basis: str, ic: float = 0.0474) -> dict:
+        return {
+            "metrics": {
+                "rank_ic": ic,
+                "basis": basis,
+                "artifact_trained_on_basis": basis,
+                "artifact_scored_on_basis": basis,
+            }
+        }
+
+    @pytest.mark.parametrize(
+        ("sentinel", "expected"),
+        [
+            # The denylist layer: a named placeholder, refused as a placeholder.
+            ("unknown", "is a placeholder, not a basis"),
+            ("n/a", "is a placeholder, not a basis"),
+            ("  UNKNOWN  ", "is a placeholder, not a basis"),  # stripped, case-folded
+            ("null", "is a placeholder, not a basis"),
+            # The allowlist backstop: labels NO denylist would ever enumerate.
+            # These are the reason the denylist cannot be the safety net.
+            ("TBD", "not the current basis"),
+            ("legacy", "not the current basis"),
+        ],
+    )
+    def test_a_self_consistent_unrecognised_basis_is_refused(
+        self, sentinel: str, expected: str
+    ) -> None:
+        d = decide(self._all(sentinel, 0.060), self._all(sentinel))
+        assert not d.promote
+        assert expected in d.reason
+        assert d.prod_ic is None
+
+    @pytest.mark.parametrize("basis", [123, 1.5, ["shared_calendar_cross_section"]])
+    def test_a_NON_STRING_basis_matching_itself_is_refused(self, basis: object) -> None:
+        """`123 == 123` passes every equality too. A label has to be text.
+
+        Both sides carry the same non-string value on purpose: a mismatch is
+        caught a gate earlier, so this is the only way to reach the provenance
+        checks with a label that is not text.
+        """
+        d = decide(self._all(basis, 0.060), self._all(basis))  # type: ignore[arg-type]
+        assert not d.promote
+        assert "is not a string" in d.reason
+        assert d.prod_ic is None
+
+    def test_the_helper_is_closed_on_its_OWN_inputs(self) -> None:
+        """It must not depend on `decide()`'s earlier basis gate staying put.
+
+        `decide()` refuses an absent basis before this helper ever runs, so the
+        helper's own handling of one is invisible from the outside — exactly the
+        arrangement where a later refactor moves the outer gate and re-opens a
+        shape nothing tests. Called directly for that reason. It asserts the
+        OUTCOME, not which internal branch produces it: today more than one does,
+        and pinning a reason here would just re-encode the current ordering.
+        """
+        from sibyl.autopilot.equities_gate import _artifact_unusable_as_bar
+
+        assert _artifact_unusable_as_bar(
+            {"rank_ic": 0.0474, "artifact_trained_on_basis": None, "artifact_scored_on_basis": None}
+        )
+        assert _artifact_unusable_as_bar(
+            {
+                "rank_ic": 0.0474,
+                "basis": None,
+                "artifact_trained_on_basis": _BASIS,
+                "artifact_scored_on_basis": _BASIS,
+            }
+        )
+        # and the clean shape still returns "" — the check is not vacuous
+        assert not _artifact_unusable_as_bar(
+            {
+                "rank_ic": 0.0474,
+                "basis": _BASIS,
+                "artifact_trained_on_basis": _BASIS,
+                "artifact_scored_on_basis": _BASIS,
+            }
+        )
+
+    def test_the_real_basis_still_falls_back(self) -> None:
+        """The narrowing must not break the population it exists to serve."""
+        d = decide(self._all(_BASIS, 0.060), self._all(_BASIS))
+        assert d.promote
+        assert d.prod_ic == pytest.approx(0.0474)
+
+
+class TestTheCandidateSideIsValidatedToo:
+    """`prod_ic` had the ladder; `new_ic` had nothing.
+
+    So `inf` promoted with ratio=inf, and a string raised a TypeError out of
+    `decide()`. Same defect class as the incumbent side, other operand — an
+    instrumentation failure becoming a trading decision.
+    """
+
+    @staticmethod
+    def _prod() -> dict:
+        return {
+            "metrics": {
+                "rank_ic": 0.0474,
+                "basis": _BASIS,
+                "artifact_trained_on_basis": _BASIS,
+                "artifact_scored_on_basis": _BASIS,
+            }
+        }
+
+    @pytest.mark.parametrize(
+        "bad,why",
+        [
+            (float("inf"), "would promote with ratio=inf"),
+            (float("nan"), "every comparison against NaN is false"),
+            ("abc", "raised TypeError out of decide()"),
+            (True, "bool is an int subclass"),
+            (5.0, "outside [-1, 1] — not a rank correlation"),
+        ],
+    )
+    def test_an_invalid_candidate_ic_refuses(self, bad: object, why: str) -> None:
+        d = decide({"metrics": {"rank_ic": bad, "basis": _BASIS}}, self._prod())
+        assert not d.promote, why
+        assert "candidate rank_ic is not a measurement" in d.reason
+
+    def test_a_valid_candidate_still_promotes(self) -> None:
+        assert decide({"metrics": {"rank_ic": 0.060, "basis": _BASIS}}, self._prod()).promote
+
+    def test_a_negative_candidate_is_a_measurement_not_an_error(self) -> None:
+        """-0.05 is a real (bad) reading; it must be compared, not refused."""
+        d = decide({"metrics": {"rank_ic": -0.05, "basis": _BASIS}}, self._prod())
+        assert "not a measurement" not in d.reason
+        assert not d.promote
+
+
+class TestBothOperandsShareOneValidator:
+    """Two ladders drift; the drift IS the defect.
+
+    The incumbent side was hardened first, with its own inline checks, and the
+    candidate side was left bare — so the SAME value was refused on one side and
+    promoted on the other. Hardening the candidate with a second copy would have
+    reproduced the arrangement that caused it. These tests assert the symmetry
+    directly, so a future one-sided edit fails here rather than in a retrain.
+    """
+
+    #: Values that must be REFUSED as a measurement wherever they appear.
+    #:
+    #: `False` USED to be excluded here alongside `None`, because `_rank_ic`'s
+    #: `or` chain collapsed both to 0.0 and that is the separately-tested
+    #: "nothing to divide by" refusal rather than a malformed number. `_rank_ic`
+    #: now resolves the first PRESENT, non-None field, so a stored `False` is a
+    #: recorded value that reaches `_invalid_ic_reason` and is refused as "a
+    #: boolean is not a measurement" — it belongs in this list.
+    #:
+    #: `None` is still deliberately absent, and for a reason that did not change:
+    #: an unpopulated JSON field IS absence, so it resolves to 0.0 and refuses
+    #: via the zero-divisor branch. The no-raise sweep below still covers it.
+    _BAD = [float("inf"), float("-inf"), float("nan"), "abc", True, False, 5.0, -5.0]
+
+    @staticmethod
+    def _clean(ic: object) -> dict:
+        return {
+            "metrics": {
+                "rank_ic": ic,
+                "basis": _BASIS,
+                "artifact_trained_on_basis": _BASIS,
+                "artifact_scored_on_basis": _BASIS,
+            }
+        }
+
+    @pytest.mark.parametrize("bad", _BAD)
+    def test_the_same_bad_value_is_refused_on_EITHER_side(self, bad: object) -> None:
+        as_candidate = decide(self._clean(bad), self._clean(0.0474))
+        as_incumbent = decide(self._clean(0.060), self._clean(bad))
+        assert not as_candidate.promote, f"{bad!r} promoted as the candidate"
+        assert not as_incumbent.promote, f"{bad!r} promoted as the incumbent"
+        assert as_candidate.ratio is None and as_incumbent.ratio is None
+        assert "not a measurement" in as_candidate.reason
+        assert "not a measurement" in as_incumbent.reason
+
+    @pytest.mark.parametrize("bad", _BAD)
+    def test_an_invalid_incumbent_gate_BAR_is_refused_too(self, bad: object) -> None:
+        """The bar is the third place a number enters the division.
+
+        `False` is in `_BAD` for a reason that lives here: a JSON `false` is an
+        `int` subclass worth 0.0, so without the bool check it would counterfeit
+        the explicit zero bar the gate honours as a real claim.
+
+        The REASON is pinned, not just `not promote`. `not promote` alone is
+        satisfied by any of the eight other refusals in `decide()` — a basis
+        check, the zero-divisor branch — so this would stay green with the
+        shared validator deleted from the bar operand entirely.
+        """
+        prod = self._clean(0.0474)
+        prod["metrics"]["gate_bar_rank_ic"] = bad
+        prod["metrics"]["gate_bar_basis"] = _BASIS
+        d = decide(self._clean(0.060), prod)
+        assert not d.promote, f"gate_bar_rank_ic={bad!r} was divided by"
+        assert d.ratio is None
+        assert "incumbent bar is not a measurement" in d.reason
+
+    def test_a_NEGATIVE_artifact_bar_is_refused_on_the_FALLBACK_branch_too(self) -> None:
+        """The sign check is pinned only where the bar is an explicit `gate_bar_rank_ic`.
+
+        `TestGateOnRecipeReportArtifact` covers a negative RECIPE bar. Nothing
+        covered a negative bar arriving the other way — a freshly-stamped
+        incumbent whose own `rank_ic` is negative, which `decide()` divides by
+        when there is no recipe bar. -0.06 / -0.05 = 1.2, clearing 0.95 and
+        promoting a MORE anti-predictive model, and `-0.05` is a legitimate
+        measurement so `_invalid_ic_reason` passes it through untouched.
+        """
+        d = decide(self._clean(-0.06), self._clean(-0.05))
+        assert not d.promote, "a negative artifact bar inverted the comparison"
+        assert "NEGATIVE" in d.reason
+        assert d.ratio is None, "it must refuse BEFORE dividing"
+
+    def test_decide_NEVER_raises_on_a_malformed_number(self) -> None:
+        """`decide()` returning a decision is the contract `main()` depends on.
+
+        A string `rank_ic` used to raise TypeError straight out of `decide()`.
+        `main()` does catch it — it prints `could not read metadata (TypeError:
+        ...)` and REJECTs, so the shell's grep still found a line — but the
+        message blames the file read, which parsed perfectly. A caller that is
+        not `main()` gets the exception.
+
+        `[0.1]` and `{"ic": 0.1}` are here because `[]` and `{}` were not enough:
+        both are FALSY, so under `_rank_ic`'s old `or` chain they resolved to 0.0
+        and never reached the validator ladder at all — this sweep passed without
+        ever exercising the branch it names. `_rank_ic` resolves on PRESENCE now,
+        so the empty containers do reach it, but a truthy one is what makes that
+        independent of the resolution rule rather than contingent on it.
+        """
+        for bad in [*self._BAD, None, [], {}, [0.1], {"ic": 0.1}, "0.05"]:
+            assert isinstance(decide(self._clean(bad), self._clean(0.0474)).promote, bool)
+            assert isinstance(decide(self._clean(0.060), self._clean(bad)).promote, bool)
+
+
+class TestMissingProvenanceRefusesEvenWithAGoodBasis:
+    """The `provenance=False` fixture shape, which nothing exercised.
+
+    Changing `_meta()` to stamp provenance by default meant every pre-existing
+    test now SUPPLIES the positive evidence — so if the whole check were
+    deleted, the old suite would still pass. The parameter existed to model the
+    un-stamped shape and had no user; this is it.
+    """
+
+    def test_an_incumbent_without_provenance_cannot_be_a_bar(self):
+        d = decide(_meta(0.060), _meta(0.0474, provenance=False))
+        assert not d.promote
+        assert "provenance is unknown" in d.reason
+        assert d.prod_ic is None
+
+    def test_the_same_incumbent_WITH_provenance_falls_back(self):
+        """The pair that shows the check is doing the work."""
+        assert decide(_meta(0.060), _meta(0.0474)).promote
+
+
+class TestTheProducerCanExpressAHandicap:
+    """The trainer stamped both fields from ONE constant.
+
+    So the `trained_on != scored_on` branch was unreachable for any
+    trainer-produced book, and a future change that scores on a different basis
+    than it fits would keep asserting "clean" while the gate accepted a
+    handicapped artifact — metadata that no longer describes reality, which is
+    the failure the gate exists to prevent.
+    """
+
+    def test_the_two_bases_are_named_separately(self):
+        from sibyl.domains.equities import trainer
+
+        assert hasattr(trainer, "TRAINING_BASIS")
+        assert hasattr(trainer, "SCORING_BASIS")
+        assert trainer.TRAINING_BASIS == trainer.SCORING_BASIS, "equal today"
+
+    def test_the_TRAINED_stamp_reads_TRAINING_BASIS(self, tmp_path, monkeypatch):
+        """Behavioural, not a substring search over the source.
+
+        `'"artifact_trained_on_basis": TRAINING_BASIS' in src` is satisfied by a
+        COMMENT containing that text, so it would keep passing after the stamp
+        was rewired. Moving ONE constant and reading the written metadata back
+        proves the field is bound to its own name — which is the entire reason
+        two names exist. If both still came from `SAMPLING_BASIS` the second
+        assertion fails.
+
+        Written out rather than parametrized over the attribute NAME on purpose:
+        a variable target defeats `scripts/check_test_api_drift.py`, whose whole
+        job is to catch a patch aimed at an attribute that no longer exists.
+        """
+        from sibyl.domains.equities import trainer
+
+        monkeypatch.setattr(trainer, "TRAINING_BASIS", "moved_for_the_test")
+        m = _write_trainer_metadata(tmp_path)["metrics"]
+        assert m["artifact_trained_on_basis"] == "moved_for_the_test"
+        assert m["artifact_scored_on_basis"] == _BASIS, "the two are not independently wired"
+        assert m["basis"] == _BASIS, "the comparison basis must not move with it"
+
+    def test_the_SCORED_stamp_reads_SCORING_BASIS(self, tmp_path, monkeypatch):
+        """The mirror of the above; see it for why neither is parametrized."""
+        from sibyl.domains.equities import trainer
+
+        monkeypatch.setattr(trainer, "SCORING_BASIS", "moved_for_the_test")
+        m = _write_trainer_metadata(tmp_path)["metrics"]
+        assert m["artifact_scored_on_basis"] == "moved_for_the_test"
+        assert m["artifact_trained_on_basis"] == _BASIS, "the two are not independently wired"
+        assert m["basis"] == _BASIS, "the comparison basis must not move with it"
+
+    def test_a_fit_score_SPLIT_becomes_VISIBLE_to_the_gate(self, tmp_path, monkeypatch):
+        """The point of splitting the constant, asserted end to end.
+
+        While both fields were stamped from ONE constant the `trained_on !=
+        scored_on` branch was structurally unreachable for every trainer-made
+        book, so metadata would keep asserting "clean" straight through a change
+        that scores on a different basis than it fits. One constant moves; the
+        gate must refuse the artifact as a bar.
+        """
+        from sibyl.domains.equities import trainer
+
+        monkeypatch.setattr(trainer, "SCORING_BASIS", "some_other_basis")
+        prod = _write_trainer_metadata(tmp_path)
+        d = decide(_meta(0.060), prod)
+        assert not d.promote
+        assert "HANDICAPPED" in d.reason
+        assert d.prod_ic is None
+
+
+class TestTheExplicitBarPathValidatesLabelsToo:
+    """The basis hardening guarded the FALLBACK branch. v7 takes the other one.
+
+    Every sentinel/denylist/allowlist check landed inside
+    `_artifact_unusable_as_bar`, and `decide()` calls that ONLY when
+    `gate_bar_rank_ic` is absent. When a recipe bar IS present — the shape the
+    real production incumbent is in — the only basis checks were equalities:
+    `new != prod` and `gate_bar_basis != new`. A placeholder that matches
+    everywhere satisfies all of them, so the fifth fail-open shape was still
+    open on the one branch that decides live promotions:
+
+        decide(meta(0.060, "unknown"),
+               meta(0.0474, "unknown", gate_bar_rank_ic=0.0563,
+                    gate_bar_basis="unknown"))
+        -> GateDecision(promote=True, prod_ic=0.0563, ratio=1.066)
+
+    Labels are validated centrally in `decide()` now. These tests drive the
+    EXPLICIT-BAR branch specifically, because that is the one nothing covered.
+    """
+
+    @staticmethod
+    def _side(basis: object, ic: float, **extra: object) -> dict:
+        """Both artifact provenance fields AND the comparison basis, all matching.
+
+        The point of the shape: internal consistency across every field the gate
+        reads. A refusal here cannot come from a mismatch, because there is none.
+        """
+        m: dict = {
+            "rank_ic": ic,
+            "basis": basis,
+            "artifact_trained_on_basis": basis,
+            "artifact_scored_on_basis": basis,
+        }
+        m.update(extra)
+        return {"metrics": m}
+
+    @pytest.mark.parametrize(
+        ("label", "expected"),
+        [
+            # The denylist layer: named placeholders, refused as placeholders.
+            ("unknown", "is a placeholder, not a basis"),
+            ("  UNKNOWN  ", "is a placeholder, not a basis"),
+            ("n/a", "is a placeholder, not a basis"),
+            # The allowlist backstop: labels no denylist would ever enumerate.
+            ("legacy", "not the current basis"),
+            ("TBD", "not the current basis"),
+        ],
+    )
+    def test_a_label_that_matches_EVERYWHERE_is_still_refused(
+        self, label: str, expected: str
+    ) -> None:
+        """All four labels agree — candidate, incumbent, bar — and it is still no.
+
+        0.060 against a 0.0563 bar is ratio 1.066, a clean promote if the labels
+        are taken at face value. The refusal has to come from the labels.
+        """
+        d = decide(
+            self._side(label, 0.060),
+            self._side(label, 0.0474, gate_bar_rank_ic=0.0563, gate_bar_basis=label),
+        )
+        assert not d.promote
+        assert expected in d.reason
+        assert d.prod_ic is None, "a refused comparison must not report a bar"
+        assert d.ratio is None
+
+    @pytest.mark.parametrize("label", [123, 1.5, ["shared_calendar_cross_section"]])
+    def test_matching_NON_STRING_bases_are_refused_on_this_branch_too(self, label: object) -> None:
+        """`123 == 123` satisfies every equality. A label has to be text.
+
+        The same value on every side on purpose: a mismatch is caught earlier,
+        so this is the only way to reach the bar path with a non-text label.
+        """
+        d = decide(
+            self._side(label, 0.060),
+            self._side(label, 0.0474, gate_bar_rank_ic=0.0563, gate_bar_basis=label),
+        )
+        assert not d.promote
+        assert "is not a string" in d.reason
+        assert d.prod_ic is None
+
+    def test_a_CURRENT_gate_bar_basis_does_not_launder_foreign_artifact_bases(self) -> None:
+        """The bar's label being right says nothing about the two IC labels.
+
+        `gate_bar_basis == new_basis` was the only bar-side check, and it is not
+        even reached here: the candidate and incumbent agree on a basis that is
+        not the current one, which is refused on its own.
+        """
+        d = decide(
+            self._side("legacy", 0.060),
+            self._side("legacy", 0.0474, gate_bar_rank_ic=0.0563, gate_bar_basis=_BASIS),
+        )
+        assert not d.promote
+        assert "not the current basis" in d.reason
+        assert d.prod_ic is None
+
+    def test_the_REVERSE_a_foreign_bar_against_current_artifacts_is_refused(self) -> None:
+        """The mirror: both artifacts current, the BAR from another world.
+
+        This one was always closed — it is the pre-existing `gate_bar_basis !=
+        new_basis` equality — and it is pinned here so the centralised label
+        validation cannot swallow it into a vaguer refusal.
+        """
+        d = decide(
+            self._side(_BASIS, 0.060),
+            self._side(_BASIS, 0.0474, gate_bar_rank_ic=0.0563, gate_bar_basis="legacy"),
+        )
+        assert not d.promote
+        assert "GATE BAR BASIS MISMATCH" in d.reason
+        assert d.prod_ic is None
+
+    def test_a_SENTINEL_bar_basis_against_current_artifacts_names_the_placeholder(self) -> None:
+        """A placeholder on the BAR alone, with both artifact labels genuine.
+
+        The mismatch check would refuse this anyway, but with the wrong
+        diagnosis. Naming the placeholder is what tells an operator the bar was
+        never measured, rather than measured somewhere else.
+        """
+        d = decide(
+            self._side(_BASIS, 0.060),
+            self._side(_BASIS, 0.0474, gate_bar_rank_ic=0.0563, gate_bar_basis="unknown"),
+        )
+        assert not d.promote
+        assert "gate_bar_basis='unknown' is a placeholder" in d.reason
+
+    def test_an_ABSENT_bar_basis_keeps_its_OWN_more_specific_refusal(self) -> None:
+        """Validity checking must not swallow the sharper diagnosis.
+
+        A missing `gate_bar_basis` is not an invalid LABEL, it is an unrecorded
+        one, and "the bar came from a different run and its basis is unrecorded"
+        names the remedy. Only a label that is actually present is validated.
+        """
+        d = decide(
+            self._side(_BASIS, 0.060),
+            self._side(_BASIS, 0.0474, gate_bar_rank_ic=0.0563),
+        )
+        assert not d.promote
+        assert "gate_bar_basis is not" in d.reason
+        assert "not a string" not in d.reason
+
+    def test_the_REAL_basis_on_the_bar_branch_still_promotes(self) -> None:
+        """The narrowing must not close the branch every live retrain uses.
+
+        Without this, "refuse everything" would pass every other test in this
+        class — the unopenable-gate failure that the unclearable 0.139 bar was.
+        """
+        d = decide(
+            self._side(_BASIS, 0.060),
+            self._side(_BASIS, 0.0474, gate_bar_rank_ic=0.0563, gate_bar_basis=_BASIS),
+        )
+        assert d.promote, d.reason
+        assert d.prod_ic == pytest.approx(0.0563), "gates on the RECIPE"
+
+    def test_the_SHIPPED_v7_incumbent_is_unaffected(self) -> None:
+        """The centralised check runs on the real production incumbent's labels.
+
+        v7 is exactly the shape this task touches — an explicit `gate_bar_rank_ic`
+        — so its metadata is fed in unmodified rather than reconstructed.
+        """
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
+        assert decide(_meta(0.060), prod).promote
+        assert decide(_meta(0.050), prod).promote is False, "still below the recipe bar"
+
+
+class TestARecordedZeroIsNotAnAbsentOne:
+    """`_rank_ic`'s `or` chain discarded a measured 0.0 and read a stale key instead.
+
+        _rank_ic({"metrics": {"rank_ic": 0.0, "ic": 0.4}})  ->  0.4
+
+    Truthiness cannot distinguish "measured exactly zero skill" from "never
+    recorded", and equities books carry BOTH `rank_ic` and a legacy `ic`. So a
+    candidate that measured zero was promoted at ratio 7.10 on a stale field —
+    a live fail-open, in both operand positions, of exactly the kind
+    `resolve_gate_bar` already carries an `is not None` comment about for
+    `gate_bar_rank_ic`.
+    """
+
+    @staticmethod
+    def _book(metrics: dict) -> dict:
+        return {
+            "metrics": {
+                "basis": _BASIS,
+                "artifact_trained_on_basis": _BASIS,
+                "artifact_scored_on_basis": _BASIS,
+                **metrics,
+            }
+        }
+
+    def test_a_recorded_zero_wins_over_a_stale_secondary_key(self) -> None:
+        from sibyl.autopilot.equities_gate import _rank_ic
+
+        assert _rank_ic({"metrics": {"rank_ic": 0.0, "ic": 0.4}}) == 0.0
+
+    def test_the_resolution_ORDER_is_unchanged_for_present_fields(self) -> None:
+        """Presence semantics must not also re-order the lookup.
+
+        metrics.rank_ic, then metrics.ic, then the top-level pair — and a field
+        that is absent or explicitly `null` is skipped, because that is what an
+        unpopulated JSON field looks like.
+        """
+        from sibyl.autopilot.equities_gate import _rank_ic
+
+        assert _rank_ic({"metrics": {"rank_ic": 0.1, "ic": 0.4}}) == 0.1
+        assert _rank_ic({"metrics": {"ic": 0.4}}) == 0.4
+        assert _rank_ic({"metrics": {"rank_ic": None, "ic": 0.4}}) == 0.4
+        assert _rank_ic({"metrics": {}, "rank_ic": 0.2}) == 0.2
+        assert _rank_ic({"metrics": {}, "ic": 0.3}) == 0.3
+        assert _rank_ic({"metrics": {}}) == 0.0, "nothing found is still 0.0"
+
+    def test_an_incumbent_that_measured_ZERO_refuses_to_divide(self) -> None:
+        """It must not divide by the stale 0.4 that used to be substituted.
+
+        The zero-divisor refusal is the whole reason "nothing found" still maps
+        to 0.0; a recorded zero has to reach it too.
+        """
+        d = decide(self._book({"rank_ic": 0.060}), self._book({"rank_ic": 0.0, "ic": 0.4}))
+        assert not d.promote
+        assert "refusing to divide" in d.reason
+        assert d.prod_ic is None, "0.4 was used as the bar"
+        assert d.ratio is None
+
+    def test_a_candidate_that_measured_ZERO_does_not_promote_on_a_stale_ic(self) -> None:
+        """The live fail-open: promote=True, new_ic=0.4, ratio=7.10.
+
+        A model with no measurable skill promoted over a healthy incumbent
+        because a field nobody had updated was more truthy than the one that was.
+        """
+        prod = self._book({"rank_ic": 0.0474, "gate_bar_rank_ic": 0.0563, "gate_bar_basis": _BASIS})
+        d = decide(self._book({"rank_ic": 0.0, "ic": 0.4}), prod)
+        assert not d.promote
+        assert d.new_ic == pytest.approx(0.0), "the stale `ic` was read instead"
+        assert d.ratio == pytest.approx(0.0)
+
+    def test_a_stored_FALSE_is_refused_as_a_boolean_not_read_as_zero(self) -> None:
+        """The `or` chain collapsed `False` to 0.0 — a quiet re-label.
+
+        `False` is PRESENT, so it now reaches the one validator and is refused as
+        "a boolean is not a measurement", which is the same treatment
+        `gate_bar_rank_ic` already gave a JSON `false`. `None` is different and
+        stays absence.
+        """
+        prod = self._book({"rank_ic": 0.0474, "gate_bar_rank_ic": 0.0563, "gate_bar_basis": _BASIS})
+        d = decide(self._book({"rank_ic": False}), prod)
+        assert not d.promote
+        assert "a boolean is not a measurement" in d.reason
+
+        incumbent_false = decide(self._book({"rank_ic": 0.060}), self._book({"rank_ic": False}))
+        assert not incumbent_false.promote
+        assert "a boolean is not a measurement" in incumbent_false.reason
+
+    def test_an_explicit_NULL_is_still_absence(self) -> None:
+        """An unpopulated JSON field is not a reading, so it still means 0.0."""
+        d = decide(self._book({"rank_ic": 0.060}), self._book({"rank_ic": None}))
+        assert not d.promote
+        assert "refusing to divide" in d.reason

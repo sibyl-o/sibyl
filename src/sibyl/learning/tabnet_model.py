@@ -23,6 +23,8 @@ from pathlib import Path
 
 import numpy as np
 
+from sibyl.atomic_io import CheckpointIntegrityError, atomic_checkpoint_save, sha256_file
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -407,14 +409,15 @@ class TabNetModel:
 
         config_data = asdict(self.config)
         config_data["input_dim"] = self._input_dim
-        (save_dir / "config.json").write_text(json.dumps(config_data, indent=2))
 
-        torch.save(
-            {
-                "encoder": self._encoder.state_dict(),
-                "head": self._head.state_dict(),
-            },
-            save_dir / "tabnet.pt",
+        state_dict = {
+            "encoder": self._encoder.state_dict(),
+            "head": self._head.state_dict(),
+        }
+        # Config committed FIRST (carrying the staged weights' hash), weights
+        # renamed LAST: every crash state is consistent or fails loud at load.
+        atomic_checkpoint_save(
+            state_dict, save_dir / "tabnet.pt", config_data, save_dir / "config.json"
         )
         logger.info("TabNetModel saved to %s", save_dir)
 
@@ -431,6 +434,19 @@ class TabNetModel:
         _check_torch()
         load_dir = Path(path)
         meta = json.loads((load_dir / "config.json").read_text())
+        weights_path = load_dir / "tabnet.pt"
+        expected_sha256 = meta.get("weights_sha256")
+        if expected_sha256 is not None:
+            actual_sha256 = sha256_file(weights_path)
+            if actual_sha256 != expected_sha256:
+                raise CheckpointIntegrityError(
+                    f"tabnet checkpoint at {load_dir}: weights_sha256 mismatch "
+                    f"(config expects {expected_sha256}, weights file hashes to "
+                    f"{actual_sha256}) — config.json and tabnet.pt come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before weights_sha256 existed — load as before.
+        meta.pop("weights_sha256", None)
 
         input_dim = meta.pop("input_dim")
         config = TabNetConfig(**meta)
@@ -448,7 +464,7 @@ class TabNetModel:
         )
         model._head = nn.Linear(config.hidden_dim, 1)
 
-        state = torch.load(load_dir / "tabnet.pt", weights_only=True)
+        state = torch.load(weights_path, weights_only=True)
         model._encoder.load_state_dict(state["encoder"])
         model._head.load_state_dict(state["head"])
         model._fitted = True

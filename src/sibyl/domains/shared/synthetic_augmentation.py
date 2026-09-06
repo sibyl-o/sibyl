@@ -30,6 +30,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from sibyl.atomic_io import (
+    CheckpointIntegrityError,
+    atomic_checkpoint_save,
+    atomic_write_text,
+    sha256_file,
+)
+
 if TYPE_CHECKING:
     pass
 
@@ -268,9 +275,6 @@ class VAEAugmentor:
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        if self._vae is not None:
-            torch.save(self._vae.state_dict(), save_dir / "vae.pt")
-
         meta = {
             "latent_dim": self.config.latent_dim,
             "hidden_dim": self.config.hidden_dim,
@@ -281,7 +285,17 @@ class VAEAugmentor:
             "tail_quantile": self.config.tail_quantile,
             "tail_labels": (self._tail_labels.tolist() if self._tail_labels is not None else None),
         }
-        (save_dir / "vae_meta.json").write_text(json.dumps(meta))
+
+        if self._vae is not None:
+            # Config committed FIRST (carrying the staged weights' hash),
+            # weights renamed LAST: every crash state is consistent or fails
+            # loud at load.
+            atomic_checkpoint_save(
+                self._vae.state_dict(), save_dir / "vae.pt", meta, save_dir / "vae_meta.json"
+            )
+        else:
+            # No VAE fitted yet: no weights to save at all.
+            atomic_write_text(save_dir / "vae_meta.json", json.dumps(meta))
 
     @classmethod
     def load(cls, path: str) -> VAEAugmentor:
@@ -290,6 +304,19 @@ class VAEAugmentor:
 
         load_dir = Path(path)
         meta = json.loads((load_dir / "vae_meta.json").read_text())
+        weights_path = load_dir / "vae.pt"
+        expected_sha256 = meta.get("weights_sha256")
+        if expected_sha256 is not None and weights_path.exists():
+            actual_sha256 = sha256_file(weights_path)
+            if actual_sha256 != expected_sha256:
+                raise CheckpointIntegrityError(
+                    f"vae_augmentor checkpoint at {load_dir}: weights_sha256 mismatch "
+                    f"(config expects {expected_sha256}, weights file hashes to "
+                    f"{actual_sha256}) — vae_meta.json and vae.pt come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before weights_sha256 existed, or no
+        # VAE was fitted (no weights file) — load as before.
 
         config = VAEConfig(
             latent_dim=meta["latent_dim"],
@@ -311,7 +338,7 @@ class VAEAugmentor:
             config.hidden_dim,
         )
         aug._vae.load_state_dict(
-            torch.load(load_dir / "vae.pt", weights_only=True),
+            torch.load(weights_path, weights_only=True),
         )
 
         return aug

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 
 import pytest
 
@@ -189,3 +190,30 @@ class TestBetaCalibrator:
             assert abs(result - expected) < 0.15, (
                 f"At p={p}: expected ~{expected:.3f}, got {result:.3f}"
             )
+
+    def test_interrupted_save_leaves_prior_file_intact(
+        self, tmp_path: object, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A crash mid-save (os.replace fails) must not corrupt or drop the prior file."""
+        from pathlib import Path
+
+        path = Path(str(tmp_path)) / "beta_cal.json"
+
+        cal = BetaCalibrator()
+        cal.a, cal.b, cal.c = 1.0, 1.0, 0.0
+        cal.save(path)
+        original = path.read_text()
+
+        def _raise_replace(_src: str, _dst: str) -> None:
+            raise OSError("simulated crash mid-replace")
+
+        monkeypatch.setattr(os, "replace", _raise_replace)
+
+        cal.a, cal.b, cal.c = 9.0, 9.0, 9.0
+        with pytest.raises(OSError, match="simulated crash mid-replace"):
+            cal.save(path)
+
+        # Original file untouched, and no stray tmp file left behind.
+        assert path.read_text() == original
+        leftovers = [p for p in path.parent.iterdir() if p != path]
+        assert leftovers == []

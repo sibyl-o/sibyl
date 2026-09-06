@@ -26,6 +26,7 @@ References:
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 from dataclasses import asdict, dataclass
@@ -34,7 +35,31 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.atomic_io import (
+    CheckpointIntegrityError,
+    atomic_checkpoint_save,
+    atomic_write_bytes,
+    atomic_write_text,
+    sha256_file,
+)
+
 logger = logging.getLogger(__name__)
+
+
+def _atomic_save_npy(path: Path, arr: np.ndarray) -> None:
+    """Atomic ``np.save`` — stage to an in-memory buffer, then one atomic write.
+
+    ``np.save`` writes directly to whatever file object it's given, so there
+    is no separate temp-file step to make atomic here; buffering in memory
+    first and handing the final bytes to :func:`atomic_write_bytes` gets the
+    same tmp+fsync+rename guarantee the checkpoint pair above gets. These
+    arrays have no paired config to hash-verify against (see the module's
+    ``save``/``load`` note), so this is atomicity-only, no integrity check.
+    """
+    buf = io.BytesIO()
+    np.save(buf, arr)
+    atomic_write_bytes(path, buf.getvalue())
+
 
 try:
     import torch
@@ -356,27 +381,31 @@ class DiscreteTokenizer:
             "config": asdict(self._config),
             "input_dim": self._input_dim,
         }
-        (save_dir / "meta.json").write_text(json.dumps(meta, indent=2))
 
         method = self._config.method
         if method == "quantile":
             assert self._boundaries is not None
             assert self._bin_centers is not None
-            np.save(save_dir / "boundaries.npy", self._boundaries)
-            np.save(save_dir / "bin_centers.npy", self._bin_centers)
+            _atomic_save_npy(save_dir / "boundaries.npy", self._boundaries)
+            _atomic_save_npy(save_dir / "bin_centers.npy", self._bin_centers)
+            atomic_write_text(save_dir / "meta.json", json.dumps(meta, indent=2))
         elif method == "kmeans":
             assert self._centroids is not None
-            np.save(save_dir / "centroids.npy", self._centroids)
+            _atomic_save_npy(save_dir / "centroids.npy", self._centroids)
+            atomic_write_text(save_dir / "meta.json", json.dumps(meta, indent=2))
         elif method == "vqvae":
             _check_torch()
-            torch.save(
-                {
-                    "encoder": self._encoder.state_dict(),
-                    "decoder": self._decoder.state_dict(),
-                    "quantizer": self._quantizer.state_dict(),
-                },
-                save_dir / "vqvae.pt",
-            )
+            state_dict = {
+                "encoder": self._encoder.state_dict(),
+                "decoder": self._decoder.state_dict(),
+                "quantizer": self._quantizer.state_dict(),
+            }
+            # Config committed FIRST (carrying the staged weights' hash),
+            # weights renamed LAST: every crash state is consistent or fails
+            # loud at load.
+            atomic_checkpoint_save(state_dict, save_dir / "vqvae.pt", meta, save_dir / "meta.json")
+        else:
+            atomic_write_text(save_dir / "meta.json", json.dumps(meta, indent=2))
 
         logger.info("DiscreteTokenizer saved to %s", save_dir)
 
@@ -407,6 +436,19 @@ class DiscreteTokenizer:
         elif method == "vqvae":
             _check_torch()
             device = _get_device()
+            weights_path = load_dir / "vqvae.pt"
+            expected_sha256 = meta.get("weights_sha256")
+            if expected_sha256 is not None:
+                actual_sha256 = sha256_file(weights_path)
+                if actual_sha256 != expected_sha256:
+                    raise CheckpointIntegrityError(
+                        f"discrete_tokenizer (vqvae) checkpoint at {load_dir}: "
+                        f"weights_sha256 mismatch (config expects {expected_sha256}, "
+                        f"weights file hashes to {actual_sha256}) — meta.json and "
+                        "vqvae.pt come from different save() calls (mixed-write window)"
+                    )
+            # else: legacy artifact saved before weights_sha256 existed — load as before.
+
             tok._encoder = _VQVAEEncoder(input_dim, config.embedding_dim)
             tok._decoder = _VQVAEDecoder(config.embedding_dim, input_dim)
             tok._quantizer = _VectorQuantizer(
@@ -415,7 +457,7 @@ class DiscreteTokenizer:
                 config.commitment_cost,
                 config.ema_decay,
             )
-            state = torch.load(load_dir / "vqvae.pt", map_location=device, weights_only=True)
+            state = torch.load(weights_path, map_location=device, weights_only=True)
             tok._encoder.load_state_dict(state["encoder"])
             tok._decoder.load_state_dict(state["decoder"])
             tok._quantizer.load_state_dict(state["quantizer"])

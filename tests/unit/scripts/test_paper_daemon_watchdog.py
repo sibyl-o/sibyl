@@ -43,7 +43,14 @@ class TestWatchdog:
             notify.assert_not_called()
         status = json.loads(_status_path.read_text())
         assert status["healthy"] is True
+        # This fixture reports EVERY unit active, retired ones included — so the
+        # resurrection latch necessarily re-arms them and the expectation is the
+        # full set. That is the latch demonstrating itself: a retired unit that is
+        # running is watched again. The retirement filter proper is covered by
+        # TestRetirementIsDeclaredNotImplied, and the not-running case (where the
+        # retirement actually suppresses) by TestRetirementCannotHideARunningBook.
         assert set(status["expected"]) == set(wd.DEFAULT_UNITS)
+        assert set(status["rearmed"]) == set(wd.RETIRED_UNITS)
 
     def test_inactive_unit_alerts_and_still_exits_zero(self, _status_path, monkeypatch):
         monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-mlb,sibyl-paper-nhl")
@@ -257,3 +264,157 @@ class TestRecoveryRetry:
         ):
             assert wd.main() == 0
             notify.assert_called_once_with({"sibyl-paper-mlb": "failed"})
+
+
+class TestRetirementIsDeclaredNotImplied:
+    """A retired book must leave the expectation; a disabled one must not.
+
+    This watchdog deliberately checks a HARDCODED expected list rather than
+    enabled-units, because a wrongly DISABLED unit is the exact failure it was
+    built for (2026-07-07: `sibyl-paper-mlb` stopped mid-season, DISABLED not
+    crashed, unnoticed for 4 days). So "skip units that are disabled" is not an
+    available fix — it reopens that incident.
+
+    What the list could not express was INTENT. When the crypto book was retired
+    on 2026-08-29 its entry stayed behind, so the watchdog correctly complained
+    every 10 minutes: 66 occurrences on one incident, still open. Alarming
+    forever about an intentional state is how an operator learns to ignore the
+    alarm class — and this is the class that had to be read in July.
+
+    Retirement is therefore an explicit declaration carrying a reason, not a
+    silent deletion from a tuple.
+    """
+
+    def test_a_retired_unit_is_not_expected(self, monkeypatch):
+        import paper_daemon_watchdog as wd
+
+        monkeypatch.delenv("SIBYL_PAPER_WATCHDOG_UNITS", raising=False)
+        monkeypatch.setattr(wd, "RETIRED_UNITS", {"sibyl-paper-gone": "retired 2026-01-01: reason"})
+        monkeypatch.setattr(wd, "DEFAULT_UNITS", ("sibyl-paper-live", "sibyl-paper-gone"))
+        assert wd._expected_units() == ["sibyl-paper-live"]
+
+    def test_every_retirement_carries_a_reason(self):
+        """A bare name would be indistinguishable from an accidental deletion."""
+        import paper_daemon_watchdog as wd
+
+        for unit, reason in wd.RETIRED_UNITS.items():
+            assert isinstance(reason, str) and len(reason.strip()) > 20, (
+                f"{unit} retired without a real reason — a future reader cannot "
+                "tell this from a mistake"
+            )
+
+    def test_a_unit_that_is_merely_DISABLED_still_alerts(self, monkeypatch):
+        """The 2026-07-07 lesson, pinned. Disabled-but-expected must still fire —
+        otherwise this fix would trade one silence for the original one."""
+        import paper_daemon_watchdog as wd
+
+        monkeypatch.delenv("SIBYL_PAPER_WATCHDOG_UNITS", raising=False)
+        monkeypatch.setattr(wd, "RETIRED_UNITS", {})
+        monkeypatch.setattr(wd, "DEFAULT_UNITS", ("sibyl-paper-mlb",))
+        assert wd._expected_units() == ["sibyl-paper-mlb"]
+
+    def test_an_explicit_env_list_still_wins_over_retirement(self, monkeypatch):
+        """The operator can always re-arm a retired unit without a code change —
+        otherwise resurrecting a book would need a deploy to become monitored."""
+        import paper_daemon_watchdog as wd
+
+        monkeypatch.setattr(wd, "RETIRED_UNITS", {"sibyl-paper-gone": "retired 2026-01-01: reason"})
+        monkeypatch.setenv("SIBYL_PAPER_WATCHDOG_UNITS", "sibyl-paper-gone")
+        assert wd._expected_units() == ["sibyl-paper-gone"]
+
+
+class TestRetirementCannotHideARunningBook:
+    """Retiring a unit must not create the MIRROR of the 2026-07-07 blind spot.
+
+    The unit files are deliberately retained, so `systemctl enable --now
+    sibyl-paper-crypto` produces a state the watchdog could not previously see: a
+    paper book running but not expected. Before retirement that book's crash
+    alarmed; after it, silence. That trades 66 noisy occurrences for one quiet gap
+    of exactly the class this file was born from.
+
+    The guard only ever ADDS a unit to the expectation, so it cannot regress the
+    disabled-still-alerts rule: systemd state is used as positive evidence to
+    re-arm, never as grounds to drop a unit.
+
+    It LATCHES, and that is the load-bearing part. Re-arming from live state alone
+    would evaporate at the very moment it matters — the book dies, is no longer
+    active, is therefore no longer expected, and the crash goes unreported.
+    """
+
+    def test_a_retired_unit_seen_running_is_monitored_again(self, _status_path, monkeypatch):
+        import paper_daemon_watchdog as wd
+
+        monkeypatch.delenv("SIBYL_PAPER_WATCHDOG_UNITS", raising=False)
+        monkeypatch.setattr(wd, "DEFAULT_UNITS", ("sibyl-paper-live", "sibyl-paper-gone"))
+        monkeypatch.setattr(wd, "RETIRED_UNITS", {"sibyl-paper-gone": "retired 2026-01-01: reason"})
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("active\n")),
+            patch.object(wd, "_notify"),
+        ):
+            assert wd.main() == 0
+        status = json.loads(_status_path.read_text())
+        assert "sibyl-paper-gone" in status["expected"]
+        assert "sibyl-paper-gone" in status["rearmed"]
+
+    def test_the_rearm_LATCHES_so_the_later_crash_still_alerts(self, _status_path, monkeypatch):
+        """The whole point. Without the latch, re-arming vanishes exactly when the
+        unit dies — which is the only moment the alarm was for."""
+        import paper_daemon_watchdog as wd
+
+        monkeypatch.delenv("SIBYL_PAPER_WATCHDOG_UNITS", raising=False)
+        monkeypatch.setattr(wd, "DEFAULT_UNITS", ("sibyl-paper-live", "sibyl-paper-gone"))
+        monkeypatch.setattr(wd, "RETIRED_UNITS", {"sibyl-paper-gone": "retired 2026-01-01: reason"})
+        _status_path.write_text(
+            json.dumps({"rearmed": ["sibyl-paper-gone"], "states": {}, "healthy": True})
+        )
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("inactive\n")),
+            patch.object(wd, "_notify") as notify,
+        ):
+            assert wd.main() == 0
+            notify.assert_called_once()
+            assert "sibyl-paper-gone" in notify.call_args[0][0]
+
+    def test_a_retired_unit_that_is_NOT_running_stays_silent(self, _status_path, monkeypatch):
+        """The noise this PR exists to stop must actually stop."""
+        import paper_daemon_watchdog as wd
+
+        monkeypatch.delenv("SIBYL_PAPER_WATCHDOG_UNITS", raising=False)
+        monkeypatch.setattr(wd, "DEFAULT_UNITS", ("sibyl-paper-live", "sibyl-paper-gone"))
+        monkeypatch.setattr(wd, "RETIRED_UNITS", {"sibyl-paper-gone": "retired 2026-01-01: reason"})
+        with (
+            patch.object(wd.subprocess, "run", return_value=_proc("inactive\n")),
+            patch.object(wd, "_notify") as notify,
+        ):
+            assert wd.main() == 0
+            assert "sibyl-paper-gone" not in notify.call_args[0][0]
+
+
+class TestTheRetirementRecordIsChecked:
+    """The record IS the deliverable, so check the mistakes actually made.
+
+    A length floor was the first attempt and it pins a proxy: "retired per chat"
+    passes at 17 characters over the bar while carrying no provenance. Worse, a
+    typo'd key ("sibyl-paper-cyrpto") satisfies every length rule while retiring
+    nothing at all — the alarm keeps firing and every test stays green.
+    """
+
+    def test_a_retirement_names_a_unit_that_is_actually_expected(self):
+        import paper_daemon_watchdog as wd
+
+        unknown = set(wd.RETIRED_UNITS) - set(wd.DEFAULT_UNITS)
+        assert not unknown, (
+            f"{unknown} retired but not in DEFAULT_UNITS — a typo here retires "
+            "nothing and the alarm keeps firing"
+        )
+
+    def test_every_retirement_records_when(self):
+        import re
+
+        import paper_daemon_watchdog as wd
+
+        for unit, reason in wd.RETIRED_UNITS.items():
+            assert re.search(r"\b\d{4}-\d{2}-\d{2}\b", reason), (
+                f"{unit}: retirement reason must carry a date — a future reader "
+                f"needs to know WHEN this was decided; got {reason!r}"
+            )
