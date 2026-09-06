@@ -11,6 +11,7 @@ After=postgresql.service network-online.target
 Wants=network-online.target
 
 [Service]
+# ADR-002 static tombstone — the retired monolithic trader; never enabled
 Type=notify
 NotifyAccess=main
 EnvironmentFile=/etc/sibyl/env

@@ -9,6 +9,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# ADR-002 static tombstone (Debian variant); never enabled
 Type=notify
 NotifyAccess=main
 EnvironmentFile=/etc/sibyl/env

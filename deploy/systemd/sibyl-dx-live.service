@@ -10,6 +10,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# ADR-002 static tombstone — no [Install] by design; prediction-market live routing is not a sanctioned destination
 Type=simple
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl/ocaml
