@@ -6,7 +6,12 @@ Description=Sibyl equities daily rebalance (9:45 AM ET)
 # schedule said 14:45 and, resolving in the host zone, fired five hours late.
 # The five sibyl-paper-equities-*d units cite THIS unit as canonical, so they
 # move together or they stop matching.
-OnCalendar=Mon..Fri *-*-* 09:45:00 America/New_York
+#
+# The day-spec stays `*-*-*` (daily), as it was. The five -*d variants are
+# Mon..Fri, and narrowing this one to match would be a SEPARATE decision
+# about weekend runs — not part of naming a timezone, and its Description
+# says "daily rebalance".
+OnCalendar=*-*-* 09:45:00 America/New_York
 Persistent=true
 
 [Install]
