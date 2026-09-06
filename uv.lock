@@ -12,7 +12,10 @@ supported-markers = [
 ]
 
 [manifest]
-constraints = [{ name = "h2", specifier = ">=4.4.1" }]
+constraints = [
+    { name = "h2", specifier = ">=4.4.1" },
+    { name = "nltk", specifier = ">=3.10.3" },
+]
 
 [[package]]
 name = "aeventkit"
