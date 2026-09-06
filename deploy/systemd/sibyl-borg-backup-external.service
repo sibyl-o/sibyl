@@ -13,6 +13,7 @@ RequiresMountsFor=/mnt/sibyl-external
 ConditionACPower=true
 
 [Service]
+# Deliberately root: borg root needs plus RequiresMountsFor=/mnt/sibyl-external — external mount ownership is root's
 Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/borg.env
