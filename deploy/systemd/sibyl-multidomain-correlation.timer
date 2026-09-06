@@ -2,10 +2,18 @@
 Description=Sibyl multi-domain correlation timer (Sunday 00:30 UTC weekly)
 
 [Timer]
+# ZONE PINNED, TIME UNCHANGED. This unit documented a UTC instant but a bare
+# OnCalendar resolves in the HOST zone, so it has always fired at this
+# wall-clock time in America/New_York. Naming the zone changes nothing about
+# WHEN it runs; it only stops the schedule and the prose describing two
+# different instants, and pins it against a host-timezone change.
+# Whether the documented UTC time was the real intent is an OPEN OPERATOR
+# QUESTION (#2117): moving it there would run this 4-5h EARLIER, toward the
+# upstream feeds it depends on, and that has never been tested.
 # Sunday 00:30 UTC: 30 min after sibyl-walkforward-snapshot.timer
 # fires at 00:00, so the per-domain history files are fresh when
 # this snapshot reads them.
-OnCalendar=Sun *-*-* 00:30:00
+OnCalendar=Sun *-*-* 00:30:00 America/New_York
 Persistent=true
 RandomizedDelaySec=120
 

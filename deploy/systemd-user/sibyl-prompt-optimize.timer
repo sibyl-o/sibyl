@@ -2,7 +2,15 @@
 Description=Sibyl prompt optimizer timer (weekly, Sun 11:15 UTC)
 
 [Timer]
-OnCalendar=Sun *-*-* 11:15:00
+# ZONE PINNED, TIME UNCHANGED. This unit documented a UTC instant but a bare
+# OnCalendar resolves in the HOST zone, so it has always fired at this
+# wall-clock time in America/New_York. Naming the zone changes nothing about
+# WHEN it runs; it only stops the schedule and the prose describing two
+# different instants, and pins it against a host-timezone change.
+# Whether the documented UTC time was the real intent is an OPEN OPERATOR
+# QUESTION (#2117): moving it there would run this 4-5h EARLIER, toward the
+# upstream feeds it depends on, and that has never been tested.
+OnCalendar=Sun *-*-* 11:15:00 America/New_York
 Persistent=true
 Unit=sibyl-prompt-optimize.service
 

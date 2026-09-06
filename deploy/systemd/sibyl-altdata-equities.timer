@@ -2,10 +2,18 @@
 Description=Sibyl equities altdata daily ingestion timer (06:30 UTC)
 
 [Timer]
+# ZONE PINNED, TIME UNCHANGED. This unit documented a UTC instant but a bare
+# OnCalendar resolves in the HOST zone, so it has always fired at this
+# wall-clock time in America/New_York. Naming the zone changes nothing about
+# WHEN it runs; it only stops the schedule and the prose describing two
+# different instants, and pins it against a host-timezone change.
+# Whether the documented UTC time was the real intent is an OPEN OPERATOR
+# QUESTION (#2117): moving it there would run this 4-5h EARLIER, toward the
+# upstream feeds it depends on, and that has never been tested.
 # Daily at 06:30 UTC. After FRED's pre-open refresh and before the
 # main equities ingest at 07:00, so the v9 retrain candidate (when
 # use_altdata_features=True) sees fresh BLS/AIS/USPTO signals.
-OnCalendar=*-*-* 06:30:00
+OnCalendar=*-*-* 06:30:00 America/New_York
 Persistent=true
 RandomizedDelaySec=600
 
