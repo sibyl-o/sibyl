@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl DL-expert retrain timer (Sun 02:00 ET, weekly)
+Description=Sibyl DL-expert retrain timer (Sun 02:00 CT, weekly)
 
 [Timer]
 # Sun 02:00 Central (03:00 ET) — weekend, CPU/GPU idle, ingest has

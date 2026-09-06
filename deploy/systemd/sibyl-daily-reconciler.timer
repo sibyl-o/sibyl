@@ -15,6 +15,14 @@ Description=Sibyl daily reconciler timer (17:00 UTC daily)
 # *previous* day's data and we have a stable post-close snapshot. For
 # Festina (weekly Tuesday rebalance), this gives 23+ hours from
 # placement to first reconciliation.
+# TZ-DEFERRED(2026-10-15): pinned at the host-local time this unit ALREADY
+# fired, not the UTC its text documents. Moving it to that UTC would run it
+# 4-5h EARLIER, toward upstream feeds whose availability at that hour has
+# never been measured — so the pin is a HOLD, not a decision that this time
+# is right. Resolve by measuring when the upstream data is actually complete
+# (feed mtime / first-available timestamp), then either move the schedule to
+# the documented UTC or rewrite the text to say the local time is intended.
+# This waiver EXPIRES on the date above and the check reopens the finding.
 OnCalendar=*-*-* 17:00:00 America/New_York
 Persistent=true
 RandomizedDelaySec=120

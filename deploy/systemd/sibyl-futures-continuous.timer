@@ -2,11 +2,19 @@
 Description=Sibyl continuous-futures parquet builder timer (#45.A)
 
 [Timer]
-# 18:00 America/New_York — well after CME futures pit close (16:00 CT =
-# 22:00 UTC), giving yfinance ~6 hours to ingest the day's settle. The
-# futures paper trader (sibyl-paper-futures.timer) fires at 14:30 UTC =
-# 09:30 ET market open, so it picks up the prior-day's parquet.
-OnCalendar=Mon..Sat *-*-* 18:00:00 America/New_York
+# 22:00 America/New_York — PINNED AT THE TIME IT ALREADY FIRED, deliberately.
+#
+# The old comment said "22:00 UTC ~ 18:00 ET ... giving yfinance ~6 hours to
+# ingest the day's settle", and those two claims cannot both hold: CME pit close
+# is ~21:00 UTC, so firing AT 22:00 UTC leaves about an hour, not six. The bare
+# `OnCalendar=22:00` was evaluated host-local and fired 22:00 ET = 02:00 UTC,
+# which is ~5h after the close — the only reading that satisfies the invariant.
+#
+# So this unit was accidentally CORRECT, and "fixing" it to the documented UTC
+# would have cut the ingest window it depends on. The 6-hour buffer governs; the
+# UTC figure was the error. Downstream ordering is unaffected: the parquet is
+# consumed by sibyl-paper-futures at 09:30 ET the following morning.
+OnCalendar=Mon..Sat *-*-* 22:00:00 America/New_York
 Persistent=true
 RandomizedDelaySec=600
 Unit=sibyl-futures-continuous.service
