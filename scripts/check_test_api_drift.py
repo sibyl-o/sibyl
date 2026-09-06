@@ -182,6 +182,32 @@ def _walk_attrs(obj: object, attr_chain: list[str]) -> bool:
     return True
 
 
+def _declares_optional_attr(call: ast.Call) -> bool:
+    """True when the call itself declares the patched ATTRIBUTE may be absent.
+
+    pytest's signature is ``setattr(target, name, value, raising=True)``;
+    ``raising=False`` suppresses the AttributeError when the attribute is not
+    there. That is an author-time declaration of optionality, so a MISSING
+    verdict on such a call is the documented case rather than drift.
+
+    Deliberately keyword-only and literal-only. A positional
+    ``setattr(os, "x", v, False)`` or a computed ``raising=flag`` is NOT
+    exempted: this gate fails CLOSED on anything it cannot read statically, and
+    the author's fix (write the literal keyword) is trivial.
+
+    ``create=`` is deliberately NOT accepted. It is ``unittest.mock.patch``'s
+    kwarg — pytest's ``setattr`` rejects it with TypeError — and ``scan_file``
+    only matches a literal ``monkeypatch`` receiver, so such a call could never
+    reach here anyway.
+    """
+    return any(
+        kw.arg == "raising"
+        and isinstance(kw.value, ast.Constant)
+        and kw.value.value is False
+        for kw in call.keywords
+    )
+
+
 def check_call(
     call: ast.Call,
     name_map: dict[str, str],
@@ -190,26 +216,6 @@ def check_call(
     """Validate one ``monkeypatch.setattr(...)`` call. Returns None on OK."""
     if not call.args:
         return None
-
-    # `raising=False` / `create=True` DECLARE the target as optional, so a
-    # missing attribute is the documented case rather than drift. This check's
-    # own rationale — "the patched-in stub silently shadows nothing, so the test
-    # passes without exercising the real code path" — does not hold when the
-    # author said the attribute may not be there.
-    #
-    # Concretely: `os.sched_getaffinity` is Linux-only, and
-    # `tests/unit/scripts/test_rsi_a9_c4.py` patches it with `raising=False` to
-    # drive `available_concurrency()`'s fallback chain. Flagging that made
-    # `just pre-push` red on main for every macOS developer, on a test that is
-    # correct — a false positive that costs the local gate its meaning while CI
-    # (Linux) stays green and never sees it.
-    for kw in call.keywords:
-        if kw.arg in ("raising", "create") and isinstance(kw.value, ast.Constant):
-            declared_optional = (kw.arg == "raising" and kw.value.value is False) or (
-                kw.arg == "create" and kw.value.value is True
-            )
-            if declared_optional:
-                return None
 
     first = _resolve_target(call.args[0], name_map)
     if first is None:
@@ -241,6 +247,25 @@ def check_call(
     chain = [*([] if not remainder else remainder.split(".")), attr]
 
     if _walk_attrs(mod, chain):
+        return None
+
+    # The exemption lands HERE, on the MISSING verdict alone, and not earlier.
+    # `raising=False` declares the ATTRIBUTE optional; it says nothing about
+    # whether the target resolves or the module imports, so UNRESOLVED /
+    # UNIMPORTABLE / SKIPPED above must still report. An earlier return dropped
+    # those two streams as a side effect (UNRESOLVED 10->7, UNIMPORTABLE
+    # 478->473) — signal loss well outside the rationale.
+    #
+    # Motivating case: `os.sched_getaffinity` is Linux-only, and
+    # `tests/unit/scripts/test_rsi_a9_c4.py` patches it with `raising=False` to
+    # drive `available_concurrency()`'s fallback chain. Flagging that made
+    # `just pre-push` red on main for every macOS developer, on a test that is
+    # correct, while CI (Linux) stayed green and never saw it.
+    #
+    # Known and accepted: this also exempts an attribute that exists today and
+    # is renamed later, if the call already carried `raising=False`. That is
+    # inherent to honouring the declaration.
+    if _declares_optional_attr(call):
         return None
     return Finding(file, call.lineno, target_display, "MISSING")
 

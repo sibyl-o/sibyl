@@ -49,6 +49,7 @@ import argparse
 import difflib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -107,17 +108,37 @@ def count_alembic_migrations() -> int:
 
 def count_r_files() -> int:
     """R scripts repo-wide (r_strategies/ flywheel suite + domain bayesian/
-    ingestion scripts), excluding .venv/renv/.git — matches /sync Layer 1."""
-    # `.claude` holds Workflow-run git worktrees — full repo copies, gitignored
-    # but invisible to `find`/`rglob`, which do not read .gitignore. With 15 of
-    # them present this counter read 1360 R files against a true 85, and
-    # `just stats-fix` would have written that into README as fact.
-    skip = {".venv", "renv", ".git", ".claude", "node_modules", "_build"}
-    return sum(
-        1
-        for p in REPO_ROOT.rglob("*.R")
-        if not skip & set(p.relative_to(REPO_ROOT).parts)
-    )
+    ingestion scripts), excluding .venv/renv/.git — matches /sync Layer 1.
+
+    Asks git rather than walking the tree. ``rglob`` does not read
+    ``.gitignore``, so it descended into the gitignored worktrees under
+    ``.claude/worktrees/`` — 15 full repo copies — and returned 1360 against a
+    true 85, which ``just stats-fix`` would then have written into README as
+    fact. A name-based skip set needs a new entry for every future dump
+    directory; asking git is correct by construction.
+
+    ``renv/`` stays excluded by pathspec, not by accident: ``renv/activate.R``
+    IS tracked, but it is renv's own bootstrap rather than a Sibyl script, and
+    the documented Layer-1 command excludes it. Dropping the pathspec silently
+    moves the published stat 85 -> 86.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z", "--", "*.R", ":(exclude)renv/"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        # Not a git checkout (sdist / tarball): fall back to the walk, with a
+        # skip set wide enough to cover the worktree dump directories.
+        skip = {".venv", "renv", ".git", ".claude", "node_modules", "_build"}
+        return sum(
+            1
+            for p in REPO_ROOT.rglob("*.R")
+            if not skip & set(p.relative_to(REPO_ROOT).parts)
+        )
+    return out.count(b"\0")
 
 
 def compute_stats() -> dict[str, int]:

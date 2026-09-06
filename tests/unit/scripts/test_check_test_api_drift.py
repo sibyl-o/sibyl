@@ -134,8 +134,8 @@ def test_unresolved_target_skipped_silently(tmp_path):
     assert all(f.kind != "MISSING" for f in findings)
 
 
-def test_a_declared_optional_target_is_not_drift(tmp_path):
-    """`raising=False` / `create=True` say the attribute may not exist.
+def test_a_declared_optional_attr_is_not_drift(tmp_path):
+    """`raising=False` says the attribute may not exist, so absence is not drift.
 
     `os.sched_getaffinity` is Linux-only, and `test_rsi_a9_c4.py` patches it
     with `raising=False` precisely to drive `available_concurrency()`'s fallback
@@ -152,8 +152,6 @@ def test_a_declared_optional_target_is_not_drift(tmp_path):
             import json
             def test_a(monkeypatch):
                 monkeypatch.setattr(json, "definitely_not_a_real_attr", lambda: 1, raising=False)
-            def test_b(monkeypatch):
-                monkeypatch.setattr(json, "also_not_there", lambda: 1, create=True)
             """
         )
     )
@@ -175,6 +173,71 @@ def test_that_exemption_does_NOT_hide_a_real_miss(tmp_path):
             import json
             def test_a(monkeypatch):
                 monkeypatch.setattr(json, "definitely_not_a_real_attr", lambda: 1)
+            """
+        )
+    )
+    findings = mod.scan_file(test_file)
+    assert any(f.kind == "MISSING" for f in findings)
+
+
+def test_raising_false_does_not_suppress_UNIMPORTABLE(tmp_path):
+    """The exemption is scoped to MISSING and must not eat other verdicts.
+
+    `raising=False` declares the ATTRIBUTE optional. It says nothing about
+    whether the module imports. Placing the exemption before target resolution
+    dropped UNRESOLVED 10->7 and UNIMPORTABLE 478->473 as a side effect — signal
+    loss outside the rationale, and the kind of silent narrowing that makes a
+    gate's counts stop meaning anything.
+    """
+    mod = _load_module()
+    test_file = tmp_path / "test_unimportable.py"
+    test_file.write_text(
+        textwrap.dedent(
+            """
+            def test_a(monkeypatch):
+                monkeypatch.setattr(
+                    "no_such_top_level_pkg_xyz.mod.attr", lambda: 1, raising=False
+                )
+            """
+        )
+    )
+    kinds = {f.kind for f in mod.scan_file(test_file)}
+    assert "UNIMPORTABLE" in kinds, kinds
+
+
+def test_positional_raising_is_not_exempted(tmp_path):
+    """Documents the deliberate keyword-only limit: this gate fails CLOSED.
+
+    `setattr(target, name, value, False)` is legal pytest. It is NOT exempted —
+    the author's fix (write the literal keyword) is trivial, and reading a
+    positional would widen the exemption for no real gain.
+    """
+    mod = _load_module()
+    test_file = tmp_path / "test_positional.py"
+    test_file.write_text(
+        textwrap.dedent(
+            """
+            import json
+            def test_a(monkeypatch):
+                monkeypatch.setattr(json, "definitely_not_a_real_attr", lambda: 1, False)
+            """
+        )
+    )
+    findings = mod.scan_file(test_file)
+    assert any(f.kind == "MISSING" for f in findings)
+
+
+def test_non_literal_raising_is_not_exempted(tmp_path):
+    """`raising=flag` cannot be read statically, so it must not exempt."""
+    mod = _load_module()
+    test_file = tmp_path / "test_nonliteral.py"
+    test_file.write_text(
+        textwrap.dedent(
+            """
+            import json
+            flag = False
+            def test_a(monkeypatch):
+                monkeypatch.setattr(json, "definitely_not_a_real_attr", lambda: 1, raising=flag)
             """
         )
     )
