@@ -111,9 +111,9 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
   live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
   Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  ~1320 Python source files (~31.2K Python unit collected + 819 integration tests),
-  ~450K src LOC, 65 alembic migrations, 496 deploy units (as of
-  2026-08-31). NEW 2026-08-30: nfl_props record-only Kalshi prop-ladder observer
+  ~1332 Python source files (~31.2K Python unit collected + 819 integration tests),
+  ~459K src LOC, 65 alembic migrations, 500 deploy units (as of
+  2026-09-05). NEW 2026-08-30: nfl_props record-only Kalshi prop-ladder observer
   (NOT a trading domain; migrations 064/065; prereg LOCKED, first look ~Sep 22). R-strategy
   flywheel suite (r_strategies/, 41 .R files — 37 discoverable wave-2-P1 sleeves
   [35 scoring + 2 null] + shared _common.R + 3 retired) feeds the `rstrat`
