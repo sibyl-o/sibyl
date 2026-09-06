@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl paper-book dormancy alert timer (daily 18:30 ET, after market close)
+Description=Sibyl paper-book dormancy alert timer (daily 18:30 CT (19:30 ET), after market close)
 
 [Timer]
 # Daily, after US market close — the paper books trade on intraday/daily cadence, so a

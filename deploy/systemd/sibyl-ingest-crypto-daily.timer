@@ -2,7 +2,23 @@
 Description=Sibyl crypto daily ingestion timer (07:00 UTC = 02:00 EST, after equities)
 
 [Timer]
-OnCalendar=*-*-* 07:00:00
+# ZONE PINNED, TIME UNCHANGED. This unit documented a UTC instant but a bare
+# OnCalendar resolves in the HOST zone, so it has always fired at this
+# wall-clock time in America/New_York. Naming the zone changes nothing about
+# WHEN it runs; it only stops the schedule and the prose describing two
+# different instants, and pins it against a host-timezone change.
+# Whether the documented UTC time was the real intent is an OPEN OPERATOR
+# QUESTION (#2117): moving it there would run this 4-5h EARLIER, toward the
+# upstream feeds it depends on, and that has never been tested.
+# TZ-DEFERRED(2026-10-15): pinned at the host-local time this unit ALREADY
+# fired, not the UTC its text documents. Moving it to that UTC would run it
+# 4-5h EARLIER, toward upstream feeds whose availability at that hour has
+# never been measured — so the pin is a HOLD, not a decision that this time
+# is right. Resolve by measuring when the upstream data is actually complete
+# (feed mtime / first-available timestamp), then either move the schedule to
+# the documented UTC or rewrite the text to say the local time is intended.
+# This waiver EXPIRES on the date above and the check reopens the finding.
+OnCalendar=*-*-* 07:00:00 America/New_York
 Persistent=true
 RandomizedDelaySec=300
 

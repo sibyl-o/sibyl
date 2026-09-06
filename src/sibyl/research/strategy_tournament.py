@@ -389,7 +389,16 @@ class StrategyTournament(Tournament):
                 (r.ic for n, r in cohort.items() if n != challenger_name and r.ic is not None),
                 default=None,
             )
-            if this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta and (
+            # An unresolvable bar ends the streak rather than extending it, and
+            # must not raise: a lead is a claim measured AGAINST something, so
+            # with no bar there is nothing to have led. This mirrors the base
+            # class's guard because this method is a second copy of that logic —
+            # and the copy is exactly why a diff-scoped type check could not see
+            # it when `_baseline_reference_ic()` widened to `float | None`.
+            _bar = self._baseline_reference_ic()
+            if _bar is None:
+                break
+            if this_r.ic > _bar + self.promotion_ic_delta and (
                 best_other is None or this_r.ic > best_other
             ):
                 # #2006: spacing is checked AFTER the lead decision here for the

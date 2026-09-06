@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl-DX Festina source writer — daily 22:15 ET
+Description=Sibyl-DX Festina source writer — daily 22:15 CT
 # 22:15 ET = 21:15 Central. Fires 15 minutes before
 # sibyl-festina-ocaml-scoring.timer (21:30 Central / 22:30 ET) so that
 # the Python consumer always reads fresh IPC artifacts. Matches the

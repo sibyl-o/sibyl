@@ -5,6 +5,7 @@
 - **Author:** raold (with Claude Code)
 - **Supersedes:** the `RELEASE.md` "major = GA milestone" semantics (now spent on v1.0.0)
 - **Derives into:** `docs/ROADMAP.md`, `docs/adr/019-v2-ga-readiness.md`, a `docs/RELEASE.md` fix, and (later) a v3 PnL-gate ADR
+- **Superseded (v8 soak item, 2026-09-01):** the `equities_v8_use_meta_features` shadow is label VOID (2026-09-01; artifact lost, retired-basis metrics — see `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`); the soak cannot conclude.
 
 ---
 

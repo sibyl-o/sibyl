@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl weekly equities retrain (Sat 11:00 ET, after morning ingest)
+Description=Sibyl weekly equities retrain (Sat 11:00 CT, after morning ingest)
 
 [Timer]
 # Sat 11:00 Central (12:00 ET) — ingest-equities (06:00 ET) has finished

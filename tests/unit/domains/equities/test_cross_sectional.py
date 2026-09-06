@@ -543,3 +543,40 @@ def test_portfolio_weights_per_position_respects_min(
     for t, w in weights.items():
         if w > 0:
             assert w >= 1_000.0
+
+
+# ------------------------------------------------------------------ #
+#  VS-10: the per-period series the aggregate is the mean of          #
+# ------------------------------------------------------------------ #
+
+
+def test_compute_rank_ic_exposes_the_per_period_series(returns_df_large: pd.DataFrame) -> None:
+    rng = np.random.default_rng(7)
+    df = returns_df_large.copy()
+    df["pred"] = df["fwd_return"] + rng.normal(0.0, 0.01, len(df))
+    res = compute_rank_ic(df["pred"].to_numpy(), df["fwd_return"].to_numpy(), df["date"].to_numpy())
+
+    assert res.n_periods == 3
+    assert len(res.ics) == len(res.period_keys) == len(res.n_per_period) == 3
+    assert res.period_keys == ("2024-01-01", "2024-01-02", "2024-01-03")
+    assert res.n_per_period == (25, 25, 25)
+    assert float(np.mean(res.ics)) == pytest.approx(res.rank_ic, abs=1e-5)
+    assert all(-1.0 <= ic <= 1.0 for ic in res.ics)
+
+
+def test_compute_rank_ic_series_skips_thin_dates_and_keys_tz_aware_by_utc_date() -> None:
+    rng = np.random.default_rng(3)
+    dates = pd.to_datetime(["2024-03-04", "2024-03-05"], utc=True)
+    rows = [{"date": dates[0], "pred": rng.normal(), "actual": rng.normal()} for _ in range(25)] + [
+        {"date": dates[1], "pred": rng.normal(), "actual": rng.normal()} for _ in range(5)
+    ]
+    df = pd.DataFrame(rows)
+    res = compute_rank_ic(df["pred"].to_numpy(), df["actual"].to_numpy(), df["date"].to_numpy())
+    assert res.n_periods == 1
+    assert res.period_keys == ("2024-03-04",)  # the 5-name date is skipped, not keyed
+    assert res.n_per_period == (25,)
+
+
+def test_compute_rank_ic_empty_result_has_empty_series() -> None:
+    res = compute_rank_ic(np.array([]), np.array([]), np.array([]))
+    assert res.ics == () and res.period_keys == () and res.n_per_period == ()

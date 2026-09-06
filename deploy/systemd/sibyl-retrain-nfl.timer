@@ -1,11 +1,18 @@
 [Unit]
-Description=Sibyl weekly NFL retrain — Sun 03:00 UTC
+Description=Sibyl weekly NFL retrain — Sun 06:30 UTC
 
 [Timer]
-# Sunday 03:00 UTC — 30 min after the nhl retrain to spread I/O (mlb 02:00,
-# nhl 02:30). Versioned candidates flow through the fail-closed
-# sports_promotion gate; a non-promoting week is a normal outcome.
-OnCalendar=Sun *-*-* 03:00:00 UTC
+# INVARIANT (issue #2069): this unit must start after retrain-mlb's
+# jitter-adjusted worst-case end. mlb is Type=oneshot, so TimeoutStartSec
+# bounds its TOTAL runtime: 02:00 + 600s jitter + 4h cap + stop tail
+# ~= 06:12 worst case. 06:30 (+ our own <=600s jitter) clears it with
+# ~18 min headroom — re-derive before raising either unit's timeout or
+# jitter (mlb's timer carries the matching back-reference). The old 03:00
+# slot staggered STARTS but overlapped BUDGETS with a second Nice=0/4h
+# unit (#1959). nhl keeps 02:30 (Nice=10, 2h cap). Versioned candidates
+# flow through the fail-closed sports_promotion gate; a non-promoting
+# week is a normal outcome.
+OnCalendar=Sun *-*-* 06:30:00 UTC
 Persistent=true
 RandomizedDelaySec=600
 Unit=sibyl-retrain-nfl.service

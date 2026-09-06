@@ -124,6 +124,10 @@ class TestExtractCauseHint:
         # so the generic pattern skips it) then OllamaError — without a specific
         # entry the digest would label it "Unhandled exception: OllamaError",
         # which is misleading (it IS caught) and not actionable.
+        # OPS_TICKET #2908: the specific "Ollama read timeout after N" pattern now
+        # wins over the generic OllamaError pattern, so the hint LEADS with the
+        # read-timeout advice rather than "restart Ollama" — which survives only
+        # as a conditional wedge escape hatch at the end.
         lines = [
             "Traceback (most recent call last):",
             "  File '.../httpx/_client.py', line 942, in _send_handling_auth",
@@ -138,7 +142,9 @@ class TestExtractCauseHint:
         ]
         hint = extract_cause_hint(lines)
         assert "Ollama" in hint
-        assert "systemctl" in hint
+        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint  # read-timeout-specific hint
+        assert hint.index("SIBYL_OLLAMA_READ_TIMEOUT") < hint.index("systemctl")
+        assert "wedged" in hint
         assert "Unhandled exception" not in hint
 
     def test_concise_backend_error_line_matches_too(self) -> None:
@@ -147,10 +153,23 @@ class TestExtractCauseHint:
         # class name, so a pattern matching only 'OllamaError:' would cover
         # exactly the traceback format this same change stops producing.
         # This is the line the journal actually shows going forward.
+        # OPS_TICKET #2908: read timeout lines now get the specific timeout hint.
         lines = [
             "2026-08-15 01:41:10 ERROR LLM backend error for item 9/82: "
             "Ollama read timeout after 300.0s: timed out",
         ]
+        hint = extract_cause_hint(lines)
+        assert "Ollama" in hint
+        # LEADS with the timeout-specific advice: a restart is the wrong FIRST
+        # move for a timeout, so it may only appear later and conditionally.
+        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint
+        assert hint.index("SIBYL_OLLAMA_READ_TIMEOUT") < hint.index("systemctl")
+        assert "wedged" in hint  # the conditional escape hatch is still offered
+
+    def test_ollama_connection_refused_still_gives_restart_hint(self) -> None:
+        # OPS_TICKET #2908: connection-refused errors are NOT read timeouts —
+        # they indicate Ollama is actually down and "restart" IS the right action.
+        lines = ["OllamaError: Ollama connection refused at http://localhost:11434"]
         hint = extract_cause_hint(lines)
         assert "Ollama" in hint
         assert "systemctl" in hint
@@ -161,6 +180,66 @@ class TestExtractCauseHint:
         hint = extract_cause_hint(lines)
         assert "Ollama" in hint
         assert "systemctl" in hint
+
+    def test_preflight_backend_down_matches_ollama_hint(self) -> None:
+        # OPS_TICKET #2876: run_batch's pre-flight fast-abort path ("run_batch:
+        # Ollama pre-flight failed (backend_down) — ...") was the only Ollama
+        # failure format NOT matched by the pattern. A clean pre-flight abort is
+        # the BEST failure mode (one log line, no 5×timeout grind), yet it
+        # produced the least actionable hint — "Exited with status 2" — instead
+        # of the Ollama restart/pull advice.
+        lines = [
+            "run_batch: Ollama pre-flight failed (backend_down) — "
+            "Ollama not reachable at http://localhost:11434 (connection refused)",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "Ollama" in hint
+        assert "systemctl" in hint
+        assert "Exited with status" not in hint
+
+    def test_preflight_model_missing_matches_ollama_hint(self) -> None:
+        # The model_missing pre-flight path emits the same prefix format and
+        # must receive the same actionable pull hint (OPS_TICKET #2876).
+        lines = [
+            "run_batch: Ollama pre-flight failed (model_missing) — "
+            "model 'llama3.1:8b' not available in Ollama (run: ollama pull llama3.1:8b)",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "Ollama" in hint
+        assert "systemctl" in hint
+        assert "Exited with status" not in hint
+
+    def test_read_timeout_hint_wins_over_generic_ollama_hint(self) -> None:
+        # "Ollama read timeout after N" must match the timeout-specific pattern
+        # (placed before the generic OllamaError pattern) so the hint advises
+        # checking load / raising the timeout, not restarting Ollama.
+        lines = ["Ollama read timeout after 300.0s: timed out"]
+        hint = extract_cause_hint(lines)
+        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint
+        # The load/timeout advice must come FIRST; `systemctl restart ollama`
+        # survives only as the explicitly conditional wedge escape hatch, so an
+        # operator whose every item times out is not dead-ended.
+        assert hint.index("SIBYL_OLLAMA_READ_TIMEOUT") < hint.index("systemctl")
+        assert "wedged" in hint
+        assert "if EVERY item times out" in hint
+
+    def test_read_timeout_hint_wins_over_preflight_failed_hint(self) -> None:
+        # Precedence artifact for the #1897 x #1872 rebase (panel F12): #1872
+        # extended the generic Ollama pattern to a THIRD alternative,
+        # "run_batch: Ollama pre-flight failed", and #1897 added the
+        # timeout-specific pattern as a separate, earlier tuple entry. A journal
+        # tail carrying BOTH a timeout-specific line AND a generic-pattern line
+        # (here, the new pre-flight alternative) must still resolve to the
+        # timeout-specific hint — proving the rebase kept the timeout pattern
+        # ordered ahead of the full 3-alternative generic pattern, not just the
+        # pre-#1872 2-alternative one.
+        lines = [
+            "Ollama read timeout after 300.0s: timed out",
+            "run_batch: Ollama pre-flight failed (backend_down) — "
+            "Ollama not reachable at http://localhost:11434 (connection refused)",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "SIBYL_OLLAMA_READ_TIMEOUT" in hint
 
     def test_first_match_wins(self) -> None:
         # ModuleNotFoundError pattern comes first; status code shouldn't override.
@@ -636,6 +715,79 @@ class TestSynthesizeCauseHint:
         assert "status 1" in hint
         assert "OPS #1891" not in hint
         assert "reset-failed" not in hint
+
+    def test_disabled_failed_unit_reports_exit_code_not_disabled(self) -> None:
+        # OPS_TICKET #2957: sibyl-weekly-pm-letter.service is timer-triggered.
+        # Only the timer is enabled; the service itself is correctly
+        # UnitFileState=disabled (the [Install] block exists but systemctl enable
+        # was never run — only the .timer needs enabling for timer-driven oneshots).
+        # The timer fired, the script exited non-zero, and the journal aged out
+        # before the OPS ticket was generated. The hint must report the EXIT CODE,
+        # NOT the misleading "Unit is disabled — it won't start at boot / enable
+        # it" — a disabled timer-driven service is expected, not the cause.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-weekly-pm-letter.service",
+        )
+        assert hint
+        assert "exited non-zero" in hint
+        assert "status 1" in hint
+        # Must NOT mis-diagnose the expected disabled state as the cause.
+        assert "won't start at boot" not in hint
+        assert "systemctl enable --now" not in hint
+
+    def test_disabled_failed_unit_carries_recurrence_note_when_known(self) -> None:
+        # A disabled+failed unit that IS in _KNOWN_RECURRING_ONESHOTS gets the
+        # recurrence note appended, same as a static+failed known unit.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "1",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-weekly-pm-letter.service",
+        )
+        assert "exited non-zero" in hint
+        assert "status 1" in hint
+        # The weekly-pm-letter recurrence note names Ollama as the root cause.
+        assert "ollama" in hint.lower()
+        assert "reset-failed" in hint
+
+    def test_disabled_inactive_unit_still_gets_disabled_hint(self) -> None:
+        # Guard: the fix must NOT suppress the "disabled" hint for units that
+        # were never started (inactive + no result). Those genuinely need enabling.
+        props = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Type": "simple",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+            "Result": "",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-some-daemon.service",
+        )
+        assert hint
+        assert "disabled" in hint.lower()
+        assert "enable" in hint.lower()
 
     def test_failed_empty_journal_signal_is_named(self) -> None:
         props = {

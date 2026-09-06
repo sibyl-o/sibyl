@@ -88,6 +88,14 @@ echo "  pytest_changed: ${#unique_dirs[@]} dir(s) — ${unique_dirs[*]}"
 # nothing matching a marker expression (e.g. no serial tests, or only
 # integration tests). Treat it as a no-op pass, matching the "pre-push stays
 # green when there's nothing to run" intent documented above.
+#
+# Worktree fix: xdist workers inherit sys.executable from the pytest binary,
+# which points at the MAIN checkout's venv (the worktree venv has no pytest).
+# Without PYTHONPATH the workers import sibyl from the main checkout's src/,
+# not the worktree's — so tests for branch-only changes fail. Prepending
+# $repo_root/src ensures workers load the branch's code. In the main checkout
+# this is a no-op (the .pth file already has the same path on sys.path).
+export PYTHONPATH="${repo_root}/src${PYTHONPATH:+:${PYTHONPATH}}"
 set +e
 uv run pytest "${unique_dirs[@]}" -q -m 'not integration and not serial'
 par_rc=$?

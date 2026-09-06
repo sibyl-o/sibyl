@@ -8,6 +8,7 @@ Wants=network-online.target
 # textfile collector to pick up.
 
 [Service]
+# Scope-ambiguous and disabled in both scopes: %h-based user-mode default vs a /var/lib/prometheus-textfile system mode (root need). Decide identity at re-enable, not in the sweep
 Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
 # Default to a user-writable path for the --user-mode install. Override

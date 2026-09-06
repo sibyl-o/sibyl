@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl Festina IC alert timer (Fri 18:00 ET)
+Description=Sibyl Festina IC alert timer (Fri 18:00 CT)
 
 [Timer]
 # Fri 18:00 Central (19:00 ET) — after market close; runs that have

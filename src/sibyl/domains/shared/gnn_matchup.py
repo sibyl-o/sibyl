@@ -31,6 +31,13 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.atomic_io import (
+    CheckpointIntegrityError,
+    atomic_checkpoint_save,
+    atomic_torch_save,
+    sha256_file,
+)
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -743,11 +750,19 @@ class GNNMatchupModel:
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        torch.save(
-            self._encoder.state_dict(),  # type: ignore[union-attr]
-            save_dir / "encoder.pt",
-        )
-        torch.save(
+        # classifier.pt is a RESIDUAL extra file (brief: multi-file sites
+        # don't force into the 2-file helper) — written FIRST, atomic on its
+        # own via atomic_torch_save, whose returned hash we stamp into meta
+        # as "classifier_sha256" BEFORE the pair commit below. Ordering
+        # analysis: a crash after this rename but before the config commit
+        # leaves a NEW classifier.pt beside an OLD config still carrying the
+        # OLD classifier hash — loud mismatch at load (below). A crash
+        # between the config commit and the encoder rename is caught by the
+        # PRIMARY (encoder) hash check. So every crash state is
+        # loud-or-consistent; only a legacy config (no classifier_sha256
+        # key) takes the documented one-shot legacy branch, same accepted
+        # class as #2101's transition.
+        classifier_sha256 = atomic_torch_save(
             self._classifier.state_dict(),  # type: ignore[union-attr]
             save_dir / "classifier.pt",
         )
@@ -755,9 +770,17 @@ class GNNMatchupModel:
         meta = {
             "input_dim": self._input_dim,
             "fitted": self._fitted,
+            "classifier_sha256": classifier_sha256,
             **asdict(self.config),
         }
-        (save_dir / "config.json").write_text(json.dumps(meta, indent=2))
+        # Config committed FIRST (carrying the staged weights' hash), weights
+        # renamed LAST: every crash state is consistent or fails loud at load.
+        atomic_checkpoint_save(
+            self._encoder.state_dict(),  # type: ignore[union-attr]
+            save_dir / "encoder.pt",
+            meta,
+            save_dir / "config.json",
+        )
 
     @classmethod
     def load(cls, path: str) -> GNNMatchupModel:
@@ -777,6 +800,31 @@ class GNNMatchupModel:
         _check_torch()
         load_dir = Path(path)
         meta = json.loads((load_dir / "config.json").read_text())
+        encoder_weights_path = load_dir / "encoder.pt"
+        expected_sha256 = meta.get("weights_sha256")
+        if expected_sha256 is not None:
+            actual_sha256 = sha256_file(encoder_weights_path)
+            if actual_sha256 != expected_sha256:
+                raise CheckpointIntegrityError(
+                    f"gnn_matchup checkpoint at {load_dir}: weights_sha256 mismatch "
+                    f"(config expects {expected_sha256}, weights file hashes to "
+                    f"{actual_sha256}) — config.json and encoder.pt come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before weights_sha256 existed — load as before.
+
+        classifier_weights_path = load_dir / "classifier.pt"
+        expected_classifier_sha256 = meta.get("classifier_sha256")
+        if expected_classifier_sha256 is not None:
+            actual_classifier_sha256 = sha256_file(classifier_weights_path)
+            if actual_classifier_sha256 != expected_classifier_sha256:
+                raise CheckpointIntegrityError(
+                    f"gnn_matchup checkpoint at {load_dir}: classifier_sha256 mismatch "
+                    f"(config expects {expected_classifier_sha256}, weights file hashes "
+                    f"to {actual_classifier_sha256}) — config.json and classifier.pt come "
+                    "from different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before classifier_sha256 existed — load as before.
 
         config = GNNMatchupConfig(
             hidden_dim=meta.get("hidden_dim", 64),
@@ -795,14 +843,14 @@ class GNNMatchupModel:
 
         model._encoder.load_state_dict(  # type: ignore[union-attr]
             torch.load(
-                load_dir / "encoder.pt",
+                encoder_weights_path,
                 weights_only=True,
                 map_location="cpu",
             ),
         )
         model._classifier.load_state_dict(  # type: ignore[union-attr]
             torch.load(
-                load_dir / "classifier.pt",
+                classifier_weights_path,
                 weights_only=True,
                 map_location="cpu",
             ),

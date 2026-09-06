@@ -368,3 +368,62 @@ class TestTorchUnavailable:
         model = TabNetModel()
         with pytest.raises(ImportError, match="PyTorch"):
             model.predict_proba(np.zeros((10, 5)))
+
+
+@pytest.mark.skipif(not HAS_TORCH, reason="torch required")
+class TestTabNetCheckpointIntegrity:
+    """CKPT-FU-2: weights-hash commit-marker checks for the atomic save()/load()."""
+
+    def _make_fitted_model(self) -> TabNetModel:
+        X, y = _make_data(n=40, n_features=4)
+        model = TabNetModel(config=_small_config(n_epochs=2))
+        model.fit(X, y)
+        return model
+
+    def test_save_load_records_matching_hash(self, tmp_path: Path) -> None:
+        import hashlib
+        import json
+
+        model = self._make_fitted_model()
+        save_dir = tmp_path / "tabnet"
+        model.save(save_dir)
+
+        config = json.loads((save_dir / "config.json").read_text())
+        assert "weights_sha256" in config
+
+        actual = hashlib.sha256((save_dir / "tabnet.pt").read_bytes()).hexdigest()
+        assert config["weights_sha256"] == actual
+
+        loaded = TabNetModel.load(save_dir)
+        assert loaded._fitted
+
+    def test_torn_pair_raises_checkpoint_integrity_error(self, tmp_path: Path) -> None:
+        from sibyl.atomic_io import CheckpointIntegrityError
+
+        model = self._make_fitted_model()
+        other = self._make_fitted_model()
+
+        save_dir = tmp_path / "tabnet"
+        model.save(save_dir)
+        other_dir = tmp_path / "tabnet_other"
+        other.save(other_dir)
+
+        (save_dir / "tabnet.pt").write_bytes((other_dir / "tabnet.pt").read_bytes())
+
+        with pytest.raises(CheckpointIntegrityError):
+            TabNetModel.load(save_dir)
+
+    def test_legacy_artifact_without_hash_still_loads(self, tmp_path: Path) -> None:
+        import json
+
+        model = self._make_fitted_model()
+        save_dir = tmp_path / "tabnet"
+        model.save(save_dir)
+
+        config_path = save_dir / "config.json"
+        config = json.loads(config_path.read_text())
+        del config["weights_sha256"]
+        config_path.write_text(json.dumps(config, indent=2))
+
+        loaded = TabNetModel.load(save_dir)
+        assert loaded._fitted

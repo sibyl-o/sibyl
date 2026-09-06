@@ -1,0 +1,70 @@
+# Out-of-band census of the self-hosted runner pool.
+#
+# EVERY OTHER FLEET CHECK RUNS ON THE FLEET. `nightly.yml`'s `runner-roll-call`
+# occupies all 8 shards so each runner reports in — a mechanism that requires the
+# runners to be working. On 2026-09-01 all 8 were still registered to the
+# pre-migration repo, `total_count` was 0, and every self-hosted job queued
+# forever, the roll-call included. It did not fail; it never ran. 20 of 26 jobs
+# are self-hosted, and the 6 on `ubuntu-latest` were the only ones still
+# reporting.
+#
+# So this job runs GitHub-hosted, on purpose. It is the one check that still
+# works when the fleet is the thing that is broken.
+name: runner-census
+
+on:
+  schedule:
+    # Every 6 hours, off the hour. Detection LATENCY was never the problem —
+    # the pool sat orphaned for an unknown number of days — and GitHub bills a
+    # whole minute per partial job, so `0 */2` is ~365 runs/month, ~12% of the
+    # Team plan's 3,000 included Linux minutes, for latency nobody needs. The
+    # offset avoids the top of the hour, GitHub's documented high-load window
+    # where scheduled runs are delayed or dropped.
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read      # `gh run list` for roll-call recency; a permissions block
+                     # sets every unlisted scope to none, so this must be named.
+
+concurrency:
+  group: runner-census
+  cancel-in-progress: false
+
+jobs:
+  census:
+    # NEVER `self-hosted`. That is the entire point of this file; a census that
+    # runs on the pool it counts reports nothing exactly when it matters.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # SEC-4
+
+      - name: Census the runner pool
+        env:
+          # NOT `secrets.GITHUB_TOKEN`. Listing self-hosted runners requires
+          # repository Administration:read, which is not an available workflow
+          # `permissions:` scope — a workflow token CANNOT do it, and the script
+          # reports BROKEN (exit 1) rather than healthy when denied. Set
+          # RUNNER_CENSUS_TOKEN to a fine-grained PAT with Administration:read.
+          # Falls back to GITHUB_TOKEN so the failure is a loud BROKEN rather
+          # than a silent misconfiguration.
+          # TWO TOKENS, BY LEAST PRIVILEGE — the two calls need different
+          # permissions and no single cheap credential has both.
+          #   runner list  -> Administration:read. GITHUB_TOKEN can NEVER have
+          #                   this; it is not an available `permissions:` scope.
+          #   workflow runs -> Actions:read. A minimal fine-grained PAT does not
+          #                   carry it, and widening the PAT would over-scope the
+          #                   more dangerous credential to save configuring the
+          #                   safer one.
+          # Verified 2026-09-01 against the real PAT: Administration:read OK,
+          # Actions:read 403 — which is why these are separate.
+          GH_TOKEN: ${{ secrets.RUNNER_CENSUS_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN_ACTIONS: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Exit 1 = the census itself is broken; exit 2 = the pool is deficient.
+          # Both fail the job; the codes tell a reader which happened.
+          python3 scripts/check_runner_census.py --repo "${GITHUB_REPOSITORY}"

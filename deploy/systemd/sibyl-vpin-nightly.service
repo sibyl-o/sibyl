@@ -8,6 +8,14 @@ Wants=network-online.target
 # data/vpin_nightly/rolling.jsonl. Non-destructive.
 
 [Service]
+# Run as sibyl (2026-09-05 fleet sweep, generalizing #2118 / audit 2026-06-09 #37):
+# root-run units minted root-owned artifacts that sibyl-user consumers can no
+# longer replace under the atomic-save inode semantics (#2101). sibyl carries
+# docker/render/video/systemd-journal groups; /etc/sibyl/env is 0640 root:sibyl.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
+Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 Environment=SIBYL_DATA_DIR=/home/sibyl/sibyl/data

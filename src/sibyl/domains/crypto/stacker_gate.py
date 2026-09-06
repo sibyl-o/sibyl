@@ -150,6 +150,18 @@ def evaluate_stacker_brier_gate(
         )
 
     baseline_ic = tournament.baseline_ic
+    if baseline_ic is None:
+        # NO BAR, NO GATE. `baseline_ic` became `float | None` when the equities
+        # bar stopped being a hardcoded literal (ADR-028): a tournament whose bar
+        # has no resolvable provenance now reports None rather than a confident
+        # fossil. Refusing is the safe direction here — this gate ADMITS stacker
+        # members, so a missing threshold must never read as "everyone clears".
+        return StackerGateDecision(
+            passed=False,
+            reason="no_baseline_bar",
+            detail={"baseline_ic": None},
+            checked_at=checked_at,
+        )
     if not leaderboard:
         return StackerGateDecision(
             passed=False,

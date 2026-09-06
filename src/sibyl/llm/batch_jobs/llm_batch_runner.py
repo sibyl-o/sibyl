@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sibyl.llm.local_client import LLMBackendError as _LLMBackendError
+from sibyl.llm.local_client import OllamaReadTimeoutError as _OllamaReadTimeoutError
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +156,7 @@ def run_batch(
     max_concurrency: int = 1,
     max_consecutive_failures: int = DEFAULT_MAX_CONSECUTIVE_FAILURES,
     max_total_seconds: float | None = None,
+    max_retries_on_timeout: int = 1,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     temperature: float = DEFAULT_TEMPERATURE,
     system: str | None = None,
@@ -197,6 +199,14 @@ def run_batch(
         complete, partial-but-honest result set. Set it comfortably below the
         unit's ``TimeoutStartSec`` (leave margin for one in-flight call's read
         timeout). ``None`` (default) disables the budget. See OPS_TICKET #2772.
+    max_retries_on_timeout:
+        How many times to retry a single item on ``OllamaReadTimeoutError``
+        before marking it aborted. A read timeout means the server is alive but
+        temporarily slow (model loading, GPU/CPU contention) — a single retry
+        usually succeeds. Defaults to 1. Set to 0 to disable retries (legacy
+        behaviour). The circuit breaker is NOT incremented on a timeout that
+        succeeds after a retry; it IS incremented if all retry attempts fail.
+        See OPS_TICKET #2908.
     max_tokens, temperature, system:
         Passed through to ``messages.create``.
     client:
@@ -346,38 +356,81 @@ def run_batch(
             continue
 
         started = now()
-        try:
-            resp = client.messages.create(
-                model=model,
-                max_tokens=max_tokens,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=temperature,
-                system=system,
-            )
-        except _LLMBackendError as exc:
-            # Expected backend failure (down, timeout, model missing). The
-            # error message is self-describing; skip the full traceback to
-            # avoid polluting the journal with httpx internals that the
-            # incident-digest misreads as an "Unhandled exception"
-            # (OPS_TICKET #2829).
-            elapsed = now() - started
-            consecutive_failures += 1
-            logger.error("LLM backend error for item %d/%d: %s", idx, total, exc)
-            results.append(
-                BatchResult(
-                    item=item, raw="", parsed=None, error=f"llm_call: {exc}", elapsed_s=elapsed
+        # Read timeouts are transient (model warming up, brief GPU/CPU
+        # contention) — retry once before marking the item aborted.
+        # Connection errors and other LLMBackendErrors are NOT retried
+        # because they indicate a hard-down or misconfigured backend.
+        # (OPS_TICKET #2908)
+        _call_ok = False
+        _retry_budget = max_retries_on_timeout
+        while not _call_ok:
+            try:
+                resp = client.messages.create(
+                    model=model,
+                    max_tokens=max_tokens,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=temperature,
+                    system=system,
                 )
-            )
-            continue
-        except Exception as exc:
-            elapsed = now() - started
-            consecutive_failures += 1
-            logger.exception("LLM call failed for item %d/%d", idx, total)
-            results.append(
-                BatchResult(
-                    item=item, raw="", parsed=None, error=f"llm_call: {exc}", elapsed_s=elapsed
+                _call_ok = True
+            except _OllamaReadTimeoutError as exc:
+                if _retry_budget > 0:
+                    _retry_budget -= 1
+                    logger.warning(
+                        "LLM read timeout for item %d/%d (%.0fs elapsed); "
+                        "retrying (%d attempt(s) remaining)",
+                        idx,
+                        total,
+                        now() - started,
+                        _retry_budget,
+                    )
+                else:
+                    # Expected backend failure (down, timeout, model missing).
+                    # Skip the full traceback to avoid polluting the journal
+                    # with httpx internals the incident-digest misreads as an
+                    # "Unhandled exception" (OPS_TICKET #2829).
+                    elapsed = now() - started
+                    consecutive_failures += 1
+                    logger.error("LLM backend error for item %d/%d: %s", idx, total, exc)
+                    results.append(
+                        BatchResult(
+                            item=item,
+                            raw="",
+                            parsed=None,
+                            error=f"llm_call: {exc}",
+                            elapsed_s=elapsed,
+                        )
+                    )
+                    break
+            except _LLMBackendError as exc:
+                elapsed = now() - started
+                consecutive_failures += 1
+                logger.error("LLM backend error for item %d/%d: %s", idx, total, exc)
+                results.append(
+                    BatchResult(
+                        item=item,
+                        raw="",
+                        parsed=None,
+                        error=f"llm_call: {exc}",
+                        elapsed_s=elapsed,
+                    )
                 )
-            )
+                break
+            except Exception as exc:
+                elapsed = now() - started
+                consecutive_failures += 1
+                logger.exception("LLM call failed for item %d/%d", idx, total)
+                results.append(
+                    BatchResult(
+                        item=item,
+                        raw="",
+                        parsed=None,
+                        error=f"llm_call: {exc}",
+                        elapsed_s=elapsed,
+                    )
+                )
+                break
+        if not _call_ok:
             continue
 
         consecutive_failures = 0

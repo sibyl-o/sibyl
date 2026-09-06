@@ -16,12 +16,6 @@ Documentation and planning artifacts for Sibyl.
 | `RELEASE.md` | Release process + versioning |
 | `SECRETS.md` | Secrets / credential management reference |
 | `parallel-sessions.md` | Parallel Claude-session worktree workflow + postmortem |
-| `CI_GATES.md` | CI gate reference (lint/type/test/config/OpenAPI gates) |
-| `OPERATOR_ACTIONS.md` | Operator-only action catalog (manual sign-offs, promotions) |
-| `DEV_SETUP.md` | First-time Mac dev environment setup |
-| `RELEASE.md` | Release process + versioning |
-| `SECRETS.md` | Secrets / credential management reference |
-| `parallel-sessions.md` | Parallel Claude-session worktree workflow + postmortem |
 
 ## Subdirectories
 
@@ -30,6 +24,8 @@ Documentation and planning artifacts for Sibyl.
 | `adr/` | Architecture Decision Records (ADRs 001-013; index + numbering convention in `adr/README.md`) |
 | `api/` | Generated API specs (e.g. `portal_openapi.yaml`) |
 | `audit/` | Audit-framework outputs / findings |
+| `preregistration/` | Pre-registered experiment/amendment protocols (calibration studies, decision protocols) — signed before data collection |
+| `adjudications/` | Verdict Shepherd draft adjudication memos, one per campaign/id |
 | `audits/` | Code audits, expert panel reports, dashboard audits (date-prefixed) |
 | `decisions/` | Dated investigation notes and validation decisions |
 | `festina/` | Festina operating-mode design notes |

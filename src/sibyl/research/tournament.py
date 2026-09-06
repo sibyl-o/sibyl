@@ -31,13 +31,64 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:  # import-time cost stays out of the trading path
+    from sibyl.autopilot.equities_gate import BarResolution
 
 from sibyl.trading.festina._stats import rank_correlation
 
 logger = logging.getLogger(__name__)
+
+
+class _InstanceOnlyFlag:
+    """A derived boolean that REFUSES class-level access instead of lying.
+
+    ``STATIC_BASELINE_RELIABLE`` was a plain class attribute for a long time, so
+    ``Tournament.STATIC_BASELINE_RELIABLE`` was a legitimate, and False, read.
+    Turning it into a ``property`` silently changes that read to the descriptor
+    OBJECT — which is truthy, so a class-level check would flip from "do not
+    auto-prune" to "auto-prune" for every domain, including the binary ones
+    whose safety depends on it being False.
+
+    Raising is the only option that cannot be mistaken for an answer: a silent
+    truthy value re-creates, inside this fix, exactly the failure it addresses.
+    """
+
+    def __init__(self, func: Any) -> None:
+        self._func = func
+        self.__doc__ = func.__doc__
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._name = name
+
+    def __get__(self, obj: Any, objtype: type | None = None) -> Any:
+        if obj is None:
+            raise AttributeError(
+                f"{self._name} is instance-only — it is DERIVED from whether this "
+                "instance's bar resolved with provenance. Class-level access "
+                "would yield a truthy descriptor and silently enable auto-prune. "
+                "Construct the tournament and read it from the instance."
+            )
+        return self._func(obj)
+
+    def __set__(self, obj: Any, value: Any) -> None:
+        """Refuse assignment — and this is what makes it a DATA descriptor.
+
+        Without `__set__` this is a NON-data descriptor, so `t.FLAG = True`
+        succeeds by writing the instance `__dict__`, which then WINS over the
+        descriptor on every later read. The hand-set flag would be back, exactly
+        the thing this class exists to prevent, and silently. Defining `__set__`
+        closes the write and makes reads take precedence over `__dict__` too.
+        """
+        raise AttributeError(
+            f"{self._name} is derived and read-only — it reflects whether this "
+            "instance's bar resolved with provenance. Assigning to it would "
+            "restore the hand-set flag that vouched for a retired measurement "
+            "for four weeks. Change the BAR, not the badge."
+        )
 
 
 def _tournament_adr005_bypass() -> bool:
@@ -169,6 +220,10 @@ class ReasonCode(StrEnum):
     """
 
     NO_MEAN_IC = "no_mean_ic"
+    #: No bar could be resolved at all — distinct from MEAN_IC_BELOW_BAR, which
+    #: asserts a comparison actually happened. Collapsing the two would record a
+    #: measurement that was never taken.
+    NO_BASELINE_BAR = "no_baseline_bar"
     MEAN_IC_BELOW_BAR = "mean_ic_below_bar"
     STREAK_BELOW_REQUIRED = "streak_below_required"
     DSR_BELOW_FLOOR = "dsr_below_floor"
@@ -566,18 +621,28 @@ class Tournament:
     # Whether the static ``baseline_ic`` is a trustworthy auto-PRUNE threshold
     # absent a measured baseline challenger. False by default (conservative — a
     # new domain must not auto-deactivate challengers against an unverified
-    # constant). EquityTournament sets True: its 0.139 is v7's measured rank IC.
-    # The binary-domain subclasses leave it False — their ``1−Brier`` constants
-    # (0.55–0.80) sit far above live skill and would over-prune (re-audit
-    # 2026-06-10). Promotion gating still uses ``_baseline_reference_ic()``.
-    STATIC_BASELINE_RELIABLE: bool = False
+    # constant). The binary-domain subclasses leave it False — their ``1−Brier``
+    # constants (0.55–0.80) sit far above live skill and would over-prune
+    # (re-audit 2026-06-10). ``EquityTournament`` DERIVES it from whether its bar
+    # resolved with provenance; it is no longer a hand-set literal, because a
+    # hand-set ``True`` kept vouching for ``0.139`` for four months after ADR-028
+    # retired the measurement. Promotion gating uses ``_baseline_reference_ic()``.
+    #
+    # Exposed as a PROPERTY so a subclass can derive it. A plain class attribute
+    # can only be overridden by another constant, which is the shape that let a
+    # hand-set ``True`` outlive the number it vouched for.
+    _STATIC_BASELINE_RELIABLE: bool = False
+
+    @_InstanceOnlyFlag
+    def STATIC_BASELINE_RELIABLE(self) -> bool:  # noqa: N802 — long-standing public name
+        return self._STATIC_BASELINE_RELIABLE
 
     def __init__(
         self,
         *,
         domain: str = "equities",
         state_path: Path | str | None = None,
-        baseline_ic: float = 0.139,  # equities_v7 reference
+        baseline_ic: float | None = None,
         promotion_ic_delta: float = 0.01,
         promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,
@@ -697,9 +762,27 @@ class Tournament:
         # no auto-prune; the max_active cap + manual prune still bound the board.
         if self._measured_baseline_ic() is None and not self.STATIC_BASELINE_RELIABLE:
             logger.info(
-                "prune skipped: no measured baseline and static bar (%.3f) is not a "
+                "prune skipped: no measured baseline and static bar (%s) is not a "
                 "reliable prune threshold for this domain",
                 self.baseline_ic,
+            )
+            return []
+        # A resolvable bar is a PRECONDITION for deactivating anything. Resolve it
+        # ONCE, here, rather than per-entry inside the loop: a bar that changed
+        # mid-sweep would deactivate challengers against different thresholds and
+        # the log would show only the last one. `None` reaching this point means
+        # the guard above passed on a measured baseline that has since gone away,
+        # or a subclass set STATIC_BASELINE_RELIABLE without a resolvable bar —
+        # either way, refusing is the only safe direction. A missed prune costs
+        # compute; a wrong prune destroys a challenger's history.
+        bar = self._baseline_reference_ic()
+        if bar is None:
+            logger.error(
+                "prune REFUSED for domain=%s: no bar could be resolved (measured "
+                "baseline absent and static bar has no provenance). Nothing was "
+                "deactivated. This is fail-closed, not a no-op: fix the bar's "
+                "provenance before auto-prune can run again.",
+                self.domain,
             )
             return []
         leaderboard = self.compute_leaderboard()
@@ -715,7 +798,7 @@ class Tournament:
                 continue  # not enough rounds yet — give it a fair shot
             if entry.consecutive_lead_rounds > 0:
                 continue  # currently leading — keep
-            if entry.mean_ic is None or entry.mean_ic >= self._baseline_reference_ic():
+            if entry.mean_ic is None or entry.mean_ic >= bar:
                 continue  # beating (or matching) baseline — keep
             # `registry` is forwarded so the deactivation actually reaches the
             # archive; without it the write silently no-ops (see
@@ -725,8 +808,30 @@ class Tournament:
             )
             pruned.append(entry.challenger_name)
         if pruned:
-            logger.info("pruned %d underperforming challenger(s): %s", len(pruned), pruned)
+            # Stamp the BAR, not just the names. When a bar is later found to
+            # have been wrong — which is exactly what ADR-028 did to 0.139 — the
+            # only way to answer "which deactivations used the bad bar?" is if
+            # the bar travelled with the decision. Names alone cannot be
+            # re-adjudicated after the fact.
+            logger.info(
+                "pruned %d underperforming challenger(s) against bar=%.6f (source=%s): %s",
+                len(pruned),
+                bar,
+                "measured_baseline"
+                if self._measured_baseline_ic() is not None
+                else self._static_bar_source(),
+                pruned,
+            )
         return pruned
+
+    def _static_bar_source(self) -> str:
+        """Where the static bar came from, for the prune audit trail.
+
+        Overridden by subclasses that resolve their bar from an artifact. The
+        base answer is honest about the bar being a constructor argument with no
+        provenance attached.
+        """
+        return "static_constructor_arg"
 
     def list_challengers(self, *, active_only: bool = True) -> list[ChallengerSpec]:
         out = []
@@ -960,9 +1065,13 @@ class Tournament:
                 (r.ic for n, r in cohort.items() if n != challenger_name and r.ic is not None),
                 default=None,
             )
-            # Lead iff IC > baseline + delta AND > all other challengers
-            if not (
-                this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta
+            # Lead iff IC > baseline + delta AND > all other challengers.
+            # An unresolvable bar ends the streak rather than extending it: a
+            # lead is a claim measured AGAINST something, and without a bar
+            # there is nothing to have led.
+            _bar = self._baseline_reference_ic()
+            if _bar is None or not (
+                this_r.ic > _bar + self.promotion_ic_delta
                 and (best_other is None or this_r.ic > best_other)
             ):
                 break
@@ -1081,7 +1190,7 @@ class Tournament:
                 return sum(ics) / len(ics)
         return None
 
-    def _baseline_reference_ic(self) -> float:
+    def _baseline_reference_ic(self) -> float | None:
         """The IC bar a challenger must clear — the LIVE baseline, not a guess.
 
         Prefers the measured mean IC of the in-roster baseline challenger
@@ -1094,6 +1203,13 @@ class Tournament:
         "beat production" mean beating production's MEASURED performance in the
         same window, for every domain. Falls back to the static ``baseline_ic``
         until a baseline challenger has rounds.
+
+        Returns ``None`` when there is neither a measured baseline nor a static
+        bar with provenance. That is a REFUSAL, not a zero: callers must decide
+        what to do without a bar rather than receive a number that compares
+        against nothing. Before ADR-028 this could not happen, because the base
+        class shipped ``baseline_ic = 0.139`` as a default and every caller got a
+        confident answer derived from a retired measurement.
         """
         measured = self._measured_baseline_ic()
         return measured if measured is not None else self.baseline_ic
@@ -1107,7 +1223,10 @@ class Tournament:
     ) -> bool:
         if mean_ic is None:
             return False
-        if mean_ic < self._baseline_reference_ic() + self.promotion_ic_delta:
+        bar = self._baseline_reference_ic()
+        if bar is None:
+            return False  # no bar, no promotion — fail closed
+        if mean_ic < bar + self.promotion_ic_delta:
             return False
         if consecutive < self.promotion_streak_required:
             return False
@@ -1203,6 +1322,15 @@ class Tournament:
         if entry.mean_ic is None:
             return False, Reason(ReasonCode.NO_MEAN_IC)
         baseline_ref = self._baseline_reference_ic()
+        if baseline_ref is None:
+            return (
+                False,
+                Reason(
+                    ReasonCode.NO_BASELINE_BAR,
+                    "no baseline bar could be resolved — refusing to promote "
+                    "against an unknown threshold",
+                ),
+            )
         if entry.mean_ic < baseline_ref + ic_delta_required:
             return (
                 False,
@@ -1278,6 +1406,13 @@ class Tournament:
         the already-passed point check, so a posterior fault can never move the
         gate beyond today's behaviour.
         """
+        baseline_ref = self._baseline_reference_ic()
+        if baseline_ref is None:
+            # Explicit, not via the except below. Passing None would raise inside
+            # the posterior and be swallowed as "posterior_error", which reads in
+            # the log like a numerical fault in the posterior rather than a
+            # missing bar. The gate outcome is identical; the DIAGNOSIS is not.
+            return True, float("nan"), "no_baseline_bar:defer_to_point_check"
         try:
             from sibyl.research import tournament_posteriors as _tp
 
@@ -1286,7 +1421,7 @@ class Tournament:
             ]
             return _tp.posterior_confidence(
                 self.domain,
-                self._baseline_reference_ic(),
+                baseline_ref,
                 rounds,
                 bar=bar,
                 n_active=max(1, n_active or 1),
@@ -2185,6 +2320,55 @@ class Tournament:
 # ---------------------------------------------------------------------
 
 
+def _invalid_bar_reason(value: Any) -> str:
+    """Why ``value`` is not a usable IC bar, or "" if it is.
+
+    The SAME shape checks `resolve_gate_bar` applies to a resolved bar. They
+    existed only there, so the constructor-override path — the one the tests and
+    every ad-hoc caller actually use — accepted `True` (a 1.0 bar, since bool is
+    an int subclass), NaN (every comparison false, so nothing ever prunes or
+    promotes), a negative bar (inverts every `>=`), and 5.63 (prunes the whole
+    board). A guard on one branch of two is not a guard.
+    """
+    if isinstance(value, bool):
+        return "a boolean is not a measurement"
+    if not isinstance(value, (int, float)):
+        return f"not a number ({type(value).__name__})"
+    v = float(value)
+    if not math.isfinite(v):
+        return "not finite"
+    if v < 0:
+        return "negative — it would invert every comparison that consumes it"
+    if v > 1:
+        return "greater than 1.0 — not a rank correlation"
+    return ""
+
+
+def _resolve_equity_bar(path: Path | str) -> BarResolution:
+    """Load the equities gate bar from model metadata, or a refusal.
+
+    Fail-SOFT on IO (an absent or unreadable metadata file yields an unresolved
+    bar, never an exception) but fail-CLOSED on meaning: the returned
+    ``BarResolution`` carries no number unless the bar was present, labelled
+    with its basis, and on the current basis. Callers must handle the refusal;
+    there is deliberately no default to fall back to.
+
+    Deferred import: ``sibyl.autopilot`` and ``sibyl.research`` already import
+    each other function-locally to avoid a hard cycle, and this follows that
+    established shape rather than adding the first module-level edge.
+    """
+    from sibyl.autopilot.equities_gate import BarResolution, resolve_gate_bar
+
+    p = Path(path)
+    try:
+        meta = json.loads(p.read_text())
+    except (OSError, ValueError) as exc:
+        return BarResolution(None, None, f"could not read {p}: {exc}", str(p))
+    if not isinstance(meta, dict):
+        return BarResolution(None, None, f"{p} is not a JSON object", str(p))
+    return resolve_gate_bar(meta, source=str(p))
+
+
 class EquityTournament(Tournament):
     """Equity-specific tournament — preserves the legacy public API.
 
@@ -2196,19 +2380,98 @@ class EquityTournament(Tournament):
     so the registry can substitute a configured instance later.
     """
 
-    # 0.139 is equities_v7's measured rank IC — a real prune threshold even
-    # before a baseline challenger has scored rounds.
-    STATIC_BASELINE_RELIABLE = True
+    #: Where the bar comes from when the caller does not supply one. Read at
+    #: construction, never cached across processes — a rebaseline that rewrites
+    #: this file must reach the next tournament run without a code change.
+    #:
+    #: Anchored to the REPO ROOT, not the process CWD. A relative path resolves
+    #: against wherever the daemon happens to have been started, so a timer with
+    #: a different WorkingDirectory would silently find no metadata, refuse
+    #: every bar, and go quiet — fail-closed, but dead on arrival with no signal.
+    BAR_METADATA_PATH = Path(__file__).resolve().parents[3] / "models/equities_v7/metadata.json"
 
     def __init__(
         self,
         *,
         state_path: Path | str | None = None,
-        baseline_ic: float = 0.139,
+        baseline_ic: float | None = None,
         promotion_ic_delta: float = 0.01,
         promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,
+        bar_metadata_path: Path | str | None = None,
     ) -> None:
+        # THE BAR IS RESOLVED, NOT WRITTEN DOWN. This constructor carried
+        # `baseline_ic: float = 0.139` — v7's rank IC as measured before
+        # ADR-028 (2026-08-04) found the trainer had sampled dates positionally
+        # inside a per-ticker loop, so the "cross-sections" a cross-sectional
+        # ranker was scored on held a median ~27 names out of 439. The corrected
+        # figures are rank_ic 0.0474 and a gate bar of 0.0563; 0.139 was retired
+        # to `invalidated_metrics_pre_2026_08_04` in the same metadata file.
+        #
+        # The literal did not move, because a literal has nothing to move it.
+        # It stayed the auto-prune AND promotion threshold for this domain --
+        # STATIC_BASELINE_RELIABLE was hand-set True and vouched for it -- so
+        # challengers were measured against a bar ~2.9x the deployed model's
+        # corrected performance. On the 2026-09-01 roster, 1 of 173 scored
+        # rounds cleared 0.139 while 16 cleared 0.0563, and promotion required
+        # 0.149 against a best-ever 0.1437: unreachable by construction. That is
+        # the ADR-024/ADR-025 fictional-bar anti-pattern in its FOURTH sighting,
+        # and `autopilot/equities_gate.py` -- written to cure the third -- was
+        # never wired to this caller.
+        # NOTE: `self._bar` must be assigned BEFORE `super().__init__()`, since
+        # `STATIC_BASELINE_RELIABLE` reads it. Do not reorder.
+        self._bar = _resolve_equity_bar(bar_metadata_path or self.BAR_METADATA_PATH)
+        # An explicit bar OVERRIDES resolution, and the override is tracked. A
+        # caller-supplied number is not the measured one, so it must not inherit
+        # the measured one's provenance: `STATIC_BASELINE_RELIABLE` would keep
+        # vouching while `_static_bar_source()` stamped every prune with
+        # "metadata.json#gate_bar_rank_ic" for a value metadata never supplied.
+        # That is the incident's own shape — a flag still vouching after the
+        # number it vouched for was replaced — and it would corrupt the exact
+        # query the stamp exists to answer ("which deactivations used the bad
+        # bar?"). Tests legitimately pass an explicit bar, so this path is
+        # exercised often; it must be honest rather than merely available.
+        self._bar_overridden = baseline_ic is not None
+        if self._bar_overridden:
+            # VALIDATE THE OVERRIDE TOO. The numeric refusals (bool, non-finite,
+            # negative, > 1.0) were implemented on the RESOLVED path and left
+            # open on the path callers actually use, so `baseline_ic=True`
+            # became a 1.0 bar and `float("nan")` made every comparison false.
+            # Fail-closed on one branch only is not fail-closed.
+            bad = _invalid_bar_reason(baseline_ic)
+            if bad:
+                raise ValueError(
+                    f"baseline_ic={baseline_ic!r} is not a usable bar: {bad}. "
+                    "An explicit bar is still a measurement claim and is held to "
+                    "the same shape as a resolved one."
+                )
+            # An explicit argument is a DELIBERATE act at the call site; the
+            # incident was an invisible DEFAULT. So an override is honoured for
+            # prune and promotion alike — the asymmetry in the previous revision
+            # (prune refused it, promotion compared against it) meant the number
+            # the code called "never vouched for" was the live promotion bar.
+            # What it does NOT inherit is the measured bar's PROVENANCE; see
+            # `_static_bar_source`.
+            logger.warning(
+                "equities bar OVERRIDDEN to %s by the caller — resolved value was "
+                "%s (%s). Prune and promotion will both use the override; its "
+                "provenance is recorded as unverified.",
+                baseline_ic,
+                self._bar.bar,
+                self._bar.reason or "resolved",
+            )
+        elif self._bar.resolved:
+            baseline_ic = self._bar.bar
+        else:
+            # Surface the refusal. `_resolve_equity_bar` records WHY it refused
+            # and nothing ever read it, so an unresolvable bar was silently
+            # dead-on-arrival: prune info-skips, promotion refuses, and the
+            # system looks healthy while never doing either.
+            logger.error(
+                "equities bar unresolved (%s) — auto-prune and promotion are "
+                "DISABLED for this domain until the bar's provenance is fixed",
+                self._bar.reason or "no reason recorded",
+            )
         super().__init__(
             domain="equities",
             state_path=state_path,
@@ -2217,6 +2480,34 @@ class EquityTournament(Tournament):
             promotion_streak_required=promotion_streak_required,
             max_active=max_active,
         )
+
+    @_InstanceOnlyFlag
+    def STATIC_BASELINE_RELIABLE(self) -> bool:  # noqa: N802 — overrides a class const
+        """DERIVED, never hand-set.
+
+        A bar is a trustworthy prune threshold exactly when the bar IN USE is
+        the one that resolved with provenance on the current basis. The previous
+        hand-set ``True`` was a standing assertion about a number nobody
+        re-checked; it kept vouching for ``0.139`` for four weeks after ADR-028
+        retired it. Tying the flag to the resolution makes the assertion
+        re-evaluate itself every run.
+
+        A VALIDATED constructor override counts. It is a deliberate act at the
+        call site, unlike the invisible default that caused the incident, and it
+        is held to the same numeric shape as a resolved bar. Treating it as
+        unreliable while `_baseline_reference_ic()` still returned it made prune
+        and promotion disagree about the same number — the worse failure.
+        Provenance is tracked separately, in `_static_bar_source`.
+        """
+        return self._bar_overridden or self._bar.resolved
+
+    def _static_bar_source(self) -> str:
+        if self._bar_overridden:
+            # NEVER attribute an overridden bar to the metadata. The stamp is
+            # read to re-adjudicate past prunes after a bar is invalidated; a
+            # false provenance corrupts precisely that query.
+            return "constructor_override(unverified)"
+        return f"{self._bar.source}#metrics.gate_bar_rank_ic[{self._bar.basis}]"
 
 
 class CryptoTournament(Tournament):

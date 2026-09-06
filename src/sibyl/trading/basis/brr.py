@@ -168,6 +168,11 @@ def parse_brr_next_data(html: str, index_id: str) -> BRRValue:
     # RHAFZ (half-away-from-zero) per the house money convention — never banker's
     # round(); the BRRValue docstring documents half-up and BRR values are positive.
     value_cents = _round_half_away(float(newest["value"]) * 100)
+    # as_of is the PRINT's own timestamp, parsed from the payload's "time"
+    # field — never receipt time. This is load-bearing for the orchestrator's
+    # contemporaneous print-time comparison (#1939): a receipt-time as_of
+    # would silently reinstate the drift-since-print measurement the fix
+    # abolishes.
     as_of = datetime.fromtimestamp(int(newest["time"]) / 1000, tz=UTC)
     return BRRValue(value_cents=value_cents, as_of=as_of)
 
@@ -210,7 +215,7 @@ async def fetch_brr(
 def validate_brr(
     brr: BRRValue,
     *,
-    spot_price_cents: int,
+    spot_price_cents: int | None,
     now: datetime,
     max_age_s: float,
     sanity_band: float = 0.02,
@@ -225,7 +230,12 @@ def validate_brr(
     brr:
         The BRR observation to validate.
     spot_price_cents:
-        Current spot mid-price in cents (used for the sanity check).
+        Contemporaneous spot mid-price in cents (used for the sanity check).
+        Pass ``None`` when no contemporaneous book is available — the staleness
+        check still runs but the sanity check is skipped. For RR-type indices
+        (BRR) this should be the Kraken mid AT the print's own timestamp, not
+        the current live mid (a daily print can be >2% from live spot after
+        normal market moves; see OPS #2954).
     now:
         Current UTC time (injectable for tests).
     max_age_s:
@@ -245,6 +255,9 @@ def validate_brr(
         return (
             f"stale: BRR is {age_s:.0f}s old (max {max_age_s:.0f}s), as_of={brr.as_of.isoformat()}"
         )
+
+    if spot_price_cents is None:
+        return None  # no contemporaneous spot — staleness checked, sanity skipped
 
     if spot_price_cents <= 0:
         return "sanity: spot_price_cents must be > 0"

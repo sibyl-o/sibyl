@@ -370,9 +370,49 @@ async def _build_market_snapshot(
         index_id = _ROOT_TO_BRR_INDEX[root]
         is_rti = index_id.endswith(_RTI_SUFFIX)
         brr = await fetch_brr(index_id=index_id, http_get=http_get)
+
+        # Sanity-check reference: for RR-type (BRR) the correct comparand is
+        # the Kraken spot at the PRINT's own timestamp, not the current live
+        # mid.  The BRR is a ~1h TWAP ending at 4pm London; live spot can
+        # legitimately be >2% away hours later, producing false ``brr_sanity``
+        # trips (OPS #2954, streak=10).  Read the contemporaneous book here so
+        # the result can be shared with the tracking-gate block below — one
+        # read_book_at call, not two.  For RTI-type the index is real-time, so
+        # spot_mid (the quote-matched current book) is already contemporaneous.
+        print_book = None  # RR-type only; reused by the tracking gate below
+        if is_rti:
+            sanity_spot_cents: int | None = spot_mid
+        else:
+            print_book = read_book_at(
+                capture_dir,
+                symbol,
+                at=brr.as_of,
+                tolerance_s=config.brr_print_match_tolerance_s,
+            )
+            if (
+                print_book is None
+                or print_book.best_bid_cents is None
+                or print_book.best_ask_cents is None
+            ):
+                # No historical book at the print time — sanity check cannot
+                # run against a contemporaneous reference (validate_brr accepts
+                # None and skips only the sanity check; staleness still runs).
+                # The tracking gate will record this root as unmeasurable below.
+                logger.warning(
+                    "basis_harvest: no Kraken book within %.0fs of %s print time %s — "
+                    "sanity check skipped for %s; tracking unmeasurable (fail-closed per root)",
+                    config.brr_print_match_tolerance_s,
+                    index_id,
+                    brr.as_of.isoformat(),
+                    root,
+                )
+                sanity_spot_cents = None
+            else:
+                sanity_spot_cents = (print_book.best_bid_cents + print_book.best_ask_cents) // 2
+
         reason = validate_brr(
             brr,
-            spot_price_cents=spot_mid,
+            spot_price_cents=sanity_spot_cents,
             now=now,
             max_age_s=_brr_max_age_s(index_id, config),
             sanity_band=0.02,
@@ -400,9 +440,9 @@ async def _build_market_snapshot(
         brr_by_root[root] = brr.value_cents
 
         # Contemporaneous reference mid for the tracking gate (amendment #1805).
-        # NOTE: read_book_at, not read_latest_book — the latter bounds only the
-        # LOWER side, so with now=print-time it would return the LIVE book and
-        # silently reinstate the drift-since-print measurement being abolished.
+        # For RR-type, print_book was already fetched in the sanity-check block
+        # above — no second read_book_at call is made here.  RTI-type uses the
+        # quote-matched live book (a real-time index is inherently contemporaneous).
         if is_rti:
             ref_spot_mid_by_root[root] = spot_mid
             brr_tracking_by_root[root] = {
@@ -413,25 +453,13 @@ async def _build_market_snapshot(
                 "book_offset_s": 0.0,
             }
         else:
-            print_book = read_book_at(
-                capture_dir,
-                symbol,
-                at=brr.as_of,
-                tolerance_s=config.brr_print_match_tolerance_s,
-            )
             if (
                 print_book is None
                 or print_book.best_bid_cents is None
                 or print_book.best_ask_cents is None
             ):
-                logger.warning(
-                    "basis_harvest: no Kraken book within %.0fs of %s print time %s — "
-                    "tracking unmeasurable for %s (fail-closed per root)",
-                    config.brr_print_match_tolerance_s,
-                    index_id,
-                    brr.as_of.isoformat(),
-                    root,
-                )
+                # No print-time book: warning already logged in the sanity-check
+                # block above.
                 ref_spot_mid_by_root[root] = None
                 brr_tracking_by_root[root] = {"measurable": False}
             else:

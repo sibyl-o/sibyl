@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl Festina v7 scoring (Mondays 22:00 ET, ahead of Tue backfill+run)
+Description=Sibyl Festina v7 scoring (Mondays 22:00 CT, ahead of Tue backfill+run)
 
 [Timer]
 # Mon 22:00 Central (23:00 ET) — 4 hours before sibyl-festina-backfill

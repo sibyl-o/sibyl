@@ -28,7 +28,7 @@ The autonomous learning loop (ADR-005) auto-promotes experimental → candidate 
 
 | Model | Status | IC | IR | Notes |
 |-------|--------|:--:|:--:|-------|
-| **equities_v8_use_meta_features** | shadow_production | 0.158 | 1.221 | Meta-features variant, PBO 0.0; soaking vs v7. **Artifacts live on gmk** (not in this checkout). The earlier `v8c` residualized variant was **demoted**. ⚠️ IC 0.158 was measured on the pre-ADR-028 per-ticker-phase basis (same defect as v7's retired 0.139) — NOT comparable to v7's rebaselined 0.0474; must be re-scored on shared-calendar cross-sections before any promotion read. (Same applies to the two v9 candidate rows below — their auto-promotion is pre-ADR-028 evidence only.) |
+| **equities_v8_use_meta_features_2026-05-31** | shadow_production (**label VOID**) | 0.158† | 1.221† | † retired basis; label VOID (2026-09-01): the registered IC 0.158 / IR 1.221 / PBO 0.0 were measured on the RETIRED per-ticker-phase basis (ADR-028; `n_periods=148` is that basis's signature, `pbo_n_splits=0` makes the PBO vacuous), and the artifact `models/equities_v8_use_meta_features_2026-05-31` is MISSING from gmk and every surviving borg archive — unrecoverable, never re-scorable. Operator action pending: demote to `deprecated`. Corrected-basis question → `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md` (pre-registered paired retrain; never a promotion). The earlier `v8c` residualized variant was **demoted**. (The two v9 candidate rows below are likewise pre-ADR-028 evidence only.) |
 | equities_v9_20260428 | candidate | 0.151 | 0.878 | Auto-promoted on IC-ratio ≥ 1.05 vs v7. Awaiting full 6-metric gate. |
 | equities_v9_20260510_fmpfix | candidate | 0.207 | 1.44 | Post-FMP-fix (542-feature panel → 78); reports hit-rate 0.987 — **treat as experimental** until the gate validates the suspiciously high hit-rate. |
 
@@ -86,7 +86,7 @@ graph LR
   v5a ─ v5b ─ v6 ─ v7  ◀── 252d LambdaRank line: this is where the edge lives
    │     (rebaselined IC 0.0474, FROZEN PRODUCTION — ADR-028)
    ├─ v7a_short / v7_5d / v7_63d   (short horizons: no edge)
-   ├─ v8 / v8b / v8c / v8d         (alpha-lever ablations — stacked levers DEGRADE)
+   ├─ v8 / v8b / v8c / v8d         (alpha-lever ablations — pre-ADR-028, INVALIDATED)
    ├─ v8h                          (v7 + 5 DL experts, ADR-005; no metrics yet)
    └─ v9_20260428 / v9_…_fmpfix    (candidates, auto-promoted on IC-ratio ≥ 1.05)
 ```
@@ -117,7 +117,7 @@ graph LR
 
 > **Key insight (updated):** the **252d cross-sectional rank** horizon is where the equity edge lives (rebaselined IC 0.0474, IR 1.331 — ADR-028; the challenger promotion bar is 0.0563 / IR 1.88, deliberately harder than the deployed artifact's own number). Short horizons (5d/21d/63d) and binary outperformance targets remain near-random — the EMH only "wins everywhere" for the pre-v5 short-horizon/binary formulations. The v7 feature importance is **flat** (no feature > 3%) and dominated by fundamental quality + Gu-Kelly-Xiu (`gkx_*`) features, confirming the gkx-alpha serving bug is fixed.
 >
-> **Alpha-lever finding:** `residualize_target` + `rank_normalize` + `use_meta_features` stacked together **degrade** vs v7 (v8: IC −0.001). Keep defaults `False`; ablate one lever at a time. The full grid is in `equities_v8_ablation.json` (v8b–v8g).
+> **Alpha-lever finding — PRE-ADR-028, INVALIDATED:** the 2026-05 result that `residualize_target` + `rank_normalize` + `use_meta_features` stacked together **degrade** vs v7 (v8: IC −0.001) was measured on the per-ticker-phase basis ADR-028 retired; no corrected-basis conclusion exists. Defaults stay `False` as a pending-retest policy, not a supported finding. The one-lever paired retest is pre-registered at `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`. The historical grid is in `equities_v8_ablation.json` (v8b–v8g), provenance only.
 
 ### NFL · MLB · NHL · Weather · Economics
 

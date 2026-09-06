@@ -97,8 +97,11 @@ def _make_stub_py(tmp_path: Path) -> Path:
       * ``-c "..."``            → the count_dl_experts sanity call; prints
                                   ``FAKE_PY_COUNT`` (default 5), exits 0.
       * ``... --samples-only``  → the cache-warm step; exits ``FAKE_PY_WARM_RC``.
-      * ``... --arch <a> ...``  → a per-arch trainer; exits 1 when ``<a>`` equals
+      * ``... --arch <a> ...``  → a per-arch trainer; exits ``FAKE_PY_FAIL_RC``
+                                  (default 1) when ``<a>`` equals
                                   ``FAKE_PY_FAIL_ARCH``, else ``FAKE_PY_ARCH_RC``.
+                                  ``FAKE_PY_FAIL_RC`` exists so a test can
+                                  simulate `timeout`'s own 124/137 exits.
     """
     stub = tmp_path / "fake_python"
     stub.write_text(
@@ -119,7 +122,7 @@ def _make_stub_py(tmp_path: Path) -> Path:
         '  prev="$a"\n'
         "done\n"
         'if [ -n "${FAKE_PY_FAIL_ARCH:-}" ] && [ "$arch" = "${FAKE_PY_FAIL_ARCH}" ]; then\n'
-        "  exit 1\n"
+        '  exit "${FAKE_PY_FAIL_RC:-1}"\n'
         "fi\n"
         'exit "${FAKE_PY_ARCH_RC:-0}"\n'
     )
@@ -152,6 +155,11 @@ def _run(
         "SIBYL_DL_COHORT_CACHE_DIR": str(cachedir),
         "SIBYL_DL_COHORT_ENV": str(tmp_path / "nonexistent.env"),
         "SIBYL_DL_COHORT_MAX_SAMPLES": "12345",
+        # Per-phase timeout seams (OPS #2894): the stub exits immediately so
+        # the production defaults (3600/5400) would work fine, but lower values
+        # keep tests hermetic even if a future stub change introduces a sleep.
+        "SIBYL_DL_COHORT_SAMPLEGEN_TIMEOUT": "600",
+        "SIBYL_DL_COHORT_ARCH_TIMEOUT": "600",
         "FAKE_PY_CALLS": str(calls),
     }
     if omit_max_samples:
@@ -240,23 +248,19 @@ class TestPerArchIsolation:
         (warm,) = [c for c in called if "--samples-only" in c]
         assert "--max-samples" not in warm, warm
 
-    def test_default_max_samples_sized_for_12g_cap(self, tmp_path: Path):
-        """The production default (env unset) must fit the unit's 12G cap,
-        with headroom, for the BINDING arch (wavenet, lookback=60) — not
-        just the lighter archs.
+    def test_default_max_samples_sized_for_wavenet_binding_arch(self, tmp_path: Path):
+        """The production default (env unset) must be safe for the BINDING arch
+        (wavenet, lookback=60), not just the lighter archs. The unit's MemoryMax
+        is now 24G (bumped 2026-07-29, OPS #2504 / incident #1493); 40000 was
+        originally derived for 12G and remains correct — it gives wavenet 6.2-8.2 GB,
+        real headroom under the 24G cap too. Raising it increases training time and
+        risks the per-arch timeout (OPS #2894); re-derive against wavenet specifically
+        if either the cap or wavenet's lookback changes.
 
-        OPS #2408: the default was 150000 — the driver help's sizing for a
-        30 GB MemoryMax cap — but the unit sets MemoryMax=12G, so the first
-        arch (tft, lookback=30) was OOM-killed. A flat `150000 * (12/30) =
-        60000` rescale (the first fix attempt) is NOT actually safe: using
-        the driver help's own documented formula (samples * lookback *
-        214 features * 4 bytes, multiplied 3-4x for torch buffers — the same
-        formula that explains the 2026-05-19 872k-sample/73GB incident),
-        wavenet at 60000 samples lands at 9.2-12.3 GB — at or over the 12G
-        cap, with ~zero headroom. 40000 gives wavenet 6.2-8.2 GB, real
-        headroom under the same worst-case multiplier. The default must
-        never regress to either the 30G-sized 150000 or the under-margined
-        60000.
+        OPS #2408: the default was 150000 (driver help's sizing for 30 GB). The first
+        arch (tft) OOM-killed the unit. 60000 (a flat rescale) is NOT safe: wavenet
+        at 60000 samples lands at 9.2-12.3 GB — at or over the old 12G cap. 40000
+        gives wavenet 6.2-8.2 GB. The default must never regress to 150000 or 60000.
         """
         _, called, _ = _run(tmp_path, omit_max_samples=True)
         arch_calls = [c for c in called if "--arch " in c]
@@ -283,6 +287,42 @@ class TestFailureHandling:
         assert result.returncode == 1
         assert _arch_calls(called) == [], f"trained despite warm failure: {called}"
         assert "FATAL" in "".join(called) or True  # warm failure logged (see log test)
+
+    @pytest.mark.parametrize(
+        ("rc", "why"),
+        [
+            (124, "timeout's deadline SIGTERM"),
+            (137, "128+9, the -k grace SIGKILL"),
+        ],
+    )
+    def test_timed_out_arch_is_labelled_wedged_not_generically_failed(
+        self, tmp_path: Path, rc: int, why: str
+    ):
+        """A cut-off arch must read TIMED OUT (wedged), not FAILED.
+
+        `timeout` exits 124 at the deadline and the shell reports 137 when the
+        -k grace SIGKILL lands. Both mean we cut the arch off; the log line has
+        to say so, or an operator goes hunting for a traceback the log does not
+        contain. RC and continue semantics are unchanged either way.
+        """
+        result, called, log_text = _run(
+            tmp_path,
+            extra_env={"FAKE_PY_FAIL_ARCH": "itransformer", "FAKE_PY_FAIL_RC": str(rc)},
+        )
+        assert "arch=itransformer TIMED OUT (wedged)" in log_text, f"{why}:\n{log_text}"
+        assert f"rc={rc}" in log_text
+        assert "arch=itransformer FAILED" not in log_text, (
+            f"a wedged arch must not read as a generic failure:\n{log_text}"
+        )
+        # Unchanged: still fails overall, still trains the arches after it.
+        assert result.returncode == 1
+        assert _arch_calls(called) == _ARCHES, f"loop aborted early: {called}"
+
+    def test_genuinely_failing_arch_keeps_the_generic_failed_label(self, tmp_path: Path):
+        """Null test: a real trainer error (rc=1) must NOT be relabelled wedged."""
+        _, _, log_text = _run(tmp_path, extra_env={"FAKE_PY_FAIL_ARCH": "kan"})
+        assert "arch=kan FAILED rc=1" in log_text, log_text
+        assert "TIMED OUT" not in log_text, log_text
 
     def test_count_dl_experts_runs_even_on_failure(self, tmp_path: Path):
         """The gate-count sanity check must surface even on partial failure."""

@@ -47,6 +47,20 @@ logger = logging.getLogger(__name__)
 #: exactly the defect ADR-028 exists to end.
 SAMPLING_BASIS = "shared_calendar_cross_section"
 
+#: What the weights are FIT on, and what they are SCORED on. Equal today, and
+#: named separately on purpose: `autopilot/equities_gate.py` refuses to use an
+#: artifact's rank_ic as a promotion bar when these two differ, because that is
+#: what depresses v7's 0.0474 against its own 0.0563 recipe bar.
+#:
+#: Stamped from ONE constant, the producer could only ever emit the
+#: not-handicapped value — so a future change that scores on a different basis
+#: than it fits would keep asserting "clean" and the gate would accept a
+#: handicapped artifact. That is the metadata-that-does-not-describe-reality
+#: failure the gate exists to prevent. Splitting them here makes such a change
+#: a one-line edit the gate can actually see.
+TRAINING_BASIS = SAMPLING_BASIS
+SCORING_BASIS = SAMPLING_BASIS
+
 #: Probability of Backtest Overfitting must sit below this to certify a
 #: model. Documented as a HARD REQUIREMENT (see the crypto retrain
 #: checklist) and consumed downstream by ``autopilot.overfitting_gate``.
@@ -194,6 +208,24 @@ class EquitiesTrainerConfig:
 
     n_estimators: int = 500
     early_stopping_rounds: int = 50
+    # Seed for EVERY stochastic fit in the pipeline: the LGBMRanker / XGB estimators
+    # and the Boruta-SHAP shadow shuffles. 42 was hard-coded at all three sites, so it
+    # is the value every registered artifact (v7, the weekly retrains, the ADR-028
+    # gate-bar run) was trained with — the default keeps them byte-identical. The knob
+    # exists for the VS-10 paired-lever trial, which pairs a baseline and a treatment
+    # arm BY SEED and draws K seeds per arm so training-process noise is measured
+    # rather than assumed. Boruta still consumes its RNG stream differently when an
+    # arm has extra columns, so a shared seed pairs the estimators, not the selection.
+    random_state: int = 42
+    # Early stopping is part of the production recipe (patience 50 on val_es NDCG). On
+    # the corrected basis it halts at 2-16 trees, so a ΔIC between two arms can be a
+    # stopping-time artifact. The VS-10 trial's reporting-only sensitivity pair turns it
+    # OFF and trains a fixed `n_estimators` instead; production never sets this False.
+    use_early_stopping: bool = True
+    # LightGBM `deterministic=True` (+ `force_row_wise`) makes same-data same-params fits
+    # reproducible across thread schedules. OFF for production (recipe fidelity); the
+    # VS-10 trial pins it ON so a same-seed re-run cannot be a fresh draw.
+    lgbm_deterministic: bool = False
     xgb_params: dict[str, Any] = field(
         default_factory=lambda: {
             "max_depth": 6,
@@ -281,6 +313,26 @@ class EquitiesTrainerConfig:
         return cls(**defaults)  # type: ignore[arg-type]
 
 
+def _best_iteration_of(model: Any) -> int | None:
+    """Early-stopping iteration of a fitted estimator, or None.
+
+    LightGBM's sklearn API exposes ``best_iteration_``; XGBoost's exposes
+    ``best_iteration``. Recorded per artifact because on the shared-calendar basis the
+    v7 recipe stops at 2-16 trees, so a candidate-vs-incumbent ΔIC can be a
+    ``best_iteration`` artifact rather than a feature effect — a paired trial must
+    read this before it reads ΔIC (VS-10 pre-registration).
+    """
+    for attr in ("best_iteration_", "best_iteration"):
+        value = getattr(model, attr, None)
+        if value is None:
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 class EquitiesModelTrainer:
     """Train XGBoost model for stock outperformance prediction.
 
@@ -298,6 +350,18 @@ class EquitiesModelTrainer:
     def __init__(self, config: EquitiesTrainerConfig | None = None) -> None:
         self.config = config or EquitiesTrainerConfig()
         self.output_dir = Path(self.config.output_dir)
+        # VS-10 sidecar stash — filled by `_evaluate_cross_sectional`, persisted by
+        # `_save_artifacts`. Reset here so a reused instance cannot carry one run's
+        # series into another's artifact directory.
+        self._rank_ic_series: dict[str, list[Any]] | None = None
+        self._test_predictions: pd.DataFrame | None = None
+        self._best_iteration: int | None = None
+        # Provenance the VS-10 trial validates: the exact meta columns this run
+        # appended (so a consumer never has to guess them from a name suffix) and the
+        # FeatureStore-adopted columns injected from PG (a live dependency that must be
+        # identical across the arms of a paired trial).
+        self._meta_feature_columns: list[str] = []
+        self._injected_adopted_features: list[str] = []
 
     def train(self, *, progress_cb: Any = None) -> dict[str, Any]:
         """Run the full training pipeline.
@@ -625,6 +689,7 @@ class EquitiesModelTrainer:
                 selector = BorutaSHAPSelector(
                     n_iterations=20,
                     mode="regression" if is_cross_sectional else "classification",
+                    random_state=cfg.random_state,
                 )
                 boruta_result = selector.run(
                     X_train.values,
@@ -732,8 +797,10 @@ class EquitiesModelTrainer:
                 logger.info("Step 6/8: Training XGBoost regressor (cross-sectional rank)...")
                 model = xgb.XGBRegressor(
                     **params,
-                    early_stopping_rounds=cfg.early_stopping_rounds,
-                    random_state=42,
+                    early_stopping_rounds=(
+                        cfg.early_stopping_rounds if cfg.use_early_stopping else None
+                    ),
+                    random_state=cfg.random_state,
                     eval_metric="rmse",
                     objective="reg:squarederror",
                 )
@@ -741,8 +808,10 @@ class EquitiesModelTrainer:
                 logger.info("Step 6/8: Training XGBoost classifier (binary)...")
                 model = xgb.XGBClassifier(
                     **params,
-                    early_stopping_rounds=cfg.early_stopping_rounds,
-                    random_state=42,
+                    early_stopping_rounds=(
+                        cfg.early_stopping_rounds if cfg.use_early_stopping else None
+                    ),
+                    random_state=cfg.random_state,
                     eval_metric="logloss",
                 )
 
@@ -1279,6 +1348,7 @@ class EquitiesModelTrainer:
         from sibyl.learning.feature_injection import inject_adopted_features
 
         df, _injected = inject_adopted_features(df, domain="equities")
+        self._injected_adopted_features = sorted(str(n) for n in _injected.injected)
         if _injected.injected:
             logger.info(
                 "FS-injected adopted features: %s",
@@ -1671,13 +1741,19 @@ class EquitiesModelTrainer:
             "colsample_bytree": cfg.xgb_params.get("colsample_bytree", 0.8),
             "reg_alpha": cfg.xgb_params.get("reg_alpha", 0.1),
             "reg_lambda": cfg.xgb_params.get("reg_lambda", 1.5),
-            "random_state": 42,
+            "random_state": cfg.random_state,
             "verbose": -1,
             "num_leaves": 63,
             "min_child_samples": 50,
         }
+        if cfg.lgbm_deterministic:
+            lgb_params["deterministic"] = True
+            lgb_params["force_row_wise"] = True
 
         model = lgb.LGBMRanker(**lgb_params)
+        fit_callbacks = [lgb.log_evaluation(50)]
+        if cfg.use_early_stopping:
+            fit_callbacks.insert(0, lgb.early_stopping(cfg.early_stopping_rounds))
 
         try:
             model.fit(
@@ -1690,10 +1766,7 @@ class EquitiesModelTrainer:
                 eval_at=[5, 10],
                 sample_weight=sample_weights,
                 feature_name=feature_names,
-                callbacks=[
-                    lgb.early_stopping(cfg.early_stopping_rounds),
-                    lgb.log_evaluation(50),
-                ],
+                callbacks=fit_callbacks,
             )
         except Exception as e:
             logger.warning(
@@ -1807,6 +1880,32 @@ class EquitiesModelTrainer:
         actual = y_test.values
 
         ic_result = compute_rank_ic(predicted, actual, dates)
+
+        # VS-10 — KEEP WHAT THE AGGREGATE DISCARDS. `rank_ic` is the mean of a ~50-entry
+        # per-period series that `compute_rank_ic` built and, until now, threw away
+        # along with the test predictions. A paired comparison of two arms trained on
+        # the identical calendar (the pre-registered use_meta_features trial) is a
+        # statement about per-date DIFFERENCES, which cannot be recovered from two
+        # means. Stashed on self; `_save_artifacts` writes the sidecars. Fail-soft: a
+        # sidecar that cannot be assembled must never fail a training run.
+        self._rank_ic_series = {
+            "period_keys": list(ic_result.period_keys),
+            "ics": list(ic_result.ics),
+            "n_per_period": list(ic_result.n_per_period),
+        }
+        self._best_iteration = _best_iteration_of(model)
+        try:
+            self._test_predictions = pd.DataFrame(
+                {
+                    "ticker": X_test.index.get_level_values("ticker").astype(str).to_numpy(),
+                    "date": dates,
+                    "pred": np.asarray(predicted, dtype=float),
+                    "actual": np.asarray(actual, dtype=float),
+                }
+            )
+        except Exception:  # noqa: BLE001 — a diagnostic sidecar never fails training
+            logger.warning("test_predictions sidecar not assembled", exc_info=True)
+            self._test_predictions = None
 
         # NDCG: convert actual percentile ranks to relevance labels (0-4)
         # and compute NDCG per date, then average
@@ -2211,10 +2310,37 @@ class EquitiesModelTrainer:
             # Stamped from a module constant tied to the sampling CODE, not from a
             # config value, so the label cannot drift from what actually happened:
             # the shared calendar is unconditional in `_build_feature_matrix`.
-            "metrics": {**metrics, "basis": SAMPLING_BASIS},
+            # `artifact_*_on_basis` is the PRODUCER half of the handicap check in
+            # `autopilot/equities_gate.py`, which refuses to use an artifact's
+            # rank_ic as a promotion bar when the weights were FIT on one basis and
+            # SCORED on another — v7's number is depressed exactly that way, which is
+            # why its 0.0474 sits below its own 0.0563 recipe bar.
+            #
+            # Without this, those two keys existed ONLY in v7's metadata, hand-written
+            # during the ADR-028 rebaseline, so the consumer would have been inert for
+            # every future model: fields absent, handicap unprovable, fallback taken.
+            # A freshly trained model fits and scores on the same basis, so stamping
+            # both is not a formality — it is the positive evidence that this artifact
+            # is NOT handicapped, which is what lets the gate fall back honestly.
+            "metrics": {
+                **metrics,
+                "basis": SAMPLING_BASIS,
+                "artifact_trained_on_basis": TRAINING_BASIS,
+                "artifact_scored_on_basis": SCORING_BASIS,
+            },
             "regime_weight_alpha": self.config.regime_weight_alpha,
             "training_time_seconds": round(training_time, 1),
             "trained_at": datetime.now(UTC).isoformat(),
+            # VS-10 provenance: the seed every stochastic fit used, and where early
+            # stopping halted. On the corrected basis the recipe trains 2-16 trees, so
+            # two artifacts that differ in best_iteration are not comparable on
+            # features alone; a paired trial reads this before it reads ΔIC.
+            "random_state": self.config.random_state,
+            "best_iteration": self._best_iteration,
+            "use_early_stopping": self.config.use_early_stopping,
+            "lgbm_deterministic": self.config.lgbm_deterministic,
+            "meta_feature_columns": list(self._meta_feature_columns),
+            "injected_adopted_features": list(self._injected_adopted_features),
         }
 
         if boruta_result is not None:
@@ -2228,6 +2354,36 @@ class EquitiesModelTrainer:
 
         with open(self.output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
+
+        # VS-10 sidecars — the per-period IC series and the test predictions the
+        # aggregate metrics are computed FROM. Written only for cross-sectional runs
+        # that stashed them (binary mode has no per-date IC). The series carries the
+        # basis stamp so a consumer can refuse to pair series from different calendars.
+        # Both are written tmp-then-rename so a crash mid-write leaves no truncated
+        # file that a consumer could mistake for a complete one.
+        if self._rank_ic_series is not None:
+            series_path = self.output_dir / "rank_ic_per_period.json"
+            tmp = series_path.with_suffix(".json.tmp")
+            with open(tmp, "w") as f:
+                json.dump(
+                    {
+                        **self._rank_ic_series,
+                        "basis": SAMPLING_BASIS,
+                        "best_iteration": self._best_iteration,
+                        "random_state": self.config.random_state,
+                    },
+                    f,
+                    indent=2,
+                )
+            tmp.replace(series_path)
+        if self._test_predictions is not None:
+            try:
+                preds_path = self.output_dir / "test_predictions.parquet"
+                tmp = preds_path.with_suffix(".parquet.tmp")
+                self._test_predictions.to_parquet(tmp, index=False)
+                tmp.replace(preds_path)
+            except Exception:  # noqa: BLE001 — a diagnostic sidecar never fails training
+                logger.warning("test_predictions.parquet not written", exc_info=True)
 
         # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
         # Equities trainer post-prunes features (Boruta + NaN threshold), so the
@@ -2403,6 +2559,7 @@ class EquitiesModelTrainer:
             new_cols[f"{feat}_instability"] = roll_std
 
         # Add new columns to combined DataFrame
+        self._meta_feature_columns = list(new_cols)
         meta_df = pd.DataFrame(new_cols, index=combined.index)
         combined = pd.concat([combined, meta_df], axis=1)
 

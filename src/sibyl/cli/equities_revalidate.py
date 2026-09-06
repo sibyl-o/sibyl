@@ -18,7 +18,10 @@ Verdict bands (from ADR-002 §5.1):
 
     new_ic  >= 0.111   PASS  (exit 0; persist row)
     new_ic in [0.08, 0.111)  WARN  (exit 1; persist row + alert webhook)
-    new_ic  <  0.08    HALT  (exit 2; persist row + write_halt sentinel)
+    new_ic  <  0.08    HALT band (persist row; while HALT_AUTHORITY is False
+                       — suspended 2026-09-02, panel F20 — this pages as WARN,
+                       exit 1, NO sentinel; with authority restored: exit 2 +
+                       write_halt sentinel)
 
 Operator runbook: a HALT writes ``/tmp/sibyl-dx/halt.json`` (via
 ``DXBridge.write_halt``) which the Festina executor honors. After
@@ -54,6 +57,27 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 PASS_THRESHOLD: float = 0.111
 HALT_THRESHOLD: float = 0.08
+
+# ---------------------------------------------------------------------------
+# HALT AUTHORITY — SUSPENDED 2026-09-02 (operator decision, 7/7 panel F20;
+# raw legs .claude/handoff/2026-09-02/vs10s8_vs15_panel_consult_F20.md).
+#
+# The 0.111/0.08 bands derive from the RETIRED per-ticker-phase basis (v7's
+# old 0.139; the alert sibling's own comment records the construction: "2σ
+# below v7's 0.139"). ADR-028 rebaselined v7 to 0.0474, and the VS-10 trial
+# measured a single corrected-basis retrain draw at sd ≈ 0.03 — so a HEALTHY
+# retrain lands below 0.08 with p ≈ 0.85, and the 2026-10-01 quarterly fire
+# would have been a SCHEDULED false halt of the Festina executor. While False,
+# the < HALT_THRESHOLD band still classifies, persists and pages (as WARN,
+# exit 1) but writes NO halt sentinel. Authority returns ONLY behind a
+# pre-registered noise-aware floor (K-seed mean vs a floor derived from
+# measured seed dispersion; graded drift needs a two-consecutive-draws rule —
+# the quarterly window refresh may dominate seed scatter, so √K shrinkage
+# cannot be assumed). Dated deliverable: TODOS VS-20, due before the
+# 2027-01-02 quarterly fire. Flipping this to True without that floor filed
+# is the exact theater class that produced the false gate.
+# ---------------------------------------------------------------------------
+HALT_AUTHORITY: bool = False
 
 # Exit codes — chosen so a systemd timer wrapper can branch on them
 # without re-parsing JSON output.
@@ -274,10 +298,21 @@ def revalidate_impl(
         return EXIT_HALT
 
     verdict, exit_code = classify_verdict(new_ic)
+    demoted = verdict == "HALT" and not HALT_AUTHORITY
+    if demoted:
+        # F20 suspension: the band is recorded honestly (the row says HALT)
+        # but the sentinel does not write and the exit is the WARN path. The
+        # row must SAY so (panel F21, five legs): a future reader of
+        # model_revalidations cannot be left to infer a sentinel that was
+        # never written.
+        exit_code = EXIT_WARN
     config_hash = _config_hash_from_metadata(metadata)
     model_id = target_dir.name
     ran_at = datetime.now(UTC).isoformat()
     notes = f"tag={tag} use_existing={use_existing} ran_at={ran_at}"
+    if demoted:
+        # The row must SAY the suspension happened (panel F21, five legs).
+        notes += " halt_authority=suspended(F20-2026-09-02); no_sentinel; exit=warn"
 
     # Side-effects per band — all of these are best-effort except the
     # HALT sentinel, which is the load-bearing trigger for the Festina
@@ -292,7 +327,33 @@ def revalidate_impl(
         notes=notes,
     )
 
-    if verdict == "HALT":
+    if verdict == "HALT" and demoted:
+        try:
+            from sibyl.monitoring.webhooks import WebhookNotifier
+
+            WebhookNotifier().notify_sync(
+                event_type="revalidation.halt_demoted",
+                message=(
+                    f"{model_id} new_ic={new_ic:.4f} is in the HALT band "
+                    f"(<{HALT_THRESHOLD}) but halt authority is SUSPENDED per "
+                    "panel F20 2026-09-02 (retired-basis threshold; healthy "
+                    "corrected-basis draws land here p≈0.85). NO sentinel "
+                    "written. Operator: see TODOS VS-20 for the calibrated "
+                    "replacement gate."
+                ),
+            )
+            console.print(
+                "[yellow]HALT band reached but authority SUSPENDED (F20) — "
+                "paged as WARN, no sentinel written. See TODOS VS-20.[/]"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("halt-demoted webhook failed: %s", exc)
+            console.print(
+                "[red]CRITICAL: the halt-demoted page FAILED — during the F20 "
+                "suspension the page IS the halt; fix webhooks before the next "
+                f"quarterly fire ({exc}).[/]"
+            )
+    elif verdict == "HALT":
         try:
             from sibyl.ipc.bridge import DXBridge
 

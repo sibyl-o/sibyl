@@ -1,5 +1,7 @@
 # Festina composite weight tuning — methodology
 
+> ⚠ **Numbers below predate ADR-028 (2026-08-04):** Equities v7 is 0.0474 / IR 1.331 on the shared-calendar basis (IR ROSE, IC fell). The weight argument survives on IR but not on IC — re-derive before relying on it.
+
 **Date:** 2026-04-18
 **Status:** Proposal (not yet implemented)
 **References:** ADR-002, `src/sibyl/trading/festina.py`

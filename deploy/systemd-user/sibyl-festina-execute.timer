@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl Festina paper execution (Tuesdays 09:45 ET, after festina-run)
+Description=Sibyl Festina paper execution (Tuesdays 09:45 CT, after festina-run)
 
 [Timer]
 # Tue 09:45 Central (10:45 ET) — 45 min after sibyl-festina-run fires at

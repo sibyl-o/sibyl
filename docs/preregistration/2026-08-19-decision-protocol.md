@@ -464,3 +464,40 @@ them termination.
 (e) **No historical rewrite.** No Wave-3 series row, persisted look table,
 manifest row or booking convention is altered by this amendment. Wave 3
 continues to accrue and to be looked at on its frozen dates.
+
+### 2026-09-02 — Wave-3b registration (§9 amendment #2)
+
+The subsequent entry amendment #1(c) required. Full text, decision history
+(including two retracted analyses and three operator resolutions) and freeze
+mechanics: `docs/preregistration/2026-09-02-wave3b-registration-amendment-2.md`
+— that document's sha256 is pinned in
+`src/sibyl/trading/sleeves/campaign.py::WAVE_3B` and re-verified by test and by
+the weekly accrual health check, so the filed record, not file presence, is
+what every selector keys on.
+
+(a) **Effective** on the implementing PR's merge date, forward-only. The
+confirmatory clock starts at the first member observation dated on/after the
+effective date; earlier rows are calibration/liveness records, never
+importable. (b) **Scope**: registers Wave 3b. Membership frozen at
+`spy_put_credit_spread` (gate met 2026-09-01: 11 consecutive green sessions, 2
+verified fills, `evaluate_registration.may_register=True`); control = the
+EXTERNAL `benchmark_putwrite_v2` — superseding, for Wave 3b only, amendment
+#1(b)'s internal-mean construction (the filed doc's §2.1: at N=1 the internal
+control is non-computable, at every N it is ranking-only); confirmatory unit =
+complete benchmark-realization windows (never days), evaluability floor K = 6,
+exact one-sided sign-flip test; **first look = the first date on which K ≥ 6
+complete post-cutover windows exist** — an event-derived rule computed weekly
+by `scripts/check_accrual_health.py`, whose first qualifying run LATCHES the
+announcement date, the chronologically first K windows and the input hashes
+(exclusive-create, never rewritten) so the operator's ONE look evaluates that
+frozen set and waiting cannot grow the sample; executed only by the operator; frozen
+parameters `MIN_CREDIT_RATIO = 0.10` on executable credit (retiring
+`MIN_CREDIT_CENTS = 60`; the streak accrued under the old floor carries over —
+it measured liveness, not the floor), `SPREAD_WIDTH_DOLLARS = 5`,
+`AGGREGATE_OPEN_RISK_CAP_PCT = 0.10`. (c) **Modifies** nothing in §§1–8 for
+Wave 3; for Wave 3b it discharges amendment #1(c)'s registration requirement.
+(d) **Panel review**: 7-leg `panel_review` recorded on the implementing PR per
+standing practice; the decision-level panels of 2026-08-18/19 are recorded in
+the filed doc's Decisions 1/1b/2. (e) **No historical rewrite**: no Wave-3
+series row, persisted look table, manifest row or booking convention is
+altered; the member's pre-effective rows stay on disk as calibration records.

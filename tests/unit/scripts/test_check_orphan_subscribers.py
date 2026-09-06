@@ -16,6 +16,12 @@ from pathlib import Path
 
 import pytest
 
+# The end-to-end tests AST-parse every module under src/; on a contended runner
+# that blows the global 60s cap (fired 2026-09-01 on main and on two unrelated
+# config PRs, blocking the merge queue). Same per-module override convention as
+# tests/unit/test_audit_wiring.py, which walks the repo for the same reason.
+pytestmark = pytest.mark.timeout(120)
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 

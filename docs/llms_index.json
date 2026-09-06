@@ -338,7 +338,7 @@
   {
     "path": "docs/runbooks/equities_v9_metafeats_soak.md",
     "title": "equities_v9_metafeats — 4-week shadow soak (F2 / #44 follow-up)",
-    "summary": "Runbook for soaking equities_v9_metafeats (use_meta_features lever, +21.6% IC vs v7) in shadow_production. Covers kill-switch gates (IR≥0.70, hit≥0.75, IC≥0.1391), gmk registration steps, check_v9_metafeats_soak.py exit codes, and stratified analysis guidance. Open when evaluating v9 shadow promotion per ADR-005.",
+    "summary": "OBSOLETE runbook (2026-09-01): its soak object is a VOID shadow label (artifact lost) and its kill gates (IC≥0.1391, IR≥0.70, hit≥0.75) are on the ADR-028-retired basis. Superseded by docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md. Kept for provenance.",
     "section": "Operations & Runbooks",
     "sensitive": true,
     "sensitive_reason": "Contains gmk hostnames, SSH commands with internal paths (/home/sibyl/sibyl), and deploy/host topology for the gmk production server."
@@ -642,7 +642,7 @@
   {
     "path": "src/sibyl/domains/equities/README.md",
     "title": "Equities Domain",
-    "summary": "Architecture and module reference for the equities domain: LightGBM LambdaRank v7 (IC=0.139), Festina operating mode (ADR-002), v8/shadow promotion gate, 434-feature pipeline (Polygon/FMP/SEC/UW), and broker routing to Public/Alpaca/IBKR.",
+    "summary": "Architecture and module reference for the equities domain: LightGBM LambdaRank v7 (Rank IC 0.0474 / IR 1.331 on the ADR-028 shared-calendar basis; challenger gate bar 0.0563), Festina operating mode (ADR-002), v8/shadow promotion gate, 434-feature pipeline (Polygon/FMP/SEC/UW), and broker routing to Public/Alpaca/IBKR.",
     "section": "Domain Components",
     "sensitive": false,
     "sensitive_reason": ""

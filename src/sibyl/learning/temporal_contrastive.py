@@ -28,6 +28,8 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.atomic_io import CheckpointIntegrityError, atomic_checkpoint_save, sha256_file
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -397,15 +399,18 @@ class TS2VecEncoder:
         save_dir = Path(path)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        # Save config
         config_data = {
             "input_dim": self._input_dim,
             "config": asdict(self._config),
         }
-        (save_dir / "config.json").write_text(json.dumps(config_data, indent=2))
-
-        # Save weights
-        torch.save(self._network.state_dict(), save_dir / "encoder.pt")
+        # Config committed FIRST (carrying the staged weights' hash), weights
+        # renamed LAST: every crash state is consistent or fails loud at load.
+        atomic_checkpoint_save(
+            self._network.state_dict(),
+            save_dir / "encoder.pt",
+            config_data,
+            save_dir / "config.json",
+        )
         logger.info("TS2Vec encoder saved to %s", save_dir)
 
     @classmethod
@@ -415,6 +420,19 @@ class TS2VecEncoder:
         load_dir = Path(path)
 
         config_data = json.loads((load_dir / "config.json").read_text())
+        weights_path = load_dir / "encoder.pt"
+        expected_sha256 = config_data.get("weights_sha256")
+        if expected_sha256 is not None:
+            actual_sha256 = sha256_file(weights_path)
+            if actual_sha256 != expected_sha256:
+                raise CheckpointIntegrityError(
+                    f"ts2vec checkpoint at {load_dir}: weights_sha256 mismatch "
+                    f"(config expects {expected_sha256}, weights file hashes to "
+                    f"{actual_sha256}) — config.json and encoder.pt come from "
+                    "different save() calls (mixed-write window)"
+                )
+        # else: legacy artifact saved before weights_sha256 existed — load as before.
+
         input_dim = config_data["input_dim"]
         config = TS2VecConfig(**config_data["config"])
 
@@ -422,7 +440,7 @@ class TS2VecEncoder:
         encoder._network = _TS2VecNetwork(input_dim, config)
 
         device = _get_device()
-        state = torch.load(load_dir / "encoder.pt", map_location=device, weights_only=True)
+        state = torch.load(weights_path, map_location=device, weights_only=True)
         encoder._network.load_state_dict(state)
         encoder._network = encoder._network.to(device)
         encoder._network.eval()

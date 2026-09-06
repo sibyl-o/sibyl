@@ -9,6 +9,6 @@ timeout, model missing). Catch it to distinguish "backend is broken" from
 "unexpected code bug" — see ``OllamaError`` for the Ollama-specific subclass.
 """
 
-from sibyl.llm.local_client import LLMBackendError
+from sibyl.llm.local_client import LLMBackendError, OllamaReadTimeoutError
 
-__all__ = ["LLMBackendError"]
+__all__ = ["LLMBackendError", "OllamaReadTimeoutError"]
