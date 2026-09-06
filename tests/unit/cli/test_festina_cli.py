@@ -9,7 +9,7 @@ with mocked FestinaRunRepository where PG would otherwise be required.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +19,30 @@ from typer.testing import CliRunner
 from sibyl.cli.festina_cli import festina_app
 
 NOW = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _pin_the_clock(monkeypatch):
+    """Pin `plan_freshness._utcnow` to `NOW` for every test in this module.
+
+    `festina execute` refuses a plan older than DEFAULT_MAX_RUN_AGE_HOURS, and
+    these fixtures stamp `run_at: NOW` — a FIXED April instant. Without pinning
+    the clock those 18 fixtures would each be months stale and the guard would
+    (correctly) refuse them.
+
+    An earlier revision solved that by stamping `run_at` with the wall clock
+    instead. Panel review flagged it: that coupled 18 unrelated tests to the
+    time of day they happened to run, made every `run_at`-derived assertion
+    compare wall-clock to wall-clock, and left the fixtures internally
+    incoherent — a run dated today built from an artifact dated last April.
+    Pinning the clock keeps the fixtures fixed AND coherent, and costs nothing.
+
+    Freshness itself is pinned in `tests/unit/trading/festina/
+    test_plan_freshness.py` and in `TestExecuteRefusesAStalePlan`, both of which
+    pass an explicit `now` or a real offset — so this fixture cannot hide a
+    broken guard.
+    """
+    monkeypatch.setattr("sibyl.trading.festina.plan_freshness._utcnow", lambda: NOW)
 
 
 def _write_v7_artifact(tmp_path: Path, scores: dict[str, float]) -> Path:
@@ -2973,3 +2997,97 @@ class TestBacktestIcSlateBackfill:
         ):
             assert _record_equities_slate_backfill(runs, model_id="x", model_version=1) == 0
         assert _FakeSlateLedger.instances[0].calls == []
+
+
+class TestExecuteRefusesAStalePlan:
+    """The guard must be WIRED, not merely available.
+
+    `tests/unit/trading/festina/test_plan_freshness.py` pins the policy. This
+    class pins that `festina execute` actually consults it — deleting the call
+    site must turn something red. Two earlier guards in this repo (the weather
+    settlement gate, the timer-timezone lint) were each tested only at the
+    helper level and were each green while the production path was unguarded.
+
+    The observable is the BROKER, not the exit code: an empty order plan also
+    exits cleanly, so only "the broker was never constructed" separates
+    "refused" from "ran and found nothing to do".
+
+    Offsets are relative to `NOW` because `_pin_the_clock` pins the guard's
+    clock there — the ages below are therefore exact, not wall-clock dependent.
+    """
+
+    @staticmethod
+    def _row(run_at):
+        return {
+            "run_id": 7,
+            "run_at": run_at,
+            "scores": {
+                "AAPL": {"composite": 0.8, "by_source": {"v7": 0.8}, "n_sources": 1},
+                "MSFT": {"composite": 0.5, "by_source": {"v7": 0.5}, "n_sources": 1},
+            },
+            "operator_override": {},
+        }
+
+    def _invoke(self, tmp_path, run_at, broker, extra=()):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = self._row(run_at)
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.cli.festina_cli._make_broker_client", broker),
+        ):
+            return runner.invoke(
+                festina_app,
+                ["execute", "--capital", "100000", "--ledger", str(tmp_path / "l.jsonl"), *extra],
+            )
+
+    def test_a_week_old_plan_never_reaches_the_broker(self, tmp_path):
+        broker = MagicMock(side_effect=AssertionError("broker constructed for a week-old plan"))
+        result = self._invoke(tmp_path, NOW - timedelta(days=7), broker)
+
+        broker.assert_not_called()
+        assert result.exit_code == 2, result.output
+        assert "168.0h old" in result.output, result.output
+        assert "systemctl start sibyl-festina-run" in result.output, (
+            "a refusal must name the remediation, or the 10:46 Tuesday page is "
+            f"not actionable: {result.output}"
+        )
+        assert not (tmp_path / "l.jsonl").exists(), "a refused plan must write no ledger"
+
+    def test_a_fresh_plan_DOES_reach_the_broker(self, tmp_path):
+        """The other direction. Without this, a guard that refused everything
+        would pass the test above, and a permanently-blocked executor is its own
+        outage — silent, because a refusal looks like a safety feature."""
+        reached = MagicMock(side_effect=RuntimeError("reached the broker"))
+        self._invoke(tmp_path, NOW - timedelta(minutes=45), reached)
+        reached.assert_called()
+
+    def test_a_next_day_retry_of_the_SAME_cycle_is_admitted(self, tmp_path):
+        """Panel review's named scenario, and the reason the default is 72h.
+
+        Execute fails Tuesday on a transient broker error; the operator
+        investigates and re-runs Wednesday morning. The plan is ~25h old and is
+        still THIS week's plan — the next run is not until next Tuesday.
+        A 24h default refused exactly this, which is the shape of a guard that
+        gets disabled the first week it fires."""
+        reached = MagicMock(side_effect=RuntimeError("reached the broker"))
+        self._invoke(tmp_path, NOW - timedelta(hours=25), reached)
+        reached.assert_called()
+
+    def test_the_break_glass_override_is_scoped_to_ONE_run(self, tmp_path):
+        """A blanket disable would be pasted into the systemd unit and never
+        removed. A run id is superseded next cycle, so pasting it is
+        self-defeating — and naming the wrong run must still refuse."""
+        reached = MagicMock(side_effect=RuntimeError("reached the broker"))
+        result = self._invoke(
+            tmp_path, NOW - timedelta(days=7), reached, extra=("--allow-stale-run-id", "7")
+        )
+        reached.assert_called()
+        assert "break-glass" in result.output.lower(), result.output
+
+        blocked = MagicMock(side_effect=AssertionError("wrong run id was let through"))
+        result = self._invoke(
+            tmp_path, NOW - timedelta(days=7), blocked, extra=("--allow-stale-run-id", "999")
+        )
+        blocked.assert_not_called()
+        assert result.exit_code == 2, result.output

@@ -8,6 +8,14 @@ Description=Sibyl Festina v7 scoring (Mondays 22:00 CT, ahead of Tue backfill+ru
 #
 # Scoring runs ~10-15 seconds for 307 tickers; 1200s TimeoutStartSec in
 # the .service is the cold-cache upper bound.
+# ORDERING TRAP — do NOT re-zone this by keeping the digits.
+# Mon 22:00 Central = Mon 23:00 ET, which is AFTER sibyl-festina-accumulation
+# (22:30 ET) and sibyl-festina-analyst (22:45 ET). Re-zoning this to Eastern
+# while KEEPING the same wall-clock digits would fire it BEFORE both and
+# silently invert Monday's ordering. The 72h freshness gate would not catch
+# it: that gate checks the artifact's mtime, not which inputs produced it.
+# If this is ever re-zoned, convert the INSTANT — the Eastern equivalent is
+# an hour later on the clock, not the same digits.
 OnCalendar=Mon 22:00 America/Chicago
 Persistent=true
 RandomizedDelaySec=300
