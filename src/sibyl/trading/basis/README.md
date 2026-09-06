@@ -190,8 +190,10 @@ spec Amendments.)
   Gate check moved per-quote → per-root (behavior-equivalent; skip reasons unchanged — a
   gate-blocked roll still closes `roll_window_no_qualifying_expiry`). Missing historical book
   coverage at the print is the §3.2 carve-out: per-root `brr_tracking_unmeasurable`, NOT a
-  live-cycle input failure — the cycle proceeds. `validate_brr`'s 2 % sanity band deliberately
-  still uses the LIVE mid. Per-root diagnostics (realized \|book−print\| offset + deviation)
+  live-cycle input failure — the cycle proceeds. `validate_brr`'s 2 % sanity band used the LIVE
+  mid until the 2026-09-01 amendment (#1939): RR-type now compares against the same
+  contemporaneous print-time mid as the tracking gate; RTI-type keeps the live mid (see the
+  spec's Amendments). Per-root diagnostics (realized \|book−print\| offset + deviation)
   ride the cycle report — `report["brr_tracking"]`, key always present — because INFO log
   lines never reach journald (#1809).
 - **Deferred (honest gaps):** depth penalty beyond top-of-book; shadow leg-risk series wiring
@@ -203,7 +205,9 @@ spec Amendments.)
 **BRR stale-data edge case.** The cfbenchmarks.com `__NEXT_DATA__` block can serve a
 pre-rendered stale value that is wildly off spot (observed ≈ 108 k vs ≈ 62 k live during
 Phase-0 probe, a 75 % deviation). `validate_brr()` rejects values exceeding a ±2 % sanity
-band vs current Kraken spot. A stale BRR never falls back to spot price (fail-closed).
+band vs the contemporaneous print-time Kraken mid for RR-type (live mid for RTI-type; #1939
+— before that, vs current spot, which false-tripped on normal drift). A stale BRR never
+falls back to spot price (fail-closed).
 
 **Separate clientId.** `ibkr_data` uses `clientId = 83` to avoid colliding with the main
 `IBKRClient` (which uses `clientId = 1`). If another process takes 83, the connect will fail

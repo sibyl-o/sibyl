@@ -198,32 +198,55 @@ selection.
 
 ## Amendments
 
-**2026-09-01 (operator-approved, #1939 — the "separate amendment" the #1805 scope-note
-(2) reserved; carry gate still never-passed, zero trades to date, so no realized
-measurement is affected):** `validate_brr`'s 2 % sanity band's REFERENCE is amended; the
-band value (0.02) and the check's intent (catch bad prints — unit/parse errors — before a
-cycle consumes them) are unchanged. As registered after #1805, the sanity check
-deliberately compared the once-daily 4pm-London BRR print against the LIVE Kraken mid;
-in practice that measured |market drift since the print| exactly as the pre-#1805
-tracking gate did, and it false-tripped on normal moves (4 skips in 114 cycles since
-2026-08-18, `brr_sanity`, all drift-shaped, none a bad print), feeding the skip-streak
-dead-man with measurement artifacts. Amended reference: for RR-type indices (MBT/BRR)
-the sanity comparand is the SAME contemporaneous print-time mid the tracking gate uses —
-one `read_book_at` call per cycle serves both, so the two gates can never disagree about
-what spot was. RTI-type (MET) keeps the live mid, which is already contemporaneous. No
-book within ±`brr_print_match_tolerance_s` of the print ⇒ the sanity check is SKIPPED
-(staleness still enforced) and the same root is simultaneously `brr_tracking_unmeasurable`
-— fail-closed per root, and the sanity-skip ⇔ tracking-unmeasurable coupling is pinned by
-a dedicated test so a future refactor cannot silently turn the skip into fail-open. A
-positive control is likewise pinned: with a contemporaneous book present, a 75 %-deviant
-print still trips `brr_sanity` — the gate keeps its teeth against the defect class it was
-registered for. ERRATUM annotation: the 4 historical `brr_sanity` skips (2026-08-18 →
+**2026-09-01 (panel F13 adjudicated 2026-09-01; code #1939 operator-merged 2026-09-01
+22:30 EDT; this spec entry recorded and signed by the operator's merge of #2085 — the
+"separate amendment" the #1805 scope-note (2) reserved; carry gate still never-passed,
+zero trades to date, so no realized measurement is affected):** `validate_brr`'s 2 %
+sanity band's REFERENCE is amended, and the check gains one conditional path — it is
+skipped when no contemporaneous book exists (below); the band value (0.02) and the
+check's intent (catch bad prints — unit/parse errors — before a cycle consumes them) are
+unchanged. As registered after #1805, the sanity check deliberately compared the
+once-daily 4pm-London BRR print against the LIVE Kraken mid; in practice that measured
+|market drift since the print| in kind as the pre-#1805 tracking gate did (the same |drift
+since print| measurement error, at a looser threshold), and it false-tripped on normal
+moves (4 skips in 114 cycles since 2026-08-18, `brr_sanity`, all drift-shaped, none a bad
+print) — the OPS #2954 trip line read `streak=10 reason=brr_sanity`, where `streak` is the
+dead-man's consecutive error-class-skip count (it accrues every error-class reason, not
+only `brr_sanity`) and `reason` names the skip that tripped it, feeding the skip-streak
+dead-man with measurement artifacts. Amended reference: for RR-type indices (MBT/BRR) the
+sanity comparand is the SAME contemporaneous print-time mid the tracking gate uses — one
+`read_book_at` call per RR root per cycle serves both, so the two gates can never disagree
+about what spot was. RTI-type (MET) keeps the live mid, which is already contemporaneous.
+For RR-type only: no book within ±`brr_print_match_tolerance_s` of the print ⇒
+`validate_brr` SKIPS the sanity check (not a `brr_sanity` trip; staleness still enforced).
+On its own that skip would be fail-open; it is fail-closed at the root level because the
+SAME missing-book condition marks that root `brr_tracking_unmeasurable` (no order for that
+root; the cycle proceeds). The coupling is pinned by
+`tests/unit/trading/basis/test_orchestrator.py::TestContemporaneousTrackingGate::test_no_print_book_couples_sanity_skip_with_tracking_unmeasurable`;
+the unit-level skip by
+`tests/unit/trading/basis/test_brr.py::TestValidate::test_none_spot_skips_sanity_but_still_checks_staleness`.
+RTI-type never takes this path (live quote-matched mid, no `read_book_at`). A positive
+control is likewise pinned: with a contemporaneous book present, a 75 %-deviant print
+still trips `brr_sanity` — the gate keeps its teeth against the defect class it was
+registered for
+(`tests/unit/trading/basis/test_orchestrator.py::TestContemporaneousTrackingGate::test_brr_sanity_still_trips_against_contemporaneous_print_book`).
+For RR roots the 20 bps tracking band now dominates the 2 % sanity band on the same
+quantity; the sanity check is retained for independent skip-reason attribution
+(`brr_sanity` vs tracking) and as defence in depth should the tracking threshold ever be
+re-amended. ERRATUM annotation: the 4 historical `brr_sanity` skips (2026-08-18 →
 2026-08-29) are reclassified as measurement-artifact false trips of the pre-amendment
-reference; they are annotated, not scrubbed, and remain in the cycle record. Adjudicated
-by a unanimous 7-leg external panel (F13, 2026-09-01; raw record in the session handoff):
-the defect was the comparand, not the band; the rejected alternative — widening the band
-to 20 % against the live mid (PR #1910) — was declined because it leaves the wrong
-reference in place and reduces the integrity check to catching only catastrophes.
+reference; they are annotated, not scrubbed, and remain in the cycle record. Completeness
+of that set is asserted for 2026-08-18 → 2026-08-29 as counted at adjudication; the
+pre-amendment comparand kept running until #1939 deployed on 2026-09-01 22:30 EDT — the
+surviving gmk journal (from 2026-08-31 17:10 EDT) shows no further `brr_sanity` trip in
+that tail, and the 2026-08-30 → 2026-08-31 17:10 slice predates journal retention and is
+not independently verifiable. Adjudicated by a unanimous 7-leg external panel (F13,
+2026-09-01; raw record:
+`.claude/handoff/_archive/2026-08-31/fleet_panel_F8_prmerge_raw.md` §Panel F13, plus the
+2026-09-06 re-review posted on #2085): the defect was the comparand, not the band; the
+rejected alternative — widening the band to 20 % against the live mid (PR #1910) — was
+declined because it leaves the wrong reference in place and reduces the integrity check to
+catching only catastrophes.
 
 **2026-08-14 (operator-approved, #1805 — evidence window not yet accruing; zero trades to
 date so no realized measurement is affected):** the MBT BRR tracking gate's MEASUREMENT is
