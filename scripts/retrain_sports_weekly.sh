@@ -67,23 +67,34 @@ CURRENT_YEAR="$(date -u +%Y)"
 # (Jan-Aug: zero completed games for the new label) — e.g. an August 2026
 # run must validate on the COMPLETE 2025 season, which is exactly the v5
 # gate's pre-season holdout. Post-Super-Bowl the arithmetic still lands
-# on the freshest complete season (Feb 2027: 2027-1 = 2026). The ONLY
-# gap is the ~10 days between Sep 1 and week-1 completion: that one run
-# targets a zero-game season, the trainer fails, set -e aborts pre-gate
-# (production untouched), and the next Sunday self-heals — expected,
-# fail-and-wait by design (panel-reviewed; a games-exist pre-check would
-# couple this wrapper to the DB for two noisy-but-safe runs per year).
-# 10# forces base-10: date +%m zero-pads, and a bare "08"/"09" is invalid
-# OCTAL in bash arithmetic — the comparison silently fails (=false) exactly
+# on the freshest complete season (Feb 2027: 2027-1 = 2026).
+#
+# Early-September gap: NFL Week 1 opens on the Thursday after Labor Day
+# (Labor Day is the first Monday of September, ranging Sep 1-7; so the
+# Week-1 kickoff is Sep 3-10 and Monday Night Football closes Week 1 by
+# Sep 14 at the latest). A retrain on Sunday Sep 6 (OPS #3173, 2026) hit
+# this window: Labor Day was Sep 7, Week 1 had not yet started, and
+# val_season=2026 produced an empty validation split → exit 1. Extending
+# the step-back to day < 15 within September ensures no Sunday retrain
+# fires before Week 1 is guaranteed complete. Sep 15 + is safe because
+# by then at least Week 1 has finished (Sep 15 Sunday games are Week 2).
+#
+# 10# forces base-10: date +%m/%d zero-pads, and bare "08"/"09"/"06" are
+# invalid OCTAL in bash arithmetic — the comparison silently fails exactly
 # in August/September (caught by the anchor-date tests; ingest-odds-smart.sh
 # guards the same hazard).
+#
 # MLB off-season window (documented 2026-07-11): MLB seasons are calendar-year
 # and start late March, so every Sunday run Jan..late-Mar passes a --val-season
 # with zero completed games -> temporal split raises "Validation set is empty"
-# -> set -e aborts pre-gate. Same fail-and-wait class as the NFL Sep gap, just
-# ~13 weeks long; the first post-Opening-Day Sunday self-heals.
-if [[ "$DOMAIN" == "nfl" && "$((10#$(date -u +%m)))" -lt 9 ]]; then
-    CURRENT_YEAR="$((CURRENT_YEAR - 1))"
+# -> set -e aborts pre-gate. Same fail-and-wait class, ~13 weeks long; the
+# first post-Opening-Day Sunday self-heals.
+if [[ "$DOMAIN" == "nfl" ]]; then
+    _MONTH="$((10#$(date -u +%m)))"
+    _DAY="$((10#$(date -u +%d)))"
+    if [[ "$_MONTH" -lt 9 ]] || [[ "$_MONTH" -eq 9 && "$_DAY" -lt 15 ]]; then
+        CURRENT_YEAR="$((CURRENT_YEAR - 1))"
+    fi
 fi
 TRAILING_4="$((CURRENT_YEAR - 4))"
 
