@@ -790,3 +790,201 @@ class TestRankIcIsValidatedNotJustPresent:
         out = read_artifact(_write(tmp_path, "equities_listmetrics", doc), source_root=tmp_path)
         assert not isinstance(out, Draw)
         assert out.reason == SkipReason.METRICS_NOT_AN_OBJECT
+
+
+# ---------------------------------------------------------------------------
+# Round 2 — what an 11-agent adversarial verification found in the round-1 fixes
+#
+# Six of the seven claimed-closed findings were refuted. Three of the defects
+# below are REGRESSIONS the round-1 traversal rewrite introduced, and every one
+# of the statistical ones pushes the derived sd NARROW, which raises a
+# `reference - k*sd` floor and halts a healthy book.
+# ---------------------------------------------------------------------------
+
+
+class TestNothingInvalidReachesTheAppendOnlyFile:
+    def test_a_NaN_in_a_SIBLING_metric_is_refused(self, tmp_path: Path) -> None:
+        """`validate_metric` guarded `rank_ic` alone.
+
+        `rank_ic_ir` is an IDENTITY field — it is hashed into `draw_id` — and
+        `rank_ic_std` is the dispersion VS-20 reads. A NaN in either serialised
+        as the bare token `NaN`, which no RFC 8259 reader accepts, into a file
+        that cannot be edited afterwards. Exit 0, no skip row.
+        """
+        raw = (
+            '{"trained_at":"2026-08-01T00:00:00+00:00","metrics":{"rank_ic":0.014,'
+            '"rank_ic_std":NaN,"rank_ic_ir":0.5,"n_periods":50,'
+            '"basis":"shared_calendar_cross_section"}}'
+        )
+        out = read_artifact(_write(tmp_path, "equities_nan_sib", raw), source_root=tmp_path)
+        assert not isinstance(out, Draw)
+        assert out.reason == SkipReason.RANK_IC_INVALID
+        assert "rank_ic_std" in (out.detail or "")
+
+    def test_the_writer_itself_refuses_a_non_json_token(self, tmp_path: Path) -> None:
+        """Belt to the validator's braces: even if a NaN got past the reader,
+        `json.dumps` must not emit it. Default `allow_nan=True` would."""
+        with pytest.raises(ValueError):
+            m.append_rows(tmp_path / "s.jsonl", [{"draw_id": "x", "rank_ic": float("nan")}])
+
+    def test_a_401_digit_integer_does_not_crash_the_run(self, tmp_path: Path) -> None:
+        """`math.isfinite` COERCES, and float() on a huge int raises
+        OverflowError — killing the process with earlier roots' rows already
+        committed. The range check has to come first."""
+        raw = (
+            '{"trained_at":"2026-08-02T00:00:00+00:00","metrics":{"rank_ic":'
+            + "9" * 401
+            + ',"n_periods":50,"basis":"shared_calendar_cross_section"}}'
+        )
+        out = read_artifact(_write(tmp_path, "equities_bigint", raw), source_root=tmp_path)
+        assert not isinstance(out, Draw)
+        assert out.reason == SkipReason.RANK_IC_INVALID
+
+
+class TestTheTrainersNoDataSentinelIsNotADraw:
+    def test_n_periods_zero_is_refused(self, tmp_path: Path) -> None:
+        """`compute_rank_ic` returns rank_ic=0.0/n_periods=0 when NO
+        cross-section reached the 10-name floor, and the trainer writes that to
+        metadata with the basis stamp like any real result. 0.0 is a finite real
+        in [-1, 1], so it was admitted — a fabricated value sitting exactly at
+        the mean, shrinking the dispersion the floor comes from."""
+        doc = _meta(0.0)
+        doc["metrics"].update({"n_periods": 0, "rank_ic_std": 0.0, "rank_ic_ir": 0.0})
+        out = read_artifact(_write(tmp_path, "equities_sentinel", doc), source_root=tmp_path)
+        assert not isinstance(out, Draw)
+        assert out.reason == SkipReason.NO_MEASUREMENT
+
+    def test_the_sentinel_would_have_shrunk_the_dispersion(self) -> None:
+        """The direction, pinned as arithmetic rather than asserted in prose."""
+        import statistics
+
+        real = [-0.0503, 0.0256, 0.0425]
+        assert statistics.stdev(real + [0.0]) < statistics.stdev(real)
+
+
+class TestTheTraversalRegressionsFromRoundOne:
+    def test_an_unreadable_directory_is_recorded_not_fatal_and_not_silent(
+        self, tmp_path: Path
+    ) -> None:
+        """The round-1 walk replaced a glob (which suppressed OSError) with
+        `iterdir()` + a `.exists()` stat, neither guarded: the default walk
+        CRASHED losing every good draw, and the recursive walk — the mode the
+        documented two-root command uses — dropped it SILENTLY at exit 0."""
+        root = tmp_path / "models"
+        _write(root, "equities_ok", _meta(0.02))
+        bad = root / "equities_noread"
+        bad.mkdir(parents=True)
+        bad.chmod(0o000)
+        try:
+            series = tmp_path / "s.jsonl"
+            result = m.harvest(root, series, now=FIXED_NOW)
+            assert len(result.draws) == 1, "a good draw was lost to an unreadable sibling"
+            reasons = [s.reason for s in result.skips]
+            assert SkipReason.METADATA_UNREADABLE in reasons, "the unreadable dir left no record"
+        finally:
+            bad.chmod(0o755)
+
+    def test_recursive_on_a_directory_that_IS_an_artifact(self, tmp_path: Path) -> None:
+        """`rglob('*')` never yields the root, where the old
+        `glob('**/metadata.json')` matched `<root>/metadata.json`. Pointing
+        --recursive at an artifact returned 0 draws AND 0 skips."""
+        _write(tmp_path, "equities_solo", _meta(0.03))
+        res = m.harvest(
+            tmp_path / "equities_solo", tmp_path / "s.jsonl", recursive=True, now=FIXED_NOW
+        )
+        assert len(res.draws) == 1
+
+    def test_grouping_directories_are_not_phantom_failed_retrains(self, tmp_path: Path) -> None:
+        """The trial tree's own grouping dirs are literally named `baseline` and
+        `treatment`, so they matched the required prefixes and each produced a
+        `metadata_missing` row — in an append-only log, where an operator
+        counting failed retrains would find three where one exists."""
+        trial = tmp_path / "trial"
+        _write(trial, "baseline/a/baseline_seed42", _meta(-0.0075))
+        _write(
+            trial,
+            "baseline/b/baseline_seed42",
+            _meta(-0.0075, trained_at="2026-09-02T12:00:00+00:00"),
+        )
+        res = m.harvest(
+            trial, tmp_path / "s.jsonl", recursive=True, prefixes=("baseline",), now=FIXED_NOW
+        )
+        assert [s.reason for s in res.skips] == [], (
+            f"phantom skips: {[s.source_path for s in res.skips]}"
+        )
+        assert len(res.draws) == 2
+
+
+class TestTheRescoreGateAgreesWithTheExtractor:
+    def test_a_stamp_at_the_DOCUMENT_ROOT_is_not_bypassed(self, tmp_path: Path) -> None:
+        """The gate read `metrics` only while the extractor read root-then-metrics,
+        so a root-level stamp produced a row labelled `native_retrain_unattested`
+        that CARRIED `artifact_trained_on_basis='per_ticker_phase'` — a row
+        contradicting itself. Hand-edited metadata is what ADR-028 produced."""
+        doc = _meta(0.03, artifact_trained_on_basis="per_ticker_phase")
+        out = read_artifact(_write(tmp_path, "equities_rootstamp", doc), source_root=tmp_path)
+        assert not isinstance(out, Draw)
+        assert out.reason == SkipReason.TRAINED_ON_RETIRED_BASIS
+
+    @pytest.mark.parametrize("bad", [["per_ticker_phase"], {"basis": "x"}, False, 0, 1.5])
+    def test_a_malformed_stamp_is_refused_not_UPGRADED(self, tmp_path: Path, bad: Any) -> None:
+        """A type-confused value fell through to `native_retrain` — labelled
+        MORE strongly than an honestly-silent artifact."""
+        doc = _meta(0.03)
+        doc["metrics"]["artifact_trained_on_basis"] = bad
+        out = read_artifact(_write(tmp_path, "equities_malformed", doc), source_root=tmp_path)
+        assert not isinstance(out, Draw), f"admitted a {type(bad).__name__} stamp"
+
+    def test_an_honestly_silent_artifact_is_still_admitted(self, tmp_path: Path) -> None:
+        """The field postdates most artifacts; absence is not evidence."""
+        out = read_artifact(_write(tmp_path, "equities_silent", _meta(0.03)), source_root=tmp_path)
+        assert isinstance(out, Draw)
+        assert out.values["measurement_kind"] == "native_retrain_unattested"
+
+
+class TestIdentityDistinguishesWhatItMustNotCollapse:
+    def test_the_two_trial_ARMS_cannot_share_a_replicate_group(self, tmp_path: Path) -> None:
+        """`use_meta_features` was read into the row but was not an identity
+        field, so a baseline and a treatment fit that TIE on every metric shared
+        a group — and the docstring tells a consumer to collapse on it, which
+        would destroy the pairing and discard a real draw. The tie is the
+        pre-declared degenerate VS-10 case where Boruta keeps zero meta columns.
+        """
+        base = _meta(-0.0075)
+        base["metrics"]["use_meta_features"] = False
+        treat = _meta(-0.0075)
+        treat["metrics"]["use_meta_features"] = True
+        a = read_artifact(_write(tmp_path, "baseline_seed42", base), source_root=tmp_path)
+        b = read_artifact(_write(tmp_path, "treatment_seed42", treat), source_root=tmp_path)
+        assert isinstance(a, Draw) and isinstance(b, Draw)
+        assert a.replicate_group() != b.replicate_group(), "the arms collided"
+
+    def test_a_skip_is_identified_by_where_what_AND_why(self, tmp_path: Path) -> None:
+        """`skip_id` keyed on the RELATIVE path plus content, so the same
+        relative path under two roots deduped to one row, and a refusal that
+        CHANGED was swallowed — contradicting `skip_id`'s own docstring."""
+        s1 = m.Skip(source_path="x/metadata.json", source_root="/a", reason="metadata_missing")
+        s2 = m.Skip(source_path="x/metadata.json", source_root="/b", reason="metadata_missing")
+        s3 = m.Skip(source_path="x/metadata.json", source_root="/a", reason="metadata_unreadable")
+        assert len({s1.skip_id(), s2.skip_id(), s3.skip_id()}) == 3
+
+
+class TestExplicitNullIsAStatedValue:
+    def test_a_written_null_is_not_reported_absent(self, tmp_path: Path) -> None:
+        """The trainer writes `"best_iteration": null` when the estimator has no
+        early-stopping iteration. That is a stated fact; `is not None` collapsed
+        it into "this artifact predates the provenance work"."""
+        doc = _meta(0.02, best_iteration=None)
+        out = read_artifact(_write(tmp_path, "equities_nullbi", doc), source_root=tmp_path)
+        assert isinstance(out, Draw)
+        assert out.values["best_iteration"] is None
+        assert "best_iteration" not in out.absent_fields
+        assert "random_state" in out.absent_fields, "a genuinely absent key must still be named"
+
+    def test_a_partial_boruta_dict_names_its_own_gaps(self, tmp_path: Path) -> None:
+        doc = _meta(0.02, boruta={"n_confirmed": 97})
+        out = read_artifact(_write(tmp_path, "equities_partialboruta", doc), source_root=tmp_path)
+        assert isinstance(out, Draw)
+        assert out.values["boruta_n_confirmed"] == 97
+        assert "boruta_n_confirmed" not in out.absent_fields
+        assert "boruta_n_iterations" in out.absent_fields

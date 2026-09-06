@@ -20,10 +20,13 @@ SCOPE / FOLLOW-UP
 -----------------
 The obvious completion is for ``EquitiesModelTrainer`` to append its own row at
 the end of every training run, so the series grows without anyone remembering
-to harvest. That edit is NOT made here on purpose:
-``src/sibyl/domains/equities/trainer.py`` is concurrently modified on PRs #2086
-and #2091 plus a live early-stopping investigation, and a third edit to the
-same file would conflict. Harvesting artifacts already on disk is the version
+to harvest. That edit is not made here — but the reason originally given for deferring it
+has EXPIRED and should not be repeated a third time. It said
+``src/sibyl/domains/equities/trainer.py`` was concurrently modified on #2086 and
+#2091. #2086 merged on 2026-09-05 and #2091 touches
+``cli/equities_revalidate.py``, the runner, the unit and the ADR — not the
+trainer. No open PR touches that file, so the conflict argument is dead and the
+writer is simply not written yet. Harvesting artifacts already on disk is the version
 that ships today; it also back-fills the history a live writer never could,
 since it can read runs that finished months ago. When the trainer does grow a
 writer, it must emit ``source_kind="live_retrain"`` (this script emits
@@ -124,6 +127,11 @@ CURRENT_BASIS = "shared_calendar_cross_section"
 #: retired rather than as merely unrecognised.
 RETIRED_BASES = frozenset({"per_ticker_phase", "per_ticker_phase_sampling"})
 
+#: Directories the walk could not read. Collected rather than raised so one
+#: bad mode does not lose every good draw, and reported rather than swallowed so
+#: it is never a silent gap in an append-only series.
+_UNREADABLE_DIRS: list[tuple[Path, OSError]] = []
+
 SCHEMA_VERSION = 1
 HARVESTER_VERSION = 1
 
@@ -148,6 +156,9 @@ class SkipReason:
     SUPERSEDED = "superseded"
     #: Present but not a finite real in [-1, 1] — NaN, a string, a bool.
     RANK_IC_INVALID = "rank_ic_invalid"
+    #: `n_periods` is absent or zero: the trainer scored nothing and its
+    #: rank_ic is a sentinel, not a measurement.
+    NO_MEASUREMENT = "no_measurement"
     #: `metrics` exists but is not an object. Distinct from "no basis stamp".
     METRICS_NOT_AN_OBJECT = "metrics_not_an_object"
 
@@ -174,6 +185,13 @@ IDENTITY_FIELDS: tuple[str, ...] = (
     "target_horizon_days",
     "random_state",
     "best_iteration",
+    # THE ARM. Without it, a baseline and a treatment fit that tie on every
+    # metric share a replicate_group and a consumer following the docstring
+    # ("collapse before computing dispersion") destroys the pairing and discards
+    # a real draw. That tie is not hypothetical: it is the pre-declared
+    # degenerate VS-10 case where Boruta keeps zero meta columns, in which the
+    # two arms are the same model and produce identical numbers.
+    "use_meta_features",
 )
 
 #: Provenance/config fields read from the metadata ROOT. Absence is recorded.
@@ -236,6 +254,7 @@ class Skip:
 
     source_path: str
     reason: str
+    source_root: str = ""
     detail: str | None = None
     content_sha256: str | None = None
 
@@ -248,7 +267,16 @@ class Skip:
         basis stamp records a fresh skip row rather than silently matching the
         old one — the change is visible in the log.
         """
-        return _sha256_hex(f"{self.source_path}:{self.content_sha256 or 'unreadable'}")[:16]
+        return _sha256_hex(
+            # source_root and reason included. Keyed on the RELATIVE path alone,
+            # two distinct failed retrains at the same relative path under two
+            # different roots deduped to one row — and a refusal that CHANGED
+            # (metadata_missing -> metadata_unreadable) was silently swallowed,
+            # contradicting this docstring's own promise that the change is
+            # visible in the log.
+            f"{self.source_root}:{self.source_path}:{self.reason}:"
+            f"{self.content_sha256 or 'unreadable'}"
+        )[:16]
 
     def to_row(self, *, source_root: str, source_host: str, harvested_at: str) -> dict[str, Any]:
         return {
@@ -340,6 +368,17 @@ def replicate_group_for(values: dict[str, Any]) -> str:
     healthy book — the exact failure this measurement exists to prevent. So the
     series keeps both jobs: `draw_id` for "which execution", `replicate_group`
     for "which observation". Collapse on the latter before taking a moment.
+
+    WHAT IT CANNOT DO, stated because the docstring above is an instruction.
+    This key is derived from the MEASUREMENT plus run-level artifacts, because
+    that is all the metadata carries — there is no run id, arm or replicate slot
+    to key on. So it collapses replicates that agree EXACTLY. Two executions of
+    one run that differ in any identity field (``best_iteration`` moving by a
+    single tree is plausible: the corrected-basis fits stop at 2-16) read as two
+    observations, and the resulting sd is biased NARROW — the halting direction.
+    A replicate-aware trial writer stamping ``run_id``/``replicate_of`` is the
+    real fix; until then treat this key as a floor on the collapse, not a
+    guarantee of it.
     """
     payload = json.dumps(
         {k: values.get(k) for k in IDENTITY_FIELDS if k != "trained_at"},
@@ -386,7 +425,9 @@ def classify_basis(metrics: dict[str, Any]) -> tuple[str | None, str | None]:
     return SkipReason.BASIS_UNRECOGNISED, basis
 
 
-def classify_measurement_kind(metrics: dict[str, Any]) -> tuple[str, str | None]:
+def classify_measurement_kind(
+    doc: dict[str, Any], metrics: dict[str, Any]
+) -> tuple[str, str | None]:
     """Return ``(kind, skip_reason)`` for an artifact already on the current basis.
 
     ``metrics.basis`` attests the SCORING basis only. ``models/equities_v7``
@@ -402,17 +443,32 @@ def classify_measurement_kind(metrics: dict[str, Any]) -> tuple[str, str | None]
     belong to that population is not made safe by a label a reader may not
     filter on. The refusal is recorded with its reason like every other.
     """
-    trained_on = metrics.get("artifact_trained_on_basis")
-    if isinstance(trained_on, str) and trained_on != CURRENT_BASIS:
-        return "rescore", SkipReason.TRAINED_ON_RETIRED_BASIS
+    # ROOT FIRST, THEN METRICS — the same precedence the value extractor uses.
+    # Reading only `metrics` while the extractor read both meant a stamp at the
+    # document root bypassed this gate entirely and produced a row labelled
+    # `native_retrain_unattested` that CARRIED
+    # `artifact_trained_on_basis="per_ticker_phase"` — a row contradicting
+    # itself. Hand-edited metadata is exactly what ADR-028 produced.
+    trained_on = doc.get("artifact_trained_on_basis")
+    if trained_on is None:
+        trained_on = metrics.get("artifact_trained_on_basis")
+
     if trained_on is None:
         # The field postdates most artifacts. Absence is not evidence of a
         # re-score; a native retrain simply never wrote it.
         return "native_retrain_unattested", None
+    if not isinstance(trained_on, str):
+        # A malformed stamp was previously UPGRADED to the strongest label:
+        # a list, a dict, a bool or a number fell through to `native_retrain`,
+        # i.e. better than an honestly-silent artifact. Unclassifiable is a
+        # refusal, the same way a non-real rank_ic is.
+        return "unclassifiable", SkipReason.TRAINED_ON_RETIRED_BASIS
+    if trained_on != CURRENT_BASIS:
+        return "rescore", SkipReason.TRAINED_ON_RETIRED_BASIS
     return "native_retrain", None
 
 
-def validate_rank_ic(value: Any) -> str | None:
+def validate_metric(value: Any) -> str | None:
     """Return a detail string if ``rank_ic`` is not a usable measurement.
 
     ``is not None`` was the whole check. A string, a bool, NaN or an infinity
@@ -423,6 +479,12 @@ def validate_rank_ic(value: Any) -> str | None:
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return f"not a real number: {type(value).__name__}"
+    # RANGE BEFORE COERCION. `math.isfinite` coerces, and a 401-digit integer
+    # literal is legal JSON that `json.loads` hands back as a Python int —
+    # `float()` on it raises OverflowError, killing the run with rows from
+    # earlier roots already committed.
+    if isinstance(value, int) and not -1 <= value <= 1:
+        return f"outside [-1, 1]: {value!r}"
     if not math.isfinite(value):
         return f"not finite: {value!r}"
     if not -1.0 <= float(value) <= 1.0:
@@ -438,12 +500,19 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
         rel = str(metadata_path)
 
     if not metadata_path.is_file():
-        return Skip(source_path=rel, reason=SkipReason.METADATA_MISSING)
+        return Skip(
+            source_path=rel, source_root=str(source_root), reason=SkipReason.METADATA_MISSING
+        )
 
     try:
         raw = metadata_path.read_bytes()
     except OSError as exc:
-        return Skip(source_path=rel, reason=SkipReason.METADATA_UNREADABLE, detail=str(exc))
+        return Skip(
+            source_path=rel,
+            source_root=str(source_root),
+            reason=SkipReason.METADATA_UNREADABLE,
+            detail=str(exc),
+        )
 
     content_sha = hashlib.sha256(raw).hexdigest()
 
@@ -452,6 +521,7 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return Skip(
             source_path=rel,
+            source_root=str(source_root),
             reason=SkipReason.METADATA_UNREADABLE,
             detail=f"{type(exc).__name__}: {exc}",
             content_sha256=content_sha,
@@ -460,6 +530,7 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
     if not isinstance(doc, dict):
         return Skip(
             source_path=rel,
+            source_root=str(source_root),
             reason=SkipReason.METADATA_UNREADABLE,
             detail=f"top level is {type(doc).__name__}, expected object",
             content_sha256=content_sha,
@@ -471,6 +542,7 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
     if ".superseded." in metadata_path.parent.name:
         return Skip(
             source_path=rel,
+            source_root=str(source_root),
             reason=SkipReason.SUPERSEDED,
             detail=metadata_path.parent.name,
             content_sha256=content_sha,
@@ -482,6 +554,7 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
         # `basis_absent` would mislead any later audit of why it was refused.
         return Skip(
             source_path=rel,
+            source_root=str(source_root),
             reason=SkipReason.METRICS_NOT_AN_OBJECT,
             detail=f"metrics is {type(metrics_obj).__name__}, expected object",
             content_sha256=content_sha,
@@ -490,12 +563,19 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
 
     reason, detail = classify_basis(metrics)
     if reason is not None:
-        return Skip(source_path=rel, reason=reason, detail=detail, content_sha256=content_sha)
+        return Skip(
+            source_path=rel,
+            source_root=str(source_root),
+            reason=reason,
+            detail=detail,
+            content_sha256=content_sha,
+        )
 
-    kind, kind_skip = classify_measurement_kind(metrics)
+    kind, kind_skip = classify_measurement_kind(doc, metrics)
     if kind_skip is not None:
         return Skip(
             source_path=rel,
+            source_root=str(source_root),
             reason=kind_skip,
             detail=f"trained_on={metrics.get('artifact_trained_on_basis')!r} "
             f"scored_on={metrics.get('artifact_scored_on_basis')!r}",
@@ -507,16 +587,59 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
         # a null rank_ic is not a draw; refuse it rather than carry a hole.
         return Skip(
             source_path=rel,
+            source_root=str(source_root),
             reason=SkipReason.RANK_IC_ABSENT,
             content_sha256=content_sha,
         )
 
-    invalid = validate_rank_ic(metrics["rank_ic"])
+    invalid = validate_metric(metrics["rank_ic"])
     if invalid is not None:
         return Skip(
             source_path=rel,
+            source_root=str(source_root),
             reason=SkipReason.RANK_IC_INVALID,
-            detail=invalid,
+            detail=f"rank_ic {invalid}",
+            content_sha256=content_sha,
+        )
+
+    # THE SIBLINGS TOO. Validating `rank_ic` alone left `rank_ic_std`,
+    # `rank_ic_ir` and `hit_rate` copied verbatim — and `rank_ic_ir` is an
+    # IDENTITY field (it is hashed into `draw_id`), while `rank_ic_std` is the
+    # dispersion VS-20 reads. A NaN in either serialises as the bare token
+    # `NaN`, which is not JSON, into an APPEND-ONLY file, with exit 0.
+    for sibling in ("rank_ic_std", "rank_ic_ir", "hit_rate"):
+        val = metrics.get(sibling)
+        if val is None:
+            continue
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            bad: str | None = f"not a real number: {type(val).__name__}"
+        elif not math.isfinite(val):
+            bad = f"not finite: {val!r}"
+        else:
+            bad = None
+        if bad is not None:
+            return Skip(
+                source_path=rel,
+                source_root=str(source_root),
+                reason=SkipReason.RANK_IC_INVALID,
+                detail=f"{sibling} {bad}",
+                content_sha256=content_sha,
+            )
+
+    # --- #5: THE TRAINER'S NO-DATA SENTINEL IS NOT A DRAW --------------------
+    # `cross_sectional.compute_rank_ic` returns rank_ic=0.0, std=0.0, ir=0.0,
+    # n_periods=0 when NO cross-section reached the 10-name floor, and the
+    # trainer writes that into metadata with the basis stamp like any other
+    # result. 0.0 is a finite real in [-1, 1], so it was admitted — a fabricated
+    # value sitting exactly at the mean, which shrinks the dispersion the halt
+    # floor is derived from (measured: -18% on a 3-draw set).
+    n_periods = metrics.get("n_periods")
+    if n_periods is None or (isinstance(n_periods, int) and n_periods <= 0):
+        return Skip(
+            source_path=rel,
+            source_root=str(source_root),
+            reason=SkipReason.NO_MEASUREMENT,
+            detail=f"n_periods={n_periods!r} — nothing was scored, so rank_ic is a sentinel",
             content_sha256=content_sha,
         )
 
@@ -531,7 +654,12 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
             absent.append(key)
 
     for key in _ROOT_FIELDS:
-        if key in doc and doc[key] is not None:
+        # `key in doc` — NOT `is not None`. The trainer writes
+        # `"best_iteration": null` when the estimator exposes no early-stopping
+        # iteration; that is a STATED fact, and calling it absent collapses it
+        # into "this artifact predates the provenance work". `best_iteration`
+        # is an identity field, so the two must not be confused.
+        if key in doc:
             values[key] = doc[key]
         else:
             values[key] = None
@@ -546,14 +674,21 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
             values[key] = None
             absent.append(key)
 
-    boruta = doc.get("boruta")
-    if isinstance(boruta, dict):
-        values["boruta_n_confirmed"] = boruta.get("n_confirmed")
-        values["boruta_n_iterations"] = boruta.get("n_iterations")
-    else:
-        values["boruta_n_confirmed"] = None
-        values["boruta_n_iterations"] = None
-        absent.extend(["boruta_n_confirmed", "boruta_n_iterations"])
+    boruta_raw = doc.get("boruta")
+    boruta: dict[str, Any] = boruta_raw if isinstance(boruta_raw, dict) else {}
+    for sub_key, out_key in (
+        ("n_confirmed", "boruta_n_confirmed"),
+        ("n_iterations", "boruta_n_iterations"),
+    ):
+        # Per-key, so `"boruta": {}` names its gaps instead of emitting silent
+        # nulls. The old branch only recorded absence when boruta was missing
+        # ENTIRELY, so a partial dict produced nulls the reader could not
+        # distinguish from stated zeros.
+        if sub_key in boruta:
+            values[out_key] = boruta[sub_key]
+        else:
+            values[out_key] = None
+            absent.append(out_key)
 
     return Draw(
         source_path=rel,
@@ -589,21 +724,61 @@ def iter_artifact_dirs(models_dir: Path, *, recursive: bool) -> Iterator[Path]:
     `--recursive` stays for trial output trees, whose arms nest under
     `_determinism/<arm>/<replicate>/`.
     """
+
+    def _safe_iterdir(d: Path) -> list[Path]:
+        # The old glob suppressed OSError; iterdir does not. Unguarded, an
+        # unreadable directory KILLED the default walk (exit 1, nothing written,
+        # every good draw lost) and was SILENTLY DROPPED by the recursive walk
+        # (exit 0, `skipped: 0`) — which is the mode the documented two-root
+        # command uses, and the silent case takes the largest-magnitude weekly
+        # with it. Both are regressions this walk introduced.
+        try:
+            return sorted(d.iterdir())
+        except OSError as exc:
+            _UNREADABLE_DIRS.append((d, exc))
+            return []
+
+    def _is_leaf_artifact(d: Path) -> bool:
+        # A directory whose children are themselves candidate artifact dirs is a
+        # GROUPING directory, not a failed retrain. Without this the documented
+        # command manufactures phantom `metadata_missing` rows for the trial
+        # tree's own `baseline`/`treatment` grouping dirs — which match the
+        # required prefixes — into an append-only log.
+        #
+        # `.exists()` STATS, and a stat on an unreadable directory raises. The
+        # first cut of this helper guarded `iterdir` and not this line, so it
+        # re-introduced the very crash the guard was added to remove — caught by
+        # running the reviewer's own repro rather than by the suite.
+        try:
+            if (d / "metadata.json").exists():
+                return True
+        except OSError as exc:
+            _UNREADABLE_DIRS.append((d, exc))
+            return False
+        children = _safe_iterdir(d)
+        return not any(child.is_dir() for child in children)
+
     if recursive:
-        candidates: Iterable[Path] = (p for p in models_dir.rglob("*") if p.is_dir())
+        # `[models_dir]` chained on: rglob never yields the root itself, so
+        # pointing --recursive AT an artifact directory returned 0 draws AND 0
+        # skips. The old `**/metadata.json` glob matched it.
+        candidates: Iterable[Path] = [
+            models_dir,
+            *(p for p in models_dir.rglob("*") if p.is_dir()),
+        ]
     else:
 
         def _one_level() -> Iterator[Path]:
-            for entry in sorted(models_dir.iterdir()):
+            for entry in _safe_iterdir(models_dir):
                 if not entry.is_dir():
                     continue
                 if entry.name == "_archive":
-                    yield from (a for a in sorted(entry.iterdir()) if a.is_dir())
+                    yield from (a for a in _safe_iterdir(entry) if a.is_dir())
                 else:
                     yield entry
 
         candidates = _one_level()
-    yield from sorted(candidates)
+    yield from sorted(d for d in candidates if _is_leaf_artifact(d))
 
 
 def _matches(name: str, prefixes: Sequence[str]) -> bool:
@@ -656,7 +831,10 @@ def append_rows(path: Path, rows: Iterable[dict[str, Any]]) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         for row in rows:
-            handle.write(json.dumps(row, sort_keys=True, default=str) + "\n")
+            # allow_nan=False: json.dumps emits bare `NaN`/`Infinity` by
+            # default, which no RFC 8259 reader accepts. In an append-only file
+            # that is permanent, so the writer refuses rather than emits.
+            handle.write(json.dumps(row, sort_keys=True, default=str, allow_nan=False) + "\n")
     return len(rows)
 
 
@@ -694,6 +872,22 @@ def harvest(
             result.draws.append(outcome)
         else:
             result.skips.append(outcome)
+
+    # A DIRECTORY THE WALK COULD NOT READ IS A RECORDED REFUSAL.
+    for bad_dir, exc in _UNREADABLE_DIRS:
+        try:
+            bad_rel = str(bad_dir.relative_to(models_dir))
+        except ValueError:  # pragma: no cover - defensive
+            bad_rel = str(bad_dir)
+        result.skips.append(
+            Skip(
+                source_path=bad_rel,
+                source_root=root,
+                reason=SkipReason.METADATA_UNREADABLE,
+                detail=f"directory not readable: {exc}",
+            )
+        )
+    _UNREADABLE_DIRS.clear()
 
     seen_draws = existing_ids(series_path, "draw_id")
     skips_path = skips_path_for(series_path)
@@ -838,11 +1032,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     # by design and ONE statistical draw; a reader who takes a moment over the
     # row count gets a dispersion biased narrow, which is the direction that
     # halts a healthy book.
-    groups = {d.replicate_group() for d in totals.draws}
-    print(
-        f"\ndistinct observations (replicate groups): {len(groups)} "
-        f"across {len(totals.draws)} admitted rows"
-    )
+    # READ THE SERIES BACK. `totals.draws` is what was SCANNED — it includes
+    # rows dropped as duplicates and excludes everything already in the file, so
+    # the headline described a directory listing. The whole narrow-sd defence
+    # rests on this number being the `n` a reader would use.
+    if args.dry_run:
+        groups = {d.replicate_group() for d in totals.draws}
+        print(
+            f"\n[dry run] would-be distinct observations (replicate groups): "
+            f"{len(groups)} across {len(totals.draws)} scanned rows"
+        )
+    else:
+        series_groups: set[str] = set()
+        series_rows = 0
+        if args.series.exists():
+            with args.series.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(row, dict) and isinstance(row.get("replicate_group"), str):
+                        series_groups.add(row["replicate_group"])
+                        series_rows += 1
+        print(
+            f"\nseries now holds {series_rows} rows = "
+            f"{len(series_groups)} distinct observations (replicate groups). "
+            f"Use the OBSERVATION count as n; collapsing is not automatic."
+        )
     if not totals.draws:
         print(
             "NOTE: nothing was admitted. If you expected draws, check --prefix "
