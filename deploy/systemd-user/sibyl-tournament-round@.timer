@@ -4,6 +4,14 @@
 Description=Sibyl research tournament round timer — %i domain
 
 [Timer]
+# ZONE PINNED, TIME UNCHANGED. This unit documented a UTC instant but a bare
+# OnCalendar resolves in the HOST zone, so it has always fired at this
+# wall-clock time in America/New_York. Naming the zone changes nothing about
+# WHEN it runs; it only stops the schedule and the prose describing two
+# different instants, and pins it against a host-timezone change.
+# Whether the documented UTC time was the real intent is an OPEN OPERATOR
+# QUESTION (#2117): moving it there would run this 4-5h EARLIER, toward the
+# upstream feeds it depends on, and that has never been tested.
 # Weekly, NOT daily: the tournament's promotion gate is "≥4 consecutive
 # *weeks* of sustained lead" (see Tournament docstring). A daily cadence
 # would (a) make the streak gate 4 days instead of 4 weeks and (b) score
@@ -11,7 +19,7 @@ Description=Sibyl research tournament round timer — %i domain
 # Monday 02:30 box-local time (America/New_York) — matches the other
 # Sibyl timers (no UTC suffix), and lands after the weekend
 # retrain/settlement batches. RandomizedDelaySec spreads the 7 domains.
-OnCalendar=Mon *-*-* 02:30:00
+OnCalendar=Mon *-*-* 02:30:00 America/New_York
 RandomizedDelaySec=1800
 Persistent=true
 Unit=sibyl-tournament-round@%i.service
