@@ -5,10 +5,10 @@ Test suite for Sibyl. 1912 `.py` files under `tests/` (1806 `test_*.py`; snapsho
 ## Stats
 
 ```
- 30,474 Unit Tests      ████████████████████████████████████████  97%
-    818 Integration     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
+ 33,192 Unit Tests      ████████████████████████████████████████  97%
+    839 Integration     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
   ─────────────────────────────────────────────────────────────────
- 31,292 Total Tests     1671 `test_*.py` (1771 .py total) — collected, CI green
+ 34,031 Total Tests     1806 `test_*.py` (1912 .py total) — collected, CI green
 ```
 
 > These counts are NOT covered by `just stats` — `scripts/sync_stats.py` syncs only
@@ -24,7 +24,7 @@ the module table, which is recursive).
 
 ```
   tests/
-  ├── integration/                    50 files — require external services (opt-in, `-m integration`)
+  ├── integration/                    53 files — require external services (opt-in, `-m integration`)
   │   ├── conftest.py                 DB + crypto-data fixtures + shared factories
   │   ├── _fakes.py                   Shared fake clients/brokers
   │   ├── broker/               1     IBKR probe state machine
@@ -209,7 +209,7 @@ in `integration/_fakes.py`. The factory functions require no external services.
 | Other (scripts, research, cli, exchanges, autopilot, optim, positions, doctor, etc.) | 556 | ~8850 |
 
 > Basis: `test_*.py` files under `tests/unit/` only — 1740 files (snapshot 2026-09-05); raw `def test_` counts drift with it
-> (integration tests, conftest and fixture modules sit outside the table; the 30,474
+> (integration tests, conftest and fixture modules sit outside the table; the 33,192
 > *collected* unit count is higher because it expands `@pytest.mark.parametrize`).
 > File counts are **recursive** per module. Named rows are exact; Other is the computed
 > residual, so the rows sum to the unit total by construction.

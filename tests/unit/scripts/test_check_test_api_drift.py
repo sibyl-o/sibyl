@@ -132,3 +132,51 @@ def test_unresolved_target_skipped_silently(tmp_path):
     findings = mod.scan_file(test_file)
     # Either UNRESOLVED or nothing — must not be MISSING.
     assert all(f.kind != "MISSING" for f in findings)
+
+
+def test_a_declared_optional_target_is_not_drift(tmp_path):
+    """`raising=False` / `create=True` say the attribute may not exist.
+
+    `os.sched_getaffinity` is Linux-only, and `test_rsi_a9_c4.py` patches it
+    with `raising=False` precisely to drive `available_concurrency()`'s fallback
+    chain on a platform that lacks it. Flagging that made `just pre-push` red on
+    main for every macOS developer, on a test that is correct — and a local gate
+    that is red for an unfixable reason stops being read at all. CI is Linux, so
+    CI never saw it.
+    """
+    mod = _load_module()
+    test_file = tmp_path / "test_optional.py"
+    test_file.write_text(
+        textwrap.dedent(
+            """
+            import json
+            def test_a(monkeypatch):
+                monkeypatch.setattr(json, "definitely_not_a_real_attr", lambda: 1, raising=False)
+            def test_b(monkeypatch):
+                monkeypatch.setattr(json, "also_not_there", lambda: 1, create=True)
+            """
+        )
+    )
+    findings = mod.scan_file(test_file)
+    assert [f for f in findings if f.kind == "MISSING"] == []
+
+
+def test_that_exemption_does_NOT_hide_a_real_miss(tmp_path):
+    """Null test: the SAME target without the flag must still be reported.
+
+    An exemption that also swallowed the unflagged case would silence the check
+    rather than narrow it.
+    """
+    mod = _load_module()
+    test_file = tmp_path / "test_required.py"
+    test_file.write_text(
+        textwrap.dedent(
+            """
+            import json
+            def test_a(monkeypatch):
+                monkeypatch.setattr(json, "definitely_not_a_real_attr", lambda: 1)
+            """
+        )
+    )
+    findings = mod.scan_file(test_file)
+    assert any(f.kind == "MISSING" for f in findings)

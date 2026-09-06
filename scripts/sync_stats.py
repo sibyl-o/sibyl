@@ -108,7 +108,11 @@ def count_alembic_migrations() -> int:
 def count_r_files() -> int:
     """R scripts repo-wide (r_strategies/ flywheel suite + domain bayesian/
     ingestion scripts), excluding .venv/renv/.git — matches /sync Layer 1."""
-    skip = {".venv", "renv", ".git"}
+    # `.claude` holds Workflow-run git worktrees — full repo copies, gitignored
+    # but invisible to `find`/`rglob`, which do not read .gitignore. With 15 of
+    # them present this counter read 1360 R files against a true 85, and
+    # `just stats-fix` would have written that into README as fact.
+    skip = {".venv", "renv", ".git", ".claude", "node_modules", "_build"}
     return sum(
         1
         for p in REPO_ROOT.rglob("*.R")

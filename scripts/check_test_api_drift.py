@@ -191,6 +191,26 @@ def check_call(
     if not call.args:
         return None
 
+    # `raising=False` / `create=True` DECLARE the target as optional, so a
+    # missing attribute is the documented case rather than drift. This check's
+    # own rationale — "the patched-in stub silently shadows nothing, so the test
+    # passes without exercising the real code path" — does not hold when the
+    # author said the attribute may not be there.
+    #
+    # Concretely: `os.sched_getaffinity` is Linux-only, and
+    # `tests/unit/scripts/test_rsi_a9_c4.py` patches it with `raising=False` to
+    # drive `available_concurrency()`'s fallback chain. Flagging that made
+    # `just pre-push` red on main for every macOS developer, on a test that is
+    # correct — a false positive that costs the local gate its meaning while CI
+    # (Linux) stays green and never sees it.
+    for kw in call.keywords:
+        if kw.arg in ("raising", "create") and isinstance(kw.value, ast.Constant):
+            declared_optional = (kw.arg == "raising" and kw.value.value is False) or (
+                kw.arg == "create" and kw.value.value is True
+            )
+            if declared_optional:
+                return None
+
     first = _resolve_target(call.args[0], name_map)
     if first is None:
         return Finding(file, call.lineno, ast.unparse(call.args[0]), "UNRESOLVED")
