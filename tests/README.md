@@ -41,7 +41,7 @@ the module table, which is recursive).
   │                                   MCP contract · deribit/options/v17-cohort · schema ·
   │                                   temporal safety · risk cascade · deployment configs
   │
-  └── unit/                        1608 files — self-contained, no external deps
+  └── unit/                        1740 files — self-contained, no external deps
       ├── scripts/            196     Script-level guards, audits, sync/roster tooling
       ├── monitoring/         190     PnL, alerts, calibration, portal routes, incidents, scoreboard
       │   └── opportunities/    9
@@ -208,7 +208,7 @@ in `integration/_fakes.py`. The factory functions require no external services.
 | domains/economics | 30 | ~570 |
 | Other (scripts, research, cli, exchanges, autopilot, optim, positions, doctor, etc.) | 556 | ~8850 |
 
-> Basis: `test_*.py` files under `tests/unit/` only — 1608 files, 29,546 raw `def test_`
+> Basis: `test_*.py` files under `tests/unit/` only — 1740 files (snapshot 2026-09-05); raw `def test_` counts drift with it
 > (integration tests, conftest and fixture modules sit outside the table; the 30,474
 > *collected* unit count is higher because it expands `@pytest.mark.parametrize`).
 > File counts are **recursive** per module. Named rows are exact; Other is the computed
