@@ -114,10 +114,16 @@ notify_slack() {
     # the failure is LOGGED rather than swallowed: while HALT_AUTHORITY is off
     # the page IS the halt, so "posted nothing and said nothing" is the one
     # outcome this function must never have.
-    if ! curl -sS --max-time 10 -o /dev/null -X POST \
-              -H "Content-type: application/json" \
-              --data "$payload" "$SLACK_WEBHOOK_URL" 2>/dev/null; then
-        log "WARNING: Slack post failed (rc=$?) — this verdict was not paged"
+    # rc captured, not read from `$?` after an `if !` — the negation makes `$?`
+    # the status of the TEST, which is always 0 on the failure branch. The first
+    # draft of this line logged "rc=0" for every failure.
+    local rc=0
+    curl -sS --max-time 10 -o /dev/null -X POST \
+         -H "Content-type: application/json" \
+         --data "$payload" "$SLACK_WEBHOOK_URL" 2>/dev/null || rc=$?
+    if (( rc != 0 )); then
+        log "WARNING: Slack post failed (curl rc=$rc) — this verdict was not paged"
+        return 1
     fi
 }
 
@@ -151,11 +157,32 @@ _on_exit() {
 }
 trap _on_exit EXIT
 
+# A BLESSED VERDICT MUST ACTUALLY HAVE BEEN PAGED.
+#
+# The unit blesses exit 3 (`SuccessExitStatus=0 3`), because with the retired
+# bands every quarterly fire lands there and a guaranteed failed unit teaches
+# the operator to ignore failed units. The cost of that blessing is that the
+# advisory verdict loses its second surface: a clean unit plus a dead webhook
+# is a verdict nobody sees — the exact board #2010 shape the blessing had to
+# argue past.
+#
+# So the fallback is restored precisely when the primary surface fails, instead
+# of being held in reserve at the price of a quarterly false alarm: if a page
+# was ATTEMPTED and FAILED on the advisory, the verdict escalates to BROKEN,
+# which is unblessed and fails the unit. An UNCONFIGURED webhook is left alone —
+# that is a deployment choice (the unit supplies one via EnvironmentFile), not a
+# failure, and treating it as one would make every local run BROKEN.
 finish() {
-    local code="$1"
+    local code="$1" paged=0
     _finished=1
     log "verdict exit=$code ($(_verdict_name "$code"))"
-    notify_slack "$code"
+    notify_slack "$code" || paged=1
+    if (( code == EXIT_HALT_ADVISORY && paged == 1 )); then
+        log "BROKEN: the advisory verdict could not be paged, and exit 3 is"
+        log "  blessed by the unit — so this verdict would have no surface at"
+        log "  all. Escalating to BROKEN so the failed unit reports it instead."
+        exit "$EXIT_BROKEN"
+    fi
     exit "$code"
 }
 

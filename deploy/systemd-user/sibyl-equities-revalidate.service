@@ -59,32 +59,49 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# SuccessExitStatus=0 — WRITTEN OUT, though it is what systemd already does for
-# a oneshot, because the DECISION not to bless 1/2/3 must be visible in the file
-# rather than inferred from an absent line. (Same reason as
-# sibyl-nfl-props-{capture,backfill}.service.)
+# SuccessExitStatus=0 3 — 3 BLESSED BY OPERATOR DECISION 2026-09-05.
 #
-# The case FOR blessing them: with Type=oneshot every non-zero exit renders the
-# unit FAILED, so PASS / WARN / HALT-ADVISORY / BROKEN collapse into one state at
-# the service-manager layer and `systemctl --user --failed` cannot tell a routine
-# WARN from a dead gate.
+# An earlier revision of this file argued at length for blessing NOTHING, on the
+# board #2010 precedent: a `SuccessExitStatus=2` on another unit made a real
+# TERMINAL verdict render clean and three days were lost. That argument was
+# sound for the gate it described, and it does not survive the interim regime.
 #
-# The case AGAINST, which wins here: 1, 3 and 10 are all READINGS an operator
-# must see, and blessing them is precisely how board #2010 lost three days — a
-# `SuccessExitStatus=2` on another unit made a real TERMINAL verdict render
-# clean, and nobody looked. This gate fires FOUR TIMES A YEAR. At that cadence a
-# failed unit is signal, not noise: it costs nothing in alert fatigue and buys a
-# second, independent surface (the failed-unit sweeper) on top of the Slack post
-# in ExecStart, which is the only other place the verdict appears. The advisory
-# HALT this whole design went to trouble to keep VISIBLE is exactly the reading
-# a blessing would hide.
+# WHAT CHANGED. The band restatement was withdrawn (see the header above), so
+# the live bands are retired-basis and EVERY corrected-basis observation on
+# record classifies HALT — nine of nine, including the deployed model's own
+# 0.0474 and the best retrain ever produced at 0.0563. With HALT_AUTHORITY off
+# that is exit 3, every quarter, guaranteed. Refusing to bless it therefore does
+# not preserve a signal; it manufactures a failed unit on a schedule and teaches
+# the operator that this unit's failure means nothing. The #2010 lesson is that a
+# blessing must not hide a RARE terminal verdict. Exit 3 here is not rare and is
+# not terminal: it is the routine reading of a gate that is honestly uncalibrated
+# until TODOS VS-20 lands.
 #
-# Nothing is lost by refusing: ExecMainStatus still carries the exact code in the
-# journal, and an OnCalendar timer with Persistent=true fires next quarter
-# regardless of how the last run ended. (Contrast sibyl-verdict-shepherd, which
-# blesses 42 — a 15-minute cadence where a permanently-failed unit WOULD be
-# noise. Cadence is what separates the two, not principle.)
-SuccessExitStatus=0
+# 1, 2 and 10 STAY UNBLESSED, and the distinction is the point:
+#   1  WARN     — a band the retired thresholds make unreachable; if one ever
+#                 appears something has genuinely moved, so it should fail loudly
+#   2  HALT     — actuating, sentinel written, trading stopped
+#   10 BROKEN   — the instrument did not produce a verdict
+#
+# THE COST, AND WHAT PAYS IT. Blessing 3 removes the failed-unit surface for the
+# one verdict whose only other surface is the Slack post — precisely the #2010
+# shape if the webhook is dead. So the runner closes it: a page that was REQUIRED
+# and FAILED escalates 3 -> 10, which is unblessed and fails the unit. The
+# fallback surface is restored exactly when the primary one is gone, rather than
+# being held permanently in reserve at the cost of a quarterly false alarm.
+# `test_a_failed_page_on_an_advisory_escalates_to_BROKEN` pins it.
+#
+# REVISIT WHEN VS-20 LANDS: this SuccessExitStatus line goes back to `0`. Once a
+# calibrated band makes exit 3 exceptional again, the #2010 argument returns in
+# full force and the blessing should be withdrawn with the interim regime that
+# justified it. It is an artefact of that regime, not a standing judgement about
+# verdict codes, and `test_the_reasoning_travels_with_the_directive` requires
+# this condition to stay written down beside the directive it governs.
+#
+# (Contrast sibyl-verdict-shepherd, which blesses 42 — a 15-minute cadence where
+# a permanently-failed unit WOULD be noise. Cadence and expected-frequency are
+# what separate these cases, not principle.)
+SuccessExitStatus=0 3
 # NO SHELL, NO SPECIFIERS, NO VARIABLES. The tag defaults inside the script
 # (`TAG="${1:-quarterly_$(date -u +%Y%m%d)}"`), and the Slack post moved into
 # `notify_slack()` there, so this line has nothing left for systemd to rewrite.

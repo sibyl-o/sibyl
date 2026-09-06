@@ -1109,13 +1109,26 @@ class TestTheUnitsSuccessExitStatusDecisionIsPinned:
     Pinned so the choice cannot silently flip in either direction.
     """
 
-    def test_only_zero_is_blessed(self) -> None:
+    def test_only_zero_and_the_advisory_are_blessed(self) -> None:
+        """Exit 3 blessed by operator decision 2026-09-05; 1, 2 and 10 are not.
+
+        The earlier version of this test pinned `{"0"}` and asserted 3 must
+        "stay a failed unit". That was right for a gate where exit 3 is rare.
+        With the band restatement withdrawn, every corrected-basis observation
+        on record classifies HALT, so exit 3 is the GUARANTEED quarterly
+        outcome — and a unit that fails on schedule teaches the operator that
+        its failure carries no information, which costs more than it buys.
+        """
         directives = re.findall(r"^SuccessExitStatus=(.*)$", _unit_text(), re.M)
-        assert directives == ["0"], f"expected exactly one SuccessExitStatus=0, found {directives}"
+        assert len(directives) == 1, f"expected exactly one directive, found {directives}"
         blessed = set(directives[0].split())
-        assert blessed == {"0"}
-        for band in ("1", "2", "3", "10"):
-            assert band not in blessed, f"exit {band} is a reading and must stay a failed unit"
+        assert blessed == {"0", "3"}
+        for band, why in (
+            ("1", "WARN — unreachable under the retired bands, so it means something moved"),
+            ("2", "HALT — actuating; the sentinel is written and trading stops"),
+            ("10", "BROKEN — no verdict was reached"),
+        ):
+            assert band not in blessed, f"exit {band} must stay a failed unit ({why})"
 
     def test_the_reasoning_travels_with_the_directive(self) -> None:
         """A pinned decision whose rationale is elsewhere gets reverted by the
@@ -1125,7 +1138,27 @@ class TestTheUnitsSuccessExitStatusDecisionIsPinned:
         assert paras, "the SuccessExitStatus choice is undocumented in the unit"
         joined = "\n".join(paras)
         assert "#2010" in joined, "the counter-precedent that decided it is not cited"
-        assert "oneshot" in joined, "the cost of the choice is not stated"
+        assert "operator" in joined.lower(), "a blessing must record WHO decided it"
+        # The blessing is an artefact of the interim regime, not a standing
+        # judgement — without a revisit condition it silently outlives its reason.
+        assert "VS-20" in joined, "no condition recorded for withdrawing the blessing"
+
+    def test_blessing_the_advisory_did_not_orphan_it(self) -> None:
+        """The cost of blessing 3, and the thing that pays it.
+
+        Blessing removes the failed-unit surface from the one verdict whose only
+        other surface is the Slack post — a clean unit plus a dead webhook is a
+        verdict nobody sees, which is the #2010 shape the blessing argued past.
+        The runner escalates a page-failure on the advisory to BROKEN, and this
+        pins that the unit and the runner still agree about which codes fail.
+        """
+        script = _SCRIPT.read_text()
+        assert "EXIT_HALT_ADVISORY && paged == 1" in script, (
+            "the advisory no longer escalates when its page fails, but the unit "
+            "still blesses exit 3 — the verdict can now vanish entirely"
+        )
+        blessed = set(re.findall(r"^SuccessExitStatus=(.*)$", _unit_text(), re.M)[0].split())
+        assert "10" not in blessed, "the escalation target must fail the unit"
 
     def test_the_unit_still_renders_every_code_distinctly_to_slack(self) -> None:
         """Refusing the blessing only works if the codes stay distinguishable
