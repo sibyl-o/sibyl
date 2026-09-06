@@ -64,13 +64,28 @@ a missing regime became "neutral").
 
 USAGE
 -----
+The commands below are the ones that produce the numbers quoted in TODOS VS-20.
+They are written out because the previous USAGE block did not: its trial-tree
+example returned ZERO draws (the default ``--prefix`` is ``equities`` and the
+arms are named ``baseline_*``/``treatment_*``), and its models-dir example
+silently missed the archived weekly.
+
+    # every operational weekly, including the ones swept into _archive/
     uv run python scripts/harvest_equities_draws.py \
         --models-dir /home/sibyl/sibyl/models \
         --series data/equities/draw_series.jsonl
 
-    # trial output trees nest one level deeper than a models dir
+    # both roots in ONE invocation; --models-dir and --prefix are repeatable.
+    # NOTE --prefix REPLACES the default, so `equities` must be listed too.
     uv run python scripts/harvest_equities_draws.py \
-        --models-dir /home/sibyl/ab_meta_20260902 --recursive
+        --models-dir /home/sibyl/sibyl/models \
+        --models-dir /home/sibyl/ab_meta_20260902 --recursive \
+        --prefix equities --prefix baseline --prefix treatment \
+        --series data/equities/draw_series.jsonl
+
+The second command reports DISTINCT OBSERVATIONS alongside the row count: the
+VS-10 determinism replicates are separate rows on purpose and one statistical
+draw each, so a dispersion taken over rows is biased narrow.
 
 Re-running is safe: rows are keyed on content-derived identity, not on
 position or run order, so nothing duplicates.
@@ -81,6 +96,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import socket
 import sys
 from collections.abc import Iterable, Iterator, Sequence
@@ -125,6 +141,15 @@ class SkipReason:
     BASIS_RETIRED = "basis_retired"
     BASIS_UNRECOGNISED = "basis_unrecognised"
     RANK_IC_ABSENT = "rank_ic_absent"
+    #: `metrics.basis` says corrected, but `artifact_trained_on_basis` says the
+    #: model was TRAINED on the retired one. A re-score, not a retrain.
+    TRAINED_ON_RETIRED_BASIS = "trained_on_retired_basis"
+    #: A superseded rerun, named as such on disk. It is not a draw.
+    SUPERSEDED = "superseded"
+    #: Present but not a finite real in [-1, 1] — NaN, a string, a bool.
+    RANK_IC_INVALID = "rank_ic_invalid"
+    #: `metrics` exists but is not an object. Distinct from "no basis stamp".
+    METRICS_NOT_AN_OBJECT = "metrics_not_an_object"
 
 
 # ---------------------------------------------------------------------------
@@ -176,15 +201,27 @@ _METRIC_FIELDS: tuple[str, ...] = (
     "use_meta_features",
 )
 
-#: ADR-028 re-score annotations. Present only on artifacts that were re-scored
-#: onto the corrected basis after the fact (v7), never on natively-corrected
-#: runs. Looked up at both levels because the two writers disagree.
+#: ADR-028 re-score annotations — THE NAMES THAT ACTUALLY EXIST.
+#:
+#: The first version of this tuple was four guesses and one hit:
+#: ``artifact_rank_ic_on_basis``, ``artifact_ir_on_basis``, ``artifact_basis``
+#: and ``gate_bar_ir`` are written by NOTHING in this repo, so every artifact
+#: reported them null-and-absent forever, padding the honest-absence list with
+#: names that could never be present. Meanwhile ``models/equities_v7`` carries
+#: ``gate_bar_rank_ic_ir = 1.88`` and the harvester looked for ``gate_bar_ir``,
+#: so a value that WAS there was recorded as missing — an untruth in the one
+#: mechanism a reader trusts to separate "unknown" from "zero".
+#:
+#: ``artifact_trained_on_basis`` / ``artifact_scored_on_basis`` are the pair that
+#: matters most: they are the only bytes distinguishing a re-score of a
+#: retired-basis-TRAINED model from a native corrected-basis retrain, and they
+#: were not read at all. See :func:`classify_measurement_kind`.
 _ON_BASIS_FIELDS: tuple[str, ...] = (
-    "artifact_rank_ic_on_basis",
-    "artifact_ir_on_basis",
-    "artifact_basis",
+    "artifact_trained_on_basis",
+    "artifact_scored_on_basis",
+    "rebaselined_at",
     "gate_bar_rank_ic",
-    "gate_bar_ir",
+    "gate_bar_rank_ic_ir",
 )
 
 
@@ -242,10 +279,16 @@ class Draw:
     def draw_id(self) -> str:
         return draw_id_for(self.values)
 
+    def replicate_group(self) -> str:
+        return replicate_group_for(self.values)
+
     def to_row(self, *, source_root: str, source_host: str, harvested_at: str) -> dict[str, Any]:
         return {
             "schema_version": SCHEMA_VERSION,
             "draw_id": self.draw_id(),
+            # Same run executed twice (a determinism replicate) shares this.
+            # Collapse on it before computing any dispersion.
+            "replicate_group": self.replicate_group(),
             "artifact_dir": self.artifact_dir,
             "source_root": source_root,
             "source_path": self.source_path,
@@ -279,6 +322,32 @@ class HarvestResult:
 
 def _sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def replicate_group_for(values: dict[str, Any]) -> str:
+    """Identity over :data:`IDENTITY_FIELDS` MINUS ``trained_at``.
+
+    `draw_id` deliberately separates the VS-10 determinism replicates, because
+    they are two executions and a run catalogue should show two rows. But they
+    are ONE statistical observation — the same seed re-run to prove
+    reproducibility, byte-identical but for the timestamp — and a consumer
+    computing dispersion over the raw series counts them twice. On gmk that is
+    eight rows for four runs, `baseline_seed42` appearing four times, and a seed
+    sd that collapses 0.0278 -> 0.0154.
+
+    Narrower is the DANGEROUS direction here: the consuming decision derives a
+    floor as `reference - k*sd`, so a smaller sd RAISES the floor and halts a
+    healthy book — the exact failure this measurement exists to prevent. So the
+    series keeps both jobs: `draw_id` for "which execution", `replicate_group`
+    for "which observation". Collapse on the latter before taking a moment.
+    """
+    payload = json.dumps(
+        {k: values.get(k) for k in IDENTITY_FIELDS if k != "trained_at"},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return _sha256_hex(payload)[:16]
 
 
 def draw_id_for(values: dict[str, Any]) -> str:
@@ -317,6 +386,50 @@ def classify_basis(metrics: dict[str, Any]) -> tuple[str | None, str | None]:
     return SkipReason.BASIS_UNRECOGNISED, basis
 
 
+def classify_measurement_kind(metrics: dict[str, Any]) -> tuple[str, str | None]:
+    """Return ``(kind, skip_reason)`` for an artifact already on the current basis.
+
+    ``metrics.basis`` attests the SCORING basis only. ``models/equities_v7``
+    carries ``basis="shared_calendar_cross_section"`` and
+    ``artifact_trained_on_basis="per_ticker_phase"``: it was TRAINED under the
+    ADR-028 defect and merely re-scored afterwards. Admitting it beside native
+    retrains puts two different statistics in one series — a re-score of a fixed
+    artifact contributes no retrain variance at all — and it was, locally, the
+    ONLY row the harvester admitted.
+
+    Refused rather than tagged. The consuming decision (TODOS VS-20) needs the
+    dispersion of the process the gate actually runs, and a row that cannot
+    belong to that population is not made safe by a label a reader may not
+    filter on. The refusal is recorded with its reason like every other.
+    """
+    trained_on = metrics.get("artifact_trained_on_basis")
+    if isinstance(trained_on, str) and trained_on != CURRENT_BASIS:
+        return "rescore", SkipReason.TRAINED_ON_RETIRED_BASIS
+    if trained_on is None:
+        # The field postdates most artifacts. Absence is not evidence of a
+        # re-score; a native retrain simply never wrote it.
+        return "native_retrain_unattested", None
+    return "native_retrain", None
+
+
+def validate_rank_ic(value: Any) -> str | None:
+    """Return a detail string if ``rank_ic`` is not a usable measurement.
+
+    ``is not None`` was the whole check. A string, a bool, NaN or an infinity
+    all passed — and NaN serialises as the bare token ``NaN``, which is not
+    valid JSON per RFC 8259 and poisons any downstream ``stdev`` into NaN. The
+    row is written BEFORE the report renders, so in an append-only series that
+    poison is permanent.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return f"not a real number: {type(value).__name__}"
+    if not math.isfinite(value):
+        return f"not finite: {value!r}"
+    if not -1.0 <= float(value) <= 1.0:
+        return f"outside [-1, 1]: {value!r}"
+    return None
+
+
 def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
     """Read one ``metadata.json`` and either admit it or skip it with a reason."""
     try:
@@ -352,14 +465,44 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
             content_sha256=content_sha,
         )
 
+    # A SUPERSEDED RERUN IS NOT A DRAW. `_determinism/.../*.superseded.rerun.*`
+    # exists on gmk and was admitted, because `--prefix` matches by `startswith`
+    # and nothing else looked at the name.
+    if ".superseded." in metadata_path.parent.name:
+        return Skip(
+            source_path=rel,
+            reason=SkipReason.SUPERSEDED,
+            detail=metadata_path.parent.name,
+            content_sha256=content_sha,
+        )
+
     metrics_obj = doc.get("metrics")
+    if "metrics" in doc and not isinstance(metrics_obj, dict):
+        # Distinct from "no basis stamp". A structurally corrupt file recorded as
+        # `basis_absent` would mislead any later audit of why it was refused.
+        return Skip(
+            source_path=rel,
+            reason=SkipReason.METRICS_NOT_AN_OBJECT,
+            detail=f"metrics is {type(metrics_obj).__name__}, expected object",
+            content_sha256=content_sha,
+        )
     metrics: dict[str, Any] = metrics_obj if isinstance(metrics_obj, dict) else {}
 
     reason, detail = classify_basis(metrics)
     if reason is not None:
         return Skip(source_path=rel, reason=reason, detail=detail, content_sha256=content_sha)
 
-    if metrics.get("rank_ic") is None:
+    kind, kind_skip = classify_measurement_kind(metrics)
+    if kind_skip is not None:
+        return Skip(
+            source_path=rel,
+            reason=kind_skip,
+            detail=f"trained_on={metrics.get('artifact_trained_on_basis')!r} "
+            f"scored_on={metrics.get('artifact_scored_on_basis')!r}",
+            content_sha256=content_sha,
+        )
+
+    if "rank_ic" not in metrics or metrics.get("rank_ic") is None:
         # Basis is right but there is no headline to record. A series row with
         # a null rank_ic is not a draw; refuse it rather than carry a hole.
         return Skip(
@@ -368,7 +511,16 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
             content_sha256=content_sha,
         )
 
-    values: dict[str, Any] = {"basis": metrics.get("basis")}
+    invalid = validate_rank_ic(metrics["rank_ic"])
+    if invalid is not None:
+        return Skip(
+            source_path=rel,
+            reason=SkipReason.RANK_IC_INVALID,
+            detail=invalid,
+            content_sha256=content_sha,
+        )
+
+    values: dict[str, Any] = {"basis": metrics.get("basis"), "measurement_kind": kind}
     absent: list[str] = []
 
     for key in _METRIC_FIELDS:
@@ -412,16 +564,46 @@ def read_artifact(metadata_path: Path, *, source_root: Path) -> Draw | Skip:
     )
 
 
-def iter_metadata_paths(models_dir: Path, *, recursive: bool) -> Iterator[Path]:
-    """Yield candidate ``metadata.json`` paths under ``models_dir``.
+def iter_artifact_dirs(models_dir: Path, *, recursive: bool) -> Iterator[Path]:
+    """Yield candidate ARTIFACT DIRECTORIES — not metadata files.
 
-    Non-recursive (the default) looks exactly one level down, which is the
-    shape of a models directory. ``--recursive`` is for trial output trees
-    (e.g. the VS-10 paired-retrain tree, whose arms nest under
-    ``_determinism/<arm>/<replicate>/``).
+    TWO BUGS LIVED IN THE OLD `*/metadata.json` GLOB.
+
+    (1) `SkipReason.METADATA_MISSING` was unreachable. A directory without a
+    `metadata.json` never matched the glob, so it was never a candidate and
+    never produced a skip: an incomplete or failed retrain vanished from BOTH
+    logs, contradicting this module's "nothing is silently dropped". gmk's
+    `models/equities_v9_20260905` was exactly that — a real empty directory.
+    Enumerating directories and asking each for its metadata makes the absence
+    a recorded refusal instead of a silence.
+
+    (2) `models/_archive/` was invisible. Weekly books are swept there — the
+    identity design's own comment says so, which is why archiving does not
+    duplicate a row — but a one-level glob cannot see two levels down. On gmk
+    the documented models-dir command therefore missed
+    `equities_v9_20260808` (-0.0503, the largest-magnitude weekly) with no skip
+    row at all, and any dispersion computed from what it DID emit came out ~26%
+    narrower. The non-recursive walk now covers the archive explicitly, because
+    that is the shape a models directory actually has.
+
+    `--recursive` stays for trial output trees, whose arms nest under
+    `_determinism/<arm>/<replicate>/`.
     """
-    pattern = "**/metadata.json" if recursive else "*/metadata.json"
-    yield from sorted(models_dir.glob(pattern))
+    if recursive:
+        candidates: Iterable[Path] = (p for p in models_dir.rglob("*") if p.is_dir())
+    else:
+
+        def _one_level() -> Iterator[Path]:
+            for entry in sorted(models_dir.iterdir()):
+                if not entry.is_dir():
+                    continue
+                if entry.name == "_archive":
+                    yield from (a for a in sorted(entry.iterdir()) if a.is_dir())
+                else:
+                    yield entry
+
+        candidates = _one_level()
+    yield from sorted(candidates)
 
 
 def _matches(name: str, prefixes: Sequence[str]) -> bool:
@@ -499,10 +681,15 @@ def harvest(
     host = source_host or socket.gethostname()
     root = str(models_dir)
 
-    for meta_path in iter_metadata_paths(models_dir, recursive=recursive):
-        if not _matches(meta_path.parent.name, prefixes):
+    for artifact_dir in iter_artifact_dirs(models_dir, recursive=recursive):
+        # PREFIX FIRST, then metadata. Filtering on the directory name before
+        # asking for the file is what keeps `metadata_missing` meaningful: it
+        # fires for a directory that LOOKS like an artifact of ours and has no
+        # metadata (a failed retrain), not for every intermediate directory in
+        # a trial tree.
+        if not _matches(artifact_dir.name, prefixes):
             continue
-        outcome = read_artifact(meta_path, source_root=models_dir)
+        outcome = read_artifact(artifact_dir / "metadata.json", source_root=models_dir)
         if isinstance(outcome, Draw):
             result.draws.append(outcome)
         else:
@@ -576,7 +763,13 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "--models-dir", type=Path, required=True, help="Directory of model artifacts."
+        "--models-dir",
+        type=Path,
+        required=True,
+        action="append",
+        help="Directory of model artifacts. REPEATABLE — the draws live under two "
+        "roots (the models dir and the trial tree), and no single invocation "
+        "could reach both before.",
     )
     parser.add_argument(
         "--series",
@@ -593,7 +786,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--prefix",
         action="append",
         default=None,
-        help="Artifact dirname prefix to include (repeatable; default 'equities').",
+        help="Artifact dirname prefix to include. REPEATABLE, and it REPLACES the "
+        "default rather than extending it: passing --prefix baseline drops "
+        "'equities'. Pass every prefix you want (default: 'equities').",
     )
     parser.add_argument(
         "--source-host",
@@ -606,18 +801,55 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if not args.models_dir.is_dir():
-        print(f"error: not a directory: {args.models_dir}", file=sys.stderr)
-        return 2
-    result = harvest(
-        args.models_dir,
-        args.series,
-        recursive=args.recursive,
-        prefixes=tuple(args.prefix) if args.prefix else ("equities",),
-        source_host=args.source_host,
-        dry_run=args.dry_run,
+    roots: list[Path] = list(args.models_dir)
+    for root in roots:
+        if not root.is_dir():
+            print(f"error: not a directory: {root}", file=sys.stderr)
+            # BROKEN, not DETECTED. This repo's exit vocabulary reserves 1 for a
+            # broken instrument and 2 for a detection; a bad path is the former.
+            return 1
+
+    prefixes = tuple(args.prefix) if args.prefix else ("equities",)
+    totals = HarvestResult()
+    for root in roots:
+        result = harvest(
+            root,
+            args.series,
+            recursive=args.recursive,
+            prefixes=prefixes,
+            source_host=args.source_host,
+            dry_run=args.dry_run,
+        )
+        if len(roots) > 1:
+            print(f"--- {root} ---")
+        print(format_report(result, dry_run=args.dry_run))
+        totals.draws += result.draws
+        totals.skips += result.skips
+        totals.appended_draws += result.appended_draws
+        totals.appended_skips += result.appended_skips
+        totals.duplicate_draws += result.duplicate_draws
+        totals.duplicate_skips += result.duplicate_skips
+
+    if len(roots) > 1:
+        print(f"\n=== {len(roots)} roots ===")
+        print(format_report(totals, dry_run=args.dry_run))
+
+    # DISTINCT OBSERVATIONS, not rows. Determinism replicates are separate rows
+    # by design and ONE statistical draw; a reader who takes a moment over the
+    # row count gets a dispersion biased narrow, which is the direction that
+    # halts a healthy book.
+    groups = {d.replicate_group() for d in totals.draws}
+    print(
+        f"\ndistinct observations (replicate groups): {len(groups)} "
+        f"across {len(totals.draws)} admitted rows"
     )
-    print(format_report(result, dry_run=args.dry_run))
+    if not totals.draws:
+        print(
+            "NOTE: nothing was admitted. If you expected draws, check --prefix "
+            "(it REPLACES the default) and whether the arms live below the "
+            "first level (--recursive).",
+            file=sys.stderr,
+        )
     return 0
 
 

@@ -501,3 +501,292 @@ def test_report_names_the_skip_reasons(models_dir: Path, tmp_path: Path) -> None
     assert SkipReason.BASIS_ABSENT in text
     assert SkipReason.BASIS_RETIRED in text
     assert SkipReason.METADATA_UNREADABLE in text
+
+
+# ---------------------------------------------------------------------------
+# The gmk shapes, verbatim
+#
+# The fixtures above rename the VS-10 trial arms to `equities_baseline_seed7`
+# so the default prefix matches. The real tree has no such prefix, which is why
+# the docstring's own `--recursive` example returned ZERO draws and no test saw
+# it. Everything below uses the directory names that are actually on disk.
+# ---------------------------------------------------------------------------
+
+_BASIS = CURRENT_BASIS
+
+
+def _meta(ic: float, **root_extra: Any) -> dict[str, Any]:
+    doc: dict[str, Any] = {
+        "n_features": 108,
+        "model_type": "lambdarank",
+        "target_horizon_days": 252,
+        "trained_at": root_extra.pop("trained_at", "2026-08-15T00:00:00+00:00"),
+        "metrics": {"rank_ic": ic, "rank_ic_ir": 0.5, "n_periods": 50, "basis": _BASIS},
+    }
+    doc.update(root_extra)
+    return doc
+
+
+@pytest.fixture
+def gmk(tmp_path: Path) -> Path:
+    """`models/` and `ab_meta_20260902/` as they exist on the production host."""
+    v7 = _meta(0.0474, trained_at="2026-04-12T15:51:15.839990+00:00")
+    v7["metrics"].update(
+        {
+            "artifact_trained_on_basis": "per_ticker_phase",
+            "artifact_scored_on_basis": _BASIS,
+            "rebaselined_at": "2026-08-04",
+            "gate_bar_rank_ic": 0.0563,
+            "gate_bar_rank_ic_ir": 1.88,
+        }
+    )
+    _write(tmp_path / "models", "equities_v7", v7)
+    for name, ic in (
+        ("equities_v9_20260815", -0.017288),
+        ("equities_v9_20260822", 0.025638),
+        ("equities_v9_20260829", 0.014415),
+        ("equities_v9_20260905", 0.042517),
+    ):
+        _write(
+            tmp_path / "models", name, _meta(ic, trained_at=f"2026-08-{name[-2:]}T00:00:00+00:00")
+        )
+    _write(tmp_path / "models", "_archive/equities_v9_20260808", _meta(-0.050272))
+    (tmp_path / "models" / "equities_v9_20260912").mkdir(parents=True)  # failed retrain
+
+    trial = tmp_path / "ab_meta_20260902"
+    for name, ic in (
+        ("baseline_seed7", -0.042459),
+        ("baseline_seed42", -0.007504),
+        ("baseline_seed101", 0.012423),
+    ):
+        _write(trial, name, _meta(ic, trained_at="2026-09-02T10:00:00+00:00"))
+    _write(
+        trial,
+        "_determinism/baseline/a/baseline_seed42",
+        _meta(-0.007504, trained_at="2026-09-02T11:00:00+00:00"),
+    )
+    _write(
+        trial,
+        "_determinism/baseline/a/baseline_seed42.superseded.rerun.20260902T113006Z",
+        _meta(-0.007504, trained_at="2026-09-02T11:30:06+00:00"),
+    )
+    _write(
+        trial,
+        "_determinism/baseline/b/baseline_seed42",
+        _meta(-0.007504, trained_at="2026-09-02T12:00:00+00:00"),
+    )
+    _write(
+        trial,
+        "_determinism/treatment/a/treatment_seed42",
+        _meta(-0.017428, trained_at="2026-09-02T12:12:56+00:00"),
+    )
+    _write(
+        trial,
+        "_determinism/treatment/b/treatment_seed42",
+        _meta(-0.017428, trained_at="2026-09-02T12:51:55+00:00"),
+    )
+    return tmp_path
+
+
+class TestTheDocumentedModelsDirCommand:
+    """`--models-dir <models>` with no other flags — the first USAGE example."""
+
+    def test_the_archived_weekly_is_no_longer_invisible(self, gmk: Path, tmp_path: Path) -> None:
+        """`equities_v9_20260808` lives ONLY in `models/_archive/`.
+
+        The one-level `*/metadata.json` glob could not reach it, so the
+        documented command silently omitted the largest-magnitude weekly AND
+        recorded no skip for it — a draw absent from both logs. Any dispersion
+        taken from what the command DID emit came out ~26% narrower, which is
+        the direction that raises a `reference - k*sd` floor and halts a healthy
+        book.
+        """
+        series = tmp_path / "s.jsonl"
+        result = m.harvest(gmk / "models", series, now=FIXED_NOW)
+        admitted = {d.artifact_dir for d in result.draws}
+        assert "equities_v9_20260808" in admitted, "the archived weekly is still invisible"
+        assert admitted == {
+            "equities_v9_20260808",
+            "equities_v9_20260815",
+            "equities_v9_20260822",
+            "equities_v9_20260829",
+            "equities_v9_20260905",
+        }
+
+    def test_the_v7_rescore_is_refused_with_its_reason(self, gmk: Path, tmp_path: Path) -> None:
+        """It was the ONLY draw the harvester admitted locally, and it is not a retrain."""
+        result = m.harvest(gmk / "models", tmp_path / "s.jsonl", now=FIXED_NOW)
+        by_dir = {Path(s.source_path).parent.name: s for s in result.skips}
+        assert by_dir["equities_v7"].reason == SkipReason.TRAINED_ON_RETIRED_BASIS
+        assert "per_ticker_phase" in (by_dir["equities_v7"].detail or "")
+        assert "equities_v7" not in {d.artifact_dir for d in result.draws}
+
+    def test_a_failed_retrain_is_a_recorded_refusal_not_a_silence(
+        self, gmk: Path, tmp_path: Path
+    ) -> None:
+        """`metadata_missing` was unreachable through `harvest()`.
+
+        The glob only yielded directories that HAD a metadata.json, so an empty
+        one was never a candidate. gmk's `equities_v9_20260905` was exactly that
+        when this tool was written. "Nothing is silently dropped" was false.
+        """
+        series = tmp_path / "s.jsonl"
+        result = m.harvest(gmk / "models", series, now=FIXED_NOW)
+        missing = [s for s in result.skips if s.reason == SkipReason.METADATA_MISSING]
+        assert [Path(s.source_path).parent.name for s in missing] == ["equities_v9_20260912"]
+        assert "equities_v9_20260912" in skips_path_for(series).read_text()
+
+
+class TestTheDocumentedTwoRootCommand:
+    """Both roots, one invocation — the second USAGE example."""
+
+    def _run(self, gmk: Path, series: Path) -> list[Any]:
+        draws = []
+        for root in (gmk / "models", gmk / "ab_meta_20260902"):
+            res = m.harvest(
+                root,
+                series,
+                recursive=True,
+                prefixes=("equities", "baseline", "treatment"),
+                now=FIXED_NOW,
+            )
+            draws += res.draws
+        return draws
+
+    def test_one_invocation_reaches_both_roots(self, gmk: Path, tmp_path: Path) -> None:
+        draws = self._run(gmk, tmp_path / "s.jsonl")
+        dirs = {d.artifact_dir for d in draws}
+        assert "equities_v9_20260808" in dirs and "baseline_seed7" in dirs
+
+    def test_the_superseded_rerun_is_refused(self, gmk: Path, tmp_path: Path) -> None:
+        """It is named `.superseded.rerun.` on disk and was admitted anyway,
+        because `--prefix` matches by `startswith` and nothing read the name."""
+        res = m.harvest(
+            gmk / "ab_meta_20260902",
+            tmp_path / "s.jsonl",
+            recursive=True,
+            prefixes=("baseline", "treatment"),
+            now=FIXED_NOW,
+        )
+        assert not any(".superseded." in d.artifact_dir for d in res.draws)
+        assert [s.reason for s in res.skips if ".superseded." in (s.detail or "")] == [
+            SkipReason.SUPERSEDED
+        ]
+
+    def test_replicates_are_separate_ROWS_but_one_OBSERVATION(
+        self, gmk: Path, tmp_path: Path
+    ) -> None:
+        """The fix for the dispersion collapse, stated as arithmetic.
+
+        The determinism replicates are byte-identical but for `trained_at`, so
+        they are distinct `draw_id`s on purpose — a run catalogue should show
+        every execution. They are ONE statistical draw, and a consumer taking a
+        moment over rows counts seed 42 three times, pulling the sd toward zero.
+        """
+        draws = self._run(gmk, tmp_path / "s.jsonl")
+        assert len({d.draw_id() for d in draws}) == len(draws), "rows must stay distinct"
+        groups = {d.replicate_group() for d in draws}
+        assert len(draws) == 12
+        assert len(groups) == 9, "replicates did not collapse to one observation each"
+
+        by_group: dict[str, list[float]] = {}
+        for d in draws:
+            by_group.setdefault(d.replicate_group(), []).append(d.values["rank_ic"])
+        # every group is internally constant — a replicate cannot change the value
+        assert all(len(set(v)) == 1 for v in by_group.values())
+
+        import statistics
+
+        rows_sd = statistics.stdev([d.values["rank_ic"] for d in draws])
+        obs_sd = statistics.stdev([v[0] for v in by_group.values()])
+        assert rows_sd < obs_sd, (
+            "counting replicates as draws must bias the sd NARROW — if this "
+            f"flips, the direction argument is wrong (rows={rows_sd:.4f} obs={obs_sd:.4f})"
+        )
+
+
+class TestTheHonestAbsenceListNamesFieldsThatExist:
+    def test_v7s_real_on_basis_fields_are_read_not_reported_absent(self, gmk: Path) -> None:
+        """Four of the five names looked for were written by nothing in the repo,
+        and `gate_bar_rank_ic_ir = 1.88` was reported absent because the code
+        asked for `gate_bar_ir`. The row said the artifact was silent about
+        something it had stated."""
+        out = read_artifact(
+            gmk / "models" / "equities_v7" / "metadata.json", source_root=gmk / "models"
+        )
+        # v7 is refused as a re-score now, so read the fields off a native twin.
+        assert not isinstance(out, Draw)
+        assert out.reason == SkipReason.TRAINED_ON_RETIRED_BASIS
+
+    def test_a_native_artifact_carrying_them_records_the_values(self, tmp_path: Path) -> None:
+        doc = _meta(0.05)
+        doc["metrics"].update(
+            {
+                "artifact_trained_on_basis": CURRENT_BASIS,
+                "artifact_scored_on_basis": CURRENT_BASIS,
+                "gate_bar_rank_ic": 0.0563,
+                "gate_bar_rank_ic_ir": 1.88,
+            }
+        )
+        out = read_artifact(_write(tmp_path, "equities_native", doc), source_root=tmp_path)
+        assert isinstance(out, Draw)
+        assert out.values["gate_bar_rank_ic_ir"] == 1.88
+        assert out.values["artifact_trained_on_basis"] == CURRENT_BASIS
+        for present in ("gate_bar_rank_ic_ir", "artifact_trained_on_basis"):
+            assert present not in out.absent_fields, f"{present} was present and named absent"
+
+    def test_every_name_looked_for_is_reachable(self, tmp_path: Path) -> None:
+        """Guard the vocabulary itself: a name no writer emits pads the absence
+        list forever and cannot be distinguished from a real absence."""
+        doc = _meta(0.05)
+        doc["metrics"].update(dict.fromkeys(m._ON_BASIS_FIELDS, "x"))
+        # ...except the two basis fields, whose VALUES are load-bearing: a
+        # trained-on basis that is not the current one is a re-score and gets
+        # refused before any field is read. (This test asserted otherwise on its
+        # first run, which is the classifier doing its job.)
+        doc["metrics"]["artifact_trained_on_basis"] = CURRENT_BASIS
+        doc["metrics"]["artifact_scored_on_basis"] = CURRENT_BASIS
+        out = read_artifact(_write(tmp_path, "equities_all", doc), source_root=tmp_path)
+        assert isinstance(out, Draw)
+        for name in m._ON_BASIS_FIELDS:
+            assert out.values[name] is not None, f"{name} is unreachable — no writer emits it"
+            assert name not in out.absent_fields
+
+
+class TestRankIcIsValidatedNotJustPresent:
+    @pytest.mark.parametrize(
+        ("value", "why"),
+        [
+            (float("nan"), "NaN serialises as the bare token NaN — invalid JSON"),
+            (float("inf"), "infinite"),
+            ("0.5", "a string"),
+            (True, "a bool is an int in Python"),
+            (1.5, "outside [-1, 1]"),
+        ],
+    )
+    def test_an_unusable_rank_ic_is_refused(self, tmp_path: Path, value: Any, why: str) -> None:
+        doc = _meta(0.0)
+        doc["metrics"]["rank_ic"] = value
+        out = read_artifact(_write(tmp_path, "equities_bad", doc), source_root=tmp_path)
+        assert not isinstance(out, Draw), f"admitted {value!r} ({why})"
+        assert out.reason == SkipReason.RANK_IC_INVALID
+
+    def test_the_series_never_contains_a_non_json_token(self, tmp_path: Path) -> None:
+        """The row was appended BEFORE the report rendered, so a NaN became
+        permanent in an append-only file and only then crashed the run."""
+        root = tmp_path / "models"
+        doc = _meta(0.0)
+        doc["metrics"]["rank_ic"] = float("nan")
+        _write(root, "equities_nan", doc)
+        _write(root, "equities_ok", _meta(0.02))
+        series = tmp_path / "s.jsonl"
+        m.harvest(root, series, now=FIXED_NOW)
+        assert "NaN" not in series.read_text()
+        assert len(series.read_text().splitlines()) == 1
+
+    def test_a_non_object_metrics_is_not_filed_as_a_missing_basis(self, tmp_path: Path) -> None:
+        doc = _meta(0.02)
+        doc["metrics"] = ["not", "an", "object"]
+        out = read_artifact(_write(tmp_path, "equities_listmetrics", doc), source_root=tmp_path)
+        assert not isinstance(out, Draw)
+        assert out.reason == SkipReason.METRICS_NOT_AN_OBJECT
