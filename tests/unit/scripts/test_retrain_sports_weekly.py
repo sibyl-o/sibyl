@@ -195,6 +195,9 @@ def test_nfl_uses_season_start_year_not_calendar_year(stubbed_env):
         ("2026-08-15", "2025"),  # offseason: complete prior season = v5 holdout
         ("2026-09-06", "2025"),  # Sep gap: no 2026 games (Week 1 starts Sep 10, OPS #3173)
         ("2026-09-13", "2025"),  # Sep gap: Week 1 Sunday games haven't kicked off at 06:30 UTC
+        ("2026-09-14", "2025"),  # boundary: last stepped-back day (14 < 15)
+        ("2026-09-15", "2026"),  # boundary: first lifted day (15 is not < 15)
+        ("2026-09-08", "2025"),  # September day "08": the %d octal guard (10#08) is on the path
         ("2026-09-20", "2026"),  # Sep 15+: Week 1 complete, step-back lifts
         ("2026-10-15", "2026"),  # in-season: rolls to the live season
         ("2027-02-15", "2026"),  # post-Super-Bowl: freshest COMPLETE season
