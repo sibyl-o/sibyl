@@ -816,6 +816,31 @@ def _only_memo_path(pr: dict[str, Any]) -> str:
     return paths[0]
 
 
+def _owned_memo_path(store: ShepherdStore, pr: dict[str, Any]) -> str:
+    """:func:`_only_memo_path`, gated on OWNERSHIP first.
+
+    The exactly-one refusal exists for PRs the shepherd drafted: their memo
+    path is the identity carrier, so a second memo file means never guess.
+    Applied before the has-a-job check it also caught PRs the shepherd never
+    drafted — on gmk from 2026-09-02 12:00 EDT, #2094 (a human's VS-10 trial
+    record: a README plus four JSON artifacts under
+    ``docs/adjudications/vs10/``) raised here on every 15-minute tick, which
+    :func:`_poll_merged` folded into ``errors`` → exit 1 → one OnFailure page
+    per tick, 472 times, while the shepherd itself had nothing to adjudicate.
+    A multi-file PR with NO job for its URL is a foreign artifact bundle, and
+    foreign PRs under the prefix are skipped, never counted as breakage (panel
+    F8, CN-2). A multi-file PR WITH a job is still refused loudly."""
+    paths = _memo_paths(pr)
+    pr_url = str(pr.get("url") or "")
+    if len(paths) != 1 and not store.jobs_for_pr(pr_url):
+        raise _SkipPr(
+            f"PR {pr_url!r} touches {len(paths)} file(s) under {_ADJUDICATIONS_PREFIX!r} "
+            f"and has no matching shepherd job — a foreign artifact bundle, not a memo: "
+            f"{paths}"
+        )
+    return _only_memo_path(pr)
+
+
 def _campaign_from_memo_path(path: str) -> str:
     """`docs/adjudications/<campaign>/<slug>.md` -> `<campaign>` — the
     single source of truth for a polled PR's campaign (rather than trusting
@@ -1134,7 +1159,7 @@ def _poll_one_merged(
     the branch logic inside it. Returns ``(rows appended, confirmed conflict
     pages)``; raises :class:`_SkipPr` when the PR has no shepherd job to
     recover an identity from."""
-    path = _only_memo_path(pr)
+    path = _owned_memo_path(store, pr)
     campaign = _campaign_from_memo_path(path)
     pr_url = str(pr["url"])
     merge = pr.get("mergeCommit") or {}
@@ -1336,7 +1361,7 @@ def _poll_one_withdrawn(
     why the loop body is a function). Raises :class:`_SkipPr` when the PR has
     no shepherd job — which, for a foreign PR under ``docs/adjudications/``,
     is the normal case."""
-    path = _only_memo_path(pr)
+    path = _owned_memo_path(store, pr)
     campaign = _campaign_from_memo_path(path)
     pr_url = str(pr["url"])
     jobs = sorted(store.jobs_for_pr(pr_url), key=lambda j: j.identity)
