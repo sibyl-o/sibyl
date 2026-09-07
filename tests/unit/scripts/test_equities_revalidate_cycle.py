@@ -1426,3 +1426,23 @@ class TestTheCliHelpIsAnOperatorSurfaceToo:
             "the help lists the bands without saying they are retired-basis"
         )
         assert "VS-20" in doc, "the help does not name what would replace them"
+
+    def test_help_carries_the_derived_halt_count(self) -> None:
+        """The help said "four of five" while the module derived five of five.
+
+        A docstring cannot be an f-string, so the module formats it after the
+        fact from the same data the page quotes. Typer reads `__doc__` lazily,
+        so what this asserts on is what `--help` renders — and a placeholder
+        left unformatted would show up here as a literal brace.
+        """
+        from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS, revalidate_cmd
+
+        doc = revalidate_cmd.__doc__ or ""
+        n_halt, n_draws = (
+            HALT_ACTUATION_BASIS["n_draws_classified_halt"],
+            HALT_ACTUATION_BASIS["n_draws"],
+        )
+        assert f"{n_halt} of {n_draws} recorded draws" in doc
+        assert HALT_ACTUATION_BASIS["as_of"] in doc
+        assert "{" not in doc and "}" not in doc, "an unformatted placeholder reached --help"
+        assert "four of five" not in doc

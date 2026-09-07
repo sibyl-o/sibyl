@@ -117,6 +117,60 @@ def test_the_bands_are_NOT_derived_from_the_recorded_measurement_and_say_so():
     assert HALT_THRESHOLD != pytest.approx(ref - 4 * se, abs=5e-4)
 
 
+def test_se_mean_is_derived_from_the_reference_it_describes():
+    """0.00424 was a retyped literal beside the three numbers it comes from.
+
+    IR is mean/sd of the per-period rank IC (v7's own metadata pins the
+    convention: 0.139116 / 0.131751 = 1.0559), so mean / IR / sqrt(n) is the
+    within-run standard error of the n-period mean. The module now computes it
+    from `reference_rank_ic`, `reference_ir` and `n_periods`, and says in a
+    field what it is — the within-run SE, NOT the retrain noise floor the gate's
+    statistic actually has. A rebaseline that edits one input can no longer
+    leave a stale SE beside it.
+    """
+    import math
+
+    from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS, THRESHOLD_BASIS
+
+    tb = THRESHOLD_BASIS
+    derived = tb["reference_rank_ic"] / tb["reference_ir"] / math.sqrt(tb["n_periods"])
+    assert tb["se_mean"] == pytest.approx(derived, abs=5e-6)
+    assert tb["se_mean"] == pytest.approx(0.00424)  # the figure every doc quotes
+    assert tb["per_period_ic_sd"] == pytest.approx(
+        tb["reference_rank_ic"] / tb["reference_ir"], abs=5e-5
+    )
+    # The derivation travels with the number, and names all three inputs.
+    for token in ("reference_rank_ic", "reference_ir", "sqrt(n_periods)", "0.0563", "1.88", "50"):
+        assert token in tb["se_mean_derivation"], f"derivation does not name {token}"
+    # And the number is labelled for what it is NOT.
+    assert "NOT the noise floor" in tb["se_mean_is"]
+    # The reconciliation: the measured retrain dispersion sits beside it, each
+    # figure with its derivation, and reproduces the two censuses it cites.
+    measured = HALT_ACTUATION_BASIS["measured_retrain_dispersion"]
+    assert measured["within_run_se_mean"] == tb["se_mean"]
+    assert measured["operational_weeklies_sd_n5"] == pytest.approx(0.0369, abs=5e-5)  # TODOS VS-20
+    assert measured["operational_weeklies_sd_n4"] == pytest.approx(0.0342, abs=5e-5)  # #2113 body
+    assert measured["frozen_store_seed_sd_n3"] == pytest.approx(0.0278, abs=5e-5)  # both
+    assert measured["quadrature_n4"] == pytest.approx(0.0440, abs=5e-5)  # #2113 body
+    assert measured["quadrature_n5"] == pytest.approx(0.0462, abs=5e-5)  # TODOS VS-20
+    for key in (
+        "operational_weeklies_sd_n5",
+        "operational_weeklies_sd_n4",
+        "frozen_store_seed_sd_n3",
+        "within_run_se_mean",
+    ):
+        assert measured[f"{key}_derivation"], f"{key} carries no derivation"
+    assert measured["quadrature_derivation"]
+    assert measured["ratio_across_draw_sd_to_se_mean"] == pytest.approx(
+        measured["operational_weeklies_sd_n5"] / tb["se_mean"], abs=0.05
+    )
+    assert measured["ratio_across_draw_sd_to_se_mean"] > 7.0
+    # `why_disarmed` quotes that ratio, so it is formatted from it.
+    assert (
+        f"~{measured['ratio_across_draw_sd_to_se_mean']}x" in HALT_ACTUATION_BASIS["why_disarmed"]
+    )
+
+
 # ---------------------------------------------------------------------------
 # Metadata IC extraction — covers v7 (nested under "metrics") and legacy
 # flat shapes.
@@ -306,6 +360,17 @@ def test_halt_verdict_does_NOT_write_the_sentinel_while_authority_is_suspended(
     _, kw = mock_wh.notify_sync.call_args
     assert kw["event_type"] == "revalidation.halt_demoted"
     assert "SUSPENDED" in kw["message"] and "VS-20" in kw["message"]
+    # THE COUNT IN THE PAGE IS DERIVED, not typed. It read "four of the five"
+    # while the module derived five of five; the string is now an f-string over
+    # the same data, so it cannot drift from the evidence again.
+    from sibyl.cli.equities_revalidate import HALT_ACTUATION_BASIS
+
+    n_halt, n_draws = (
+        HALT_ACTUATION_BASIS["n_draws_classified_halt"],
+        HALT_ACTUATION_BASIS["n_draws"],
+    )
+    assert f"{n_halt} of the {n_draws} recorded corrected-basis draws" in kw["message"]
+    assert "four of the five" not in kw["message"]
     args, _ = mock_persist.call_args
     assert args[1] == "HALT", "the reading is still recorded as HALT"
 

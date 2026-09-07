@@ -15,7 +15,8 @@ Two execution modes:
   directly. Used to seed the first verdict on gmk and for ad-hoc
   re-grades against an already-trained model.
 
-Verdict bands (ADR-002 §5.1, restated 2026-09-02):
+Verdict bands (ADR-002 §5.1 — RETIRED BASIS; the 2026-09-02 restatement was
+WITHDRAWN 2026-09-05):
 
     new_ic  >= 0.111            PASS  (exit 0; persist row)
     new_ic in [0.08, 0.111)     WARN  (exit 1; persist row + alert webhook)
@@ -33,10 +34,14 @@ Verdict bands (ADR-002 §5.1, restated 2026-09-02):
     THE HALT BAND IS DISARMED, DELIBERATELY AND VISIBLY. ``HALT_AUTHORITY`` is
     False — suspended 2026-09-02 by operator decision on panel F20 (7/7) — so a
     HALT is classified, persisted and paged but writes no sentinel and stops
-    nothing. The bands' SE is dispersion WITHIN one training run; the scheduled
-    path RETRAINS, and the recorded across-draw scatter of a fresh retrain is
-    7-10x larger — four of the five recorded corrected-basis draws of this recipe
-    classify HALT. ``HALT_ACTUATION_BASIS`` records those draws and the
+    nothing. The SE the withdrawn restatement used (0.00424 = 0.0563 / 1.88 /
+    sqrt(50)) is dispersion WITHIN one training run; the scheduled path
+    RETRAINS, and the across-draw scatter of a fresh retrain — computed at import
+    from the recorded operational draws — is roughly 9x larger. EVERY recorded
+    corrected-basis draw of this recipe classifies HALT; that count is DERIVED
+    (``HALT_ACTUATION_BASIS["n_draws_classified_halt"]`` of ``["n_draws"]``),
+    never stored, and every operator-facing string that quotes it is formatted
+    from the same data. ``HALT_ACTUATION_BASIS`` records those draws and the
     measurement that re-arms the band (TODOS VS-20, due before the 2027-01-02
     quarterly fire).
 
@@ -53,6 +58,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import statistics
 import subprocess
@@ -95,7 +101,8 @@ logger = logging.getLogger(__name__)
 #   (2) IT WAS ALSO WRONG. The SE below is the dispersion of the mean IC
 #       across 50 periods WITHIN one fit. This command RETRAINS and reads a
 #       fresh model's headline rank_ic — a between-run draw whose recorded
-#       scatter is 7-10x larger (see HALT_ACTUATION_BASIS). The restated band
+#       scatter is roughly 9x larger (HALT_ACTUATION_BASIS computes the ratio
+#       beside the draws). The restated band
 #       was mis-SCALED by that factor and mis-CENTRED besides: 0.0563 is the
 #       LARGEST draw on record, ~1.8 across-draw sd above the operational
 #       mean, so PASS would have meant "matched the best draw we ever saw".
@@ -110,6 +117,20 @@ logger = logging.getLogger(__name__)
 PASS_THRESHOLD: float = 0.111  # RETIRED BASIS — see above; not a verdict
 HALT_THRESHOLD: float = 0.08  # RETIRED BASIS — see above; ADVISORY only
 
+#: The three inputs the reference measurement consists of, named once so the
+#: SE below is COMPUTED from them rather than retyped beside them.
+_REFERENCE_RANK_IC: float = 0.0563
+_REFERENCE_IR: float = 1.88
+_N_PERIODS: int = 50
+#: IR is mean/sd of the per-period rank IC — the convention v7's own metadata
+#: pins (`models/equities_v7/metadata.json`: 0.139116 / 0.131751 = 1.0559) — so
+#: mean/IR is the per-period sd, and that over sqrt(n) is the standard error of
+#: the WITHIN-run mean. 0.0563 / 1.88 / sqrt(50) = 0.0042351, recorded at the
+#: five decimals it was first written down with. This is the number the
+#: withdrawn restatement scaled its bands by; it is NOT the retrain noise floor
+#: (see HALT_ACTUATION_BASIS["measured_retrain_dispersion"]).
+_SE_MEAN: float = round(_REFERENCE_RANK_IC / _REFERENCE_IR / math.sqrt(_N_PERIODS), 5)
+
 #: The corrected-basis measurement, recorded so VS-20 does not have to re-derive
 #: it — and explicitly NOT the basis of the bands above. Keeping the numbers
 #: without spending them on a threshold is the whole point of this dict.
@@ -118,11 +139,25 @@ THRESHOLD_BASIS: dict[str, Any] = {
     "live_pass_threshold": PASS_THRESHOLD,
     "live_halt_threshold": HALT_THRESHOLD,
     "live_band_basis": "per_ticker_phase (RETIRED by ADR-028)",
-    "reference_rank_ic": 0.0563,
+    "reference_rank_ic": _REFERENCE_RANK_IC,
     "reference_source": "v7 recipe retrained on shared_calendar_cross_section (ADR-028)",
-    "reference_ir": 1.88,
-    "n_periods": 50,
-    "se_mean": 0.00424,
+    "reference_ir": _REFERENCE_IR,
+    "n_periods": _N_PERIODS,
+    "se_mean": _SE_MEAN,
+    "se_mean_derivation": (
+        "reference_rank_ic / reference_ir / sqrt(n_periods) = "
+        f"{_REFERENCE_RANK_IC} / {_REFERENCE_IR} / sqrt({_N_PERIODS}) = {_SE_MEAN}. "
+        "IR is mean/sd of the per-period rank IC, so this is the standard error of "
+        "the 50-period mean WITHIN one training run."
+    ),
+    "per_period_ic_sd": round(_REFERENCE_RANK_IC / _REFERENCE_IR, 4),
+    "se_mean_is": (
+        "the within-run SE of the mean — NOT the noise floor of the statistic this "
+        "gate reads. A scheduled run retrains and classifies one fresh headline "
+        "rank_ic; its dispersion is HALT_ACTUATION_BASIS['across_draw_sd'] (computed "
+        "from the recorded operational draws) and the harvested figures in "
+        "HALT_ACTUATION_BASIS['measured_retrain_dispersion'], roughly 9x this."
+    ),
     #: The reference artifact predates PR #1644, which added `metrics.basis`, so
     #: its corrected-basis status is attested by ADR-028's prose and NOT by the
     #: bytes. A restatement that anchors on it inherits that weakness.
@@ -178,26 +213,36 @@ EXIT_BROKEN: int = 10
 #: pre-ADR-028 0.139 (the weekly alert sibling's own comment records the
 #: construction: "2 sigma below v7's 0.139"). ADR-028 rebaselined v7 to 0.0474
 #: and a corrected-basis retrain draw scatters at sd ~ 0.03, so a HEALTHY
-#: retrain landed below 0.08 with p ~ 0.85: the 2026-10-01 quarterly fire was a
-#: SCHEDULED false halt of the Festina executor. THRESHOLD_BASIS restates the
-#: bands on the corrected reference and removes THAT fault.
+#: retrain landed below 0.08 with p ~ 0.85 (Phi((0.08 - 0.0474) / 0.030),
+#: centred on the deployed artifact; ~0.72-0.79 centred on the 0.0563
+#: reference): the 2026-10-01 quarterly fire was a SCHEDULED false halt of the
+#: Festina executor. THRESHOLD_BASIS RECORDS the corrected reference without
+#: spending it on a band — the restatement that did was withdrawn — so THAT
+#: fault is contained by this flag, not by the band.
 #:
-#: (2) THE RESTATED BAND STILL HAS THE WRONG SCALE — which is why restating was
-#: not enough to re-arm. The bands are z-distances from the mean IC across 50
-#: periods WITHIN one training run (SE 0.00424). But this command RETRAINS and
-#: reads the fresh model's headline rank_ic: a single draw from a different
-#: distribution, already measured. `docs/preregistration/
-#: 2026-09-01-equities-use-meta-features-paired-retrain.md` records four weekly
-#: retrains of THIS SAME recipe on the corrected basis — -0.0503, -0.0173,
-#: +0.0256, +0.0144 — which with the gate-bar draw (0.0563) are the five that
-#: exist, at an across-draw sd of "~0.030 to 0.041": 7-10x the SE the bands are
-#: built from. FOUR OF THOSE FIVE classify HALT, so an armed band would stop
-#: live trading on ordinary retrain noise — the fictional-bar failure again, in
-#: the direction opposite the one (1) just fixed, and built by the same mistake:
-#: a null measured on the wrong distribution. The 2026-09-02 null check missed
-#: this because it used `--use-existing`, which scores the stable deployed
-#: ARTIFACT; the scheduled path retrains. HALT_ACTUATION_BASIS enumerates the
-#: draws and a test replays the rule over every one of them.
+#: (2) EVEN A RESTATED BAND WOULD HAVE HAD THE WRONG SCALE — which is why
+#: restating was never enough to re-arm, and why the restatement this branch
+#: briefly carried was wrong on its own terms before it was withdrawn. It placed
+#: the bands at z-distances from the mean IC across 50 periods WITHIN one
+#: training run (SE 0.00424 = 0.0563 / 1.88 / sqrt(50); THRESHOLD_BASIS carries
+#: the derivation). But this command RETRAINS and reads the fresh model's
+#: headline rank_ic: a single draw from a different distribution, already
+#: measured. `docs/preregistration/
+#: 2026-09-01-equities-use-meta-features-paired-retrain.md` §2 records four
+#: weekly retrains of THIS SAME recipe on the corrected basis — -0.0503,
+#: -0.0173, +0.0256, +0.0144 — and a fifth (2026-09-05, +0.0425) was harvested
+#: from gmk after that doc was filed; the gate bar 0.0563 is the anchor a
+#: restated band is measured FROM and is deliberately NOT a sample member.
+#: Their sample sd is HALT_ACTUATION_BASIS["across_draw_sd"], computed at
+#: import (0.0369 as of 2026-09-05): roughly 9x the SE. EVERY ONE of them
+#: classifies HALT — HALT_ACTUATION_BASIS["n_draws_classified_halt"] equals
+#: ["n_draws"], both derived — so an armed band would stop live trading on
+#: ordinary retrain noise: the fictional-bar failure again, in the direction
+#: opposite the one (1) just fixed, and built by the same mistake, a null
+#: measured on the wrong distribution. The 2026-09-02 null check missed this
+#: because it used `--use-existing`, which scores the stable deployed ARTIFACT;
+#: the scheduled path retrains. HALT_ACTUATION_BASIS enumerates the draws and a
+#: test replays the rule over every one of them.
 #:
 #: WHILE FALSE the band still classifies, persists and pages — and exits
 #: EXIT_HALT_ADVISORY (3), NOT the WARN code. Demoting a withheld HALT to WARN
@@ -226,9 +271,12 @@ HALT_AUTHORITY: bool = False
 #: THRESHOLD_BASIS records the reference the bands come from. Prose can be read
 #: past; this is enumerable, and a test replays the rule over every draw in it.
 #:
-#: These are every corrected-basis draw of THIS recipe that exists. Four of the
-#: five land below HALT_THRESHOLD — i.e. with actuation on, four of five ordinary
-#: retrains would have written the sentinel that stops the Festina executor.
+#: These are the OPERATIONAL corrected-basis draws of THIS recipe — scoped by
+#: `population`, dated by `as_of`, with the excluded observations named. Every
+#: one of them lands below HALT_THRESHOLD (`n_draws_classified_halt` of
+#: `n_draws`, both derived below the dict, never typed here) — i.e. with
+#: actuation on, every ordinary retrain on record would have written the
+#: sentinel that stops the Festina executor.
 HALT_ACTUATION_BASIS: dict[str, Any] = {
     "actuates": False,
     "gated_quantity": "one fresh retrain's headline rank_ic (this command retrains by default)",
@@ -306,11 +354,8 @@ HALT_ACTUATION_BASIS: dict[str, Any] = {
     #: it is computed by asking `classify_verdict`, not by comparing against
     #: HALT_THRESHOLD — and if the classifier ever grows a second HALT path the
     #: two stop being the same question. Deriving from the live rule is the
-    #: useful choice; the key now says so.
-    "why_disarmed": (
-        "the band's scale is a within-run SE; the gated quantity is a between-run "
-        "draw whose recorded sd is 7-10x larger, so the band fires on ordinary noise"
-    ),
+    #: useful choice; the key now says so. (`why_disarmed` is set below the
+    #: dict too, because it quotes the ratio this dict computes.)
     # THE RE-ARM CONDITION, written so it CANNOT be satisfied by the measurement
     # that would recreate the bug this flag exists to prevent.
     #
@@ -423,6 +468,74 @@ HALT_ACTUATION_BASIS["across_draw_sd"] = round(
 HALT_ACTUATION_BASIS["n_draws"] = len(HALT_ACTUATION_BASIS["all_operational_draws"])
 HALT_ACTUATION_BASIS["n_draws_classified_halt"] = sum(
     classify_verdict(draw)[0] == "HALT" for draw in HALT_ACTUATION_BASIS["all_operational_draws"]
+)
+#: THE MEASURED RETRAIN DISPERSION, each figure beside its derivation and its
+#: source — reconciled against `THRESHOLD_BASIS["se_mean"]`, which is a
+#: different quantity (the within-run SE of a 50-period mean) and must not be
+#: read as the noise floor of the draw this gate classifies. Nothing here is a
+#: threshold; VS-20 derives the floor, and these are its inputs.
+#:
+#: Two censuses exist and the numbers differ, so both are named: PR #2113
+#: measured the four source-vouched weeklies (sd 0.0342) and the three
+#: frozen-store seeds (sd 0.0278), quadrature 0.0440; TODOS VS-20 (post-#2113,
+#: 2026-09-05) recomputed over five weeklies including the 09-05 draw
+#: (sd 0.0369, quadrature 0.0462). The values below are COMPUTED from this
+#: module's own lists and should reproduce whichever census they name; the
+#: series of record is `data/equities/draw_series.jsonl`
+#: (`scripts/harvest_equities_draws.py`, #2113), gitignored and present only
+#: where it was harvested, so these lists are the hand-carried copy as of
+#: `as_of`.
+HALT_ACTUATION_BASIS["measured_retrain_dispersion"] = {
+    "operational_weeklies_sd_n5": HALT_ACTUATION_BASIS["across_draw_sd"],
+    "operational_weeklies_sd_n5_derivation": (
+        "sample sd (ddof=1) of all_operational_draws — five weeklies, seed + store + "
+        "end-date + Boruta + early stopping all varying; TODOS VS-20 reports 0.0369"
+    ),
+    "operational_weeklies_sd_n4": round(
+        statistics.stdev(HALT_ACTUATION_BASIS["recorded_draws"]), 4
+    ),
+    "operational_weeklies_sd_n4_derivation": (
+        "sample sd of the four source-vouched weeklies alone (recorded_draws); "
+        "PR #2113's body reports 0.0342 — the census before the 2026-09-05 draw"
+    ),
+    "frozen_store_seed_sd_n3": HALT_ACTUATION_BASIS["frozen_store_seed_sd"],
+    "frozen_store_seed_sd_n3_derivation": (
+        "sample sd of the three VS-10 baseline seeds (7/42/101) on ONE frozen store — "
+        "seed scatter alone; #2113 and TODOS VS-20 both report 0.0278"
+    ),
+    "quadrature_n5": round(
+        math.hypot(
+            HALT_ACTUATION_BASIS["across_draw_sd"], HALT_ACTUATION_BASIS["frozen_store_seed_sd"]
+        ),
+        4,
+    ),
+    "quadrature_n4": round(
+        math.hypot(
+            statistics.stdev(HALT_ACTUATION_BASIS["recorded_draws"]),
+            HALT_ACTUATION_BASIS["frozen_store_seed_sd"],
+        ),
+        4,
+    ),
+    "quadrature_derivation": (
+        "sqrt(weeklies_sd^2 + seed_sd^2), combined as #2113 combined them (0.0440 at "
+        "n=4; TODOS VS-20 reports 0.0462 at n=5). Whether the weeklies already carry "
+        "seed scatter is unattested — the harvester records random_state as null for "
+        "the four older weeklies (TODOS VS-20) — so this is the outer bound of the "
+        "two censuses, not a third estimator."
+    ),
+    "within_run_se_mean": THRESHOLD_BASIS["se_mean"],
+    "within_run_se_mean_derivation": THRESHOLD_BASIS["se_mean_derivation"],
+    "ratio_across_draw_sd_to_se_mean": round(
+        HALT_ACTUATION_BASIS["across_draw_sd"] / THRESHOLD_BASIS["se_mean"], 1
+    ),
+    "series_of_record": (
+        "data/equities/draw_series.jsonl (scripts/harvest_equities_draws.py, #2113)"
+    ),
+}
+_SD_RATIO = HALT_ACTUATION_BASIS["measured_retrain_dispersion"]["ratio_across_draw_sd_to_se_mean"]
+HALT_ACTUATION_BASIS["why_disarmed"] = (
+    "the band's scale is a within-run SE; the gated quantity is a between-run draw "
+    f"whose recorded sd is ~{_SD_RATIO}x larger, so the band fires on ordinary noise"
 )
 
 
@@ -676,9 +789,10 @@ def revalidate_impl(
 
     if demoted:
         # CLASSIFIED, NOT ACTUATED. See HALT_AUTHORITY for why: this reading is
-        # one retrain draw from a distribution whose recorded scatter is 7-10x
-        # the SE the bands are built from, and four of five recorded draws of
-        # this same recipe land here. Paging on that is right; stopping the book
+        # one retrain draw from a distribution whose recorded scatter is roughly
+        # 9x the within-run SE the withdrawn restatement used, and EVERY recorded
+        # draw of this same recipe lands here (the page below quotes the derived
+        # count). Paging on that is right; stopping the book
         # on it is not — and while authority is suspended THE PAGE *IS* THE
         # HALT, so a failed notify is escalated rather than swallowed.
         try:
@@ -692,9 +806,11 @@ def revalidate_impl(
                     "panel F20 2026-09-02. NO sentinel written; the executor is "
                     "untouched and exit is 3 (HALT-ADVISORY, not WARN). A single "
                     "retrain draw does not meet the evidence bar for an automatic "
-                    "trading halt — four of the five recorded corrected-basis "
-                    "draws of this recipe land in this band. Triage manually; "
-                    "the calibrated replacement gate is TODOS VS-20."
+                    f"trading halt — {HALT_ACTUATION_BASIS['n_draws_classified_halt']} "
+                    f"of the {HALT_ACTUATION_BASIS['n_draws']} recorded corrected-basis "
+                    f"draws of this recipe (as of {HALT_ACTUATION_BASIS['as_of']}) land "
+                    "in this band. Triage manually; the calibrated replacement gate "
+                    "is TODOS VS-20."
                 ),
                 details={
                     "model_id": model_id,
@@ -818,10 +934,11 @@ def revalidate_cmd(
 
     HALT does not currently write the sentinel: halt authority is SUSPENDED
     (2026-09-02, panel F20). This command RETRAINS, and a single retrain draw
-    has recorded across-draw scatter ~7-10x the SE these bands use; four of five
-    recorded draws of this recipe classify HALT. Exit 3 is deliberately its own
-    code rather than the WARN 1, so the advisory HALT is never mistaken for a
-    genuine WARN band. See HALT_AUTHORITY; re-arm is TODOS VS-20.
+    has recorded across-draw scatter ~{sd_ratio}x the within-run SE the withdrawn
+    restatement used; {n_halt} of {n_draws} recorded draws of this recipe
+    (as of {as_of}) classify HALT. Exit 3 is deliberately its own code rather
+    than the WARN 1, so the advisory HALT is never mistaken for a genuine WARN
+    band. See HALT_AUTHORITY; re-arm is TODOS VS-20.
 
     Exit 10 is BROKEN: the gate could not run (no metadata, malformed metadata,
     a failed retrain, or an unexpected crash). It is NOT a verdict, and it is
@@ -853,3 +970,18 @@ def revalidate_cmd(
         )
         sys.exit(EXIT_BROKEN)
     sys.exit(exit_code)
+
+
+# THE COUNT IN `--help` IS DERIVED, like the one in the page. The docstring above
+# is what Typer renders, and a docstring cannot be an f-string — so it carries
+# placeholders, formatted here from the same data every other surface quotes.
+# Typer reads the callback's docstring LAZILY (`inspect.getdoc` inside
+# `get_command`, at invocation), and `@app.command` returns the function itself,
+# so this assignment is what `sibyl equities revalidate --help` shows. Pinned by
+# `test_help_carries_the_derived_halt_count`.
+revalidate_cmd.__doc__ = (revalidate_cmd.__doc__ or "").format(
+    n_halt=HALT_ACTUATION_BASIS["n_draws_classified_halt"],
+    n_draws=HALT_ACTUATION_BASIS["n_draws"],
+    as_of=HALT_ACTUATION_BASIS["as_of"],
+    sd_ratio=HALT_ACTUATION_BASIS["measured_retrain_dispersion"]["ratio_across_draw_sd_to_se_mean"],
+)
