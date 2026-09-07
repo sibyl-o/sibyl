@@ -157,7 +157,24 @@ STALE_OPEN_THRESHOLD_HOURS: dict[str, int] = {
     "mlb": 48,  # a game resolves same-day; 2d grace
     "nfl": 48,  # weekly games resolve within hours of kickoff; 2d grace
     "nhl": 48,
-    "weather": 48,  # daily/intraday settlement; 2d grace
+    # weather: NOT "daily settlement, 2d grace" — that read the metric and not the
+    # ledger. Measured on the live gmk rows (2026-08-29, 4,516 settled — the rows
+    # with a measurable predicted_at→settled_at interval; the 4,575 cited in
+    # `weather/baseline_observations.py` is the same day's calibration census over
+    # every settled row, a different population of one snapshot): time to
+    # resolution is p25 19.4h / median 33.1h / **p95 304.7h**, because the scanned
+    # universe spans a 7-day horizon (`domains/weather/contract_generator.py`,
+    # horizon_days = 7) — a strike for a target date a week out is open BY DESIGN
+    # for that week before its event even happens. At 48h the check therefore ages
+    # the majority of CORRECT rows, which violates the contract stated above; it
+    # simply had too few weather rows to trip past STALE_OPEN_FAIL_COUNT.
+    #
+    # The unselected baseline (`weather/baseline_observations.py`) records the
+    # WHOLE scanned ladder rather than the few strikes that clear min_edge_cents,
+    # so it would have pushed the count decisively over and turned the surface red
+    # with the wrong diagnosis — "a settlement-stream drop" for events that have
+    # not occurred yet. Derivation, not a guess: p95 304.7h + ~1d grace.
+    "weather": 336,  # 14d
     "crypto": 24 * 21,  # covers the ">7d" horizon bucket + a wide grace (21d)
     "economics": 24 * 60,  # monthly-ish FRED/Fed releases; 60d grace
     # equities: a paper-decision SLATE row (execution/equities_slate_ledger.py)
@@ -609,6 +626,10 @@ _INCOMPLETE_EVENTS_SELECT = (
     "  FROM alpha_event_ledger "
     "  WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
     "  AND COALESCE(quarantined, FALSE) = FALSE "
+    # Weather ONLY (PR #2014): count the population the scoreboard's completeness
+    # gate actually counts — it excludes the record_only observation rows (see
+    # ``scoreboard._EVENT_PARTITION_SETTLED``); every crypto row is record_only.
+    "  AND (domain <> 'weather' OR COALESCE(record_only, FALSE) = FALSE) "
     "  GROUP BY domain, event_ticker "
     "  HAVING COUNT(*) FILTER (WHERE settled_at IS NOT NULL) > 0 "
     "     AND COUNT(*) FILTER (WHERE settled_at IS NULL) > 0 "

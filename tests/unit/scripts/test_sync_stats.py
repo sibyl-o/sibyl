@@ -201,3 +201,51 @@ def test_mutually_exclusive_modes():
     proc = _run("--check", "--apply")
     assert proc.returncode == 2  # argparse usage error
     assert "not allowed" in proc.stderr or "mutually exclusive" in proc.stderr
+
+
+class TestVendoredAndScratchTreesAreNotCounted:
+    """A stat generator must count the REPO, not copies of it living inside it.
+
+    Measured 2026-09-07: `just stats` proposed rewriting the R count from 85 to
+    **1360** across CLAUDE.md and README.md. The extra ~1,275 files were
+    `.claude/worktrees/wf_*/r_strategies/` — leftover workflow worktrees, each a
+    full checkout, 9.7 GB in total. `count_r_files` skipped `.venv/renv/.git`
+    but not `.claude`, so the generator walked straight into them.
+
+    That is worse than a wrong number in a report: `/sync` instructs the
+    operator to run `stats-fix`, so the drift check would have WRITTEN 1360 into
+    both documents as though it were measured truth. A generated line is trusted
+    precisely because nobody re-derives it by hand.
+
+    The guard is a directory-name skip rather than a path pattern because the
+    same class of tree appears under several names (`.claude/worktrees`,
+    `.git/worktrees`) and a nested checkout is always a copy, never source.
+    """
+
+    def _make(self, root, rel: str, n: int) -> None:
+        d = root / rel
+        d.mkdir(parents=True, exist_ok=True)
+        for i in range(n):
+            (d / f"s{i}.R").write_text("1\n")
+
+    def test_a_worktree_copy_under_dot_claude_is_not_counted(self, tmp_path, monkeypatch):
+        self._make(tmp_path, "r_strategies", 3)
+        self._make(tmp_path, ".claude/worktrees/wf_abc/r_strategies", 38)
+        monkeypatch.setattr(sync_stats, "REPO_ROOT", tmp_path)
+        assert sync_stats.count_r_files() == 3, (
+            "a nested checkout inside .claude is a COPY of the repo, not more repo"
+        )
+
+    def test_the_real_tree_is_still_counted(self, tmp_path, monkeypatch):
+        """The other direction — a skip that swallowed everything would pass
+        the test above while reporting zero."""
+        self._make(tmp_path, "r_strategies", 3)
+        self._make(tmp_path, "src/sibyl/domains/nfl/ingestion", 2)
+        monkeypatch.setattr(sync_stats, "REPO_ROOT", tmp_path)
+        assert sync_stats.count_r_files() == 5
+
+    def test_vendored_r_libraries_stay_excluded(self, tmp_path, monkeypatch):
+        self._make(tmp_path, "r_strategies", 3)
+        self._make(tmp_path, "renv/library/R-4.4/x86_64/pkg", 40)
+        monkeypatch.setattr(sync_stats, "REPO_ROOT", tmp_path)
+        assert sync_stats.count_r_files() == 3

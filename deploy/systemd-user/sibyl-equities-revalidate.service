@@ -2,50 +2,151 @@
 Description=Sibyl quarterly Equities v7 revalidation (M5 §5.1 acceptance gate)
 After=network-online.target postgresql.service
 Wants=network-online.target
+OnFailure=sibyl-alert@%N.service
 # Quarterly retrain + acceptance-gate evaluation. Triggers
-# scripts/retrain_equities_taskflow.sh under a date-stamped tag, then
-# applies the §5.1 verdict gate (PASS: IC>=0.111 ∧ IR>=0.84 ∧
-# hit>=0.85 / WARN: 0.08<=IC<0.111 / HALT band: IC<0.08). HALT AUTHORITY
-# SUSPENDED 2026-09-02 (panel F20; equities_revalidate.HALT_AUTHORITY=False):
-# the HALT band persists+pages but exits 1 and writes NO halt sentinel until
-# the VS-20 calibrated floor is pre-registered. (Exit 1 marks this oneshot
-# failed — pre-existing WARN behavior, kept deliberately: visible in the
-# failed-units sweep.)
+# scripts/equities_revalidate_cycle.sh under a date-stamped tag, then
+# applies the §5.1 verdict gate. Bands are PASS IC>=0.111 / WARN
+# 0.08<=IC<0.111 / HALT IC<0.08 — RETIRED BASIS, derived from v7's
+# pre-ADR-028 0.139, so every corrected-basis reading (including the
+# deployed artifact's own 0.0474) classifies HALT. A restatement was
+# withdrawn pending TODOS VS-20 + an operator-signed prereg ID; the
+# containment is HALT_AUTHORITY=False, not the band. IR and hit_rate
+# are RECORDED, not gated — this comment previously claimed they were
+# conjuncts of the verdict, which classify_verdict() never implemented.
+#
+# THE HALT BAND IS ADVISORY — HALT AUTHORITY SUSPENDED 2026-09-02 (operator
+# decision on panel F20, 7/7). It stops nothing: the CLI's HALT_AUTHORITY is
+# False, so a HALT is classified, recorded and paged but writes NO
+# /tmp/sibyl-dx/halt.json. This command RETRAINS, and the recorded across-draw
+# scatter of a fresh retrain (sample sd 0.0369 over the five operational
+# weeklies, as of 2026-09-05) is ~8.7x the within-run SE the withdrawn
+# restatement was derived from (0.00424 = 0.0563 / 1.88 / sqrt(50)) — and EVERY
+# recorded operational draw of this recipe classifies HALT: five of five, a count
+# the CLI DERIVES (HALT_ACTUATION_BASIS["n_draws_classified_halt"] of
+# ["n_draws"]) rather than stores, so this sentence is checked, not asserted.
+# Exit 3 is that advisory verdict, and it is deliberately NOT the WARN 1:
+# an operator (and the runner) must be able to tell a genuine WARN band from a
+# withheld HALT, which one shared code makes impossible — the same "one code,
+# two meanings" defect that let a broken invocation render as a trading halt.
+# Exit 2 remains the actuating one and stays wired here so re-arming the band is
+# not enabling untested code. Evidence + re-arm condition: HALT_ACTUATION_BASIS
+# in src/sibyl/cli/equities_revalidate.py; deliverable = TODOS VS-20, due before
+# the 2027-01-02 quarterly fire.
+#
+# WHAT RE-ARMS IT (do not shortcut this). Two admissible routes, and K repeated
+# fits on ONE FROZEN STORE satisfies NEITHER on its own: a frozen store holds
+# the data fixed, so those fits measure SEED SCATTER, while this gate samples
+# seed scatter PLUS store drift, a new data end-date, Boruta reselection and
+# early stopping. Re-deriving this single-draw band on a frozen-store sd re-arms
+# it TOO TIGHT — the same fictional-bar failure, one calibration later.
+# (A) preferred: gate the PAIRED delta IC(fresh retrain) - IC(incumbent), both
+# scored on the SAME store in one run; the shared store cancels drift, and K=30
+# frozen-store fits are then the right denominator FOR THAT statistic.
+# (B) fallback: keep the absolute band but derive it on OPERATIONAL draws
+# accumulated in HALT_ACTUATION_BASIS["all_operational_draws"] (n=5 as of
+# 2026-09-05; the live count is HALT_ACTUATION_BASIS["n_draws"]). That is the
+# union of "recorded_draws" (the four the cited pre-registration vouches for)
+# and "draws_after_source" (the 2026-09-05 weekly) — neither list totals 5 alone.
+# Full text: HALT_ACTUATION_BASIS["rearm_requires"]; ADR-002 "What re-arms it".
+#
+# PAGES ON UNIT FAILURE — OnFailure=sibyl-alert@%N.service (decision 2026-09-07,
+# panel 5/7, PR #2091). The incident this unit closes is "the gate never ran and
+# nobody noticed", and moving the Slack post out of ExecStart into the runner
+# left exactly one silent-failure mode: if the runner cannot START at all
+# (missing file, or the exec bit lost — systemd's 203/EXEC) there is no process
+# for the EXIT trap to fire in, so nothing pages. The earlier revision accepted
+# that as a trade ("a failed unit is the compensating control"); it is REJECTED,
+# because a failed unit nobody is paged about is the original incident again.
+# sibyl-alert@ is the user-scope template every other timer unit here uses
+# (OnFailure only resolves units in the SAME scope), and %N is the unit name
+# minus its type suffix. Because exit 10 is not in SuccessExitStatus, a BROKEN
+# verdict pages this way too — a second surface on top of the runner's own
+# ":wrench:" post. Exit 3 does NOT reach it (blessed below), which is the point:
+# the page is for the instrument failing, not for the routine advisory reading.
 #
 # Operator can also fire it ad-hoc: `systemctl --user start
-# sibyl-equities-revalidate.service` or `sibyl revalidate-equities
-# --tag adhoc_$(date +%Y%m%d)` directly.
+# sibyl-equities-revalidate.service` or `sibyl equities revalidate
+# --tag adhoc_$(date +%Y%m%d)` directly. (There is no
+# `sibyl revalidate-equities` — that is the command this unit used to
+# invoke, and the reason it had never run.)
 #
-# ADR-002 revisit threshold: rolling Rank IC < 0.08 for 2 quarters →
-# strategic pivot review. The HALT verdict here corresponds to a
-# single-cohort breach; sustained breach across two consecutive
-# quarterly fires triggers the ADR-002 revisit.
+# NOTE: DECOUPLED from ADR-002's decay trigger (2026-09-02). That trigger and
+# this band were the same 0.08 serving two purposes at two cadences with two
+# consequences. ADR-002's "rolling Rank IC < 0.08 for 2 quarters -> strategic
+# pivot review" asks about the DEPLOYED ARTIFACT's realized IC, whose
+# dispersion has not been measured; it stays pending restatement on that basis
+# and is advisory until then. A verdict here does not accumulate toward it, and
+# a breach there is not this band.
 
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-ExecStart=/bin/bash -c '\
-  TAG=quarterly_$(date -u +%%Y%%m%%d); \
-  echo "[equities-revalidate] starting tag=$TAG"; \
-  /home/sibyl/sibyl/.venv/bin/sibyl revalidate-equities \
-    --tag "$TAG" \
-    --horizon-days 90 \
-    --notes "quarterly autoscheduled $(date -u +%%FT%%TZ)" \
-  ; EXIT=$?; \
-  echo "[equities-revalidate] exit=$EXIT (0=PASS, 1=WARN, 2=HALT)"; \
-  if [[ -n "${SLACK_WEBHOOK_URL:-}" ]]; then \
-    case "$EXIT" in \
-      0) ICON=":white_check_mark:"; STATUS="PASS"; ;; \
-      1) ICON=":warning:"; STATUS="WARN"; ;; \
-      2) ICON=":red_circle:"; STATUS="HALT"; ;; \
-      *) ICON=":question:"; STATUS="error"; ;; \
-    esac; \
-    PAYLOAD=$(printf "{\"text\":\"%s Sibyl Equities revalidation %s on tag %s. See model_revalidations and dashboard.\"}" "$ICON" "$STATUS" "$TAG"); \
-    curl -sS -o /dev/null -X POST -H "Content-type: application/json" --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true; \
-  fi; \
-  exit $EXIT \
-'
+# SuccessExitStatus=0 3 — 3 BLESSED BY OPERATOR DECISION 2026-09-05, RATIFIED
+# 2026-09-07 (decision panel, 5/7 for blessing + paging on unit failure; the
+# 2/7 dissent — repo convention 0/42/1, first-ever verdict deserves maximum
+# visibility — is answered by the row + Slack page the runner already emits on
+# exit 3, not by a failed unit).
+#
+# An earlier revision of this file argued at length for blessing NOTHING, on the
+# board #2010 precedent: a `SuccessExitStatus=2` on another unit made a real
+# TERMINAL verdict render clean and three days were lost. That argument was
+# sound for the gate it described, and it does not survive the interim regime.
+#
+# WHAT CHANGED. The band restatement was withdrawn (see the header above), so
+# the live bands are retired-basis and EVERY corrected-basis observation on
+# record classifies HALT: all five operational draws the CLI records (the
+# derived HALT_ACTUATION_BASIS["n_draws_classified_halt"] equals ["n_draws"],
+# five of five as of 2026-09-05), and every observation it deliberately keeps
+# OUT of that population besides — the deployed model's own 0.0474, the gate bar
+# 0.0563 (the best retrain ever produced), the three frozen-store seeds. With
+# HALT_AUTHORITY off that is exit 3, every quarter, guaranteed. Refusing to
+# bless it therefore does not preserve a signal; it manufactures a failed unit
+# on a schedule and teaches
+# the operator that this unit's failure means nothing. The #2010 lesson is that a
+# blessing must not hide a RARE terminal verdict. Exit 3 here is not rare and is
+# not terminal: it is the routine reading of a gate that is honestly uncalibrated
+# until TODOS VS-20 lands.
+#
+# 1, 2 and 10 STAY UNBLESSED, and the distinction is the point — each fails the
+# unit, and a failed unit now PAGES via the OnFailure= line in [Unit]:
+#   1  WARN     — a band the retired thresholds make unreachable; if one ever
+#                 appears something has genuinely moved, so it should fail loudly
+#   2  HALT     — actuating, sentinel written, trading stopped
+#   10 BROKEN   — the instrument did not produce a verdict
+#
+# THE COST, AND WHAT PAYS IT. Blessing 3 removes the failed-unit surface for the
+# one verdict whose only other surface is the Slack post — precisely the #2010
+# shape if the webhook is dead. So the runner closes it: a page that was REQUIRED
+# and FAILED escalates 3 -> 10, which is unblessed and fails the unit. The
+# fallback surface is restored exactly when the primary one is gone, rather than
+# being held permanently in reserve at the cost of a quarterly false alarm.
+# `test_a_failed_page_on_an_advisory_escalates_to_BROKEN` pins it.
+#
+# REVISIT WHEN VS-20 LANDS: this SuccessExitStatus line goes back to `0`. Once a
+# calibrated band makes exit 3 exceptional again, the #2010 argument returns in
+# full force and the blessing should be withdrawn with the interim regime that
+# justified it. It is an artefact of that regime, not a standing judgement about
+# verdict codes, and `test_the_reasoning_travels_with_the_directive` requires
+# this condition to stay written down beside the directive it governs.
+#
+# (Contrast sibyl-verdict-shepherd, which blesses 42 — a 15-minute cadence where
+# a permanently-failed unit WOULD be noise. Cadence and expected-frequency are
+# what separate these cases, not principle.)
+SuccessExitStatus=0 3
+# NO SHELL, NO SPECIFIERS, NO VARIABLES. The tag defaults inside the script
+# (`TAG="${1:-quarterly_$(date -u +%Y%m%d)}"`), and the Slack post moved into
+# `notify_slack()` there, so this line has nothing left for systemd to rewrite.
+#
+# It had two rewrites, both measured against the RENDERED ExecStart on gmk
+# (`systemctl --user show -p ExecStart`) rather than read from this file:
+# `%s` became `/usr/bin/zsh` (the user-shell specifier), and `$?` was consumed
+# outright, so `EXIT=$?` became `EXIT=` and every verdict exited 0 while Slack
+# posted ":question: error". Escaping (`%%s`, `$$?`) would have worked; deleting
+# the shell is better, because nothing here is reachable by a test and that is
+# exactly how both bugs survived. `tests/unit/scripts/test_equities_revalidate_cycle.py`
+# now pins the absence. Exit legend: 0=PASS 1=WARN 2=HALT 3=HALT-ADVISORY 10=BROKEN.
+ExecStart=/home/sibyl/sibyl/scripts/equities_revalidate_cycle.sh
 
 # Retrain stage in retrain_equities_taskflow.sh takes ~10min; gate is
 # fast. Generous timeout to absorb FRED/FMP fetcher hiccups.

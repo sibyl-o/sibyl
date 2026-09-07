@@ -22,6 +22,10 @@ consumers = [
   "weather baseline observation recorder (domains/weather/baseline_observations.py)",
 ]
 note = """weather is declared here because its observation recorder and its ledger
-quote stamp both read this cache. It has a real venue quote of its own —
-domains/weather/market_scanner.py reads yes_bid/yes_ask — but nothing carries it
-into the paper client, so this entry fails until that wire exists."""
+quote stamp both read this cache. The wire that fills it for weather is the
+shared KalshiQuoteFeed sweep (#2037: quote_feed_prefixes routes KXHIGH* for any
+book with weather enabled) — before it, update_quote's three call sites were all
+crypto-scoped and this entry failed. The end-to-end proof is
+tests/unit/execution/test_weather_baseline_aliveness.py: one weather cycle
+through create_live_trader with only the Kalshi transport stubbed writes
+observation rows carrying the venue's bid/ask."""
