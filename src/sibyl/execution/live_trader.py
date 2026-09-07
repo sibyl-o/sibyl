@@ -970,6 +970,10 @@ class LiveTrader:
         self._stop_event: asyncio.Event = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._consecutive_empty_cycles = 0
+        # Temporal-expectation providers for the empty-cycle annotation. Built
+        # lazily on the first warning that needs them (a DB handle per warning
+        # would be a leak) and never on the signal path.
+        self._temporal_providers: list[Any] | None = None
         self._transient_errors = 0  # H11: track transient error count
         self._price_feed_failures = 0  # H12: track consecutive price feed failures
 
@@ -1249,6 +1253,47 @@ class LiveTrader:
         from sibyl.learning.paper_ledger import domain_from_checkpoint_path
 
         return domain_from_checkpoint_path(getattr(self._config, "checkpoint_path", ""))
+
+    def _expected_activity_note(self) -> str:
+        """``expected: <state> (<why>)`` for the empty-cycle warning. NEVER raises.
+
+        Was this quiet EXPECTED? Answered by `sibyl.temporal` — should this
+        domain have produced work on this civil day — as ACTIVE / QUIET /
+        UNKNOWN with every clock's reason. Phase 1 is annotate-only: the
+        verdict changes the log line and nothing else. It exists because, with
+        the instruments before it, `sibyl-paper-nhl` (active, enabled, zero
+        rows ever, entirely off-season) and a dead book were the same
+        observation.
+
+        Keys off ``_process_ledger_domain()`` — the SAME resolver the fill and
+        settlement producers use — so "did this domain write rows" and "should
+        it have" share one identity by construction. ``trader_config.domain``
+        is structurally unpopulated (resolves to "unknown") and must not be
+        used; see `cli/factory._ledger_book_id`.
+
+        Any exception — provider, DB, the layer itself — becomes
+        ``expected: unknown (…raised X)``. A monitoring note that can kill a
+        paper book is worse than no note.
+        """
+        try:
+            from datetime import datetime as _dt
+            from zoneinfo import ZoneInfo
+
+            from sibyl.temporal.registry import expectation
+
+            if self._temporal_providers is None:
+                from sibyl.temporal.wiring import default_providers
+
+                self._temporal_providers = default_providers()
+            domain = self._process_ledger_domain() or ""
+            # Civil day in the venue/operator zone. A 19:00 ET cycle is still
+            # "today" here though it is tomorrow in UTC, and every clock the
+            # layer reads is ET-based. Basis, not precision.
+            today = _dt.now(ZoneInfo("America/New_York")).date()
+            verdict = expectation(domain, today, providers=self._temporal_providers)
+            return f"expected: {verdict.state.value} ({verdict.reason})"
+        except Exception as exc:  # noqa: BLE001 — a monitoring note must never kill a cycle
+            return f"expected: unknown (temporal layer raised {type(exc).__name__}: {exc})"
 
     def _ledger_domain_for(self, contract_id: str) -> str:
         """THE ledger identity for an event on ``contract_id`` — "whose money moved".
@@ -2125,10 +2170,13 @@ class LiveTrader:
                 and self._consecutive_empty_cycles >= threshold
                 and self._consecutive_empty_cycles % threshold == 0
             ):
+                # The suffix says whether this quiet was EXPECTED (sibyl.temporal).
+                # The prefix is unchanged so anything keyed on it still matches.
                 logger.warning(
-                    "No signals for %d consecutive cycles (%d contracts polled)",
+                    "No signals for %d consecutive cycles (%d contracts polled) — %s",
                     self._consecutive_empty_cycles,
                     len(self._config.contract_ids),
+                    self._expected_activity_note(),
                 )
         else:
             self._consecutive_empty_cycles = 0
