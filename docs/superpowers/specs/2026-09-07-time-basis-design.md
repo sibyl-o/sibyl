@@ -47,6 +47,28 @@ The padding is the tell. Where a basis mismatch is *known*, the codebase widens 
 window until the mismatch stops mattering. Where it is unknown, it silently
 produces a wrong answer.
 
+### "Today" is currently three different days, depending on who you ask
+
+Measured on gmk and in CI, 2026-09-07:
+
+| ask | answer | mechanism |
+|---|---|---|
+| Python, via `date.today()` | **America/New_York** | the host zone; `timedatectl` reports `America/New_York` |
+| Postgres, via `::date` / `CURRENT_DATE` | **UTC** | `SHOW TimeZone` returns `UTC` in the container |
+| CI, via `date.today()` | **UTC** | no `TZ` is set in any workflow; GitHub Linux runners default to UTC |
+
+So a single process asking "what day is it" gets one answer from Python and a
+different one from its own database, for 4–5 hours out of every 24. That is not
+a hypothetical: `live_trader.py:5751` compares a Python-derived ET ticker date
+against a Postgres `::date` and pads the comparison with `BETWEEN %s::date - 1
+AND %s::date + 1`. The padding is not defensive coding — it is the exact width of
+the UTC-versus-ET gap, applied because the code cannot say which day it means.
+
+The CI row has its own consequence. Six test files call `date.today()`, so they
+evaluate on ET locally and UTC in CI. Between 19:00 and 24:00 Eastern those are
+different dates, which makes those tests host-dependent every evening. A test
+that passes in both places may be passing for two different reasons.
+
 ### Why this is P0 rather than P2
 
 The audit ranked findings by **direction**, and this class is asymmetric:
