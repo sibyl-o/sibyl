@@ -51,6 +51,29 @@ attempts from this amendment onward are expected to launch inside
 recorded per attempt alongside the probe numbers, never part of the §7.5
 parameter identity.
 
+## §2.4 The identity digest compares generation content, not provenance stamps
+
+Attempt 4 (2026-09-06 11:15–17:13 ET) cleared the amended feasibility gate
+(4,658.9 s → 297.6 h < 336 h, launched inside `sibyl-research.slice`) and
+then refused at the §2.1 byte-identity gate — all six probe corpora,
+including the three serially-generated derivation-island corpora. The
+serial-island mismatches prove parallelism was not the cause: every corpus
+row carries `instrument_sha` (the driver FILE's hash, stamped at generation
+time), the digest stripped only wall-clock `ts`, and two ordinary deploys
+landed between the baseline recording and the launch. The gate fired on a
+code-provenance stamp while zero draws moved — and as defined it would
+expire every baseline on every deploy of the checkout.
+
+Registered here: the §2.1 identity digest compares **generation content**
+(draws, statuses, params, payload hashes) and excludes wall-clock (`ts`)
+and per-row code-provenance stamps (`instrument_sha`). Code identity is
+policed where it belongs — the §6.1.2 freeze tripwire and the per-attempt
+`a9_module_shas`/`driver_sha256` manifest records — not by the scheduling
+gate. A genuinely moved draw still fails the gate (pinned by test on both
+sides). The recorded 2026-09-05 baseline, whose draw modules are
+byte-identical to the deployed code, remains the valid W=1 reference; the
+gate itself re-verifies that claim at the next launch.
+
 ## §3 What this cannot do
 
 The ceiling gates the projection only, and raising it can only convert a

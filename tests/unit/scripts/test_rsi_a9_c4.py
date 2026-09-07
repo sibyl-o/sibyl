@@ -4000,3 +4000,30 @@ def test_amendment_2_never_applies_without_amendment_1(tmp_path):
     drv._apply_amendment_1(cfg, ov, st)
     assert st.ceiling_hours == drv.FEASIBILITY_CEILING_HOURS == 24.0
     assert st.amendment2.in_force is False
+
+
+def test_digest_ignores_provenance_but_never_draws(tmp_path):
+    """(Attempt-4 incident, 2026-09-06) The identity digest must be invariant
+    to the per-row instrument_sha provenance stamp — a deploy between baseline
+    and launch changed it on every row and fired the gate with zero moved
+    draws. It must still catch a genuinely moved draw."""
+    import copy
+
+    _cfg, ov = _mini_env(tmp_path)
+    corpus = drv.make_corpus(
+        index=1, cell=1.0, drift=None, ov=ov, geom=_tiny_geometry(), base_batch=_mini_batch(0)
+    )
+    base = drv.corpus_digest(corpus)
+
+    # provenance stamp differs -> digest identical
+    relabeled = copy.copy(corpus)
+    relabeled.rows = [dict(r, instrument_sha="deadbeefdeadbeef") for r in corpus.rows]
+    assert drv.corpus_digest(relabeled) == base
+
+    # a moved DRAW (status flip on one row) -> digest differs
+    tampered = copy.copy(corpus)
+    tampered.rows = [dict(r) for r in corpus.rows]
+    tampered.rows[0]["status"] = (
+        "abstained" if tampered.rows[0]["status"] != "abstained" else "error"
+    )
+    assert drv.corpus_digest(tampered) != base

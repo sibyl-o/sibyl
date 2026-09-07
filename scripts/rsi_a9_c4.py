@@ -2223,12 +2223,23 @@ def collect_drift_family(
 # ============================================================================
 
 
-def corpus_digest(corpus: A7Corpus) -> str:
-    """sha256 over the corpus's canonical row dump with ``ts`` stripped.
+#: Fields the §2.1 identity digest EXCLUDES: generation content (draws,
+#: statuses, params, payload hashes) is compared; wall-clock and per-row code
+#: PROVENANCE are not. ``instrument_sha`` is the driver FILE's hash stamped at
+#: generation time — it varies with any deploy of the checkout while the draw
+#: path is unchanged, and on 2026-09-06 (attempt 4) it fired the gate on all
+#: six probe corpora after two deploys landed between the baseline recording
+#: and the study launch: a provenance stamp, not a moved byte of science.
+#: Code identity is policed by the freeze tripwire and the per-attempt
+#: ``a9_module_shas``/``driver_sha256`` manifest records, not by this gate.
+_DIGEST_EXCLUDED_FIELDS = frozenset({"ts", "instrument_sha"})
 
-    ``ts`` is wall-clock and is the ONLY field that legitimately differs between
-    two generations of the same corpus, so it is excluded and everything else is
-    compared. This is the profiling study's byte-identity harness, promoted from
+
+def corpus_digest(corpus: A7Corpus) -> str:
+    """sha256 over the corpus's canonical row dump with wall-clock and per-row
+    provenance stamps stripped (:data:`_DIGEST_EXCLUDED_FIELDS`).
+
+    This is the profiling study's byte-identity harness, promoted from
     a working note to the gate Amendment 1 §2.1 makes a launch precondition.
 
     Rows are sorted by :func:`_row_sort_key` — the same ordering
@@ -2237,7 +2248,7 @@ def corpus_digest(corpus: A7Corpus) -> str:
     """
     h = hashlib.sha256()
     for row in sorted(corpus.rows, key=_row_sort_key):
-        payload = {k: v for k, v in row.items() if k != "ts"}
+        payload = {k: v for k, v in row.items() if k not in _DIGEST_EXCLUDED_FIELDS}
         h.update(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
         h.update(b"\n")
     return h.hexdigest()
