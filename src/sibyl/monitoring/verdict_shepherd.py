@@ -816,6 +816,72 @@ def _only_memo_path(pr: dict[str, Any]) -> str:
     return paths[0]
 
 
+def _owned_memo_path(store: ShepherdStore, pr: dict[str, Any]) -> str:
+    """:func:`_only_memo_path`, gated on OWNERSHIP first.
+
+    The exactly-one refusal exists for PRs the shepherd drafted: their memo
+    path is the identity carrier, so a second memo file means never guess.
+    Applied before the has-a-job check it also caught PRs the shepherd never
+    drafted — on gmk from 2026-09-02 12:00 EDT, #2094 (a human's VS-10 trial
+    record: a README plus four JSON artifacts under
+    ``docs/adjudications/vs10/``) raised here on every 15-minute tick, which
+    :func:`_poll_merged` folded into ``errors`` → exit 1 → one OnFailure page
+    per tick, 472 times, while the shepherd itself had nothing to adjudicate.
+    A multi-file PR with NO job for its URL is a foreign artifact bundle, and
+    foreign PRs under the prefix are skipped, never counted as breakage (panel
+    F8, CN-2). The same holds for a jobless PR whose ONE file under the prefix
+    is not a memo at all — a non-``.md`` artifact, or a path that is not
+    ``docs/adjudications/<campaign>/<id>.md`` (a README at the prefix root):
+    the 2026-09-07 panel's "same outage, different trigger". A multi-file PR
+    WITH a job is still refused loudly — until every identity it carried has a
+    terminal adjudication on the ledger (the operator answered the question in
+    a follow-up PR, which is the printed remedy), after which the broken draft
+    is superseded and stops paging; a refusal nobody can acknowledge is not a
+    signal. "Answered" is deliberately timeless and campaign-agnostic: an
+    identity is a content-addressed verdict artifact ``(run, attempt, kind,
+    sha256)`` with ONE answer under first-wins, so a draft for an identity the
+    ledger already holds a terminal decision for is a duplicate by definition —
+    there is no epoch in which quieting it hides a live question (round-2 panel
+    asked for epoch scoping; this is why it is not needed).
+
+    "Ownership" means a CURRENT folded job names this URL. ``jobs_for_pr``
+    reads strict, so a corrupt store raises here (→ ``errors`` → exit 1),
+    never returns a false empty; closed jobs persist in the fold, so a
+    reopened PR keeps its ownership. The one accepted gap: an identity
+    withdrawn and re-staged to a NEW PR leaves the old draft looking foreign
+    — if that old PR is later merged with a second file it is skipped, not
+    refused. Contrived, and documented rather than solved (panel 2026-09-07)."""
+    paths = _memo_paths(pr)
+    pr_url = str(pr.get("url") or "")
+    jobs = store.jobs_for_pr(pr_url)
+
+    def _foreign(what: str) -> _SkipPr:
+        return _SkipPr(f"PR {pr_url!r} {what} and has no matching shepherd job — foreign, skipped")
+
+    if len(paths) > 1:
+        if not jobs:
+            raise _foreign(
+                f"touches {len(paths)} file(s) under {_ADJUDICATIONS_PREFIX!r} "
+                f"(an artifact bundle, not a memo): {paths}"
+            )
+        answered = store.adjudicated_identities()
+        if all(j.identity in answered for j in jobs):
+            raise _SkipPr(
+                f"PR {pr_url!r} touches {len(paths)} file(s) under "
+                f"{_ADJUDICATIONS_PREFIX!r} but every identity it carried is already "
+                "adjudicated elsewhere — superseded draft, skipped"
+            )
+    path = _only_memo_path(pr)  # zero files, or owned + several: loud
+    if not jobs:
+        if not path.endswith(".md"):
+            raise _foreign(f"'s only file under the prefix is not a memo ({path!r})")
+        try:
+            _campaign_from_memo_path(path)
+        except RuntimeError as exc:
+            raise _foreign(f"'s only file under the prefix is not a memo path ({exc})") from exc
+    return path
+
+
 def _campaign_from_memo_path(path: str) -> str:
     """`docs/adjudications/<campaign>/<slug>.md` -> `<campaign>` — the
     single source of truth for a polled PR's campaign (rather than trusting
@@ -990,7 +1056,8 @@ def _page_parse_error(
         f"PR: {_one_line(pr_url)}\n"
         f"Parse error: {_one_line(reason)}\n"
         f"The decision block in the merged memo file could not be read. Fix it "
-        f"in a follow-up PR touching the same file."
+        f"in a follow-up PR touching that ONE file and nothing else under "
+        f"docs/adjudications/ — a multi-file bundle is skipped as foreign."
     )
     _page_best_effort(store, job=job, headline=headline, body=body, transport=transport)
 
@@ -1134,7 +1201,7 @@ def _poll_one_merged(
     the branch logic inside it. Returns ``(rows appended, confirmed conflict
     pages)``; raises :class:`_SkipPr` when the PR has no shepherd job to
     recover an identity from."""
-    path = _only_memo_path(pr)
+    path = _owned_memo_path(store, pr)
     campaign = _campaign_from_memo_path(path)
     pr_url = str(pr["url"])
     merge = pr.get("mergeCommit") or {}
@@ -1336,7 +1403,7 @@ def _poll_one_withdrawn(
     why the loop body is a function). Raises :class:`_SkipPr` when the PR has
     no shepherd job — which, for a foreign PR under ``docs/adjudications/``,
     is the normal case."""
-    path = _only_memo_path(pr)
+    path = _owned_memo_path(store, pr)
     campaign = _campaign_from_memo_path(path)
     pr_url = str(pr["url"])
     jobs = sorted(store.jobs_for_pr(pr_url), key=lambda j: j.identity)

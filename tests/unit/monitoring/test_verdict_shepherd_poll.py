@@ -993,6 +993,10 @@ class TestOneBadPrDoesNotWedgeThePoll:
     _GOOD_URL = "https://github.com/sibyl-o/sibyl/pull/9500"
     _GOOD_PATH = "docs/adjudications/RSI-A7/ffff0000.md"
     _GOOD_SHA = "0123456789abcdef"
+    # A second identity for the shepherd-owned "bad" PR: the store folds job
+    # snapshots by identity, so a job for `_PR_URL` under `_IDENTITY` would
+    # replace the good job's fold instead of sitting beside it.
+    _BAD_IDENTITY = _IDENTITY[:3] + ("b" * 64,)
 
     def test_a_foreign_fix_pr_does_not_stop_the_real_one(self, tmp_path: Path) -> None:
         """E4's scenario, which the component INVITES: `_page_parse_error`'s
@@ -1024,7 +1028,10 @@ class TestOneBadPrDoesNotWedgeThePoll:
     def test_a_raising_pr_is_contained_and_the_next_pr_still_runs(self, tmp_path: Path) -> None:
         store = ShepherdStore(tmp_path)
         store.append_job(_job(pr_url=self._GOOD_URL, status="open"))
-        # Two memo files in one PR -> `_only_memo_path` refuses (loudly).
+        # The shepherd's OWN PR (it has a job) grew a second memo file ->
+        # `_only_memo_path` refuses (loudly): the memo path is the identity
+        # carrier, so guessing which file is "the real one" is never allowed.
+        store.append_job(_job(pr_url=_PR_URL, identity=self._BAD_IDENTITY, status="open"))
         bad = _pr(
             url=_PR_URL,
             path=_MEMO_PATH,
@@ -1043,7 +1050,256 @@ class TestOneBadPrDoesNotWedgeThePoll:
 
         assert [r.decision for r in outcome.rows] == ["adopt"]
         assert outcome.errors == 1
+        assert {j.pr_url: j.status for j in store.jobs()} == {
+            _PR_URL: "open",
+            self._GOOD_URL: "done",
+        }
+
+    def test_a_foreign_multi_file_pr_is_skipped_not_an_error(self, tmp_path: Path) -> None:
+        """gmk, 2026-09-02 12:00 -> 09-07: PR #2094 (a human's VS-10 trial
+        record) bundled a README plus four JSON artifacts under
+        docs/adjudications/vs10/. `_only_memo_path`'s exactly-one refusal ran
+        BEFORE the has-a-job check, so a PR the shepherd never drafted counted
+        as `errors` -> exit 1 and one OnFailure page per 15-minute tick, 472
+        times. A multi-file PR with NO shepherd job is foreign: skipped, like
+        every other jobless PR under the prefix. The refusal stays loud only
+        for PRs the shepherd owns (previous test)."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=self._GOOD_URL, status="open"))
+        foreign = _pr(
+            url=_PR_URL,
+            path="docs/adjudications/vs10/README.md",
+            extra_files=[
+                {"path": "docs/adjudications/vs10/aa_report.json", "additions": 1},
+                {"path": "docs/adjudications/vs10/manifest.json", "additions": 1},
+            ],
+        )
+        good = _pr(url=self._GOOD_URL, path=self._GOOD_PATH, sha=self._GOOD_SHA)
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[foreign, good]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(self._GOOD_PATH, self._GOOD_SHA): _memo_with_block(_filled_block())}
+            ),
+            transport=transport,
+        )
+
+        assert [r.decision for r in outcome.rows] == ["adopt"]
+        assert outcome.errors == 0
+        assert outcome.skipped == 1
         assert [j.status for j in store.jobs()] == ["done"]
+        assert transport.sent == []  # a skip never pages
+
+    def test_a_foreign_multi_file_pr_closed_unmerged_is_skipped_too(self, tmp_path: Path) -> None:
+        """The withdrawn pass takes the same ownership-gated path: a closed,
+        never-merged human PR that bundled several files under the prefix is
+        skipped, not counted as breakage."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=self._GOOD_URL, status="open"))
+        foreign = _pr(
+            url=_PR_URL,
+            path="docs/adjudications/vs10/README.md",
+            sha=None,
+            extra_files=[{"path": "docs/adjudications/vs10/manifest.json", "additions": 1}],
+        )
+        withdrawn = _pr(url=self._GOOD_URL, path=self._GOOD_PATH, sha=None)
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[], closed=[foreign, withdrawn]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=transport,
+        )
+
+        assert [r.decision for r in outcome.rows] == ["withdrawn"]
+        assert outcome.errors == 0
+        assert outcome.skipped == 1
+        assert {j.pr_url: j.status for j in store.jobs()} == {self._GOOD_URL: "withdrawn"}
+        assert transport.sent == []
+
+    def test_an_owned_multi_file_pr_closed_unmerged_is_still_an_error(self, tmp_path: Path) -> None:
+        """Symmetry pin for the withdrawn pass: shepherd-owned + several memo
+        files is breakage there too (the merged twin is
+        `test_a_raising_pr_is_contained_and_the_next_pr_still_runs`)."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=self._GOOD_URL, status="open"))
+        store.append_job(_job(pr_url=_PR_URL, identity=self._BAD_IDENTITY, status="open"))
+        bad = _pr(
+            url=_PR_URL,
+            path=_MEMO_PATH,
+            sha=None,
+            extra_files=[{"path": "docs/adjudications/RSI-A7/second.md", "additions": 1}],
+        )
+        withdrawn = _pr(url=self._GOOD_URL, path=self._GOOD_PATH, sha=None)
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[], closed=[bad, withdrawn]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=_FakeTransport(),
+        )
+
+        assert [r.decision for r in outcome.rows] == ["withdrawn"]
+        assert outcome.errors == 1
+        assert {j.pr_url: j.status for j in store.jobs()} == {
+            _PR_URL: "open",
+            self._GOOD_URL: "withdrawn",
+        }
+
+    def test_a_jobless_single_file_pr_with_a_non_memo_path_is_skipped(self, tmp_path: Path) -> None:
+        """Panel 2026-09-07 (Grok/DeepSeek/OpenAI): the same outage with a
+        different trigger — a human PR touching ONE file under the prefix that
+        is not a memo (a README at the prefix root, a JSON artifact at memo
+        depth) used to reach `_campaign_from_memo_path` / `read_merged_memo`
+        before any ownership check and raise → errors → exit 1 per tick."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=self._GOOD_URL, status="open"))
+        root_readme = _pr(url=_PR_URL, path="docs/adjudications/README.md")
+        json_artifact = _pr(
+            url="https://github.com/sibyl-o/sibyl/pull/9002",
+            number=9002,
+            path="docs/adjudications/vs10/manifest.json",
+        )
+        good = _pr(url=self._GOOD_URL, path=self._GOOD_PATH, sha=self._GOOD_SHA)
+        transport = _FakeTransport()
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[root_readme, json_artifact, good]),
+            read_merged_memo=_FakeReadMergedMemo(
+                {(self._GOOD_PATH, self._GOOD_SHA): _memo_with_block(_filled_block())}
+            ),
+            transport=transport,
+        )
+
+        assert [r.decision for r in outcome.rows] == ["adopt"]
+        assert outcome.errors == 0
+        assert outcome.skipped == 2
+        assert transport.sent == []
+
+    def test_an_owned_single_file_pr_with_a_non_memo_path_is_still_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        # The shepherd never drafts a README at the prefix root: if a job names
+        # such a PR, something is wrong with the shepherd, and that stays loud.
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=_PR_URL, identity=self._BAD_IDENTITY, status="open"))
+        owned_bad = _pr(url=_PR_URL, path="docs/adjudications/README.md")
+
+        outcome = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[owned_bad]),
+            # A VALID block behind the bad path: if the path check were dropped
+            # the poll would record a row, so `rows == []` pins the refusal
+            # itself, not a downstream read failure (round-2 panel).
+            read_merged_memo=_FakeReadMergedMemo(
+                {
+                    ("docs/adjudications/README.md", _MERGE_SHA): _memo_with_block(
+                        _filled_block(identity=self._BAD_IDENTITY)
+                    )
+                }
+            ),
+            transport=_FakeTransport(),
+        )
+
+        assert outcome.rows == []
+        assert outcome.errors == 1
+        assert outcome.skipped == 0
+
+    def test_an_owned_multi_file_pr_stops_paging_once_its_identity_is_adjudicated(
+        self, tmp_path: Path
+    ) -> None:
+        """Panel 2026-09-07 (Gemini): owned + multi-file raised on every tick
+        with no way to acknowledge it — the operator cannot un-merge, and a
+        ledger row did not silence it. The ack IS the printed remedy: answer
+        the question in a follow-up PR. Once every identity the broken draft
+        carried has a terminal adjudication, the draft is superseded and
+        skipped."""
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=_PR_URL, identity=self._BAD_IDENTITY, status="open"))
+        bad = _pr(
+            url=_PR_URL,
+            path=_MEMO_PATH,
+            extra_files=[{"path": "docs/adjudications/RSI-A7/second.md", "additions": 1}],
+        )
+        # Before the answer: loud.
+        before = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[bad]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=_FakeTransport(),
+        )
+        assert before.errors == 1 and before.skipped == 0
+
+        store.append_adjudication(
+            Adjudication(
+                identity=self._BAD_IDENTITY,
+                campaign="RSI-A7",
+                decided_at=_epoch("2026-09-07T10:00:00Z"),
+                decision="adopt",
+                chosen_option="option-1",
+                pr_url="https://github.com/sibyl-o/sibyl/pull/9777",
+                merge_commit_sha="feedfacefeedface",
+                operator_note="answered in the follow-up PR",
+            )
+        )
+        # After the answer: superseded, quiet.
+        after = poll_merged_adjudications(
+            store,
+            list_prs=_FakeListPrs(merged=[bad]),
+            read_merged_memo=_FakeReadMergedMemo({}),
+            transport=_FakeTransport(),
+        )
+        assert after.errors == 0 and after.skipped == 1
+
+    def test_an_owned_multi_file_pr_stays_loud_until_EVERY_identity_it_carries_is_answered(
+        self, tmp_path: Path
+    ) -> None:
+        """Round-2 panel: one identity cannot tell `all(...)` from `any(...)`.
+        A coalesced draft carrying two identities is still breakage while one
+        of them is unanswered; it goes quiet only when both are."""
+        second = _IDENTITY[:3] + ("c" * 64,)
+        store = ShepherdStore(tmp_path)
+        store.append_job(_job(pr_url=_PR_URL, identity=self._BAD_IDENTITY, status="open"))
+        store.append_job(_job(pr_url=_PR_URL, identity=second, status="open"))
+        bad = _pr(
+            url=_PR_URL,
+            path=_MEMO_PATH,
+            extra_files=[{"path": "docs/adjudications/RSI-A7/second.md", "additions": 1}],
+        )
+
+        def _answer(identity: tuple[str, str, str, str], sha: str) -> None:
+            store.append_adjudication(
+                Adjudication(
+                    identity=identity,
+                    campaign="RSI-A7",
+                    decided_at=_epoch("2026-09-07T10:00:00Z"),
+                    decision="adopt",
+                    chosen_option="option-1",
+                    pr_url=f"https://github.com/sibyl-o/sibyl/pull/{sha[:4]}",
+                    merge_commit_sha=sha,
+                    operator_note="answered in a follow-up PR",
+                )
+            )
+
+        def _poll():
+            return poll_merged_adjudications(
+                store,
+                list_prs=_FakeListPrs(merged=[bad]),
+                read_merged_memo=_FakeReadMergedMemo({}),
+                transport=_FakeTransport(),
+            )
+
+        _answer(self._BAD_IDENTITY, "1111aaaa1111aaaa")
+        half = _poll()
+        assert half.errors == 1 and half.skipped == 0  # one of two answered: still loud
+
+        _answer(second, "2222bbbb2222bbbb")
+        done = _poll()
+        assert done.errors == 0 and done.skipped == 1
 
     def test_the_withdrawn_pass_still_runs_after_a_merged_pass_failure(
         self, tmp_path: Path
@@ -1052,6 +1308,8 @@ class TestOneBadPrDoesNotWedgeThePoll:
         skip the withdrawn pass entirely."""
         store = ShepherdStore(tmp_path)
         store.append_job(_job(pr_url=self._GOOD_URL, status="open"))
+        # Shepherd-owned (has a job) so the two-memo refusal still raises.
+        store.append_job(_job(pr_url=_PR_URL, identity=self._BAD_IDENTITY, status="open"))
         bad = _pr(
             url=_PR_URL,
             path=_MEMO_PATH,
