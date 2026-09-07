@@ -550,13 +550,6 @@ _LATEST_SERIES_SELECT = (
 # could never detect the real unmatched-settlement class (a settlement with NO
 # open prediction row leaves NO ledger row — it lives only in daemon-memory
 # counters, surfaced in a follow-up that persists them to PG).
-# Weather's CRPS series is computed over its unselected OBSERVATION cohort only
-# (`scoreboard._CRPS_LEDGER_SELECT`). A guard that counts BOTH row kinds measures
-# the series against a strictly larger denominator, so it can no longer detect the
-# dedup regression it exists to catch — it goes SLACK rather than loud, which is
-# the worse direction for a guard to fail in. Every other domain is untouched.
-_WEATHER_SERIES_POPULATION = "AND (domain <> 'weather' OR strategy = 'weather_baseline') "
-
 _LEDGER_HEALTH_SELECT = (
     "SELECT model_id, model_version, domain, "
     "COUNT(*) AS total_rows, "
@@ -573,8 +566,7 @@ _LEDGER_HEALTH_SELECT = (
     # permanently-unsettleable quarantined rows trip stale_open forever.
     "WHERE COALESCE(is_backtest, FALSE) = FALSE "
     "AND COALESCE(quarantined, FALSE) = FALSE "
-    + _WEATHER_SERIES_POPULATION
-    + "GROUP BY model_id, model_version, domain"
+    "GROUP BY model_id, model_version, domain"
 )
 
 # Per-(model_id, model_version, domain) COST-ACCOUNTING coverage + violations —
@@ -631,8 +623,7 @@ _INCOMPLETE_EVENTS_SELECT = (
     "  FROM alpha_event_ledger "
     "  WHERE COALESCE(is_backtest, FALSE) = FALSE AND event_ticker IS NOT NULL "
     "  AND COALESCE(quarantined, FALSE) = FALSE "
-    + _WEATHER_SERIES_POPULATION
-    + "  GROUP BY domain, event_ticker "
+    "  GROUP BY domain, event_ticker "
     "  HAVING COUNT(*) FILTER (WHERE settled_at IS NOT NULL) > 0 "
     "     AND COUNT(*) FILTER (WHERE settled_at IS NULL) > 0 "
     ") t GROUP BY domain"

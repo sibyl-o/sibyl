@@ -1,53 +1,33 @@
-"""Readers must not misread weather's unselected observation cohort.
+"""Weather's observation rows are WRITTEN by this PR; no reader is cut over yet.
+
+Decision on PR #2014 (2026-09-07, option c): land the recorder, keep every CRPS /
+completeness / doctor reader on exactly the cohort it reads on main today, and
+flip the readers in a SECOND PR once the observation cohort is measurable —
+**n >= 100 settled observation events, or 30 days of accrual, whichever comes
+first — then the operator decides.**
 
 The observation rows carry the SAME `(model_id, model_version, domain)` tuple as
 the decision rows — `_record_alpha_prediction` takes model_id from the trader's
-config, not from the signal — so every query keyed on that tuple sees both kinds.
-`record_only` and `strategy` are the only discriminators, and four readers had
-neither. Each of these pins one of them.
+config, not from the signal — so `strategy = 'weather_baseline'` and
+`record_only = TRUE` (both persisted ledger columns) are the only discriminators.
+The recorder must keep writing them, and until the cutover no reader here may
+key on them. These pins make the cutover a conscious act: the PR that flips a
+reader has to delete one of them.
 
-Found by adversarial verification of the recorder, not by any failing test: the
-producer was correct in isolation and every consumer was correct before it
-existed.
+The one reader change that DOES land is weather's stale-open window, and that is
+a derivation from the live ledger, not a relaxation (see the comment beside
+`STALE_OPEN_THRESHOLD_HOURS["weather"]`).
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 
-class TestDoctorLedgerProbe:
-    """The probe exists to compute a side-skew statistic (the 2026-07-31 inverted
-    baseline incident). Observations are uniformly side='yes' by construction."""
+import pytest
 
-    def _sql(self) -> str:
-        from sibyl.doctor.probes.ledger import _LEDGER_AGGREGATE_SQL
-
-        return " ".join(_LEDGER_AGGREGATE_SQL.split())
-
-    def test_the_side_split_excludes_observations(self):
-        """Counting them dilutes a genuine NO-skew toward zero and hides it from
-        the _HEAVY_SKEW_FRACTION detector — the probe masking its own subject."""
-        sql = self._sql()
-        for alias in ("side_no_rows", "side_yes_rows", "side_null_rows"):
-            head = sql[: sql.index(f"AS {alias}")]
-            clause = head[head.rindex("COUNT(*) FILTER") :]
-            assert "NOT strategy = 'weather_baseline'" in clause, alias
-
-    def test_the_placeholder_price_check_excludes_observations(self):
-        """50c is the 'paper daemon had no quote' sentinel. An observation on a
-        49/51 book mids to exactly 50 while carrying a validated two-sided quote,
-        so counting it is a false positive in the unscoreable-price finding."""
-        sql = self._sql()
-        head = sql[: sql.index("AS placeholder_price_rows")]
-        clause = head[head.rindex("COUNT(*) FILTER") :]
-        assert "NOT strategy = 'weather_baseline'" in clause
-
-    def test_observations_count_as_REAL_not_as_shadow(self):
-        """`record_only` means 'shadow' to this probe. Weather's observations are
-        the PRIMARY cohort — classifying them as shadow lets newest_real_settled_at
-        age on any stretch where nothing cleared min_edge_cents, and the probe
-        pages CRITICAL for a book that is working normally."""
-        sql = self._sql()
-        assert "COALESCE(record_only, FALSE) = FALSE OR strategy = 'weather_baseline'" in sql
+#: The discriminator the cutover PR will key on. Pinned here as a string so a
+#: rename in the recorder cannot silently strand the readers' future predicate.
+_OBSERVATION_STRATEGY = "weather_baseline"
 
 
 class TestMeasurementHealth:
@@ -59,48 +39,88 @@ class TestMeasurementHealth:
         from sibyl.monitoring.measurement_health import STALE_OPEN_THRESHOLD_HOURS
 
         assert STALE_OPEN_THRESHOLD_HOURS["weather"] > 304.7
+        # The derived value, pinned: p95 304.7h + ~1d grace, rounded to 14d.
+        assert STALE_OPEN_THRESHOLD_HOURS["weather"] == 336
         # the other domains are genuinely same-day and must stay tight
         assert STALE_OPEN_THRESHOLD_HOURS["mlb"] == 48
         assert STALE_OPEN_THRESHOLD_HOURS["nfl"] == 48
+        assert STALE_OPEN_THRESHOLD_HOURS["nhl"] == 48
 
-    def test_the_cardinality_guard_counts_what_the_series_counts(self):
-        """The weather CRPS series is computed over observations only. A guard
-        measuring against the union compares to a strictly larger denominator and
-        goes SLACK — failing in the direction that detects nothing."""
-        from sibyl.monitoring.measurement_health import (
-            _INCOMPLETE_EVENTS_SELECT,
-            _LEDGER_HEALTH_SELECT,
+
+def _reader_literals() -> dict[str, str]:
+    from sibyl.doctor.probes.ledger import _LEDGER_AGGREGATE_SQL
+    from sibyl.monitoring.measurement_health import (
+        _INCOMPLETE_EVENTS_SELECT,
+        _LEDGER_HEALTH_SELECT,
+    )
+    from sibyl.monitoring.scoreboard import (
+        _CRPS_LEDGER_SELECT,
+        _EVENT_PARTITION_SETTLED,
+        _SCALAR_LEDGER_SELECT,
+    )
+
+    return {
+        "scoreboard._CRPS_LEDGER_SELECT": _CRPS_LEDGER_SELECT,
+        "scoreboard._EVENT_PARTITION_SETTLED": _EVENT_PARTITION_SETTLED,
+        "scoreboard._SCALAR_LEDGER_SELECT": _SCALAR_LEDGER_SELECT,
+        "measurement_health._LEDGER_HEALTH_SELECT": _LEDGER_HEALTH_SELECT,
+        "measurement_health._INCOMPLETE_EVENTS_SELECT": _INCOMPLETE_EVENTS_SELECT,
+        "doctor.probes.ledger._LEDGER_AGGREGATE_SQL": _LEDGER_AGGREGATE_SQL,
+    }
+
+
+class TestReadersAreNotCutOver:
+    """The readers stay on the decision-row cohort main reads today.
+
+    Cutting the CRPS readers over now would zero the only existing weather
+    series (~27 rows) for a population no live gate reads — a measurement
+    regression under ADR-021/027, not honesty. The observation rows are
+    excluded from every series until the cutover PR flips these readers.
+    """
+
+    @pytest.mark.parametrize("name", sorted(_reader_literals()))
+    def test_no_reader_keys_on_the_observation_strategy_yet(self, name):
+        sql = " ".join(_reader_literals()[name].split())
+        assert _OBSERVATION_STRATEGY not in sql, (
+            f"{name} keys on the observation cohort — that is the cutover PR's "
+            "change, gated on n >= 100 settled observation events or 30 days"
         )
 
-        for sql in (_LEDGER_HEALTH_SELECT, _INCOMPLETE_EVENTS_SELECT):
-            assert "domain <> 'weather' OR strategy = 'weather_baseline'" in sql
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "scoreboard._CRPS_LEDGER_SELECT",
+            "scoreboard._EVENT_PARTITION_SETTLED",
+            "scoreboard._SCALAR_LEDGER_SELECT",
+        ],
+    )
+    def test_the_scoreboard_cohort_reads_carry_no_record_only_predicate(self, name):
+        """The completeness gate (`_partition_incomplete`) runs one line before
+        the CRPS read and must count the same population its scorer reads;
+        narrowing either one alone is the population asymmetry the cutover PR
+        has to change on BOTH at once. Crypto's scalar read has BOTH row kinds
+        and must keep reading both regardless."""
+        assert "record_only" not in _reader_literals()[name]
 
-    def test_other_domains_are_not_narrowed(self):
-        """The predicate must be weather-scoped: narrowing every domain to a
-        strategy that only weather writes would empty the guard everywhere."""
-        from sibyl.monitoring.measurement_health import _LEDGER_HEALTH_SELECT
 
-        assert "domain <> 'weather'" in _LEDGER_HEALTH_SELECT
+class TestTheRecorderWritesWhatTheCutoverWillKeyOn:
+    """The recorder → future-reader contract: the discriminators the cutover PR
+    will filter on must be exactly what `build_observation_signals` stamps."""
 
+    def test_observation_rows_carry_the_strategy_and_record_only_discriminators(self):
+        from sibyl.domains.weather.baseline_observations import build_observation_signals
 
-class TestScoreboardPopulations:
-    def test_the_crps_gate_and_scorer_read_the_same_population(self):
-        """`_partition_incomplete` runs one line before the CRPS read. Counting
-        decision legs there lets a single unsettled decision leg block an event
-        whose observation ladder is fully settled — and those are exactly the
-        events that traded."""
-        from sibyl.monitoring.scoreboard import (
-            _CRPS_LEDGER_SELECT,
-            _EVENT_PARTITION_SETTLED_OBSERVATIONS,
+        seen = datetime(2026, 8, 27, 12, 0, tzinfo=UTC)
+        signals, funnel = build_observation_signals(
+            contract_ids=["KXHIGHNY-26AUG27-B84.5"],
+            probability_for=lambda cid: 0.43,
+            quote_for=lambda cid: (40, 45, seen, 3.0),
+            now=seen,
+            snapshot_key="gen1",
         )
-
-        assert "COALESCE(record_only, FALSE) = TRUE" in _CRPS_LEDGER_SELECT
-        assert "COALESCE(record_only, FALSE) = TRUE" in _EVENT_PARTITION_SETTLED_OBSERVATIONS
-
-    def test_crypto_scalar_reads_are_untouched(self):
-        """Crypto has BOTH row kinds and its scorer reads both, so narrowing its
-        gate would silently shrink a working series."""
-        from sibyl.monitoring.scoreboard import _EVENT_PARTITION_SETTLED, _SCALAR_LEDGER_SELECT
-
-        assert "record_only" not in _SCALAR_LEDGER_SELECT
-        assert "record_only" not in _EVENT_PARTITION_SETTLED
+        assert funnel["recorded"] == 1
+        (sig,) = signals
+        assert sig.strategy == _OBSERVATION_STRATEGY
+        assert sig.metadata["record_only"] is True
+        assert sig.metadata["observation"] is True
+        assert sig.quantity == 0
