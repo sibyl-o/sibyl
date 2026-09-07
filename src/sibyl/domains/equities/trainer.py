@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1751,7 +1752,12 @@ class EquitiesModelTrainer:
             lgb_params["force_row_wise"] = True
 
         model = lgb.LGBMRanker(**lgb_params)
-        fit_callbacks = [lgb.log_evaluation(50)]
+        # Annotated because the inferred type is `list[_LogEvaluationCallback]`,
+        # which rejects both the early-stopping insert below and `fit`'s own
+        # `callbacks` parameter. Pre-existing on main and invisible to CI: the
+        # diff-scoped typecheck only sees this file when someone edits it, so
+        # the two errors surfaced when the draw-series hook was added far below.
+        fit_callbacks: list[Callable[..., Any]] = [lgb.log_evaluation(50)]
         if cfg.use_early_stopping:
             fit_callbacks.insert(0, lgb.early_stopping(cfg.early_stopping_rounds))
 
@@ -2352,7 +2358,8 @@ class EquitiesModelTrainer:
                 "n_iterations": boruta_result.n_iterations,
             }
 
-        with open(self.output_dir / "metadata.json", "w") as f:
+        metadata_path = self.output_dir / "metadata.json"
+        with open(metadata_path, "w") as f:
             json.dump(metadata, f, indent=2, default=str)
 
         # VS-10 sidecars — the per-period IC series and the test predictions the
@@ -2408,6 +2415,37 @@ class EquitiesModelTrainer:
 
         n_artifacts = 6 + int(venn_abers is not None) + int(beta_cal is not None)
         logger.info("Saved %d artifacts to %s", n_artifacts, self.output_dir)
+
+        # THE DRAW SERIES GROWS BY ITSELF FROM HERE.
+        #
+        # Every retrain wrote its headline `rank_ic` into its own metadata and
+        # then nothing read it again, so the draws behind two live safety
+        # decisions had to be reconstructed by hand out of a pre-registration —
+        # which froze the count at whatever a human last transcribed. The
+        # harvester back-fills that, but only when someone remembers to run it,
+        # which is a smaller version of the same failure. This is the other half.
+        #
+        # PLACED LAST, deliberately. `append_live_row` reads the artifact back
+        # off disk, so it must run after everything that writes to it — the
+        # VS-10 sidecars land AFTER metadata.json, and a hook sitting between
+        # them would read a directory state the harvester will never see. Today
+        # the parser opens only metadata.json, so that would be latent rather
+        # than live; placing the call here means it cannot become live if the
+        # parser ever grows.
+        #
+        # WRAPPED, because "never raises" is a property of `append_live_row`,
+        # not of reaching it. The import can raise after a partial deploy and
+        # the log call can raise on a broken handler — both after a 10-40 minute
+        # fit has already produced its artifact. A measurement writer must not
+        # be able to fail the run it is measuring.
+        try:
+            from sibyl.domains.equities.draw_series import append_live_row
+
+            drawn = append_live_row(self.output_dir / "metadata.json")
+            if drawn:
+                logger.info("draw series: appended %s for %s", drawn, self.output_dir.name)
+        except Exception:  # noqa: BLE001 - never fail a retrain over its own bookkeeping
+            logger.warning("draw series: live append hook failed", exc_info=True)
 
     @staticmethod
     def _summarize_insider(insider_df: pd.DataFrame) -> dict[str, Any] | None:
